@@ -1,0 +1,6 @@
+#!/bin/sh
+
+# make sure this file itself is executable
+xattr -dr com.apple.quarantine /Applications/alphapeptseq.app
+chmod -R 577 /Applications/alphapeptseq.app
+echo "Postinstall finished"
