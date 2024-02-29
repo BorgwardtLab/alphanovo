@@ -2,30 +2,36 @@
 
 
 # external
-import click
+import argparse
 
 # local
 import alphapeptseq
 
+parser = argparse.ArgumentParser()
 
-@click.group(
-    context_settings=dict(
-        help_option_names=['-h', '--help'],
-    ),
-    invoke_without_command=True
-)
-@click.pass_context
-@click.version_option(alphapeptseq.__version__, "-v", "--version")
-def run(ctx, **kwargs):
-    name = f"alphapeptseq {alphapeptseq.__version__}"
-    click.echo("*" * (len(name) + 4))
-    click.echo(f"* {name} *")
-    click.echo("*" * (len(name) + 4))
-    if ctx.invoked_subcommand is None:
-        click.echo(run.get_help(ctx))
+main_subparsers = parser.add_subparsers(dest='subparser')
+parser_pipeline = main_subparsers.add_parser('step', help='Run single step in pipeline')
+parser_pipeline.add_argument(
+    '-a', '--alpha', dest='alpha', help='Alpha description')
+
+step_subparsers = parser_pipeline.add_subparsers(dest='step')
+parser_a = step_subparsers.add_parser('a', help='Step A help')
+parser_a.add_argument(
+    '-a', '--alpha', dest='alpha', help='Alpha description')
+
+parser_b = step_subparsers.add_parser('discover', help='Perform discovery for a dataset')
+parser_b.add_argument(
+    '-v', '--verbose', dest='verbose', help='Verbose description')
 
 
-@run.command("gui", help="Start graphical user interface.")
-def gui():
-    import alphapeptseq.gui
-    alphapeptseq.gui.run()
+parser_b = main_subparsers.add_parser('run', help='Run the whole pipeline')
+parser_b.add_argument(
+    '-b', '--beta', dest='beta', help='Beta description')
+
+def run():
+    args = parser.parse_args()
+
+    # show help if no arguments are given
+    if not vars(args):
+        parser.print_help()
+        parser.exit()

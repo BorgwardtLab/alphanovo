@@ -60,8 +60,6 @@ def create_pip_wheel():
             "console_scripts": package2install.__console_scripts__,
         },
         install_requires=requirements + [
-            # TODO Remove hardcoded requirement?
-            "pywin32==225; sys_platform=='win32'"
         ],
         extras_require=extra_requirements,
         python_requires=package2install.__python_version__,
