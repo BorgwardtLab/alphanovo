@@ -152,7 +152,7 @@ def run():
             dataset["discover"].run()
             dataset["sage"] = Sage(
                 dataset,
-                config=args.config,
+                config_path=args.config,
                 threads=args.threads,
                 batch_size=args.batch_size,
             )
