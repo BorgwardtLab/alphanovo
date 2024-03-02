@@ -46,7 +46,7 @@ class Sage(base.Step):
             raise FileNotFoundError(f"File {self.config_path} not found.")
 
         # check if executable is present
-        executable = self.dataset["discover"].global_config.SAGE_PATH
+        executable = self.dataset["discover"].global_config["SAGE_PATH"]
         if not os.path.exists(executable):
             raise FileNotFoundError(f"File {executable} not found.")
 
