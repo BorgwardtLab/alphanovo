@@ -4,6 +4,7 @@
 import setuptools
 import re
 import os
+
 # local
 import alphapeptseq as package2install
 
@@ -59,8 +60,7 @@ def create_pip_wheel():
         entry_points={
             "console_scripts": package2install.__console_scripts__,
         },
-        install_requires=requirements + [
-        ],
+        install_requires=requirements + [],
         extras_require=extra_requirements,
         python_requires=package2install.__python_version__,
     )

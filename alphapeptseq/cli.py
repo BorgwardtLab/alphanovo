@@ -1,6 +1,7 @@
 #!python
 import logging
-logging.basicConfig(level=logging.INFO)
+
+
 import os
 
 
@@ -8,51 +9,94 @@ import os
 import argparse
 
 # local
-import alphapeptseq
 from alphapeptseq.dataset.base import MetaPTCMDataset
-from alphapeptseq import step
 from alphapeptseq.step.discover import Discover
 from alphapeptseq.step.mzml import MzML
 from alphapeptseq.step.sage import Sage
 
+logging.basicConfig(level=logging.INFO)
 parser = argparse.ArgumentParser()
 
-main_subparsers = parser.add_subparsers(dest='subparser')
-parser_pipeline = main_subparsers.add_parser('step', help='Run single step in pipeline')
-parser_pipeline.add_argument(
-    '-a', '--alpha', dest='alpha', help='Alpha description')
+main_subparsers = parser.add_subparsers(dest="subparser")
+parser_pipeline = main_subparsers.add_parser("step", help="Run single step in pipeline")
+parser_pipeline.add_argument("-a", "--alpha", dest="alpha", help="Alpha description")
 
-step_subparsers = parser_pipeline.add_subparsers(dest='step')
+step_subparsers = parser_pipeline.add_subparsers(dest="step")
 
-parser_discover = step_subparsers.add_parser('discover', help='Perform discovery for a dataset')
+parser_discover = step_subparsers.add_parser(
+    "discover", help="Perform discovery for a dataset"
+)
 parser_discover.add_argument(
-    '-d', '--directory', dest='directory', help='Dataset directory')
+    "-d", "--directory", dest="directory", help="Dataset directory"
+)
 
 parser_discover.add_argument(
-    '--clean', dest='clean', help='Force cleaning of previous state', action='store_true')
+    "--clean",
+    dest="clean",
+    help="Force cleaning of previous state",
+    action="store_true",
+)
 
-parser_mzml = step_subparsers.add_parser('mzml', help='Perform mzml conversion for a dataset')
+parser_mzml = step_subparsers.add_parser(
+    "mzml", help="Perform mzml conversion for a dataset"
+)
 parser_mzml.add_argument(
-    '-d', '--directory', dest='directory', help='Dataset directory')
+    "-d", "--directory", dest="directory", help="Dataset directory"
+)
 
 parser_mzml.add_argument(
-    '--clean', dest='clean', help='Force cleaning of previous state', action='store_true')
+    "--clean",
+    dest="clean",
+    help="Force cleaning of previous state",
+    action="store_true",
+)
 
 parser_mzml.add_argument(
-    '-p', '--processes', dest='processes', help='Number of processes to use', type=int, default=4)
+    "-p",
+    "--processes",
+    dest="processes",
+    help="Number of processes to use",
+    type=int,
+    default=4,
+)
 
 parser_mzml.add_argument(
-    '-f', '--force', dest='force', help='Force mzml conversion', action='store_true')
+    "-f", "--force", dest="force", help="Force mzml conversion", action="store_true"
+)
 
-parser_sage = step_subparsers.add_parser('sage', help='Run sage for DDA search')
+parser_sage = step_subparsers.add_parser("sage", help="Run sage for DDA search")
 parser_sage.add_argument(
-    '-d', '--directory', dest='directory', help='Dataset directory')
+    "-d", "--directory", dest="directory", help="Dataset directory"
+)
 
 parser_sage.add_argument(
-    '--clean', dest='clean', help='Force cleaning of previous state', action='store_true')
+    "--clean",
+    dest="clean",
+    help="Force cleaning of previous state",
+    action="store_true",
+)
 
 parser_sage.add_argument(
-    '-c','--config', dest='config', help='Sage configuration file')
+    "-c", "--config", dest="config", help="Sage configuration file"
+)
+
+parser_sage.add_argument(
+    "-t",
+    "--threads",
+    dest="threads",
+    help="Number of threads to use per file",
+    type=int,
+    default=2,
+)
+
+parser_sage.add_argument(
+    "--batch-size",
+    dest="batch_size",
+    help="Number of files to process in parallel",
+    type=int,
+    default=0,
+)
+
 
 def run():
     args = parser.parse_args()
@@ -67,27 +111,32 @@ def run():
     if args.directory:
         directory = args.directory
 
-    if args.subparser == 'step':
-        if args.step == 'discover':
-            dataset = MetaPTCMDataset(directory, load = not args.clean)
-            dataset['discover'] = Discover(dataset)
-            dataset['discover'].run()
+    if args.subparser == "step":
+        if args.step == "discover":
+            dataset = MetaPTCMDataset(directory, load=not args.clean)
+            dataset["discover"] = Discover(dataset)
+            dataset["discover"].run()
             dataset.save_to_file()
 
-        elif args.step == 'mzml':
-            dataset = MetaPTCMDataset(directory, load = not args.clean)
-            dataset['discover'] = Discover(dataset)
-            dataset['discover'].run()
-            dataset['mzml'] = MzML(dataset, processes=args.processes, force=args.force)
-            dataset['mzml'].run()
+        elif args.step == "mzml":
+            dataset = MetaPTCMDataset(directory, load=not args.clean)
+            dataset["discover"] = Discover(dataset)
+            dataset["discover"].run()
+            dataset["mzml"] = MzML(dataset, processes=args.processes, force=args.force)
+            dataset["mzml"].run()
             dataset.save_to_file()
 
-        elif args.step == 'sage':
-            dataset = MetaPTCMDataset(directory, load = not args.clean)
-            dataset['discover'] = Discover(dataset)
-            dataset['discover'].run()
-            dataset['sage'] = Sage(dataset, config=args.config)
-            dataset['sage'].run()
+        elif args.step == "sage":
+            dataset = MetaPTCMDataset(directory, load=not args.clean)
+            dataset["discover"] = Discover(dataset)
+            dataset["discover"].run()
+            dataset["sage"] = Sage(
+                dataset,
+                config=args.config,
+                threads=args.threads,
+                batch_size=args.batch_size,
+            )
+            dataset["sage"].run()
             dataset.save_to_file()
 
         else:

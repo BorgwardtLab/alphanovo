@@ -5,8 +5,7 @@ import pickle
 from alphapeptseq import constants
 
 
-class MetaPTCMDataset():
-
+class MetaPTCMDataset:
     def __init__(self, directory, load=True):
         self.directory = os.path.abspath(directory)
         self.steps = {}
@@ -18,7 +17,7 @@ class MetaPTCMDataset():
             return self.steps[key]
         else:
             raise KeyError(f"Step {key} not found in dataset.")
-        
+
     def __setitem__(self, key, value):
         self.steps[key] = value
 
@@ -26,7 +25,7 @@ class MetaPTCMDataset():
         pickle_file = os.path.join(self.directory, constants.STATE_PICKLE)
         if os.path.exists(pickle_file):
             logging.info(f"Loading state from {pickle_file}")
-            with open(pickle_file, 'rb') as f:
+            with open(pickle_file, "rb") as f:
                 self.steps = pickle.load(f)
         else:
             logging.info(f"No state found in {pickle_file}")
@@ -34,5 +33,5 @@ class MetaPTCMDataset():
     def save_to_file(self):
         pickle_file = os.path.join(self.directory, constants.STATE_PICKLE)
         logging.info(f"Saving state to {pickle_file}")
-        with open(pickle_file, 'wb') as f:
+        with open(pickle_file, "wb") as f:
             pickle.dump(self.steps, f)
