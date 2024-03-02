@@ -4,6 +4,7 @@ from alphapeptseq import constants
 import os
 import pandas as pd
 import logging
+import yaml
 
 
 class Discover(base.Step):
@@ -12,8 +13,10 @@ class Discover(base.Step):
 
         # create empty dataframe with all columns
         self.raw_files = pd.DataFrame(columns=["path", "file", "type"])
+        self.global_config = {}
 
     def run(self):
+        self.global_config_discovery()
         self.raw_file_discovery()
 
     def raw_file_discovery(self, max_depth=3):
@@ -51,3 +54,16 @@ class Discover(base.Step):
             f"✅ Found {n_total_files} files with {n_unique_files} unique MS runs."
         )
         self.raw_files = file_df
+
+    def global_config_discovery(self):
+        config_folder = os.path.join(self.dataset.directory, "../")
+        config_file = os.path.join(config_folder, constants.GLOBAL_CONFIG_NAME)
+
+        if os.path.exists(config_file):
+            logging.info(f"Found global config in {config_folder}")
+            # load yaml file
+            with open(config_file, "r") as file:
+                self.global_config = yaml.safe_load(file)
+
+        else:
+            logging.warning(f"Global config not found in {config_folder}")
