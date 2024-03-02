@@ -11,3 +11,7 @@ RAW_FILE_PARSER_PATH = (
 SAGE_PATH = (
     "c:\\Users\\alphadia2\\Documents\\sage-v0.14.6-x86_64-pc-windows-msvc\\sage.exe"
 )
+
+
+GLOBAL_CONFIG_NAME = "global_config.yaml"
+GLOBAL_CONFIG = {"RAW_FILE_PARSER_PATH": RAW_FILE_PARSER_PATH, "SAGE_PATH": SAGE_PATH}

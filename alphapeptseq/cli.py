@@ -1,7 +1,6 @@
 #!python
 import logging
-
-
+import yaml
 import os
 
 
@@ -13,6 +12,7 @@ from alphapeptseq.dataset.base import MetaPTCMDataset
 from alphapeptseq.step.discover import Discover
 from alphapeptseq.step.mzml import MzML
 from alphapeptseq.step.sage import Sage
+from alphapeptseq import constants
 
 logging.basicConfig(level=logging.INFO)
 parser = argparse.ArgumentParser()
@@ -20,6 +20,13 @@ parser = argparse.ArgumentParser()
 main_subparsers = parser.add_subparsers(dest="subparser")
 parser_pipeline = main_subparsers.add_parser("step", help="Run single step in pipeline")
 parser_pipeline.add_argument("-a", "--alpha", dest="alpha", help="Alpha description")
+
+parser_init = main_subparsers.add_parser(
+    "init-global-config", help="Initialize a new dataset"
+)
+parser_init.add_argument(
+    "-d", "--directory", dest="directory", help="Dataset directory", default=os.getcwd()
+)
 
 step_subparsers = parser_pipeline.add_subparsers(dest="step")
 
@@ -41,7 +48,10 @@ parser_mzml = step_subparsers.add_parser(
     "mzml", help="Perform mzml conversion for a dataset"
 )
 parser_mzml.add_argument(
-    "-d", "--directory", dest="directory", help="Dataset directory"
+    "-d",
+    "--directory",
+    dest="directory",
+    help="Dataset directory",
 )
 
 parser_mzml.add_argument(
@@ -61,12 +71,19 @@ parser_mzml.add_argument(
 )
 
 parser_mzml.add_argument(
-    "-f", "--force", dest="force", help="Force mzml conversion", action="store_true"
+    "-f",
+    "--force",
+    dest="force",
+    help="Force mzml conversion",
+    action="store_true",
 )
 
 parser_sage = step_subparsers.add_parser("sage", help="Run sage for DDA search")
 parser_sage.add_argument(
-    "-d", "--directory", dest="directory", help="Dataset directory"
+    "-d",
+    "--directory",
+    dest="directory",
+    help="Dataset directory",
 )
 
 parser_sage.add_argument(
@@ -77,7 +94,10 @@ parser_sage.add_argument(
 )
 
 parser_sage.add_argument(
-    "-c", "--config", dest="config", help="Sage configuration file"
+    "-c",
+    "--config",
+    dest="config",
+    help="Sage configuration file",
 )
 
 parser_sage.add_argument(
@@ -108,7 +128,7 @@ def run():
 
     # get directory from cli context
     directory = os.getcwd()
-    if args.directory:
+    if directory in args:
         directory = args.directory
 
     if args.subparser == "step":
@@ -141,3 +161,22 @@ def run():
 
         else:
             raise NotImplementedError(f"Step {args.step} not implemented.")
+
+    elif args.subparser == "init-global-config":
+        init_global_config(args.directory)
+
+    # print help if no arguments are given
+    else:
+        parser.print_help()
+        parser.exit()
+
+
+def init_global_config(directory):
+    global_config_path = os.path.join(directory, constants.GLOBAL_CONFIG_NAME)
+    if os.path.exists(global_config_path):
+        logging.warning(f"Global config already exists at {global_config_path}.")
+
+    config = constants.GLOBAL_CONFIG
+
+    with open(global_config_path, "w") as f:
+        yaml.dump(config, f)
