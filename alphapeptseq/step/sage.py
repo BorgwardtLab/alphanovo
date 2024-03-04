@@ -123,7 +123,5 @@ class Sage(base.Step):
 def remove_files_with_no_sage_config(annotation_df):
     # remove files with no sage config
     annotation_df.replace("none", "", inplace=True)
-    annotation_df.replace(" ", "", inplace=True)
-    annotation_df.dropna(subset=["sageconfig"], inplace=True)
 
     return annotation_df[annotation_df["sageconfig"] != ""]
