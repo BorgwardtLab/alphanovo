@@ -106,6 +106,13 @@ class Sage(base.Step):
 
         config["mzml_paths"] = files_to_search
         config["output_directory"] = output_folder
+        fasta_name = config["database"]["fasta"]
+        fasta_path = os.path.join(os.path.basename(config_path), fasta_name)
+
+        if not os.path.exists(fasta_path):
+            raise FileNotFoundError(f"File {fasta_path} not found.")
+        
+        config["database"]["fasta"] = fasta_path
 
         temp_config_path = os.path.join(self.dataset.directory, constants.SAGE_CONFIG)
         with open(temp_config_path, "w") as f:
