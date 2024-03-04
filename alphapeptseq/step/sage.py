@@ -42,14 +42,12 @@ class Sage(base.Step):
         for config_name, group_df in annotation_df.groupby("sageconfig"):
 
             config_name_stripped = config_name.split(".")[0]
-
-            output_name = f"{config_name_stripped}.parquet"
             group_file_names = list(group_df["file"].values)
             raw_file_df = raw_file_df[(raw_file_df["file"].isin(group_file_names))&(raw_file_df["type"].isin(["mzml"]))]
             logging.info(f"Searching group {config_name_stripped} with {len(group_file_names)} files.")
 
             files_to_search = list(raw_file_df["path"].values)
-            self.search_files(files_to_search, output_name, config_name)
+            self.search_files(files_to_search, config_name_stripped, config_name)
 
     def validate(self):
         ready = True

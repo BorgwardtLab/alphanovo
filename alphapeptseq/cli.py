@@ -177,6 +177,8 @@ def run():
             dataset = MetaPTCMDataset(directory, load=not args.clean)
             dataset["discover"] = Discover(dataset)
             dataset["discover"].run()
+            dataset["annotate"] = Annotate(dataset)
+            dataset["annotate"]()
             dataset["sage"] = Sage(
                 dataset,
                 config_path=args.config,
