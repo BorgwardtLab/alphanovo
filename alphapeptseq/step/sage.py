@@ -43,10 +43,9 @@ class Sage(base.Step):
 
             config_name_stripped = config_name.split(".")[0]
             group_file_names = list(group_df["file"].values)
-            raw_file_df = raw_file_df[(raw_file_df["file"].isin(group_file_names))&(raw_file_df["type"].isin(["mzml"]))]
+            files_to_search = list(raw_file_df[(raw_file_df["file"].isin(group_file_names))&(raw_file_df["type"].isin(["mzml"]))]["path"].values)
             logging.info(f"Searching group {config_name_stripped} with {len(group_file_names)} files.")
 
-            files_to_search = list(raw_file_df["path"].values)
             self.search_files(files_to_search, config_name_stripped, config_name)
 
     def validate(self):
