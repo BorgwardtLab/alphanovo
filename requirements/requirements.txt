@@ -1,3 +1,5 @@
 argparse
 pandas
 tqdm
+pyyaml
+colorama

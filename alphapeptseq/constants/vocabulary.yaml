@@ -4,6 +4,9 @@ column:
   c18_diverse:
     description: 'unspecified C18 column'
 
+  pepmap:
+    description: 'PepMap C18 column from Thermo Scientific'
+
 solvent:
   acn:
     description: acetonitrile

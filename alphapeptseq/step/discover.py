@@ -6,6 +6,8 @@ import pandas as pd
 import logging
 import yaml
 
+import socket
+
 
 class Discover(base.Step):
     def __init__(self, dataset):
@@ -18,6 +20,13 @@ class Discover(base.Step):
     def run(self):
         self.global_config_discovery()
         self.raw_file_discovery()
+
+    def validate(self):
+        ready = True
+        if not os.path.exists(self.dataset.directory):
+            logging.error(f"Directory {self.dataset.directory} not found.")
+            ready = False
+        return ready
 
     def raw_file_discovery(self, max_depth=3):
         logging.info(f"Discovering raw files in {self.dataset.directory}")
@@ -62,8 +71,15 @@ class Discover(base.Step):
         if os.path.exists(config_file):
             logging.info(f"Found global config in {config_folder}")
             # load yaml file
+            hostname = socket.gethostname()
+            logging.info(f"Using hostname {hostname}")
             with open(config_file, "r") as file:
-                self.global_config = yaml.safe_load(file)
+                global_config = yaml.safe_load(file)
+                if hostname in global_config:
+                    self.global_config = global_config[hostname]
+                    logging.info(f"✅ Loaded global config for {hostname}")
+                else:
+                    logging.warning(f"❌ Hostname {hostname} not found in global config.")
 
         else:
             logging.warning(f"Global config not found in {config_folder}")

@@ -6,14 +6,18 @@ import os
 
 # external
 import argparse
+from colorama import just_fix_windows_console, Fore, Style
+
 
 # local
 from alphapeptseq.dataset.base import MetaPTCMDataset
 from alphapeptseq.step.discover import Discover
 from alphapeptseq.step.mzml import MzML
 from alphapeptseq.step.sage import Sage
+from alphapeptseq.step.annotate import Annotate
 from alphapeptseq import constants
 
+just_fix_windows_console()
 logging.basicConfig(level=logging.INFO)
 parser = argparse.ArgumentParser()
 
@@ -117,6 +121,29 @@ parser_sage.add_argument(
     default=0,
 )
 
+parser_annotation = step_subparsers.add_parser("annotate", help="Load dataset annotation. Empty table will be created if not present.")
+parser_annotation.add_argument(
+    "-d",
+    "--directory",
+    dest="directory",
+    help="Dataset directory",
+    default=os.getcwd(),
+)
+
+parser_annotation.add_argument(
+    "--clean",
+    dest="clean",
+    help="Force cleaning of previous state",
+    action="store_true",
+)
+
+parser_annotation.add_argument(
+    "-f",
+    "--force",
+    dest="force",
+    help="Delete existing annotation and create empty table",
+    action="store_true",
+)
 
 def run():
     args = parser.parse_args()
@@ -135,15 +162,15 @@ def run():
         if args.step == "discover":
             dataset = MetaPTCMDataset(directory, load=not args.clean)
             dataset["discover"] = Discover(dataset)
-            dataset["discover"].run()
+            dataset["discover"]()
             dataset.save_to_file()
 
         elif args.step == "mzml":
             dataset = MetaPTCMDataset(directory, load=not args.clean)
             dataset["discover"] = Discover(dataset)
-            dataset["discover"].run()
+            dataset["discover"]()
             dataset["mzml"] = MzML(dataset, processes=args.processes, force=args.force)
-            dataset["mzml"].run()
+            dataset["mzml"]()
             dataset.save_to_file()
 
         elif args.step == "sage":
@@ -156,9 +183,16 @@ def run():
                 threads=args.threads,
                 batch_size=args.batch_size,
             )
-            dataset["sage"].run()
+            dataset["sage"]()
             dataset.save_to_file()
 
+        elif args.step == "annotate":
+            dataset = MetaPTCMDataset(directory, load=not args.clean)
+            dataset["discover"] = Discover(dataset)
+            dataset["discover"]()
+            dataset["annotate"] = Annotate(dataset, force=args.force)
+            dataset["annotate"]()
+            dataset.save_to_file()
         else:
             raise NotImplementedError(f"Step {args.step} not implemented.")
 

@@ -1,6 +1,7 @@
 import logging
 import os
 import pickle
+import typing
 
 from alphapeptseq import constants
 
@@ -20,6 +21,12 @@ class MetaPTCMDataset:
 
     def __setitem__(self, key, value):
         self.steps[key] = value
+
+    def __contains__(self, key):
+        return key in self.steps
+    
+    def __repr__(self):
+        return f"MetaPTCMDataset({self.directory})"
 
     def load_from_file(self):
         pickle_file = os.path.join(self.directory, constants.STATE_PICKLE)
