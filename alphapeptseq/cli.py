@@ -10,11 +10,13 @@ from colorama import just_fix_windows_console, Fore, Style
 
 
 # local
-from alphapeptseq.dataset.base import MetaPTCMDataset
+from alphapeptseq.dataset.base import MetaPTCMDataset, MetaPTCMPipeline
+from alphapeptseq.step.registry import dag_registry
 from alphapeptseq.step.discover import Discover
 from alphapeptseq.step.mzml import MzML
 from alphapeptseq.step.sage import Sage
 from alphapeptseq.step.annotate import Annotate
+from alphapeptseq.step.psmdiscover import MaxQuantDiscovery
 from alphapeptseq import constants
 
 just_fix_windows_console()
@@ -34,116 +36,8 @@ parser_init.add_argument(
 
 step_subparsers = parser_pipeline.add_subparsers(dest="step")
 
-parser_discover = step_subparsers.add_parser(
-    "discover", help="Perform discovery for a dataset"
-)
-parser_discover.add_argument(
-    "-d", "--directory", dest="directory", help="Dataset directory"
-)
-
-parser_discover.add_argument(
-    "--clean",
-    dest="clean",
-    help="Force cleaning of previous state",
-    action="store_true",
-)
-
-parser_mzml = step_subparsers.add_parser(
-    "mzml", help="Perform mzml conversion for a dataset"
-)
-parser_mzml.add_argument(
-    "-d",
-    "--directory",
-    dest="directory",
-    help="Dataset directory",
-)
-
-parser_mzml.add_argument(
-    "--clean",
-    dest="clean",
-    help="Force cleaning of previous state",
-    action="store_true",
-)
-
-parser_mzml.add_argument(
-    "-p",
-    "--processes",
-    dest="processes",
-    help="Number of processes to use",
-    type=int,
-    default=4,
-)
-
-parser_mzml.add_argument(
-    "-f",
-    "--force",
-    dest="force",
-    help="Force mzml conversion",
-    action="store_true",
-)
-
-parser_sage = step_subparsers.add_parser("sage", help="Run sage for DDA search")
-parser_sage.add_argument(
-    "-d",
-    "--directory",
-    dest="directory",
-    help="Dataset directory",
-)
-
-parser_sage.add_argument(
-    "--clean",
-    dest="clean",
-    help="Force cleaning of previous state",
-    action="store_true",
-)
-
-parser_sage.add_argument(
-    "-c",
-    "--config",
-    dest="config",
-    help="Sage configuration file",
-)
-
-parser_sage.add_argument(
-    "-t",
-    "--threads",
-    dest="threads",
-    help="Number of threads to use per file",
-    type=int,
-    default=2,
-)
-
-parser_sage.add_argument(
-    "--batch-size",
-    dest="batch_size",
-    help="Number of files to process in parallel",
-    type=int,
-    default=0,
-)
-
-parser_annotation = step_subparsers.add_parser("annotate", help="Load dataset annotation. Empty table will be created if not present.")
-parser_annotation.add_argument(
-    "-d",
-    "--directory",
-    dest="directory",
-    help="Dataset directory",
-    default=os.getcwd(),
-)
-
-parser_annotation.add_argument(
-    "--clean",
-    dest="clean",
-    help="Force cleaning of previous state",
-    action="store_true",
-)
-
-parser_annotation.add_argument(
-    "-f",
-    "--force",
-    dest="force",
-    help="Delete existing annotation and create empty table",
-    action="store_true",
-)
+for name, cls in dag_registry.steps.items():
+    cls.register_parser(step_subparsers)
 
 def run():
     args = parser.parse_args()
@@ -159,6 +53,14 @@ def run():
         directory = args.directory
 
     if args.subparser == "step":
+
+        pipeline = MetaPTCMPipeline(directory, load=not args.clean)
+        pipeline.add_step(dag_registry.get(args.step)(args))
+        pipeline.run()
+        pipeline.save_to_file()
+
+        return
+
         if args.step == "discover":
             dataset = MetaPTCMDataset(directory, load=not args.clean)
             dataset["discover"] = Discover(dataset)
@@ -195,6 +97,12 @@ def run():
             dataset["annotate"] = Annotate(dataset, force=args.force)
             dataset["annotate"]()
             dataset.save_to_file()
+
+        elif args.step == "MaxQuantPSMDiscovery":
+            pipeline = MetaPTCMPipeline(directory, load=not args.clean)
+            pipeline.add_step(MaxQuantPSMDiscovery())
+            pipeline.run()
+            pipeline.save_to_file()
         else:
             raise NotImplementedError(f"Step {args.step} not implemented.")
 

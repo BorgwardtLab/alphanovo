@@ -42,3 +42,35 @@ class MetaPTCMDataset:
         logging.info(f"Saving state to {pickle_file}")
         with open(pickle_file, "wb") as f:
             pickle.dump(self.steps, f)
+
+class MetaPTCMPipeline:
+    def __init__(self, directory, load=True):
+        self.directory = os.path.abspath(directory)
+        self.steps = []
+        if load:
+            self.load_from_file()
+    
+    def __repr__(self):
+        return f"MetaPTCMDataset({self.directory})"
+    
+    def add_step(self, step):
+        self.steps.append(step)
+
+    def run(self):
+        for step in self.steps:
+            step(self)
+
+    def load_from_file(self):
+        pickle_file = os.path.join(self.directory, constants.STATE_PICKLE)
+        if os.path.exists(pickle_file):
+            logging.info(f"Loading state from {pickle_file}")
+            with open(pickle_file, "rb") as f:
+                self.steps = pickle.load(f)
+        else:
+            logging.info(f"No state found in {pickle_file}")
+
+    def save_to_file(self):
+        pickle_file = os.path.join(self.directory, constants.STATE_PICKLE)
+        logging.info(f"Saving state to {pickle_file}")
+        with open(pickle_file, "wb") as f:
+            pickle.dump(self.steps, f)
