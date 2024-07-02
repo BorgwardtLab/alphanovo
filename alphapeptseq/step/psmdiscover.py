@@ -1,7 +1,6 @@
 from alphapeptseq.step import dag
 from alphapeptseq.step.registry import dag_registry
 from alphapeptseq import constants
-from alphapeptseq.constants.directory import OUTPUT_FOLDER
 
 import os
 import pandas as pd
@@ -20,14 +19,14 @@ class BaseDiscovery(dag.DAGStep):
 
     def run(self, pipeline):
         self.psm_index = self.discover(pipeline)
-        logging.info(f"PSM discovery completed with {len(self.psm_index)} PSM files.")
+        logging.info(f"✅ Found {len(self.psm_index)} PSM files.")
 
     def discover(self):
         raise NotImplementedError("Discover method not implemented.")
     
     def validate(self, pipeline):
         root_folder = pipeline.directory
-        output_folder = os.path.join(root_folder, OUTPUT_FOLDER)
+        output_folder = os.path.join(root_folder, constants.OUTPUT)
         search_folder = os.path.join(output_folder, self.name)
 
         valid = True
@@ -51,7 +50,7 @@ class MaxQuantDiscovery(BaseDiscovery):
         self.name = 'maxquant'
 
     def discover(self, pipeline):
-        output_folder = os.path.join(pipeline.directory, OUTPUT_FOLDER)
+        output_folder = os.path.join(pipeline.directory, constants.OUTPUT)
         search_folder = os.path.join(output_folder, self.name)
 
         pattern = "evidence.txt"
@@ -61,7 +60,7 @@ class MaxQuantDiscovery(BaseDiscovery):
             for file in files:
                 if pattern == file:
                     path = os.path.join(root, file)
-                    logging.info(f"Found MaxQuant evidence file at {path}.")
+                    logging.debug(f"Found MaxQuant evidence file at {path}.")
                     psm_df.append({'path': path, 'file': file, 'root': root, 'type': 'maxquant'})
 
         return pd.DataFrame(psm_df)
@@ -74,7 +73,7 @@ class SageDiscovery(BaseDiscovery):
         self.name = 'sage'
 
     def discover(self, pipeline):
-        output_folder = os.path.join(pipeline.directory, OUTPUT_FOLDER)
+        output_folder = os.path.join(pipeline.directory, constants.OUTPUT)
         search_folder = os.path.join(output_folder, self.name)
 
         pattern = "results.sage.parquet"
@@ -84,7 +83,7 @@ class SageDiscovery(BaseDiscovery):
             for file in files:
                 if pattern == file:
                     path = os.path.join(root, file)
-                    logging.info(f"Found SAGE PSM file at {path}.")
+                    logging.debug(f"Found SAGE PSM file at {path}.")
                     psm_df.append({'path': path, 'file': file, 'root': root, 'type': 'sage'})
 
         return pd.DataFrame(psm_df)

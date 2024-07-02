@@ -1,4 +1,6 @@
 from alphapeptseq.step import base
+from alphapeptseq.step import dag
+from alphapeptseq.step.registry import dag_registry
 from alphapeptseq import constants
 
 import os
@@ -7,6 +9,61 @@ import logging
 import yaml
 
 import socket
+
+class RawDiscovery(dag.DAGStep):
+    def __init__(self, args):
+        """Raw file discovery.
+        """
+        super().__init__(args)
+
+        self.raw_index = pd.DataFrame(columns=["path", "file", "type"])
+
+    def validate(self, pipeline):
+        ready = True
+
+        raw_file_folder = os.path.join(pipeline.directory, constants.RAW_DATA)
+        if not os.path.exists(raw_file_folder):
+            logging.error(f"Folder {raw_file_folder} not found.")
+            ready = False
+
+        return ready
+    
+    def run(self, pipeline):
+        logging.info(f"Discovering raw files in {pipeline.directory}")
+
+        raw_file_folder = os.path.join(pipeline.directory, constants.RAW_DATA)
+
+        # Check if the folder exists
+        if not os.path.exists(raw_file_folder):
+            raise FileNotFoundError(f"Folder {raw_file_folder} not found.")
+
+        file_df = []
+
+        # Walk through the folder
+        for root, dirs, files in os.walk(raw_file_folder, topdown=True):
+            for file in files:
+                type = file.split(".")[-1].lower()
+                file_name = os.path.splitext(file)[0]
+                if type in constants.VALID_RAW_EXTENSIONS:
+                    file_df.append(
+                        {
+                            "path": os.path.join(root, file),
+                            "file": file_name,
+                            "type": type,
+                        }
+                    )
+
+        file_df = pd.DataFrame(file_df)
+        n_unique_files = len(file_df["file"].unique())
+        n_total_files = len(file_df)
+        logging.info(
+            f"✅ Found {n_total_files} files with {n_unique_files} unique MS runs."
+        )
+        self.raw_index = file_df
+
+
+
+dag_registry.register(RawDiscovery)
 
 
 class Discover(base.Step):
