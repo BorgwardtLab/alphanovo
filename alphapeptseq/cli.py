@@ -17,6 +17,7 @@ from alphapeptseq.step.mzml import MzML
 from alphapeptseq.step.sage import Sage
 from alphapeptseq.step.annotate import Annotate
 from alphapeptseq.step.psmdiscover import MaxQuantDiscovery
+from alphapeptseq.step.speclib import SageLib
 from alphapeptseq import constants
 
 just_fix_windows_console()

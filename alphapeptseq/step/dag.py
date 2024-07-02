@@ -35,8 +35,8 @@ class DAGStep:
 
         logging.info(f"")
         logging.info(f"⚙️ Running step: {Style.BRIGHT}{Fore.GREEN}{self}{Style.RESET_ALL}")
-        self.validate_dependencies(pipeline)
-        if self.validate(pipeline):
+        
+        if self.validate(pipeline) and self.validate_dependencies(pipeline):
             logging.info(f"   validation {Style.BRIGHT}{Fore.GREEN}successful{Style.RESET_ALL}.")
         else:
             logging.error(f"   validation {Style.BRIGHT}{Fore.RED}failed{Style.RESET_ALL}.")
@@ -56,8 +56,10 @@ class DAGStep:
         all_reuired_steps_found = True
         for required_step in self.required_steps:
             required_step_found = False
-            for existing_step in pipeline.steps:
-                required_step &= existing_step.__class__.__name__ == required_step
+            for step in pipeline.steps:
+                if step.__class__.__name__ == required_step:
+                    required_step_found = True
+                    break
                 
             if required_step_found:
                 logging.info(f"   ✅ {required_step}")
@@ -66,7 +68,9 @@ class DAGStep:
                 all_reuired_steps_found = False
 
         if not all_reuired_steps_found:
-            raise ValueError(f"Step {self} requires {required_step} to be run first.")
+            logging.error(f"   {Style.BRIGHT}{Fore.RED} Not all dependencies met. Exiting.{Style.RESET_ALL}")
+        
+        return all_reuired_steps_found
             
     def validate(self, pipeline: MetaPTCMPipeline):
         raise NotImplementedError("Validate method not implemented")
