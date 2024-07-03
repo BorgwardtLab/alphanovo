@@ -17,6 +17,8 @@ class SageLib(dag.DAGStep):
         self.required_steps = ['SageDiscovery', 'RawDiscovery']
 
     def run(self, pipeline):
+        print(pipeline.get_step('SageDiscovery').psm_index)
+        print(pipeline.get_step('RawDiscovery').raw_index)
         pass
     
     def validate(self, pipeline):

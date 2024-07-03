@@ -53,6 +53,12 @@ class MetaPTCMPipeline:
     def __repr__(self):
         return f"MetaPTCMDataset({self.directory})"
     
+    def get_step(self, step_name):
+        for step in self.steps:
+            if step.__class__.__name__ == step_name:
+                return step
+        raise KeyError(f"Step {step_name} not found in pipeline.")
+    
     def add_step(self, step):
         self.steps.append(step)
 
