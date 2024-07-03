@@ -1,11 +1,12 @@
 import logging
 import os
 
-import alpharaw
 import numpy as np
 import pandas as pd
 import yaml
 
+from alpharaw.thermo import ThermoRawData
+from alpharaw.mzml import MzMLReader
 from alphabase.psm_reader.maxquant_reader import (
     psm_reader_provider as maxquant_psm_reader_provider,
 )
@@ -31,10 +32,10 @@ class SpecLib(dag.DAGStep):
         self.raw_data = None
 
     def get_raw_data_object(self, type: str):
-        if type == "thermo":
-            return alpharaw.ThermoRawData(process_count=self.threads)
+        if type == "raw":
+            return ThermoRawData()
         elif type == "mzml":
-            return alpharaw.MzMLReader()
+            return MzMLReader()
         else:
             raise NotImplementedError(f"File type {type} not implemented.")
 
@@ -65,6 +66,10 @@ class SpecLib(dag.DAGStep):
             path_to_raw = self.raw_index.loc[
                 rawfiles_to_indices[raw_file_name_stripped], "path"
             ]
+            type_of_raw = self.raw_index.loc[
+                rawfiles_to_indices[raw_file_name_stripped], "type"
+            ]
+            self.raw_data = self.get_raw_data_object(type_of_raw)
             self.raw_data.import_raw(path_to_raw)
             _merged_df = pd.merge(
                 df, self.raw_data.spectrum_df, on="spec_idx", how="left"
@@ -95,8 +100,10 @@ class SpecLib(dag.DAGStep):
         self.raw_index = pipeline.get_step("RawDiscovery").raw_index
         self.psm_index = pipeline.get_step("SageDiscovery").psm_index
 
-        for path, file, _root, type in self.psm_index.itertuples():
+        for _i, path, file, _root, type in self.psm_index.itertuples():
             self.speclib.precursor_df = self.get_psm_provider(type).import_file(path)
+            self.speclib.calc_fragment_mz_df()
+            self.speclib.calc_precursor_mz()
             self.speclib_flat.parse_base_library(self.speclib)
             self.merge_psm_w_spectra(self.speclib_flat)
 
