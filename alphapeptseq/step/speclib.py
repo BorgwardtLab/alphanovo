@@ -21,7 +21,7 @@ from alphapeptseq.step.registry import dag_registry
 
 
 class SpecLib(dag.DAGStep):
-    def __init__(self, threads: int = 24, *args):
+    def __init__(self, threads: int = 1, *args):
         """Base class for performing PSM discovery."""
         super().__init__(args)
 
@@ -94,13 +94,13 @@ class SpecLib(dag.DAGStep):
         merged_df["flat_frag_stop_idx"] = ends
 
         speclib_flat.precursor_df = merged_df
-        speclib_flat.fragment_df = fragment_df
+        speclib_flat._fragment_df = fragment_df
 
     def run(self, pipeline):
         self.raw_index = pipeline.get_step("RawDiscovery").raw_index
         self.psm_index = pipeline.get_step("SageDiscovery").psm_index
 
-        for _i, path, file, _root, type in self.psm_index.itertuples():
+        for i, path, file, _root, type in self.psm_index.itertuples():
             self.speclib.precursor_df = self.get_psm_provider(type).import_file(path)
             self.speclib.calc_fragment_mz_df()
             self.speclib.calc_precursor_mz()
@@ -108,11 +108,11 @@ class SpecLib(dag.DAGStep):
             self.merge_psm_w_spectra(self.speclib_flat)
 
             output_folder = os.path.join(
-                self.dataset.directory, constants.OUTPUT, "speclib", file
+                pipeline.directory, constants.OUTPUT, "speclib"
             )
             os.makedirs(output_folder, exist_ok=True)
-            self.speclib_flat.save_hdf(output_folder)
-        pass
+            self.speclib_flat.key_numeric_columns.extend(self.speclib_flat.precursor_df.columns.to_list())
+            self.speclib_flat.save_hdf(os.path.join(output_folder,  f"{file}_{i}.hdf"))
 
     def validate(self, pipeline):
         return True
