@@ -59,6 +59,7 @@ class SpecLib(dag.DAGStep):
         rawfiles_to_indices = self.prepare_raw_file_indexing(self.raw_index)
         raw_grouper = speclib_flat.precursor_df.groupby("raw_name")
         n_groups = raw_grouper.ngroups
+
         for i, (raw_name, df) in enumerate(raw_grouper):
             logging.info(f"   ({i+1}/{n_groups}) Loading {raw_name}")
             raw_file_name_stripped = os.path.splitext(raw_name)[0]
