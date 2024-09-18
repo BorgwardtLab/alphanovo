@@ -50,13 +50,14 @@ class SpectraDataset(Dataset):
         self.speclib_flat = self._load_and_merge(root_dir)
         self.columns = columns or [
             "charge",
-            "precursor_mz_x",
-            "rt_norm",
-            "nce",
-            "ms_level",
+            "precursor_mz",
+            "rt",
+            # "nce",
+            # "ms_level",
             "mods",
             "mod_sites",
             "sequence",
+            "nAA",
         ]
         self._validate_columns()
 
