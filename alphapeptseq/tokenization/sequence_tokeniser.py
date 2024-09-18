@@ -1,12 +1,9 @@
-from typing import Sequence, Tuple
-import torch
-import pandas as pd
 import re
 
-from alphabase.constants.aa import AA_Formula
+import torch
+from alphabase.constants.aa import aa_formula
 
-
-amino_acids = AA_Formula[AA_Formula["smiles"].notna()].index.tolist()
+amino_acids = aa_formula[aa_formula["smiles"].notna()].index.tolist()
 modifications = [
     "Carbamidomethyl",
     "Oxidation",
@@ -28,6 +25,30 @@ tokens.extend(["<pad>", "<unk>", "<cls>", "<sep>", "<eos>", "<mask>"])
 
 
 class Alphabet:
+    """
+    A class for tokenizing and encoding peptide sequences.
+
+    This class provides methods for converting peptide sequences to token
+    indices and vice versa, handling both amino acids and modifications.
+
+    Attributes
+    ----------
+    tokens : list
+        List of all possible tokens (amino acids, modifications, and special tokens).
+    tok_to_idx : dict
+        Mapping of tokens to their corresponding indices.
+    padding_idx : int
+        Index of the padding token.
+    cls_idx : int
+        Index of the classification token.
+    eos_idx : int
+        Index of the end-of-sequence token.
+    mask_idx : int
+        Index of the mask token.
+    unk_idx : int
+        Index of the unknown token.
+    """
+
     def __init__(self, tokens):
         self.tokens = tokens
         self.tok_to_idx = {tok: i for i, tok in enumerate(tokens)}
@@ -38,6 +59,19 @@ class Alphabet:
         self.unk_idx = self.tok_to_idx["<unk>"]
 
     def tokenize(self, sequence):
+        """
+        Tokenize a peptide sequence.
+
+        Parameters
+        ----------
+        sequence : str
+            The peptide sequence to tokenize.
+
+        Returns
+        -------
+        list
+            A list of tokens (amino acids and modifications).
+        """
         pattern = r"([A-Z])(?:\[([^\]]+)\])?"
         return [
             token
@@ -47,11 +81,37 @@ class Alphabet:
         ]
 
     def encode(self, sequence):
+        """
+        Encode a peptide sequence to token indices.
+
+        Parameters
+        ----------
+        sequence : str
+            The peptide sequence to encode.
+
+        Returns
+        -------
+        list
+            A list of token indices.
+        """
         return [
             self.tok_to_idx.get(tok, self.unk_idx) for tok in self.tokenize(sequence)
         ]
 
     def decode(self, indices):
+        """
+        Decode token indices back to a peptide sequence.
+
+        Parameters
+        ----------
+        indices : list
+            A list of token indices.
+
+        Returns
+        -------
+        str
+            The decoded peptide sequence.
+        """
         tokens = [self.tokens[i] for i in indices if i < len(self.tokens)]
         sequence = ""
         i = 0
@@ -69,25 +129,49 @@ class Alphabet:
         return sequence
 
 
-def apply_modifications(sequence: str, mods: str) -> str:
-    mod_list = mods.split(",")
-    for mod in mod_list:
-        ptm, aa = mod.split("@")
-        sequence = sequence.replace(aa, f"{aa}[{ptm}]", 1)
-    return sequence
-
-
 class BatchConverter:
+    """
+    A class for converting batches of peptide sequences to token indices.
+
+    This class provides methods for encoding peptide sequences, including
+    special tokens and handling modifications.
+
+    Parameters
+    ----------
+    alphabet : Alphabet
+        An instance of the Alphabet class for tokenization.
+    truncation_seq_length : int, optional
+        Maximum sequence length. Sequences longer than this will be truncated.
+
+    Attributes
+    ----------
+    alphabet : Alphabet
+        The Alphabet instance used for tokenization.
+    truncation_seq_length : int or None
+        Maximum sequence length for truncation.
+    """
+
     def __init__(self, alphabet, truncation_seq_length: int = None):
         self.alphabet = alphabet
         self.truncation_seq_length = truncation_seq_length
 
-    def __call__(self, raw_batch: Sequence[Tuple[str, str]]):
-        batch_size = len(raw_batch)
-        batch_labels, seq_str_list = zip(*raw_batch)
-        seq_encoded_list = [self.alphabet.encode(seq_str) for seq_str in seq_str_list]
+    def __call__(self, sequences: list[str]):
+        """
+        Convert a batch of sequences to token indices.
 
-        # Add CLS token at the beginning and EOS token at the end of each sequence
+        Parameters
+        ----------
+        sequences : list of str
+            List of peptide sequences to convert.
+
+        Returns
+        -------
+        tuple
+            A tuple containing the original sequences and a tensor of token indices.
+        """
+        batch_size = len(sequences)
+        seq_encoded_list = [self.alphabet.encode(seq_str) for seq_str in sequences]
+
         seq_encoded_list = [
             [self.alphabet.cls_idx] + seq + [self.alphabet.eos_idx]
             for seq in seq_encoded_list
@@ -106,40 +190,53 @@ class BatchConverter:
         for i, seq in enumerate(seq_encoded_list):
             tokens[i, : len(seq)] = torch.tensor(seq, dtype=torch.long)
 
-        return batch_labels, seq_str_list, tokens
+        return sequences, tokens
 
-    def process_dataframe(self, df: pd.DataFrame):
-        processed_data = []
-        for _, row in df.iterrows():
-            modified_seq = apply_modifications(row["sequence"], row["mods"])
-            processed_data.append((row["sequence"], modified_seq))
-        return self(processed_data)
+    @staticmethod
+    def apply_modifications(sequence: str, mods: str, positions: list) -> str:
+        """
+        Apply modifications to a peptide sequence.
 
+        Parameters
+        ----------
+        sequence : str
+            The original peptide sequence.
+        mods : str
+            String of modifications separated by semicolons.
+        positions : list
+            List of positions for the modifications.
 
-# Example usage
-alphabet = Alphabet(tokens)
-batch_converter = BatchConverter(alphabet, truncation_seq_length=100)
+        Returns
+        -------
+        str
+            The modified peptide sequence.
+        """
+        if not mods:
+            return sequence
+        seq_list = list(sequence)
+        for mod, position in zip(mods.split(";"), positions.split(";")):
+            ptm, aa = mod.split("@")
+            seq_list[int(position)] = f"{aa}[{ptm}]"
+        return "".join(seq_list)
 
-# Create a sample DataFrame
-data = {"sequence": ["AVCVLK"], "mod_sites": [2], "mods": ["Carbamidomethyl@C"]}
+    def process_batch(self, batch: dict):
+        """
+        Process a batch of peptide data, applying modifications and converting to token indices.
 
-df = pd.DataFrame(data)
+        Parameters
+        ----------
+        batch : dict
+            Dictionary containing 'sequence', 'mods', and 'mod_sites' keys.
 
-# Process the DataFrame
-result = batch_converter.process_dataframe(df)
-print("Labels:", result[0])
-print("Original Sequences:", result[1])
-print("Encoded Sequences:")
-print(result[2])
-print("Decoded Sequences:")
-for seq in result[2]:
-    print(alphabet.decode(seq.tolist()))
-
-# Print token meanings for the first sequence
-print("\nToken meanings for the first sequence:")
-for token in result[2][0]:
-    if token.item() != alphabet.padding_idx:
-        print(f"{token.item()}: {alphabet.tokens[token.item()]}")
-
-# Print total number of tokens
-print(f"\nTotal number of tokens: {len(alphabet.tokens)}")
+        Returns
+        -------
+        tuple
+            A tuple containing the modified sequences and a tensor of token indices.
+        """
+        modified_seq = [
+            self.apply_modifications(seq, mods, positions)
+            for seq, mods, positions in zip(
+                batch["sequence"], batch["mods"], batch["mod_sites"]
+            )
+        ]
+        return self(modified_seq)

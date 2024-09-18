@@ -1,6 +1,6 @@
-import yaml
 import os
 
+import yaml
 
 VOCABULARY = {}
 # Load the vocabulary
