@@ -5,7 +5,6 @@
 import unittest
 
 # local
-import alphapeptseq.gui
 
 if __name__ == "__main__":
     unittest.main()

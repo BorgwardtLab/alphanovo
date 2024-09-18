@@ -1,0 +1,111 @@
+column:
+  upac:
+    description: 'C18 uPAC from pharma fluidics'
+  c18_diverse:
+    description: 'unspecified C18 column'
+
+  pepmap:
+    description: 'PepMap C18 column from Thermo Scientific'
+
+solvent:
+  acn:
+    description: acetonitrile
+
+  tfa:
+    description: trifluoroacetic acid
+
+  fa:
+    description: formic acid
+
+  dmso:
+    description: dimethyl sulfoxide
+
+instrument:
+  astral:
+    description: 'Thermo Scientific Orbitrap Astral Mass Spectrometer'
+    peptdeep: ThermoTOF
+
+  lumos:
+    description: 'Thermo Scientific Orbitrap Lumos Mass Spectrometer'
+    peptdeep: Lumos
+
+  qe:
+    description: 'Thermo Scientific Orbitrap Q Exactive Mass Spectrometer'
+    peptdeep: QE
+
+  timstof:
+    description: 'Bruker timsTOF Mass Spectrometer'
+    peptdeep: timsTOF
+
+  sciextof:
+    description: 'Sciex TOF Mass Spectrometer'
+    peptdeep: SciexTOF
+
+  fusion:
+    description: 'Thermo Scientific Orbitrap Fusion Mass Spectrometer'
+    peptdeep: Lumos
+
+  eclipse:
+    description: 'Thermo Scientific Orbitrap Eclipse Mass Spectrometer'
+    peptdeep: Lumos
+
+  velos:
+    description: 'Thermo Scientific Orbitrap Velos Mass Spectrometer'
+    peptdeep: Lumos
+
+  elite:
+    description: 'Thermo Scientific Orbitrap Elite Mass Spectrometer'
+    peptdeep: Lumos
+
+  orbitraptribrid:
+    description: 'Thermo Scientific Orbitrap Tribrid Mass Spectrometer'
+    peptdeep: Lumos
+
+  thermotribid:
+    description: 'Thermo Scientific Orbitrap Tribrid Mass Spectrometer'
+    peptdeep: Lumos
+
+  qeplus:
+    description: 'Thermo Scientific Orbitrap Q Exactive Plus Mass Spectrometer'
+    peptdeep: QE
+
+  qehf:
+    description: 'Thermo Scientific Orbitrap Q Exactive HF Mass Spectrometer'
+    peptdeep: QE
+
+  qehfx:
+    description: 'Thermo Scientific Orbitrap Q Exactive HF-X Mass Spectrometer'
+    peptdeep: QE
+
+  exploris:
+    description: 'Thermo Scientific Orbitrap Exploris Mass Spectrometer'
+    peptdeep: QE
+
+  exploris480:
+    description: 'Thermo Scientific Orbitrap Exploris 480 Mass Spectrometer'
+    peptdeep: QE
+
+activation_method:
+  hcd:
+    description: 'Higher-energy collisional dissociation'
+
+  etd:
+    description: 'Electron transfer dissociation'
+
+  cid:
+    description: 'Collision-induced dissociation'
+
+  ptr:
+    description: 'Proton transfer reaction'
+
+  uvpd:
+    description: 'Ultraviolet photodissociation'
+
+  ecd:
+    description: 'Electron capture dissociation'
+
+  ethcd:
+    description: 'Electron transfer/higher-energy collision dissociation'
+
+  cad:
+    description: 'Collisionally activated dissociation'
