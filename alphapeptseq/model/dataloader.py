@@ -1,0 +1,174 @@
+"""Data loaders for the de novo sequencing task."""
+
+import functools
+import os
+from typing import Optional
+
+import lightning.pytorch as pl
+import numpy as np
+import torch
+
+from alphapeptseq.dataset.dataset import SpectraDataset
+from alphapeptseq.dataset.utils import custom_collate
+
+
+class DeNovoDataModule(pl.LightningDataModule):
+    """
+    Data loader to prepare MS/MS spectra for a Spec2Pep predictor.
+
+    Parameters
+    ----------
+    train_paths : Optional[str]
+        Path to the directory containing spectral library files corresponding to the training data.
+    valid_paths : Optional[str]
+        Path to the directory containing spectral library files corresponding to the validation data.
+    test_paths : Optional[str]
+        Path to the directory containing spectral library files corresponding to the testing data.
+    train_batch_size : int
+        The batch size to use for training.
+    eval_batch_size : int
+        The batch size to use for inference.
+    n_peaks : Optional[int]
+        The number of top-n most intense peaks to keep in each spectrum. `None`
+        retains all peaks.
+    min_mz : float
+        The minimum m/z to include. The default is 140 m/z, in order to exclude
+        TMT and iTRAQ reporter ions.
+    max_mz : float
+        The maximum m/z to include.
+    min_intensity : float
+        Remove peaks whose intensity is below `min_intensity` percentage of the
+        base peak intensity.
+    remove_precursor_tol : float
+        Remove peaks within the given mass tolerance in Dalton around the
+        precursor mass.
+    n_workers : int, optional
+        The number of workers to use for data loading. By default, the number of
+        available CPU cores on the current machine is used.
+    random_state : Optional[int]
+        The NumPy random state. ``None`` leaves mass spectra in the order they
+        were parsed.
+    """
+
+    def __init__(
+        self,
+        train_paths: Optional[str] = None,
+        valid_paths: Optional[str] = None,
+        test_paths: Optional[str] = None,
+        train_batch_size: int = 128,
+        eval_batch_size: int = 1028,
+        n_peaks: Optional[int] = 150,
+        min_mz: float = 50.0,
+        max_mz: float = 2500.0,
+        min_intensity: float = 0.01,
+        remove_precursor_tol: float = 2.0,
+        n_workers: Optional[int] = None,
+        random_state: Optional[int] = None,
+    ):
+        super().__init__()
+        self.train_paths = train_paths
+        self.valid_paths = valid_paths
+        self.test_paths = test_paths
+        self.train_batch_size = train_batch_size
+        self.eval_batch_size = eval_batch_size
+        self.n_peaks = n_peaks
+        self.min_mz = min_mz
+        self.max_mz = max_mz
+        self.min_intensity = min_intensity
+        self.remove_precursor_tol = remove_precursor_tol
+        self.n_workers = n_workers if n_workers is not None else os.cpu_count()
+        self.rng = np.random.default_rng(random_state)
+        self.train_dataset = None
+        self.valid_dataset = None
+        self.test_dataset = None
+
+    def setup(self, stage: str = None, annotated: bool = True) -> None:
+        """
+        Set up the PyTorch Datasets.
+
+        Parameters
+        ----------
+        stage : str {"fit", "validate", "test"}
+            The stage indicating which Datasets to prepare. All are prepared by
+            default.
+        annotated: bool
+            True if peptide sequence annotations are available for the test
+            data.
+        """
+        if stage in (None, "fit", "validate"):
+            make_dataset = functools.partial(
+                SpectraDataset,
+                n_peaks=self.n_peaks,
+                min_mz=self.min_mz,
+                max_mz=self.max_mz,
+                min_intensity=self.min_intensity,
+                remove_precursor_tol=self.remove_precursor_tol,
+            )
+            if self.train_paths is not None:
+                self.train_dataset = make_dataset(
+                    self.train_paths,
+                    random_state=self.rng,
+                )
+            if self.valid_paths is not None:
+                self.valid_dataset = make_dataset(self.valid_paths)
+        if stage in (None, "test"):
+            make_dataset = functools.partial(
+                SpectraDataset,
+                n_peaks=self.n_peaks,
+                min_mz=self.min_mz,
+                max_mz=self.max_mz,
+                min_intensity=self.min_intensity,
+                remove_precursor_tol=self.remove_precursor_tol,
+            )
+            if self.test_paths is not None:
+                self.test_dataset = make_dataset(self.test_paths)
+
+    def _make_loader(
+        self,
+        dataset: torch.utils.data.Dataset,
+        batch_size: int,
+        shuffle: bool = False,
+    ) -> torch.utils.data.DataLoader:
+        """
+        Create a PyTorch DataLoader.
+
+        Parameters
+        ----------
+        dataset : torch.utils.data.Dataset
+            A PyTorch Dataset.
+        batch_size : int
+            The batch size to use.
+        shuffle : bool
+            Option to shuffle the batches.
+
+        Returns
+        -------
+        torch.utils.data.DataLoader
+            A PyTorch DataLoader.
+        """
+        return torch.utils.data.DataLoader(
+            dataset,
+            batch_size=batch_size,
+            collate_fn=custom_collate,
+            pin_memory=True,
+            num_workers=self.n_workers,
+            shuffle=shuffle,
+        )
+
+    def train_dataloader(self) -> torch.utils.data.DataLoader:
+        """Get the training DataLoader."""
+        return self._make_loader(
+            self.train_dataset, self.train_batch_size, shuffle=True
+        )
+
+    def val_dataloader(self) -> torch.utils.data.DataLoader:
+        """Get the validation DataLoader."""
+        return self._make_loader(self.valid_dataset, self.eval_batch_size)
+
+    def test_dataloader(self) -> torch.utils.data.DataLoader:
+        """Get the test DataLoader."""
+        return self._make_loader(self.test_dataset, self.eval_batch_size)
+
+    def predict_dataloader(self) -> torch.utils.data.DataLoader:
+        """Get the predict DataLoader."""
+        return self._make_loader(self.test_dataset, self.eval_batch_size)

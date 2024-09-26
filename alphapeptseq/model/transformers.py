@@ -1,0 +1,279 @@
+import torch
+from depthcharge.components.encoders import FloatEncoder, PeakEncoder, PositionalEncoder
+from torch import nn
+
+from alphapeptseq.tokenization.sequence_tokeniser import (
+    Alphabet,
+    BatchConverter,
+    tokens,
+)
+
+
+def generate_tgt_mask(sz):
+    """Generate a square mask for the sequence.
+
+    Parameters
+    ----------
+    sz : int
+        The length of the target sequence.
+    """
+    return ~torch.triu(torch.ones(sz, sz, dtype=torch.bool)).transpose(0, 1)
+
+
+def listify(obj):
+    """Turn an object into a list, but don't split strings."""
+    try:
+        assert not isinstance(obj, str)
+        iter(obj)
+    except (AssertionError, TypeError):
+        obj = [obj]
+
+    return list(obj)
+
+
+class SpectrumEncoder(torch.nn.Module):
+    """A Transformer encoder for input mass spectra.
+
+    Parameters
+    ----------
+    dim_model : int, optional
+        The latent dimensionality to represent peaks in the mass spectrum.
+    n_head : int, optional
+        The number of attention heads in each layer. ``dim_model`` must be
+        divisible by ``n_head``.
+    dim_feedforward : int, optional
+        The dimensionality of the fully connected layers in the Transformer
+        layers of the model.
+    n_layers : int, optional
+        The number of Transformer layers.
+    dropout : float, optional
+        The dropout probability for all layers.
+    peak_encoder : bool, optional
+        Use positional encodings m/z values of each peak.
+    dim_intensity: int or None, optional
+        The number of features to use for encoding peak intensity.
+        The remaining (``dim_model - dim_intensity``) are reserved for
+        encoding the m/z value.
+    """
+
+    def __init__(
+        self,
+        dim_model=128,
+        n_head=8,
+        dim_feedforward=1024,
+        n_layers=1,
+        dropout=0,
+        peak_encoder=True,
+        dim_intensity=None,
+    ):
+        """Initialize a SpectrumEncoder"""
+        super().__init__()
+
+        self.latent_spectrum = torch.nn.Parameter(torch.randn(1, 1, dim_model))
+
+        if peak_encoder:
+            self.peak_encoder = PeakEncoder(
+                dim_model,
+                dim_intensity=dim_intensity,
+            )
+        else:
+            self.peak_encoder = torch.nn.Linear(2, dim_model)
+
+        # The Transformer layers:
+        layer = torch.nn.TransformerEncoderLayer(
+            d_model=dim_model,
+            nhead=n_head,
+            dim_feedforward=dim_feedforward,
+            batch_first=True,
+            dropout=dropout,
+        )
+
+        self.transformer_encoder = torch.nn.TransformerEncoder(
+            layer,
+            num_layers=n_layers,
+        )
+
+    def forward(self, spectra):
+        """The forward pass.
+
+        Parameters
+        ----------
+        spectra : torch.Tensor of shape (n_spectra, n_peaks, 2)
+            The spectra to embed. Axis 0 represents a mass spectrum, axis 1
+            contains the peaks in the mass spectrum, and axis 2 is essentially
+            a 2-tuple specifying the m/z-intensity pair for each peak. These
+            should be zero-padded, such that all of the spectra in the batch
+            are the same length.
+
+        Returns
+        -------
+        latent : torch.Tensor of shape (n_spectra, n_peaks + 1, dim_model)
+            The latent representations for the spectrum and each of its
+            peaks.
+        mem_mask : torch.Tensor
+            The memory mask specifying which elements were padding in X.
+        """
+        zeros = ~spectra.sum(dim=2).bool()
+        mask = [
+            torch.tensor([[False]] * spectra.shape[0]).type_as(zeros),
+            zeros,
+        ]
+        mask = torch.cat(mask, dim=1)
+        peaks = self.peak_encoder(spectra)
+
+        # Add the spectrum representation to each input:
+        latent_spectra = self.latent_spectrum.expand(peaks.shape[0], -1, -1)
+
+        peaks = torch.cat([latent_spectra, peaks], dim=1)
+        return self.transformer_encoder(peaks, src_key_padding_mask=mask), mask
+
+    @property
+    def device(self):
+        """The current device for the model"""
+        return next(self.parameters()).device
+
+
+class PeptideDecoder(nn.Module):
+    """A transformer decoder for peptide sequences.
+
+    Parameters
+    ----------
+    dim_model : int
+        The latent dimensionality to represent the amino acids in a peptide sequence.
+    n_head : int
+        The number of attention heads in each layer. `dim_model` must be divisible by `n_head`.
+    dim_feedforward : int
+        The dimensionality of the fully connected layers in the Transformer layers of the model.
+    n_layers : int
+        The number of Transformer layers.
+    dropout : float
+        The dropout probability for all layers.
+    pos_encoder : bool
+        Use positional encodings for the amino acid sequence.
+    reverse : bool
+        Sequence peptides from c-terminus to n-terminus.
+    max_charge : int
+        The maximum charge to embed.
+    """
+
+    def __init__(
+        self,
+        dim_model=128,
+        n_head=8,
+        dim_feedforward=1024,
+        n_layers=1,
+        dropout=0,
+        pos_encoder=True,
+        reverse=True,
+        max_charge=5,
+        **kwargs,
+    ):
+        super().__init__()
+        self.reverse = reverse
+        self.alphabet = Alphabet(tokens)
+        self.batch_converter = BatchConverter(self.alphabet, truncation_seq_length=100)
+
+        if pos_encoder:
+            self.pos_encoder = PositionalEncoder(dim_model)
+        else:
+            self.pos_encoder = nn.Identity()
+
+        self.charge_encoder = nn.Embedding(max_charge, dim_model)
+        self.aa_encoder = nn.Embedding(
+            len(self.alphabet.tokens),
+            dim_model,
+            padding_idx=self.alphabet.padding_idx,
+        )
+
+        # Additional model components
+        self.mass_encoder = FloatEncoder(dim_model)
+        layer = nn.TransformerDecoderLayer(
+            d_model=dim_model,
+            nhead=n_head,
+            dim_feedforward=dim_feedforward,
+            batch_first=True,
+            dropout=dropout,
+        )
+
+        self.transformer_decoder = nn.TransformerDecoder(
+            layer,
+            num_layers=n_layers,
+        )
+
+        self.final = nn.Linear(dim_model, len(self.alphabet.tokens))
+
+    def forward(self, sequences, precursors, memory, memory_key_padding_mask):
+        """Predict the next amino acid for a collection of sequences.
+
+        Parameters
+        ----------
+        sequences : list of str or torch.Tensor
+            The partial peptide sequences for which to predict the next amino acid.
+            Can be either string sequences or token indices.
+        precursors : torch.Tensor of size (batch_size, 2)
+            The measured precursor mass (axis 0) and charge (axis 1) of each tandem mass spectrum
+        memory : torch.Tensor of shape (batch_size, n_peaks, dim_model)
+            The representations from a `TransformerEncoder`, such as a `SpectrumEncoder`.
+        memory_key_padding_mask : torch.Tensor of shape (batch_size, n_peaks)
+            The mask that indicates which elements of `memory` are padding.
+
+        Returns
+        -------
+        scores : torch.Tensor of size (batch_size, len_sequence, n_amino_acids)
+            The raw output for the final linear layer. These can be Softmax
+            transformed to yield the probability of each amino acid for the prediction.
+        tokens : torch.Tensor of size (batch_size, len_sequence)
+            The input padded tokens.
+        """
+        # Prepare sequences
+        if isinstance(sequences[0], str):
+            _, tokens = self.batch_converter(sequences)
+        else:
+            tokens = sequences
+
+        if self.reverse:
+            tokens = tokens.flip(dims=[1])
+
+        # Prepare mass and charge
+        masses = self.mass_encoder(precursors[:, None, 0])
+        charges = self.charge_encoder(precursors[:, 1].int() - 1)
+        precursors = masses + charges[:, None, :]
+
+        # Feed through model:
+        if sequences is None:
+            tgt = precursors
+        else:
+            tgt = torch.cat([precursors, self.aa_encoder(tokens)], dim=1)
+
+        tgt_key_padding_mask = tgt.sum(axis=2) == 0
+        tgt = self.pos_encoder(tgt)
+        tgt_mask = generate_tgt_mask(tgt.shape[1]).to(self.device)
+        preds = self.transformer_decoder(
+            tgt=tgt,
+            memory=memory,
+            tgt_mask=tgt_mask,
+            tgt_key_padding_mask=tgt_key_padding_mask,
+            memory_key_padding_mask=memory_key_padding_mask.to(self.device),
+        )
+        return self.final(preds), tokens
+
+    @property
+    def device(self):
+        """The current device for the model"""
+        return next(self.parameters()).device
+
+    def tokenize(self, sequence):
+        """Transform a peptide sequence into tokens"""
+        return self.alphabet.encode(sequence)
+
+    def detokenize(self, tokens):
+        """Transform tokens back into a peptide sequence."""
+        sequence = self.alphabet.decode(tokens.tolist())
+        if self.reverse:
+            sequence = sequence[::-1]
+        return sequence
+
+    @property
+    def vocab_size(self):
+        """Return the number of tokens in the alphabet"""
+        return len(self.alphabet.tokens)
