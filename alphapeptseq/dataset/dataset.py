@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import spectrum_utils.spectrum as sus
 import torch
 from alphabase.spectral_library.flat import SpecLibFlat
 from torch.utils.data import Dataset
@@ -45,6 +46,12 @@ class SpectraDataset(Dataset):
         root_dir: str,
         columns: list[str] | None = None,
         transform: Callable | None = None,
+        n_peaks: int = 150,
+        min_mz: float = 140.0,
+        max_mz: float = 2500.0,
+        min_intensity: float = 0.01,
+        remove_precursor_tol: float = 2.0,
+        random_state: int | None = None,
     ):
         self.root_dir = root_dir
         self.speclib_flat = self._load_and_merge(root_dir)
@@ -60,6 +67,11 @@ class SpectraDataset(Dataset):
             "nAA",
         ]
         self._validate_columns()
+        self.n_peaks = n_peaks
+        self.min_mz = min_mz
+        self.max_mz = max_mz
+        self.min_intensity = min_intensity
+        self.remove_precursor_tol = remove_precursor_tol
 
     def _validate_columns(self):
         """
@@ -183,33 +195,6 @@ class SpectraDataset(Dataset):
 
         return self.get_batch(idx)
 
-    def _get_single_item(self, idx: int) -> dict[str, np.ndarray]:
-        """
-        Get a single item from the dataset.
-
-        Parameters
-        ----------
-        idx : int
-            Index of the item to retrieve.
-
-        Returns
-        -------
-        dict[str, np.ndarray]
-            Dictionary containing the data for the requested item.
-        """
-        precursor = self.speclib_flat.precursor_df.iloc[idx]
-
-        start = precursor["flat_frag_start_idx"]
-        stop = precursor["flat_frag_stop_idx"]
-
-        mzs, intensities = self._get_spectrum_data(start, stop)
-
-        result = {col: precursor[col] for col in self.columns}
-        result["mzs"] = mzs
-        result["intensities"] = intensities
-
-        return result
-
     def _get_spectrum_data(
         self, start: int, stop: int
     ) -> tuple[np.ndarray, np.ndarray]:
@@ -231,6 +216,84 @@ class SpectraDataset(Dataset):
         spectrum = self.speclib_flat.fragment_df.iloc[start:stop]
         return spectrum["mz"].values, spectrum["intensity"].values
 
+    def _preprocess_spectrum(
+        self,
+        mzs: np.ndarray,
+        intensities: np.ndarray,
+        precursor_mz: float,
+        precursor_charge: int,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Preprocess the spectrum by removing noise peaks and scaling the peak intensities.
+
+        Parameters
+        ----------
+        mzs : np.ndarray
+            Array of m/z values.
+        intensities : np.ndarray
+            Array of intensity values.
+        precursor_mz : float
+            The precursor m/z value.
+        precursor_charge : int
+            The precursor charge state.
+
+        Returns
+        -------
+        np.ndarray
+            An array containing the preprocessed m/z and intensity values.
+        """
+        spectrum = sus.MsmsSpectrum(
+            "",
+            precursor_mz,
+            precursor_charge,
+            mzs,
+            intensities,
+        )
+        spectrum.set_mz_range(self.min_mz, self.max_mz)
+        if len(spectrum.mz) == 0:
+            raise ValueError
+        spectrum.remove_precursor_peak(self.remove_precursor_tol, "Da")
+        if len(spectrum.mz) == 0:
+            raise ValueError
+        spectrum.filter_intensity(self.min_intensity, self.n_peaks)
+        if len(spectrum.mz) == 0:
+            raise ValueError
+        spectrum.scale_intensity("root", 1)
+        intensities = spectrum.intensity / np.linalg.norm(spectrum.intensity)
+        return spectrum.mz, intensities
+
+    def _get_single_item(self, idx: int) -> dict[str, np.ndarray]:
+        """
+        Get a single item from the dataset.
+
+        Parameters
+        ----------
+        idx : int
+            Index of the item to retrieve.
+
+        Returns
+        -------
+        dict[str, np.ndarray]
+            Dictionary containing the data for the requested item.
+        """
+        precursor = self.speclib_flat.precursor_df.iloc[idx]
+
+        start = precursor["flat_frag_start_idx"]
+        stop = precursor["flat_frag_stop_idx"]
+        precursor_mz = precursor["precursor_mz"]
+        precursor_charge = precursor["charge"]
+
+        mzs, intensities = self._get_spectrum_data(start, stop)
+        mzs, intensities = self._preprocess_spectrum(
+            mzs, intensities, precursor_mz, precursor_charge
+        )
+
+        result = {col: precursor[col] for col in self.columns}
+        result["mzs"] = mzs
+        result["intensities"] = intensities
+
+        return result
+
     def get_batch(self, indices: list[int]) -> dict[str, np.ndarray]:
         """
         Efficiently process a batch of indices.
@@ -249,14 +312,22 @@ class SpectraDataset(Dataset):
 
         starts = precursors["flat_frag_start_idx"].values
         stops = precursors["flat_frag_stop_idx"].values
+        precursor_mzs = precursors["precursor_mz"].values
+        precursor_charges = precursors["charge"].values
 
         mzs = []
         intensities = []
 
-        for i, (start, stop) in enumerate(zip(starts, stops)):
-            spectrum = self.speclib_flat.fragment_df.iloc[start:stop]
-            mzs.append(spectrum["mz"].values)
-            intensities.append(spectrum["intensity"].values)
+        for start, stop, precursor_mz, precursor_charge in zip(
+            starts, stops, precursor_mzs, precursor_charges
+        ):
+            mz, intensity = self._get_spectrum_data(start, stop)
+            mz, intensity = self._preprocess_spectrum(
+                mzs, intensities, precursor_mz, precursor_charge
+            )
+
+            mzs.append(mz)
+            intensities.append(intensity)
 
         result = {col: precursors[col].values for col in self.columns}
         result["mzs"] = mzs

@@ -32,10 +32,9 @@ def get_requirements():
             extra_requirements[extra_stable] = []
             extra_requirements[extra] = []
             for line in requirements_file:
+                line = line.strip()
                 extra_requirements[extra_stable].append(line)
-                requirement, *comparison = re.split("[><=~!]", line)
-                requirement == requirement.strip()
-                extra_requirements[extra].append(requirement)
+                extra_requirements[extra].append(line)
     requirements = extra_requirements.pop("")
     return requirements, extra_requirements
 

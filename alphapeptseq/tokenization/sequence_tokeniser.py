@@ -193,7 +193,7 @@ class BatchConverter:
         return sequences, tokens
 
     @staticmethod
-    def apply_modifications(sequence: str, mods: str, positions: list) -> str:
+    def apply_modifications(sequence: str, mods: str, positions: str) -> str:
         """
         Apply modifications to a peptide sequence.
 
@@ -202,9 +202,9 @@ class BatchConverter:
         sequence : str
             The original peptide sequence.
         mods : str
-            String of modifications separated by semicolons.
-        positions : list
-            List of positions for the modifications.
+            String of modifications separated by semicolons, separated by ; in case of multiple modifications.
+        positions : str
+            String of positions for the modifications, separated by ; in case of multiple modifications.
 
         Returns
         -------
@@ -213,7 +213,7 @@ class BatchConverter:
         """
         if not mods:
             return sequence
-        seq_list = list(sequence)
+        seq_list = list(sequence) + [""]
         for mod, position in zip(mods.split(";"), positions.split(";")):
             ptm, aa = mod.split("@")
             seq_list[int(position)] = f"{aa}[{ptm}]"
