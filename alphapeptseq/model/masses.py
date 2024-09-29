@@ -3,6 +3,7 @@
 import re
 
 
+# TODO: get rid of it and make it dynamic / substitute with alphabase
 class PeptideMass:
     """A simple class for calculating peptide masses
 
