@@ -97,6 +97,7 @@ num_sanity_val_steps: 0
 # This is expensive, so we recommend against it.
 calculate_precision: False
 
+# TODO: use the alphabase one / make it dynamic based on the modifications
 # AMINO ACID AND MODIFICATION VOCABULARY
 residues:
   "G": 57.021464
