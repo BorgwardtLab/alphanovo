@@ -11,6 +11,7 @@ import lightning.pytorch as pl
 import numpy as np
 import torch
 from torch.utils.tensorboard import SummaryWriter
+from pytorch_lightning.utilities import rank_zero_only
 
 from alphapeptseq import config
 from alphapeptseq.model import evaluate
@@ -912,48 +913,48 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             #     ),
             # )
 
+    @rank_zero_only
     def _log_history(self) -> None:
         """
-        Write log to console, if requested.
+        Write log to console, displaying only calculated metrics.
         """
-        # Log only if all output for the current epoch is recorded.
-        if len(self._history) == 0:
+        if not self._history:
             return
-        if len(self._history) == 1:
-            header = "Step\tTrain loss\tValid loss\t"
-            if self.calculate_precision:
-                header += "Peptide precision\tAA precision"
 
-            logger.info(header)
         metrics = self._history[-1]
-        if metrics["step"] % self.n_log == 0:
-            msg = "%i\t%.6f\t%.6f"
-            vals = [
-                metrics["step"],
-                metrics.get("train", np.nan),
-                metrics.get("valid", np.nan),
-            ]
+        step = metrics["step"]
 
-            if self.calculate_precision:
-                msg += "\t%.6f\t%.6f"
-                vals += [
-                    metrics.get("valid_pep_precision", np.nan),
-                    metrics.get("valid_aa_precision", np.nan),
-                ]
+        if step % self.n_log != 0:
+            return
 
-            logger.info(msg, *vals)
-            if self.tb_summarywriter is not None:
-                for descr, key in [
-                    ("loss/train_crossentropy_loss", "train"),
-                    ("loss/val_crossentropy_loss", "valid"),
-                    ("eval/val_pep_precision", "valid_pep_precision"),
-                    ("eval/val_aa_precision", "valid_aa_precision"),
-                ]:
-                    metric_value = metrics.get(key, np.nan)
-                    if not np.isnan(metric_value):
-                        self.tb_summarywriter.add_scalar(
-                            descr, metric_value, metrics["step"]
-                        )
+        all_metrics = [
+            ("Train loss", "train"),
+            ("Valid loss", "valid"),
+            ("Peptide precision", "valid_pep_precision"),
+            ("AA precision", "valid_aa_precision")
+        ]
+
+        available_metrics = [(name, key) for name, key in all_metrics if key in metrics]
+
+        header = "\nStep\t" + "\t".join(name for name, _ in available_metrics)
+        print(header)
+
+        msg_parts = [f"{step}"]
+        for _, key in available_metrics:
+            msg_parts.append(f"{metrics[key]:.6f}")
+
+        print("\t".join(msg_parts))
+
+        if self.tb_summarywriter is not None:
+            tb_metrics = {
+                "loss/train_crossentropy_loss": "train",
+                "loss/val_crossentropy_loss": "valid",
+                "eval/val_pep_precision": "valid_pep_precision",
+                "eval/val_aa_accuracy": "valid_aa_precision"
+            }
+            for descr, key in tb_metrics.items():
+                if key in metrics:
+                    self.tb_summarywriter.add_scalar(descr, metrics[key], step)
 
     def configure_optimizers(
         self,
