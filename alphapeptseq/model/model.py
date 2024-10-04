@@ -2,7 +2,6 @@
 
 import collections
 import heapq
-import logging
 import warnings
 from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
@@ -20,8 +19,6 @@ from alphapeptseq.model.mixins import ModelMixin
 from alphapeptseq.model.transformers import PeptideDecoder, SpectrumEncoder
 
 # from ..data import ms_io
-
-logger = logging.getLogger("casanovo")
 
 
 class Spec2Pep(pl.LightningModule, ModelMixin):
@@ -931,12 +928,12 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             ("Train loss", "train"),
             ("Valid loss", "valid"),
             ("Peptide precision", "valid_pep_precision"),
-            ("AA precision", "valid_aa_precision")
+            ("AA precision", "valid_aa_precision"),
         ]
 
         available_metrics = [(name, key) for name, key in all_metrics if key in metrics]
 
-        header = "\nStep\t" + "\t".join(name for name, _ in available_metrics)
+        header = "Step\t" + "\t".join(name for name, _ in available_metrics)
         print(header)
 
         msg_parts = [f"{step}"]
@@ -950,7 +947,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
                 "loss/train_crossentropy_loss": "train",
                 "loss/val_crossentropy_loss": "valid",
                 "eval/val_pep_precision": "valid_pep_precision",
-                "eval/val_aa_accuracy": "valid_aa_precision"
+                "eval/val_aa_accuracy": "valid_aa_precision",
             }
             for descr, key in tb_metrics.items():
                 if key in metrics:

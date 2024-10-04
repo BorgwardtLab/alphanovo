@@ -13,12 +13,13 @@ import lightning.pytorch as pl
 import torch
 from lightning.pytorch.callbacks import ModelCheckpoint
 from lightning.pytorch.strategies import DDPStrategy
+from lightning.pytorch.loggers import CSVLogger, TensorBoardLogger
+from lightning.pytorch.callbacks import LearningRateMonitor, RichProgressBar
+
 
 from alphapeptseq.config import Config
 from alphapeptseq.model.dataloader import DeNovoDataModule
 from alphapeptseq.model.model import Spec2Pep
-
-logger = logging.getLogger("casanovo")
 
 
 class ModelRunner:
@@ -49,18 +50,30 @@ class ModelRunner:
         self.loaders = None
         self.writer = None
 
-        # Configure checkpoints.
+        # Configure loggers
+        self.logger = logging.getLogger(__name__)
+
+        self.loggers = [
+            CSVLogger(save_dir=self.config.model_save_folder_path, name="csv_logs"),
+            TensorBoardLogger(
+                save_dir=self.config.model_save_folder_path, name="tb_logs"
+            ),
+        ]
+
+        # Configure callbacks
+        self.callbacks = [
+            LearningRateMonitor(logging_interval="epoch"),
+            RichProgressBar(),
+        ]
+
         if config.save_top_k is not None:
-            self.callbacks = [
-                ModelCheckpoint(
-                    dirpath=config.model_save_folder_path,
-                    monitor="valid_CELoss",
-                    mode="min",
-                    save_top_k=config.save_top_k,
-                )
-            ]
-        else:
-            self.callbacks = None
+            checkpoint_callback = ModelCheckpoint(
+                dirpath=config.model_save_folder_path,
+                monitor="valid_CELoss",
+                mode="min",
+                save_top_k=config.save_top_k,
+            )
+            self.callbacks.append(checkpoint_callback)
 
     def __enter__(self):
         """Enter the context manager"""
@@ -166,7 +179,8 @@ class ModelRunner:
         trainer_cfg = dict(
             accelerator=self.config.accelerator,
             devices=1,
-            enable_checkpointing=False,
+            logger=self.loggers,
+            callbacks=self.callbacks,
         )
 
         if train:
@@ -250,12 +264,12 @@ class ModelRunner:
                 return
             # Else we're not training, so a model file must be provided.
             else:
-                logger.error("A model file must be provided")
+                self.loggers.error("A model file must be provided")
                 raise ValueError("A model file must be provided")
         # Else a model file is provided (to continue training or for inference).
 
         if not Path(self.model_filename).exists():
-            logger.error(
+            self.loggers.error(
                 "Could not find the model weights at file %s",
                 self.model_filename,
             )
