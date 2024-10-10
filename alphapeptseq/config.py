@@ -142,10 +142,7 @@ class Config:
         """
         try:
             param_val = self._user_config.get(param, self._params[param])
-            if param == "residues":
-                residues = {str(aa): float(mass) for aa, mass in param_val.items()}
-                self._params["residues"] = residues
-            elif param_val is not None:
+            if param_val is not None:
                 self._params[param] = param_type(param_val)
         except (TypeError, ValueError) as err:
             logger.error("Incorrect type for configuration value %s: %s", param, err)

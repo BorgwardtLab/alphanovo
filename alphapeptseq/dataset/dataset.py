@@ -323,7 +323,7 @@ class SpectraDataset(Dataset):
         ):
             mz, intensity = self._get_spectrum_data(start, stop)
             mz, intensity = self._preprocess_spectrum(
-                mzs, intensities, precursor_mz, precursor_charge
+                mz, intensities, precursor_mz, precursor_charge
             )
 
             mzs.append(mz)

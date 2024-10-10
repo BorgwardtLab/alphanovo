@@ -225,11 +225,14 @@ class PeptideDecoder(nn.Module):
         tokens : torch.Tensor of size (batch_size, len_sequence)
             The input padded tokens.
         """
-        # Prepare sequences
-        if isinstance(sequences[0], str):
+        if sequences is None:
+            tokens = torch.tensor([[]]).to(self.device)
+        elif isinstance(sequences[0], str):
             _, tokens = self.batch_converter(sequences)
-        else:
+        elif isinstance(sequences[0], torch.Tensor):
             tokens = sequences
+        else:
+            raise ValueError("Invalid input type for sequences.")
 
         if self.reverse:
             tokens = tokens.flip(dims=[1])
@@ -268,9 +271,9 @@ class PeptideDecoder(nn.Module):
 
     def detokenize(self, tokens):
         """Transform tokens back into a peptide sequence."""
-        sequence = self.alphabet.decode(tokens.tolist())
         if self.reverse:
-            sequence = sequence[::-1]
+            tokens = tokens.flip(dims=[0])
+        sequence = self.alphabet.decode(tokens.tolist())
         return sequence
 
     @property

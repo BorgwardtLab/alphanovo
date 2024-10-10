@@ -10,15 +10,13 @@ import lightning.pytorch as pl
 import numpy as np
 import torch
 from torch.utils.tensorboard import SummaryWriter
+from torch.nn.utils.rnn import pad_sequence
 from pytorch_lightning.utilities import rank_zero_only
 
 from alphapeptseq import config
 from alphapeptseq.model import evaluate
-from alphapeptseq.model.masses import PeptideMass
 from alphapeptseq.model.mixins import ModelMixin
 from alphapeptseq.model.transformers import PeptideDecoder, SpectrumEncoder
-
-# from ..data import ms_io
 
 
 class Spec2Pep(pl.LightningModule, ModelMixin):
@@ -136,6 +134,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             dropout=dropout,
             residues=residues,
             max_charge=max_charge,
+            reverse=False,
         )
         self.softmax = torch.nn.Softmax(2)
         self.celoss = torch.nn.CrossEntropyLoss(
@@ -163,8 +162,9 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         self.min_peptide_len = min_peptide_len
         self.n_beams = n_beams
         self.top_match = top_match
-        self.peptide_mass_calculator = PeptideMass(self.residues)
+        self.peptide_mass_calculator = self.decoder.alphabet
         self.stop_token = self.decoder.alphabet.eos_idx
+        self.padding_idx = self.decoder.alphabet.padding_idx
 
         # Logging.
         self.calculate_precision = calculate_precision
@@ -177,9 +177,23 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
 
         # Output writer during predicting.
         # self.out_writer = out_writer
+        self.aa_neg_mass = [None] + [
+            aa for aa, mass in self.peptide_mass_calculator.masses.items() if mass < 0
+        ]
+
+        # Precompute N-terminal residue indices
+        self.n_term = torch.tensor(
+            [
+                self.decoder.alphabet.tok_to_idx[aa]
+                for aa in self.peptide_mass_calculator.masses
+                if "@Any_N-term" in aa
+            ],
+            device=self.decoder.device,
+            dtype=torch.long,
+        )
 
     def forward(
-        self, spectra: torch.Tensor, precursors: torch.Tensor
+        self, spectra: torch.Tensor, precursors: torch.Tensor, as_tokens: bool = False
     ) -> List[List[Tuple[float, np.ndarray, str]]]:
         """
         Predict peptide sequences for a batch of MS/MS spectra.
@@ -206,10 +220,11 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         return self.beam_search_decode(
             spectra.to(self.encoder.device),
             precursors.to(self.decoder.device),
+            as_tokens=as_tokens,
         )
 
     def beam_search_decode(
-        self, spectra: torch.Tensor, precursors: torch.Tensor
+        self, spectra: torch.Tensor, precursors: torch.Tensor, as_tokens: bool = False
     ) -> List[List[Tuple[float, np.ndarray, str]]]:
         """
         Beam search decoding of the spectrum predictions.
@@ -302,7 +317,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
 
         # Return the peptide with the highest confidence score, within the
         # precursor m/z tolerance if possible.
-        return list(self._get_top_peptide(pred_cache))
+        return list(self._get_top_peptide(pred_cache, as_tokens))
 
     def _finish_beams(
         self,
@@ -310,170 +325,89 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         precursors: torch.Tensor,
         step: int,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """
-        Track all beams that have been finished, either by predicting the stop
-        token or because they were terminated due to exceeding the precursor
-        m/z tolerance.
+        device = tokens.device
+        n_beams = tokens.shape[0]
+        self.n_term = self.n_term.to(device)
 
-        Parameters
-        ----------
-        tokens : torch.Tensor of shape (n_spectra * n_beams, max_length)
-            Predicted amino acid tokens for all beams and all spectra.
-         scores : torch.Tensor of shape
-         (n_spectra *  n_beams, max_length, n_amino_acids)
-            Scores for the predicted amino acid tokens for all beams and all
-            spectra.
-        step : int
-            Index of the current decoding step.
+        # Initialize status tensors
+        finished_beams = torch.zeros(n_beams, dtype=torch.bool, device=device)
+        discarded_beams = torch.zeros(n_beams, dtype=torch.bool, device=device)
 
-        Returns
-        -------
-        finished_beams : torch.Tensor of shape (n_spectra * n_beams)
-            Boolean tensor indicating whether the current beams have been
-            finished.
-        beam_fits_precursor: torch.Tensor of shape (n_spectra * n_beams)
-            Boolean tensor indicating if current beams are within precursor m/z
-            tolerance.
-        discarded_beams : torch.Tensor of shape (n_spectra * n_beams)
-            Boolean tensor indicating whether the current beams should be
-            discarded (e.g. because they were predicted to end but violate the
-            minimum peptide length).
-        """
-        # Check for tokens with a negative mass (i.e. neutral loss).
-        aa_neg_mass = [None]
-        for aa, mass in self.peptide_mass_calculator.masses.items():
-            if mass < 0:
-                aa_neg_mass.append(aa)
-        # Find N-terminal residues.
-        n_term = torch.Tensor(
-            [
-                self.decoder.alphabet.tok_to_idx[aa]
-                for aa in self.peptide_mass_calculator.masses
-                if aa.startswith(("+", "-"))
-            ]
-        ).to(self.decoder.device)
-
-        beam_fits_precursor = torch.zeros(tokens.shape[0], dtype=torch.bool).to(
-            self.encoder.device
-        )
-        # Beams with a stop token predicted in the current step can be finished.
-        finished_beams = torch.zeros(tokens.shape[0], dtype=torch.bool).to(
-            self.encoder.device
-        )
+        # Identify beams that predicted the stop token
         ends_stop_token = tokens[:, step] == self.stop_token
-        finished_beams[ends_stop_token] = True
-        # Beams with a dummy token predicted in the current step can be
-        # discarded.
-        discarded_beams = torch.zeros(tokens.shape[0], dtype=torch.bool).to(
-            self.encoder.device
-        )
-        discarded_beams[tokens[:, step] == 0] = True
-        # Discard beams with invalid modification combinations (i.e. N-terminal
-        # modifications occur multiple times or in internal positions).
-        if step > 1:  # Only relevant for longer predictions.
-            dim0 = torch.arange(tokens.shape[0])
-            final_pos = torch.full((ends_stop_token.shape[0],), step)
-            final_pos[ends_stop_token] = step - 1
-            # Multiple N-terminal modifications.
-            multiple_mods = torch.isin(tokens[dim0, final_pos], n_term) & torch.isin(
-                tokens[dim0, final_pos - 1], n_term
-            )
-            # N-terminal modifications occur at an internal position.
-            # Broadcasting trick to create a two-dimensional mask.
-            mask = (final_pos - 1)[:, None] >= torch.arange(tokens.shape[1])
-            internal_mods = torch.isin(
-                torch.where(mask.to(self.encoder.device), tokens, 0), n_term
-            ).any(dim=1)
-            discarded_beams[multiple_mods | internal_mods] = True
+        finished_beams |= ends_stop_token
 
-        # Check which beams should be terminated or discarded based on the
-        # predicted peptide.
-        for i in range(len(finished_beams)):
-            # Skip already discarded beams.
-            if discarded_beams[i]:
-                continue
-            pred_tokens = tokens[i][: step + 1]
-            peptide_len = len(pred_tokens)
-            peptide = self.decoder.detokenize(pred_tokens)
-            # Omit stop token.
-            if (
-                self.decoder.reverse
-                and peptide[0]
-                == self.decoder.alphabet.tokens[self.decoder.alphabet.eos_idx]
-            ):
-                peptide = peptide[1:]
-                peptide_len -= 1
-            elif (
-                not self.decoder.reverse
-                and peptide[-1]
-                == self.decoder.alphabet.tokens[self.decoder.alphabet.eos_idx]
-            ):
-                peptide = peptide[:-1]
-                peptide_len -= 1
-            # Discard beams that were predicted to end but don't fit the minimum
-            # peptide length.
-            if finished_beams[i] and peptide_len < self.min_peptide_len:
-                discarded_beams[i] = True
-                continue
-            # Terminate the beam if it has not been finished by the model but
-            # the peptide mass exceeds the precursor m/z to an extent that it
-            # cannot be corrected anymore by a subsequently predicted AA with
-            # negative mass.
-            precursor_charge = precursors[i, 1]
-            precursor_mz = precursors[i, 2]
-            matches_precursor_mz = exceeds_precursor_mz = False
-            for aa in [None] if finished_beams[i] else aa_neg_mass:
-                if aa is None:
-                    calc_peptide = peptide
-                else:
-                    calc_peptide = peptide.copy()
-                    calc_peptide.append(aa)
-                try:
-                    calc_mz = self.peptide_mass_calculator.mass(
-                        seq=calc_peptide, charge=precursor_charge
-                    )
-                    delta_mass_ppm = [
-                        _calc_mass_error(
-                            calc_mz,
-                            precursor_mz,
-                            precursor_charge,
-                            isotope,
-                        )
-                        for isotope in range(
-                            self.isotope_error_range[0],
-                            self.isotope_error_range[1] + 1,
-                        )
-                    ]
-                    # Terminate the beam if the calculated m/z for the predicted
-                    # peptide (without potential additional AAs with negative
-                    # mass) is within the precursor m/z tolerance.
-                    matches_precursor_mz = aa is None and any(
-                        abs(d) < self.precursor_mass_tol for d in delta_mass_ppm
-                    )
-                    # Terminate the beam if the calculated m/z exceeds the
-                    # precursor m/z + tolerance and hasn't been corrected by a
-                    # subsequently predicted AA with negative mass.
-                    if matches_precursor_mz:
-                        exceeds_precursor_mz = False
-                    else:
-                        exceeds_precursor_mz = all(
-                            d > self.precursor_mass_tol for d in delta_mass_ppm
-                        )
-                        exceeds_precursor_mz = (
-                            finished_beams[i] or aa is not None
-                        ) and exceeds_precursor_mz
-                    if matches_precursor_mz or exceeds_precursor_mz:
-                        break
-                except KeyError:
-                    matches_precursor_mz = exceeds_precursor_mz = False
-            # Finish beams that fit or exceed the precursor m/z.
-            # Don't finish beams that don't include a stop token if they don't
-            # exceed the precursor m/z tolerance yet.
-            if finished_beams[i]:
-                beam_fits_precursor[i] = matches_precursor_mz
-            elif exceeds_precursor_mz:
-                finished_beams[i] = True
-                beam_fits_precursor[i] = matches_precursor_mz
+        # Discard beams with padding token
+        discarded_beams |= tokens[:, step] == self.padding_idx
+
+        # Check for N-terminal modification issues (only if step > 1)
+        if step > 1:
+            final_pos = torch.full((n_beams,), step, device=device, dtype=torch.long)
+            final_pos[ends_stop_token] = step - 1
+
+            # Check for multiple N-terminal modifications
+            multiple_mods = torch.isin(
+                tokens[torch.arange(n_beams), final_pos], self.n_term
+            ) & torch.isin(tokens[torch.arange(n_beams), final_pos - 1], self.n_term)
+
+            # Check for internal N-terminal modifications
+            mask = (final_pos - 1).unsqueeze(1) >= torch.arange(
+                tokens.shape[1], device=device
+            )
+            internal_mods = torch.isin(
+                torch.where(mask, tokens, torch.tensor(0, device=device)), self.n_term
+            ).any(dim=1)
+
+            # Discard beams with invalid N-terminal modifications
+            discarded_beams |= multiple_mods | internal_mods
+
+        # Adjust peptide lengths
+        peptide_lengths = torch.full(
+            (n_beams,), step + 1, dtype=torch.long, device=device
+        )
+        peptide_lengths[ends_stop_token] -= 1
+
+        # Discard beams that are too short
+        short_finished_beams = finished_beams & (peptide_lengths < self.min_peptide_len)
+        discarded_beams |= short_finished_beams
+
+        # Calculate masses for all beams
+        precursor_charges = precursors[:, 1]
+        precursor_mzs = precursors[:, 2]
+        calc_mzs = self.decoder.alphabet.calc_mass_batch_from_tokens(
+            tokens[:, : step + 1], precursor_charges
+        )
+
+        # Compute mass errors
+        matches_precursor_mz = torch.zeros(n_beams, dtype=torch.bool, device=device)
+        exceeds_precursor_mz = torch.zeros(n_beams, dtype=torch.bool, device=device)
+        min_mass_correction = sum(
+            self.decoder.alphabet.masses[aa] for aa in self.aa_neg_mass[1:]
+        )
+
+        for isotope in range(
+            self.isotope_error_range[0], self.isotope_error_range[1] + 1
+        ):
+            delta_mass_ppm = (
+                (calc_mzs - (precursor_mzs - isotope * 1.00335 / precursor_charges))
+                / precursor_mzs
+            ) * 1e6
+            matches_precursor_mz |= delta_mass_ppm.abs() < self.precursor_mass_tol
+
+            min_calc_mzs = calc_mzs + min_mass_correction / precursor_charges
+            delta_mass_ppm_min = (
+                (min_calc_mzs - (precursor_mzs - isotope * 1.00335 / precursor_charges))
+                / precursor_mzs
+            ) * 1e6
+            exceeds_precursor_mz |= ~finished_beams & (
+                delta_mass_ppm_min > self.precursor_mass_tol
+            )
+
+        # Update beam status
+        beam_fits_precursor = torch.zeros(n_beams, dtype=torch.bool, device=device)
+        beam_fits_precursor[finished_beams] = matches_precursor_mz[finished_beams]
+        finished_beams |= exceeds_precursor_mz
+
         return finished_beams, beam_fits_precursor, discarded_beams
 
     def _cache_finished_beams(
@@ -492,7 +426,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         ----------
         tokens : torch.Tensor of shape (n_spectra * n_beams, max_length)
             Predicted amino acid tokens for all beams and all spectra.
-         scores : torch.Tensor of shape
+        scores : torch.Tensor of shape
          (n_spectra *  n_beams, max_length, n_amino_acids)
             Scores for the predicted amino acid tokens for all beams and all
             spectra.
@@ -559,43 +493,12 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
 
     def _get_topk_beams(
         self,
-        tokens: torch.tensor,
-        scores: torch.tensor,
-        finished_beams: torch.tensor,
+        tokens: torch.Tensor,
+        scores: torch.Tensor,
+        finished_beams: torch.Tensor,
         batch: int,
         step: int,
-    ) -> Tuple[torch.tensor, torch.tensor]:
-        """
-        Find the top-k beams with the highest scores and continue decoding
-        those.
-
-        Stop decoding for beams that have been finished.
-
-        Parameters
-        ----------
-        tokens : torch.Tensor of shape (n_spectra * n_beams, max_length)
-            Predicted amino acid tokens for all beams and all spectra.
-         scores : torch.Tensor of shape
-         (n_spectra *  n_beams, max_length, n_amino_acids)
-            Scores for the predicted amino acid tokens for all beams and all
-            spectra.
-        finished_beams : torch.Tensor of shape (n_spectra * n_beams)
-            Boolean tensor indicating whether the current beams are ready for
-            caching.
-        batch: int
-            Number of spectra in the batch.
-        step : int
-            Index of the next decoding step.
-
-        Returns
-        -------
-        tokens : torch.Tensor of shape (n_spectra * n_beams, max_length)
-            Predicted amino acid tokens for all beams and all spectra.
-         scores : torch.Tensor of shape
-         (n_spectra *  n_beams, max_length, n_amino_acids)
-            Scores for the predicted amino acid tokens for all beams and all
-            spectra.
-        """
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
         beam = self.n_beams  # S
         vocab = self.decoder.vocab_size  # V
 
@@ -617,34 +520,42 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             scores[:, step, :, :], "B V S -> B (V S)"
         )
 
-        # Find all still active beams by masking out terminated beams.
-        active_mask = (~finished_beams.reshape(batch, beam).repeat(1, vocab)).float()
-        # Mask out the index '0', i.e. padding token, by default.
-        # FIXME: Set this to a very small, yet non-zero value, to only
-        # get padding after stop token.
-        active_mask[:, :beam] = 1e-8
-
-        # Figure out the top K decodings.
-        _, top_idx = torch.topk(step_scores.nanmean(dim=1) * active_mask, beam)
-        v_idx, s_idx = np.unravel_index(top_idx.cpu(), (vocab, beam))
-        s_idx = einops.rearrange(s_idx, "B S -> (B S)")
-        b_idx = einops.repeat(torch.arange(batch), "B -> (B S)", S=beam)
-
-        # Record the top K decodings.
-        tokens[:, :step, :] = einops.rearrange(
-            prev_tokens[b_idx, :, 0, s_idx], "(B S) L -> B L S", S=beam
+        # Mask out the scores of finished beams.
+        active_mask = (
+            (~finished_beams.view(batch, beam, 1))
+            .repeat(1, 1, vocab)
+            .view(batch, beam * vocab)
         )
-        tokens[:, step, :] = torch.tensor(v_idx)
-        scores[:, : step + 1, :, :] = einops.rearrange(
-            scores[b_idx, : step + 1, :, s_idx], "(B S) L V -> B L V S", S=beam
+        step_scores_mean = step_scores.mean(dim=1)
+        step_scores_mean[~active_mask] = float("-inf")
+
+        # Find the top K decodings.
+        _, top_idx = torch.topk(step_scores_mean, beam, dim=1)
+
+        # Extract beam and vocab indices
+        s_idx = top_idx // vocab
+        v_idx = top_idx % vocab
+
+        # Gather tokens and scores for the top beams
+        tokens = tokens.gather(2, s_idx.unsqueeze(1).expand(-1, tokens.size(1), -1))
+        tokens[:, step, :] = v_idx
+
+        scores = scores.gather(
+            3,
+            s_idx.unsqueeze(1)
+            .unsqueeze(2)
+            .expand(-1, scores.size(1), scores.size(2), -1),
         )
-        scores = einops.rearrange(scores, "B L V S -> (B S) L V")
+
         tokens = einops.rearrange(tokens, "B L S -> (B S) L")
+        scores = einops.rearrange(scores, "B L V S -> (B S) L V")
+
         return tokens, scores
 
     def _get_top_peptide(
         self,
         pred_cache: Dict[int, List[Tuple[float, float, np.ndarray, torch.Tensor]]],
+        as_tokens: bool = False,
     ) -> Iterable[List[Tuple[float, np.ndarray, str]]]:
         """
         Return the peptide with the highest confidence score for each spectrum.
@@ -658,6 +569,9 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             peptide score. For each finished beam, a tuple with the peptide
             score, a random tie-breaking float, the amino acid-level scores,
             and the predicted tokens is stored.
+        as_tokens : bool
+            If True, return the predicted peptide as tokens. Otherwise,
+            return the predicted peptide as a string.
 
         Returns
         -------
@@ -667,19 +581,21 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             the amino acid scores, and the predicted peptide sequence.
         """
         for peptides in pred_cache.values():
-            if len(peptides) > 0:
-                yield [
-                    (
-                        pep_score,
-                        aa_scores,
-                        "".join(self.decoder.detokenize(pred_tokens)),
-                    )
-                    for pep_score, _, aa_scores, pred_tokens in heapq.nlargest(
-                        self.top_match, peptides
-                    )
-                ]
-            else:
-                yield []
+            if not peptides:
+                yield [(0.0, np.zeros(self.decoder.vocab_size), torch.tensor([0]))]
+                continue
+
+            top_peptides = heapq.nlargest(self.top_match, peptides)
+            yield [
+                (
+                    pep_score,
+                    aa_scores,
+                    pred_tokens
+                    if as_tokens
+                    else "".join(self.decoder.detokenize(pred_tokens)),
+                )
+                for pep_score, _, aa_scores, pred_tokens in top_peptides
+            ]
 
     def _forward_step(
         self,
@@ -775,15 +691,19 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         # Calculate and log amino acid and peptide match evaluation metrics from
         # the predicted peptides.
         peptides_pred, peptides_true = [], batch[2]
-        for spectrum_preds in self.forward(batch[0], batch[1]):
+        for spectrum_preds in self.forward(batch[0], batch[1], as_tokens=True):
             for _, _, pred in spectrum_preds:
                 peptides_pred.append(pred)
-
+        if peptides_true.shape[0] != len(peptides_pred):
+            raise ValueError("peptides_true and peptides_pred have different lengths")
+        peptides_pred = pad_sequence(
+            peptides_pred, batch_first=True, padding_value=self.padding_idx
+        )
         aa_precision, _, pep_precision = evaluate.aa_match_metrics(
             *evaluate.aa_match_batch(
                 peptides_true,
                 peptides_pred,
-                self.decoder._peptide_mass.masses,
+                self.peptide_mass_calculator.masses,
             )
         )
         log_args = dict(on_step=False, on_epoch=True, sync_dist=True)
@@ -905,7 +825,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             #         peptide_score,
             #         charge,
             #         precursor_mz,
-            #         self.peptide_mass_calculator.mass(peptide, charge),
+            #         self.peptide_mass_calculator.calc_mass(peptide, charge),
             #         ",".join(list(map("{:.5f}".format, aa_scores))),
             #     ),
             # )

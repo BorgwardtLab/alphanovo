@@ -1,93 +1,139 @@
-import re
-
 import torch
-from alphabase.constants.aa import aa_formula
+from alphabase.constants.aa import aa_formula, AA_ASCII_MASS
+from alphabase.constants.atom import MASS_H2O, MASS_PROTON
+from alphabase.constants.modification import MOD_DF
+from typing import List
+
 
 amino_acids = aa_formula[aa_formula["smiles"].notna()].index.tolist()
-modifications = [
-    "Carbamidomethyl",
-    "Oxidation",
-    "GlyGly",
-    "Deamidated",
-    "Gln->pyro-Glu",
-    "Glu->pyro-Glu",
-    "Phospho",
-    "Acetyl",
-    "Pyridylethyl",
-    "Methylthio",
-    "Dicarbamidomethyl",
-    "Met->Hse",
-]
+mod_df = MOD_DF
+allowed = {
+    "Acetyl@Any_N-term",
+    "Acetyl@K",
+    "Acetyl@Protein_N-term",
+    "Carbamidomethyl@C",
+    "Deamidated@N",
+    "Deamidated@Q",
+    "GG@K",
+    "GG@Protein_N-term",
+    "Gln->pyro-Glu@Q^Any_N-term",
+    "Glu->pyro-Glu@E^Any_N-term",
+    "Oxidation@M",
+    "Phospho@S",
+    "Phospho@T",
+    "Amidated@Any_C-term",
+}
 
-tokens = amino_acids.copy()
-tokens.extend(modifications)
-tokens.extend(["<pad>", "<unk>", "<cls>", "<sep>", "<eos>", "<mask>"])
+mod_df = mod_df[mod_df["mod_name"].isin(allowed)]
+modifications = {
+    f"[{name}]": mass for name, mass in zip(mod_df["mod_name"], mod_df["mass"])
+}
+
+tokens = ["<pad>", "<unk>", "<cls>", "<sep>", "<eos>", "<mask>"]
+tokens.extend(amino_acids)
+tokens.extend(modifications.keys())
+
+
+def update_masses_dict(masses_dict, modifications):
+    for mod, mass in modifications.items():
+        _mod_name, location = mod[1:-1].split("@")
+        if location in amino_acids or "^" in location:
+            # For AA modifications or special cases like 'Q^Any_N-term'
+            base_aa = location.split("^")[0] if "^" in location else location
+            masses_dict[mod] = masses_dict[base_aa] + mass
+        else:
+            # For terminal modifications
+            masses_dict[mod] = mass
+    return masses_dict
+
+
+masses_dict = {aa: AA_ASCII_MASS[ord(aa)] for aa in amino_acids}
+masses_dict = update_masses_dict(masses_dict, modifications)
 
 
 class Alphabet:
-    """
-    A class for tokenizing and encoding peptide sequences.
-
-    This class provides methods for converting peptide sequences to token
-    indices and vice versa, handling both amino acids and modifications.
-
-    Attributes
-    ----------
-    tokens : list
-        List of all possible tokens (amino acids, modifications, and special tokens).
-    tok_to_idx : dict
-        Mapping of tokens to their corresponding indices.
-    padding_idx : int
-        Index of the padding token.
-    cls_idx : int
-        Index of the classification token.
-    eos_idx : int
-        Index of the end-of-sequence token.
-    mask_idx : int
-        Index of the mask token.
-    unk_idx : int
-        Index of the unknown token.
-    """
-
     def __init__(self, tokens):
         self.tokens = tokens
         self.tok_to_idx = {tok: i for i, tok in enumerate(tokens)}
+        self.idx_to_tok = {i: tok for i, tok in enumerate(tokens)}
         self.padding_idx = self.tok_to_idx["<pad>"]
         self.cls_idx = self.tok_to_idx["<cls>"]
         self.eos_idx = self.tok_to_idx["<eos>"]
         self.mask_idx = self.tok_to_idx["<mask>"]
         self.unk_idx = self.tok_to_idx["<unk>"]
 
-    def tokenize(self, sequence):
+        self.masses = masses_dict
+        num_tokens = len(self.idx_to_tok)
+        self.token_masses = torch.zeros(num_tokens, dtype=torch.float32)
+        for idx, aa in self.idx_to_tok.items():
+            self.token_masses[idx] = self.masses.get(aa, 100)
+
+    @staticmethod
+    def apply_modifications(sequence: str, mods: str, positions: str) -> str:
         """
-        Tokenize a peptide sequence.
+        Apply modifications to a peptide sequence.
+
+        Parameters
+        ----------
+        sequence : str
+            The original peptide sequence.
+        mods : str
+            String of modifications separated by semicolons.
+        positions : str
+            String of positions for the modifications, separated by semicolons.
+
+        Returns
+        -------
+        str
+            The modified peptide sequence with modifications in square brackets.
+        """
+        if not mods:
+            return list(sequence)
+        seq_list = list(sequence)
+        for mod, position in zip(mods.split(";"), positions.split(";")):
+            index = int(position)
+            if index < 0:
+                seq_list.append(f"[{mod}]")
+            elif index == 0:
+                seq_list = [f"[{mod}]"] + seq_list
+            else:
+                index -= 1
+            seq_list[index] = f"[{mod}]"
+        return seq_list
+
+    def tokenize(self, sequence: str, mods: str, positions: str):
+        """
+        Tokenize a peptide sequence with modifications.
 
         Parameters
         ----------
         sequence : str
             The peptide sequence to tokenize.
+        mods : str
+            String of modifications separated by semicolons.
+        positions : str
+            String of positions for the modifications, separated by semicolons.
 
         Returns
         -------
         list
             A list of tokens (amino acids and modifications).
         """
-        pattern = r"([A-Z])(?:\[([^\]]+)\])?"
-        return [
-            token
-            for match in re.finditer(pattern, sequence)
-            for token in match.groups()
-            if token
-        ]
+        modified_sequence = self.apply_modifications(sequence, mods, positions)
+        return modified_sequence
 
-    def encode(self, sequence):
+    def encode(self, sequence: str, mods: str, positions: str):
         """
-        Encode a peptide sequence to token indices.
+        Encode a peptide sequence with modifications to token indices.
 
         Parameters
         ----------
         sequence : str
             The peptide sequence to encode.
+        mods : str
+            String of modifications separated by semicolons.
+        positions : str
+            String of positions for the modifications, separated by semicolons.
 
         Returns
         -------
@@ -95,7 +141,8 @@ class Alphabet:
             A list of token indices.
         """
         return [
-            self.tok_to_idx.get(tok, self.unk_idx) for tok in self.tokenize(sequence)
+            self.tok_to_idx.get(tok, self.unk_idx)
+            for tok in self.tokenize(sequence, mods, positions)
         ]
 
     def decode(self, indices):
@@ -112,21 +159,75 @@ class Alphabet:
         str
             The decoded peptide sequence.
         """
-        tokens = [self.tokens[i] for i in indices if i < len(self.tokens)]
-        sequence = ""
-        i = 0
-        while i < len(tokens):
-            if tokens[i] in amino_acids:
-                if i + 1 < len(tokens) and tokens[i + 1] in modifications:
-                    sequence += f"{tokens[i]}[{tokens[i+1]}]"
-                    i += 2
-                else:
-                    sequence += tokens[i]
-                    i += 1
-            else:
-                sequence += tokens[i]
-                i += 1
-        return sequence
+        return "".join([self.tokens[i] for i in indices if i < len(self.tokens)])
+
+    def calc_mass(
+        self, sequence: str, mods: str, positions: str, charge: int = None
+    ) -> float:
+        """
+        Calculate the mass of a peptide sequence with modifications.
+
+        Parameters
+        ----------
+        sequence : str
+            The peptide sequence.
+        mods : str
+            String of modifications separated by semicolons.
+        positions : str
+            String of positions for the modifications, separated by semicolons.
+        charge : int, optional
+            The charge used to compute m/z. Otherwise the neutral peptide mass
+
+        Returns
+        -------
+        float
+            The computed mass or m/z.
+        """
+        tokens = self.tokenize(sequence, mods, positions)
+        calc_mass = (
+            sum([self.masses.get(aa, 100) for aa in tokens if aa in self.tok_to_idx])
+            + MASS_H2O
+        )
+        if charge is not None:
+            calc_mass = (calc_mass + charge * MASS_PROTON) / charge
+
+        return calc_mass
+
+    def calc_mass_batch_from_tokens(
+        self, token_sequences: torch.Tensor, charges: torch.Tensor
+    ) -> torch.Tensor:
+        """
+        Calculate masses for a batch of token sequences.
+
+        Parameters
+        ----------
+        token_sequences : torch.Tensor
+            A 2D tensor of token IDs. Shape: (batch_size, max_seq_length)
+        charges : torch.Tensor
+            A 1D tensor of charge states. Shape: (batch_size,)
+
+        Returns
+        -------
+        torch.Tensor
+            A 1D tensor of calculated masses (m/z values). Shape: (batch_size,)
+        """
+        device = token_sequences.device
+        valid_tokens_mask = (
+            (token_sequences != self.padding_idx)
+            & (token_sequences != self.cls_idx)
+            & (token_sequences != self.eos_idx)
+        )
+
+        # Get masses for each token
+        token_masses = self.token_masses.to(device)[token_sequences]
+
+        # Zero out masses for invalid tokens
+        token_masses = token_masses * valid_tokens_mask.float()
+        sequence_masses = token_masses.sum(dim=1)
+        sequence_masses += MASS_H2O
+        mz_values = (sequence_masses + charges * MASS_PROTON) / charges
+
+        return mz_values
 
 
 class BatchConverter:
@@ -155,22 +256,29 @@ class BatchConverter:
         self.alphabet = alphabet
         self.truncation_seq_length = truncation_seq_length
 
-    def __call__(self, sequences: list[str]):
+    def __call__(self, batch: dict[str, List[str]]):
         """
         Convert a batch of sequences to token indices.
 
         Parameters
         ----------
-        sequences : list of str
-            List of peptide sequences to convert.
+        batch : Dict[str, List[str]]
+            Dictionary containing 'sequence', 'mods', and 'mod_sites' keys.
 
         Returns
         -------
         tuple
             A tuple containing the original sequences and a tensor of token indices.
         """
+        sequences = batch["sequence"]
+        mods = batch["mods"]
+        mod_sites = batch["mod_sites"]
+
         batch_size = len(sequences)
-        seq_encoded_list = [self.alphabet.encode(seq_str) for seq_str in sequences]
+        seq_encoded_list = [
+            self.alphabet.encode(seq, mod, pos)
+            for seq, mod, pos in zip(sequences, mods, mod_sites)
+        ]
 
         seq_encoded_list = [
             [self.alphabet.cls_idx] + seq + [self.alphabet.eos_idx]
@@ -192,51 +300,18 @@ class BatchConverter:
 
         return sequences, tokens
 
-    @staticmethod
-    def apply_modifications(sequence: str, mods: str, positions: str) -> str:
-        """
-        Apply modifications to a peptide sequence.
-
-        Parameters
-        ----------
-        sequence : str
-            The original peptide sequence.
-        mods : str
-            String of modifications separated by semicolons, separated by ; in case of multiple modifications.
-        positions : str
-            String of positions for the modifications, separated by ; in case of multiple modifications.
-
-        Returns
-        -------
-        str
-            The modified peptide sequence.
-        """
-        if not mods:
-            return sequence
-        seq_list = list(sequence) + [""]
-        for mod, position in zip(mods.split(";"), positions.split(";")):
-            ptm, aa = mod.split("@")
-            seq_list[int(position)] = f"{aa}[{ptm}]"
-        return "".join(seq_list)
-
-    def process_batch(self, batch: dict):
+    def process_batch(self, batch: dict[str, List[str]]):
         """
         Process a batch of peptide data, applying modifications and converting to token indices.
 
         Parameters
         ----------
-        batch : dict
+        batch : Dict[str, List[str]]
             Dictionary containing 'sequence', 'mods', and 'mod_sites' keys.
 
         Returns
         -------
         tuple
-            A tuple containing the modified sequences and a tensor of token indices.
+            A tuple containing the original sequences and a tensor of token indices.
         """
-        modified_seq = [
-            self.apply_modifications(seq, mods, positions)
-            for seq, mods, positions in zip(
-                batch["sequence"], batch["mods"], batch["mod_sites"]
-            )
-        ]
-        return self(modified_seq)
+        return self(batch)

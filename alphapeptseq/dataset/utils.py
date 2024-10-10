@@ -7,6 +7,7 @@ from alphapeptseq.tokenization.sequence_tokeniser import (
     BatchConverter,
     tokens,
 )
+from alphabase.constants.atom import MASS_PROTON
 
 
 def custom_collate(batch: list[dict]) -> tuple[torch.Tensor, torch.Tensor, np.ndarray]:
@@ -69,7 +70,7 @@ def custom_collate(batch: list[dict]) -> tuple[torch.Tensor, torch.Tensor, np.nd
     precursors = torch.stack(
         [
             torch.tensor(
-                (fixed_data["precursor_mz"] - 1.007276) * fixed_data["charge"],
+                (fixed_data["precursor_mz"] - MASS_PROTON) * fixed_data["charge"],
                 dtype=torch.float32,
             ),
             torch.tensor(fixed_data["charge"], dtype=torch.float32),

@@ -258,22 +258,27 @@ class ModelRunner:
         )
 
         if self.model_filename is None:
-            # Train a model from scratch if no model file is provided.
             if train:
                 self.model = Spec2Pep(**model_params)
+                self.logger.info("Initialized a new Spec2Pep model from scratch.")
                 return
-            # Else we're not training, so a model file must be provided.
             else:
-                self.loggers.error("A model file must be provided")
+                self.logger.error(
+                    "A model file must be provided for evaluation or prediction."
+                )
                 raise ValueError("A model file must be provided")
+
         # Else a model file is provided (to continue training or for inference).
 
         if not Path(self.model_filename).exists():
-            self.loggers.error(
-                "Could not find the model weights at file %s",
-                self.model_filename,
+            self.logger.error(
+                f"Could not find the model weights at file {self.model_filename}"
             )
-            raise FileNotFoundError("Could not find the model weights file")
+            raise FileNotFoundError(
+                f"Could not find the model weights file at {self.model_filename}"
+            )
+        else:
+            self.logger.info(f"Loading model from {self.model_filename}")
 
         # First try loading model details from the weights file, otherwise use
         # the provided configuration.
