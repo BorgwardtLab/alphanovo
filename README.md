@@ -3,6 +3,7 @@
 ## Development - to get started
 
 Here’re the instructions for getting this project to run for now:
+
 0. Create a new env with python>=3.12
 1. Clone the repo and change the directory:
 `git clone https://github.com/MannLabs/alphapeptseq.git | cd alphapeptseq`
