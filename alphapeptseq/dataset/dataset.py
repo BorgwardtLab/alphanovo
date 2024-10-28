@@ -10,9 +10,326 @@ import spectrum_utils.spectrum as sus
 import torch
 from alphabase.spectral_library.flat import SpecLibFlat
 from torch.utils.data import Dataset
+import h5py
+
 
 warnings.filterwarnings("ignore")
 
+
+class OOMSpectraDataset(Dataset):
+    """
+    An abstract class for handling spectral data from mass spectrometry experiments.
+    to implement a concrete subclass, you need to implement the following methods:
+    - _create_index : create an index for the dataset to be used for accessing the data
+                      this method will be called in the __init__ method by passing the file handlers for all the files
+    _ __len__ : return the number of samples in the dataset 
+    _ get_single_item : return a single item from the dataset given an int index
+    _ get_batch (optional) : return a batch of items from the dataset given a list of indices
+                            if not implemented, the default implementation will be used which
+                            calls get_single_item for each index in the list
+
+    """
+    def __init__(
+        self,
+        root_dir: str,
+        columns: list[str] | None = None,
+        transform: Callable | None = None,
+        n_peaks: int = 150,
+        min_mz: float = 140.0,
+        max_mz: float = 2500.0,
+        min_intensity: float = 0.01,
+        remove_precursor_tol: float = 2.0,
+        random_state: int | None = None,
+    ):
+        self._root_dir = root_dir
+        files_path = [f for f in Path(root_dir).rglob("*.hdf")]
+        self._file_handlers = [h5py.File(f, 'r') for f in files_path]
+        self._create_index(self._file_handlers)
+
+        self._columns = columns or [
+            "charge",
+            "precursor_mz",
+            "rt",
+            # "nce",
+            # "ms_level",
+            "mods",
+            "mod_sites",
+            "sequence",
+            "nAA",
+        ]
+        self._n_peaks = n_peaks
+        self._min_mz = min_mz
+        self._max_mz = max_mz
+        self._min_intensity = min_intensity
+        self._remove_precursor_tol = remove_precursor_tol
+
+    def _get_spectrum_data(
+        self, file_handler: h5py.File, start: int, stop: int
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Extract mz and intensity values for a single spectrum.
+
+        Parameters
+        ----------
+        file_handler : h5py.File
+            The file handler for the spectral library file.
+        start : int
+            Start index of the spectrum in the fragment data.
+        stop : int
+            Stop index of the spectrum in the fragment data.
+
+        Returns
+        -------
+        tuple[np.ndarray, np.ndarray]
+            Arrays of m/z values and intensities for the spectrum.
+        """
+        mz = file_handler['library']['fragment_df']['mz'][start:stop]
+        intensity = file_handler['library']['fragment_df']['intensity'][start:stop]
+        return mz, intensity
+    def _preprocess_spectrum(
+        self,
+        mzs: np.ndarray,
+        intensities: np.ndarray,
+        precursor_mz: float,
+        precursor_charge: int,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Preprocess the spectrum by removing noise peaks and scaling the peak intensities.
+
+        Parameters
+        ----------
+        mzs : np.ndarray
+            Array of m/z values.
+        intensities : np.ndarray
+            Array of intensity values.
+        precursor_mz : float
+            The precursor m/z value.
+        precursor_charge : int
+            The precursor charge state.
+
+        Returns
+        -------
+        np.ndarray
+            An array containing the preprocessed m/z and intensity values.
+        """
+        spectrum = sus.MsmsSpectrum(
+            "",
+            precursor_mz,
+            precursor_charge,
+            mzs,
+            intensities,
+        )
+        spectrum.set_mz_range(self._min_mz, self._max_mz)
+        if len(spectrum.mz) == 0:
+            raise ValueError
+        spectrum.remove_precursor_peak(self._remove_precursor_tol, "Da")
+        if len(spectrum.mz) == 0:
+            raise ValueError
+        spectrum.filter_intensity(self._min_intensity, self._n_peaks)
+        if len(spectrum.mz) == 0:
+            raise ValueError
+        spectrum.scale_intensity("root", 1)
+        intensities = spectrum.intensity / np.linalg.norm(spectrum.intensity)
+        return spectrum.mz, intensities
+    
+    def _validate_columns(self, available_columns: list[str]):
+        """
+        Validate that all specified columns exist in the precursor data.
+
+        Parameters
+        ----------
+        available_columns : list[str]
+            List of columns available in the precursor data.
+
+        Raises
+        ------
+        ValueError
+            If any specified column is not found in the precursor data.
+        """
+        missing_columns = set(self._columns) - set(
+            available_columns
+        )
+        if missing_columns:
+            raise ValueError(f"Columns {missing_columns} not found in one of the precursor files.")
+        
+    def _get_batch(self, indices: list[int]) -> dict[str, np.ndarray]:
+        """
+        Get a batch of items from the dataset.
+
+        Parameters
+        ----------
+        indices : list of int
+            Indices of the items to retrieve.
+
+        Returns
+        -------
+        dict[str, np.ndarray]
+            Dictionary containing the data for the requested batch.
+        """
+
+
+        precursors = []
+        mzs = []
+        intensities = []
+
+        for idx in indices:
+            result = self._get_single_item(idx)
+            precursors.append(result)
+            mzs.append(result["mzs"])
+            intensities.append(result["intensities"])
+
+        result = {col: np.array([p[col] for p in precursors]) for col in self._columns}
+        result["mzs"] = mzs
+        result["intensities"] = intensities
+
+        return result
+    
+    def __getitem__( self, idx: int | list[int] | torch.Tensor) -> dict[str, np.ndarray]:
+        """
+        Get item(s) from the dataset.
+
+        Parameters
+        ----------
+        idx : int or list of int or torch.Tensor
+            Index or indices of the item(s) to retrieve.
+
+        Returns
+        -------
+        dict[str, np.ndarray]
+            Dictionary containing the requested data.
+        """
+        if torch.is_tensor(idx):
+            idx = idx.tolist()
+
+        if isinstance(idx, int):
+            return self._get_single_item(idx)
+
+        return self._get_batch(idx)
+    
+    def __len__(self):
+        raise NotImplementedError
+    
+    def _create_index(self, file_handlers: list[h5py.File]):
+        """
+        Create an index for the dataset to be used for accessing the data. 
+        will be called in the __init__ method by passing the file handlers for all the files
+
+        Parameters
+        ----------
+        file_handlers : list[h5py.File]
+            List of file handlers for all the files in the dataset.
+        """
+        raise NotImplementedError
+    
+    def _get_single_item(self, idx: int) -> dict[str, np.ndarray]:
+        """
+        Get a single item from the dataset.
+
+        Parameters
+        ----------
+        idx : int
+            Index of the item to retrieve.
+
+        Returns
+        -------
+        dict[str, np.ndarray]
+            Dictionary containing the data for the requested item.
+        """
+        raise NotImplementedError
+    
+
+
+
+class UniformSpectraDataset(OOMSpectraDataset):
+    """
+    A PyTorch Dataset for handling spectral data from mass spectrometry experiments. 
+    This dataset class is designed for handling out-of-memory data by loading the data from the disk on the fly, and uses uniform sampling.
+    """
+
+    def __init__(
+        self,
+        root_dir: str,
+        columns: list[str] | None = None,
+        transform: Callable | None = None,
+        n_peaks: int = 150,
+        min_mz: float = 140.0,
+        max_mz: float = 2500.0,
+        min_intensity: float = 0.01,
+        remove_precursor_tol: float = 2.0,
+        random_state: int | None = None,
+    ):
+        super().__init__(
+            root_dir,
+            columns,
+            transform,
+            n_peaks,
+            min_mz,
+            max_mz,
+            min_intensity,
+            remove_precursor_tol,
+            random_state,
+        )
+
+        # validate the columns for each file
+        for handler in self._file_handlers:
+            self._validate_columns([key for key in handler['library']['precursor_df'].keys()])
+
+
+    def _create_index(self, file_handlers: list[h5py.File]):
+        self._file_sizes = [handler['library']['precursor_df']['flat_frag_start_idx'].shape[0] for handler in file_handlers]
+        self._end_indices = np.cumsum(self._file_sizes)
+
+    
+    
+    def __len__(self):
+        return self._end_indices[-1]
+    
+    def _get_single_item(self, idx: int) -> dict[str, np.ndarray]:
+        """
+        Load a single item from the dataset.
+
+        Parameters
+        ----------
+        idx : int
+            Index of the item to retrieve.
+
+        Returns:
+        dict[str, np.ndarray]
+            Dictionary containing the data for the requested item contains:
+            - mzs : np.ndarray
+                Array of m/z values.
+            - intensities : np.ndarray
+                Array of intensity values.
+            - all columns sepcified in self._columns
+        """
+        # get the file index from the precursor index
+        file_idx = np.argmax(idx < self._end_indices)
+        file_handler = self._file_handlers[file_idx]
+        # correct the index to be the index in the file
+        idx = idx - (self._end_indices[file_idx - 1] if file_idx > 0 else 0)
+        
+        starts = file_handler['library']['precursor_df']['flat_frag_start_idx'][idx]
+        stops = file_handler['library']['precursor_df']['flat_frag_stop_idx'][idx]
+        precursor_mzs = file_handler['library']['precursor_df']['precursor_mz'][idx]
+        precursor_charges = file_handler['library']['precursor_df']['charge'][idx]
+        
+        mzs, intensities = self._get_spectrum_data(file_handler, starts, stops)
+        mzs, intensities = self._preprocess_spectrum(
+            mzs, intensities, precursor_mzs, precursor_charges
+        )
+        result = {}
+        for col in self._columns:
+            value = file_handler['library']['precursor_df'][col][idx]
+            result[col] = value.decode() if isinstance(value, bytes) else value
+
+        result["mzs"] = mzs
+        result["intensities"] = intensities
+
+        return result
+    
+
+
+ 
 
 class SpectraDataset(Dataset):
     """
@@ -323,7 +640,7 @@ class SpectraDataset(Dataset):
         ):
             mz, intensity = self._get_spectrum_data(start, stop)
             mz, intensity = self._preprocess_spectrum(
-                mzs, intensities, precursor_mz, precursor_charge
+                mz, intensities, precursor_mz, precursor_charge
             )
 
             mzs.append(mz)

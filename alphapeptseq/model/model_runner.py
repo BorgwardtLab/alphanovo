@@ -7,38 +7,43 @@ import os
 import tempfile
 import warnings
 from pathlib import Path
-from typing import Iterable, List, Optional, Union
+from typing import Any, Dict, Iterable, List, Optional, Union
 
 import lightning.pytorch as pl
+import omegaconf
 import torch
-from lightning.pytorch.callbacks import ModelCheckpoint
+import wandb
+from lightning.pytorch.callbacks import (
+    LearningRateMonitor,
+    ModelCheckpoint,
+    RichProgressBar,
+)
+from lightning.pytorch.loggers import CSVLogger, TensorBoardLogger, WandbLogger
 from lightning.pytorch.strategies import DDPStrategy
+from omegaconf import DictConfig
 
-from alphapeptseq.config import Config
 from alphapeptseq.model.dataloader import DeNovoDataModule
 from alphapeptseq.model.model import Spec2Pep
 
-logger = logging.getLogger("casanovo")
-
 
 class ModelRunner:
-    """A class to run Casanovo models.
-
-    Parameters
-    ----------
-    config : Config object
-        The casanovo configuration.
-    model_filename : str, optional
-        The model filename is required for eval and de novo modes,
-        but not for training a model from scratch.
-    """
+    """A class to run Casanovo models with WandB integration."""
 
     def __init__(
         self,
-        config: Config,
+        config: DictConfig,
         model_filename: Optional[str] = None,
     ) -> None:
-        """Initialize a ModelRunner"""
+        """Initialize a ModelRunner with WandB support
+
+        Parameters
+        ----------
+        config : DictConfig object
+            The casanovo configuration.
+        model_filename : str, optional
+            The model filename is required for eval and de novo modes,
+            but not for training a model from scratch.
+        """
         self.config = config
         self.model_filename = model_filename
 
@@ -49,18 +54,54 @@ class ModelRunner:
         self.loaders = None
         self.writer = None
 
-        # Configure checkpoints.
+        # Configure loggers
+        self.logger = logging.getLogger(__name__)
+        self.loggers = []
+
+        if config.logs.csv.enable:
+            csv_logger = CSVLogger(
+                save_dir=config.logs.csv.save_dir, name=config.logs.csv.name
+            )
+            self.loggers.append(csv_logger)
+
+        if config.logs.tb.enable:
+            tb_logger = TensorBoardLogger(
+                save_dir=config.logs.tb.save_dir, name=config.logs.tb.name
+            )
+            self.loggers.append(tb_logger)
+
+        if self.config.logs.wandb.enable:
+            wandb_logger = WandbLogger(
+                project=config.logs.wandb.project,
+                entity=config.logs.wandb.entity,
+                name=config.logs.wandb.name,
+                tags=config.logs.wandb.tags,
+                notes=config.logs.wandb.notes,
+                config=omegaconf.OmegaConf.to_container(
+                    self.config,
+                    resolve=True,
+                    throw_on_missing=True,
+                ),
+                log_model=config.logs.wandb.log_model,
+                save_dir=config.logs.wandb.save_dir,
+            )
+            self.loggers.append(wandb_logger)
+
+        # Configure callbacks
+        self.callbacks = [
+            LearningRateMonitor(logging_interval="epoch"),
+            RichProgressBar(),
+        ]
+
         if config.save_top_k is not None:
-            self.callbacks = [
-                ModelCheckpoint(
-                    dirpath=config.model_save_folder_path,
-                    monitor="valid_CELoss",
-                    mode="min",
-                    save_top_k=config.save_top_k,
-                )
-            ]
-        else:
-            self.callbacks = None
+            checkpoint_callback = ModelCheckpoint(
+                dirpath=config.model_save_folder_path,
+                monitor="valid_CELoss",
+                mode="min",
+                save_top_k=config.save_top_k,
+                filename="model-{epoch:02d}-{valid_CELoss:.4f}",
+            )
+            self.callbacks.append(checkpoint_callback)
 
     def __enter__(self):
         """Enter the context manager"""
@@ -73,28 +114,50 @@ class ModelRunner:
         self.tmp_dir = None
         if self.writer is not None:
             self.writer.save()
+        if wandb.run is not None:
+            wandb.finish()
+
+    def _get_full_config(self) -> Dict[str, Any]:
+        """
+        Get full configuration for WandB logging.
+        """
+        config_dict = {
+            "model": {
+                "dim_model": self.config.dim_model,
+                "n_head": self.config.n_head,
+                "dim_feedforward": self.config.dim_feedforward,
+                "n_layers": self.config.n_layers,
+                "dropout": self.config.dropout,
+                "max_length": self.config.max_length,
+                "residues": str(self.config.residues),
+                "max_charge": self.config.max_charge,
+            },
+            "training": {
+                "batch_size": self.config.train_batch_size,
+                "eval_batch_size": self.config.predict_batch_size,
+                "max_epochs": self.config.max_epochs,
+                "learning_rate": self.config.learning_rate,
+                "weight_decay": self.config.weight_decay,
+                "warmup_steps": self.config.warmup_iters,
+                "cosine_period": self.config.cosine_schedule_period_iters,
+            },
+            "data": {
+                "min_mz": self.config.min_mz,
+                "max_mz": self.config.max_mz,
+                "min_intensity": self.config.min_intensity,
+                "remove_precursor_tol": self.config.remove_precursor_tol,
+            },
+        }
+        return config_dict
 
     def train(
         self,
         train_peak_path: Iterable[str],
         valid_peak_path: Iterable[str],
     ) -> None:
-        """Train the Casanovo model.
-
-        Parameters
-        ----------
-        train_peak_path : iterable of str
-            The path to the MS data files for training.
-        valid_peak_path : iterable of str
-            The path to the MS data files for validation.
-
-        Returns
-        -------
-        self
-        """
+        """Train the model with WandB logging enabled."""
         self.initialize_trainer(train=True)
         self.initialize_model(train=True)
-
         self.initialize_data_module(train_peak_path, valid_peak_path)
         self.loaders.setup()
 
@@ -166,7 +229,8 @@ class ModelRunner:
         trainer_cfg = dict(
             accelerator=self.config.accelerator,
             devices=1,
-            enable_checkpointing=False,
+            logger=self.loggers,
+            callbacks=self.callbacks,
         )
 
         if train:
@@ -214,7 +278,6 @@ class ModelRunner:
             n_beams=self.config.n_beams,
             top_match=self.config.top_match,
             n_log=self.config.n_log,
-            tb_summarywriter=self.config.tb_summarywriter,
             train_label_smoothing=self.config.train_label_smoothing,
             warmup_iters=self.config.warmup_iters,
             cosine_schedule_period_iters=self.config.cosine_schedule_period_iters,
@@ -233,7 +296,6 @@ class ModelRunner:
             min_peptide_len=self.config.min_peptide_len,
             top_match=self.config.top_match,
             n_log=self.config.n_log,
-            tb_summarywriter=self.config.tb_summarywriter,
             train_label_smoothing=self.config.train_label_smoothing,
             warmup_iters=self.config.warmup_iters,
             cosine_schedule_period_iters=self.config.cosine_schedule_period_iters,
@@ -244,22 +306,27 @@ class ModelRunner:
         )
 
         if self.model_filename is None:
-            # Train a model from scratch if no model file is provided.
             if train:
                 self.model = Spec2Pep(**model_params)
+                self.logger.info("Initialized a new Spec2Pep model from scratch.")
                 return
-            # Else we're not training, so a model file must be provided.
             else:
-                logger.error("A model file must be provided")
+                self.logger.error(
+                    "A model file must be provided for evaluation or prediction."
+                )
                 raise ValueError("A model file must be provided")
+
         # Else a model file is provided (to continue training or for inference).
 
         if not Path(self.model_filename).exists():
-            logger.error(
-                "Could not find the model weights at file %s",
-                self.model_filename,
+            self.logger.error(
+                f"Could not find the model weights at file {self.model_filename}"
             )
-            raise FileNotFoundError("Could not find the model weights file")
+            raise FileNotFoundError(
+                f"Could not find the model weights file at {self.model_filename}"
+            )
+        else:
+            self.logger.info(f"Loading model from {self.model_filename}")
 
         # First try loading model details from the weights file, otherwise use
         # the provided configuration.
@@ -325,7 +392,7 @@ class ModelRunner:
             max_mz=self.config.max_mz,
             min_intensity=self.config.min_intensity,
             remove_precursor_tol=self.config.remove_precursor_tol,
-            n_workers=self.config.n_workers,
+            n_workers=self.config.compute.n_workers,
             train_batch_size=train_bs,
             eval_batch_size=eval_bs,
         )
