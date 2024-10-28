@@ -12,5 +12,7 @@ lightning
 spectrum_utils
 depthcharge-ms==0.2.3
 tensorboard
-ruff
 wandb
+rich
+hydra-core
+pyprojroot
