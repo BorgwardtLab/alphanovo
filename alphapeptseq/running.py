@@ -11,8 +11,15 @@ logger = logging.getLogger(__name__)
 
 config = Config("alphapeptseq/config.yaml")
 
-with ModelRunner(config) as model_runner:
-    logger.info("Starting training...")
+wandb_config = {
+    "project": "alphapeptseq",
+    "entity": "hychin",
+    "name": "mvp-1",
+    "tags": ["baseline", "development"],
+    "notes": "Initial training run",
+}
+
+with ModelRunner(config, wandb_config=wandb_config) as model_runner:
     model_runner.train(
         "data/subset/training",
         "data/subset/validation",

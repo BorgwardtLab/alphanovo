@@ -8,13 +8,16 @@ import tempfile
 import warnings
 from pathlib import Path
 from typing import Iterable, List, Optional, Union
+from typing import Dict, Any
+
 
 import lightning.pytorch as pl
 import torch
 from lightning.pytorch.callbacks import ModelCheckpoint
 from lightning.pytorch.strategies import DDPStrategy
-from lightning.pytorch.loggers import CSVLogger, TensorBoardLogger
+from lightning.pytorch.loggers import CSVLogger, TensorBoardLogger, WandbLogger
 from lightning.pytorch.callbacks import LearningRateMonitor, RichProgressBar
+import wandb
 
 
 from alphapeptseq.config import Config
@@ -23,25 +26,34 @@ from alphapeptseq.model.model import Spec2Pep
 
 
 class ModelRunner:
-    """A class to run Casanovo models.
-
-    Parameters
-    ----------
-    config : Config object
-        The casanovo configuration.
-    model_filename : str, optional
-        The model filename is required for eval and de novo modes,
-        but not for training a model from scratch.
-    """
+    """A class to run Casanovo models with WandB integration."""
 
     def __init__(
         self,
         config: Config,
         model_filename: Optional[str] = None,
+        wandb_config: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Initialize a ModelRunner"""
+        """Initialize a ModelRunner with WandB support
+
+        Parameters
+        ----------
+        config : Config object
+            The casanovo configuration.
+        model_filename : str, optional
+            The model filename is required for eval and de novo modes,
+            but not for training a model from scratch.
+        wandb_config : Dict[str, Any], optional
+            WandB specific configuration with keys:
+            - project: str, project name
+            - entity: str, optional team/username
+            - name: str, optional run name
+            - tags: List[str], optional run tags
+            - notes: str, optional run notes
+        """
         self.config = config
         self.model_filename = model_filename
+        self.wandb_config = wandb_config or {}
 
         # Initialized later:
         self.tmp_dir = None
@@ -60,6 +72,17 @@ class ModelRunner:
             ),
         ]
 
+        if self.wandb_config:
+            wandb_logger = WandbLogger(
+                project=self.wandb_config.get("project", "alphapeptseq"),
+                entity=self.wandb_config.get("entity"),
+                name=self.wandb_config.get("name"),
+                tags=self.wandb_config.get("tags"),
+                notes=self.wandb_config.get("notes"),
+                log_model=True,
+            )
+            self.loggers.append(wandb_logger)
+
         # Configure callbacks
         self.callbacks = [
             LearningRateMonitor(logging_interval="epoch"),
@@ -72,6 +95,7 @@ class ModelRunner:
                 monitor="valid_CELoss",
                 mode="min",
                 save_top_k=config.save_top_k,
+                filename="model-{epoch:02d}-{valid_CELoss:.4f}",
             )
             self.callbacks.append(checkpoint_callback)
 
@@ -86,28 +110,56 @@ class ModelRunner:
         self.tmp_dir = None
         if self.writer is not None:
             self.writer.save()
+        if wandb.run is not None:
+            wandb.finish()
+
+    def _get_full_config(self) -> Dict[str, Any]:
+        """
+        Get full configuration for WandB logging.
+        """
+        config_dict = {
+            "model": {
+                "dim_model": self.config.dim_model,
+                "n_head": self.config.n_head,
+                "dim_feedforward": self.config.dim_feedforward,
+                "n_layers": self.config.n_layers,
+                "dropout": self.config.dropout,
+                "max_length": self.config.max_length,
+                "residues": str(self.config.residues),
+                "max_charge": self.config.max_charge,
+            },
+            "training": {
+                "batch_size": self.config.train_batch_size,
+                "eval_batch_size": self.config.predict_batch_size,
+                "max_epochs": self.config.max_epochs,
+                "learning_rate": self.config.learning_rate,
+                "weight_decay": self.config.weight_decay,
+                "warmup_steps": self.config.warmup_iters,
+                "cosine_period": self.config.cosine_schedule_period_iters,
+            },
+            "data": {
+                "min_mz": self.config.min_mz,
+                "max_mz": self.config.max_mz,
+                "min_intensity": self.config.min_intensity,
+                "remove_precursor_tol": self.config.remove_precursor_tol,
+            },
+        }
+        return config_dict
 
     def train(
         self,
         train_peak_path: Iterable[str],
         valid_peak_path: Iterable[str],
     ) -> None:
-        """Train the Casanovo model.
+        """Train the model with WandB logging enabled."""
+        if self.wandb_config:
+            wandb.init(
+                **self.wandb_config,
+                config=self._get_full_config(),
+            )
 
-        Parameters
-        ----------
-        train_peak_path : iterable of str
-            The path to the MS data files for training.
-        valid_peak_path : iterable of str
-            The path to the MS data files for validation.
-
-        Returns
-        -------
-        self
-        """
         self.initialize_trainer(train=True)
         self.initialize_model(train=True)
-
         self.initialize_data_module(train_peak_path, valid_peak_path)
         self.loaders.setup()
 

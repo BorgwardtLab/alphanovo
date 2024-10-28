@@ -115,7 +115,7 @@ class SpectrumEncoder(torch.nn.Module):
         """
         zeros = ~spectra.sum(dim=2).bool()
         mask = [
-            torch.tensor([[False]] * spectra.shape[0]).type_as(zeros),
+            torch.zeros((spectra.shape[0], 1), dtype=torch.bool, device=zeros.device),
             zeros,
         ]
         mask = torch.cat(mask, dim=1)

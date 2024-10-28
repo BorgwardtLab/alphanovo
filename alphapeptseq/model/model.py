@@ -12,6 +12,9 @@ import torch
 from torch.utils.tensorboard import SummaryWriter
 from torch.nn.utils.rnn import pad_sequence
 from pytorch_lightning.utilities import rank_zero_only
+from torchmetrics.classification import MulticlassF1Score, MulticlassMatthewsCorrCoef
+import torch.nn.functional as F
+
 
 from alphapeptseq import config
 from alphapeptseq.model import evaluate
@@ -683,22 +686,63 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         torch.Tensor
             The loss of the validation step.
         """
-        # Record the loss.
+        device = self.decoder.device
+
         loss = self.training_step(batch, mode="valid")
+
         if not self.calculate_precision:
             return loss
 
-        # Calculate and log amino acid and peptide match evaluation metrics from
-        # the predicted peptides.
-        peptides_pred, peptides_true = [], batch[2]
-        for spectrum_preds in self.forward(batch[0], batch[1], as_tokens=True):
+        spectra, precursors, peptides_true = batch
+        peptides_pred = []
+
+        for spectrum_preds in self.forward(spectra, precursors, as_tokens=True):
             for _, _, pred in spectrum_preds:
-                peptides_pred.append(pred)
+                peptides_pred.append(pred.to(device))
+
         if peptides_true.shape[0] != len(peptides_pred):
-            raise ValueError("peptides_true and peptides_pred have different lengths")
+            raise ValueError(
+                f"Mismatch between true ({peptides_true.shape[0]}) and "
+                f"predicted ({len(peptides_pred)}) peptide counts"
+            )
+
+        peptides_true_list = [seq for seq in peptides_true]
+
+        peptides_true = pad_sequence(
+            peptides_true_list, batch_first=True, padding_value=self.padding_idx
+        ).to(device)
+
         peptides_pred = pad_sequence(
             peptides_pred, batch_first=True, padding_value=self.padding_idx
-        )
+        ).to(device)
+
+        max_len = max(peptides_true.shape[1], peptides_pred.shape[1])
+        if peptides_true.shape[1] < max_len:
+            peptides_true = F.pad(
+                peptides_true,
+                (0, max_len - peptides_true.shape[1]),
+                value=self.padding_idx,
+            )
+        if peptides_pred.shape[1] < max_len:
+            peptides_pred = F.pad(
+                peptides_pred,
+                (0, max_len - peptides_pred.shape[1]),
+                value=self.padding_idx,
+            )
+
+        metrics = {
+            "f1": MulticlassF1Score(
+                num_classes=self.decoder.vocab_size, ignore_index=self.padding_idx
+            ),
+            "matthews": MulticlassMatthewsCorrCoef(
+                num_classes=self.decoder.vocab_size, ignore_index=self.padding_idx
+            ),
+        }
+        metrics = {k: m.to(device) for k, m in metrics.items()}
+
+        f1_score = metrics["f1"](peptides_pred, peptides_true)
+        matthews_score = metrics["matthews"](peptides_pred, peptides_true)
+
         aa_precision, _, pep_precision = evaluate.aa_match_metrics(
             *evaluate.aa_match_batch(
                 peptides_true,
@@ -706,15 +750,16 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
                 self.peptide_mass_calculator.masses,
             )
         )
+
         log_args = dict(on_step=False, on_epoch=True, sync_dist=True)
-        self.log(
-            "Peptide precision at coverage=1",
-            pep_precision,
-            **log_args,
-        )
-        self.log(
-            "AA precision at coverage=1",
-            aa_precision,
+
+        self.log_dict(
+            {
+                "Matthews correlation coefficient": matthews_score,
+                "F1 score": f1_score,
+                "Peptide precision at coverage=1": pep_precision,
+                "AA precision at coverage=1": aa_precision,
+            },
             **log_args,
         )
         return loss
@@ -793,6 +838,10 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             metrics["valid_pep_precision"] = (
                 callback_metrics["Peptide precision at coverage=1"].detach().item()
             )
+            metrics["f1_score"] = callback_metrics["F1 score"].detach().item()
+            metrics["matthews_score"] = (
+                callback_metrics["Matthews correlation coefficient"].detach().item()
+            )
         self._history.append(metrics)
         self._log_history()
 
@@ -849,6 +898,8 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             ("Valid loss", "valid"),
             ("Peptide precision", "valid_pep_precision"),
             ("AA precision", "valid_aa_precision"),
+            ("F1 score", "f1_score"),
+            ("Matthews correlation coefficient", "matthews_score"),
         ]
 
         available_metrics = [(name, key) for name, key in all_metrics if key in metrics]
@@ -868,6 +919,8 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
                 "loss/val_crossentropy_loss": "valid",
                 "eval/val_pep_precision": "valid_pep_precision",
                 "eval/val_aa_accuracy": "valid_aa_precision",
+                "eval/val_f1_score": "f1_score",
+                "eval/val_matthews_score": "matthews_score",
             }
             for descr, key in tb_metrics.items():
                 if key in metrics:
