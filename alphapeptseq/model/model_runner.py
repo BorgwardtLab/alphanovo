@@ -7,20 +7,21 @@ import os
 import tempfile
 import warnings
 from pathlib import Path
-from typing import Iterable, List, Optional, Union
-from typing import Dict, Any
-
+from typing import Any, Dict, Iterable, List, Optional, Union
 
 import lightning.pytorch as pl
+import omegaconf
 import torch
-from lightning.pytorch.callbacks import ModelCheckpoint
-from lightning.pytorch.strategies import DDPStrategy
-from lightning.pytorch.loggers import CSVLogger, TensorBoardLogger, WandbLogger
-from lightning.pytorch.callbacks import LearningRateMonitor, RichProgressBar
 import wandb
+from lightning.pytorch.callbacks import (
+    LearningRateMonitor,
+    ModelCheckpoint,
+    RichProgressBar,
+)
+from lightning.pytorch.loggers import CSVLogger, TensorBoardLogger, WandbLogger
+from lightning.pytorch.strategies import DDPStrategy
+from omegaconf import DictConfig
 
-
-from alphapeptseq.config import Config
 from alphapeptseq.model.dataloader import DeNovoDataModule
 from alphapeptseq.model.model import Spec2Pep
 
@@ -30,30 +31,21 @@ class ModelRunner:
 
     def __init__(
         self,
-        config: Config,
+        config: DictConfig,
         model_filename: Optional[str] = None,
-        wandb_config: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Initialize a ModelRunner with WandB support
 
         Parameters
         ----------
-        config : Config object
+        config : DictConfig object
             The casanovo configuration.
         model_filename : str, optional
             The model filename is required for eval and de novo modes,
             but not for training a model from scratch.
-        wandb_config : Dict[str, Any], optional
-            WandB specific configuration with keys:
-            - project: str, project name
-            - entity: str, optional team/username
-            - name: str, optional run name
-            - tags: List[str], optional run tags
-            - notes: str, optional run notes
         """
         self.config = config
         self.model_filename = model_filename
-        self.wandb_config = wandb_config or {}
 
         # Initialized later:
         self.tmp_dir = None
@@ -64,22 +56,34 @@ class ModelRunner:
 
         # Configure loggers
         self.logger = logging.getLogger(__name__)
+        self.loggers = []
 
-        self.loggers = [
-            CSVLogger(save_dir=self.config.model_save_folder_path, name="csv_logs"),
-            TensorBoardLogger(
-                save_dir=self.config.model_save_folder_path, name="tb_logs"
-            ),
-        ]
+        if config.logs.csv.enable:
+            csv_logger = CSVLogger(
+                save_dir=config.logs.csv.save_dir, name=config.logs.csv.name
+            )
+            self.loggers.append(csv_logger)
 
-        if self.wandb_config:
+        if config.logs.tb.enable:
+            tb_logger = TensorBoardLogger(
+                save_dir=config.logs.tb.save_dir, name=config.logs.tb.name
+            )
+            self.loggers.append(tb_logger)
+
+        if self.config.logs.wandb.enable:
             wandb_logger = WandbLogger(
-                project=self.wandb_config.get("project", "alphapeptseq"),
-                entity=self.wandb_config.get("entity"),
-                name=self.wandb_config.get("name"),
-                tags=self.wandb_config.get("tags"),
-                notes=self.wandb_config.get("notes"),
-                log_model=True,
+                project=config.logs.wandb.project,
+                entity=config.logs.wandb.entity,
+                name=config.logs.wandb.name,
+                tags=config.logs.wandb.tags,
+                notes=config.logs.wandb.notes,
+                config=omegaconf.OmegaConf.to_container(
+                    self.config,
+                    resolve=True,
+                    throw_on_missing=True,
+                ),
+                log_model=config.logs.wandb.log_model,
+                save_dir=config.logs.wandb.save_dir,
             )
             self.loggers.append(wandb_logger)
 
@@ -152,12 +156,6 @@ class ModelRunner:
         valid_peak_path: Iterable[str],
     ) -> None:
         """Train the model with WandB logging enabled."""
-        if self.wandb_config:
-            wandb.init(
-                **self.wandb_config,
-                config=self._get_full_config(),
-            )
-
         self.initialize_trainer(train=True)
         self.initialize_model(train=True)
         self.initialize_data_module(train_peak_path, valid_peak_path)
@@ -280,7 +278,6 @@ class ModelRunner:
             n_beams=self.config.n_beams,
             top_match=self.config.top_match,
             n_log=self.config.n_log,
-            tb_summarywriter=self.config.tb_summarywriter,
             train_label_smoothing=self.config.train_label_smoothing,
             warmup_iters=self.config.warmup_iters,
             cosine_schedule_period_iters=self.config.cosine_schedule_period_iters,
@@ -299,7 +296,6 @@ class ModelRunner:
             min_peptide_len=self.config.min_peptide_len,
             top_match=self.config.top_match,
             n_log=self.config.n_log,
-            tb_summarywriter=self.config.tb_summarywriter,
             train_label_smoothing=self.config.train_label_smoothing,
             warmup_iters=self.config.warmup_iters,
             cosine_schedule_period_iters=self.config.cosine_schedule_period_iters,
@@ -396,7 +392,7 @@ class ModelRunner:
             max_mz=self.config.max_mz,
             min_intensity=self.config.min_intensity,
             remove_precursor_tol=self.config.remove_precursor_tol,
-            n_workers=self.config.n_workers,
+            n_workers=self.config.compute.n_workers,
             train_batch_size=train_bs,
             eval_batch_size=eval_bs,
         )

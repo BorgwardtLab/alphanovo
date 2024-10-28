@@ -2,21 +2,18 @@
 
 import collections
 import heapq
-import warnings
 from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 import einops
 import lightning.pytorch as pl
 import numpy as np
 import torch
-from torch.utils.tensorboard import SummaryWriter
 from torch.nn.utils.rnn import pad_sequence
 from pytorch_lightning.utilities import rank_zero_only
 from torchmetrics.classification import MulticlassF1Score, MulticlassMatthewsCorrCoef
 import torch.nn.functional as F
 
 
-from alphapeptseq import config
 from alphapeptseq.model import evaluate
 from alphapeptseq.model.mixins import ModelMixin
 from alphapeptseq.model.transformers import PeptideDecoder, SpectrumEncoder
@@ -74,9 +71,6 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         Number of PSMs to return for each spectrum.
     n_log : int
         The number of epochs to wait between logging messages.
-    tb_summarywriter : Optional[str]
-        Folder path to record performance metrics during training. If ``None``,
-        don't use a ``SummaryWriter``.
     train_label_smoothing : float
         Smoothing factor when calculating the training loss.
     warmup_iters : int
@@ -109,7 +103,6 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         n_beams: int = 1,
         top_match: int = 1,
         n_log: int = 10,
-        tb_summarywriter: Optional[torch.utils.tensorboard.SummaryWriter] = None,
         train_label_smoothing: float = 0.01,
         warmup_iters: int = 100_000,
         cosine_schedule_period_iters: int = 600_000,
@@ -147,14 +140,6 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         # Optimizer settings.
         self.warmup_iters = warmup_iters
         self.cosine_schedule_period_iters = cosine_schedule_period_iters
-        # `kwargs` will contain additional arguments as well as unrecognized
-        # arguments, including deprecated ones. Remove the deprecated ones.
-        for k in config._config_deprecated:
-            kwargs.pop(k, None)
-            warnings.warn(
-                f"Deprecated hyperparameter '{k}' removed from the model.",
-                DeprecationWarning,
-            )
         self.opt_kwargs = kwargs
 
         # Data properties.
@@ -173,10 +158,6 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         self.calculate_precision = calculate_precision
         self.n_log = n_log
         self._history = []
-        if tb_summarywriter is not None:
-            self.tb_summarywriter = SummaryWriter(tb_summarywriter)
-        else:
-            self.tb_summarywriter = tb_summarywriter
 
         # Output writer during predicting.
         # self.out_writer = out_writer
@@ -912,19 +893,6 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             msg_parts.append(f"{metrics[key]:.6f}")
 
         print("\t".join(msg_parts))
-
-        if self.tb_summarywriter is not None:
-            tb_metrics = {
-                "loss/train_crossentropy_loss": "train",
-                "loss/val_crossentropy_loss": "valid",
-                "eval/val_pep_precision": "valid_pep_precision",
-                "eval/val_aa_accuracy": "valid_aa_precision",
-                "eval/val_f1_score": "f1_score",
-                "eval/val_matthews_score": "matthews_score",
-            }
-            for descr, key in tb_metrics.items():
-                if key in metrics:
-                    self.tb_summarywriter.add_scalar(descr, metrics[key], step)
 
     def configure_optimizers(
         self,

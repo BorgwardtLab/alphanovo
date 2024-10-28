@@ -1,6 +1,11 @@
 import logging
-from alphapeptseq.config import Config
+
+import hydra
+from pyprojroot import here
+
 from alphapeptseq.model.model_runner import ModelRunner
+from omegaconf import DictConfig
+
 
 logging.basicConfig(
     level=logging.INFO,
@@ -9,18 +14,18 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-config = Config("alphapeptseq/config.yaml")
+# config = Config("alphapeptseq/config.yaml")
 
-wandb_config = {
-    "project": "alphapeptseq",
-    "entity": "hychin",
-    "name": "mvp-1",
-    "tags": ["baseline", "development"],
-    "notes": "Initial training run",
-}
 
-with ModelRunner(config, wandb_config=wandb_config) as model_runner:
-    model_runner.train(
-        "data/subset/training",
-        "data/subset/validation",
-    )
+@hydra.main(
+    version_base="1.3", config_path=str(here() / "config"), config_name="config"
+)
+def main(config: DictConfig) -> None:
+    with ModelRunner(config) as model_runner:
+        model_runner.train(
+            config.data.training_data_path,
+            config.data.validation_data_path,
+        )
+
+if __name__ == "__main__":
+    main()
