@@ -16,3 +16,5 @@ wandb
 rich
 hydra-core
 pyprojroot
+GPUtil
+loguru
