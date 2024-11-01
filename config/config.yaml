@@ -36,7 +36,7 @@ random_seed: 454
 logs:
   prefix: ./logs/alphapeptseq
   path: ${logs.prefix}/casanovo_metaptcm/${now:%Y-%m-%d_%H-%M-%S}
-  log_every_n_steps: 1
+  log_every_n_steps: 40
   wandb:
     save_dir: ${logs.path}/wandb
     enable: true
@@ -74,9 +74,9 @@ save_top_k: 5
 # Path to saved checkpoints.
 model_save_folder_path: ${logs.path}/checkpoints/
 # Model validation and checkpointing frequency in training steps.
-val_check_interval:  800 # 50_000
+val_check_interval:  100 # 50_000
 # Model validation frequency in training epochs. Set to None f you want to validate based on the total training batches.
-check_val_every_n_epoch: 1
+check_val_every_n_epoch: null
 
 # SPECTRUM PROCESSING OPTIONS
 # Number of the most intense peaks to retain, any remaining peaks are discarded.

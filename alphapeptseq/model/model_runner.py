@@ -86,7 +86,6 @@ class ModelRunner:
                 ),
                 log_model=config.logs.wandb.log_model,
                 save_dir=config.logs.wandb.save_dir,
-                log_every_n_steps=config.logs.log_every_n_steps,
             )
             self.loggers.append(wandb_logger)
 
@@ -252,7 +251,7 @@ class ModelRunner:
                 max_epochs=self.config.max_epochs,
                 num_sanity_val_steps=self.config.num_sanity_val_steps,
                 strategy=self._get_strategy(),
-                # val_check_interval=self.config.val_check_interval,
+                val_check_interval=self.config.val_check_interval,
                 check_val_every_n_epoch=self.config.check_val_every_n_epoch,
             )
             trainer_cfg.update(additional_cfg)
