@@ -54,15 +54,16 @@ def compute_gpu_usage(
         vram_max = (torch.cuda.max_memory_allocated() / total) * 100
     else:
         vram_usage = 0
+
     if timestamp_label:
-        print(
+        logger.info(
             f"Timestamp: {timestamp_label} -- VRAM usage: {vram_usage} -- Max {vram_max}"
         )
+
+    if return_max:
+        return vram_usage, vram_max
     else:
-        if return_max:
-            return vram_usage, vram_max
-        else:
-            return vram_usage
+        return vram_usage
 
 
 def timeit(func: Callable) -> Callable:
