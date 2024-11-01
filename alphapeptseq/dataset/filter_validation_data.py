@@ -1,0 +1,162 @@
+import logging
+from pathlib import Path
+
+import h5py
+import numpy as np
+import pandas as pd
+from alphabase.peptide.fragment import remove_unused_fragments
+from alphabase.spectral_library.flat import SpecLibFlat
+from tqdm import tqdm
+
+
+def extract_training_sequences(
+    training_dir: str, cache_file: Path | None = None
+) -> set:
+    """
+    Extract unique peptide sequences from training data, with optional caching.
+
+    Parameters
+    ----------
+    training_dir : str
+        Directory containing training HDF files
+    cache_file : Path | None
+        Path to cache file for saving/loading sequences
+
+    Returns
+    -------
+    set
+        Set of unique peptide sequences
+    """
+    if cache_file and cache_file.exists():
+        logging.info(f"Loading sequences from cache: {cache_file}")
+        with open(cache_file, "r") as f:
+            return set(f.read().splitlines())
+
+    training_files = list(Path(training_dir).rglob("*.hdf"))
+    unique_sequences = set()
+
+    for file_path in tqdm(training_files, desc="Processing training files"):
+        with h5py.File(file_path, "r") as f:
+            sequences = np.vectorize(lambda x: x.decode("utf-8"))(
+                f["library"]["precursor_df"]["sequence"][:]
+            )
+            unique_sequences.update(sequences)
+
+    if cache_file:
+        logging.info(f"Saving sequences to cache: {cache_file}")
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        with open(cache_file, "w") as f:
+            f.write("\n".join(unique_sequences))
+
+    return unique_sequences
+
+
+def filter_validation_file(
+    validation_file: Path, training_sequences: set, output_dir: Path
+) -> None:
+    """
+    Filter a validation file by removing sequences already present in the training data.
+
+    Parameters
+    ----------
+    validation_file : Path
+        Path to validation HDF file
+    training_sequences : set
+        Set of unique sequences in training data
+    output_dir : Path
+        Path to output directory
+    """
+    with h5py.File(validation_file, "r") as f:
+        precursor_data = {}
+
+        for col in f["library"]["precursor_df"]:
+            if col in ["sequence", "mods", "mod_sites"]:
+                precursor_data[col] = np.vectorize(lambda x: x.decode("utf-8"))(
+                    f["library"]["precursor_df"][col][:]
+                )
+            else:
+                precursor_data[col] = f["library"]["precursor_df"][col][:]
+
+        fragment_data = {
+            "mz": f["library"]["fragment_df"]["mz"][:],
+            "intensity": f["library"]["fragment_df"]["intensity"][:],
+        }
+
+    precursor_df = pd.DataFrame(precursor_data)
+    fragment_df = pd.DataFrame(fragment_data)
+
+    initial_count = len(precursor_df)
+    mask = ~precursor_df["sequence"].isin(training_sequences)
+    filtered_precursor_df = precursor_df[mask].copy()
+    final_count = len(filtered_precursor_df)
+
+    dropped_count = initial_count - final_count
+    drop_percentage = (dropped_count / initial_count) * 100
+
+    logging.info(f"Processing {validation_file.name}:")
+    logging.info(f"Initial samples: {initial_count:,}")
+    logging.info(f"Samples after filtering: {final_count:,}")
+    logging.info(f"Dropped {dropped_count:,} samples ({drop_percentage:.2f}%)")
+
+    if final_count == 0:
+        logging.info(
+            f"No samples left after filtering {validation_file.name}, skipping file."
+        )
+        return
+
+    filtered_precursor_df, filtered_fragment_df = remove_unused_fragments(
+        filtered_precursor_df,
+        [fragment_df],
+        frag_start_col="flat_frag_start_idx",
+        frag_stop_col="flat_frag_stop_idx",
+    )
+
+    filtered_lib = SpecLibFlat()
+    filtered_lib.precursor_df = filtered_precursor_df
+    filtered_lib._fragment_df = filtered_fragment_df[0]
+    filtered_lib._protein_df = pd.DataFrame()
+
+    output_path = output_dir / validation_file.name
+    filtered_lib.save_hdf(str(output_path))
+
+
+def main(
+    training_dir: str,
+    validation_dir: str,
+    output_dir: str,
+    cache_file: str | None = None,
+) -> None:
+    """
+    Main function to process training and validation data.
+
+    Parameters
+    ----------
+    training_dir : str
+        Directory containing training HDF files
+    validation_dir : str
+        Directory containing validation HDF files
+    output_dir : str
+        Directory to save filtered validation files
+    cache_file : str | None
+        Path to cache file for training sequences
+    """
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+
+    cache_path = Path(cache_file) if cache_file else None
+    training_sequences = extract_training_sequences(training_dir, cache_path)
+    logging.info(f"Found {len(training_sequences)} unique sequences in training data")
+
+    validation_files = list(Path(validation_dir).rglob("*.hdf"))
+    for val_file in tqdm(validation_files, desc="Processing validation files"):
+        filter_validation_file(val_file, training_sequences, output_path)
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    main(
+        training_dir="/fs/pool/pool-mann-borgwardt-ssd/alphapeptseq/metaptcm/v0.1/training/",
+        validation_dir="/fs/pool/pool-mann-borgwardt-ssd/alphapeptseq/metaptcm/v0.1/validation/",
+        output_dir="filtered_validation",
+        cache_file="training_sequences.txt",
+    )
