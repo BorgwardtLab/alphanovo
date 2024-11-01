@@ -1,4 +1,3 @@
-import logging
 
 import hydra
 from pyprojroot import here
@@ -6,15 +5,7 @@ from pyprojroot import here
 from alphapeptseq.model.model_runner import ModelRunner
 from omegaconf import DictConfig
 
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)s [%(name)s]: %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-)
-logger = logging.getLogger(__name__)
-
-# config = Config("alphapeptseq/config.yaml")
+from loguru import logger
 
 
 @hydra.main(
@@ -26,6 +17,7 @@ def main(config: DictConfig) -> None:
             config.data.training_data_path,
             config.data.validation_data_path,
         )
+    logger.info("Training completed")
 
 if __name__ == "__main__":
     main()

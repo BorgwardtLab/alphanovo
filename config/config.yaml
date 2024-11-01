@@ -35,7 +35,8 @@ random_seed: 454
 # OUTPUT OPTIONS
 logs:
   prefix: ./logs/alphapeptseq
-  path: ${logs.prefix}/casanovo_preliminary
+  path: ${logs.prefix}/casanovo_metaptcm
+  log_every_n_steps: 1
   wandb:
     save_dir: ${logs.path}/wandb
     enable: true
@@ -57,14 +58,13 @@ logs:
     save_dir: ${logs.path}/csv
 
 data:
-  training_data_path: ./data/subset/training/
-  validation_data_path: ./data/subset/validation/
-  testing_data_path: ./data/subset/testing/
+  training_data_path: /fs/pool/pool-mann-borgwardt-ssd/alphapeptseq/metaptcm/v0.1/training
+  validation_data_path: /fs/pool/pool-mann-borgwardt-ssd/alphapeptseq/metaptcm/v0.1/filtered_validation
 
 compute:
   devices: null
   accelerator: auto
-  n_workers: 12
+  n_workers: 20
 
 # Logging frequency in training steps.
 n_log: 1
@@ -121,9 +121,9 @@ train_label_smoothing: 0.01
 
 # TRAINING/INFERENCE OPTIONS
 # Number of spectra in one training batch.
-train_batch_size: 128
+train_batch_size: 1024
 # Max number of training epochs.
-max_epochs: 5
+max_epochs: 20
 # Number of validation steps to run before training begins.
 num_sanity_val_steps: 0
 # Calculate peptide and amino acid precision during training.

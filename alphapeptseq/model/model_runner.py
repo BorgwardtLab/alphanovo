@@ -2,7 +2,6 @@
 model."""
 
 import glob
-import logging
 import os
 import tempfile
 import warnings
@@ -20,11 +19,12 @@ from lightning.pytorch.callbacks import (
 )
 from lightning.pytorch.loggers import CSVLogger, TensorBoardLogger, WandbLogger
 from lightning.pytorch.strategies import DDPStrategy
-from lightning.pytorch.plugins.environments import LightningEnvironment
+from loguru import logger
 from omegaconf import DictConfig
 
 from alphapeptseq.model.dataloader import DeNovoDataModule
 from alphapeptseq.model.model import Spec2Pep
+from alphapeptseq.utils.callbacks import SystemResourceLogger
 
 
 class ModelRunner:
@@ -56,18 +56,19 @@ class ModelRunner:
         self.writer = None
 
         # Configure loggers
-        self.logger = logging.getLogger(__name__)
         self.loggers = []
 
         if config.logs.csv.enable:
             csv_logger = CSVLogger(
-                save_dir=config.logs.csv.save_dir, name=config.logs.csv.name
+                save_dir=config.logs.csv.save_dir,
+                name=config.logs.csv.name,
             )
             self.loggers.append(csv_logger)
 
         if config.logs.tb.enable:
             tb_logger = TensorBoardLogger(
-                save_dir=config.logs.tb.save_dir, name=config.logs.tb.name
+                save_dir=config.logs.tb.save_dir,
+                name=config.logs.tb.name,
             )
             self.loggers.append(tb_logger)
 
@@ -85,6 +86,7 @@ class ModelRunner:
                 ),
                 log_model=config.logs.wandb.log_model,
                 save_dir=config.logs.wandb.save_dir,
+                log_every_n_steps=config.logs.log_every_n_steps,
             )
             self.loggers.append(wandb_logger)
 
@@ -92,6 +94,7 @@ class ModelRunner:
         self.callbacks = [
             LearningRateMonitor(logging_interval="epoch"),
             RichProgressBar(),
+            SystemResourceLogger(),
         ]
 
         if config.save_top_k is not None:
@@ -232,6 +235,7 @@ class ModelRunner:
             devices=1,
             logger=self.loggers,
             callbacks=self.callbacks,
+            log_every_n_steps=self.config.logs.log_every_n_steps,
         )
 
         if train:
@@ -243,7 +247,7 @@ class ModelRunner:
             additional_cfg = dict(
                 devices=devices,
                 callbacks=self.callbacks,
-                plugins=LightningEnvironment(),
+                # plugins=LightningEnvironment(),
                 enable_checkpointing=self.config.save_top_k is not None,
                 max_epochs=self.config.max_epochs,
                 num_sanity_val_steps=self.config.num_sanity_val_steps,
@@ -310,10 +314,10 @@ class ModelRunner:
         if self.model_filename is None:
             if train:
                 self.model = Spec2Pep(**model_params)
-                self.logger.info("Initialized a new Spec2Pep model from scratch.")
+                logger.info("Initialized a new Spec2Pep model from scratch.")
                 return
             else:
-                self.logger.error(
+                logger.error(
                     "A model file must be provided for evaluation or prediction."
                 )
                 raise ValueError("A model file must be provided")
@@ -321,14 +325,14 @@ class ModelRunner:
         # Else a model file is provided (to continue training or for inference).
 
         if not Path(self.model_filename).exists():
-            self.logger.error(
+            logger.error(
                 f"Could not find the model weights at file {self.model_filename}"
             )
             raise FileNotFoundError(
                 f"Could not find the model weights file at {self.model_filename}"
             )
         else:
-            self.logger.info(f"Loading model from {self.model_filename}")
+            logger.info(f"Loading model from {self.model_filename}")
 
         # First try loading model details from the weights file, otherwise use
         # the provided configuration.

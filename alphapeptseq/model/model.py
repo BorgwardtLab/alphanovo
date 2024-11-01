@@ -644,7 +644,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         self.log(
             f"{mode}_CELoss",
             loss.detach(),
-            on_step=False,
+            on_step=True,
             on_epoch=True,
             sync_dist=True,
         )
@@ -732,7 +732,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             )
         )
 
-        log_args = dict(on_step=False, on_epoch=True, sync_dist=True)
+        log_args = dict(on_step=True, on_epoch=True, sync_dist=True)
 
         self.log_dict(
             {

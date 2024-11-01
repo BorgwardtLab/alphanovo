@@ -1,5 +1,3 @@
-import logging
-import sys
 import warnings
 from collections.abc import Callable
 from pathlib import Path
@@ -13,19 +11,19 @@ from alphabase.peptide.fragment import remove_unused_fragments
 
 from torch.utils.data import Dataset
 import h5py
-
+from abc import ABC, abstractmethod
 
 
 warnings.filterwarnings("ignore")
 
 
-class OOMSpectraDataset(Dataset):
+class OOMSpectraDataset(Dataset, ABC):
     """
     An abstract class for handling spectral data from mass spectrometry experiments.
     to implement a concrete subclass, you need to implement the following methods:
     - _create_index : create an index for the dataset to be used for accessing the data
                       this method will be called in the __init__ method by passing the file handlers for all the files
-    _ __len__ : return the number of samples in the dataset 
+    _ __len__ : return the number of samples in the dataset
     _ get_single_item : return a single item from the dataset given an int index
     _ get_batch (optional) : return a batch of items from the dataset given a list of indices
                             if not implemented, the default implementation will be used which
@@ -89,6 +87,7 @@ class OOMSpectraDataset(Dataset):
         mz = file_handler['library']['fragment_df']['mz'][start:stop]
         intensity = file_handler['library']['fragment_df']['intensity'][start:stop]
         return mz, intensity
+
     def _preprocess_spectrum(
         self,
         mzs: np.ndarray,
@@ -134,7 +133,7 @@ class OOMSpectraDataset(Dataset):
         spectrum.scale_intensity("root", 1)
         intensities = spectrum.intensity / np.linalg.norm(spectrum.intensity)
         return spectrum.mz, intensities
-    
+
     def _validate_columns(self, available_columns: list[str]):
         """
         Validate that all specified columns exist in the precursor data.
@@ -154,7 +153,7 @@ class OOMSpectraDataset(Dataset):
         )
         if missing_columns:
             raise ValueError(f"Columns {missing_columns} not found in one of the precursor files.")
-        
+
     def _get_batch(self, indices: list[int]) -> dict[str, np.ndarray]:
         """
         Get a batch of items from the dataset.
@@ -186,7 +185,7 @@ class OOMSpectraDataset(Dataset):
         result["intensities"] = intensities
 
         return result
-    
+
     def __getitem__( self, idx: int | list[int] | torch.Tensor) -> dict[str, np.ndarray]:
         """
         Get item(s) from the dataset.
@@ -208,13 +207,15 @@ class OOMSpectraDataset(Dataset):
             return self._get_single_item(idx)
 
         return self._get_batch(idx)
-    
+
+    @abstractmethod
     def __len__(self):
-        raise NotImplementedError
-    
+        pass
+
+    @abstractmethod
     def _create_index(self, file_handlers: list[h5py.File]):
         """
-        Create an index for the dataset to be used for accessing the data. 
+        Create an index for the dataset to be used for accessing the data.
         will be called in the __init__ method by passing the file handlers for all the files
 
         Parameters
@@ -222,8 +223,9 @@ class OOMSpectraDataset(Dataset):
         file_handlers : list[h5py.File]
             List of file handlers for all the files in the dataset.
         """
-        raise NotImplementedError
-    
+        pass
+
+    @abstractmethod
     def _get_single_item(self, idx: int) -> dict[str, np.ndarray]:
         """
         Get a single item from the dataset.
@@ -238,14 +240,12 @@ class OOMSpectraDataset(Dataset):
         dict[str, np.ndarray]
             Dictionary containing the data for the requested item.
         """
-        raise NotImplementedError
-    
-
+        pass
 
 
 class UniformSpectraDataset(OOMSpectraDataset):
     """
-    A PyTorch Dataset for handling spectral data from mass spectrometry experiments. 
+    A PyTorch Dataset for handling spectral data from mass spectrometry experiments.
     This dataset class is designed for handling out-of-memory data by loading the data from the disk on the fly, and uses uniform sampling.
     """
 
@@ -282,11 +282,9 @@ class UniformSpectraDataset(OOMSpectraDataset):
         self._file_sizes = [handler['library']['precursor_df']['flat_frag_start_idx'].shape[0] for handler in file_handlers]
         self._end_indices = np.cumsum(self._file_sizes)
 
-    
-    
     def __len__(self):
         return self._end_indices[-1]
-    
+
     def _get_single_item(self, idx: int) -> dict[str, np.ndarray]:
         """
         Load a single item from the dataset.
@@ -310,12 +308,12 @@ class UniformSpectraDataset(OOMSpectraDataset):
         file_handler = self._file_handlers[file_idx]
         # correct the index to be the index in the file
         idx = idx - (self._end_indices[file_idx - 1] if file_idx > 0 else 0)
-        
+
         starts = file_handler['library']['precursor_df']['flat_frag_start_idx'][idx]
         stops = file_handler['library']['precursor_df']['flat_frag_stop_idx'][idx]
         precursor_mzs = file_handler['library']['precursor_df']['precursor_mz'][idx]
         precursor_charges = file_handler['library']['precursor_df']['charge'][idx]
-        
+
         mzs, intensities = self._get_spectrum_data(file_handler, starts, stops)
         mzs, intensities = self._preprocess_spectrum(
             mzs, intensities, precursor_mzs, precursor_charges
@@ -329,13 +327,13 @@ class UniformSpectraDataset(OOMSpectraDataset):
         result["intensities"] = intensities
 
         return result
-    
 
 
- 
+
+
 class LibLoader:
     """
-    A class to load a list of speclib librarires from disk and combine them into one library. 
+    A class to load a list of speclib librarires from disk and combine them into one library.
     It allows for filtering unused columns or low quality precursors from each library before combining them into one library
     to limit the memory usage.
 
@@ -399,7 +397,7 @@ class LibLoader:
         """
         return self.library
 
-    
+
 
     def _load_precursors (self, file_handler: h5py.File) -> pd.DataFrame:
         """
@@ -428,9 +426,9 @@ class LibLoader:
                     precursor_data[col] = np.ones(file_handler['library']['precursor_df']['charge'][:].shape, dtype=bool)
             else:
                 precursor_data[col] = file_handler['library']['precursor_df'][col][:]
-                
+
         return pd.DataFrame(precursor_data)
-    
+
     def _load_fragments(self, file_handler: h5py.File) -> pd.DataFrame:
         """
         Load the fragment data from a spectral library file.
@@ -465,12 +463,12 @@ class LibLoader:
         pd.DataFrame
             The filtered precursor data.
         """
-        # Apply any filtering required on the precursor level 
+        # Apply any filtering required on the precursor level
         # E.g filtering based on PIF/Sequence Coverage, activation...
         # By default return all
         return precursor_df
-    
-    
+
+
     def _load_speclibs(self,  paths: list[str]):
         """
         Load and combine spectral libraries from a list of files.
@@ -504,7 +502,7 @@ class LibLoader:
                     self._accumlated_precursors = pd.concat([self._accumlated_precursors, precursor_df], ignore_index=True)
                     self._accumlated_fragments = pd.concat([self._accumlated_fragments, fragment_df], ignore_index=True)
 
-            
+
 
 class SpectraDataset(Dataset):
     """
@@ -546,7 +544,7 @@ class SpectraDataset(Dataset):
         random_state: int | None = None,
     ):
         self.root_dir = root_dir
-   
+
         self.columns = columns or [
             "charge",
             "precursor_mz",

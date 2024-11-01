@@ -8,7 +8,7 @@ import lightning.pytorch as pl
 import numpy as np
 import torch
 
-from alphapeptseq.dataset.dataset import UniformSpectraDataset
+from alphapeptseq.dataset.dataset import SpectraDataset
 from alphapeptseq.dataset.utils import custom_collate
 
 
@@ -97,7 +97,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         """
         if stage in (None, "fit", "validate"):
             make_dataset = functools.partial(
-                UniformSpectraDataset,
+                SpectraDataset,
                 n_peaks=self.n_peaks,
                 min_mz=self.min_mz,
                 max_mz=self.max_mz,
@@ -113,7 +113,7 @@ class DeNovoDataModule(pl.LightningDataModule):
                 self.valid_dataset = make_dataset(self.valid_paths)
         if stage in (None, "test"):
             make_dataset = functools.partial(
-                UniformSpectraDataset,
+                SpectraDataset,
                 n_peaks=self.n_peaks,
                 min_mz=self.min_mz,
                 max_mz=self.max_mz,
