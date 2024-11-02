@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 from alphabase.peptide.fragment import remove_unused_fragments
 from alphabase.spectral_library.flat import SpecLibFlat
-from tqdm import tqdm
+from tqdm.rich import tqdm
 
 
 def extract_training_sequences(

@@ -1,7 +1,7 @@
 import warnings
 from collections.abc import Callable
 from pathlib import Path
-from tqdm import tqdm
+from tqdm.rich import tqdm
 import numpy as np
 import pandas as pd
 import spectrum_utils.spectrum as sus
