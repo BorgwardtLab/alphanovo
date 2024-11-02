@@ -1,4 +1,5 @@
 import warnings
+from abc import ABC, abstractmethod
 from collections.abc import Callable
 from pathlib import Path
 from tqdm.rich import tqdm
@@ -7,12 +8,7 @@ import pandas as pd
 import spectrum_utils.spectrum as sus
 import torch
 from alphabase.spectral_library.flat import SpecLibFlat
-from alphabase.peptide.fragment import remove_unused_fragments
-
 from torch.utils.data import Dataset
-import h5py
-from abc import ABC, abstractmethod
-
 
 warnings.filterwarnings("ignore")
 
@@ -30,6 +26,7 @@ class OOMSpectraDataset(Dataset, ABC):
                             calls get_single_item for each index in the list
 
     """
+
     def __init__(
         self,
         root_dir: str,
@@ -44,7 +41,7 @@ class OOMSpectraDataset(Dataset, ABC):
     ):
         self._root_dir = root_dir
         files_path = [f for f in Path(root_dir).rglob("*.hdf")]
-        self._file_handlers = [h5py.File(f, 'r') for f in files_path]
+        self._file_handlers = [h5py.File(f, "r") for f in files_path]
         self._create_index(self._file_handlers)
 
         self._columns = columns or [
@@ -57,6 +54,8 @@ class OOMSpectraDataset(Dataset, ABC):
             "mod_sites",
             "sequence",
             "nAA",
+            "flat_frag_start_idx",
+            "flat_frag_stop_idx",
         ]
         self._n_peaks = n_peaks
         self._min_mz = min_mz
@@ -84,8 +83,8 @@ class OOMSpectraDataset(Dataset, ABC):
         tuple[np.ndarray, np.ndarray]
             Arrays of m/z values and intensities for the spectrum.
         """
-        mz = file_handler['library']['fragment_df']['mz'][start:stop]
-        intensity = file_handler['library']['fragment_df']['intensity'][start:stop]
+        mz = file_handler["library"]["fragment_df"]["mz"][start:stop]
+        intensity = file_handler["library"]["fragment_df"]["intensity"][start:stop]
         return mz, intensity
 
     def _preprocess_spectrum(
@@ -148,11 +147,11 @@ class OOMSpectraDataset(Dataset, ABC):
         ValueError
             If any specified column is not found in the precursor data.
         """
-        missing_columns = set(self._columns) - set(
-            available_columns
-        )
+        missing_columns = set(self._columns) - set(available_columns)
         if missing_columns:
-            raise ValueError(f"Columns {missing_columns} not found in one of the precursor files.")
+            raise ValueError(
+                f"Columns {missing_columns} not found in one of the precursor files."
+            )
 
     def _get_batch(self, indices: list[int]) -> dict[str, np.ndarray]:
         """
@@ -168,7 +167,6 @@ class OOMSpectraDataset(Dataset, ABC):
         dict[str, np.ndarray]
             Dictionary containing the data for the requested batch.
         """
-
 
         precursors = []
         mzs = []
@@ -186,7 +184,7 @@ class OOMSpectraDataset(Dataset, ABC):
 
         return result
 
-    def __getitem__( self, idx: int | list[int] | torch.Tensor) -> dict[str, np.ndarray]:
+    def __getitem__(self, idx: int | list[int] | torch.Tensor) -> dict[str, np.ndarray]:
         """
         Get item(s) from the dataset.
 
@@ -275,11 +273,15 @@ class UniformSpectraDataset(OOMSpectraDataset):
 
         # validate the columns for each file
         for handler in self._file_handlers:
-            self._validate_columns([key for key in handler['library']['precursor_df'].keys()])
-
+            self._validate_columns(
+                [key for key in handler["library"]["precursor_df"].keys()]
+            )
 
     def _create_index(self, file_handlers: list[h5py.File]):
-        self._file_sizes = [handler['library']['precursor_df']['flat_frag_start_idx'].shape[0] for handler in file_handlers]
+        self._file_sizes = [
+            handler["library"]["precursor_df"]["flat_frag_start_idx"].shape[0]
+            for handler in file_handlers
+        ]
         self._end_indices = np.cumsum(self._file_sizes)
 
     def __len__(self):
@@ -308,27 +310,23 @@ class UniformSpectraDataset(OOMSpectraDataset):
         file_handler = self._file_handlers[file_idx]
         # correct the index to be the index in the file
         idx = idx - (self._end_indices[file_idx - 1] if file_idx > 0 else 0)
+        result = {}
+        for col in self._columns:
+            value = file_handler["library"]["precursor_df"][col][idx]
+            result[col] = value.decode() if isinstance(value, bytes) else value
 
-        starts = file_handler['library']['precursor_df']['flat_frag_start_idx'][idx]
-        stops = file_handler['library']['precursor_df']['flat_frag_stop_idx'][idx]
-        precursor_mzs = file_handler['library']['precursor_df']['precursor_mz'][idx]
-        precursor_charges = file_handler['library']['precursor_df']['charge'][idx]
-
+        starts = result["flat_frag_start_idx"]
+        stops = result["flat_frag_stop_idx"]
+        precursor_mzs = result["precursor_mz"]
+        precursor_charges = result["charge"]
         mzs, intensities = self._get_spectrum_data(file_handler, starts, stops)
         mzs, intensities = self._preprocess_spectrum(
             mzs, intensities, precursor_mzs, precursor_charges
         )
-        result = {}
-        for col in self._columns:
-            value = file_handler['library']['precursor_df'][col][idx]
-            result[col] = value.decode() if isinstance(value, bytes) else value
-
         result["mzs"] = mzs
         result["intensities"] = intensities
 
         return result
-
-
 
 
 class LibLoader:
@@ -347,6 +345,7 @@ class LibLoader:
         List of column names to include in the fragment data. If None, default columns are used.
 
     """
+
     def __init__(
         self,
         root_dir: str,
@@ -373,13 +372,11 @@ class LibLoader:
         if "flat_frag_stop_idx" not in self._precursor_columns:
             self._precursor_columns.extend(["flat_frag_stop_idx"])
 
+        self._fragment_columns = fragment_columns or ["mz", "intensity"]
 
-        self._fragment_columns = fragment_columns or ['mz', 'intensity']
-
-        self._accumlated_precursors = None
-
-        self._accumlated_fragments = None
-        self._load_speclibs(self._files)
+        self._accumlated_precursors, self._accumlated_fragments = self._load_speclibs(
+            self._files
+        )
 
         self.library = SpecLibFlat()
         self.library.precursor_df = self._accumlated_precursors
@@ -397,59 +394,7 @@ class LibLoader:
         """
         return self.library
 
-
-
-    def _load_precursors (self, file_handler: h5py.File) -> pd.DataFrame:
-        """
-        Load the precursor data from a spectral library file.
-
-        Parameters
-        ----------
-        file_handler : h5py.File
-            The file handler for the spectral library file.
-
-        Returns
-        -------
-        pd.DataFrame
-            The precursor data as a DataFrame.
-        """
-        precursor_data = {}
-        for col in self._precursor_columns:
-            if col in ['sequence', 'mods', 'mod_sites', 'raw_name']:
-                precursor_data[col] = np.vectorize(lambda x: x.decode('utf-8'))(file_handler['library']['precursor_df'][col][:])
-            elif col == "use_for_ms2":
-                # check if the column exists'
-                if col in file_handler['library']['precursor_df'].keys():
-                    precursor_data[col] = file_handler['library']['precursor_df'][col][:]
-                # else just add a column of True
-                else:
-                    precursor_data[col] = np.ones(file_handler['library']['precursor_df']['charge'][:].shape, dtype=bool)
-            else:
-                precursor_data[col] = file_handler['library']['precursor_df'][col][:]
-
-        return pd.DataFrame(precursor_data)
-
-    def _load_fragments(self, file_handler: h5py.File) -> pd.DataFrame:
-        """
-        Load the fragment data from a spectral library file.
-
-        Parameters
-        ----------
-        file_handler : h5py.File
-            The file handler for the spectral library file.
-
-        Returns
-        -------
-        pd.DataFrame
-            The fragment data as a DataFrame.
-        """
-
-        fragment_data = {}
-        for col in self._fragment_columns:
-            fragment_data[col] = file_handler['library']['fragment_df'][col][:]
-        return pd.DataFrame(fragment_data)
-
-    def _select_precursors(self, precursor_df: pd.DataFrame)-> pd.DataFrame:
+    def _select_precursors(self, precursor_df: pd.DataFrame) -> pd.DataFrame:
         """
         Select precursors to include in the combined library.
 
@@ -468,40 +413,153 @@ class LibLoader:
         # By default return all
         return precursor_df
 
+    def _calculate_total_rows(self, paths: list[str]) -> tuple[int, int]:
+        total_precursor_rows = 0
+        total_fragment_rows = 0
+        for path in paths:
+            with h5py.File(path, "r") as f:
+                total_precursor_rows += f["library"]["precursor_df"]["charge"].shape[0]
+                total_fragment_rows += f["library"]["fragment_df"]["mz"].shape[0]
+        return total_precursor_rows, total_fragment_rows
 
-    def _load_speclibs(self,  paths: list[str]):
+    def _preallocate_arrays(
+        self, total_precursor_rows: int, total_fragment_rows: int
+    ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+        precursor_data = {}
+        fragment_data = {}
+        for col in self._precursor_columns:
+            if col in ["sequence", "mods", "mod_sites", "raw_name"]:
+                precursor_data[col] = np.zeros(total_precursor_rows, dtype=object)
+            elif col == "use_for_ms2":
+                precursor_data[col] = np.ones(total_precursor_rows, dtype=bool)
+            elif col in ["flat_frag_start_idx", "flat_frag_stop_idx"]:
+                precursor_data[col] = np.zeros(total_precursor_rows, dtype=int)
+            else:
+                precursor_data[col] = np.zeros(total_precursor_rows, dtype=np.float64)
+        for col in self._fragment_columns:
+            fragment_data[col] = np.zeros(total_fragment_rows, dtype=np.float32)
+        return precursor_data, fragment_data
+
+    def _load_precursors(
+        self,
+        file_handler: h5py.File,
+        precursor_idx: int,
+        fragment_idx: int,
+        precursor_data: dict,
+    ) -> tuple[int, int]:
         """
-        Load and combine spectral libraries from a list of files.
+        Load precursor data from a file into pre-allocated arrays.
+
+        Parameters
+        ----------
+        file_handler : h5py.File
+            The HDF5 file handler
+        precursor_idx : int
+            Current index in the precursor arrays
+        fragment_idx : int
+            Current index in the fragment arrays
+        precursor_data : dict
+            Pre-allocated arrays for precursor data, updated in place
+
+        Returns
+        -------
+        tuple[int, int]
+            Updated precursor_idx and fragment_idx
+        """
+        precursor_df_current = file_handler["library"]["precursor_df"]
+        n_precursors = precursor_df_current["charge"].shape[0]
+
+        # Copy precursor data
+        for col in self._precursor_columns:
+            if col in ["sequence", "mods", "mod_sites", "raw_name"]:
+                data = np.vectorize(lambda x: x.decode("utf-8"))(
+                    precursor_df_current[col][:]
+                )
+            elif col == "use_for_ms2":
+                if col in precursor_df_current.keys():
+                    data = precursor_df_current[col][:]
+                else:
+                    data = np.ones(n_precursors, dtype=bool)
+            elif col in ["flat_frag_start_idx", "flat_frag_stop_idx"]:
+                data = precursor_df_current[col][:].astype(int)
+            else:
+                data = precursor_df_current[col][:]
+            precursor_data[col][precursor_idx : precursor_idx + n_precursors] = data
+
+        # Update fragment indices
+        precursor_data["flat_frag_start_idx"][
+            precursor_idx : precursor_idx + n_precursors
+        ] += fragment_idx
+        precursor_data["flat_frag_stop_idx"][
+            precursor_idx : precursor_idx + n_precursors
+        ] += fragment_idx
+
+        return precursor_idx + n_precursors, fragment_idx
+
+    def _load_fragments(
+        self, file_handler: h5py.File, fragment_idx: int, fragment_data: dict
+    ) -> int:
+        """
+        Load fragment data from a file into pre-allocated arrays.
+
+        Parameters
+        ----------
+        file_handler : h5py.File
+            The HDF5 file handler
+        fragment_idx : int
+            Current index in the fragment arrays
+        fragment_data : dict
+            Pre-allocated arrays for fragment data, updated in place
+
+        Returns
+        -------
+        int
+            Updated fragment_idx
+        """
+        fragment_df_current = file_handler["library"]["fragment_df"]
+        n_fragments = fragment_df_current["mz"].shape[0]
+
+        # Copy fragment data
+        for col in self._fragment_columns:
+            fragment_data[col][fragment_idx : fragment_idx + n_fragments] = (
+                fragment_df_current[col][:]
+            )
+
+        return fragment_idx + n_fragments
+
+    def _load_speclibs(self, paths: list[str]) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """
+        Load and combine spectral libraries from a list of files using efficient pre-allocation.
 
         Parameters
         ----------
         paths : list[str]
             List of paths to the spectral library files.
+
+        Returns
+        -------
+        tuple[pd.DataFrame, pd.DataFrame]
+            The combined precursor and fragment data.
         """
-        for i,path in enumerate(tqdm(paths)):
+        # First pass: calculate total sizes
+        total_precursor_rows, total_fragment_rows = self._calculate_total_rows(paths)
+
+        # Pre-allocate arrays
+        precursor_data, fragment_data = self._preallocate_arrays(
+            total_precursor_rows, total_fragment_rows
+        )
+
+        # Second pass: fill arrays
+        precursor_idx = 0
+        fragment_idx = 0
+        for path in tqdm(paths, desc="Loading spectral libraries"):
             with h5py.File(path, "r") as f:
-                #load all precursors and fragments
-                precursor_df = self._load_precursors(f)
-                fragment_df = self._load_fragments(f)
+                precursor_idx, fragment_idx = self._load_precursors(
+                    f, precursor_idx, fragment_idx, precursor_data
+                )
+                fragment_idx = self._load_fragments(f, fragment_idx, fragment_data)
 
-                # filter samples from the precursor_df if needed
-                precursor_df = self._select_precursors(precursor_df)
-                # remove unused fragments and reset the frag indices
-                precursor_df, fragment_df = remove_unused_fragments(precursor_df, [fragment_df], frag_start_col='flat_frag_start_idx', frag_stop_col='flat_frag_stop_idx')
-                fragment_df = fragment_df[0]
-
-                frag_idx_shift_by =  self._accumlated_fragments.shape[0] if self._accumlated_fragments is not None else 0
-
-                precursor_df['flat_frag_start_idx'] += frag_idx_shift_by
-                precursor_df['flat_frag_stop_idx'] += frag_idx_shift_by
-
-                if self._accumlated_precursors is None:
-                    self._accumlated_precursors = precursor_df
-                    self._accumlated_fragments = fragment_df
-                else:
-                    self._accumlated_precursors = pd.concat([self._accumlated_precursors, precursor_df], ignore_index=True)
-                    self._accumlated_fragments = pd.concat([self._accumlated_fragments, fragment_df], ignore_index=True)
-
+        return pd.DataFrame(precursor_data), pd.DataFrame(fragment_data)
 
 
 class SpectraDataset(Dataset):
@@ -556,7 +614,7 @@ class SpectraDataset(Dataset):
             "sequence",
             "nAA",
         ]
-        lib_loader = LibLoader(root_dir,precursor_columns=self.columns)
+        lib_loader = LibLoader(root_dir, precursor_columns=self.columns)
         self.speclib_flat = lib_loader.get_library()
         self._validate_columns()
         self.n_peaks = n_peaks
@@ -579,7 +637,6 @@ class SpectraDataset(Dataset):
         )
         if missing_columns:
             raise ValueError(f"Columns {missing_columns} not found in precursor data")
-
 
     def __len__(self):
         return len(self.speclib_flat.precursor_df)
