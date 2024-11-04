@@ -4,7 +4,41 @@ import re
 from typing import Dict, Iterable, List, Tuple
 
 import numpy as np
+import torchmetrics
+from sklearn.metrics import confusion_matrix
 from spectrum_utils.utils import mass_diff
+from torchmetrics.classification import (
+    MulticlassF1Score,
+    MulticlassMatthewsCorrCoef,
+    MulticlassAccuracy,
+    MulticlassPrecision,
+    MulticlassRecall,
+)
+
+from alphapeptseq.model.metrics import PeptideRecovery
+
+
+def get_metrics(
+    decoder_vocab_size: int, padding_idx: int, prefix: str
+) -> Dict[str, torchmetrics.Metric]:
+    return {
+        f"{prefix}_f1": MulticlassF1Score(
+            num_classes=decoder_vocab_size, ignore_index=padding_idx
+        ),
+        f"{prefix}_matthews": MulticlassMatthewsCorrCoef(
+            num_classes=decoder_vocab_size, ignore_index=padding_idx
+        ),
+        f"{prefix}_precision": MulticlassPrecision(
+            num_classes=decoder_vocab_size, ignore_index=padding_idx
+        ),
+        f"{prefix}_recall": MulticlassRecall(
+            num_classes=decoder_vocab_size, ignore_index=padding_idx
+        ),
+        f"{prefix}_pep_acc": PeptideRecovery(),
+        f"{prefix}_acc": MulticlassAccuracy(
+            num_classes=decoder_vocab_size, ignore_index=padding_idx
+        ),
+    }
 
 
 def aa_match_prefix(
@@ -312,3 +346,37 @@ def aa_precision_recall(
     n_aa_correct = sum([score > threshold for score in aa_scores_correct])
     n_aa_predicted = sum([score > threshold for score in aa_scores_all])
     return n_aa_correct / n_aa_predicted, n_aa_correct / n_aa_total
+
+
+def aa_confusion_matrix(
+    aa_matches_batch: List[Tuple[np.ndarray, bool]],
+    n_aa_true: int,
+    n_aa_pred: int,
+) -> np.ndarray:
+    """
+    Calculate the amino acid confusion matrix.
+
+    Parameters
+    ----------
+    aa_matches_batch : List[Tuple[np.ndarray, bool]]
+        For each pair of peptide sequences: (i) boolean flags indicating whether
+        each paired-up amino acid matches across both peptide sequences, (ii)
+        boolean flag to indicate whether the two peptide sequences fully match.
+    n_aa_true: int
+        Total number of amino acids in the true peptide sequences.
+    n_aa_pred: int
+        Total number of amino acids in the predicted peptide sequences.
+
+    Returns
+    -------
+    tp: int
+        True positives.
+    fp: int
+        False positives.
+    fn: int
+        False negatives.
+    tn: int
+        True negatives.
+    """
+    tn, fp, fn, tp = confusion_matrix(n_aa_true, n_aa_pred).ravel()
+    return tp, fp, fn, tn
