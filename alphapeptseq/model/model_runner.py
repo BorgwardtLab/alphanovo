@@ -171,8 +171,8 @@ class ModelRunner:
         logger.info("Starting training loop.")
         self.trainer.fit(
             self.model,
-            self.loaders.train_dataloader(),
-            self.loaders.val_dataloader(),
+            self.loaders.train_dataloader(shuffle=self.config.loaders.train.shuffle),
+            self.loaders.val_dataloader(shuffle=self.config.loaders.val.shuffle),
         )
         logger.info("Wrapped up training loop. Running validation loop again to check trained model performance.")
         self.trainer.validate(self.model, self.loaders.val_dataloader())
@@ -236,26 +236,25 @@ class ModelRunner:
             log_every_n_steps=self.config.logs.log_every_n_steps,
         )
 
-        if train:
-            if self.config.devices is None:
-                devices = "auto"
-            else:
-                devices = self.config.devices
+        if self.config.devices is None:
+            devices = "auto"
+        else:
+            devices = self.config.devices
 
-            additional_cfg = dict(
-                devices=devices,
-                callbacks=self.callbacks,
-                limit_train_batches=self.config.debug.limit_train_batches if self.config.debug.enable else None,
-                limit_val_batches=self.config.debug.limit_val_batches if self.config.debug.enable else None,
-                # plugins=LightningEnvironment(),
-                enable_checkpointing=self.config.save_top_k is not None,
-                max_epochs=self.config.max_epochs,
-                num_sanity_val_steps=self.config.num_sanity_val_steps,
-                strategy=self._get_strategy(),
-                val_check_interval=self.config.val_check_interval,
-                check_val_every_n_epoch=self.config.check_val_every_n_epoch,
-            )
-            trainer_cfg.update(additional_cfg)
+        additional_cfg = dict(
+            devices=devices,
+            callbacks=self.callbacks,
+            limit_train_batches=self.config.debug.limit_train_batches if self.config.debug.enable else None,
+            limit_val_batches=self.config.debug.limit_val_batches if self.config.debug.enable else None,
+            # plugins=LightningEnvironment(),
+            enable_checkpointing=self.config.save_top_k is not None,
+            max_epochs=self.config.max_epochs,
+            num_sanity_val_steps=self.config.num_sanity_val_steps,
+            strategy=self._get_strategy(),
+            val_check_interval=self.config.val_check_interval,
+            check_val_every_n_epoch=self.config.check_val_every_n_epoch,
+        )
+        trainer_cfg.update(additional_cfg)
 
         self.trainer = pl.Trainer(**trainer_cfg)
 
