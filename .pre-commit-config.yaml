@@ -14,10 +14,3 @@ repos:
     # Run the linter and fix the issues.
     - id: ruff
       args: [ --fix, --exit-non-zero-on-fix]
-
-# Clean up Jupyter notebooks when committing
-- repo: https://github.com/kynan/nbstripout
-  rev: 0.7.1
-  hooks:
-    - id: nbstripout
-      files: ".ipynb"
