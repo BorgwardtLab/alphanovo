@@ -703,6 +703,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
     Note: this decorator is only required when running model.validate()
     _before_ model.fit() to get random weight performance as a sanity check
     TODO: maybe at some point investigate why this is necessary?
+    Vague answer here https://github.com/Lightning-AI/torchmetrics/issues/1993
     """
     @torch.inference_mode()
     def validation_step(
