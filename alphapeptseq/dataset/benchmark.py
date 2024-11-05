@@ -1,3 +1,4 @@
+import gc
 import os
 import time
 from typing import Any, Dict, List, Type
@@ -12,7 +13,28 @@ from alphapeptseq.dataset.dataset import SpectraDataset, UniformSpectraDataset
 from alphapeptseq.dataset.utils import custom_collate
 
 
+def cleanup_memory():
+    """Force cleanup of memory between dataset runs."""
+    # Delete any CUDA cache
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+    # Force garbage collection
+    gc.collect()
+
+    # Sleep briefly to allow OS to reclaim memory
+    time.sleep(1)
+
+
+def get_current_memory():
+    """Get current memory usage in MB."""
+    process = psutil.Process()
+    mem_info = process.memory_info()
+    return mem_info.rss / (1024**2)
+
+
 def plot_benchmark_results(df: pd.DataFrame):
+    # Previous plotting code remains the same
     unique_datasets = df["Dataset"].unique()
     default_colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
     color_map = dict(zip(unique_datasets, default_colors[: len(unique_datasets)]))
@@ -42,7 +64,6 @@ def plot_benchmark_results(df: pd.DataFrame):
     _bars2 = ax2.bar(
         range(len(init_times)), init_times, tick_label=labels, color=colors
     )
-    ax2.set_yscale("log")
     ax2.set_ylabel("Init Time (s) - Log Scale")
     ax2.set_title("Dataset Initialization Time")
     ax2.grid(True, which="both", ls="-", alpha=0.2)
@@ -56,7 +77,6 @@ def plot_benchmark_results(df: pd.DataFrame):
     _bars3 = ax3.bar(
         range(len(memory_usage)), memory_usage, tick_label=labels, color=colors
     )
-    ax3.set_yscale("log")
     ax3.set_ylabel("Memory Usage (MB) - Log Scale")
     ax3.set_title("Dataset Memory Usage")
     ax3.grid(True, which="both", ls="-", alpha=0.2)
@@ -78,7 +98,7 @@ def benchmark_datasets(
     n_workers: int = 1,
 ):
     """
-    Benchmark different dataset implementations.
+    Benchmark different dataset implementations with proper memory cleanup.
 
     Parameters
     ----------
@@ -115,39 +135,39 @@ def benchmark_datasets(
         loader_creation_time = time.time() - start_time
         return loader, loader_creation_time
 
+    # Get baseline memory usage
+    baseline_memory = get_current_memory()
+    print(f"Baseline memory usage: {baseline_memory:.2f} MB")
+
     for dataset_class, params in zip(dataset_classes, dataset_params):
+        # Force cleanup before each dataset
+        cleanup_memory()
+
         dataset_name = dataset_class.__name__
+        print(f"\nBenchmarking {dataset_name}...")
+
+        # Record memory before dataset initialization
+        pre_init_memory = get_current_memory()
 
         # initialization time
         start_time = time.time()
         dataset = dataset_class(**params)
         dataset_init_time = time.time() - start_time
 
-        process = psutil.Process()
-        mem_info = process.memory_info()
-        dataset_init_mem = mem_info.rss / (1024**2)  # MB
+        # Calculate actual memory used by dataset
+        post_init_memory = get_current_memory()
+        dataset_init_mem = post_init_memory - pre_init_memory
 
         print(f"{dataset_name} initialized in {dataset_init_time:.4f} seconds.")
-        print(
-            f"{dataset_name} initialization peak memory usage: {dataset_init_mem:.2f} MB."
-        )
+        print(f"{dataset_name} memory usage: {dataset_init_mem:.2f} MB")
 
         for batch_size in batch_sizes:
+            # Force cleanup before each batch size test
+            cleanup_memory()
+
             loader, loader_creation_time = _make_loader(dataset, batch_size)
 
-            # memory usage during DataLoader creation
-            mem_info = process.memory_info()
-            loader_creation_mem = mem_info.rss / (1024**2)  # Convert to MB
-
-            print(
-                f"{dataset_name} DataLoader created with batch size {batch_size} in {loader_creation_time:.4f} seconds."
-            )
-            print(
-                f"DataLoader creation peak memory usage: {loader_creation_mem:.2f} MB."
-            )
-
             batch_times = []
-            peak_memory_usages = []
 
             for run in range(num_runs):
                 print(
@@ -155,26 +175,22 @@ def benchmark_datasets(
                 )
                 start_time = time.time()
 
-                mem_usage_samples = []
                 for i, batch in enumerate(loader):
                     if i >= num_batches:
                         break
-                    mem_info = process.memory_info()
-                    mem_usage_samples.append(mem_info.rss / (1024**2))  # Convert to MB
+
+                    # Clear batch from memory
+                    del batch
+
                 end_time = time.time()
 
                 batch_time = (end_time - start_time) / num_batches
-                peak_memory = max(mem_usage_samples) if mem_usage_samples else 0
 
                 batch_times.append(batch_time)
-                peak_memory_usages.append(peak_memory)
 
-                print(
-                    f"Run {run + 1}: Average batch time: {batch_time:.4f} seconds, Peak memory usage: {peak_memory:.2f} MB."
-                )
+                print(f"Run {run + 1}: Average batch time: {batch_time:.4f} seconds")
 
             avg_batch_time = sum(batch_times) / len(batch_times)
-            avg_peak_memory = sum(peak_memory_usages) / len(peak_memory_usages)
 
             results.append(
                 {
@@ -183,20 +199,17 @@ def benchmark_datasets(
                     "Dataset Init Time (s)": dataset_init_time,
                     "Dataset Init Memory (MB)": dataset_init_mem,
                     "DataLoader Creation Time (s)": loader_creation_time,
-                    "DataLoader Creation Memory (MB)": loader_creation_mem,
                     "Average Batch Time (s)": avg_batch_time,
-                    "Average Peak Memory (MB)": avg_peak_memory,
                 }
             )
+            del loader
 
-            print(
-                f"{dataset_name} - Batch size {batch_size}: {avg_batch_time:.4f} seconds per batch, Average peak memory usage: {avg_peak_memory:.2f} MB."
-            )
+        # Clean up dataset
+        del dataset
+        cleanup_memory()
 
     results_df = pd.DataFrame(results)
-
     results_df.to_csv("benchmark_results.csv", index=False)
-
     plot_benchmark_results(results_df)
 
     for dataset_name in results_df["Dataset"].unique():
@@ -209,15 +222,12 @@ def benchmark_datasets(
                 f"    DataLoader Creation Time: {row['DataLoader Creation Time (s)']:.4f} sec"
             )
             print(f"    Average Batch Time: {row['Average Batch Time (s)']:.4f} sec")
-            print(
-                f"    Average Peak Memory Usage: {row['Average Peak Memory (MB)']:.2f} MB"
-            )
 
     return results_df
 
 
 if __name__ == "__main__":
-    dataset_classes = [UniformSpectraDataset, SpectraDataset]
+    dataset_classes = [SpectraDataset, UniformSpectraDataset]
     dataset_params = [
         {"root_dir": "data/subset/training"},
         {"root_dir": "data/subset/training"},
@@ -230,8 +240,8 @@ if __name__ == "__main__":
             )
         else:
             print(
-                f"Files in root_dir ({params['root_dir']}): {os.listdir(params['root_dir'])}"
+                f"Files in root_dir ({params['root_dir']}): {len(os.listdir(params['root_dir']))}"
             )
 
-    batch_sizes = [32, 64, 128, 256, 512, 1024]
+    batch_sizes = [64, 128, 256, 512]
     results_df = benchmark_datasets(dataset_classes, dataset_params, batch_sizes)
