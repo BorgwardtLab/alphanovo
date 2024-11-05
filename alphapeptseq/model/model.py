@@ -699,6 +699,11 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         )
         return loss
 
+    """
+    Note: this decorator is only required when running model.validate()
+    _before_ model.fit() to get random weight performance as a sanity check
+    TODO: maybe at some point investigate why this is necessary?
+    """
     @torch.inference_mode()
     def validation_step(
         self, batch: Tuple[torch.Tensor, torch.Tensor, List[str]], *args
