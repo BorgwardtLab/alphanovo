@@ -38,11 +38,11 @@ def main(config: DictConfig) -> None:
 
 
     tic = time.time()
-    with ModelRunner(config) as model_runner:
-        model_runner.train(
-            config.data.training_data_path,
-            config.data.validation_data_path,
-        )
+    model_runner = ModelRunner(config)
+    model_runner.train(
+        config.data.training_data_path,
+        config.data.validation_data_path,
+    )
     logger.info(f"Training completed in {time.time() - tic:.2f} seconds")
 
 if __name__ == "__main__":

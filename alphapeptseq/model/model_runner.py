@@ -3,14 +3,12 @@ model."""
 
 import glob
 import os
-import tempfile
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Union
 
 import lightning.pytorch as pl
 import omegaconf
 import torch
-import wandb
 from lightning.pytorch.callbacks import (
     LearningRateMonitor,
     ModelCheckpoint,
@@ -107,20 +105,6 @@ class ModelRunner:
                 filename="model-{epoch:02d}-{valid_loss:.4f}",
             )
             self.callbacks.append(checkpoint_callback)
-
-    def __enter__(self):
-        """Enter the context manager"""
-        self.tmp_dir = tempfile.TemporaryDirectory()
-        return self
-
-    def __exit__(self, exc_type, exc_value, traceback):
-        """Cleanup on exit"""
-        self.tmp_dir.cleanup()
-        self.tmp_dir = None
-        if self.writer is not None:
-            self.writer.save()
-        if wandb.run is not None:
-            wandb.finish()
 
     def _get_full_config(self) -> Dict[str, Any]:
         """
