@@ -69,8 +69,8 @@ compute:
 
 debug:
   enable: true
-  limit_train_batches: 20
-  limit_val_batches: 20
+  limit_train_batches: 2
+  limit_val_batches: 2
 
 
 batch_size:
@@ -129,7 +129,7 @@ weight_decay: 1e-5
 train_label_smoothing: 0.01
 
 # Max number of training epochs.
-max_epochs: 5
+max_epochs: 2
 # Number of validation steps to run before training begins.
 num_sanity_val_steps: 0
 
