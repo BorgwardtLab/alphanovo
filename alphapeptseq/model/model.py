@@ -8,13 +8,10 @@ import einops
 import lightning.pytorch as pl
 import numpy as np
 import torch
-from torch.nn.utils.rnn import pad_sequence
-from pytorch_lightning.utilities import rank_zero_only
-from torchmetrics.classification import MulticlassF1Score, MulticlassMatthewsCorrCoef
 import torch.nn.functional as F
+from torch.nn.utils.rnn import pad_sequence
 
-
-from alphapeptseq.model import evaluate
+from alphapeptseq.model.evaluate import get_metrics
 from alphapeptseq.model.mixins import ModelMixin
 from alphapeptseq.model.transformers import PeptideDecoder, SpectrumEncoder
 
@@ -69,19 +66,16 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         Number of beams used during beam search decoding.
     top_match : int
         Number of PSMs to return for each spectrum.
-    n_log : int
-        The number of epochs to wait between logging messages.
     train_label_smoothing : float
         Smoothing factor when calculating the training loss.
     warmup_iters : int
         The number of iterations for the linear warm-up of the learning rate.
     cosine_schedule_period_iters : int
         The number of iterations for the cosine half period of the learning rate.
-    # out_writer : Optional[str]
-    #     The output writer for the prediction results.
-    calculate_precision : bool
-        Calculate the validation set precision during training.
-        This is expensive.
+    log_train_metrics : bool
+        Whether to log training metrics.
+    log_val_metrics : bool
+        Whether to log validation metrics.
     **kwargs : Dict
         Additional keyword arguments passed to the Adam optimizer.
     """
@@ -102,12 +96,11 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         min_peptide_len: int = 6,
         n_beams: int = 1,
         top_match: int = 1,
-        n_log: int = 10,
         train_label_smoothing: float = 0.01,
         warmup_iters: int = 100_000,
         cosine_schedule_period_iters: int = 600_000,
-        # out_writer = None,
-        calculate_precision: bool = False,
+        log_train_metrics: bool = True,
+        log_val_metrics: bool = True,
         **kwargs: Dict,
     ):
         super().__init__()
@@ -133,10 +126,10 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             reverse=False,
         )
         self.softmax = torch.nn.Softmax(2)
-        self.celoss = torch.nn.CrossEntropyLoss(
+        self.train_loss = torch.nn.CrossEntropyLoss(
             ignore_index=0, label_smoothing=train_label_smoothing
         )
-        self.val_celoss = torch.nn.CrossEntropyLoss(ignore_index=0)
+        self.valid_loss = torch.nn.CrossEntropyLoss(ignore_index=0)
         # Optimizer settings.
         self.warmup_iters = warmup_iters
         self.cosine_schedule_period_iters = cosine_schedule_period_iters
@@ -154,13 +147,6 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         self.stop_token = self.decoder.alphabet.eos_idx
         self.padding_idx = self.decoder.alphabet.padding_idx
 
-        # Logging.
-        self.calculate_precision = calculate_precision
-        self.n_log = n_log
-        self._history = []
-
-        # Output writer during predicting.
-        # self.out_writer = out_writer
         self.aa_neg_mass = [None] + [
             aa for aa, mass in self.peptide_mass_calculator.masses.items() if mass < 0
         ]
@@ -175,6 +161,17 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             device=self.decoder.device,
             dtype=torch.long,
         )
+        self.log_train_metrics = log_train_metrics
+        if log_train_metrics:
+            self.train_metrics = get_metrics(
+                self.decoder.vocab_size, self.padding_idx, "train"
+            )
+
+        self.log_val_metrics = log_val_metrics
+        if log_val_metrics:
+            self.val_metrics = get_metrics(
+                self.decoder.vocab_size, self.padding_idx, "val"
+            )
 
     def forward(
         self, spectra: torch.Tensor, precursors: torch.Tensor, as_tokens: bool = False
@@ -581,102 +578,10 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
                 for pep_score, _, aa_scores, pred_tokens in top_peptides
             ]
 
-    def _forward_step(
-        self,
-        spectra: torch.Tensor,
-        precursors: torch.Tensor,
-        sequences: List[str],
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
-        """
-        The forward learning step.
-
-        Parameters
-        ----------
-        spectra : torch.Tensor of shape (n_spectra, n_peaks, 2)
-            The spectra for which to predict peptide sequences.
-            Axis 0 represents an MS/MS spectrum, axis 1 contains the peaks in
-            the MS/MS spectrum, and axis 2 is essentially a 2-tuple specifying
-            the m/z-intensity pair for each peak. These should be zero-padded,
-            such that all the spectra in the batch are the same length.
-        precursors : torch.Tensor of size (n_spectra, 3)
-            The measured precursor mass (axis 0), precursor charge (axis 1), and
-            precursor m/z (axis 2) of each MS/MS spectrum.
-        sequences : List[str] of length n_spectra
-            The partial peptide sequences to predict.
-
-        Returns
-        -------
-        scores : torch.Tensor of shape (n_spectra, length, n_amino_acids)
-            The individual amino acid scores for each prediction.
-        tokens : torch.Tensor of shape (n_spectra, length)
-            The predicted tokens for each spectrum.
-        """
-        return self.decoder(sequences, precursors, *self.encoder(spectra))
-
-    def training_step(
-        self,
-        batch: Tuple[torch.Tensor, torch.Tensor, List[str]],
-        *args,
-        mode: str = "train",
-    ) -> torch.Tensor:
-        """
-        A single training step.
-
-        Parameters
-        ----------
-        batch : Tuple[torch.Tensor, torch.Tensor, List[str]]
-            A batch of (i) MS/MS spectra, (ii) precursor information, (iii)
-            peptide sequences as torch Tensors.
-        mode : str
-            Logging key to describe the current stage.
-
-        Returns
-        -------
-        torch.Tensor
-            The loss of the training step.
-        """
-        pred, truth = self._forward_step(*batch)
-        pred = pred[:, :-1, :].reshape(-1, self.decoder.vocab_size)
-        if mode == "train":
-            loss = self.celoss(pred, truth.flatten())
-        else:
-            loss = self.val_celoss(pred, truth.flatten())
-        self.log(
-            f"{mode}_CELoss",
-            loss.detach(),
-            on_step=True,
-            on_epoch=True,
-            sync_dist=True,
-        )
-        return loss
-
-    def validation_step(
-        self, batch: Tuple[torch.Tensor, torch.Tensor, List[str]], *args
-    ) -> torch.Tensor:
-        """
-        A single validation step.
-
-        Parameters
-        ----------
-        batch : Tuple[torch.Tensor, torch.Tensor, List[str]]
-            A batch of (i) MS/MS spectra, (ii) precursor information, (iii)
-            peptide sequences.
-
-        Returns
-        -------
-        torch.Tensor
-            The loss of the validation step.
-        """
-        device = self.decoder.device
-
-        loss = self.training_step(batch, mode="valid")
-
-        if not self.calculate_precision:
-            return loss
-
+    def _log_valid_metrics(self, batch):
         spectra, precursors, peptides_true = batch
+        device = self.decoder.device
         peptides_pred = []
-
         for spectrum_preds in self.forward(spectra, precursors, as_tokens=True):
             for _, _, pred in spectrum_preds:
                 peptides_pred.append(pred.to(device))
@@ -704,6 +609,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
                 (0, max_len - peptides_true.shape[1]),
                 value=self.padding_idx,
             )
+
         if peptides_pred.shape[1] < max_len:
             peptides_pred = F.pad(
                 peptides_pred,
@@ -711,39 +617,125 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
                 value=self.padding_idx,
             )
 
-        metrics = {
-            "f1": MulticlassF1Score(
-                num_classes=self.decoder.vocab_size, ignore_index=self.padding_idx
-            ),
-            "matthews": MulticlassMatthewsCorrCoef(
-                num_classes=self.decoder.vocab_size, ignore_index=self.padding_idx
-            ),
-        }
-        metrics = {k: m.to(device) for k, m in metrics.items()}
-
-        f1_score = metrics["f1"](peptides_pred, peptides_true)
-        matthews_score = metrics["matthews"](peptides_pred, peptides_true)
-
-        aa_precision, _, pep_precision = evaluate.aa_match_metrics(
-            *evaluate.aa_match_batch(
-                peptides_true,
-                peptides_pred,
-                self.peptide_mass_calculator.masses,
+        for k, m in self.val_metrics.items():
+            m = m.to(device)
+            m.update(peptides_pred, peptides_true)
+            step_value = m.compute()
+            self.log(
+                k + "_step",
+                step_value,
+                on_step=True,
+                on_epoch=True,
+                sync_dist=False,
+                prog_bar=False,
             )
-        )
 
-        log_args = dict(on_step=True, on_epoch=True, sync_dist=True)
+    def _forward_step(
+        self,
+        spectra: torch.Tensor,
+        precursors: torch.Tensor,
+        sequences: List[str],
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """
+        The forward learning step.
 
-        self.log_dict(
-            {
-                "Matthews correlation coefficient": matthews_score,
-                "F1 score": f1_score,
-                "Peptide precision at coverage=1": pep_precision,
-                "AA precision at coverage=1": aa_precision,
-            },
-            **log_args,
+        Parameters
+        ----------
+        spectra : torch.Tensor of shape (n_spectra, n_peaks, 2)
+            The spectra for which to predict peptide sequences.
+            Axis 0 represents an MS/MS spectrum, axis 1 contains the peaks in
+            the MS/MS spectrum, and axis 2 is essentially a 2-tuple specifying
+            the m/z-intensity pair for each peak. These should be zero-padded,
+            such that all the spectra in the batch are the same length.
+        precursors : torch.Tensor of size (n_spectra, 3)
+            The measured precursor mass (axis 0), precursor charge (axis 1), and
+            precursor m/z (axis 2) of each MS/MS spectrum.
+        sequences : List[str] of length n_spectra
+            The partial peptide sequences to predict.
+
+        Returns
+        -------
+        pred : torch.Tensor of shape (batch_size * seq_length, vocab_size)
+            The predicted amino acid scores for each position, flattened into a 2D tensor.
+            First dimension is batch_size * seq_length, second dimension is vocab_size.
+        truth : torch.Tensor of shape (batch_size * seq_length,)
+            The ground truth token indices, flattened into a 1D tensor.
+            Contains the correct token index for each position.
+        """
+        pred, truth = self.decoder(sequences, precursors, *self.encoder(spectra))
+        return pred[:, :-1, :].reshape(-1, self.decoder.vocab_size), truth
+
+    def training_step(
+        self,
+        batch: Tuple[torch.Tensor, torch.Tensor, List[str]],
+        *args,
+    ) -> torch.Tensor:
+        """
+        A single training step.
+
+        Parameters
+        ----------
+        batch : Tuple[torch.Tensor, torch.Tensor, List[str]]
+            A batch of (i) MS/MS spectra, (ii) precursor information, (iii)
+            peptide sequences as torch Tensors.
+
+        Returns
+        -------
+        torch.Tensor
+            The loss of the training step.
+        """
+        pred, truth = self._forward_step(*batch)
+
+        # TODO: this is not the best way to handle this, format pred as part of forward method.
+        loss = self.train_loss(pred, truth.flatten())
+
+        self.log(
+            "train_loss",
+            loss.detach(),
+            on_step=True,
+            on_epoch=True,
+            sync_dist=True,
+            prog_bar=True,
         )
         return loss
+
+    """
+    Note: this decorator is only required when running model.validate()
+    _before_ model.fit() to get random weight performance as a sanity check
+    TODO: maybe at some point investigate why this is necessary?
+    Vague answer here https://github.com/Lightning-AI/torchmetrics/issues/1993
+    """
+    @torch.inference_mode()
+    def validation_step(
+        self, batch: Tuple[torch.Tensor, torch.Tensor, List[str]], *args
+    ) -> torch.Tensor:
+        """
+        A single validation step.
+
+        Parameters
+        ----------
+        batch : Tuple[torch.Tensor, torch.Tensor, List[str]]
+            A batch of (i) MS/MS spectra, (ii) precursor information, (iii)
+            peptide sequences.
+
+        Returns
+        -------
+        torch.Tensor
+            The loss of the validation step.
+        """
+
+        pred, truth = self._forward_step(*batch)
+        valid_loss = self.valid_loss(pred, truth.flatten())
+        self._log_valid_metrics(batch)
+        self.log(
+            "valid_loss",
+            valid_loss.detach(),
+            on_step=True,
+            on_epoch=True,
+            sync_dist=True,
+            prog_bar=True,
+        )
+        return valid_loss
 
     def predict_step(
         self, batch: Tuple[torch.Tensor, torch.Tensor, torch.Tensor], *args
@@ -763,6 +755,9 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             Model predictions for the given batch of spectra containing spectrum
             ids, precursor information, peptide sequences as well as peptide
             and amino acid-level confidence scores.
+
+        TODO:
+        - test this method
         """
         predictions = []
         for (
@@ -794,37 +789,21 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         """
         Log the training loss at the end of each epoch.
         """
-        train_loss = self.trainer.callback_metrics["train_CELoss"].detach()
-        metrics = {
-            "step": self.trainer.global_step,
-            "train": train_loss.item(),
-        }
-        self._history.append(metrics)
-        self._log_history()
+        for k, v in self.train_metrics.items():
+            self.log(
+                k + "_epoch", v.compute(), on_epoch=True, on_step=False, sync_dist=True
+            )
+            v.reset()
 
     def on_validation_epoch_end(self) -> None:
         """
         Log the validation metrics at the end of each epoch.
         """
-        callback_metrics = self.trainer.callback_metrics
-        metrics = {
-            "step": self.trainer.global_step,
-            "valid": callback_metrics["valid_CELoss"].detach().item(),
-        }
-
-        if self.calculate_precision:
-            metrics["valid_aa_precision"] = (
-                callback_metrics["AA precision at coverage=1"].detach().item()
+        for k, v in self.val_metrics.items():
+            self.log(
+                k + "_epoch", v.compute(), on_epoch=True, on_step=False, sync_dist=True
             )
-            metrics["valid_pep_precision"] = (
-                callback_metrics["Peptide precision at coverage=1"].detach().item()
-            )
-            metrics["f1_score"] = callback_metrics["F1 score"].detach().item()
-            metrics["matthews_score"] = (
-                callback_metrics["Matthews correlation coefficient"].detach().item()
-            )
-        self._history.append(metrics)
-        self._log_history()
+            v.reset()
 
     def on_predict_batch_end(
         self,
@@ -835,8 +814,6 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         Write the predicted peptide sequences and amino acid scores to the
         output file.
         """
-        # if self.out_writer is None:
-        #     return
         # Triply nested lists: results -> batch -> step -> spectrum.
         for (
             spectrum_i,
@@ -848,51 +825,6 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         ) in outputs:
             if len(peptide) == 0:
                 continue
-            # self.out_writer.psms.append(
-            #     (
-            #         peptide,
-            #         tuple(spectrum_i),
-            #         peptide_score,
-            #         charge,
-            #         precursor_mz,
-            #         self.peptide_mass_calculator.calc_mass(peptide, charge),
-            #         ",".join(list(map("{:.5f}".format, aa_scores))),
-            #     ),
-            # )
-
-    @rank_zero_only
-    def _log_history(self) -> None:
-        """
-        Write log to console, displaying only calculated metrics.
-        """
-        if not self._history:
-            return
-
-        metrics = self._history[-1]
-        step = metrics["step"]
-
-        if step % self.n_log != 0:
-            return
-
-        all_metrics = [
-            ("Train loss", "train"),
-            ("Valid loss", "valid"),
-            ("Peptide precision", "valid_pep_precision"),
-            ("AA precision", "valid_aa_precision"),
-            ("F1 score", "f1_score"),
-            ("Matthews correlation coefficient", "matthews_score"),
-        ]
-
-        available_metrics = [(name, key) for name, key in all_metrics if key in metrics]
-
-        header = "Step\t" + "\t".join(name for name, _ in available_metrics)
-        print(header)
-
-        msg_parts = [f"{step}"]
-        for _, key in available_metrics:
-            msg_parts.append(f"{metrics[key]:.6f}")
-
-        print("\t".join(msg_parts))
 
     def configure_optimizers(
         self,

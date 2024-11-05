@@ -92,17 +92,20 @@ class ModelRunner:
         # Configure callbacks
         self.callbacks = [
             LearningRateMonitor(logging_interval="epoch"),
-            RichProgressBar(),
             SystemResourceLogger(),
         ]
+
+        if not config.debug.enable:
+            # * Note: RichProgressBar is not playing nice with ipython's embed function.
+            self.callbacks.append(RichProgressBar())
 
         if config.save_top_k is not None:
             checkpoint_callback = ModelCheckpoint(
                 dirpath=config.model_save_folder_path,
-                monitor="valid_CELoss",
+                monitor="valid_loss",
                 mode="min",
                 save_top_k=config.save_top_k,
-                filename="model-{epoch:02d}-{valid_CELoss:.4f}",
+                filename="model-{epoch:02d}-{valid_loss:.4f}",
             )
             self.callbacks.append(checkpoint_callback)
 
@@ -136,8 +139,8 @@ class ModelRunner:
                 "max_charge": self.config.max_charge,
             },
             "training": {
-                "batch_size": self.config.train_batch_size,
-                "eval_batch_size": self.config.predict_batch_size,
+                "batch_size": self.config.batch_size.train,
+                "eval_batch_size": self.config.batch_size.val,
                 "max_epochs": self.config.max_epochs,
                 "learning_rate": self.config.learning_rate,
                 "weight_decay": self.config.weight_decay,
@@ -163,12 +166,16 @@ class ModelRunner:
         self.initialize_model(train=True)
         self.initialize_data_module(train_peak_path, valid_peak_path)
         self.loaders.setup()
-
+        logger.info("Running validation loop first to check random weight init performance.")
+        self.trainer.validate(self.model, self.loaders.val_dataloader())
+        logger.info("Starting training loop.")
         self.trainer.fit(
             self.model,
             self.loaders.train_dataloader(),
             self.loaders.val_dataloader(),
         )
+        logger.info("Wrapped up training loop. Running validation loop again to check trained model performance.")
+        self.trainer.validate(self.model, self.loaders.val_dataloader())
 
     def evaluate(self, peak_path: Iterable[str]) -> None:
         """Evaluate peptide sequence preditions from a trained Casanovo model.
@@ -204,18 +211,10 @@ class ModelRunner:
         -------
         self
         """
-        # self.writer = ms_io.MztabWriter(Path(output).with_suffix(".mztab"))
-        # self.writer.set_metadata(
-        #     self.config,
-        #     model=str(self.model_filename),
-        #     config_filename=self.config.file,
-        # )
 
         self.initialize_trainer(train=False)
         self.initialize_model(train=False)
-        # self.model.out_writer = self.writer
 
-        # self.writer.set_ms_run(test_index.ms_files)
         self.initialize_data_module(test_paths=peak_path)
         self.loaders.setup(stage="test", annotated=False)
         self.trainer.predict(self.model, self.loaders.test_dataloader())
@@ -246,6 +245,8 @@ class ModelRunner:
             additional_cfg = dict(
                 devices=devices,
                 callbacks=self.callbacks,
+                limit_train_batches=self.config.debug.limit_train_batches if self.config.debug.enable else None,
+                limit_val_batches=self.config.debug.limit_val_batches if self.config.debug.enable else None,
                 # plugins=LightningEnvironment(),
                 enable_checkpointing=self.config.save_top_k is not None,
                 max_epochs=self.config.max_epochs,
@@ -282,14 +283,11 @@ class ModelRunner:
             min_peptide_len=self.config.min_peptide_len,
             n_beams=self.config.n_beams,
             top_match=self.config.top_match,
-            n_log=self.config.n_log,
             train_label_smoothing=self.config.train_label_smoothing,
             warmup_iters=self.config.warmup_iters,
             cosine_schedule_period_iters=self.config.cosine_schedule_period_iters,
             lr=self.config.learning_rate,
             weight_decay=self.config.weight_decay,
-            # out_writer=self.writer,
-            calculate_precision=self.config.calculate_precision,
         )
 
         # Reconfigurable non-architecture related parameters for a loaded model.
@@ -300,14 +298,11 @@ class ModelRunner:
             n_beams=self.config.n_beams,
             min_peptide_len=self.config.min_peptide_len,
             top_match=self.config.top_match,
-            n_log=self.config.n_log,
             train_label_smoothing=self.config.train_label_smoothing,
             warmup_iters=self.config.warmup_iters,
             cosine_schedule_period_iters=self.config.cosine_schedule_period_iters,
             lr=self.config.learning_rate,
             weight_decay=self.config.weight_decay,
-            # out_writer=self.writer,
-            calculate_precision=self.config.calculate_precision,
         )
 
         if self.model_filename is None:
@@ -384,8 +379,8 @@ class ModelRunner:
         """
         try:
             n_devices = self.trainer.num_devices
-            train_bs = self.config.train_batch_size // n_devices
-            eval_bs = self.config.predict_batch_size // n_devices
+            train_bs = self.config.batch_size.train // n_devices
+            eval_bs = self.config.batch_size.val // n_devices
         except AttributeError:
             raise RuntimeError("Please use `initialize_trainer()` first.")
 
