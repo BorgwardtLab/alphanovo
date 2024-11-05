@@ -2,7 +2,6 @@
 model."""
 
 import glob
-import logging
 import os
 import tempfile
 import warnings
@@ -20,10 +19,12 @@ from lightning.pytorch.callbacks import (
 )
 from lightning.pytorch.loggers import CSVLogger, TensorBoardLogger, WandbLogger
 from lightning.pytorch.strategies import DDPStrategy
+from loguru import logger
 from omegaconf import DictConfig
 
 from alphapeptseq.model.dataloader import DeNovoDataModule
 from alphapeptseq.model.model import Spec2Pep
+from alphapeptseq.utils.callbacks import SystemResourceLogger
 
 
 class ModelRunner:
@@ -55,18 +56,19 @@ class ModelRunner:
         self.writer = None
 
         # Configure loggers
-        self.logger = logging.getLogger(__name__)
         self.loggers = []
 
         if config.logs.csv.enable:
             csv_logger = CSVLogger(
-                save_dir=config.logs.csv.save_dir, name=config.logs.csv.name
+                save_dir=config.logs.csv.save_dir,
+                name=config.logs.csv.name,
             )
             self.loggers.append(csv_logger)
 
         if config.logs.tb.enable:
             tb_logger = TensorBoardLogger(
-                save_dir=config.logs.tb.save_dir, name=config.logs.tb.name
+                save_dir=config.logs.tb.save_dir,
+                name=config.logs.tb.name,
             )
             self.loggers.append(tb_logger)
 
@@ -90,16 +92,20 @@ class ModelRunner:
         # Configure callbacks
         self.callbacks = [
             LearningRateMonitor(logging_interval="epoch"),
-            RichProgressBar(),
+            SystemResourceLogger(),
         ]
+
+        if not config.debug.enable:
+            # * Note: RichProgressBar is not playing nice with ipython's embed function.
+            self.callbacks.append(RichProgressBar())
 
         if config.save_top_k is not None:
             checkpoint_callback = ModelCheckpoint(
                 dirpath=config.model_save_folder_path,
-                monitor="valid_CELoss",
+                monitor="valid_loss",
                 mode="min",
                 save_top_k=config.save_top_k,
-                filename="model-{epoch:02d}-{valid_CELoss:.4f}",
+                filename="model-{epoch:02d}-{valid_loss:.4f}",
             )
             self.callbacks.append(checkpoint_callback)
 
@@ -133,8 +139,8 @@ class ModelRunner:
                 "max_charge": self.config.max_charge,
             },
             "training": {
-                "batch_size": self.config.train_batch_size,
-                "eval_batch_size": self.config.predict_batch_size,
+                "batch_size": self.config.batch_size.train,
+                "eval_batch_size": self.config.batch_size.val,
                 "max_epochs": self.config.max_epochs,
                 "learning_rate": self.config.learning_rate,
                 "weight_decay": self.config.weight_decay,
@@ -160,12 +166,16 @@ class ModelRunner:
         self.initialize_model(train=True)
         self.initialize_data_module(train_peak_path, valid_peak_path)
         self.loaders.setup()
-
+        logger.info("Running validation loop first to check random weight init performance.")
+        self.trainer.validate(self.model, self.loaders.val_dataloader())
+        logger.info("Starting training loop.")
         self.trainer.fit(
             self.model,
             self.loaders.train_dataloader(),
             self.loaders.val_dataloader(),
         )
+        logger.info("Wrapped up training loop. Running validation loop again to check trained model performance.")
+        self.trainer.validate(self.model, self.loaders.val_dataloader())
 
     def evaluate(self, peak_path: Iterable[str]) -> None:
         """Evaluate peptide sequence preditions from a trained Casanovo model.
@@ -201,18 +211,10 @@ class ModelRunner:
         -------
         self
         """
-        # self.writer = ms_io.MztabWriter(Path(output).with_suffix(".mztab"))
-        # self.writer.set_metadata(
-        #     self.config,
-        #     model=str(self.model_filename),
-        #     config_filename=self.config.file,
-        # )
 
         self.initialize_trainer(train=False)
         self.initialize_model(train=False)
-        # self.model.out_writer = self.writer
 
-        # self.writer.set_ms_run(test_index.ms_files)
         self.initialize_data_module(test_paths=peak_path)
         self.loaders.setup(stage="test", annotated=False)
         self.trainer.predict(self.model, self.loaders.test_dataloader())
@@ -231,6 +233,7 @@ class ModelRunner:
             devices=1,
             logger=self.loggers,
             callbacks=self.callbacks,
+            log_every_n_steps=self.config.logs.log_every_n_steps,
         )
 
         if train:
@@ -242,11 +245,14 @@ class ModelRunner:
             additional_cfg = dict(
                 devices=devices,
                 callbacks=self.callbacks,
+                limit_train_batches=self.config.debug.limit_train_batches if self.config.debug.enable else None,
+                limit_val_batches=self.config.debug.limit_val_batches if self.config.debug.enable else None,
+                # plugins=LightningEnvironment(),
                 enable_checkpointing=self.config.save_top_k is not None,
                 max_epochs=self.config.max_epochs,
                 num_sanity_val_steps=self.config.num_sanity_val_steps,
                 strategy=self._get_strategy(),
-                # val_check_interval=self.config.val_check_interval,
+                val_check_interval=self.config.val_check_interval,
                 check_val_every_n_epoch=self.config.check_val_every_n_epoch,
             )
             trainer_cfg.update(additional_cfg)
@@ -277,14 +283,11 @@ class ModelRunner:
             min_peptide_len=self.config.min_peptide_len,
             n_beams=self.config.n_beams,
             top_match=self.config.top_match,
-            n_log=self.config.n_log,
             train_label_smoothing=self.config.train_label_smoothing,
             warmup_iters=self.config.warmup_iters,
             cosine_schedule_period_iters=self.config.cosine_schedule_period_iters,
             lr=self.config.learning_rate,
             weight_decay=self.config.weight_decay,
-            # out_writer=self.writer,
-            calculate_precision=self.config.calculate_precision,
         )
 
         # Reconfigurable non-architecture related parameters for a loaded model.
@@ -295,23 +298,20 @@ class ModelRunner:
             n_beams=self.config.n_beams,
             min_peptide_len=self.config.min_peptide_len,
             top_match=self.config.top_match,
-            n_log=self.config.n_log,
             train_label_smoothing=self.config.train_label_smoothing,
             warmup_iters=self.config.warmup_iters,
             cosine_schedule_period_iters=self.config.cosine_schedule_period_iters,
             lr=self.config.learning_rate,
             weight_decay=self.config.weight_decay,
-            # out_writer=self.writer,
-            calculate_precision=self.config.calculate_precision,
         )
 
         if self.model_filename is None:
             if train:
                 self.model = Spec2Pep(**model_params)
-                self.logger.info("Initialized a new Spec2Pep model from scratch.")
+                logger.info("Initialized a new Spec2Pep model from scratch.")
                 return
             else:
-                self.logger.error(
+                logger.error(
                     "A model file must be provided for evaluation or prediction."
                 )
                 raise ValueError("A model file must be provided")
@@ -319,14 +319,14 @@ class ModelRunner:
         # Else a model file is provided (to continue training or for inference).
 
         if not Path(self.model_filename).exists():
-            self.logger.error(
+            logger.error(
                 f"Could not find the model weights at file {self.model_filename}"
             )
             raise FileNotFoundError(
                 f"Could not find the model weights file at {self.model_filename}"
             )
         else:
-            self.logger.info(f"Loading model from {self.model_filename}")
+            logger.info(f"Loading model from {self.model_filename}")
 
         # First try loading model details from the weights file, otherwise use
         # the provided configuration.
@@ -379,8 +379,8 @@ class ModelRunner:
         """
         try:
             n_devices = self.trainer.num_devices
-            train_bs = self.config.train_batch_size // n_devices
-            eval_bs = self.config.predict_batch_size // n_devices
+            train_bs = self.config.batch_size.train // n_devices
+            eval_bs = self.config.batch_size.val // n_devices
         except AttributeError:
             raise RuntimeError("Please use `initialize_trainer()` first.")
 
