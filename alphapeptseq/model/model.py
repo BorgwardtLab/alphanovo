@@ -578,114 +578,9 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
                 for pep_score, _, aa_scores, pred_tokens in top_peptides
             ]
 
-    def _forward_step(
-        self,
-        spectra: torch.Tensor,
-        precursors: torch.Tensor,
-        sequences: List[str],
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
-        """
-        The forward learning step.
-
-        Parameters
-        ----------
-        spectra : torch.Tensor of shape (n_spectra, n_peaks, 2)
-            The spectra for which to predict peptide sequences.
-            Axis 0 represents an MS/MS spectrum, axis 1 contains the peaks in
-            the MS/MS spectrum, and axis 2 is essentially a 2-tuple specifying
-            the m/z-intensity pair for each peak. These should be zero-padded,
-            such that all the spectra in the batch are the same length.
-        precursors : torch.Tensor of size (n_spectra, 3)
-            The measured precursor mass (axis 0), precursor charge (axis 1), and
-            precursor m/z (axis 2) of each MS/MS spectrum.
-        sequences : List[str] of length n_spectra
-            The partial peptide sequences to predict.
-
-        Returns
-        -------
-        scores : torch.Tensor of shape (n_spectra, length, n_amino_acids)
-            The individual amino acid scores for each prediction.
-        tokens : torch.Tensor of shape (n_spectra, length)
-            The predicted tokens for each spectrum.
-        """
-        return self.decoder(sequences, precursors, *self.encoder(spectra))
-
-    def training_step(
-        self,
-        batch: Tuple[torch.Tensor, torch.Tensor, List[str]],
-        *args,
-        mode: str = "train",
-    ) -> torch.Tensor:
-        """
-        A single training step.
-
-        Parameters
-        ----------
-        batch : Tuple[torch.Tensor, torch.Tensor, List[str]]
-            A batch of (i) MS/MS spectra, (ii) precursor information, (iii)
-            peptide sequences as torch Tensors.
-        mode : str
-            Logging key to describe the current stage.
-
-        Returns
-        -------
-        torch.Tensor
-            The loss of the training step.
-        """
-        pred, truth = self._forward_step(*batch)
-        pred = pred[:, :-1, :].reshape(-1, self.decoder.vocab_size)
-
-        # TODO: this is not the best way to handle this, format pred as part of forward method.
-        if mode == "train":
-            loss = self.train_loss(pred, truth.flatten())
-        else:
-            loss = self.valid_loss(pred, truth.flatten())
-
-        for k, v in self.train_metrics.items():
-            v.update(pred, truth.flatten())
-            self.log(
-                k + "_step",
-                v.compute(),
-                on_step=True,
-                on_epoch=True,
-                sync_dist=True,
-                prog_bar=False,
-            )
-
-        self.log(
-            f"{mode}_loss",
-            loss.detach(),
-            on_step=True,
-            on_epoch=True,
-            sync_dist=True,
-            prog_bar=True,
-        )
-        return loss
-
-    @torch.inference_mode()
-    def validation_step(
-        self, batch: Tuple[torch.Tensor, torch.Tensor, List[str]], *args
-    ) -> torch.Tensor:
-        """
-        A single validation step.
-
-        Parameters
-        ----------
-        batch : Tuple[torch.Tensor, torch.Tensor, List[str]]
-            A batch of (i) MS/MS spectra, (ii) precursor information, (iii)
-            peptide sequences.
-
-        Returns
-        -------
-        torch.Tensor
-            The loss of the validation step.
-        """
-        device = self.decoder.device
-
-        loss = self.training_step(batch, mode="valid")
-
+    def _log_valid_metrics(self, batch):
         spectra, precursors, peptides_true = batch
-
+        device = self.decoder.device
         peptides_pred = []
         for spectrum_preds in self.forward(spectra, precursors, as_tokens=True):
             for _, _, pred in spectrum_preds:
@@ -722,21 +617,119 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
                 value=self.padding_idx,
             )
 
-        if self.log_val_metrics:
-            for k, m in self.val_metrics.items():
-                m = m.to(device)
-                m.update(peptides_pred.clone(), peptides_true.clone())
-                step_value = m.compute()
-                self.log(
-                    k + "_step",
-                    step_value,
-                    on_step=True,
-                    on_epoch=True,
-                    sync_dist=False,
-                    prog_bar=False,
-                )
+        for k, m in self.val_metrics.items():
+            m = m.to(device)
+            m.update(peptides_pred, peptides_true)
+            step_value = m.compute()
+            self.log(
+                k + "_step",
+                step_value,
+                on_step=True,
+                on_epoch=True,
+                sync_dist=False,
+                prog_bar=False,
+            )
 
+    def _forward_step(
+        self,
+        spectra: torch.Tensor,
+        precursors: torch.Tensor,
+        sequences: List[str],
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """
+        The forward learning step.
+
+        Parameters
+        ----------
+        spectra : torch.Tensor of shape (n_spectra, n_peaks, 2)
+            The spectra for which to predict peptide sequences.
+            Axis 0 represents an MS/MS spectrum, axis 1 contains the peaks in
+            the MS/MS spectrum, and axis 2 is essentially a 2-tuple specifying
+            the m/z-intensity pair for each peak. These should be zero-padded,
+            such that all the spectra in the batch are the same length.
+        precursors : torch.Tensor of size (n_spectra, 3)
+            The measured precursor mass (axis 0), precursor charge (axis 1), and
+            precursor m/z (axis 2) of each MS/MS spectrum.
+        sequences : List[str] of length n_spectra
+            The partial peptide sequences to predict.
+
+        Returns
+        -------
+        pred : torch.Tensor of shape (batch_size * seq_length, vocab_size)
+            The predicted amino acid scores for each position, flattened into a 2D tensor.
+            First dimension is batch_size * seq_length, second dimension is vocab_size.
+        truth : torch.Tensor of shape (batch_size * seq_length,)
+            The ground truth token indices, flattened into a 1D tensor.
+            Contains the correct token index for each position.
+        """
+        pred, truth = self.decoder(sequences, precursors, *self.encoder(spectra))
+        return pred[:, :-1, :].reshape(-1, self.decoder.vocab_size), truth
+
+    def training_step(
+        self,
+        batch: Tuple[torch.Tensor, torch.Tensor, List[str]],
+        *args,
+    ) -> torch.Tensor:
+        """
+        A single training step.
+
+        Parameters
+        ----------
+        batch : Tuple[torch.Tensor, torch.Tensor, List[str]]
+            A batch of (i) MS/MS spectra, (ii) precursor information, (iii)
+            peptide sequences as torch Tensors.
+
+        Returns
+        -------
+        torch.Tensor
+            The loss of the training step.
+        """
+        pred, truth = self._forward_step(*batch)
+
+        # TODO: this is not the best way to handle this, format pred as part of forward method.
+        loss = self.train_loss(pred, truth.flatten())
+
+        self.log(
+            "train_loss",
+            loss.detach(),
+            on_step=True,
+            on_epoch=True,
+            sync_dist=True,
+            prog_bar=True,
+        )
         return loss
+
+    @torch.inference_mode()
+    def validation_step(
+        self, batch: Tuple[torch.Tensor, torch.Tensor, List[str]], *args
+    ) -> torch.Tensor:
+        """
+        A single validation step.
+
+        Parameters
+        ----------
+        batch : Tuple[torch.Tensor, torch.Tensor, List[str]]
+            A batch of (i) MS/MS spectra, (ii) precursor information, (iii)
+            peptide sequences.
+
+        Returns
+        -------
+        torch.Tensor
+            The loss of the validation step.
+        """
+
+        pred, truth = self._forward_step(*batch)
+        valid_loss = self.valid_loss(pred, truth.flatten())
+        self._log_valid_metrics(batch)
+        self.log(
+            "valid_loss",
+            valid_loss.detach(),
+            on_step=True,
+            on_epoch=True,
+            sync_dist=True,
+            prog_bar=True,
+        )
+        return valid_loss
 
     def predict_step(
         self, batch: Tuple[torch.Tensor, torch.Tensor, torch.Tensor], *args
@@ -791,7 +784,9 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         Log the training loss at the end of each epoch.
         """
         for k, v in self.train_metrics.items():
-            self.log(k + "_epoch", v.compute(), on_epoch=True, on_step=False, sync_dist=True)
+            self.log(
+                k + "_epoch", v.compute(), on_epoch=True, on_step=False, sync_dist=True
+            )
             v.reset()
 
     def on_validation_epoch_end(self) -> None:
@@ -799,7 +794,9 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         Log the validation metrics at the end of each epoch.
         """
         for k, v in self.val_metrics.items():
-            self.log(k + "_epoch", v.compute(), on_epoch=True, on_step=False, sync_dist=True)
+            self.log(
+                k + "_epoch", v.compute(), on_epoch=True, on_step=False, sync_dist=True
+            )
             v.reset()
 
     def on_predict_batch_end(
