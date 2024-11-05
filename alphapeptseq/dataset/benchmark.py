@@ -9,7 +9,7 @@ import psutil
 import torch
 from torch.utils.data import DataLoader
 
-from alphapeptseq.dataset.dataset import SpectraDataset, UniformSpectraDataset
+from alphapeptseq.dataset.dataset import SpectraDataset, SpectraIterableDataset
 from alphapeptseq.dataset.utils import custom_collate
 
 
