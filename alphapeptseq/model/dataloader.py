@@ -64,6 +64,8 @@ class DeNovoDataModule(pl.LightningDataModule):
         remove_precursor_tol: float = 2.0,
         n_workers: Optional[int] = None,
         random_state: Optional[int] = None,
+        shuffle_train: bool = True,
+        shuffle_val: bool = False,
     ):
         super().__init__()
         self.train_paths = train_paths
@@ -81,6 +83,8 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.train_dataset = None
         self.valid_dataset = None
         self.test_dataset = None
+        self.shuffle_train = shuffle_train
+        self.shuffle_val = shuffle_val
 
     def setup(self, stage: str = None, annotated: bool = True) -> None:
         """
@@ -155,15 +159,15 @@ class DeNovoDataModule(pl.LightningDataModule):
             shuffle=shuffle,
         )
 
-    def train_dataloader(self) -> torch.utils.data.DataLoader:
+    def train_dataloader(self, shuffle: bool = True) -> torch.utils.data.DataLoader:
         """Get the training DataLoader."""
         return self._make_loader(
-            self.train_dataset, self.train_batch_size, shuffle=True
+            self.train_dataset, self.train_batch_size, shuffle=shuffle
         )
 
-    def val_dataloader(self) -> torch.utils.data.DataLoader:
+    def val_dataloader(self, shuffle: bool = True) -> torch.utils.data.DataLoader:
         """Get the validation DataLoader."""
-        return self._make_loader(self.valid_dataset, self.eval_batch_size)
+        return self._make_loader(self.valid_dataset, self.eval_batch_size, shuffle=shuffle)
 
     def test_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the test DataLoader."""

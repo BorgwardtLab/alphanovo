@@ -99,8 +99,6 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         train_label_smoothing: float = 0.01,
         warmup_iters: int = 100_000,
         cosine_schedule_period_iters: int = 600_000,
-        log_train_metrics: bool = True,
-        log_val_metrics: bool = True,
         **kwargs: Dict,
     ):
         super().__init__()
@@ -161,17 +159,10 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             device=self.decoder.device,
             dtype=torch.long,
         )
-        self.log_train_metrics = log_train_metrics
-        if log_train_metrics:
-            self.train_metrics = get_metrics(
-                self.decoder.vocab_size, self.padding_idx, "train"
-            )
 
-        self.log_val_metrics = log_val_metrics
-        if log_val_metrics:
-            self.val_metrics = get_metrics(
-                self.decoder.vocab_size, self.padding_idx, "val"
-            )
+        self.val_metrics = get_metrics(
+            self.decoder.vocab_size, self.padding_idx, "val"
+        )
 
     def forward(
         self, spectra: torch.Tensor, precursors: torch.Tensor, as_tokens: bool = False
@@ -622,11 +613,11 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             m.update(peptides_pred, peptides_true)
             step_value = m.compute()
             self.log(
-                k + "_step",
+                k,
                 step_value,
                 on_step=True,
                 on_epoch=True,
-                sync_dist=False,
+                sync_dist=True,
                 prog_bar=False,
             )
 
@@ -789,20 +780,13 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         """
         Log the training loss at the end of each epoch.
         """
-        for k, v in self.train_metrics.items():
-            self.log(
-                k + "_epoch", v.compute(), on_epoch=True, on_step=False, sync_dist=True
-            )
-            v.reset()
+        pass
 
     def on_validation_epoch_end(self) -> None:
         """
         Log the validation metrics at the end of each epoch.
         """
         for k, v in self.val_metrics.items():
-            self.log(
-                k + "_epoch", v.compute(), on_epoch=True, on_step=False, sync_dist=True
-            )
             v.reset()
 
     def on_predict_batch_end(
