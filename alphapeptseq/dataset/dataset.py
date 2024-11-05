@@ -833,17 +833,20 @@ class SpectraIterableDataset(IterableDataset):
     def __init__(
         self,
         root_dir: str,
-        precursor_columns: list[str] | None = None,
+        columns: list[str] | None = None,
         fragment_columns: list[str] | None = None,
+        n_peaks: int = 150,
+        min_mz: float = 140.0,
+        max_mz: float = 2500.0,
+        min_intensity: float = 0.01,
+        remove_precursor_tol: float = 2.0,
     ):
         self._root_dir = root_dir
         self._files = [f for f in Path(root_dir).rglob("*.hdf")]
-        self._precursor_columns = precursor_columns or [
+        self.precursor_columns = columns or [
             "charge",
-            # "precursor_mz_observed",
+            "precursor_mz",
             "rt",
-            "flat_frag_start_idx",
-            "flat_frag_stop_idx",
             # "nce",
             # "ms_level",
             "mods",
@@ -851,14 +854,20 @@ class SpectraIterableDataset(IterableDataset):
             "sequence",
             "nAA",
         ]
-        if "flat_frag_start_idx" not in self._precursor_columns:
-            self._precursor_columns.extend(["flat_frag_start_idx"])
-        if "flat_frag_stop_idx" not in self._precursor_columns:
-            self._precursor_columns.extend(["flat_frag_stop_idx"])
+        if "flat_frag_start_idx" not in self.precursor_columns:
+            self.precursor_columns.extend(["flat_frag_start_idx"])
+        if "flat_frag_stop_idx" not in self.precursor_columns:
+            self.precursor_columns.extend(["flat_frag_stop_idx"])
 
         self._fragment_columns = fragment_columns or ["mz", "intensity"]
+        self.n_peaks = n_peaks
+        self.min_mz = min_mz
+        self.max_mz = max_mz
+        self.min_intensity = min_intensity
+        self.remove_precursor_tol = remove_precursor_tol
 
-    def __iter__(self) -> Iterator:
+
+    def __iter__(self) -> Iterator[dict[str, np.ndarray]]:
         overall_workers, overall_worker_id = self.get_worker_info_and_rank()
         files_for_worker = self.list_files_for_worker(
             self._files, overall_workers, overall_worker_id
@@ -866,10 +875,25 @@ class SpectraIterableDataset(IterableDataset):
 
         for file in files_for_worker:
             speclib = self._load_speclib(file)
-            shuffled_idx = np.arange(len(speclib))
+            shuffled_idx = np.arange(speclib.precursor_df.shape[0])
             np.random.shuffle(shuffled_idx)
             for idx in shuffled_idx:
                 yield self._get_single_item(speclib, idx)
+
+    def _validate_columns(self, speclib: SpecLibFlat):
+        """
+        Validate that all specified columns exist in the precursor data.
+
+        Raises
+        ------
+        ValueError
+            If any specified column is not found in the precursor data.
+        """
+        missing_columns = set(self.precursor_columns) - set(
+            speclib.precursor_df.columns
+        )
+        if missing_columns:
+            raise ValueError(f"Columns {missing_columns} not found in precursor data")
 
     def _select_precursors(self, precursor_df: pd.DataFrame) -> pd.DataFrame:
         """
@@ -967,7 +991,7 @@ class SpectraIterableDataset(IterableDataset):
 
             # Load precursor data
             precursor_data = {}
-            for col in self._precursor_columns:
+            for col in self.precursor_columns:
                 if col in ["sequence", "mods", "mod_sites", "raw_name"]:
                     data = np.vectorize(lambda x: x.decode("utf-8"))(
                         precursor_df_current[col][:]
@@ -1003,7 +1027,8 @@ class SpectraIterableDataset(IterableDataset):
 
         library = SpecLibFlat()
         library.precursor_df = precursor_df
-        library._fragment_df = fragment_df
+        library._fragment_df = fragment_df[0]
+        self._validate_columns(library)
         return library
 
     def _get_spectrum_data(
@@ -1094,12 +1119,12 @@ class SpectraIterableDataset(IterableDataset):
         precursor_mz = precursor["precursor_mz"]
         precursor_charge = precursor["charge"]
 
-        mzs, intensities = self._get_spectrum_data(start, stop)
+        mzs, intensities = self._get_spectrum_data(speclib, start, stop)
         mzs, intensities = self._preprocess_spectrum(
             mzs, intensities, precursor_mz, precursor_charge
         )
 
-        result = {col: precursor[col] for col in self.columns}
+        result = {col: precursor[col] for col in self.precursor_columns}
         result["mzs"] = mzs
         result["intensities"] = intensities
 
