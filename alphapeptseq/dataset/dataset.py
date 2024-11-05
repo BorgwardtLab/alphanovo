@@ -1,15 +1,17 @@
-import h5py
 import warnings
 from abc import ABC, abstractmethod
-from collections.abc import Callable
 from pathlib import Path
-from tqdm.rich import tqdm
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import h5py
 import numpy as np
 import pandas as pd
 import spectrum_utils.spectrum as sus
 import torch
+import vaex
 from alphabase.spectral_library.flat import SpecLibFlat
 from torch.utils.data import Dataset
+from tqdm.rich import tqdm
 
 warnings.filterwarnings("ignore")
 
@@ -804,5 +806,321 @@ class SpectraDataset(Dataset):
         result = {col: precursors[col].values for col in self.columns}
         result["mzs"] = mzs
         result["intensities"] = intensities
+
+        return result
+
+
+class VaexSpectraDataset(Dataset):
+    """
+    A PyTorch Dataset for handling spectral data from mass spectrometry experiments.
+    This dataset class is designed for handling out-of-memory data by loading the data
+    from the disk on the fly, and uses uniform sampling.
+    """
+
+    def __init__(
+        self,
+        root_dir: str,
+        columns: Optional[List[str]] = None,
+        transform: Optional[Callable] = None,
+        n_peaks: int = 150,
+        min_mz: float = 140.0,
+        max_mz: float = 2500.0,
+        min_intensity: float = 0.01,
+        remove_precursor_tol: float = 2.0,
+        random_state: Optional[int] = None,
+    ):
+        """
+        Initializes the dataset by loading the precursor and fragment data using h5py,
+        creating Vaex DataFrames from arrays, and setting up indices for efficient data retrieval.
+
+        Parameters
+        ----------
+        root_dir : str
+            Directory containing the HDF5 files.
+        columns : Optional[List[str]], default=None
+            Columns from the precursor data to include.
+        transform : Optional[Callable], default=None
+            A function/transform to apply to the data.
+        n_peaks : int, default=150
+            Number of peaks to retain in the processed spectra.
+        min_mz : float, default=140.0
+            Minimum m/z value to consider.
+        max_mz : float, default=2500.0
+            Maximum m/z value to consider.
+        min_intensity : float, default=0.01
+            Minimum intensity threshold for filtering peaks.
+        remove_precursor_tol : float, default=2.0
+            Tolerance for removing precursor peaks.
+        random_state : Optional[int], default=None
+            Random seed for reproducibility.
+        """
+        super().__init__()
+        self._root_dir = root_dir
+        self._file_paths = sorted(Path(root_dir).rglob("*.hdf"))
+        self._columns = columns or [
+            "charge",
+            "precursor_mz",
+            "rt",
+            "mods",
+            "mod_sites",
+            "sequence",
+            "nAA",
+            "flat_frag_start_idx",
+            "flat_frag_stop_idx",
+        ]
+        self.transform = transform
+        self._n_peaks = n_peaks
+        self._min_mz = min_mz
+        self._max_mz = max_mz
+        self._min_intensity = min_intensity
+        self._remove_precursor_tol = remove_precursor_tol
+        self.random_state = random_state
+
+        self._precursor_dfs = []
+        self._fragment_dfs = []
+        self._end_indices = []
+
+        self._load_data_and_create_index()
+
+    def _validate_columns(self, available_columns: List[str]):
+        """
+        Validates that all required columns are present in the dataset.
+
+        Parameters
+        ----------
+        available_columns : List[str]
+            List of column names available in the dataset.
+
+        Raises
+        ------
+        ValueError
+            If any of the required columns are missing.
+        """
+        missing_columns = set(self._columns) - set(available_columns)
+        if missing_columns:
+            raise ValueError(f"Columns {missing_columns} are missing.")
+
+    def _load_data_and_create_index(self):
+        """
+        Loads the precursor and fragment data using h5py, creates Vaex DataFrames, and
+        creates an index for efficient data retrieval across multiple files.
+        """
+        total_length = 0
+
+        for file_path in tqdm(self._file_paths):
+            with h5py.File(str(file_path), "r") as h5_file:
+                precursor_group = h5_file["/library/precursor_df"]
+                precursor_data = {}
+                for col in self._columns:
+                    data = precursor_group[col][:]
+                    if (
+                        col in ["sequence", "mods", "mod_sites", "raw_name"]
+                        and data.dtype.kind == "S"
+                    ):
+                        data = np.vectorize(lambda x: x.decode("utf-8"))(data)
+                    elif col in ["flat_frag_start_idx", "flat_frag_stop_idx"]:
+                        data = data.astype(int)
+                    elif col == "use_for_ms2" and col not in precursor_group.keys():
+                        data = np.ones(len(data), dtype=bool)
+                    precursor_data[col] = data
+
+                precursor_df = vaex.from_dict(precursor_data)
+                self._precursor_dfs.append(precursor_df)
+
+                self._validate_columns(precursor_df.get_column_names())
+
+                fragment_group = h5_file["/library/fragment_df"]
+                fragment_data = {
+                    "mz": fragment_group["mz"][:],
+                    "intensity": fragment_group["intensity"][:],
+                }
+                fragment_df = vaex.from_dict(fragment_data)
+                self._fragment_dfs.append(fragment_df)
+
+                total_length += len(precursor_df)
+                self._end_indices.append(total_length)
+
+    def __len__(self) -> int:
+        """
+        Returns the total number of spectra across all files.
+
+        Returns
+        -------
+        int
+            Total number of spectra in the dataset.
+        """
+        return self._end_indices[-1]
+
+    def _get_file_and_local_idx(self, idx: int) -> Tuple[int, int]:
+        """
+        Maps a global index to a specific file and local index within that file.
+
+        Parameters
+        ----------
+        idx : int
+            Global index of the item.
+
+        Returns
+        -------
+        file_idx : int
+            Index of the file containing the item.
+        local_idx : int
+            Local index within the file.
+
+        Raises
+        ------
+        IndexError
+            If the index is out of bounds.
+        """
+        if idx < 0 or idx >= self.__len__():
+            raise IndexError("Index out of range")
+
+        file_idx = np.searchsorted(self._end_indices, idx, side="right")
+        previous_end_idx = self._end_indices[file_idx - 1] if file_idx > 0 else 0
+        local_idx = idx - previous_end_idx
+        return file_idx, local_idx
+
+    def _get_spectrum_data(
+        self, fragment_df: vaex.DataFrame, start: int, stop: int
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        Extracts m/z and intensity values for a single spectrum using Vaex.
+
+        Parameters
+        ----------
+        fragment_df : vaex.DataFrame
+            Vaex DataFrame containing fragment data.
+        start : int
+            Start index for the fragment data of the spectrum.
+        stop : int
+            Stop index for the fragment data of the spectrum.
+
+        Returns
+        -------
+        mzs : np.ndarray
+            Array of m/z values.
+        intensities : np.ndarray
+            Array of intensity values.
+        """
+        fragment_slice = fragment_df[start:stop]
+        mzs = fragment_slice["mz"].values
+        intensities = fragment_slice["intensity"].values
+        return mzs, intensities
+
+    def _preprocess_spectrum(
+        self,
+        mzs: np.ndarray,
+        intensities: np.ndarray,
+        precursor_mz: float,
+        precursor_charge: int,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        Preprocesses the spectrum by applying filters and scaling.
+
+        Parameters
+        ----------
+        mzs : np.ndarray
+            Array of m/z values.
+        intensities : np.ndarray
+            Array of intensity values.
+        precursor_mz : float
+            Precursor m/z value.
+        precursor_charge : int
+            Charge state of the precursor ion.
+
+        Returns
+        -------
+        mzs : np.ndarray
+            Processed m/z values.
+        intensities : np.ndarray
+            Processed intensity values.
+
+        Raises
+        ------
+        ValueError
+            If the spectrum has no peaks after preprocessing.
+        """
+        spectrum = sus.MsmsSpectrum(
+            identifier="",
+            precursor_mz=precursor_mz,
+            precursor_charge=precursor_charge,
+            mz=mzs,
+            intensity=intensities,
+        )
+
+        # Apply filters and scaling
+        spectrum.set_mz_range(self._min_mz, self._max_mz)
+        if len(spectrum.mz) == 0:
+            raise ValueError("No peaks in m/z range")
+
+        spectrum.remove_precursor_peak(self._remove_precursor_tol, "Da")
+        if len(spectrum.mz) == 0:
+            raise ValueError("No peaks after precursor removal")
+
+        spectrum.filter_intensity(self._min_intensity, self._n_peaks)
+        if len(spectrum.mz) == 0:
+            raise ValueError("No peaks after intensity filtering")
+
+        spectrum.scale_intensity("root")
+        intensities = spectrum.intensity / np.linalg.norm(spectrum.intensity)
+
+        return spectrum.mz, intensities
+
+    def __getitem__(self, idx: int) -> Dict[str, Any]:
+        """
+        Retrieves a single spectrum and its metadata.
+
+        Parameters
+        ----------
+        idx : int
+            Index of the item to retrieve.
+
+        Returns
+        -------
+        result : dict[str, Any]
+            Dictionary containing the data for the requested item, including:
+            - mzs : np.ndarray
+                Array of m/z values.
+            - intensities : np.ndarray
+                Array of intensity values.
+            - All columns specified in self._columns.
+
+        Raises
+        ------
+        IndexError
+            If the index is out of bounds.
+        """
+        file_idx, local_idx = self._get_file_and_local_idx(idx)
+        precursor_df = self._precursor_dfs[file_idx]
+        fragment_df = self._fragment_dfs[file_idx]
+
+        row = precursor_df[local_idx : local_idx + 1]
+        result = {}
+        for col in self._columns:
+            value = row[col].values[0]
+            if col in ["sequence", "mods", "mod_sites", "raw_name"] and isinstance(
+                value, bytes
+            ):
+                value = value.decode("utf-8")
+            elif col in ["flat_frag_start_idx", "flat_frag_stop_idx"]:
+                value = int(value)
+            elif col == "use_for_ms2" and col not in row:
+                value = True
+            result[col] = value
+
+        start = result["flat_frag_start_idx"]
+        stop = result["flat_frag_stop_idx"]
+        precursor_mz = result["precursor_mz"]
+        precursor_charge = result["charge"]
+
+        mzs, intensities = self._get_spectrum_data(fragment_df, start, stop)
+        mzs, intensities = self._preprocess_spectrum(
+            mzs, intensities, precursor_mz, precursor_charge
+        )
+        result["mzs"] = mzs
+        result["intensities"] = intensities
+
+        if self.transform:
+            result = self.transform(result)
 
         return result
