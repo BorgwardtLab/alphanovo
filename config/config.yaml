@@ -28,7 +28,13 @@ devices:
 ###
 
 # Random seed to ensure reproducible results.
-random_seed: 454
+# See https://arxiv.org/abs/2109.08203 for more details.
+seed:
+  random_seed: 3407
+  workers: true
+
+trainer:
+  deterministic: true
 
 # OUTPUT OPTIONS
 logs:
@@ -62,8 +68,10 @@ data:
 loaders:
   train:
     shuffle: true
+    batch_size: 1024
   val:
     shuffle: false
+    batch_size: 1024
 
 compute:
   devices: null

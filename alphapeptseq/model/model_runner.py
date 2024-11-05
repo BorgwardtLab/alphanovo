@@ -4,7 +4,6 @@ model."""
 import glob
 import os
 import tempfile
-import warnings
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Union
 
@@ -139,8 +138,8 @@ class ModelRunner:
                 "max_charge": self.config.max_charge,
             },
             "training": {
-                "batch_size": self.config.batch_size.train,
-                "eval_batch_size": self.config.batch_size.val,
+                "batch_size": self.config.loaders.train.batch_size,
+                "eval_batch_size": self.config.loaders.val.batch_size,
                 "max_epochs": self.config.max_epochs,
                 "learning_rate": self.config.learning_rate,
                 "weight_decay": self.config.weight_decay,
@@ -162,20 +161,26 @@ class ModelRunner:
         valid_peak_path: Iterable[str],
     ) -> None:
         """Train the model with WandB logging enabled."""
-        self.initialize_trainer(train=True)
-        self.initialize_model(train=True)
+        self.initialize_trainer()
+        self.initialize_model()
         self.initialize_data_module(train_peak_path, valid_peak_path)
         self.loaders.setup()
+        val_loader = self.loaders.val_dataloader(
+            shuffle=self.config.loaders.val.shuffle
+        )
+        train_loader = self.loaders.train_dataloader(
+            shuffle=self.config.loaders.train.shuffle
+        )
         logger.info("Running validation loop first to check random weight init performance.")
-        self.trainer.validate(self.model, self.loaders.val_dataloader())
+        self.trainer.validate(self.model, val_loader)
         logger.info("Starting training loop.")
         self.trainer.fit(
             self.model,
-            self.loaders.train_dataloader(shuffle=self.config.loaders.train.shuffle),
-            self.loaders.val_dataloader(shuffle=self.config.loaders.val.shuffle),
+            train_loader,
+            val_loader,
         )
         logger.info("Wrapped up training loop. Running validation loop again to check trained model performance.")
-        self.trainer.validate(self.model, self.loaders.val_dataloader())
+        self.trainer.validate(self.model, val_loader)
 
     def evaluate(self, peak_path: Iterable[str]) -> None:
         """Evaluate peptide sequence preditions from a trained Casanovo model.
@@ -189,8 +194,8 @@ class ModelRunner:
         -------
         self
         """
-        self.initialize_trainer(train=False)
-        self.initialize_model(train=False)
+        self.initialize_trainer()
+        self.initialize_model()
 
         self.initialize_data_module(test_index=peak_path)
         self.loaders.setup(stage="test", annotated=True)
@@ -212,21 +217,15 @@ class ModelRunner:
         self
         """
 
-        self.initialize_trainer(train=False)
-        self.initialize_model(train=False)
+        self.initialize_trainer()
+        self.initialize_model()
 
         self.initialize_data_module(test_paths=peak_path)
         self.loaders.setup(stage="test", annotated=False)
         self.trainer.predict(self.model, self.loaders.test_dataloader())
 
-    def initialize_trainer(self, train: bool) -> None:
+    def initialize_trainer(self) -> None:
         """Initialize the lightning Trainer.
-
-        Parameters
-        ----------
-        train : bool
-            Determines whether to set the trainer up for model training
-            or evaluation / inference.
         """
         trainer_cfg = dict(
             accelerator=self.config.accelerator,
@@ -246,27 +245,22 @@ class ModelRunner:
             callbacks=self.callbacks,
             limit_train_batches=self.config.debug.limit_train_batches if self.config.debug.enable else None,
             limit_val_batches=self.config.debug.limit_val_batches if self.config.debug.enable else None,
-            # plugins=LightningEnvironment(),
             enable_checkpointing=self.config.save_top_k is not None,
             max_epochs=self.config.max_epochs,
             num_sanity_val_steps=self.config.num_sanity_val_steps,
             strategy=self._get_strategy(),
             val_check_interval=self.config.val_check_interval,
             check_val_every_n_epoch=self.config.check_val_every_n_epoch,
+            deterministic=self.config.trainer.deterministic,
         )
         trainer_cfg.update(additional_cfg)
 
         self.trainer = pl.Trainer(**trainer_cfg)
 
-    def initialize_model(self, train: bool) -> None:
+    def initialize_model(self) -> None:
         """Initialize the Casanovo model.
-
-        Parameters
-        ----------
-        train : bool
-            Determines whether to set the model up for model training or
-            evaluation / inference.
         """
+        pl.seed_everything(self.config.seed.random_seed, workers=self.config.seed.workers)
         model_params = dict(
             dim_model=self.config.dim_model,
             n_head=self.config.n_head,
@@ -305,58 +299,31 @@ class ModelRunner:
         )
 
         if self.model_filename is None:
-            if train:
-                self.model = Spec2Pep(**model_params)
-                logger.info("Initialized a new Spec2Pep model from scratch.")
-                return
-            else:
-                logger.error(
-                    "A model file must be provided for evaluation or prediction."
-                )
-                raise ValueError("A model file must be provided")
-
-        # Else a model file is provided (to continue training or for inference).
+            self.model = Spec2Pep(**model_params)
+            logger.info("Initialized a new Spec2Pep model from scratch.")
+            return
 
         if not Path(self.model_filename).exists():
-            logger.error(
-                f"Could not find the model weights at file {self.model_filename}"
-            )
-            raise FileNotFoundError(
-                f"Could not find the model weights file at {self.model_filename}"
-            )
+            msg = f"Could not find the model weights at file {self.model_filename}"
+            logger.error(msg)
+            raise FileNotFoundError(msg)
         else:
             logger.info(f"Loading model from {self.model_filename}")
 
-        # First try loading model details from the weights file, otherwise use
-        # the provided configuration.
-        device = torch.empty(1).device  # Use the default device.
-        try:
-            self.model = Spec2Pep.load_from_checkpoint(
-                self.model_filename, map_location=device, **loaded_model_params
-            )
+        self.model = Spec2Pep.load_from_checkpoint(
+            self.model_filename, **loaded_model_params
+        )
 
-            architecture_params = set(model_params.keys()) - set(
-                loaded_model_params.keys()
-            )
-            for param in architecture_params:
-                if model_params[param] != self.model.hparams[param]:
-                    warnings.warn(
-                        f"Mismatching {param} parameter in "
-                        f"model checkpoint ({self.model.hparams[param]}) "
-                        f"vs config file ({model_params[param]}); "
-                        "using the checkpoint."
-                    )
-        except RuntimeError:
-            # This only doesn't work if the weights are from an older version
-            try:
-                self.model = Spec2Pep.load_from_checkpoint(
-                    self.model_filename,
-                    map_location=device,
-                    **model_params,
-                )
-            except RuntimeError:
-                raise RuntimeError(
-                    "Weights file incompatible with the current version of " "Casanovo."
+        architecture_params = set(model_params.keys()) - set(
+            loaded_model_params.keys()
+        )
+        for param in architecture_params:
+            if model_params[param] != self.model.hparams[param]:
+                logger.warning(
+                    f"Mismatching {param} parameter in "
+                    f"model checkpoint ({self.model.hparams[param]}) "
+                    f"vs config file ({model_params[param]}); "
+                    "using the checkpoint."
                 )
 
     def initialize_data_module(
@@ -376,12 +343,9 @@ class ModelRunner:
         test_paths : AnnotatedSpectrumIndex or SpectrumIndex, optional
             A spectrum index for evaluation or inference.
         """
-        try:
-            n_devices = self.trainer.num_devices
-            train_bs = self.config.batch_size.train // n_devices
-            eval_bs = self.config.batch_size.val // n_devices
-        except AttributeError:
-            raise RuntimeError("Please use `initialize_trainer()` first.")
+        n_devices = self.trainer.num_devices
+        train_bs = self.config.loaders.train.batch_size // n_devices
+        eval_bs = self.config.loaders.val.batch_size // n_devices
 
         self.loaders = DeNovoDataModule(
             train_paths=train_paths,

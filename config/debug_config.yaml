@@ -28,7 +28,14 @@ devices:
 ###
 
 # Random seed to ensure reproducible results.
-random_seed: 454
+# See https://arxiv.org/abs/2109.08203 for more details.
+seed:
+  random_seed: 3407
+  workers: true
+
+trainer:
+  deterministic: true
+
 
 # OUTPUT OPTIONS
 logs:
@@ -63,8 +70,10 @@ data:
 loaders:
   train:
     shuffle: true
+    batch_size: 8
   val:
     shuffle: false
+    batch_size: 8
 
 compute:
   devices: null
@@ -75,10 +84,6 @@ debug:
   enable: true
   limit_train_batches: 10
   limit_val_batches: 10
-
-batch_size:
-  train: 1024
-  val: 1024
 
 # Save the top k model checkpoints during training. -1 saves all, and leaving
 # this field empty saves none.
