@@ -7,8 +7,9 @@ from typing import Optional
 import lightning.pytorch as pl
 import numpy as np
 import torch
+from loguru import logger
 
-from alphapeptseq.dataset.dataset import SpectraDataset
+from alphapeptseq.dataset.dataset import SpectraIterableDataset
 from alphapeptseq.dataset.utils import custom_collate
 
 
@@ -101,7 +102,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         """
         if stage in (None, "fit", "validate"):
             make_dataset = functools.partial(
-                SpectraDataset,
+                SpectraIterableDataset,
                 n_peaks=self.n_peaks,
                 min_mz=self.min_mz,
                 max_mz=self.max_mz,
@@ -117,7 +118,7 @@ class DeNovoDataModule(pl.LightningDataModule):
                 self.valid_dataset = make_dataset(self.valid_paths)
         if stage in (None, "test"):
             make_dataset = functools.partial(
-                SpectraDataset,
+                SpectraIterableDataset,
                 n_peaks=self.n_peaks,
                 min_mz=self.min_mz,
                 max_mz=self.max_mz,
@@ -150,6 +151,20 @@ class DeNovoDataModule(pl.LightningDataModule):
         torch.utils.data.DataLoader
             A PyTorch DataLoader.
         """
+        if isinstance(dataset, torch.utils.data.IterableDataset):
+            if shuffle:
+                shuffle = False
+                logger.warning(
+                    "Shuffling is not supported for IterableDatasets, "
+                    "although it implemented internally. "
+                    "Shuffling flag is switched to False."
+                )
+            if self.n_workers > 4:
+                logger.warning(
+                    "Large number of workers degrades the performance of "
+                    "IterableDatasets. Number of workers is set to 4."
+                )
+                self.n_workers = 4
         return torch.utils.data.DataLoader(
             dataset,
             batch_size=batch_size,
@@ -167,7 +182,9 @@ class DeNovoDataModule(pl.LightningDataModule):
 
     def val_dataloader(self, shuffle: bool = True) -> torch.utils.data.DataLoader:
         """Get the validation DataLoader."""
-        return self._make_loader(self.valid_dataset, self.eval_batch_size, shuffle=shuffle)
+        return self._make_loader(
+            self.valid_dataset, self.eval_batch_size, shuffle=shuffle
+        )
 
     def test_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the test DataLoader."""

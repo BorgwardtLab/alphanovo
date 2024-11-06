@@ -165,7 +165,9 @@ def benchmark_datasets(
             # Force cleanup before each batch size test
             cleanup_memory()
 
-            loader, loader_creation_time = _make_loader(dataset, batch_size)
+            loader, loader_creation_time = _make_loader(
+                dataset, batch_size, shuffle=False
+            )
 
             batch_times = []
 
@@ -243,5 +245,10 @@ if __name__ == "__main__":
                 f"Files in root_dir ({params['root_dir']}): {len(os.listdir(params['root_dir']))}"
             )
 
-    batch_sizes = [64, 128, 256, 512]
-    results_df = benchmark_datasets(dataset_classes, dataset_params, batch_sizes)
+    batch_sizes = [256, 512, 1024, 2048]
+    results_df = benchmark_datasets(
+        dataset_classes,
+        dataset_params,
+        batch_sizes,
+        n_workers=4,
+    )
