@@ -136,7 +136,7 @@ cosine_schedule_period_iters: 600_000
 # Learning rate for weight updates during training.
 learning_rate: 5e-5
 # Regularization term for weight updates.
-weight_decay: 1e-4
+weight_decay: 1e-2
 # Amount of label smoothing when computing the training loss.
 train_label_smoothing: 0.01
 
