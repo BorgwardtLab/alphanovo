@@ -3,7 +3,9 @@ import os
 import time
 from typing import Any, Dict, List, Type
 
+import lightning
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 import psutil
 import torch
@@ -11,6 +13,8 @@ from torch.utils.data import DataLoader
 
 from alphapeptseq.dataset.dataset import SpectraDataset, SpectraIterableDataset
 from alphapeptseq.dataset.utils import custom_collate
+
+lightning.seed_everything(42, workers=True)
 
 
 def cleanup_memory():
@@ -27,62 +31,89 @@ def cleanup_memory():
 
 
 def get_current_memory():
-    """Get current memory usage in MB."""
+    """Get current memory usage in MB, including child processes."""
     process = psutil.Process()
     mem_info = process.memory_info()
-    return mem_info.rss / (1024**2)
+    total_mem = mem_info.rss
+    for child in process.children(recursive=True):
+        try:
+            child_mem = child.memory_info().rss
+            total_mem += child_mem
+        except psutil.NoSuchProcess:
+            pass
+    return total_mem / (1024**2)
 
 
 def plot_benchmark_results(df: pd.DataFrame):
-    # Previous plotting code remains the same
     unique_datasets = df["Dataset"].unique()
+    batch_sizes = sorted(df["Batch Size"].unique())
     default_colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
     color_map = dict(zip(unique_datasets, default_colors[: len(unique_datasets)]))
 
-    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(20, 6))
+    # Create a figure with three subplots
+    fig, axs = plt.subplots(1, 3, figsize=(20, 6))
 
+    # Plot 1: Time Until First Batch (bar chart)
+    ax1 = axs[0]
+    width = 0.35  # Width of the bars
+    x = np.arange(len(batch_sizes))
+    for idx, dataset in enumerate(unique_datasets):
+        dataset_data = df[df["Dataset"] == dataset].sort_values("Batch Size")
+        times = dataset_data["Time Until First Batch (s)"]
+        ax1.bar(
+            x + idx * width,
+            times,
+            width=width,
+            label=dataset.replace("Dataset", ""),
+            color=color_map[dataset],
+            align="edge",
+        )
+    ax1.set_xlabel("Batch Size")
+    ax1.set_ylabel("Time Until First Batch (s)")
+    ax1.set_title("Time Until First Batch")
+    ax1.set_xticks(x + width / 2)
+    ax1.set_xticklabels(batch_sizes)
+    ax1.grid(True)
+    ax1.legend()
+
+    # Plot 2: Average Batch Time vs Batch Size (line plot)
+    ax2 = axs[1]
     for dataset in unique_datasets:
-        dataset_data = df[df["Dataset"] == dataset]
+        dataset_data = df[df["Dataset"] == dataset].sort_values("Batch Size")
         label = dataset.replace("Dataset", "")
-        ax1.plot(
+        ax2.plot(
             dataset_data["Batch Size"],
             dataset_data["Average Batch Time (s)"],
             marker="o",
             label=label,
             color=color_map[dataset],
         )
+    ax2.set_xlabel("Batch Size")
+    ax2.set_ylabel("Average Batch Time (s)")
+    ax2.set_title("Average Batch Time vs Batch Size")
+    ax2.grid(True)
+    ax2.legend()
 
-    ax1.set_xlabel("Batch Size")
-    ax1.set_ylabel("Average Batch Time (s)")
-    ax1.set_title("Batch Processing Time vs Batch Size")
-    ax1.grid(True)
-    ax1.legend()
-
-    init_times = df.groupby("Dataset")["Dataset Init Time (s)"].first()
-    labels = [x.replace("Dataset", "") for x in init_times.index]
-    colors = [color_map[x] for x in init_times.index]
-    _bars2 = ax2.bar(
-        range(len(init_times)), init_times, tick_label=labels, color=colors
-    )
-    ax2.set_ylabel("Init Time (s) - Log Scale")
-    ax2.set_title("Dataset Initialization Time")
-    ax2.grid(True, which="both", ls="-", alpha=0.2)
-
-    for i, v in enumerate(init_times):
-        ax2.text(i, v, f"{v:.2f}s", ha="center", va="bottom")
-
-    memory_usage = df.groupby("Dataset")["Dataset Init Memory (MB)"].first()
-    labels = [x.replace("Dataset", "") for x in memory_usage.index]
-    colors = [color_map[x] for x in memory_usage.index]
-    _bars3 = ax3.bar(
-        range(len(memory_usage)), memory_usage, tick_label=labels, color=colors
-    )
-    ax3.set_ylabel("Memory Usage (MB) - Log Scale")
-    ax3.set_title("Dataset Memory Usage")
-    ax3.grid(True, which="both", ls="-", alpha=0.2)
-
-    for i, v in enumerate(memory_usage):
-        ax3.text(i, v, f"{v:.0f}MB", ha="center", va="bottom")
+    # Plot 3: Memory Usage Until First Batch (bar chart)
+    ax3 = axs[2]
+    for idx, dataset in enumerate(unique_datasets):
+        dataset_data = df[df["Dataset"] == dataset].sort_values("Batch Size")
+        memory_usages = dataset_data["Memory Usage Until First Batch (MB)"]
+        ax3.bar(
+            x + idx * width,
+            memory_usages,
+            width=width,
+            label=dataset.replace("Dataset", ""),
+            color=color_map[dataset],
+            align="edge",
+        )
+    ax3.set_xlabel("Batch Size")
+    ax3.set_ylabel("Memory Usage Until First Batch (MB)")
+    ax3.set_title("Memory Usage Until First Batch")
+    ax3.set_xticks(x + width / 2)
+    ax3.set_xticklabels(batch_sizes)
+    ax3.grid(True)
+    ax3.legend()
 
     plt.tight_layout()
     plt.savefig("benchmark_comparison.png", dpi=300, bbox_inches="tight")
@@ -122,20 +153,8 @@ def benchmark_datasets(
     """
     results = []
 
-    def _make_loader(dataset, batch_size, shuffle=False):
-        start_time = time.time()
-        loader = DataLoader(
-            dataset,
-            batch_size=batch_size,
-            collate_fn=custom_collate,
-            pin_memory=True,
-            num_workers=n_workers,
-            shuffle=shuffle,
-        )
-        loader_creation_time = time.time() - start_time
-        return loader, loader_creation_time
-
     # Get baseline memory usage
+    cleanup_memory()
     baseline_memory = get_current_memory()
     print(f"Baseline memory usage: {baseline_memory:.2f} MB")
 
@@ -146,68 +165,98 @@ def benchmark_datasets(
         dataset_name = dataset_class.__name__
         print(f"\nBenchmarking {dataset_name}...")
 
-        # Record memory before dataset initialization
-        pre_init_memory = get_current_memory()
-
-        # initialization time
-        start_time = time.time()
-        dataset = dataset_class(**params)
-        dataset_init_time = time.time() - start_time
-
-        # Calculate actual memory used by dataset
-        post_init_memory = get_current_memory()
-        dataset_init_mem = post_init_memory - pre_init_memory
-
-        print(f"{dataset_name} initialized in {dataset_init_time:.4f} seconds.")
-        print(f"{dataset_name} memory usage: {dataset_init_mem:.2f} MB")
-
         for batch_size in batch_sizes:
             # Force cleanup before each batch size test
-            cleanup_memory()
-
-            loader, loader_creation_time = _make_loader(
-                dataset, batch_size, shuffle=False
-            )
 
             batch_times = []
+            time_until_first_batch_list = []
+            memory_usage_until_first_batch_list = []
 
             for run in range(num_runs):
                 print(
                     f"Running {dataset_name} with batch size {batch_size}, run {run + 1}/{num_runs}..."
                 )
-                start_time = time.time()
+                # Record time and memory before dataset initialization
+                pre_init_time = time.time()
+                pre_init_memory = get_current_memory()
+                lightning.seed_everything(42, workers=True)
+                # Initialize dataset
+                dataset = dataset_class(**params)
 
+                # Create DataLoader
+                loader = DataLoader(
+                    dataset,
+                    batch_size=batch_size,
+                    collate_fn=custom_collate,
+                    pin_memory=True,
+                    num_workers=n_workers,
+                    shuffle=False,
+                )
+
+                # Start iterating over loader to get first batch
                 for i, batch in enumerate(loader):
                     if i >= num_batches:
                         break
 
+                    if i == 0:
+                        time_until_first_batch = time.time() - pre_init_time
+                        post_first_batch_memory = get_current_memory()
+                        memory_usage_until_first_batch = max(
+                            post_first_batch_memory - pre_init_memory, 0
+                        )
+                        # Start timing for subsequent batches
+                        start_batches_time = time.time()
                     # Clear batch from memory
                     del batch
 
-                end_time = time.time()
+                # End time after processing batches
+                end_batches_time = time.time()
 
-                batch_time = (end_time - start_time) / num_batches
+                # Calculate average batch processing time excluding first batch
+                total_time_for_batches = end_batches_time - start_batches_time
+                num_batches_excl_first = num_batches - 1 if num_batches > 1 else 1
+                avg_batch_time = total_time_for_batches / num_batches_excl_first
 
-                batch_times.append(batch_time)
+                batch_times.append(avg_batch_time)
+                time_until_first_batch_list.append(time_until_first_batch)
+                memory_usage_until_first_batch_list.append(
+                    memory_usage_until_first_batch
+                )
 
-                print(f"Run {run + 1}: Average batch time: {batch_time:.4f} seconds")
+                print(f"Run {run + 1}:")
+                print(f"  Time until first batch: {time_until_first_batch:.4f} seconds")
+                print(
+                    f"  Average batch time (excluding first batch): {avg_batch_time:.4f} seconds"
+                )
+                print(
+                    f"  Memory usage until first batch: {memory_usage_until_first_batch:.2f} MB"
+                )
 
+                # Clean up for this run
+                del loader
+                del dataset
+                cleanup_memory()
+
+            # Compute average metrics over runs
+            avg_time_until_first_batch = sum(time_until_first_batch_list) / len(
+                time_until_first_batch_list
+            )
             avg_batch_time = sum(batch_times) / len(batch_times)
+            avg_memory_usage_until_first_batch = sum(
+                memory_usage_until_first_batch_list
+            ) / len(memory_usage_until_first_batch_list)
 
             results.append(
                 {
                     "Dataset": dataset_name,
                     "Batch Size": batch_size,
-                    "Dataset Init Time (s)": dataset_init_time,
-                    "Dataset Init Memory (MB)": dataset_init_mem,
-                    "DataLoader Creation Time (s)": loader_creation_time,
+                    "Time Until First Batch (s)": avg_time_until_first_batch,
+                    "Memory Usage Until First Batch (MB)": avg_memory_usage_until_first_batch,
                     "Average Batch Time (s)": avg_batch_time,
                 }
             )
-            del loader
 
-        # Clean up dataset
-        del dataset
+        # Clean up after all batch sizes for this dataset
         cleanup_memory()
 
     results_df = pd.DataFrame(results)
@@ -219,11 +268,13 @@ def benchmark_datasets(
         print(f"\n{dataset_name} Summary:")
         for _, row in subset.iterrows():
             print(f"  Batch size {int(row['Batch Size'])}:")
-            print(f"    Dataset Init Time: {row['Dataset Init Time (s)']:.4f} sec")
             print(
-                f"    DataLoader Creation Time: {row['DataLoader Creation Time (s)']:.4f} sec"
+                f"    Time Until First Batch: {row['Time Until First Batch (s)']:.4f} sec"
             )
             print(f"    Average Batch Time: {row['Average Batch Time (s)']:.4f} sec")
+            print(
+                f"    Memory Usage Until First Batch: {row['Memory Usage Until First Batch (MB)']:.2f} MB"
+            )
 
     return results_df
 
@@ -245,10 +296,11 @@ if __name__ == "__main__":
                 f"Files in root_dir ({params['root_dir']}): {len(os.listdir(params['root_dir']))}"
             )
 
-    batch_sizes = [256, 512, 1024, 2048]
+    batch_sizes = [256, 512, 1024]
     results_df = benchmark_datasets(
         dataset_classes,
         dataset_params,
         batch_sizes,
-        n_workers=4,
+        n_workers=2,
+        num_runs=1,
     )

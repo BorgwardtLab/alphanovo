@@ -76,7 +76,7 @@ loaders:
 compute:
   devices: null
   accelerator: auto
-  n_workers: 20
+  n_workers: 2
 
 debug:
   enable: false
