@@ -68,10 +68,10 @@ data:
 loaders:
   train:
     shuffle: true
-    batch_size: 1024
+    batch_size: 2048
   val:
     shuffle: false
-    batch_size: 1024
+    batch_size: 2048
 
 compute:
   devices: null
