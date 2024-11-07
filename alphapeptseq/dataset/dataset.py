@@ -841,7 +841,7 @@ class SpectraIterableDataset(IterableDataset):
         Minimum relative intensity threshold.
     remove_precursor_tol : float, default=2.0
         Mass tolerance in Da for precursor peak removal.
-    random_state : int, optional
+    random_state : np.random._generator.Generator | None
         Random seed for shuffling operations.
     num_files_in_batch : int, default=10
         Number of files to process in each batch.
@@ -869,12 +869,12 @@ class SpectraIterableDataset(IterableDataset):
         max_mz: float = 2500.0,
         min_intensity: float = 0.01,
         remove_precursor_tol: float = 2.0,
-        random_state: int | None = None,
+        random_state: np.random._generator.Generator | None = None,
         num_files_in_batch: int = 10,
     ):
+        super().__init__()
         self._root_dir = root_dir
-        self._files = [f for f in Path(root_dir).rglob("*.hdf")]
-        np.random.shuffle(self._files)
+        self._files = sorted([f for f in Path(root_dir).rglob("*.hdf")])
         self.precursor_columns = precursor_columns or [
             "charge",
             "precursor_mz",
@@ -898,10 +898,18 @@ class SpectraIterableDataset(IterableDataset):
         self.min_intensity = min_intensity
         self.remove_precursor_tol = remove_precursor_tol
         self.num_files_in_batch = num_files_in_batch
+        self._epoch = 0
+
+    def set_epoch(self, epoch: int):
+        """Called by training loop at start of each epoch"""
+        self._epoch = epoch
 
     def __iter__(self) -> Iterator[dict[str, np.ndarray]]:
         overall_workers, overall_worker_id = self.get_worker_info_and_rank()
-        for file_batch in itertools.batched(self._files, self.num_files_in_batch):
+        epoch_seed = self._epoch
+        epoch_rng = np.random.RandomState(epoch_seed)
+        file_list = epoch_rng.choice(self._files, len(self._files), replace=False)
+        for file_batch in itertools.batched(file_list, self.num_files_in_batch):
             precursor_df, fragment_df = self._load_speclibs(file_batch)
             precursor_df = self._select_precursors(precursor_df)
             precursor_df, fragment_df = remove_unused_fragments(
@@ -916,7 +924,7 @@ class SpectraIterableDataset(IterableDataset):
             speclib._fragment_df = fragment_df[0]
             self._validate_columns(speclib)
             shuffled_idx = np.arange(precursor_df.shape[0])
-            np.random.shuffle(shuffled_idx)
+            epoch_rng.shuffle(shuffled_idx)
             if overall_workers == 1:
                 for idx in shuffled_idx:
                     item = self._get_single_item(speclib, idx)
