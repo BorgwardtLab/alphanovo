@@ -14,6 +14,7 @@ from alphapeptseq.dataset.collate import custom_collate
 from alphapeptseq.dataset.dataset import (
     SpectraDataset,
     UniformSpectraDataset,
+    SpectraIterableDataset,
     VaexSpectraDataset,
 )
 from loguru import logger
@@ -248,11 +249,17 @@ def benchmark_datasets(
 
 
 def main():
-    dataset_classes = [SpectraDataset, UniformSpectraDataset, VaexSpectraDataset]
+    dataset_classes = [
+        SpectraDataset,
+        SpectraIterableDataset,
+        UniformSpectraDataset,
+        VaexSpectraDataset,
+    ]
     dataset_params = [
         {"root_dir": "data/metaptcm/v0.1/"},
-        {"root_dir": "data/metaptcm/v0.1/"},
         {"root_dir": "data/metaptcm_mem_mapped/v0.1/"},
+        {"root_dir": "data/metaptcm/v0.1/"},
+        {"root_dir": "data/metaptcm/v0.1/"},
     ]
 
     for params in dataset_params:
