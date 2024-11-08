@@ -1250,10 +1250,8 @@ class VaexSpectraDataset(Dataset):
         self._load_data_and_create_index()
 
     def _load_data_and_create_index(self):
-        precursor_df = vaex.open_many(self._file_paths["precursor"])
-        fragment_df = vaex.open_many(self._file_paths["fragment"])
-        self._precursor_df = precursor_df
-        self._fragment_df = fragment_df
+        self._precursor_df = vaex.open_many(self._file_paths["precursor"])
+        self._fragment_df = vaex.open_many(self._file_paths["fragment"])
 
     def __len__(self) -> int:
         """
@@ -1342,10 +1340,15 @@ class VaexSpectraDataset(Dataset):
         precursor_charge = self._precursor_df[idx][precursor_df_col2idx["charge"]]
         mzs, intensities = self._get_spectrum_data(self._fragment_df, start, stop)
 
-        # TODO: move to transform
-        mzs, intensities = self._preprocess_spectrum(
-            mzs, intensities, precursor_mz, precursor_charge
-        )
+        try:
+            # TODO: move to transform
+            mzs, intensities = self._preprocess_spectrum(
+                mzs, intensities, precursor_mz, precursor_charge
+            )
+        except ValueError as e:
+            logger.error
+            logger.error(f"Error preprocessing spectrum {idx}: {e}")
+            raise e
         result = {
             "charge": precursor_charge,
             "precursor_mz": precursor_mz,
