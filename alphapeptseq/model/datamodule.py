@@ -9,7 +9,7 @@ import numpy as np
 import torch
 from loguru import logger
 
-from alphapeptseq.dataset.dataset import SpectraIterableDataset
+from alphapeptseq.dataset.dataset import SpectraIterableDataset, UniformSpectraDataset, VaexSpectraDataset, SpectraDataset
 from alphapeptseq.dataset.collate import custom_collate
 
 
@@ -63,6 +63,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         max_mz: float = 2500.0,
         min_intensity: float = 0.01,
         remove_precursor_tol: float = 2.0,
+        dataset_type: str = "uniform",
         n_workers: Optional[int] = None,
         random_state: Optional[int] = None,
         shuffle_train: bool = True,
@@ -86,6 +87,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.test_dataset = None
         self.shuffle_train = shuffle_train
         self.shuffle_val = shuffle_val
+        self.dataset_type = dataset_type
 
     def setup(self, stage: str = None, annotated: bool = True) -> None:
         """
@@ -102,8 +104,22 @@ class DeNovoDataModule(pl.LightningDataModule):
         """
         if stage in (None, "fit", "validate"):
             logger.trace("Creating training and validation datasets")
+
+            if self.dataset_type == "uniform":
+                dataset = UniformSpectraDataset
+            elif self.dataset_type == "vaex":
+                dataset = VaexSpectraDataset
+            elif self.dataset_type == "spectra":
+                dataset = SpectraDataset
+            elif self.dataset_type == "spectra_iterable":
+                dataset = SpectraIterableDataset
+            else:
+                raise ValueError(f"Unknown dataset type: {self.dataset_type}, "
+                                 "must be one of ['uniform', 'vaex', 'spectra', "
+                                 "'spectra_iterable']")
+
             make_dataset = functools.partial(
-                SpectraIterableDataset,
+                dataset,
                 n_peaks=self.n_peaks,
                 min_mz=self.min_mz,
                 max_mz=self.max_mz,

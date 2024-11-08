@@ -349,6 +349,7 @@ class ModelRunner:
             n_workers=self.config.compute.n_workers,
             train_batch_size=train_bs,
             eval_batch_size=eval_bs,
+            dataset_type=self.config.data.dataset_type,
         )
 
     def _get_strategy(self) -> Union[str, DDPStrategy]:

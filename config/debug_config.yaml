@@ -64,8 +64,11 @@ logs:
     save_dir: ${logs.path}/csv
 
 data:
-  training_data_path: data/subset/training
-  validation_data_path: data/subset/validation
+  training_data_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/subset/training
+  validation_data_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/subset/validation
+  # training_data_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/metaptcm_mem_mapped/subset/training
+  # validation_data_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/metaptcm_mem_mapped/subset/validation
+  dataset_type: uniform
 
 loaders:
   train:
