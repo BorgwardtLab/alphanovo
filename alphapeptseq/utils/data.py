@@ -5,11 +5,23 @@ This script contains utility functions for parallel processing.
 """
 
 import contextlib
+from itertools import islice
 from typing import Any, Callable, Generator, Iterable, List
 
 import joblib
 from joblib import Parallel, delayed
 from tqdm import tqdm
+
+
+def batched(iterable, n):
+    # Raises ValueError if n < 1
+    if n < 1:
+        raise ValueError("n must be at least one")
+    # Create iterator from the iterable
+    it = iter(iterable)
+    # Yield batches until the iterator is exhausted
+    while batch := tuple(islice(it, n)):
+        yield batch
 
 
 def flatten_lists(lists: List[List[Any]]) -> List[Any]:
