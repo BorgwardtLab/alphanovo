@@ -1,22 +1,21 @@
 import itertools
 import warnings
 from abc import ABC, abstractmethod
-from collections.abc import Callable
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator, List, Optional, Tuple
 
 import h5py
 import numpy as np
 import pandas as pd
 import spectrum_utils.spectrum as sus
 import torch
+import vaex
 from alphabase.peptide.fragment import remove_unused_fragments
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 from torch.distributed import get_world_size, is_initialized
 from torch.utils.data import Dataset, IterableDataset
 from tqdm import tqdm
-import vaex
 
 warnings.filterwarnings("ignore")
 
@@ -160,37 +159,6 @@ class OOMSpectraDataset(Dataset, ABC):
             raise ValueError(
                 f"Columns {missing_columns} not found in one of the precursor files."
             )
-
-    def _get_batch(self, indices: list[int]) -> dict[str, np.ndarray]:
-        """
-        Get a batch of items from the dataset.
-
-        Parameters
-        ----------
-        indices : list of int
-            Indices of the items to retrieve.
-
-        Returns
-        -------
-        dict[str, np.ndarray]
-            Dictionary containing the data for the requested batch.
-        """
-
-        precursors = []
-        mzs = []
-        intensities = []
-
-        for idx in indices:
-            result = self._get_single_item(idx)
-            precursors.append(result)
-            mzs.append(result["mzs"])
-            intensities.append(result["intensities"])
-
-        result = {col: np.array([p[col] for p in precursors]) for col in self._columns}
-        result["mzs"] = mzs
-        result["intensities"] = intensities
-
-        return result
 
     def __getitem__(self, idx: int | list[int] | torch.Tensor) -> dict[str, np.ndarray]:
         """
@@ -775,22 +743,138 @@ class SpectraDataset(Dataset):
         result["intensities"] = intensities
         return result
 
-    def get_batch(self, indices: list[int]) -> dict[str, np.ndarray]:
+class VaexSpectraDataset(Dataset):
+    """
+    A PyTorch Dataset for handling spectral data from mass spectrometry experiments.
+    This dataset class is designed for handling out-of-memory data by loading the data
+    from the disk on the fly, and uses uniform sampling.
+    """
+
+    def __init__(
+        self,
+        root_dir: str,
+        columns: Optional[List[str]] = None,
+        transform: Optional[Callable] = None,
+        n_peaks: int = 150,
+        min_mz: float = 140.0,
+        max_mz: float = 2500.0,
+        min_intensity: float = 0.01,
+        remove_precursor_tol: float = 2.0,
+        random_state: Optional[int] = None,
+    ):
         """
-        Efficiently process a batch of indices.
+        Initializes the dataset by loading the precursor and fragment data using h5py,
+        creating Vaex DataFrames from arrays, and setting up indices for efficient data retrieval.
 
         Parameters
         ----------
-        indices : list of int
-            List of indices to retrieve.
+        root_dir : str
+            Directory containing the HDF5 files.
+        columns : Optional[List[str]], default=None
+            Columns from the precursor data to include.
+        transform : Optional[Callable], default=None
+            A function/transform to apply to the data.
+        n_peaks : int, default=150
+            Number of peaks to retain in the processed spectra.
+        min_mz : float, default=140.0
+            Minimum m/z value to consider.
+        max_mz : float, default=2500.0
+            Maximum m/z value to consider.
+        min_intensity : float, default=0.01
+            Minimum intensity threshold for filtering peaks.
+        remove_precursor_tol : float, default=2.0
+            Tolerance for removing precursor peaks.
+        random_state : Optional[int], default=None
+            Random seed for reproducibility.
+        """
+        super().__init__()
+        self._root_dir = root_dir
+        self._file_paths = {
+            "precursor": [str(p) for p in sorted(Path(root_dir).rglob("*_precursor_df.hdf5"))],
+            "fragment": [str(p) for p in sorted(Path(root_dir).rglob("*_fragment_df.hdf5"))],
+        }
+        self._columns = columns or [
+            "charge",
+            "precursor_mz",
+            "rt",
+            "mods",
+            "mod_sites",
+            "sequence",
+            "nAA",
+            "flat_frag_start_idx",
+            "flat_frag_stop_idx",
+        ]
+        self.transform = transform
+        self._n_peaks = n_peaks
+        self._min_mz = min_mz
+        self._max_mz = max_mz
+        self._min_intensity = min_intensity
+        self._remove_precursor_tol = remove_precursor_tol
+        self.random_state = random_state
+
+        self._precursor_df = None
+        self._fragment_df = None
+
+        self._load_data_and_create_index()
+
+    def _validate_columns(self, available_columns: List[str]):
+        """
+        Validates that all required columns are present in the dataset.
+
+        Parameters
+        ----------
+        available_columns : List[str]
+            List of column names available in the dataset.
+
+        Raises
+        ------
+        ValueError
+            If any of the required columns are missing.
+        """
+        missing_columns = set(self._columns) - set(available_columns)
+        if missing_columns:
+            raise ValueError(f"Columns {missing_columns} are missing.")
+
+    def _load_data_and_create_index(self):
+        precursor_df = vaex.open_many(self._file_paths["precursor"])
+        fragment_df = vaex.open_many(self._file_paths["fragment"])
+        self._precursor_df = precursor_df
+        self._fragment_df = fragment_df
+
+    def __len__(self) -> int:
+        """
+        Returns the total number of spectra across all files.
 
         Returns
         -------
-        dict[str, np.ndarray]
-            Dictionary containing the data for the requested batch.
+        int
+            Total number of spectra in the dataset.
         """
-        logger.trace(f"Getting batch with indices: {indices}")
-        precursors = self.speclib_flat.precursor_df.iloc[indices]
+        return len(self._precursor_df)
+
+    def _get_spectrum_data(
+        self, fragment_df: vaex.DataFrame, start: int, stop: int
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        Extracts m/z and intensity values for a single spectrum using Vaex.
+
+        Parameters
+        ----------
+        fragment_df : vaex.DataFrame
+            Vaex DataFrame containing fragment data.
+        start : int
+            Start index for the fragment data of the spectrum.
+        stop : int
+            Stop index for the fragment data of the spectrum.
+
+        Returns
+        -------
+        mzs : np.ndarray
+            Array of m/z values.
+        intensities : np.ndarray
+            Array of intensity values.
+        """
+        precursors = fragment_df.iloc[start:stop]
 
         starts = precursors["flat_frag_start_idx"].values
         stops = precursors["flat_frag_stop_idx"].values

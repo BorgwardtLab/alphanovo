@@ -19,7 +19,7 @@ from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
 from omegaconf import DictConfig
 
-from alphapeptseq.model.dataloader import DeNovoDataModule
+from alphapeptseq.model.datamodule import DeNovoDataModule
 from alphapeptseq.model.model import Spec2Pep
 from alphapeptseq.utils.callbacks import SetEpoch, SystemResourceLogger
 
