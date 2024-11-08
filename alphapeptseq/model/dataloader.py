@@ -101,6 +101,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             data.
         """
         if stage in (None, "fit", "validate"):
+            logger.trace("Creating training and validation datasets")
             make_dataset = functools.partial(
                 SpectraIterableDataset,
                 n_peaks=self.n_peaks,
