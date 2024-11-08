@@ -21,7 +21,7 @@ from omegaconf import DictConfig
 
 from alphapeptseq.model.datamodule import DeNovoDataModule
 from alphapeptseq.model.model import Spec2Pep
-from alphapeptseq.utils.callbacks import SystemResourceLogger
+from alphapeptseq.utils.callbacks import SetEpoch, SystemResourceLogger
 
 
 class ModelRunner:
@@ -90,6 +90,7 @@ class ModelRunner:
         self.callbacks = [
             LearningRateMonitor(logging_interval="epoch"),
             SystemResourceLogger(),
+            SetEpoch(),
         ]
 
         if not config.debug.enable:
@@ -155,7 +156,9 @@ class ModelRunner:
         train_loader = self.loaders.train_dataloader(
             shuffle=self.config.loaders.train.shuffle
         )
-        logger.info("Running validation loop first to check random weight init performance.")
+        logger.info(
+            "Running validation loop first to check random weight init performance."
+        )
         self.trainer.validate(self.model, val_loader)
         logger.info("Starting training loop.")
         self.trainer.fit(
@@ -163,7 +166,9 @@ class ModelRunner:
             train_loader,
             val_loader,
         )
-        logger.info("Wrapped up training loop. Running validation loop again to check trained model performance.")
+        logger.info(
+            "Wrapped up training loop. Running validation loop again to check trained model performance."
+        )
         self.trainer.validate(self.model, val_loader)
 
     def evaluate(self, peak_path: Iterable[str]) -> None:
@@ -209,8 +214,7 @@ class ModelRunner:
         self.trainer.predict(self.model, self.loaders.test_dataloader())
 
     def initialize_trainer(self) -> None:
-        """Initialize the lightning Trainer.
-        """
+        """Initialize the lightning Trainer."""
         trainer_cfg = dict(
             accelerator=self.config.accelerator,
             devices=1,
@@ -227,8 +231,12 @@ class ModelRunner:
         additional_cfg = dict(
             devices=devices,
             callbacks=self.callbacks,
-            limit_train_batches=self.config.debug.limit_train_batches if self.config.debug.enable else None,
-            limit_val_batches=self.config.debug.limit_val_batches if self.config.debug.enable else None,
+            limit_train_batches=self.config.debug.limit_train_batches
+            if self.config.debug.enable
+            else None,
+            limit_val_batches=self.config.debug.limit_val_batches
+            if self.config.debug.enable
+            else None,
             enable_checkpointing=self.config.save_top_k is not None,
             max_epochs=self.config.max_epochs,
             num_sanity_val_steps=self.config.num_sanity_val_steps,
@@ -242,9 +250,10 @@ class ModelRunner:
         self.trainer = pl.Trainer(**trainer_cfg)
 
     def initialize_model(self) -> None:
-        """Initialize the Casanovo model.
-        """
-        pl.seed_everything(self.config.seed.random_seed, workers=self.config.seed.workers)
+        """Initialize the Casanovo model."""
+        pl.seed_everything(
+            self.config.seed.random_seed, workers=self.config.seed.workers
+        )
         model_params = dict(
             dim_model=self.config.dim_model,
             n_head=self.config.n_head,
@@ -298,9 +307,7 @@ class ModelRunner:
             self.model_filename, **loaded_model_params
         )
 
-        architecture_params = set(model_params.keys()) - set(
-            loaded_model_params.keys()
-        )
+        architecture_params = set(model_params.keys()) - set(loaded_model_params.keys())
         for param in architecture_params:
             if model_params[param] != self.model.hparams[param]:
                 logger.warning(

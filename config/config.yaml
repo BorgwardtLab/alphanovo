@@ -68,15 +68,15 @@ data:
 loaders:
   train:
     shuffle: true
-    batch_size: 1024
+    batch_size: 2048
   val:
     shuffle: false
-    batch_size: 1024
+    batch_size: 2048
 
 compute:
   devices: null
   accelerator: auto
-  n_workers: 20
+  n_workers: 2
 
 debug:
   enable: false
@@ -136,7 +136,7 @@ cosine_schedule_period_iters: 600_000
 # Learning rate for weight updates during training.
 learning_rate: 5e-5
 # Regularization term for weight updates.
-weight_decay: 1e-4
+weight_decay: 1e-2
 # Amount of label smoothing when computing the training loss.
 train_label_smoothing: 0.01
 
