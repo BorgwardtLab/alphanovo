@@ -10,7 +10,7 @@ import torch
 from loguru import logger
 
 from alphapeptseq.dataset.dataset import SpectraIterableDataset
-from alphapeptseq.dataset.utils import custom_collate
+from alphapeptseq.dataset.collate import custom_collate
 
 
 class DeNovoDataModule(pl.LightningDataModule):
