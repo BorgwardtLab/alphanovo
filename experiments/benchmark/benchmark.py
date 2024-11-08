@@ -267,7 +267,7 @@ def main():
 
     batch_sizes = [64, 128, 256, 512, 1024, 2048, 4096]
     results_df = benchmark_datasets(
-        dataset_classes, dataset_params, batch_sizes, n_workers=4
+        dataset_classes, dataset_params, batch_sizes, n_workers=24
     )
     results_df.to_csv("benchmark_results.csv", index=False)
 
