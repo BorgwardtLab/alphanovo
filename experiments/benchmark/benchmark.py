@@ -8,7 +8,7 @@ import pandas as pd
 import psutil
 import torch
 from torch.utils.data import DataLoader
-from tqdm.rich import tqdm
+from tqdm import tqdm
 
 from alphapeptseq.dataset.collate import custom_collate
 from alphapeptseq.dataset.dataset import (
@@ -233,14 +233,14 @@ def benchmark_datasets(
         subset = results_df[results_df["Dataset"] == dataset_name]
         logger.info(f"\n{dataset_name} Summary:")
         for _, row in subset.iterrows():
-            logger.inof(f"  Batch size {int(row['Batch Size'])}:")
-            logger.inof(
+            logger.info(f"  Batch size {int(row['Batch Size'])}:")
+            logger.info(
                 f"Dataset Init Time: {row['Dataset Init Time (s)']:.4f} sec"
             )
-            logger.inof(
+            logger.info(
                 f"DataLoader Creation Time: {row['DataLoader Creation Time (s)']:.4f} sec"
             )
-            logger.inof(
+            logger.info(
                 f"Average Batch Time: {row['Average Batch Time (s)']:.4f} sec"
             )
 
@@ -250,9 +250,9 @@ def benchmark_datasets(
 def main():
     dataset_classes = [SpectraDataset, UniformSpectraDataset, VaexSpectraDataset]
     dataset_params = [
-        {"root_dir": "data/memory_map_test/original"},
-        {"root_dir": "data/memory_map_test/original"},
-        {"root_dir": "data/memory_map_test/vaex"},
+        {"root_dir": "data/metaptcm/v0.1/"},
+        {"root_dir": "data/metaptcm/v0.1/"},
+        {"root_dir": "data/metaptcm_mem_mapped/v0.1/"},
     ]
 
     for params in dataset_params:

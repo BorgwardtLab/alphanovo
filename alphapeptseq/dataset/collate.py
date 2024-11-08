@@ -72,9 +72,9 @@ def custom_collate(batch: list[dict]) -> tuple[torch.Tensor, torch.Tensor, np.nd
             torch.tensor(
                 (fixed_data["precursor_mz"] - MASS_PROTON) * fixed_data["charge"],
                 dtype=torch.float32,
-            ),
-            torch.tensor(fixed_data["charge"], dtype=torch.float32),
-            torch.tensor(fixed_data["precursor_mz"], dtype=torch.float32),
+            ).detach().clone(),
+            torch.tensor(fixed_data["charge"], dtype=torch.float32).detach().clone(),
+            torch.tensor(fixed_data["precursor_mz"], dtype=torch.float32).detach().clone(),
         ],
         dim=-1,
     )
