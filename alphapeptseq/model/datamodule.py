@@ -7,6 +7,7 @@ from typing import Optional
 import lightning.pytorch as pl
 import numpy as np
 import torch
+from loguru import logger
 
 from alphapeptseq.dataset.dataset import SpectraDataset
 from alphapeptseq.dataset.utils import custom_collate
@@ -109,11 +110,13 @@ class DeNovoDataModule(pl.LightningDataModule):
                 remove_precursor_tol=self.remove_precursor_tol,
             )
             if self.train_paths is not None:
+                logger.info(f"Setting up training data from {self.train_paths}")
                 self.train_dataset = make_dataset(
                     self.train_paths,
                     random_state=self.rng,
                 )
             if self.valid_paths is not None:
+                logger.info(f"Setting up validation data from {self.valid_paths}")
                 self.valid_dataset = make_dataset(self.valid_paths)
         if stage in (None, "test"):
             make_dataset = functools.partial(
@@ -125,6 +128,7 @@ class DeNovoDataModule(pl.LightningDataModule):
                 remove_precursor_tol=self.remove_precursor_tol,
             )
             if self.test_paths is not None:
+                logger.info(f"Setting up test data from {self.test_paths}")
                 self.test_dataset = make_dataset(self.test_paths)
 
     def _make_loader(
