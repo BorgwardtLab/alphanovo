@@ -1265,9 +1265,11 @@ class VaexSpectraDataset(Dataset):
         return len(self._precursor_df)
 
     def _get_spectrum_data(
-        self, fragment_df: vaex.DataFrame, start: int, stop: int
+        self, fragment_df: vaex.DataFrame, start: int, stop: int, filename: str
     ) -> Tuple[np.ndarray, np.ndarray]:
-        fragment_slice = fragment_df[start:stop]
+        # Filter fragment_df by filename first
+        fragment_df_filtered = fragment_df[fragment_df.filename == filename]
+        fragment_slice = fragment_df_filtered[start:stop]
         mzs = fragment_slice["mz"].values
         intensities = fragment_slice["intensity"].values
         return mzs, intensities
@@ -1336,9 +1338,10 @@ class VaexSpectraDataset(Dataset):
         precursor_df_col2idx = {col: prec_cols.index(col) for col in prec_cols}
         start = self._precursor_df[idx][precursor_df_col2idx["flat_frag_start_idx"]]
         stop = self._precursor_df[idx][precursor_df_col2idx["flat_frag_stop_idx"]]
+        filename = self._precursor_df[idx][precursor_df_col2idx["filename"]]
         precursor_mz = self._precursor_df[idx][precursor_df_col2idx["precursor_mz"]]
         precursor_charge = self._precursor_df[idx][precursor_df_col2idx["charge"]]
-        mzs, intensities = self._get_spectrum_data(self._fragment_df, start, stop)
+        mzs, intensities = self._get_spectrum_data(self._fragment_df, start, stop, filename)
 
         try:
             # TODO: move to transform
@@ -1346,7 +1349,6 @@ class VaexSpectraDataset(Dataset):
                 mzs, intensities, precursor_mz, precursor_charge
             )
         except ValueError as e:
-            logger.error
             logger.error(f"Error preprocessing spectrum {idx}: {e}")
             raise e
         result = {
