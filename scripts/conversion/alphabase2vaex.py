@@ -6,6 +6,7 @@ from pathlib import Path
 from loguru import logger
 from tqdm.rich import tqdm
 from alphapeptseq.constants.constants import keys_required, dfs_required
+import numpy as np
 
 def alphabase2alphabase_vaex_worker(hdf5_path_in: Path, output_files_dir: Path):
     hierarchy = {}
@@ -33,6 +34,7 @@ def alphabase2alphabase_vaex_worker(hdf5_path_in: Path, output_files_dir: Path):
         # New file name with vaex, one per table
         vaex_path = Path(str(output_files_dir).replace('.hdf5', f'_{key}.hdf5'))
         df_vaex = vaex.from_pandas(df)
+        df_vaex["filename"] = np.asanyarray([str(hdf5_path_in.stem)] * len(df_vaex))
         df_vaex.export(
             Path(str(vaex_path)) / hdf5_path_in.name.replace(".hdf", f"_{key}.hdf5")
         )
