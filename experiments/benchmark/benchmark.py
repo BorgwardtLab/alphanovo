@@ -7,6 +7,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import psutil
 import torch
+from loguru import logger
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
@@ -17,7 +18,6 @@ from alphapeptseq.dataset.dataset import (
     SpectraIterableDataset,
     VaexSpectraDataset,
 )
-from loguru import logger
 
 
 def cleanup_memory():
@@ -153,9 +153,7 @@ def benchmark_datasets(
     baseline_memory = get_current_memory()
     logger.info(f"Baseline memory usage: {baseline_memory:.2f} MB")
 
-    for dataset_class, params in tqdm(
-        zip(dataset_classes, dataset_params), desc="Benchmarking datasets"
-    ):
+    for dataset_class, params in zip(dataset_classes, dataset_params):
         # Force cleanup before each dataset
         cleanup_memory()
 
@@ -230,20 +228,18 @@ def benchmark_datasets(
     results_df.to_csv("benchmark_results.csv", index=False)
     plot_benchmark_results(results_df)
 
-    for dataset_name in tqdm(results_df["Dataset"].unique(), desc="Summarizing results"):
+    for dataset_name in tqdm(
+        results_df["Dataset"].unique(), desc="Summarizing results"
+    ):
         subset = results_df[results_df["Dataset"] == dataset_name]
         logger.info(f"\n{dataset_name} Summary:")
         for _, row in subset.iterrows():
             logger.info(f"  Batch size {int(row['Batch Size'])}:")
-            logger.info(
-                f"Dataset Init Time: {row['Dataset Init Time (s)']:.4f} sec"
-            )
+            logger.info(f"Dataset Init Time: {row['Dataset Init Time (s)']:.4f} sec")
             logger.info(
                 f"DataLoader Creation Time: {row['DataLoader Creation Time (s)']:.4f} sec"
             )
-            logger.info(
-                f"Average Batch Time: {row['Average Batch Time (s)']:.4f} sec"
-            )
+            logger.info(f"Average Batch Time: {row['Average Batch Time (s)']:.4f} sec")
 
     return results_df
 
@@ -257,9 +253,9 @@ def main():
     ]
     dataset_params = [
         {"root_dir": "data/metaptcm/v0.1/"},
+        {"root_dir": "data/metaptcm/v0.1/"},
+        {"root_dir": "data/metaptcm/v0.1/"},
         {"root_dir": "data/metaptcm_mem_mapped/v0.1/"},
-        {"root_dir": "data/metaptcm/v0.1/"},
-        {"root_dir": "data/metaptcm/v0.1/"},
     ]
 
     for params in dataset_params:
@@ -272,11 +268,18 @@ def main():
                 f"Files in root_dir ({params['root_dir']}): {len(os.listdir(params['root_dir']))}"
             )
 
-    batch_sizes = [64, 128, 256, 512, 1024, 2048, 4096]
+    # batch_sizes = [64, 128, 256, 512, 1024, 2048, 4096]
+    batch_sizes = [2, 3]
     results_df = benchmark_datasets(
-        dataset_classes, dataset_params, batch_sizes, n_workers=24
+        dataset_classes,
+        dataset_params,
+        batch_sizes,
+        n_workers=24,
+        num_batches=2,
+        num_runs=1,
     )
     results_df.to_csv("benchmark_results.csv", index=False)
+
 
 if __name__ == "__main__":
     main()
