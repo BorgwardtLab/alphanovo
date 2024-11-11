@@ -51,7 +51,7 @@ class CompositionEncoder(torch.nn.Module):
         else:
             idx_to_feature = torch.zeros(len(tokens), len(tokens) + self.comp_dim)
         for idx, token in enumerate(tokens):
-            if token == self.tok_to_idx["<pad>"]:
+            if token == "<pad>":
                 continue
             feature = torch.zeros(idx_to_feature.shape[1])
             if self.use_onehot_modification:
