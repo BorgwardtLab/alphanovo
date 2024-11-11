@@ -28,6 +28,9 @@ mod_df = mod_df[mod_df["mod_name"].isin(allowed)]
 modifications = {
     f"[{name}]": mass for name, mass in zip(mod_df["mod_name"], mod_df["mass"])
 }
+modification_comps = {
+    f"[{name}]": formula for name, formula in zip(mod_df["mod_name"], mod_df["composition"])
+}
 
 tokens = ["<pad>", "<unk>", "<cls>", "<sep>", "<eos>", "<mask>"]
 tokens.extend(amino_acids)
