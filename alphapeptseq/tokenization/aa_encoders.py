@@ -1,7 +1,7 @@
 import torch
 
 from alphapeptseq.tokenization.sequence_tokeniser import (
-    modification_comps,
+    aa_comps,
     amino_acids
 )
 
@@ -32,6 +32,7 @@ class CompositionEncoder(torch.nn.Module):
     """
     def __init__(self, tokens, output_dim):
         super().__init__()
+        self.use_onehot_modification = True
         self.tokens = tokens
         self.tok_to_idx = {tok: i for i, tok in enumerate(self.tokens)}
         self.idx_to_tok = {i: tok for i, tok in enumerate(self.tokens)}
@@ -41,23 +42,30 @@ class CompositionEncoder(torch.nn.Module):
         self.mask_idx = self.tok_to_idx["<mask>"]
         self.unk_idx = self.tok_to_idx["<unk>"]
 
-        self.idx_to_formula = {i: modification_comps.get(tok, "") for  i, tok in enumerate(self.tokens)}
+        self.idx_to_formula = {i: aa_comps.get(tok, "") for  i, tok in enumerate(self.tokens)}
         self.comp_dim = len(mod_elem_to_idx.keys())+1
 
-        idx_to_feature = torch.zeros(len(tokens), len(amino_acids) + self.comp_dim)
+
+        if self.use_onehot_modification:
+            idx_to_feature = torch.zeros(len(tokens), len(amino_acids) + self.comp_dim)
+        else:
+            idx_to_feature = torch.zeros(len(tokens), len(tokens) + self.comp_dim)
         for idx, token in enumerate(tokens):
             if token == self.tok_to_idx["<pad>"]:
                 continue
-            feature = torch.zeros( len(amino_acids) + self.comp_dim )
-            toks = token.strip(']').split('@')
-            aa_idx = self.tok_to_idx.get(toks[-1], -1)
+            feature = torch.zeros(idx_to_feature.shape[1])
+            if self.use_onehot_modification:
+                toks = token.strip(']').split('@')
+                aa_idx = self.tok_to_idx.get(toks[-1], -1)
+            else:
+                aa_idx = self.tok_to_idx.get(token, -1)
             if aa_idx>=0:
                 feature[aa_idx] = 1
-            feature[-self.comp_dim:] = parse_mod_formula( modification_comps.get(token, "") )
+            feature[-self.comp_dim:] = parse_mod_formula( aa_comps.get(token, "") )
             idx_to_feature[idx] = feature
         self.register_buffer("idx_to_feature", idx_to_feature)
 
-        self.encode = torch.nn.Linear(len(amino_acids) + self.comp_dim, output_dim)
+        self.encode = torch.nn.Linear(feature.shape[0], output_dim)
 
 
     def forward(self, idxs: torch.Tensor) -> torch.Tensor:
