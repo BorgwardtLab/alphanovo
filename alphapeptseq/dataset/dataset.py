@@ -1252,6 +1252,12 @@ class VaexSpectraDataset(Dataset):
     def _load_data_and_create_index(self):
         self._precursor_df = vaex.open_many(self._file_paths["precursor"])
         self._fragment_df = vaex.open_many(self._file_paths["fragment"])
+        # Hash filenames to integers
+        nunique_hashes = self._precursor_df.hashed_filename.nunique(progress=True)
+
+        assert nunique_hashes == len(
+            self._file_paths["precursor"]
+        ), "Hashed filenames are not unique"
 
     def __len__(self) -> int:
         """
@@ -1268,11 +1274,8 @@ class VaexSpectraDataset(Dataset):
         self, fragment_df: vaex.DataFrame, start: int, stop: int, filename: str
     ) -> Tuple[np.ndarray, np.ndarray]:
         # Filter fragment_df by filename first
-        fragment_df_filtered = fragment_df[fragment_df.filename == filename]
-        fragment_slice = fragment_df_filtered[start:stop]
-        mzs = fragment_slice["mz"].values
-        intensities = fragment_slice["intensity"].values
-        return mzs, intensities
+        fragment_slice = fragment_df[fragment_df.hashed_filename == filename][start:stop]
+        return fragment_slice["mz"].values, fragment_slice["intensity"].values
 
     def _preprocess_spectrum(
         self,
@@ -1338,10 +1341,12 @@ class VaexSpectraDataset(Dataset):
         precursor_df_col2idx = {col: prec_cols.index(col) for col in prec_cols}
         start = self._precursor_df[idx][precursor_df_col2idx["flat_frag_start_idx"]]
         stop = self._precursor_df[idx][precursor_df_col2idx["flat_frag_stop_idx"]]
-        filename = self._precursor_df[idx][precursor_df_col2idx["filename"]]
+        hashed_filename = self._precursor_df[idx][precursor_df_col2idx["hashed_filename"]]
         precursor_mz = self._precursor_df[idx][precursor_df_col2idx["precursor_mz"]]
         precursor_charge = self._precursor_df[idx][precursor_df_col2idx["charge"]]
-        mzs, intensities = self._get_spectrum_data(self._fragment_df, start, stop, filename)
+        mzs, intensities = self._get_spectrum_data(
+            self._fragment_df, start, stop, hashed_filename
+        )
 
         try:
             # TODO: move to transform
