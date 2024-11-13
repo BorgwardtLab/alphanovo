@@ -34,5 +34,5 @@ def get_metrics(
         f"{prefix}_acc": MulticlassAccuracy(
             num_classes=len(alphabet.tokens), ignore_index=alphabet.padding_idx
         ),
-        f"{prefix}_editdist": PeptideLevenshtein(substitution_cost=1.0, alphabet=alphabet),
+        f"{prefix}_editdist": PeptideLevenshtein(alphabet=alphabet),
     }
