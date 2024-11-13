@@ -16,7 +16,6 @@ from alphapeptseq.dataset.dataset import (
     SpectraDataset,
     UniformSpectraDataset,
     SpectraIterableDataset,
-    VaexSpectraDataset,
 )
 
 
@@ -249,13 +248,11 @@ def main():
         SpectraDataset,
         SpectraIterableDataset,
         UniformSpectraDataset,
-        VaexSpectraDataset,
     ]
     dataset_params = [
         {"root_dir": "data/metaptcm/v0.1/"},
         {"root_dir": "data/metaptcm/v0.1/"},
         {"root_dir": "data/metaptcm/v0.1/"},
-        {"root_dir": "data/metaptcm_mem_mapped/v0.1/"},
     ]
 
     for params in dataset_params:
