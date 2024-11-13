@@ -3,19 +3,21 @@ import os
 import time
 from typing import Any, Dict, List, Type
 
+import hydra
 import matplotlib.pyplot as plt
 import pandas as pd
 import psutil
 import torch
 from loguru import logger
+from pyprojroot import here
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from alphapeptseq.dataset.collate import custom_collate
 from alphapeptseq.dataset.dataset import (
     SpectraDataset,
-    UniformSpectraDataset,
     SpectraIterableDataset,
+    UniformSpectraDataset,
 )
 
 
@@ -157,7 +159,7 @@ def benchmark_datasets(
         cleanup_memory()
 
         dataset_name = dataset_class.__name__
-        logger.info(f"\nBenchmarking {dataset_name}...")
+        logger.info(f"Benchmarking {dataset_name}...")
 
         # Record memory before dataset initialization
         pre_init_memory = get_current_memory()
@@ -243,19 +245,19 @@ def benchmark_datasets(
     return results_df
 
 
-def main():
+@hydra.main(
+    version_base="1.3", config_path=str(here() / "config"), config_name="benchmark"
+)
+def main(cfg):
     dataset_classes = [
         SpectraDataset,
         SpectraIterableDataset,
         UniformSpectraDataset,
     ]
-    dataset_params = [
-        {"root_dir": "data/metaptcm/v0.1/"},
-        {"root_dir": "data/metaptcm/v0.1/"},
-        {"root_dir": "data/metaptcm/v0.1/"},
-    ]
-
-    for params in dataset_params:
+    assert len(dataset_classes) == len(cfg.dataset_params), (
+        "Number of dataset classes and dataset parameters must match"
+    )
+    for params in cfg.dataset_params:
         if not os.path.exists(params["root_dir"]):
             raise FileNotFoundError(
                 f"Dataset directory not found: {params['root_dir']}"
@@ -265,15 +267,13 @@ def main():
                 f"Files in root_dir ({params['root_dir']}): {len(os.listdir(params['root_dir']))}"
             )
 
-    # batch_sizes = [64, 128, 256, 512, 1024, 2048, 4096]
-    batch_sizes = [2, 3]
     results_df = benchmark_datasets(
-        dataset_classes,
-        dataset_params,
-        batch_sizes,
-        n_workers=24,
-        num_batches=2,
-        num_runs=1,
+        dataset_classes=dataset_classes,
+        dataset_params=cfg.dataset_params,
+        batch_sizes=list(cfg.batch_sizes),
+        n_workers=cfg.compute.n_workers,
+        num_batches=cfg.num_batches,
+        num_runs=cfg.num_runs,
     )
     results_df.to_csv("benchmark_results.csv", index=False)
 
