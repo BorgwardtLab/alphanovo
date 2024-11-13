@@ -4,7 +4,6 @@ from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 from alphabase.constants.modification import MOD_DF
 from typing import List
 
-
 amino_acids = aa_formula[aa_formula["smiles"].notna()].index.tolist()
 mod_df = MOD_DF
 allowed = {
@@ -33,13 +32,43 @@ tokens = ["<pad>", "<unk>", "<cls>", "<sep>", "<eos>", "<mask>"]
 tokens.extend(amino_acids)
 tokens.extend(modifications.keys())
 
-aa_df = AA_DF[AA_DF['aa'].isin(['A', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'Y'])]
-aa_comps = {
-    f"{name}": formula for name, formula in zip(aa_df["aa"], aa_df["formula"])
-}
-aa_comps.update( {
-    f"[{name}]": formula for name, formula in zip(mod_df["mod_name"], mod_df["composition"])
-} )
+aa_df = AA_DF[
+    AA_DF["aa"].isin(
+        [
+            "A",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "Y",
+        ]
+    )
+]
+aa_comps = {f"{name}": formula for name, formula in zip(aa_df["aa"], aa_df["formula"])}
+aa_comps.update(
+    {
+        f"[{name}]": formula
+        for name, formula in zip(mod_df["mod_name"], mod_df["composition"])
+    }
+)
+
 
 def update_masses_dict(masses_dict, modifications):
     for mod, mass in modifications.items():
@@ -235,7 +264,6 @@ class Alphabet:
         mz_values = (sequence_masses + charges * MASS_PROTON) / charges
 
         return mz_values
-
 
 class BatchConverter:
     """
