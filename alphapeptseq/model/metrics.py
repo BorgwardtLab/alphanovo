@@ -25,13 +25,31 @@ class PeptideRecovery(torchmetrics.Metric):
 
 class PeptideLevenshtein(torchmetrics.text.EditDistance):
     def __init__(self, substitution_cost: float = 1.0, alphabet: Alphabet = None):
+        """Compute the Levenshtein distance between predicted and target peptide sequences.
+
+        Parameters
+        ----------
+        substitution_cost : float, optional
+            The cost of substituting one character for another in the Levenshtein distance calculation.
+            Default is 1.0.
+        alphabet : Alphabet, optional
+            The Alphabet object containing the mapping between tokens and indices. This is used to
+            convert the predicted and target indices back to characters for string comparison.
+
+        Notes
+        -----
+        The Levenshtein distance is calculated by converting the predicted and target token indices
+        back to single character strings, using a mapping that ensures unique characters for each token.
+        Special tokens and modifications are mapped to unique ASCII characters to maintain distinctness.
+
+        The distance is computed between each predicted and target sequence pair in the batch, measuring
+        the minimum number of single-character edits (insertions, deletions, or substitutions) required
+        to change one sequence into the other.
+        """
         super().__init__()
         self.alphabet = alphabet
         self.substitution_cost = substitution_cost
         self.mapping = alphabet.tok_to_idx
-        # Transform all the keys to single characters making sure that they are unique
-        # Create a mapping from indices to single unique characters
-        # Use special characters for special tokens and modifications
         self.single_char_mapping = self.build_single_char_mapping()
 
     def build_single_char_mapping(self):
