@@ -1,15 +1,22 @@
-import h5py
+import itertools
 import warnings
 from abc import ABC, abstractmethod
-from collections.abc import Callable
 from pathlib import Path
-from tqdm.rich import tqdm
+from typing import Callable, Iterator
+
+import h5py
 import numpy as np
 import pandas as pd
 import spectrum_utils.spectrum as sus
 import torch
+from alphabase.peptide.fragment import remove_unused_fragments
 from alphabase.spectral_library.flat import SpecLibFlat
-from torch.utils.data import Dataset
+from loguru import logger
+from torch.distributed import get_world_size, is_initialized, get_rank
+from torch.utils.data import Dataset, IterableDataset, get_worker_info
+from tqdm import tqdm
+
+from alphapeptseq.utils.data import batched
 
 warnings.filterwarnings("ignore")
 
@@ -153,37 +160,6 @@ class OOMSpectraDataset(Dataset, ABC):
             raise ValueError(
                 f"Columns {missing_columns} not found in one of the precursor files."
             )
-
-    def _get_batch(self, indices: list[int]) -> dict[str, np.ndarray]:
-        """
-        Get a batch of items from the dataset.
-
-        Parameters
-        ----------
-        indices : list of int
-            Indices of the items to retrieve.
-
-        Returns
-        -------
-        dict[str, np.ndarray]
-            Dictionary containing the data for the requested batch.
-        """
-
-        precursors = []
-        mzs = []
-        intensities = []
-
-        for idx in indices:
-            result = self._get_single_item(idx)
-            precursors.append(result)
-            mzs.append(result["mzs"])
-            intensities.append(result["intensities"])
-
-        result = {col: np.array([p[col] for p in precursors]) for col in self._columns}
-        result["mzs"] = mzs
-        result["intensities"] = intensities
-
-        return result
 
     def __getitem__(self, idx: int | list[int] | torch.Tensor) -> dict[str, np.ndarray]:
         """
@@ -464,8 +440,8 @@ class LibLoader:
 
         Returns
         -------
-        tuple[int, int]
-            Updated precursor_idx and fragment_idx
+        int
+            Updated precursor_idx
         """
         precursor_df_current = file_handler["library"]["precursor_df"]
         n_precursors = precursor_df_current["charge"].shape[0]
@@ -495,7 +471,7 @@ class LibLoader:
             precursor_idx : precursor_idx + n_precursors
         ] += fragment_idx
 
-        return precursor_idx + n_precursors, fragment_idx
+        return precursor_idx + n_precursors
 
     def _load_fragments(
         self, file_handler: h5py.File, fragment_idx: int, fragment_data: dict
@@ -555,7 +531,7 @@ class LibLoader:
         fragment_idx = 0
         for path in tqdm(paths, desc="Loading spectral libraries"):
             with h5py.File(path, "r") as f:
-                precursor_idx, fragment_idx = self._load_precursors(
+                precursor_idx = self._load_precursors(
                     f, precursor_idx, fragment_idx, precursor_data
                 )
                 fragment_idx = self._load_fragments(f, fragment_idx, fragment_data)
@@ -623,6 +599,7 @@ class SpectraDataset(Dataset):
         self.max_mz = max_mz
         self.min_intensity = min_intensity
         self.remove_precursor_tol = remove_precursor_tol
+        logger.trace(f"SpectraDataset initialized with {len(self)} items")
 
     def _validate_columns(self):
         """
@@ -665,7 +642,8 @@ class SpectraDataset(Dataset):
         if isinstance(idx, int):
             return self._get_single_item(idx)
 
-        return self.get_batch(idx)
+        result = self.get_batch(idx)
+        return result
 
     def _get_spectrum_data(
         self, start: int, stop: int
@@ -763,45 +741,423 @@ class SpectraDataset(Dataset):
         result = {col: precursor[col] for col in self.columns}
         result["mzs"] = mzs
         result["intensities"] = intensities
-
         return result
 
-    def get_batch(self, indices: list[int]) -> dict[str, np.ndarray]:
+
+class SpectraIterableDataset(IterableDataset):
+    """
+    A class to load and combine multiple spectral libraries from disk.
+
+    This dataset is designed for memory-efficient loading of large spectral libraries,
+    with support for distributed training and multi-worker data loading. It provides
+    functionality for filtering and preprocessing spectra on-the-fly.
+
+    Parameters
+    ----------
+    root_dir : str
+        Path to the directory containing spectral library files.
+    precursor_columns : list[str], optional
+        List of column names to include in the precursor data.
+        If None, default columns are used.
+    fragment_columns : list[str], optional
+        List of column names to include in the fragment data.
+        If None, defaults to ["mz", "intensity"].
+    n_peaks : int, default=150
+        Maximum number of peaks to keep per spectrum.
+    min_mz : float, default=140.0
+        Minimum m/z value to keep.
+    max_mz : float, default=2500.0
+        Maximum m/z value to keep.
+    min_intensity : float, default=0.01
+        Minimum relative intensity threshold.
+    remove_precursor_tol : float, default=2.0
+        Mass tolerance in Da for precursor peak removal.
+    random_state : np.random._generator.Generator | None
+        Random seed for shuffling operations.
+    num_files_in_batch : int, default=10
+        Number of files to process in each batch.
+
+    Attributes
+    ----------
+    precursor_columns : list[str]
+        Active precursor columns being loaded.
+    _fragment_columns : list[str]
+        Active fragment columns being loaded.
+
+    Notes
+    -----
+    The dataset supports both single-process and distributed training scenarios.
+    In distributed mode, the data is automatically sharded across workers.
+    """
+
+    def __init__(
+        self,
+        root_dir: str,
+        precursor_columns: list[str] | None = None,
+        fragment_columns: list[str] | None = None,
+        n_peaks: int = 150,
+        min_mz: float = 140.0,
+        max_mz: float = 2500.0,
+        min_intensity: float = 0.01,
+        remove_precursor_tol: float = 2.0,
+        random_state: np.random._generator.Generator | None = None,
+        num_files_in_batch: int = 10,
+    ):
+        super().__init__()
+        self._root_dir = root_dir
+        self._files = sorted([f for f in Path(root_dir).rglob("*.hdf")])
+        self.precursor_columns = precursor_columns or [
+            "charge",
+            "precursor_mz",
+            "rt",
+            # "nce",
+            # "ms_level",
+            "mods",
+            "mod_sites",
+            "sequence",
+            "nAA",
+        ]
+        if "flat_frag_start_idx" not in self.precursor_columns:
+            self.precursor_columns.extend(["flat_frag_start_idx"])
+        if "flat_frag_stop_idx" not in self.precursor_columns:
+            self.precursor_columns.extend(["flat_frag_stop_idx"])
+
+        self._fragment_columns = fragment_columns or ["mz", "intensity"]
+        self.n_peaks = n_peaks
+        self.min_mz = min_mz
+        self.max_mz = max_mz
+        self.min_intensity = min_intensity
+        self.remove_precursor_tol = remove_precursor_tol
+        self.num_files_in_batch = num_files_in_batch
+        self._epoch = 0
+
+    def set_epoch(self, epoch: int):
+        """Called by training loop at start of each epoch"""
+        self._epoch = epoch
+
+    def __iter__(self) -> Iterator[dict[str, np.ndarray]]:
+        overall_workers, overall_worker_id = self.get_worker_info_and_rank()
+        epoch_seed = self._epoch
+        epoch_rng = np.random.RandomState(epoch_seed)
+        file_list = epoch_rng.choice(self._files, len(self._files), replace=False)
+        for file_batch in batched(file_list, self.num_files_in_batch):
+            precursor_df, fragment_df = self._load_speclibs(file_batch)
+            precursor_df = self._select_precursors(precursor_df)
+            precursor_df, fragment_df = remove_unused_fragments(
+                precursor_df,
+                [fragment_df],
+                frag_start_col="flat_frag_start_idx",
+                frag_stop_col="flat_frag_stop_idx",
+            )
+
+            speclib = SpecLibFlat()
+            speclib.precursor_df = precursor_df
+            speclib._fragment_df = fragment_df[0]
+            self._validate_columns(speclib)
+            shuffled_idx = np.arange(precursor_df.shape[0])
+            epoch_rng.shuffle(shuffled_idx)
+            if overall_workers == 1:
+                for idx in shuffled_idx:
+                    item = self._get_single_item(speclib, idx)
+                    if item is not None:
+                        yield item
+            else:
+                for idx in itertools.islice(
+                    shuffled_idx, overall_worker_id, None, overall_workers
+                ):
+                    item = self._get_single_item(speclib, idx)
+                    if item is not None:
+                        yield item
+
+    def _validate_columns(self, speclib: SpecLibFlat):
         """
-        Efficiently process a batch of indices.
+        Validate that all specified columns exist in the precursor data.
+
+        Raises
+        ------
+        ValueError
+            If any specified column is not found in the precursor data.
+        """
+        missing_columns = set(self.precursor_columns) - set(
+            speclib.precursor_df.columns
+        )
+        if missing_columns:
+            raise ValueError(f"Columns {missing_columns} not found in precursor data")
+
+    def _select_precursors(self, precursor_df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Select precursors to include in the combined library.
 
         Parameters
         ----------
-        indices : list of int
-            List of indices to retrieve.
+        precursor_df : pd.DataFrame
+            The precursor data to filter.
+
+        Returns
+        -------
+        pd.DataFrame
+            The filtered precursor data.
+        """
+        # Apply any filtering required on the precursor level
+        # E.g filtering based on PIF/Sequence Coverage, activation...
+        # By default return all
+        return precursor_df
+
+    @staticmethod
+    def _calculate_total_rows(paths: list[str]) -> tuple[int, int]:
+        total_precursor_rows = 0
+        total_fragment_rows = 0
+        for path in paths:
+            with h5py.File(path, "r") as f:
+                total_precursor_rows += f["library"]["precursor_df"]["charge"].shape[0]
+                total_fragment_rows += f["library"]["fragment_df"]["mz"].shape[0]
+        return total_precursor_rows, total_fragment_rows
+
+    @staticmethod
+    def get_worker_info_and_rank():
+        # Specific to dataloader multithreading
+        worker_info = get_worker_info()
+        if worker_info is not None:
+            num_workers, worker_id = worker_info.num_workers, worker_info.id
+        else:
+            num_workers, worker_id = 1, 0
+
+        # Specific to distributed training
+        if is_initialized():
+            world_size, rank_id = get_world_size(), get_rank()
+        else:
+            world_size, rank_id = 1, 0
+
+        overall_workers = num_workers * world_size
+        overall_worker_id = rank_id * num_workers + worker_id
+        return overall_workers, overall_worker_id
+
+    def __len__(self) -> int:
+        total_precursor_rows, _total_fragment_rows = self._calculate_total_rows(
+            self._files
+        )
+        if is_initialized():
+            world_size = get_world_size()
+        else:
+            world_size = 1
+        return total_precursor_rows // world_size
+
+    def _preallocate_arrays(
+        self, total_precursor_rows: int, total_fragment_rows: int
+    ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+        precursor_data = {}
+        fragment_data = {}
+        for col in self.precursor_columns:
+            if col in ["sequence", "mods", "mod_sites", "raw_name"]:
+                precursor_data[col] = np.zeros(total_precursor_rows, dtype=object)
+            elif col == "use_for_ms2":
+                precursor_data[col] = np.ones(total_precursor_rows, dtype=bool)
+            elif col in ["flat_frag_start_idx", "flat_frag_stop_idx"]:
+                precursor_data[col] = np.zeros(total_precursor_rows, dtype=int)
+            else:
+                precursor_data[col] = np.zeros(total_precursor_rows, dtype=np.float64)
+        for col in self._fragment_columns:
+            fragment_data[col] = np.zeros(total_fragment_rows, dtype=np.float32)
+        return precursor_data, fragment_data
+
+    def _load_precursors(
+        self,
+        file_handler: h5py.File,
+        precursor_idx: int,
+        fragment_idx: int,
+        precursor_data: dict,
+    ) -> tuple[int, int]:
+        """
+        Load precursor data from a file into pre-allocated arrays.
+
+        Parameters
+        ----------
+        file_handler : h5py.File
+            The HDF5 file handler
+        precursor_idx : int
+            Current index in the precursor arrays
+        fragment_idx : int
+            Current index in the fragment arrays
+        precursor_data : dict
+            Pre-allocated arrays for precursor data, updated in place
+
+        Returns
+        -------
+        int
+            Updated precursor_idx
+        """
+        precursor_df_current = file_handler["library"]["precursor_df"]
+        n_precursors = precursor_df_current["charge"].shape[0]
+
+        # Copy precursor data
+        for col in self.precursor_columns:
+            if col in ["sequence", "mods", "mod_sites", "raw_name"]:
+                data = np.vectorize(lambda x: x.decode("utf-8"))(
+                    precursor_df_current[col][:]
+                )
+            elif col == "use_for_ms2":
+                if col in precursor_df_current.keys():
+                    data = precursor_df_current[col][:]
+                else:
+                    data = np.ones(n_precursors, dtype=bool)
+            elif col in ["flat_frag_start_idx", "flat_frag_stop_idx"]:
+                data = precursor_df_current[col][:].astype(int)
+            else:
+                data = precursor_df_current[col][:]
+            precursor_data[col][precursor_idx : precursor_idx + n_precursors] = data
+
+        # Update fragment indices
+        precursor_data["flat_frag_start_idx"][
+            precursor_idx : precursor_idx + n_precursors
+        ] += fragment_idx
+        precursor_data["flat_frag_stop_idx"][
+            precursor_idx : precursor_idx + n_precursors
+        ] += fragment_idx
+
+        return precursor_idx + n_precursors
+
+    def _load_fragments(
+        self, file_handler: h5py.File, fragment_idx: int, fragment_data: dict
+    ) -> int:
+        """
+        Load fragment data from a file into pre-allocated arrays.
+
+        Parameters
+        ----------
+        file_handler : h5py.File
+            The HDF5 file handler
+        fragment_idx : int
+            Current index in the fragment arrays
+        fragment_data : dict
+            Pre-allocated arrays for fragment data, updated in place
+
+        Returns
+        -------
+        int
+            Updated fragment_idx
+        """
+        fragment_df_current = file_handler["library"]["fragment_df"]
+        n_fragments = fragment_df_current["mz"].shape[0]
+
+        # Copy fragment data
+        for col in self._fragment_columns:
+            fragment_data[col][fragment_idx : fragment_idx + n_fragments] = (
+                fragment_df_current[col][:]
+            )
+
+        return fragment_idx + n_fragments
+
+    def _load_speclibs(self, paths: list[str]) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """
+        Load and combine spectral libraries from a list of files using efficient pre-allocation.
+
+        Parameters
+        ----------
+        paths : list[str]
+            List of paths to the spectral library files.
+
+        Returns
+        -------
+        tuple[pd.DataFrame, pd.DataFrame]
+            The combined precursor and fragment data.
+        """
+        # First pass: calculate total sizes
+        total_precursor_rows, total_fragment_rows = self._calculate_total_rows(paths)
+
+        # Pre-allocate arrays
+        precursor_data, fragment_data = self._preallocate_arrays(
+            total_precursor_rows, total_fragment_rows
+        )
+
+        # Second pass: fill arrays
+        precursor_idx = 0
+        fragment_idx = 0
+        for path in paths:
+            with h5py.File(path, "r") as f:
+                precursor_idx = self._load_precursors(
+                    f, precursor_idx, fragment_idx, precursor_data
+                )
+                fragment_idx = self._load_fragments(f, fragment_idx, fragment_data)
+
+        return pd.DataFrame(precursor_data), pd.DataFrame(fragment_data)
+
+    def _get_spectrum_data(
+        self, speclib_flat: SpecLibFlat, start: int, stop: int
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Extract mz and intensity values for a single spectrum.
+
+        Parameters
+        ----------
+        speclib_flat : SpecLibFlat
+            The spectral library containing the fragment data
+        start : int
+            Start index of the spectrum in the fragment data.
+        stop : int
+            Stop index of the spectrum in the fragment data.
+
+        Returns
+        -------
+        tuple[np.ndarray, np.ndarray]
+            Arrays of m/z values and intensities for the spectrum.
+        """
+        mz_array = speclib_flat.fragment_df["mz"].values[start:stop]
+        intensity_array = speclib_flat.fragment_df["intensity"].values[start:stop]
+        return mz_array, intensity_array
+
+    def _preprocess_spectrum(
+        self,
+        mzs: np.ndarray,
+        intensities: np.ndarray,
+        precursor_mz: float,
+        precursor_charge: int,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        spectrum = sus.MsmsSpectrum(
+            "",
+            precursor_mz,
+            precursor_charge,
+            mzs,
+            intensities,
+        )
+        spectrum.set_mz_range(self.min_mz, self.max_mz)
+        if len(spectrum.mz) == 0:
+            raise ValueError("No peaks remain after setting m/z range.")
+        spectrum.remove_precursor_peak(self.remove_precursor_tol, "Da")
+        if len(spectrum.mz) == 0:
+            raise ValueError("No peaks remain after removing precursor peak.")
+        spectrum.filter_intensity(self.min_intensity, self.n_peaks)
+        if len(spectrum.mz) == 0:
+            raise ValueError("No peaks remain after intensity filtering.")
+        spectrum.scale_intensity("root", 1)
+        intensities = spectrum.intensity / np.linalg.norm(spectrum.intensity)
+        return spectrum.mz, intensities
+
+    def _get_single_item(self, speclib: SpecLibFlat, idx: int) -> dict[str, np.ndarray]:
+        """
+        Get a single item from the dataset.
+
+        Parameters
+        ----------
+        idx : int
+            Index of the item to retrieve.
 
         Returns
         -------
         dict[str, np.ndarray]
-            Dictionary containing the data for the requested batch.
+            Dictionary containing the data for the requested item.
         """
-        precursors = self.speclib_flat.precursor_df.iloc[indices]
+        precursor = speclib.precursor_df.iloc[idx]
+        start = precursor["flat_frag_start_idx"]
+        stop = precursor["flat_frag_stop_idx"]
+        precursor_mz = precursor["precursor_mz"]
+        precursor_charge = precursor["charge"]
 
-        starts = precursors["flat_frag_start_idx"].values
-        stops = precursors["flat_frag_stop_idx"].values
-        precursor_mzs = precursors["precursor_mz"].values
-        precursor_charges = precursors["charge"].values
+        mzs, intensities = self._get_spectrum_data(speclib, start, stop)
+        mzs, intensities = self._preprocess_spectrum(
+            mzs, intensities, precursor_mz, precursor_charge
+        )
 
-        mzs = []
-        intensities = []
-
-        for start, stop, precursor_mz, precursor_charge in zip(
-            starts, stops, precursor_mzs, precursor_charges
-        ):
-            mz, intensity = self._get_spectrum_data(start, stop)
-            mz, intensity = self._preprocess_spectrum(
-                mz, intensities, precursor_mz, precursor_charge
-            )
-
-            mzs.append(mz)
-            intensities.append(intensity)
-
-        result = {col: precursors[col].values for col in self.columns}
+        result = {col: precursor[col] for col in self.precursor_columns}
         result["mzs"] = mzs
         result["intensities"] = intensities
 

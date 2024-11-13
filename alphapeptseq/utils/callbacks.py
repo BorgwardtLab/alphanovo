@@ -10,7 +10,17 @@ import psutil
 import torch
 from lightning import LightningModule, Trainer
 from lightning.pytorch.utilities.types import STEP_OUTPUT
+
 from alphapeptseq.utils.ressources import compute_gpu_usage
+
+
+class SetEpoch(pl.Callback):
+    def on_train_epoch_start(self, trainer, pl_module) -> None:
+        epoch = trainer.current_epoch
+        dataset = trainer.train_dataloader.dataset
+        if hasattr(dataset, "set_epoch"):
+            dataset.set_epoch(epoch)
+
 
 class PrintGPUUsage(pl.Callback):
     """This callback is mostly used for debugging and understanding the VRAM usage of the model."""

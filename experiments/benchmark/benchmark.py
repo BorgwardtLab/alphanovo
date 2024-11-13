@@ -3,14 +3,22 @@ import os
 import time
 from typing import Any, Dict, List, Type
 
+import hydra
 import matplotlib.pyplot as plt
 import pandas as pd
 import psutil
 import torch
+from loguru import logger
+from pyprojroot import here
 from torch.utils.data import DataLoader
+from tqdm import tqdm
 
-from alphapeptseq.dataset.dataset import SpectraDataset, UniformSpectraDataset
-from alphapeptseq.dataset.utils import custom_collate
+from alphapeptseq.dataset.collate import custom_collate
+from alphapeptseq.dataset.dataset import (
+    SpectraDataset,
+    SpectraIterableDataset,
+    UniformSpectraDataset,
+)
 
 
 def cleanup_memory():
@@ -27,10 +35,17 @@ def cleanup_memory():
 
 
 def get_current_memory():
-    """Get current memory usage in MB."""
+    """Get current memory usage in MB, including child processes."""
     process = psutil.Process()
     mem_info = process.memory_info()
-    return mem_info.rss / (1024**2)
+    total_mem = mem_info.rss
+    for child in process.children(recursive=True):
+        try:
+            child_mem = child.memory_info().rss
+            total_mem += child_mem
+        except psutil.NoSuchProcess:
+            pass
+    return total_mem / (1024**2)
 
 
 def plot_benchmark_results(df: pd.DataFrame):
@@ -137,14 +152,14 @@ def benchmark_datasets(
 
     # Get baseline memory usage
     baseline_memory = get_current_memory()
-    print(f"Baseline memory usage: {baseline_memory:.2f} MB")
+    logger.info(f"Baseline memory usage: {baseline_memory:.2f} MB")
 
     for dataset_class, params in zip(dataset_classes, dataset_params):
         # Force cleanup before each dataset
         cleanup_memory()
 
         dataset_name = dataset_class.__name__
-        print(f"\nBenchmarking {dataset_name}...")
+        logger.info(f"Benchmarking {dataset_name}...")
 
         # Record memory before dataset initialization
         pre_init_memory = get_current_memory()
@@ -158,8 +173,8 @@ def benchmark_datasets(
         post_init_memory = get_current_memory()
         dataset_init_mem = post_init_memory - pre_init_memory
 
-        print(f"{dataset_name} initialized in {dataset_init_time:.4f} seconds.")
-        print(f"{dataset_name} memory usage: {dataset_init_mem:.2f} MB")
+        logger.info(f"{dataset_name} initialized in {dataset_init_time:.4f} seconds.")
+        logger.info(f"{dataset_name} memory usage: {dataset_init_mem:.2f} MB")
 
         for batch_size in batch_sizes:
             # Force cleanup before each batch size test
@@ -170,7 +185,7 @@ def benchmark_datasets(
             batch_times = []
 
             for run in range(num_runs):
-                print(
+                logger.info(
                     f"Running {dataset_name} with batch size {batch_size}, run {run + 1}/{num_runs}..."
                 )
                 start_time = time.time()
@@ -188,7 +203,9 @@ def benchmark_datasets(
 
                 batch_times.append(batch_time)
 
-                print(f"Run {run + 1}: Average batch time: {batch_time:.4f} seconds")
+                logger.info(
+                    f"Run {run + 1}: Average batch time: {batch_time:.4f} seconds"
+                )
 
             avg_batch_time = sum(batch_times) / len(batch_times)
 
@@ -212,36 +229,54 @@ def benchmark_datasets(
     results_df.to_csv("benchmark_results.csv", index=False)
     plot_benchmark_results(results_df)
 
-    for dataset_name in results_df["Dataset"].unique():
+    for dataset_name in tqdm(
+        results_df["Dataset"].unique(), desc="Summarizing results"
+    ):
         subset = results_df[results_df["Dataset"] == dataset_name]
-        print(f"\n{dataset_name} Summary:")
+        logger.info(f"\n{dataset_name} Summary:")
         for _, row in subset.iterrows():
-            print(f"  Batch size {int(row['Batch Size'])}:")
-            print(f"    Dataset Init Time: {row['Dataset Init Time (s)']:.4f} sec")
-            print(
-                f"    DataLoader Creation Time: {row['DataLoader Creation Time (s)']:.4f} sec"
+            logger.info(f"  Batch size {int(row['Batch Size'])}:")
+            logger.info(f"Dataset Init Time: {row['Dataset Init Time (s)']:.4f} sec")
+            logger.info(
+                f"DataLoader Creation Time: {row['DataLoader Creation Time (s)']:.4f} sec"
             )
-            print(f"    Average Batch Time: {row['Average Batch Time (s)']:.4f} sec")
+            logger.info(f"Average Batch Time: {row['Average Batch Time (s)']:.4f} sec")
 
     return results_df
 
 
-if __name__ == "__main__":
-    dataset_classes = [SpectraDataset, UniformSpectraDataset]
-    dataset_params = [
-        {"root_dir": "data/subset/training"},
-        {"root_dir": "data/subset/training"},
+@hydra.main(
+    version_base="1.3", config_path=str(here() / "config"), config_name="benchmark"
+)
+def main(cfg):
+    dataset_classes = [
+        SpectraDataset,
+        SpectraIterableDataset,
+        UniformSpectraDataset,
     ]
-
-    for params in dataset_params:
+    assert len(dataset_classes) == len(cfg.dataset_params), (
+        "Number of dataset classes and dataset parameters must match"
+    )
+    for params in cfg.dataset_params:
         if not os.path.exists(params["root_dir"]):
             raise FileNotFoundError(
                 f"Dataset directory not found: {params['root_dir']}"
             )
         else:
-            print(
+            logger.info(
                 f"Files in root_dir ({params['root_dir']}): {len(os.listdir(params['root_dir']))}"
             )
 
-    batch_sizes = [64, 128, 256, 512]
-    results_df = benchmark_datasets(dataset_classes, dataset_params, batch_sizes)
+    results_df = benchmark_datasets(
+        dataset_classes=dataset_classes,
+        dataset_params=cfg.dataset_params,
+        batch_sizes=list(cfg.batch_sizes),
+        n_workers=cfg.compute.n_workers,
+        num_batches=cfg.num_batches,
+        num_runs=cfg.num_runs,
+    )
+    results_df.to_csv("benchmark_results.csv", index=False)
+
+
+if __name__ == "__main__":
+    main()

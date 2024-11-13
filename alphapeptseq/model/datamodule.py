@@ -7,9 +7,10 @@ from typing import Optional
 import lightning.pytorch as pl
 import numpy as np
 import torch
+from loguru import logger
 
-from alphapeptseq.dataset.dataset import SpectraDataset
-from alphapeptseq.dataset.utils import custom_collate
+from alphapeptseq.dataset.dataset import SpectraIterableDataset, UniformSpectraDataset, SpectraDataset
+from alphapeptseq.dataset.collate import custom_collate
 
 
 class DeNovoDataModule(pl.LightningDataModule):
@@ -62,6 +63,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         max_mz: float = 2500.0,
         min_intensity: float = 0.01,
         remove_precursor_tol: float = 2.0,
+        dataset_type: str = "uniform",
         n_workers: Optional[int] = None,
         random_state: Optional[int] = None,
         shuffle_train: bool = True,
@@ -85,6 +87,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.test_dataset = None
         self.shuffle_train = shuffle_train
         self.shuffle_val = shuffle_val
+        self.dataset_type = dataset_type
 
     def setup(self, stage: str = None, annotated: bool = True) -> None:
         """
@@ -100,8 +103,21 @@ class DeNovoDataModule(pl.LightningDataModule):
             data.
         """
         if stage in (None, "fit", "validate"):
+            logger.trace("Creating training and validation datasets")
+
+            if self.dataset_type == "uniform":
+                dataset = UniformSpectraDataset
+            elif self.dataset_type == "spectra":
+                dataset = SpectraDataset
+            elif self.dataset_type == "spectra_iterable":
+                dataset = SpectraIterableDataset
+            else:
+                raise ValueError(f"Unknown dataset type: {self.dataset_type}, "
+                                 "must be one of ['uniform', 'spectra', "
+                                 "'spectra_iterable']")
+
             make_dataset = functools.partial(
-                SpectraDataset,
+                dataset,
                 n_peaks=self.n_peaks,
                 min_mz=self.min_mz,
                 max_mz=self.max_mz,
@@ -109,15 +125,17 @@ class DeNovoDataModule(pl.LightningDataModule):
                 remove_precursor_tol=self.remove_precursor_tol,
             )
             if self.train_paths is not None:
+                logger.info(f"Setting up training data from {self.train_paths}")
                 self.train_dataset = make_dataset(
                     self.train_paths,
                     random_state=self.rng,
                 )
             if self.valid_paths is not None:
+                logger.info(f"Setting up validation data from {self.valid_paths}")
                 self.valid_dataset = make_dataset(self.valid_paths)
         if stage in (None, "test"):
             make_dataset = functools.partial(
-                SpectraDataset,
+                SpectraIterableDataset,
                 n_peaks=self.n_peaks,
                 min_mz=self.min_mz,
                 max_mz=self.max_mz,
@@ -125,6 +143,7 @@ class DeNovoDataModule(pl.LightningDataModule):
                 remove_precursor_tol=self.remove_precursor_tol,
             )
             if self.test_paths is not None:
+                logger.info(f"Setting up test data from {self.test_paths}")
                 self.test_dataset = make_dataset(self.test_paths)
 
     def _make_loader(
@@ -150,6 +169,20 @@ class DeNovoDataModule(pl.LightningDataModule):
         torch.utils.data.DataLoader
             A PyTorch DataLoader.
         """
+        if isinstance(dataset, torch.utils.data.IterableDataset):
+            if shuffle:
+                shuffle = False
+                logger.warning(
+                    "Shuffling is not supported for IterableDatasets, "
+                    "although it implemented internally. "
+                    "Shuffling flag is switched to False."
+                )
+            if self.n_workers > 4:
+                logger.warning(
+                    "Large number of workers degrades the performance of "
+                    "IterableDatasets. Number of workers is set to 4."
+                )
+                self.n_workers = 4
         return torch.utils.data.DataLoader(
             dataset,
             batch_size=batch_size,
@@ -167,7 +200,9 @@ class DeNovoDataModule(pl.LightningDataModule):
 
     def val_dataloader(self, shuffle: bool = True) -> torch.utils.data.DataLoader:
         """Get the validation DataLoader."""
-        return self._make_loader(self.valid_dataset, self.eval_batch_size, shuffle=shuffle)
+        return self._make_loader(
+            self.valid_dataset, self.eval_batch_size, shuffle=shuffle
+        )
 
     def test_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the test DataLoader."""
