@@ -9,7 +9,7 @@ import numpy as np
 import torch
 from loguru import logger
 
-from alphapeptseq.dataset.dataset import SpectraIterableDataset, UniformSpectraDataset, VaexSpectraDataset, SpectraDataset
+from alphapeptseq.dataset.dataset import SpectraIterableDataset, UniformSpectraDataset, SpectraDataset
 from alphapeptseq.dataset.collate import custom_collate
 
 
@@ -107,15 +107,13 @@ class DeNovoDataModule(pl.LightningDataModule):
 
             if self.dataset_type == "uniform":
                 dataset = UniformSpectraDataset
-            elif self.dataset_type == "vaex":
-                dataset = VaexSpectraDataset
             elif self.dataset_type == "spectra":
                 dataset = SpectraDataset
             elif self.dataset_type == "spectra_iterable":
                 dataset = SpectraIterableDataset
             else:
                 raise ValueError(f"Unknown dataset type: {self.dataset_type}, "
-                                 "must be one of ['uniform', 'vaex', 'spectra', "
+                                 "must be one of ['uniform', 'spectra', "
                                  "'spectra_iterable']")
 
             make_dataset = functools.partial(

@@ -64,7 +64,6 @@ logs:
 data:
   training_data_path: /fs/pool/pool-mann-borgwardt-ssd/alphapeptseq/metaptcm/v0.1/training
   validation_data_path: /fs/pool/pool-mann-borgwardt-ssd/alphapeptseq/metaptcm/v0.1/filtered_validation
-  dataset_type: vaex
 
 loaders:
   train:
