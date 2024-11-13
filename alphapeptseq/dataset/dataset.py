@@ -640,9 +640,8 @@ class SpectraDataset(Dataset):
             idx = idx.tolist()
 
         if isinstance(idx, int):
-            logger.trace(f"Getting single item with index: {idx}")
             return self._get_single_item(idx)
-        logger.trace(f"Getting batch with indices: {idx}")
+
         result = self.get_batch(idx)
         return result
 
