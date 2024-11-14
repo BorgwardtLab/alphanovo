@@ -155,8 +155,8 @@ def main(
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     main(
-        training_dir="/fs/pool/pool-mann-borgwardt-ssd/alphapeptseq/metaptcm/v0.1/training/",
-        validation_dir="/fs/pool/pool-mann-borgwardt-ssd/alphapeptseq/metaptcm/v0.1/validation/",
-        output_dir="filtered_validation",
+        training_dir="/fs/pool/pool-mann-borgwardt/alphapeptseq/metaptcm/v0.2/training",
+        validation_dir="/fs/pool/pool-mann-borgwardt/alphapeptseq/metaptcm/v0.2/validataion",
+        output_dir="/fs/pool/pool-mann-borgwardt/alphapeptseq/metaptcm/v0.2/filtered_validation",
         cache_file="training_sequences.txt",
     )

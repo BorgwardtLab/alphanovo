@@ -43,12 +43,6 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         linear layer, then summed with the m/z encoding for each peak.
     max_length : int
         The maximum peptide length to decode.
-    residues : Union[Dict[str, float], str]
-        The amino acid dictionary and their masses. By default ("canonical) this
-        is only the 20 canonical amino acids, with cysteine carbamidomethylated.
-        If "massivekb", this dictionary will include the modifications found in
-        MassIVE-KB. Additionally, a dictionary can be used to specify a custom
-        collection of amino acids and masses.
     max_charge : int
         The maximum precursor charge to consider.
     precursor_mass_tol : float, optional
@@ -89,7 +83,6 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         dropout: float = 0.0,
         dim_intensity: Optional[int] = None,
         max_length: int = 100,
-        residues: Union[Dict[str, float], str] = "canonical",
         max_charge: int = 5,
         precursor_mass_tol: float = 50,
         isotope_error_range: Tuple[int, int] = (0, 1),
@@ -119,7 +112,6 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             dim_feedforward=dim_feedforward,
             n_layers=n_layers,
             dropout=dropout,
-            residues=residues,
             max_charge=max_charge,
             reverse=False,
         )
@@ -135,7 +127,6 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
 
         # Data properties.
         self.max_length = max_length
-        self.residues = residues
         self.precursor_mass_tol = precursor_mass_tol
         self.isotope_error_range = isotope_error_range
         self.min_peptide_len = min_peptide_len

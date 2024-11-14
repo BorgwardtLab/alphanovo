@@ -119,7 +119,6 @@ class ModelRunner:
                 "n_layers": self.config.n_layers,
                 "dropout": self.config.dropout,
                 "max_length": self.config.max_length,
-                "residues": str(self.config.residues),
                 "max_charge": self.config.max_charge,
             },
             "training": {
@@ -262,7 +261,6 @@ class ModelRunner:
             dropout=self.config.dropout,
             dim_intensity=self.config.dim_intensity,
             max_length=self.config.max_length,
-            residues=self.config.residues,
             max_charge=self.config.max_charge,
             precursor_mass_tol=self.config.precursor_mass_tol,
             isotope_error_range=self.config.isotope_error_range,
