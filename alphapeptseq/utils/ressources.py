@@ -30,10 +30,10 @@ def compute_tensor_footprint(tensor):
     Args:
         tensor (torch.Tensor): The tensor whose size to calculate.
 
-    Returns:
+    Returns
+    -------
         float: The size of the tensor in GB.
     """
-
     num_elements = tensor.numel()  # Number of elements in the tensor
     element_size_bytes = tensor.element_size()  # Size of each element in bytes
     tensor_size_bytes = num_elements * element_size_bytes
@@ -72,7 +72,8 @@ def timeit(func: Callable) -> Callable:
     Args:
         func (Callable): function to time
 
-    Returns:
+    Returns
+    -------
         Callable: function used to time
     """
 

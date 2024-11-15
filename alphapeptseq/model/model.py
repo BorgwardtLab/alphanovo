@@ -714,7 +714,6 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         torch.Tensor
             The loss of the validation step.
         """
-
         pred, truth = self._forward_step(*batch)
         valid_loss = self.valid_loss(pred, truth.flatten())
         self._log_valid_metrics(batch)

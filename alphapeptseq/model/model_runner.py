@@ -1,5 +1,6 @@
 """Training and testing functionality for the de novo peptide sequencing
-model."""
+model.
+"""
 
 import glob
 import os
@@ -205,7 +206,6 @@ class ModelRunner:
         -------
         self
         """
-
         self.initialize_trainer()
         self.initialize_model()
 

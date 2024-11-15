@@ -83,7 +83,7 @@ def tqdm_joblib(tqdm_object: tqdm) -> Generator[tqdm, None, None]:
         The tqdm object that will display the progress.
 
     Yields
-    -------
+    ------
     tqdm
         The same tqdm object, after joblib has been patched.
 
@@ -147,7 +147,6 @@ def distribute_function(
     Any
         Result of the `func` applied to `X`.
     """
-
     if total == 1:
         total = len(X)  # type: ignore
 
