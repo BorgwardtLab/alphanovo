@@ -161,7 +161,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         )
 
         self.val_metrics = get_metrics(
-            self.decoder.vocab_size, self.padding_idx, "val"
+            "val", self.decoder.alphabet
         )
 
     def forward(
