@@ -172,7 +172,13 @@ class PeptideLevenshtein(PeptideMetric, torchmetrics.text.EditDistance):
 
 
 class PeptideJaccard(PeptideMetric):
-    """Compute the Jaccard similarity between predicted and target peptide sequences."""
+    """Compute the Jaccard similarity between predicted and target peptide sequences.
+
+    Notes
+    -----
+    Often it's easier to predict the type of AAs predicted but harder to predict
+    the order of the (modified) AAs.
+    """
 
     def __init__(self, alphabet: Alphabet = None):
         super().__init__(alphabet=alphabet)
