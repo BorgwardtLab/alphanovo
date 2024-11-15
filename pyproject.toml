@@ -1,0 +1,43 @@
+[project]
+name = "alphapeptseq"
+description = "AlphaPeptSeq: A deep learning model for de novo peptide sequencing"
+dynamic = ["version"]
+dependencies = [
+    "argparse",
+    "pandas",
+    "tqdm",
+    "pyyaml",
+    "colorama",
+    "alphabase",
+    "spectrum_utils",
+    "torchvision",
+    "torchaudio",
+    "lightning",
+    "depthcharge-ms==0.2.3",
+    "tensorboard",
+    "wandb",
+    "rich",
+    "hydra-core",
+    "pyprojroot",
+    "GPUtil",
+    "loguru",
+]
+readme = "README.md"
+license = {file = "LICENSE"}
+
+[project.optional-dependencies]
+dev = [
+    "ruff",
+    "pre-commit",
+    "ipython",
+    "pytest"
+]
+
+[tool.ruff]
+line-length = 80
+target-version = "py312"
+select = ["D"]
+ignore = ["E731"]
+
+[tool.ruff.pydocstyle]
+convention = "numpy"
