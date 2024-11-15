@@ -1,11 +1,15 @@
 import logging
+import shutil
 from pathlib import Path
 
 import h5py
+import hydra
 import numpy as np
 import pandas as pd
 from alphabase.peptide.fragment import remove_unused_fragments
 from alphabase.spectral_library.flat import SpecLibFlat
+from omegaconf import DictConfig, OmegaConf
+from pyprojroot import here
 from tqdm.rich import tqdm
 
 
@@ -91,7 +95,7 @@ def filter_validation_file(
     final_count = len(filtered_precursor_df)
 
     dropped_count = initial_count - final_count
-    drop_percentage = (dropped_count / initial_count) * 100
+    drop_percentage = (dropped_count / initial_count) * 100 if initial_count else 0
 
     logging.info(f"Processing {validation_file.name}:")
     logging.info(f"Initial samples: {initial_count:,}")
@@ -120,43 +124,124 @@ def filter_validation_file(
     filtered_lib.save_hdf(str(output_path))
 
 
-def main(
-    training_dir: str,
-    validation_dir: str,
-    output_dir: str,
-    cache_file: str | None = None,
+def copy_training_data(
+    source_dir: str, training_dir: str, validation_files: list
 ) -> None:
     """
-    Main function to process training and validation data.
+    Copy all files from source directory to training directory, excluding validation files.
 
     Parameters
     ----------
+    source_dir : str
+        Source directory containing data files
     training_dir : str
-        Directory containing training HDF files
-    validation_dir : str
-        Directory containing validation HDF files
-    output_dir : str
-        Directory to save filtered validation files
-    cache_file : str | None
-        Path to cache file for training sequences
-    """
-    output_path = Path(output_dir)
-    output_path.mkdir(parents=True, exist_ok=True)
+        Destination directory for training data
+    validation_files : list
+        List of validation file names to exclude from copying
 
+    Notes
+    -----
+    Creates the training directory if it doesn't exist. Only copies files from the source
+    directory, ignores subdirectories.
+    """
+    source_path = Path(source_dir)
+    training_path = Path(training_dir)
+    training_path.mkdir(parents=True, exist_ok=True)
+
+    logging.info(
+        f"Copying files from {source_dir} to {training_dir}, excluding validation files."
+    )
+
+    for file_path in source_path.iterdir():
+        if file_path.is_file():
+            if file_path.name not in validation_files:
+                shutil.copy2(file_path, training_path / file_path.name)
+            else:
+                logging.info(f"Skipping validation file: {file_path.name}")
+        else:
+            logging.info(f"Skipping directory: {file_path.name}")
+
+    logging.info(f"Training data copied to {training_dir}.")
+
+
+def copy_validation_files(
+    source_dir: str, validation_dir: str, validation_files: list
+) -> None:
+    """
+    Copy specified validation files from source directory to validation directory.
+
+    Parameters
+    ----------
+    source_dir : str
+        Source directory containing validation files
+    validation_dir : str
+        Destination directory for validation files
+    validation_files : list
+        List of validation file names to copy
+
+    Notes
+    -----
+    Creates the validation directory if it doesn't exist. Logs warnings for any
+    validation files that are not found in the source directory.
+    """
+    source_path = Path(source_dir)
+    validation_path = Path(validation_dir)
+    validation_path.mkdir(parents=True, exist_ok=True)
+
+    logging.info(f"Copying validation files to {validation_dir}.")
+
+    for val_file in validation_files:
+        source_file = source_path / val_file
+        if source_file.exists():
+            shutil.copy2(source_file, validation_path / val_file)
+            logging.info(f"Copied validation file: {val_file}")
+        else:
+            logging.warning(f"Validation file not found: {val_file}")
+
+    logging.info(f"Validation files copied to {validation_dir}.")
+
+
+@hydra.main(
+    version_base="1.3",
+    config_path=str(here() / "config"),
+    config_name="filter_validation_data",
+)
+def main(cfg: DictConfig) -> None:
+    """
+    Main function to process training and validation data.
+    """
+    logging.basicConfig(level=logging.INFO)
+    logging.info(OmegaConf.to_yaml(cfg))
+
+    # Extract parameters from configuration
+    source_dir = cfg.source_dir
+    training_dir = cfg.training_dir
+    validation_dir = cfg.validation_dir
+    output_dir = cfg.output_dir
+    cache_file = cfg.cache_file
+    validation_files = cfg.validation_files
+
+    # Ensure output directories exist
+    Path(training_dir).mkdir(parents=True, exist_ok=True)
+    Path(validation_dir).mkdir(parents=True, exist_ok=True)
+    Path(output_dir).mkdir(parents=True, exist_ok=True)
+
+    # Copy data to training directory, excluding validation files
+    copy_training_data(source_dir, training_dir, validation_files)
+
+    # Copy validation files to validation directory
+    copy_validation_files(source_dir, validation_dir, validation_files)
+
+    # Extract unique sequences from training data
     cache_path = Path(cache_file) if cache_file else None
     training_sequences = extract_training_sequences(training_dir, cache_path)
-    logging.info(f"Found {len(training_sequences)} unique sequences in training data")
+    logging.info(f"Found {len(training_sequences):,} unique sequences in training data")
 
-    validation_files = list(Path(validation_dir).rglob("*.hdf"))
-    for val_file in tqdm(validation_files, desc="Processing validation files"):
-        filter_validation_file(val_file, training_sequences, output_path)
+    # Process validation files
+    validation_files_paths = list(Path(validation_dir).rglob("*.hdf"))
+    for val_file in tqdm(validation_files_paths, desc="Processing validation files"):
+        filter_validation_file(val_file, training_sequences, Path(output_dir))
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
-    main(
-        training_dir="/fs/pool/pool-mann-borgwardt-ssd/alphapeptseq/metaptcm/v0.1/training/",
-        validation_dir="/fs/pool/pool-mann-borgwardt-ssd/alphapeptseq/metaptcm/v0.1/validation/",
-        output_dir="filtered_validation",
-        cache_file="training_sequences.txt",
-    )
+    main()
