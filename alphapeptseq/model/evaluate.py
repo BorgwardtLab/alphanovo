@@ -11,7 +11,12 @@ from torchmetrics.classification import (
     MulticlassRecall,
 )
 
-from alphapeptseq.model.metrics import PeptideRecovery, PeptideLevenshtein
+from alphapeptseq.model.metrics import (
+    PeptideRecovery,
+    PeptideLevenshtein,
+    PeptideJaccard,
+    PeptideJaccardCount,
+)
 from alphapeptseq.tokenization.sequence_tokeniser import Alphabet
 
 def get_metrics(
@@ -35,4 +40,6 @@ def get_metrics(
             num_classes=len(alphabet.tokens), ignore_index=alphabet.padding_idx
         ),
         f"{prefix}_editdist": PeptideLevenshtein(alphabet=alphabet),
+        f"{prefix}_jaccard": PeptideJaccard(alphabet=alphabet),
+        f"{prefix}_jaccardcount": PeptideJaccardCount(alphabet=alphabet),
     }

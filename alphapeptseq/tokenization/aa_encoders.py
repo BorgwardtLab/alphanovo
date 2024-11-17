@@ -30,6 +30,7 @@ class CompositionEncoder(torch.nn.Module):
     Encoder for AAs with PTMs. Can be used as a replacement for nn.Embedding as follows
     self.aa_encoder = CompositionEncoder(self.alphabet.tokens, dim_model)
     """
+
     def __init__(self, tokens, output_dim):
         super().__init__()
         self.use_onehot_modification = True

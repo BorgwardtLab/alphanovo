@@ -273,7 +273,8 @@ class UniformSpectraDataset(OOMSpectraDataset):
         idx : int
             Index of the item to retrieve.
 
-        Returns:
+        Returns
+        -------
         dict[str, np.ndarray]
             Dictionary containing the data for the requested item contains:
             - mzs : np.ndarray
