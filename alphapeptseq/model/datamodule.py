@@ -150,7 +150,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         self,
         dataset: torch.utils.data.Dataset,
         batch_size: int,
-        shuffle: bool = False,
+        shuffle: bool,
     ) -> torch.utils.data.DataLoader:
         """
         Create a PyTorch DataLoader.
@@ -192,13 +192,13 @@ class DeNovoDataModule(pl.LightningDataModule):
             shuffle=shuffle,
         )
 
-    def train_dataloader(self, shuffle: bool = True) -> torch.utils.data.DataLoader:
+    def train_dataloader(self, shuffle: bool) -> torch.utils.data.DataLoader:
         """Get the training DataLoader."""
         return self._make_loader(
             self.train_dataset, self.train_batch_size, shuffle=shuffle
         )
 
-    def val_dataloader(self, shuffle: bool = True) -> torch.utils.data.DataLoader:
+    def val_dataloader(self, shuffle: bool) -> torch.utils.data.DataLoader:
         """Get the validation DataLoader."""
         return self._make_loader(
             self.valid_dataset, self.eval_batch_size, shuffle=shuffle
