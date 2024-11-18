@@ -2,7 +2,7 @@
 
 import collections
 import heapq
-from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import einops
 import lightning.pytorch as pl
@@ -34,6 +34,10 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         model.
     n_layers : int
         The number of transformer layers.
+    activation : str, optional
+        The activation function to use in the Transformer layers.
+    norm_first : bool, optional
+        If True, normalization is applied before each sub-layer.
     dropout : float
         The dropout probability for all layers.
     dim_intensity : Optional[int]
@@ -80,6 +84,8 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         n_head: int = 8,
         dim_feedforward: int = 1024,
         n_layers: int = 9,
+        activation: str = "gelu",
+        norm_first: bool = True,
         dropout: float = 0.0,
         dim_intensity: Optional[int] = None,
         max_length: int = 100,
@@ -103,6 +109,8 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             n_head=n_head,
             dim_feedforward=dim_feedforward,
             n_layers=n_layers,
+            activation=activation,
+            norm_first=norm_first,
             dropout=dropout,
             dim_intensity=dim_intensity,
         )
@@ -111,6 +119,8 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             n_head=n_head,
             dim_feedforward=dim_feedforward,
             n_layers=n_layers,
+            activation=activation,
+            norm_first=norm_first,
             dropout=dropout,
             max_charge=max_charge,
             reverse=False,
@@ -154,6 +164,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         self.val_metrics = get_metrics(
             "val", self.decoder.alphabet
         )
+        self.val_metrics = get_metrics(self.decoder.vocab_size, self.padding_idx, "val")
 
     def forward(
         self, spectra: torch.Tensor, precursors: torch.Tensor, as_tokens: bool = False
@@ -687,6 +698,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
     TODO: maybe at some point investigate why this is necessary?
     Vague answer here https://github.com/Lightning-AI/torchmetrics/issues/1993
     """
+
     @torch.inference_mode()
     def validation_step(
         self, batch: Tuple[torch.Tensor, torch.Tensor, List[str]], *args
