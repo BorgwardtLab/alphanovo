@@ -60,6 +60,7 @@ logs:
     enable: true
     name: csv_logs
     save_dir: ${logs.path}/csv
+  system_resource_logger: false
 
 data:
   training_data_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/metaptcm/v0.2/training
@@ -69,7 +70,7 @@ data:
 loaders:
   train:
     shuffle: true
-    batch_size: 2048
+    batch_size: 1024
   val:
     shuffle: false
     batch_size: 2048

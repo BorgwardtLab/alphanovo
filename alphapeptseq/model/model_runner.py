@@ -90,9 +90,10 @@ class ModelRunner:
         # Configure callbacks
         self.callbacks = [
             LearningRateMonitor(logging_interval="epoch"),
-            SystemResourceLogger(),
             SetEpoch(),
         ]
+        if self.config.logs.system_resource_logger:
+            self.callbacks.append(SystemResourceLogger())
 
         if not config.debug.enable:
             # * Note: RichProgressBar is not playing nice with ipython's embed function.

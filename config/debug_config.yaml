@@ -62,6 +62,7 @@ logs:
     enable: true
     name: csv_logs
     save_dir: ${logs.path}/csv
+  system_resource_logger: true
 
 data:
   training_data_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/subset/training
