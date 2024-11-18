@@ -114,22 +114,22 @@ class ModelRunner:
         """
         config_dict = {
             "model": {
-                "dim_model": self.config.dim_model,
-                "n_head": self.config.n_head,
-                "dim_feedforward": self.config.dim_feedforward,
-                "n_layers": self.config.n_layers,
-                "dropout": self.config.dropout,
-                "max_length": self.config.max_length,
-                "max_charge": self.config.max_charge,
+                "dim_model": self.config.model.dim_model,
+                "n_head": self.config.model.n_head,
+                "dim_feedforward": self.config.model.dim_feedforward,
+                "n_layers": self.config.model.n_layers,
+                "dropout": self.config.model.dropout,
+                "max_length": self.config.model.max_length,
+                "max_charge": self.config.model.max_charge,
             },
             "training": {
                 "batch_size": self.config.loaders.train.batch_size,
                 "eval_batch_size": self.config.loaders.val.batch_size,
-                "max_epochs": self.config.max_epochs,
-                "learning_rate": self.config.learning_rate,
-                "weight_decay": self.config.weight_decay,
-                "warmup_steps": self.config.warmup_iters,
-                "cosine_period": self.config.cosine_schedule_period_iters,
+                "max_epochs": self.config.training.max_epochs,
+                "learning_rate": self.config.training.learning_rate,
+                "weight_decay": self.config.training.weight_decay,
+                "warmup_steps": self.config.training.warmup_iters,
+                "cosine_period": self.config.training.cosine_schedule_period_iters,
             },
             "data": {
                 "min_mz": self.config.min_mz,
@@ -237,12 +237,12 @@ class ModelRunner:
             if self.config.debug.enable
             else None,
             enable_checkpointing=self.config.save_top_k is not None,
-            max_epochs=self.config.max_epochs,
-            num_sanity_val_steps=self.config.num_sanity_val_steps,
+            max_epochs=self.config.training.max_epochs,
+            num_sanity_val_steps=self.config.training.num_sanity_val_steps,
             strategy=self._get_strategy(),
             val_check_interval=self.config.val_check_interval,
             check_val_every_n_epoch=self.config.check_val_every_n_epoch,
-            deterministic=self.config.trainer.deterministic,
+            deterministic=self.config.training.deterministic,
         )
         trainer_cfg.update(additional_cfg)
 
@@ -251,42 +251,45 @@ class ModelRunner:
     def initialize_model(self) -> None:
         """Initialize the Casanovo model."""
         pl.seed_everything(
-            self.config.seed.random_seed, workers=self.config.seed.workers
+            self.config.training.seed.random_seed,
+            workers=self.config.training.seed.workers,
         )
         model_params = dict(
-            dim_model=self.config.dim_model,
-            n_head=self.config.n_head,
-            dim_feedforward=self.config.dim_feedforward,
-            n_layers=self.config.n_layers,
-            dropout=self.config.dropout,
-            dim_intensity=self.config.dim_intensity,
-            max_length=self.config.max_length,
-            max_charge=self.config.max_charge,
+            dim_model=self.config.model.dim_model,
+            n_head=self.config.model.n_head,
+            dim_feedforward=self.config.model.dim_feedforward,
+            n_layers=self.config.model.n_layers,
+            activation=self.config.model.activation,
+            norm_first=self.config.model.norm_first,
+            dropout=self.config.model.dropout,
+            dim_intensity=self.config.model.dim_intensity,
+            max_length=self.config.model.max_length,
+            max_charge=self.config.model.max_charge,
             precursor_mass_tol=self.config.precursor_mass_tol,
             isotope_error_range=self.config.isotope_error_range,
             min_peptide_len=self.config.min_peptide_len,
             n_beams=self.config.n_beams,
             top_match=self.config.top_match,
-            train_label_smoothing=self.config.train_label_smoothing,
-            warmup_iters=self.config.warmup_iters,
-            cosine_schedule_period_iters=self.config.cosine_schedule_period_iters,
-            lr=self.config.learning_rate,
-            weight_decay=self.config.weight_decay,
+            train_label_smoothing=self.config.training.train_label_smoothing,
+            warmup_iters=self.config.training.warmup_iters,
+            cosine_schedule_period_iters=self.config.training.cosine_schedule_period_iters,
+            lr=self.config.training.learning_rate,
+            weight_decay=self.config.training.weight_decay,
         )
 
         # Reconfigurable non-architecture related parameters for a loaded model.
         loaded_model_params = dict(
-            max_length=self.config.max_length,
+            max_length=self.config.model.max_length,
             precursor_mass_tol=self.config.precursor_mass_tol,
             isotope_error_range=self.config.isotope_error_range,
             n_beams=self.config.n_beams,
             min_peptide_len=self.config.min_peptide_len,
             top_match=self.config.top_match,
-            train_label_smoothing=self.config.train_label_smoothing,
-            warmup_iters=self.config.warmup_iters,
-            cosine_schedule_period_iters=self.config.cosine_schedule_period_iters,
-            lr=self.config.learning_rate,
-            weight_decay=self.config.weight_decay,
+            train_label_smoothing=self.config.training.train_label_smoothing,
+            warmup_iters=self.config.training.warmup_iters,
+            cosine_schedule_period_iters=self.config.training.cosine_schedule_period_iters,
+            lr=self.config.training.learning_rate,
+            weight_decay=self.config.training.weight_decay,
         )
 
         if self.model_filename is None:

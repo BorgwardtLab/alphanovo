@@ -29,12 +29,32 @@ devices:
 
 # Random seed to ensure reproducible results.
 # See https://arxiv.org/abs/2109.08203 for more details.
-seed:
-  random_seed: 3407
-  workers: true
+model:
+  dim_model: 512
+  n_head: 8
+  dim_feedforward: 1024
+  n_layers: 9
+  dropout: 0.0
+  # Number of dimensions to use for encoding peak intensity.
+  # Projected up to `dim_model` by default and summed with the peak m/z encoding.
+  dim_intensity: 
+  max_length: 100
+  max_charge: 10
+  activation: gelu
+  norm_first: true
 
-trainer:
+training:
+  seed:
+    random_seed: 3407
+    workers: true
   deterministic: true
+  max_epochs: 20
+  num_sanity_val_steps: 0
+  warmup_iters: 1_000_000
+  cosine_schedule_period_iters: 600_000
+  learning_rate: 5e-5
+  weight_decay: 1e-2
+  train_label_smoothing: 0.01
 
 # OUTPUT OPTIONS
 logs:
@@ -69,7 +89,7 @@ data:
 loaders:
   train:
     shuffle: true
-    batch_size: 2048
+    batch_size: 1024
   val:
     shuffle: false
     batch_size: 2048
@@ -83,12 +103,6 @@ debug:
   enable: false
   limit_train_batches: 10
   limit_val_batches: 10
-
-
-batch_size:
-  train: 1024
-  val: 1024
-
 
 # Save the top k model checkpoints during training. -1 saves all, and leaving
 # this field empty saves none.
@@ -113,39 +127,6 @@ min_intensity: 0.01
 remove_precursor_tol: 2.0  # Da
 # Max precursor charge allowed, spectra with larger charge are skipped.
 max_charge: 10
-
-# MODEL ARCHITECTURE OPTIONS
-# Dimensionality of latent representations, i.e. peak embeddings.
-dim_model: 512
-# Number of attention heads.
-n_head: 8
-# Dimensionality of fully connected layers.
-dim_feedforward: 1024
-# Number of transformer layers in spectrum encoder and peptide decoder.
-n_layers: 9
-# Dropout rate for model weights.
-dropout: 0.0
-# Number of dimensions to use for encoding peak intensity.
-# Projected up to `dim_model` by default and summed with the peak m/z encoding.
-dim_intensity:
-# Max decoded peptide length.
-max_length: 100
-# The number of iterations for the linear warm-up of the learning rate.
-warmup_iters: 1_000_000
-# The number of iterations for the cosine half period of the learning rate.
-cosine_schedule_period_iters: 600_000
-# Learning rate for weight updates during training.
-learning_rate: 5e-5
-# Regularization term for weight updates.
-weight_decay: 1e-2
-# Amount of label smoothing when computing the training loss.
-train_label_smoothing: 0.01
-
-# TRAINING/INFERENCE OPTIONS
-# Max number of training epochs.
-max_epochs: 20
-# Number of validation steps to run before training begins.
-num_sanity_val_steps: 0
 
 hydra:
   run:

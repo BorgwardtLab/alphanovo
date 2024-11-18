@@ -46,6 +46,10 @@ class SpectrumEncoder(torch.nn.Module):
         layers of the model.
     n_layers : int, optional
         The number of Transformer layers.
+    activation : str, optional
+        The activation function to use in the Transformer layers.
+    norm_first : bool, optional
+        If True, normalization is applied before each sub-layer.
     dropout : float, optional
         The dropout probability for all layers.
     peak_encoder : bool, optional
@@ -62,6 +66,8 @@ class SpectrumEncoder(torch.nn.Module):
         n_head=8,
         dim_feedforward=1024,
         n_layers=1,
+        activation="gelu",
+        norm_first=True,
         dropout=0,
         peak_encoder=True,
         dim_intensity=None,
@@ -86,6 +92,8 @@ class SpectrumEncoder(torch.nn.Module):
             dim_feedforward=dim_feedforward,
             batch_first=True,
             dropout=dropout,
+            activation=activation,
+            norm_first=norm_first,
         )
 
         self.transformer_encoder = torch.nn.TransformerEncoder(
@@ -146,6 +154,10 @@ class PeptideDecoder(nn.Module):
         The dimensionality of the fully connected layers in the Transformer layers of the model.
     n_layers : int
         The number of Transformer layers.
+    activation : str, optional
+        The activation function to use in the Transformer layers.
+    norm_first : bool, optional
+        If True, normalization is applied before each sub-layer.
     dropout : float
         The dropout probability for all layers.
     pos_encoder : bool
@@ -162,6 +174,8 @@ class PeptideDecoder(nn.Module):
         n_head=8,
         dim_feedforward=1024,
         n_layers=1,
+        activation="gelu",
+        norm_first=True,
         dropout=0,
         pos_encoder=True,
         reverse=True,
@@ -193,6 +207,8 @@ class PeptideDecoder(nn.Module):
             dim_feedforward=dim_feedforward,
             batch_first=True,
             dropout=dropout,
+            activation=activation,
+            norm_first=norm_first,
         )
 
         self.transformer_decoder = nn.TransformerDecoder(
