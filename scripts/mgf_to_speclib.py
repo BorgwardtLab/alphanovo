@@ -108,9 +108,25 @@ class ModificationParser:
         """
         mods = []
         mod_sites = []
+
+        # Handle N-terminal modifications that appear before the sequence
+        nterm_pattern = re.compile(r"^([+-]?[0-9]*\.?[0-9]+)")
+        nterm_match = nterm_pattern.match(sequence)
+        if nterm_match:
+            mass_shift = float(nterm_match.group(1))
+            sequence = sequence[nterm_match.end() :]
+            # The first position is 0 for N-terminal modifications
+            mod_name = ModificationParser.get_modification_name(
+                None, mass_shift, 0
+            )
+            if mod_name:
+                mods.append(mod_name)
+                mod_sites.append(0)
+
         aa_sequence = ""
         position = 1
 
+        # Handle residue modifications
         pattern = re.compile(r"([A-Z])(?:\+([-]?[0-9]*\.?[0-9]+))?")
 
         idx = 0
@@ -301,7 +317,9 @@ def main():
 
     speclib.save_hdf(output_folder / filename)
 
-    print(f"Converted {mgf_file_path} to {output_folder / filename}")
+    print(f"\nConversion completed:")
+    print(f"Input: {mgf_file_path}")
+    print(f"Output: {output_folder / filename}")
     print(f"Number of precursors: {len(precursor_df)}")
     print(f"Number of fragments: {len(fragment_df)}")
 
