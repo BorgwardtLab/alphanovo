@@ -106,7 +106,7 @@ class PeptideRecovery(PeptideMetric):
         match = ((preds == target) & padding_mask).float()
 
         # Only count as match if all non-padding positions match
-        self.matches += (match[padding_mask].all(dim=self.dim)).sum()
+        self.matches += match[padding_mask].all().sum()
 
         # Total is number of sequences with at least one non-padding position
         self.total += (padding_mask.any(dim=self.dim)).sum()
