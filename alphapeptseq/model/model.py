@@ -164,7 +164,6 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         self.val_metrics = get_metrics(
             "val", self.decoder.alphabet
         )
-        self.val_metrics = get_metrics(self.decoder.vocab_size, self.padding_idx, "val")
 
     def forward(
         self, spectra: torch.Tensor, precursors: torch.Tensor, as_tokens: bool = False
