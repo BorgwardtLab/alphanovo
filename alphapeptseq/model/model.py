@@ -628,8 +628,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         precursors: torch.Tensor,
         sequences: List[str],
     ) -> Tuple[torch.Tensor, torch.Tensor]:
-        """
-        The forward learning step.
+        """Forward learning step.
 
         Parameters
         ----------
@@ -644,6 +643,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             precursor m/z (axis 2) of each MS/MS spectrum.
         sequences : List[str] of length n_spectra
             The partial peptide sequences to predict.
+        TODO: investigate why the last character of each prediction is missing
 
         Returns
         -------
@@ -727,7 +727,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             sync_dist=True,
             prog_bar=True,
         )
-        return valid_loss
+        return pred
 
     def predict_step(
         self, batch: Tuple[torch.Tensor, torch.Tensor, torch.Tensor], *args
@@ -747,9 +747,6 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             Model predictions for the given batch of spectra containing spectrum
             ids, precursor information, peptide sequences as well as peptide
             and amino acid-level confidence scores.
-
-        TODO:
-        - test this method
         """
         predictions = []
         for (
