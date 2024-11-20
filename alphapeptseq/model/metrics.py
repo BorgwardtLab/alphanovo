@@ -1,3 +1,6 @@
+# -*- coding: utf-8 -*-
+"""metrics.py: Metrics for evaluating peptide sequence predictions."""
+
 import string
 from abc import ABC
 from collections import Counter
@@ -72,15 +75,15 @@ class PeptideMetric(torchmetrics.Metric, ABC):
         return pred_strings, target_strings
 
 
-class PeptideRecovery(torchmetrics.Metric):
+class PeptideRecovery(PeptideMetric):
     """Metric for calculating the recovery of peptide sequences.
 
     This class compares predicted and target sequences to determine
     the proportion of exact matches across a specified dimension.
     """
 
-    def __init__(self, dim: int = 1):
-        super().__init__()
+    def __init__(self, dim: int = 1, alphabet: Alphabet = None):
+        super().__init__(alphabet=alphabet)
         self.dim = dim
         self.add_state(
             "matches", default=torch.tensor(0.0), dist_reduce_fx="sum"
@@ -96,12 +99,17 @@ class PeptideRecovery(torchmetrics.Metric):
             preds (torch.Tensor): The predicted sequences.
             target (torch.Tensor): The target sequences.
         """
-        # Compare the predictions and targets
-        match = (preds == target).float()
-        # Only if all the rows match, we count the match
-        self.matches += match.all(dim=self.dim).sum()
-        # Sum up the total number of elements, which is the number of peptides (batch size)
-        self.total += match.shape[0]
+        # Create mask for non-padding entries
+        padding_mask = (target != self.alphabet.padding_idx)
+
+        # Compare predictions and targets only for non-padding positions
+        match = ((preds == target) & padding_mask).float()
+
+        # Only count as match if all non-padding positions match
+        self.matches += (match[padding_mask].all(dim=self.dim)).sum()
+
+        # Total is number of sequences with at least one non-padding position
+        self.total += (padding_mask.any(dim=self.dim)).sum()
 
     def compute(self):
         """
