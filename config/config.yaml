@@ -27,8 +27,6 @@ devices:
 # Casanovo model from scratch.
 ###
 
-# Random seed to ensure reproducible results.
-# See https://arxiv.org/abs/2109.08203 for more details.
 model:
   dim_model: 512
   n_head: 8
@@ -44,6 +42,9 @@ model:
   norm_first: true
 
 training:
+  validate_before_training: true
+  # Random seed to ensure reproducible results.
+  # See https://arxiv.org/abs/2109.08203 for more details.
   seed:
     random_seed: 3407
     workers: true
@@ -81,6 +82,7 @@ logs:
     name: csv_logs
     save_dir: ${logs.path}/csv
   system_resource_logger: false
+  sample_log_frequency: 1000
 
 data:
   training_data_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/massive_hdf
@@ -91,7 +93,7 @@ data:
 loaders:
   train:
     shuffle: true
-    batch_size: 1024
+    batch_size: 128
   val:
     shuffle: false
     batch_size: 2048
@@ -105,6 +107,7 @@ debug:
   enable: false
   limit_train_batches: 10
   limit_val_batches: 10
+  grad_check_frequency: 1000
 
 # Save the top k model checkpoints during training. -1 saves all, and leaving
 # this field empty saves none.

@@ -22,7 +22,12 @@ from omegaconf import DictConfig
 
 from alphapeptseq.model.datamodule import DeNovoDataModule
 from alphapeptseq.model.model import Spec2Pep
-from alphapeptseq.utils.callbacks import SetEpoch, SystemResourceLogger
+from alphapeptseq.utils.callbacks import (
+    GradCheck,
+    LogDecodedPeptides,
+    SetEpoch,
+    SystemResourceLogger,
+)
 
 
 class ModelRunner:
@@ -91,6 +96,12 @@ class ModelRunner:
         self.callbacks = [
             LearningRateMonitor(logging_interval="epoch"),
             SetEpoch(),
+            LogDecodedPeptides(
+                sample_log_frequency=self.config.logs.wandb.sample_log_frequency
+            ),
+            GradCheck(
+                grad_check_frequency=self.config.debug.grad_check_frequency
+            ),
         ]
         if self.config.logs.system_resource_logger:
             self.callbacks.append(SystemResourceLogger())
@@ -160,7 +171,8 @@ class ModelRunner:
         logger.info(
             "Running validation loop first to check random weight init performance."
         )
-        self.trainer.validate(self.model, val_loader)
+        if self.config.training.validate_before_training:
+            self.trainer.validate(self.model, val_loader)
         logger.info("Starting training loop.")
         self.trainer.fit(
             self.model,
@@ -309,7 +321,9 @@ class ModelRunner:
             self.model_filename, **loaded_model_params
         )
 
-        architecture_params = set(model_params.keys()) - set(loaded_model_params.keys())
+        architecture_params = set(model_params.keys()) - set(
+            loaded_model_params.keys()
+        )
         for param in architecture_params:
             if model_params[param] != self.model.hparams[param]:
                 logger.warning(
@@ -344,6 +358,7 @@ class ModelRunner:
             train_paths=train_paths,
             valid_paths=valid_paths,
             test_paths=test_paths,
+            limit_loaded_files=self.config.data.limit_loaded_files,
             min_mz=self.config.min_mz,
             max_mz=self.config.max_mz,
             min_intensity=self.config.min_intensity,
