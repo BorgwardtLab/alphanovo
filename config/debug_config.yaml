@@ -1,7 +1,5 @@
-###
-# The following parameters can be modified when running inference or when
-# fine-tuning an existing Casanovo model.
-###
+defaults:
+  - data: mpib_massivekb_subset
 
 # Max absolute difference allowed with respect to observed precursor m/z.
 # Predictions outside the tolerance range are assigned a negative peptide score.

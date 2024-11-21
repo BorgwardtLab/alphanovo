@@ -1,5 +1,5 @@
 defaults:
-  - data: massivekb_subset
+  - data: mpib_massivekb_subset
 
 # Max absolute difference allowed with respect to observed precursor m/z.
 # Predictions outside the tolerance range are assigned a negative peptide score.
