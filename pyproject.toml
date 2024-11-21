@@ -1,10 +1,14 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "alphapeptseq"
 description = "AlphaPeptSeq: A deep learning model for de novo peptide sequencing"
 dynamic = ["version"]
 dependencies = [
     "argparse",
-    "pandas",
+    "pandas", 
     "tqdm",
     "pyyaml",
     "colorama",
@@ -32,6 +36,9 @@ dev = [
     "ipython",
     "pytest"
 ]
+
+[tool.setuptools]
+packages = ["alphapeptseq"]
 
 [tool.ruff]
 line-length = 80
