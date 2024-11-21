@@ -1,0 +1,4 @@
+training_data_path: /u/phih/todo
+validation_data_path: /u/phih/todo
+limit_loaded_files: null
+dataset_type: spectra
