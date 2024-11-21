@@ -1,4 +1,5 @@
-training_data_path: /u/phih/todo
-validation_data_path: /u/phih/todo
+raven_prefix: /u/phih/Documents/data/alphapeptseq/
+training_data_path: ${data.raven_prefix}/metaptcm/v0.2/training
+validation_data_path: ${data.raven_prefix}/metaptcm/v0.2/filtered_validation
 limit_loaded_files: null
 dataset_type: spectra
