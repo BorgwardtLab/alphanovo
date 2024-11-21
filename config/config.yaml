@@ -40,6 +40,8 @@ model:
   max_charge: 10
   activation: relu
   norm_first: false
+  reverse: true # This reverses the order of the sequence to make tryptic peptide
+  # decoding easier.
 
 training:
   validate_before_training: true

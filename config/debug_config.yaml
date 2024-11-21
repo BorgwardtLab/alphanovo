@@ -5,7 +5,7 @@
 
 # Max absolute difference allowed with respect to observed precursor m/z.
 # Predictions outside the tolerance range are assigned a negative peptide score.
-precursor_mass_tol: 50  # ppm
+precursor_mass_tol: 50 # ppm
 # Isotopes to consider when comparing predicted and observed precursor m/z's.
 isotope_error_range: [0, 1]
 # The minimum length of predicted peptides.
@@ -40,6 +40,8 @@ model:
   max_charge: 10
   activation: relu
   norm_first: false
+  reverse: true # This reverses the order of the sequence to make tryptic peptide
+  # decoding easier.
 
 training:
   validate_before_training: false
@@ -118,7 +120,7 @@ save_top_k: 5
 # Path to saved checkpoints.
 model_save_folder_path: ${logs.path}/checkpoints/
 # Model validation and checkpointing frequency in training steps.
-val_check_interval:  0.3 # 50_000
+val_check_interval: 0.3 # 50_000
 # Model validation frequency in training epochs. Set to None f you want to validate based on the total training batches.
 check_val_every_n_epoch: 1
 
@@ -132,7 +134,7 @@ max_mz: 2500.0
 # Min peak intensity allowed, less intense peaks are discarded.
 min_intensity: 0.01
 # Max absolute m/z difference allowed when removing the precursor peak.
-remove_precursor_tol: 2.0  # Da
+remove_precursor_tol: 2.0 # Da
 # Max precursor charge allowed, spectra with larger charge are skipped.
 max_charge: 10
 

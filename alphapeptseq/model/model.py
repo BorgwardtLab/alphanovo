@@ -98,6 +98,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         train_label_smoothing: float = 0.01,
         warmup_iters: int = 100_000,
         cosine_schedule_period_iters: int = 600_000,
+        reverse: bool = False,
         **kwargs: Dict,
     ):
         super().__init__()
@@ -123,7 +124,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             norm_first=norm_first,
             dropout=dropout,
             max_charge=max_charge,
-            reverse=False,
+            reverse=reverse,
         )
         self.softmax = torch.nn.Softmax(2)
         self.train_loss = torch.nn.CrossEntropyLoss(

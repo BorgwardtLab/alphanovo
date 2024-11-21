@@ -288,6 +288,7 @@ class ModelRunner:
             cosine_schedule_period_iters=self.config.training.cosine_schedule_period_iters,
             lr=self.config.training.learning_rate,
             weight_decay=self.config.training.weight_decay,
+            reverse=self.config.model.reverse,
         )
 
         # Reconfigurable non-architecture related parameters for a loaded model.
@@ -303,6 +304,7 @@ class ModelRunner:
             cosine_schedule_period_iters=self.config.training.cosine_schedule_period_iters,
             lr=self.config.training.learning_rate,
             weight_decay=self.config.training.weight_decay,
+            reverse=self.config.model.reverse,
         )
 
         if self.model_filename is None:
