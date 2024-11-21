@@ -4,7 +4,7 @@ from pathlib import Path
 
 import hydra
 from loguru import logger
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
 from alphapeptseq.model.model_runner import ModelRunner
@@ -14,6 +14,15 @@ from alphapeptseq.model.model_runner import ModelRunner
     version_base="1.3", config_path=str(here() / "config"), config_name="config"
 )
 def main(config: DictConfig) -> None:
+    """Main training function for the model.
+
+    This function sets up logging, initializes the model runner with the provided config,
+    and trains the model using the specified training and validation data paths.
+    The logging level is set based on whether debug mode is enabled.
+
+    Args:
+        config (DictConfig): Configuration object containing model, training, and logging parameters.
+    """
     logger.remove()
 
     Path(config.logs.path).mkdir(parents=True, exist_ok=True)
@@ -36,7 +45,7 @@ def main(config: DictConfig) -> None:
         level=level,
     )
 
-
+    logger.info(f"Running with the following config:\n {OmegaConf.to_yaml(config)}")
     tic = time.time()
     model_runner = ModelRunner(config)
     model_runner.train(
