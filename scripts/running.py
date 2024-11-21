@@ -27,22 +27,17 @@ def main(config: DictConfig) -> None:
 
     Path(config.logs.path).mkdir(parents=True, exist_ok=True)
 
-    if config.debug:
-        level = "TRACE"
-    else:
-        level = "INFO"
-
     logger.add(
         sys.stdout,
         format="<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <level>{message}</level>",
-        level=level,
+        level=config.logs.level,
     )
 
     logger.add(
         Path(config.logs.path) / "logs.log",
         rotation="10 MB",
         compression="zip",
-        level=level,
+        level=config.logs.level,
     )
 
     logger.info(f"Running with the following config:\n {OmegaConf.to_yaml(config)}")
