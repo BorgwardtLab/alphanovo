@@ -1,8 +1,11 @@
+done
 # Set your raven username
 USERS=""
-FOLDER="/u/phih/Documents/data/alphapeptseq/"
 
 # Give read, write, execute permissions to each user
 for user in $USERS; do
-    setfacl -R -m user:$user:rwx $FOLDER
+    setfacl -m u:username:x /u/phih
+    setfacl -m u:username:x /u/phih/data
+    setfacl -R -m user:$user:rwx /u/phih/Documents/data/alphapeptseq/
 done
+
