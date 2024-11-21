@@ -8,3 +8,4 @@ To run the script:
 ```bash
 bash scripts/rsync_script.sh
 ```
+s
