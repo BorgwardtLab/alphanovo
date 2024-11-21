@@ -8,7 +8,7 @@ description = "AlphaPeptSeq: A deep learning model for de novo peptide sequencin
 dynamic = ["version"]
 dependencies = [
     "argparse",
-    "pandas", 
+    "pandas",
     "tqdm",
     "pyyaml",
     "colorama",
@@ -34,7 +34,8 @@ dev = [
     "ruff",
     "pre-commit",
     "ipython",
-    "pytest"
+    "pytest",
+    "hydra-submitit-launcher"
 ]
 
 [tool.setuptools]
