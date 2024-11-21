@@ -1,8 +1,8 @@
 ### Custom Directories ###
 logs/
-data/
 data.bkp/
 data
+!config/data/
 test
 cache
 multirun/
