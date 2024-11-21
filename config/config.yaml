@@ -38,8 +38,8 @@ model:
   dim_intensity:
   max_length: 100
   max_charge: 10
-  activation: gelu
-  norm_first: true
+  activation: relu
+  norm_first: false
 
 training:
   validate_before_training: true
