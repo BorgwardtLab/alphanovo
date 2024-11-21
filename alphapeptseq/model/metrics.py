@@ -99,17 +99,28 @@ class PeptideRecovery(PeptideMetric):
             preds (torch.Tensor): The predicted sequences.
             target (torch.Tensor): The target sequences.
         """
-        # Create mask for non-padding entries
+        preds = preds.cpu()
+        target = target.cpu()
+        # Create mask for non-padding entries and entries before first EOS
         padding_mask = (target != self.alphabet.padding_idx)
 
-        # Compare predictions and targets only for non-padding positions
-        match = ((preds == target) & padding_mask).float()
+        # Find first EOS token in predictions (if any)
+        eos_mask = (preds == self.alphabet.eos_idx)
+        # Cumsum does not work on CUDA with the deterministic flag, so we moved
+        # it to the CPU
+        first_eos = eos_mask.float().cumsum(dim=self.dim) <= 1
 
-        # Only count as match if all non-padding positions match
-        self.matches += match[padding_mask].all().sum()
+        # Combine masks to only compare valid positions
+        valid_mask = padding_mask & first_eos
 
-        # Total is number of sequences with at least one non-padding position
-        self.total += (padding_mask.any(dim=self.dim)).sum()
+        # Compare predictions and targets only for valid positions
+        match = ((preds == target) & valid_mask).float()
+
+        # Only count as match if all valid positions match
+        self.matches += match[valid_mask].all().sum()
+
+        # Total is number of sequences with at least one valid position
+        self.total += (valid_mask.any(dim=self.dim)).sum()
 
     def compute(self):
         """
