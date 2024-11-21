@@ -1,0 +1,4 @@
+training_data_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/massive_hdf
+validation_data_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/ninespecies/validation/
+limit_loaded_files: null
+dataset_type: spectra

@@ -98,6 +98,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         train_label_smoothing: float = 0.01,
         warmup_iters: int = 100_000,
         cosine_schedule_period_iters: int = 600_000,
+        reverse: bool = False,
         **kwargs: Dict,
     ):
         super().__init__()
@@ -123,7 +124,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             norm_first=norm_first,
             dropout=dropout,
             max_charge=max_charge,
-            reverse=False,
+            reverse=reverse,
         )
         self.softmax = torch.nn.Softmax(2)
         self.train_loss = torch.nn.CrossEntropyLoss(
@@ -164,7 +165,6 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         self.val_metrics = get_metrics(
             "val", self.decoder.alphabet
         )
-        self.val_metrics = get_metrics(self.decoder.vocab_size, self.padding_idx, "val")
 
     def forward(
         self, spectra: torch.Tensor, precursors: torch.Tensor, as_tokens: bool = False
@@ -629,8 +629,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         precursors: torch.Tensor,
         sequences: List[str],
     ) -> Tuple[torch.Tensor, torch.Tensor]:
-        """
-        The forward learning step.
+        """Forward learning step.
 
         Parameters
         ----------
@@ -645,6 +644,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             precursor m/z (axis 2) of each MS/MS spectrum.
         sequences : List[str] of length n_spectra
             The partial peptide sequences to predict.
+        TODO: investigate why the last character of each prediction is missing
 
         Returns
         -------
@@ -728,7 +728,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             sync_dist=True,
             prog_bar=True,
         )
-        return valid_loss
+        return pred
 
     def predict_step(
         self, batch: Tuple[torch.Tensor, torch.Tensor, torch.Tensor], *args
@@ -748,9 +748,6 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             Model predictions for the given batch of spectra containing spectrum
             ids, precursor information, peptide sequences as well as peptide
             and amino acid-level confidence scores.
-
-        TODO:
-        - test this method
         """
         predictions = []
         for (

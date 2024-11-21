@@ -46,9 +46,12 @@ class OOMSpectraDataset(Dataset, ABC):
         min_intensity: float = 0.01,
         remove_precursor_tol: float = 2.0,
         random_state: int | None = None,
+        limit_loaded_files: int | None = None,
     ):
         self._root_dir = root_dir
         files_path = [f for f in Path(root_dir).rglob("*.hdf")]
+        if limit_loaded_files is not None:
+            files_path = files_path[:limit_loaded_files]
         self._file_handlers = [h5py.File(f, "r") for f in files_path]
         self._create_index(self._file_handlers)
 
@@ -227,6 +230,7 @@ class UniformSpectraDataset(OOMSpectraDataset):
     def __init__(
         self,
         root_dir: str,
+        limit_loaded_files: int | None = None,
         columns: list[str] | None = None,
         transform: Callable | None = None,
         n_peaks: int = 150,
@@ -238,6 +242,7 @@ class UniformSpectraDataset(OOMSpectraDataset):
     ):
         super().__init__(
             root_dir,
+            limit_loaded_files,
             columns,
             transform,
             n_peaks,
@@ -327,11 +332,14 @@ class LibLoader:
     def __init__(
         self,
         root_dir: str,
+        limit_loaded_files: int | None = None,
         precursor_columns: list[str] | None = None,
         fragment_columns: list[str] | None = None,
     ):
         self._root_dir = root_dir
         self._files = [f for f in Path(root_dir).rglob("*.hdf")]
+        if limit_loaded_files is not None:
+            self._files = self._files[:limit_loaded_files]
         self._precursor_columns = precursor_columns or [
             "charge",
             # "precursor_mz_observed",
@@ -570,6 +578,7 @@ class SpectraDataset(Dataset):
     def __init__(
         self,
         root_dir: str,
+        limit_loaded_files: int | None = None,
         columns: list[str] | None = None,
         transform: Callable | None = None,
         n_peaks: int = 150,
@@ -592,7 +601,7 @@ class SpectraDataset(Dataset):
             "sequence",
             "nAA",
         ]
-        lib_loader = LibLoader(root_dir, precursor_columns=self.columns)
+        lib_loader = LibLoader(root_dir, limit_loaded_files=limit_loaded_files, precursor_columns=self.columns)
         self.speclib_flat = lib_loader.get_library()
         self._validate_columns()
         self.n_peaks = n_peaks
@@ -794,6 +803,7 @@ class SpectraIterableDataset(IterableDataset):
     def __init__(
         self,
         root_dir: str,
+        limit_loaded_files: int | None = None,
         precursor_columns: list[str] | None = None,
         fragment_columns: list[str] | None = None,
         n_peaks: int = 150,
@@ -807,6 +817,8 @@ class SpectraIterableDataset(IterableDataset):
         super().__init__()
         self._root_dir = root_dir
         self._files = sorted([f for f in Path(root_dir).rglob("*.hdf")])
+        if limit_loaded_files is not None:
+            self._files = self._files[:limit_loaded_files]
         self.precursor_columns = precursor_columns or [
             "charge",
             "precursor_mz",

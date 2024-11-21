@@ -5,7 +5,7 @@
 
 # Max absolute difference allowed with respect to observed precursor m/z.
 # Predictions outside the tolerance range are assigned a negative peptide score.
-precursor_mass_tol: 50  # ppm
+precursor_mass_tol: 50 # ppm
 # Isotopes to consider when comparing predicted and observed precursor m/z's.
 isotope_error_range: [0, 1]
 # The minimum length of predicted peptides.
@@ -27,20 +27,42 @@ devices:
 # Casanovo model from scratch.
 ###
 
-# Random seed to ensure reproducible results.
-# See https://arxiv.org/abs/2109.08203 for more details.
-seed:
-  random_seed: 3407
-  workers: true
+model:
+  dim_model: 512
+  n_head: 8
+  dim_feedforward: 1024
+  n_layers: 9
+  dropout: 0.0
+  # Number of dimensions to use for encoding peak intensity.
+  # Projected up to `dim_model` by default and summed with the peak m/z encoding.
+  dim_intensity:
+  max_length: 100
+  max_charge: 10
+  activation: relu
+  norm_first: false
+  reverse: true # This reverses the order of the sequence to make tryptic peptide
+  # decoding easier.
 
-trainer:
+training:
+  validate_before_training: false
+  # Random seed to ensure reproducible results.
+  # See https://arxiv.org/abs/2109.08203 for more details.
+  seed:
+    random_seed: 3407
+    workers: true
   deterministic: true
-
+  max_epochs: 2
+  num_sanity_val_steps: 0
+  warmup_iters: 100_000
+  cosine_schedule_period_iters: 600_000
+  learning_rate: 5e-4
+  weight_decay: 1e-5
+  train_label_smoothing: 0.01
 
 # OUTPUT OPTIONS
 logs:
-  prefix: ./logs/tests/
-  path: ${logs.prefix}/casanovo_metaptcm_subset/${now:%Y-%m-%d_%H-%M-%S}
+  prefix: ./logs/tests
+  path: ${logs.prefix}/casanovo_metaptcm/${now:%Y-%m-%d_%H-%M-%S}
   log_every_n_steps: 40
   wandb:
     save_dir: ${logs.path}/wandb
@@ -54,22 +76,24 @@ logs:
     notes: Initial training run
     name: casanovo
     log_model: false
+    sample_log_frequency: 1
+
   tb:
     enable: false
     save_dir: ${logs.path}/tensorboard
     name: tb_logs
   csv:
-    enable: true
+    enable: false
     name: csv_logs
     save_dir: ${logs.path}/csv
-  system_resource_logger: true
+  system_resource_logger: false
+  sample_log_frequency: 10
 
 data:
-  training_data_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/subset/training
-  validation_data_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/subset/validation
-  # training_data_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/metaptcm_mem_mapped/subset/training
-  # validation_data_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/metaptcm_mem_mapped/subset/validation
-  dataset_type: uniform
+  training_data_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/massive_hdf
+  validation_data_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/ninespecies/validation/
+  limit_loaded_files: 1
+  dataset_type: spectra
 
 loaders:
   train:
@@ -82,12 +106,13 @@ loaders:
 compute:
   devices: null
   accelerator: auto
-  n_workers: 1
+  n_workers: 2
 
 debug:
   enable: true
   limit_train_batches: 3
   limit_val_batches: 3
+  grad_check_frequency: 10
 
 # Save the top k model checkpoints during training. -1 saves all, and leaving
 # this field empty saves none.
@@ -95,7 +120,7 @@ save_top_k: 5
 # Path to saved checkpoints.
 model_save_folder_path: ${logs.path}/checkpoints/
 # Model validation and checkpointing frequency in training steps.
-val_check_interval:  1.0 # 50_000
+val_check_interval: 0.3 # 50_000
 # Model validation frequency in training epochs. Set to None f you want to validate based on the total training batches.
 check_val_every_n_epoch: 1
 
@@ -109,41 +134,9 @@ max_mz: 2500.0
 # Min peak intensity allowed, less intense peaks are discarded.
 min_intensity: 0.01
 # Max absolute m/z difference allowed when removing the precursor peak.
-remove_precursor_tol: 2.0  # Da
+remove_precursor_tol: 2.0 # Da
 # Max precursor charge allowed, spectra with larger charge are skipped.
 max_charge: 10
-
-# MODEL ARCHITECTURE OPTIONS
-# Dimensionality of latent representations, i.e. peak embeddings.
-dim_model: 512
-# Number of attention heads.
-n_head: 8
-# Dimensionality of fully connected layers.
-dim_feedforward: 1024
-# Number of transformer layers in spectrum encoder and peptide decoder.
-n_layers: 9
-# Dropout rate for model weights.
-dropout: 0.0
-# Number of dimensions to use for encoding peak intensity.
-# Projected up to `dim_model` by default and summed with the peak m/z encoding.
-dim_intensity:
-# Max decoded peptide length.
-max_length: 100
-# The number of iterations for the linear warm-up of the learning rate.
-warmup_iters: 500_000
-# The number of iterations for the cosine half period of the learning rate.
-cosine_schedule_period_iters: 1_000_000
-# Learning rate for weight updates during training.
-learning_rate: 5e-4
-# Regularization term for weight updates.
-weight_decay: 1e-5
-# Amount of label smoothing when computing the training loss.
-train_label_smoothing: 0.01
-
-# Max number of training epochs.
-max_epochs: 2
-# Number of validation steps to run before training begins.
-num_sanity_val_steps: 0
 
 hydra:
   run:

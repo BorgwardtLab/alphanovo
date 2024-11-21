@@ -1,7 +1,5 @@
-###
-# The following parameters can be modified when running inference or when
-# fine-tuning an existing Casanovo model.
-###
+defaults:
+  - data: massivekb_subset
 
 # Max absolute difference allowed with respect to observed precursor m/z.
 # Predictions outside the tolerance range are assigned a negative peptide score.
@@ -27,8 +25,6 @@ devices:
 # Casanovo model from scratch.
 ###
 
-# Random seed to ensure reproducible results.
-# See https://arxiv.org/abs/2109.08203 for more details.
 model:
   dim_model: 512
   n_head: 8
@@ -37,23 +33,28 @@ model:
   dropout: 0.0
   # Number of dimensions to use for encoding peak intensity.
   # Projected up to `dim_model` by default and summed with the peak m/z encoding.
-  dim_intensity: 
+  dim_intensity:
   max_length: 100
   max_charge: 10
-  activation: gelu
-  norm_first: true
+  activation: relu
+  norm_first: false
+  reverse: true # This reverses the order of the sequence to make tryptic peptide
+  # decoding easier.
 
 training:
+  validate_before_training: true
+  # Random seed to ensure reproducible results.
+  # See https://arxiv.org/abs/2109.08203 for more details.
   seed:
     random_seed: 3407
     workers: true
   deterministic: true
   max_epochs: 20
   num_sanity_val_steps: 0
-  warmup_iters: 1_000_000
+  warmup_iters: 100_000
   cosine_schedule_period_iters: 600_000
-  learning_rate: 5e-5
-  weight_decay: 1e-2
+  learning_rate: 5e-4
+  weight_decay: 1e-5
   train_label_smoothing: 0.01
 
 # OUTPUT OPTIONS
@@ -67,11 +68,13 @@ logs:
     project: alphapeptseq
     entity: BorgwardtLab
     tags:
-      - casanovo
+      - alphapeptseq
       - dev
+      - massivekb_subset
     notes: Initial training run
     name: casanovo
     log_model: false
+    sample_log_frequency: 1000
   tb:
     enable: true
     save_dir: ${logs.path}/tensorboard
@@ -82,15 +85,10 @@ logs:
     save_dir: ${logs.path}/csv
   system_resource_logger: false
 
-data:
-  training_data_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/metaptcm/v0.2/training
-  validation_data_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/metaptcm/v0.2/filtered_validation/
-  dataset_type: spectra
-
 loaders:
   train:
     shuffle: true
-    batch_size: 1024
+    batch_size: 128
   val:
     shuffle: false
     batch_size: 2048
@@ -104,6 +102,7 @@ debug:
   enable: false
   limit_train_batches: 10
   limit_val_batches: 10
+  grad_check_frequency: 1000
 
 # Save the top k model checkpoints during training. -1 saves all, and leaving
 # this field empty saves none.

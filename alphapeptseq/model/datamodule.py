@@ -56,6 +56,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         train_paths: Optional[str] = None,
         valid_paths: Optional[str] = None,
         test_paths: Optional[str] = None,
+        limit_loaded_files: Optional[int] = None,
         train_batch_size: int = 128,
         eval_batch_size: int = 1028,
         n_peaks: Optional[int] = 150,
@@ -73,6 +74,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.train_paths = train_paths
         self.valid_paths = valid_paths
         self.test_paths = test_paths
+        self.limit_loaded_files = limit_loaded_files
         self.train_batch_size = train_batch_size
         self.eval_batch_size = eval_batch_size
         self.n_peaks = n_peaks
@@ -102,22 +104,23 @@ class DeNovoDataModule(pl.LightningDataModule):
             True if peptide sequence annotations are available for the test
             data.
         """
+        if self.dataset_type == "uniform":
+            dataset = UniformSpectraDataset
+        elif self.dataset_type == "spectra":
+            dataset = SpectraDataset
+        elif self.dataset_type == "spectra_iterable":
+            dataset = SpectraIterableDataset
+        else:
+            raise ValueError(f"Unknown dataset type: {self.dataset_type}, "
+                                "must be one of ['uniform', 'spectra', "
+                                "'spectra_iterable']")
+
         if stage in (None, "fit", "validate"):
             logger.trace("Creating training and validation datasets")
 
-            if self.dataset_type == "uniform":
-                dataset = UniformSpectraDataset
-            elif self.dataset_type == "spectra":
-                dataset = SpectraDataset
-            elif self.dataset_type == "spectra_iterable":
-                dataset = SpectraIterableDataset
-            else:
-                raise ValueError(f"Unknown dataset type: {self.dataset_type}, "
-                                 "must be one of ['uniform', 'spectra', "
-                                 "'spectra_iterable']")
-
             make_dataset = functools.partial(
                 dataset,
+                limit_loaded_files=self.limit_loaded_files,
                 n_peaks=self.n_peaks,
                 min_mz=self.min_mz,
                 max_mz=self.max_mz,
@@ -130,12 +133,15 @@ class DeNovoDataModule(pl.LightningDataModule):
                     self.train_paths,
                     random_state=self.rng,
                 )
+                logger.info(f"Training dataset size: {len(self.train_dataset)}")
             if self.valid_paths is not None:
                 logger.info(f"Setting up validation data from {self.valid_paths}")
                 self.valid_dataset = make_dataset(self.valid_paths)
+                logger.info(f"Validation dataset size: {len(self.valid_dataset)}")
         if stage in (None, "test"):
             make_dataset = functools.partial(
-                SpectraIterableDataset,
+                dataset,
+                limit_loaded_files=self.limit_loaded_files,
                 n_peaks=self.n_peaks,
                 min_mz=self.min_mz,
                 max_mz=self.max_mz,

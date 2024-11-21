@@ -6,15 +6,31 @@ This is a collection of custom callbacks for lightning.
 from typing import Any
 
 import lightning.pytorch as pl
+import pandas as pd
 import psutil
 import torch
 from lightning import LightningModule, Trainer
+from lightning.pytorch.utilities import grad_norm
 from lightning.pytorch.utilities.types import STEP_OUTPUT
+from typing import Optional
+from lightning.pytorch.loggers import WandbLogger
+import wandb
+from loguru import logger
 
 from alphapeptseq.utils.ressources import compute_gpu_usage
 
 
+def get_wandb_logger(trainer: Trainer) -> Optional[WandbLogger]:
+    """Get the wandb logger from the trainer."""
+    for pl_logger in trainer.loggers:
+        if "wandb" in str(pl_logger):
+            return pl_logger
+    return None
+
+
 class SetEpoch(pl.Callback):
+    """A callback to set the epoch number for the dataset."""
+
     def on_train_epoch_start(self, trainer, pl_module) -> None:
         epoch = trainer.current_epoch
         dataset = trainer.train_dataloader.dataset
@@ -23,9 +39,11 @@ class SetEpoch(pl.Callback):
 
 
 class PrintGPUUsage(pl.Callback):
-    """This callback is mostly used for debugging and understanding the VRAM usage of the model."""
+    """Callback is mostly used for debugging and understanding the VRAM usage of the model."""
 
-    def on_train_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
+    def on_train_start(
+        self, trainer: Trainer, pl_module: LightningModule
+    ) -> None:
         compute_gpu_usage("Train -- on_train_start")
         return None
 
@@ -36,7 +54,11 @@ class PrintGPUUsage(pl.Callback):
         return None
 
     def on_train_batch_start(
-        self, trainer: Trainer, pl_module: LightningModule, batch: Any, batch_idx: int
+        self,
+        trainer: Trainer,
+        pl_module: LightningModule,
+        batch: Any,
+        batch_idx: int,
     ) -> None:
         compute_gpu_usage("Train - on_train_batch_start")
         return None
@@ -52,15 +74,21 @@ class PrintGPUUsage(pl.Callback):
         compute_gpu_usage("Train - on_train_batch_end")
         return None
 
-    def on_train_epoch_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
+    def on_train_epoch_end(
+        self, trainer: Trainer, pl_module: LightningModule
+    ) -> None:
         compute_gpu_usage("Train - on_train_epoch_end")
         return None
 
-    def on_train_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
+    def on_train_end(
+        self, trainer: Trainer, pl_module: LightningModule
+    ) -> None:
         compute_gpu_usage("Train - on_train_end")
         return None
 
-    def on_validation_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
+    def on_validation_start(
+        self, trainer: Trainer, pl_module: LightningModule
+    ) -> None:
         compute_gpu_usage("Validation - on_validation_start")
         return None
 
@@ -71,7 +99,11 @@ class PrintGPUUsage(pl.Callback):
         return None
 
     def on_validation_batch_start(
-        self, trainer: Trainer, pl_module: LightningModule, batch: Any, batch_idx: int
+        self,
+        trainer: Trainer,
+        pl_module: LightningModule,
+        batch: Any,
+        batch_idx: int,
     ) -> None:
         compute_gpu_usage("Validation - on_validation_batch_start")
         return None
@@ -93,12 +125,16 @@ class PrintGPUUsage(pl.Callback):
         compute_gpu_usage("Validation - on_validation_epoch_end")
         return None
 
-    def on_validation_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
+    def on_validation_end(
+        self, trainer: Trainer, pl_module: LightningModule
+    ) -> None:
         compute_gpu_usage("Validation - on_validation_end")
         return None
 
 
 class SystemResourceLogger(pl.Callback):
+    """Callback to log system resource usage."""
+
     def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
         cpu_usage = psutil.cpu_percent()
         ram_usage = psutil.virtual_memory().percent
@@ -143,12 +179,18 @@ class SystemResourceLogger(pl.Callback):
 
 
 class EmptyCache(pl.Callback):
+    """Callback to empty the cache after each batch."""
+
     def __init__(self, verbose: bool = False) -> None:
         super().__init__()
         self.verbose = verbose
 
     def on_train_batch_start(
-        self, trainer: Trainer, pl_module: LightningModule, batch: Any, batch_idx: int
+        self,
+        trainer: Trainer,
+        pl_module: LightningModule,
+        batch: Any,
+        batch_idx: int,
     ) -> None:
         if self.verbose:
             step = "on_train_batch_start"
@@ -221,7 +263,9 @@ class EmptyCache(pl.Callback):
             torch.cuda.empty_cache()
         return None
 
-    def on_validation_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
+    def on_validation_end(
+        self, trainer: Trainer, pl_module: LightningModule
+    ) -> None:
         if self.verbose:
             step = "on_validation_end"
             vram_before = compute_gpu_usage()
@@ -235,9 +279,124 @@ class EmptyCache(pl.Callback):
 
 
 class CheckUnusedParameters(pl.Callback):
-    def on_after_backward(self, trainer: Trainer, pl_module: LightningModule) -> None:
+    """Callback to check for unused parameters after backward pass."""
+
+    def on_after_backward(
+        self, trainer: Trainer, pl_module: LightningModule
+    ) -> None:
         print("Checking for unused parameters")
         for name, param in pl_module.named_parameters():
             if param.grad is None:
                 print(f"Parameter {name} has no gradient")
         return None
+
+
+class LogDecodedPeptides(pl.Callback):
+    """Callback to log decoded peptide sequences during training at specified intervals."""
+
+    def __init__(self, sample_log_frequency: int = -1):
+        self.sample_log_frequency = sample_log_frequency
+
+    def on_validation_batch_end(
+        self, trainer, pl_module, outputs, batch, batch_idx
+    ):
+        """Log the decoded peptides for debugging."""
+        if hasattr(trainer, "loggers"):
+            if batch_idx % self.sample_log_frequency == 0:
+                spectra, precursor, truth = batch
+                seq_len = truth.shape[1]
+                batch_size = spectra.shape[0]
+                vocab_size = len(pl_module.decoder.alphabet.tok_to_idx)
+                pred = outputs.reshape(batch_size, seq_len, vocab_size)
+                wandb_logger = get_wandb_logger(trainer)
+                if wandb_logger is not None:
+                    # Get alphabet from decoder
+                    alphabet = pl_module.decoder.alphabet
+
+                    # Convert predictions to text
+                    pred_tokens = torch.argmax(pred, dim=-1)
+                    predictions = []
+                    for seq in pred_tokens:
+                        peptide = "".join(
+                            [
+                                alphabet.idx_to_tok[idx.item()]
+                                for idx in seq
+                                if idx.item() != alphabet.padding_idx
+                            ]
+                        )
+                        predictions.append(peptide)
+
+                    # Convert truth to text
+                    truths = []
+                    for seq in truth:
+                        peptide = "".join(
+                            [
+                                alphabet.idx_to_tok[idx.item()]
+                                for idx in seq
+                                if idx.item() != alphabet.padding_idx
+                            ]
+                        )
+                        truths.append(peptide)
+
+                    # Format data for logging
+                    data = []
+                    for i in range(len(predictions)):
+                        data.append([truths[i], predictions[i]])
+                    df = pd.DataFrame(data, columns=["truth", "prediction"])
+                    wandb_logger.log_text(
+                        key="decoded validation peptides", dataframe=df
+                    )
+                    logger.trace("Logged decoded peptides to wandb")
+                else:
+                    logger.warning(
+                        "No wandb logger found, skipping logging of decoded peptides"
+                    )
+
+        return None
+
+
+class GradCheck(pl.Callback):
+    """A callback to monitor gradient norms during training.
+
+    This callback computes and logs the gradient norms for model parameters at specified
+    intervals during training. It can help detect issues like vanishing or exploding
+    gradients.
+
+    Parameters
+    ----------
+    check_frequency : int, default=1
+        How often to check gradients, in number of optimizer steps. Set to 0 to disable
+        gradient checking.
+    """
+
+    def __init__(self, grad_check_frequency: int = 1):
+        self.grad_check_frequency = grad_check_frequency
+
+    def on_before_optimizer_step(
+        self, trainer: pl.Trainer, pl_module: pl.LightningModule, optimizer
+    ):
+        """Check the gradient norm of the model parameters.
+
+        Parameters
+        ----------
+        trainer : pl.Trainer
+            The PyTorch Lightning trainer instance
+        pl_module : pl.LightningModule
+            The PyTorch Lightning module being trained
+        optimizer : torch.optim.Optimizer
+            The optimizer performing the parameter update
+        """
+        # Compute the 2-norm for each layer
+        # If using mixed precision, the gradients are already unscaled here
+        if (
+            self.grad_check_frequency > 0
+            and (trainer.global_step + 1) % self.grad_check_frequency == 0
+        ):
+            encoder_norms = grad_norm(pl_module.encoder, norm_type=2)
+            decoder_norms = grad_norm(pl_module.decoder, norm_type=2)
+            norms = {
+                "grad_norm/encoder": encoder_norms,
+                "grad_norm/decoder": decoder_norms,
+            }
+            logger.trace(f"Logged gradient norms")
+            trainer.logger.log_metrics(norms, step=trainer.global_step)

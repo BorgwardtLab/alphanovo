@@ -1,3 +1,6 @@
+# -*- coding: utf-8 -*-
+"""metrics.py: Metrics for evaluating peptide sequence predictions."""
+
 import string
 from abc import ABC
 from collections import Counter
@@ -72,15 +75,15 @@ class PeptideMetric(torchmetrics.Metric, ABC):
         return pred_strings, target_strings
 
 
-class PeptideRecovery(torchmetrics.Metric):
+class PeptideRecovery(PeptideMetric):
     """Metric for calculating the recovery of peptide sequences.
 
     This class compares predicted and target sequences to determine
     the proportion of exact matches across a specified dimension.
     """
 
-    def __init__(self, dim: int = 1):
-        super().__init__()
+    def __init__(self, dim: int = 1, alphabet: Alphabet = None):
+        super().__init__(alphabet=alphabet)
         self.dim = dim
         self.add_state(
             "matches", default=torch.tensor(0.0), dist_reduce_fx="sum"
@@ -96,12 +99,28 @@ class PeptideRecovery(torchmetrics.Metric):
             preds (torch.Tensor): The predicted sequences.
             target (torch.Tensor): The target sequences.
         """
-        # Compare the predictions and targets
-        match = (preds == target).float()
-        # Only if all the rows match, we count the match
-        self.matches += match.all(dim=self.dim).sum()
-        # Sum up the total number of elements, which is the number of peptides (batch size)
-        self.total += match.shape[0]
+        preds = preds.cpu()
+        target = target.cpu()
+        # Create mask for non-padding entries and entries before first EOS
+        padding_mask = (target != self.alphabet.padding_idx)
+
+        # Find first EOS token in predictions (if any)
+        eos_mask = (preds == self.alphabet.eos_idx)
+        # Cumsum does not work on CUDA with the deterministic flag, so we moved
+        # it to the CPU
+        first_eos = eos_mask.float().cumsum(dim=self.dim) <= 1
+
+        # Combine masks to only compare valid positions
+        valid_mask = padding_mask & first_eos
+
+        # Compare predictions and targets only for valid positions
+        match = ((preds == target) & valid_mask).float()
+
+        # Only count as match if all valid positions match
+        self.matches += match[valid_mask].all().sum()
+
+        # Total is number of sequences with at least one valid position
+        self.total += (valid_mask.any(dim=self.dim)).sum()
 
     def compute(self):
         """
