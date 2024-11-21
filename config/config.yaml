@@ -68,8 +68,9 @@ logs:
     project: alphapeptseq
     entity: BorgwardtLab
     tags:
-      - casanovo
+      - alphapeptseq
       - dev
+      - massivekb_subset
     notes: Initial training run
     name: casanovo
     log_model: false
