@@ -16,7 +16,9 @@ from typing import Dict, List, Optional, Tuple
 import pandas as pd
 from alphabase.spectral_library.flat import SpecLibFlat
 from pyteomics import mgf
-from tqdm.rich import tqdm
+from tqdm import tqdm
+
+from alphapeptseq.utils.data import distribute_function
 
 warnings.filterwarnings("ignore")
 
@@ -150,7 +152,9 @@ class ModificationParser:
 
         # Handle N-terminal modifications that appear before the sequence
         nterm_pattern = re.compile(r"^([+-]?[0-9]*\.?[0-9]+)")
-        for _ in range(3):
+
+        max_expected_nterm_mods = 3
+        for _ in range(max_expected_nterm_mods):
             nterm_match = nterm_pattern.match(sequence)
             if nterm_match:
                 mass_shift = float(nterm_match.group(1))
@@ -314,42 +318,70 @@ class MGFParser:
             return count
 
     @classmethod
-    def construct_dataframes_chunked(
+    def process_mgf_files(
         cls,
-        mgf_file_path: str,
-        chunk_size: int,
+        input_folder: Path,
         output_folder: Path,
-        base_filename: str,
+        n_jobs: int = 1,
     ) -> None:
         """
-        Construct and save precursor and fragment dataframes from MGF file in chunks.
+        Process multiple MGF files in parallel.
 
         Parameters
         ----------
-        mgf_file_path : str
-            Path to the MGF file
-        chunk_size : int
-            Number of spectra to process in each chunk
+        input_folder : Path
+            Path to folder containing MGF files
         output_folder : Path
             Output directory for HDF files
-        base_filename : str
-            Base name for output files
+        n_jobs : int
+            Number of parallel jobs to run
         """
-        total_spectra = cls.count_spectra(mgf_file_path)
-        print(f"Processing {total_spectra} spectra in chunks of {chunk_size}")
+        mgf_files = list(input_folder.glob("*.mgf"))
+        if not mgf_files:
+            raise ValueError(f"No MGF files found in {input_folder}")
 
+        print(f"Found {len(mgf_files)} MGF files to process")
+
+        distribute_function(
+            func=cls.process_single_file,
+            X=mgf_files,
+            n_jobs=n_jobs,
+            description="Processing MGF files",
+            total=len(mgf_files),
+            output_folder=output_folder,
+        )
+
+    @classmethod
+    def process_single_file(cls, mgf_file: Path, output_folder: Path) -> int:
+        """
+        Process a single MGF file and save the result.
+
+        Parameters
+        ----------
+        mgf_file : Path
+            Path to the MGF file
+        output_folder : Path
+            The folder to save the output files
+
+        Returns
+        -------
+        int
+            Number of processed spectra
+        """
         precursor_list = []
         fragment_list = []
-        chunk_counter = 0
 
-        spectra = mgf.read(mgf_file_path, use_index=False)
+        total_spectra = cls.count_spectra(str(mgf_file))
+        spectra_iterator = mgf.read(str(mgf_file), use_index=False)
 
-        for spectrum_idx, spectrum in enumerate(
-            tqdm(spectra, total=total_spectra)
+        for spectrum in tqdm(
+            spectra_iterator,
+            total=total_spectra,
+            desc=f"Processing {mgf_file.name}",
         ):
-            params = spectrum.get("params", {})
-
             try:
+                params = spectrum.get("params", {})
+
                 charge = cls._extract_charge(params)
                 precursor_mz = float(params["pepmass"][0])
                 rt = cls._extract_retention_time(params)
@@ -399,45 +431,31 @@ class MGFParser:
 
                 precursor_list.append(precursor_data)
 
-                # Save chunk when reaching chunk_size
-                if (spectrum_idx + 1) % chunk_size == 0:
-                    cls._save_chunk(
-                        precursor_list,
-                        fragment_list,
-                        output_folder,
-                        base_filename,
-                        chunk_counter,
-                    )
-                    precursor_list = []
-                    fragment_list = []
-                    chunk_counter += 1
-
             except Exception as e:
                 warnings.warn(
-                    f"Error processing spectrum {spectrum_idx}: {str(e)}"
+                    f"Error processing spectrum in {mgf_file.name}: {str(e)}"
                 )
                 continue
 
-        # Save remaining spectra if any
-        if precursor_list:
-            cls._save_chunk(
-                precursor_list,
-                fragment_list,
-                output_folder,
-                base_filename,
-                chunk_counter,
-            )
+        # Save the processed file
+        output_filename = mgf_file.stem + ".hdf"
+        cls._save_results(
+            precursor_list,
+            fragment_list,
+            output_folder,
+            output_filename,
+        )
+        return len(precursor_list)
 
     @staticmethod
-    def _save_chunk(
+    def _save_results(
         precursor_list: List[Dict],
         fragment_list: List[Dict],
         output_folder: Path,
-        base_filename: str,
-        chunk_counter: int,
+        output_filename: str,
     ) -> None:
         """
-        Save a chunk of data as a spectral library.
+        Save processed data as a spectral library.
 
         Parameters
         ----------
@@ -447,10 +465,8 @@ class MGFParser:
             List of fragment data dictionaries
         output_folder : Path
             Output directory path
-        base_filename : str
-            Base name for output files
-        chunk_counter : int
-            Current chunk number
+        output_filename : str
+            Name for output file
         """
         precursor_df = pd.DataFrame(precursor_list)
         fragment_df = pd.DataFrame(fragment_list)
@@ -460,16 +476,15 @@ class MGFParser:
         speclib._fragment_df = fragment_df
         speclib._protein_df = pd.DataFrame()
 
-        chunk_filename = f"{base_filename}_chunk_{chunk_counter}.hdf"
-        speclib.save_hdf(output_folder / chunk_filename)
+        speclib.save_hdf(output_folder / output_filename)
 
-        print(f"\nSaved chunk {chunk_counter}:")
+        print(f"\nSaved {output_filename}:")
         print(f"Number of precursors: {len(precursor_df)}")
         print(f"Number of fragments: {len(fragment_df)}")
 
 
 def main():
-    """Convert MGF file to HDF spectral library format."""
+    """Convert MGF files to HDF spectral library format."""
     import typer
     from typing_extensions import Annotated
 
@@ -477,29 +492,25 @@ def main():
 
     @app.command()
     def convert(
-        input_mgf: Annotated[
-            Path, typer.Argument(help="Path to input MGF file")
+        input_dir: Annotated[
+            Path,
+            typer.Argument(help="Path to input directory containing MGF files"),
         ],
         output_dir: Annotated[
             Path, typer.Argument(help="Output directory for HDF files")
         ],
-        output_name: Annotated[
-            Optional[str],
-            typer.Option(
-                help="Output filename (default: derived from input filename)"
-            ),
-        ] = None,
-        chunk_size: Annotated[
+        n_jobs: Annotated[
             int,
-            typer.Option(help="Number of spectra to process in each chunk"),
-        ] = 500000,
+            typer.Option(help="Number of parallel jobs to run"),
+        ] = 1,
     ):
-        """Convert MGF file to HDF spectral library format with chunked processing."""
+        """Convert MGF files to HDF spectral library format with parallel processing."""
         output_dir.mkdir(parents=True, exist_ok=True)
-        base_filename = output_name or input_mgf.stem
 
-        MGFParser.construct_dataframes_chunked(
-            str(input_mgf), chunk_size, output_dir, base_filename
+        MGFParser.process_mgf_files(
+            input_dir,
+            output_dir,
+            n_jobs=n_jobs,
         )
 
     app()
