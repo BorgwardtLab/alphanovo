@@ -1,5 +1,5 @@
 mpib_prefix: /fs/pool/pool-mann-borgwardt/alphapeptseq/
-training_data_path: ${mpib_prefix}/casanovo/massive_hdf
-validation_data_path: ${mpib_prefix}/casanovo/ninespecies/validation/
+training_data_path: ${mpib_prefix}casanovo/massive_hdf
+validation_data_path: ${mpib_prefix}casanovo/ninespecies/validation/
 limit_loaded_files: null
 dataset_type: spectra
