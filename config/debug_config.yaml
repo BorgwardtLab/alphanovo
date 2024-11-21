@@ -81,7 +81,7 @@ logs:
     save_dir: ${logs.path}/tensorboard
     name: tb_logs
   csv:
-    enable: false
+    enable: true
     name: csv_logs
     save_dir: ${logs.path}/csv
   system_resource_logger: false
