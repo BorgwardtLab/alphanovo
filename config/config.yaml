@@ -1,7 +1,5 @@
-###
-# The following parameters can be modified when running inference or when
-# fine-tuning an existing Casanovo model.
-###
+defaults:
+  - data: massivekb_subset
 
 # Max absolute difference allowed with respect to observed precursor m/z.
 # Predictions outside the tolerance range are assigned a negative peptide score.
@@ -86,12 +84,6 @@ logs:
     name: csv_logs
     save_dir: ${logs.path}/csv
   system_resource_logger: false
-
-data:
-  training_data_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/massive_hdf
-  validation_data_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/ninespecies/validation/
-  limit_loaded_files: null
-  dataset_type: spectra
 
 loaders:
   train:
