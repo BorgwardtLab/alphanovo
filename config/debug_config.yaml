@@ -1,5 +1,5 @@
 defaults:
-  - data: mpib_massivekb_subset
+  - data: raven_massivekb_subset
 
 # Max absolute difference allowed with respect to observed precursor m/z.
 # Predictions outside the tolerance range are assigned a negative peptide score.
@@ -62,6 +62,7 @@ logs:
   prefix: ./logs/tests
   path: ${logs.prefix}/casanovo_metaptcm/${now:%Y-%m-%d_%H-%M-%S}
   log_every_n_steps: 40
+  level: TRACE
   wandb:
     save_dir: ${logs.path}/wandb
     enable: false
@@ -86,12 +87,6 @@ logs:
     save_dir: ${logs.path}/csv
   system_resource_logger: false
   sample_log_frequency: 10
-
-data:
-  training_data_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/massive_hdf
-  validation_data_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/ninespecies/validation/
-  limit_loaded_files: 1
-  dataset_type: spectra
 
 loaders:
   train:
