@@ -18,7 +18,7 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from pyteomics import mgf
 from tqdm import tqdm
 
-from alphapeptseq.utils.data import distribute_function
+from alphapeptseq.utils.data import distribute_function, make_chunks
 
 warnings.filterwarnings("ignore")
 
@@ -342,12 +342,13 @@ class MGFParser:
 
         print(f"Found {len(mgf_files)} MGF files to process")
 
+        chunks = make_chunks(mgf_files, chunk_size=10)
         distribute_function(
-            func=cls.process_single_file,
-            X=mgf_files,
+            func=cls.process_file_worker,
+            X=chunks,
             n_jobs=n_jobs,
             description="Processing MGF files",
-            total=len(mgf_files),
+            total=len(chunks),
             output_folder=output_folder,
         )
 
@@ -446,6 +447,21 @@ class MGFParser:
             output_filename,
         )
         return len(precursor_list)
+
+    @staticmethod
+    def process_file_worker(files: List[Path], output_folder: Path):
+        """Process a batch of MGF files and convert them to HDF format.
+
+        Parameters
+        ----------
+        files : List[Path]
+            List of paths to MGF files to process
+        output_folder : Path
+            Directory where the output HDF files will be saved
+        """
+        total_precursors = 0
+        for mgf_file in files:
+            cls.process_single_file(mgf_file, output_folder)
 
     @staticmethod
     def _save_results(
