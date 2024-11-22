@@ -44,7 +44,7 @@ Note: the job should be called `interactive` for [this reason](https://lightning
 
 ## Experiments
 
-Similarly for ablations and experiments, you can use the following command *in a login node*:
+Similarly for ablations and experiments, you can use the following command **in a login node**:
 ```bash
 python scripts/running.py '+experiments/reverse=reverse_true,reverse_false'
 ```
