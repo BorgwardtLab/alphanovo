@@ -1,0 +1,38 @@
+# @package _global_
+defaults:
+  - override /data: raven_massivekb_subset
+  - _self_
+
+training:
+  validate_before_training: false
+  max_epochs: 2
+
+logs:
+  prefix: ./logs/tests
+  level: TRACE
+  wandb:
+    enable: false
+    tags:
+      - alphapeptseq
+      - dev
+      - debug
+    sample_log_frequency: 1
+  tb:
+    enable: false
+  system_resource_logger: false
+
+loaders:
+  train:
+    batch_size: 8
+  val:
+    batch_size: 8
+
+debug:
+  enable: true
+  limit_train_batches: 4
+  limit_val_batches: 4
+
+val_check_interval: 0.5
+
+
+# python scripts/test_configs.py --multirun '+debug=debug'

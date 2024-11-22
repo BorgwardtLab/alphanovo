@@ -71,7 +71,7 @@ logs:
     notes: Initial training run
     name: alphapeptseq
     log_model: false
-    sample_log_frequency: 1000
+
   tb:
     enable: true
     save_dir: ${logs.path}/tensorboard
@@ -81,6 +81,9 @@ logs:
     name: csv_logs
     save_dir: ${logs.path}/csv
   system_resource_logger: false
+  model_summary:
+    enable: true
+    max_depth: 3
 
 loaders:
   train:
