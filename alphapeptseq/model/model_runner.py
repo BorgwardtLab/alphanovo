@@ -14,6 +14,7 @@ from lightning.pytorch.callbacks import (
     LearningRateMonitor,
     ModelCheckpoint,
     RichProgressBar,
+    RichModelSummary,
 )
 from lightning.pytorch.loggers import CSVLogger, TensorBoardLogger, WandbLogger
 from lightning.pytorch.strategies import DDPStrategy
@@ -103,8 +104,14 @@ class ModelRunner:
             self.callbacks.append(SystemResourceLogger())
 
         if not config.debug.enable:
-            # * Note: RichProgressBar is not playing nice with ipython's embed function.
+            # * Note: RichProgressBar is not playing nice with ipython's embed function.n
             self.callbacks.append(RichProgressBar())
+        if self.config.logs.model_summary.enable:
+            self.callbacks.append(
+                RichModelSummary(
+                    max_depth=self.config.logs.model_summary.max_depth
+                )
+            )
 
         if config.save_top_k is not None:
             checkpoint_callback = ModelCheckpoint(
@@ -254,9 +261,7 @@ class ModelRunner:
             deterministic=self.config.training.deterministic,
         )
         trainer_cfg.update(additional_cfg)
-        logger.trace(
-            f"Trainer configured with:\n{trainer_cfg}"
-        )
+        logger.trace(f"Trainer configured with:\n{trainer_cfg}")
         self.trainer = pl.Trainer(**trainer_cfg)
 
     def initialize_model(self) -> None:
