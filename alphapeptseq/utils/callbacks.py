@@ -369,8 +369,8 @@ class GradCheck(pl.Callback):
         gradient checking.
     """
 
-    def __init__(self, grad_check_frequency: int = 1):
-        self.grad_check_frequency = grad_check_frequency
+    def __init__(self):
+        super().__init__()
 
     def on_before_optimizer_step(
         self, trainer: pl.Trainer, pl_module: pl.LightningModule, optimizer
@@ -388,15 +388,14 @@ class GradCheck(pl.Callback):
         """
         # Compute the 2-norm for each layer
         # If using mixed precision, the gradients are already unscaled here
-        if (
-            self.grad_check_frequency > 0
-            and (trainer.global_step + 1) % self.grad_check_frequency == 0
-        ):
-            encoder_norms = grad_norm(pl_module.encoder, norm_type=2)
-            decoder_norms = grad_norm(pl_module.decoder, norm_type=2)
-            norms = {
-                "grad_norm/encoder": encoder_norms,
-                "grad_norm/decoder": decoder_norms,
-            }
-            logger.trace(f"Logged gradient norms")
-            trainer.logger.log_metrics(norms, step=trainer.global_step)
+        # Check  if self.log_every_n_steps is set
+        if trainer.log_every_n_steps is not None:
+            if (trainer.global_step + 1) % trainer.log_every_n_steps == 0:
+                encoder_norms = grad_norm(pl_module.encoder, norm_type=2)
+                decoder_norms = grad_norm(pl_module.decoder, norm_type=2)
+                norms = {
+                    "grad_norm/encoder": encoder_norms,
+                    "grad_norm/decoder": decoder_norms,
+                }
+                logger.trace(f"Logged gradient norms")
+                trainer.logger.log_metrics(norms, step=trainer.global_step)

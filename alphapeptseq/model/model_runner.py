@@ -99,9 +99,7 @@ class ModelRunner:
             LogDecodedPeptides(
                 sample_log_frequency=self.config.logs.wandb.sample_log_frequency
             ),
-            GradCheck(
-                grad_check_frequency=self.config.debug.grad_check_frequency
-            ),
+            GradCheck(),
         ]
         if self.config.logs.system_resource_logger:
             self.callbacks.append(SystemResourceLogger())
@@ -258,7 +256,7 @@ class ModelRunner:
             deterministic=self.config.training.deterministic,
         )
         trainer_cfg.update(additional_cfg)
-
+        logger.trace(f"Trainer configured")
         self.trainer = pl.Trainer(**trainer_cfg)
 
     def initialize_model(self) -> None:
