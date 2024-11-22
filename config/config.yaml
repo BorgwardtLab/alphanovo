@@ -74,7 +74,7 @@ logs:
       - dev
       - massivekb_subset
     notes: Initial training run
-    name: casanovo
+    name: alphapeptseq
     log_model: false
     sample_log_frequency: 1000
   tb:
