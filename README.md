@@ -8,7 +8,7 @@ Here’re the instructions for getting this project to run for now:
 2. Clone the repo and change the directory:
 `git clone https://github.com/MannLabs/alphapeptseq.git | cd alphapeptseq`
 3. Install the dependencies:
-`pip install -e .[dev]`
+`pip install -e ".[dev]"`
 `pre-commit install` (add hooks to avoid committing dirty code)
 4. Create a directory for the data that Georg provided and copy the files there:
 `ln -s /fs/pool/pool-mann-borgwardt/alphapeptseq ./data`
