@@ -8,9 +8,59 @@ Here’re the instructions for getting this project to run for now:
 2. Clone the repo and change the directory:
 `git clone https://github.com/MannLabs/alphapeptseq.git | cd alphapeptseq`
 3. Install the dependencies:
-`pip install -e .[dev]`
-`pre-commit install` (add hooks to avoid committing dirty code)
+```bash
+pip install -e ".[dev]" && pre-commit install
+```
+This installs the package and adds hooks to avoid committing dirty code.
+
 4. Create a directory for the data that Georg provided and copy the files there:
 `ln -s /fs/pool/pool-mann-borgwardt/alphapeptseq ./data`
 5. To try out the script you can just run the following command
 `python scripts/running.py`
+
+## Debugging
+
+For debugging the training process, you can use the following command:
+ `python scripts/running.py '+debug=debug'`
+
+`config/debug/debug.yaml` only overrides the necessary parameters to reduce the
+training time and keep the debugging process as fast as possible.
+
+We recommend running the debugging process in an interactive slurm session, e.g.
+for raven GPU partition(a100):
+```bash
+srun --cpus-per-task=18 --mem=10G --gres=gpu:a100:1 --job-name=interactive --time=23:30:00 --pty /bin/bash  -i
+```
+for mpib `hyde` partition (H100):
+```bash
+srun -p p.hpcl94g --cpus-per-task=10 --mem-per-cpu=4G --gres=gpu:h100:1 --job-name=interactive --time 10-00:00:00 --pty /bin/bash  -i
+```
+for mpib `p.hpcl93` partition (L30):
+```bash
+srun -p p.hpcl93 --cpus-per-task=10 --mem-per-cpu=4G --gres=gpu:1 --job-name=interactive --time 10-00:00:00 --pty /bin/bash  -i
+```
+
+Note: the job should be called `interactive` for [this reason](https://lightning.ai/docs/fabric/2.4.0/guide/multi_node/slurm.html#interactive-mode).
+
+## Experiments
+
+Similarly for ablations and experiments, you can use the following command **in a login node**:
+```bash
+python scripts/running.py '+experiments/reverse=reverse_true,reverse_false'
+```
+or
+```bash
+python scripts/running.py '+experiments/reverse=glob(*)'
+```
+
+`hydra` and its `submitit` launcher plugin will then automatically use the partition
+specified in the config file. You can change the partition in the config file to
+the desired one, see `config/hydra/launcher` for options.
+```yaml
+  - override hydra/launcher: slurm_raven_gpu_partition (can be changed to slurm_mpib_8_partition or slurm_p_hpcl93_gpu_partition)
+```
+
+Paths are also filesystem/cluster dependent, you can override them in the config file, see `config/data`.
+```yaml
+  - override data: raven_massivekb_subset (can be changed to mpib_massivekb_subset)
+```

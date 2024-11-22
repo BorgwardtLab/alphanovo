@@ -1,5 +1,6 @@
 defaults:
   - data: raven_massivekb_subset
+  - _self_
 
 # Max absolute difference allowed with respect to observed precursor m/z.
 # Predictions outside the tolerance range are assigned a negative peptide score.
@@ -18,12 +19,7 @@ accelerator: auto
 # The devices to use. Can be set to a positive number int, or the value -1 to
 # indicate all available devices should be used. If left empty, the appropriate
 # number will be automatically selected for based on the chosen accelerator.
-devices:
-
-###
-# The following parameters should only be modified if you are training a new
-# Casanovo model from scratch.
-###
+devices: auto
 
 model:
   dim_model: 512
@@ -73,9 +69,9 @@ logs:
       - dev
       - massivekb_subset
     notes: Initial training run
-    name: casanovo
+    name: alphapeptseq
     log_model: false
-    sample_log_frequency: 1000
+
   tb:
     enable: true
     save_dir: ${logs.path}/tensorboard
@@ -85,6 +81,9 @@ logs:
     name: csv_logs
     save_dir: ${logs.path}/csv
   system_resource_logger: false
+  model_summary:
+    enable: true
+    max_depth: 3
 
 loaders:
   train:
@@ -103,16 +102,13 @@ debug:
   enable: false
   limit_train_batches: 10
   limit_val_batches: 10
-  grad_check_frequency: 1000
 
 # Save the top k model checkpoints during training. -1 saves all, and leaving
 # this field empty saves none.
 save_top_k: 5
 # Path to saved checkpoints.
 model_save_folder_path: ${logs.path}/checkpoints/
-# Model validation and checkpointing frequency in training steps.
-val_check_interval:  0.3 # 50_000
-# Model validation frequency in training epochs. Set to None f you want to validate based on the total training batches.
+val_check_interval:  0.25
 check_val_every_n_epoch: 1
 
 # SPECTRUM PROCESSING OPTIONS

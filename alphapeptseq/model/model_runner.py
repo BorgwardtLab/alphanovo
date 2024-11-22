@@ -14,11 +14,12 @@ from lightning.pytorch.callbacks import (
     LearningRateMonitor,
     ModelCheckpoint,
     RichProgressBar,
+    RichModelSummary,
 )
 from lightning.pytorch.loggers import CSVLogger, TensorBoardLogger, WandbLogger
 from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 
 from alphapeptseq.model.datamodule import DeNovoDataModule
 from alphapeptseq.model.model import Spec2Pep
@@ -96,19 +97,21 @@ class ModelRunner:
         self.callbacks = [
             LearningRateMonitor(logging_interval="epoch"),
             SetEpoch(),
-            LogDecodedPeptides(
-                sample_log_frequency=self.config.logs.wandb.sample_log_frequency
-            ),
-            GradCheck(
-                grad_check_frequency=self.config.debug.grad_check_frequency
-            ),
+            LogDecodedPeptides(),
+            GradCheck(),
         ]
         if self.config.logs.system_resource_logger:
             self.callbacks.append(SystemResourceLogger())
 
         if not config.debug.enable:
-            # * Note: RichProgressBar is not playing nice with ipython's embed function.
+            # * Note: RichProgressBar is not playing nice with ipython's embed function.n
             self.callbacks.append(RichProgressBar())
+        if self.config.logs.model_summary.enable:
+            self.callbacks.append(
+                RichModelSummary(
+                    max_depth=self.config.logs.model_summary.max_depth
+                )
+            )
 
         if config.save_top_k is not None:
             checkpoint_callback = ModelCheckpoint(
@@ -258,7 +261,7 @@ class ModelRunner:
             deterministic=self.config.training.deterministic,
         )
         trainer_cfg.update(additional_cfg)
-
+        logger.trace(f"Trainer configured with:\n{trainer_cfg}")
         self.trainer = pl.Trainer(**trainer_cfg)
 
     def initialize_model(self) -> None:
