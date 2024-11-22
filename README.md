@@ -42,7 +42,7 @@ srun -p p.hpcl93 --cpus-per-task=10 --mem-per-cpu=4G --gres=gpu:1 --job-name=int
 
 Note: the job should be called `interactive` for [this reason](https://lightning.ai/docs/fabric/2.4.0/guide/multi_node/slurm.html#interactive-mode).
 
-### Experiments
+## Experiments
 
 Similarly for ablations and experiments, you can use the following command *in a login node*:
 ```bash
