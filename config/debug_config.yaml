@@ -107,9 +107,7 @@ debug:
 save_top_k: 5
 # Path to saved checkpoints.
 model_save_folder_path: ${logs.path}/checkpoints/
-# Model validation and checkpointing frequency in training steps.
 val_check_interval: 0.5 # 50_000
-# Model validation frequency in training epochs. Set to None f you want to validate based on the total training batches.
 check_val_every_n_epoch: 1
 
 # SPECTRUM PROCESSING OPTIONS
