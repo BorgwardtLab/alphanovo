@@ -18,7 +18,7 @@ from lightning.pytorch.callbacks import (
 from lightning.pytorch.loggers import CSVLogger, TensorBoardLogger, WandbLogger
 from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 
 from alphapeptseq.model.datamodule import DeNovoDataModule
 from alphapeptseq.model.model import Spec2Pep
@@ -256,7 +256,9 @@ class ModelRunner:
             deterministic=self.config.training.deterministic,
         )
         trainer_cfg.update(additional_cfg)
-        logger.trace(f"Trainer configured")
+        logger.trace(
+            f"Trainer configured with:\n{trainer_cfg}"
+        )
         self.trainer = pl.Trainer(**trainer_cfg)
 
     def initialize_model(self) -> None:
