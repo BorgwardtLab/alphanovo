@@ -294,63 +294,64 @@ class CheckUnusedParameters(pl.Callback):
 class LogDecodedPeptides(pl.Callback):
     """Callback to log decoded peptide sequences during training at specified intervals."""
 
-    def __init__(self, sample_log_frequency: int = -1):
-        self.sample_log_frequency = sample_log_frequency
+    def __init__(self):
+        super().__init__()
 
     def on_validation_batch_end(
         self, trainer, pl_module, outputs, batch, batch_idx
     ):
         """Log the decoded peptides for debugging."""
         if hasattr(trainer, "loggers"):
-            if batch_idx % self.sample_log_frequency == 0:
-                spectra, precursor, truth = batch
-                seq_len = truth.shape[1]
-                batch_size = spectra.shape[0]
-                vocab_size = len(pl_module.decoder.alphabet.tok_to_idx)
-                pred = outputs.reshape(batch_size, seq_len, vocab_size)
-                wandb_logger = get_wandb_logger(trainer)
-                if wandb_logger is not None:
-                    # Get alphabet from decoder
-                    alphabet = pl_module.decoder.alphabet
+            if trainer.log_every_n_steps is not None:
+                if (trainer.global_step + 1) % trainer.log_every_n_steps == 0:
+                    spectra, precursor, truth = batch
+                    seq_len = truth.shape[1]
+                    batch_size = spectra.shape[0]
+                    vocab_size = len(pl_module.decoder.alphabet.tok_to_idx)
+                    pred = outputs.reshape(batch_size, seq_len, vocab_size)
+                    wandb_logger = get_wandb_logger(trainer)
+                    if wandb_logger is not None:
+                        # Get alphabet from decoder
+                        alphabet = pl_module.decoder.alphabet
 
-                    # Convert predictions to text
-                    pred_tokens = torch.argmax(pred, dim=-1)
-                    predictions = []
-                    for seq in pred_tokens:
-                        peptide = "".join(
-                            [
-                                alphabet.idx_to_tok[idx.item()]
-                                for idx in seq
-                                if idx.item() != alphabet.padding_idx
-                            ]
+                        # Convert predictions to text
+                        pred_tokens = torch.argmax(pred, dim=-1)
+                        predictions = []
+                        for seq in pred_tokens:
+                            peptide = "".join(
+                                [
+                                    alphabet.idx_to_tok[idx.item()]
+                                    for idx in seq
+                                    if idx.item() != alphabet.padding_idx
+                                ]
+                            )
+                            predictions.append(peptide)
+
+                        # Convert truth to text
+                        truths = []
+                        for seq in truth:
+                            peptide = "".join(
+                                [
+                                    alphabet.idx_to_tok[idx.item()]
+                                    for idx in seq
+                                    if idx.item() != alphabet.padding_idx
+                                ]
+                            )
+                            truths.append(peptide)
+
+                        # Format data for logging
+                        data = []
+                        for i in range(len(predictions)):
+                            data.append([truths[i], predictions[i]])
+                        df = pd.DataFrame(data, columns=["truth", "prediction"])
+                        wandb_logger.log_text(
+                            key="decoded validation peptides", dataframe=df
                         )
-                        predictions.append(peptide)
-
-                    # Convert truth to text
-                    truths = []
-                    for seq in truth:
-                        peptide = "".join(
-                            [
-                                alphabet.idx_to_tok[idx.item()]
-                                for idx in seq
-                                if idx.item() != alphabet.padding_idx
-                            ]
-                        )
-                        truths.append(peptide)
-
-                    # Format data for logging
-                    data = []
-                    for i in range(len(predictions)):
-                        data.append([truths[i], predictions[i]])
-                    df = pd.DataFrame(data, columns=["truth", "prediction"])
-                    wandb_logger.log_text(
-                        key="decoded validation peptides", dataframe=df
-                    )
-                    logger.trace("Logged decoded peptides to wandb")
-                else:
-                    logger.warning(
-                        "No wandb logger found, skipping logging of decoded peptides"
-                    )
+                        logger.trace("Logged decoded peptides to wandb")
+            else:
+                logger.warning(
+                    "No wandb logger found, skipping logging of decoded peptides"
+                )
 
         return None
 

@@ -96,9 +96,7 @@ class ModelRunner:
         self.callbacks = [
             LearningRateMonitor(logging_interval="epoch"),
             SetEpoch(),
-            LogDecodedPeptides(
-                sample_log_frequency=self.config.logs.wandb.sample_log_frequency
-            ),
+            LogDecodedPeptides(),
             GradCheck(),
         ]
         if self.config.logs.system_resource_logger:
