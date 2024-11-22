@@ -12,6 +12,7 @@ Here’re the instructions for getting this project to run for now:
 pip install -e ".[dev]" && pre-commit install
 ```
 This installs the package and adds hooks to avoid committing dirty code.
+
 4. Create a directory for the data that Georg provided and copy the files there:
 `ln -s /fs/pool/pool-mann-borgwardt/alphapeptseq ./data`
 5. To try out the script you can just run the following command
