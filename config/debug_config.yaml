@@ -1,5 +1,6 @@
 defaults:
   - data: raven_massivekb_subset
+  - _self_
 
 # Max absolute difference allowed with respect to observed precursor m/z.
 # Predictions outside the tolerance range are assigned a negative peptide score.
