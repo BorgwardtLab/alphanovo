@@ -342,10 +342,11 @@ class MGFParser:
 
         print(f"Found {len(mgf_files)} MGF files to process")
 
-        chunks = make_chunks(mgf_files, chunk_size=10)
+        chunks = make_chunks(mgf_files, n=10)
         distribute_function(
             func=cls.process_file_worker,
             X=chunks,
+            cls=cls,
             n_jobs=n_jobs,
             description="Processing MGF files",
             total=len(chunks),
@@ -449,7 +450,7 @@ class MGFParser:
         return len(precursor_list)
 
     @staticmethod
-    def process_file_worker(files: List[Path], output_folder: Path):
+    def process_file_worker(files: List[Path], output_folder: Path, cls):
         """Process a batch of MGF files and convert them to HDF format.
 
         Parameters
@@ -518,7 +519,7 @@ def main():
         n_jobs: Annotated[
             int,
             typer.Option(help="Number of parallel jobs to run"),
-        ] = 1,
+        ] = 64,
     ):
         """Convert MGF files to HDF spectral library format with parallel processing."""
         output_dir.mkdir(parents=True, exist_ok=True)
