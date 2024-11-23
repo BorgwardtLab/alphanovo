@@ -25,6 +25,7 @@ dependencies = [
     "pyprojroot",
     "GPUtil",
     "loguru",
+    "typer",
 ]
 readme = "README.md"
 license = {file = "LICENSE"}
