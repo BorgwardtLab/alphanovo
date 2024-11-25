@@ -35,7 +35,8 @@ dev = [
     "pre-commit",
     "ipython",
     "pytest",
-    "hydra-submitit-launcher"
+    "hydra-submitit-launcher",
+    "typer",
 ]
 
 [tool.setuptools]
