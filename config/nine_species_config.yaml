@@ -1,0 +1,81 @@
+species:
+  Vigna_mungo:
+    raw_files: 19
+    total_spectra: 735_618
+    psms_1pct_fdr: 37_775
+    error_tolerance:
+      precursor_mass_ppm: 20
+      fragment_ion_da: 0.05
+    accession: PXD005025
+
+  Mus_musculus:
+    raw_files: 9
+    total_spectra: 276_648
+    psms_1pct_fdr: 37_021
+    error_tolerance:
+      precursor_mass_ppm: 10
+      fragment_ion_da: 0.05
+    accession: PXD004948
+
+  Methanosarcina_mazei:
+    raw_files: 16
+    total_spectra: 800_768
+    psms_1pct_fdr: 164_421
+    error_tolerance:
+      precursor_mass_ppm: 10
+      fragment_ion_da: 0.05
+    accession: PXD004325
+
+  Bacillus:
+    raw_files: 14
+    total_spectra: 571_615
+    psms_1pct_fdr: 291_783
+    error_tolerance:
+      precursor_mass_ppm: 30
+      fragment_ion_da: 0.05
+    accession: PXD004565
+
+  Candidatus_endoloripes:
+    raw_files: 9
+    total_spectra: 1_862_619
+    psms_1pct_fdr: 150_611
+    error_tolerance:
+      precursor_mass_ppm: 20
+      fragment_ion_da: 0.05
+    accession: PXD004536
+
+  Solanum_lycopersicum:
+    raw_files: 60
+    total_spectra: 603_506
+    psms_1pct_fdr: 290_050
+    error_tolerance:
+      precursor_mass_ppm: 15
+      fragment_ion_da: 0.05
+    accession: PXD004947
+
+  Saccharomyces_cerevisiae:
+    raw_files: 5
+    total_spectra: 277_077
+    psms_1pct_fdr: 111_312
+    error_tolerance:
+      precursor_mass_ppm: 20
+      fragment_ion_da: 0.05
+    accession: PXD003868
+
+  Apis_mellifera:
+    raw_files: 17
+    total_spectra: 822_069
+    psms_1pct_fdr: 314_571
+    error_tolerance:
+      precursor_mass_ppm: 20
+      fragment_ion_da: 0.05
+    accession: PXD004467
+
+  Homo_sapiens:
+    raw_files: 26
+    total_spectra: 684_821
+    psms_1pct_fdr: 130_583
+    error_tolerance:
+      precursor_mass_ppm: 20
+      fragment_ion_da: 0.02
+    accession: PXD004424
