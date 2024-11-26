@@ -1,7 +1,6 @@
 # @package _global_
 defaults:
   - override /data: raven_massivekb_subset
-  - override hydra/launcher: slurm_raven_gpu_partition
   - _self_
 
 model:

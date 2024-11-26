@@ -46,11 +46,11 @@ Note: the job should be called `interactive` for [this reason](https://lightning
 
 Similarly for ablations and experiments, you can use the following command **in a login node**:
 ```bash
-python scripts/running.py '+experiments/reverse=reverse_true,reverse_false'
+python scripts/running.py '+experiments/reverse=reverse_true,reverse_false' hydra/launcher=slurm_raven_gpu_partition--multirun
 ```
 or
 ```bash
-python scripts/running.py '+experiments/reverse=glob(*)'
+python scripts/running.py '+experiments/reverse=glob(*)'  hydra/launcher=slurm_raven_gpu_partition --multirun
 ```
 
 `hydra` and its `submitit` launcher plugin will then automatically use the partition
