@@ -1,12 +1,10 @@
 # @package _global_
 defaults:
-  - _self_
   - override /data: raven_massivekb_full
+  - _self_
 
-model:
-  reverse: false
 logs:
-  prefix: ./logs/tests/
+  prefix: ./logs/ablations/reverse/
   wandb:
     name: aps_rev_${model.reverse}
     tags:
