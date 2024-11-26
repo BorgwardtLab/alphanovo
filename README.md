@@ -46,21 +46,17 @@ Note: the job should be called `interactive` for [this reason](https://lightning
 
 Similarly for ablations and experiments, you can use the following command **in a login node**:
 ```bash
-python scripts/running.py '+experiments/reverse=reverse_true,reverse_false' hydra/launcher=slurm_raven_gpu_partition--multirun
-```
-or
-```bash
-python scripts/running.py '+experiments/reverse=glob(*)'  hydra/launcher=slurm_raven_gpu_partition --multirun
+python scripts/running.py '+experiment=reverse/dec_rev' model.reverse=true,false hydra/launcher=slurm_raven_gpu_partition --multirun
 ```
 
 `hydra` and its `submitit` launcher plugin will then automatically use the partition
 specified in the config file. You can change the partition in the config file to
 the desired one, see `config/hydra/launcher` for options.
 ```yaml
-  - override hydra/launcher: slurm_raven_gpu_partition (can be changed to slurm_mpib_8_partition or slurm_p_hpcl93_gpu_partition)
+  - override /hydra/launcher: slurm_raven_gpu_partition (can be changed to slurm_mpib_8_partition or slurm_p_hpcl93_gpu_partition)
 ```
 
 Paths are also filesystem/cluster dependent, you can override them in the config file, see `config/data`.
 ```yaml
-  - override data: raven_massivekb_subset (can be changed to mpib_massivekb_subset)
+  - override /data: raven_massivekb_subset (can be changed to mpib_massivekb_subset)
 ```
