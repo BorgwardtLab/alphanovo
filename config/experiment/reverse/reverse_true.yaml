@@ -1,6 +1,6 @@
 # @package _global_
 defaults:
-  - override /data: raven_massivekb_subset
+  - override /data: raven_massivekb_full
   - _self_
 
 model:
