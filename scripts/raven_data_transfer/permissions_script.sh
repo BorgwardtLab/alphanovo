@@ -8,4 +8,3 @@ for user in $USERS; do
     setfacl -m u:username:x /u/phih/data
     setfacl -R -m user:$user:rwx /u/phih/Documents/data/alphapeptseq/
 done
-
