@@ -91,7 +91,7 @@ loaders:
     batch_size: 128
   val:
     shuffle: false
-    batch_size: 2048
+    batch_size: 1024
 
 compute:
   devices: null
