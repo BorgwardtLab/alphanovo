@@ -1,5 +1,5 @@
 raven_prefix: /u/phih/data/alphapeptseq/
-training_data_path: ${data.raven_prefix}casanovo/massive_dump_subsetted_hdf/
-validation_data_path: ${data.raven_prefix}casanovo/ninespecies/validation/
+training_data_path: ${data.raven_prefix}massive/training/
+validation_data_path: ${data.raven_prefix}massive/training/
 limit_loaded_files: null
 dataset_type: uniform
