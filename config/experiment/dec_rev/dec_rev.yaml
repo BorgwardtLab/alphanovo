@@ -1,13 +1,10 @@
 # @package _global_
 defaults:
-  - override /data: raven_massivekb_subset
-  - override hydra/launcher: slurm_raven_gpu_partition
+  - override /data: mpib_massivekb_full
   - _self_
 
-model:
-  reverse: false
 logs:
-  prefix: ./logs/tests/
+  prefix: ./logs/ablations/reverse/${model.reverse}
   wandb:
     name: aps_rev_${model.reverse}
     tags:
