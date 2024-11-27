@@ -1,5 +1,6 @@
 # Data organization alphapeptseq
 Here we provide an overview of the data in `/fs/pool/pool-mann-borgwardt/alphapeptseq/` (or `/u/phih/data/alphapeptseq/` on Raven)
+**Note: the validation sets of casanovo are leaky, so the val set contains sequences that occur in the training set. Only where _filtered is present, was there a process of filtering out the training set sequences from the validation set.**
 
 # `casanovo/` folder
 - `casanovo/massive_dump`: the original data from the crawler located in [this script](https://github.com/BorgwardtLab/casanovo/blob/main/download_massive.py).
