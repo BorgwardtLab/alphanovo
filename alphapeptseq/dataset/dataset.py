@@ -242,15 +242,15 @@ class UniformSpectraDataset(OOMSpectraDataset):
     ):
         super().__init__(
             root_dir,
-            limit_loaded_files,
-            columns,
-            transform,
-            n_peaks,
-            min_mz,
-            max_mz,
-            min_intensity,
-            remove_precursor_tol,
-            random_state,
+            limit_loaded_files=limit_loaded_files,
+            columns=columns,
+            transform=transform,
+            n_peaks=n_peaks,
+            min_mz=min_mz,
+            max_mz=max_mz,
+            min_intensity=min_intensity,
+            remove_precursor_tol=remove_precursor_tol,
+            random_state=random_state,
         )
 
         # validate the columns for each file
