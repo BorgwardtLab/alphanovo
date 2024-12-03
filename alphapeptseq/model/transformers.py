@@ -184,7 +184,7 @@ class PeptideDecoder(nn.Module):
     ):
         super().__init__()
         self.reverse = reverse
-        self.alphabet = Alphabet(tokens)
+        self.alphabet = Alphabet(tokens, reverse=reverse)
         self.batch_converter = BatchConverter(self.alphabet, truncation_seq_length=100)
 
         if pos_encoder:

@@ -571,35 +571,39 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
                 for pep_score, _, aa_scores, pred_tokens in top_peptides
             ]
 
-    def _log_valid_metrics(self, batch):
-        spectra, precursors, peptides_true = batch
+    def _log_valid_metrics(self, peptides_pred, peptide_truth):
+        # spectra, precursors, peptide_truth = batch
         device = self.decoder.device
-        peptides_pred = []
-        for spectrum_preds in self.forward(spectra, precursors, as_tokens=True):
-            for _, _, pred in spectrum_preds:
-                peptides_pred.append(pred.to(device))
+        peptides_pred = torch.argmax(peptides_pred, dim=-1)
+        # peptides_pred = []
+        # for spectrum_preds in self.forward(spectra, precursors, as_tokens=True):
+        #     for _, _, pred in spectrum_preds:
+        #         peptides_pred.append(pred.to(device))
 
-        if peptides_true.shape[0] != len(peptides_pred):
+        print("peptide_truth", peptide_truth.shape)
+        print("peptides_pred", len(peptides_pred))
+        print("peptides_pred", peptides_pred.shape)
+        if peptide_truth.shape[0] != len(peptides_pred):
             raise ValueError(
-                f"Mismatch between true ({peptides_true.shape[0]}) and "
+                f"Mismatch between true ({peptide_truth.shape[0]}) and "
                 f"predicted ({len(peptides_pred)}) peptide counts"
             )
 
-        peptides_true_list = [seq for seq in peptides_true]
+        peptide_truth_list = [seq for seq in peptide_truth]
 
-        peptides_true = pad_sequence(
-            peptides_true_list, batch_first=True, padding_value=self.padding_idx
+        peptide_truth = pad_sequence(
+            peptide_truth_list, batch_first=True, padding_value=self.padding_idx
         ).to(device)
 
         peptides_pred = pad_sequence(
             peptides_pred, batch_first=True, padding_value=self.padding_idx
         ).to(device)
 
-        max_len = max(peptides_true.shape[1], peptides_pred.shape[1])
-        if peptides_true.shape[1] < max_len:
-            peptides_true = F.pad(
-                peptides_true,
-                (0, max_len - peptides_true.shape[1]),
+        max_len = max(peptide_truth.shape[1], peptides_pred.shape[1])
+        if peptide_truth.shape[1] < max_len:
+            peptide_truth = F.pad(
+                peptide_truth,
+                (0, max_len - peptide_truth.shape[1]),
                 value=self.padding_idx,
             )
 
@@ -612,7 +616,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
 
         for k, m in self.val_metrics.items():
             m = m.to(device)
-            m.update(peptides_pred, peptides_true)
+            m.update(peptides_pred, peptide_truth)
             step_value = m.compute()
             self.log(
                 k,
@@ -719,7 +723,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         """
         pred, truth = self._forward_step(*batch)
         valid_loss = self.valid_loss(pred, truth.flatten())
-        self._log_valid_metrics(batch)
+        self._log_valid_metrics(pred.reshape(batch[0].shape[0], -1, self.decoder.vocab_size), truth)
         self.log(
             "valid_loss",
             valid_loss.detach(),

@@ -69,6 +69,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         random_state: Optional[int] = None,
         shuffle_train: bool = True,
         shuffle_val: bool = False,
+        reverse: bool = False,
     ):
         super().__init__()
         self.train_paths = train_paths
@@ -90,6 +91,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.shuffle_train = shuffle_train
         self.shuffle_val = shuffle_val
         self.dataset_type = dataset_type
+        self.collate_fn = functools.partial(custom_collate, reverse=reverse)
 
     def setup(self, stage: str = None, annotated: bool = True) -> None:
         """
@@ -192,7 +194,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         return torch.utils.data.DataLoader(
             dataset,
             batch_size=batch_size,
-            collate_fn=custom_collate,
+            collate_fn=self.collate_fn,
             pin_memory=True,
             num_workers=self.n_workers,
             shuffle=shuffle,

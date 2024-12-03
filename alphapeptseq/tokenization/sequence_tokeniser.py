@@ -71,6 +71,9 @@ aa_comps.update(
 
 
 def update_masses_dict(masses_dict, modifications):
+    """
+    Update the masses dictionary with the masses of the modifications.
+    """
     for mod, mass in modifications.items():
         _mod_name, location = mod[1:-1].split("@")
         if location in amino_acids or "^" in location:
@@ -88,7 +91,11 @@ masses_dict = update_masses_dict(masses_dict, modifications)
 
 
 class Alphabet:
-    def __init__(self, tokens):
+    """
+    A class for tokenizing and encoding peptide sequences.
+    """
+
+    def __init__(self, tokens, reverse: bool = False):
         self.tokens = tokens
         self.tok_to_idx = {tok: i for i, tok in enumerate(tokens)}
         self.idx_to_tok = {i: tok for i, tok in enumerate(tokens)}
@@ -97,15 +104,14 @@ class Alphabet:
         self.eos_idx = self.tok_to_idx["<eos>"]
         self.mask_idx = self.tok_to_idx["<mask>"]
         self.unk_idx = self.tok_to_idx["<unk>"]
-
+        self.reverse = reverse
         self.masses = masses_dict
         num_tokens = len(self.idx_to_tok)
         self.token_masses = torch.zeros(num_tokens, dtype=torch.float32)
         for idx, aa in self.idx_to_tok.items():
             self.token_masses[idx] = self.masses.get(aa, 100)
 
-    @staticmethod
-    def apply_modifications(sequence: str, mods: str, positions: str) -> str:
+    def apply_modifications(self, sequence: str, mods: str, positions: str) -> list:
         """
         Apply modifications to a peptide sequence.
 
@@ -120,7 +126,7 @@ class Alphabet:
 
         Returns
         -------
-        str
+        list
             The modified peptide sequence with modifications in square brackets.
         """
         if not mods:
@@ -135,6 +141,8 @@ class Alphabet:
             else:
                 index -= 1
             seq_list[index] = f"[{mod}]"
+        if self.reverse:
+            seq_list = seq_list[::-1]
         return seq_list
 
     def tokenize(self, sequence: str, mods: str, positions: str):
