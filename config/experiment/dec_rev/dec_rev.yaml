@@ -3,10 +3,18 @@ defaults:
   - override /data: mpib_massivekb_full
   - _self_
 
+loaders:
+  train:
+    batch_size: 32
+
+training:
+  seed:
+    random_seed: 454
+
 logs:
   prefix: ./logs/ablations/reverse/${model.reverse}
   wandb:
-    name: aps_rev_${model.reverse}
+    name: aps_rev_${model.reverse}_seed_${training.seed.random_seed}_batch_size_${loaders.train.batch_size}
     tags:
       - reverse_${model.reverse}
       - dev
