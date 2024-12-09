@@ -49,6 +49,21 @@ def get_current_memory():
 
 
 def plot_benchmark_results(df: pd.DataFrame):
+    """Plot benchmark results for different datasets.
+
+    Creates a figure with three subplots showing:
+    1. Batch processing time vs batch size for each dataset
+    2. Dataset initialization time comparison
+    3. Dataset memory usage comparison
+
+    Args:
+        df (pd.DataFrame): DataFrame containing benchmark results with columns:
+            - Dataset: Name of the dataset
+            - Batch Size: Size of each batch
+            - Average Batch Time (s): Average time to process a batch
+            - Dataset Init Time (s): Time to initialize the dataset
+            - Dataset Init Memory (MB): Memory used to initialize the dataset
+    """
     # Previous plotting code remains the same
     unique_datasets = df["Dataset"].unique()
     default_colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
@@ -249,6 +264,25 @@ def benchmark_datasets(
     version_base="1.3", config_path=str(here() / "config"), config_name="benchmark"
 )
 def main(cfg):
+    """Main entry point for running dataset benchmarks.
+
+    This function loads the configuration and runs benchmarks on different dataset implementations.
+    It tests multiple dataset classes with various batch sizes and measures:
+    - Dataset initialization time
+    - DataLoader creation time
+    - Average batch processing time
+    - Memory usage
+
+    Args:
+        cfg: Hydra configuration object containing:
+            - dataset_params: List of parameter dicts for each dataset class
+            - batch_sizes: List of batch sizes to test
+            - compute.n_workers: Number of DataLoader workers
+            - num_batches: Number of batches to process per run
+            - num_runs: Number of benchmark runs to average over
+
+    The results are saved to benchmark_results.csv and visualized in plots.
+    """
     dataset_classes = [
         SpectraDataset,
         SpectraIterableDataset,

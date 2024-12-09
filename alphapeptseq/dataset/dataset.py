@@ -238,10 +238,10 @@ class UniformSpectraDataset(OOMSpectraDataset):
         max_mz: float = 2500.0,
         min_intensity: float = 0.01,
         remove_precursor_tol: float = 2.0,
-        random_state: int | None = None,
+        random_state: np.random.Generator | None = None,
     ):
         super().__init__(
-            root_dir,
+            root_dir=root_dir,
             limit_loaded_files=limit_loaded_files,
             columns=columns,
             transform=transform,
@@ -252,7 +252,6 @@ class UniformSpectraDataset(OOMSpectraDataset):
             remove_precursor_tol=remove_precursor_tol,
             random_state=random_state,
         )
-
         # validate the columns for each file
         for handler in self._file_handlers:
             self._validate_columns(
