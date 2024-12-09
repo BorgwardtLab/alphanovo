@@ -114,13 +114,18 @@ class PeptideRecovery(PeptideMetric):
         valid_mask = padding_mask & first_eos
 
         # Compare predictions and targets only for valid positions
-        match = ((preds == target) & valid_mask).float()
+        match = (preds == target) & valid_mask
 
-        # Only count as match if all valid positions match
-        self.matches += match[valid_mask].all().sum()
+        # For positions that are not valid, set match to True so they don't affect the 'all'
+        match_filled = torch.where(valid_mask, match, torch.tensor(True, dtype=torch.bool))
+
+        # Only count as match if all valid positions match in the sequence
+        sequence_match = match_filled.all(dim=self.dim)
+
+        self.matches += sequence_match.sum()
 
         # Total is number of sequences with at least one valid position
-        self.total += (valid_mask.any(dim=self.dim)).sum()
+        self.total += valid_mask.any(dim=self.dim).sum()
 
     def compute(self):
         """
