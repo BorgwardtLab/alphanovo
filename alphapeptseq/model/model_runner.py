@@ -372,6 +372,7 @@ class ModelRunner:
             train_batch_size=train_bs,
             eval_batch_size=eval_bs,
             dataset_type=self.config.data.dataset_type,
+            reverse=self.config.model.reverse,
         )
 
     def _get_strategy(self) -> Union[str, DDPStrategy]:

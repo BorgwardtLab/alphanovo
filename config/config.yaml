@@ -1,5 +1,5 @@
 defaults:
-  - data: raven_massivekb_subset
+  - data: mpib_massivekb_full
 
 # Max absolute difference allowed with respect to observed precursor m/z.
 # Predictions outside the tolerance range are assigned a negative peptide score.
@@ -95,7 +95,7 @@ loaders:
 compute:
   devices: null
   accelerator: auto
-  n_workers: 2
+  n_workers: 10
 
 debug:
   enable: false

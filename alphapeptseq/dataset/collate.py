@@ -10,7 +10,7 @@ from alphapeptseq.tokenization.sequence_tokeniser import (
 from alphabase.constants.atom import MASS_PROTON
 
 
-def custom_collate(batch: list[dict]) -> tuple[torch.Tensor, torch.Tensor, np.ndarray]:
+def custom_collate(batch: list[dict], reverse: bool = False) -> tuple[torch.Tensor, torch.Tensor, np.ndarray]:
     """
     Custom collate function for batching data in a PyTorch DataLoader.
 
@@ -31,6 +31,9 @@ def custom_collate(batch: list[dict]) -> tuple[torch.Tensor, torch.Tensor, np.nd
         - 'nAA': Number of amino acids in the peptide (tensor of integers)
         - 'mzs': Mass-to-charge ratios of fragment ions (tensor of floats)
         - 'intensities': Intensities of fragment ions (tensor of floats)
+
+    reverse : bool
+        Whether to reverse the peptide sequence.
 
     Returns
     -------
@@ -78,7 +81,7 @@ def custom_collate(batch: list[dict]) -> tuple[torch.Tensor, torch.Tensor, np.nd
         ],
         dim=-1,
     )
-    alphabet = Alphabet(tokens)
+    alphabet = Alphabet(tokens, reverse=reverse)
     batch_converter = BatchConverter(alphabet, truncation_seq_length=100)
     _, tokenized_sequence = batch_converter.process_batch(fixed_data)
     return mzs_intensities, precursors, tokenized_sequence
