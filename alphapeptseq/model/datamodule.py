@@ -9,7 +9,11 @@ import numpy as np
 import torch
 from loguru import logger
 
-from alphapeptseq.dataset.dataset import SpectraIterableDataset, UniformSpectraDataset, SpectraDataset
+from alphapeptseq.dataset.dataset import (
+    SpectraIterableDataset,
+    UniformSpectraDataset,
+    SpectraDataset,
+)
 from alphapeptseq.dataset.collate import custom_collate
 
 
@@ -113,9 +117,11 @@ class DeNovoDataModule(pl.LightningDataModule):
         elif self.dataset_type == "spectra_iterable":
             dataset = SpectraIterableDataset
         else:
-            raise ValueError(f"Unknown dataset type: {self.dataset_type}, "
-                                "must be one of ['uniform', 'spectra', "
-                                "'spectra_iterable']")
+            raise ValueError(
+                f"Unknown dataset type: {self.dataset_type}, "
+                "must be one of ['uniform', 'spectra', "
+                "'spectra_iterable']"
+            )
 
         if stage in (None, "fit", "validate"):
             logger.trace("Creating training and validation datasets")
@@ -137,9 +143,14 @@ class DeNovoDataModule(pl.LightningDataModule):
                 )
                 logger.info(f"Training dataset size: {len(self.train_dataset)}")
             if self.valid_paths is not None:
-                logger.info(f"Setting up validation data from {self.valid_paths}")
+                logger.info(
+                    f"Setting up validation data from {self.valid_paths}"
+                )
                 self.valid_dataset = make_dataset(self.valid_paths)
-                logger.info(f"Validation dataset size: {len(self.valid_dataset)}")
+                logger.info(
+                    f"Validation dataset size: {len(self.valid_dataset)}"
+                )
+
         if stage in (None, "test"):
             make_dataset = functools.partial(
                 dataset,
@@ -212,10 +223,14 @@ class DeNovoDataModule(pl.LightningDataModule):
             self.valid_dataset, self.eval_batch_size, shuffle=shuffle
         )
 
-    def test_dataloader(self) -> torch.utils.data.DataLoader:
+    def test_dataloader(self, shuffle: bool=False) -> torch.utils.data.DataLoader:
         """Get the test DataLoader."""
-        return self._make_loader(self.test_dataset, self.eval_batch_size)
+        return self._make_loader(
+            self.test_dataset, self.eval_batch_size, shuffle=shuffle
+        )
 
     def predict_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the predict DataLoader."""
-        return self._make_loader(self.test_dataset, self.eval_batch_size)
+        return self._make_loader(
+            self.test_dataset, self.eval_batch_size, shuffle=False
+        )
