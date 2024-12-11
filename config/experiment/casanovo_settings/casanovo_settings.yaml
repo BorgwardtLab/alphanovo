@@ -1,0 +1,12 @@
+# @package _global_
+defaults:
+  - override /data: mpib_massivekb_full
+  - _self_
+
+logs:
+  prefix: ./logs/casanovo_settings/
+  wandb:
+    name: casanovo_settings
+    tags:
+      - massivekb_full
+      - casanovo_settings
