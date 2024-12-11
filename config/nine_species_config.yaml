@@ -1,4 +1,10 @@
 # Information from https://www.pnas.org/doi/10.1073/pnas.1705691114#st02
+
+
+model_checkpoint_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/alphapeptseq/casanovo-arch/reverse_false/model-epoch=00-valid_loss=0.4644.ckpt
+species_data_root: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/ninespecies/ninespecies_hdf/
+output_dir: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/ninespecies_results/
+
 species:
   Vigna_mungo:
     raw_files: 19
@@ -27,7 +33,7 @@ species:
       fragment_ion_da: 0.05
     accession: PXD004325
 
-  Bacillus:
+  Bacillus_subtilis:
     raw_files: 14
     total_spectra: 571_615
     psms_1pct_fdr: 291_783
@@ -72,7 +78,7 @@ species:
       fragment_ion_da: 0.05
     accession: PXD004467
 
-  Homo_sapiens:
+  H._sapiens:
     raw_files: 26
     total_spectra: 684_821
     psms_1pct_fdr: 130_583
