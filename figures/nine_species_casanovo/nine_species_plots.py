@@ -1,0 +1,204 @@
+"""
+This script is used to plot the results of the nine species benchmark.
+"""
+
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+from pathlib import Path
+import hydra
+from pyprojroot import here
+from alphapeptseq.utils.io import make_dir
+from loguru import logger
+from omegaconf import DictConfig
+def create_accuracy_barplot(df: pd.DataFrame, output_dir: Path) -> None:
+    """Create a bar plot comparing amino acid and peptide accuracy.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        DataFrame containing the results with columns: model, species, aa_acc, pep_acc
+    output_dir : Path
+        Directory to save the plot
+    """
+    # Set up the plot style
+    plt.figure(figsize=(15, 8))
+    sns.set_style("whitegrid")
+
+
+    # Replace with new plotting approach using FacetGrid
+    g = sns.FacetGrid(
+        df,
+        col="metric_name",
+        col_order=["aa_acc", "pep_acc"],
+        height=6,
+        aspect=1.2
+    )
+
+    g.map_dataframe(
+        sns.barplot,
+        x="species",
+        y="metric_value",
+        hue="model",
+        palette="Set2"
+    )
+
+    # Customize the plot
+    g.set_xticklabels(rotation=45, ha="right")
+    g.set_axis_labels("Species", "Accuracy")
+    g.fig.suptitle("Amino Acid and Peptide Accuracy by Species and Model", y=1.05)
+
+    # Add legend
+    g.add_legend(title="Model", bbox_to_anchor=(1.1, 0.5))
+
+    # Adjust layout to prevent label cutoff
+    plt.tight_layout()
+
+    # Save the plot
+    output_path = Path(output_dir) / "performance_comparison.pdf"
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+
+def format_casanovo_pipeline(df: pd.DataFrame) -> pd.DataFrame:
+    """Format the casanovo pipeline results."""
+    df = df[
+        [
+            "aa_precision",
+            "peptide_precision",
+            "valid_loss",
+            "model",
+            "species"
+        ]
+    ]
+    df = df.rename(columns={"aa_precision": "aa_acc", "peptide_precision": "pep_acc", "valid_loss": "loss"})
+    df = df[["model", "species", "aa_acc", "pep_acc", "loss"]]
+    return df
+
+def format_alphapeptseq_pipeline(df: pd.DataFrame) -> pd.DataFrame:
+    """Format the alphapeptseq pipeline results."""
+    df = df.reset_index(drop=True)
+    df = df[
+        [
+            "test_acc_epoch",
+            "test_pep_acc_epoch",
+            "species",
+            "model",
+            "test_loss_epoch"
+        ]
+    ]
+    df = df.rename(columns={"test_acc_epoch": "aa_acc", "test_pep_acc_epoch": "pep_acc", "test_loss_epoch": "loss"})
+    # reorder columns
+    df = df[["model", "species", "aa_acc", "pep_acc", "loss"]]
+    return df
+
+def calculate_model_differences(df: pd.DataFrame, cfg: DictConfig) -> None:
+    """Calculate and print mean differences between model pairs and create LaTeX table.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        DataFrame with columns: model, species, metric_name, metric_value
+    cfg : DictConfig
+        Configuration object
+    """
+    # Pivot the data to get metrics in columns
+    pivot_df = df.pivot_table(
+        index=['species', 'metric_name'],
+        columns='model',
+        values='metric_value'
+    ).reset_index()
+
+    # Calculate differences between all model pairs
+    model_pairs = [
+        ('alphapeptseq', 'downloaded'),
+        ('alphapeptseq', 'retrained'),
+        ('retrained', 'downloaded')
+    ]
+
+    # Start LaTeX table
+    latex_lines = [
+        "\\begin{table}[h]",
+        "\\centering",
+        "\\begin{tabular}{lccc}",
+        "\\toprule",
+        "Metric & Model Comparison & Mean Difference & Range \\\\",
+        "\\midrule"
+    ]
+
+    print("\nMean Differences Between Models (averaged across species):")
+    print("=" * 60)
+
+    for metric in ['aa_acc', 'pep_acc']:
+        metric_name = metric.upper().replace('_', ' ')
+        print(f"\n{metric_name}:")
+        print("-" * 30)
+
+        metric_data = pivot_df[pivot_df['metric_name'] == metric]
+
+        for model1, model2 in model_pairs:
+            diff = metric_data[model1] - metric_data[model2]
+            mean_diff = diff.mean()
+            std_diff = diff.std()
+
+            print(f"{model1} vs {model2}:")
+            print(f"  Mean difference: {mean_diff:.4f} ± {std_diff:.4f}")
+            print(f"  Range: [{diff.min():.4f}, {diff.max():.4f}]")
+
+            # Add row to LaTeX table
+            latex_lines.append(
+                f"{metric_name} & {model1} vs {model2} & "
+                f"${mean_diff:.4f} \\pm {std_diff:.4f}$ & "
+                f"$[{diff.min():.4f}, {diff.max():.4f}]$ \\\\"
+            )
+
+    # Complete LaTeX table
+    latex_lines.extend([
+        "\\bottomrule",
+        "\\end{tabular}",
+        "\\caption{Mean differences in model performance across species.}",
+        "\\label{tab:model_differences}",
+        "\\end{table}"
+    ])
+
+    # Save LaTeX table to file
+    latex_table = '\n'.join(latex_lines)
+    output_path = Path(cfg.output_dir) / "model_differences_table.tex"
+    with open(output_path, 'w') as f:
+        f.write(latex_table)
+
+    logger.info(f"\nLaTeX table saved to: {output_path}")
+
+@hydra.main(
+    version_base="1.3",
+    config_path=str(here() / "figures/nine_species_casanovo"),
+    config_name="nine_species_plots",
+)
+def main(cfg):
+    downloaded_df = pd.read_csv(cfg.casanovo_downloaded)
+    retrained_df = pd.read_csv(cfg.casanovo_retrained)
+    casanovo_alphapeptseq_df = pd.read_csv(cfg.casanovo_alphapeptseq)
+
+    downloaded_df["model"] = "downloaded"
+    retrained_df["model"] = "retrained"
+    casanovo_alphapeptseq_df["model"] = "alphapeptseq"
+
+    downloaded_df = format_casanovo_pipeline(downloaded_df)
+    retrained_df = format_casanovo_pipeline(retrained_df)
+    casanovo_alphapeptseq_df = format_alphapeptseq_pipeline(casanovo_alphapeptseq_df)
+
+    df = pd.concat([downloaded_df, retrained_df, casanovo_alphapeptseq_df])
+    make_dir(cfg.output_dir)
+
+    df = df.melt(
+        id_vars=["model", "species"],
+        value_vars=["aa_acc", "pep_acc"],
+        var_name="metric_name",
+        value_name="metric_value",
+    )
+    create_accuracy_barplot(df, cfg.output_dir)
+
+    # Calculate and print model differences
+    calculate_model_differences(df, cfg)
+
+
+if __name__ == "__main__":
+    main()
