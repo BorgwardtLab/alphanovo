@@ -13,7 +13,7 @@ from alphapeptseq.model.model_runner import ModelRunner
 
 def load_species_config() -> DictConfig:
     """Load the nine species configuration."""
-    config_path = here() / "config" / "nine_species_config.yaml"
+    config_path = here() / "experiments/species_benchmark" / "nine_species_benchmark.yaml"
     return OmegaConf.load(config_path)
 
 
