@@ -88,7 +88,7 @@ def main(config: DictConfig) -> None:
     # Save results
     output_path = (
         Path(species_config.output_dir)
-        / "species_benchmark_results_casanovo_alphapeptseq_pipeline.csv"
+        / Path(species_config.filename)
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     results_df.to_csv(output_path)
