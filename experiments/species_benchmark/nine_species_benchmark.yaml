@@ -1,7 +1,7 @@
 # Information from https://www.pnas.org/doi/10.1073/pnas.1705691114#st02
 
 
-model_checkpoint_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/alphapeptseq/casanovo-arch/reverse_false/model-epoch=00-valid_loss=0.4644.ckpt
+model_checkpoint_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/alphapeptseq/casanovo-arch/reverse_true/model-epoch=01-valid_loss=0.5178.ckpt
 species_data_root: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/ninespecies/ninespecies_hdf/
 output_dir: /fs/pool/pool-mann-borgwardt/alphapeptseq/alphapeptseq/casanovo-arch/ninespecies_results/
 
