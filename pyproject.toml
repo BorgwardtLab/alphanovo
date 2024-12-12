@@ -25,6 +25,7 @@ dependencies = [
     "pyprojroot",
     "GPUtil",
     "loguru",
+    "typer",
 ]
 readme = "README.md"
 license = {file = "LICENSE"}
@@ -36,8 +37,12 @@ dev = [
     "ipython",
     "pytest",
     "hydra-submitit-launcher",
-    "typer",
 ]
+figures = [
+    "matplotlib",
+    "seaborn",
+]
+
 
 [tool.setuptools]
 packages = ["alphapeptseq"]
