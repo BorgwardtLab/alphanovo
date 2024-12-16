@@ -11,6 +11,8 @@ from pyprojroot import here
 from alphapeptseq.utils.io import make_dir
 from loguru import logger
 from omegaconf import DictConfig
+from alphapeptseq.utils.plot import setup_plotting_parameters
+
 def create_accuracy_barplot(df: pd.DataFrame, output_dir: Path) -> None:
     """Create a bar plot comparing amino acid and peptide accuracy.
 
@@ -22,6 +24,7 @@ def create_accuracy_barplot(df: pd.DataFrame, output_dir: Path) -> None:
         Directory to save the plot
     """
     # Set up the plot style
+    setup_plotting_parameters()
     plt.figure(figsize=(15, 8))
     sns.set_style("whitegrid")
 
