@@ -712,7 +712,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         # Replace tokens after EOS with PAD token
         pred_tokens_modified = pred_tokens.clone()
         pred_tokens_modified[mask] = self.padding_idx
-        return pred_tokens_modified
+        return pred_tokens_modified, truth
 
     def _forward_step(
         self,
@@ -810,7 +810,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         """
         pred, truth = self._forward_step(*batch)
         valid_loss = self.valid_loss(pred, truth.flatten())
-        pred_tokens_modified = self._post_process_predictions(batch, pred, truth)
+        pred_tokens_modified, truth = self._post_process_predictions(batch, pred, truth)
         # Now, you can log your validation metrics using pred_tokens_modified and truth
         self._log_valid_metrics(pred_tokens_modified, truth)
         self.log(
@@ -831,7 +831,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         """
         pred, truth = self._forward_step(*batch)
         test_loss = self.test_loss(pred, truth.flatten())
-        pred_tokens_modified = self._post_process_predictions(batch, pred, truth)
+        pred_tokens_modified, truth = self._post_process_predictions(batch, pred, truth)
         # Now, you can log your validation metrics using pred_tokens_modified and truth
         self._log_test_metrics(pred_tokens_modified, truth)
         self.log(
