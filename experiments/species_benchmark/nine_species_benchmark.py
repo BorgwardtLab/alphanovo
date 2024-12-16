@@ -41,6 +41,7 @@ def setup_model(config: DictConfig, checkpoint_path: str) -> ModelRunner:
 )
 def main(config: DictConfig) -> None:
     """Main function to run the nine species benchmark."""
+    logger.info(f"Config: {OmegaConf.to_yaml(config)}")
     # Load species config
     species_config = load_species_config()
 
