@@ -25,6 +25,7 @@ dependencies = [
     "pyprojroot",
     "GPUtil",
     "loguru",
+    "typer",
 ]
 readme = "README.md"
 license = {file = "LICENSE"}
@@ -36,8 +37,12 @@ dev = [
     "ipython",
     "pytest",
     "hydra-submitit-launcher",
-    "typer",
 ]
+figures = [
+    "matplotlib",
+    "seaborn",
+]
+
 
 [tool.setuptools]
 packages = ["alphapeptseq"]
@@ -45,8 +50,6 @@ packages = ["alphapeptseq"]
 [tool.ruff]
 line-length = 80
 target-version = "py312"
-select = ["D"]
-ignore = ["E731", "D100", "D102", "D105", "D400", "D205", "D401", "D200"]
 
 [tool.ruff.pydocstyle]
 convention = "numpy"

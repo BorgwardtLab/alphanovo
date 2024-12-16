@@ -64,6 +64,7 @@ def plot_benchmark_results(df: pd.DataFrame):
             - Dataset Init Time (s): Time to initialize the dataset
             - Dataset Init Memory (MB): Memory used to initialize the dataset
     """
+
     # Previous plotting code remains the same
     unique_datasets = df["Dataset"].unique()
     default_colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]

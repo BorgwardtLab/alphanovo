@@ -131,6 +131,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             ignore_index=0, label_smoothing=train_label_smoothing
         )
         self.valid_loss = torch.nn.CrossEntropyLoss(ignore_index=0)
+        self.test_loss = torch.nn.CrossEntropyLoss(ignore_index=0)
         # Optimizer settings.
         self.warmup_iters = warmup_iters
         self.cosine_schedule_period_iters = cosine_schedule_period_iters
@@ -164,6 +165,9 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
 
         self.val_metrics = get_metrics(
             "val", self.decoder.alphabet
+        )
+        self.test_metrics = get_metrics(
+            "test", self.decoder.alphabet
         )
 
     def forward(
@@ -618,6 +622,98 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
                 prog_bar=False,
             )
 
+    def _log_test_metrics(self, peptides_pred, peptide_truth):
+        device = self.decoder.device
+
+        if peptide_truth.shape[0] != len(peptides_pred):
+            raise ValueError(
+                f"Mismatch between true ({peptide_truth.shape[0]}) and "
+                f"predicted ({len(peptides_pred)}) peptide counts"
+            )
+
+        peptide_truth_list = [seq for seq in peptide_truth]
+
+        peptide_truth = pad_sequence(
+            peptide_truth_list, batch_first=True, padding_value=self.padding_idx
+        ).to(device)
+
+        peptides_pred = pad_sequence(
+            peptides_pred, batch_first=True, padding_value=self.padding_idx
+        ).to(device)
+
+        max_len = max(peptide_truth.shape[1], peptides_pred.shape[1])
+        if peptide_truth.shape[1] < max_len:
+            peptide_truth = F.pad(
+                peptide_truth,
+                (0, max_len - peptide_truth.shape[1]),
+                value=self.padding_idx,
+            )
+
+        if peptides_pred.shape[1] < max_len:
+            peptides_pred = F.pad(
+                peptides_pred,
+                (0, max_len - peptides_pred.shape[1]),
+                value=self.padding_idx,
+            )
+
+        for k, m in self.test_metrics.items():
+            m = m.to(device)
+            m.update(peptides_pred, peptide_truth)
+            step_value = m.compute()
+            self.log(
+                k,
+                step_value,
+                on_step=True,
+                on_epoch=True,
+                sync_dist=True,
+                prog_bar=False,
+            )
+
+    def _post_process_predictions(self, batch, pred, truth):
+        # TODO: move this to a separate method
+        batch_size = batch[0].shape[0]
+        pred_tokens = torch.argmax(
+            pred.reshape(batch_size, -1, self.decoder.vocab_size), dim=-1
+        )
+
+        if self.decoder.reverse:
+            pred_tokens = pred_tokens.flip(dims=[1])
+            truth = truth.flip(dims=[1])
+
+        # Get the positions where the EOS token appears
+        eos_positions = (
+            pred_tokens == self.stop_token
+        )  # Shape: (batch_size, sequence_length)
+
+        # Check if EOS token is found in each sequence
+        eos_found = eos_positions.any(dim=1)  # Shape: (batch_size,)
+
+        # Get the index of the first EOS token in each sequence
+        sequence_length = pred_tokens.size(1)
+        eos_indices = torch.where(
+            eos_found,
+            eos_positions.float().argmax(dim=1),
+            torch.full_like(
+                eos_found, sequence_length
+            ),  # If EOS not found, set index to sequence_length
+        )  # Shape: (batch_size,)
+
+        # Create a mask for tokens after the EOS token (excluding the EOS token)
+        indices = (
+            torch.arange(sequence_length)
+            .unsqueeze(0)
+            .expand(batch_size, -1)
+            .to(pred_tokens.device)
+        )
+        mask = indices > eos_indices.unsqueeze(
+            1
+        )  # Shape: (batch_size, sequence_length)
+
+        # Replace tokens after EOS with PAD token
+        pred_tokens_modified = pred_tokens.clone()
+        pred_tokens_modified[mask] = self.padding_idx
+        return pred_tokens_modified, truth
+
     def _forward_step(
         self,
         spectra: torch.Tensor,
@@ -714,38 +810,7 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         """
         pred, truth = self._forward_step(*batch)
         valid_loss = self.valid_loss(pred, truth.flatten())
-        # TODO: move this to a separate method
-        batch_size = batch[0].shape[0]
-        pred_tokens = torch.argmax(
-            pred.reshape(batch_size, -1, self.decoder.vocab_size), dim=-1
-        )
-
-        if self.decoder.reverse:
-            pred_tokens = pred_tokens.flip(dims=[1])
-            truth = truth.flip(dims=[1])
-
-        # Get the positions where the EOS token appears
-        eos_positions = (pred_tokens == self.stop_token)  # Shape: (batch_size, sequence_length)
-
-        # Check if EOS token is found in each sequence
-        eos_found = eos_positions.any(dim=1)  # Shape: (batch_size,)
-
-        # Get the index of the first EOS token in each sequence
-        sequence_length = pred_tokens.size(1)
-        eos_indices = torch.where(
-            eos_found,
-            eos_positions.float().argmax(dim=1),
-            torch.full_like(eos_found, sequence_length)  # If EOS not found, set index to sequence_length
-        )  # Shape: (batch_size,)
-
-        # Create a mask for tokens after the EOS token (excluding the EOS token)
-        indices = torch.arange(sequence_length).unsqueeze(0).expand(batch_size, -1).to(pred_tokens.device)
-        mask = indices > eos_indices.unsqueeze(1)  # Shape: (batch_size, sequence_length)
-
-        # Replace tokens after EOS with PAD token
-        pred_tokens_modified = pred_tokens.clone()
-        pred_tokens_modified[mask] = self.padding_idx
-
+        pred_tokens_modified, truth = self._post_process_predictions(batch, pred, truth)
         # Now, you can log your validation metrics using pred_tokens_modified and truth
         self._log_valid_metrics(pred_tokens_modified, truth)
         self.log(
@@ -757,6 +822,34 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             prog_bar=True,
         )
         return pred
+
+    def test_step(
+        self, batch: Tuple[torch.Tensor, torch.Tensor, torch.Tensor], *args
+    ) -> torch.Tensor:
+        """
+        A single test step.
+        """
+        pred, truth = self._forward_step(*batch)
+        test_loss = self.test_loss(pred, truth.flatten())
+        pred_tokens_modified, truth = self._post_process_predictions(batch, pred, truth)
+        # Now, you can log your validation metrics using pred_tokens_modified and truth
+        self._log_test_metrics(pred_tokens_modified, truth)
+        self.log(
+            "test_loss",
+            test_loss.detach(),
+            on_step=True,
+            on_epoch=True,
+            sync_dist=True,
+            prog_bar=True,
+        )
+        return test_loss
+
+    def on_test_epoch_end(self) -> None:
+        """
+        Log the test metrics at the end of each epoch.
+        """
+        for k, v in self.test_metrics.items():
+            v.reset()
 
     def predict_step(
         self, batch: Tuple[torch.Tensor, torch.Tensor, torch.Tensor], *args
@@ -815,6 +908,8 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         """
         for k, v in self.val_metrics.items():
             v.reset()
+
+
 
     def on_predict_batch_end(
         self,

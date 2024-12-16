@@ -19,7 +19,7 @@ from lightning.pytorch.callbacks import (
 from lightning.pytorch.loggers import CSVLogger, TensorBoardLogger, WandbLogger
 from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
-from omegaconf import DictConfig, OmegaConf
+from omegaconf import DictConfig
 
 from alphapeptseq.model.datamodule import DeNovoDataModule
 from alphapeptseq.model.model import Spec2Pep
@@ -187,8 +187,8 @@ class ModelRunner:
         )
         self.trainer.validate(self.model, val_loader)
 
-    def evaluate(self, peak_path: Iterable[str]) -> None:
-        """Evaluate peptide sequence preditions from a trained Casanovo model.
+    def evaluate(self, peak_path: Iterable[str]) -> Dict[str, float]:
+        """Evaluate peptide sequence predictions from a trained model.
 
         Parameters
         ----------
@@ -197,15 +197,16 @@ class ModelRunner:
 
         Returns
         -------
-        self
+        Dict[str, float]
+            Dictionary containing the evaluation metrics
         """
         self.initialize_trainer()
         self.initialize_model()
-
-        self.initialize_data_module(test_index=peak_path)
+        self.initialize_data_module(test_paths=peak_path)
         self.loaders.setup(stage="test", annotated=True)
-
-        self.trainer.validate(self.model, self.loaders.test_dataloader())
+        test_loader = self.loaders.test_dataloader(shuffle=False)
+        results = self.trainer.test(self.model, test_loader)
+        return results[0] if results else {}
 
     def predict(self, peak_path: Iterable[str], output: str) -> None:
         """Predict peptide sequences with a trained Casanovo model.
