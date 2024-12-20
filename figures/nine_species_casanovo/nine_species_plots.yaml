@@ -1,5 +1,7 @@
-figure_data_dir: /fs/pool/pool-mann-borgwardt/alphapeptseq/figure_data/nine_species_casanovo_arch
-casanovo_downloaded: ${figure_data_dir}/downloaded_weights_species_metrics.csv
-casanovo_retrained: ${figure_data_dir}/retrained_species_metrics.csv
-casanovo_alphapeptseq: ${figure_data_dir}/species_benchmark_results_casanovo_alphapeptseq_pipeline.csv
-output_dir: ${figure_data_dir}/figures/bar_plot_nine_species_casanovo_arch.pdf
+figure_data_dir: /fs/pool/pool-mann-borgwardt/alphapeptseq/figure_data/nine_species_casanovo_arch/
+output_dir: ${figure_data_dir}/figures/
+downloaded_filtered: ${figure_data_dir}/downloaded_filtered_species_metrics.csv
+downloaded_raw: ${figure_data_dir}/downloaded_raw_species_metrics.csv
+retrained_filtered: ${figure_data_dir}/retrained_filtered_species_metrics.csv 
+retrained_raw: ${figure_data_dir}/retrained_raw_species_metrics.csv
+alphapeptseq_filtered: ${figure_data_dir}/alphapeptseq_filtered_species_metrics.csv

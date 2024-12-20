@@ -156,7 +156,7 @@ def make_dir(
     except OSError:
         msg = f"Creation of the directory {directory} failed, probably already exists"
 
-        logger.error(msg)
+        logger.warning(msg)
 
     else:
         msg = f"Successfully created the directory {directory}"
