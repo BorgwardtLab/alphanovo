@@ -1,5 +1,5 @@
 defaults:
-  - data: mpib_massivekb_full
+  - data: mpib_metaptcm_v03
 
 # Max absolute difference allowed with respect to observed precursor m/z.
 # Predictions outside the tolerance range are assigned a negative peptide score.
