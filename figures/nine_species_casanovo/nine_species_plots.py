@@ -2,15 +2,17 @@
 This script is used to plot the results of the nine species benchmark.
 """
 
-import pandas as pd
-import matplotlib.pyplot as plt
-import seaborn as sns
 from pathlib import Path
+
 import hydra
-from pyprojroot import here
-from alphapeptseq.utils.io import make_dir
+import matplotlib.pyplot as plt
+import pandas as pd
+import seaborn as sns
 from loguru import logger
 from omegaconf import DictConfig
+from pyprojroot import here
+
+from alphapeptseq.utils.io import make_dir
 from alphapeptseq.utils.plot import setup_plotting_parameters
 
 
@@ -26,39 +28,59 @@ def create_accuracy_barplot(df: pd.DataFrame, output_dir: Path) -> None:
     """
     # Set up the plot style
     setup_plotting_parameters()
-    for leaky in ["filtered", "raw"]:
-        df_subset = df[df["filter"] == leaky]
-        plt.figure(figsize=(15, 8))
-        sns.set_style("whitegrid")
-        # Use both col and row parameters for splitting
-        g = sns.FacetGrid(
-            df_subset,
-            col="metric_name",  # Split by metric (aa_acc vs pep_acc)
-            # row="filter",  # Split by filter (filtered vs raw)
-            height=6,
-            aspect=1.2,
-        )
+    for metric in ["aa_acc", "pep_acc"]:
+        for leaky in ["filtered", "raw"]:
+            df_subset = df[df["filter"] == leaky]
+            df_subset = df_subset[df_subset["metric_name"] == metric]
+            plt.figure(figsize=(15, 8))
+            sns.set_style("whitegrid")
+            # Use both col and row parameters for splitting
+            # g = sns.FacetGrid(
+            #     df_subset,
+            #     col="metric_name",  # Split by metric (aa_acc vs pep_acc)
+            #     # row="filter",  # Split by filter (filtered vs raw)
+            #     height=6,
+            #     aspect=1.2,
+            # )
 
-        g.map_dataframe(
-            sns.barplot, x="species", y="metric_value", hue="model", palette="Set2"
-        )
+            sns.barplot(
+                data=df_subset,
+                x="species",
+                y="metric_value",
+                hue="model",
+                palette="Set2",
+            )
+            plt.xticks(rotation=45, ha="right", fontsize=24)
+            plt.xlabel("Species", fontsize=24)
+            plt.ylabel("Accuracy", fontsize=24)
+            plt.title(
+                f"{metric.upper()} Accuracy by Species and Model", fontsize=24
+            )
 
-        # Customize the plot
-        g.set_xticklabels(rotation=45, ha="right")
-        g.set_axis_labels("Species", "Accuracy")
-        g.fig.suptitle(
-            "Amino Acid and Peptide Accuracy by Species and Model", y=1.05
-        )
+            # Customize the plot
+            # g.set_xticklabels(rotation=45, ha="right")
+            # g.set_axis_labels("Species", "Accuracy")
+            # g.fig.suptitle(
+            #     f"Accuracy by Species and Model ({metric.upper()})", y=1.05
+            # )
 
-        # Add legend
-        g.add_legend(title="Model", bbox_to_anchor=(1.1, 0.5))
+            # Add legend with larger font
+            plt.legend(
+                title="Model",
+                bbox_to_anchor=(1.1, 0.5),
+                fontsize=24,
+                title_fontsize=24,
+            )
 
-        # Adjust layout to prevent label cutoff
-        plt.tight_layout()
+            # Adjust layout to prevent label cutoff
+            plt.tight_layout()
 
-        # Save the plot
-        output_path = Path(output_dir) / f"performance_comparison_{leaky}.pdf"
-        plt.savefig(output_path, dpi=300, bbox_inches="tight")
+            # Save the plot
+            output_path = (
+                Path(output_dir)
+                / f"performance_comparison_{metric}_{leaky}.pdf"
+            )
+            plt.savefig(output_path, dpi=300, bbox_inches="tight")
 
 
 def format_casanovo_pipeline(df: pd.DataFrame) -> pd.DataFrame:
@@ -198,7 +220,7 @@ def calculate_filter_differences(df: pd.DataFrame, cfg: DictConfig) -> None:
     cfg : DictConfig
         Configuration object
     """
-    df = df[df.model == "alphapeptseq"]
+    df = df[df.model == "downloaded"]
     # Pivot the data to get metrics in columns
     pivot_df = df.pivot_table(
         index=["species", "metric_name"],
@@ -220,18 +242,14 @@ def calculate_filter_differences(df: pd.DataFrame, cfg: DictConfig) -> None:
         print(
             f"  Mean absolute difference: {diffs.mean():.4f} ± {diffs.std():.4f}"
         )
-        print(
-            f"  Range of differences: [{diffs.min():.4f}, {diffs.max():.4f}]"
-        )
+        print(f"  Range of differences: [{diffs.min():.4f}, {diffs.max():.4f}]")
         print(
             f"  Mean relative change: {rel_changes.mean():.2f}% ± {rel_changes.std():.2f}%"
         )
         print(
             f"  Range of relative changes: [{rel_changes.min():.2f}%, {rel_changes.max():.2f}%]"
         )
-        print(
-            f"  Number of species improved: {(diffs > 0).sum()}/{len(diffs)}"
-        )
+        print(f"  Number of species improved: {(diffs > 0).sum()}/{len(diffs)}")
     # Create LaTeX table for aggregate statistics
     latex_lines = [
         "\\begin{table}[h]",
@@ -277,11 +295,12 @@ def calculate_filter_differences(df: pd.DataFrame, cfg: DictConfig) -> None:
 
     logger.info(f"\nAggregate statistics LaTeX table saved to: {output_path}")
 
+
 def export_species_filter_differences(
     df: pd.DataFrame, cfg: DictConfig
 ) -> None:
     """Export per-species differences between filtered and raw data to a LaTeX table."""
-    df = df.loc[df.model == "alphapeptseq"]
+    df = df.loc[df.model == "downloaded"]
     # Pivot the data to get metrics in columns
     pivot_df = df.pivot_table(
         index=["species", "metric_name"],
@@ -311,10 +330,21 @@ def export_species_filter_differences(
 
         aa_rel_mean = aa_data["rel_change"].mean()
         pep_rel_mean = pep_data["rel_change"].mean()
-
         species_data.append(
             {
                 "species": species,
+                "raw_aa_acc": species_data_row.loc[
+                    species_data_row["metric_name"] == "aa_acc"
+                ]["raw"].iloc[0],
+                "raw_pep_acc": species_data_row.loc[
+                    species_data_row["metric_name"] == "pep_acc"
+                ]["raw"].iloc[0],
+                "filtered_aa_acc": species_data_row.loc[
+                    species_data_row["metric_name"] == "aa_acc"
+                ]["filtered"].iloc[0],
+                "filtered_pep_acc": species_data_row.loc[
+                    species_data_row["metric_name"] == "pep_acc"
+                ]["filtered"].iloc[0],
                 "aa_diff_mean": aa_diff_mean,
                 "pep_diff_mean": pep_diff_mean,
                 "aa_rel_mean": aa_rel_mean,
@@ -325,25 +355,48 @@ def export_species_filter_differences(
 
     # Sort by maximum relative change to identify top 2
     species_data.sort(key=lambda x: x["max_rel_change"], reverse=True)
-    top_species = {species_data[0]["species"], species_data[1]["species"]}
+    # top_species = {species_data[0]["species"], species_data[1]["species"]}
     # Create DataFrame for LaTeX table
     table_data = []
     for data in sorted(species_data, key=lambda x: x["species"]):
-        species = data["species"]
+        species = f"\emph{{{data['species']}}}"
         # Format absolute differences
-        aa_diff = f"${data['aa_diff_mean']:.2f}$"
-        pep_diff = f"${data['pep_diff_mean']:.2f}$"
+        # aa_raw = f"${data['raw_aa_acc']:.2f}$"
+        pep_raw = f"${data['raw_pep_acc']:.2f}$"
+        # aa_filtered = f"${data['filtered_aa_acc']:.2f}$"
+        pep_filtered = f"${data['filtered_pep_acc']:.2f}$"
+        # aa_diff = f"${data['aa_diff_mean']:.2f}$"
+        # pep_diff = f"${data['pep_diff_mean']:.2f}$"
 
         # Format relative changes
-        aa_rel = f"${data['aa_rel_mean']:.2f}$"
+        # aa_rel = f"${data['aa_rel_mean']:.2f}$"
         pep_rel = f"${data['pep_rel_mean']:.2f}$"
 
-        table_data.append([species, aa_diff, pep_diff, aa_rel, pep_rel])
+        table_data.append(
+            [
+                species,
+                # aa_raw,
+                pep_raw,
+                # aa_filtered,
+                pep_filtered,
+                # aa_rel,
+                pep_rel,
+            ]
+        )
 
     # Create DataFrame
     table_df = pd.DataFrame(
         table_data,
-        columns=["Species", "AA ACC", "PEP ACC", "AA ACC (\%)", "PEP ACC (\%)"],
+        columns=[
+            "Species",
+            # "AA ACC",
+            "PEP ACC (raw)",
+            "PEP ACC (filtered)",
+            # "$\Delta$ AA ACC",
+            # "$\Delta$ PEP ACC",
+            # "$\Delta$ AA ACC (\%)",
+            "$\Delta$ PEP ACC (\%)",
+        ],
     )
     # Export to LaTeX with updated parameters
     latex_str = table_df.style.format(precision=2).to_latex(
@@ -368,6 +421,7 @@ def export_species_filter_differences(
         f.write(latex_str)
 
     logger.info(f"\nPer-species differences table saved to: {output_path}")
+
 
 @hydra.main(
     version_base="1.3",
@@ -406,7 +460,7 @@ def main(cfg):
     )
     create_accuracy_barplot(df, cfg.output_dir)
 
-    # Calculate and print model differences
+    # # Calculate and print model differences
     calculate_model_differences(df, cfg)
 
     # Calculate and print filter differences
