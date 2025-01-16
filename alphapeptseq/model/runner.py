@@ -21,7 +21,7 @@ from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
 from omegaconf import DictConfig
 
-from alphapeptseq.model.casanovo import Spec2Pep
+from alphapeptseq.model.casanovo import Casanovo
 from alphapeptseq.model.datamodule import DeNovoDataModule
 from alphapeptseq.utils.callbacks import (
     LogDecodedPeptides,
@@ -311,8 +311,8 @@ class ModelRunner:
         )
 
         if self.model_filename is None:
-            self.model = Spec2Pep(**model_params)
-            logger.info("Initialized a new Spec2Pep model from scratch.")
+            self.model = Casanovo(**model_params)
+            logger.info("Initialized a new Casanovo model from scratch.")
             return
 
         if not Path(self.model_filename).exists():
@@ -322,7 +322,7 @@ class ModelRunner:
         else:
             logger.info(f"Loading model from {self.model_filename}")
 
-        self.model = Spec2Pep.load_from_checkpoint(
+        self.model = Casanovo.load_from_checkpoint(
             self.model_filename, **loaded_model_params
         )
 

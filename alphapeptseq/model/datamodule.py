@@ -9,17 +9,17 @@ import numpy as np
 import torch
 from loguru import logger
 
+from alphapeptseq.dataset.collate import custom_collate
 from alphapeptseq.dataset.dataset import (
+    SpectraDataset,
     SpectraIterableDataset,
     UniformSpectraDataset,
-    SpectraDataset,
 )
-from alphapeptseq.dataset.collate import custom_collate
 
 
 class DeNovoDataModule(pl.LightningDataModule):
     """
-    Data loader to prepare MS/MS spectra for a Spec2Pep predictor.
+    Data loader to prepare MS/MS spectra for a Casanovo predictor.
 
     Parameters
     ----------
@@ -223,7 +223,9 @@ class DeNovoDataModule(pl.LightningDataModule):
             self.valid_dataset, self.eval_batch_size, shuffle=shuffle
         )
 
-    def test_dataloader(self, shuffle: bool=False) -> torch.utils.data.DataLoader:
+    def test_dataloader(
+        self, shuffle: bool = False
+    ) -> torch.utils.data.DataLoader:
         """Get the test DataLoader."""
         return self._make_loader(
             self.test_dataset, self.eval_batch_size, shuffle=shuffle

@@ -16,7 +16,7 @@ from alphapeptseq.model.mixins import ModelMixin
 from alphapeptseq.model.transformers import PeptideDecoder, SpectrumEncoder
 
 
-class Spec2Pep(pl.LightningModule, ModelMixin):
+class Casanovo(pl.LightningModule, ModelMixin):
     """
     A Transformer model for de novo peptide sequencing.
 
@@ -149,7 +149,9 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         self.padding_idx = self.decoder.alphabet.padding_idx
 
         self.aa_neg_mass = [None] + [
-            aa for aa, mass in self.peptide_mass_calculator.masses.items() if mass < 0
+            aa
+            for aa, mass in self.peptide_mass_calculator.masses.items()
+            if mass < 0
         ]
 
         # Precompute N-terminal residue indices
@@ -163,15 +165,14 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             dtype=torch.long,
         )
 
-        self.val_metrics = get_metrics(
-            "val", self.decoder.alphabet
-        )
-        self.test_metrics = get_metrics(
-            "test", self.decoder.alphabet
-        )
+        self.val_metrics = get_metrics("val", self.decoder.alphabet)
+        self.test_metrics = get_metrics("test", self.decoder.alphabet)
 
     def forward(
-        self, spectra: torch.Tensor, precursors: torch.Tensor, as_tokens: bool = False
+        self,
+        spectra: torch.Tensor,
+        precursors: torch.Tensor,
+        as_tokens: bool = False,
     ) -> List[List[Tuple[float, np.ndarray, str]]]:
         """
         Predict peptide sequences for a batch of MS/MS spectra.
@@ -202,7 +203,10 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         )
 
     def beam_search_decode(
-        self, spectra: torch.Tensor, precursors: torch.Tensor, as_tokens: bool = False
+        self,
+        spectra: torch.Tensor,
+        precursors: torch.Tensor,
+        as_tokens: bool = False,
     ) -> List[List[Tuple[float, np.ndarray, str]]]:
         """
         Beam search decoding of the spectrum predictions.
@@ -235,7 +239,9 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         beam = self.n_beams  # S
 
         # Initialize scores and tokens.
-        scores = torch.full(size=(batch, length, vocab, beam), fill_value=torch.nan)
+        scores = torch.full(
+            size=(batch, length, vocab, beam), fill_value=torch.nan
+        )
         scores = scores.type_as(spectra)
         tokens = torch.zeros(batch, length, beam, dtype=torch.int64)
         tokens = tokens.to(self.encoder.device)
@@ -320,20 +326,25 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
 
         # Check for N-terminal modification issues (only if step > 1)
         if step > 1:
-            final_pos = torch.full((n_beams,), step, device=device, dtype=torch.long)
+            final_pos = torch.full(
+                (n_beams,), step, device=device, dtype=torch.long
+            )
             final_pos[ends_stop_token] = step - 1
 
             # Check for multiple N-terminal modifications
             multiple_mods = torch.isin(
                 tokens[torch.arange(n_beams), final_pos], self.n_term
-            ) & torch.isin(tokens[torch.arange(n_beams), final_pos - 1], self.n_term)
+            ) & torch.isin(
+                tokens[torch.arange(n_beams), final_pos - 1], self.n_term
+            )
 
             # Check for internal N-terminal modifications
             mask = (final_pos - 1).unsqueeze(1) >= torch.arange(
                 tokens.shape[1], device=device
             )
             internal_mods = torch.isin(
-                torch.where(mask, tokens, torch.tensor(0, device=device)), self.n_term
+                torch.where(mask, tokens, torch.tensor(0, device=device)),
+                self.n_term,
             ).any(dim=1)
 
             # Discard beams with invalid N-terminal modifications
@@ -346,7 +357,9 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         peptide_lengths[ends_stop_token] -= 1
 
         # Discard beams that are too short
-        short_finished_beams = finished_beams & (peptide_lengths < self.min_peptide_len)
+        short_finished_beams = finished_beams & (
+            peptide_lengths < self.min_peptide_len
+        )
         discarded_beams |= short_finished_beams
 
         # Calculate masses for all beams
@@ -357,8 +370,12 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         )
 
         # Compute mass errors
-        matches_precursor_mz = torch.zeros(n_beams, dtype=torch.bool, device=device)
-        exceeds_precursor_mz = torch.zeros(n_beams, dtype=torch.bool, device=device)
+        matches_precursor_mz = torch.zeros(
+            n_beams, dtype=torch.bool, device=device
+        )
+        exceeds_precursor_mz = torch.zeros(
+            n_beams, dtype=torch.bool, device=device
+        )
         min_mass_correction = sum(
             self.decoder.alphabet.masses[aa] for aa in self.aa_neg_mass[1:]
         )
@@ -367,14 +384,22 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             self.isotope_error_range[0], self.isotope_error_range[1] + 1
         ):
             delta_mass_ppm = (
-                (calc_mzs - (precursor_mzs - isotope * 1.00335 / precursor_charges))
+                (
+                    calc_mzs
+                    - (precursor_mzs - isotope * 1.00335 / precursor_charges)
+                )
                 / precursor_mzs
             ) * 1e6
-            matches_precursor_mz |= delta_mass_ppm.abs() < self.precursor_mass_tol
+            matches_precursor_mz |= (
+                delta_mass_ppm.abs() < self.precursor_mass_tol
+            )
 
             min_calc_mzs = calc_mzs + min_mass_correction / precursor_charges
             delta_mass_ppm_min = (
-                (min_calc_mzs - (precursor_mzs - isotope * 1.00335 / precursor_charges))
+                (
+                    min_calc_mzs
+                    - (precursor_mzs - isotope * 1.00335 / precursor_charges)
+                )
                 / precursor_mzs
             ) * 1e6
             exceeds_precursor_mz |= ~finished_beams & (
@@ -382,8 +407,12 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             )
 
         # Update beam status
-        beam_fits_precursor = torch.zeros(n_beams, dtype=torch.bool, device=device)
-        beam_fits_precursor[finished_beams] = matches_precursor_mz[finished_beams]
+        beam_fits_precursor = torch.zeros(
+            n_beams, dtype=torch.bool, device=device
+        )
+        beam_fits_precursor[finished_beams] = matches_precursor_mz[
+            finished_beams
+        ]
         finished_beams |= exceeds_precursor_mz
 
         return finished_beams, beam_fits_precursor, discarded_beams
@@ -395,7 +424,9 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         step: int,
         beams_to_cache: torch.Tensor,
         beam_fits_precursor: torch.Tensor,
-        pred_cache: Dict[int, List[Tuple[float, float, np.ndarray, torch.Tensor]]],
+        pred_cache: Dict[
+            int, List[Tuple[float, float, np.ndarray, torch.Tensor]]
+        ],
     ):
         """
         Cache terminated beams.
@@ -450,7 +481,9 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
                 aa_scores.append(0)
             aa_scores = np.asarray(aa_scores)
             # Calculate the updated amino acid-level and the peptide scores.
-            aa_scores, peptide_score = _aa_pep_score(aa_scores, beam_fits_precursor[i])
+            aa_scores, peptide_score = _aa_pep_score(
+                aa_scores, beam_fits_precursor[i]
+            )
             # Omit the stop token from the amino acid-level scores.
             aa_scores = aa_scores[:-1]
             # Add the prediction to the cache (minimum priority queue, maximum
@@ -485,8 +518,12 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         scores = einops.rearrange(scores, "(B S) L V -> B L V S", S=beam)
 
         # Get the previous tokens and scores.
-        prev_tokens = einops.repeat(tokens[:, :step, :], "B L S -> B L V S", V=vocab)
-        prev_scores = torch.gather(scores[:, :step, :, :], dim=2, index=prev_tokens)
+        prev_tokens = einops.repeat(
+            tokens[:, :step, :], "B L S -> B L V S", V=vocab
+        )
+        prev_scores = torch.gather(
+            scores[:, :step, :, :], dim=2, index=prev_tokens
+        )
         prev_scores = einops.repeat(
             prev_scores[:, :, 0, :], "B L S -> B L (V S)", V=vocab
         )
@@ -515,7 +552,9 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         v_idx = top_idx % vocab
 
         # Gather tokens and scores for the top beams
-        tokens = tokens.gather(2, s_idx.unsqueeze(1).expand(-1, tokens.size(1), -1))
+        tokens = tokens.gather(
+            2, s_idx.unsqueeze(1).expand(-1, tokens.size(1), -1)
+        )
         tokens[:, step, :] = v_idx
 
         scores = scores.gather(
@@ -532,7 +571,9 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
 
     def _get_top_peptide(
         self,
-        pred_cache: Dict[int, List[Tuple[float, float, np.ndarray, torch.Tensor]]],
+        pred_cache: Dict[
+            int, List[Tuple[float, float, np.ndarray, torch.Tensor]]
+        ],
         as_tokens: bool = False,
     ) -> Iterable[List[Tuple[float, np.ndarray, str]]]:
         """
@@ -560,7 +601,9 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         """
         for peptides in pred_cache.values():
             if not peptides:
-                yield [(0.0, np.zeros(self.decoder.vocab_size), torch.tensor([0]))]
+                yield [
+                    (0.0, np.zeros(self.decoder.vocab_size), torch.tensor([0]))
+                ]
                 continue
 
             top_peptides = heapq.nlargest(self.top_match, peptides)
@@ -746,7 +789,9 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
             The ground truth token indices, flattened into a 1D tensor.
             Contains the correct token index for each position.
         """
-        pred, truth = self.decoder(sequences, precursors, *self.encoder(spectra))
+        pred, truth = self.decoder(
+            sequences, precursors, *self.encoder(spectra)
+        )
         return pred[:, :-1, :].reshape(-1, self.decoder.vocab_size), truth
 
     def training_step(
@@ -810,7 +855,9 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         """
         pred, truth = self._forward_step(*batch)
         valid_loss = self.valid_loss(pred, truth.flatten())
-        pred_tokens_modified, truth = self._post_process_predictions(batch, pred, truth)
+        pred_tokens_modified, truth = self._post_process_predictions(
+            batch, pred, truth
+        )
         # Now, you can log your validation metrics using pred_tokens_modified and truth
         self._log_valid_metrics(pred_tokens_modified, truth)
         self.log(
@@ -831,7 +878,9 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         """
         pred, truth = self._forward_step(*batch)
         test_loss = self.test_loss(pred, truth.flatten())
-        pred_tokens_modified, truth = self._post_process_predictions(batch, pred, truth)
+        pred_tokens_modified, truth = self._post_process_predictions(
+            batch, pred, truth
+        )
         # Now, you can log your validation metrics using pred_tokens_modified and truth
         self._log_test_metrics(pred_tokens_modified, truth)
         self.log(
@@ -908,8 +957,6 @@ class Spec2Pep(pl.LightningModule, ModelMixin):
         """
         for k, v in self.val_metrics.items():
             v.reset()
-
-
 
     def on_predict_batch_end(
         self,
