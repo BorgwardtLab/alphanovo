@@ -13,16 +13,16 @@ import torch
 from lightning.pytorch.callbacks import (
     LearningRateMonitor,
     ModelCheckpoint,
-    RichProgressBar,
     RichModelSummary,
+    RichProgressBar,
 )
 from lightning.pytorch.loggers import CSVLogger, TensorBoardLogger, WandbLogger
 from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
 from omegaconf import DictConfig
 
+from alphapeptseq.model.casanovo import Spec2Pep
 from alphapeptseq.model.datamodule import DeNovoDataModule
-from alphapeptseq.model.model import Spec2Pep
 from alphapeptseq.utils.callbacks import (
     GradCheck,
     LogDecodedPeptides,
