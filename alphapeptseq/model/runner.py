@@ -24,7 +24,6 @@ from omegaconf import DictConfig
 from alphapeptseq.model.casanovo import Spec2Pep
 from alphapeptseq.model.datamodule import DeNovoDataModule
 from alphapeptseq.utils.callbacks import (
-    GradCheck,
     LogDecodedPeptides,
     SetEpoch,
     SystemResourceLogger,
@@ -98,7 +97,7 @@ class ModelRunner:
             LearningRateMonitor(logging_interval="epoch"),
             SetEpoch(),
             LogDecodedPeptides(),
-            GradCheck(),
+            # GradCheck(),
         ]
         if self.config.logs.system_resource_logger:
             self.callbacks.append(SystemResourceLogger())

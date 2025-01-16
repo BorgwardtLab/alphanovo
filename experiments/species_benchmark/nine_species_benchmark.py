@@ -8,7 +8,7 @@ from pyprojroot import here
 import pandas as pd
 import time
 
-from alphapeptseq.model.model_runner import ModelRunner
+from alphapeptseq.model.runner import ModelRunner
 
 
 def load_species_config() -> DictConfig:
