@@ -6,6 +6,7 @@ training_dir: ${source_dir}/training
 validation_dir: ${source_dir}/validation
 output_dir: ${source_dir}/filtered_validation
 
+cache_dir: ${source_dir}/cache
 cache_file: "training_sequences_9sp_wo_massive.txt"
 
 # List of validation files to exclude from training and include in validation
