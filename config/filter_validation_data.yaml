@@ -1,17 +1,13 @@
 # Source directory containing all data
-source_dir: "/fs/pool/pool-mann-borgwardt/alphapeptseq/metaptcm/v0.2"
+source_dir: "/fs/pool/pool-mann-borgwardt/alphapeptseq/metaptcm/v0.3"
 
 # Directories for training, validation, and output
 training_dir: ${source_dir}/training
 validation_dir: ${source_dir}/validation
 output_dir: ${source_dir}/filtered_validation
 
-cache_file: "training_sequences.txt"
+cache_dir: ${source_dir}/cache
+cache_file: "training_sequences_9sp_wo_massive.txt"
 
 # List of validation files to exclude from training and include in validation
 validation_files:
-  - "Arabidopsis_thaliana_Callus_evidence_txt_40_batch_0.hdf"
-  - "Arabidopsis_thaliana_Root_evidence_txt_7_batch_0.hdf"
-  - "Arabidopsis_thaliana_sprout_evidence_txt_55_batch_0.hdf"
-  - "Drosophila_melanogaster_evidence_txt_45_batch_0.hdf"
-  - "Symbiondium microadriaticum_evidence_txt_32_batch_0.hdf"

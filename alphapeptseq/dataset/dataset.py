@@ -106,6 +106,11 @@ class OOMSpectraDataset(Dataset, ABC):
         intensities: np.ndarray,
         precursor_mz: float,
         precursor_charge: int,
+        min_mz: float = 140.0,
+        max_mz: float = 2500.0,
+        min_intensity: float = 0.01,
+        remove_precursor_tol: float = 2.0,
+        n_peaks: int = 150,
     ) -> tuple[np.ndarray, np.ndarray]:
         """
         Preprocess the spectrum by removing noise peaks and scaling the peak intensities.
@@ -307,7 +312,15 @@ class UniformSpectraDataset(OOMSpectraDataset):
         precursor_charges = result["charge"]
         mzs, intensities = self._get_spectrum_data(file_handler, starts, stops)
         mzs, intensities = self._preprocess_spectrum(
-            mzs, intensities, precursor_mzs, precursor_charges
+            mzs,
+            intensities,
+            precursor_mzs,
+            precursor_charges,
+            min_mz=self.min_mz,
+            max_mz=self.max_mz,
+            min_intensity=self.min_intensity,
+            remove_precursor_tol=self.remove_precursor_tol,
+            n_peaks=self.n_peaks,
         )
         result["mzs"] = mzs
         result["intensities"] = intensities
@@ -687,8 +700,9 @@ class SpectraDataset(Dataset):
         result = self.get_batch(idx)
         return result
 
+    @staticmethod
     def _get_spectrum_data(
-        self, start: int, stop: int
+        fragment_df, start: int, stop: int
     ) -> tuple[np.ndarray, np.ndarray]:
         """
         Extract mz and intensity values for a single spectrum.
@@ -705,15 +719,20 @@ class SpectraDataset(Dataset):
         tuple[np.ndarray, np.ndarray]
             Arrays of m/z values and intensities for the spectrum.
         """
-        spectrum = self.speclib_flat.fragment_df.iloc[start:stop]
+        spectrum = fragment_df.iloc[start:stop]
         return spectrum["mz"].values, spectrum["intensity"].values
 
+    @staticmethod
     def _preprocess_spectrum(
-        self,
         mzs: np.ndarray,
         intensities: np.ndarray,
         precursor_mz: float,
         precursor_charge: int,
+        min_mz: float = 140.0,
+        max_mz: float = 2500.0,
+        min_intensity: float = 0.01,
+        remove_precursor_tol: float = 2.0,
+        n_peaks: int = 150,
     ) -> tuple[np.ndarray, np.ndarray]:
         """
         Preprocess the spectrum by removing noise peaks and scaling the peak intensities.
@@ -741,13 +760,13 @@ class SpectraDataset(Dataset):
             mzs,
             intensities,
         )
-        spectrum.set_mz_range(self.min_mz, self.max_mz)
+        spectrum.set_mz_range(min_mz, max_mz)
         if len(spectrum.mz) == 0:
             raise ValueError
-        spectrum.remove_precursor_peak(self.remove_precursor_tol, "Da")
+        spectrum.remove_precursor_peak(remove_precursor_tol, "Da")
         if len(spectrum.mz) == 0:
             raise ValueError
-        spectrum.filter_intensity(self.min_intensity, self.n_peaks)
+        spectrum.filter_intensity(min_intensity, n_peaks)
         if len(spectrum.mz) == 0:
             raise ValueError
         spectrum.scale_intensity("root", 1)
@@ -775,9 +794,14 @@ class SpectraDataset(Dataset):
         precursor_mz = precursor["precursor_mz"]
         precursor_charge = precursor["charge"]
 
-        mzs, intensities = self._get_spectrum_data(start, stop)
+        mzs, intensities = self._get_spectrum_data(self.speclib_flat.fragment_df, start, stop)
         mzs, intensities = self._preprocess_spectrum(
-            mzs, intensities, precursor_mz, precursor_charge
+            mzs, intensities, precursor_mz, precursor_charge,
+            min_mz=self.min_mz,
+            max_mz=self.max_mz,
+            min_intensity=self.min_intensity,
+            remove_precursor_tol=self.remove_precursor_tol,
+            n_peaks=self.n_peaks,
         )
 
         result = {col: precursor[col] for col in self.columns}
@@ -1146,8 +1170,9 @@ class SpectraIterableDataset(IterableDataset):
 
         return pd.DataFrame(precursor_data), pd.DataFrame(fragment_data)
 
+    @staticmethod
     def _get_spectrum_data(
-        self, speclib_flat: SpecLibFlat, start: int, stop: int
+        fragment_df: pd.DataFrame, start: int, stop: int
     ) -> tuple[np.ndarray, np.ndarray]:
         """
         Extract mz and intensity values for a single spectrum.
@@ -1166,10 +1191,8 @@ class SpectraIterableDataset(IterableDataset):
         tuple[np.ndarray, np.ndarray]
             Arrays of m/z values and intensities for the spectrum.
         """
-        mz_array = speclib_flat.fragment_df["mz"].values[start:stop]
-        intensity_array = speclib_flat.fragment_df["intensity"].values[
-            start:stop
-        ]
+        mz_array = fragment_df["mz"].values[start:stop]
+        intensity_array = fragment_df["intensity"].values[start:stop]
         return mz_array, intensity_array
 
     def _preprocess_spectrum(
@@ -1178,6 +1201,11 @@ class SpectraIterableDataset(IterableDataset):
         intensities: np.ndarray,
         precursor_mz: float,
         precursor_charge: int,
+        min_mz: float = 140.0,
+        max_mz: float = 2500.0,
+        min_intensity: float = 0.01,
+        remove_precursor_tol: float = 2.0,
+        n_peaks: int = 150,
     ) -> tuple[np.ndarray, np.ndarray]:
         spectrum = sus.MsmsSpectrum(
             "",
@@ -1186,13 +1214,13 @@ class SpectraIterableDataset(IterableDataset):
             mzs,
             intensities,
         )
-        spectrum.set_mz_range(self.min_mz, self.max_mz)
+        spectrum.set_mz_range(min_mz, max_mz)
         if len(spectrum.mz) == 0:
             raise ValueError("No peaks remain after setting m/z range.")
-        spectrum.remove_precursor_peak(self.remove_precursor_tol, "Da")
+        spectrum.remove_precursor_peak(remove_precursor_tol, "Da")
         if len(spectrum.mz) == 0:
             raise ValueError("No peaks remain after removing precursor peak.")
-        spectrum.filter_intensity(self.min_intensity, self.n_peaks)
+        spectrum.filter_intensity(min_intensity, n_peaks)
         if len(spectrum.mz) == 0:
             raise ValueError("No peaks remain after intensity filtering.")
         spectrum.scale_intensity("root", 1)
@@ -1221,9 +1249,17 @@ class SpectraIterableDataset(IterableDataset):
         precursor_mz = precursor["precursor_mz"]
         precursor_charge = precursor["charge"]
 
-        mzs, intensities = self._get_spectrum_data(speclib, start, stop)
+        mzs, intensities = self._get_spectrum_data(speclib.fragment_df, start, stop)
         mzs, intensities = self._preprocess_spectrum(
-            mzs, intensities, precursor_mz, precursor_charge
+            mzs,
+            intensities,
+            precursor_mz,
+            precursor_charge,
+            min_mz=self.min_mz,
+            max_mz=self.max_mz,
+            min_intensity=self.min_intensity,
+            remove_precursor_tol=self.remove_precursor_tol,
+            n_peaks=self.n_peaks,
         )
 
         result = {col: precursor[col] for col in self.precursor_columns}

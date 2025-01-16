@@ -12,6 +12,8 @@ from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 from tqdm.rich import tqdm
 
+from alphapeptseq.dataset.dataset import SpectraDataset
+
 
 def extract_training_sequences(
     training_dir: str, cache_file: Path | None = None
@@ -55,6 +57,22 @@ def extract_training_sequences(
     return unique_sequences
 
 
+def get_valid_spectra_indices(spectra: SpecLibFlat) -> list[int]:
+    """
+    Preprocess the spectra by removing noise peaks and scaling the peak intensities.
+    """
+    valid_spectra_indices = []
+    for n, (start, stop, precursor_mz, precursor_charge) in enumerate(zip(spectra.precursor_df["flat_frag_start_idx"], spectra.precursor_df["flat_frag_stop_idx"], spectra.precursor_df["precursor_mz"], spectra.precursor_df["charge"])):
+        mzs, intensities = SpectraDataset._get_spectrum_data(spectra.fragment_df, start, stop)
+        try:
+            mzs, intensities = SpectraDataset._preprocess_spectrum(mzs, intensities, precursor_mz, precursor_charge)
+        except ValueError as e:
+            logging.warning(f"Error preprocessing spectrum {n}: {e}")
+            continue
+        valid_spectra_indices.append(n)
+    return valid_spectra_indices
+
+
 def filter_validation_file(
     validation_file: Path, training_sequences: set, output_dir: Path
 ) -> None:
@@ -92,7 +110,23 @@ def filter_validation_file(
     initial_count = len(precursor_df)
     mask = ~precursor_df["sequence"].isin(training_sequences)
     filtered_precursor_df = precursor_df[mask].copy()
-    final_count = len(filtered_precursor_df)
+
+    filtered_precursor_df, filtered_fragment_df = remove_unused_fragments(
+        filtered_precursor_df,
+        [fragment_df],
+        frag_start_col="flat_frag_start_idx",
+        frag_stop_col="flat_frag_stop_idx",
+    )
+
+    filtered_lib = SpecLibFlat()
+    filtered_lib.precursor_df = filtered_precursor_df
+    filtered_lib._fragment_df = filtered_fragment_df[0]
+    filtered_lib._protein_df = pd.DataFrame()
+
+    valid_spectra_indices = get_valid_spectra_indices(filtered_lib)
+    filtered_lib.precursor_df = filtered_lib.precursor_df.iloc[valid_spectra_indices]
+
+    final_count = len(filtered_lib.precursor_df)
 
     dropped_count = initial_count - final_count
     drop_percentage = (dropped_count / initial_count) * 100 if initial_count else 0
@@ -107,18 +141,6 @@ def filter_validation_file(
             f"No samples left after filtering {validation_file.name}, skipping file."
         )
         return
-
-    filtered_precursor_df, filtered_fragment_df = remove_unused_fragments(
-        filtered_precursor_df,
-        [fragment_df],
-        frag_start_col="flat_frag_start_idx",
-        frag_stop_col="flat_frag_stop_idx",
-    )
-
-    filtered_lib = SpecLibFlat()
-    filtered_lib.precursor_df = filtered_precursor_df
-    filtered_lib._fragment_df = filtered_fragment_df[0]
-    filtered_lib._protein_df = pd.DataFrame()
 
     output_path = output_dir / validation_file.name
     filtered_lib.save_hdf(str(output_path))
@@ -230,6 +252,8 @@ def main(cfg: DictConfig) -> None:
     copy_training_data(source_dir, training_dir, validation_files)
 
     # Copy validation files to validation directory
+    if not validation_files:
+        validation_files = list(Path(source_dir).rglob("*.hdf"))
     copy_validation_files(source_dir, validation_dir, validation_files)
 
     # Extract unique sequences from training data
