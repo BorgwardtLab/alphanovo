@@ -1,8 +1,9 @@
+from typing import List
+
 import torch
-from alphabase.constants.aa import aa_formula, AA_ASCII_MASS, AA_DF
+from alphabase.constants.aa import AA_ASCII_MASS, AA_DF, aa_formula
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 from alphabase.constants.modification import MOD_DF
-from typing import List
 
 amino_acids = aa_formula[aa_formula["smiles"].notna()].index.tolist()
 mod_df = MOD_DF
@@ -61,7 +62,9 @@ aa_df = AA_DF[
         ]
     )
 ]
-aa_comps = {f"{name}": formula for name, formula in zip(aa_df["aa"], aa_df["formula"])}
+aa_comps = {
+    f"{name}": formula for name, formula in zip(aa_df["aa"], aa_df["formula"])
+}
 aa_comps.update(
     {
         f"[{name}]": formula
@@ -111,7 +114,9 @@ class Alphabet:
         for idx, aa in self.idx_to_tok.items():
             self.token_masses[idx] = self.masses.get(aa, 100)
 
-    def apply_modifications(self, sequence: str, mods: str, positions: str) -> list:
+    def apply_modifications(
+        self, sequence: str, mods: str, positions: str
+    ) -> list:
         """
         Apply modifications to a peptide sequence.
 
@@ -203,7 +208,9 @@ class Alphabet:
         str
             The decoded peptide sequence.
         """
-        return "".join([self.tokens[i] for i in indices if i < len(self.tokens)])
+        return "".join(
+            [self.tokens[i] for i in indices if i < len(self.tokens)]
+        )
 
     def calc_mass(
         self, sequence: str, mods: str, positions: str, charge: int = None
@@ -229,7 +236,13 @@ class Alphabet:
         """
         tokens = self.tokenize(sequence, mods, positions)
         calc_mass = (
-            sum([self.masses.get(aa, 100) for aa in tokens if aa in self.tok_to_idx])
+            sum(
+                [
+                    self.masses.get(aa, 100)
+                    for aa in tokens
+                    if aa in self.tok_to_idx
+                ]
+            )
             + MASS_H2O
         )
         if charge is not None:
@@ -272,6 +285,11 @@ class Alphabet:
         mz_values = (sequence_masses + charges * MASS_PROTON) / charges
 
         return mz_values
+
+    @property
+    def vocab_size(self):
+        return len(self.tokens)
+
 
 class BatchConverter:
     """
