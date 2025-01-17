@@ -14,6 +14,7 @@ from torch.nn.utils.rnn import pad_sequence
 from alphapeptseq.model.evaluate import get_metrics
 from alphapeptseq.model.mixins import ModelMixin
 from alphapeptseq.model.transformers import PeptideDecoder, SpectrumEncoder
+from alphapeptseq.tokenization.sequence_tokeniser import Alphabet, tokens
 
 
 class Casanovo(pl.LightningModule, ModelMixin):
@@ -103,7 +104,7 @@ class Casanovo(pl.LightningModule, ModelMixin):
     ):
         super().__init__()
         self.save_hyperparameters()
-
+        self.alphabet = Alphabet(tokens, reverse=reverse)
         # Build the model.
         self.encoder = SpectrumEncoder(
             dim_model=dim_model,
@@ -125,6 +126,7 @@ class Casanovo(pl.LightningModule, ModelMixin):
             dropout=dropout,
             max_charge=max_charge,
             reverse=reverse,
+            alphabet=self.alphabet,
         )
         self.softmax = torch.nn.Softmax(2)
         self.train_loss = torch.nn.CrossEntropyLoss(
@@ -145,8 +147,8 @@ class Casanovo(pl.LightningModule, ModelMixin):
         self.n_beams = n_beams
         self.top_match = top_match
         self.peptide_mass_calculator = self.decoder.alphabet
-        self.stop_token = self.decoder.alphabet.eos_idx
-        self.padding_idx = self.decoder.alphabet.padding_idx
+        self.stop_token = self.alphabet.eos_idx
+        self.padding_idx = self.alphabet.padding_idx
 
         self.aa_neg_mass = [None] + [
             aa
@@ -235,7 +237,7 @@ class Casanovo(pl.LightningModule, ModelMixin):
         # Sizes.
         batch = spectra.shape[0]  # B
         length = self.max_length + 1  # L
-        vocab = self.decoder.vocab_size  # V
+        vocab = self.alphabet.vocab_size  # V
         beam = self.n_beams  # S
 
         # Initialize scores and tokens.
@@ -511,7 +513,7 @@ class Casanovo(pl.LightningModule, ModelMixin):
         step: int,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         beam = self.n_beams  # S
-        vocab = self.decoder.vocab_size  # V
+        vocab = self.alphabet.vocab_size  # V
 
         # Reshape to group by spectrum (B for "batch").
         tokens = einops.rearrange(tokens, "(B S) L -> B L S", S=beam)
@@ -602,7 +604,7 @@ class Casanovo(pl.LightningModule, ModelMixin):
         for peptides in pred_cache.values():
             if not peptides:
                 yield [
-                    (0.0, np.zeros(self.decoder.vocab_size), torch.tensor([0]))
+                    (0.0, np.zeros(self.alphabet.vocab_size), torch.tensor([0]))
                 ]
                 continue
 
@@ -619,6 +621,9 @@ class Casanovo(pl.LightningModule, ModelMixin):
             ]
 
     def _log_valid_metrics(self, peptides_pred, peptide_truth):
+        """
+        TODO: move to model.py
+        """
         device = self.decoder.device
 
         if peptide_truth.shape[0] != len(peptides_pred):
@@ -666,6 +671,9 @@ class Casanovo(pl.LightningModule, ModelMixin):
             )
 
     def _log_test_metrics(self, peptides_pred, peptide_truth):
+        """
+        TODO: move to model.py
+        """
         device = self.decoder.device
 
         if peptide_truth.shape[0] != len(peptides_pred):
@@ -716,7 +724,7 @@ class Casanovo(pl.LightningModule, ModelMixin):
         # TODO: move this to a separate method
         batch_size = batch[0].shape[0]
         pred_tokens = torch.argmax(
-            pred.reshape(batch_size, -1, self.decoder.vocab_size), dim=-1
+            pred.reshape(batch_size, -1, self.alphabet.vocab_size), dim=-1
         )
 
         if self.decoder.reverse:
@@ -792,7 +800,7 @@ class Casanovo(pl.LightningModule, ModelMixin):
         pred, truth = self.decoder(
             sequences, precursors, *self.encoder(spectra)
         )
-        return pred[:, :-1, :].reshape(-1, self.decoder.vocab_size), truth
+        return pred[:, :-1, :].reshape(-1, self.alphabet.vocab_size), truth
 
     def training_step(
         self,
@@ -1037,36 +1045,11 @@ class CosineWarmupScheduler(torch.optim.lr_scheduler._LRScheduler):
         return lr_factor
 
 
-def _calc_mass_error(
-    calc_mz: float, obs_mz: float, charge: int, isotope: int = 0
-) -> float:
-    """
-    Calculate the mass error in ppm between the theoretical m/z and the observed
-    m/z, optionally accounting for an isotopologue mismatch.
-
-    Parameters
-    ----------
-    calc_mz : float
-        The theoretical m/z.
-    obs_mz : float
-        The observed m/z.
-    charge : int
-        The charge.
-    isotope : int
-        Correct for the given number of C13 isotopes (default: 0).
-
-    Returns
-    -------
-    float
-        The mass error in ppm.
-    """
-    return (calc_mz - (obs_mz - isotope * 1.00335 / charge)) / obs_mz * 10**6
-
-
 def _aa_pep_score(
     aa_scores: np.ndarray, fits_precursor_mz: bool
 ) -> Tuple[np.ndarray, float]:
     """
+    TODO: move to model.py
     Calculate amino acid and peptide-level confidence score from the raw amino
     acid scores.
 
