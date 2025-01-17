@@ -1,11 +1,13 @@
 import torch
-from depthcharge.components.encoders import FloatEncoder, PeakEncoder, PositionalEncoder
+from depthcharge.components.encoders import (
+    FloatEncoder,
+    PeakEncoder,
+    PositionalEncoder,
+)
 from torch import nn
 
 from alphapeptseq.tokenization.sequence_tokeniser import (
-    Alphabet,
     BatchConverter,
-    tokens,
 )
 
 
@@ -123,7 +125,9 @@ class SpectrumEncoder(torch.nn.Module):
         """
         zeros = ~spectra.sum(dim=2).bool()
         mask = [
-            torch.zeros((spectra.shape[0], 1), dtype=torch.bool, device=zeros.device),
+            torch.zeros(
+                (spectra.shape[0], 1), dtype=torch.bool, device=zeros.device
+            ),
             zeros,
         ]
         mask = torch.cat(mask, dim=1)
@@ -180,12 +184,15 @@ class PeptideDecoder(nn.Module):
         pos_encoder=True,
         reverse=True,
         max_charge=5,
+        alphabet=None,
         **kwargs,
     ):
         super().__init__()
+        self.alphabet = alphabet
         self.reverse = reverse
-        self.alphabet = Alphabet(tokens, reverse=reverse)
-        self.batch_converter = BatchConverter(self.alphabet, truncation_seq_length=100)
+        self.batch_converter = BatchConverter(
+            self.alphabet, truncation_seq_length=100
+        )
 
         if pos_encoder:
             self.pos_encoder = PositionalEncoder(dim_model)
@@ -194,7 +201,7 @@ class PeptideDecoder(nn.Module):
 
         self.charge_encoder = nn.Embedding(max_charge, dim_model)
         self.aa_encoder = nn.Embedding(
-            len(self.alphabet.tokens),
+            self.alphabet.vocab_size,
             dim_model,
             padding_idx=self.alphabet.padding_idx,
         )
@@ -216,16 +223,18 @@ class PeptideDecoder(nn.Module):
             num_layers=n_layers,
         )
 
-        self.final = nn.Linear(dim_model, len(self.alphabet.tokens))
+        self.final = nn.Linear(dim_model, self.alphabet.vocab_size)
 
     def forward(self, sequences, precursors, memory, memory_key_padding_mask):
-        """Predict the next amino acid for a collection of sequences.
+        """Generate amino acid predictions for all positions in the sequences.
+
+        For each position in the sequence, predicts probabilities for the next amino acid,
+        using only information from previous positions (via causal masking).
 
         Parameters
         ----------
         sequences : list of str or torch.Tensor
-            The partial peptide sequences for which to predict the next amino acid.
-            Can be either string sequences or token indices.
+            The input peptide sequences. Can be either string sequences or token indices.
         precursors : torch.Tensor of size (batch_size, 2)
             The measured precursor mass (axis 0) and charge (axis 1) of each tandem mass spectrum
         memory : torch.Tensor of shape (batch_size, n_peaks, dim_model)
@@ -256,7 +265,9 @@ class PeptideDecoder(nn.Module):
         # Prepare mass and charge
         masses = self.mass_encoder(precursors[:, None, 0])
         charges = self.charge_encoder(precursors[:, 1].int() - 1)
-        precursors = masses + charges[:, None, :]
+        precursors = (
+            masses + charges[:, None, :]
+        )  # Shape (batch_size, 1, dim_model)
 
         # Feed through model:
         if sequences is None:
@@ -291,8 +302,3 @@ class PeptideDecoder(nn.Module):
             tokens = tokens.flip(dims=[0])
         sequence = self.alphabet.decode(tokens.tolist())
         return sequence
-
-    @property
-    def vocab_size(self):
-        """Return the number of tokens in the alphabet"""
-        return len(self.alphabet.tokens)
