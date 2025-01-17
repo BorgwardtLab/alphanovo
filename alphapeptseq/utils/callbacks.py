@@ -3,18 +3,16 @@
 This is a collection of custom callbacks for lightning.
 """
 
-from typing import Any
+from typing import Any, Optional
 
 import lightning.pytorch as pl
 import pandas as pd
 import psutil
 import torch
 from lightning import LightningModule, Trainer
+from lightning.pytorch.loggers import WandbLogger
 from lightning.pytorch.utilities import grad_norm
 from lightning.pytorch.utilities.types import STEP_OUTPUT
-from typing import Optional
-from lightning.pytorch.loggers import WandbLogger
-import wandb
 from loguru import logger
 
 from alphapeptseq.utils.ressources import compute_gpu_usage
@@ -290,6 +288,7 @@ class CheckUnusedParameters(pl.Callback):
                 print(f"Parameter {name} has no gradient")
         return None
 
+
 class LogDecodedPeptides(pl.Callback):
     """Callback to log decoded peptide sequences during training at specified intervals."""
 
@@ -305,7 +304,7 @@ class LogDecodedPeptides(pl.Callback):
             spectra, precursor, truth = batch
             batch_size = spectra.shape[0]
             seq_len = truth.shape[1]
-            vocab_size = len(pl_module.decoder.alphabet.tok_to_idx)
+            vocab_size = pl_module.alphabet.vocab_size
             pred = outputs.reshape(batch_size, seq_len, vocab_size)
             pred_tokens = torch.argmax(pred, dim=-1)
             if pl_module.decoder.reverse:
@@ -320,21 +319,31 @@ class LogDecodedPeptides(pl.Callback):
 
             eos_mask = pred_tokens == eos_idx  # Shape: [batch_size, seq_len]
 
-            positions = torch.arange(seq_len, device=device).unsqueeze(0).expand(batch_size, -1)  # [batch_size, seq_len]
+            positions = (
+                torch.arange(seq_len, device=device)
+                .unsqueeze(0)
+                .expand(batch_size, -1)
+            )  # [batch_size, seq_len]
 
             seq_len_tensor = torch.tensor(seq_len, device=device)
 
             # Set positions where EOS occurs, else seq_len
-            eos_positions = torch.where(eos_mask, positions, seq_len_tensor)  # [batch_size, seq_len]
+            eos_positions = torch.where(
+                eos_mask, positions, seq_len_tensor
+            )  # [batch_size, seq_len]
 
             # Find the position of the first EOS token in each sequence
             first_eos_positions = eos_positions.min(dim=1)[0]  # [batch_size]
 
             # Create a valid_mask that includes tokens up to and including the first EOS token
-            valid_mask = positions <= first_eos_positions.unsqueeze(1)  # [batch_size, seq_len]
+            valid_mask = positions <= first_eos_positions.unsqueeze(
+                1
+            )  # [batch_size, seq_len]
 
             # Mask the tokens
-            pred_tokens_masked = pred_tokens.masked_fill(~valid_mask, pl_module.decoder.alphabet.padding_idx)
+            pred_tokens_masked = pred_tokens.masked_fill(
+                ~valid_mask, pl_module.decoder.alphabet.padding_idx
+            )
 
             # Now, detokenize each sequence
             predictions = []
@@ -377,6 +386,7 @@ class LogDecodedPeptides(pl.Callback):
                     key="decoded validation peptides", dataframe=df
                 )
                 logger.trace("Logged decoded peptides to wandb")
+
 
 class GradCheck(pl.Callback):
     """A callback to monitor gradient norms during training.
