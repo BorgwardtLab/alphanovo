@@ -12,12 +12,11 @@ import torch.nn.functional as F
 from torch.nn.utils.rnn import pad_sequence
 
 from alphapeptseq.model.evaluate import get_metrics
-from alphapeptseq.model.mixins import ModelMixin
 from alphapeptseq.model.transformers import PeptideDecoder, SpectrumEncoder
 from alphapeptseq.tokenization.sequence_tokeniser import Alphabet, tokens
 
 
-class Casanovo(pl.LightningModule, ModelMixin):
+class Casanovo(pl.LightningModule):
     """
     A Transformer model for de novo peptide sequencing.
 
