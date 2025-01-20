@@ -23,8 +23,8 @@ from omegaconf import DictConfig
 
 from alphapeptseq.model.casanovo import Casanovo
 from alphapeptseq.model.datamodule import DeNovoDataModule
+from alphapeptseq.model.llama import LlamaSpectrumDecoder
 from alphapeptseq.utils.callbacks import (
-    LogDecodedPeptides,
     SetEpoch,
     SystemResourceLogger,
 )
@@ -96,7 +96,7 @@ class ModelRunner:
         self.callbacks = [
             LearningRateMonitor(logging_interval="epoch"),
             SetEpoch(),
-            LogDecodedPeptides(),
+            # LogDecodedPeptides(),
             # GradCheck(),
         ]
         if self.config.logs.system_resource_logger:
@@ -270,61 +270,82 @@ class ModelRunner:
             self.config.training.seed.random_seed,
             workers=self.config.training.seed.workers,
         )
-        model_params = dict(
-            dim_model=self.config.model.dim_model,
-            n_head=self.config.model.n_head,
-            dim_feedforward=self.config.model.dim_feedforward,
-            n_layers=self.config.model.n_layers,
-            activation=self.config.model.activation,
-            norm_first=self.config.model.norm_first,
-            dropout=self.config.model.dropout,
-            dim_intensity=self.config.model.dim_intensity,
-            max_length=self.config.model.max_length,
-            max_charge=self.config.model.max_charge,
-            precursor_mass_tol=self.config.precursor_mass_tol,
-            isotope_error_range=self.config.isotope_error_range,
-            min_peptide_len=self.config.min_peptide_len,
-            n_beams=self.config.n_beams,
-            top_match=self.config.top_match,
-            train_label_smoothing=self.config.training.train_label_smoothing,
-            warmup_iters=self.config.training.warmup_iters,
-            cosine_schedule_period_iters=self.config.training.cosine_schedule_period_iters,
-            lr=self.config.training.learning_rate,
-            weight_decay=self.config.training.weight_decay,
-            reverse=self.config.model.reverse,
-        )
+        if self.config.model.name == "casanovo":
+            model_params = dict(
+                dim_model=self.config.model.dim_model,
+                n_head=self.config.model.n_head,
+                dim_feedforward=self.config.model.dim_feedforward,
+                n_layers=self.config.model.n_layers,
+                activation=self.config.model.activation,
+                norm_first=self.config.model.norm_first,
+                dropout=self.config.model.dropout,
+                dim_intensity=self.config.model.dim_intensity,
+                max_length=self.config.model.max_length,
+                max_charge=self.config.model.max_charge,
+                precursor_mass_tol=self.config.precursor_mass_tol,
+                isotope_error_range=self.config.isotope_error_range,
+                min_peptide_len=self.config.min_peptide_len,
+                n_beams=self.config.model.n_beams,
+                top_match=self.config.model.top_match,
+                train_label_smoothing=self.config.training.train_label_smoothing,
+                warmup_iters=self.config.training.warmup_iters,
+                cosine_schedule_period_iters=self.config.training.cosine_schedule_period_iters,
+                lr=self.config.training.learning_rate,
+                weight_decay=self.config.training.weight_decay,
+                reverse=self.config.reverse,
+            )
 
-        # Reconfigurable non-architecture related parameters for a loaded model.
-        loaded_model_params = dict(
-            max_length=self.config.model.max_length,
-            precursor_mass_tol=self.config.precursor_mass_tol,
-            isotope_error_range=self.config.isotope_error_range,
-            n_beams=self.config.n_beams,
-            min_peptide_len=self.config.min_peptide_len,
-            top_match=self.config.top_match,
-            train_label_smoothing=self.config.training.train_label_smoothing,
-            warmup_iters=self.config.training.warmup_iters,
-            cosine_schedule_period_iters=self.config.training.cosine_schedule_period_iters,
-            lr=self.config.training.learning_rate,
-            weight_decay=self.config.training.weight_decay,
-            reverse=self.config.model.reverse,
-        )
+            # Reconfigurable non-architecture related parameters for a loaded model.
+            loaded_model_params = dict(
+                max_length=self.config.model.max_length,
+                precursor_mass_tol=self.config.precursor_mass_tol,
+                isotope_error_range=self.config.isotope_error_range,
+                n_beams=self.config.model.n_beams,
+                min_peptide_len=self.config.min_peptide_len,
+                top_match=self.config.model.top_match,
+                train_label_smoothing=self.config.training.train_label_smoothing,
+                warmup_iters=self.config.training.warmup_iters,
+                cosine_schedule_period_iters=self.config.training.cosine_schedule_period_iters,
+                lr=self.config.training.learning_rate,
+                weight_decay=self.config.training.weight_decay,
+                reverse=self.config.reverse,
+            )
+            model_class = Casanovo
+        elif self.config.model.name == "llama":
+            # TODO: add llama logic here
+            model_class = LlamaSpectrumDecoder
+            model_params = dict(
+                # dim_intensity=self.config.model.dim_intensity,
+                max_length=self.config.model.max_length,
+                max_charge=self.config.model.max_charge,
+                precursor_mass_tol=self.config.precursor_mass_tol,
+                isotope_error_range=self.config.isotope_error_range,
+                min_peptide_len=self.config.min_peptide_len,
+                model_size_params=self.config.model.model_size_params[
+                    self.config.model.size
+                ],
+                model_params=self.config.model.model_params,
+            )
+            pass
+        else:
+            raise ValueError(f"Unknown model name: {self.config.model.name}")
 
         if self.model_filename is None:
-            self.model = Casanovo(**model_params)
-            logger.info("Initialized a new Casanovo model from scratch.")
+            self.model = model_class(**model_params)
+            logger.info(
+                f"Initialized a new {self.config.model.name} model from scratch."
+            )
             return
-
-        if not Path(self.model_filename).exists():
-            msg = f"Could not find the model weights at file {self.model_filename}"
-            logger.error(msg)
-            raise FileNotFoundError(msg)
         else:
-            logger.info(f"Loading model from {self.model_filename}")
-
-        self.model = Casanovo.load_from_checkpoint(
-            self.model_filename, **loaded_model_params
-        )
+            if not Path(self.model_filename).exists():
+                raise FileNotFoundError(
+                    f"Could not find the model weights at file {self.model_filename}"
+                )
+            else:
+                logger.info(f"Loading model from {self.model_filename}")
+                self.model = model_class.load_from_checkpoint(
+                    self.model_filename, **loaded_model_params
+                )
 
         architecture_params = set(model_params.keys()) - set(
             loaded_model_params.keys()
@@ -372,7 +393,7 @@ class ModelRunner:
             train_batch_size=train_bs,
             eval_batch_size=eval_bs,
             dataset_type=self.config.data.dataset_type,
-            reverse=self.config.model.reverse,
+            reverse=self.config.reverse,
         )
 
     def _get_strategy(self) -> Union[str, DDPStrategy]:
