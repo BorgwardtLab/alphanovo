@@ -1,0 +1,47 @@
+name: llama
+size: s
+
+dim_intensity:
+max_length: 100
+max_charge: 10
+
+model_params:
+  peak_encoder: true
+  learned_intensity_encoding: false
+  max_position_embeddings: 131072
+  rms_norm_eps: 1e-05
+  rope_scaling:
+    factor: 8.0
+    high_freq_factor: 4.0
+    low_freq_factor: 1.0
+    original_max_position_embeddings: 8192
+    rope_type: llama3
+  rope_theta: 500000.0
+
+model_size_params:
+  xs:
+    hidden_size: 384
+    num_hidden_layers: 6
+    num_attention_heads: 12
+    intermediate_size: 1536
+    n_embd: 384
+    n_head: 12
+    n_layer: 6
+
+  s:
+    hidden_size: 768
+    num_hidden_layers: 12
+    num_attention_heads: 12
+    intermediate_size: 3072
+    n_embd: 768
+    n_head: 12
+    n_layer: 12
+
+  m:
+    hidden_size: 1024
+    num_hidden_layers: 24
+    num_attention_heads: 16
+    intermediate_size: 4096
+    n_embd: 1024
+    n_head: 16
+    n_layer: 24
