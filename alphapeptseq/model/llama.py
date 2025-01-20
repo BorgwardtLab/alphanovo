@@ -1,21 +1,489 @@
 """A de novo peptide sequencing model."""
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import lightning.pytorch as pl
 import numpy as np
 import torch
+import torch.nn as nn
 import torch.nn.functional as F
 import transformers
 from depthcharge.components.encoders import FloatEncoder, PeakEncoder
+from loguru import logger
 from torch.nn.utils.rnn import pad_sequence
+from transformers import (
+    LlamaConfig,
+    LlamaModel,
+)
+from transformers.cache_utils import Cache, DynamicCache
+from transformers.modeling_outputs import BaseModelOutputWithPast
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+from transformers.models.llama.modeling_llama import (
+    FlashAttentionKwargs,
+    LlamaMLP,
+    LlamaRMSNorm,
+    LlamaRotaryEmbedding,
+    apply_rotary_pos_emb,
+    eager_attention_forward,
+)
+from transformers.processing_utils import Unpack
 
 from alphapeptseq.model.evaluate import get_metrics
-from alphapeptseq.model.mixins import ModelMixin
 from alphapeptseq.tokenization.sequence_tokeniser import Alphabet, tokens
 
 
-class LlamaSpectrumDecoder(pl.LightningModule, ModelMixin):
+class LlamaAttention(nn.Module):
+    """Multi-headed attention from 'Attention Is All You Need' paper"""
+
+    def __init__(self, config: LlamaConfig, layer_idx: int):
+        super().__init__()
+        self.config = config
+        self.layer_idx = layer_idx
+        self.head_dim = getattr(
+            config, "head_dim", config.hidden_size // config.num_attention_heads
+        )
+        self.num_key_value_groups = (
+            config.num_attention_heads // config.num_key_value_heads
+        )
+        self.scaling = self.head_dim**-0.5
+        self.attention_dropout = config.attention_dropout
+        self.is_causal = True
+
+        self.q_proj = nn.Linear(
+            config.hidden_size,
+            config.num_attention_heads * self.head_dim,
+            bias=config.attention_bias,
+        )
+        self.k_proj = nn.Linear(
+            config.hidden_size,
+            config.num_key_value_heads * self.head_dim,
+            bias=config.attention_bias,
+        )
+        self.v_proj = nn.Linear(
+            config.hidden_size,
+            config.num_key_value_heads * self.head_dim,
+            bias=config.attention_bias,
+        )
+        self.o_proj = nn.Linear(
+            config.num_attention_heads * self.head_dim,
+            config.hidden_size,
+            bias=config.attention_bias,
+        )
+        if self.config.use_cross_attention:
+            self.cross_q_proj = nn.Linear(
+                config.hidden_size,
+                config.num_attention_heads * self.head_dim,
+                bias=config.attention_bias,
+            )
+            self.cross_k_proj = nn.Linear(
+                config.hidden_size,
+                config.num_key_value_heads * self.head_dim,
+                bias=config.attention_bias,
+            )
+            self.cross_v_proj = nn.Linear(
+                config.hidden_size,
+                config.num_key_value_heads * self.head_dim,
+                bias=config.attention_bias,
+            )
+            self.cross_o_proj = nn.Linear(
+                config.num_attention_heads * self.head_dim,
+                config.hidden_size,
+                bias=config.attention_bias,
+            )
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        position_embeddings: Tuple[torch.Tensor, torch.Tensor],
+        attention_mask: Optional[torch.Tensor],
+        encoder_hidden_states: Optional[torch.Tensor] = None,
+        encoder_attention_mask: Optional[torch.Tensor] = None,
+        past_key_value: Optional[Cache] = None,
+        cache_position: Optional[torch.LongTensor] = None,
+        **kwargs: Unpack[FlashAttentionKwargs],
+    ) -> Tuple[
+        torch.Tensor, Optional[torch.Tensor], Optional[Tuple[torch.Tensor]]
+    ]:
+        input_shape = hidden_states.shape[:-1]
+        hidden_shape = (*input_shape, -1, self.head_dim)
+
+        # Self attention
+        query_states = (
+            self.q_proj(hidden_states).view(hidden_shape).transpose(1, 2)
+        )
+        key_states = (
+            self.k_proj(hidden_states).view(hidden_shape).transpose(1, 2)
+        )
+        value_states = (
+            self.v_proj(hidden_states).view(hidden_shape).transpose(1, 2)
+        )
+
+        cos, sin = position_embeddings
+        query_states, key_states = apply_rotary_pos_emb(
+            query_states, key_states, cos, sin
+        )
+
+        if past_key_value is not None:
+            # sin and cos are specific to RoPE models; cache_position needed for the static cache
+            cache_kwargs = {
+                "sin": sin,
+                "cos": cos,
+                "cache_position": cache_position,
+            }
+            key_states, value_states = past_key_value.update(
+                key_states, value_states, self.layer_idx, cache_kwargs
+            )
+
+        attention_interface: Callable = eager_attention_forward
+        if self.config._attn_implementation != "eager":
+            if self.config._attn_implementation == "sdpa" and kwargs.get(
+                "output_attentions", False
+            ):
+                logger.warning_once(
+                    "`torch.nn.functional.scaled_dot_product_attention` does not support `output_attentions=True`. Falling back to "
+                    'eager attention. This warning can be removed using the argument `attn_implementation="eager"` when loading the model.'
+                )
+            else:
+                attention_interface = ALL_ATTENTION_FUNCTIONS[
+                    self.config._attn_implementation
+                ]
+
+        attn_output, attn_weights = attention_interface(
+            self,
+            query_states,
+            key_states,
+            value_states,
+            attention_mask,
+            dropout=0.0 if not self.training else self.attention_dropout,
+            scaling=self.scaling,
+            **kwargs,
+        )
+
+        attn_output = attn_output.reshape(*input_shape, -1).contiguous()
+        attn_output = self.o_proj(attn_output)
+        if (
+            self.config.use_cross_attention
+            and encoder_hidden_states is not None
+        ):
+            cross_query_states = (
+                self.cross_q_proj(hidden_states)
+                .view(hidden_shape)
+                .transpose(1, 2)
+            )
+            cross_key_states = (
+                self.cross_k_proj(encoder_hidden_states)
+                .view(hidden_shape)
+                .transpose(1, 2)
+            )
+            cross_value_states = (
+                self.cross_v_proj(encoder_hidden_states)
+                .view(hidden_shape)
+                .transpose(1, 2)
+            )
+
+            cross_attn_output, cross_attn_weights = attention_interface(
+                self,
+                cross_query_states,
+                cross_key_states,
+                cross_value_states,
+                encoder_attention_mask,
+                dropout=0.0 if not self.training else self.attention_dropout,
+                scaling=self.scaling,
+                **kwargs,
+            )
+
+            cross_attn_output = cross_attn_output.reshape(
+                *input_shape, -1
+            ).contiguous()
+            cross_attn_output = self.cross_o_proj(cross_attn_output)
+
+            # Combine self attention and cross attention
+            attn_output = attn_output + cross_attn_output
+
+        # TODO, do we also optionally return cross_attn_weights?
+        return attn_output, attn_weights
+
+
+# We override the LlamaDecoderLayer to add cross-attention
+class LlamaDecoderLayer(torch.nn.Module):
+    def __init__(self, config: LlamaConfig, layer_idx: int):
+        super().__init__()
+
+        self.hidden_size = config.hidden_size
+        self.self_attn = LlamaAttention(config, layer_idx)  # Self-attention
+        self.mlp = LlamaMLP(config)  # Feed-forward network
+        self.input_layernorm = LlamaRMSNorm(
+            config.hidden_size, eps=config.rms_norm_eps
+        )  # Layer norm before self-attention
+        self.post_attention_layernorm = LlamaRMSNorm(
+            config.hidden_size, eps=config.rms_norm_eps
+        )  # Layer norm after self-attention
+
+        # TODO: check this is set properly
+        self.has_cross_attention = getattr(config, "use_cross_attention", False)
+        if self.has_cross_attention:
+            self.cross_attn = LlamaAttention(config, layer_idx)
+            self.cross_attention_layernorm = LlamaRMSNorm(
+                config.hidden_size, eps=config.rms_norm_eps
+            )
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        attention_mask: Optional[torch.Tensor] = None,
+        encoder_hidden_states: Optional[torch.Tensor] = None,
+        encoder_attention_mask: Optional[torch.Tensor] = None,
+        position_ids: Optional[torch.LongTensor] = None,
+        past_key_value: Optional[Cache] = None,
+        output_attentions: Optional[bool] = False,
+        use_cache: Optional[bool] = False,
+        cache_position: Optional[torch.LongTensor] = None,
+        position_embeddings: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
+        **kwargs: Unpack[FlashAttentionKwargs],
+    ) -> Tuple[torch.Tensor, Optional[Tuple[torch.Tensor]]]:
+        """
+        Args:
+            hidden_states (torch.Tensor): Input hidden states (B, seq_len, hidden_size).
+            attention_mask (torch.Tensor): Causal mask (B, 1, seq_len, seq_len).
+            past_key_value (Optional[Tuple[torch.Tensor]]): Past key-value states for caching.
+            encoder_hidden_states (Optional[torch.Tensor]): Cross-attention input (B, encoder_seq_len, hidden_size).
+            encoder_attention_mask (Optional[torch.Tensor]): Cross-attention mask (B, 1, 1, encoder_seq_len).
+            use_cache (bool): Whether to output cache.
+            output_attentions (bool): Whether to output attention weights.
+            position_embeddings: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
+        Returns:
+            Tuple:
+                - hidden_states: Output hidden states (B, seq_len, hidden_size).
+                - present_key_value: Optional cache of key-value pairs (for incremental decoding).
+        """
+        residual = hidden_states
+        hidden_states = self.input_layernorm(hidden_states)
+        self_attention_outputs = self.self_attn(
+            hidden_states=hidden_states,
+            attention_mask=attention_mask,
+            past_key_value=past_key_value,
+            use_cache=use_cache,
+            output_attentions=output_attentions,
+            position_embeddings=position_embeddings,
+        )
+        hidden_states = self_attention_outputs[0]
+        hidden_states = residual + hidden_states
+
+        if use_cache:
+            present_key_value = self_attention_outputs[1]
+        else:
+            present_key_value = None
+
+        if self.has_cross_attention and encoder_hidden_states is not None:
+            residual = hidden_states
+            hidden_states = self.cross_attention_layernorm(hidden_states)
+            cross_attention_outputs = self.cross_attn(
+                hidden_states=hidden_states,
+                attention_mask=encoder_attention_mask,
+                encoder_hidden_states=encoder_hidden_states,
+                output_attentions=output_attentions,
+                position_embeddings=position_embeddings,
+            )
+            hidden_states = cross_attention_outputs[0]
+            hidden_states = residual + hidden_states
+
+        residual = hidden_states
+        hidden_states = self.post_attention_layernorm(hidden_states)
+        hidden_states = self.mlp(hidden_states)
+        hidden_states = residual + hidden_states
+
+        outputs = (hidden_states,)
+        if use_cache:
+            outputs += (present_key_value,)
+        if output_attentions:
+            attention_outputs = (
+                self_attention_outputs[2:]
+                if not self.has_cross_attention
+                else cross_attention_outputs[2:]
+            )
+            outputs += attention_outputs
+
+        return outputs
+
+
+class LlamaWithEncoder(LlamaModel):
+    """Custom Llama with cross-attention on encoded spectrograms."""
+
+    def __init__(
+        self,
+        config: LlamaConfig,
+        peak_encoder: torch.nn.Module,
+        mass_encoder: torch.nn.Module,
+        charge_encoder: torch.nn.Module,
+    ):
+        super().__init__(config)
+        self.peak_encoder = peak_encoder
+        self.mass_encoder = mass_encoder
+        self.charge_encoder = charge_encoder
+
+        self.padding_idx = config.pad_token_id
+        self.vocab_size = config.vocab_size
+
+        self.embed_tokens = nn.Embedding(
+            config.vocab_size, config.hidden_size, self.padding_idx
+        )
+        self.layers = nn.ModuleList(
+            [
+                LlamaDecoderLayer(config, layer_idx)
+                for layer_idx in range(config.num_hidden_layers)
+            ]
+        )
+        self.norm = LlamaRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.rotary_emb = LlamaRotaryEmbedding(config=config)
+        self.gradient_checkpointing = False
+        self.lm_head = nn.Linear(
+            config.hidden_size, config.vocab_size, bias=False
+        )
+        # Initialize weights and apply final processing
+        self.post_init()
+
+    def forward(
+        self,
+        input_ids: torch.LongTensor = None,
+        labels: torch.LongTensor = None,
+        attention_mask: Optional[torch.Tensor] = None,
+        spectra: Optional[torch.Tensor] = None,
+        precursors: Optional[torch.Tensor] = None,
+        position_ids: Optional[torch.LongTensor] = None,
+        past_key_values: Optional[Cache] = None,
+        inputs_embeds: Optional[torch.FloatTensor] = None,
+        use_cache: Optional[bool] = None,
+        output_attentions: Optional[bool] = None,
+        output_hidden_states: Optional[bool] = None,
+        return_dict: Optional[bool] = None,
+        cache_position: Optional[torch.LongTensor] = None,
+        num_logits_to_keep: int = 0,
+    ) -> Union[Tuple, BaseModelOutputWithPast]:
+        output_attentions = (
+            output_attentions
+            if output_attentions is not None
+            else self.config.output_attentions
+        )
+        output_hidden_states = (
+            output_hidden_states
+            if output_hidden_states is not None
+            else self.config.output_hidden_states
+        )
+        use_cache = (
+            use_cache if use_cache is not None else self.config.use_cache
+        )
+        return_dict = (
+            return_dict
+            if return_dict is not None
+            else self.config.use_return_dict
+        )
+
+        if (input_ids is None) ^ (inputs_embeds is not None):
+            raise ValueError(
+                "You must specify exactly one of input_ids or inputs_embeds"
+            )
+
+        if self.gradient_checkpointing and self.training and use_cache:
+            logger.warning_once(
+                "`use_cache=True` is incompatible with gradient checkpointing. Setting `use_cache=False`."
+            )
+            use_cache = False
+
+        if inputs_embeds is None:
+            inputs_embeds = self.embed_tokens(input_ids)
+
+        if use_cache and past_key_values is None:
+            past_key_values = DynamicCache()
+
+        if cache_position is None:
+            past_seen_tokens = (
+                past_key_values.get_seq_length()
+                if past_key_values is not None
+                else 0
+            )
+            cache_position = torch.arange(
+                past_seen_tokens,
+                past_seen_tokens + inputs_embeds.shape[1],
+                device=inputs_embeds.device,
+            )
+
+        if position_ids is None:
+            position_ids = cache_position.unsqueeze(0)
+
+        causal_mask = self._update_causal_mask(
+            attention_mask,
+            inputs_embeds,
+            cache_position,
+            past_key_values,
+            output_attentions,
+        )
+
+        hidden_states = inputs_embeds
+
+        # create position embeddings to be shared across the decoder layers
+        position_embeddings = self.rotary_emb(hidden_states, position_ids)
+
+        spectra_embeds, spectra_embeds_mask = self.embed_spectra(
+            spectra, precursors
+        )
+
+        # decoder layers
+        all_hidden_states = () if output_hidden_states else None
+        for decoder_layer in self.layers[: self.config.num_hidden_layers]:
+            if output_hidden_states:
+                all_hidden_states += (hidden_states,)
+
+            if self.gradient_checkpointing and self.training:
+                layer_outputs = self._gradient_checkpointing_func(
+                    decoder_layer.__call__,
+                    hidden_states,
+                    causal_mask,
+                    position_ids,
+                    past_key_values,
+                    output_attentions,
+                    use_cache,
+                    cache_position,
+                    position_embeddings,
+                )
+            layer_outputs = decoder_layer(
+                hidden_states,
+                attention_mask=causal_mask,
+                position_ids=position_ids,
+                past_key_value=past_key_values,
+                output_attentions=output_attentions,
+                use_cache=use_cache,
+                cache_position=cache_position,
+                position_embeddings=position_embeddings,
+            )
+
+            hidden_states = layer_outputs[0]
+
+            # if output_attentions:
+            # all_self_attns += (layer_outputs[1],)
+
+        output_dict = {}
+        hidden_states = self.norm(hidden_states)
+        output_dict["last_hidden_state"] = hidden_states
+
+        # add hidden states from the last decoder layer
+        if output_hidden_states:
+            all_hidden_states += (hidden_states,)
+            output_dict["hidden_states"] = all_hidden_states
+
+        logits = self.lm_head(hidden_states[:, -num_logits_to_keep:, :])
+        output_dict["logits"] = logits
+        # if labels is not None:
+        #     loss = self.loss_function(
+        #         logits=logits,
+        #         labels=labels,
+        #         vocab_size=self.config.vocab_size,
+        #     )
+        #     output_dict["loss"] = loss
+
+        return output_dict
+
+
+class LlamaSpectrumDecoder(pl.LightningModule):
     """
     Decoder only transformer based on Llama
     """
@@ -78,11 +546,19 @@ class LlamaSpectrumDecoder(pl.LightningModule, ModelMixin):
             "eos_token_id": self.alphabet.eos_idx,
             "pad_token_id": self.alphabet.padding_idx,
         }
-
-        self.model = transformers.LlamaForCausalLM(
-            transformers.LlamaConfig(
-                **vocab_params, **model_size_params, **model_params, **kwargs
-            )
+        self.model = LlamaWithEncoder(
+            config=transformers.LlamaConfig(
+                **vocab_params,
+                **model_size_params,
+                **model_params,
+                **kwargs,
+                is_encoder_decoder=True,
+                use_cache=False,
+                use_cross_attention=True,
+            ),
+            peak_encoder=self.peak_encoder,
+            mass_encoder=self.mass_encoder,
+            charge_encoder=self.charge_encoder,
         )
 
     def forward(
@@ -92,40 +568,15 @@ class LlamaSpectrumDecoder(pl.LightningModule, ModelMixin):
         peptides: torch.Tensor,
         as_tokens: bool = False,
     ) -> List[List[Tuple[float, np.ndarray, str]]]:
-        zeros = ~spectra.sum(dim=2).bool()
-        attention_mask = [
-            torch.zeros(
-                (spectra.shape[0], 1), dtype=torch.bool, device=zeros.device
-            ),
-            zeros,
-        ]
-        attention_mask = (~torch.cat(attention_mask, dim=1)).int()
-
-        peaks = self.peak_encoder(spectra)
-        masses = self.mass_encoder(precursors[:, None, 0])
-        charges = self.charge_encoder(precursors[:, 1].int() - 1)
-        precursors = masses + charges[:, None, :]
-
-        input_embeds = torch.cat(
-            [peaks, precursors],
-            dim=1,
-        )
-
         # TODO: here we can prepend precursor mass and charge to condition seq gen
+        padding_mask = (peptides == self.padding_idx).int()
         outputs = self.model(
-            inputs_embeds=input_embeds,
-            attention_mask=attention_mask,
-            return_dict=True,
+            input_ids=peptides,
+            attention_mask=padding_mask,
+            spectra=spectra,
+            precursors=precursors,
         )
-        # preds = self.model.generate(
-        #     inputs_embeds=condition_tokens,
-        #     attention_mask=mask,
-        #     generation_config=transformers.generation.GenerationConfig(
-        #         max_new_tokens=self.max_length,
-        #         min_new_tokens=1,
-        #     ),
-        # )
-        return outputs
+        return outputs["logits"]
 
     def training_step(
         self,
@@ -133,9 +584,10 @@ class LlamaSpectrumDecoder(pl.LightningModule, ModelMixin):
         *args,
     ) -> torch.Tensor:
         spectra, precursors, peptides = batch
-        _ = self(spectra, precursors, peptides)
-        # loss = self.train_loss(pred, peptides.flatten())
+        logits = self(spectra, precursors, peptides)
 
+        loss = self.train_loss(logits, (peptides))
+        return loss
         # self.log(
         #     "train_loss",
         #     loss.detach(),
