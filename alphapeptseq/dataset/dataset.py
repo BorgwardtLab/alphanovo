@@ -1,4 +1,5 @@
 import itertools
+import os
 import warnings
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -12,10 +13,10 @@ import torch
 from alphabase.peptide.fragment import remove_unused_fragments
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
-from torch.distributed import get_world_size, is_initialized, get_rank
+from torch.distributed import get_rank, get_world_size, is_initialized
 from torch.utils.data import Dataset, IterableDataset, get_worker_info
 from tqdm import tqdm
-import os
+
 from alphapeptseq.utils.data import batched
 
 warnings.filterwarnings("ignore")
@@ -794,9 +795,14 @@ class SpectraDataset(Dataset):
         precursor_mz = precursor["precursor_mz"]
         precursor_charge = precursor["charge"]
 
-        mzs, intensities = self._get_spectrum_data(self.speclib_flat.fragment_df, start, stop)
+        mzs, intensities = self._get_spectrum_data(
+            self.speclib_flat.fragment_df, start, stop
+        )
         mzs, intensities = self._preprocess_spectrum(
-            mzs, intensities, precursor_mz, precursor_charge,
+            mzs,
+            intensities,
+            precursor_mz,
+            precursor_charge,
             min_mz=self.min_mz,
             max_mz=self.max_mz,
             min_intensity=self.min_intensity,
@@ -1249,7 +1255,9 @@ class SpectraIterableDataset(IterableDataset):
         precursor_mz = precursor["precursor_mz"]
         precursor_charge = precursor["charge"]
 
-        mzs, intensities = self._get_spectrum_data(speclib.fragment_df, start, stop)
+        mzs, intensities = self._get_spectrum_data(
+            speclib.fragment_df, start, stop
+        )
         mzs, intensities = self._preprocess_spectrum(
             mzs,
             intensities,
