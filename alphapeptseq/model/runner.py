@@ -23,6 +23,7 @@ from omegaconf import DictConfig
 
 from alphapeptseq.model.casanovo import Casanovo
 from alphapeptseq.model.datamodule import DeNovoDataModule
+from alphapeptseq.model.gpt2 import GPT2SpectrumDecoder
 from alphapeptseq.model.llama import LlamaSpectrumDecoder
 from alphapeptseq.utils.callbacks import (
     SetEpoch,
@@ -327,6 +328,19 @@ class ModelRunner:
                 model_params=self.config.model.model_params,
             )
             pass
+        elif self.config.model.name == "gpt2":
+            model_class = GPT2SpectrumDecoder
+            model_params = dict(
+                max_length=self.config.model.max_length,
+                max_charge=self.config.model.max_charge,
+                precursor_mass_tol=self.config.precursor_mass_tol,
+                isotope_error_range=self.config.isotope_error_range,
+                min_peptide_len=self.config.min_peptide_len,
+                model_size_params=self.config.model.model_size_params[
+                    self.config.model.size
+                ],
+                model_params=self.config.model.model_params,
+            )
         else:
             raise ValueError(f"Unknown model name: {self.config.model.name}")
 
