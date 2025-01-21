@@ -105,6 +105,7 @@ class GPT2SpectrumDecoder(pl.LightningModule):
     def embed_spectra(
         self, spectra: torch.Tensor, precursors: torch.Tensor
     ) -> Tuple[torch.Tensor, torch.Tensor]:
+        # Should we add this information to the decoded sequence?
         zeros = ~spectra.sum(dim=2).bool()
         spectra_embeds_mask = [
             torch.zeros(
@@ -129,15 +130,15 @@ class GPT2SpectrumDecoder(pl.LightningModule):
         self,
         spectra: torch.Tensor,
         precursors: torch.Tensor,
-        peptides: torch.Tensor,
+        input_ids: torch.Tensor,
         sequence_mask: torch.Tensor,
     ) -> List[List[Tuple[float, np.ndarray, str]]]:
-        # TODO: here we can prepend precursor mass and charge to condition seq gen
+        # TODO: here we can prepend precursor mass and charge to condition generation effectively.
         spectra_embeds, spectra_embeds_mask = self.embed_spectra(
             spectra, precursors
         )
         outputs = self.model(
-            input_ids=peptides,
+            input_ids=input_ids,
             attention_mask=sequence_mask,
             encoder_hidden_states=spectra_embeds,
             encoder_attention_mask=spectra_embeds_mask,
@@ -151,7 +152,12 @@ class GPT2SpectrumDecoder(pl.LightningModule):
     ) -> torch.Tensor:
         spectra, precursors, peptides = batch
         sequence_mask = (peptides == self.padding_idx).int()
-        logits = self(spectra, precursors, peptides, sequence_mask)
+
+        # TODO/WIP: add the input_ids to the model
+        input_ids = torch.full(
+            (spectra.shape[0], 1), self.alphabet.cls_idx, device=self.device
+        )
+        logits = self(spectra, precursors, input_ids, sequence_mask)
         loss = self.train_loss(
             logits.view(-1, self.alphabet.vocab_size),
             peptides.flatten(),
