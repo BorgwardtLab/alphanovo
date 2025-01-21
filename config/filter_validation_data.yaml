@@ -12,5 +12,7 @@ cache_file: "training_sequences_metaptcm_v0.7.txt"
 preprocess_spectra_spectrum_utils: true
 activations_to_exclude: ["ETD"]
 
+n_jobs: 10
+
 # List of validation files to exclude from training and include in validation
 validation_files:
