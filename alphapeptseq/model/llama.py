@@ -87,36 +87,51 @@ class LlamaSpectrumDecoder(pl.LightningModule, ModelMixin):
 
     def forward(
         self,
-        spectra: torch.Tensor,
-        precursors: torch.Tensor,
-        peptides: torch.Tensor,
+        spectra: torch.Tensor, # shape: (batch_size, spectra_len, 2)
+        precursors: torch.Tensor, # shape: (batch_size, 1, hidden_size)
+        peptides: Optional[torch.Tensor] = None, # shape: (batch_size, seq_len)
         as_tokens: bool = False,
     ) -> List[List[Tuple[float, np.ndarray, str]]]:
-        zeros = ~spectra.sum(dim=2).bool()
-        attention_mask = [
-            torch.zeros(
-                (spectra.shape[0], 1), dtype=torch.bool, device=zeros.device
-            ),
-            zeros,
-        ]
-        attention_mask = (~torch.cat(attention_mask, dim=1)).int()
+        batch_size = spectra.shape[0]
 
-        peaks = self.peak_encoder(spectra)
-        masses = self.mass_encoder(precursors[:, None, 0])
-        charges = self.charge_encoder(precursors[:, 1].int() - 1)
-        precursors = masses + charges[:, None, :]
+        # Encode the spectra and precursors
+        peaks = self.peak_encoder(spectra)  # (batch_size, spectra_len, hidden_size)
+        masses = self.mass_encoder(precursors[:, None, 0])  # (batch_size, 1, hidden_size)
+        charges = self.charge_encoder(precursors[:, 1].long() - 1)  # (batch_size, hidden_size)
+        precursors_embeds = masses + charges[:, None, :]  # (batch_size, 1, hidden_size)
 
-        input_embeds = torch.cat(
-            [peaks, precursors],
-            dim=1,
-        )
+        # Concatenate spectra and precursor embeddings
+        spectra_embeds = torch.cat([peaks, precursors_embeds], dim=1)  # (batch_size, spectra_len + 1, hidden_size)
+        spectra_length = spectra_embeds.size(1)
 
-        # TODO: here we can prepend precursor mass and charge to condition seq gen
+        # Prepare the peptide input IDs (shifted right for teacher forcing)
+        # Insert the start token at the beginning
+        start_tokens = torch.full((batch_size, 1), self.alphabet.cls_idx, device=peptides.device, dtype=peptides.dtype)
+        input_ids = torch.cat([start_tokens, peptides[:, :-1]], dim=1)  # (batch_size, seq_len)
+
+        # Get embeddings for the peptide input IDs using get_input_embeddings()
+        peptide_embeddings = self.model.get_input_embeddings()(input_ids)  # (batch_size, seq_len, hidden_size)
+
+        # Concatenate spectra embeddings and peptide embeddings
+        inputs_embeds = torch.cat([spectra_embeds, peptide_embeddings], dim=1)  # (batch_size, total_seq_len, hidden_size)
+
+        # Create attention mask (1 for valid tokens, 0 for padding)
+        spectra_attention_mask = torch.ones((batch_size, spectra_length), device=peptides.device, dtype=torch.long)
+        peptide_attention_mask = (input_ids != self.padding_idx).long()
+        attention_mask = torch.cat([spectra_attention_mask, peptide_attention_mask], dim=1)  # (batch_size, total_seq_len)
+        print(attention_mask.shape)
+        # Prepare labels, setting -100 for spectra positions to ignore them in loss computation
+        ignore_labels = torch.full((batch_size, spectra_length), -100, device=peptides.device, dtype=peptides.dtype)
+        labels = torch.cat([ignore_labels, peptides], dim=1)  # (batch_size, total_seq_len)
+
+        # Forward pass through the model
         outputs = self.model(
-            inputs_embeds=input_embeds,
+            inputs_embeds=inputs_embeds,
             attention_mask=attention_mask,
-            return_dict=True,
+            labels=labels,
+            return_dict=True
         )
+
         # preds = self.model.generate(
         #     inputs_embeds=condition_tokens,
         #     attention_mask=mask,
@@ -129,27 +144,44 @@ class LlamaSpectrumDecoder(pl.LightningModule, ModelMixin):
 
     def training_step(
         self,
-        batch: Tuple[torch.Tensor, torch.Tensor, List[str]],
-        *args,
+        batch: Tuple[torch.Tensor, torch.Tensor, torch.Tensor],
+        batch_idx: int,
     ) -> torch.Tensor:
         spectra, precursors, peptides = batch
-        _ = self(spectra, precursors, peptides)
-        # loss = self.train_loss(pred, peptides.flatten())
 
-        # self.log(
-        #     "train_loss",
-        #     loss.detach(),
-        #     on_step=True,
-        #     on_epoch=True,
-        #     sync_dist=True,
-        #     prog_bar=True,
-        # )
-        # return loss
+        # Forward pass through the model
+        outputs = self(spectra, precursors, peptides)
+
+        # Retrieve the loss from the model's outputs
+        loss = outputs.loss
+
+        # Log the training loss
+        self.log(
+            "train_loss",
+            loss,
+            on_step=True,
+            on_epoch=True,
+            prog_bar=True,
+            logger=True,
+        )
+
+        return loss
 
     def validation_step(
         self, batch: Tuple[torch.Tensor, torch.Tensor, List[str]], *args
     ) -> torch.Tensor:
-        pass
+        spectra, precursors, peptides = batch
+        outputs = self(spectra, precursors, peptides)
+        loss = outputs.loss
+        self.log(
+            "valid_loss",
+            loss,
+            on_step=True,
+            on_epoch=True,
+            sync_dist=True,
+            prog_bar=True,
+        )
+        return loss
 
     def test_step(
         self, batch: Tuple[torch.Tensor, torch.Tensor, torch.Tensor], *args
