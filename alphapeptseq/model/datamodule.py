@@ -53,6 +53,8 @@ class DeNovoDataModule(pl.LightningDataModule):
     random_state : Optional[int]
         The NumPy random state. ``None`` leaves mass spectra in the order they
         were parsed.
+    is_preprocessed : bool
+        Whether the data is preprocessed.
     """
 
     def __init__(
@@ -74,6 +76,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         shuffle_train: bool = True,
         shuffle_val: bool = False,
         reverse: bool = False,
+        is_preprocessed: bool = False,
     ):
         super().__init__()
         self.train_paths = train_paths
@@ -96,7 +99,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.shuffle_val = shuffle_val
         self.dataset_type = dataset_type
         self.collate_fn = functools.partial(custom_collate, reverse=reverse)
-
+        self.is_preprocessed = is_preprocessed
     def setup(self, stage: str = None, annotated: bool = True) -> None:
         """
         Set up the PyTorch Datasets.
@@ -134,6 +137,7 @@ class DeNovoDataModule(pl.LightningDataModule):
                 max_mz=self.max_mz,
                 min_intensity=self.min_intensity,
                 remove_precursor_tol=self.remove_precursor_tol,
+                is_preprocessed=self.is_preprocessed,
             )
             if self.train_paths is not None:
                 logger.info(f"Setting up training data from {self.train_paths}")
@@ -160,6 +164,7 @@ class DeNovoDataModule(pl.LightningDataModule):
                 max_mz=self.max_mz,
                 min_intensity=self.min_intensity,
                 remove_precursor_tol=self.remove_precursor_tol,
+                is_preprocessed=self.is_preprocessed,
             )
             if self.test_paths is not None:
                 logger.info(f"Setting up test data from {self.test_paths}")

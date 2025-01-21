@@ -13,6 +13,7 @@ from pyprojroot import here
 from tqdm.rich import tqdm
 
 from alphapeptseq.dataset.dataset import SpectraDataset
+from alphapeptseq.utils.data import distribute_function, make_chunks
 
 
 def extract_training_sequences(
@@ -132,7 +133,6 @@ def filter_file(
     filtered_lib._fragment_df = filtered_fragment_df[0]
     filtered_lib._protein_df = pd.DataFrame()
 
-    print(filtered_lib.precursor_df["activation"])
     if activations_to_exclude:
         activation_mask = ~filtered_lib.precursor_df["activation"].str.contains('|'.join(activations_to_exclude), case=False, na=False)
         filtered_lib.precursor_df = filtered_lib.precursor_df[activation_mask]
@@ -174,7 +174,6 @@ def filter_file(
     filtered_lib.save_hdf(str(output_path))
 
 
-
 def copy_validation_files(
     source_dir: str, validation_dir: str, validation_files: list
 ) -> None:
@@ -212,6 +211,27 @@ def copy_validation_files(
     logging.info(f"Validation files copied to {validation_dir}.")
 
 
+def process_files_worker(files: list[Path], training_sequences: set, output_dir: Path, preprocess_spectra_spectrum_utils: bool, activations_to_exclude: list[str]) -> None:
+    """
+    Worker function to process multiple files in parallel.
+
+    Parameters
+    ----------
+    files : list[Path]
+        List of files to process
+    training_sequences : set
+        Set of unique sequences in training data
+    output_dir : Path
+        Output directory for processed files
+    preprocess_spectra_spectrum_utils : bool
+        Whether to preprocess spectra
+    activations_to_exclude : list[str]
+        List of activations to exclude
+    """
+    for file_path in files:
+        filter_file(file_path, training_sequences, output_dir, preprocess_spectra_spectrum_utils, activations_to_exclude)
+
+
 @hydra.main(
     version_base="1.3",
     config_path=str(here() / "config"),
@@ -233,6 +253,7 @@ def main(cfg: DictConfig) -> None:
     validation_files = cfg.validation_files
     preprocess_spectra_spectrum_utils = cfg.preprocess_spectra_spectrum_utils
     activations_to_exclude = cfg.activations_to_exclude
+    n_jobs = cfg.get("n_jobs", 1)
 
     # Ensure output directories exist
     Path(training_dir).mkdir(parents=True, exist_ok=True)
@@ -241,10 +262,21 @@ def main(cfg: DictConfig) -> None:
 
     # Copy data to training directory, excluding validation files
     training_file_paths = list(Path(source_dir).rglob("*.hdf"))
-    for file_path in tqdm(training_file_paths, desc="Copying training files"):
-        if validation_files and file_path.name in validation_files:
-            continue
-        filter_file(file_path=file_path, training_sequences=set(), output_dir=Path(training_dir), preprocess_spectra_spectrum_utils=preprocess_spectra_spectrum_utils, activations_to_exclude=activations_to_exclude)
+    training_files = [f for f in training_file_paths if not (validation_files and f.name in validation_files)]
+
+    # Process training files in parallel
+    chunks = make_chunks(training_files, n=n_jobs)
+    distribute_function(
+        func=process_files_worker,
+        X=chunks,
+        n_jobs=n_jobs,
+        description="Processing training files",
+        total=len(chunks),
+        training_sequences=set(),
+        output_dir=Path(training_dir),
+        preprocess_spectra_spectrum_utils=preprocess_spectra_spectrum_utils,
+        activations_to_exclude=activations_to_exclude,
+    )
 
     # Copy validation files to validation directory
     if not validation_files:
