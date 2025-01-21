@@ -68,6 +68,7 @@ logs:
     max_depth: 3
 
 loaders:
+  is_preprocessed: true
   train:
     shuffle: true
     batch_size: 128
