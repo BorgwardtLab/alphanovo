@@ -9,7 +9,7 @@ output_dir: ${source_dir}/filtered_validation
 cache_dir: ${source_dir}/cache
 cache_file: "training_sequences_metaptcm_v0.7.txt"
 
-preprocess_spectra: false
+preprocess_spectra_spectrum_utils: true
 activations_to_exclude: ["ETD"]
 
 # List of validation files to exclude from training and include in validation
