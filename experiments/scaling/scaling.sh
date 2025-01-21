@@ -1,8 +1,8 @@
 #!/bin/bash -l
 #SBATCH -J scaling
 #SBATCH --array=0-3
-#SBATCH -o logs/scaling_%A_%a.out
-#SBATCH -e logs/scaling_%A_%a.err
+#SBATCH -o logs/slurm_logs/scaling_%A_%a.out
+#SBATCH -e logs/slurm_logs/scaling_%A_%a.err
 #SBATCH -t 24:00:00
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=10
