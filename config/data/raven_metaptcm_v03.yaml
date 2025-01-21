@@ -2,4 +2,4 @@ raven_prefix: /u/phih/data/alphapeptseq
 training_data_path: ${data.raven_prefix}/metaptcm/v0.3/training
 validation_data_path: ${data.raven_prefix}/metaptcm/v0.3/filtered_validation
 limit_loaded_files:
-dataset_type: spectra
+dataset_type: spectra_iterable
