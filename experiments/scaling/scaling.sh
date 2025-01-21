@@ -7,7 +7,7 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=10
 #SBATCH --gres=gpu:a100:1
-#SBATCH --mem=64G
+#SBATCH --mem=121G
 
 N_LAYERS=(8 16 32 64)
 LAYER=${N_LAYERS[$SLURM_ARRAY_TASK_ID]}
