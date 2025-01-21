@@ -1,5 +1,5 @@
 defaults:
-  - data: mpib_metaptcm_v03
+  - data: mpib_metaptcm_v07
 
 # Max absolute difference allowed with respect to observed precursor m/z.
 # Predictions outside the tolerance range are assigned a negative peptide score.
@@ -85,6 +85,7 @@ logs:
     max_depth: 3
 
 loaders:
+  is_preprocessed: true
   train:
     shuffle: true
     batch_size: 128

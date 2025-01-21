@@ -13,6 +13,7 @@ from pyprojroot import here
 from tqdm.rich import tqdm
 
 from alphapeptseq.dataset.dataset import SpectraDataset
+from alphapeptseq.utils.data import distribute_function, make_chunks
 
 
 def extract_training_sequences(
@@ -57,42 +58,51 @@ def extract_training_sequences(
     return unique_sequences
 
 
-def get_valid_spectra_indices(spectra: SpecLibFlat) -> list[int]:
+def preprocess_spectra(spectra: SpecLibFlat) -> tuple[list[np.ndarray], list[np.ndarray], list[bool]]:
     """
     Preprocess the spectra by removing noise peaks and scaling the peak intensities.
     """
-    valid_spectra_indices = []
+    preprocessed_mzs = []
+    preprocessed_intensities = []
+    preprocessed_success_mask = []
     for n, (start, stop, precursor_mz, precursor_charge) in enumerate(zip(spectra.precursor_df["flat_frag_start_idx"], spectra.precursor_df["flat_frag_stop_idx"], spectra.precursor_df["precursor_mz"], spectra.precursor_df["charge"])):
         mzs, intensities = SpectraDataset._get_spectrum_data(spectra.fragment_df, start, stop)
         try:
             mzs, intensities = SpectraDataset._preprocess_spectrum(mzs, intensities, precursor_mz, precursor_charge)
         except ValueError as e:
             logging.warning(f"Error preprocessing spectrum {n}: {e}")
+            preprocessed_success_mask.append(False)
             continue
-        valid_spectra_indices.append(n)
-    return valid_spectra_indices
+        preprocessed_mzs.append(mzs)
+        preprocessed_intensities.append(intensities)
+        preprocessed_success_mask.append(True)
+    return preprocessed_mzs, preprocessed_intensities, preprocessed_success_mask
 
 
-def filter_validation_file(
-    validation_file: Path, training_sequences: set, output_dir: Path
+def filter_file(
+    file_path: Path, training_sequences: set, output_dir: Path, preprocess_spectra_spectrum_utils: bool = False, activations_to_exclude: list[str] = []
 ) -> None:
     """
     Filter a validation file by removing sequences already present in the training data.
 
     Parameters
     ----------
-    validation_file : Path
+    file_path    : Path
         Path to validation HDF file
     training_sequences : set
         Set of unique sequences in training data
     output_dir : Path
         Path to output directory
+    preprocess_spectra_spectrum_utils : bool
+        Whether to preprocess spectra using spectrum_utils
+    activations_to_exclude : list[str]
+        List of activations to exclude
     """
-    with h5py.File(validation_file, "r") as f:
+    with h5py.File(file_path, "r") as f:
         precursor_data = {}
 
         for col in f["library"]["precursor_df"]:
-            if col in ["sequence", "mods", "mod_sites"]:
+            if col in ["sequence", "mods", "mod_sites", "activation"]:
                 precursor_data[col] = np.vectorize(lambda x: x.decode("utf-8"))(
                     f["library"]["precursor_df"][col][:]
                 )
@@ -123,67 +133,45 @@ def filter_validation_file(
     filtered_lib._fragment_df = filtered_fragment_df[0]
     filtered_lib._protein_df = pd.DataFrame()
 
-    valid_spectra_indices = get_valid_spectra_indices(filtered_lib)
-    filtered_lib.precursor_df = filtered_lib.precursor_df.iloc[valid_spectra_indices]
+    if activations_to_exclude:
+        activation_mask = ~filtered_lib.precursor_df["activation"].str.contains('|'.join(activations_to_exclude), case=False, na=False)
+        filtered_lib.precursor_df = filtered_lib.precursor_df[activation_mask]
+
+    if filtered_lib.precursor_df.empty:
+        logging.info(f"No samples left after filtering {file_path.name}, skipping file.")
+        return
+
+    if preprocess_spectra_spectrum_utils:
+        preprocessed_mzs, preprocessed_intensities, preprocessed_success_mask = preprocess_spectra(filtered_lib)
+
+        filtered_lib._fragment_df = pd.DataFrame()
+        filtered_lib._fragment_df["mz"] = np.concatenate(preprocessed_mzs)
+        filtered_lib._fragment_df["intensity"] = np.concatenate(preprocessed_intensities)
+
+        indices = np.cumsum([0] + [len(mzs) for mzs in preprocessed_mzs])
+
+        filtered_lib.precursor_df = filtered_lib.precursor_df[preprocessed_success_mask]
+        filtered_lib.precursor_df["flat_frag_start_idx"] = indices[:-1]
+        filtered_lib.precursor_df["flat_frag_stop_idx"] = indices[1:]
 
     final_count = len(filtered_lib.precursor_df)
 
     dropped_count = initial_count - final_count
     drop_percentage = (dropped_count / initial_count) * 100 if initial_count else 0
 
-    logging.info(f"Processing {validation_file.name}:")
+    logging.info(f"Processing {file_path.name}:")
     logging.info(f"Initial samples: {initial_count:,}")
     logging.info(f"Samples after filtering: {final_count:,}")
     logging.info(f"Dropped {dropped_count:,} samples ({drop_percentage:.2f}%)")
 
     if final_count == 0:
         logging.info(
-            f"No samples left after filtering {validation_file.name}, skipping file."
+            f"No samples left after filtering {file_path.name}, skipping file."
         )
         return
 
-    output_path = output_dir / validation_file.name
+    output_path = output_dir / file_path.name
     filtered_lib.save_hdf(str(output_path))
-
-
-def copy_training_data(
-    source_dir: str, training_dir: str, validation_files: list
-) -> None:
-    """
-    Copy all files from source directory to training directory, excluding validation files.
-
-    Parameters
-    ----------
-    source_dir : str
-        Source directory containing data files
-    training_dir : str
-        Destination directory for training data
-    validation_files : list
-        List of validation file names to exclude from copying
-
-    Notes
-    -----
-    Creates the training directory if it doesn't exist. Only copies files from the source
-    directory, ignores subdirectories.
-    """
-    source_path = Path(source_dir)
-    training_path = Path(training_dir)
-    training_path.mkdir(parents=True, exist_ok=True)
-
-    logging.info(
-        f"Copying files from {source_dir} to {training_dir}, excluding validation files."
-    )
-
-    for file_path in source_path.iterdir():
-        if file_path.is_file():
-            if file_path.name not in validation_files:
-                shutil.copy2(file_path, training_path / file_path.name)
-            else:
-                logging.info(f"Skipping validation file: {file_path.name}")
-        else:
-            logging.info(f"Skipping directory: {file_path.name}")
-
-    logging.info(f"Training data copied to {training_dir}.")
 
 
 def copy_validation_files(
@@ -223,6 +211,27 @@ def copy_validation_files(
     logging.info(f"Validation files copied to {validation_dir}.")
 
 
+def process_files_worker(files: list[Path], training_sequences: set, output_dir: Path, preprocess_spectra_spectrum_utils: bool, activations_to_exclude: list[str]) -> None:
+    """
+    Worker function to process multiple files in parallel.
+
+    Parameters
+    ----------
+    files : list[Path]
+        List of files to process
+    training_sequences : set
+        Set of unique sequences in training data
+    output_dir : Path
+        Output directory for processed files
+    preprocess_spectra_spectrum_utils : bool
+        Whether to preprocess spectra
+    activations_to_exclude : list[str]
+        List of activations to exclude
+    """
+    for file_path in files:
+        filter_file(file_path, training_sequences, output_dir, preprocess_spectra_spectrum_utils, activations_to_exclude)
+
+
 @hydra.main(
     version_base="1.3",
     config_path=str(here() / "config"),
@@ -242,6 +251,9 @@ def main(cfg: DictConfig) -> None:
     output_dir = cfg.output_dir
     cache_file = cfg.cache_file
     validation_files = cfg.validation_files
+    preprocess_spectra_spectrum_utils = cfg.preprocess_spectra_spectrum_utils
+    activations_to_exclude = cfg.activations_to_exclude
+    n_jobs = cfg.get("n_jobs", 1)
 
     # Ensure output directories exist
     Path(training_dir).mkdir(parents=True, exist_ok=True)
@@ -249,11 +261,26 @@ def main(cfg: DictConfig) -> None:
     Path(output_dir).mkdir(parents=True, exist_ok=True)
 
     # Copy data to training directory, excluding validation files
-    copy_training_data(source_dir, training_dir, validation_files)
+    training_file_paths = list(Path(source_dir).rglob("*.hdf"))
+    training_files = [f for f in training_file_paths if not (validation_files and f.name in validation_files)]
+
+    # Process training files in parallel
+    chunks = make_chunks(training_files, n=n_jobs)
+    distribute_function(
+        func=process_files_worker,
+        X=chunks,
+        n_jobs=n_jobs,
+        description="Processing training files",
+        total=len(chunks),
+        training_sequences=set(),
+        output_dir=Path(training_dir),
+        preprocess_spectra_spectrum_utils=preprocess_spectra_spectrum_utils,
+        activations_to_exclude=activations_to_exclude,
+    )
 
     # Copy validation files to validation directory
     if not validation_files:
-        validation_files = list(Path(source_dir).rglob("*.hdf"))
+        validation_files = []
     copy_validation_files(source_dir, validation_dir, validation_files)
 
     # Extract unique sequences from training data
@@ -264,8 +291,7 @@ def main(cfg: DictConfig) -> None:
     # Process validation files
     validation_files_paths = list(Path(validation_dir).rglob("*.hdf"))
     for val_file in tqdm(validation_files_paths, desc="Processing validation files"):
-        filter_validation_file(val_file, training_sequences, Path(output_dir))
-
+        filter_file(val_file, training_sequences, Path(output_dir), preprocess_spectra_spectrum_utils, activations_to_exclude)
 
 if __name__ == "__main__":
     main()
