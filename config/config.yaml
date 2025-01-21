@@ -101,7 +101,7 @@ compute:
 debug:
   enable: false
   limit_train_batches: 10
-  limit_val_batches: 10
+  limit_val_batches: 5
 
 # Save the top k model checkpoints during training. -1 saves all, and leaving
 # this field empty saves none.
