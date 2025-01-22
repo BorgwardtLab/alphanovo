@@ -95,7 +95,7 @@ class ModelRunner:
 
         # Configure callbacks
         self.callbacks = [
-            LearningRateMonitor(logging_interval="epoch"),
+            LearningRateMonitor(logging_interval="step"),
             SetEpoch(),
             LogDecodedPeptides(),
             GradCheck(),
