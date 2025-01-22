@@ -51,6 +51,8 @@ training:
   learning_rate: 5e-4
   weight_decay: 1e-5
   train_label_smoothing: 0.01
+  gradient_clip_val: 1.0
+  gradient_clip_algorithm: "norm"
 
 # OUTPUT OPTIONS
 logs:
@@ -70,6 +72,9 @@ logs:
     notes: Initial training run
     name: alphapeptseq
     log_model: false
+    log_decoded_peptides:
+      enable: true
+      limit_rows: 10
 
   tb:
     enable: true
