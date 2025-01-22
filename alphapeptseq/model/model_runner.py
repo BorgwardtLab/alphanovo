@@ -99,10 +99,10 @@ class ModelRunner:
             SetEpoch(),
             GradCheck(),
         ]
-        if self.config.logs.log_decoded_peptides.enable:
+        if self.config.logs.wandb.log_decoded_peptides.enable:
             self.callbacks.append(
                 LogDecodedPeptides(
-                    limit_rows=self.config.logs.log_decoded_peptides.limit_rows
+                    limit_rows=self.config.logs.wandb.log_decoded_peptides.limit_rows
                 )
             )
         if self.config.logs.system_resource_logger:
