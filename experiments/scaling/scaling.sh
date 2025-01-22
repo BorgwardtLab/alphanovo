@@ -1,6 +1,6 @@
 #!/bin/bash -l
 #SBATCH -J scaling
-#SBATCH --array=0-3
+#SBATCH --array=0-5
 #SBATCH -o logs/slurm_logs/scaling_%A_%a.out
 #SBATCH -e logs/slurm_logs/scaling_%A_%a.err
 #SBATCH -t 24:00:00
