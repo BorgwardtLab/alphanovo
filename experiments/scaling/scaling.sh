@@ -8,7 +8,7 @@
 #SBATCH --cpus-per-task=10
 #SBATCH --gres=gpu:h100:1
 #SBATCH --mem=100G
-#SBATCH --partition=p.hpcl94g
+#SBATCH --partition=p.hpcl94g,p.hpcl91
 
 SCALING_FACTORS=(0.5 1 1.5 2 2.5 3)
 SCALING_FACTOR=${SCALING_FACTORS[$SLURM_ARRAY_TASK_ID]}
