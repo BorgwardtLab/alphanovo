@@ -79,8 +79,6 @@ def create_plot(data: pd.DataFrame) -> None:
         hue="model_label",
         palette="viridis",
     )
-    # plt.xscale("log")
-    plt.yscale("log", base=10)
 
 
 def customize_plot() -> None:
