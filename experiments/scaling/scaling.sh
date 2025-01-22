@@ -14,9 +14,15 @@ SCALING_FACTOR=${SCALING_FACTORS[$SLURM_ARRAY_TASK_ID]}
 
 module purge
 
+# Use bc for floating point calculations
+DIM_FF=$(echo "1024 * ${SCALING_FACTOR}" | bc)
+DIM_MODEL=$(echo "512 * ${SCALING_FACTOR}" | bc)
+N_HEAD=$(echo "8 * ${SCALING_FACTOR}" | bc)
+N_LAYERS=$(echo "9 * ${SCALING_FACTOR}" | bc)
+
 /u/phih/.miniforge/envs/alphapeptseq/bin/python scripts/running.py \
     +experiment=scaling/scaling \
-    model.dim_feedforward=$((1024 * SCALING_FACTOR/1)) \
-    model.dim_model=$((512 * SCALING_FACTOR/1)) \
-    model.n_head=$((8 * SCALING_FACTOR/1)) \
-    model.n_layers=$((9 * SCALING_FACTOR/1))
+    model.dim_feedforward=${DIM_FF%.*} \
+    model.dim_model=${DIM_MODEL%.*} \
+    model.n_head=${N_HEAD%.*} \
+    model.n_layers=${N_LAYERS%.*}

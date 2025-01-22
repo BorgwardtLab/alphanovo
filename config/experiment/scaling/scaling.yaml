@@ -1,6 +1,6 @@
 # @package _global_
 defaults:
-  - override /data: raven_metaptcm_v07
+  - override /data: raven_metaptcm
   - _self_
 
 model:
