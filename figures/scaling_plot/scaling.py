@@ -1,0 +1,119 @@
+import glob
+import os
+from datetime import datetime
+from typing import Dict, Optional
+
+import matplotlib.pyplot as plt
+import pandas as pd
+import seaborn as sns
+from pyprojroot import here
+
+from alphapeptseq.utils.plot import setup_plotting_parameters
+
+
+def get_model_size_mapping() -> Dict[int, float]:
+    """Define the mapping between number of layers and model sizes."""
+    return {4: 0.5, 9: 1.0, 13: 1.5, 18: 2.0, 22: 2.5, 27: 3.0}
+
+
+def find_latest_run(base_path: str) -> Optional[str]:
+    """Find the most recent experiment run in the given path."""
+    run_dirs = glob.glob(os.path.join(base_path, "*/"))
+
+    if not run_dirs:
+        return None
+
+    latest_run = None
+    latest_timestamp = None
+
+    for run_dir in run_dirs:
+        dir_name = os.path.basename(os.path.dirname(run_dir))
+        try:
+            timestamp = datetime.strptime(dir_name, "%Y-%m-%d_%H-%M-%S")
+            if latest_timestamp is None or timestamp > latest_timestamp:
+                latest_timestamp = timestamp
+                latest_run = run_dir
+        except ValueError:
+            continue
+
+    return latest_run
+
+
+def load_metrics_data(run_dir: str) -> Optional[pd.DataFrame]:
+    """Load metrics data from a specific run directory."""
+    metrics_file = os.path.join(run_dir, "csv/csv_logs/version_0/metrics.csv")
+    if os.path.exists(metrics_file):
+        return pd.read_csv(metrics_file)
+    return None
+
+
+def collect_all_data(layer_to_size: Dict[int, float]) -> pd.DataFrame:
+    """Collect data from all model sizes into a single DataFrame."""
+    all_data = []
+
+    for n_layers, size in layer_to_size.items():
+        base_path = here() / f"logs/scaling/n_layers_{n_layers}"
+        latest_run = find_latest_run(str(base_path))
+
+        if latest_run:
+            df = load_metrics_data(latest_run)
+            if df is not None:
+                # Add model information to the DataFrame
+                df["model_size"] = size
+                df["n_layers"] = n_layers
+                df["model_label"] = f"{size}x ({n_layers} layers)"
+                all_data.append(df)
+
+    if not all_data:
+        raise ValueError("No data found for any model size")
+
+    return pd.concat(all_data, ignore_index=True)
+
+
+def create_plot(data: pd.DataFrame) -> None:
+    """Create the basic plot with data."""
+    sns.lineplot(
+        data=data,
+        x="step",
+        y="train_loss_step",
+        hue="model_label",
+        palette="viridis",
+    )
+    # plt.xscale("log")
+    plt.yscale("log", base=10)
+
+
+def customize_plot() -> None:
+    """Add labels and customize plot appearance."""
+    plt.yscale("log")
+    plt.xlabel("Training Steps")
+    plt.ylabel("Training Loss")
+    plt.title("Training Loss vs Model Size")
+    plt.grid(True, alpha=0.3)
+
+
+def save_plot(filename: str = "scaling_law.pdf") -> None:
+    """Save the plot to a file."""
+    plt.savefig(filename, bbox_inches="tight", dpi=300)
+    plt.close()
+
+
+def main():
+    """Main function to create the scaling law plot."""
+    # Get data
+    layer_to_size = get_model_size_mapping()
+    all_data = collect_all_data(layer_to_size)
+
+    # Keep only relevant columns
+    cols_to_keep = ["step", "train_loss_step", "model_label"]
+    all_data = all_data[cols_to_keep]
+
+    # Create and save plot
+    setup_plotting_parameters()
+    create_plot(all_data)
+    customize_plot()
+    save_plot(filename="figures/scaling_plot/scaling_law.pdf")
+
+
+if __name__ == "__main__":
+    main()
