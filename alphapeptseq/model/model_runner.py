@@ -260,6 +260,8 @@ class ModelRunner:
             val_check_interval=self.config.val_check_interval,
             check_val_every_n_epoch=self.config.check_val_every_n_epoch,
             deterministic=self.config.training.deterministic,
+            gradient_clip_val=self.config.training.gradient_clip_val,
+            gradient_clip_algorithm=self.config.training.gradient_clip_algorithm,
         )
         trainer_cfg.update(additional_cfg)
         logger.trace(f"Trainer configured with:\n{trainer_cfg}")
