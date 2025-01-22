@@ -97,9 +97,14 @@ class ModelRunner:
         self.callbacks = [
             LearningRateMonitor(logging_interval="step"),
             SetEpoch(),
-            LogDecodedPeptides(),
             GradCheck(),
         ]
+        if self.config.logs.log_decoded_peptides.enable:
+            self.callbacks.append(
+                LogDecodedPeptides(
+                    limit_rows=self.config.logs.log_decoded_peptides.limit_rows
+                )
+            )
         if self.config.logs.system_resource_logger:
             self.callbacks.append(SystemResourceLogger())
 
