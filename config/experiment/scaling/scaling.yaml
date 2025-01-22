@@ -3,6 +3,10 @@ defaults:
   - override /data: raven_metaptcm_v07
   - _self_
 
+model:
+  reverse: false
+  activation: gelu
+
 loaders:
   train:
     batch_size: 32
