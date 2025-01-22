@@ -1,14 +1,11 @@
 # @package _global_
 defaults:
-  - override /data: raven_metaptcm_v03
+  - override /data: raven_metaptcm_v07
   - _self_
-
-model:
-  n_layers: 8
 
 loaders:
   train:
-    batch_size: 64
+    batch_size: 32
 
 logs:
   prefix: ./logs/scaling/n_layers_${model.n_layers}

@@ -9,13 +9,15 @@
 #SBATCH --gres=gpu:a100:1
 #SBATCH --mem=121G
 
-N_LAYERS=(8 16 32 64)
-LAYER=${N_LAYERS[$SLURM_ARRAY_TASK_ID]}
+SCALING_FACTORS=(0.5 1 1.5 2 2.5 3)
+SCALING_FACTOR=${SCALING_FACTORS[$SLURM_ARRAY_TASK_ID]}
 
 module purge
 
-/u/phih/.miniforge/envs/alphapeptseq/bin/python scripts/running.py +experiment=scaling/scaling model.n_layers=${LAYER}
-
-
-# Debug to check if it's working in interactive mode.
-# python scripts/running.py +experiment=scaling/scaling model.n_layers=64 logs.prefix=./logs/tests/ logs.wandb.enable=False debug.enable=true val_check_interval=0.5 training.validate_before_training=False loaders.train.batch_size=64
+/u/phih/.miniforge/envs/alphapeptseq/bin/python scripts/running.py \
+    +experiment=scaling/scaling \
+    model.dim_feedforward=$((1024 * SCALING_FACTOR)) \
+    model.dim_model=$((512 * SCALING_FACTOR)) \
+    model.n_head=$((8 * SCALING_FACTOR)) \
+    model.n_layers=$((9 * SCALING_FACTOR)) \
+    model.activation=gelu \
