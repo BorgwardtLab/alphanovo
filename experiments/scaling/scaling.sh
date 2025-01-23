@@ -13,7 +13,7 @@
 # Define model size configurations
 declare -A MODEL_SIZES=(
     # ff_size, hidden size, n_head, n_layers
-    ["xs"]="1536 6 12 6" # This from Dexiong
+    ["xs"]="1536 384 12 6" # This from Dexiong
     ["s"]="3072 768 12 12"
     ["m"]="4096 1024 16 24"
 )
