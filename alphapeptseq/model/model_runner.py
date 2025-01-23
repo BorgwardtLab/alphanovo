@@ -267,6 +267,7 @@ class ModelRunner:
             deterministic=self.config.training.deterministic,
             gradient_clip_val=self.config.training.gradient_clip_val,
             gradient_clip_algorithm=self.config.training.gradient_clip_algorithm,
+            accumulate_grad_batches=self.config.training.accumulate_grad_batches,
         )
         trainer_cfg.update(additional_cfg)
         logger.trace(f"Trainer configured with:\n{trainer_cfg}")
