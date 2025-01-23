@@ -415,7 +415,7 @@ class ModelRunner:
             train_batch_size=train_bs,
             eval_batch_size=eval_bs,
             dataset_type=self.config.data.dataset_type,
-            reverse=self.config.model.reverse,
+            reverse=self.config.reverse,
             is_preprocessed=self.config.loaders.is_preprocessed,
         )
 

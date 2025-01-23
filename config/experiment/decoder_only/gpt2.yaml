@@ -1,6 +1,6 @@
 # @package _global_
 defaults:
-  - override /data: mpib_metaptcm_v07
+  - override /data: mpib_metaptcm
   - _self_
 
 loaders:

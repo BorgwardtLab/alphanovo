@@ -9,7 +9,7 @@ precursor_mass_tol: 50  # ppm
 isotope_error_range: [0, 1]
 # The minimum length of predicted peptides.
 min_peptide_len: 6
-reverse: true
+reverse: false
 
 # The hardware accelerator to use. Must be one of:
 # cpu, gpu, tpu, ipu, hpu, mps, or auto.

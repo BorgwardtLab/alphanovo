@@ -9,7 +9,7 @@ import torch.nn.functional as F
 import transformers
 from depthcharge.components.encoders import FloatEncoder, PeakEncoder
 from torch.nn.utils.rnn import pad_sequence
-from transformers import GPT2Model
+from transformers.models.gpt2.modeling_gpt2 import GPT2LMHeadModel
 
 from alphapeptseq.model.evaluate import get_metrics
 from alphapeptseq.tokenization.sequence_tokeniser import Alphabet, tokens
@@ -86,7 +86,10 @@ class GPT2SpectrumDecoder(pl.LightningModule):
             "eos_token_id": self.alphabet.eos_idx,
             "pad_token_id": self.alphabet.padding_idx,
         }
-        self.model = GPT2Model(
+        self.peptide_encoder = torch.nn.Embedding(
+            self.alphabet.vocab_size, model_size_params["hidden_size"]
+        )
+        self.model = GPT2LMHeadModel(
             config=transformers.GPT2Config(
                 **vocab_params,
                 **model_size_params,
@@ -95,11 +98,6 @@ class GPT2SpectrumDecoder(pl.LightningModule):
                 use_cache=False,
                 add_cross_attention=True,
             ),
-        )
-        self.lm_head = torch.nn.Linear(
-            model_size_params["hidden_size"],
-            self.alphabet.vocab_size,
-            bias=False,
         )
 
     def embed_spectra(
@@ -128,55 +126,86 @@ class GPT2SpectrumDecoder(pl.LightningModule):
 
     def forward(
         self,
-        spectra: torch.Tensor,
-        precursors: torch.Tensor,
-        input_ids: torch.Tensor,
-        sequence_mask: torch.Tensor,
+        batch: Tuple[torch.Tensor, torch.Tensor, List[str]],
+        train: bool = False,
     ) -> List[List[Tuple[float, np.ndarray, str]]]:
         # TODO: here we can prepend precursor mass and charge to condition generation effectively.
+        spectra, precursors, peptides = batch
         spectra_embeds, spectra_embeds_mask = self.embed_spectra(
             spectra, precursors
         )
-        outputs = self.model(
-            input_ids=input_ids,
-            attention_mask=sequence_mask,
-            encoder_hidden_states=spectra_embeds,
-            encoder_attention_mask=spectra_embeds_mask,
+        peptides_embeds = self.peptide_encoder(peptides)
+        peptides_mask = (peptides == self.padding_idx).int()
+
+        embeds = torch.cat(
+            [
+                spectra_embeds,
+                peptides_embeds,
+            ],
+            dim=1,
         )
-        return self.lm_head(outputs.last_hidden_state)
+        attention_mask = torch.cat(
+            [
+                spectra_embeds_mask,
+                peptides_mask,
+            ],
+            dim=1,
+        )
+        # TODO: clean this up
+        if train:
+            labels = torch.cat(
+                [
+                    torch.full(
+                        spectra_embeds.shape[:2], -100, device=self.device
+                    ),
+                    torch.where(peptides == self.padding_idx, -100, peptides),
+                ],
+                dim=1,
+            )
+            outputs = self.model(
+                inputs_embeds=embeds,
+                attention_mask=attention_mask,
+                labels=labels,
+            )
+            return outputs, spectra_embeds_mask
+        else:
+            outputs = self.model(
+                inputs_embeds=embeds,
+                attention_mask=attention_mask,
+            )
+            return outputs, spectra_embeds_mask
 
     def training_step(
         self,
         batch: Tuple[torch.Tensor, torch.Tensor, List[str]],
         *args,
     ) -> torch.Tensor:
-        spectra, precursors, peptides = batch
-        sequence_mask = (peptides == self.padding_idx).int()
-
-        # TODO/WIP: add the input_ids to the model
-        input_ids = torch.full(
-            (spectra.shape[0], 1), self.alphabet.cls_idx, device=self.device
+        outputs, spectra_embeds_mask = self(
+            batch,
+            train=True,
         )
-        logits = self(spectra, precursors, input_ids, sequence_mask)
-        loss = self.train_loss(
-            logits.view(-1, self.alphabet.vocab_size),
-            peptides.flatten(),
+        pred, truth = self._post_process_predictions(
+            batch, outputs, spectra_embeds_mask
         )
-
         self.log(
             "train_loss",
-            loss.detach(),
+            outputs.loss.detach(),
             on_step=True,
             on_epoch=True,
             sync_dist=True,
             prog_bar=True,
         )
-        return loss
+        return outputs.loss
 
     def validation_step(
         self, batch: Tuple[torch.Tensor, torch.Tensor, List[str]], *args
     ) -> torch.Tensor:
-        pass
+        outputs, spectra_embeds_mask = self(batch, train=False)
+        pred, truth = self._post_process_predictions(
+            batch, outputs, spectra_embeds_mask
+        )
+        self._log_valid_metrics(pred, truth)
+        return outputs
 
     def test_step(
         self, batch: Tuple[torch.Tensor, torch.Tensor, torch.Tensor], *args
@@ -305,47 +334,9 @@ class GPT2SpectrumDecoder(pl.LightningModule):
                 prog_bar=False,
             )
 
-    def _post_process_predictions(self, batch, pred, truth):
-        # TODO: move this to a separate method
-        batch_size = batch[0].shape[0]
-        pred_tokens = torch.argmax(
-            pred.reshape(batch_size, -1, self.alphabet.vocab_size), dim=-1
+    def _post_process_predictions(self, batch, outputs, spectra_embeds_mask):
+        spectra, precursors, peptides = batch
+        logits = outputs.logits[:, spectra_embeds_mask.shape[1] :, :].argmax(
+            dim=-1
         )
-
-        if self.decoder.reverse:
-            pred_tokens = pred_tokens.flip(dims=[1])
-            truth = truth.flip(dims=[1])
-
-        # Get the positions where the EOS token appears
-        eos_positions = (
-            pred_tokens == self.stop_token
-        )  # Shape: (batch_size, sequence_length)
-
-        # Check if EOS token is found in each sequence
-        eos_found = eos_positions.any(dim=1)  # Shape: (batch_size,)
-
-        # Get the index of the first EOS token in each sequence
-        sequence_length = pred_tokens.size(1)
-        eos_indices = torch.where(
-            eos_found,
-            eos_positions.float().argmax(dim=1),
-            torch.full_like(
-                eos_found, sequence_length
-            ),  # If EOS not found, set index to sequence_length
-        )  # Shape: (batch_size,)
-
-        # Create a mask for tokens after the EOS token (excluding the EOS token)
-        indices = (
-            torch.arange(sequence_length)
-            .unsqueeze(0)
-            .expand(batch_size, -1)
-            .to(pred_tokens.device)
-        )
-        mask = indices > eos_indices.unsqueeze(
-            1
-        )  # Shape: (batch_size, sequence_length)
-
-        # Replace tokens after EOS with PAD token
-        pred_tokens_modified = pred_tokens.clone()
-        pred_tokens_modified[mask] = self.padding_idx
-        return pred_tokens_modified, truth
+        return logits, peptides
