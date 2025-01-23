@@ -1,6 +1,6 @@
 #!/bin/bash -l
 #SBATCH -J scaling
-#SBATCH --array=0-5
+#SBATCH --array=0-2
 #SBATCH -o logs/slurm_logs/scaling_%A_%a.out
 #SBATCH -e logs/slurm_logs/scaling_%A_%a.err
 #SBATCH -t 24:00:00
@@ -10,20 +10,39 @@
 #SBATCH --mem=100G
 #SBATCH --partition=p.hpcl94g,p.hpcl91
 
-SCALING_FACTORS=(0.5 1 1.5 2 2.5 3)
+# Define model size configurations
+declare -A MODEL_SIZES=(
+    # ff_size, hidden size, n_head, n_layers
+    ["xs"]="1536 6 12 6" # This from Dexiong
+    ["s"]="3072 768 12 12"
+    ["m"]="4096 1024 16 24"
+)
+
+SCALING_FACTORS=(xs s m)
 SCALING_FACTOR=${SCALING_FACTORS[$SLURM_ARRAY_TASK_ID]}
 
 module purge
 
-# Use bc for floating point calculations
-DIM_FF=$(echo "1024 * ${SCALING_FACTOR}" | bc)
-DIM_MODEL=$(echo "512 * ${SCALING_FACTOR}" | bc)
-N_HEAD=$(echo "8 * ${SCALING_FACTOR}" | bc)
-N_LAYERS=$(echo "9 * ${SCALING_FACTOR}" | bc)
+# Read values from MODEL_SIZES array
+read DIM_FF DIM_MODEL N_HEAD N_LAYERS <<< "${MODEL_SIZES[$SCALING_FACTOR]}"
 
 /fs/pool/pool-hartout/.conda/envs/alphapeptseq/bin/python scripts/running.py \
     +experiment=scaling/scaling \
-    model.dim_feedforward=${DIM_FF%.*} \
-    model.dim_model=${DIM_MODEL%.*} \
-    model.n_head=${N_HEAD%.*} \
-    model.n_layers=${N_LAYERS%.*}
+    model.dim_feedforward=$DIM_FF \
+    model.dim_model=$DIM_MODEL \
+    model.n_head=$N_HEAD \
+    model.n_layers=$N_LAYERS
+
+# Debug largest model to check if it fits on H100.
+# python scripts/running.py \
+#     +experiment=scaling/scaling \
+#     model.n_layers=24 \
+#     logs.prefix=./logs/tests/ \
+#     logs.wandb.enable=False \
+#     debug.enable=true \
+#     val_check_interval=0.5 \
+#     training.validate_before_training=False \
+#     model.dim_model=1024 \
+#     model.n_head=16 \
+#     model.dim_feedforward=4096 \
+#     loaders.train.batch_size=128
