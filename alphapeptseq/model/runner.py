@@ -116,10 +116,10 @@ class ModelRunner:
         if config.save_top_k is not None:
             checkpoint_callback = ModelCheckpoint(
                 dirpath=config.model_save_folder_path,
-                monitor="valid_loss",
-                mode="min",
+                monitor="val_acc",
+                mode="max",
                 save_top_k=config.save_top_k,
-                filename="model-{epoch:02d}-{valid_loss:.4f}",
+                filename="model-{epoch:02d}-{val_acc:.4f}",
             )
             self.callbacks.append(checkpoint_callback)
 
