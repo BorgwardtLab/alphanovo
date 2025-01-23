@@ -22,7 +22,7 @@ from loguru import logger
 from omegaconf import DictConfig
 
 from alphapeptseq.model.datamodule import DeNovoDataModule
-from alphapeptseq.model.model import Spec2Pep
+from alphapeptseq.model.model import Casanovo
 from alphapeptseq.utils.callbacks import (
     GradCheck,
     LogDecodedPeptides,
@@ -319,7 +319,7 @@ class ModelRunner:
         )
 
         if self.model_filename is None:
-            self.model = Spec2Pep(**model_params)
+            self.model = Casanovo(**model_params)
             logger.info("Initialized a new Spec2Pep model from scratch.")
             return
 
@@ -330,7 +330,7 @@ class ModelRunner:
         else:
             logger.info(f"Loading model from {self.model_filename}")
 
-        self.model = Spec2Pep.load_from_checkpoint(
+        self.model = Casanovo.load_from_checkpoint(
             self.model_filename, **loaded_model_params
         )
 

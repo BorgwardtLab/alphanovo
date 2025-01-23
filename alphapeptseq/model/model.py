@@ -16,7 +16,7 @@ from alphapeptseq.model.mixins import ModelMixin
 from alphapeptseq.model.transformers import PeptideDecoder, SpectrumEncoder
 
 
-class Spec2Pep(pl.LightningModule, ModelMixin):
+class Casanovo(pl.LightningModule, ModelMixin):
     """
     A Transformer model for de novo peptide sequencing.
 
