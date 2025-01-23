@@ -158,16 +158,16 @@ class Casanovo(pl.LightningModule):
         # Precompute N-terminal residue indices
         self.n_term = torch.tensor(
             [
-                self.decoder.alphabet.tok_to_idx[aa]
+                self.alphabet.tok_to_idx[aa]
                 for aa in self.peptide_mass_calculator.masses
                 if "@Any_N-term" in aa
             ],
-            device=self.decoder.device,
+            device=self.device,
             dtype=torch.long,
         )
 
-        self.val_metrics = get_metrics("val", self.decoder.alphabet)
-        self.test_metrics = get_metrics("test", self.decoder.alphabet)
+        self.val_metrics = get_metrics("val", self.alphabet)
+        self.test_metrics = get_metrics("test", self.alphabet)
 
     def forward(
         self,
