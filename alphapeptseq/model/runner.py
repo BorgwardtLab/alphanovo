@@ -26,6 +26,7 @@ from alphapeptseq.model.datamodule import DeNovoDataModule
 from alphapeptseq.model.gpt2 import GPT2SpectrumDecoder
 from alphapeptseq.model.llama import LlamaSpectrumDecoder
 from alphapeptseq.utils.callbacks import (
+    LogDecodedPeptides,
     SetEpoch,
     SystemResourceLogger,
 )
@@ -95,11 +96,16 @@ class ModelRunner:
 
         # Configure callbacks
         self.callbacks = [
-            LearningRateMonitor(logging_interval="epoch"),
+            LearningRateMonitor(logging_interval="step"),
             SetEpoch(),
-            # LogDecodedPeptides(),
             # GradCheck(),
         ]
+        if self.config.logs.wandb.log_decoded_peptides.enable:
+            self.callbacks.append(
+                LogDecodedPeptides(
+                    limit_rows=self.config.logs.wandb.log_decoded_peptides.limit_rows
+                )
+            )
         if self.config.logs.system_resource_logger:
             self.callbacks.append(SystemResourceLogger())
 
@@ -260,6 +266,9 @@ class ModelRunner:
             val_check_interval=self.config.val_check_interval,
             check_val_every_n_epoch=self.config.check_val_every_n_epoch,
             deterministic=self.config.training.deterministic,
+            gradient_clip_val=self.config.training.gradient_clip_val,
+            gradient_clip_algorithm=self.config.training.gradient_clip_algorithm,
+            accumulate_grad_batches=self.config.training.accumulate_grad_batches,
         )
         trainer_cfg.update(additional_cfg)
         logger.trace(f"Trainer configured with:\n{trainer_cfg}")
@@ -346,20 +355,19 @@ class ModelRunner:
 
         if self.model_filename is None:
             self.model = model_class(**model_params)
-            logger.info(
-                f"Initialized a new {self.config.model.name} model from scratch."
-            )
+            logger.info("Initialized a new Spec2Pep model from scratch.")
             return
+
+        if not Path(self.model_filename).exists():
+            msg = f"Could not find the model weights at file {self.model_filename}"
+            logger.error(msg)
+            raise FileNotFoundError(msg)
         else:
-            if not Path(self.model_filename).exists():
-                raise FileNotFoundError(
-                    f"Could not find the model weights at file {self.model_filename}"
-                )
-            else:
-                logger.info(f"Loading model from {self.model_filename}")
-                self.model = model_class.load_from_checkpoint(
-                    self.model_filename, **loaded_model_params
-                )
+            logger.info(f"Loading model from {self.model_filename}")
+
+        self.model = model_class.load_from_checkpoint(
+            self.model_filename, **loaded_model_params
+        )
 
         architecture_params = set(model_params.keys()) - set(
             loaded_model_params.keys()
@@ -407,7 +415,8 @@ class ModelRunner:
             train_batch_size=train_bs,
             eval_batch_size=eval_bs,
             dataset_type=self.config.data.dataset_type,
-            reverse=self.config.reverse,
+            reverse=self.config.model.reverse,
+            is_preprocessed=self.config.loaders.is_preprocessed,
         )
 
     def _get_strategy(self) -> Union[str, DDPStrategy]:

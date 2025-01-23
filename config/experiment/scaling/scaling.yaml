@@ -1,0 +1,29 @@
+# @package _global_
+defaults:
+  - override /data: mpib_metaptcm
+  - _self_
+
+model:
+  reverse: false
+  activation: gelu
+
+training:
+  learning_rate: 3e-4 # from LLaMA 3 8B model
+  weight_decay: 1e-2 # from LLaMA 3 8B model
+  accumulate_grad_batches: 10
+
+loaders:
+  train:
+    batch_size: 128
+
+logs:
+  prefix: ./logs/scaling/n_layers_${model.n_layers}
+  wandb:
+    name: aps_scaling_n_layers_${model.n_layers}_dim_feedforward_${model.dim_feedforward}_dim_model_${model.dim_model}_n_head_${model.n_head}
+    tags:
+      - scaling
+      - metaptcm_${data.version}
+      - n_layers_${model.n_layers}
+      - dim_feedforward_${model.dim_feedforward}
+      - dim_model_${model.dim_model}
+      - n_head_${model.n_head}

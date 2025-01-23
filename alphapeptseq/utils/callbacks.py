@@ -179,7 +179,7 @@ class SystemResourceLogger(pl.Callback):
 class EmptyCache(pl.Callback):
     """Callback to empty the cache after each batch."""
 
-    def __init__(self, verbose: bool = False) -> None:
+    def __init__(self, verbose: bool = False, limit_rows: int = 10) -> None:
         super().__init__()
         self.verbose = verbose
 
@@ -292,8 +292,9 @@ class CheckUnusedParameters(pl.Callback):
 class LogDecodedPeptides(pl.Callback):
     """Callback to log decoded peptide sequences during training at specified intervals."""
 
-    def __init__(self):
+    def __init__(self, limit_rows: int = 10):
         super().__init__()
+        self.limit_rows = limit_rows
 
     def on_validation_batch_end(
         self, trainer, pl_module, outputs, batch, batch_idx
@@ -383,7 +384,8 @@ class LogDecodedPeptides(pl.Callback):
             wandb_logger = get_wandb_logger(trainer)
             if wandb_logger is not None:
                 wandb_logger.log_text(
-                    key="decoded validation peptides", dataframe=df
+                    key="decoded validation peptides",
+                    dataframe=df[: self.limit_rows],
                 )
                 logger.trace("Logged decoded peptides to wandb")
 

@@ -603,7 +603,7 @@ class Casanovo(pl.LightningModule):
         for peptides in pred_cache.values():
             if not peptides:
                 yield [
-                    (0.0, np.zeros(self.alphabet.vocab_size), torch.tensor([0]))
+                    (0.0, np.zeros(self.decoder.vocab_size), torch.tensor([0]))
                 ]
                 continue
 
@@ -799,7 +799,7 @@ class Casanovo(pl.LightningModule):
         pred, truth = self.decoder(
             sequences, precursors, *self.encoder(spectra)
         )
-        return pred[:, :-1, :].reshape(-1, self.alphabet.vocab_size), truth
+        return pred[:, :-1, :].reshape(-1, self.decoder.vocab_size), truth
 
     def training_step(
         self,
@@ -999,7 +999,7 @@ class Casanovo(pl.LightningModule):
         Tuple[torch.optim.Optimizer, Dict[str, Any]]
             The initialized Adam optimizer and its learning rate scheduler.
         """
-        optimizer = torch.optim.Adam(self.parameters(), **self.opt_kwargs)
+        optimizer = torch.optim.AdamW(self.parameters(), **self.opt_kwargs)
         # Apply learning rate scheduler per step.
         lr_scheduler = CosineWarmupScheduler(
             optimizer, self.warmup_iters, self.cosine_schedule_period_iters

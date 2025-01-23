@@ -21,7 +21,7 @@ This folder contains filtered versions of the massiveKB dataset.
 
 # `metaptcm/` folder
 This folder contains the metaptcm dataset.
-- `metaptcm/v0.2/filtered_validation`: validation set of metaptcm without sequences that occur in the metaptcm training set
-- `metaptcm/v0.2/source`: source data from metaptcm
-- `metaptcm/v0.2/training`: training set of metaptcm
-- `metaptcm/v0.2/validation`: intermediate set of metaptcm that could contain sequences from the training set
+- `metaptcm/v0.7/filtered_validation`: empty
+- `metaptcm/v0.7/source`: source data from metaptcm
+- `metaptcm/v0.7/training`: training set of metaptcm, preprocessed spectra
+- `metaptcm/v0.7/validation`: empty

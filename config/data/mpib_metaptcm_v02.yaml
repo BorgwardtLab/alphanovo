@@ -1,5 +1,0 @@
-mpib_prefix: /fs/pool/pool-mann-borgwardt/alphapeptseq/
-training_data_path: ${mpib_prefix}metaptcm/v0.2/training
-validation_data_path: ${mpib_prefix}metaptcm/v0.2/filtered_validation
-limit_loaded_files: null
-dataset_type: spectra
