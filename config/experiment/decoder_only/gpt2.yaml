@@ -5,7 +5,10 @@ defaults:
 
 loaders:
   train:
-    batch_size: 128
+    batch_size: 64
+
+training:
+  accumulate_grad_batches: 20
 
 logs:
   prefix: ./logs/decoder_only/gpt2
