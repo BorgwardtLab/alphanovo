@@ -1,0 +1,19 @@
+# @package _global_
+defaults:
+  - override /data: mpib_metaptcm
+  - override /model: llama
+  - _self_
+
+loaders:
+  train:
+    batch_size: 128
+
+logs:
+  prefix: ./logs/decoder_only/llama
+  wandb:
+    name: alphapeptseq_decoder_only_llama
+    tags:
+      - decoder_only
+      - llama
+      - dev
+      - metaptcm_v07
