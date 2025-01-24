@@ -348,6 +348,8 @@ class ModelRunner:
                 model_size_params=self.config.model.model_size_params[
                     self.config.model.size
                 ],
+                warmup_iters=self.config.training.warmup_iters,
+                cosine_schedule_period_iters=self.config.training.cosine_schedule_period_iters,
                 model_params=self.config.model.model_params,
             )
         else:

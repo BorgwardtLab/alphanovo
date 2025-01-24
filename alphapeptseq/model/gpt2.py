@@ -32,6 +32,8 @@ class GPT2SpectrumDecoder(pl.LightningModule):
         model_size_params: Dict = None,
         model_params: Dict = None,
         peak_encoder: bool = True,
+        warmup_iters: int = 100_000,
+        cosine_schedule_period_iters: int = 600_000,
         **kwargs: Dict,
     ):
         super().__init__()
@@ -45,7 +47,9 @@ class GPT2SpectrumDecoder(pl.LightningModule):
         self.alphabet = Alphabet(tokens=tokens)
         self.stop_token = self.alphabet.eos_idx
         self.padding_idx = self.alphabet.padding_idx
-
+        self.opt_kwargs = kwargs
+        self.warmup_iters = warmup_iters
+        self.cosine_schedule_period_iters = cosine_schedule_period_iters
         self.val_metrics = get_metrics("val", self.alphabet)
         self.test_metrics = get_metrics("test", self.alphabet)
 
@@ -242,7 +246,9 @@ class GPT2SpectrumDecoder(pl.LightningModule):
         optimizer = torch.optim.AdamW(self.parameters(), **self.opt_kwargs)
         # Apply learning rate scheduler per step.
         lr_scheduler = CosineWarmupScheduler(
-            optimizer, self.warmup_iters, self.cosine_schedule_period_iters
+            optimizer,
+            self.warmup_iters,
+            self.cosine_schedule_period_iters,
         )
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
         pass
