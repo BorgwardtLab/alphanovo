@@ -1,0 +1,18 @@
+# @package _global_
+defaults:
+  - override /data: mpib_metaptcm
+  - _self_
+
+loaders:
+  train:
+    batch_size: 128
+
+logs:
+  prefix: ./logs/encoder_decoder/casanovo
+  wandb:
+    name: alphapeptseq_encoder_decoder_casanovo
+    tags:
+      - encoder_decoder
+      - casanovo
+      - dev
+      - metaptcm_v07
