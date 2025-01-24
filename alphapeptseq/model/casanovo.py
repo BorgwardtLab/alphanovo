@@ -12,12 +12,12 @@ import torch.nn.functional as F
 from torch.nn.utils.rnn import pad_sequence
 
 from alphapeptseq.model.evaluate import get_metrics
-from alphapeptseq.model.mixins import ModelMixin
+from alphapeptseq.model.schedulers import CosineWarmupScheduler
 from alphapeptseq.model.transformers import PeptideDecoder, SpectrumEncoder
 from alphapeptseq.tokenization.sequence_tokeniser import Alphabet, tokens
 
 
-class Casanovo(pl.LightningModule, ModelMixin):
+class Casanovo(pl.LightningModule):
     """
     A Transformer model for de novo peptide sequencing.
 
@@ -159,16 +159,16 @@ class Casanovo(pl.LightningModule, ModelMixin):
         # Precompute N-terminal residue indices
         self.n_term = torch.tensor(
             [
-                self.decoder.alphabet.tok_to_idx[aa]
+                self.alphabet.tok_to_idx[aa]
                 for aa in self.peptide_mass_calculator.masses
                 if "@Any_N-term" in aa
             ],
-            device=self.decoder.device,
+            device=self.device,
             dtype=torch.long,
         )
 
-        self.val_metrics = get_metrics("val", self.decoder.alphabet)
-        self.test_metrics = get_metrics("test", self.decoder.alphabet)
+        self.val_metrics = get_metrics("val", self.alphabet)
+        self.test_metrics = get_metrics("test", self.alphabet)
 
     def forward(
         self,
@@ -604,7 +604,7 @@ class Casanovo(pl.LightningModule, ModelMixin):
         for peptides in pred_cache.values():
             if not peptides:
                 yield [
-                    (0.0, np.zeros(self.alphabet.vocab_size), torch.tensor([0]))
+                    (0.0, np.zeros(self.decoder.vocab_size), torch.tensor([0]))
                 ]
                 continue
 
@@ -800,7 +800,7 @@ class Casanovo(pl.LightningModule, ModelMixin):
         pred, truth = self.decoder(
             sequences, precursors, *self.encoder(spectra)
         )
-        return pred[:, :-1, :].reshape(-1, self.alphabet.vocab_size), truth
+        return pred[:, :-1, :].reshape(-1, self.decoder.vocab_size), truth
 
     def training_step(
         self,
@@ -1000,49 +1000,12 @@ class Casanovo(pl.LightningModule, ModelMixin):
         Tuple[torch.optim.Optimizer, Dict[str, Any]]
             The initialized Adam optimizer and its learning rate scheduler.
         """
-        optimizer = torch.optim.Adam(self.parameters(), **self.opt_kwargs)
+        optimizer = torch.optim.AdamW(self.parameters(), **self.opt_kwargs)
         # Apply learning rate scheduler per step.
         lr_scheduler = CosineWarmupScheduler(
             optimizer, self.warmup_iters, self.cosine_schedule_period_iters
         )
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
-
-
-class CosineWarmupScheduler(torch.optim.lr_scheduler._LRScheduler):
-    """
-    Learning rate scheduler with linear warm-up followed by cosine shaped decay.
-
-    Parameters
-    ----------
-    optimizer : torch.optim.Optimizer
-        Optimizer object.
-    warmup_iters : int
-        The number of iterations for the linear warm-up of the learning rate.
-    cosine_schedule_period_iters : int
-        The number of iterations for the cosine half period of the learning rate.
-    """
-
-    def __init__(
-        self,
-        optimizer: torch.optim.Optimizer,
-        warmup_iters: int,
-        cosine_schedule_period_iters: int,
-    ):
-        self.warmup_iters = warmup_iters
-        self.cosine_schedule_period_iters = cosine_schedule_period_iters
-        super().__init__(optimizer)
-
-    def get_lr(self):
-        lr_factor = self.get_lr_factor(epoch=self.last_epoch)
-        return [base_lr * lr_factor for base_lr in self.base_lrs]
-
-    def get_lr_factor(self, epoch):
-        lr_factor = 0.5 * (
-            1 + np.cos(np.pi * epoch / self.cosine_schedule_period_iters)
-        )
-        if epoch <= self.warmup_iters:
-            lr_factor *= epoch / self.warmup_iters
-        return lr_factor
 
 
 def _aa_pep_score(

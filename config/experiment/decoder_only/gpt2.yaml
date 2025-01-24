@@ -1,0 +1,18 @@
+# @package _global_
+defaults:
+  - override /data: mpib_metaptcm
+  - _self_
+
+loaders:
+  train:
+    batch_size: 128
+
+logs:
+  prefix: ./logs/decoder_only/gpt2
+  wandb:
+    name: alphapeptseq_decoder_only_gpt2
+    tags:
+      - decoder_only
+      - gpt2
+      - dev
+      - metaptcm_v07

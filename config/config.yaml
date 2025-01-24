@@ -1,6 +1,6 @@
 defaults:
-  - data: mpib_metaptcm_v03
-  - model: llama
+  - data: mpib_metaptcm_v07
+  - model: gpt2
 
 # Max absolute difference allowed with respect to observed precursor m/z.
 # Predictions outside the tolerance range are assigned a negative peptide score.
@@ -9,7 +9,7 @@ precursor_mass_tol: 50  # ppm
 isotope_error_range: [0, 1]
 # The minimum length of predicted peptides.
 min_peptide_len: 6
-reverse: true
+reverse: false
 
 # The hardware accelerator to use. Must be one of:
 # cpu, gpu, tpu, ipu, hpu, mps, or auto.
@@ -34,6 +34,9 @@ training:
   learning_rate: 5e-4
   weight_decay: 1e-5
   train_label_smoothing: 0.01
+  gradient_clip_val: 1.0
+  gradient_clip_algorithm: "norm"
+  accumulate_grad_batches: 1
 
 # OUTPUT OPTIONS
 logs:
@@ -53,6 +56,9 @@ logs:
     notes: Initial training run
     name: alphapeptseq
     log_model: false
+    log_decoded_peptides:
+      enable: true
+      limit_rows: 10
 
   tb:
     enable: true
@@ -84,7 +90,7 @@ compute:
 debug:
   enable: false
   limit_train_batches: 10
-  limit_val_batches: 10
+  limit_val_batches: 5
 
 # Save the top k model checkpoints during training. -1 saves all, and leaving
 # this field empty saves none.

@@ -16,6 +16,7 @@ import matplotlib.pyplot as plt
 def setup_plotting_parameters(
     resolution: int = 600, size: Tuple[float, float] = (7.8, 5.8)
 ) -> None:
+    """Setup plotting parameters."""
     plt.rcParams["figure.figsize"] = size
     plt.rcParams["savefig.dpi"] = resolution
     mpl.rcParams["font.family"] = "serif"
@@ -28,15 +29,15 @@ def setup_plotting_parameters(
 
 
 def setup_annotations(
-    p,
+    p: plt.Axes,
     title: str,
     x_label: str,
     y_label: str,
     legend_title: str,
-):
+) -> plt.Axes:
     p.set_xlabel(x_label)
     p.set_ylabel(y_label)
-    plt.legend(title=legend_title, loc="best")
-    plt.title(title)
-    plt.tight_layout()
+    p.legend(title=legend_title, loc="best")
+    p.set_title(title)
+    p.figure.tight_layout()
     return p

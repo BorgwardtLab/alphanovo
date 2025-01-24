@@ -179,7 +179,7 @@ class SystemResourceLogger(pl.Callback):
 class EmptyCache(pl.Callback):
     """Callback to empty the cache after each batch."""
 
-    def __init__(self, verbose: bool = False) -> None:
+    def __init__(self, verbose: bool = False, limit_rows: int = 10) -> None:
         super().__init__()
         self.verbose = verbose
 
@@ -292,8 +292,9 @@ class CheckUnusedParameters(pl.Callback):
 class LogDecodedPeptides(pl.Callback):
     """Callback to log decoded peptide sequences during training at specified intervals."""
 
-    def __init__(self):
+    def __init__(self, limit_rows: int = 10):
         super().__init__()
+        self.limit_rows = limit_rows
 
     def on_validation_batch_end(
         self, trainer, pl_module, outputs, batch, batch_idx
@@ -304,20 +305,16 @@ class LogDecodedPeptides(pl.Callback):
             spectra, precursor, truth = batch
             batch_size = spectra.shape[0]
             seq_len = truth.shape[1]
-            vocab_size = pl_module.alphabet.vocab_size
-            pred = outputs.reshape(batch_size, seq_len, vocab_size)
-            pred_tokens = torch.argmax(pred, dim=-1)
-            if pl_module.decoder.reverse:
-                pred_tokens = pred_tokens.flip(dims=[1])
+            pred = outputs.logits[:, spectra.shape[1] :, :].argmax(dim=-1)
 
-            eos_idx = pl_module.decoder.alphabet.eos_idx
-            seq_len = pred_tokens.shape[1]
-            batch_size = pred_tokens.shape[0]
+            eos_idx = pl_module.alphabet.eos_idx
+            seq_len = pred.shape[1]
+            batch_size = pred.shape[0]
 
             # Ensure that all tensors are on the same device
-            device = pred_tokens.device
+            device = pred.device
 
-            eos_mask = pred_tokens == eos_idx  # Shape: [batch_size, seq_len]
+            eos_mask = pred == eos_idx  # Shape: [batch_size, seq_len]
 
             positions = (
                 torch.arange(seq_len, device=device)
@@ -341,21 +338,21 @@ class LogDecodedPeptides(pl.Callback):
             )  # [batch_size, seq_len]
 
             # Mask the tokens
-            pred_tokens_masked = pred_tokens.masked_fill(
-                ~valid_mask, pl_module.decoder.alphabet.padding_idx
+            pred_masked = pred.masked_fill(
+                ~valid_mask, pl_module.alphabet.padding_idx
             )
 
             # Now, detokenize each sequence
             predictions = []
-            for seq in pred_tokens_masked:
+            for seq in pred_masked:
                 # Remove padding tokens
                 # seq = seq[seq != pl_module.decoder.alphabet.padding_idx]
                 # predictions.append(pl_module.decoder.detokenize(seq))
                 peptide = "".join(
                     [
-                        pl_module.decoder.alphabet.idx_to_tok[idx.item()]
+                        pl_module.alphabet.idx_to_tok[idx.item()]
                         for idx in seq
-                        if idx.item() != pl_module.decoder.alphabet.padding_idx
+                        if idx.item() != pl_module.alphabet.padding_idx
                     ]
                 )
                 predictions.append(peptide)
@@ -365,9 +362,9 @@ class LogDecodedPeptides(pl.Callback):
             for seq in truth:
                 peptide = "".join(
                     [
-                        pl_module.decoder.alphabet.idx_to_tok[idx.item()]
+                        pl_module.alphabet.idx_to_tok[idx.item()]
                         for idx in seq
-                        if idx.item() != pl_module.decoder.alphabet.padding_idx
+                        if idx.item() != pl_module.alphabet.padding_idx
                     ]
                 )
                 truths.append(peptide)
@@ -383,7 +380,8 @@ class LogDecodedPeptides(pl.Callback):
             wandb_logger = get_wandb_logger(trainer)
             if wandb_logger is not None:
                 wandb_logger.log_text(
-                    key="decoded validation peptides", dataframe=df
+                    key="decoded validation peptides",
+                    dataframe=df[: self.limit_rows],
                 )
                 logger.trace("Logged decoded peptides to wandb")
 
