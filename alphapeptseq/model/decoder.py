@@ -9,6 +9,7 @@ import torch.nn.functional as F
 import transformers
 from depthcharge.components.encoders import FloatEncoder, PeakEncoder
 from torch.nn.utils.rnn import pad_sequence
+from transformers.models.gpt2.modeling_gpt2 import GPT2LMHeadModel
 from transformers.models.llama.modeling_llama import LlamaForCausalLM
 
 from alphapeptseq.model.evaluate import get_metrics
@@ -16,7 +17,7 @@ from alphapeptseq.model.schedulers import CosineWarmupScheduler
 from alphapeptseq.tokenization.sequence_tokeniser import Alphabet, tokens
 
 
-class LlamaSpectrumDecoder(pl.LightningModule):
+class SpectrumDecoder(pl.LightningModule):
     """
     Decoder only transformer based on Llama
     """
@@ -34,6 +35,7 @@ class LlamaSpectrumDecoder(pl.LightningModule):
         peak_encoder: bool = True,
         warmup_iters: int = 100_000,
         cosine_schedule_period_iters: int = 600_000,
+        model_name: str = "llama",
         **kwargs: Dict,
     ):
         super().__init__()
@@ -84,14 +86,24 @@ class LlamaSpectrumDecoder(pl.LightningModule):
             "eos_token_id": self.alphabet.eos_idx,
             "pad_token_id": self.alphabet.padding_idx,
         }
-        self.model = LlamaForCausalLM(
-            config=transformers.LlamaConfig(
-                **vocab_params,
-                **model_size_params,
-                **model_params,
-                **kwargs,
-            ),
-        )
+        if model_name == "llama":
+            self.model = LlamaForCausalLM(
+                config=transformers.LlamaConfig(
+                    **vocab_params,
+                    **model_size_params,
+                    **model_params,
+                    **kwargs,
+                ),
+            )
+        elif model_name == "gpt2":
+            self.model = GPT2LMHeadModel(
+                config=transformers.GPT2Config(
+                    **vocab_params,
+                    **model_size_params,
+                    **model_params,
+                    **kwargs,
+                ),
+            )
         self.peptide_encoder = torch.nn.Embedding(
             self.alphabet.vocab_size, model_size_params["hidden_size"]
         )
