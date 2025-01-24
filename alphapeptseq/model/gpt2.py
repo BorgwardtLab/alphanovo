@@ -12,6 +12,7 @@ from torch.nn.utils.rnn import pad_sequence
 from transformers.models.gpt2.modeling_gpt2 import GPT2LMHeadModel
 
 from alphapeptseq.model.evaluate import get_metrics
+from alphapeptseq.model.schedulers import CosineWarmupScheduler
 from alphapeptseq.tokenization.sequence_tokeniser import Alphabet, tokens
 
 
@@ -238,6 +239,12 @@ class GPT2SpectrumDecoder(pl.LightningModule):
     def configure_optimizers(
         self,
     ) -> Tuple[torch.optim.Optimizer, Dict[str, Any]]:
+        optimizer = torch.optim.AdamW(self.parameters(), **self.opt_kwargs)
+        # Apply learning rate scheduler per step.
+        lr_scheduler = CosineWarmupScheduler(
+            optimizer, self.warmup_iters, self.cosine_schedule_period_iters
+        )
+        return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
         pass
 
     def _log_valid_metrics(self, peptides_pred, peptide_truth):
