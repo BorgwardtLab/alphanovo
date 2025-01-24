@@ -1,5 +1,5 @@
 name: llama
-size: s
+size: m
 
 dim_intensity:
 max_length: 100

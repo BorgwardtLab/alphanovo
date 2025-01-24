@@ -251,7 +251,6 @@ class GPT2SpectrumDecoder(pl.LightningModule):
             self.cosine_schedule_period_iters,
         )
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
-        pass
 
     def _log_valid_metrics(self, peptides_pred, peptide_truth):
         device = self.device
