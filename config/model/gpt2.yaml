@@ -1,5 +1,5 @@
 name: gpt2
-size: s
+size: m
 
 dim_intensity: null
 max_length: 100
