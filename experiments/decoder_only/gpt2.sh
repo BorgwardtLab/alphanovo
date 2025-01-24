@@ -7,6 +7,7 @@ python scripts/running.py \
     logs.prefix=./logs/tests/ \
     logs.wandb.enable=False \
     debug.enable=true \
+    loaders.train.batch_size=128 \
     val_check_interval=0.5 \
     training.validate_before_training=False \
     data.limit_loaded_files=2
