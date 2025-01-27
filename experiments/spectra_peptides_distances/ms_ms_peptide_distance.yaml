@@ -1,0 +1,25 @@
+data:
+  mpib_prefix: /fs/pool/pool-mann-borgwardt/alphapeptseq/
+  version: v0.7
+  train_paths: ${data.mpib_prefix}metaptcm/${data.version}/training
+  valid_paths: ${data.mpib_prefix}massive/validation_preprocessed_solanum/
+  dataset_type: spectra
+  limit_loaded_files: 2
+
+debug:
+  sample_peptides: 200
+
+n_peaks: 200
+min_mz: 50.0
+max_mz: 2500.0
+min_intensity: 0.01
+remove_precursor_tol: 2.0
+
+compute:
+  n_workers: 4
+
+loaders:
+  is_preprocessed: true
+
+logs:
+  path: experiments/spectra_peptides_distances/
