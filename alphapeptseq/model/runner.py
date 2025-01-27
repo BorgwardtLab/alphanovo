@@ -97,8 +97,8 @@ class ModelRunner:
         self.callbacks = [
             LearningRateMonitor(logging_interval="step"),
             SetEpoch(),
-            # GradCheck(),
         ]
+
         if self.config.logs.wandb.log_decoded_peptides.enable:
             self.callbacks.append(
                 LogDecodedPeptides(
