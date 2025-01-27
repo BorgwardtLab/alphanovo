@@ -9,7 +9,10 @@ loaders:
     batch_size: 64
 
 training:
-  accumulate_grad_batches: 20
+  accumulate_grad_batches: 10
+  warmup_iters: 0.01
+  cosine_schedule_period_iters: 1
+  max_epochs: 5
 
 logs:
   prefix: ./logs/decoder_only/llama
@@ -19,4 +22,5 @@ logs:
       - decoder_only
       - llama
       - dev
+      - size_${model.size}
       - metaptcm_v07
