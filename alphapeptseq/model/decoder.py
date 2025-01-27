@@ -36,6 +36,9 @@ class SpectrumDecoder(pl.LightningModule):
         warmup_iters: int = 100_000,
         cosine_schedule_period_iters: int = 600_000,
         model_name: str = "llama",
+        gradient_clip_val: float = 1.0,
+        gradient_clip_algorithm: str = "norm",
+        accumulate_grad_batches: int = 1,
         **kwargs: Dict,
     ):
         super().__init__()
@@ -107,6 +110,7 @@ class SpectrumDecoder(pl.LightningModule):
         self.peptide_encoder = torch.nn.Embedding(
             self.alphabet.vocab_size, model_size_params["hidden_size"]
         )
+        self.automatic_optimization = False
 
     def embed_spectra(
         self, spectra: torch.Tensor, precursors: torch.Tensor
@@ -138,6 +142,7 @@ class SpectrumDecoder(pl.LightningModule):
         train: bool = False,
     ) -> List[List[Tuple[float, np.ndarray, str]]]:
         spectra, precursors, peptides = batch
+
         spectra_embeds, spectra_embeds_mask = self.embed_spectra(
             spectra, precursors
         )
@@ -150,14 +155,14 @@ class SpectrumDecoder(pl.LightningModule):
                 peptides_embeds,
             ],
             dim=1,
-        )
+        ).contiguous()
         attention_mask = torch.cat(
             [
                 spectra_embeds_mask,
                 peptides_mask,
             ],
             dim=1,
-        )
+        ).contiguous()
         # TODO: clean this up
         if train:
             labels = torch.cat(
@@ -187,13 +192,29 @@ class SpectrumDecoder(pl.LightningModule):
         batch: Tuple[torch.Tensor, torch.Tensor, torch.Tensor],
         batch_idx: int,
     ) -> torch.Tensor:
+        optimizer = self.optimizers()
         outputs, spectra_embeds_mask = self(
             batch,
             train=True,
         )
-        pred, truth = self._post_process_predictions(
-            batch, outputs, spectra_embeds_mask
-        )
+        loss = outputs.loss / self.trainer.accumulate_grad_batches
+
+        if (batch_idx + 1) % self.trainer.accumulate_grad_batches == 0:
+            self.manual_backward(loss)
+            self.clip_gradients(
+                optimizer,
+                gradient_clip_algorithm=self.trainer.gradient_clip_algorithm,
+                gradient_clip_val=self.trainer.gradient_clip_val,
+            )
+            optimizer.step()
+            optimizer.zero_grad()
+        else:
+            outputs, spectra_embeds_mask = self(
+                batch,
+                train=True,
+            )
+            with self.no_sync():
+                self.manual_backward(loss)
         self.log(
             "train_loss",
             outputs.loss.detach(),
@@ -202,7 +223,7 @@ class SpectrumDecoder(pl.LightningModule):
             sync_dist=True,
             prog_bar=True,
         )
-        return outputs.loss
+        return outputs
 
     def validation_step(
         self, batch: Tuple[torch.Tensor, torch.Tensor, List[str]], *args

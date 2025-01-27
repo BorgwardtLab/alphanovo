@@ -265,13 +265,37 @@ class ModelRunner:
             val_check_interval=self.config.val_check_interval,
             check_val_every_n_epoch=self.config.check_val_every_n_epoch,
             deterministic=self.config.training.deterministic,
-            gradient_clip_val=self.config.training.gradient_clip_val,
-            gradient_clip_algorithm=self.config.training.gradient_clip_algorithm,
-            accumulate_grad_batches=self.config.training.accumulate_grad_batches,
         )
+        if self.config.model.name not in ["llama", "gpt2"]:
+            # casanovo pipeline has automatic optimization, so we need to set
+            # these as part of the trainer
+            additional_cfg["gradient_clip_val"] = (
+                self.config.training.gradient_clip_val
+            )
+            additional_cfg["gradient_clip_algorithm"] = (
+                self.config.training.gradient_clip_algorithm
+            )
+            additional_cfg["accumulate_grad_batches"] = (
+                self.config.training.accumulate_grad_batches
+            )
         trainer_cfg.update(additional_cfg)
         logger.trace(f"Trainer configured with:\n{trainer_cfg}")
         self.trainer = pl.Trainer(**trainer_cfg)
+
+    def _get_n_devices(self) -> int:
+        if self.config.devices == "auto":
+            n_devices = (
+                torch.cuda.device_count() if torch.cuda.is_available() else 1
+            )
+        elif self.config.devices == -1:
+            n_devices = torch.cuda.device_count()
+        elif self.config.devices == "cpus":
+            n_devices = 1
+        elif self.config.devices == "mps":
+            n_devices = 1
+        else:
+            n_devices = self.config.devices
+        return n_devices
 
     def initialize_model(self) -> None:
         """Initialize the Casanovo model."""
@@ -279,6 +303,24 @@ class ModelRunner:
             self.config.training.seed.random_seed,
             workers=self.config.training.seed.workers,
         )
+
+        # If warmup_iters is set as a fraction of the total training iters,
+        # calculate the total number of training iters and update the warmup_iters
+        # parameter.
+        if self.config.training.warmup_iters < 1:
+            n_devices = self._get_n_devices()
+            total_iters = (
+                self.config.loaders.train.batch_size
+                * self.config.training.max_epochs
+            ) / (n_devices * self.trainer.accumulate_grad_batches)
+            self.config.training.warmup_iters = (
+                self.config.training.warmup_iters * total_iters
+            )
+        if self.config.training.cosine_schedule_period_iters <= 1.0:
+            self.config.training.cosine_schedule_period_iters = (
+                self.config.training.cosine_schedule_period_iters * total_iters
+            )
+
         if self.config.model.name == "casanovo":
             model_params = dict(
                 dim_model=self.config.model.dim_model,
@@ -335,6 +377,9 @@ class ModelRunner:
                 ],
                 model_params=self.config.model.model_params,
                 model_name=self.config.model.name,
+                gradient_clip_val=self.config.training.gradient_clip_val,
+                gradient_clip_algorithm=self.config.training.gradient_clip_algorithm,
+                accumulate_grad_batches=self.config.training.accumulate_grad_batches,
             )
         else:
             raise ValueError(f"Unknown model name: {self.config.model.name}")
@@ -423,7 +468,7 @@ class ModelRunner:
         elif self.config.devices == 1:
             return "auto"
         elif torch.cuda.device_count() > 1:
-            return DDPStrategy(find_unused_parameters=False, static_graph=True)
+            return DDPStrategy(find_unused_parameters=True, static_graph=True)
         else:
             return "auto"
 
