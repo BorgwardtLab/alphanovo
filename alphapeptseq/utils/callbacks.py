@@ -282,10 +282,10 @@ class CheckUnusedParameters(pl.Callback):
     def on_after_backward(
         self, trainer: Trainer, pl_module: LightningModule
     ) -> None:
-        print("Checking for unused parameters")
+        logger.info("Checking for unused parameters")
         for name, param in pl_module.named_parameters():
             if param.grad is None:
-                print(f"Parameter {name} has no gradient")
+                logger.info(f"Parameter {name} has no gradient")
         return None
 
 
