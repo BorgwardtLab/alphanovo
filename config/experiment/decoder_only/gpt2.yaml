@@ -19,4 +19,5 @@ logs:
       - decoder_only
       - gpt2
       - dev
+      - size_${model.size}
       - metaptcm_v07
