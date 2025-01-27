@@ -13,7 +13,9 @@
 MODEL_SIZES=("xs" "s" "m")
 MODEL_SIZE=${MODEL_SIZES[$SLURM_ARRAY_TASK_ID]}
 
-/fs/pool/pool-hartout/.conda/envs/alphapeptseq/bin/python scripts/running.py +experiment=decoder_only/llama model.size=${MODEL_SIZE}
+/fs/pool/pool-hartout/.conda/envs/alphapeptseq/bin/python scripts/running.py \
+    +experiment=decoder_only/llama \
+    model.size=${MODEL_SIZE}
 
 
 # Debugging
