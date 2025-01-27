@@ -59,6 +59,9 @@ class SpectrumDecoder(pl.LightningModule):
         self.opt_kwargs = kwargs
         self.warmup_iters = warmup_iters
         self.cosine_schedule_period_iters = cosine_schedule_period_iters
+        self.accumulate_grad_batches = accumulate_grad_batches
+        self.gradient_clip_algorithm = gradient_clip_algorithm
+        self.gradient_clip_val = gradient_clip_val
 
         self.val_metrics = get_metrics("val", self.alphabet)
         self.test_metrics = get_metrics("test", self.alphabet)
@@ -197,14 +200,14 @@ class SpectrumDecoder(pl.LightningModule):
             batch,
             train=True,
         )
-        loss = outputs.loss / self.trainer.accumulate_grad_batches
+        loss = outputs.loss / self.accumulate_grad_batches
 
-        if (batch_idx + 1) % self.trainer.accumulate_grad_batches == 0:
+        if (batch_idx + 1) % self.accumulate_grad_batches == 0:
             self.manual_backward(loss)
             self.clip_gradients(
                 optimizer,
-                gradient_clip_algorithm=self.trainer.gradient_clip_algorithm,
-                gradient_clip_val=self.trainer.gradient_clip_val,
+                gradient_clip_algorithm=self.gradient_clip_algorithm,
+                gradient_clip_val=self.gradient_clip_val,
             )
             optimizer.step()
             optimizer.zero_grad()
@@ -213,8 +216,7 @@ class SpectrumDecoder(pl.LightningModule):
                 batch,
                 train=True,
             )
-            with self.no_sync():
-                self.manual_backward(loss)
+            self.manual_backward(loss)
         self.log(
             "train_loss",
             outputs.loss.detach(),
