@@ -10,8 +10,10 @@
 #SBATCH --mem=100G
 #SBATCH --partition=p.hpcl94g,p.hpcl91
 
-MODEL_SIZES=("xs" "s" "m")
+MODEL_SIZES=("m" "s" "xs")
 MODEL_SIZE=${MODEL_SIZES[$SLURM_ARRAY_TASK_ID]}
+
+CUDA_VISIBLE_DEVICES=0,1
 
 /fs/pool/pool-hartout/.conda/envs/alphapeptseq/bin/python scripts/running.py \
     +experiment=decoder_only/llama \
