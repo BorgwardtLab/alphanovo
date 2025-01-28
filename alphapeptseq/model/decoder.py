@@ -36,9 +36,6 @@ class SpectrumDecoder(pl.LightningModule):
         warmup_iters: int = 100_000,
         cosine_schedule_period_iters: int = 600_000,
         model_name: str = "llama",
-        gradient_clip_val: float = 1.0,
-        gradient_clip_algorithm: str = "norm",
-        accumulate_grad_batches: int = 1,
         **kwargs: Dict,
     ):
         super().__init__()
@@ -59,9 +56,6 @@ class SpectrumDecoder(pl.LightningModule):
         self.opt_kwargs = kwargs
         self.warmup_iters = warmup_iters
         self.cosine_schedule_period_iters = cosine_schedule_period_iters
-        self.accumulate_grad_batches = accumulate_grad_batches
-        self.gradient_clip_algorithm = gradient_clip_algorithm
-        self.gradient_clip_val = gradient_clip_val
 
         self.val_metrics = get_metrics("val", self.alphabet)
         self.test_metrics = get_metrics("test", self.alphabet)
@@ -208,6 +202,7 @@ class SpectrumDecoder(pl.LightningModule):
         )
         return outputs.loss
 
+    @torch.inference_mode
     def validation_step(
         self, batch: Tuple[torch.Tensor, torch.Tensor, List[str]], *args
     ) -> torch.Tensor:

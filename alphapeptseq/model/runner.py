@@ -267,8 +267,6 @@ class ModelRunner:
             deterministic=self.config.training.deterministic,
         )
         if self.config.model.name not in ["llama", "gpt2"]:
-            # casanovo pipeline has automatic optimization, so we need to set
-            # these as part of the trainer
             additional_cfg["gradient_clip_val"] = (
                 self.config.training.gradient_clip_val
             )
@@ -377,9 +375,6 @@ class ModelRunner:
                 ],
                 model_params=self.config.model.model_params,
                 model_name=self.config.model.name,
-                gradient_clip_val=self.config.training.gradient_clip_val,
-                gradient_clip_algorithm=self.config.training.gradient_clip_algorithm,
-                accumulate_grad_batches=self.config.training.accumulate_grad_batches,
             )
         else:
             raise ValueError(f"Unknown model name: {self.config.model.name}")
