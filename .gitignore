@@ -7,6 +7,8 @@ test
 cache
 multirun/
 .submitit/
+figures/
+casanovo/
 
 ### Hydra ###
 .hydra/

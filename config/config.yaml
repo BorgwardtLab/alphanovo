@@ -1,5 +1,6 @@
 defaults:
   - data: mpib_metaptcm_v07
+  - model: gpt2
 
 # Max absolute difference allowed with respect to observed precursor m/z.
 # Predictions outside the tolerance range are assigned a negative peptide score.
@@ -8,10 +9,8 @@ precursor_mass_tol: 50  # ppm
 isotope_error_range: [0, 1]
 # The minimum length of predicted peptides.
 min_peptide_len: 6
-# Number of beams used in beam search.
-n_beams: 1
-# Number of PSMs for each spectrum.
-top_match: 1
+reverse: false
+
 # The hardware accelerator to use. Must be one of:
 # cpu, gpu, tpu, ipu, hpu, mps, or auto.
 accelerator: auto
@@ -19,22 +18,6 @@ accelerator: auto
 # indicate all available devices should be used. If left empty, the appropriate
 # number will be automatically selected for based on the chosen accelerator.
 devices: auto
-
-model:
-  dim_model: 512
-  n_head: 8
-  dim_feedforward: 1024
-  n_layers: 9
-  dropout: 0.0
-  # Number of dimensions to use for encoding peak intensity.
-  # Projected up to `dim_model` by default and summed with the peak m/z encoding.
-  dim_intensity:
-  max_length: 100
-  max_charge: 10
-  activation: relu
-  norm_first: false
-  reverse: true # This reverses the order of the sequence to make tryptic peptide
-  # decoding easier.
 
 training:
   validate_before_training: true
@@ -51,6 +34,9 @@ training:
   learning_rate: 5e-4
   weight_decay: 1e-5
   train_label_smoothing: 0.01
+  gradient_clip_val: 1.0
+  gradient_clip_algorithm: "norm"
+  accumulate_grad_batches: 1
 
 # OUTPUT OPTIONS
 logs:
@@ -70,6 +56,9 @@ logs:
     notes: Initial training run
     name: alphapeptseq
     log_model: false
+    log_decoded_peptides:
+      enable: true
+      limit_rows: 10
 
   tb:
     enable: true
@@ -101,7 +90,7 @@ compute:
 debug:
   enable: false
   limit_train_batches: 10
-  limit_val_batches: 10
+  limit_val_batches: 5
 
 # Save the top k model checkpoints during training. -1 saves all, and leaving
 # this field empty saves none.

@@ -7,7 +7,7 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
-from alphapeptseq.model.model_runner import ModelRunner
+from alphapeptseq.model.runner import ModelRunner
 
 
 @hydra.main(
@@ -40,7 +40,9 @@ def main(config: DictConfig) -> None:
         level=config.logs.level,
     )
 
-    logger.info(f"Running with the following config:\n {OmegaConf.to_yaml(config)}")
+    logger.info(
+        f"Running with the following config:\n {OmegaConf.to_yaml(config)}"
+    )
     tic = time.time()
     model_runner = ModelRunner(config)
     model_runner.train(
@@ -48,6 +50,7 @@ def main(config: DictConfig) -> None:
         config.data.validation_data_path,
     )
     logger.info(f"Training completed in {time.time() - tic:.2f} seconds")
+
 
 if __name__ == "__main__":
     main()

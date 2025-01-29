@@ -1,4 +1,5 @@
 import itertools
+import os
 import warnings
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -12,10 +13,10 @@ import torch
 from alphabase.peptide.fragment import remove_unused_fragments
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
-from torch.distributed import get_world_size, is_initialized, get_rank
+from torch.distributed import get_rank, get_world_size, is_initialized
 from torch.utils.data import Dataset, IterableDataset, get_worker_info
 from tqdm import tqdm
-import os
+
 from alphapeptseq.utils.data import batched
 
 warnings.filterwarnings("ignore")

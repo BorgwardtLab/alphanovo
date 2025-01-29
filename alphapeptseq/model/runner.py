@@ -13,18 +13,18 @@ import torch
 from lightning.pytorch.callbacks import (
     LearningRateMonitor,
     ModelCheckpoint,
-    RichProgressBar,
     RichModelSummary,
+    RichProgressBar,
 )
 from lightning.pytorch.loggers import CSVLogger, TensorBoardLogger, WandbLogger
 from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
 from omegaconf import DictConfig
 
+from alphapeptseq.model.casanovo import Casanovo
 from alphapeptseq.model.datamodule import DeNovoDataModule
-from alphapeptseq.model.model import Spec2Pep
+from alphapeptseq.model.decoder import SpectrumDecoder
 from alphapeptseq.utils.callbacks import (
-    GradCheck,
     LogDecodedPeptides,
     SetEpoch,
     SystemResourceLogger,
@@ -95,11 +95,16 @@ class ModelRunner:
 
         # Configure callbacks
         self.callbacks = [
-            LearningRateMonitor(logging_interval="epoch"),
+            LearningRateMonitor(logging_interval="step"),
             SetEpoch(),
-            LogDecodedPeptides(),
-            GradCheck(),
         ]
+
+        if self.config.logs.wandb.log_decoded_peptides.enable:
+            self.callbacks.append(
+                LogDecodedPeptides(
+                    limit_rows=self.config.logs.wandb.log_decoded_peptides.limit_rows
+                )
+            )
         if self.config.logs.system_resource_logger:
             self.callbacks.append(SystemResourceLogger())
 
@@ -116,10 +121,10 @@ class ModelRunner:
         if config.save_top_k is not None:
             checkpoint_callback = ModelCheckpoint(
                 dirpath=config.model_save_folder_path,
-                monitor="valid_loss",
-                mode="min",
+                monitor="val_acc",
+                mode="max",
                 save_top_k=config.save_top_k,
-                filename="model-{epoch:02d}-{valid_loss:.4f}",
+                filename="model-{epoch:02d}-{val_acc:.4f}",
             )
             self.callbacks.append(checkpoint_callback)
 
@@ -261,9 +266,34 @@ class ModelRunner:
             check_val_every_n_epoch=self.config.check_val_every_n_epoch,
             deterministic=self.config.training.deterministic,
         )
+        if self.config.model.name not in ["llama", "gpt2"]:
+            additional_cfg["gradient_clip_val"] = (
+                self.config.training.gradient_clip_val
+            )
+            additional_cfg["gradient_clip_algorithm"] = (
+                self.config.training.gradient_clip_algorithm
+            )
+            additional_cfg["accumulate_grad_batches"] = (
+                self.config.training.accumulate_grad_batches
+            )
         trainer_cfg.update(additional_cfg)
         logger.trace(f"Trainer configured with:\n{trainer_cfg}")
         self.trainer = pl.Trainer(**trainer_cfg)
+
+    def _get_n_devices(self) -> int:
+        if self.config.devices == "auto":
+            n_devices = (
+                torch.cuda.device_count() if torch.cuda.is_available() else 1
+            )
+        elif self.config.devices == -1:
+            n_devices = torch.cuda.device_count()
+        elif self.config.devices == "cpus":
+            n_devices = 1
+        elif self.config.devices == "mps":
+            n_devices = 1
+        else:
+            n_devices = self.config.devices
+        return n_devices
 
     def initialize_model(self) -> None:
         """Initialize the Casanovo model."""
@@ -271,48 +301,86 @@ class ModelRunner:
             self.config.training.seed.random_seed,
             workers=self.config.training.seed.workers,
         )
-        model_params = dict(
-            dim_model=self.config.model.dim_model,
-            n_head=self.config.model.n_head,
-            dim_feedforward=self.config.model.dim_feedforward,
-            n_layers=self.config.model.n_layers,
-            activation=self.config.model.activation,
-            norm_first=self.config.model.norm_first,
-            dropout=self.config.model.dropout,
-            dim_intensity=self.config.model.dim_intensity,
-            max_length=self.config.model.max_length,
-            max_charge=self.config.model.max_charge,
-            precursor_mass_tol=self.config.precursor_mass_tol,
-            isotope_error_range=self.config.isotope_error_range,
-            min_peptide_len=self.config.min_peptide_len,
-            n_beams=self.config.n_beams,
-            top_match=self.config.top_match,
-            train_label_smoothing=self.config.training.train_label_smoothing,
-            warmup_iters=self.config.training.warmup_iters,
-            cosine_schedule_period_iters=self.config.training.cosine_schedule_period_iters,
-            lr=self.config.training.learning_rate,
-            weight_decay=self.config.training.weight_decay,
-            reverse=self.config.model.reverse,
-        )
 
-        # Reconfigurable non-architecture related parameters for a loaded model.
-        loaded_model_params = dict(
-            max_length=self.config.model.max_length,
-            precursor_mass_tol=self.config.precursor_mass_tol,
-            isotope_error_range=self.config.isotope_error_range,
-            n_beams=self.config.n_beams,
-            min_peptide_len=self.config.min_peptide_len,
-            top_match=self.config.top_match,
-            train_label_smoothing=self.config.training.train_label_smoothing,
-            warmup_iters=self.config.training.warmup_iters,
-            cosine_schedule_period_iters=self.config.training.cosine_schedule_period_iters,
-            lr=self.config.training.learning_rate,
-            weight_decay=self.config.training.weight_decay,
-            reverse=self.config.model.reverse,
-        )
+        # If warmup_iters is set as a fraction of the total training iters,
+        # calculate the total number of training iters and update the warmup_iters
+        # parameter.
+        if self.config.training.warmup_iters < 1:
+            n_devices = self._get_n_devices()
+            total_iters = (
+                self.config.loaders.train.batch_size
+                * self.config.training.max_epochs
+            ) / (n_devices * self.trainer.accumulate_grad_batches)
+            self.config.training.warmup_iters = (
+                self.config.training.warmup_iters * total_iters
+            )
+        if self.config.training.cosine_schedule_period_iters <= 1.0:
+            self.config.training.cosine_schedule_period_iters = (
+                self.config.training.cosine_schedule_period_iters * total_iters
+            )
+
+        if self.config.model.name == "casanovo":
+            model_params = dict(
+                dim_model=self.config.model.dim_model,
+                n_head=self.config.model.n_head,
+                dim_feedforward=self.config.model.dim_feedforward,
+                n_layers=self.config.model.n_layers,
+                activation=self.config.model.activation,
+                norm_first=self.config.model.norm_first,
+                dropout=self.config.model.dropout,
+                dim_intensity=self.config.model.dim_intensity,
+                max_length=self.config.model.max_length,
+                max_charge=self.config.model.max_charge,
+                precursor_mass_tol=self.config.precursor_mass_tol,
+                isotope_error_range=self.config.isotope_error_range,
+                min_peptide_len=self.config.min_peptide_len,
+                n_beams=self.config.model.n_beams,
+                top_match=self.config.model.top_match,
+                train_label_smoothing=self.config.training.train_label_smoothing,
+                warmup_iters=self.config.training.warmup_iters,
+                cosine_schedule_period_iters=self.config.training.cosine_schedule_period_iters,
+                lr=self.config.training.learning_rate,
+                weight_decay=self.config.training.weight_decay,
+                reverse=self.config.reverse,
+            )
+
+            # Reconfigurable non-architecture related parameters for a loaded model.
+            loaded_model_params = dict(
+                max_length=self.config.model.max_length,
+                precursor_mass_tol=self.config.precursor_mass_tol,
+                isotope_error_range=self.config.isotope_error_range,
+                n_beams=self.config.model.n_beams,
+                min_peptide_len=self.config.min_peptide_len,
+                top_match=self.config.model.top_match,
+                train_label_smoothing=self.config.training.train_label_smoothing,
+                warmup_iters=self.config.training.warmup_iters,
+                cosine_schedule_period_iters=self.config.training.cosine_schedule_period_iters,
+                lr=self.config.training.learning_rate,
+                weight_decay=self.config.training.weight_decay,
+                reverse=self.config.reverse,
+            )
+            model_class = Casanovo
+        elif self.config.model.name in ["llama", "gpt2"]:
+            # TODO: add llama logic here
+            model_class = SpectrumDecoder
+            model_params = dict(
+                # dim_intensity=self.config.model.dim_intensity,
+                max_length=self.config.model.max_length,
+                max_charge=self.config.model.max_charge,
+                precursor_mass_tol=self.config.precursor_mass_tol,
+                isotope_error_range=self.config.isotope_error_range,
+                min_peptide_len=self.config.min_peptide_len,
+                model_size_params=self.config.model.model_size_params[
+                    self.config.model.size
+                ],
+                model_params=self.config.model.model_params,
+                model_name=self.config.model.name,
+            )
+        else:
+            raise ValueError(f"Unknown model name: {self.config.model.name}")
 
         if self.model_filename is None:
-            self.model = Spec2Pep(**model_params)
+            self.model = model_class(**model_params)
             logger.info("Initialized a new Spec2Pep model from scratch.")
             return
 
@@ -323,7 +391,7 @@ class ModelRunner:
         else:
             logger.info(f"Loading model from {self.model_filename}")
 
-        self.model = Spec2Pep.load_from_checkpoint(
+        self.model = model_class.load_from_checkpoint(
             self.model_filename, **loaded_model_params
         )
 
@@ -373,7 +441,7 @@ class ModelRunner:
             train_batch_size=train_bs,
             eval_batch_size=eval_bs,
             dataset_type=self.config.data.dataset_type,
-            reverse=self.config.model.reverse,
+            reverse=self.config.reverse,
             is_preprocessed=self.config.loaders.is_preprocessed,
         )
 
@@ -395,7 +463,7 @@ class ModelRunner:
         elif self.config.devices == 1:
             return "auto"
         elif torch.cuda.device_count() > 1:
-            return DDPStrategy(find_unused_parameters=False, static_graph=True)
+            return DDPStrategy(find_unused_parameters=True, static_graph=True)
         else:
             return "auto"
 

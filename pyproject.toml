@@ -26,6 +26,7 @@ dependencies = [
     "GPUtil",
     "loguru",
     "typer",
+    "transformers",
 ]
 readme = "README.md"
 license = {file = "LICENSE"}
