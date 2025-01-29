@@ -866,7 +866,7 @@ class Casanovo(pl.LightningModule):
         pred_tokens_modified, truth = self._post_process_predictions(
             batch, pred, truth
         )
-        # Now, you can log your validation metrics using pred_tokens_modified and truth
+
         self._log_valid_metrics(pred_tokens_modified, truth)
         self.log(
             "valid_loss",
@@ -889,7 +889,7 @@ class Casanovo(pl.LightningModule):
         pred_tokens_modified, truth = self._post_process_predictions(
             batch, pred, truth
         )
-        # Now, you can log your validation metrics using pred_tokens_modified and truth
+
         self._log_test_metrics(pred_tokens_modified, truth)
         self.log(
             "test_loss",
