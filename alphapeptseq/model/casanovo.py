@@ -659,7 +659,7 @@ class Casanovo(pl.LightningModule):
 
         for k, m in self.val_metrics.items():
             m = m.to(device)
-            m.update(peptides_pred, peptide_truth)
+            m.update(peptides_pred.cpu(), peptide_truth.cpu())
             step_value = m.compute()
             self.log(
                 k,
