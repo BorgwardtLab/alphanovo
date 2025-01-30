@@ -866,7 +866,6 @@ class Casanovo(pl.LightningModule):
         pred_tokens_modified, truth = self._post_process_predictions(
             batch, pred, truth
         )
-
         self._log_valid_metrics(pred_tokens_modified, truth)
         self.log(
             "valid_loss",
@@ -876,7 +875,8 @@ class Casanovo(pl.LightningModule):
             sync_dist=True,
             prog_bar=True,
         )
-        return pred
+
+        return pred_tokens_modified
 
     def test_step(
         self, batch: Tuple[torch.Tensor, torch.Tensor, torch.Tensor], *args

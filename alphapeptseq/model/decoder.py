@@ -211,7 +211,7 @@ class SpectrumDecoder(pl.LightningModule):
             batch, outputs, spectra_embeds_mask
         )
         self._log_valid_metrics(pred, truth)
-        return outputs
+        return outputs.logits.argmax(dim=-1)
 
     def test_step(
         self, batch: Tuple[torch.Tensor, torch.Tensor, torch.Tensor], *args
