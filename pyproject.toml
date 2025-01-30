@@ -37,6 +37,7 @@ dev = [
     "pre-commit",
     "ipython",
     "pytest",
+    "pytest-xdist",
     "hydra-submitit-launcher",
 ]
 figures = [
@@ -54,3 +55,8 @@ target-version = "py312"
 
 [tool.ruff.pydocstyle]
 convention = "numpy"
+
+[tool.pytest.ini_options]
+# addopts = "-n auto"
+testpaths = ["./tests/"]
+python_files = ["test_*.py"]
