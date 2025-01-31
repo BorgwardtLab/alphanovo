@@ -721,6 +721,30 @@ class Casanovo(pl.LightningModule):
             )
 
     def _post_process_predictions(self, batch, pred, truth):
+        """Convert raw model predictions to token indices and handle
+        end-of-sequence padding.
+
+        Takes raw model logits, converts them to token indices using argmax, and
+        adds padding tokens after any end-of-sequence (EOS) tokens. If no EOS
+        token is found, pads after the full sequence length. For reverse mode,
+        flips both predictions and truth tensors.
+
+        Parameters
+        ----------
+        batch : Tuple[torch.Tensor, torch.Tensor, List[str]]
+            The input batch containing MS/MS spectra and metadata.
+        pred : torch.Tensor
+            Raw model predictions tensor (logits).
+        truth : torch.Tensor
+            Ground truth tensor.
+
+        Returns
+        -------
+        pred_tokens_modified : torch.Tensor
+            Token indices with padding after EOS tokens or sequence end.
+        truth : torch.Tensor
+            Ground truth tensor, reversed if decoder is in reverse mode.
+        """
         # TODO: move this to a separate method
         batch_size = batch[0].shape[0]
         pred_tokens = torch.argmax(
