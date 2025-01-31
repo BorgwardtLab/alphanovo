@@ -3,7 +3,9 @@
 model:
   reverse: false
 
-model_checkpoint_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/alphapeptseq/casanovo-arch/reverse_false/model-epoch=00-valid_loss=0.4644.ckpt
+model_checkpoint_path: /fs/pool/pool-hartout/Documents/Git/alphapeptseq/logs/scaling/n_layers_12/2025-01-24_17-24-50/checkpoints/model-epoch=02-val_acc=0.7072.ckpt # scaling
+# model_checkpoint_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/retrained_casanovo_checkpoints/last.ckpt # casanovo retrained
+# model_checkpoint_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/downloaded_casanovo_checkpoints/casanovo_v4_2_0.ckpt # casanovo v4.2.0
 species_data_root: /fs/pool/pool-mann-borgwardt/alphapeptseq/massive/filtered_validation/
 output_dir: /fs/pool/pool-mann-borgwardt/alphapeptseq/alphapeptseq/casanovo-arch/ninespecies_results/
 filename: species_benchmark_results_casanovo_alphapeptseq_pipeline.csv
