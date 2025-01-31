@@ -731,25 +731,19 @@ class Casanovo(pl.LightningModule):
             pred_tokens = pred_tokens.flip(dims=[1])
             truth = truth.flip(dims=[1])
 
-        # Get the positions where the EOS token appears
         eos_positions = (
             pred_tokens == self.stop_token
         )  # Shape: (batch_size, sequence_length)
 
-        # Check if EOS token is found in each sequence
         eos_found = eos_positions.any(dim=1)  # Shape: (batch_size,)
 
-        # Get the index of the first EOS token in each sequence
         sequence_length = pred_tokens.size(1)
         eos_indices = torch.where(
             eos_found,
             eos_positions.float().argmax(dim=1),
-            torch.full_like(
-                eos_found, sequence_length
-            ),  # If EOS not found, set index to sequence_length
+            torch.full_like(eos_found, sequence_length),
         )  # Shape: (batch_size,)
 
-        # Create a mask for tokens after the EOS token (excluding the EOS token)
         indices = (
             torch.arange(sequence_length)
             .unsqueeze(0)
@@ -760,7 +754,6 @@ class Casanovo(pl.LightningModule):
             1
         )  # Shape: (batch_size, sequence_length)
 
-        # Replace tokens after EOS with PAD token
         pred_tokens_modified = pred_tokens.clone()
         pred_tokens_modified[mask] = self.padding_idx
         return pred_tokens_modified, truth
