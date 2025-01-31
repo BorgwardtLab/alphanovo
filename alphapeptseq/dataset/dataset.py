@@ -15,7 +15,7 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 from torch.distributed import get_rank, get_world_size, is_initialized
 from torch.utils.data import Dataset, IterableDataset, get_worker_info
-from tqdm import tqdm
+from tqdm.rich import tqdm
 
 from alphapeptseq.utils.data import batched
 
@@ -315,20 +315,24 @@ class UniformSpectraDataset(OOMSpectraDataset):
         precursor_mzs = result["precursor_mz"]
         precursor_charges = result["charge"]
         if self.is_preprocessed:
-            mzs, intensities = self._get_spectrum_data(file_handler, starts, stops)
+            mzs, intensities = self._get_spectrum_data(
+                file_handler, starts, stops
+            )
         else:
-            mzs, intensities = self._get_spectrum_data(file_handler, starts, stops)
+            mzs, intensities = self._get_spectrum_data(
+                file_handler, starts, stops
+            )
             mzs, intensities = self._preprocess_spectrum(
                 mzs,
                 intensities,
-            precursor_mzs,
-            precursor_charges,
-            min_mz=self.min_mz,
-            max_mz=self.max_mz,
-            min_intensity=self.min_intensity,
-            remove_precursor_tol=self.remove_precursor_tol,
-            n_peaks=self.n_peaks,
-        )
+                precursor_mzs,
+                precursor_charges,
+                min_mz=self.min_mz,
+                max_mz=self.max_mz,
+                min_intensity=self.min_intensity,
+                remove_precursor_tol=self.remove_precursor_tol,
+                n_peaks=self.n_peaks,
+            )
         result["mzs"] = mzs
         result["intensities"] = intensities
 
@@ -662,6 +666,7 @@ class SpectraDataset(Dataset):
         self.remove_precursor_tol = remove_precursor_tol
         logger.trace(f"SpectraDataset initialized with {len(self)} items")
         self.is_preprocessed = is_preprocessed
+
     def _validate_columns(self):
         """
         Validate that all specified columns exist in the precursor data.
@@ -802,15 +807,20 @@ class SpectraDataset(Dataset):
         precursor_mz = precursor["precursor_mz"]
         precursor_charge = precursor["charge"]
 
-        mzs, intensities = self._get_spectrum_data(self.speclib_flat.fragment_df, start, stop)
+        mzs, intensities = self._get_spectrum_data(
+            self.speclib_flat.fragment_df, start, stop
+        )
         if not self.is_preprocessed:
             mzs, intensities = self._preprocess_spectrum(
-                mzs, intensities, precursor_mz, precursor_charge,
+                mzs,
+                intensities,
+                precursor_mz,
+                precursor_charge,
                 min_mz=self.min_mz,
-            max_mz=self.max_mz,
-            min_intensity=self.min_intensity,
-            remove_precursor_tol=self.remove_precursor_tol,
-            n_peaks=self.n_peaks,
+                max_mz=self.max_mz,
+                min_intensity=self.min_intensity,
+                remove_precursor_tol=self.remove_precursor_tol,
+                n_peaks=self.n_peaks,
             )
 
         result = {col: precursor[col] for col in self.columns}
@@ -910,6 +920,7 @@ class SpectraIterableDataset(IterableDataset):
         self.num_files_in_batch = num_files_in_batch
         self._epoch = 0
         self.is_preprocessed = is_preprocessed
+
     def set_epoch(self, epoch: int):
         """Called by training loop at start of each epoch"""
         self._epoch = epoch
@@ -1259,7 +1270,9 @@ class SpectraIterableDataset(IterableDataset):
         precursor_mz = precursor["precursor_mz"]
         precursor_charge = precursor["charge"]
 
-        mzs, intensities = self._get_spectrum_data(speclib.fragment_df, start, stop)
+        mzs, intensities = self._get_spectrum_data(
+            speclib.fragment_df, start, stop
+        )
         if not self.is_preprocessed:
             mzs, intensities = self._preprocess_spectrum(
                 mzs,
@@ -1267,10 +1280,10 @@ class SpectraIterableDataset(IterableDataset):
                 precursor_mz,
                 precursor_charge,
                 min_mz=self.min_mz,
-            max_mz=self.max_mz,
-            min_intensity=self.min_intensity,
-            remove_precursor_tol=self.remove_precursor_tol,
-            n_peaks=self.n_peaks,
+                max_mz=self.max_mz,
+                min_intensity=self.min_intensity,
+                remove_precursor_tol=self.remove_precursor_tol,
+                n_peaks=self.n_peaks,
             )
 
         result = {col: precursor[col] for col in self.precursor_columns}
