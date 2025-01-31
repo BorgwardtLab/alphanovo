@@ -867,6 +867,8 @@ class Casanovo(pl.LightningModule):
             )
             for p in pred
         ]
+        pred = pred.cpu()
+        truth = truth.cpu()
         pred = torch.stack(pred)
 
         # Get the maximum sequence length between pred and truth
