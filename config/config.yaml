@@ -1,6 +1,6 @@
 defaults:
   - data: mpib_metaptcm_v07
-  - model: gpt2
+  - model: casanovo
 
 # Max absolute difference allowed with respect to observed precursor m/z.
 # Predictions outside the tolerance range are assigned a negative peptide score.
@@ -91,6 +91,7 @@ debug:
   enable: false
   limit_train_batches: 10
   limit_val_batches: 5
+  limit_test_batches: 5
 
 # Save the top k model checkpoints during training. -1 saves all, and leaving
 # this field empty saves none.
