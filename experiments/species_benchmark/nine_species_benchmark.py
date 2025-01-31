@@ -1,19 +1,23 @@
 """Benchmark the model's performance across nine species datasets."""
 
+import time
+from pathlib import Path
+
 import hydra
+import pandas as pd
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
-from pathlib import Path
 from pyprojroot import here
-import pandas as pd
-import time
+from tqdm import tqdm
 
 from alphapeptseq.model.runner import ModelRunner
 
 
 def load_species_config() -> DictConfig:
     """Load the nine species configuration."""
-    config_path = here() / "experiments/species_benchmark" / "nine_species_benchmark.yaml"
+    config_path = (
+        here() / "experiments/species_benchmark" / "nine_species_benchmark.yaml"
+    )
     return OmegaConf.load(config_path)
 
 
@@ -42,24 +46,22 @@ def setup_model(config: DictConfig, checkpoint_path: str) -> ModelRunner:
 def main(config: DictConfig) -> None:
     """Main function to run the nine species benchmark."""
     logger.info(f"Config: {OmegaConf.to_yaml(config)}")
-    # Load species config
+
     species_config = load_species_config()
 
-    # Setup model
     checkpoint_path = species_config.model_checkpoint_path
     if not checkpoint_path or not Path(checkpoint_path).exists():
         raise ValueError(f"Invalid model checkpoint path: {checkpoint_path}")
 
     model_runner = setup_model(config, checkpoint_path)
 
-    # Store results for each species
     results_by_species = {}
 
-    # Evaluate each species
-    for species_name, species_info in species_config.species.items():
+    for species_name, species_info in tqdm(
+        list(species_config.species.items())[:2]
+    ):
         logger.info(f"Evaluating species: {species_name}")
 
-        # Construct path to HDF file
         species_data_path = Path(species_config.species_data_root) / (
             species_name.replace("_", "-") + ".hdf"
         )
@@ -87,9 +89,8 @@ def main(config: DictConfig) -> None:
     results_df = pd.DataFrame.from_dict(results_by_species, orient="index")
 
     # Save results
-    output_path = (
-        Path(species_config.output_dir)
-        / Path(species_config.filename)
+    output_path = Path(species_config.output_dir) / Path(
+        "fixed_inference_metrics.csv"
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     results_df.to_csv(output_path)
