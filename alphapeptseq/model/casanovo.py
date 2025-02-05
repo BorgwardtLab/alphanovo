@@ -467,7 +467,9 @@ class Casanovo(pl.LightningModule):
             pred_tokens = tokens[i][: step + 1]
             # Omit the stop token from the peptide sequence (if predicted).
             has_stop_token = pred_tokens[-1] == self.stop_token
-            pred_peptide = pred_tokens[:-1] if has_stop_token else pred_tokens
+            # pred_peptide = pred_tokens[:-1] if has_stop_token else pred_tokens
+            # ! To ensure we have a stop token.
+            pred_peptide = pred_tokens if has_stop_token else pred_tokens
             # Don't cache this peptide if it was already predicted previously.
             if any(
                 torch.equal(pred_cached[-1], pred_peptide)
@@ -825,7 +827,7 @@ class Casanovo(pl.LightningModule):
         *args,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """Common inference step."""
-        # Maybe park this logic behind a flag or something?
+        # TODO: remove this loop and make the predictions a bit more transparent.
         predictions = []
         for (
             precursor_charge,
@@ -836,6 +838,7 @@ class Casanovo(pl.LightningModule):
             precursors[:, 1].cpu().detach().numpy(),
             precursors[:, 2].cpu().detach().numpy(),
             spectra,
+            # TODO: handle as_tokens=False to get logits and calculate loss accurately.
             self.forward(spectra, precursors, as_tokens=True),
         ):
             for peptide_score, aa_scores, peptide in spectrum_preds:
@@ -867,14 +870,13 @@ class Casanovo(pl.LightningModule):
             )
             for p in pred
         ]
-        pred = pred.cpu()
+
         truth = truth.cpu()
+        pred = [p.cpu() for p in pred]
         pred = torch.stack(pred)
 
-        # Get the maximum sequence length between pred and truth
         max_len = max(pred.shape[-1], truth.shape[-1])
 
-        # Pad both tensors along the sequence dimension
         pred = F.pad(
             pred, (0, max_len - pred.shape[-1]), value=self.padding_idx
         )
@@ -948,11 +950,13 @@ class Casanovo(pl.LightningModule):
 
         pred, truth = self._post_process_training_predictions(pred, truth)
 
+        # ! This is not an accurate loss calculation atm!
         pred_one_hot = F.one_hot(
             pred, num_classes=self.alphabet.vocab_size
         ).float()
 
         self._log_valid_metrics(pred_one_hot, truth)
+        # ! This is not an accurate loss calculation atm!
         valid_loss = self.valid_loss(
             einops.rearrange(pred_one_hot, "b s v -> (b s) v"),
             einops.rearrange(truth, "b s -> (b s)"),
@@ -973,12 +977,14 @@ class Casanovo(pl.LightningModule):
     ) -> torch.Tensor:
         spectra, precursors, truth = batch
         pred = self.inference_step(spectra, precursors)
-
         pred, truth = self._post_process_inference_predictions(pred, truth)
 
+        # TODO, remove this in the future and calculate the loss from the logits.
+        # ! This is not an accurate loss calculation atm!
         pred_one_hot = F.one_hot(
             pred, num_classes=self.alphabet.vocab_size
         ).float()
+        # ! This is not an accurate loss calculation atm!
         loss = self.test_loss(
             einops.rearrange(pred_one_hot, "b s v -> (b s) v"),
             einops.rearrange(truth, "b s -> (b s)"),
