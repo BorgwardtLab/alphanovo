@@ -58,7 +58,7 @@ def main(config: DictConfig) -> None:
     results_by_species = {}
 
     for species_name, species_info in tqdm(
-        list(species_config.species.items())[:2]
+        list(species_config.species.items())
     ):
         logger.info(f"Evaluating species: {species_name}")
 
