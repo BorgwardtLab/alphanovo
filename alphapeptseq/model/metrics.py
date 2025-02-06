@@ -81,18 +81,6 @@ class PeptideMetric(torchmetrics.Metric, ABC):
     def _convert_sequence_to_string(
         seq, mapping, padding_idx, cls_idx, eos_idx
     ):
-        """Convert a single sequence tensor to string, handling EOS token.
-
-        Args:
-            seq (torch.Tensor): Input sequence tensor
-            mapping (dict): Mapping from indices to characters
-            padding_idx (int): Index of padding token
-            cls_idx (int): Index of CLS token
-            eos_idx (int): Index of EOS token
-
-        Returns:
-            str: Converted sequence string
-        """
         eos_pos = (seq == eos_idx).nonzero()
         if len(eos_pos) > 0:
             seq = seq[: eos_pos[0]]
@@ -104,6 +92,18 @@ class PeptideMetric(torchmetrics.Metric, ABC):
                 if idx not in [padding_idx, cls_idx, eos_idx]
             ]
         )
+
+    def _mask_special_and_irrelevant_tokens(self, preds, target):
+        padding_mask_tgt = target == self.alphabet.padding_idx
+        eos_mask_tgt = target == self.alphabet.eos_idx
+
+        padding_mask_pred = preds == self.alphabet.padding_idx
+        eos_mask_pred = preds == self.alphabet.eos_idx
+        valid_mask_tgt = ~((padding_mask_tgt | eos_mask_tgt).cumsum(dim=1) > 0)
+        valid_mask_pred = ~(
+            (padding_mask_pred | eos_mask_pred).cumsum(dim=1) > 0
+        )
+        return valid_mask_tgt, valid_mask_pred
 
 
 class PeptideRecovery(PeptideMetric):
@@ -132,20 +132,27 @@ class PeptideRecovery(PeptideMetric):
         """
         preds = preds.cpu()
         target = target.cpu()
-
-        padding_mask = target != self.alphabet.padding_idx
-        eos_mask = preds == self.alphabet.eos_idx
-        first_eos = eos_mask.float().cumsum(dim=self.dim) <= 1
-        valid_mask = padding_mask & first_eos
-        match = (preds == target) & valid_mask
-        match_filled = torch.where(
-            valid_mask, match, torch.tensor(True, dtype=torch.bool)
+        valid_mask_tgt, valid_mask_pred = (
+            self._mask_special_and_irrelevant_tokens(preds, target)
         )
-        sequence_match = match_filled.all(dim=self.dim)
+        match = (preds == target) & valid_mask_tgt & valid_mask_pred
+
+        match_filled = torch.where(
+            valid_mask_tgt & valid_mask_pred,
+            match,
+            torch.tensor(True, dtype=torch.bool),
+        )
+
+        all_tokens_match = match_filled.all(dim=self.dim)
+
+        length_preds = valid_mask_pred.sum(dim=self.dim)
+        length_target = valid_mask_tgt.sum(dim=self.dim)
+
+        length_match = length_preds == length_target
+        sequence_match = all_tokens_match & length_match
 
         self.matches += sequence_match.sum()
-
-        self.total += valid_mask.any(dim=self.dim).sum()
+        self.total += target.shape[0]
 
     def compute(self):
         """
@@ -206,13 +213,12 @@ class PeptideLevenshtein(PeptideMetric, torchmetrics.text.EditDistance):
         -------
             None
         """
-        # Create mask for non-padding entries and entries before first EOS
-        eos_mask = preds == self.alphabet.eos_idx
-        first_eos = eos_mask.float().cumsum(dim=1) <= 1
+        valid_mask_tgt, valid_mask_pred = (
+            self._mask_special_and_irrelevant_tokens(preds, target)
+        )
 
-        # Mask out everything after first EOS token
-        preds = torch.where(first_eos, preds, self.alphabet.padding_idx)
-        target = torch.where(first_eos, target, self.alphabet.padding_idx)
+        preds = torch.where(valid_mask_pred, preds, self.alphabet.padding_idx)
+        target = torch.where(valid_mask_tgt, target, self.alphabet.padding_idx)
 
         pred_strings, target_strings = self._convert_to_strings(preds, target)
 
@@ -312,29 +318,46 @@ class AminoAcidMetric(torchmetrics.Metric):
 
     def _remove_special_tokens(self, tensor):
         """Remove CLS, EOS and padding tokens from tensor."""
-        mask = (
-            (tensor != self.alphabet.cls_idx)
-            & (tensor != self.alphabet.eos_idx)
-            & (tensor != self.alphabet.padding_idx)
-        )
+        cleaned_sequences = []
+        for row in tensor:
+            seq_tokens = []
+            skip_cls = True
+            for token in row:
+                # Skip CLS if it's the very first token
+                if skip_cls and token == self.alphabet.cls_idx:
+                    skip_cls = False
+                    continue
+                skip_cls = False
 
-        # Get indices where mask is True for each sequence
-        seq_indices = [torch.where(m)[0] for m in mask]
+                # Stop at the first occurrence of EOS or PAD
+                if (
+                    token == self.alphabet.eos_idx
+                    or token == self.alphabet.padding_idx
+                ):
+                    break
 
-        # Extract valid tokens for each sequence
-        cleaned = [tensor[i, idx] for i, idx in enumerate(seq_indices)]
+                seq_tokens.append(token)
 
-        # Pad sequences to same length
-        max_len = max(len(seq) for seq in cleaned)
+            cleaned_sequences.append(torch.tensor(seq_tokens, dtype=row.dtype))
+
+        if not cleaned_sequences:
+            return torch.empty((0, 0), dtype=tensor.dtype)
+
+        max_len = max(len(seq) for seq in cleaned_sequences)
         padded = []
-        for seq in cleaned:
+        for seq in cleaned_sequences:
             if len(seq) < max_len:
-                padding = torch.full(
-                    (max_len - len(seq),),
-                    self.alphabet.padding_idx,
-                    dtype=seq.dtype,
+                pad_size = max_len - len(seq)
+                seq = torch.cat(
+                    [
+                        seq,
+                        torch.full(
+                            (pad_size,),
+                            self.alphabet.padding_idx,
+                            dtype=seq.dtype,
+                        ),
+                    ]
                 )
-                seq = torch.cat([seq, padding])
             padded.append(seq)
 
         return torch.stack(padded)

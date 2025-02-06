@@ -120,6 +120,7 @@ def test_peptide_recovery(request, peptides_fixture, result):
     logger.info(f"Truth: {[p[0] for p in peptide_pairs]}")
     logger.info(f"Pred: {[p[1] for p in peptide_pairs]}")
     logger.info(f"Recovery score: {recovery_score}")
+
     assert recovery_score == result
 
 
@@ -128,7 +129,7 @@ def test_peptide_recovery(request, peptides_fixture, result):
     [
         ("exact_match_peptides", 0.0),
         ("different_order_peptides", 5.0),
-        ("substring_peptides", 3.5),
+        ("substring_peptides", 3.0),
         ("similar_peptides", 1.0),
         ("different_counts_peptides", 1.0),
         ("completely_different_peptides", 6.5),
@@ -157,7 +158,7 @@ def test_peptide_levenshtein(request, peptides_fixture, result):
     [
         ("exact_match_peptides", 1.0),
         ("different_order_peptides", 1.0),
-        ("substring_peptides", 0.6999),
+        ("substring_peptides", 0.8),
         ("similar_peptides", 0.7666),
         ("different_counts_peptides", 1.0),
         ("completely_different_peptides", 0.0),
@@ -186,11 +187,11 @@ def test_peptide_jaccard(request, peptides_fixture, result):
     [
         ("exact_match_peptides", 5.5),
         ("different_order_peptides", 6.5),
-        ("substring_peptides", 3.0),
+        ("substring_peptides", 3.5),
         ("similar_peptides", 6.3333),
         ("different_counts_peptides", 6.5),
         ("completely_different_peptides", 0.0),
-        ("corrupted_predicted_peptides", 6.0),
+        ("corrupted_predicted_peptides", 4.0),
     ],
 )
 def test_peptide_jaccard_count(request, peptides_fixture, result):
@@ -215,11 +216,11 @@ def test_peptide_jaccard_count(request, peptides_fixture, result):
     [
         ("exact_match_peptides", 1.0),
         ("different_order_peptides", 0.1667),
-        ("substring_peptides", 0.3651),
+        ("substring_peptides", 0.5119),
         ("similar_peptides", 0.4333),
         ("different_counts_peptides", 0.4963),
         ("completely_different_peptides", 0.0769),
-        ("corrupted_predicted_peptides", 0.6410),
+        ("corrupted_predicted_peptides", 1.0),
     ],
 )
 def test_peptide_f1_score(request, peptides_fixture, result):
@@ -246,11 +247,11 @@ def test_peptide_f1_score(request, peptides_fixture, result):
     [
         ("exact_match_peptides", 1.0),
         ("different_order_peptides", 0.0723),
-        ("substring_peptides", 0.4994),
+        ("substring_peptides", 0.4474),
         ("similar_peptides", 0.5466),
         ("different_counts_peptides", 0.5734),
         ("completely_different_peptides", 0.0910),
-        ("corrupted_predicted_peptides", 0.8427),
+        ("corrupted_predicted_peptides", 1.0),
     ],
 )
 def test_peptide_mcc_score(request, peptides_fixture, result):
@@ -278,11 +279,11 @@ def test_peptide_mcc_score(request, peptides_fixture, result):
     [
         ("exact_match_peptides", 1.0),
         ("different_order_peptides", 0.1667),
-        ("substring_peptides", 0.4464),
+        ("substring_peptides", 0.5119),
         ("similar_peptides", 0.4583),
         ("different_counts_peptides", 0.5185),
         ("completely_different_peptides", 0.0769),
-        ("corrupted_predicted_peptides", 0.6190),
+        ("corrupted_predicted_peptides", 1.0),
     ],
 )
 def test_peptide_accuracy_score(request, peptides_fixture, result):
@@ -310,11 +311,11 @@ def test_peptide_accuracy_score(request, peptides_fixture, result):
     [
         ("exact_match_peptides", 1.0),
         ("different_order_peptides", 0.1667),
-        ("substring_peptides", 0.4286),
+        ("substring_peptides", 0.5119),
         ("similar_peptides", 0.4167),
         ("different_counts_peptides", 0.5370),
         ("completely_different_peptides", 0.0769),
-        ("corrupted_predicted_peptides", 0.6667),
+        ("corrupted_predicted_peptides", 1.0),
     ],
 )
 def test_peptide_precision_score(request, peptides_fixture, result):
@@ -342,11 +343,11 @@ def test_peptide_precision_score(request, peptides_fixture, result):
     [
         ("exact_match_peptides", 1.0),
         ("different_order_peptides", 0.1667),
-        ("substring_peptides", 0.4464),
+        ("substring_peptides", 0.5119),
         ("similar_peptides", 0.4583),
         ("different_counts_peptides", 0.5185),
         ("completely_different_peptides", 0.0769),
-        ("corrupted_predicted_peptides", 0.6190),
+        ("corrupted_predicted_peptides", 1.0),
     ],
 )
 def test_peptide_recall_score(request, peptides_fixture, result):
