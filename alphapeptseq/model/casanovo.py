@@ -467,7 +467,9 @@ class Casanovo(pl.LightningModule):
             pred_tokens = tokens[i][: step + 1]
             # Omit the stop token from the peptide sequence (if predicted).
             has_stop_token = pred_tokens[-1] == self.stop_token
-            pred_peptide = pred_tokens[:-1] if has_stop_token else pred_tokens
+            # pred_peptide = pred_tokens[:-1] if has_stop_token else pred_tokens
+            # ! To ensure we have a stop token.
+            pred_peptide = pred_tokens if has_stop_token else pred_tokens
             # Don't cache this peptide if it was already predicted previously.
             if any(
                 torch.equal(pred_cached[-1], pred_peptide)
@@ -708,8 +710,7 @@ class Casanovo(pl.LightningModule):
             )
 
         for k, m in self.test_metrics.items():
-            m = m.to(device)
-            m.update(peptides_pred, peptide_truth)
+            m.update(peptides_pred.cpu(), peptide_truth.cpu())
             step_value = m.compute()
             self.log(
                 k,
@@ -720,7 +721,31 @@ class Casanovo(pl.LightningModule):
                 prog_bar=False,
             )
 
-    def _post_process_predictions(self, batch, pred, truth):
+    def _post_process_training_predictions(self, batch, pred, truth):
+        """Convert raw model predictions to token indices and handle
+        end-of-sequence padding.
+
+        Takes raw model logits, converts them to token indices using argmax, and
+        adds padding tokens after any end-of-sequence (EOS) tokens. If no EOS
+        token is found, pads after the full sequence length. For reverse mode,
+        flips both predictions and truth tensors.
+
+        Parameters
+        ----------
+        batch : Tuple[torch.Tensor, torch.Tensor, List[str]]
+            The input batch containing MS/MS spectra and metadata.
+        pred : torch.Tensor
+            Raw model predictions tensor (logits).
+        truth : torch.Tensor
+            Ground truth tensor.
+
+        Returns
+        -------
+        pred_tokens_modified : torch.Tensor
+            Token indices with padding after EOS tokens or sequence end.
+        truth : torch.Tensor
+            Ground truth tensor, reversed if decoder is in reverse mode.
+        """
         # TODO: move this to a separate method
         batch_size = batch[0].shape[0]
         pred_tokens = torch.argmax(
@@ -731,25 +756,19 @@ class Casanovo(pl.LightningModule):
             pred_tokens = pred_tokens.flip(dims=[1])
             truth = truth.flip(dims=[1])
 
-        # Get the positions where the EOS token appears
         eos_positions = (
             pred_tokens == self.stop_token
         )  # Shape: (batch_size, sequence_length)
 
-        # Check if EOS token is found in each sequence
         eos_found = eos_positions.any(dim=1)  # Shape: (batch_size,)
 
-        # Get the index of the first EOS token in each sequence
         sequence_length = pred_tokens.size(1)
         eos_indices = torch.where(
             eos_found,
             eos_positions.float().argmax(dim=1),
-            torch.full_like(
-                eos_found, sequence_length
-            ),  # If EOS not found, set index to sequence_length
+            torch.full_like(eos_found, sequence_length),
         )  # Shape: (batch_size,)
 
-        # Create a mask for tokens after the EOS token (excluding the EOS token)
         indices = (
             torch.arange(sequence_length)
             .unsqueeze(0)
@@ -760,7 +779,6 @@ class Casanovo(pl.LightningModule):
             1
         )  # Shape: (batch_size, sequence_length)
 
-        # Replace tokens after EOS with PAD token
         pred_tokens_modified = pred_tokens.clone()
         pred_tokens_modified[mask] = self.padding_idx
         return pred_tokens_modified, truth
@@ -801,6 +819,72 @@ class Casanovo(pl.LightningModule):
             sequences, precursors, *self.encoder(spectra)
         )
         return pred[:, :-1, :].reshape(-1, self.alphabet.vocab_size), truth
+
+    def inference_step(
+        self,
+        spectra: torch.Tensor,
+        precursors: torch.Tensor,
+        *args,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Common inference step."""
+        # TODO: remove this loop and make the predictions a bit more transparent.
+        predictions = []
+        for (
+            precursor_charge,
+            precursor_mz,
+            spectrum_i,
+            spectrum_preds,
+        ) in zip(
+            precursors[:, 1].cpu().detach().numpy(),
+            precursors[:, 2].cpu().detach().numpy(),
+            spectra,
+            # TODO: handle as_tokens=False to get logits and calculate loss accurately.
+            self.forward(spectra, precursors, as_tokens=True),
+        ):
+            for peptide_score, aa_scores, peptide in spectrum_preds:
+                predictions.append(
+                    (
+                        spectrum_i,
+                        precursor_charge,
+                        precursor_mz,
+                        peptide,
+                        peptide_score,
+                        aa_scores,
+                    )
+                )
+        return predictions
+
+    def _post_process_inference_predictions(self, predictions, truth):
+        pred = [p[3] for p in predictions]
+        # Pad predictions to longest sequence
+        max_len = max(len(p) for p in pred)
+        pred = [
+            torch.nn.functional.pad(
+                p, (0, max_len - len(p)), value=self.padding_idx
+            )
+            if isinstance(p, torch.Tensor)
+            else torch.nn.functional.pad(
+                torch.tensor(p, device=self.device),
+                (0, max_len - len(p)),
+                value=self.padding_idx,
+            )
+            for p in pred
+        ]
+
+        truth = truth.cpu()
+        pred = [p.cpu() for p in pred]
+        pred = torch.stack(pred)
+
+        max_len = max(pred.shape[-1], truth.shape[-1])
+
+        pred = F.pad(
+            pred, (0, max_len - pred.shape[-1]), value=self.padding_idx
+        )
+        truth = F.pad(
+            truth, (0, max_len - truth.shape[-1]), value=self.padding_idx
+        )
+
+        return pred, truth
 
     def training_step(
         self,
@@ -861,12 +945,22 @@ class Casanovo(pl.LightningModule):
         torch.Tensor
             The loss of the validation step.
         """
-        pred, truth = self._forward_step(*batch)
-        valid_loss = self.valid_loss(pred, truth.flatten())
-        pred_tokens_modified, truth = self._post_process_predictions(
-            batch, pred, truth
+        spectra, precursors, truth = batch
+        pred = self.inference_step(spectra, precursors)
+
+        pred, truth = self._post_process_training_predictions(pred, truth)
+
+        # ! This is not an accurate loss calculation atm!
+        pred_one_hot = F.one_hot(
+            pred, num_classes=self.alphabet.vocab_size
+        ).float()
+
+        self._log_valid_metrics(pred_one_hot, truth)
+        # ! This is not an accurate loss calculation atm!
+        valid_loss = self.valid_loss(
+            einops.rearrange(pred_one_hot, "b s v -> (b s) v"),
+            einops.rearrange(truth, "b s -> (b s)"),
         )
-        self._log_valid_metrics(pred_tokens_modified, truth)
         self.log(
             "valid_loss",
             valid_loss.detach(),
@@ -876,30 +970,34 @@ class Casanovo(pl.LightningModule):
             prog_bar=True,
         )
 
-        return pred_tokens_modified
+        return valid_loss
 
     def test_step(
         self, batch: Tuple[torch.Tensor, torch.Tensor, torch.Tensor], *args
     ) -> torch.Tensor:
-        """
-        A single test step.
-        """
-        pred, truth = self._forward_step(*batch)
-        test_loss = self.test_loss(pred, truth.flatten())
-        pred_tokens_modified, truth = self._post_process_predictions(
-            batch, pred, truth
-        )
+        spectra, precursors, truth = batch
+        pred = self.inference_step(spectra, precursors)
+        pred, truth = self._post_process_inference_predictions(pred, truth)
 
-        self._log_test_metrics(pred_tokens_modified, truth)
+        # TODO, remove this in the future and calculate the loss from the logits.
+        # ! This is not an accurate loss calculation atm!
+        pred_one_hot = F.one_hot(
+            pred, num_classes=self.alphabet.vocab_size
+        ).float()
+        # ! This is not an accurate loss calculation atm!
+        loss = self.test_loss(
+            einops.rearrange(pred_one_hot, "b s v -> (b s) v"),
+            einops.rearrange(truth, "b s -> (b s)"),
+        )
         self.log(
             "test_loss",
-            test_loss.detach(),
+            loss.detach(),
             on_step=True,
             on_epoch=True,
             sync_dist=True,
-            prog_bar=True,
         )
-        return test_loss
+        self._log_test_metrics(pred, truth)
+        return loss
 
     def on_test_epoch_end(self) -> None:
         """

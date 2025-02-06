@@ -7,6 +7,10 @@ defaults:
 model:
   reverse: false
   activation: gelu
+  dim_feedforward: 3072
+  dim_model: 768
+  n_head: 12
+  n_layers: 12
 
 training:
   learning_rate: 3e-4 # from LLaMA 3 8B model

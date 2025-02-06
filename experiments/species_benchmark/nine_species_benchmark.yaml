@@ -3,21 +3,11 @@
 model:
   reverse: false
 
-model_checkpoint_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/alphapeptseq/casanovo-arch/reverse_false/model-epoch=00-valid_loss=0.4644.ckpt
-species_data_root: /fs/pool/pool-mann-borgwardt/alphapeptseq/massive/filtered_validation/
+species_data_root: /fs/pool/pool-mann-borgwardt/alphapeptseq/massive/preprocessed_filtered_validation/
 output_dir: /fs/pool/pool-mann-borgwardt/alphapeptseq/alphapeptseq/casanovo-arch/ninespecies_results/
 filename: species_benchmark_results_casanovo_alphapeptseq_pipeline.csv
 
 species:
-  Vigna_mungo:
-    raw_files: 19
-    total_spectra: 735_618
-    psms_1pct_fdr: 37_775
-    error_tolerance:
-      precursor_mass_ppm: 20
-      fragment_ion_da: 0.05
-    accession: PXD005025
-
   Mus_musculus:
     raw_files: 9
     total_spectra: 276_648
@@ -26,6 +16,15 @@ species:
       precursor_mass_ppm: 10
       fragment_ion_da: 0.05
     accession: PXD004948
+
+  Vigna_mungo:
+    raw_files: 19
+    total_spectra: 735_618
+    psms_1pct_fdr: 37_775
+    error_tolerance:
+      precursor_mass_ppm: 20
+      fragment_ion_da: 0.05
+    accession: PXD005025
 
   Methanosarcina_mazei:
     raw_files: 16

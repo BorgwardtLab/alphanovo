@@ -31,6 +31,7 @@ debug:
   enable: true
   limit_train_batches: 4
   limit_val_batches: 4
+  limit_test_batches: 4
 
 val_check_interval: 0.5
 
