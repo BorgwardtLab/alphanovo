@@ -683,6 +683,9 @@ class Casanovo(pl.LightningModule):
 
         for k, m in self.val_metrics.items():
             m = m.to(device)
+            # # fmt: off
+            # from IPython import embed; embed(); exit()
+            # # fmt: on
             m.update(peptides_pred.cpu(), peptide_truth.cpu())
             step_value = m.compute()
             self.log(
@@ -770,9 +773,6 @@ class Casanovo(pl.LightningModule):
         """
         # TODO: move this to a separate method
         batch_size = truth.shape[0]
-        # # fmt: off
-        # from IPython import embed; embed(); exit()
-        # # fmt: on
         pred_tokens = torch.argmax(
             pred.reshape(batch_size, -1, self.alphabet.vocab_size), dim=-1
         )
@@ -976,17 +976,15 @@ class Casanovo(pl.LightningModule):
         spectra, precursors, truth = batch
         pred = self.inference_step(spectra, precursors, return_logits=True)
 
-        pred, truth = self._post_process_training_predictions(pred, truth)
+        # pred, truth = self._post_process_training_predictions(pred, truth)
 
         # ! This is not an accurate loss calculation atm!
-        pred_one_hot = F.one_hot(
-            pred, num_classes=self.alphabet.vocab_size
-        ).float()
+        pred = [p[6] for p in pred]
 
-        self._log_valid_metrics(pred_one_hot, truth)
+        self._log_valid_metrics(pred, truth)
         # ! This is not an accurate loss calculation atm!
         valid_loss = self.valid_loss(
-            einops.rearrange(pred_one_hot, "b s v -> (b s) v"),
+            einops.rearrange(pred, "b s v -> (b s) v"),
             einops.rearrange(truth, "b s -> (b s)"),
         )
         self.log(
