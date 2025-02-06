@@ -126,58 +126,58 @@ def completely_different_peptides():
 def corrupted_predicted_peptides(alphabet):
     """Peptide pairs that are completely different"""
     return [
-        # (
-        #     torch.tensor(
-        #         [
-        #             alphabet.cls_idx,
-        #             10,
-        #             10,
-        #             11,
-        #             11,
-        #             11,
-        #             11,
-        #             alphabet.eos_idx,
-        #         ]
-        #     ),
-        #     torch.tensor(
-        #         [
-        #             alphabet.cls_idx,
-        #             10,
-        #             10,
-        #             11,
-        #             11,
-        #             11,
-        #             11,
-        #             alphabet.eos_idx,
-        #         ]
-        #     ),
-        # ),
-        # (
-        #     torch.tensor(
-        #         [
-        #             alphabet.cls_idx,
-        #             10,
-        #             10,
-        #             11,
-        #             11,
-        #             alphabet.eos_idx,
-        #             alphabet.padding_idx,
-        #             alphabet.padding_idx,
-        #         ]
-        #     ),
-        #     torch.tensor(
-        #         [
-        #             alphabet.cls_idx,
-        #             10,
-        #             10,
-        #             11,
-        #             11,
-        #             alphabet.eos_idx,
-        #             11,  # Suppose there is an EOS happening here
-        #             alphabet.padding_idx,
-        #         ]
-        #     ),
-        # ),
+        (
+            torch.tensor(
+                [
+                    alphabet.cls_idx,
+                    10,
+                    10,
+                    11,
+                    11,
+                    11,
+                    11,
+                    alphabet.eos_idx,
+                ]
+            ),
+            torch.tensor(
+                [
+                    alphabet.cls_idx,
+                    10,
+                    10,
+                    11,
+                    11,
+                    11,
+                    11,
+                    alphabet.eos_idx,
+                ]
+            ),
+        ),
+        (
+            torch.tensor(
+                [
+                    alphabet.cls_idx,
+                    10,
+                    10,
+                    11,
+                    11,
+                    alphabet.eos_idx,
+                    alphabet.padding_idx,
+                    alphabet.padding_idx,
+                ]
+            ),
+            torch.tensor(
+                [
+                    alphabet.cls_idx,
+                    10,
+                    10,
+                    11,
+                    11,
+                    alphabet.eos_idx,
+                    11,  # Suppose there is an EOS happening here
+                    alphabet.padding_idx,
+                ]
+            ),
+        ),
         (
             torch.tensor(
                 [
