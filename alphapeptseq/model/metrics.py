@@ -323,13 +323,11 @@ class AminoAcidMetric(torchmetrics.Metric):
             seq_tokens = []
             skip_cls = True
             for token in row:
-                # Skip CLS if it's the very first token
                 if skip_cls and token == self.alphabet.cls_idx:
                     skip_cls = False
                     continue
                 skip_cls = False
 
-                # Stop at the first occurrence of EOS or PAD
                 if (
                     token == self.alphabet.eos_idx
                     or token == self.alphabet.padding_idx
