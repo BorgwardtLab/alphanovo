@@ -175,6 +175,7 @@ class Casanovo(pl.LightningModule):
         spectra: torch.Tensor,
         precursors: torch.Tensor,
         as_tokens: bool = False,
+        return_logits: bool = False,
     ) -> List[List[Tuple[float, np.ndarray, str]]]:
         """
         Predict peptide sequences for a batch of MS/MS spectra.
@@ -191,6 +192,13 @@ class Casanovo(pl.LightningModule):
             The measured precursor mass (axis 0), precursor charge (axis 1), and
             precursor m/z (axis 2) of each MS/MS spectrum.
 
+        as_tokens : bool
+            If True, return the predicted peptide as tokens. Otherwise,
+            return the predicted peptide as a string.
+
+        return_logits : bool
+            If True, return the logits for each position in the peptide sequence.
+
         Returns
         -------
         pred_peptides : List[List[Tuple[float, np.ndarray, str]]]
@@ -202,6 +210,7 @@ class Casanovo(pl.LightningModule):
             spectra.to(self.encoder.device),
             precursors.to(self.decoder.device),
             as_tokens=as_tokens,
+            return_logits=return_logits,
         )
 
     def beam_search_decode(
@@ -209,6 +218,7 @@ class Casanovo(pl.LightningModule):
         spectra: torch.Tensor,
         precursors: torch.Tensor,
         as_tokens: bool = False,
+        return_logits: bool = False,
     ) -> List[List[Tuple[float, np.ndarray, str]]]:
         """
         Beam search decoding of the spectrum predictions.
@@ -281,6 +291,7 @@ class Casanovo(pl.LightningModule):
                 finished_beams & ~discarded_beams,
                 beam_fits_precursor,
                 pred_cache,
+                cache_logits=return_logits,
             )
 
             # Stop decoding when all current beams have been finished.
@@ -429,6 +440,7 @@ class Casanovo(pl.LightningModule):
         pred_cache: Dict[
             int, List[Tuple[float, float, np.ndarray, torch.Tensor]]
         ],
+        cache_logits: bool = False,
     ):
         """
         Cache terminated beams.
@@ -456,6 +468,8 @@ class Casanovo(pl.LightningModule):
             peptide score. For each finished beam, a tuple with the (negated)
             peptide score, a random tie-breaking float, the amino acid-level
             scores, and the predicted tokens is stored.
+        cache_logits : bool
+            If True, cache the logits for each position in the peptide sequence.
         """
         for i in range(len(beams_to_cache)):
             if not beams_to_cache[i]:
@@ -490,6 +504,12 @@ class Casanovo(pl.LightningModule):
             )
             # Omit the stop token from the amino acid-level scores.
             aa_scores = aa_scores[:-1]
+            if cache_logits:
+                raw_logits = scores[i, : step + 1, :].clone()
+                print("Caching logits for beam i:", i, "with shape:", raw_logits.shape)
+            else:
+                print("Not caching logits for beam i:", i)
+                raw_logits = torch.Tensor()
             # Add the prediction to the cache (minimum priority queue, maximum
             # the number of beams elements).
             if len(pred_cache[spec_idx]) < self.n_beams:
@@ -503,6 +523,7 @@ class Casanovo(pl.LightningModule):
                     np.random.random_sample(),
                     aa_scores,
                     torch.clone(pred_peptide),
+                    raw_logits,
                 ),
             )
 
@@ -606,7 +627,7 @@ class Casanovo(pl.LightningModule):
         for peptides in pred_cache.values():
             if not peptides:
                 yield [
-                    (0.0, np.zeros(self.alphabet.vocab_size), torch.tensor([0]))
+                    (0.0, np.zeros(self.alphabet.vocab_size), torch.tensor([0]), torch.Tensor())
                 ]
                 continue
 
@@ -618,8 +639,9 @@ class Casanovo(pl.LightningModule):
                     pred_tokens
                     if as_tokens
                     else "".join(self.decoder.detokenize(pred_tokens)),
+                    raw_logits
                 )
-                for pep_score, _, aa_scores, pred_tokens in top_peptides
+                for pep_score, _, aa_scores, pred_tokens, raw_logits in top_peptides
             ]
 
     def _log_valid_metrics(self, peptides_pred, peptide_truth):
@@ -721,7 +743,7 @@ class Casanovo(pl.LightningModule):
                 prog_bar=False,
             )
 
-    def _post_process_training_predictions(self, batch, pred, truth):
+    def _post_process_training_predictions(self, pred, truth):
         """Convert raw model predictions to token indices and handle
         end-of-sequence padding.
 
@@ -747,7 +769,10 @@ class Casanovo(pl.LightningModule):
             Ground truth tensor, reversed if decoder is in reverse mode.
         """
         # TODO: move this to a separate method
-        batch_size = batch[0].shape[0]
+        batch_size = truth.shape[0]
+        # # fmt: off
+        # from IPython import embed; embed(); exit()
+        # # fmt: on
         pred_tokens = torch.argmax(
             pred.reshape(batch_size, -1, self.alphabet.vocab_size), dim=-1
         )
@@ -824,6 +849,7 @@ class Casanovo(pl.LightningModule):
         self,
         spectra: torch.Tensor,
         precursors: torch.Tensor,
+        return_logits: bool = False,
         *args,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """Common inference step."""
@@ -839,9 +865,10 @@ class Casanovo(pl.LightningModule):
             precursors[:, 2].cpu().detach().numpy(),
             spectra,
             # TODO: handle as_tokens=False to get logits and calculate loss accurately.
-            self.forward(spectra, precursors, as_tokens=True),
+            self.forward(spectra, precursors, as_tokens=True, return_logits=return_logits),
         ):
-            for peptide_score, aa_scores, peptide in spectrum_preds:
+            for peptide_score, aa_scores, peptide, raw_logits in spectrum_preds:
+                print(raw_logits.shape)
                 predictions.append(
                     (
                         spectrum_i,
@@ -850,6 +877,7 @@ class Casanovo(pl.LightningModule):
                         peptide,
                         peptide_score,
                         aa_scores,
+                        raw_logits
                     )
                 )
         return predictions
@@ -946,7 +974,7 @@ class Casanovo(pl.LightningModule):
             The loss of the validation step.
         """
         spectra, precursors, truth = batch
-        pred = self.inference_step(spectra, precursors)
+        pred = self.inference_step(spectra, precursors, return_logits=True)
 
         pred, truth = self._post_process_training_predictions(pred, truth)
 
