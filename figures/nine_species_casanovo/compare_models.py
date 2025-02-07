@@ -1,30 +1,43 @@
-import pandas as pd
-import matplotlib.pyplot as plt
-import seaborn as sns
 from pathlib import Path
 
+import matplotlib.pyplot as plt
+import pandas as pd
+import seaborn as sns
+
 # Read the CSV files
-df_massive = pd.read_csv('/fs/pool/pool-mann-borgwardt/alphapeptseq/alphapeptseq/casanovo-arch/ninespecies_results/species_benchmark_results_casanovo_alphapeptseq_pipeline_12_layers.csv')
-df_metaptcm = pd.read_csv('/fs/pool/pool-mann-borgwardt/alphapeptseq/alphapeptseq/casanovo-arch/ninespecies_results/species_benchmark_results_casanovo_alphapeptseq_pipeline_6_layers.csv')
+# df_massive = pd.read_csv('/fs/pool/pool-mann-borgwardt/alphapeptseq/alphapeptseq/casanovo-arch/ninespecies_results/species_benchmark_results_casanovo_alphapeptseq_pipeline_12_layers.csv')
+# df_metaptcm = pd.read_csv('/fs/pool/pool-mann-borgwardt/alphapeptseq/alphapeptseq/casanovo-arch/ninespecies_results/species_benchmark_results_casanovo_alphapeptseq_pipeline_6_layers.csv')
+df_6_layer = pd.read_csv(
+    "/fs/pool/pool-mann-borgwardt/alphapeptseq/alphapeptseq/casanovo-arch/ninespecies_results/scaling_n_layers_6_inference_metrics.csv",
+    index_col=0,
+)
+df_12_layer = pd.read_csv(
+    "/fs/pool/pool-mann-borgwardt/alphapeptseq/alphapeptseq/casanovo-arch/ninespecies_results/scaling_n_layers_12_inference_metrics.csv",
+    index_col=0,
+)
+
 
 # Prepare the data
-df_massive_prep = df_massive[['species', 'test_pep_acc_epoch']].copy()
-df_massive_prep['params'] = '198M'
-df_metaptcm_prep = df_metaptcm[['species', 'test_pep_acc_epoch']].copy()
-df_metaptcm_prep['params'] = '25M'
+df_massive_prep = df_6_layer[["species", "test_pep_acc_epoch"]].copy()
+df_massive_prep["params"] = "198M"
+df_metaptcm_prep = df_12_layer[["species", "test_pep_acc_epoch"]].copy()
+df_metaptcm_prep["params"] = "25M"
 
 # Combine the dataframes
 combined_df = pd.concat([df_massive_prep, df_metaptcm_prep])
 
 # Create output directory if it doesn't exist
-output_dir = Path('figures/nine_species_casanovo')
+output_dir = Path("figures/nine_species_casanovo")
 output_dir.mkdir(exist_ok=True)
 
 # Set up the plot
 plt.figure(figsize=(15, 8))
 sns.set_style("whitegrid")
 # Replace the set_palette line with custom color mapping
-custom_palette = {"25M": "#94a3c3", "198M": "#e78ac3"}  # Blue for MASSIVE, orange for MetaPTCM
+custom_palette = {
+    "25M": "#94a3c3",
+    "198M": "#e78ac3",
+}  # Blue for MASSIVE, orange for MetaPTCM
 
 # Create the barplot
 sns.barplot(
@@ -32,7 +45,7 @@ sns.barplot(
     x="species",
     y="test_pep_acc_epoch",
     hue="params",
-    palette=custom_palette
+    palette=custom_palette,
 )
 
 # Customize the plot
@@ -46,7 +59,7 @@ plt.legend(
     title="Training params",
     bbox_to_anchor=(1.1, 0.5),
     fontsize=24,
-    title_fontsize=24
+    title_fontsize=24,
 )
 
 # Adjust layout to prevent label cutoff
