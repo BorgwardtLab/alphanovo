@@ -9,7 +9,6 @@ import lightning.pytorch as pl
 import numpy as np
 import torch
 import torch.nn.functional as F
-from torch.nn.utils.rnn import pad_sequence
 
 from alphapeptseq.model.evaluate import get_metrics
 from alphapeptseq.model.schedulers import CosineWarmupScheduler
@@ -504,12 +503,11 @@ class Casanovo(pl.LightningModule):
             )
             # Omit the stop token from the amino acid-level scores.
             aa_scores = aa_scores[:-1]
+
+            raw_logits = torch.Tensor()
             if cache_logits:
                 raw_logits = scores[i, : step + 1, :].clone()
-                print("Caching logits for beam i:", i, "with shape:", raw_logits.shape)
-            else:
-                print("Not caching logits for beam i:", i)
-                raw_logits = torch.Tensor()
+
             # Add the prediction to the cache (minimum priority queue, maximum
             # the number of beams elements).
             if len(pred_cache[spec_idx]) < self.n_beams:
@@ -627,7 +625,12 @@ class Casanovo(pl.LightningModule):
         for peptides in pred_cache.values():
             if not peptides:
                 yield [
-                    (0.0, np.zeros(self.alphabet.vocab_size), torch.tensor([0]), torch.Tensor())
+                    (
+                        0.0,
+                        np.zeros(self.alphabet.vocab_size),
+                        torch.tensor([0]),
+                        torch.Tensor(),
+                    )
                 ]
                 continue
 
@@ -639,102 +642,36 @@ class Casanovo(pl.LightningModule):
                     pred_tokens
                     if as_tokens
                     else "".join(self.decoder.detokenize(pred_tokens)),
-                    raw_logits
+                    raw_logits,
                 )
                 for pep_score, _, aa_scores, pred_tokens, raw_logits in top_peptides
             ]
 
-    def _log_valid_metrics(self, peptides_pred, peptide_truth):
+    def _log_inference_metrics(
+        self,
+        metric_dict: Dict[str, Any],
+        peptides_pred: torch.Tensor,
+        peptide_truth: torch.Tensor,
+    ) -> None:
         """
-        TODO: move to model.py
+        Log metrics by updating each metric in metric_dict with the predicted peptides and ground truth.
+
+        Parameters
+        ----------
+        metric_dict : Dict[str, Any]
+            Dictionary of metrics to update (e.g. self.val_metrics or self.test_metrics).
+        peptides_pred : torch.Tensor
+            Predicted peptides tensor of shape (batch, sequence_length).
+        peptide_truth : torch.Tensor
+            Ground truth peptides tensor of shape (batch, sequence_length).
         """
         device = self.decoder.device
-
-        if peptide_truth.shape[0] != len(peptides_pred):
+        if peptide_truth.shape[0] != peptides_pred.shape[0]:
             raise ValueError(
-                f"Mismatch between true ({peptide_truth.shape[0]}) and "
-                f"predicted ({len(peptides_pred)}) peptide counts"
+                f"Mismatch between true ({peptide_truth.shape[0]}) and predicted ({peptides_pred.shape[0]}) peptide counts"
             )
-
-        peptide_truth_list = [seq for seq in peptide_truth]
-
-        peptide_truth = pad_sequence(
-            peptide_truth_list, batch_first=True, padding_value=self.padding_idx
-        ).to(device)
-
-        peptides_pred = pad_sequence(
-            peptides_pred, batch_first=True, padding_value=self.padding_idx
-        ).to(device)
-
-        max_len = max(peptide_truth.shape[1], peptides_pred.shape[1])
-        if peptide_truth.shape[1] < max_len:
-            peptide_truth = F.pad(
-                peptide_truth,
-                (0, max_len - peptide_truth.shape[1]),
-                value=self.padding_idx,
-            )
-
-        if peptides_pred.shape[1] < max_len:
-            peptides_pred = F.pad(
-                peptides_pred,
-                (0, max_len - peptides_pred.shape[1]),
-                value=self.padding_idx,
-            )
-
-        for k, m in self.val_metrics.items():
+        for k, m in metric_dict.items():
             m = m.to(device)
-            # # fmt: off
-            # from IPython import embed; embed(); exit()
-            # # fmt: on
-            m.update(peptides_pred.cpu(), peptide_truth.cpu())
-            step_value = m.compute()
-            self.log(
-                k,
-                step_value,
-                on_step=True,
-                on_epoch=True,
-                sync_dist=True,
-                prog_bar=False,
-            )
-
-    def _log_test_metrics(self, peptides_pred, peptide_truth):
-        """
-        TODO: move to model.py
-        """
-        device = self.decoder.device
-
-        if peptide_truth.shape[0] != len(peptides_pred):
-            raise ValueError(
-                f"Mismatch between true ({peptide_truth.shape[0]}) and "
-                f"predicted ({len(peptides_pred)}) peptide counts"
-            )
-
-        peptide_truth_list = [seq for seq in peptide_truth]
-
-        peptide_truth = pad_sequence(
-            peptide_truth_list, batch_first=True, padding_value=self.padding_idx
-        ).to(device)
-
-        peptides_pred = pad_sequence(
-            peptides_pred, batch_first=True, padding_value=self.padding_idx
-        ).to(device)
-
-        max_len = max(peptide_truth.shape[1], peptides_pred.shape[1])
-        if peptide_truth.shape[1] < max_len:
-            peptide_truth = F.pad(
-                peptide_truth,
-                (0, max_len - peptide_truth.shape[1]),
-                value=self.padding_idx,
-            )
-
-        if peptides_pred.shape[1] < max_len:
-            peptides_pred = F.pad(
-                peptides_pred,
-                (0, max_len - peptides_pred.shape[1]),
-                value=self.padding_idx,
-            )
-
-        for k, m in self.test_metrics.items():
             m.update(peptides_pred.cpu(), peptide_truth.cpu())
             step_value = m.compute()
             self.log(
@@ -865,10 +802,11 @@ class Casanovo(pl.LightningModule):
             precursors[:, 2].cpu().detach().numpy(),
             spectra,
             # TODO: handle as_tokens=False to get logits and calculate loss accurately.
-            self.forward(spectra, precursors, as_tokens=True, return_logits=return_logits),
+            self.forward(
+                spectra, precursors, as_tokens=True, return_logits=return_logits
+            ),
         ):
             for peptide_score, aa_scores, peptide, raw_logits in spectrum_preds:
-                print(raw_logits.shape)
                 predictions.append(
                     (
                         spectrum_i,
@@ -877,42 +815,55 @@ class Casanovo(pl.LightningModule):
                         peptide,
                         peptide_score,
                         aa_scores,
-                        raw_logits
+                        raw_logits,
                     )
                 )
         return predictions
 
     def _post_process_inference_predictions(self, predictions, truth):
-        pred = [p[3] for p in predictions]
-        # Pad predictions to longest sequence
-        max_len = max(len(p) for p in pred)
-        pred = [
-            torch.nn.functional.pad(
-                p, (0, max_len - len(p)), value=self.padding_idx
+        """
+        Process logits for inference by padding them so that
+        they match the sequence length of the ground truth. Padding is applied along the
+        sequence dimension to the maximum sequence length among predictions and truth.
+
+        Parameters
+        ----------
+        predictions : list of tuples
+            Each tuple contains information about the prediction, and its 7th element
+            (index 6) contains the raw logits for that prediction with shape
+            (L, vocab_size), where L can differ per prediction.
+        truth : torch.Tensor
+            Ground truth tensor of shape (batch, true_sequence_length) containing token indices.
+
+        Returns
+        -------
+        logits : torch.Tensor
+            A padded logits tensor of shape (batch, max_sequence_length, vocab_size).
+        truth : torch.Tensor
+            The ground truth tensor padded to the same sequence length as logits.
+        """
+        logits_list = [p[6] for p in predictions]
+        max_logit_length = max(logit.shape[0] for logit in logits_list)
+        padded_logits_list = [
+            F.pad(
+                logit, pad=(0, 0, 0, max_logit_length - logit.shape[0]), value=0
             )
-            if isinstance(p, torch.Tensor)
-            else torch.nn.functional.pad(
-                torch.tensor(p, device=self.device),
-                (0, max_len - len(p)),
+            for logit in logits_list
+        ]
+        logits = torch.stack(padded_logits_list)
+        truth = truth.cpu()
+        max_seq_len = max(logits.shape[1], truth.shape[1])
+        if logits.shape[1] < max_seq_len:
+            logits = F.pad(
+                logits, pad=(0, 0, 0, max_seq_len - logits.shape[1]), value=0
+            )
+        if truth.shape[1] < max_seq_len:
+            truth = F.pad(
+                truth,
+                pad=(0, max_seq_len - truth.shape[1]),
                 value=self.padding_idx,
             )
-            for p in pred
-        ]
-
-        truth = truth.cpu()
-        pred = [p.cpu() for p in pred]
-        pred = torch.stack(pred)
-
-        max_len = max(pred.shape[-1], truth.shape[-1])
-
-        pred = F.pad(
-            pred, (0, max_len - pred.shape[-1]), value=self.padding_idx
-        )
-        truth = F.pad(
-            truth, (0, max_len - truth.shape[-1]), value=self.padding_idx
-        )
-
-        return pred, truth
+        return logits.cpu(), truth.cpu()
 
     def training_step(
         self,
@@ -975,16 +926,14 @@ class Casanovo(pl.LightningModule):
         """
         spectra, precursors, truth = batch
         pred = self.inference_step(spectra, precursors, return_logits=True)
-
-        # pred, truth = self._post_process_training_predictions(pred, truth)
-
-        # ! This is not an accurate loss calculation atm!
-        pred = [p[6] for p in pred]
-
-        self._log_valid_metrics(pred, truth)
-        # ! This is not an accurate loss calculation atm!
+        pred_logits, truth = self._post_process_inference_predictions(
+            pred, truth
+        )
+        peptides_probs = self.softmax(pred_logits)
+        peptides_pred = torch.argmax(peptides_probs, dim=-1)
+        self._log_inference_metrics(self.val_metrics, peptides_pred, truth)
         valid_loss = self.valid_loss(
-            einops.rearrange(pred, "b s v -> (b s) v"),
+            einops.rearrange(pred_logits, "b s v -> (b s) v"),
             einops.rearrange(truth, "b s -> (b s)"),
         )
         self.log(
@@ -995,24 +944,21 @@ class Casanovo(pl.LightningModule):
             sync_dist=True,
             prog_bar=True,
         )
-
-        return valid_loss
+        return {"loss": valid_loss, "pred": peptides_pred}
 
     def test_step(
         self, batch: Tuple[torch.Tensor, torch.Tensor, torch.Tensor], *args
     ) -> torch.Tensor:
         spectra, precursors, truth = batch
-        pred = self.inference_step(spectra, precursors)
-        pred, truth = self._post_process_inference_predictions(pred, truth)
-
-        # TODO, remove this in the future and calculate the loss from the logits.
-        # ! This is not an accurate loss calculation atm!
-        pred_one_hot = F.one_hot(
-            pred, num_classes=self.alphabet.vocab_size
-        ).float()
-        # ! This is not an accurate loss calculation atm!
+        pred = self.inference_step(spectra, precursors, return_logits=True)
+        pred_logits, truth = self._post_process_inference_predictions(
+            pred, truth
+        )
+        peptides_probs = self.softmax(pred_logits)
+        peptides_pred = torch.argmax(peptides_probs, dim=-1)
+        self._log_inference_metrics(self.test_metrics, peptides_pred, truth)
         loss = self.test_loss(
-            einops.rearrange(pred_one_hot, "b s v -> (b s) v"),
+            einops.rearrange(pred_logits, "b s v -> (b s) v"),
             einops.rearrange(truth, "b s -> (b s)"),
         )
         self.log(
@@ -1022,7 +968,6 @@ class Casanovo(pl.LightningModule):
             on_epoch=True,
             sync_dist=True,
         )
-        self._log_test_metrics(pred, truth)
         return loss
 
     def on_test_epoch_end(self) -> None:

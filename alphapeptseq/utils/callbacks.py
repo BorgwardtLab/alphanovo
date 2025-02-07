@@ -297,7 +297,7 @@ class LogDecodedPeptides(pl.Callback):
         self.limit_rows = limit_rows
 
     def on_validation_batch_end(
-        self, trainer, pl_module, tokenized_pred, batch, batch_idx
+        self, trainer, pl_module, outputs, batch, batch_idx
     ):
         """Log the decoded peptides for debugging."""
         if trainer.log_every_n_steps is not None:
@@ -305,7 +305,7 @@ class LogDecodedPeptides(pl.Callback):
             spectra, precursor, truth = batch
             batch_size = spectra.shape[0]
             seq_len = truth.shape[1]
-            pred = tokenized_pred
+            pred = outputs["pred"]
 
             eos_idx = pl_module.alphabet.eos_idx
             seq_len = pred.shape[1]
