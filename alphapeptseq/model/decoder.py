@@ -2,6 +2,7 @@
 
 from typing import Any, Dict, List, Optional, Tuple
 
+import einops
 import lightning.pytorch as pl
 import numpy as np
 import torch
@@ -76,9 +77,8 @@ class SpectrumDecoder(pl.LightningModule):
         super().__init__()
         self.save_hyperparameters()
 
-        self.train_loss = torch.nn.CrossEntropyLoss(ignore_index=0)
-        self.valid_loss = torch.nn.CrossEntropyLoss(ignore_index=0)
-        self.test_loss = torch.nn.CrossEntropyLoss(ignore_index=0)
+        self.valid_loss = torch.nn.CrossEntropyLoss(ignore_index=-100)
+        self.test_loss = torch.nn.CrossEntropyLoss(ignore_index=-100)
 
         # Data properties.
         self.max_length = max_length
@@ -255,11 +255,27 @@ class SpectrumDecoder(pl.LightningModule):
         self, batch: Tuple[torch.Tensor, torch.Tensor, List[str]], *args
     ) -> torch.Tensor:
         outputs, spectra_embeds_mask = self(batch, train=False)
-        pred, truth = self._post_process_predictions(
+        pred, truth, logits = self._post_process_predictions(
             batch, outputs, spectra_embeds_mask
         )
-        self._log_valid_metrics(pred, truth)
-        return outputs.logits.argmax(dim=-1)
+        truth = torch.where(
+            truth == self.alphabet.padding_idx,
+            -100,
+            truth,
+        )
+        valid_loss = self.valid_loss(
+            einops.rearrange(logits, "b s v -> (b s) v"),
+            einops.rearrange(truth, "b s -> (b s)"),
+        )
+        self.log(
+            "valid_loss",
+            valid_loss.detach(),
+            on_step=True,
+            on_epoch=True,
+            sync_dist=True,
+            prog_bar=True,
+        )
+        return {"loss": valid_loss, "pred": pred}
 
     def test_step(
         self, batch: Tuple[torch.Tensor, torch.Tensor, torch.Tensor], *args
@@ -397,7 +413,12 @@ class SpectrumDecoder(pl.LightningModule):
 
     def _post_process_predictions(self, batch, outputs, spectra_embeds_mask):
         spectra, precursors, peptides = batch
-        logits = outputs.logits[:, spectra_embeds_mask.shape[1] :, :].argmax(
+        tokens = outputs.logits[:, spectra_embeds_mask.shape[1] :, :].argmax(
             dim=-1
         )
-        return logits, peptides
+        # Create logits and set all spectral logits to -100
+        logits = torch.full_like(
+            outputs.logits[:, spectra_embeds_mask.shape[1] :, :], -100
+        )
+        logits = outputs.logits[:, spectra_embeds_mask.shape[1] :, :]
+        return tokens, peptides, logits
