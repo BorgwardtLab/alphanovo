@@ -1,5 +1,6 @@
 import numpy as np
 import torch
+from alphabase.constants.atom import MASS_PROTON
 from torch.nn.utils.rnn import pad_sequence
 
 from alphapeptseq.tokenization.sequence_tokeniser import (
@@ -7,10 +8,11 @@ from alphapeptseq.tokenization.sequence_tokeniser import (
     BatchConverter,
     tokens,
 )
-from alphabase.constants.atom import MASS_PROTON
 
 
-def custom_collate(batch: list[dict], reverse: bool = False) -> tuple[torch.Tensor, torch.Tensor, np.ndarray]:
+def custom_collate(
+    batch: list[dict], reverse: bool = False
+) -> tuple[torch.Tensor, torch.Tensor, np.ndarray]:
     """
     Custom collate function for batching data in a PyTorch DataLoader.
 
@@ -45,7 +47,9 @@ def custom_collate(batch: list[dict], reverse: bool = False) -> tuple[torch.Tens
                         precursor neutral mass, charge and m/z.
         - 'tokenized_sequence': Processed and tokenized peptide sequences of shape (batch_size, max_length_in_batch)
     """
-    fixed_data = {k: [] for k in batch[0].keys() if k not in ["mzs", "intensities"]}
+    fixed_data = {
+        k: [] for k in batch[0].keys() if k not in ["mzs", "intensities"]
+    }
     mzs = []
     intensities = []
 
@@ -53,7 +57,9 @@ def custom_collate(batch: list[dict], reverse: bool = False) -> tuple[torch.Tens
         for k in fixed_data.keys():
             fixed_data[k].append(item[k])
         mzs.append(torch.tensor(item["mzs"], dtype=torch.float32))
-        intensities.append(torch.tensor(item["intensities"], dtype=torch.float32))
+        intensities.append(
+            torch.tensor(item["intensities"], dtype=torch.float32)
+        )
 
     for k in fixed_data.keys():
         if isinstance(fixed_data[k][0], (int, float)):
@@ -73,7 +79,8 @@ def custom_collate(batch: list[dict], reverse: bool = False) -> tuple[torch.Tens
     precursors = torch.stack(
         [
             torch.tensor(
-                (fixed_data["precursor_mz"] - MASS_PROTON) * fixed_data["charge"],
+                (fixed_data["precursor_mz"] - MASS_PROTON)
+                * fixed_data["charge"],
                 dtype=torch.float32,
             ),
             torch.tensor(fixed_data["charge"], dtype=torch.float32),

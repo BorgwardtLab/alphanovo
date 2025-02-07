@@ -1,6 +1,6 @@
 defaults:
   - data: mpib_metaptcm_v07
-  - model: gpt2
+  - model: casanovo
 
 # Max absolute difference allowed with respect to observed precursor m/z.
 # Predictions outside the tolerance range are assigned a negative peptide score.
@@ -91,12 +91,20 @@ debug:
   enable: false
   limit_train_batches: 10
   limit_val_batches: 5
+  limit_test_batches: 5
 
 # Save the top k model checkpoints during training. -1 saves all, and leaving
 # this field empty saves none.
 save_top_k: 5
 # Path to saved checkpoints.
 model_save_folder_path: ${logs.path}/checkpoints/
+
+# Checkpoint path
+# model_checkpoint_path: /fs/pool/pool-hartout/Documents/Git/alphapeptseq/logs/scaling/n_layers_12/2025-01-24_17-24-50/checkpoints/model-epoch=02-val_acc=0.7072.ckpt
+# model_checkpoint_path: /fs/pool/pool-hartout/Documents/Git/alphapeptseq/logs/scaling/n_layers_6/2025-01-24_20-14-11/checkpoints/model-epoch=03-val_acc=0.7421.ckpt
+# model_checkpoint_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/retrained_casanovo_checkpoints/last.ckpt # casanovo retrained
+# model_checkpoint_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/downloaded_casanovo_checkpoints/casanovo_v4_2_0.ckpt # casanovo v4.2.0
+
 val_check_interval:  0.25
 check_val_every_n_epoch: 1
 

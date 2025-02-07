@@ -7,7 +7,6 @@ test
 cache
 multirun/
 .submitit/
-figures/
 casanovo/
 
 ### Hydra ###
@@ -421,3 +420,7 @@ pyrightconfig.json
 # Ignore all local history of files
 .history
 .ionide
+
+# Ignore only PDF and PNG files in the figures folder
+figures/*.pdf
+figures/*.png

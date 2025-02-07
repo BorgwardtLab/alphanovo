@@ -305,7 +305,7 @@ class LogDecodedPeptides(pl.Callback):
             spectra, precursor, truth = batch
             batch_size = spectra.shape[0]
             seq_len = truth.shape[1]
-            pred = outputs.logits[:, spectra.shape[1] :, :].argmax(dim=-1)
+            pred = outputs["pred"]
 
             eos_idx = pl_module.alphabet.eos_idx
             seq_len = pred.shape[1]
@@ -328,7 +328,6 @@ class LogDecodedPeptides(pl.Callback):
             eos_positions = torch.where(
                 eos_mask, positions, seq_len_tensor
             )  # [batch_size, seq_len]
-
             # Find the position of the first EOS token in each sequence
             first_eos_positions = eos_positions.min(dim=1)[0]  # [batch_size]
 

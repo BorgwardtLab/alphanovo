@@ -258,6 +258,9 @@ class ModelRunner:
             limit_val_batches=self.config.debug.limit_val_batches
             if self.config.debug.enable
             else None,
+            limit_test_batches=self.config.debug.limit_test_batches
+            if self.config.debug.enable
+            else None,
             enable_checkpointing=self.config.save_top_k is not None,
             max_epochs=self.config.training.max_epochs,
             num_sanity_val_steps=self.config.training.num_sanity_val_steps,
@@ -490,12 +493,12 @@ def _get_peak_filenames(
         The peak file names matching the path pattern.
     """
     found_files = set()
-    print("paths", paths, supported_ext)
+    logger.info("paths", paths, supported_ext)
     for path in paths:
         path = os.path.expanduser(path)
         path = os.path.expandvars(path)
         for fname in glob.glob(path, recursive=True):
             if Path(fname).suffix.lower() in supported_ext:
                 found_files.add(fname)
-    print("found_files", found_files)
+    logger.info("found_files", found_files)
     return sorted(list(found_files))

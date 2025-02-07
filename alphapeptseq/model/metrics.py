@@ -1,5 +1,12 @@
 # -*- coding: utf-8 -*-
-"""metrics.py: Metrics for evaluating peptide sequence predictions."""
+"""metrics.py: Metrics for evaluating peptide sequence predictions.
+
+TODO:
+- Make an ABC called AbstractMetric that formats the tensor and removes special
+tokens in the same way for all metrics. Should combine _remove_special_tokens
+and _mask_special_and_irrelevant_tokens
+
+"""
 
 import string
 from abc import ABC
@@ -58,21 +65,52 @@ class PeptideMetric(torchmetrics.Metric, ABC):
 
     def _convert_to_strings(self, preds: torch.Tensor, target: torch.Tensor):
         padding_idx = self.alphabet.padding_idx
+        cls_idx = self.alphabet.cls_idx
+        eos_idx = self.alphabet.eos_idx
         mapping = self.single_char_mapping
-        pred_strings = []
-        for pred in preds:
-            pred_string = "".join(
-                [mapping[idx.item()] for idx in pred if idx != padding_idx]
-            )
-            pred_strings.append(pred_string)
 
-        target_strings = []
-        for tgt in target:
-            tgt_string = "".join(
-                [mapping[idx.item()] for idx in tgt if idx != padding_idx]
+        pred_strings = [
+            self._convert_sequence_to_string(
+                pred, mapping, padding_idx, cls_idx, eos_idx
             )
-            target_strings.append(tgt_string)
+            for pred in preds
+        ]
+
+        target_strings = [
+            self._convert_sequence_to_string(
+                tgt, mapping, padding_idx, cls_idx, eos_idx
+            )
+            for tgt in target
+        ]
         return pred_strings, target_strings
+
+    @staticmethod
+    def _convert_sequence_to_string(
+        seq, mapping, padding_idx, cls_idx, eos_idx
+    ):
+        eos_pos = (seq == eos_idx).nonzero()
+        if len(eos_pos) > 0:
+            seq = seq[: eos_pos[0]]
+
+        return "".join(
+            [
+                mapping[idx.item()]
+                for idx in seq
+                if idx not in [padding_idx, cls_idx, eos_idx]
+            ]
+        )
+
+    def _mask_special_and_irrelevant_tokens(self, preds, target):
+        padding_mask_tgt = target == self.alphabet.padding_idx
+        eos_mask_tgt = target == self.alphabet.eos_idx
+
+        padding_mask_pred = preds == self.alphabet.padding_idx
+        eos_mask_pred = preds == self.alphabet.eos_idx
+        valid_mask_tgt = ~((padding_mask_tgt | eos_mask_tgt).cumsum(dim=1) > 0)
+        valid_mask_pred = ~(
+            (padding_mask_pred | eos_mask_pred).cumsum(dim=1) > 0
+        )
+        return valid_mask_tgt, valid_mask_pred
 
 
 class PeptideRecovery(PeptideMetric):
@@ -101,31 +139,27 @@ class PeptideRecovery(PeptideMetric):
         """
         preds = preds.cpu()
         target = target.cpu()
-        # Create mask for non-padding entries and entries before first EOS
-        padding_mask = (target != self.alphabet.padding_idx)
+        valid_mask_tgt, valid_mask_pred = (
+            self._mask_special_and_irrelevant_tokens(preds, target)
+        )
+        match = (preds == target) & valid_mask_tgt & valid_mask_pred
 
-        # Find first EOS token in predictions (if any)
-        eos_mask = (preds == self.alphabet.eos_idx)
-        # Cumsum does not work on CUDA with the deterministic flag, so we moved
-        # it to the CPU
-        first_eos = eos_mask.float().cumsum(dim=self.dim) <= 1
+        match_filled = torch.where(
+            valid_mask_tgt & valid_mask_pred,
+            match,
+            torch.tensor(True, dtype=torch.bool),
+        )
 
-        # Combine masks to only compare valid positions
-        valid_mask = padding_mask & first_eos
+        all_tokens_match = match_filled.all(dim=self.dim)
 
-        # Compare predictions and targets only for valid positions
-        match = (preds == target) & valid_mask
+        length_preds = valid_mask_pred.sum(dim=self.dim)
+        length_target = valid_mask_tgt.sum(dim=self.dim)
 
-        # For positions that are not valid, set match to True so they don't affect the 'all'
-        match_filled = torch.where(valid_mask, match, torch.tensor(True, dtype=torch.bool))
-
-        # Only count as match if all valid positions match in the sequence
-        sequence_match = match_filled.all(dim=self.dim)
+        length_match = length_preds == length_target
+        sequence_match = all_tokens_match & length_match
 
         self.matches += sequence_match.sum()
-
-        # Total is number of sequences with at least one valid position
-        self.total += valid_mask.any(dim=self.dim).sum()
+        self.total += target.shape[0]
 
     def compute(self):
         """
@@ -186,6 +220,13 @@ class PeptideLevenshtein(PeptideMetric, torchmetrics.text.EditDistance):
         -------
             None
         """
+        valid_mask_tgt, valid_mask_pred = (
+            self._mask_special_and_irrelevant_tokens(preds, target)
+        )
+
+        preds = torch.where(valid_mask_pred, preds, self.alphabet.padding_idx)
+        target = torch.where(valid_mask_tgt, target, self.alphabet.padding_idx)
+
         pred_strings, target_strings = self._convert_to_strings(preds, target)
 
         super().update(pred_strings, target_strings)
@@ -244,15 +285,12 @@ class PeptideJaccardCount(PeptideMetric):
             default=torch.tensor(0.0),
             dist_reduce_fx="sum",
         )
-        self.add_state(
-            "total", default=torch.tensor(0.0), dist_reduce_fx="sum"
-        )
+        self.add_state("total", default=torch.tensor(0.0), dist_reduce_fx="sum")
 
     def update(self, preds: torch.Tensor, target: torch.Tensor):
         """Update the state with the predicted and target sequences."""
         pred_strings, target_strings = self._convert_to_strings(preds, target)
         for pred_string, target_string in zip(pred_strings, target_strings):
-
             pred_counts = Counter(pred_string)
             target_counts = Counter(target_string)
 
@@ -268,3 +306,94 @@ class PeptideJaccardCount(PeptideMetric):
             if self.total > 0
             else torch.tensor(0.0)
         )
+
+
+class AminoAcidMetric(torchmetrics.Metric):
+    """Wrapper class for torchmetrics that removes special tokens before computing metrics."""
+
+    def __init__(self, metric_class, alphabet: Alphabet, **metric_kwargs):
+        """Initialize the wrapper metric.
+
+        Args:
+            metric_class: The torchmetrics class to wrap
+            alphabet: The peptide alphabet
+            **metric_kwargs: Additional arguments passed to the metric class
+        """
+        super().__init__()
+        self.alphabet = alphabet
+        self.metric = metric_class(**metric_kwargs)
+
+    def _remove_special_tokens(self, tensor):
+        """Remove CLS, EOS and padding tokens from tensor."""
+        cleaned_sequences = []
+        for row in tensor:
+            seq_tokens = []
+            skip_cls = True
+            for token in row:
+                if skip_cls and token == self.alphabet.cls_idx:
+                    skip_cls = False
+                    continue
+                skip_cls = False
+
+                if (
+                    token == self.alphabet.eos_idx
+                    or token == self.alphabet.padding_idx
+                ):
+                    break
+
+                seq_tokens.append(token)
+
+            cleaned_sequences.append(torch.tensor(seq_tokens, dtype=row.dtype))
+
+        if not cleaned_sequences:
+            return torch.empty((0, 0), dtype=tensor.dtype)
+
+        max_len = max(len(seq) for seq in cleaned_sequences)
+        padded = []
+        for seq in cleaned_sequences:
+            if len(seq) < max_len:
+                pad_size = max_len - len(seq)
+                seq = torch.cat(
+                    [
+                        seq,
+                        torch.full(
+                            (pad_size,),
+                            self.alphabet.padding_idx,
+                            dtype=seq.dtype,
+                        ),
+                    ]
+                )
+            padded.append(seq)
+
+        return torch.stack(padded)
+
+    def update(self, preds: torch.Tensor, target: torch.Tensor):
+        """Update state after removing special tokens."""
+        clean_preds = self._remove_special_tokens(preds)
+        clean_target = self._remove_special_tokens(target)
+
+        # Pad to max length between both tensors
+        max_len = max(clean_preds.size(1), clean_target.size(1))
+
+        if clean_preds.size(1) < max_len:
+            padding = torch.full(
+                (clean_preds.size(0), max_len - clean_preds.size(1)),
+                self.alphabet.padding_idx,
+                dtype=clean_preds.dtype,
+            )
+            clean_preds = torch.cat([clean_preds, padding], dim=1)
+
+        if clean_target.size(1) < max_len:
+            padding = torch.full(
+                (clean_target.size(0), max_len - clean_target.size(1)),
+                self.alphabet.padding_idx,
+                dtype=clean_target.dtype,
+            )
+            clean_target = torch.cat([clean_target, padding], dim=1)
+
+        self.metric = self.metric.cpu()
+        self.metric.update(clean_preds, clean_target)
+
+    def compute(self):
+        """Compute the wrapped metric."""
+        return self.metric.compute()
