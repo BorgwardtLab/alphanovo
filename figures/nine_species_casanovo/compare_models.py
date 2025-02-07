@@ -18,9 +18,9 @@ df_12_layer = pd.read_csv(
 
 
 # Prepare the data
-df_massive_prep = df_6_layer[["species", "test_pep_acc_epoch"]].copy()
+df_massive_prep = df_12_layer[["species", "test_pep_acc_epoch"]].copy()
 df_massive_prep["params"] = "198M"
-df_metaptcm_prep = df_12_layer[["species", "test_pep_acc_epoch"]].copy()
+df_metaptcm_prep = df_6_layer[["species", "test_pep_acc_epoch"]].copy()
 df_metaptcm_prep["params"] = "25M"
 
 # Combine the dataframes
