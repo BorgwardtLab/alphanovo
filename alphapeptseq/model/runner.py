@@ -268,17 +268,11 @@ class ModelRunner:
             val_check_interval=self.config.val_check_interval,
             check_val_every_n_epoch=self.config.check_val_every_n_epoch,
             deterministic=self.config.training.deterministic,
+            precision=self.config.training.precision,
+            gradient_clip_val=self.config.training.gradient_clip_val,
+            gradient_clip_algorithm=self.config.training.gradient_clip_algorithm,
+            accumulate_grad_batches=self.config.training.accumulate_grad_batches,
         )
-        if self.config.model.name not in ["llama", "gpt2"]:
-            additional_cfg["gradient_clip_val"] = (
-                self.config.training.gradient_clip_val
-            )
-            additional_cfg["gradient_clip_algorithm"] = (
-                self.config.training.gradient_clip_algorithm
-            )
-            additional_cfg["accumulate_grad_batches"] = (
-                self.config.training.accumulate_grad_batches
-            )
         trainer_cfg.update(additional_cfg)
         logger.trace(f"Trainer configured with:\n{trainer_cfg}")
         self.trainer = pl.Trainer(**trainer_cfg)

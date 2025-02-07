@@ -13,6 +13,7 @@ training:
   warmup_iters: 0.01
   cosine_schedule_period_iters: 1
   max_epochs: 5
+  precision: 16-mixed
 
 logs:
   prefix: ./logs/decoder_only/llama
