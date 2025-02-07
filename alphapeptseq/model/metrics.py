@@ -1,5 +1,12 @@
 # -*- coding: utf-8 -*-
-"""metrics.py: Metrics for evaluating peptide sequence predictions."""
+"""metrics.py: Metrics for evaluating peptide sequence predictions.
+
+TODO:
+- Make an ABC called AbstractMetric that formats the tensor and removes special
+tokens in the same way for all metrics. Should combine _remove_special_tokens
+and _mask_special_and_irrelevant_tokens
+
+"""
 
 import string
 from abc import ABC
