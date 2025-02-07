@@ -9,12 +9,47 @@ import torch.nn.functional as F
 import transformers
 from depthcharge.components.encoders import FloatEncoder, PeakEncoder
 from torch.nn.utils.rnn import pad_sequence
+from transformers.cache_utils import Cache
 from transformers.models.gpt2.modeling_gpt2 import GPT2LMHeadModel
-from transformers.models.llama.modeling_llama import LlamaForCausalLM
+from transformers.models.llama.modeling_llama import (
+    LlamaForCausalLM,
+    LlamaModel,
+)
 
 from alphapeptseq.model.evaluate import get_metrics
 from alphapeptseq.model.schedulers import CosineWarmupScheduler
 from alphapeptseq.tokenization.sequence_tokeniser import Alphabet, tokens
+
+
+class CustomLlamaModel(LlamaModel):
+    """We override the _update_causal_mask to avoid causally masking the spectral data."""
+
+    def _update_causal_mask(
+        self,
+        attention_mask: torch.Tensor,
+        input_tensor: torch.Tensor,
+        cache_position: torch.Tensor,
+        past_key_values: Cache,
+        output_attentions: bool,
+    ):
+        causal_mask = super()._update_causal_mask(
+            attention_mask,
+            input_tensor,
+            cache_position,
+            past_key_values,
+            output_attentions,
+        )
+
+        if attention_mask is not None:
+            mask = attention_mask.bool()
+            transitions = torch.abs(mask[:, 1:].int() - mask[:, :-1].int())
+
+            first_transitions = torch.argmax(transitions, dim=1)
+            batch_size = causal_mask.shape[0]
+            for i in range(batch_size):
+                causal_mask[i, :, :, : first_transitions[i] + 1] = 0
+
+        return causal_mask
 
 
 class SpectrumDecoder(pl.LightningModule):
@@ -87,6 +122,13 @@ class SpectrumDecoder(pl.LightningModule):
             "pad_token_id": self.alphabet.padding_idx,
         }
         if model_name == "llama":
+            config = transformers.LlamaConfig(
+                **vocab_params,
+                **model_size_params,
+                **model_params,
+                **kwargs,
+            )
+            llama_model = CustomLlamaModel(config)
             self.model = LlamaForCausalLM(
                 config=transformers.LlamaConfig(
                     **vocab_params,
@@ -95,6 +137,8 @@ class SpectrumDecoder(pl.LightningModule):
                     **kwargs,
                 ),
             )
+            self.model.model = llama_model
+
         elif model_name == "gpt2":
             self.model = GPT2LMHeadModel(
                 config=transformers.GPT2Config(
@@ -143,7 +187,7 @@ class SpectrumDecoder(pl.LightningModule):
             spectra, precursors
         )
         peptides_embeds = self.peptide_encoder(peptides)
-        peptides_mask = (peptides == self.padding_idx).int()
+        peptides_mask = (peptides != self.padding_idx).int()
 
         embeds = torch.cat(
             [
@@ -152,6 +196,9 @@ class SpectrumDecoder(pl.LightningModule):
             ],
             dim=1,
         ).contiguous()
+        # As per HF docs:
+        # - 1 indicates the head is **not masked**,
+        # - 0 indicates the head is **masked**.
         attention_mask = torch.cat(
             [
                 spectra_embeds_mask,
@@ -159,6 +206,7 @@ class SpectrumDecoder(pl.LightningModule):
             ],
             dim=1,
         ).contiguous()
+
         # TODO: clean this up
         if train:
             labels = torch.cat(
