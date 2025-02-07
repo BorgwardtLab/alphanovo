@@ -101,7 +101,7 @@ model_save_folder_path: ${logs.path}/checkpoints/
 
 # Checkpoint path
 # model_checkpoint_path: /fs/pool/pool-hartout/Documents/Git/alphapeptseq/logs/scaling/n_layers_12/2025-01-24_17-24-50/checkpoints/model-epoch=02-val_acc=0.7072.ckpt
-# model_checkpoint_path: /fs/pool/pool-hartout/Documents/Git/alphapeptseq/logs/scaling/n_layers_6/2025-01-24_20-14-11/checkpoints/model-epoch=02-val_acc=0.7114.ckpt
+# model_checkpoint_path: /fs/pool/pool-hartout/Documents/Git/alphapeptseq/logs/scaling/n_layers_6/2025-01-24_20-14-11/checkpoints/model-epoch=03-val_acc=0.7421.ckpt
 # model_checkpoint_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/retrained_casanovo_checkpoints/last.ckpt # casanovo retrained
 # model_checkpoint_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/downloaded_casanovo_checkpoints/casanovo_v4_2_0.ckpt # casanovo v4.2.0
 
