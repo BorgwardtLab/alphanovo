@@ -25,6 +25,10 @@ from alphapeptseq.tokenization.sequence_tokeniser import Alphabet, tokens
 class CustomLlamaModel(LlamaModel):
     """We override the _update_causal_mask to avoid causally masking the spectral data."""
 
+    def __init__(self, config: transformers.LlamaConfig, n_peaks: int):
+        self.n_peaks = n_peaks
+        super().__init__(config)
+
     def _update_causal_mask(
         self,
         attention_mask: torch.Tensor,
@@ -42,13 +46,9 @@ class CustomLlamaModel(LlamaModel):
         )
 
         if attention_mask is not None:
-            mask = attention_mask.bool()
-            transitions = torch.abs(mask[:, 1:].int() - mask[:, :-1].int())
-
-            first_transitions = torch.argmax(transitions, dim=1)
-            batch_size = causal_mask.shape[0]
-            for i in range(batch_size):
-                causal_mask[i, :, :, : first_transitions[i] + 1] = 0
+            causal_mask[:, :, : self.n_peaks, : self.n_peaks] = torch.finfo(
+                causal_mask.dtype
+            ).min
 
         return causal_mask
 
@@ -63,6 +63,7 @@ class SpectrumDecoder(pl.LightningModule):
         dim_intensity: Optional[int] = None,
         max_length: int = 100,
         max_charge: int = 5,
+        n_peaks: int = 150,
         precursor_mass_tol: float = 50,
         isotope_error_range: Tuple[int, int] = (0, 1),
         min_peptide_len: int = 6,
@@ -128,7 +129,7 @@ class SpectrumDecoder(pl.LightningModule):
                 **model_params,
                 **kwargs,
             )
-            llama_model = CustomLlamaModel(config)
+            llama_model = CustomLlamaModel(config, n_peaks=n_peaks)
             self.model = LlamaForCausalLM(
                 config=transformers.LlamaConfig(
                     **vocab_params,

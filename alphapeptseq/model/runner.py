@@ -372,6 +372,7 @@ class ModelRunner:
                 ],
                 model_params=self.config.model.model_params,
                 model_name=self.config.model.name,
+                n_peaks=self.config.n_peaks,
             )
         else:
             raise ValueError(f"Unknown model name: {self.config.model.name}")
