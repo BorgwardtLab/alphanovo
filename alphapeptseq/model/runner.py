@@ -121,8 +121,8 @@ class ModelRunner:
         if config.save_top_k is not None:
             checkpoint_callback = ModelCheckpoint(
                 dirpath=config.model_save_folder_path,
-                monitor="val_acc",
-                mode="max",
+                monitor="valid_loss",
+                mode="min",
                 save_top_k=config.save_top_k,
                 filename="model-{epoch:02d}-{val_acc:.4f}",
             )
