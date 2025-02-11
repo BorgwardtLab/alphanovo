@@ -11,6 +11,7 @@ import transformers
 from depthcharge.components.encoders import FloatEncoder, PeakEncoder
 from torch.nn.utils.rnn import pad_sequence
 from transformers.cache_utils import Cache
+from transformers.losses import ForCausalLMLoss
 from transformers.models.gpt2.modeling_gpt2 import GPT2LMHeadModel
 from transformers.models.llama.modeling_llama import (
     LlamaForCausalLM,
@@ -77,9 +78,6 @@ class SpectrumDecoder(pl.LightningModule):
     ):
         super().__init__()
         self.save_hyperparameters()
-
-        self.valid_loss = torch.nn.CrossEntropyLoss(ignore_index=-100)
-        self.test_loss = torch.nn.CrossEntropyLoss(ignore_index=-100)
 
         # Data properties.
         self.max_length = max_length
@@ -264,10 +262,11 @@ class SpectrumDecoder(pl.LightningModule):
             -100,
             truth,
         )
-        valid_loss = self.valid_loss(
+        valid_loss = ForCausalLMLoss(
             einops.rearrange(logits, "b s v -> (b s) v"),
             einops.rearrange(truth, "b s -> (b s)"),
         )
+        self._log_valid_metrics(pred, truth[:, 1:, :])
         self.log(
             "valid_loss",
             valid_loss.detach(),
