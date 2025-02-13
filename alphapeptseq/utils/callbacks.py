@@ -311,10 +311,9 @@ class LogDecodedPeptides(pl.Callback):
             seq_len = pred.shape[1]
             batch_size = pred.shape[0]
 
-            # Ensure that all tensors are on the same device
             device = pred.device
 
-            eos_mask = pred == eos_idx  # Shape: [batch_size, seq_len]
+            eos_mask = pred == eos_idx
 
             positions = (
                 torch.arange(seq_len, device=device)
@@ -324,29 +323,17 @@ class LogDecodedPeptides(pl.Callback):
 
             seq_len_tensor = torch.tensor(seq_len, device=device)
 
-            # Set positions where EOS occurs, else seq_len
-            eos_positions = torch.where(
-                eos_mask, positions, seq_len_tensor
-            )  # [batch_size, seq_len]
-            # Find the position of the first EOS token in each sequence
-            first_eos_positions = eos_positions.min(dim=1)[0]  # [batch_size]
+            eos_positions = torch.where(eos_mask, positions, seq_len_tensor)
+            first_eos_positions = eos_positions.min(dim=1)[0]
 
-            # Create a valid_mask that includes tokens up to and including the first EOS token
-            valid_mask = positions <= first_eos_positions.unsqueeze(
-                1
-            )  # [batch_size, seq_len]
+            valid_mask = positions <= first_eos_positions.unsqueeze(1)
 
-            # Mask the tokens
             pred_masked = pred.masked_fill(
                 ~valid_mask, pl_module.alphabet.padding_idx
             )
 
-            # Now, detokenize each sequence
             predictions = []
             for seq in pred_masked:
-                # Remove padding tokens
-                # seq = seq[seq != pl_module.decoder.alphabet.padding_idx]
-                # predictions.append(pl_module.decoder.detokenize(seq))
                 peptide = "".join(
                     [
                         pl_module.alphabet.idx_to_tok[idx.item()]
@@ -356,7 +343,6 @@ class LogDecodedPeptides(pl.Callback):
                 )
                 predictions.append(peptide)
 
-            # Detokenize truths (same as before)
             truths = []
             for seq in truth:
                 peptide = "".join(
@@ -368,7 +354,6 @@ class LogDecodedPeptides(pl.Callback):
                 )
                 truths.append(peptide)
 
-            # Prepare data for logging (same as before)
             data = []
             for i in range(len(predictions)):
                 data.append([truths[i], predictions[i]])
