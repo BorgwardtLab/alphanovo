@@ -2,7 +2,6 @@
 
 from typing import Any, Dict, List, Optional, Tuple
 
-import einops
 import lightning.pytorch as pl
 import numpy as np
 import torch
@@ -11,7 +10,6 @@ import transformers
 from depthcharge.components.encoders import FloatEncoder, PeakEncoder
 from torch.nn.utils.rnn import pad_sequence
 from transformers.cache_utils import Cache
-from transformers.losses import ForCausalLMLoss
 from transformers.models.gpt2.modeling_gpt2 import GPT2LMHeadModel
 from transformers.models.llama.modeling_llama import (
     LlamaForCausalLM,
@@ -178,7 +176,7 @@ class SpectrumDecoder(pl.LightningModule):
     def forward(
         self,
         batch: Tuple[torch.Tensor, torch.Tensor, List[str]],
-        train: bool = False,
+        compute_loss: bool = False,
     ) -> List[List[Tuple[float, np.ndarray, str]]]:
         spectra, precursors, peptides = batch
 
@@ -206,8 +204,7 @@ class SpectrumDecoder(pl.LightningModule):
             dim=1,
         ).contiguous()
 
-        # TODO: clean this up
-        if train:
+        if compute_loss:
             labels = torch.cat(
                 [
                     torch.full(
@@ -237,7 +234,7 @@ class SpectrumDecoder(pl.LightningModule):
     ) -> torch.Tensor:
         outputs, spectra_embeds_mask = self(
             batch,
-            train=True,
+            compute_loss=True,
         )
         self.log(
             "train_loss",
@@ -253,29 +250,19 @@ class SpectrumDecoder(pl.LightningModule):
     def validation_step(
         self, batch: Tuple[torch.Tensor, torch.Tensor, List[str]], *args
     ) -> torch.Tensor:
-        outputs, spectra_embeds_mask = self(batch, train=False)
+        outputs, spectra_embeds_mask = self(batch, compute_loss=True)
         pred, truth, logits = self._post_process_predictions(
             batch, outputs, spectra_embeds_mask
         )
-        truth = torch.where(
-            truth == self.alphabet.padding_idx,
-            -100,
-            truth,
-        )
-        valid_loss = ForCausalLMLoss(
-            einops.rearrange(logits, "b s v -> (b s) v"),
-            einops.rearrange(truth, "b s -> (b s)"),
-        )
-        self._log_valid_metrics(pred, truth[:, 1:, :])
         self.log(
             "valid_loss",
-            valid_loss.detach(),
+            outputs.loss.detach(),
             on_step=True,
             on_epoch=True,
             sync_dist=True,
             prog_bar=True,
         )
-        return {"loss": valid_loss, "pred": pred}
+        return {"loss": outputs.loss, "pred": pred}
 
     def test_step(
         self, batch: Tuple[torch.Tensor, torch.Tensor, torch.Tensor], *args
