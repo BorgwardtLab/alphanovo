@@ -267,7 +267,25 @@ class SpectrumDecoder(pl.LightningModule):
     def test_step(
         self, batch: Tuple[torch.Tensor, torch.Tensor, torch.Tensor], *args
     ) -> torch.Tensor:
-        pass
+        outputs, spectra_embeds_mask = self(batch, compute_loss=True)
+        pred, truth, logits = self._post_process_predictions(
+            batch, outputs, spectra_embeds_mask
+        )
+        truth = torch.where(
+            truth == self.alphabet.padding_idx,
+            -100,
+            truth,
+        )
+        self._log_test_metrics(pred, truth)
+        self.log(
+            "test_loss",
+            outputs.loss.detach(),
+            on_step=True,
+            on_epoch=True,
+            sync_dist=True,
+            prog_bar=True,
+        )
+        return {"loss": outputs.loss, "pred": pred}
 
     def on_test_epoch_end(self) -> None:
         for k, v in self.test_metrics.items():
