@@ -87,6 +87,7 @@ compute:
   devices: null
   accelerator: auto
   n_workers: 10
+  compile: true
 
 debug:
   enable: false
