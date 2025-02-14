@@ -129,37 +129,13 @@ class PeptideRecovery(PeptideMetric):
         self.add_state("total", default=torch.tensor(0.0), dist_reduce_fx="sum")
 
     def update(self, preds: torch.Tensor, target: torch.Tensor):
-        """
-        Update the state with the predicted and target sequences.
+        pred_strings, target_strings = self._convert_to_strings(preds, target)
 
-        Args
-        ----
-            preds (torch.Tensor): The predicted sequences.
-            target (torch.Tensor): The target sequences.
-        """
-        preds = preds.cpu()
-        target = target.cpu()
-        valid_mask_tgt, valid_mask_pred = (
-            self._mask_special_and_irrelevant_tokens(preds, target)
+        sequence_match = torch.tensor(
+            [pred_str == target_str for pred_str, target_str in zip(pred_strings, target_strings)]
         )
-        match = (preds == target) & valid_mask_tgt & valid_mask_pred
-
-        match_filled = torch.where(
-            valid_mask_tgt & valid_mask_pred,
-            match,
-            torch.tensor(True, dtype=torch.bool),
-        )
-
-        all_tokens_match = match_filled.all(dim=self.dim)
-
-        length_preds = valid_mask_pred.sum(dim=self.dim)
-        length_target = valid_mask_tgt.sum(dim=self.dim)
-
-        length_match = length_preds == length_target
-        sequence_match = all_tokens_match & length_match
-
         self.matches += sequence_match.sum()
-        self.total += target.shape[0]
+        self.total += len(pred_strings)
 
     def compute(self):
         """

@@ -374,6 +374,8 @@ class ModelRunner:
                 model_name=self.config.model.name,
                 n_peaks=self.config.n_peaks,
             )
+            loaded_model_params = dict(
+            )
         else:
             raise ValueError(f"Unknown model name: {self.config.model.name}")
 
