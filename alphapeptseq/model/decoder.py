@@ -9,7 +9,6 @@ import torch.nn.functional as F
 import transformers
 from depthcharge.components.encoders import FloatEncoder, PeakEncoder
 from torch.nn.utils.rnn import pad_sequence
-from transformers.cache_utils import Cache
 from transformers.models.gpt2.modeling_gpt2 import GPT2LMHeadModel
 from transformers.models.llama.modeling_llama import (
     LlamaForCausalLM,
@@ -19,37 +18,6 @@ from transformers.models.llama.modeling_llama import (
 from alphapeptseq.model.evaluate import get_metrics
 from alphapeptseq.model.schedulers import CosineWarmupScheduler
 from alphapeptseq.tokenization.sequence_tokeniser import Alphabet, tokens
-
-
-class CustomLlamaModel(LlamaModel):
-    """We override the _update_causal_mask to avoid causally masking the spectral data."""
-
-    def __init__(self, config: transformers.LlamaConfig, n_peaks: int):
-        self.n_peaks = n_peaks
-        super().__init__(config)
-
-    def _update_causal_mask(
-        self,
-        attention_mask: torch.Tensor,
-        input_tensor: torch.Tensor,
-        cache_position: torch.Tensor,
-        past_key_values: Cache,
-        output_attentions: bool,
-    ):
-        causal_mask = super()._update_causal_mask(
-            attention_mask,
-            input_tensor,
-            cache_position,
-            past_key_values,
-            output_attentions,
-        )
-
-        if attention_mask is not None:
-            causal_mask[:, :, : self.n_peaks, : self.n_peaks] = torch.finfo(
-                causal_mask.dtype
-            ).min
-
-        return causal_mask
 
 
 class SpectrumDecoder(pl.LightningModule):
@@ -125,7 +93,7 @@ class SpectrumDecoder(pl.LightningModule):
                 **model_params,
                 **kwargs,
             )
-            llama_model = CustomLlamaModel(config, n_peaks=n_peaks)
+            llama_model = LlamaModel(config)
             self.model = LlamaForCausalLM(
                 config=transformers.LlamaConfig(
                     **vocab_params,
