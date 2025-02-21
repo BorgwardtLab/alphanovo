@@ -381,6 +381,8 @@ class ModelRunner:
 
         if self.model_filename is None:
             self.model = model_class(**model_params)
+            if self.config.compute.compile:
+                self.model.model = torch.compile(self.model.model)
             logger.info("Initialized a new Spec2Pep model from scratch.")
             return
 
