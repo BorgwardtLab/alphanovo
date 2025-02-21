@@ -230,6 +230,7 @@ class SpectrumDecoder(pl.LightningModule):
             sync_dist=True,
             prog_bar=True,
         )
+        self._log_metrics(pred, truth, self.val_metrics)
         return {"loss": outputs.loss, "pred": pred}
 
     def test_step(
@@ -244,7 +245,7 @@ class SpectrumDecoder(pl.LightningModule):
             -100,
             truth,
         )
-        self._log_test_metrics(pred, truth)
+        self._log_metrics(pred, truth, self.test_metrics)
         self.log(
             "test_loss",
             outputs.loss.detach(),
@@ -290,7 +291,7 @@ class SpectrumDecoder(pl.LightningModule):
         )
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
 
-    def _log_valid_metrics(self, peptides_pred, peptide_truth):
+    def _log_metrics(self, peptides_pred, peptide_truth, metrics):
         device = self.device
 
         if peptide_truth.shape[0] != len(peptides_pred):
@@ -324,60 +325,13 @@ class SpectrumDecoder(pl.LightningModule):
                 value=self.padding_idx,
             )
 
-        for k, m in self.val_metrics.items():
-            m = m.to(device)
-            m.update(peptides_pred, peptide_truth)
-            step_value = m.compute()
+        for name, metric in metrics.items():
+            metric = metric.to(device)
+            metric.update(peptides_pred, peptide_truth)
+            value = metric.compute()
             self.log(
-                k,
-                step_value,
-                on_step=True,
-                on_epoch=True,
-                sync_dist=True,
-                prog_bar=False,
-            )
-
-    def _log_test_metrics(self, peptides_pred, peptide_truth):
-        device = self.device
-
-        if peptide_truth.shape[0] != len(peptides_pred):
-            raise ValueError(
-                f"Mismatch between true ({peptide_truth.shape[0]}) and "
-                f"predicted ({len(peptides_pred)}) peptide counts"
-            )
-
-        peptide_truth_list = [seq for seq in peptide_truth]
-
-        peptide_truth = pad_sequence(
-            peptide_truth_list, batch_first=True, padding_value=self.padding_idx
-        ).to(device)
-
-        peptides_pred = pad_sequence(
-            peptides_pred, batch_first=True, padding_value=self.padding_idx
-        ).to(device)
-
-        max_len = max(peptide_truth.shape[1], peptides_pred.shape[1])
-        if peptide_truth.shape[1] < max_len:
-            peptide_truth = F.pad(
-                peptide_truth,
-                (0, max_len - peptide_truth.shape[1]),
-                value=self.padding_idx,
-            )
-
-        if peptides_pred.shape[1] < max_len:
-            peptides_pred = F.pad(
-                peptides_pred,
-                (0, max_len - peptides_pred.shape[1]),
-                value=self.padding_idx,
-            )
-
-        for k, m in self.test_metrics.items():
-            m = m.to(device)
-            m.update(peptides_pred, peptide_truth)
-            step_value = m.compute()
-            self.log(
-                k,
-                step_value,
+                name,
+                value,
                 on_step=True,
                 on_epoch=True,
                 sync_dist=True,
