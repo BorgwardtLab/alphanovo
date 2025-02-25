@@ -17,13 +17,13 @@ training:
 
 
 logs:
-  prefix: ./logs/decoder_only/llama/n_peaks_{n_peaks}/size_{model.size}
+  prefix: ./logs/decoder_only/llama/n_peaks_${n_peaks}/size_${model.size}
   wandb:
     name: alphapeptseq_decoder_only_llama
     tags:
       - decoder_only
       - llama
       - dev
-      - n_peaks_{n_peaks}
+      - n_peaks_${n_peaks}
       - size_${model.size}
       - metaptcm_v07
