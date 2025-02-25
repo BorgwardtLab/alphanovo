@@ -1,6 +1,6 @@
 # @package _global_
 defaults:
-  - override /data: mpib_metaptcm
+  - override /data: mpib_metaptcm_v07
   - override /model: llama
   - _self_
 
@@ -15,13 +15,15 @@ training:
   max_epochs: 5
   precision: 16-mixed
 
+
 logs:
-  prefix: ./logs/decoder_only/llama
+  prefix: ./logs/decoder_only/llama/n_peaks_{n_peaks}/size_{model.size}
   wandb:
     name: alphapeptseq_decoder_only_llama
     tags:
       - decoder_only
       - llama
       - dev
+      - n_peaks_{n_peaks}
       - size_${model.size}
       - metaptcm_v07
