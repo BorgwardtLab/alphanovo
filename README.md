@@ -18,6 +18,11 @@ This installs the package and adds hooks to avoid committing dirty code.
 5. To try out the script you can just run the following command
 `python scripts/running.py`
 
+6. To run inference, you can run the following command
+`python experiments/species_benchmark/single_species_inference_benchmark.py logs.wandb.enable=false`
+
+The config for the checkpoint is avaliable at `experiments/species_benchmark/nine_species_benchmark.yaml`
+
 ## Debugging
 
 For debugging the training process, you can use the following command:
