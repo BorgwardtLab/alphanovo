@@ -1,6 +1,6 @@
 defaults:
   - data: mpib_metaptcm_v07
-  - model: casanovo
+  - model: llama
 
 # Max absolute difference allowed with respect to observed precursor m/z.
 # Predictions outside the tolerance range are assigned a negative peptide score.
