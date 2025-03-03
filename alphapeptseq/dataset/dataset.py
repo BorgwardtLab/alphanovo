@@ -766,48 +766,25 @@ class SpectraDataset(Dataset):
         np.ndarray
             An array containing the preprocessed m/z and intensity values.
         """
-        try:
-            spectrum = sus.MsmsSpectrum(
-                "",
-                precursor_mz,
-                precursor_charge,
-                mzs,
-                intensities,
-            )
-            spectrum.set_mz_range(min_mz, max_mz)
-            if len(spectrum.mz) == 0:
-                raise ValueError
-            spectrum.remove_precursor_peak(remove_precursor_tol, "Da")
-            if len(spectrum.mz) == 0:
-                raise ValueError
-            spectrum.filter_intensity(min_intensity, n_peaks)
-            if len(spectrum.mz) == 0:
-                raise ValueError
-            spectrum.scale_intensity("root", 1)
-            intensities = spectrum.intensity / np.linalg.norm(
-                spectrum.intensity
-            )
-            return spectrum.mz, intensities
-        except Exception as e:
-            # Log information about the failing spectrum
-            logger.warning(f"Failed to preprocess spectrum: {e}")
-            logger.debug(
-                f"Spectrum details: mzs shape={mzs.shape}, intensities shape={intensities.shape}"
-            )
-            logger.debug(
-                f"Precursor m/z: {precursor_mz}, charge: {precursor_charge}"
-            )
-            logger.debug(
-                f"Min/max m/z: {min_mz}/{max_mz}, min intensity: {min_intensity}"
-            )
-            logger.debug(
-                f"Remove precursor tolerance: {remove_precursor_tol}, n_peaks: {n_peaks}"
-            )
-
-            # Return empty arrays as fallback
-            return np.array([], dtype=np.float32), np.array(
-                [], dtype=np.float32
-            )
+        spectrum = sus.MsmsSpectrum(
+            "",
+            precursor_mz,
+            precursor_charge,
+            mzs,
+            intensities,
+        )
+        spectrum.set_mz_range(min_mz, max_mz)
+        if len(spectrum.mz) == 0:
+            raise ValueError
+        spectrum.remove_precursor_peak(remove_precursor_tol, "Da")
+        if len(spectrum.mz) == 0:
+            raise ValueError
+        spectrum.filter_intensity(min_intensity, n_peaks)
+        if len(spectrum.mz) == 0:
+            raise ValueError
+        spectrum.scale_intensity("root", 1)
+        intensities = spectrum.intensity / np.linalg.norm(spectrum.intensity)
+        return spectrum.mz, intensities
 
     def _get_single_item(self, idx: int) -> dict[str, np.ndarray]:
         """
