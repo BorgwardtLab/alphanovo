@@ -786,38 +786,37 @@ class Casanovo(pl.LightningModule):
         self,
         spectra: torch.Tensor,
         precursors: torch.Tensor,
-        return_logits: bool = False,
+        return_logits: bool = True,
         *args,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """Common inference step."""
         # TODO: remove this loop and make the predictions a bit more transparent.
         predictions = []
-        for (
-            precursor_charge,
-            precursor_mz,
-            spectrum_i,
-            spectrum_preds,
-        ) in zip(
-            precursors[:, 1].cpu().detach().numpy(),
-            precursors[:, 2].cpu().detach().numpy(),
+        peptide_predictions = self(
+            spectra, precursors, as_tokens=True, return_logits=return_logits
+        )
+
+        precursor_charges = precursors[:, 1].cpu().detach().numpy()
+        precursor_mzs = precursors[:, 2].cpu().detach().numpy()
+
+        for precursor_charge, precursor_mz, spectrum_i, peptide_preds_i in zip(
+            precursor_charges,
+            precursor_mzs,
             spectra,
-            # TODO: handle as_tokens=False to get logits and calculate loss accurately.
-            self.forward(
-                spectra, precursors, as_tokens=True, return_logits=return_logits
-            ),
+            peptide_predictions,
         ):
-            for peptide_score, aa_scores, peptide, raw_logits in spectrum_preds:
-                predictions.append(
-                    (
-                        spectrum_i,
-                        precursor_charge,
-                        precursor_mz,
-                        peptide,
-                        peptide_score,
-                        aa_scores,
-                        raw_logits,
-                    )
+            peptide_score, aa_scores, peptide, raw_logits = peptide_preds_i[0]
+            predictions.append(
+                (
+                    spectrum_i,
+                    precursor_charge,
+                    precursor_mz,
+                    peptide,
+                    peptide_score,
+                    aa_scores,
+                    raw_logits,
                 )
+            )
         return predictions
 
     def _post_process_inference_predictions(self, predictions, truth):
