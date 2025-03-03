@@ -1,12 +1,22 @@
 # @package _global_
 defaults:
-  - override /data: mpib_massivekb_full
+  - override /data: mpib_metaptcm_v07
+  - override /model: casanovo
   - _self_
 
+model_checkpoint_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/philip_logs/casanovo_settings/2024-12-02_13-21-37/checkpoints/model-epoch=01-valid_loss=0.7436.ckpt # Alphapeptseq run with casanovo settings on metaPTCM.
+
+compute:
+  compile: false
+
+training:
+  precision: 32
+
 logs:
-  prefix: ./logs/casanovo_settings/
+  prefix: ./logs/tests/
   wandb:
-    name: casanovo_settings
-    tags:
-      - massivekb_full
-      - casanovo_settings
+    enable: false
+  csv:
+    enable: false
+  tb:
+    enable: false
