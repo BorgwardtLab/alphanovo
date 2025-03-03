@@ -4,10 +4,15 @@ defaults:
   - override /model: casanovo
   - _self_
 
-model_checkpoint_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/philip_logs/casanovo_settings/2024-12-02_13-21-37/checkpoints/model-epoch=01-valid_loss=0.7436.ckpt # Alphapeptseq run with casanovo settings on metaPTCM.
+# model_checkpoint_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/philip_logs/casanovo_settings/2024-12-02_13-21-37/checkpoints/model-epoch=01-valid_loss=0.7436.ckpt # Alphapeptseq run with casanovo settings on metaPTCM.
+
+model_checkpoint_path: /fs/pool/pool-hartout/Documents/Git/alphapeptseq/logs/scaling/n_layers_6/2025-01-24_20-14-11/checkpoints/model-epoch=03-val_acc=0.7421.ckpt
 
 compute:
   compile: false
+
+loaders:
+  is_preprocessed: false
 
 training:
   precision: 32
