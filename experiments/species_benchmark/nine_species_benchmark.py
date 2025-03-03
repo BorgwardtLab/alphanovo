@@ -49,7 +49,7 @@ def main(config: DictConfig) -> None:
 
     species_config = load_species_config()
 
-    checkpoint_path = config.model_checkpoint_path
+    checkpoint_path = species_config.model_checkpoint_path
     if not checkpoint_path or not Path(checkpoint_path).exists():
         raise ValueError(f"Invalid model checkpoint path: {checkpoint_path}")
 
@@ -90,7 +90,7 @@ def main(config: DictConfig) -> None:
 
     # Save results
     output_path = Path(species_config.output_dir) / Path(
-        f"scaling_n_layers_{config.model.n_layers}_inference_metrics.csv"
+        species_config.filename
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     results_df.to_csv(output_path)
