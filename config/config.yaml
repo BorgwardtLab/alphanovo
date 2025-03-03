@@ -44,7 +44,7 @@ logs:
   prefix: ./logs/alphapeptseq
   path: ${logs.prefix}/${now:%Y-%m-%d_%H-%M-%S}
   log_every_n_steps: 40
-  level: INFO
+  level: DEBUG
   wandb:
     save_dir: ${logs.path}/wandb
     enable: true
@@ -75,7 +75,7 @@ logs:
     max_depth: 3
 
 loaders:
-  is_preprocessed: true
+  is_preprocessed: false
   train:
     shuffle: true
     batch_size: 128
