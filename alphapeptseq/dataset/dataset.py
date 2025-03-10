@@ -70,11 +70,12 @@ class OOMSpectraDataset(Dataset, ABC):
             "flat_frag_start_idx",
             "flat_frag_stop_idx",
         ]
-        self._n_peaks = n_peaks
-        self._min_mz = min_mz
-        self._max_mz = max_mz
-        self._min_intensity = min_intensity
-        self._remove_precursor_tol = remove_precursor_tol
+        self.n_peaks = n_peaks
+        self.min_mz = min_mz
+        self.max_mz = max_mz
+        self.min_intensity = min_intensity
+        self.remove_precursor_tol = remove_precursor_tol
+        self.is_preprocessed = is_preprocessed
 
     def _get_spectrum_data(
         self, file_handler: h5py.File, start: int, stop: int
@@ -140,13 +141,13 @@ class OOMSpectraDataset(Dataset, ABC):
             mzs,
             intensities,
         )
-        spectrum.set_mz_range(self._min_mz, self._max_mz)
+        spectrum.set_mz_range(self.min_mz, self.max_mz)
         if len(spectrum.mz) == 0:
             raise ValueError
-        spectrum.remove_precursor_peak(self._remove_precursor_tol, "Da")
+        spectrum.remove_precursor_peak(self.remove_precursor_tol, "Da")
         if len(spectrum.mz) == 0:
             raise ValueError
-        spectrum.filter_intensity(self._min_intensity, self._n_peaks)
+        spectrum.filter_intensity(self.min_intensity, self.n_peaks)
         if len(spectrum.mz) == 0:
             raise ValueError
         spectrum.scale_intensity("root", 1)
@@ -707,7 +708,7 @@ class SpectraDataset(Dataset):
         if torch.is_tensor(idx):
             idx = idx.tolist()
 
-        if isinstance(idx, int):
+        if isinstance(idx, (int, np.int64)):
             return self._get_single_item(idx)
 
         result = self.get_batch(idx)
