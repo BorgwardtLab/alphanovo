@@ -226,3 +226,12 @@ def corrupted_predicted_peptides(alphabet):
             ),
         ),
     ]
+
+
+@pytest.fixture(scope="session")
+def addition_of_repeating_substrings():
+    """Peptide pairs with different AA counts"""
+    return [
+        ("PEPTIDE", "PEPTIDEPEP"),
+        ("PEPTIDE", "PEPTIDEAPEP"),
+    ]
