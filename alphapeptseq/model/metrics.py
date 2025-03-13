@@ -9,7 +9,7 @@ and _mask_special_and_irrelevant_tokens
 """
 
 import string
-from abc import ABC
+from abc import ABC, abstractmethod
 from collections import Counter
 
 import torch
@@ -18,8 +18,8 @@ import torchmetrics
 from alphapeptseq.tokenization.sequence_tokeniser import Alphabet
 
 
-class PeptideMetric(torchmetrics.Metric, ABC):
-    """Abstract base class for peptide metrics."""
+class AbstractPeptideMetric(torchmetrics.Metric, ABC):
+    """Base class for peptide metrics (can be peptide-level or AA-level metrics)."""
 
     def __init__(self, alphabet: Alphabet):
         super().__init__()
@@ -112,8 +112,16 @@ class PeptideMetric(torchmetrics.Metric, ABC):
         )
         return valid_mask_tgt, valid_mask_pred
 
+    @abstractmethod
+    def update(self, preds: torch.Tensor, target: torch.Tensor):
+        pass
 
-class PeptideRecovery(PeptideMetric):
+    @abstractmethod
+    def compute(self):
+        pass
+
+
+class PeptideRecovery(AbstractPeptideMetric):
     """Metric for calculating the recovery of peptide sequences.
 
     This class compares predicted and target sequences to determine
@@ -132,7 +140,10 @@ class PeptideRecovery(PeptideMetric):
         pred_strings, target_strings = self._convert_to_strings(preds, target)
 
         sequence_match = torch.tensor(
-            [pred_str == target_str for pred_str, target_str in zip(pred_strings, target_strings)]
+            [
+                pred_str == target_str
+                for pred_str, target_str in zip(pred_strings, target_strings)
+            ]
         )
         self.matches += sequence_match.sum()
         self.total += len(pred_strings)
@@ -150,7 +161,7 @@ class PeptideRecovery(PeptideMetric):
         )
 
 
-class PeptideLevenshtein(PeptideMetric, torchmetrics.text.EditDistance):
+class PeptideLevenshtein(AbstractPeptideMetric):
     """Compute the Levenshtein distance between predicted and target peptide sequences.
 
     Notes
@@ -164,15 +175,13 @@ class PeptideLevenshtein(PeptideMetric, torchmetrics.text.EditDistance):
     deletions, or substitutions) required to change one sequence into the other.
     """
 
-    def __init__(
-        self, substitution_cost: float = 1.0, alphabet: Alphabet = None
-    ):
+    def __init__(self, substitution_cost: int = 1, alphabet: Alphabet = None):
         """
         Initialize the Levenshtein distance metric.
 
         Parameters
         ----------
-        substitution_cost : float, optional
+        substitution_cost : int, optional
             The cost of substituting one character for another in the Levenshtein
                 distance calculation.
             Default is 1.0.
@@ -182,6 +191,14 @@ class PeptideLevenshtein(PeptideMetric, torchmetrics.text.EditDistance):
             for string comparison.
         """
         super().__init__(alphabet=alphabet)
+        self.edit_distance = torchmetrics.text.EditDistance(
+            substitution_cost=substitution_cost
+        )
+        # Add states from EditDistance metric
+        self.add_state(
+            "distances", default=torch.tensor(0.0), dist_reduce_fx="sum"
+        )
+        self.add_state("total", default=torch.tensor(0.0), dist_reduce_fx="sum")
 
     def update(self, preds: torch.Tensor, target: torch.Tensor):
         """
@@ -205,20 +222,22 @@ class PeptideLevenshtein(PeptideMetric, torchmetrics.text.EditDistance):
 
         pred_strings, target_strings = self._convert_to_strings(preds, target)
 
-        super().update(pred_strings, target_strings)
+        self.edit_distance.update(pred_strings, target_strings)
 
     def compute(self):
         """Compute the final performance metric."""
-        return super().compute()
+        return self.edit_distance.compute()
 
 
-class PeptideJaccard(PeptideMetric):
+class PeptideJaccard(AbstractPeptideMetric):
     """Compute the Jaccard similarity between predicted and target peptide sequences.
 
     Notes
     -----
     Often it's easier to predict the type of AAs predicted but harder to predict
     the order of the (modified) AAs.
+
+    TODO: normalize by the cardiality of the set for each peptide?
     """
 
     def __init__(self, alphabet: Alphabet = None):
@@ -251,8 +270,10 @@ class PeptideJaccard(PeptideMetric):
         )
 
 
-class PeptideJaccardCount(PeptideMetric):
-    """Compute the Jaccard similarity between predicted and target peptide sequences."""
+class PeptideJaccardCount(AbstractPeptideMetric):
+    """Compute the Jaccard similarity between predicted and target peptide sequences.
+    TODO: normalize by the cardiality or GT count of the set for each peptide?
+    """
 
     def __init__(self, alphabet: Alphabet = None):
         super().__init__(alphabet=alphabet)
@@ -285,7 +306,7 @@ class PeptideJaccardCount(PeptideMetric):
 
 
 class AminoAcidMetric(torchmetrics.Metric):
-    """Wrapper class for torchmetrics that removes special tokens before computing metrics."""
+    """Wrapper class for amino acid level torchmetrics that removes special tokens before computing metrics."""
 
     def __init__(self, metric_class, alphabet: Alphabet, **metric_kwargs):
         """Initialize the wrapper metric.
@@ -297,7 +318,9 @@ class AminoAcidMetric(torchmetrics.Metric):
         """
         super().__init__()
         self.alphabet = alphabet
-        self.metric = metric_class(**metric_kwargs)
+        self.metric = metric_class(
+            **metric_kwargs,
+        )
 
     def _remove_special_tokens(self, tensor):
         """Remove CLS, EOS and padding tokens from tensor."""

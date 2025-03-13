@@ -12,11 +12,11 @@ from torchmetrics.classification import (
 )
 
 from alphapeptseq.model.metrics import (
+    AbstractPeptideMetric,
     AminoAcidMetric,
     PeptideJaccard,
     PeptideJaccardCount,
     PeptideLevenshtein,
-    PeptideMetric,
     PeptideRecovery,
 )
 from alphapeptseq.tokenization.sequence_tokeniser import Alphabet, tokens
@@ -88,7 +88,7 @@ def prepare_peptides(peptides_fixture, request):
 
 
 def compute_metrics(truth, pred, metric_class, metric_kwargs=None):
-    if issubclass(metric_class, PeptideMetric):
+    if issubclass(metric_class, AbstractPeptideMetric):
         metric_class_instance = metric_class(**metric_kwargs)
     else:
         metric_class_instance = AminoAcidMetric(metric_class, **metric_kwargs)
@@ -202,7 +202,9 @@ def test_peptide_jaccard_count(request, peptides_fixture, result):
         truth,
         pred,
         PeptideJaccardCount,
-        metric_kwargs={"alphabet": alphabet},
+        metric_kwargs={
+            "alphabet": alphabet,
+        },
     )
 
     logger.info(f"Truth: {[p[0] for p in peptide_pairs]}")
@@ -215,11 +217,11 @@ def test_peptide_jaccard_count(request, peptides_fixture, result):
     "peptides_fixture, result",
     [
         ("exact_match_peptides", 1.0),
-        ("different_order_peptides", 0.1667),
-        ("substring_peptides", 0.5119),
-        ("similar_peptides", 0.4333),
-        ("different_counts_peptides", 0.4963),
-        ("completely_different_peptides", 0.0769),
+        ("different_order_peptides", 0.0625),
+        ("substring_peptides", 0.5143),
+        ("similar_peptides", 0.3576),
+        ("different_counts_peptides", 0.4407),
+        ("completely_different_peptides", 0.0),
         ("corrupted_predicted_peptides", 1.0),
     ],
 )
@@ -233,6 +235,7 @@ def test_peptide_f1_score(request, peptides_fixture, result):
         metric_kwargs={
             "alphabet": alphabet,
             "num_classes": len(alphabet.tokens),
+            "ignore_index": alphabet.padding_idx,
         },
     )
 
@@ -246,11 +249,11 @@ def test_peptide_f1_score(request, peptides_fixture, result):
     "peptides_fixture, result",
     [
         ("exact_match_peptides", 1.0),
-        ("different_order_peptides", 0.0723),
-        ("substring_peptides", 0.4474),
-        ("similar_peptides", 0.5466),
-        ("different_counts_peptides", 0.5734),
-        ("completely_different_peptides", 0.0910),
+        ("different_order_peptides", -0.0214),
+        ("substring_peptides", 0.6759),
+        ("similar_peptides", 0.5299),
+        ("different_counts_peptides", 0.5421),
+        ("completely_different_peptides", 0.0),
         ("corrupted_predicted_peptides", 1.0),
     ],
 )
@@ -265,6 +268,7 @@ def test_peptide_mcc_score(request, peptides_fixture, result):
         metric_kwargs={
             "alphabet": alphabet,
             "num_classes": len(alphabet.tokens),
+            "ignore_index": alphabet.padding_idx,
         },
     )
 
@@ -278,11 +282,11 @@ def test_peptide_mcc_score(request, peptides_fixture, result):
     "peptides_fixture, result",
     [
         ("exact_match_peptides", 1.0),
-        ("different_order_peptides", 0.1667),
-        ("substring_peptides", 0.5119),
-        ("similar_peptides", 0.4583),
-        ("different_counts_peptides", 0.5185),
-        ("completely_different_peptides", 0.0769),
+        ("different_order_peptides", 0.0625),
+        ("substring_peptides", 0.4762),
+        ("similar_peptides", 0.3750),
+        ("different_counts_peptides", 0.4074),
+        ("completely_different_peptides", 0.0),
         ("corrupted_predicted_peptides", 1.0),
     ],
 )
@@ -297,6 +301,7 @@ def test_peptide_accuracy_score(request, peptides_fixture, result):
         metric_kwargs={
             "alphabet": alphabet,
             "num_classes": len(alphabet.tokens),
+            "ignore_index": alphabet.padding_idx,
         },
     )
 
@@ -310,11 +315,11 @@ def test_peptide_accuracy_score(request, peptides_fixture, result):
     "peptides_fixture, result",
     [
         ("exact_match_peptides", 1.0),
-        ("different_order_peptides", 0.1667),
-        ("substring_peptides", 0.5119),
-        ("similar_peptides", 0.4167),
-        ("different_counts_peptides", 0.5370),
-        ("completely_different_peptides", 0.0769),
+        ("different_order_peptides", 0.0625),
+        ("substring_peptides", 0.5714),
+        ("similar_peptides", 0.3500),
+        ("different_counts_peptides", 0.5000),
+        ("completely_different_peptides", 0.0),
         ("corrupted_predicted_peptides", 1.0),
     ],
 )
@@ -329,6 +334,7 @@ def test_peptide_precision_score(request, peptides_fixture, result):
         metric_kwargs={
             "alphabet": alphabet,
             "num_classes": len(alphabet.tokens),
+            "ignore_index": alphabet.padding_idx,
         },
     )
 
@@ -342,11 +348,11 @@ def test_peptide_precision_score(request, peptides_fixture, result):
     "peptides_fixture, result",
     [
         ("exact_match_peptides", 1.0),
-        ("different_order_peptides", 0.1667),
-        ("substring_peptides", 0.5119),
-        ("similar_peptides", 0.4583),
-        ("different_counts_peptides", 0.5185),
-        ("completely_different_peptides", 0.0769),
+        ("different_order_peptides", 0.0625),
+        ("substring_peptides", 0.4762),
+        ("similar_peptides", 0.3750),
+        ("different_counts_peptides", 0.4074),
+        ("completely_different_peptides", 0.0),
         ("corrupted_predicted_peptides", 1.0),
     ],
 )
@@ -361,6 +367,7 @@ def test_peptide_recall_score(request, peptides_fixture, result):
         metric_kwargs={
             "alphabet": alphabet,
             "num_classes": len(alphabet.tokens),
+            "ignore_index": alphabet.padding_idx,
         },
     )
 
