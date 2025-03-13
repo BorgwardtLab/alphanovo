@@ -70,12 +70,12 @@ class OOMSpectraDataset(Dataset, ABC):
             "flat_frag_start_idx",
             "flat_frag_stop_idx",
         ]
-        self.n_peaks = n_peaks
-        self.min_mz = min_mz
-        self.max_mz = max_mz
-        self.min_intensity = min_intensity
-        self.remove_precursor_tol = remove_precursor_tol
-        self.is_preprocessed = is_preprocessed
+        self._n_peaks = n_peaks
+        self._min_mz = min_mz
+        self._max_mz = max_mz
+        self._min_intensity = min_intensity
+        self._remove_precursor_tol = remove_precursor_tol
+        self._is_preprocessed = is_preprocessed
 
     def _get_spectrum_data(
         self, file_handler: h5py.File, start: int, stop: int
@@ -128,6 +128,16 @@ class OOMSpectraDataset(Dataset, ABC):
             The precursor m/z value.
         precursor_charge : int
             The precursor charge state.
+        min_mz : float, default=140.0
+            Minimum m/z value to keep.
+        max_mz : float, default=2500.0
+            Maximum m/z value to keep.
+        min_intensity : float, default=0.01
+            Minimum relative intensity threshold.
+        remove_precursor_tol : float, default=2.0
+            Mass tolerance in Da for precursor peak removal.
+        n_peaks : int, default=150
+            Maximum number of peaks to keep per spectrum.
 
         Returns
         -------
@@ -141,15 +151,15 @@ class OOMSpectraDataset(Dataset, ABC):
             mzs,
             intensities,
         )
-        spectrum.set_mz_range(self.min_mz, self.max_mz)
+        spectrum.set_mz_range(min_mz, max_mz)
         if len(spectrum.mz) == 0:
-            raise ValueError
-        spectrum.remove_precursor_peak(self.remove_precursor_tol, "Da")
+            raise ValueError("No peaks remain after setting m/z range.")
+        spectrum.remove_precursor_peak(remove_precursor_tol, "Da")
         if len(spectrum.mz) == 0:
-            raise ValueError
-        spectrum.filter_intensity(self.min_intensity, self.n_peaks)
+            raise ValueError("No peaks remain after removing precursor peak.")
+        spectrum.filter_intensity(min_intensity, n_peaks)
         if len(spectrum.mz) == 0:
-            raise ValueError
+            raise ValueError("No peaks remain after intensity filtering.")
         spectrum.scale_intensity("root", 1)
         intensities = spectrum.intensity / np.linalg.norm(spectrum.intensity)
         return spectrum.mz, intensities
@@ -313,9 +323,9 @@ class UniformSpectraDataset(OOMSpectraDataset):
 
         starts = result["flat_frag_start_idx"]
         stops = result["flat_frag_stop_idx"]
-        precursor_mzs = result["precursor_mz"]
-        precursor_charges = result["charge"]
-        if self.is_preprocessed:
+        precursor_mz = result["precursor_mz"]
+        precursor_charge = result["charge"]
+        if self._is_preprocessed:
             mzs, intensities = self._get_spectrum_data(
                 file_handler, starts, stops
             )
@@ -326,13 +336,13 @@ class UniformSpectraDataset(OOMSpectraDataset):
             mzs, intensities = self._preprocess_spectrum(
                 mzs,
                 intensities,
-                precursor_mzs,
-                precursor_charges,
-                min_mz=self.min_mz,
-                max_mz=self.max_mz,
-                min_intensity=self.min_intensity,
-                remove_precursor_tol=self.remove_precursor_tol,
-                n_peaks=self.n_peaks,
+                precursor_mz,
+                precursor_charge,
+                min_mz=self._min_mz,
+                max_mz=self._max_mz,
+                min_intensity=self._min_intensity,
+                remove_precursor_tol=self._remove_precursor_tol,
+                n_peaks=self._n_peaks,
             )
         result["mzs"] = mzs
         result["intensities"] = intensities
@@ -660,13 +670,13 @@ class SpectraDataset(Dataset):
         )
         self.speclib_flat = lib_loader.get_library()
         self._validate_columns()
-        self.n_peaks = n_peaks
-        self.min_mz = min_mz
-        self.max_mz = max_mz
-        self.min_intensity = min_intensity
-        self.remove_precursor_tol = remove_precursor_tol
+        self._n_peaks = n_peaks
+        self._min_mz = min_mz
+        self._max_mz = max_mz
+        self._min_intensity = min_intensity
+        self._remove_precursor_tol = remove_precursor_tol
         logger.trace(f"SpectraDataset initialized with {len(self)} items")
-        self.is_preprocessed = is_preprocessed
+        self._is_preprocessed = is_preprocessed
 
     def _validate_columns(self):
         """
@@ -708,7 +718,7 @@ class SpectraDataset(Dataset):
         if torch.is_tensor(idx):
             idx = idx.tolist()
 
-        if isinstance(idx, (int, np.int64)):
+        if isinstance(idx, (int, np.int_)):
             return self._get_single_item(idx)
 
         result = self.get_batch(idx)
@@ -761,6 +771,16 @@ class SpectraDataset(Dataset):
             The precursor m/z value.
         precursor_charge : int
             The precursor charge state.
+        min_mz : float, default=140.0
+            Minimum m/z value to keep.
+        max_mz : float, default=2500.0
+            Maximum m/z value to keep.
+        min_intensity : float, default=0.01
+            Minimum relative intensity threshold.
+        remove_precursor_tol : float, default=2.0
+            Mass tolerance in Da for precursor peak removal.
+        n_peaks : int, default=150
+            Maximum number of peaks to keep per spectrum.
 
         Returns
         -------
@@ -811,17 +831,17 @@ class SpectraDataset(Dataset):
         mzs, intensities = self._get_spectrum_data(
             self.speclib_flat.fragment_df, start, stop
         )
-        if not self.is_preprocessed:
+        if not self._is_preprocessed:
             mzs, intensities = self._preprocess_spectrum(
                 mzs,
                 intensities,
                 precursor_mz,
                 precursor_charge,
-                min_mz=self.min_mz,
-                max_mz=self.max_mz,
-                min_intensity=self.min_intensity,
-                remove_precursor_tol=self.remove_precursor_tol,
-                n_peaks=self.n_peaks,
+                min_mz=self._min_mz,
+                max_mz=self._max_mz,
+                min_intensity=self._min_intensity,
+                remove_precursor_tol=self._remove_precursor_tol,
+                n_peaks=self._n_peaks,
             )
 
         result = {col: precursor[col] for col in self.columns}
@@ -865,7 +885,7 @@ class SpectraIterableDataset(IterableDataset):
 
     Attributes
     ----------
-    precursor_columns : list[str]
+    _precursor_columns : list[str]
         Active precursor columns being loaded.
     _fragment_columns : list[str]
         Active fragment columns being loaded.
@@ -896,7 +916,7 @@ class SpectraIterableDataset(IterableDataset):
         self._files = sorted([f for f in Path(root_dir).rglob("*.hdf")])
         if limit_loaded_files is not None:
             self._files = self._files[:limit_loaded_files]
-        self.precursor_columns = precursor_columns or [
+        self._precursor_columns = precursor_columns or [
             "charge",
             "precursor_mz",
             "rt",
@@ -907,20 +927,20 @@ class SpectraIterableDataset(IterableDataset):
             "sequence",
             "nAA",
         ]
-        if "flat_frag_start_idx" not in self.precursor_columns:
-            self.precursor_columns.extend(["flat_frag_start_idx"])
-        if "flat_frag_stop_idx" not in self.precursor_columns:
-            self.precursor_columns.extend(["flat_frag_stop_idx"])
+        if "flat_frag_start_idx" not in self._precursor_columns:
+            self._precursor_columns.extend(["flat_frag_start_idx"])
+        if "flat_frag_stop_idx" not in self._precursor_columns:
+            self._precursor_columns.extend(["flat_frag_stop_idx"])
 
         self._fragment_columns = fragment_columns or ["mz", "intensity"]
-        self.n_peaks = n_peaks
-        self.min_mz = min_mz
-        self.max_mz = max_mz
-        self.min_intensity = min_intensity
-        self.remove_precursor_tol = remove_precursor_tol
-        self.num_files_in_batch = num_files_in_batch
+        self._n_peaks = n_peaks
+        self._min_mz = min_mz
+        self._max_mz = max_mz
+        self._min_intensity = min_intensity
+        self._remove_precursor_tol = remove_precursor_tol
+        self._num_files_in_batch = num_files_in_batch
         self._epoch = 0
-        self.is_preprocessed = is_preprocessed
+        self._is_preprocessed = is_preprocessed
 
     def set_epoch(self, epoch: int):
         """Called by training loop at start of each epoch"""
@@ -933,7 +953,7 @@ class SpectraIterableDataset(IterableDataset):
         file_list = epoch_rng.choice(
             self._files, len(self._files), replace=False
         )
-        for file_batch in batched(file_list, self.num_files_in_batch):
+        for file_batch in batched(file_list, self._num_files_in_batch):
             precursor_df, fragment_df = self._load_speclibs(file_batch)
             precursor_df = self._select_precursors(precursor_df)
             precursor_df, fragment_df = remove_unused_fragments(
@@ -971,7 +991,7 @@ class SpectraIterableDataset(IterableDataset):
         ValueError
             If any specified column is not found in the precursor data.
         """
-        missing_columns = set(self.precursor_columns) - set(
+        missing_columns = set(self._precursor_columns) - set(
             speclib.precursor_df.columns
         )
         if missing_columns:
@@ -1046,7 +1066,7 @@ class SpectraIterableDataset(IterableDataset):
     ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
         precursor_data = {}
         fragment_data = {}
-        for col in self.precursor_columns:
+        for col in self._precursor_columns:
             if col in ["sequence", "mods", "mod_sites", "raw_name"]:
                 precursor_data[col] = np.zeros(
                     total_precursor_rows, dtype=object
@@ -1093,7 +1113,7 @@ class SpectraIterableDataset(IterableDataset):
         n_precursors = precursor_df_current["charge"].shape[0]
 
         # Copy precursor data
-        for col in self.precursor_columns:
+        for col in self._precursor_columns:
             if col in ["sequence", "mods", "mod_sites", "raw_name"]:
                 data = np.vectorize(lambda x: x.decode("utf-8"))(
                     precursor_df_current[col][:]
@@ -1274,20 +1294,20 @@ class SpectraIterableDataset(IterableDataset):
         mzs, intensities = self._get_spectrum_data(
             speclib.fragment_df, start, stop
         )
-        if not self.is_preprocessed:
+        if not self._is_preprocessed:
             mzs, intensities = self._preprocess_spectrum(
                 mzs,
                 intensities,
                 precursor_mz,
                 precursor_charge,
-                min_mz=self.min_mz,
-                max_mz=self.max_mz,
-                min_intensity=self.min_intensity,
-                remove_precursor_tol=self.remove_precursor_tol,
-                n_peaks=self.n_peaks,
+                min_mz=self._min_mz,
+                max_mz=self._max_mz,
+                min_intensity=self._min_intensity,
+                remove_precursor_tol=self._remove_precursor_tol,
+                n_peaks=self._n_peaks,
             )
 
-        result = {col: precursor[col] for col in self.precursor_columns}
+        result = {col: precursor[col] for col in self._precursor_columns}
         result["mzs"] = mzs
         result["intensities"] = intensities
 
