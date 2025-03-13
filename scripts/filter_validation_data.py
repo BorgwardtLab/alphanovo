@@ -68,7 +68,7 @@ def preprocess_spectra(spectra: SpecLibFlat) -> tuple[list[np.ndarray], list[np.
     for n, (start, stop, precursor_mz, precursor_charge) in enumerate(zip(spectra.precursor_df["flat_frag_start_idx"], spectra.precursor_df["flat_frag_stop_idx"], spectra.precursor_df["precursor_mz"], spectra.precursor_df["charge"])):
         mzs, intensities = SpectraDataset._get_spectrum_data(spectra.fragment_df, start, stop)
         try:
-            mzs, intensities = SpectraDataset._preprocess_spectrum(mzs, intensities, precursor_mz, precursor_charge)
+            mzs, intensities = SpectraDataset._preprocess_spectrum(mzs, intensities, precursor_mz, precursor_charge, n_peaks=2000)
         except ValueError as e:
             logging.warning(f"Error preprocessing spectrum {n}: {e}")
             preprocessed_success_mask.append(False)
@@ -80,7 +80,10 @@ def preprocess_spectra(spectra: SpecLibFlat) -> tuple[list[np.ndarray], list[np.
 
 
 def filter_file(
-    file_path: Path, training_sequences: set, output_dir: Path, preprocess_spectra_spectrum_utils: bool = False, activations_to_exclude: list[str] = []
+    file_path: Path, training_sequences: set, output_dir: Path,
+    preprocess_spectra_spectrum_utils: bool = False,
+    skip_bad_spectra_only: bool = False,
+    activations_to_exclude: list[str] = []
 ) -> None:
     """
     Filter a validation file by removing sequences already present in the training data.
@@ -95,6 +98,9 @@ def filter_file(
         Path to output directory
     preprocess_spectra_spectrum_utils : bool
         Whether to preprocess spectra using spectrum_utils
+    skip_bad_spectra_only : bool
+        When true, will attempt to preprocess spectra but only filter out bad ones
+        without replacing the original spectral data with preprocessed versions
     activations_to_exclude : list[str]
         List of activations to exclude
     """
@@ -143,16 +149,23 @@ def filter_file(
 
     if preprocess_spectra_spectrum_utils:
         preprocessed_mzs, preprocessed_intensities, preprocessed_success_mask = preprocess_spectra(filtered_lib)
-
-        filtered_lib._fragment_df = pd.DataFrame()
-        filtered_lib._fragment_df["mz"] = np.concatenate(preprocessed_mzs)
-        filtered_lib._fragment_df["intensity"] = np.concatenate(preprocessed_intensities)
-
-        indices = np.cumsum([0] + [len(mzs) for mzs in preprocessed_mzs])
-
         filtered_lib.precursor_df = filtered_lib.precursor_df[preprocessed_success_mask]
-        filtered_lib.precursor_df["flat_frag_start_idx"] = indices[:-1]
-        filtered_lib.precursor_df["flat_frag_stop_idx"] = indices[1:]
+
+        if not skip_bad_spectra_only:
+            filtered_lib._fragment_df = pd.DataFrame()
+            filtered_lib._fragment_df["mz"] = np.concatenate(preprocessed_mzs)
+            filtered_lib._fragment_df["intensity"] = np.concatenate(preprocessed_intensities)
+            indices = np.cumsum([0] + [len(mzs) for mzs in preprocessed_mzs])
+            filtered_lib.precursor_df["flat_frag_start_idx"] = indices[:-1]
+            filtered_lib.precursor_df["flat_frag_stop_idx"] = indices[1:]
+        else:
+            filtered_lib.precursor_df, filtered_fragment_dfs = remove_unused_fragments(
+                filtered_lib.precursor_df,
+                [filtered_lib._fragment_df],
+                frag_start_col="flat_frag_start_idx",
+                frag_stop_col="flat_frag_stop_idx"
+            )
+            filtered_lib._fragment_df = filtered_fragment_dfs[0]
 
     final_count = len(filtered_lib.precursor_df)
 
@@ -211,7 +224,7 @@ def copy_validation_files(
     logging.info(f"Validation files copied to {validation_dir}.")
 
 
-def process_files_worker(files: list[Path], training_sequences: set, output_dir: Path, preprocess_spectra_spectrum_utils: bool, activations_to_exclude: list[str]) -> None:
+def process_files_worker(files: list[Path], training_sequences: set, output_dir: Path, preprocess_spectra_spectrum_utils: bool, skip_bad_spectra_only: bool, activations_to_exclude: list[str]) -> None:
     """
     Worker function to process multiple files in parallel.
 
@@ -225,11 +238,14 @@ def process_files_worker(files: list[Path], training_sequences: set, output_dir:
         Output directory for processed files
     preprocess_spectra_spectrum_utils : bool
         Whether to preprocess spectra
+    skip_bad_spectra_only : bool
+        When true, will attempt to preprocess spectra but only filter out bad ones
+        without replacing the original spectral data with preprocessed versions
     activations_to_exclude : list[str]
         List of activations to exclude
     """
     for file_path in files:
-        filter_file(file_path, training_sequences, output_dir, preprocess_spectra_spectrum_utils, activations_to_exclude)
+        filter_file(file_path, training_sequences, output_dir, preprocess_spectra_spectrum_utils, skip_bad_spectra_only, activations_to_exclude)
 
 
 @hydra.main(
@@ -252,6 +268,7 @@ def main(cfg: DictConfig) -> None:
     cache_file = cfg.cache_file
     validation_files = cfg.validation_files
     preprocess_spectra_spectrum_utils = cfg.preprocess_spectra_spectrum_utils
+    skip_bad_spectra_only = cfg.skip_bad_spectra_only
     activations_to_exclude = cfg.activations_to_exclude
     n_jobs = cfg.get("n_jobs", 1)
 
@@ -275,6 +292,7 @@ def main(cfg: DictConfig) -> None:
         training_sequences=set(),
         output_dir=Path(training_dir),
         preprocess_spectra_spectrum_utils=preprocess_spectra_spectrum_utils,
+        skip_bad_spectra_only=skip_bad_spectra_only,
         activations_to_exclude=activations_to_exclude,
     )
 
@@ -291,7 +309,7 @@ def main(cfg: DictConfig) -> None:
     # Process validation files
     validation_files_paths = list(Path(validation_dir).rglob("*.hdf"))
     for val_file in tqdm(validation_files_paths, desc="Processing validation files"):
-        filter_file(val_file, training_sequences, Path(output_dir), preprocess_spectra_spectrum_utils, activations_to_exclude)
+        filter_file(val_file, training_sequences, Path(output_dir), preprocess_spectra_spectrum_utils, skip_bad_spectra_only, activations_to_exclude)
 
 if __name__ == "__main__":
     main()
