@@ -282,7 +282,11 @@ class PeptideJaccardCount(AbstractPeptideMetric):
             default=torch.tensor(0.0),
             dist_reduce_fx="sum",
         )
-        self.add_state("total", default=torch.tensor(0.0), dist_reduce_fx="sum")
+        self.add_state(
+            "total_target_counts",
+            default=torch.tensor(0.0),
+            dist_reduce_fx="sum",
+        )
 
     def update(self, preds: torch.Tensor, target: torch.Tensor):
         """Update the state with the predicted and target sequences."""
@@ -294,13 +298,13 @@ class PeptideJaccardCount(AbstractPeptideMetric):
             self.value_count_matches += sum(
                 list((pred_counts & target_counts).values())
             )
-            self.total += 1
+            self.total_target_counts += sum(list(target_counts.values()))
 
     def compute(self):
         """Compute the final performance metric."""
         return (
-            self.value_count_matches / self.total
-            if self.total > 0
+            self.value_count_matches / self.total_target_counts
+            if self.total_target_counts > 0
             else torch.tensor(0.0)
         )
 

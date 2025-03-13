@@ -185,13 +185,13 @@ def test_peptide_jaccard(request, peptides_fixture, result):
 @pytest.mark.parametrize(
     "peptides_fixture, result",
     [
-        ("exact_match_peptides", 5.5),
-        ("different_order_peptides", 6.5),
-        ("substring_peptides", 3.5),
-        ("similar_peptides", 6.3333),
-        ("different_counts_peptides", 6.5),
+        ("exact_match_peptides", 1.0),
+        ("different_order_peptides", 1.0),
+        ("substring_peptides", 0.7),
+        ("similar_peptides", 0.9048),
+        ("different_counts_peptides", 0.8667),
         ("completely_different_peptides", 0.0),
-        ("corrupted_predicted_peptides", 6.0),
+        ("corrupted_predicted_peptides", 1.0),
     ],
 )
 def test_peptide_jaccard_count(request, peptides_fixture, result):
