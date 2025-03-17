@@ -100,18 +100,6 @@ class AbstractPeptideMetric(torchmetrics.Metric, ABC):
             ]
         )
 
-    def _mask_special_and_irrelevant_tokens(self, preds, target):
-        padding_mask_tgt = target == self.alphabet.padding_idx
-        eos_mask_tgt = target == self.alphabet.eos_idx
-
-        padding_mask_pred = preds == self.alphabet.padding_idx
-        eos_mask_pred = preds == self.alphabet.eos_idx
-        valid_mask_tgt = ~((padding_mask_tgt | eos_mask_tgt).cumsum(dim=1) > 0)
-        valid_mask_pred = ~(
-            (padding_mask_pred | eos_mask_pred).cumsum(dim=1) > 0
-        )
-        return valid_mask_tgt, valid_mask_pred
-
     @abstractmethod
     def update(self, preds: torch.Tensor, target: torch.Tensor):
         pass
@@ -213,13 +201,6 @@ class PeptideLevenshtein(AbstractPeptideMetric):
         -------
             None
         """
-        valid_mask_tgt, valid_mask_pred = (
-            self._mask_special_and_irrelevant_tokens(preds, target)
-        )
-
-        preds = torch.where(valid_mask_pred, preds, self.alphabet.padding_idx)
-        target = torch.where(valid_mask_tgt, target, self.alphabet.padding_idx)
-
         pred_strings, target_strings = self._convert_to_strings(preds, target)
 
         self.edit_distance.update(pred_strings, target_strings)
