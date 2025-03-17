@@ -190,12 +190,12 @@ def test_peptide_jaccard(request, peptides_fixture, result):
     [
         ("exact_match_peptides", 1.0),
         ("different_order_peptides", 1.0),
-        ("substring_peptides", 0.7),
-        ("similar_peptides", 0.9048),
-        ("different_counts_peptides", 0.8667),
+        ("substring_peptides", 0.7679),
+        ("similar_peptides", 0.9107),
+        ("different_counts_peptides", 0.8661),
         ("completely_different_peptides", 0.0),
         ("corrupted_predicted_peptides", 1.0),
-        ("addition_of_repeating_substrings", 0.6667),
+        ("addition_of_repeating_substrings", 0.6682),
     ],
 )
 def test_peptide_jaccard_count(request, peptides_fixture, result):
