@@ -9,6 +9,7 @@ and _mask_special_and_irrelevant_tokens
 """
 
 import string
+import warnings
 from abc import ABC, abstractmethod
 from collections import Counter
 
@@ -99,6 +100,17 @@ class AbstractPeptideMetric(torchmetrics.Metric, ABC):
                 if idx not in [padding_idx, cls_idx, eos_idx]
             ]
         )
+
+    def _pad_to_length(self, tensor: torch.Tensor, length: int) -> torch.Tensor:
+        """Pad tensor to specified length with padding_idx."""
+        if tensor.size(1) < length:
+            padding = torch.full(
+                (tensor.size(0), length - tensor.size(1)),
+                self.alphabet.padding_idx,
+                dtype=tensor.dtype,
+            )
+            return torch.cat([tensor, padding], dim=1)
+        return tensor
 
     @abstractmethod
     def update(self, preds: torch.Tensor, target: torch.Tensor):
@@ -290,7 +302,7 @@ class PeptideJaccardCount(AbstractPeptideMetric):
         )
 
 
-class AminoAcidMetric(torchmetrics.Metric):
+class AminoAcidMetric(AbstractPeptideMetric):
     """Wrapper class for amino acid level torchmetrics that removes special tokens before computing metrics."""
 
     def __init__(self, metric_class, alphabet: Alphabet, **metric_kwargs):
@@ -301,11 +313,11 @@ class AminoAcidMetric(torchmetrics.Metric):
             alphabet: The peptide alphabet
             **metric_kwargs: Additional arguments passed to the metric class
         """
-        super().__init__()
-        self.alphabet = alphabet
+        super().__init__(alphabet=alphabet)
         self.metric = metric_class(
             **metric_kwargs,
-        )
+        ).cpu()
+        self.add_state("total", default=torch.tensor(0.0), dist_reduce_fx="cat")
 
     def _remove_special_tokens(self, tensor):
         """Remove CLS, EOS and padding tokens from tensor."""
@@ -351,6 +363,36 @@ class AminoAcidMetric(torchmetrics.Metric):
 
         return torch.stack(padded)
 
+    def _compute_sequence_metric(self, pred, tgt):
+        """Compute metric for a single sequence pair after masking padding tokens."""
+        mask = tgt != self.alphabet.padding_idx
+        if not mask.any():
+            return torch.tensor(0.0)
+
+        pred_masked = pred[mask]
+        tgt_masked = tgt[mask]
+
+        # Handle special case for MCC with perfect predictions
+        if self._is_mcc_perfect_prediction(pred_masked, tgt_masked):
+            return torch.tensor(1.0)
+
+        return self.metric(pred_masked, tgt_masked)
+
+    def _is_mcc_perfect_prediction(self, pred_masked, tgt_masked):
+        """Check if we have a perfect prediction case for MCC metric."""
+        is_mcc = self.metric.__class__.__name__ == "MulticlassMatthewsCorrCoef"
+        if not (torch.equal(pred_masked, tgt_masked) and is_mcc):
+            return False
+
+        if len(torch.unique(tgt_masked)) == 1:
+            warnings.warn(
+                "MCC encountered perfect prediction with single class. "
+                "Setting MCC to 1.0 instead of 0.0.",
+                RuntimeWarning,
+            )
+            return True
+        return False
+
     def update(self, preds: torch.Tensor, target: torch.Tensor):
         """Update state after removing special tokens."""
         clean_preds = self._remove_special_tokens(preds)
@@ -358,26 +400,16 @@ class AminoAcidMetric(torchmetrics.Metric):
 
         # Pad to max length between both tensors
         max_len = max(clean_preds.size(1), clean_target.size(1))
+        clean_preds = self._pad_to_length(clean_preds, max_len)
+        clean_target = self._pad_to_length(clean_target, max_len)
 
-        if clean_preds.size(1) < max_len:
-            padding = torch.full(
-                (clean_preds.size(0), max_len - clean_preds.size(1)),
-                self.alphabet.padding_idx,
-                dtype=clean_preds.dtype,
-            )
-            clean_preds = torch.cat([clean_preds, padding], dim=1)
-
-        if clean_target.size(1) < max_len:
-            padding = torch.full(
-                (clean_target.size(0), max_len - clean_target.size(1)),
-                self.alphabet.padding_idx,
-                dtype=clean_target.dtype,
-            )
-            clean_target = torch.cat([clean_target, padding], dim=1)
-
-        self.metric = self.metric.cpu()
-        self.metric.update(clean_preds, clean_target)
+        # Calculate metric for each sequence pair
+        metric_values = [
+            self._compute_sequence_metric(pred, tgt)
+            for pred, tgt in zip(clean_preds, clean_target)
+        ]
+        self.total = torch.stack(metric_values)
 
     def compute(self):
         """Compute the wrapped metric."""
-        return self.metric.compute()
+        return self.total.mean()

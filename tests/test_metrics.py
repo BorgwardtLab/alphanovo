@@ -221,13 +221,13 @@ def test_peptide_jaccard_count(request, peptides_fixture, result):
     "peptides_fixture, result",
     [
         ("exact_match_peptides", 1.0),
-        ("different_order_peptides", 0.0625),
-        ("substring_peptides", 0.5143),
-        ("similar_peptides", 0.3576),
-        ("different_counts_peptides", 0.4407),
+        ("different_order_peptides", 0.0833),
+        ("substring_peptides", 0.6944),
+        ("similar_peptides", 0.4524),
+        ("different_counts_peptides", 0.4417),
         ("completely_different_peptides", 0.0),
         ("corrupted_predicted_peptides", 1.0),
-        ("addition_of_repeating_substrings", 0.6381),
+        ("addition_of_repeating_substrings", 0.6913),
     ],
 )
 def test_peptide_f1_score(request, peptides_fixture, result):
@@ -254,13 +254,13 @@ def test_peptide_f1_score(request, peptides_fixture, result):
     "peptides_fixture, result",
     [
         ("exact_match_peptides", 1.0),
-        ("different_order_peptides", -0.0214),
-        ("substring_peptides", 0.6759),
-        ("similar_peptides", 0.5299),
-        ("different_counts_peptides", 0.5421),
+        ("different_order_peptides", -0.3114),
+        ("substring_peptides", 0.6461),
+        ("similar_peptides", 0.5389),
+        ("different_counts_peptides", 0.5069),
         ("completely_different_peptides", 0.0),
         ("corrupted_predicted_peptides", 1.0),
-        ("addition_of_repeating_substrings", 0.6689),
+        ("addition_of_repeating_substrings", 0.6718),
     ],
 )
 def test_peptide_mcc_score(request, peptides_fixture, result):
@@ -288,13 +288,13 @@ def test_peptide_mcc_score(request, peptides_fixture, result):
     "peptides_fixture, result",
     [
         ("exact_match_peptides", 1.0),
-        ("different_order_peptides", 0.0625),
-        ("substring_peptides", 0.4762),
-        ("similar_peptides", 0.3750),
-        ("different_counts_peptides", 0.4074),
+        ("different_order_peptides", 0.0833),
+        ("substring_peptides", 0.6667),
+        ("similar_peptides", 0.4413),
+        ("different_counts_peptides", 0.4097),
         ("completely_different_peptides", 0.0),
         ("corrupted_predicted_peptides", 1.0),
-        ("addition_of_repeating_substrings", 0.5952),
+        ("addition_of_repeating_substrings", 0.6448),
     ],
 )
 def test_peptide_accuracy_score(request, peptides_fixture, result):
@@ -322,13 +322,13 @@ def test_peptide_accuracy_score(request, peptides_fixture, result):
     "peptides_fixture, result",
     [
         ("exact_match_peptides", 1.0),
-        ("different_order_peptides", 0.0625),
-        ("substring_peptides", 0.5714),
-        ("similar_peptides", 0.3500),
+        ("different_order_peptides", 0.0833),
+        ("substring_peptides", 0.7500),
+        ("similar_peptides", 0.4746),
         ("different_counts_peptides", 0.5000),
         ("completely_different_peptides", 0.0),
         ("corrupted_predicted_peptides", 1.0),
-        ("addition_of_repeating_substrings", 0.7143),
+        ("addition_of_repeating_substrings", 0.7738),
     ],
 )
 def test_peptide_precision_score(request, peptides_fixture, result):
@@ -356,13 +356,13 @@ def test_peptide_precision_score(request, peptides_fixture, result):
     "peptides_fixture, result",
     [
         ("exact_match_peptides", 1.0),
-        ("different_order_peptides", 0.0625),
-        ("substring_peptides", 0.4762),
-        ("similar_peptides", 0.3750),
-        ("different_counts_peptides", 0.4074),
+        ("different_order_peptides", 0.0833),
+        ("substring_peptides", 0.6667),
+        ("similar_peptides", 0.4413),
+        ("different_counts_peptides", 0.4097),
         ("completely_different_peptides", 0.0),
         ("corrupted_predicted_peptides", 1.0),
-        ("addition_of_repeating_substrings", 0.5952),
+        ("addition_of_repeating_substrings", 0.6448),
     ],
 )
 def test_peptide_recall_score(request, peptides_fixture, result):
