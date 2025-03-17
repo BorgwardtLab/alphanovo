@@ -75,11 +75,27 @@ def exact_match_peptides(alphabet):
 
 
 @pytest.fixture(scope="session")
+def exact_match_peptides_single_sequence(alphabet):
+    """Peptide pairs that are exact matches"""
+    return [
+        ("PEPTIDE", "PEPTIDE"),
+    ]
+
+
+@pytest.fixture(scope="session")
 def different_order_peptides():
     """Peptide pairs with same AAs but different order"""
     return [
         ("PEPTIDE", "TIDEPEP"),
         ("AAAABC", "BCAAAA"),
+    ]
+
+
+@pytest.fixture(scope="session")
+def different_order_peptides_single_sequence(alphabet):
+    """Peptide pairs with same AAs but different order"""
+    return [
+        ("PEPTIDE", "TIDEPEP"),
     ]
 
 
@@ -95,12 +111,28 @@ def substring_peptides():
 
 
 @pytest.fixture(scope="session")
+def substring_peptides_single_sequence(alphabet):
+    """Peptide pairs where one is substring of other"""
+    return [
+        ("PEPTIDE", "PEPT"),
+    ]
+
+
+@pytest.fixture(scope="session")
 def similar_peptides():
     """Peptide pairs that are similar but not identical"""
     return [
         ("PEPTIDE", "PEPTINE"),
         ("PEPTIDE", "PEPIDE"),
         ("PEPTIDE", "PEPTAIDE"),
+    ]
+
+
+@pytest.fixture(scope="session")
+def similar_peptides_single_sequence(alphabet):
+    """Peptide pairs that are similar but not identical"""
+    return [
+        ("PEPTIDE", "PEPTINE"),
     ]
 
 
@@ -114,11 +146,27 @@ def different_counts_peptides():
 
 
 @pytest.fixture(scope="session")
+def different_counts_peptides_single_sequence(alphabet):
+    """Peptide pairs with different AA counts"""
+    return [
+        ("PEPTIDE", "PEPPTIDE"),
+    ]
+
+
+@pytest.fixture(scope="session")
 def completely_different_peptides():
     """Peptide pairs that are completely different"""
     return [
         ("PEPTIDE", "QRSVVWX"),
         ("AAAAAA", "BBBBBB"),
+    ]
+
+
+@pytest.fixture(scope="session")
+def completely_different_peptides_single_sequence(alphabet):
+    """Peptide pairs that are completely different"""
+    return [
+        ("PEPTIDE", "QRSVVWX"),
     ]
 
 
@@ -229,9 +277,50 @@ def corrupted_predicted_peptides(alphabet):
 
 
 @pytest.fixture(scope="session")
+def corrupted_predicted_peptides_single_sequence(alphabet):
+    """Peptide pairs that are completely different"""
+    return [
+        (
+            torch.tensor(
+                [
+                    alphabet.cls_idx,
+                    10,
+                    10,
+                    11,
+                    11,
+                    11,
+                    11,
+                    alphabet.eos_idx,
+                ]
+            ),
+            torch.tensor(
+                [
+                    alphabet.cls_idx,
+                    10,
+                    10,
+                    11,
+                    11,
+                    11,
+                    11,
+                    alphabet.eos_idx,
+                ]
+            ),
+        ),
+    ]
+
+
+@pytest.fixture(scope="session")
 def addition_of_repeating_substrings():
     """Peptide pairs with different AA counts"""
     return [
         ("PEPTIDE", "PEPTIDEPEP"),
         ("PEPTIDE", "PEPTIDEAPEP"),
+    ]
+
+
+@pytest.fixture(scope="session")
+def addition_of_repeating_substrings_single_sequence(alphabet):
+    """Peptide pairs with different AA counts"""
+    return [
+        ("PEPTIDE", "PEPTIDEPEP"),
     ]
