@@ -55,6 +55,8 @@ class DeNovoDataModule(pl.LightningDataModule):
         were parsed.
     is_preprocessed : bool
         Whether the data is preprocessed.
+    min_sequence_coverage : float
+        The minimum sequence coverage to include, ranges from 0 to 1.
     """
 
     def __init__(
@@ -77,6 +79,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         shuffle_val: bool = False,
         reverse: bool = False,
         is_preprocessed: bool = False,
+        min_sequence_coverage: float = 0.0,
     ):
         super().__init__()
         self.train_paths = train_paths
@@ -100,6 +103,8 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.dataset_type = dataset_type
         self.collate_fn = functools.partial(custom_collate, reverse=reverse)
         self.is_preprocessed = is_preprocessed
+        self.min_sequence_coverage = min_sequence_coverage
+
     def setup(self, stage: str = None, annotated: bool = True) -> None:
         """
         Set up the PyTorch Datasets.
@@ -138,6 +143,7 @@ class DeNovoDataModule(pl.LightningDataModule):
                 min_intensity=self.min_intensity,
                 remove_precursor_tol=self.remove_precursor_tol,
                 is_preprocessed=self.is_preprocessed,
+                min_sequence_coverage=self.min_sequence_coverage,
             )
             if self.train_paths is not None:
                 logger.info(f"Setting up training data from {self.train_paths}")
@@ -165,6 +171,7 @@ class DeNovoDataModule(pl.LightningDataModule):
                 min_intensity=self.min_intensity,
                 remove_precursor_tol=self.remove_precursor_tol,
                 is_preprocessed=self.is_preprocessed,
+                min_sequence_coverage=self.min_sequence_coverage,
             )
             if self.test_paths is not None:
                 logger.info(f"Setting up test data from {self.test_paths}")
