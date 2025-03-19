@@ -9,7 +9,6 @@ and _mask_special_and_irrelevant_tokens
 """
 
 import string
-import warnings
 from abc import ABC, abstractmethod
 from collections import Counter
 
@@ -368,25 +367,8 @@ class AminoAcidMetric(AbstractPeptideMetric):
     def _compute_sequence_metric(self, pred, tgt):
         """Compute metric for a single sequence pair after masking padding tokens."""
 
-        if self._is_mcc_perfect_prediction(pred, tgt):
-            return torch.tensor(1.0)
         self.metric = self.metric.cpu()
         return self.metric(pred, tgt)
-
-    def _is_mcc_perfect_prediction(self, pred, tgt):
-        """Check if we have a perfect prediction case for MCC metric."""
-        is_mcc = self.metric.__class__.__name__ == "MulticlassMatthewsCorrCoef"
-
-        if not (torch.equal(pred, tgt) and is_mcc):
-            return False
-        if len(torch.unique(tgt)) - 1 == 1:
-            warnings.warn(
-                "MCC encountered perfect prediction with single class. "
-                "Setting MCC to 1.0 instead of 0.0.",
-                RuntimeWarning,
-            )
-            return True
-        return False
 
     def update(self, preds: torch.Tensor, target: torch.Tensor):
         """Update state after removing special tokens."""

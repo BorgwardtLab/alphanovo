@@ -1,6 +1,4 @@
-"""Methods to evaluate peptide-spectrum predictions.
-
-"""
+"""Methods to evaluate peptide-spectrum predictions."""
 
 import pytest
 import torch
@@ -8,7 +6,6 @@ from loguru import logger
 from torchmetrics.classification import (
     MulticlassAccuracy,
     MulticlassF1Score,
-    MulticlassMatthewsCorrCoef,
     MulticlassPrecision,
     MulticlassRecall,
 )
@@ -289,48 +286,6 @@ def test_peptide_f1_score(request, peptides_fixture, result):
     logger.info(f"Pred: {[p[1] for p in peptide_pairs]}")
     logger.info(f"F1 score: {f1_score}")
     assert f1_score == pytest.approx(result, abs=1e-4)
-
-
-@pytest.mark.parametrize(
-    "peptides_fixture, result",
-    [
-        ("exact_match_peptides", 1.0),
-        ("different_order_peptides", -0.3114),
-        ("substring_peptides", 0.3961),
-        ("similar_peptides", 0.5389),
-        ("different_counts_peptides", 0.5069),
-        ("completely_different_peptides", 0.0),
-        ("corrupted_predicted_peptides", 1.0),
-        ("addition_of_repeating_substrings", 0.6718),
-        ("exact_match_peptides_single_sequence", 1.0),
-        ("different_order_peptides_single_sequence", -0.2895),
-        ("substring_peptides_single_sequence", 1.0),
-        ("similar_peptides_single_sequence", 0.8421),
-        ("different_counts_peptides_single_sequence", 0.2202),
-        ("completely_different_peptides_single_sequence", 0.0),
-        ("corrupted_predicted_peptides_single_sequence", 1.0),
-        ("mismatching_peptide_from_model", 0.5000),
-    ],
-)
-def test_peptide_mcc_score(request, peptides_fixture, result):
-    # Get the actual peptide pairs from the fixture
-    truth, pred, peptide_pairs = prepare_peptides(peptides_fixture, request)
-
-    mcc_score = compute_metrics(
-        truth,
-        pred,
-        MulticlassMatthewsCorrCoef,
-        metric_kwargs={
-            "alphabet": alphabet,
-            "num_classes": len(alphabet.tokens),
-            "ignore_index": alphabet.padding_idx,
-        },
-    )
-
-    logger.info(f"Truth: {[p[0] for p in peptide_pairs]}")
-    logger.info(f"Pred: {[p[1] for p in peptide_pairs]}")
-    logger.info(f"MCC score: {mcc_score}")
-    assert mcc_score == pytest.approx(result, abs=1e-4)
 
 
 @pytest.mark.parametrize(

@@ -6,7 +6,6 @@ import torchmetrics
 from torchmetrics.classification import (
     MulticlassAccuracy,
     MulticlassF1Score,
-    MulticlassMatthewsCorrCoef,
     MulticlassPrecision,
     MulticlassRecall,
 )
@@ -38,7 +37,6 @@ def get_metrics(
     Dict[str, torchmetrics.Metric]
         Dictionary mapping metric names to metric objects. Includes:
         - F1 score
-        - Matthews correlation coefficient
         - Precision
         - Recall
         - Peptide recovery (exact sequence matches)
@@ -54,12 +52,6 @@ def get_metrics(
             num_classes=len(alphabet.tokens),
             ignore_index=alphabet.padding_idx,
             average="micro",
-        ),
-        f"{prefix}_matthews": AminoAcidMetric(
-            metric_class=MulticlassMatthewsCorrCoef,
-            alphabet=alphabet,
-            num_classes=len(alphabet.tokens),
-            ignore_index=alphabet.padding_idx,
         ),
         f"{prefix}_precision": AminoAcidMetric(
             metric_class=MulticlassPrecision,
