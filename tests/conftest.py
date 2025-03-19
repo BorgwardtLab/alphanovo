@@ -324,3 +324,11 @@ def addition_of_repeating_substrings_single_sequence(alphabet):
     return [
         ("PEPTIDE", "PEPTIDEPEP"),
     ]
+
+
+@pytest.fixture(scope="session")
+def mismatching_peptide_from_model():
+    """Peptide pairs with different AA counts"""
+    return [
+        ("VVTSTLWDENEK", "VVTTTLWGEDADK"),
+    ]
