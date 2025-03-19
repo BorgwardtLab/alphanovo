@@ -138,7 +138,6 @@ class PeptideRecovery(AbstractPeptideMetric):
 
     def update(self, preds: torch.Tensor, target: torch.Tensor):
         pred_strings, target_strings = self._convert_to_strings(preds, target)
-
         sequence_match = torch.tensor(
             [
                 pred_str == target_str
@@ -314,10 +313,12 @@ class AminoAcidMetric(AbstractPeptideMetric):
             **metric_kwargs: Additional arguments passed to the metric class
         """
         super().__init__(alphabet=alphabet)
-        self.metric = metric_class(
-            **metric_kwargs,
-        ).cpu()
-        self.add_state("total", default=torch.tensor(0.0), dist_reduce_fx="cat")
+        self.metric = metric_class(**metric_kwargs)
+        self.add_state(
+            "sequence_metrics",
+            default=torch.tensor([]),
+            dist_reduce_fx="cat",
+        )
 
     def _remove_special_tokens(self, tensor):
         """Remove CLS, EOS and padding tokens from tensor."""
@@ -365,26 +366,19 @@ class AminoAcidMetric(AbstractPeptideMetric):
 
     def _compute_sequence_metric(self, pred, tgt):
         """Compute metric for a single sequence pair after masking padding tokens."""
-        mask = tgt != self.alphabet.padding_idx
-        if not mask.any():
-            return torch.tensor(0.0)
 
-        pred_masked = pred[mask]
-        tgt_masked = tgt[mask]
-
-        # Handle special case for MCC with perfect predictions
-        if self._is_mcc_perfect_prediction(pred_masked, tgt_masked):
+        if self._is_mcc_perfect_prediction(pred, tgt):
             return torch.tensor(1.0)
 
-        return self.metric(pred_masked, tgt_masked)
+        return self.metric(pred, tgt)
 
-    def _is_mcc_perfect_prediction(self, pred_masked, tgt_masked):
+    def _is_mcc_perfect_prediction(self, pred, tgt):
         """Check if we have a perfect prediction case for MCC metric."""
         is_mcc = self.metric.__class__.__name__ == "MulticlassMatthewsCorrCoef"
-        if not (torch.equal(pred_masked, tgt_masked) and is_mcc):
-            return False
 
-        if len(torch.unique(tgt_masked)) == 1:
+        if not (torch.equal(pred, tgt) and is_mcc):
+            return False
+        if len(torch.unique(tgt)) - 1 == 1:
             warnings.warn(
                 "MCC encountered perfect prediction with single class. "
                 "Setting MCC to 1.0 instead of 0.0.",
@@ -398,18 +392,22 @@ class AminoAcidMetric(AbstractPeptideMetric):
         clean_preds = self._remove_special_tokens(preds)
         clean_target = self._remove_special_tokens(target)
 
-        # Pad to max length between both tensors
         max_len = max(clean_preds.size(1), clean_target.size(1))
         clean_preds = self._pad_to_length(clean_preds, max_len)
         clean_target = self._pad_to_length(clean_target, max_len)
 
-        # Calculate metric for each sequence pair
-        metric_values = [
-            self._compute_sequence_metric(pred, tgt)
-            for pred, tgt in zip(clean_preds, clean_target)
-        ]
-        self.total = torch.stack(metric_values)
+        # Calculate metric for each pair
+        metric_values = torch.stack(
+            [
+                self._compute_sequence_metric(pred, tgt)
+                for pred, tgt in zip(clean_preds, clean_target)
+            ]
+        )
+
+        self.sequence_metrics = torch.cat(
+            [self.sequence_metrics, metric_values]
+        )
 
     def compute(self):
         """Compute the wrapped metric."""
-        return self.total.mean()
+        return self.sequence_metrics.mean()
