@@ -15,6 +15,7 @@ from collections import Counter
 
 import torch
 import torchmetrics
+from pyprojroot import here
 
 from alphapeptseq.tokenization.sequence_tokeniser import Alphabet
 
@@ -132,9 +133,8 @@ class PeptideRecovery(AbstractPeptideMetric):
         super().__init__(alphabet=alphabet)
         self.dim = dim
         self.add_state(
-            "matches", default=torch.tensor(0.0), dist_reduce_fx="sum"
+            "matches", default=torch.tensor([]), dist_reduce_fx="cat"
         )
-        self.add_state("total", default=torch.tensor(0.0), dist_reduce_fx="sum")
 
     def update(self, preds: torch.Tensor, target: torch.Tensor):
         pred_strings, target_strings = self._convert_to_strings(preds, target)
@@ -144,8 +144,7 @@ class PeptideRecovery(AbstractPeptideMetric):
                 for pred_str, target_str in zip(pred_strings, target_strings)
             ]
         )
-        self.matches += sequence_match.sum()
-        self.total += len(pred_strings)
+        self.matches = torch.cat([self.matches, sequence_match])
 
     def compute(self):
         """
@@ -155,9 +154,11 @@ class PeptideRecovery(AbstractPeptideMetric):
         -------
             torch.Tensor: The final performance metric.
         """
-        return (
-            self.matches / self.total if self.total > 0 else torch.tensor(0.0)
+        torch.save(
+            self.matches,
+            here() / "logs/tests/debug_metrics/sequence_metrics_pep_rec.pth",
         )
+        return self.matches.sum() / len(self.matches)
 
 
 class PeptideLevenshtein(AbstractPeptideMetric):
@@ -369,7 +370,7 @@ class AminoAcidMetric(AbstractPeptideMetric):
 
         if self._is_mcc_perfect_prediction(pred, tgt):
             return torch.tensor(1.0)
-
+        self.metric = self.metric.cpu()
         return self.metric(pred, tgt)
 
     def _is_mcc_perfect_prediction(self, pred, tgt):
@@ -410,4 +411,9 @@ class AminoAcidMetric(AbstractPeptideMetric):
 
     def compute(self):
         """Compute the wrapped metric."""
+
+        torch.save(
+            self.sequence_metrics,
+            here() / "logs/tests/debug_metrics/sequence_metrics_aa_acc.pth",
+        )
         return self.sequence_metrics.mean()
