@@ -9,17 +9,18 @@ and _mask_special_and_irrelevant_tokens
 """
 
 import string
-from abc import ABC
+from abc import ABC, abstractmethod
 from collections import Counter
 
 import torch
 import torchmetrics
+from pyprojroot import here
 
 from alphapeptseq.tokenization.sequence_tokeniser import Alphabet
 
 
-class PeptideMetric(torchmetrics.Metric, ABC):
-    """Abstract base class for peptide metrics."""
+class AbstractPeptideMetric(torchmetrics.Metric, ABC):
+    """Base class for peptide metrics (can be peptide-level or AA-level metrics)."""
 
     def __init__(self, alphabet: Alphabet):
         super().__init__()
@@ -100,20 +101,27 @@ class PeptideMetric(torchmetrics.Metric, ABC):
             ]
         )
 
-    def _mask_special_and_irrelevant_tokens(self, preds, target):
-        padding_mask_tgt = target == self.alphabet.padding_idx
-        eos_mask_tgt = target == self.alphabet.eos_idx
+    def _pad_to_length(self, tensor: torch.Tensor, length: int) -> torch.Tensor:
+        """Pad tensor to specified length with padding_idx."""
+        if tensor.size(1) < length:
+            padding = torch.full(
+                (tensor.size(0), length - tensor.size(1)),
+                self.alphabet.padding_idx,
+                dtype=tensor.dtype,
+            )
+            return torch.cat([tensor, padding], dim=1)
+        return tensor
 
-        padding_mask_pred = preds == self.alphabet.padding_idx
-        eos_mask_pred = preds == self.alphabet.eos_idx
-        valid_mask_tgt = ~((padding_mask_tgt | eos_mask_tgt).cumsum(dim=1) > 0)
-        valid_mask_pred = ~(
-            (padding_mask_pred | eos_mask_pred).cumsum(dim=1) > 0
-        )
-        return valid_mask_tgt, valid_mask_pred
+    @abstractmethod
+    def update(self, preds: torch.Tensor, target: torch.Tensor):
+        pass
+
+    @abstractmethod
+    def compute(self):
+        pass
 
 
-class PeptideRecovery(PeptideMetric):
+class PeptideRecovery(AbstractPeptideMetric):
     """Metric for calculating the recovery of peptide sequences.
 
     This class compares predicted and target sequences to determine
@@ -124,18 +132,18 @@ class PeptideRecovery(PeptideMetric):
         super().__init__(alphabet=alphabet)
         self.dim = dim
         self.add_state(
-            "matches", default=torch.tensor(0.0), dist_reduce_fx="sum"
+            "matches", default=torch.tensor([]), dist_reduce_fx="cat"
         )
-        self.add_state("total", default=torch.tensor(0.0), dist_reduce_fx="sum")
 
     def update(self, preds: torch.Tensor, target: torch.Tensor):
         pred_strings, target_strings = self._convert_to_strings(preds, target)
-
         sequence_match = torch.tensor(
-            [pred_str == target_str for pred_str, target_str in zip(pred_strings, target_strings)]
+            [
+                pred_str == target_str
+                for pred_str, target_str in zip(pred_strings, target_strings)
+            ]
         )
-        self.matches += sequence_match.sum()
-        self.total += len(pred_strings)
+        self.matches = torch.cat([self.matches, sequence_match])
 
     def compute(self):
         """
@@ -145,12 +153,14 @@ class PeptideRecovery(PeptideMetric):
         -------
             torch.Tensor: The final performance metric.
         """
-        return (
-            self.matches / self.total if self.total > 0 else torch.tensor(0.0)
+        torch.save(
+            self.matches,
+            here() / "logs/tests/debug_metrics/sequence_metrics_pep_rec.pth",
         )
+        return self.matches.sum() / len(self.matches)
 
 
-class PeptideLevenshtein(PeptideMetric, torchmetrics.text.EditDistance):
+class PeptideLevenshtein(AbstractPeptideMetric):
     """Compute the Levenshtein distance between predicted and target peptide sequences.
 
     Notes
@@ -164,15 +174,13 @@ class PeptideLevenshtein(PeptideMetric, torchmetrics.text.EditDistance):
     deletions, or substitutions) required to change one sequence into the other.
     """
 
-    def __init__(
-        self, substitution_cost: float = 1.0, alphabet: Alphabet = None
-    ):
+    def __init__(self, substitution_cost: int = 1, alphabet: Alphabet = None):
         """
         Initialize the Levenshtein distance metric.
 
         Parameters
         ----------
-        substitution_cost : float, optional
+        substitution_cost : int, optional
             The cost of substituting one character for another in the Levenshtein
                 distance calculation.
             Default is 1.0.
@@ -182,6 +190,14 @@ class PeptideLevenshtein(PeptideMetric, torchmetrics.text.EditDistance):
             for string comparison.
         """
         super().__init__(alphabet=alphabet)
+        self.edit_distance = torchmetrics.text.EditDistance(
+            substitution_cost=substitution_cost
+        )
+        # Add states from EditDistance metric
+        self.add_state(
+            "distances", default=torch.tensor(0.0), dist_reduce_fx="sum"
+        )
+        self.add_state("total", default=torch.tensor(0.0), dist_reduce_fx="sum")
 
     def update(self, preds: torch.Tensor, target: torch.Tensor):
         """
@@ -196,29 +212,24 @@ class PeptideLevenshtein(PeptideMetric, torchmetrics.text.EditDistance):
         -------
             None
         """
-        valid_mask_tgt, valid_mask_pred = (
-            self._mask_special_and_irrelevant_tokens(preds, target)
-        )
-
-        preds = torch.where(valid_mask_pred, preds, self.alphabet.padding_idx)
-        target = torch.where(valid_mask_tgt, target, self.alphabet.padding_idx)
-
         pred_strings, target_strings = self._convert_to_strings(preds, target)
 
-        super().update(pred_strings, target_strings)
+        self.edit_distance.update(pred_strings, target_strings)
 
     def compute(self):
         """Compute the final performance metric."""
-        return super().compute()
+        return self.edit_distance.compute()
 
 
-class PeptideJaccard(PeptideMetric):
+class PeptideJaccard(AbstractPeptideMetric):
     """Compute the Jaccard similarity between predicted and target peptide sequences.
 
     Notes
     -----
     Often it's easier to predict the type of AAs predicted but harder to predict
     the order of the (modified) AAs.
+
+    TODO: normalize by the cardiality of the set for each peptide?
     """
 
     def __init__(self, alphabet: Alphabet = None):
@@ -251,8 +262,10 @@ class PeptideJaccard(PeptideMetric):
         )
 
 
-class PeptideJaccardCount(PeptideMetric):
-    """Compute the Jaccard similarity between predicted and target peptide sequences."""
+class PeptideJaccardCount(AbstractPeptideMetric):
+    """Compute the Jaccard similarity between predicted and target peptide sequences.
+    TODO: normalize by the cardiality or GT count of the set for each peptide?
+    """
 
     def __init__(self, alphabet: Alphabet = None):
         super().__init__(alphabet=alphabet)
@@ -261,7 +274,11 @@ class PeptideJaccardCount(PeptideMetric):
             default=torch.tensor(0.0),
             dist_reduce_fx="sum",
         )
-        self.add_state("total", default=torch.tensor(0.0), dist_reduce_fx="sum")
+        self.add_state(
+            "total_target_counts",
+            default=torch.tensor(0.0),
+            dist_reduce_fx="sum",
+        )
 
     def update(self, preds: torch.Tensor, target: torch.Tensor):
         """Update the state with the predicted and target sequences."""
@@ -273,19 +290,19 @@ class PeptideJaccardCount(PeptideMetric):
             self.value_count_matches += sum(
                 list((pred_counts & target_counts).values())
             )
-            self.total += 1
+            self.total_target_counts += sum(list(target_counts.values()))
 
     def compute(self):
         """Compute the final performance metric."""
         return (
-            self.value_count_matches / self.total
-            if self.total > 0
+            self.value_count_matches / self.total_target_counts
+            if self.total_target_counts > 0
             else torch.tensor(0.0)
         )
 
 
-class AminoAcidMetric(torchmetrics.Metric):
-    """Wrapper class for torchmetrics that removes special tokens before computing metrics."""
+class AminoAcidMetric(AbstractPeptideMetric):
+    """Wrapper class for amino acid level torchmetrics that removes special tokens before computing metrics."""
 
     def __init__(self, metric_class, alphabet: Alphabet, **metric_kwargs):
         """Initialize the wrapper metric.
@@ -295,9 +312,13 @@ class AminoAcidMetric(torchmetrics.Metric):
             alphabet: The peptide alphabet
             **metric_kwargs: Additional arguments passed to the metric class
         """
-        super().__init__()
-        self.alphabet = alphabet
+        super().__init__(alphabet=alphabet)
         self.metric = metric_class(**metric_kwargs)
+        self.add_state(
+            "sequence_metrics",
+            default=torch.tensor([]),
+            dist_reduce_fx="cat",
+        )
 
     def _remove_special_tokens(self, tensor):
         """Remove CLS, EOS and padding tokens from tensor."""
@@ -343,33 +364,38 @@ class AminoAcidMetric(torchmetrics.Metric):
 
         return torch.stack(padded)
 
+    def _compute_sequence_metric(self, pred, tgt):
+        """Compute metric for a single sequence pair after masking padding tokens."""
+
+        self.metric = self.metric.cpu()
+        return self.metric(pred, tgt)
+
     def update(self, preds: torch.Tensor, target: torch.Tensor):
         """Update state after removing special tokens."""
         clean_preds = self._remove_special_tokens(preds)
         clean_target = self._remove_special_tokens(target)
 
-        # Pad to max length between both tensors
         max_len = max(clean_preds.size(1), clean_target.size(1))
+        clean_preds = self._pad_to_length(clean_preds, max_len)
+        clean_target = self._pad_to_length(clean_target, max_len)
 
-        if clean_preds.size(1) < max_len:
-            padding = torch.full(
-                (clean_preds.size(0), max_len - clean_preds.size(1)),
-                self.alphabet.padding_idx,
-                dtype=clean_preds.dtype,
-            )
-            clean_preds = torch.cat([clean_preds, padding], dim=1)
+        # Calculate metric for each pair
+        metric_values = torch.stack(
+            [
+                self._compute_sequence_metric(pred, tgt)
+                for pred, tgt in zip(clean_preds, clean_target)
+            ]
+        )
 
-        if clean_target.size(1) < max_len:
-            padding = torch.full(
-                (clean_target.size(0), max_len - clean_target.size(1)),
-                self.alphabet.padding_idx,
-                dtype=clean_target.dtype,
-            )
-            clean_target = torch.cat([clean_target, padding], dim=1)
-
-        self.metric = self.metric.cpu()
-        self.metric.update(clean_preds, clean_target)
+        self.sequence_metrics = torch.cat(
+            [self.sequence_metrics, metric_values]
+        )
 
     def compute(self):
         """Compute the wrapped metric."""
-        return self.metric.compute()
+
+        torch.save(
+            self.sequence_metrics,
+            here() / "logs/tests/debug_metrics/sequence_metrics_aa_acc.pth",
+        )
+        return self.sequence_metrics.mean()
