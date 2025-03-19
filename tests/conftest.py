@@ -229,7 +229,7 @@ def corrupted_predicted_peptides(alphabet):
                     11,
                     11,
                     alphabet.eos_idx,
-                    11,  # Suppose there is an EOS happening here
+                    11,
                     alphabet.padding_idx,
                 ]
             ),
@@ -255,7 +255,7 @@ def corrupted_predicted_peptides(alphabet):
                     11,
                     11,
                     alphabet.eos_idx,
-                    11,  # Suppose there is an EOS happening here
+                    11,
                     alphabet.padding_idx,
                 ]
             ),
