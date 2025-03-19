@@ -148,11 +148,11 @@ def test_consistency_peptide_recovery_and_perfect_aa_acc(
     _, aa_acc_values = compute_amino_acid_accuracy_torch(
         target, preds, alphabet=alphabet
     )
-    pep_rec, _ = compute_peptide_recovery_torch(
+    _, pep_rec_values = compute_peptide_recovery_torch(
         preds, target, alphabet=alphabet
     )
 
-    assert sum(aa_acc_values == 1.0) == pep_rec
+    assert sum(aa_acc_values == 1.0) == pep_rec_values.sum()
 
 
 def test_consistency_acc_and_recall_and_f1_score(
