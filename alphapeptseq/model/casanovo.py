@@ -665,13 +665,11 @@ class Casanovo(pl.LightningModule):
         peptide_truth : torch.Tensor
             Ground truth peptides tensor of shape (batch, sequence_length).
         """
-        device = self.decoder.device
         if peptide_truth.shape[0] != peptides_pred.shape[0]:
             raise ValueError(
                 f"Mismatch between true ({peptide_truth.shape[0]}) and predicted ({peptides_pred.shape[0]}) peptide counts"
             )
         for k, m in metric_dict.items():
-            m = m.to(device)
             m.update(peptides_pred.cpu(), peptide_truth.cpu())
             step_value = m.compute()
             self.log(
