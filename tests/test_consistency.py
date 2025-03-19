@@ -1,8 +1,5 @@
-import pandas as pd
-import pytest
 import torch
 from loguru import logger
-from pyprojroot import here
 from torchmetrics.classification import MulticlassAccuracy
 
 from alphapeptseq.model.metrics import (
@@ -12,24 +9,6 @@ from alphapeptseq.model.metrics import (
 from alphapeptseq.tokenization.sequence_tokeniser import Alphabet, tokens
 
 
-@pytest.fixture
-def load_test_predictions():
-    predictions_path = here() / "tests/test_data/peptide_predictions.csv"
-    df = pd.read_csv(predictions_path)
-    return df
-
-
-@pytest.fixture
-def load_test_predictions_torch():
-    preds = torch.load(
-        here() / "tests/test_data/raw_predictions.pt", weights_only=True
-    )
-    target = torch.load(
-        here() / "tests/test_data/raw_targets.pt", weights_only=True
-    )
-    return preds, target
-
-
 def compute_peptide_accuracy(df):
     """Compute exact match accuracy at peptide level"""
     exact_matches = (df["predicted_sequence"] == df["target_sequence"]).sum()
@@ -37,11 +16,12 @@ def compute_peptide_accuracy(df):
     return exact_matches / total_peptides
 
 
-def compute_peptide_accuracy_torch(preds, target, alphabet):
+def compute_peptide_recovery_torch(preds, target, alphabet):
     """Compute exact match accuracy at peptide level using torchmetrics"""
     peptide_acc = PeptideRecovery(alphabet=alphabet)
     peptide_acc.update(preds, target)
-    return peptide_acc.compute()
+    matches = peptide_acc.matches
+    return peptide_acc.compute(), matches
 
 
 def compute_amino_acid_accuracy(df):
@@ -86,7 +66,7 @@ def test_consistency_peptide_recovery(
 
     # Compute accuracies
     peptide_acc = compute_peptide_accuracy(df)
-    peptide_acc_torch = compute_peptide_accuracy_torch(
+    peptide_acc_torch = compute_peptide_recovery_torch(
         preds, target, alphabet=Alphabet(tokens)
     )
     logger.info(f"Peptide-level accuracy: {peptide_acc}")
@@ -108,3 +88,21 @@ def test_consistency_amino_acid_accuracy(
     logger.info(f"Amino acid-level accuracy (torch): {aa_acc_torch}")
 
     assert torch.allclose(torch.tensor(aa_acc_values), aa_acc_values_torch)
+
+
+def test_consistency_peptide_recovery_and_perfect_aa_acc(
+    load_test_predictions_torch, alphabet
+):
+    """We want to test that the number of sequences with 100% correct AA
+    accuracy is equal to the peptide recovery.
+    """
+    preds, target = load_test_predictions_torch
+
+    _, aa_acc_values = compute_amino_acid_accuracy_torch(
+        target, preds, alphabet=alphabet
+    )
+    pep_rec, _ = compute_peptide_recovery_torch(
+        preds, target, alphabet=alphabet
+    )
+
+    assert sum(aa_acc_values == 1.0) == pep_rec
