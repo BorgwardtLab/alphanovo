@@ -296,18 +296,13 @@ def corrupted_predicted_peptides_single_sequence(alphabet):
                     10,
                     11,
                     11,
-                    11,
-                    11,
                     alphabet.eos_idx,
                 ]
             ),
             torch.tensor(
                 [
-                    alphabet.cls_idx,
                     10,
                     10,
-                    11,
-                    11,
                     11,
                     11,
                     alphabet.eos_idx,
