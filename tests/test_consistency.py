@@ -159,7 +159,7 @@ def test_consistency_acc_and_recall_and_f1_score(
     load_test_predictions_torch, alphabet
 ):
     """We want to test that the number of sequences with 100% correct AA
-    accuracy is equal to the peptide recovery.
+    performance is equal to the peptide recovery/precision/recall/f1 score.
     """
     preds, target = load_test_predictions_torch
 
