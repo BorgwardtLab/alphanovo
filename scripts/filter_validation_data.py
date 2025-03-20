@@ -80,7 +80,7 @@ def preprocess_spectra(
         )
         try:
             mzs, intensities = SpectraDataset._preprocess_spectrum(
-                mzs, intensities, precursor_mz, precursor_charge, n_peaks=2000
+                mzs, intensities, precursor_mz, precursor_charge, n_peaks=2000  # a value larger than any expected spectrum
             )
         except ValueError as e:
             logging.warning(f"Error preprocessing spectrum {n}: {e}")
@@ -96,8 +96,7 @@ def filter_file(
     file_path: Path,
     training_sequences: set,
     output_dir: Path,
-    preprocess_spectra_spectrum_utils: bool = False,
-    skip_bad_spectra_only: bool = False,
+    preprocessing_mode: str = "none",
     activations_to_exclude: list[str] = [],
 ) -> None:
     """
@@ -111,11 +110,11 @@ def filter_file(
         Set of unique sequences in training data
     output_dir : Path
         Path to output directory
-    preprocess_spectra_spectrum_utils : bool
-        Whether to preprocess spectra using spectrum_utils
-    skip_bad_spectra_only : bool
-        When true, will attempt to preprocess spectra but only filter out bad ones
-        without replacing the original spectral data with preprocessed versions
+    preprocessing_mode : str
+        Spectra preprocessing mode:
+        - "none": No preprocessing
+        - "filter_only": Preprocess to identify bad spectra but keep original data
+        - "replace": Preprocess and replace with preprocessed versions
     activations_to_exclude : list[str]
         List of activations to exclude
     """
@@ -166,7 +165,7 @@ def filter_file(
         )
         return
 
-    if preprocess_spectra_spectrum_utils:
+    if preprocessing_mode in ["filter_only", "replace"]:
         (
             preprocessed_mzs,
             preprocessed_intensities,
@@ -176,7 +175,7 @@ def filter_file(
             preprocessed_success_mask
         ]
 
-        if skip_bad_spectra_only:
+        if preprocessing_mode == "filter_only":
             filtered_lib.precursor_df, filtered_fragment_dfs = (
                 remove_unused_fragments(
                     filtered_lib.precursor_df,
@@ -187,7 +186,7 @@ def filter_file(
             )
             filtered_lib._fragment_df = filtered_fragment_dfs[0]
 
-        else:
+        elif preprocessing_mode == "replace":
             filtered_lib._fragment_df = pd.DataFrame()
             filtered_lib._fragment_df["mz"] = np.concatenate(preprocessed_mzs)
             filtered_lib._fragment_df["intensity"] = np.concatenate(
@@ -260,8 +259,7 @@ def process_files_worker(
     files: list[Path],
     training_sequences: set,
     output_dir: Path,
-    preprocess_spectra_spectrum_utils: bool,
-    skip_bad_spectra_only: bool,
+    preprocessing_mode: str,
     activations_to_exclude: list[str],
 ) -> None:
     """
@@ -275,11 +273,11 @@ def process_files_worker(
         Set of unique sequences in training data
     output_dir : Path
         Output directory for processed files
-    preprocess_spectra_spectrum_utils : bool
-        Whether to preprocess spectra
-    skip_bad_spectra_only : bool
-        When true, will attempt to preprocess spectra but only filter out bad ones
-        without replacing the original spectral data with preprocessed versions
+    preprocessing_mode : str
+        Spectra preprocessing mode:
+        - "none": No preprocessing
+        - "filter_only": Preprocess to identify bad spectra but keep original data
+        - "replace": Preprocess and replace with preprocessed versions
     activations_to_exclude : list[str]
         List of activations to exclude
     """
@@ -288,8 +286,7 @@ def process_files_worker(
             file_path,
             training_sequences,
             output_dir,
-            preprocess_spectra_spectrum_utils,
-            skip_bad_spectra_only,
+            preprocessing_mode,
             activations_to_exclude,
         )
 
@@ -317,8 +314,7 @@ def main(cfg: DictConfig) -> None:
     output_dir = cfg.output_dir
     cache_file = cfg.cache_file
     validation_files = cfg.validation_files
-    preprocess_spectra_spectrum_utils = cfg.preprocess_spectra_spectrum_utils
-    skip_bad_spectra_only = cfg.skip_bad_spectra_only
+    preprocessing_mode = cfg.preprocessing_mode
     activations_to_exclude = cfg.activations_to_exclude
     n_jobs = cfg.get("n_jobs", 1)
 
@@ -345,8 +341,7 @@ def main(cfg: DictConfig) -> None:
         total=len(chunks),
         training_sequences=set(),
         output_dir=Path(training_dir),
-        preprocess_spectra_spectrum_utils=preprocess_spectra_spectrum_utils,
-        skip_bad_spectra_only=skip_bad_spectra_only,
+        preprocessing_mode=preprocessing_mode,
         activations_to_exclude=activations_to_exclude,
     )
 
@@ -371,8 +366,7 @@ def main(cfg: DictConfig) -> None:
             val_file,
             training_sequences,
             Path(output_dir),
-            preprocess_spectra_spectrum_utils,
-            skip_bad_spectra_only,
+            preprocessing_mode,
             activations_to_exclude,
         )
 
