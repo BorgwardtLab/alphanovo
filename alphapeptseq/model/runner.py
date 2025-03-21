@@ -177,12 +177,14 @@ class ModelRunner:
         train_loader = self.loaders.train_dataloader(
             shuffle=self.config.loaders.train.shuffle
         )
-        logger.info(
-            "Running validation loop first to check random weight init performance."
-        )
         if self.config.training.validate_before_training:
+            logger.info(
+                "Running validation loop first to check random weight init "
+                "performance."
+            )
             self.trainer.validate(self.model, val_loader)
         logger.info("Starting training loop.")
+
         self.trainer.fit(
             self.model,
             train_loader,
