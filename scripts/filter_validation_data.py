@@ -80,7 +80,11 @@ def preprocess_spectra(
         )
         try:
             mzs, intensities = SpectraDataset._preprocess_spectrum(
-                mzs, intensities, precursor_mz, precursor_charge, n_peaks=2000  # a value larger than any expected spectrum
+                mzs,
+                intensities,
+                precursor_mz,
+                precursor_charge,
+                n_peaks=2000,  # a value larger than any expected spectrum
             )
         except ValueError as e:
             logging.warning(f"Error preprocessing spectrum {n}: {e}")
@@ -113,7 +117,8 @@ def filter_file(
     preprocessing_mode : str
         Spectra preprocessing mode:
         - "none": No preprocessing
-        - "filter_only": Preprocess to identify bad spectra but keep original data
+        - "filter_only": Preprocess to identify and filter out bad spectra but
+            keep original data
         - "replace": Preprocess and replace with preprocessed versions
     activations_to_exclude : list[str]
         List of activations to exclude
@@ -276,7 +281,8 @@ def process_files_worker(
     preprocessing_mode : str
         Spectra preprocessing mode:
         - "none": No preprocessing
-        - "filter_only": Preprocess to identify bad spectra but keep original data
+        - "filter_only": Preprocess to identify and filter out bad spectra but
+            keep original data
         - "replace": Preprocess and replace with preprocessed versions
     activations_to_exclude : list[str]
         List of activations to exclude
