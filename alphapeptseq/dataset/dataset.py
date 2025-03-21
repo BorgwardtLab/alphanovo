@@ -528,6 +528,10 @@ class LibLoader:
 
         # Copy precursor data
         for col in self._precursor_columns:
+            if col not in precursor_df_current:
+                logger.warning(f"Column {col} not found in precursor data, skipping")
+                continue
+
             if col in ["sequence", "mods", "mod_sites", "raw_name"]:
                 data = np.vectorize(lambda x: x.decode("utf-8"))(
                     precursor_df_current[col][:][valid_indices]
@@ -1157,11 +1161,16 @@ class SpectraIterableDataset(IterableDataset):
             valid_indices = np.where(valid_mask)[0]
             n_precursors = len(valid_indices)
         else:
+            logger.warning("No sequence coverage filter applied")
             valid_indices = np.arange(precursor_df_current["charge"].shape[0])
             n_precursors = len(valid_indices)
 
         # Copy precursor data
         for col in self._precursor_columns:
+            if col not in precursor_df_current:
+                logger.warning(f"Column {col} not found in precursor data, skipping")
+                continue
+
             if col in ["sequence", "mods", "mod_sites", "raw_name"]:
                 data = np.vectorize(lambda x: x.decode("utf-8"))(
                     precursor_df_current[col][:][valid_indices]
