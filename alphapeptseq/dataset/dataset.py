@@ -373,6 +373,7 @@ class LibLoader:
         limit_loaded_files: int | None = None,
         precursor_columns: list[str] | None = None,
         fragment_columns: list[str] | None = None,
+        min_sequence_coverage: float = 0.0,
     ):
         self._root_dir = root
         if os.path.isdir(root):
@@ -397,13 +398,17 @@ class LibLoader:
             "mod_sites",
             "sequence",
             "nAA",
+            "sequence_coverage",
         ]
         if "flat_frag_start_idx" not in self._precursor_columns:
             self._precursor_columns.extend(["flat_frag_start_idx"])
         if "flat_frag_stop_idx" not in self._precursor_columns:
             self._precursor_columns.extend(["flat_frag_stop_idx"])
+        if "sequence_coverage" not in self._precursor_columns and min_sequence_coverage > 0:
+            self._precursor_columns.extend(["sequence_coverage"])
 
         self._fragment_columns = fragment_columns or ["mz", "intensity"]
+        self._min_sequence_coverage = min_sequence_coverage
 
         self._accumlated_precursors, self._accumlated_fragments = (
             self._load_speclibs(self._files)
@@ -502,27 +507,41 @@ class LibLoader:
 
         Returns
         -------
-        int
-            Updated precursor_idx
+        tuple[int, int]
+            Updated precursor_idx and fragment_idx
         """
         precursor_df_current = file_handler["library"]["precursor_df"]
-        n_precursors = precursor_df_current["charge"].shape[0]
+
+        if self._min_sequence_coverage > 0 and "sequence_coverage" in precursor_df_current:
+            seq_coverage = precursor_df_current["sequence_coverage"][:]
+            valid_mask = seq_coverage >= self._min_sequence_coverage
+
+            if not np.any(valid_mask):
+                return precursor_idx, fragment_idx
+
+            valid_indices = np.where(valid_mask)[0]
+            n_precursors = len(valid_indices)
+        else:
+            logger.warning("No sequence coverage filter applied")
+            valid_indices = np.arange(precursor_df_current["charge"].shape[0])
+            n_precursors = len(valid_indices)
 
         # Copy precursor data
         for col in self._precursor_columns:
             if col in ["sequence", "mods", "mod_sites", "raw_name"]:
                 data = np.vectorize(lambda x: x.decode("utf-8"))(
-                    precursor_df_current[col][:]
+                    precursor_df_current[col][:][valid_indices]
                 )
             elif col == "use_for_ms2":
                 if col in precursor_df_current.keys():
-                    data = precursor_df_current[col][:]
+                    data = precursor_df_current[col][:][valid_indices]
                 else:
                     data = np.ones(n_precursors, dtype=bool)
             elif col in ["flat_frag_start_idx", "flat_frag_stop_idx"]:
-                data = precursor_df_current[col][:].astype(int)
+                data = precursor_df_current[col][:][valid_indices].astype(int)
             else:
-                data = precursor_df_current[col][:]
+                data = precursor_df_current[col][:][valid_indices]
+
             precursor_data[col][
                 precursor_idx : precursor_idx + n_precursors
             ] = data
@@ -535,7 +554,7 @@ class LibLoader:
             precursor_idx : precursor_idx + n_precursors
         ] += fragment_idx
 
-        return precursor_idx + n_precursors
+        return precursor_idx + n_precursors, fragment_idx
 
     def _load_fragments(
         self, file_handler: h5py.File, fragment_idx: int, fragment_data: dict
@@ -599,12 +618,20 @@ class LibLoader:
         fragment_idx = 0
         for path in tqdm(paths, desc="Loading spectral libraries"):
             with h5py.File(path, "r") as f:
-                precursor_idx = self._load_precursors(
+                precursor_idx, fragment_idx = self._load_precursors(
                     f, precursor_idx, fragment_idx, precursor_data
                 )
                 fragment_idx = self._load_fragments(
                     f, fragment_idx, fragment_data
                 )
+
+        if precursor_idx < total_precursor_rows:
+            for col in self._precursor_columns:
+                precursor_data[col] = precursor_data[col][:precursor_idx]
+
+        if fragment_idx < total_fragment_rows:
+            for col in self._fragment_columns:
+                fragment_data[col] = fragment_data[col][:fragment_idx]
 
         return pd.DataFrame(precursor_data), pd.DataFrame(fragment_data)
 
@@ -649,6 +676,7 @@ class SpectraDataset(Dataset):
         remove_precursor_tol: float = 2.0,
         random_state: int | None = None,
         is_preprocessed: bool = False,
+        min_sequence_coverage: float = 0.0,
     ):
         self.root_dir = root_dir
 
@@ -662,11 +690,13 @@ class SpectraDataset(Dataset):
             "mod_sites",
             "sequence",
             "nAA",
+            "sequence_coverage",
         ]
         lib_loader = LibLoader(
             root_dir,
             limit_loaded_files=limit_loaded_files,
             precursor_columns=self.columns,
+            min_sequence_coverage=min_sequence_coverage,
         )
         self.speclib_flat = lib_loader.get_library()
         self._validate_columns()
@@ -882,6 +912,8 @@ class SpectraIterableDataset(IterableDataset):
         Random seed for shuffling operations.
     num_files_in_batch : int, default=10
         Number of files to process in each batch.
+    min_sequence_coverage : float, default=0.0
+        Minimum sequence coverage threshold for including a precursor.
 
     Attributes
     ----------
@@ -910,6 +942,7 @@ class SpectraIterableDataset(IterableDataset):
         random_state: np.random._generator.Generator | None = None,
         num_files_in_batch: int = 10,
         is_preprocessed: bool = False,
+        min_sequence_coverage: float = 0.0,
     ):
         super().__init__()
         self._root_dir = root_dir
@@ -927,10 +960,12 @@ class SpectraIterableDataset(IterableDataset):
             "sequence",
             "nAA",
         ]
-        if "flat_frag_start_idx" not in self._precursor_columns:
+        if "flat_frag_start_idx" not in self.precursor_columns:
             self._precursor_columns.extend(["flat_frag_start_idx"])
-        if "flat_frag_stop_idx" not in self._precursor_columns:
+        if "flat_frag_stop_idx" not in self.precursor_columns:
             self._precursor_columns.extend(["flat_frag_stop_idx"])
+        if "sequence_coverage" not in self.precursor_columns:
+            self._precursor_columns.extend(["sequence_coverage"])
 
         self._fragment_columns = fragment_columns or ["mz", "intensity"]
         self._n_peaks = n_peaks
@@ -941,6 +976,7 @@ class SpectraIterableDataset(IterableDataset):
         self._num_files_in_batch = num_files_in_batch
         self._epoch = 0
         self._is_preprocessed = is_preprocessed
+        self._min_sequence_coverage = min_sequence_coverage
 
     def set_epoch(self, epoch: int):
         """Called by training loop at start of each epoch"""
@@ -1106,27 +1142,40 @@ class SpectraIterableDataset(IterableDataset):
 
         Returns
         -------
-        int
-            Updated precursor_idx
+        tuple[int, int]
+            Updated precursor_idx and fragment_idx
         """
         precursor_df_current = file_handler["library"]["precursor_df"]
-        n_precursors = precursor_df_current["charge"].shape[0]
+
+        if self._min_sequence_coverage > 0 and "sequence_coverage" in precursor_df_current:
+            seq_coverage = precursor_df_current["sequence_coverage"][:]
+            valid_mask = seq_coverage >= self._min_sequence_coverage
+
+            if not np.any(valid_mask):
+                return precursor_idx, fragment_idx
+
+            valid_indices = np.where(valid_mask)[0]
+            n_precursors = len(valid_indices)
+        else:
+            valid_indices = np.arange(precursor_df_current["charge"].shape[0])
+            n_precursors = len(valid_indices)
 
         # Copy precursor data
         for col in self._precursor_columns:
             if col in ["sequence", "mods", "mod_sites", "raw_name"]:
                 data = np.vectorize(lambda x: x.decode("utf-8"))(
-                    precursor_df_current[col][:]
+                    precursor_df_current[col][:][valid_indices]
                 )
             elif col == "use_for_ms2":
                 if col in precursor_df_current.keys():
-                    data = precursor_df_current[col][:]
+                    data = precursor_df_current[col][:][valid_indices]
                 else:
                     data = np.ones(n_precursors, dtype=bool)
             elif col in ["flat_frag_start_idx", "flat_frag_stop_idx"]:
-                data = precursor_df_current[col][:].astype(int)
+                data = precursor_df_current[col][:][valid_indices].astype(int)
             else:
-                data = precursor_df_current[col][:]
+                data = precursor_df_current[col][:][valid_indices]
+
             precursor_data[col][
                 precursor_idx : precursor_idx + n_precursors
             ] = data
@@ -1139,7 +1188,7 @@ class SpectraIterableDataset(IterableDataset):
             precursor_idx : precursor_idx + n_precursors
         ] += fragment_idx
 
-        return precursor_idx + n_precursors
+        return precursor_idx + n_precursors, fragment_idx
 
     def _load_fragments(
         self, file_handler: h5py.File, fragment_idx: int, fragment_data: dict
@@ -1203,12 +1252,20 @@ class SpectraIterableDataset(IterableDataset):
         fragment_idx = 0
         for path in paths:
             with h5py.File(path, "r") as f:
-                precursor_idx = self._load_precursors(
+                precursor_idx, fragment_idx = self._load_precursors(
                     f, precursor_idx, fragment_idx, precursor_data
                 )
                 fragment_idx = self._load_fragments(
                     f, fragment_idx, fragment_data
                 )
+
+        if precursor_idx < total_precursor_rows:
+            for col in self.precursor_columns:
+                precursor_data[col] = precursor_data[col][:precursor_idx]
+
+        if fragment_idx < total_fragment_rows:
+            for col in self._fragment_columns:
+                fragment_data[col] = fragment_data[col][:fragment_idx]
 
         return pd.DataFrame(precursor_data), pd.DataFrame(fragment_data)
 

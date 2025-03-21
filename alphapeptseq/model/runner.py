@@ -444,6 +444,7 @@ class ModelRunner:
             dataset_type=self.config.data.dataset_type,
             reverse=self.config.reverse,
             is_preprocessed=self.config.loaders.is_preprocessed,
+            min_sequence_coverage=self.config.min_sequence_coverage,
         )
 
     def _get_strategy(self) -> Union[str, DDPStrategy]:

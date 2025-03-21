@@ -123,6 +123,8 @@ min_intensity: 0.01
 remove_precursor_tol: 2.0  # Da
 # Max precursor charge allowed, spectra with larger charge are skipped.
 max_charge: 10
+# Minimum sequence coverage allowed, spectra with lower coverage are skipped.
+min_sequence_coverage: 0.8
 
 hydra:
   run:
