@@ -469,7 +469,8 @@ class ModelRunner:
         elif self.config.compute.devices == 1:
             return "auto"
         elif torch.cuda.device_count() > 1:
-            return DDPStrategy(find_unused_parameters=True, static_graph=True)
+            return "ddp"
+            # return DDPStrategy(find_unused_parameters=True, static_graph=True)
         else:
             return "auto"
 
