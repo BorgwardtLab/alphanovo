@@ -7,7 +7,20 @@ import pytest
 import torch
 from loguru import logger
 from pyprojroot import here
+from torchmetrics.classification import (
+    MulticlassAccuracy,
+    MulticlassF1Score,
+    MulticlassPrecision,
+    MulticlassRecall,
+)
 
+from alphapeptseq.model.metrics import (
+    AminoAcidMetric,
+    PeptideJaccard,
+    PeptideJaccardCount,
+    PeptideLevenshtein,
+    PeptideRecovery,
+)
 from alphapeptseq.tokenization.sequence_tokeniser import (
     Alphabet,
     BatchConverter,
@@ -419,4 +432,42 @@ def test_data():
             "expected_precursor": expected_rpisadsaimnpask_precursor,
             "expected_spectrum": expected_rpisadsaimnpask_spectrum,
         },
+    }
+
+
+@pytest.fixture
+def metrics():
+    return {
+        "recovery": PeptideRecovery(alphabet=alphabet),
+        "levenshtein": PeptideLevenshtein(alphabet=alphabet),
+        "jaccard": PeptideJaccard(alphabet=alphabet),
+        "jaccard_count": PeptideJaccardCount(alphabet=alphabet),
+        "f1_score": AminoAcidMetric(
+            MulticlassF1Score,
+            alphabet=alphabet,
+            num_classes=len(alphabet.tokens),
+            ignore_index=alphabet.padding_idx,
+            average="micro",
+        ),
+        "accuracy": AminoAcidMetric(
+            MulticlassAccuracy,
+            alphabet=alphabet,
+            num_classes=len(alphabet.tokens),
+            ignore_index=alphabet.padding_idx,
+            average="micro",
+        ),
+        "precision": AminoAcidMetric(
+            MulticlassPrecision,
+            alphabet=alphabet,
+            num_classes=len(alphabet.tokens),
+            ignore_index=alphabet.padding_idx,
+            average="micro",
+        ),
+        "recall": AminoAcidMetric(
+            MulticlassRecall,
+            alphabet=alphabet,
+            num_classes=len(alphabet.tokens),
+            ignore_index=alphabet.padding_idx,
+            average="micro",
+        ),
     }
