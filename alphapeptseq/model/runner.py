@@ -62,6 +62,9 @@ class ModelRunner:
         # Configure loggers
         self.loggers = []
 
+        # Create logs directory if it doesn't exist
+        os.makedirs(config.logs.path, exist_ok=True)
+
         if config.logs.csv.enable:
             csv_logger = CSVLogger(
                 save_dir=config.logs.csv.save_dir,
@@ -377,6 +380,7 @@ class ModelRunner:
                 model_params=self.config.model.model_params,
                 model_name=self.config.model.name,
                 n_peaks=self.config.preprocessing.n_peaks,
+                full_validation_inference=self.config.full_validation_inference,
             )
             loaded_model_params = dict()
         else:
