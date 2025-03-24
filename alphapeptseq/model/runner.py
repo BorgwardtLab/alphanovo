@@ -118,13 +118,14 @@ class ModelRunner:
                 )
             )
 
-        if config.save_top_k is not None:
+        if self.config.checkpoint.save_top_k is not None:
             checkpoint_callback = ModelCheckpoint(
-                dirpath=config.model_save_folder_path,
+                dirpath=self.config.checkpoint.model_save_folder_path,
                 monitor="valid_loss",
                 mode="min",
-                save_top_k=config.save_top_k,
+                save_top_k=self.config.checkpoint.save_top_k,
                 filename="model-{epoch:02d}-{val_acc:.4f}",
+                save_last=True,
             )
             self.callbacks.append(checkpoint_callback)
 
@@ -152,10 +153,10 @@ class ModelRunner:
                 "cosine_period": self.config.training.cosine_schedule_period_iters,
             },
             "data": {
-                "min_mz": self.config.min_mz,
-                "max_mz": self.config.max_mz,
-                "min_intensity": self.config.min_intensity,
-                "remove_precursor_tol": self.config.remove_precursor_tol,
+                "min_mz": self.config.preprocessing.min_mz,
+                "max_mz": self.config.preprocessing.max_mz,
+                "min_intensity": self.config.preprocessing.min_intensity,
+                "remove_precursor_tol": self.config.preprocessing.remove_precursor_tol,
             },
         }
         return config_dict
@@ -237,17 +238,17 @@ class ModelRunner:
     def initialize_trainer(self) -> None:
         """Initialize the lightning Trainer."""
         trainer_cfg = dict(
-            accelerator=self.config.accelerator,
+            accelerator=self.config.compute.accelerator,
             devices=1,
             logger=self.loggers,
             callbacks=self.callbacks,
             log_every_n_steps=self.config.logs.log_every_n_steps,
         )
 
-        if self.config.devices is None:
+        if self.config.compute.devices is None:
             devices = "auto"
         else:
-            devices = self.config.devices
+            devices = self.config.compute.devices
 
         additional_cfg = dict(
             devices=devices,
@@ -261,12 +262,12 @@ class ModelRunner:
             limit_test_batches=self.config.debug.limit_test_batches
             if self.config.debug.enable
             else None,
-            enable_checkpointing=self.config.save_top_k is not None,
+            enable_checkpointing=self.config.checkpoint.save_top_k is not None,
             max_epochs=self.config.training.max_epochs,
             num_sanity_val_steps=self.config.training.num_sanity_val_steps,
             strategy=self._get_strategy(),
-            val_check_interval=self.config.val_check_interval,
-            check_val_every_n_epoch=self.config.check_val_every_n_epoch,
+            val_check_interval=self.config.training.val_check_interval,
+            check_val_every_n_epoch=self.config.training.check_val_every_n_epoch,
             deterministic=self.config.training.deterministic,
             precision=self.config.training.precision,
             gradient_clip_val=self.config.training.gradient_clip_val,
@@ -278,18 +279,19 @@ class ModelRunner:
         self.trainer = pl.Trainer(**trainer_cfg)
 
     def _get_n_devices(self) -> int:
-        if self.config.devices == "auto":
+        if self.config.compute.devices == "auto":
             n_devices = (
                 torch.cuda.device_count() if torch.cuda.is_available() else 1
             )
-        elif self.config.devices == -1:
+        elif self.config.compute.devices == -1:
             n_devices = torch.cuda.device_count()
-        elif self.config.devices == "cpus":
+        elif self.config.compute.devices == "cpus":
             n_devices = 1
-        elif self.config.devices == "mps":
+        elif self.config.compute.devices == "mps":
             n_devices = 1
         else:
-            n_devices = self.config.devices
+            n_devices = self.config.compute.devices
+
         return n_devices
 
     def initialize_model(self) -> None:
@@ -328,9 +330,9 @@ class ModelRunner:
                 dim_intensity=self.config.model.dim_intensity,
                 max_length=self.config.model.max_length,
                 max_charge=self.config.model.max_charge,
-                precursor_mass_tol=self.config.precursor_mass_tol,
-                isotope_error_range=self.config.isotope_error_range,
-                min_peptide_len=self.config.min_peptide_len,
+                precursor_mass_tol=self.config.inference.precursor_mass_tol,
+                isotope_error_range=self.config.inference.isotope_error_range,
+                min_peptide_len=self.config.inference.min_peptide_len,
                 n_beams=self.config.model.n_beams,
                 top_match=self.config.model.top_match,
                 train_label_smoothing=self.config.training.train_label_smoothing,
@@ -338,23 +340,23 @@ class ModelRunner:
                 cosine_schedule_period_iters=self.config.training.cosine_schedule_period_iters,
                 lr=self.config.training.learning_rate,
                 weight_decay=self.config.training.weight_decay,
-                reverse=self.config.reverse,
+                reverse=self.config.preprocessing.reverse,
             )
 
             # Reconfigurable non-architecture related parameters for a loaded model.
             loaded_model_params = dict(
                 max_length=self.config.model.max_length,
-                precursor_mass_tol=self.config.precursor_mass_tol,
-                isotope_error_range=self.config.isotope_error_range,
+                precursor_mass_tol=self.config.inference.precursor_mass_tol,
+                isotope_error_range=self.config.inference.isotope_error_range,
                 n_beams=self.config.model.n_beams,
-                min_peptide_len=self.config.min_peptide_len,
+                min_peptide_len=self.config.inference.min_peptide_len,
                 top_match=self.config.model.top_match,
                 train_label_smoothing=self.config.training.train_label_smoothing,
                 warmup_iters=self.config.training.warmup_iters,
                 cosine_schedule_period_iters=self.config.training.cosine_schedule_period_iters,
                 lr=self.config.training.learning_rate,
                 weight_decay=self.config.training.weight_decay,
-                reverse=self.config.reverse,
+                reverse=self.config.preprocessing.reverse,
             )
             model_class = Casanovo
         elif self.config.model.name in ["llama", "gpt2"]:
@@ -364,15 +366,15 @@ class ModelRunner:
                 # dim_intensity=self.config.model.dim_intensity,
                 max_length=self.config.model.max_length,
                 max_charge=self.config.model.max_charge,
-                precursor_mass_tol=self.config.precursor_mass_tol,
-                isotope_error_range=self.config.isotope_error_range,
-                min_peptide_len=self.config.min_peptide_len,
+                precursor_mass_tol=self.config.inference.precursor_mass_tol,
+                isotope_error_range=self.config.inference.isotope_error_range,
+                min_peptide_len=self.config.inference.min_peptide_len,
                 model_size_params=self.config.model.model_size_params[
                     self.config.model.size
                 ],
                 model_params=self.config.model.model_params,
                 model_name=self.config.model.name,
-                n_peaks=self.config.n_peaks,
+                n_peaks=self.config.preprocessing.n_peaks,
             )
             loaded_model_params = dict()
         else:
@@ -434,17 +436,17 @@ class ModelRunner:
             valid_paths=valid_paths,
             test_paths=test_paths,
             limit_loaded_files=self.config.data.limit_loaded_files,
-            min_mz=self.config.min_mz,
-            max_mz=self.config.max_mz,
-            min_intensity=self.config.min_intensity,
-            remove_precursor_tol=self.config.remove_precursor_tol,
+            min_mz=self.config.preprocessing.min_mz,
+            max_mz=self.config.preprocessing.max_mz,
+            min_intensity=self.config.preprocessing.min_intensity,
+            remove_precursor_tol=self.config.preprocessing.remove_precursor_tol,
             n_workers=self.config.compute.n_workers,
             train_batch_size=train_bs,
             eval_batch_size=eval_bs,
             dataset_type=self.config.data.dataset_type,
-            reverse=self.config.reverse,
+            reverse=self.config.preprocessing.reverse,
             is_preprocessed=self.config.loaders.is_preprocessed,
-            min_sequence_coverage=self.config.min_sequence_coverage,
+            min_sequence_coverage=self.config.preprocessing.min_sequence_coverage,
         )
 
     def _get_strategy(self) -> Union[str, DDPStrategy]:
@@ -460,9 +462,9 @@ class ModelRunner:
             The strategy parameter for the Trainer.
 
         """
-        if self.config.accelerator in ("cpu", "mps"):
+        if self.config.compute.accelerator in ("cpu", "mps"):
             return "auto"
-        elif self.config.devices == 1:
+        elif self.config.compute.devices == 1:
             return "auto"
         elif torch.cuda.device_count() > 1:
             return DDPStrategy(find_unused_parameters=True, static_graph=True)
