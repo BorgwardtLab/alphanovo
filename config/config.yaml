@@ -1,23 +1,16 @@
 defaults:
   - data: mpib_metaptcm_v07
   - model: llama
+  - preprocessing: default
 
-# Max absolute difference allowed with respect to observed precursor m/z.
-# Predictions outside the tolerance range are assigned a negative peptide score.
-precursor_mass_tol: 50  # ppm
-# Isotopes to consider when comparing predicted and observed precursor m/z's.
-isotope_error_range: [0, 1]
-# The minimum length of predicted peptides.
-min_peptide_len: 6
-reverse: false
-
-# The hardware accelerator to use. Must be one of:
-# cpu, gpu, tpu, ipu, hpu, mps, or auto.
-accelerator: auto
-# The devices to use. Can be set to a positive number int, or the value -1 to
-# indicate all available devices should be used. If left empty, the appropriate
-# number will be automatically selected for based on the chosen accelerator.
-devices: auto
+inference:
+  # Max absolute difference allowed with respect to observed precursor m/z.
+  # Predictions outside the tolerance range are assigned a negative peptide score.
+  precursor_mass_tol: 50  # ppm
+  # Isotopes to consider when comparing predicted and observed precursor m/z's.
+  isotope_error_range: [0, 1]
+  # The minimum length of predicted peptides.
+  min_peptide_len: 6
 
 training:
   validate_before_training: true
@@ -38,6 +31,9 @@ training:
   gradient_clip_algorithm: "norm"
   accumulate_grad_batches: 1
   precision: 16-mixed
+  val_check_interval:  0.25
+  check_val_every_n_epoch: 1
+
 
 # OUTPUT OPTIONS
 logs:
@@ -84,7 +80,7 @@ loaders:
     batch_size: 1024
 
 compute:
-  devices: null
+  devices: auto
   accelerator: auto
   n_workers: 10
   compile: true
@@ -95,11 +91,9 @@ debug:
   limit_val_batches: 5
   limit_test_batches: 5
 
-# Save the top k model checkpoints during training. -1 saves all, and leaving
-# this field empty saves none.
-save_top_k: 5
-# Path to saved checkpoints.
-model_save_folder_path: ${logs.path}/checkpoints/
+checkpoint:
+  save_top_k: 5
+  model_save_folder_path: ${logs.path}/checkpoints/
 
 # Checkpoint path
 # model_checkpoint_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/philip_logs/scaling/n_layers_12/2025-01-24_17-24-50/checkpoints/model-epoch=02-val_acc=0.7072.ckpt
@@ -107,24 +101,7 @@ model_save_folder_path: ${logs.path}/checkpoints/
 # model_checkpoint_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/retrained_casanovo_checkpoints/last.ckpt # casanovo retrained
 # model_checkpoint_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/downloaded_casanovo_checkpoints/casanovo_v4_2_0.ckpt # casanovo v4.2.0
 
-val_check_interval:  0.25
-check_val_every_n_epoch: 1
 
-# SPECTRUM PROCESSING OPTIONS
-# Number of the most intense peaks to retain, any remaining peaks are discarded.
-n_peaks: 150
-# Min peak m/z allowed, peaks with smaller m/z are discarded.
-min_mz: 50.0
-# Max peak m/z allowed, peaks with larger m/z are discarded.
-max_mz: 2500.0
-# Min peak intensity allowed, less intense peaks are discarded.
-min_intensity: 0.01
-# Max absolute m/z difference allowed when removing the precursor peak.
-remove_precursor_tol: 2.0  # Da
-# Max precursor charge allowed, spectra with larger charge are skipped.
-max_charge: 10
-# Minimum sequence coverage allowed, spectra with lower coverage are skipped.
-min_sequence_coverage: 0.8
 
 hydra:
   run:

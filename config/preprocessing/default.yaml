@@ -1,0 +1,24 @@
+# SPECTRUM PROCESSING OPTIONS
+
+# Configuration for the data preprocessing pipeline as part of the data loading.
+# Whether to reverse the peptide sequence or not.
+reverse: false
+
+# Number of the most intense peaks to retain, any remaining peaks are discarded.
+# Casanovo default: 150
+# Piprime novo/Instanovo default: 800
+# Max observed: ~2000
+n_peaks: 150
+# Min peak m/z allowed, peaks with smaller m/z are discarded.
+min_mz: 50.0
+# Max peak m/z allowed, peaks with larger m/z are discarded.
+# This first filters out the number of MS2 peaks and then picks n_peaks.
+max_mz: 2500.0
+# Min peak intensity allowed, less intense peaks are discarded.
+min_intensity: 0.01
+# Max absolute m/z difference allowed when removing the precursor peak.
+remove_precursor_tol: 2.0  # Da
+# Max precursor charge allowed, spectra with larger charge are skipped.
+max_charge: 10
+# Minimum sequence coverage allowed, spectra with lower coverage are skipped.
+min_sequence_coverage: 0.8
