@@ -1,0 +1,5 @@
+mpib_prefix: /fs/pool/pool-mann-borgwardt/alphapeptseq/
+training_data_path: ${data.mpib_prefix}metaptcm/v0.7/training
+validation_data_path: ${data.mpib_prefix}massive/validation_solanum/
+limit_loaded_files: 30
+dataset_type: spectra # uniform #spectra
