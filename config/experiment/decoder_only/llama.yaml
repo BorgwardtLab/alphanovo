@@ -4,9 +4,18 @@ defaults:
   - override /model: llama
   - _self_
 
+n_peaks: 800
+
+model:
+  size: s
+
 loaders:
   train:
-    batch_size: 64
+    batch_size: 128
+
+compute:
+  compile: true
+  n_workers: 18
 
 training:
   accumulate_grad_batches: 10
@@ -15,15 +24,13 @@ training:
   max_epochs: 5
   precision: 16-mixed
 
-
 logs:
   prefix: ./logs/decoder_only/llama/n_peaks_${n_peaks}/size_${model.size}
   wandb:
-    name: alphapeptseq_decoder_only_llama
+    name: llama_${n_peaks}_peaks_${model.size}
     tags:
       - decoder_only
       - llama
-      - dev
       - n_peaks_${n_peaks}
       - size_${model.size}
       - metaptcm_v07
