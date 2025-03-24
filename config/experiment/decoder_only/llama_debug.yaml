@@ -1,0 +1,34 @@
+# @package _global_
+defaults:
+  - override /data: mpib_metaptcm_v07_debug
+  - override /model: llama
+  - _self_
+
+debug:
+  enable: true
+
+loaders:
+  train:
+    batch_size: 256
+
+training:
+  accumulate_grad_batches: 10
+  warmup_iters: 0.01
+  cosine_schedule_period_iters: 1
+  max_epochs: 5
+  precision: 16
+  validate_before_training: false
+
+full_validation_inference: false
+
+logs:
+  prefix: ./logs/tests/
+  wandb:
+    enable: false
+  csv:
+    enable: true
+  tb:
+    enable: false
+
+compute:
+  compile: true
