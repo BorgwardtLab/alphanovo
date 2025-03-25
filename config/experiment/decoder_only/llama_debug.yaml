@@ -20,6 +20,9 @@ training:
   validate_before_training: true
   full_validation_inference: true
 
+checkpoint:
+  model_save_folder_path: /fs/pool/pool-hartout/Documents/Git/alphapeptseq/logs/decoder_only/llama/n_peaks_800/size_s/2025-03-24_23-39-19/checkpoints/last.ckpt
+
 logs:
   prefix: ./logs/tests/
   wandb:
