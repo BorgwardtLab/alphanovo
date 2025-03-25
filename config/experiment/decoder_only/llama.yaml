@@ -4,8 +4,6 @@ defaults:
   - override /model: llama
   - _self_
 
-n_peaks: 800
-
 model:
   size: s
 
@@ -21,16 +19,19 @@ training:
   accumulate_grad_batches: 10
   warmup_iters: 0.01
   cosine_schedule_period_iters: 1
-  max_epochs: 5
+  max_epochs: 3
   precision: 16-mixed
+  validate_before_training: true
+  full_validation_inference: true
 
 logs:
-  prefix: ./logs/decoder_only/llama/n_peaks_${n_peaks}/size_${model.size}
+  prefix: ./logs/decoder_only/llama/n_peaks_${preprocessing.n_peaks}/size_${model.size}
   wandb:
-    name: llama_${n_peaks}_peaks_${model.size}
+    name: llama_${preprocessing.n_peaks}_peaks_${model.size}
     tags:
       - decoder_only
       - llama
-      - n_peaks_${n_peaks}
+      - n_peaks_${preprocessing.n_peaks}
       - size_${model.size}
       - metaptcm_v07
+      - coverage_${preprocessing.min_sequence_coverage}

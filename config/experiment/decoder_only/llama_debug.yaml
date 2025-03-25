@@ -9,17 +9,16 @@ debug:
 
 loaders:
   train:
-    batch_size: 256
+    batch_size: 128
 
 training:
   accumulate_grad_batches: 10
   warmup_iters: 0.01
   cosine_schedule_period_iters: 1
-  max_epochs: 5
+  max_epochs: 3
   precision: 16
-  validate_before_training: false
-
-full_validation_inference: false
+  validate_before_training: true
+  full_validation_inference: true
 
 logs:
   prefix: ./logs/tests/
