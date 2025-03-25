@@ -132,6 +132,9 @@ class ModelRunner:
             )
             self.callbacks.append(checkpoint_callback)
 
+        if self.config.training.precision == "16-mixed":
+            torch.set_float32_matmul_precision("medium")
+
     def _get_full_config(self) -> Dict[str, Any]:
         """
         Get full configuration for WandB logging.
@@ -380,7 +383,7 @@ class ModelRunner:
                 model_params=self.config.model.model_params,
                 model_name=self.config.model.name,
                 n_peaks=self.config.preprocessing.n_peaks,
-                full_validation_inference=self.config.full_validation_inference,
+                full_validation_inference=self.config.training.full_validation_inference,
             )
             loaded_model_params = dict()
         else:
