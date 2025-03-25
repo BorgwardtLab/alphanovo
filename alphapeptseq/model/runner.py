@@ -4,8 +4,9 @@ model.
 
 import glob
 import os
+import tempfile
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Union
+from typing import Any, Dict, Iterable, List, Optional, Type, Union
 
 import lightning.pytorch as pl
 import omegaconf
@@ -132,8 +133,18 @@ class ModelRunner:
             )
             self.callbacks.append(checkpoint_callback)
 
-        if self.config.training.precision == "16-mixed":
-            torch.set_float32_matmul_precision("medium")
+        if torch.cuda.is_available():
+            device_properties = torch.cuda.get_device_properties(0)
+            if (
+                hasattr(device_properties, "major")
+                and device_properties.major >= 7
+                and self.config.training.precision == "16-mixed"
+            ):
+                logger.info(
+                    "Tensor cores detected, setting float32 precision to 'medium'"
+                )
+                if self.config.training.precision == 32:
+                    torch.set_float32_matmul_precision("medium")
 
     def _get_full_config(self) -> Dict[str, Any]:
         """
@@ -403,9 +414,7 @@ class ModelRunner:
         else:
             logger.info(f"Loading model from {self.model_filename}")
 
-        self.model = model_class.load_from_checkpoint(
-            self.model_filename, **loaded_model_params
-        )
+        self._load_weights(model_class, loaded_model_params)
 
         architecture_params = set(model_params.keys()) - set(
             loaded_model_params.keys()
@@ -480,6 +489,44 @@ class ModelRunner:
             # return DDPStrategy(find_unused_parameters=True, static_graph=True)
         else:
             return "auto"
+
+    def _load_weights(
+        self,
+        model_class: Type[pl.LightningModule],
+        loaded_model_params: Dict[str, Any],
+    ) -> None:
+        """Preprocess the weights to be loaded into the model."""
+        try:
+            self.model = model_class.load_from_checkpoint(
+                self.model_filename, **loaded_model_params
+            )
+            logger.success(
+                "Model weights loaded successfully from checkpoint "
+                f"{self.model_filename}."
+            )
+        except RuntimeError:
+            logger.warning(
+                "Model weights are not in the correct format. Attempting to "
+                "preprocess into the correct layout..."
+            )
+            weights = torch.load(self.model_filename)
+            weights["state_dict"] = {
+                k.replace("_orig_mod.", ""): v
+                for k, v in weights["state_dict"].items()
+            }
+            weights
+            with tempfile.NamedTemporaryFile(
+                suffix=".pt", delete=True
+            ) as tmp_file:
+                tmp_weights_path = tmp_file.name
+                torch.save(weights, tmp_weights_path)
+                self.model = model_class.load_from_checkpoint(
+                    tmp_weights_path, **loaded_model_params
+                )
+                logger.success(
+                    "Model weights preprocessed successfully and loaded into "
+                    "the model."
+                )
 
 
 def _get_peak_filenames(
