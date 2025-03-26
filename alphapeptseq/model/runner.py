@@ -514,7 +514,6 @@ class ModelRunner:
                 k.replace("_orig_mod.", ""): v
                 for k, v in weights["state_dict"].items()
             }
-            weights
             with tempfile.NamedTemporaryFile(
                 suffix=".pt", delete=True
             ) as tmp_file:
