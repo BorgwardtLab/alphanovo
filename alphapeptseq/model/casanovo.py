@@ -299,6 +299,9 @@ class Casanovo(pl.LightningModule):
             if finished_beams.all():
                 break
             # Update the scores.
+
+            if self.trainer.precision == "16-mixed":
+                scores = scores.half()
             scores[~finished_beams, : step + 2, :], _ = self.decoder(
                 tokens[~finished_beams, : step + 1],
                 precursors[~finished_beams, :],
