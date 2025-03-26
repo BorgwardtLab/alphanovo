@@ -402,8 +402,11 @@ class ModelRunner:
 
         if self.model_filename is None:
             self.model = model_class(**model_params)
-            if self.config.compute.compile:
+            if self.config.compute.compile and hasattr(self.model, "model"):
                 self.model.model = torch.compile(self.model.model)
+            elif self.config.compute.compile and hasattr(self.model, "encoder") and hasattr(self.model, "decoder"):
+                self.model.encoder = torch.compile(self.model.encoder)
+                self.model.decoder = torch.compile(self.model.decoder)
             logger.info("Initialized a new Spec2Pep model from scratch.")
             return
 
