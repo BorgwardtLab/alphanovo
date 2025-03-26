@@ -4,8 +4,9 @@ model.
 
 import glob
 import os
+import tempfile
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Union
+from typing import Any, Dict, Iterable, List, Optional, Type, Union
 
 import lightning.pytorch as pl
 import omegaconf
@@ -61,6 +62,9 @@ class ModelRunner:
 
         # Configure loggers
         self.loggers = []
+
+        # Create logs directory if it doesn't exist
+        os.makedirs(config.logs.path, exist_ok=True)
 
         if config.logs.csv.enable:
             csv_logger = CSVLogger(
@@ -129,6 +133,19 @@ class ModelRunner:
             )
             self.callbacks.append(checkpoint_callback)
 
+        if torch.cuda.is_available():
+            device_properties = torch.cuda.get_device_properties(0)
+            if (
+                hasattr(device_properties, "major")
+                and device_properties.major >= 7
+                and self.config.training.precision == "16-mixed"
+            ):
+                logger.info(
+                    "Tensor cores detected, setting float32 precision to 'medium'"
+                )
+                if self.config.training.precision == 32:
+                    torch.set_float32_matmul_precision("medium")
+
     def _get_full_config(self) -> Dict[str, Any]:
         """
         Get full configuration for WandB logging.
@@ -177,12 +194,14 @@ class ModelRunner:
         train_loader = self.loaders.train_dataloader(
             shuffle=self.config.loaders.train.shuffle
         )
-        logger.info(
-            "Running validation loop first to check random weight init performance."
-        )
         if self.config.training.validate_before_training:
+            logger.info(
+                "Running validation loop first to check random weight init "
+                "performance."
+            )
             self.trainer.validate(self.model, val_loader)
         logger.info("Starting training loop.")
+
         self.trainer.fit(
             self.model,
             train_loader,
@@ -375,6 +394,7 @@ class ModelRunner:
                 model_params=self.config.model.model_params,
                 model_name=self.config.model.name,
                 n_peaks=self.config.preprocessing.n_peaks,
+                full_validation_inference=self.config.training.full_validation_inference,
             )
             loaded_model_params = dict()
         else:
@@ -394,9 +414,7 @@ class ModelRunner:
         else:
             logger.info(f"Loading model from {self.model_filename}")
 
-        self.model = model_class.load_from_checkpoint(
-            self.model_filename, **loaded_model_params
-        )
+        self._load_weights(model_class, loaded_model_params)
 
         architecture_params = set(model_params.keys()) - set(
             loaded_model_params.keys()
@@ -467,9 +485,47 @@ class ModelRunner:
         elif self.config.compute.devices == 1:
             return "auto"
         elif torch.cuda.device_count() > 1:
-            return DDPStrategy(find_unused_parameters=True, static_graph=True)
+            return "ddp"
+            # return DDPStrategy(find_unused_parameters=True, static_graph=True)
         else:
             return "auto"
+
+    def _load_weights(
+        self,
+        model_class: Type[pl.LightningModule],
+        loaded_model_params: Dict[str, Any],
+    ) -> None:
+        """Preprocess the weights to be loaded into the model."""
+        try:
+            self.model = model_class.load_from_checkpoint(
+                self.model_filename, **loaded_model_params
+            )
+            logger.success(
+                "Model weights loaded successfully from checkpoint "
+                f"{self.model_filename}."
+            )
+        except RuntimeError:
+            logger.warning(
+                "Model weights are not in the correct format. Attempting to "
+                "preprocess into the correct layout..."
+            )
+            weights = torch.load(self.model_filename)
+            weights["state_dict"] = {
+                k.replace("_orig_mod.", ""): v
+                for k, v in weights["state_dict"].items()
+            }
+            with tempfile.NamedTemporaryFile(
+                suffix=".pt", delete=True
+            ) as tmp_file:
+                tmp_weights_path = tmp_file.name
+                torch.save(weights, tmp_weights_path)
+                self.model = model_class.load_from_checkpoint(
+                    tmp_weights_path, **loaded_model_params
+                )
+                logger.success(
+                    "Model weights preprocessed successfully and loaded into "
+                    "the model."
+                )
 
 
 def _get_peak_filenames(

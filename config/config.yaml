@@ -33,6 +33,7 @@ training:
   precision: 16-mixed
   val_check_interval:  0.25
   check_val_every_n_epoch: 1
+  full_validation_inference: true
 
 
 # OUTPUT OPTIONS

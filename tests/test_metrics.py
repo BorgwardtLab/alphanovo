@@ -121,7 +121,10 @@ def test_peptide_recovery(request, peptides_fixture, result):
     # Get the actual peptide pairs from the fixture
     truth, pred, peptide_pairs = prepare_peptides(peptides_fixture, request)
     recovery_score = compute_metrics(
-        truth, pred, PeptideRecovery, metric_kwargs={"alphabet": alphabet}
+        truth,
+        pred,
+        PeptideRecovery,
+        metric_kwargs={"alphabet": alphabet},
     )
 
     logger.info(f"Truth: {[p[0] for p in peptide_pairs]}")
@@ -416,3 +419,60 @@ def test_peptide_recall_score(request, peptides_fixture, result):
     logger.info(f"Pred: {[p[1] for p in peptide_pairs]}")
     logger.info(f"Recall score: {recall_score}")
     assert recall_score == pytest.approx(result, abs=1e-4)
+
+
+@pytest.mark.parametrize(
+    "metric_class",
+    [
+        PeptideRecovery,
+        PeptideLevenshtein,
+        PeptideJaccard,
+        PeptideJaccardCount,
+        MulticlassF1Score,
+        MulticlassAccuracy,
+        MulticlassPrecision,
+        MulticlassRecall,
+    ],
+)
+def test_metric_reset(request, metric_class):
+    """Test that metrics give different results for different peptide sets."""
+    # Get two different sets of peptide pairs
+    truth1, pred1, _ = prepare_peptides("exact_match_peptides", request)
+    truth2, pred2, _ = prepare_peptides(
+        "completely_different_peptides", request
+    )
+
+    # Create metric instance with appropriate parameters
+    if issubclass(metric_class, AbstractPeptideMetric):
+        metric = metric_class(alphabet=alphabet)
+    else:
+        metric = AminoAcidMetric(
+            metric_class,
+            alphabet=alphabet,
+            num_classes=len(alphabet.tokens),
+            ignore_index=alphabet.padding_idx,
+            average="micro",
+        )
+
+    metric.update(truth1, pred1)
+    result1 = metric.compute()
+
+    metric.reset()
+    metric.update(truth2, pred2)
+    result2 = metric.compute()
+
+    metric.reset()
+    metric.update(truth1, pred1)
+    result3 = metric.compute()
+
+    metric.reset()
+    metric.update(truth2, pred2)
+    result4 = metric.compute()
+
+    logger.info(f"Metric class: {metric_class.__name__}")
+    logger.info(f"Result for exact_match_peptides: {result1}")
+    logger.info(f"Result for completely_different_peptides: {result2}")
+
+    assert result1 != result2
+    assert result1 == result3
+    assert result2 == result4

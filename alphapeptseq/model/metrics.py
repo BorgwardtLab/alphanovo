@@ -22,7 +22,10 @@ from alphapeptseq.tokenization.sequence_tokeniser import Alphabet
 class AbstractPeptideMetric(torchmetrics.Metric, ABC):
     """Base class for peptide metrics (can be peptide-level or AA-level metrics)."""
 
-    def __init__(self, alphabet: Alphabet):
+    def __init__(
+        self,
+        alphabet: Alphabet,
+    ):
         super().__init__()
         self.alphabet = alphabet
         self.single_char_mapping = self.build_single_char_mapping()
@@ -120,6 +123,10 @@ class AbstractPeptideMetric(torchmetrics.Metric, ABC):
     def compute(self):
         pass
 
+    @abstractmethod
+    def reset(self):
+        pass
+
 
 class PeptideRecovery(AbstractPeptideMetric):
     """Metric for calculating the recovery of peptide sequences.
@@ -128,7 +135,11 @@ class PeptideRecovery(AbstractPeptideMetric):
     the proportion of exact matches across a specified dimension.
     """
 
-    def __init__(self, dim: int = 1, alphabet: Alphabet = None):
+    def __init__(
+        self,
+        dim: int = 1,
+        alphabet: Alphabet = None,
+    ):
         super().__init__(alphabet=alphabet)
         self.dim = dim
         self.add_state(
@@ -159,6 +170,10 @@ class PeptideRecovery(AbstractPeptideMetric):
         )
         return self.matches.sum() / len(self.matches)
 
+    def reset(self):
+        """Reset the state of the metric."""
+        self.matches = torch.tensor([])
+
 
 class PeptideLevenshtein(AbstractPeptideMetric):
     """Compute the Levenshtein distance between predicted and target peptide sequences.
@@ -174,7 +189,11 @@ class PeptideLevenshtein(AbstractPeptideMetric):
     deletions, or substitutions) required to change one sequence into the other.
     """
 
-    def __init__(self, substitution_cost: int = 1, alphabet: Alphabet = None):
+    def __init__(
+        self,
+        substitution_cost: int = 1,
+        alphabet: Alphabet = None,
+    ):
         """
         Initialize the Levenshtein distance metric.
 
@@ -220,6 +239,10 @@ class PeptideLevenshtein(AbstractPeptideMetric):
         """Compute the final performance metric."""
         return self.edit_distance.compute()
 
+    def reset(self):
+        """Reset the state of the metric."""
+        self.edit_distance.reset()
+
 
 class PeptideJaccard(AbstractPeptideMetric):
     """Compute the Jaccard similarity between predicted and target peptide sequences.
@@ -232,7 +255,10 @@ class PeptideJaccard(AbstractPeptideMetric):
     TODO: normalize by the cardiality of the set for each peptide?
     """
 
-    def __init__(self, alphabet: Alphabet = None):
+    def __init__(
+        self,
+        alphabet: Alphabet = None,
+    ):
         super().__init__(alphabet=alphabet)
         self.add_state(
             "jaccard", default=torch.tensor(0.0), dist_reduce_fx="sum"
@@ -260,6 +286,11 @@ class PeptideJaccard(AbstractPeptideMetric):
         return (
             self.jaccard / self.total if self.total > 0 else torch.tensor(0.0)
         )
+
+    def reset(self):
+        """Reset the state of the metric."""
+        self.jaccard = torch.tensor(0.0)
+        self.total = torch.tensor(0.0)
 
 
 class PeptideJaccardCount(AbstractPeptideMetric):
@@ -300,11 +331,21 @@ class PeptideJaccardCount(AbstractPeptideMetric):
             else torch.tensor(0.0)
         )
 
+    def reset(self):
+        """Reset the state of the metric."""
+        self.value_count_matches = torch.tensor(0.0)
+        self.total_target_counts = torch.tensor(0.0)
+
 
 class AminoAcidMetric(AbstractPeptideMetric):
     """Wrapper class for amino acid level torchmetrics that removes special tokens before computing metrics."""
 
-    def __init__(self, metric_class, alphabet: Alphabet, **metric_kwargs):
+    def __init__(
+        self,
+        metric_class,
+        alphabet: Alphabet,
+        **metric_kwargs,
+    ):
         """Initialize the wrapper metric.
 
         Args:
@@ -394,8 +435,8 @@ class AminoAcidMetric(AbstractPeptideMetric):
     def compute(self):
         """Compute the wrapped metric."""
 
-        torch.save(
-            self.sequence_metrics,
-            here() / "logs/tests/debug_metrics/sequence_metrics_aa_acc.pth",
-        )
         return self.sequence_metrics.mean()
+
+    def reset(self):
+        """Reset the state of the metric."""
+        self.sequence_metrics = torch.tensor([])

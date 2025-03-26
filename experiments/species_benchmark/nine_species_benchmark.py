@@ -49,7 +49,7 @@ def main(config: DictConfig) -> None:
 
     species_config = load_species_config()
 
-    checkpoint_path = config.model_checkpoint_path
+    checkpoint_path = config.checkpoint.model_save_folder_path
     if not checkpoint_path or not Path(checkpoint_path).exists():
         raise ValueError(f"Invalid model checkpoint path: {checkpoint_path}")
 

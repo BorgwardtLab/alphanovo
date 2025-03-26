@@ -40,6 +40,7 @@ class SpectrumDecoder(pl.LightningModule):
         warmup_iters: int = 100_000,
         cosine_schedule_period_iters: int = 600_000,
         model_name: str = "llama",
+        full_validation_inference: bool = True,
         **kwargs: Dict,
     ):
         super().__init__()
@@ -56,9 +57,6 @@ class SpectrumDecoder(pl.LightningModule):
         self.opt_kwargs = kwargs
         self.warmup_iters = warmup_iters
         self.cosine_schedule_period_iters = cosine_schedule_period_iters
-
-        self.val_metrics = get_metrics("val", self.alphabet)
-        self.test_metrics = get_metrics("test", self.alphabet)
 
         if model_params["peak_encoder"]:
             self.peak_encoder = PeakEncoder(
@@ -116,6 +114,9 @@ class SpectrumDecoder(pl.LightningModule):
         self.peptide_encoder = torch.nn.Embedding(
             self.alphabet.vocab_size, model_size_params["hidden_size"]
         )
+        self.full_validation_inference = full_validation_inference
+        self.val_metrics = get_metrics("val", self.alphabet)
+        self.test_metrics = get_metrics("test", self.alphabet)
 
     def embed_spectra(
         self, spectra: torch.Tensor, precursors: torch.Tensor
@@ -292,8 +293,6 @@ class SpectrumDecoder(pl.LightningModule):
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
 
     def _log_metrics(self, peptides_pred, peptide_truth, metrics):
-        device = self.device
-
         if peptide_truth.shape[0] != len(peptides_pred):
             raise ValueError(
                 f"Mismatch between true ({peptide_truth.shape[0]}) and "
@@ -304,11 +303,11 @@ class SpectrumDecoder(pl.LightningModule):
 
         peptide_truth = pad_sequence(
             peptide_truth_list, batch_first=True, padding_value=self.padding_idx
-        ).to(device)
+        )
 
         peptides_pred = pad_sequence(
             peptides_pred, batch_first=True, padding_value=self.padding_idx
-        ).to(device)
+        )
 
         max_len = max(peptide_truth.shape[1], peptides_pred.shape[1])
         if peptide_truth.shape[1] < max_len:
@@ -326,8 +325,7 @@ class SpectrumDecoder(pl.LightningModule):
             )
 
         for name, metric in metrics.items():
-            metric = metric.to(device)
-            metric.update(peptides_pred, peptide_truth)
+            metric.update(peptides_pred.cpu(), peptide_truth.cpu())
             value = metric.compute()
             self.log(
                 name,

@@ -1,0 +1,36 @@
+# @package _global_
+defaults:
+  - override /data: mpib_metaptcm_v07_debug
+  - override /model: llama
+  - _self_
+
+debug:
+  enable: true
+
+loaders:
+  train:
+    batch_size: 128
+
+training:
+  accumulate_grad_batches: 10
+  warmup_iters: 0.01
+  cosine_schedule_period_iters: 1
+  max_epochs: 3
+  precision: 16
+  validate_before_training: true
+  full_validation_inference: true
+
+checkpoint:
+  model_save_folder_path: /fs/pool/pool-hartout/Documents/Git/alphapeptseq/logs/decoder_only/llama/n_peaks_800/size_s/2025-03-24_23-39-19/checkpoints/last.ckpt
+
+logs:
+  prefix: ./logs/tests/
+  wandb:
+    enable: false
+  csv:
+    enable: true
+  tb:
+    enable: false
+
+compute:
+  compile: true

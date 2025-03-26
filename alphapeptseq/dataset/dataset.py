@@ -404,7 +404,10 @@ class LibLoader:
             self._precursor_columns.extend(["flat_frag_start_idx"])
         if "flat_frag_stop_idx" not in self._precursor_columns:
             self._precursor_columns.extend(["flat_frag_stop_idx"])
-        if "sequence_coverage" not in self._precursor_columns and min_sequence_coverage > 0:
+        if (
+            "sequence_coverage" not in self._precursor_columns
+            and min_sequence_coverage > 0
+        ):
             self._precursor_columns.extend(["sequence_coverage"])
 
         self._fragment_columns = fragment_columns or ["mz", "intensity"]
@@ -512,7 +515,10 @@ class LibLoader:
         """
         precursor_df_current = file_handler["library"]["precursor_df"]
 
-        if self._min_sequence_coverage > 0 and "sequence_coverage" in precursor_df_current:
+        if (
+            self._min_sequence_coverage > 0
+            and "sequence_coverage" in precursor_df_current
+        ):
             seq_coverage = precursor_df_current["sequence_coverage"][:]
             valid_mask = seq_coverage >= self._min_sequence_coverage
 
@@ -529,7 +535,9 @@ class LibLoader:
         # Copy precursor data
         for col in self._precursor_columns:
             if col not in precursor_df_current:
-                logger.warning(f"Column {col} not found in precursor data, skipping")
+                logger.warning(
+                    f"Column {col} not found in precursor data, skipping"
+                )
                 continue
 
             if col in ["sequence", "mods", "mod_sites", "raw_name"]:
@@ -1151,7 +1159,10 @@ class SpectraIterableDataset(IterableDataset):
         """
         precursor_df_current = file_handler["library"]["precursor_df"]
 
-        if self._min_sequence_coverage > 0 and "sequence_coverage" in precursor_df_current:
+        if (
+            self._min_sequence_coverage > 0
+            and "sequence_coverage" in precursor_df_current
+        ):
             seq_coverage = precursor_df_current["sequence_coverage"][:]
             valid_mask = seq_coverage >= self._min_sequence_coverage
 
@@ -1168,7 +1179,9 @@ class SpectraIterableDataset(IterableDataset):
         # Copy precursor data
         for col in self._precursor_columns:
             if col not in precursor_df_current:
-                logger.warning(f"Column {col} not found in precursor data, skipping")
+                logger.warning(
+                    f"Column {col} not found in precursor data, skipping"
+                )
                 continue
 
             if col in ["sequence", "mods", "mod_sites", "raw_name"]:
