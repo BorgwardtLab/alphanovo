@@ -115,6 +115,7 @@ class ModelRunner:
         if not config.debug.enable:
             # * Note: RichProgressBar is not playing nice with ipython's embed function.n
             self.callbacks.append(RichProgressBar())
+
         if self.config.logs.model_summary.enable:
             self.callbacks.append(
                 RichModelSummary(
@@ -404,7 +405,11 @@ class ModelRunner:
             self.model = model_class(**model_params)
             if self.config.compute.compile and hasattr(self.model, "model"):
                 self.model.model = torch.compile(self.model.model)
-            elif self.config.compute.compile and hasattr(self.model, "encoder") and hasattr(self.model, "decoder"):
+            elif (
+                self.config.compute.compile
+                and hasattr(self.model, "encoder")
+                and hasattr(self.model, "decoder")
+            ):
                 self.model.encoder = torch.compile(self.model.encoder)
                 self.model.decoder = torch.compile(self.model.decoder)
             logger.info("Initialized a new Spec2Pep model from scratch.")
