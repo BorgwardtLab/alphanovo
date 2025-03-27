@@ -102,7 +102,9 @@ checkpoint:
 # model_checkpoint_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/retrained_casanovo_checkpoints/last.ckpt # casanovo retrained
 # model_checkpoint_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/downloaded_casanovo_checkpoints/casanovo_v4_2_0.ckpt # casanovo v4.2.0
 
-
+nine_species_results:
+  path: ${logs.path}/results/
+  filename: species_benchmark_results.csv
 
 hydra:
   run:
