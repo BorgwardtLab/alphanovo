@@ -14,7 +14,6 @@ from collections import Counter
 
 import torch
 import torchmetrics
-from pyprojroot import here
 
 from alphapeptseq.tokenization.sequence_tokeniser import Alphabet
 
@@ -164,10 +163,6 @@ class PeptideRecovery(AbstractPeptideMetric):
         -------
             torch.Tensor: The final performance metric.
         """
-        torch.save(
-            self.matches,
-            here() / "logs/tests/debug_metrics/sequence_metrics_pep_rec.pth",
-        )
         return self.matches.sum() / len(self.matches)
 
     def reset(self):
