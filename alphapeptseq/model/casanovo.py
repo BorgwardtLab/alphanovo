@@ -843,16 +843,32 @@ class Casanovo(pl.LightningModule):
             The ground truth tensor padded to the same sequence length as logits.
         """
         logits_list = [p[6] for p in predictions]
+
+        # Handle empty tensors by creating a minimal tensor with the correct vocab size
+        logits_type_device = logits_list[0].device
+        vocab_size = self.alphabet.vocab_size
+        for i, logit in enumerate(logits_list):
+            if logit.numel() == 0:
+                logits_list[i] = torch.zeros(
+                    (1, vocab_size), device=logits_type_device
+                )
+
         max_logit_length = max(logit.shape[0] for logit in logits_list)
-        padded_logits_list = [
-            F.pad(
-                logit, pad=(0, 0, 0, max_logit_length - logit.shape[0]), value=0
+        padded_logits_list = []
+
+        for logit in logits_list:
+            padded_logits_list.append(
+                F.pad(
+                    logit,
+                    pad=(0, 0, 0, max_logit_length - logit.shape[0]),
+                    value=0,
+                ).to(logits_type_device)
             )
-            for logit in logits_list
-        ]
+
         logits = torch.stack(padded_logits_list)
         truth = truth.cpu()
         max_seq_len = max(logits.shape[1], truth.shape[1])
+
         if logits.shape[1] < max_seq_len:
             logits = F.pad(
                 logits, pad=(0, 0, 0, max_seq_len - logits.shape[1]), value=0
