@@ -28,7 +28,8 @@ class CosineWarmupScheduler(torch.optim.lr_scheduler._LRScheduler):
 
     def get_lr(self):
         lr_factor = self.get_lr_factor(epoch=self.last_epoch)
-        return [base_lr * lr_factor for base_lr in self.base_lrs]
+        lr_factor = [base_lr * lr_factor for base_lr in self.base_lrs]
+        return lr_factor
 
     def get_lr_factor(self, epoch):
         lr_factor = 0.5 * (
