@@ -25,12 +25,11 @@ training:
   full_validation_inference: true
 
 logs:
-  prefix: ./logs/encoder_decoder/casanovo/n_peaks_${preprocessing.n_peaks}/size_${model.size}
+  prefix: ./logs/encoder_decoder/n_peaks_${preprocessing.n_peaks}/size_${model.size}
   wandb:
     name: encoder_decoder_${preprocessing.n_peaks}_peaks_${model.size}
     tags:
       - encoder_decoder
-      - casanovo
-      - n_peaks_${preprocessing.n_peaks}
       - metaptcm_v07
+      - n_peaks_${preprocessing.n_peaks}
       - coverage_${preprocessing.min_sequence_coverage}
