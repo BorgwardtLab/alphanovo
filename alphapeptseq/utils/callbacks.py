@@ -3,6 +3,7 @@
 This is a collection of custom callbacks for lightning.
 """
 
+import tracemalloc
 from typing import Any, Optional
 
 import lightning.pytorch as pl
@@ -414,3 +415,41 @@ class GradCheck(pl.Callback):
                 }
                 # logger.trace(f"Logged gradient norms")
                 trainer.logger.log_metrics(norms, step=trainer.global_step)
+
+
+class MemoryUsage(pl.Callback):
+    """A callback to log memory usage during training."""
+
+    def on_train_epoch_start(self, trainer, pl_module):
+        """Start memory tracing at the beginning of each training batch."""
+        tracemalloc.start()
+
+    def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
+        """Log memory usage at the end of each training batch."""
+        current, peak = tracemalloc.get_traced_memory()
+        current_mb = current / 10**6
+        peak_mb = peak / 10**6
+        pl_module.log("batch_memory_usage_current", current_mb)
+        pl_module.log("batch_memory_usage_peak", peak_mb)
+
+    def on_train_epoch_end(self, trainer, pl_module):
+        """Stop memory tracing at the end of each training epoch."""
+        tracemalloc.stop()
+
+    def on_validation_epoch_start(self, trainer, pl_module):
+        """Start memory tracing at the beginning of each validation epoch."""
+        tracemalloc.start()
+
+    def on_validation_batch_end(
+        self, trainer, pl_module, outputs, batch, batch_idx
+    ):
+        """Log memory usage at the end of each validation batch."""
+        current, peak = tracemalloc.get_traced_memory()
+        current_mb = current / 10**6
+        peak_mb = peak / 10**6
+        pl_module.log("batch_memory_usage_current", current_mb)
+        pl_module.log("batch_memory_usage_peak", peak_mb)
+
+    def on_validation_epoch_end(self, trainer, pl_module):
+        """Stop memory tracing at the end of each validation epoch."""
+        tracemalloc.stop()

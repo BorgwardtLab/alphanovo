@@ -27,6 +27,7 @@ from alphapeptseq.model.datamodule import DeNovoDataModule
 from alphapeptseq.model.decoder import SpectrumDecoder
 from alphapeptseq.utils.callbacks import (
     LogDecodedPeptides,
+    MemoryUsage,
     SetEpoch,
     SystemResourceLogger,
 )
@@ -133,6 +134,9 @@ class ModelRunner:
                 save_last=True,
             )
             self.callbacks.append(checkpoint_callback)
+
+        if self.config.logs.memory_usage.enable:
+            self.callbacks.append(MemoryUsage())
 
         if torch.cuda.is_available():
             device_properties = torch.cuda.get_device_properties(0)
@@ -324,12 +328,13 @@ class ModelRunner:
         # If warmup_iters is set as a fraction of the total training iters,
         # calculate the total number of training iters and update the warmup_iters
         # parameter.
-        if self.config.training.warmup_iters < 1:
-            n_devices = self._get_n_devices()
-            total_iters = (
-                self.config.loaders.train.batch_size
-                * self.config.training.max_epochs
-            ) / (n_devices * self.trainer.accumulate_grad_batches)
+        n_devices = self._get_n_devices()
+        total_iters = (
+            self.config.loaders.train.batch_size
+            * self.config.training.max_epochs
+        ) / (n_devices * self.trainer.accumulate_grad_batches)
+
+        if self.config.training.warmup_iters < 1.0:
             self.config.training.warmup_iters = (
                 self.config.training.warmup_iters * total_iters
             )
@@ -515,7 +520,7 @@ class ModelRunner:
         except RuntimeError:
             logger.warning(
                 "Model weights are not in the correct format. Attempting to "
-                "preprocess into the correct layout..."
+                "preprocess compiled weights into the correct layout..."
             )
             weights = torch.load(self.model_filename)
             weights["state_dict"] = {

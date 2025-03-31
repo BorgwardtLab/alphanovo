@@ -70,6 +70,8 @@ logs:
   model_summary:
     enable: true
     max_depth: 3
+  memory_usage:
+    enable: true
 
 loaders:
   is_preprocessed: false
