@@ -3,6 +3,7 @@ model.
 """
 
 import glob
+import math
 import os
 import tempfile
 from pathlib import Path
@@ -190,7 +191,6 @@ class ModelRunner:
     ) -> None:
         """Train the model with WandB logging enabled."""
         self.initialize_trainer()
-        self.initialize_model()
         self.initialize_data_module(train_peak_path, valid_peak_path)
         self.loaders.setup()
         val_loader = self.loaders.val_dataloader(
@@ -199,6 +199,7 @@ class ModelRunner:
         train_loader = self.loaders.train_dataloader(
             shuffle=self.config.loaders.train.shuffle
         )
+        self.initialize_model()
         if self.config.training.validate_before_training:
             logger.info(
                 "Running validation loop first to check random weight init "
@@ -329,18 +330,32 @@ class ModelRunner:
         # calculate the total number of training iters and update the warmup_iters
         # parameter.
         n_devices = self._get_n_devices()
-        total_iters = (
-            self.config.loaders.train.batch_size
-            * self.config.training.max_epochs
-        ) / (n_devices * self.trainer.accumulate_grad_batches)
+        total_iters = math.ceil(
+            (
+                len(self.loaders.train_dataset)
+                * self.config.training.max_epochs
+                / (
+                    (
+                        self.config.loaders.train.batch_size
+                        * self.config.training.accumulate_grad_batches
+                    )
+                    // n_devices
+                )
+            )
+        )
 
         if self.config.training.warmup_iters < 1.0:
-            self.config.training.warmup_iters = (
-                self.config.training.warmup_iters * total_iters
-            )
+            warmup_iters = self.config.training.warmup_iters * total_iters
+        else:
+            warmup_iters = self.config.training.warmup_iters
+
         if self.config.training.cosine_schedule_period_iters <= 1.0:
-            self.config.training.cosine_schedule_period_iters = (
+            cosine_schedule_period_iters = (
                 self.config.training.cosine_schedule_period_iters * total_iters
+            )
+        else:
+            cosine_schedule_period_iters = (
+                self.config.training.cosine_schedule_period_iters
             )
 
         if self.config.model.name == "casanovo":
@@ -361,8 +376,8 @@ class ModelRunner:
                 n_beams=self.config.model.n_beams,
                 top_match=self.config.model.top_match,
                 train_label_smoothing=self.config.training.train_label_smoothing,
-                warmup_iters=self.config.training.warmup_iters,
-                cosine_schedule_period_iters=self.config.training.cosine_schedule_period_iters,
+                warmup_iters=warmup_iters,
+                cosine_schedule_period_iters=cosine_schedule_period_iters,
                 lr=self.config.training.learning_rate,
                 weight_decay=self.config.training.weight_decay,
                 reverse=self.config.preprocessing.reverse,
