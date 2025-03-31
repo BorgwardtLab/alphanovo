@@ -43,6 +43,9 @@ def compute_amino_acid_accuracy(df):
         # Compare the full padded sequences
         matches = sum(p == t for p, t in zip(padded_pred, padded_target))
         # Penalize for any length difference
+        # TODO: This is not fully as expected, we should normalize by
+        # TODO: len(target) instead, but this is consistent with the
+        # TODO: torchmetrics implementation
         aa_acc = matches / len(pred)
         aa_acc_lst.append(aa_acc)
 
