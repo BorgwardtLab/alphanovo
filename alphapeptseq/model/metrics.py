@@ -167,6 +167,7 @@ class PeptideRecovery(AbstractPeptideMetric):
 
     def reset(self):
         """Reset the state of the metric."""
+        super().reset()
         self.matches = torch.tensor([])
 
 
@@ -236,7 +237,10 @@ class PeptideLevenshtein(AbstractPeptideMetric):
 
     def reset(self):
         """Reset the state of the metric."""
+        super().reset()
         self.edit_distance.reset()
+        self.distances = torch.tensor(0.0)
+        self.total = torch.tensor(0.0)
 
 
 class PeptideJaccard(AbstractPeptideMetric):
@@ -328,6 +332,7 @@ class PeptideJaccardCount(AbstractPeptideMetric):
 
     def reset(self):
         """Reset the state of the metric."""
+        super().reset()
         self.value_count_matches = torch.tensor(0.0)
         self.total_target_counts = torch.tensor(0.0)
 
@@ -434,4 +439,5 @@ class AminoAcidMetric(AbstractPeptideMetric):
 
     def reset(self):
         """Reset the state of the metric."""
+        super().reset()
         self.sequence_metrics = torch.tensor([])
