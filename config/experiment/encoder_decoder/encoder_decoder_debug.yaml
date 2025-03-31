@@ -1,0 +1,41 @@
+# @package _global_
+defaults:
+  - override /model: encoder_decoder
+  - override /data: mpib_metaptcm_v07_debug
+  - _self_
+
+debug:
+  enable: false
+
+loaders:
+  train:
+    batch_size: 128
+
+training:
+  accumulate_grad_batches: 10
+  warmup_iters: 50
+  cosine_schedule_period_iters: 1.0
+  max_epochs: 1
+  precision: 16
+  validate_before_training: false
+  val_check_interval: 1.0
+
+logs:
+  prefix: ./logs/tests/
+  log_every_n_steps: 1
+  wandb:
+    enable: false
+    name: encoder_decoder_debug
+    tags:
+      - encoder_decoder
+      - debug
+  csv:
+    enable: true
+  tb:
+    enable: false
+
+  memory_usage:
+    enable: true
+
+compute:
+  compile: false

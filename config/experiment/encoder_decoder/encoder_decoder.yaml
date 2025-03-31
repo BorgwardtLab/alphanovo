@@ -1,7 +1,7 @@
 # @package _global_
 defaults:
   - override /data: mpib_metaptcm_v07
-  - override /model: casanovo
+  - override /model: encoder_decoder
   - _self_
 
 model:
@@ -17,17 +17,17 @@ compute:
 
 training:
   accumulate_grad_batches: 10
-  warmup_iters: 0.01
-  cosine_schedule_period_iters: 1
+  cosine_schedule_period_iters: 1.0
+  warmup_iters: 100_000
   max_epochs: 3
   precision: 16-mixed
   validate_before_training: true
   full_validation_inference: true
 
 logs:
-  prefix: ./logs/decoder_only/llama/n_peaks_${preprocessing.n_peaks}/size_${model.size}
+  prefix: ./logs/encoder_decoder/casanovo/n_peaks_${preprocessing.n_peaks}/size_${model.size}
   wandb:
-    name: llama_${preprocessing.n_peaks}_peaks_${model.size}
+    name: encoder_decoder_${preprocessing.n_peaks}_peaks_${model.size}
     tags:
       - encoder_decoder
       - casanovo
