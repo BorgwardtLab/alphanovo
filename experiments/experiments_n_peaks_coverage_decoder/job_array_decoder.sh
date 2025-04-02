@@ -34,8 +34,6 @@ echo "Running experiment with n_peaks=${N_PEAKS} and coverage=${COVERAGE}"
 
 # Run the experiment with the specified parameters
 /fs/pool/pool-hartout/.conda/envs/alphapeptseq/bin/python scripts/running.py \
-    +experiment=encoder_decoder/casanovo \
+    +experiment=decoder_only/llama \
     "preprocessing.n_peaks=${N_PEAKS}" \
-    "preprocessing.min_sequence_coverage=${COVERAGE}" \
-    "logs.wandb.name=casanovo_${N_PEAKS}_peaks_${COVERAGE}_coverage" \
-    "logs.prefix=./logs/encoder_decoder/casanovo/preprocessing_experiments/n_peaks_${N_PEAKS}_coverage_${COVERAGE}"
+    "preprocessing.min_sequence_coverage=${COVERAGE}"
