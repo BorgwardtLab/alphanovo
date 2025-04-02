@@ -89,7 +89,9 @@ def main(config: DictConfig) -> None:
     results_df = pd.DataFrame.from_dict(results_by_species, orient="index")
 
     # Save results
-    output_path = Path(config.results.path) / Path(config.results.filename)
+    output_path = Path(config.nine_species_results.path) / Path(
+        config.nine_species_results.filename
+    )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     results_df.to_csv(output_path)
     logger.info(f"Results saved to: {output_path}")
