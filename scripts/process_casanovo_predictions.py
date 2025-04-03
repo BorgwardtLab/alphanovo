@@ -1,18 +1,18 @@
+import argparse
+import glob
+import os
+
 import pandas as pd
 import torch
-import os
-import glob
-import argparse
+from mgf_to_speclib import ModificationParser
 from pyteomics import mgf
 
+from alphapeptseq.model.evaluate import get_metrics
 from alphapeptseq.tokenization.sequence_tokeniser import (
     Alphabet,
     BatchConverter,
     tokens,
 )
-from alphapeptseq.model.evaluate import get_metrics
-
-from mgf_to_speclib import ModificationParser
 
 
 def extract_sequences(mgf_file: str) -> list[str]:
@@ -31,14 +31,16 @@ def extract_sequences(mgf_file: str) -> list[str]:
     sequences = []
 
     for spectrum in mgf.read(mgf_file, use_index=False):
-        params = spectrum.get('params', {})
-        if 'seq' in params:
-            sequences.append(params['seq'])
+        params = spectrum.get("params", {})
+        if "seq" in params:
+            sequences.append(params["seq"])
 
     return sequences
 
 
-def process_sequences(sequences: list[str]) -> tuple[list[str], list[str], list[str]]:
+def process_sequences(
+    sequences: list[str],
+) -> tuple[list[str], list[str], list[str]]:
     """Process raw peptide sequences using ModificationParser.
 
     Parameters
@@ -57,10 +59,14 @@ def process_sequences(sequences: list[str]) -> tuple[list[str], list[str], list[
 
     for seq in sequences:
         try:
-            aa_sequence, mods, mod_sites, _ = ModificationParser.parse_modifications(seq)
+            aa_sequence, mods, mod_sites, _ = (
+                ModificationParser.parse_modifications(seq)
+            )
             processed_sequences.append(aa_sequence)
             processed_mods.append(";".join(mods) if mods else "")
-            processed_mod_sites.append(";".join(map(str, mod_sites)) if mod_sites else "")
+            processed_mod_sites.append(
+                ";".join(map(str, mod_sites)) if mod_sites else ""
+            )
         except ValueError as e:
             print(f"Error processing sequence {seq}: {e}")
             continue
@@ -68,7 +74,9 @@ def process_sequences(sequences: list[str]) -> tuple[list[str], list[str], list[
     return processed_sequences, processed_mods, processed_mod_sites
 
 
-def tokenize_sequences(sequences: list[str], mods: list[str], mod_sites: list[str]) -> torch.Tensor:
+def tokenize_sequences(
+    sequences: list[str], mods: list[str], mod_sites: list[str]
+) -> torch.Tensor:
     """Tokenize processed sequences.
 
     Parameters
@@ -85,11 +93,7 @@ def tokenize_sequences(sequences: list[str], mods: list[str], mod_sites: list[st
     torch.Tensor
         Tensor containing tokenized sequences
     """
-    batch = {
-        "sequence": sequences,
-        "mods": mods,
-        "mod_sites": mod_sites
-    }
+    batch = {"sequence": sequences, "mods": mods, "mod_sites": mod_sites}
 
     alphabet = Alphabet(tokens)
     batch_converter = BatchConverter(alphabet)
@@ -98,7 +102,9 @@ def tokenize_sequences(sequences: list[str], mods: list[str], mod_sites: list[st
     return tokenized
 
 
-def calculate_metrics(preds: torch.Tensor, targets: torch.Tensor, alphabet: Alphabet):
+def calculate_metrics(
+    preds: torch.Tensor, targets: torch.Tensor, alphabet: Alphabet
+):
     """Calculate various peptide and amino acid level metrics.
 
     Parameters
@@ -120,7 +126,9 @@ def calculate_metrics(preds: torch.Tensor, targets: torch.Tensor, alphabet: Alph
     for _metric_name, metric in metrics_dict.items():
         metric.update(preds, targets)
 
-    results = {name: metric.compute().item() for name, metric in metrics_dict.items()}
+    results = {
+        name: metric.compute().item() for name, metric in metrics_dict.items()
+    }
 
     return results
 
@@ -141,9 +149,9 @@ def process_file_pair(mztab_path: str, mgf_path: str):
         Dictionary containing calculated metrics
     """
     psh_line = None
-    with open(mztab_path, 'r') as f:
+    with open(mztab_path, "r") as f:
         for i, line in enumerate(f):
-            if line.startswith('PSH'):
+            if line.startswith("PSH"):
                 psh_line = i
                 break
 
@@ -153,12 +161,20 @@ def process_file_pair(mztab_path: str, mgf_path: str):
 
     df = pd.read_csv(mztab_path, sep="\t", skiprows=psh_line)
     mztab_raw_sequences = df["sequence"].tolist()
-    mztab_sequences, mztab_mods, mztab_mod_sites = process_sequences(mztab_raw_sequences)
+    mztab_sequences, mztab_mods, mztab_mod_sites = process_sequences(
+        mztab_raw_sequences
+    )
     mgf_raw_sequences = extract_sequences(mgf_path)
-    mgf_sequences, mgf_mods, mgf_mod_sites = process_sequences(mgf_raw_sequences)
+    mgf_sequences, mgf_mods, mgf_mod_sites = process_sequences(
+        mgf_raw_sequences
+    )
     try:
-        mztab_tokenized = tokenize_sequences(mztab_sequences, mztab_mods, mztab_mod_sites)
-        mgf_tokenized = tokenize_sequences(mgf_sequences, mgf_mods, mgf_mod_sites)
+        mztab_tokenized = tokenize_sequences(
+            mztab_sequences, mztab_mods, mztab_mod_sites
+        )
+        mgf_tokenized = tokenize_sequences(
+            mgf_sequences, mgf_mods, mgf_mod_sites
+        )
 
         alphabet = Alphabet(tokens)
         metrics = calculate_metrics(mztab_tokenized, mgf_tokenized, alphabet)
@@ -207,7 +223,9 @@ def process_prediction_folder(pred_dir, mgf_dir, output_csv):
         mgf_path = os.path.join(mgf_dir, f"{species_name}.mgf")
 
         if not os.path.exists(mgf_path):
-            print(f"Warning: Corresponding MGF file not found for {species_name}")
+            print(
+                f"Warning: Corresponding MGF file not found for {species_name}"
+            )
             continue
 
         print(f"Processing {species_name}...")
@@ -230,10 +248,17 @@ def process_prediction_folder(pred_dir, mgf_dir, output_csv):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Process prediction files and create metrics CSV")
-    parser.add_argument("pred_dir", help="Directory containing prediction mztab files")
-    parser.add_argument("--mgf_dir", default="/fs/home/lebedev/alphapeptseq/filtered_mgfs/mgf_files",
-                       help="Directory containing ground truth MGF files")
+    parser = argparse.ArgumentParser(
+        description="Process prediction files and create metrics CSV"
+    )
+    parser.add_argument(
+        "pred_dir", help="Directory containing prediction mztab files"
+    )
+    parser.add_argument(
+        "--mgf_dir",
+        default="/fs/home/lebedev/alphapeptseq/filtered_mgfs/mgf_files",
+        help="Directory containing ground truth MGF files",
+    )
     parser.add_argument("--output", help="Output CSV file path", required=True)
 
     args = parser.parse_args()
