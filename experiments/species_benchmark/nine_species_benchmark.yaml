@@ -3,7 +3,7 @@
 model:
   reverse: false
 
-species_data_root: /fs/pool/pool-mann-borgwardt/alphapeptseq/massive/preprocessed_filtered_validation/
+species_data_root: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/ninespecies/ninespecies_filtered_metaptcm_massive_hdf
 
 species:
   Mus_musculus:
