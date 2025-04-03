@@ -1,3 +1,11 @@
+"""
+Script to process Casanovo predictions and calculate metrics.
+
+This script processes Casanovo predictions and calculates various metrics
+including accuracy, precision, recall, F1 score, and more. It supports
+processing multiple prediction files and saving the results to a CSV file.
+"""
+
 import argparse
 import glob
 import os
