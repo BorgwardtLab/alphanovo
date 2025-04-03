@@ -330,19 +330,22 @@ class ModelRunner:
         # calculate the total number of training iters and update the warmup_iters
         # parameter.
         n_devices = self._get_n_devices()
-        total_iters = math.ceil(
-            (
-                len(self.loaders.train_dataset)
-                * self.config.training.max_epochs
-                / (
-                    (
-                        self.config.loaders.train.batch_size
-                        * self.config.training.accumulate_grad_batches
+        if self.loaders is not None and self.loaders.train_dataset is not None:
+            total_iters = math.ceil(
+                (
+                    len(self.loaders.train_dataset)
+                    * self.config.training.max_epochs
+                    / (
+                        (
+                            self.config.loaders.train.batch_size
+                            * self.config.training.accumulate_grad_batches
+                        )
+                        // n_devices
                     )
-                    // n_devices
                 )
             )
-        )
+        else:
+            total_iters = 1.0
 
         if self.config.training.warmup_iters < 1.0:
             warmup_iters = self.config.training.warmup_iters * total_iters
