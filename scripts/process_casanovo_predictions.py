@@ -156,12 +156,11 @@ def process_file_pair(mztab_path: str, mgf_path: str):
     mztab_sequences, mztab_mods, mztab_mod_sites = process_sequences(mztab_raw_sequences)
     mgf_raw_sequences = extract_sequences(mgf_path)
     mgf_sequences, mgf_mods, mgf_mod_sites = process_sequences(mgf_raw_sequences)
-
-    mztab_tokenized = tokenize_sequences(mztab_sequences, mztab_mods, mztab_mod_sites)
-    mgf_tokenized = tokenize_sequences(mgf_sequences, mgf_mods, mgf_mod_sites)
-
-    alphabet = Alphabet(tokens)
     try:
+        mztab_tokenized = tokenize_sequences(mztab_sequences, mztab_mods, mztab_mod_sites)
+        mgf_tokenized = tokenize_sequences(mgf_sequences, mgf_mods, mgf_mod_sites)
+
+        alphabet = Alphabet(tokens)
         metrics = calculate_metrics(mztab_tokenized, mgf_tokenized, alphabet)
     except Exception as e:
         print(f"Error calculating metrics: {e}")
