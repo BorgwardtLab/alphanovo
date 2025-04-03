@@ -83,8 +83,9 @@ def make_plot(dfs):
         # Save the plot with extra width for legend
         plt.savefig(
             here()
+            / "logs"
+            / "nine_species_results"
             / "figures"
-            / "nine_species_peaks_coverage_experiment"
             / f"nine_species_coverage_n_peaks_{metric}.pdf",
             bbox_inches="tight",  # This ensures the legend is not cut off
             dpi=300,
