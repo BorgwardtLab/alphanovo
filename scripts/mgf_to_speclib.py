@@ -460,7 +460,6 @@ class MGFParser:
         output_folder : Path
             Directory where the output HDF files will be saved
         """
-        total_precursors = 0
         for mgf_file in files:
             cls.process_single_file(mgf_file, output_folder)
 
