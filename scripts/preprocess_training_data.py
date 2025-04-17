@@ -33,23 +33,29 @@ def process_training_file(
     activations_to_exclude : list[str]
         List of activations to exclude
     """
-    with h5py.File(file_path, "r") as f:
-        precursor_data = {}
-        for col in f["library"]["precursor_df"]:
-            if col in ["sequence", "mods", "mod_sites", "activation"]:
-                precursor_data[col] = f["library"]["precursor_df"][col][:]
-                if isinstance(precursor_data[col][0], bytes):
-                    import numpy as np
-                    precursor_data[col] = np.vectorize(lambda x: x.decode("utf-8"))(
-                        precursor_data[col]
-                    )
-            else:
-                precursor_data[col] = f["library"]["precursor_df"][col][:]
+    precursor_data = {}
+    fragment_data = {}
+    try:
+        with h5py.File(file_path, "r") as f:
+            
+            for col in f["library"]["precursor_df"]:
+                if col in ["sequence", "mods", "mod_sites", "activation"]:
+                    precursor_data[col] = f["library"]["precursor_df"][col][:]
+                    if isinstance(precursor_data[col][0], bytes):
+                        import numpy as np
+                        precursor_data[col] = np.vectorize(lambda x: x.decode("utf-8"))(
+                            precursor_data[col]
+                        )
+                else:
+                    precursor_data[col] = f["library"]["precursor_df"][col][:]
 
-        fragment_data = {
-            "mz": f["library"]["fragment_df"]["mz"][:],
-            "intensity": f["library"]["fragment_df"]["intensity"][:],
-        }
+            fragment_data = {
+                "mz": f["library"]["fragment_df"]["mz"][:],
+                "intensity": f["library"]["fragment_df"]["intensity"][:],
+            }
+    except Exception as e:
+        logging.error(f"Error processing {file_path.name}: {e}")
+        return
 
     raw_lib = SpecLibFlat()
     raw_lib.precursor_df = pd.DataFrame(precursor_data)
@@ -134,7 +140,7 @@ def main(cfg: DictConfig) -> None:
     Path(training_output_dir).mkdir(parents=True, exist_ok=True)
 
     # Find training files
-    training_files = list(Path(training_input_dir).rglob("*.hdf"))
+    training_files = list(Path(training_input_dir).glob("*.hdf"))
     logging.info(f"Found {len(training_files):,} training files")
 
     # Process training files in parallel
