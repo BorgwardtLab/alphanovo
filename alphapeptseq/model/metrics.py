@@ -163,6 +163,7 @@ class PeptideRecovery(AbstractPeptideMetric):
         -------
             torch.Tensor: The final performance metric.
         """
+        assert len(self.matches) > 0, "Matches tensor is empty"
         return self.matches.sum() / len(self.matches)
 
     def reset(self):

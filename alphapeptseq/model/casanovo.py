@@ -842,6 +842,12 @@ class Casanovo(pl.LightningModule):
         truth : torch.Tensor
             The ground truth tensor padded to the same sequence length as logits.
         """
+        assert len(predictions) > 0, "Predictions list is empty"
+        assert truth.numel() > 0, "Truth tensor is empty"
+        assert (
+            len(predictions[0]) >= 7
+        ), "Prediction tuples must have at least 7 elements"
+
         logits_list = [p[6] for p in predictions]
 
         # Handle empty tensors by creating a minimal tensor with the correct vocab size

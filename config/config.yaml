@@ -22,7 +22,7 @@ training:
   deterministic: true
   max_epochs: 20
   num_sanity_val_steps: 0
-  warmup_iters: 500
+  warmup_iters: 1000
   cosine_schedule_period_iters: 1.0
   learning_rate: 5e-4
   weight_decay: 1e-5

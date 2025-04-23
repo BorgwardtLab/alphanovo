@@ -422,7 +422,11 @@ class MemoryUsage(pl.Callback):
 
     def on_train_epoch_start(self, trainer, pl_module):
         """Start memory tracing at the beginning of each training batch."""
-        tracemalloc.start()
+        if (
+            not hasattr(tracemalloc, "is_tracing")
+            and not tracemalloc.is_tracing()
+        ):
+            tracemalloc.start()
 
     def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
         """Log memory usage at the end of each training batch."""
