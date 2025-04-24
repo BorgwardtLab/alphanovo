@@ -14,7 +14,6 @@ from collections import Counter
 
 import torch
 import torchmetrics
-from pyprojroot import here
 
 from alphapeptseq.tokenization.sequence_tokeniser import Alphabet
 
@@ -164,14 +163,12 @@ class PeptideRecovery(AbstractPeptideMetric):
         -------
             torch.Tensor: The final performance metric.
         """
-        torch.save(
-            self.matches,
-            here() / "logs/tests/debug_metrics/sequence_metrics_pep_rec.pth",
-        )
+        assert len(self.matches) > 0, "Matches tensor is empty"
         return self.matches.sum() / len(self.matches)
 
     def reset(self):
         """Reset the state of the metric."""
+        super().reset()
         self.matches = torch.tensor([])
 
 
@@ -241,7 +238,10 @@ class PeptideLevenshtein(AbstractPeptideMetric):
 
     def reset(self):
         """Reset the state of the metric."""
+        super().reset()
         self.edit_distance.reset()
+        self.distances = torch.tensor(0.0)
+        self.total = torch.tensor(0.0)
 
 
 class PeptideJaccard(AbstractPeptideMetric):
@@ -333,6 +333,7 @@ class PeptideJaccardCount(AbstractPeptideMetric):
 
     def reset(self):
         """Reset the state of the metric."""
+        super().reset()
         self.value_count_matches = torch.tensor(0.0)
         self.total_target_counts = torch.tensor(0.0)
 
@@ -439,4 +440,5 @@ class AminoAcidMetric(AbstractPeptideMetric):
 
     def reset(self):
         """Reset the state of the metric."""
+        super().reset()
         self.sequence_metrics = torch.tensor([])

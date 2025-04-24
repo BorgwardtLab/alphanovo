@@ -22,8 +22,8 @@ training:
   deterministic: true
   max_epochs: 20
   num_sanity_val_steps: 0
-  warmup_iters: 100_000
-  cosine_schedule_period_iters: 600_000
+  warmup_iters: 1000
+  cosine_schedule_period_iters: 1.0
   learning_rate: 5e-4
   weight_decay: 1e-5
   train_label_smoothing: 0.01
@@ -70,6 +70,8 @@ logs:
   model_summary:
     enable: true
     max_depth: 3
+  memory_usage:
+    enable: true
 
 loaders:
   is_preprocessed: false
@@ -102,7 +104,9 @@ checkpoint:
 # model_checkpoint_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/retrained_casanovo_checkpoints/last.ckpt # casanovo retrained
 # model_checkpoint_path: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/downloaded_casanovo_checkpoints/casanovo_v4_2_0.ckpt # casanovo v4.2.0
 
-
+nine_species_results:
+  path: nine_species_results/
+  filename: species_benchmark_results.csv
 
 hydra:
   run:

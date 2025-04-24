@@ -74,8 +74,8 @@ def setup_logging(request):
         level=log_level,
         encoding="utf-8",
     )
-    logger.success(f"Logging level set to {log_level}")
-    logger.success(
+    logger.info(f"Logging level set to {log_level}")
+    logger.info(
         f"Skipping tests operator set to {request.config.getoption(NO_SKIP_OPTION)}"
     )
     return logger

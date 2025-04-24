@@ -3,6 +3,7 @@ model.
 """
 
 import glob
+import math
 import os
 import tempfile
 from pathlib import Path
@@ -27,6 +28,7 @@ from alphapeptseq.model.datamodule import DeNovoDataModule
 from alphapeptseq.model.decoder import SpectrumDecoder
 from alphapeptseq.utils.callbacks import (
     LogDecodedPeptides,
+    MemoryUsage,
     SetEpoch,
     SystemResourceLogger,
 )
@@ -115,6 +117,7 @@ class ModelRunner:
         if not config.debug.enable:
             # * Note: RichProgressBar is not playing nice with ipython's embed function.n
             self.callbacks.append(RichProgressBar())
+
         if self.config.logs.model_summary.enable:
             self.callbacks.append(
                 RichModelSummary(
@@ -132,6 +135,9 @@ class ModelRunner:
                 save_last=True,
             )
             self.callbacks.append(checkpoint_callback)
+
+        if self.config.logs.memory_usage.enable:
+            self.callbacks.append(MemoryUsage())
 
         if torch.cuda.is_available():
             device_properties = torch.cuda.get_device_properties(0)
@@ -185,7 +191,6 @@ class ModelRunner:
     ) -> None:
         """Train the model with WandB logging enabled."""
         self.initialize_trainer()
-        self.initialize_model()
         self.initialize_data_module(train_peak_path, valid_peak_path)
         self.loaders.setup()
         val_loader = self.loaders.val_dataloader(
@@ -194,6 +199,7 @@ class ModelRunner:
         train_loader = self.loaders.train_dataloader(
             shuffle=self.config.loaders.train.shuffle
         )
+        self.initialize_model()
         if self.config.training.validate_before_training:
             logger.info(
                 "Running validation loop first to check random weight init "
@@ -323,18 +329,36 @@ class ModelRunner:
         # If warmup_iters is set as a fraction of the total training iters,
         # calculate the total number of training iters and update the warmup_iters
         # parameter.
-        if self.config.training.warmup_iters < 1:
-            n_devices = self._get_n_devices()
-            total_iters = (
-                self.config.loaders.train.batch_size
-                * self.config.training.max_epochs
-            ) / (n_devices * self.trainer.accumulate_grad_batches)
-            self.config.training.warmup_iters = (
-                self.config.training.warmup_iters * total_iters
+        n_devices = self._get_n_devices()
+        if self.loaders is not None and self.loaders.train_dataset is not None:
+            total_iters = math.ceil(
+                (
+                    len(self.loaders.train_dataset)
+                    * self.config.training.max_epochs
+                    / (
+                        (
+                            self.config.loaders.train.batch_size
+                            * self.config.training.accumulate_grad_batches
+                        )
+                        // n_devices
+                    )
+                )
             )
+        else:
+            total_iters = 1.0
+
+        if self.config.training.warmup_iters < 1.0:
+            warmup_iters = self.config.training.warmup_iters * total_iters
+        else:
+            warmup_iters = self.config.training.warmup_iters
+
         if self.config.training.cosine_schedule_period_iters <= 1.0:
-            self.config.training.cosine_schedule_period_iters = (
+            cosine_schedule_period_iters = (
                 self.config.training.cosine_schedule_period_iters * total_iters
+            )
+        else:
+            cosine_schedule_period_iters = (
+                self.config.training.cosine_schedule_period_iters
             )
 
         if self.config.model.name == "casanovo":
@@ -355,8 +379,8 @@ class ModelRunner:
                 n_beams=self.config.model.n_beams,
                 top_match=self.config.model.top_match,
                 train_label_smoothing=self.config.training.train_label_smoothing,
-                warmup_iters=self.config.training.warmup_iters,
-                cosine_schedule_period_iters=self.config.training.cosine_schedule_period_iters,
+                warmup_iters=warmup_iters,
+                cosine_schedule_period_iters=cosine_schedule_period_iters,
                 lr=self.config.training.learning_rate,
                 weight_decay=self.config.training.weight_decay,
                 reverse=self.config.preprocessing.reverse,
@@ -404,7 +428,11 @@ class ModelRunner:
             self.model = model_class(**model_params)
             if self.config.compute.compile and hasattr(self.model, "model"):
                 self.model.model = torch.compile(self.model.model)
-            elif self.config.compute.compile and hasattr(self.model, "encoder") and hasattr(self.model, "decoder"):
+            elif (
+                self.config.compute.compile
+                and hasattr(self.model, "encoder")
+                and hasattr(self.model, "decoder")
+            ):
                 self.model.encoder = torch.compile(self.model.encoder)
                 self.model.decoder = torch.compile(self.model.decoder)
             logger.info("Initialized a new Spec2Pep model from scratch.")
@@ -510,7 +538,7 @@ class ModelRunner:
         except RuntimeError:
             logger.warning(
                 "Model weights are not in the correct format. Attempting to "
-                "preprocess into the correct layout..."
+                "preprocess compiled weights into the correct layout..."
             )
             weights = torch.load(self.model_filename)
             weights["state_dict"] = {
