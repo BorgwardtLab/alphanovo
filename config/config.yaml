@@ -1,6 +1,6 @@
 defaults:
   - data: mpib_metaptcm_v07
-  - model: llama
+  - model: encoder_decoder
   - preprocessing: default
 
 inference:

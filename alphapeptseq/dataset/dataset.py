@@ -644,8 +644,9 @@ class LibLoader:
         if fragment_idx < total_fragment_rows:
             for col in self._fragment_columns:
                 fragment_data[col] = fragment_data[col][:fragment_idx]
-
-        return pd.DataFrame(precursor_data), pd.DataFrame(fragment_data)
+        return pd.DataFrame(precursor_data, copy=False), pd.DataFrame(
+            fragment_data, copy=False
+        )
 
 
 class SpectraDataset(Dataset):
