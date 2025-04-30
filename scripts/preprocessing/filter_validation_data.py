@@ -11,7 +11,7 @@ from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 from tqdm.rich import tqdm
 
-from alphapeptseq.utils.spectra_processing import process_spectra
+from alphapeptseq.utils.spectra_processing import filter_and_preprocess_spectral_library
 
 
 def filter_file(
@@ -85,7 +85,7 @@ def filter_file(
     filtered_lib._fragment_df = filtered_fragment_df[0]
 
     # Process the filtered library
-    processed_lib = process_spectra(filtered_lib, preprocessing_mode, activations_to_exclude)
+    processed_lib = filter_and_preprocess_spectral_library(filtered_lib, preprocessing_mode, activations_to_exclude)
 
     final_count = len(processed_lib.precursor_df)
 
@@ -109,7 +109,7 @@ def filter_file(
 
 @hydra.main(
     version_base="1.3",
-    config_path=str(here() / "config"),
+    config_path=str(here() / "config" / "preprocessing"),
     config_name="filter_validation_data",
 )
 def main(cfg: DictConfig) -> None:

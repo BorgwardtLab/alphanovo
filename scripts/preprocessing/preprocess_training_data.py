@@ -10,7 +10,7 @@ from alphabase.spectral_library.flat import SpecLibFlat
 
 
 from alphapeptseq.utils.data import distribute_function, make_chunks
-from alphapeptseq.utils.spectra_processing import process_spectra
+from alphapeptseq.utils.spectra_processing import filter_and_preprocess_spectral_library
 
 
 def process_training_file(
@@ -37,7 +37,7 @@ def process_training_file(
     fragment_data = {}
     try:
         with h5py.File(file_path, "r") as f:
-            
+
             for col in f["library"]["precursor_df"]:
                 if col in ["sequence", "mods", "mod_sites", "activation"]:
                     precursor_data[col] = f["library"]["precursor_df"][col][:]
@@ -64,7 +64,7 @@ def process_training_file(
 
     initial_count = len(raw_lib.precursor_df)
 
-    processed_lib = process_spectra(raw_lib, preprocessing_mode, activations_to_exclude)
+    processed_lib = filter_and_preprocess_spectral_library(raw_lib, preprocessing_mode, activations_to_exclude)
 
     final_count = len(processed_lib.precursor_df)
 
@@ -115,7 +115,7 @@ def process_files_worker(
 
 @hydra.main(
     version_base="1.3",
-    config_path=str(here() / "config"),
+    config_path=str(here() / "config" / "preprocessing"),
     config_name="preprocess_training_data",
 )
 def main(cfg: DictConfig) -> None:
@@ -129,21 +129,17 @@ def main(cfg: DictConfig) -> None:
     logging.basicConfig(level=logging.INFO)
     logging.info(OmegaConf.to_yaml(cfg))
 
-    # Extract parameters from configuration
     training_input_dir = cfg.training_input_dir
     training_output_dir = cfg.training_output_dir
     preprocessing_mode = cfg.preprocessing_mode
     activations_to_exclude = cfg.activations_to_exclude
     n_jobs = cfg.get("n_jobs", 1)
 
-    # Ensure output directory exists
     Path(training_output_dir).mkdir(parents=True, exist_ok=True)
 
-    # Find training files
     training_files = list(Path(training_input_dir).glob("*.hdf"))
     logging.info(f"Found {len(training_files):,} training files")
 
-    # Process training files in parallel
     chunks = make_chunks(training_files, n=n_jobs)
     distribute_function(
         func=process_files_worker,

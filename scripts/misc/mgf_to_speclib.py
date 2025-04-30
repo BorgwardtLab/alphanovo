@@ -17,7 +17,7 @@ import pandas as pd
 from alphabase.spectral_library.flat import SpecLibFlat
 from pyteomics import mgf
 from tqdm import tqdm
-
+from loguru import logger
 from alphapeptseq.utils.data import distribute_function, make_chunks
 
 warnings.filterwarnings("ignore")
@@ -340,7 +340,7 @@ class MGFParser:
         if not mgf_files:
             raise ValueError(f"No MGF files found in {input_folder}")
 
-        print(f"Found {len(mgf_files)} MGF files to process")
+        logger.info(f"Found {len(mgf_files)} MGF files to process")
 
         chunks = make_chunks(mgf_files, n=10)
         distribute_function(
@@ -494,9 +494,9 @@ class MGFParser:
 
         speclib.save_hdf(output_folder / output_filename)
 
-        print(f"\nSaved {output_filename}:")
-        print(f"Number of precursors: {len(precursor_df)}")
-        print(f"Number of fragments: {len(fragment_df)}")
+        logger.info(f"\nSaved {output_filename}:")
+        logger.info(f"Number of precursors: {len(precursor_df)}")
+        logger.info(f"Number of fragments: {len(fragment_df)}")
 
 
 def main():

@@ -47,7 +47,7 @@ def extract_training_sequences(
 
 @hydra.main(
     version_base="1.3",
-    config_path=str(here() / "config"),
+    config_path=str(here() / "config" / "preprocessing"),
     config_name="extract_training_sequences",
 )
 def main(cfg: DictConfig) -> None:

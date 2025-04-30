@@ -8,7 +8,7 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from alphapeptseq.dataset.dataset import SpectraDataset
 
 
-def process_spectra(
+def filter_and_preprocess_spectral_library(
     spectra: SpecLibFlat,
     preprocessing_mode: str = "none",
     activations_to_exclude: list[str] | None = None,
@@ -98,7 +98,7 @@ def process_spectra(
                 preprocessed_mzs_list.append(proc_mzs)
                 preprocessed_intensities_list.append(proc_intensities)
                 success_mask.append(True)
-            except ValueError as e:
+            except ValueError:
                 # logging.warning(f"Error preprocessing spectrum index {idx}: {e}")
                 success_mask.append(False)
                 preprocessed_mzs_list.append(np.array([]))
@@ -116,10 +116,8 @@ def process_spectra(
             processed_lib._fragment_df = processed_lib._fragment_df.iloc[0:0]
             return processed_lib
 
-
         # Filter precursors based on success
         processed_lib.precursor_df = processed_lib.precursor_df[success_mask].copy()
-
 
         if preprocessing_mode == "filter_only":
             processed_lib.precursor_df, fragment_dfs = remove_unused_fragments(
@@ -157,4 +155,4 @@ def process_spectra(
     else:
         raise ValueError(f"Unknown preprocessing_mode: {preprocessing_mode}")
 
-    return processed_lib 
+    return processed_lib

@@ -1,0 +1,24 @@
+# Source directory containing all data
+source_dir: "/fs/pool/pool-mann-borgwardt/alphapeptseq/metaptcm/v0.7"
+
+# Directories for training, validation, and output
+training_dir: ${source_dir}/training
+validation_dir: /fs/pool/pool-mann-borgwardt/alphapeptseq/massive/filtered_validation
+output_dir: /fs/pool/pool-mann-borgwardt/alphapeptseq/massive/filtered_preprocessed_validation
+
+cache_dir: ${source_dir}/cache
+cache_file: "training_sequences_metaptcm_v0.7.txt"
+
+# Spectra preprocessing mode:
+# - "none": No preprocessing
+# - "filter_only": Preprocess to identify and filter out bad spectra but
+#   keep original data
+# - "replace": Preprocess and replace with preprocessed (de-noised, scaled, etc.)
+#   versions
+preprocessing_mode: "filter_only"
+activations_to_exclude: ["ETD"]
+
+n_jobs: 1
+
+# List of validation files to exclude from training and include in validation
+validation_files:

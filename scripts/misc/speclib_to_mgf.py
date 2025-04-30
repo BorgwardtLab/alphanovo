@@ -7,13 +7,12 @@ and write them out as MGF (Mascot Generic Format) files.
 
 import warnings
 from pathlib import Path
-from typing import Dict, List, Tuple
 
-import pandas as pd
 import typer
 from alphabase.spectral_library.flat import SpecLibFlat
 from tqdm import tqdm
 from typing_extensions import Annotated
+from loguru import logger
 
 warnings.filterwarnings("ignore")
 
@@ -25,12 +24,6 @@ MOD_MAP = {
     "Acetyl@Any_N-term": 42.011,
     "Carbamyl@Any_N-term": 43.006,
     "Gln->pyro-Glu@Q^Any_N-term": -17.027,
-}
-
-NTERM_MODS = {
-    "Acetyl@Any_N-term",
-    "Carbamyl@Any_N-term",
-    "Gln->pyro-Glu@Q^Any_N-term",
 }
 
 
@@ -105,16 +98,16 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path):
     output_mgf : Path
         Path for the output MGF file.
     """
-    print(f"Loading spectral library from {input_hdf}...")
+    logger.info(f"Loading spectral library from {input_hdf}...")
     speclib = SpecLibFlat()
     try:
         speclib.load_hdf(input_hdf)
     except Exception as e:
-        print(f"Error loading HDF file: {e}")
+        logger.error(f"Error loading HDF file: {e}")
         raise typer.Exit(code=1)
 
-    print(f"Loaded {len(speclib.precursor_df)} precursors.")
-    print(f"Writing MGF to {output_mgf}...")
+    logger.info(f"Loaded {len(speclib.precursor_df)} precursors.")
+    logger.info(f"Writing MGF to {output_mgf}...")
 
     precursor_df = speclib.precursor_df
     fragment_df = (
@@ -157,7 +150,7 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path):
 
             outfile.write("END IONS\n\n")
 
-    print(f"Successfully wrote {len(precursor_df)} spectra to {output_mgf}")
+    logger.info(f"Successfully wrote {len(precursor_df)} spectra to {output_mgf}")
 
 
 def main():

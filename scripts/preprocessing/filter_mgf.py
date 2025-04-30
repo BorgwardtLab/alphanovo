@@ -9,6 +9,7 @@ from typing import Dict, Optional, Set, Tuple
 import typer
 from pyteomics import mgf
 from tqdm import tqdm
+from loguru import logger
 
 app = typer.Typer()
 
@@ -108,14 +109,14 @@ def filter_mgf(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     exclusion_sequences = load_exclusion_sequences(exclusion_file)
-    print(f"Loaded {len(exclusion_sequences)} sequences to exclude")
+    logger.info(f"Loaded {len(exclusion_sequences)} sequences to exclude")
 
     mgf_files = list(input_dir.glob("*.mgf"))
     if not mgf_files:
-        print(f"No MGF files found in {input_dir}")
+        logger.info(f"No MGF files found in {input_dir}")
         return
 
-    print(f"Found {len(mgf_files)} MGF files to process")
+    logger.info(f"Found {len(mgf_files)} MGF files to process")
 
     total_stats = {"total": 0, "kept": 0}
     for mgf_file in mgf_files:
@@ -125,10 +126,9 @@ def filter_mgf(
         total_stats["total"] += total
         total_stats["kept"] += kept
 
-        print(f"Filtered {mgf_file.name}: {kept}/{total} spectra kept ({kept/total*100:.1f}%)")
+        logger.info(f"Filtered {mgf_file.name}: {kept}/{total} spectra kept ({kept/total*100:.1f}%)")
 
-    print(f"\nTotal: {total_stats['kept']}/{total_stats['total']} spectra kept "
-          f"({total_stats['kept']/total_stats['total']*100:.1f}%)")
+    logger.info(f"Total: {total_stats['kept']}/{total_stats['total']} spectra kept ({total_stats['kept']/total_stats['total']*100:.1f}%)")
 
 
 if __name__ == "__main__":

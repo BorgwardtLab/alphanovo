@@ -14,6 +14,7 @@ import pandas as pd
 import torch
 from mgf_to_speclib import ModificationParser
 from pyteomics import mgf
+from loguru import logger
 
 from alphapeptseq.model.evaluate import get_metrics
 from alphapeptseq.tokenization.sequence_tokeniser import (
@@ -76,7 +77,7 @@ def process_sequences(
                 ";".join(map(str, mod_sites)) if mod_sites else ""
             )
         except ValueError as e:
-            print(f"Error processing sequence {seq}: {e}")
+            logger.error(f"Error processing sequence {seq}: {e}")
             continue
 
     return processed_sequences, processed_mods, processed_mod_sites
@@ -164,7 +165,7 @@ def process_file_pair(mztab_path: str, mgf_path: str):
                 break
 
     if psh_line is None:
-        print(f"Error: No PSH line found in {mztab_path}")
+        logger.error(f"Error: No PSH line found in {mztab_path}")
         return None
 
     df = pd.read_csv(mztab_path, sep="\t", skiprows=psh_line)
@@ -187,7 +188,7 @@ def process_file_pair(mztab_path: str, mgf_path: str):
         alphabet = Alphabet(tokens)
         metrics = calculate_metrics(mztab_tokenized, mgf_tokenized, alphabet)
     except Exception as e:
-        print(f"Error calculating metrics: {e}")
+        logger.error(f"Error calculating metrics: {e}")
         return None
 
     return metrics
@@ -221,7 +222,7 @@ def process_prediction_folder(pred_dir, mgf_dir, output_csv):
     mztab_files = glob.glob(os.path.join(pred_dir, "*.mztab"))
 
     if not mztab_files:
-        print(f"No mztab files found in {pred_dir}")
+        logger.info(f"No mztab files found in {pred_dir}")
         return
 
     results = []
@@ -231,12 +232,12 @@ def process_prediction_folder(pred_dir, mgf_dir, output_csv):
         mgf_path = os.path.join(mgf_dir, f"{species_name}.mgf")
 
         if not os.path.exists(mgf_path):
-            print(
+            logger.warning(
                 f"Warning: Corresponding MGF file not found for {species_name}"
             )
             continue
 
-        print(f"Processing {species_name}...")
+        logger.info(f"Processing {species_name}...")
         metrics = process_file_pair(mztab_path, mgf_path)
 
         if metrics:
@@ -250,9 +251,9 @@ def process_prediction_folder(pred_dir, mgf_dir, output_csv):
         cols = ["species"] + cols
         df = df[cols]
         df.to_csv(output_csv, index=False)
-        print(f"Results saved to {output_csv}")
+        logger.info(f"Results saved to {output_csv}")
     else:
-        print("No results to save")
+        logger.info("No results to save")
 
 
 if __name__ == "__main__":
