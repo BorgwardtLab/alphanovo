@@ -13,9 +13,17 @@ import torch
 from alphabase.peptide.fragment import remove_unused_fragments
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
+from rich.progress import (
+    BarColumn,
+    MofNCompleteColumn,
+    Progress,
+    TaskProgressColumn,
+    TextColumn,
+    TimeElapsedColumn,
+    TimeRemainingColumn,
+)
 from torch.distributed import get_rank, get_world_size, is_initialized
 from torch.utils.data import Dataset, IterableDataset, get_worker_info
-from tqdm.rich import tqdm
 
 from alphapeptseq.utils.data import batched
 
@@ -628,14 +636,27 @@ class LibLoader:
         # Second pass: fill arrays
         precursor_idx = 0
         fragment_idx = 0
-        for path in tqdm(paths, desc="Loading spectral libraries"):
-            with h5py.File(path, "r") as f:
-                precursor_idx, fragment_idx = self._load_precursors(
-                    f, precursor_idx, fragment_idx, precursor_data
-                )
-                fragment_idx = self._load_fragments(
-                    f, fragment_idx, fragment_data
-                )
+
+        with Progress(
+            TextColumn("[bold blue]{task.description}"),
+            BarColumn(),
+            MofNCompleteColumn(),
+            TaskProgressColumn(),
+            TimeElapsedColumn(),
+            TimeRemainingColumn(),
+        ) as progress:
+            task = progress.add_task(
+                "Loading spectral libraries", total=len(paths)
+            )
+            for path in paths:
+                progress.update(task, advance=1)
+                with h5py.File(path, "r") as f:
+                    precursor_idx, fragment_idx = self._load_precursors(
+                        f, precursor_idx, fragment_idx, precursor_data
+                    )
+                    fragment_idx = self._load_fragments(
+                        f, fragment_idx, fragment_data
+                    )
 
         if precursor_idx < total_precursor_rows:
             for col in self._precursor_columns:

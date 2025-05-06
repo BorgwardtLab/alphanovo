@@ -16,11 +16,11 @@ from mgf_to_speclib import ModificationParser
 from pyteomics import mgf
 from loguru import logger
 
+from alphapeptseq.constants import TOKENS
 from alphapeptseq.model.evaluate import get_metrics
-from alphapeptseq.tokenization.sequence_tokeniser import (
+from alphapeptseq.tokenizers import (
     Alphabet,
     BatchConverter,
-    tokens,
 )
 
 
@@ -104,7 +104,7 @@ def tokenize_sequences(
     """
     batch = {"sequence": sequences, "mods": mods, "mod_sites": mod_sites}
 
-    alphabet = Alphabet(tokens)
+    alphabet = Alphabet(TOKENS)
     batch_converter = BatchConverter(alphabet)
 
     _, tokenized = batch_converter.process_batch(batch)
@@ -185,7 +185,7 @@ def process_file_pair(mztab_path: str, mgf_path: str):
             mgf_sequences, mgf_mods, mgf_mod_sites
         )
 
-        alphabet = Alphabet(tokens)
+        alphabet = Alphabet(TOKENS)
         metrics = calculate_metrics(mztab_tokenized, mgf_tokenized, alphabet)
     except Exception as e:
         logger.error(f"Error calculating metrics: {e}")

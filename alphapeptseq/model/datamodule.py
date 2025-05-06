@@ -15,6 +15,7 @@ from alphapeptseq.dataset.dataset import (
     SpectraIterableDataset,
     UniformSpectraDataset,
 )
+from alphapeptseq.tokenizers import Alphabet
 
 
 class DeNovoDataModule(pl.LightningDataModule):
@@ -77,9 +78,9 @@ class DeNovoDataModule(pl.LightningDataModule):
         random_state: Optional[int] = None,
         shuffle_train: bool = True,
         shuffle_val: bool = False,
-        reverse: bool = False,
         is_preprocessed: bool = False,
         min_sequence_coverage: float = 0.0,
+        alphabet: Alphabet = None,
     ):
         super().__init__()
         self.train_paths = train_paths
@@ -101,7 +102,9 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.shuffle_train = shuffle_train
         self.shuffle_val = shuffle_val
         self.dataset_type = dataset_type
-        self.collate_fn = functools.partial(custom_collate, reverse=reverse)
+        if alphabet is None:
+            raise ValueError("Alphabet is required")
+        self.collate_fn = functools.partial(custom_collate, alphabet=alphabet)
         self.is_preprocessed = is_preprocessed
         self.min_sequence_coverage = min_sequence_coverage
 
@@ -146,20 +149,14 @@ class DeNovoDataModule(pl.LightningDataModule):
                 min_sequence_coverage=self.min_sequence_coverage,
             )
             if self.train_paths is not None:
-                logger.info(f"Setting up training data from {self.train_paths}")
                 self.train_dataset = make_dataset(
                     self.train_paths,
                     random_state=self.rng,
                 )
-                logger.info(f"Training dataset size: {len(self.train_dataset)}")
+                logger.info(f"Training dataset: {len(self.train_dataset)}")
             if self.valid_paths is not None:
-                logger.info(
-                    f"Setting up validation data from {self.valid_paths}"
-                )
                 self.valid_dataset = make_dataset(self.valid_paths)
-                logger.info(
-                    f"Validation dataset size: {len(self.valid_dataset)}"
-                )
+                logger.info(f"Validation dataset: {len(self.valid_dataset)}")
 
         if stage in (None, "test"):
             make_dataset = functools.partial(
@@ -174,7 +171,6 @@ class DeNovoDataModule(pl.LightningDataModule):
                 min_sequence_coverage=self.min_sequence_coverage,
             )
             if self.test_paths is not None:
-                logger.info(f"Setting up test data from {self.test_paths}")
                 self.test_dataset = make_dataset(self.test_paths)
 
     def _make_loader(
