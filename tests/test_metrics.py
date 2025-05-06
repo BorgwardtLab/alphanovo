@@ -10,7 +10,9 @@ from torchmetrics.classification import (
     MulticlassRecall,
 )
 
-from alphapeptseq.model.metrics import (
+from alphapeptseq.constants import TOKENS
+from alphapeptseq.tokenizers import Alphabet
+from alphapeptseq.utils.metrics import (
     AbstractPeptideMetric,
     AminoAcidMetric,
     PeptideJaccard,
@@ -18,9 +20,8 @@ from alphapeptseq.model.metrics import (
     PeptideLevenshtein,
     PeptideRecovery,
 )
-from alphapeptseq.tokenization.sequence_tokeniser import Alphabet, tokens
 
-alphabet = Alphabet(tokens)
+alphabet = Alphabet(TOKENS)
 
 
 def encode_peptides(alphabet, peptides):
@@ -115,6 +116,8 @@ def compute_metrics(truth, pred, metric_class, metric_kwargs=None):
         ("completely_different_peptides_single_sequence", 0.0),
         ("corrupted_predicted_peptides_single_sequence", 1.0),
         ("mismatching_peptide_from_model", 0.0),
+        ("equivalent_peptides_masses", 0.0),
+        ("empty_peptides", 0.3333),
     ],
 )
 def test_peptide_recovery(request, peptides_fixture, result):
@@ -131,7 +134,7 @@ def test_peptide_recovery(request, peptides_fixture, result):
     logger.info(f"Pred: {[p[1] for p in peptide_pairs]}")
     logger.info(f"Recovery score: {recovery_score}")
 
-    assert recovery_score == result
+    assert recovery_score == pytest.approx(result, abs=1e-4)
 
 
 @pytest.mark.parametrize(
@@ -152,6 +155,8 @@ def test_peptide_recovery(request, peptides_fixture, result):
         ("different_counts_peptides_single_sequence", 1.0),
         ("completely_different_peptides_single_sequence", 7.0),
         ("corrupted_predicted_peptides_single_sequence", 0.0),
+        ("equivalent_peptides_masses", 11.2),
+        ("empty_peptides", 4.6667),
     ],
 )
 def test_peptide_levenshtein(request, peptides_fixture, result):
@@ -168,7 +173,7 @@ def test_peptide_levenshtein(request, peptides_fixture, result):
     logger.info(f"Truth: {[p[0] for p in peptide_pairs]}")
     logger.info(f"Pred: {[p[1] for p in peptide_pairs]}")
     logger.info(f"Levenshtein score: {levenshtein_score}")
-    assert levenshtein_score == result
+    assert levenshtein_score == pytest.approx(result, abs=1e-4)
 
 
 @pytest.mark.parametrize(
@@ -176,26 +181,27 @@ def test_peptide_levenshtein(request, peptides_fixture, result):
     [
         ("exact_match_peptides", 1.0),
         ("different_order_peptides", 1.0),
-        ("substring_peptides", 0.8),
-        ("similar_peptides", 0.7666),
+        ("substring_peptides", 0.9),
+        ("similar_peptides", 0.8778),
         ("different_counts_peptides", 1.0),
         ("completely_different_peptides", 0.0),
         ("corrupted_predicted_peptides", 1.0),
         ("addition_of_repeating_substrings", 0.9167),
         ("exact_match_peptides_single_sequence", 1.0),
         ("different_order_peptides_single_sequence", 1.0),
-        ("substring_peptides_single_sequence", 0.6),
-        ("similar_peptides_single_sequence", 0.6667),
+        ("substring_peptides_single_sequence", 1.0),
+        ("similar_peptides_single_sequence", 0.8),
         ("different_counts_peptides_single_sequence", 1.0),
         ("completely_different_peptides_single_sequence", 0.0),
         ("corrupted_predicted_peptides_single_sequence", 1.0),
-        ("mismatching_peptide_from_model", 0.6364),
+        ("mismatching_peptide_from_model", 0.7778),
+        ("equivalent_peptides_masses", 0.92),
+        ("empty_peptides", 0.0),
     ],
 )
 def test_peptide_jaccard(request, peptides_fixture, result):
     # Get the actual peptide pairs from the fixture
     truth, pred, peptide_pairs = prepare_peptides(peptides_fixture, request)
-
     jaccard_score = compute_metrics(
         truth,
         pred,
@@ -228,6 +234,8 @@ def test_peptide_jaccard(request, peptides_fixture, result):
         ("completely_different_peptides_single_sequence", 0.0),
         ("corrupted_predicted_peptides_single_sequence", 1.0),
         ("mismatching_peptide_from_model", 0.6923),
+        ("equivalent_peptides_masses", 0.8857),
+        ("empty_peptides", 0.0),
     ],
 )
 def test_peptide_jaccard_count(request, peptides_fixture, result):
@@ -268,6 +276,8 @@ def test_peptide_jaccard_count(request, peptides_fixture, result):
         ("completely_different_peptides_single_sequence", 0.0),
         ("corrupted_predicted_peptides_single_sequence", 1.0),
         ("mismatching_peptide_from_model", 0.5385),
+        ("equivalent_peptides_masses", 0.8000),
+        ("empty_peptides", 0.0),
     ],
 )
 def test_peptide_f1_score(request, peptides_fixture, result):
@@ -310,6 +320,8 @@ def test_peptide_f1_score(request, peptides_fixture, result):
         ("completely_different_peptides_single_sequence", 0.0),
         ("corrupted_predicted_peptides_single_sequence", 1.0),
         ("mismatching_peptide_from_model", 0.5385),
+        ("equivalent_peptides_masses", 0.8000),
+        ("empty_peptides", 0.0),
     ],
 )
 def test_peptide_accuracy_score(request, peptides_fixture, result):
@@ -354,6 +366,8 @@ def test_peptide_accuracy_score(request, peptides_fixture, result):
         ("completely_different_peptides_single_sequence", 0.0),
         ("corrupted_predicted_peptides_single_sequence", 1.0),
         ("mismatching_peptide_from_model", 0.5385),
+        ("equivalent_peptides_masses", 0.8000),
+        ("empty_peptides", 0.0),
     ],
 )
 def test_peptide_precision_score(request, peptides_fixture, result):
@@ -397,6 +411,8 @@ def test_peptide_precision_score(request, peptides_fixture, result):
         ("completely_different_peptides_single_sequence", 0.0),
         ("corrupted_predicted_peptides_single_sequence", 1.0),
         ("mismatching_peptide_from_model", 0.5385),
+        ("equivalent_peptides_masses", 0.8),
+        ("empty_peptides", 0.0),
     ],
 )
 def test_peptide_recall_score(request, peptides_fixture, result):

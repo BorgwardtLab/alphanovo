@@ -3,15 +3,14 @@ import torch
 from alphabase.constants.atom import MASS_PROTON
 from torch.nn.utils.rnn import pad_sequence
 
-from alphapeptseq.tokenization.sequence_tokeniser import (
+from alphapeptseq.tokenizers import (
     Alphabet,
     BatchConverter,
-    tokens,
 )
 
 
 def custom_collate(
-    batch: list[dict], reverse: bool = False
+    batch: list[dict], alphabet: Alphabet = None
 ) -> tuple[torch.Tensor, torch.Tensor, np.ndarray]:
     """
     Custom collate function for batching data in a PyTorch DataLoader.
@@ -88,7 +87,6 @@ def custom_collate(
         ],
         dim=-1,
     )
-    alphabet = Alphabet(tokens, reverse=reverse)
     batch_converter = BatchConverter(alphabet, truncation_seq_length=100)
     _, tokenized_sequence = batch_converter.process_batch(fixed_data)
     return mzs_intensities, precursors, tokenized_sequence

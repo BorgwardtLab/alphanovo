@@ -10,18 +10,23 @@ from torchmetrics.classification import (
     MulticlassRecall,
 )
 
-from alphapeptseq.model.metrics import (
+from alphapeptseq.tokenizers import Alphabet
+from alphapeptseq.utils.metrics import (
     AminoAcidMetric,
+    MassAUC,
+    MassER,
+    MassMatchesPrecursor,
+    MassPrecisionRecall,
+    MassRecallAtFDR,
     PeptideJaccard,
     PeptideJaccardCount,
     PeptideLevenshtein,
     PeptideRecovery,
 )
-from alphapeptseq.tokenization.sequence_tokeniser import Alphabet
 
 
 def get_metrics(
-    prefix: str, alphabet: Alphabet
+    prefix: str, alphabet: Alphabet, max_len: int = 100
 ) -> Dict[str, torchmetrics.Metric]:
     """Get a dictionary of metrics for evaluating peptide sequence predictions.
 
@@ -78,4 +83,15 @@ def get_metrics(
         f"{prefix}_editdist": PeptideLevenshtein(alphabet=alphabet),
         f"{prefix}_jaccard": PeptideJaccard(alphabet=alphabet),
         f"{prefix}_jaccardcount": PeptideJaccardCount(alphabet=alphabet),
+        f"{prefix}_mass_auc": MassAUC(alphabet=alphabet, max_len=max_len),
+        f"{prefix}_mass_er": MassER(alphabet=alphabet, max_len=max_len),
+        f"{prefix}_mass_precision_recall": MassPrecisionRecall(
+            alphabet=alphabet, max_len=max_len
+        ),
+        f"{prefix}_mass_recall_at_fdr": MassRecallAtFDR(
+            alphabet=alphabet, max_len=max_len
+        ),
+        f"{prefix}_mass_matches_precursor": MassMatchesPrecursor(
+            alphabet=alphabet, max_len=max_len
+        ),
     }

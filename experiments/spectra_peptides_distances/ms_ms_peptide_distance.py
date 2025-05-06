@@ -16,14 +16,15 @@ from pyprojroot import here
 from scipy.stats import spearmanr
 from tqdm import tqdm
 
+from alphapeptseq.constants import TOKENS
 from alphapeptseq.model.datamodule import DeNovoDataModule
-from alphapeptseq.model.metrics import PeptideLevenshtein
-from alphapeptseq.tokenization.sequence_tokeniser import Alphabet, tokens
+from alphapeptseq.tokenizers import Alphabet
 from alphapeptseq.utils.data import (
     distribute_function,
     flatten_lists,
     make_chunks,
 )
+from alphapeptseq.utils.metrics import PeptideLevenshtein
 
 
 def calculate_spectrum_distances(spectra: torch.Tensor) -> np.ndarray:
@@ -213,7 +214,7 @@ def main(cfg: DictConfig) -> None:
         Configuration object
     """
     # Initialize alphabet
-    alphabet = Alphabet(tokens=tokens)
+    alphabet = Alphabet(tokens=TOKENS)
 
     # Initialize data module
     datamodule = DeNovoDataModule(

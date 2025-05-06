@@ -20,7 +20,7 @@ training:
     random_seed: 3407
     workers: true
   deterministic: true
-  max_epochs: 20
+  max_epochs: 1
   num_sanity_val_steps: 0
   warmup_iters: 1000
   cosine_schedule_period_iters: 1.0
@@ -29,7 +29,7 @@ training:
   train_label_smoothing: 0.01
   gradient_clip_val: 1.0
   gradient_clip_algorithm: "norm"
-  accumulate_grad_batches: 1
+  accumulate_grad_batches: 10
   precision: 16-mixed
   val_check_interval:  0.25
   check_val_every_n_epoch: 1
@@ -50,7 +50,7 @@ logs:
     tags:
       - alphapeptseq
       - dev
-      - massivekb_subset
+      - metaptcm_v07
     notes: Initial training run
     name: alphapeptseq
     log_model: false
@@ -85,7 +85,7 @@ loaders:
 compute:
   devices: auto
   accelerator: auto
-  n_workers: 10
+  n_workers: 18
   compile: true
 
 debug:

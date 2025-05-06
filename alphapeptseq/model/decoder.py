@@ -5,22 +5,21 @@ from typing import Any, Dict, List, Optional, Tuple
 import lightning.pytorch as pl
 import numpy as np
 import torch
-import torch.nn.functional as F
 import transformers
 from depthcharge.components.encoders import FloatEncoder, PeakEncoder
-from torch.nn.utils.rnn import pad_sequence
 from transformers.models.gpt2.modeling_gpt2 import GPT2LMHeadModel
 from transformers.models.llama.modeling_llama import (
     LlamaForCausalLM,
     LlamaModel,
 )
 
+from alphapeptseq.model.denovo import DeNovoModel
 from alphapeptseq.model.evaluate import get_metrics
 from alphapeptseq.model.schedulers import CosineWarmupScheduler
-from alphapeptseq.tokenization.sequence_tokeniser import Alphabet, tokens
+from alphapeptseq.tokenizers import Alphabet
 
 
-class SpectrumDecoder(pl.LightningModule):
+class SpectrumDecoder(pl.LightningModule, DeNovoModel):
     """
     Decoder only transformer based on Llama
     """
@@ -41,17 +40,18 @@ class SpectrumDecoder(pl.LightningModule):
         cosine_schedule_period_iters: int = 600_000,
         model_name: str = "llama",
         full_validation_inference: bool = True,
+        alphabet: Alphabet = None,
         **kwargs: Dict,
     ):
         super().__init__()
-        self.save_hyperparameters()
+        self.alphabet = alphabet
+        self.save_hyperparameters(ignore=["alphabet"])
 
         # Data properties.
         self.max_length = max_length
         self.precursor_mass_tol = precursor_mass_tol
         self.isotope_error_range = isotope_error_range
         self.min_peptide_len = min_peptide_len
-        self.alphabet = Alphabet(tokens=tokens)
         self.stop_token = self.alphabet.eos_idx
         self.padding_idx = self.alphabet.padding_idx
         self.opt_kwargs = kwargs
@@ -231,7 +231,7 @@ class SpectrumDecoder(pl.LightningModule):
             sync_dist=True,
             prog_bar=True,
         )
-        self._log_metrics(pred, truth, self.val_metrics)
+        self._log_metrics(self.val_metrics, pred, truth)
         return {"loss": outputs.loss, "pred": pred}
 
     def test_step(
@@ -246,7 +246,7 @@ class SpectrumDecoder(pl.LightningModule):
             -100,
             truth,
         )
-        self._log_metrics(pred, truth, self.test_metrics)
+        self._log_metrics(self.test_metrics, pred, truth)
         self.log(
             "test_loss",
             outputs.loss.detach(),
@@ -291,59 +291,3 @@ class SpectrumDecoder(pl.LightningModule):
             self.cosine_schedule_period_iters,
         )
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
-
-    def _log_metrics(self, peptides_pred, peptide_truth, metrics):
-        if peptide_truth.shape[0] != len(peptides_pred):
-            raise ValueError(
-                f"Mismatch between true ({peptide_truth.shape[0]}) and "
-                f"predicted ({len(peptides_pred)}) peptide counts"
-            )
-
-        peptide_truth_list = [seq for seq in peptide_truth]
-
-        peptide_truth = pad_sequence(
-            peptide_truth_list, batch_first=True, padding_value=self.padding_idx
-        )
-
-        peptides_pred = pad_sequence(
-            peptides_pred, batch_first=True, padding_value=self.padding_idx
-        )
-
-        max_len = max(peptide_truth.shape[1], peptides_pred.shape[1])
-        if peptide_truth.shape[1] < max_len:
-            peptide_truth = F.pad(
-                peptide_truth,
-                (0, max_len - peptide_truth.shape[1]),
-                value=self.padding_idx,
-            )
-
-        if peptides_pred.shape[1] < max_len:
-            peptides_pred = F.pad(
-                peptides_pred,
-                (0, max_len - peptides_pred.shape[1]),
-                value=self.padding_idx,
-            )
-
-        for name, metric in metrics.items():
-            metric.update(peptides_pred.cpu(), peptide_truth.cpu())
-            value = metric.compute()
-            self.log(
-                name,
-                value,
-                on_step=True,
-                on_epoch=True,
-                sync_dist=True,
-                prog_bar=False,
-            )
-
-    def _post_process_predictions(self, batch, outputs, spectra_embeds_mask):
-        spectra, precursors, peptides = batch
-        tokens = outputs.logits[:, spectra_embeds_mask.shape[1] :, :].argmax(
-            dim=-1
-        )
-        # Create logits and set all spectral logits to -100
-        logits = torch.full_like(
-            outputs.logits[:, spectra_embeds_mask.shape[1] :, :], -100
-        )
-        logits = outputs.logits[:, spectra_embeds_mask.shape[1] :, :]
-        return tokens, peptides, logits

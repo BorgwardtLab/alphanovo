@@ -14,17 +14,17 @@ from torchmetrics.classification import (
     MulticlassRecall,
 )
 
-from alphapeptseq.model.metrics import (
+from alphapeptseq.constants import TOKENS
+from alphapeptseq.tokenizers import (
+    Alphabet,
+    BatchConverter,
+)
+from alphapeptseq.utils.metrics import (
     AminoAcidMetric,
     PeptideJaccard,
     PeptideJaccardCount,
     PeptideLevenshtein,
     PeptideRecovery,
-)
-from alphapeptseq.tokenization.sequence_tokeniser import (
-    Alphabet,
-    BatchConverter,
-    tokens,
 )
 
 NO_SKIP_OPTION = "--no-skip"
@@ -83,7 +83,7 @@ def setup_logging(request):
 
 @pytest.fixture(scope="session")
 def alphabet():
-    return Alphabet(tokens)
+    return Alphabet(TOKENS)
 
 
 @pytest.fixture(scope="session")
@@ -350,6 +350,28 @@ def mismatching_peptide_from_model():
     ]
 
 
+@pytest.fixture(scope="session")
+def equivalent_peptides_masses():
+    """Peptide pairs with different AA counts"""
+    return [
+        ("PEPTIDE", "PEPTLDE"),
+        ("PEPTI[Deamidated@N]E", "PEPTIDE"),
+        ("PEPTID[Deamidated@Q]", "PEPTIDE"),
+        ("PEPTI[Deamidated@N][Deamidated@Q]", "PEPTIDE"),
+        ("PEPTLDE", "PEPTIDE"),
+    ]
+
+
+@pytest.fixture(scope="session")
+def empty_peptides():
+    """Empty peptide to check if this breaks the metrics logic"""
+    return [
+        ("", ""),
+        ("", "PEPTIDE"),
+        ("PEPTIDE", ""),
+    ]
+
+
 @pytest.fixture
 def load_test_predictions():
     predictions_path = here() / "tests/test_data/peptide_predictions.csv"
@@ -372,7 +394,7 @@ def load_test_predictions_torch():
 def test_data():
     """Set up test environment with paths to test data."""
     dataset_path = here() / "tests/test_data/"
-    alphabet = Alphabet(tokens)
+    alphabet = Alphabet(TOKENS)
     batch_converter = BatchConverter(alphabet, truncation_seq_length=100)
 
     # Setup VHKPHK example
