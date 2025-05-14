@@ -3,44 +3,11 @@ import sys
 from pathlib import Path
 from typing import List
 
-import pandas as pd
 import typer
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
 from alphapeptseq.dataset.dataset import LibLoader
-
-
-class CustomLibLoader(LibLoader):
-    """
-    Custom LibLoader that takes a specific list of files to load,
-    bypassing the root directory scanning mechanism of the parent LibLoader.
-    It uses LibLoader's default precursor and fragment columns.
-    """
-
-    def __init__(
-        self,
-        files_to_load: List[str],
-        min_sequence_coverage: float = 0.0,
-    ):
-        self._min_sequence_coverage = min_sequence_coverage
-
-        self.library = SpecLibFlat()
-
-        self._accumlated_precursors, self._accumlated_fragments = (
-            self._load_speclibs(files_to_load)
-        )
-
-        self.library.precursor_df = self._accumlated_precursors
-        self.library._fragment_df = self._accumlated_fragments
-        logger.info(
-            f"CustomLibLoader finished merging. "
-            f"Precursors: {len(self.library.precursor_df)}, "
-            f"Fragments: {len(self.library._fragment_df)}"
-        )
-
-    def get_library(self) -> SpecLibFlat:
-        return self.library
 
 
 app = typer.Typer(
@@ -111,9 +78,9 @@ def main(
     output_p.parent.mkdir(parents=True, exist_ok=True)
 
     logger.info("Starting library merging process...")
-    loader = CustomLibLoader(
-        files_to_load=actual_hdf_files,
-        min_sequence_coverage=min_sequence_coverage,
+    loader = LibLoader(
+        root=actual_hdf_files,
+        min_sequence_coverage=min_sequence_coverage
     )
     merged_library = loader.get_library()
 

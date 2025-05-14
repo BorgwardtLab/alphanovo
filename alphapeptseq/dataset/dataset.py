@@ -3,7 +3,7 @@ import os
 import warnings
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable, Iterator, List
 
 import h5py
 import numpy as np
@@ -366,8 +366,8 @@ class LibLoader:
 
     Parameters
     ----------
-    root : str
-        Path to the directory containing spectral library files. Can also be a single file.
+    root : str or List[str]
+        Path to the directory containing spectral library files. Can also be a single or list of files.
     precursor_columns : list[str], optional
         List of column names to include in the precursor data. If None, default columns are used.
     fragment_columns : list[str], optional
@@ -377,23 +377,49 @@ class LibLoader:
 
     def __init__(
         self,
-        root: str,
+        root: str | List[str],
         limit_loaded_files: int | None = None,
         precursor_columns: list[str] | None = None,
         fragment_columns: list[str] | None = None,
         min_sequence_coverage: float = 0.0,
     ):
         self._root_dir = root
-        if os.path.isdir(root):
-            self._files = [f for f in Path(root).glob("*.hdf")]
-        elif os.path.isfile(root):
-            self._files = [root]
+
+        if isinstance(root, str):
+            if os.path.isdir(root):
+                self._files = [str(f.resolve().absolute()) for f in Path(root).glob("*.hdf")]
+            elif os.path.isfile(root):
+                if Path(root).suffix.lower() not in ['.hdf', '.h5']:
+                    raise ValueError(f"Root file {root} is not a valid HDF file (.hdf or .h5)")
+                self._files = [str(Path(root).resolve().absolute())]
+            else:
+                raise ValueError(
+                    f"Root path {root} does not exist or is not a valid file/directory"
+                )
+        elif isinstance(root, list):
+            self._files = []
+            for file_path_str in root:
+                if not isinstance(file_path_str, str):
+                    logger.warning(f"Item '{file_path_str}' in root list is not a string. Skipping.")
+                    continue
+                p = Path(file_path_str)
+                if p.is_file() and p.suffix.lower() in ['.hdf', '.h5']:
+                    self._files.append(str(p.resolve().absolute()))
+                else:
+                    logger.warning(
+                        f"Provided file path '{file_path_str}' in list is not a valid HDF file or does not exist. Skipping."
+                    )
+            if not self._files and root:
+                logger.warning("No valid HDF files found in the provided list for LibLoader.")
         else:
-            raise ValueError(
-                f"Root directory {root} does not exist or is not a file"
+            raise TypeError(
+                f"Expected root to be a string path or a list of string paths, got {type(root)}"
             )
+
         if limit_loaded_files is not None:
             self._files = self._files[:limit_loaded_files]
+            logger.info(f"Limited loading to {len(self._files)} files.")
+
         self._precursor_columns = precursor_columns or [
             "charge",
             # "precursor_mz_observed",
