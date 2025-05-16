@@ -5,6 +5,7 @@ from typing import List
 
 import typer
 from alphabase.spectral_library.flat import SpecLibFlat
+import pandas as pd
 from loguru import logger
 
 from alphapeptseq.dataset.dataset import LibLoader
@@ -83,6 +84,7 @@ def main(
         min_sequence_coverage=min_sequence_coverage
     )
     merged_library = loader.get_library()
+    merged_library._protein_df = pd.DataFrame()
 
     if merged_library.precursor_df.empty:
         logger.warning(

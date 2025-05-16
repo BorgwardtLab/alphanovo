@@ -433,6 +433,8 @@ class LibLoader:
             "sequence",
             "nAA",
             "sequence_coverage",
+            "activation",
+            "precursor_mz"
         ]
         if "flat_frag_start_idx" not in self._precursor_columns:
             self._precursor_columns.extend(["flat_frag_start_idx"])
@@ -505,7 +507,7 @@ class LibLoader:
         precursor_data = {}
         fragment_data = {}
         for col in self._precursor_columns:
-            if col in ["sequence", "mods", "mod_sites", "raw_name"]:
+            if col in ["sequence", "mods", "mod_sites", "raw_name", "activation"]:
                 precursor_data[col] = np.zeros(
                     total_precursor_rows, dtype=object
                 )
@@ -574,7 +576,7 @@ class LibLoader:
                 )
                 continue
 
-            if col in ["sequence", "mods", "mod_sites", "raw_name"]:
+            if col in ["sequence", "mods", "mod_sites", "raw_name", "activation"]:
                 data = np.vectorize(lambda x: x.decode("utf-8"))(
                     precursor_df_current[col][:][valid_indices]
                 )
@@ -585,6 +587,8 @@ class LibLoader:
                     data = np.ones(n_precursors, dtype=bool)
             elif col in ["flat_frag_start_idx", "flat_frag_stop_idx"]:
                 data = precursor_df_current[col][:][valid_indices].astype(int)
+            elif col == "precursor_mz":
+                data = precursor_df_current[col][:][valid_indices].astype(np.float32)
             else:
                 data = precursor_df_current[col][:][valid_indices]
 
@@ -1163,7 +1167,7 @@ class SpectraIterableDataset(IterableDataset):
         precursor_data = {}
         fragment_data = {}
         for col in self._precursor_columns:
-            if col in ["sequence", "mods", "mod_sites", "raw_name"]:
+            if col in ["sequence", "mods", "mod_sites", "raw_name", "activation"]:
                 precursor_data[col] = np.zeros(
                     total_precursor_rows, dtype=object
                 )
@@ -1232,7 +1236,7 @@ class SpectraIterableDataset(IterableDataset):
                 )
                 continue
 
-            if col in ["sequence", "mods", "mod_sites", "raw_name"]:
+            if col in ["sequence", "mods", "mod_sites", "raw_name", "activation"]:
                 data = np.vectorize(lambda x: x.decode("utf-8"))(
                     precursor_df_current[col][:][valid_indices]
                 )
