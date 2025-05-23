@@ -8,7 +8,7 @@ reverse: false
 # Casanovo default: 150
 # Piprime novo/Instanovo default: 800
 # Max observed: ~2000
-n_peaks: 150
+n_peaks: 800
 # Min peak m/z allowed, peaks with smaller m/z are discarded.
 min_mz: 50.0
 # Max peak m/z allowed, peaks with larger m/z are discarded.

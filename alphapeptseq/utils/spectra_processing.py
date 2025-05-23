@@ -44,9 +44,13 @@ def filter_and_preprocess_spectral_library(
     processed_lib._protein_df = spectra._protein_df.copy()
 
     if activations_to_exclude:
-        activation_mask = ~processed_lib.precursor_df["activation"].str.contains(
-            "|".join(activations_to_exclude), case=False, na=False
-        )
+        if "activation" not in processed_lib.precursor_df.columns:
+            logging.warning("No activation column found in precursor df. Skipping activation filtering.")
+            activation_mask = np.ones(len(processed_lib.precursor_df), dtype=bool)
+        else:
+            activation_mask = ~processed_lib.precursor_df["activation"].str.contains(
+                "|".join(activations_to_exclude), case=False, na=False
+            )
         processed_lib.precursor_df = processed_lib.precursor_df[activation_mask]
 
         if processed_lib.precursor_df.empty:

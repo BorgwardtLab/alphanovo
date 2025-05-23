@@ -1,5 +1,0 @@
-# Directory containing training HDF files
-training_dir: "/fs/pool/pool-mann-borgwardt/alphapeptseq/massive/wout"
-
-# Path to cache file for saving/loading sequences
-cache_file: "/fs/pool/pool-mann-borgwardt/alphapeptseq/massive/wout/training_sequences_massive_wout.txt"
