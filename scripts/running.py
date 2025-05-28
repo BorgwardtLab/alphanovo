@@ -48,6 +48,7 @@ def main(config: DictConfig) -> None:
     model_runner.train(
         config.data.training_data_path,
         config.data.validation_data_path,
+        resume_from_checkpoint=config.training.resume_from_checkpoint,
     )
     logger.info(f"Training completed in {time.time() - tic:.2f} seconds")
 

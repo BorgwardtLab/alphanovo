@@ -8,6 +8,7 @@ import lightning.pytorch as pl
 import numpy as np
 import torch
 from loguru import logger
+from torch.utils.data import DataLoader
 
 from alphapeptseq.dataset.collate import custom_collate
 from alphapeptseq.dataset.dataset import (
@@ -16,6 +17,56 @@ from alphapeptseq.dataset.dataset import (
     UniformSpectraDataset,
 )
 from alphapeptseq.tokenizers import Alphabet
+
+
+class ResumableRandomSampler(torch.utils.data.Sampler):
+    """A sampler that resumes from the last epoch. It skips the first
+    `initial_num_batches_to_skip` batches of the dataset and proceeds to create
+    indices for the rest of the dataset. For the subsequent epoch, all indices
+    are used."""
+
+    def __init__(
+        self,
+        data_source: torch.utils.data.Dataset,
+        trainer: pl.Trainer,
+        seed: int,
+        batch_size: int = 1,
+        skip_batches: int = 0,
+        epoch_to_resume_from: int = 0,
+    ):
+        self._data_source = data_source
+        self._num_samples = len(self._data_source)
+        self._trainer = trainer
+        self._seed = seed
+        self._batch_size = batch_size
+        self._skip_batches = skip_batches
+        self._epoch_to_resume_from = epoch_to_resume_from
+        self._indices = []
+        self._update_indices_for_epoch()
+
+    def _update_indices_for_epoch(self):
+        g = torch.Generator()
+        g.manual_seed(
+            self._seed + self._trainer.current_epoch
+        )  # We want to see the order of the samples differently for each epoch
+        all_indices = torch.randperm(self._num_samples, generator=g).tolist()
+
+        samples_to_skip_count = 0
+        if (
+            self._trainer.current_epoch == self._epoch_to_resume_from
+            and self._skip_batches > 0
+        ):
+            samples_to_skip_count = self._skip_batches * self._batch_size
+            samples_to_skip_count = min(
+                samples_to_skip_count, self._num_samples
+            )
+        self._indices = all_indices[samples_to_skip_count:]
+
+    def __iter__(self):
+        return iter(self._indices)
+
+    def __len__(self):
+        return len(self._indices)
 
 
 class DeNovoDataModule(pl.LightningDataModule):
@@ -58,6 +109,12 @@ class DeNovoDataModule(pl.LightningDataModule):
         Whether the data is preprocessed.
     min_sequence_coverage : float
         The minimum sequence coverage to include, ranges from 0 to 1.
+    seed : int
+        The seed to use for the random number generator.
+    fit_epoch_progress : int
+        The epoch to resume from.
+    fit_step_progress : int
+        The step to resume from.
     """
 
     def __init__(
@@ -81,6 +138,9 @@ class DeNovoDataModule(pl.LightningDataModule):
         is_preprocessed: bool = False,
         min_sequence_coverage: float = 0.0,
         alphabet: Alphabet = None,
+        seed: int = 42,
+        fit_epoch_progress: int = 0,
+        fit_step_progress: int = 0,
     ):
         super().__init__()
         self.train_paths = train_paths
@@ -107,6 +167,9 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.collate_fn = functools.partial(custom_collate, alphabet=alphabet)
         self.is_preprocessed = is_preprocessed
         self.min_sequence_coverage = min_sequence_coverage
+        self.seed = seed
+        self.fit_epoch_progress = fit_epoch_progress
+        self.fit_step_progress = fit_step_progress
 
     def setup(self, stage: str = None, annotated: bool = True) -> None:
         """
@@ -114,19 +177,19 @@ class DeNovoDataModule(pl.LightningDataModule):
 
         Parameters
         ----------
-        stage : str {"fit", "validate", "test"}
+        stage : str {"fit", "validate", "test", "predict"}
             The stage indicating which Datasets to prepare. All are prepared by
-            default.
+            default if stage is None (manual call).
         annotated: bool
             True if peptide sequence annotations are available for the test
             data.
         """
         if self.dataset_type == "uniform":
-            dataset = UniformSpectraDataset
+            dataset_class = UniformSpectraDataset
         elif self.dataset_type == "spectra":
-            dataset = SpectraDataset
+            dataset_class = SpectraDataset
         elif self.dataset_type == "spectra_iterable":
-            dataset = SpectraIterableDataset
+            dataset_class = SpectraIterableDataset
         else:
             raise ValueError(
                 f"Unknown dataset type: {self.dataset_type}, "
@@ -134,113 +197,126 @@ class DeNovoDataModule(pl.LightningDataModule):
                 "'spectra_iterable']"
             )
 
-        if stage in (None, "fit", "validate"):
-            logger.trace("Creating training and validation datasets")
+        make_dataset_fn = functools.partial(
+            dataset_class,
+            limit_loaded_files=self.limit_loaded_files,
+            n_peaks=self.n_peaks,
+            min_mz=self.min_mz,
+            max_mz=self.max_mz,
+            min_intensity=self.min_intensity,
+            remove_precursor_tol=self.remove_precursor_tol,
+            is_preprocessed=self.is_preprocessed,
+            min_sequence_coverage=self.min_sequence_coverage,
+        )
 
-            make_dataset = functools.partial(
-                dataset,
-                limit_loaded_files=self.limit_loaded_files,
-                n_peaks=self.n_peaks,
-                min_mz=self.min_mz,
-                max_mz=self.max_mz,
-                min_intensity=self.min_intensity,
-                remove_precursor_tol=self.remove_precursor_tol,
-                is_preprocessed=self.is_preprocessed,
-                min_sequence_coverage=self.min_sequence_coverage,
-            )
-            if self.train_paths is not None:
-                self.train_dataset = make_dataset(
+        if stage == "fit" or stage is None:
+            if self.train_paths is not None and self.train_dataset is None:
+                logger.trace("Creating training dataset")
+                self.train_dataset = make_dataset_fn(
                     self.train_paths,
                     random_state=self.rng,
                 )
                 logger.info(f"Training dataset: {len(self.train_dataset)}")
-            if self.valid_paths is not None:
-                self.valid_dataset = make_dataset(self.valid_paths)
+
+        if stage in ("fit", "validate") or stage is None:
+            if self.valid_paths is not None and self.valid_dataset is None:
+                logger.trace("Creating validation dataset")
+                self.valid_dataset = make_dataset_fn(self.valid_paths)
                 logger.info(f"Validation dataset: {len(self.valid_dataset)}")
 
-        if stage in (None, "test"):
-            make_dataset = functools.partial(
-                dataset,
-                limit_loaded_files=self.limit_loaded_files,
-                n_peaks=self.n_peaks,
-                min_mz=self.min_mz,
-                max_mz=self.max_mz,
-                min_intensity=self.min_intensity,
-                remove_precursor_tol=self.remove_precursor_tol,
-                is_preprocessed=self.is_preprocessed,
-                min_sequence_coverage=self.min_sequence_coverage,
-            )
-            if self.test_paths is not None:
-                self.test_dataset = make_dataset(self.test_paths)
+        if stage in ("test", "predict") or stage is None:
+            if self.test_paths is not None and self.test_dataset is None:
+                logger.trace("Creating test/predict dataset")
+                self.test_dataset = make_dataset_fn(self.test_paths)
+                if hasattr(
+                    self.test_dataset, "__len__"
+                ):  # Iterable datasets might not have len immediately
+                    logger.info(
+                        f"Test/Predict dataset: {len(self.test_dataset)}"
+                    )
+                else:
+                    logger.info("Test/Predict dataset (Iterable) created.")
 
-    def _make_loader(
-        self,
-        dataset: torch.utils.data.Dataset,
-        batch_size: int,
-        shuffle: bool,
-    ) -> torch.utils.data.DataLoader:
-        """
-        Create a PyTorch DataLoader.
+    def train_dataloader(self) -> torch.utils.data.DataLoader:
+        """Get the training DataLoader."""
 
-        Parameters
-        ----------
-        dataset : torch.utils.data.Dataset
-            A PyTorch Dataset.
-        batch_size : int
-            The batch size to use.
-        shuffle : bool
-            Option to shuffle the batches.
-
-        Returns
-        -------
-        torch.utils.data.DataLoader
-            A PyTorch DataLoader.
-        """
-        if isinstance(dataset, torch.utils.data.IterableDataset):
-            if shuffle:
-                shuffle = False
-                logger.warning(
-                    "Shuffling is not supported for IterableDatasets, "
-                    "although it implemented internally. "
-                    "Shuffling flag is switched to False."
+        sampler = None
+        if isinstance(self.train_dataset, torch.utils.data.IterableDataset):
+            if self.shuffle_train:
+                raise logger.warning(
+                    "For IterableDatasets, shuffling is typically handled within the "
+                    "dataset's __iter__ method. The `shuffle_train` flag of the "
+                    "DataModule indicates intent but doesn't directly map to "
+                    "DataLoader's shuffle parameter for IterableDatasets."
                 )
             if self.n_workers > 4:
                 logger.warning(
                     "Large number of workers degrades the performance of "
-                    "IterableDatasets. Number of workers is set to 4."
+                    "IterableDatasets. Number of workers is set to 4. Consider reducing."
                 )
-                self.n_workers = 4
-        return torch.utils.data.DataLoader(
-            dataset,
-            batch_size=batch_size,
+        else:
+            if self.shuffle_train:
+                sampler = ResumableRandomSampler(
+                    data_source=self.train_dataset,
+                    trainer=self.trainer,
+                    seed=self.seed,
+                    batch_size=self.train_batch_size,
+                    skip_batches=self.fit_step_progress,
+                    epoch_to_resume_from=self.fit_epoch_progress,
+                )
+            else:
+                if self.fit_step_progress > 0 or self.fit_epoch_progress > 0:
+                    raise ValueError(
+                        "Shuffling is not supported when resuming from a "
+                        "checkpoint. Please shuffle the dataset or implement a "
+                        "custom resumable sequential sampler."
+                    )
+                sampler = torch.utils.data.SequentialSampler(
+                    data_source=self.train_dataset,
+                )
+
+        return DataLoader(
+            self.train_dataset,
+            sampler=sampler,
+            batch_size=self.train_batch_size,
             collate_fn=self.collate_fn,
             pin_memory=True,
             num_workers=self.n_workers,
-            shuffle=shuffle,
+            persistent_workers=True if self.n_workers > 0 else False,
         )
 
-    def train_dataloader(self, shuffle: bool) -> torch.utils.data.DataLoader:
-        """Get the training DataLoader."""
-        return self._make_loader(
-            self.train_dataset, self.train_batch_size, shuffle=shuffle
-        )
-
-    def val_dataloader(self, shuffle: bool) -> torch.utils.data.DataLoader:
+    def val_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the validation DataLoader."""
-        return self._make_loader(
-            self.valid_dataset, self.eval_batch_size, shuffle=shuffle
+        return DataLoader(
+            self.valid_dataset,
+            batch_size=self.eval_batch_size,
+            collate_fn=self.collate_fn,
+            pin_memory=True,
+            num_workers=self.n_workers,
+            persistent_workers=True,
+            shuffle=False,
         )
 
-    def test_dataloader(
-        self, shuffle: bool = False
-    ) -> torch.utils.data.DataLoader:
+    def test_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the test DataLoader."""
-        return self._make_loader(
-            self.test_dataset, self.eval_batch_size, shuffle=shuffle
+        return DataLoader(
+            self.test_dataset,
+            batch_size=self.eval_batch_size,
+            collate_fn=self.collate_fn,
+            pin_memory=True,
+            num_workers=self.n_workers,
+            persistent_workers=True,
+            shuffle=False,
         )
 
     def predict_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the predict DataLoader."""
-        return self._make_loader(
-            self.test_dataset, self.eval_batch_size, shuffle=False
+        return DataLoader(
+            self.test_dataset,
+            batch_size=self.eval_batch_size,
+            collate_fn=self.collate_fn,
+            pin_memory=True,
+            num_workers=self.n_workers,
+            persistent_workers=True if self.n_workers > 0 else False,
+            shuffle=False,
         )

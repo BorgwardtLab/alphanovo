@@ -415,6 +415,8 @@ class LibLoader:
             raise TypeError(
                 f"Expected root to be a string path or a list of string paths, got {type(root)}"
             )
+            
+        self._files = sorted(self._files)
 
         if limit_loaded_files is not None:
             self._files = self._files[:limit_loaded_files]

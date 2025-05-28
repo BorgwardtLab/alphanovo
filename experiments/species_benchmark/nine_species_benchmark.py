@@ -21,7 +21,7 @@ def load_species_config() -> DictConfig:
     return OmegaConf.load(config_path)
 
 
-def setup_model(config: DictConfig, checkpoint_path: str) -> ModelRunner:
+def setup_model(config: DictConfig) -> ModelRunner:
     """Initialize the model with the given checkpoint.
 
     Parameters
@@ -36,8 +36,7 @@ def setup_model(config: DictConfig, checkpoint_path: str) -> ModelRunner:
     ModelRunner
         Initialized model runner
     """
-    logger.info(f"Loading model from checkpoint: {checkpoint_path}")
-    return ModelRunner(config, model_filename=checkpoint_path)
+    return ModelRunner(config)
 
 
 @hydra.main(
@@ -53,7 +52,7 @@ def main(config: DictConfig) -> None:
     if not checkpoint_path or not Path(checkpoint_path).exists():
         raise ValueError(f"Invalid model checkpoint path: {checkpoint_path}")
 
-    model_runner = setup_model(config, checkpoint_path)
+    model_runner = setup_model(config)
 
     results_by_species = {}
 

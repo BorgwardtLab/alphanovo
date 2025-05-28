@@ -861,6 +861,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         torch.Tensor
             The loss of the training step.
         """
+
         pred, truth = self._forward_step(*batch)
 
         # TODO: this is not the best way to handle this, format pred as part of forward method.
@@ -947,6 +948,12 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         )
         peptides_probs = self.softmax(pred_logits)
         peptides_pred = torch.argmax(peptides_probs, dim=-1)
+
+        mask = peptides_pred != self.padding_idx
+        max_probs = torch.max(peptides_probs, dim=-1).values
+        masked_probs = max_probs * mask.float()
+        conf = masked_probs.sum(dim=1) / mask.float().sum(dim=1)
+
         prec_mz = precursors[:, 2]
         prec_charge = precursors[:, 1]
         self._log_metrics(
@@ -955,7 +962,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
             truth,
             prec_mz,
             prec_charge,
-            conf=None,
+            conf=conf,
         )
         loss = self.test_loss(
             einops.rearrange(pred_logits, "b s v -> (b s) v"),
