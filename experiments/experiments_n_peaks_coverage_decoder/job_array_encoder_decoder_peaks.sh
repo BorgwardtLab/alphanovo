@@ -1,8 +1,8 @@
 #!/bin/bash -l
 #SBATCH -J denovo
 #SBATCH --array=0-4
-#SBATCH -o logs/slurm_logs/encoder_decoder_%A_%a.out
-#SBATCH -e logs/slurm_logs/encoder_decoder_%A_%a.err
+#SBATCH -o logs/slurm_logs/encoder_decoder_peaks_%A_%a.out
+#SBATCH -e logs/slurm_logs/encoder_decoder_peaks_%A_%a.err
 #SBATCH -t 8-00:00:00
 #SBATCH --cpus-per-task=10
 #SBATCH --gres=gpu:h100:1
@@ -20,14 +20,15 @@ declare -A N_PEAKS_EXPERIMENTS=(
     ["4"]="1200"
 )
 
-checkpoint_prefix="/fs/pool/pool-mann-borgwardt/alphapeptseq/philip_logs/n_peaks_exp"
 
-declare -A CHECKPOINT_PATHS=(
-    ["0"]="${checkpoint_prefix}/n_peaks_150/2025-05-04_08-26-28/checkpoints/last.ckpt"
-    ["1"]="${checkpoint_prefix}/n_peaks_475/2025-05-04_08-26-27/checkpoints/last.ckpt"
-    ["2"]="${checkpoint_prefix}/n_peaks_800/2025-05-04_08-26-29/checkpoints/last.ckpt"
-    ["3"]="${checkpoint_prefix}/n_peaks_1000/2025-05-04_08-26-28/checkpoints/last.ckpt"
-    ["4"]="${checkpoint_prefix}/n_peaks_1200/2025-05-04_08-26-26/checkpoints/last.ckpt"
+logs_path_prefix="/fs/pool/pool-mann-borgwardt/alphapeptseq/logs/n_peaks_exp/"
+
+declare -A LOG_PATH=(
+    ["0"]="${logs_path_prefix}/n_peaks_150/2025-05-25_16-36-19/"
+    ["1"]="${logs_path_prefix}/n_peaks_475/2025-05-25_16-36-19/"
+    ["2"]="${logs_path_prefix}/n_peaks_800/2025-05-25_16-36-29/"
+    ["3"]="${logs_path_prefix}/n_peaks_1000/2025-05-04_08-26-28/"
+    ["4"]="${logs_path_prefix}/n_peaks_1200/2025-05-25_16-37-17/"
 )
 
 # Get the current experiment configuration
@@ -40,8 +41,8 @@ echo "Running experiment with n_peaks=${N_PEAKS}"
 /fs/pool/pool-hartout/.conda/envs/alphapeptseq/bin/python scripts/running.py \
     preprocessing.n_peaks=${N_PEAKS} \
     training.max_epochs=10 \
-    logs.prefix=/fs/pool/pool-hartout/Documents/Git/alphapeptseq/logs/n_peaks_exp/n_peaks_${N_PEAKS} \
+    logs.path=${LOG_PATH[$EXPERIMENT_ID]} \
     logs.wandb.name=alphapeptseq_cont_${N_PEAKS} \
     logs.wandb.tags=[alphapeptseq,cont,n_peaks_${N_PEAKS}] \
-    training.resume_from_checkpoint=${CHECKPOINT_PATHS[$EXPERIMENT_ID]} \
+    training.resume_from_checkpoint=${LOG_PATH[$EXPERIMENT_ID]}/checkpoints/last.ckpt \
     training.validate_before_training=false
