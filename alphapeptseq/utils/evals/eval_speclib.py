@@ -11,7 +11,7 @@ import pandas as pd
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
-from tqdm import tqdm
+
 from alphapeptseq.model.runner import ModelRunner
 
 
@@ -51,7 +51,7 @@ def main(eval_config: DictConfig) -> dict:
             "Model checkpoint path ('model_checkpoint_path') is not defined in the configuration. "
             "Please set it in 'eval_speclib_config.yaml' or the main 'config.yaml'."
         )
-    
+
     checkpoint_path = Path(checkpoint_path_str)
     if not checkpoint_path.exists():
         raise ValueError(f"Invalid model checkpoint path: {checkpoint_path_str}")
@@ -62,9 +62,7 @@ def main(eval_config: DictConfig) -> dict:
 
     data_file_path_str = eval_config.get("data_file_path")
     if not data_file_path_str:
-        raise ValueError(
-            "Data file path ('data_file_path') not specified in 'eval_speclib_config.yaml'."
-        )
+        raise ValueError("Data file path ('data_file_path') not specified in 'eval_speclib_config.yaml'.")
 
     data_file_path = Path(data_file_path_str)
     if not data_file_path.exists():
@@ -92,7 +90,7 @@ def main(eval_config: DictConfig) -> dict:
     else:
         base_filename = data_file_path.stem
         output_filename = f"{base_filename}_eval_results.csv"
-    
+
     output_path = output_dir / output_filename
     results_df.to_csv(output_path, index=False)
     logger.info(f"Results saved to: {output_path}")

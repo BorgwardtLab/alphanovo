@@ -518,7 +518,7 @@ def main():
         n_jobs: Annotated[
             int,
             typer.Option(help="Number of parallel jobs to run"),
-        ] = 64,
+        ] = 1,
     ):
         """Convert MGF files to HDF spectral library format with parallel processing."""
         output_dir.mkdir(parents=True, exist_ok=True)

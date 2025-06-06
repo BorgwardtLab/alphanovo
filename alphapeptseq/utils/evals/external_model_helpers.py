@@ -1,0 +1,405 @@
+"""
+Shared helper functions for processing peptide sequence predictions and calculating metrics.
+
+This module contains common functionality used by both Casanovo and InstaNovo processing scripts.
+"""
+
+import glob
+import os
+from typing import Any, Callable, Dict, Optional
+
+import pandas as pd
+import torch
+from loguru import logger
+from pyteomics import mgf
+
+from alphapeptseq.constants import TOKENS
+from alphapeptseq.model.evaluate import get_metrics
+from alphapeptseq.tokenizers import Alphabet, BatchConverter
+from alphapeptseq.utils.converters.mgf_to_speclib import ModificationParser
+
+
+def _extract_precursor_mz(params: dict) -> float:
+    """Extract precursor m/z from spectrum parameters."""
+    if "pepmass" not in params:
+        return 0.0
+
+    pepmass = params["pepmass"]
+    if isinstance(pepmass, (list, tuple)):
+        return float(pepmass[0])
+    return float(pepmass)
+
+
+def _extract_precursor_charge(params: dict) -> int:
+    """Extract precursor charge from spectrum parameters."""
+    if "charge" not in params:
+        return 1
+
+    charge = params["charge"]
+    if isinstance(charge, (list, tuple)):
+        return int(charge[0])
+    return int(charge)
+
+
+def extract_spectrum_info(
+    mgf_file: str,
+) -> tuple[list[str], list[float], list[int]]:
+    """Extract sequences, precursor m/z, and charge from MGF file.
+
+    Parameters
+    ----------
+    mgf_file : str
+        Path to MGF file
+
+    Returns
+    -------
+    tuple[list[str], list[float], list[int]]
+        Tuple containing (sequences, precursor_mz, precursor_charge)
+    """
+    sequences = []
+    prec_mz = []
+    prec_charge = []
+
+    for spectrum in mgf.read(mgf_file, use_index=False):
+        params = spectrum.get("params", {})
+
+        if "seq" in params:
+            sequences.append(params["seq"])
+        else:
+            sequences.append("")
+
+        prec_mz.append(_extract_precursor_mz(params))
+        prec_charge.append(_extract_precursor_charge(params))
+
+    return sequences, prec_mz, prec_charge
+
+
+def extract_aa_sequence_and_mod_details(
+    sequences: list[str],
+) -> tuple[list[str], list[str], list[str]]:
+    """Process raw peptide sequences using ModificationParser.
+
+    Parameters
+    ----------
+    sequences : list[str]
+        List of raw sequences
+
+    Returns
+    -------
+    tuple[list[str], list[str], list[str]]
+        Tuple containing (sequences, mods, mod_sites)
+    """
+    processed_sequences = []
+    processed_mods = []
+    processed_mod_sites = []
+
+    for seq in sequences:
+        try:
+            aa_sequence, mods, mod_sites, _ = ModificationParser.parse_modifications(seq)
+            processed_sequences.append(aa_sequence)
+            processed_mods.append(";".join(mods) if mods else "")
+            processed_mod_sites.append(";".join(map(str, mod_sites)) if mod_sites else "")
+        except ValueError as e:
+            logger.error(f"Error processing sequence {seq}: {e}")
+            processed_sequences.append("")
+            processed_mods.append("")
+            processed_mod_sites.append("")
+            continue
+
+    return processed_sequences, processed_mods, processed_mod_sites
+
+
+def tokenize_sequences(sequences: list[str], mods: list[str], mod_sites: list[str]) -> torch.Tensor:
+    """Tokenize processed sequences.
+
+    Parameters
+    ----------
+    sequences : list[str]
+        List of amino acid sequences
+    mods : list[str]
+        List of modifications (semicolon-separated)
+    mod_sites : list[str]
+        List of modification sites (semicolon-separated)
+
+    Returns
+    -------
+    torch.Tensor
+        Tensor containing tokenized sequences
+    """
+    batch = {"sequence": sequences, "mods": mods, "mod_sites": mod_sites}
+
+    alphabet = Alphabet(TOKENS)
+    batch_converter = BatchConverter(alphabet)
+
+    _, tokenized = batch_converter.process_batch(batch)
+    return tokenized
+
+
+def _filter_valid_metrics(
+    metrics_dict: Dict[str, Any],
+    conf: Optional[torch.Tensor],
+    prec_mz: Optional[torch.Tensor],
+    prec_charge: Optional[torch.Tensor],
+) -> Dict[str, Any]:
+    """Filter metrics based on available data."""
+    valid_metrics = {}
+
+    for metric_name, metric in metrics_dict.items():
+        logger.debug(f"Checking requirements for {metric_name}...")
+
+        if metric.conf_required and conf is None:
+            logger.info(f"Skipping {metric_name}: confidence scores required")
+            continue
+
+        if metric.prec_mz_required and prec_mz is None:
+            logger.info(f"Skipping {metric_name}: precursor m/z required")
+            continue
+
+        if metric.prec_charge_required and prec_charge is None:
+            logger.info(f"Skipping {metric_name}: precursor charge required")
+            continue
+
+        valid_metrics[metric_name] = metric
+
+    return valid_metrics
+
+
+def _update_metrics(
+    metrics: Dict[str, Any],
+    preds: torch.Tensor,
+    targets: torch.Tensor,
+    prec_mz: Optional[torch.Tensor],
+    prec_charge: Optional[torch.Tensor],
+    conf: Optional[torch.Tensor],
+) -> Dict[str, Any]:
+    """Update metrics with predictions."""
+    updated_metrics = {}
+
+    for name, metric in metrics.items():
+        logger.debug(f"Updating {name}...")
+        metric.update(preds, targets, prec_mz=prec_mz, prec_charge=prec_charge, conf=conf)
+        updated_metrics[name] = metric
+
+    return updated_metrics
+
+
+def _compute_metric_results(metrics: Dict[str, Any]) -> Dict[str, Any]:
+    """Compute final results from updated metrics."""
+    results = {}
+
+    for name, metric in metrics.items():
+        results[name] = metric.compute()
+        logger.info(f"Metric {name}: {results[name]}")
+
+    logger.debug(f"Calculated metrics: {results}")
+    return results
+
+
+def calculate_metrics(
+    preds: torch.Tensor,
+    targets: torch.Tensor,
+    alphabet: Alphabet,
+    prec_mz: torch.Tensor | None = None,
+    prec_charge: torch.Tensor | None = None,
+    conf: torch.Tensor | None = None,
+) -> Dict[str, Any]:
+    """Calculate various peptide and amino acid level metrics.
+
+    Parameters
+    ----------
+    preds : torch.Tensor
+        Predicted tokenized sequences
+    targets : torch.Tensor
+        Target tokenized sequences
+    alphabet : Alphabet
+        Alphabet object for token conversion
+    prec_mz : torch.Tensor | None
+        Precursor m/z values
+    prec_charge : torch.Tensor | None
+        Precursor charge values
+    conf : torch.Tensor | None, optional
+        Peptide-level confidence scores. Defaults to None.
+
+    Returns
+    -------
+    dict
+        Dictionary containing calculated metrics
+    """
+    metrics_dict = get_metrics("test", alphabet)
+
+    valid_metrics = _filter_valid_metrics(metrics_dict, conf, prec_mz, prec_charge)
+
+    updated_metrics = _update_metrics(valid_metrics, preds, targets, prec_mz, prec_charge, conf)
+
+    return _compute_metric_results(updated_metrics)
+
+
+def _load_ground_truth(
+    mgf_path: str,
+) -> Optional[tuple[list[str], list[str], list[str], Optional[torch.Tensor], Optional[torch.Tensor]]]:
+    """Load and process ground truth from MGF file."""
+    raw_sequences, prec_mz, prec_charge = extract_spectrum_info(mgf_path)
+
+    logger.info("Processing ground truth sequences...")
+    sequences, mods, mod_sites = extract_aa_sequence_and_mod_details(raw_sequences)
+
+    prec_mz_tensor = None
+    prec_charge_tensor = None
+
+    if prec_mz and len(prec_mz) == len(sequences):
+        prec_mz_tensor = torch.tensor(prec_mz, dtype=torch.float32)
+
+    if prec_charge and len(prec_charge) == len(sequences):
+        prec_charge_tensor = torch.tensor(prec_charge, dtype=torch.int32)
+
+    return sequences, mods, mod_sites, prec_mz_tensor, prec_charge_tensor
+
+
+def _tokenize_and_calculate_metrics(
+    pred_sequences: list[str],
+    pred_mods: list[str],
+    pred_mod_sites: list[str],
+    mgf_sequences: list[str],
+    mgf_mods: list[str],
+    mgf_mod_sites: list[str],
+    prec_mz_tensor: Optional[torch.Tensor],
+    prec_charge_tensor: Optional[torch.Tensor],
+    conf_tensor: Optional[torch.Tensor],
+) -> Optional[Dict[str, Any]]:
+    """Tokenize sequences and calculate metrics."""
+    logger.info("Tokenizing sequences...")
+
+    pred_tokenized = tokenize_sequences(pred_sequences, pred_mods, pred_mod_sites)
+    mgf_tokenized = tokenize_sequences(mgf_sequences, mgf_mods, mgf_mod_sites)
+
+    alphabet = Alphabet(TOKENS)
+
+    return calculate_metrics(
+        pred_tokenized,
+        mgf_tokenized,
+        alphabet,
+        prec_mz_tensor,
+        prec_charge_tensor,
+        conf=conf_tensor,
+    )
+
+
+def process_file_pair(
+    pred_path: str,
+    mgf_path: str,
+    load_predictions_func: Callable[[str], Any],
+) -> Optional[Dict[str, Any]]:
+    """Process and calculate metrics for a pair of prediction and MGF files.
+
+    Parameters
+    ----------
+    pred_path : str
+        Path to prediction file (mztab or csv)
+    mgf_path : str
+        Path to MGF file with ground truth
+    load_predictions_func : callable
+        Function to load predictions (format-specific)
+
+    Returns
+    -------
+    dict
+        Dictionary containing calculated metrics, or None if an error occurs.
+    """
+    pred_data = load_predictions_func(pred_path)
+    if pred_data is None:
+        return None
+
+    pred_sequences, pred_mods, pred_mod_sites, conf_tensor = pred_data
+
+    gt_data = _load_ground_truth(mgf_path)
+    if gt_data is None:
+        return None
+
+    mgf_sequences, mgf_mods, mgf_mod_sites, prec_mz_tensor, prec_charge_tensor = gt_data
+
+    return _tokenize_and_calculate_metrics(
+        pred_sequences,
+        pred_mods,
+        pred_mod_sites,
+        mgf_sequences,
+        mgf_mods,
+        mgf_mod_sites,
+        prec_mz_tensor,
+        prec_charge_tensor,
+        conf_tensor,
+    )
+
+
+def extract_species_name(filename: str) -> str:
+    """Extract species name from the filename."""
+    base_name = os.path.basename(filename)
+    species_name = os.path.splitext(base_name)[0]
+    if species_name.endswith("_predictions"):
+        species_name = species_name[:-12]
+    if species_name.endswith("_reverse_false"):
+        species_name = species_name[:-14]
+    if species_name.endswith("_default"):
+        species_name = species_name[:-8]
+    return species_name
+
+
+def process_prediction_folder(
+    pred_dir: str,
+    mgf_dir: str,
+    output_csv: str,
+    file_extension: str,
+    load_predictions_func: Callable[[str], Any],
+) -> None:
+    """Process all prediction files in a folder and create a CSV summary.
+
+    Parameters
+    ----------
+    pred_dir : str
+        Directory containing prediction files
+    mgf_dir : str
+        Directory containing ground truth MGF files
+    output_csv : str
+        Path to output CSV file
+    file_extension : str
+        File extension to look for
+    load_predictions_func : callable
+        Function to load predictions (format-specific)
+    """
+    pred_files = glob.glob(os.path.join(pred_dir, f"*{file_extension}"))
+
+    if not pred_files:
+        logger.info(f"No {file_extension} files found in {pred_dir}")
+        return
+
+    results: list[Dict[str, Any]] = []
+
+    for pred_path in pred_files:
+        species_name = extract_species_name(pred_path)
+        mgf_path = os.path.join(mgf_dir, f"{species_name}.mgf")
+
+        if not os.path.exists(mgf_path):
+            logger.warning(f"Warning: Corresponding MGF file not found for {species_name}")
+            continue
+
+        logger.info(f"Processing {species_name}...")
+        metrics = process_file_pair(pred_path, mgf_path, load_predictions_func)
+
+        if metrics:
+            metrics["species"] = species_name
+            results.append(metrics)
+
+    if results:
+        df = pd.DataFrame(results)
+
+        if "species" in df.columns:
+            cols = df.columns.tolist()
+            cols.remove("species")
+            cols = ["species"] + cols
+            df = df[cols]
+        else:
+            logger.warning("Species column not found in metrics results, cannot reorder.")
+
+        df.to_csv(output_csv, index=False)
+        logger.info(f"Results saved to {output_csv}")
+    else:
+        logger.info("No results to save")
