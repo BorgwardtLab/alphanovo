@@ -53,9 +53,7 @@ def create_accuracy_barplot(df: pd.DataFrame, output_dir: Path) -> None:
             plt.xticks(rotation=45, ha="right", fontsize=24)
             plt.xlabel("Species", fontsize=24)
             plt.ylabel("Accuracy", fontsize=24)
-            plt.title(
-                f"{metric.upper()} Accuracy by Species and Model", fontsize=24
-            )
+            plt.title(f"{metric.upper()} Accuracy by Species and Model", fontsize=24)
 
             # Customize the plot
             # g.set_xticklabels(rotation=45, ha="right")
@@ -76,10 +74,7 @@ def create_accuracy_barplot(df: pd.DataFrame, output_dir: Path) -> None:
             plt.tight_layout()
 
             # Save the plot
-            output_path = (
-                Path(output_dir)
-                / f"performance_comparison_{metric}_{leaky}.pdf"
-            )
+            output_path = Path(output_dir) / f"performance_comparison_{metric}_{leaky}.pdf"
             plt.savefig(output_path, dpi=300, bbox_inches="tight")
 
 
@@ -239,16 +234,10 @@ def calculate_filter_differences(df: pd.DataFrame, cfg: DictConfig) -> None:
         diffs = pivot_df["filtered"] - pivot_df["raw"]
         rel_changes = (diffs / pivot_df["raw"]) * 100
 
-        print(
-            f"  Mean absolute difference: {diffs.mean():.4f} ± {diffs.std():.4f}"
-        )
+        print(f"  Mean absolute difference: {diffs.mean():.4f} ± {diffs.std():.4f}")
         print(f"  Range of differences: [{diffs.min():.4f}, {diffs.max():.4f}]")
-        print(
-            f"  Mean relative change: {rel_changes.mean():.2f}% ± {rel_changes.std():.2f}%"
-        )
-        print(
-            f"  Range of relative changes: [{rel_changes.min():.2f}%, {rel_changes.max():.2f}%]"
-        )
+        print(f"  Mean relative change: {rel_changes.mean():.2f}% ± {rel_changes.std():.2f}%")
+        print(f"  Range of relative changes: [{rel_changes.min():.2f}%, {rel_changes.max():.2f}%]")
         print(f"  Number of species improved: {(diffs > 0).sum()}/{len(diffs)}")
     # Create LaTeX table for aggregate statistics
     latex_lines = [
@@ -287,18 +276,14 @@ def calculate_filter_differences(df: pd.DataFrame, cfg: DictConfig) -> None:
 
     # Save aggregate LaTeX table
     latex_table = "\n".join(latex_lines)
-    output_path = (
-        Path(cfg.output_dir) / "filter_differences_aggregate_table.tex"
-    )
+    output_path = Path(cfg.output_dir) / "filter_differences_aggregate_table.tex"
     with open(output_path, "w") as f:
         f.write(latex_table)
 
     logger.info(f"\nAggregate statistics LaTeX table saved to: {output_path}")
 
 
-def export_species_filter_differences(
-    df: pd.DataFrame, cfg: DictConfig
-) -> None:
+def export_species_filter_differences(df: pd.DataFrame, cfg: DictConfig) -> None:
     """Export per-species differences between filtered and raw data to a LaTeX table."""
     df = df.loc[df.model == "downloaded"]
     # Pivot the data to get metrics in columns
@@ -321,9 +306,7 @@ def export_species_filter_differences(
         species_data_row = pivot_df[pivot_df["species"] == species]
 
         aa_data = species_data_row[species_data_row["metric_name"] == "aa_acc"]
-        pep_data = species_data_row[
-            species_data_row["metric_name"] == "pep_acc"
-        ]
+        pep_data = species_data_row[species_data_row["metric_name"] == "pep_acc"]
 
         aa_diff_mean = aa_data["diff"].mean()
         pep_diff_mean = pep_data["diff"].mean()
@@ -333,18 +316,14 @@ def export_species_filter_differences(
         species_data.append(
             {
                 "species": species,
-                "raw_aa_acc": species_data_row.loc[
-                    species_data_row["metric_name"] == "aa_acc"
-                ]["raw"].iloc[0],
-                "raw_pep_acc": species_data_row.loc[
-                    species_data_row["metric_name"] == "pep_acc"
-                ]["raw"].iloc[0],
-                "filtered_aa_acc": species_data_row.loc[
-                    species_data_row["metric_name"] == "aa_acc"
-                ]["filtered"].iloc[0],
-                "filtered_pep_acc": species_data_row.loc[
-                    species_data_row["metric_name"] == "pep_acc"
-                ]["filtered"].iloc[0],
+                "raw_aa_acc": species_data_row.loc[species_data_row["metric_name"] == "aa_acc"]["raw"].iloc[0],
+                "raw_pep_acc": species_data_row.loc[species_data_row["metric_name"] == "pep_acc"]["raw"].iloc[0],
+                "filtered_aa_acc": species_data_row.loc[species_data_row["metric_name"] == "aa_acc"]["filtered"].iloc[
+                    0
+                ],
+                "filtered_pep_acc": species_data_row.loc[species_data_row["metric_name"] == "pep_acc"]["filtered"].iloc[
+                    0
+                ],
                 "aa_diff_mean": aa_diff_mean,
                 "pep_diff_mean": pep_diff_mean,
                 "aa_rel_mean": aa_rel_mean,
@@ -432,9 +411,7 @@ def main(cfg):
     df = pd.DataFrame()
     for i in ["downloaded", "retrained"]:
         for j in ["filtered", "raw"]:
-            df_setup = pd.read_csv(
-                cfg.figure_data_dir + f"{i}_{j}_species_metrics.csv"
-            )
+            df_setup = pd.read_csv(cfg.figure_data_dir + f"{i}_{j}_species_metrics.csv")
             df_setup["model"] = i
             df_setup["filter"] = j
             df = pd.concat([df, df_setup])
@@ -443,9 +420,7 @@ def main(cfg):
 
     for i in ["filtered", "raw"]:
         df = df
-        df_alphapeptseq = pd.read_csv(
-            cfg.figure_data_dir + f"alphapeptseq_{i}_species_metrics.csv"
-        )
+        df_alphapeptseq = pd.read_csv(cfg.figure_data_dir + f"alphapeptseq_{i}_species_metrics.csv")
         df_alphapeptseq["filter"] = i
         df_alphapeptseq["model"] = "alphapeptseq"
         df_alphapeptseq = format_alphapeptseq_pipeline(df_alphapeptseq)

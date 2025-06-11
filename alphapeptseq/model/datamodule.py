@@ -52,14 +52,9 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         all_indices = torch.randperm(self._num_samples, generator=g).tolist()
 
         samples_to_skip_count = 0
-        if (
-            self._trainer.current_epoch == self._epoch_to_resume_from
-            and self._skip_batches > 0
-        ):
+        if self._trainer.current_epoch == self._epoch_to_resume_from and self._skip_batches > 0:
             samples_to_skip_count = self._skip_batches * self._batch_size
-            samples_to_skip_count = min(
-                samples_to_skip_count, self._num_samples
-            )
+            samples_to_skip_count = min(samples_to_skip_count, self._num_samples)
         self._indices = all_indices[samples_to_skip_count:]
 
     def __iter__(self):
@@ -228,12 +223,8 @@ class DeNovoDataModule(pl.LightningDataModule):
             if self.test_paths is not None and self.test_dataset is None:
                 logger.trace("Creating test/predict dataset")
                 self.test_dataset = make_dataset_fn(self.test_paths)
-                if hasattr(
-                    self.test_dataset, "__len__"
-                ):  # Iterable datasets might not have len immediately
-                    logger.info(
-                        f"Test/Predict dataset: {len(self.test_dataset)}"
-                    )
+                if hasattr(self.test_dataset, "__len__"):  # Iterable datasets might not have len immediately
+                    logger.info(f"Test/Predict dataset: {len(self.test_dataset)}")
                 else:
                     logger.info("Test/Predict dataset (Iterable) created.")
 

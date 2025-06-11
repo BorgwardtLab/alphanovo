@@ -49,9 +49,7 @@ def calculate_spectrum_distances(spectra: torch.Tensor) -> np.ndarray:
     return distances.cpu().detach().numpy()
 
 
-def calculate_peptide_distances(
-    peptides: List[str], alphabet: Alphabet
-) -> np.ndarray:
+def calculate_peptide_distances(peptides: List[str], alphabet: Alphabet) -> np.ndarray:
     """Calculate pairwise Levenshtein distances between peptides.
 
     Parameters
@@ -71,9 +69,7 @@ def calculate_peptide_distances(
 
     # Calculate pairwise distances
     # Create list of all pairs to process
-    pairs = [
-        (i, j) for i in range(n_peptides) for j in range(i + 1, n_peptides)
-    ]
+    pairs = [(i, j) for i in range(n_peptides) for j in range(i + 1, n_peptides)]
 
     # Split pairs into chunks for parallel processing
     pair_chunks = make_chunks(pairs, n=100)
@@ -127,9 +123,7 @@ def plot_distance_correlation(
     sns.scatterplot(x=pep_dist_flat, y=spec_dist_flat, alpha=0.5)
     plt.xlabel("Peptide Levenshtein Distance")
     plt.ylabel("Spectrum Cosine Distance")
-    plt.title(
-        f"Spectrum vs Peptide Distances\nSpearman Correlation: {correlation:.4f}"
-    )
+    plt.title(f"Spectrum vs Peptide Distances\nSpearman Correlation: {correlation:.4f}")
 
     # Add trend line
     sns.regplot(x=pep_dist_flat, y=spec_dist_flat, scatter=False, color="red")
@@ -173,15 +167,11 @@ def calculate_distance_correlation(
     return correlation, pvalue, spec_dist_flat, pep_dist_flat
 
 
-def embed_spectra(
-    spectra: torch.Tensor, precursors: torch.Tensor
-) -> tuple[torch.Tensor, torch.Tensor]:
+def embed_spectra(spectra: torch.Tensor, precursors: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     # Create mask for zero values
     zeros = ~spectra.sum(dim=2).bool()
     spectra_embeds_mask = [
-        torch.zeros(
-            (spectra.shape[0], 1), dtype=torch.bool, device=zeros.device
-        ),
+        torch.zeros((spectra.shape[0], 1), dtype=torch.bool, device=zeros.device),
         zeros,
     ]
     spectra_embeds_mask = (~torch.cat(spectra_embeds_mask, dim=1)).int()
@@ -259,9 +249,7 @@ def main(cfg: DictConfig) -> None:
     for peptide_batch in all_peptides:
         pad_size = max_len - peptide_batch.shape[1]
         if pad_size > 0:
-            padded = torch.nn.functional.pad(
-                peptide_batch, (0, pad_size), mode="constant", value=0
-            )
+            padded = torch.nn.functional.pad(peptide_batch, (0, pad_size), mode="constant", value=0)
             padded_peptides.append(padded)
         else:
             padded_peptides.append(peptide_batch)
@@ -274,14 +262,10 @@ def main(cfg: DictConfig) -> None:
         spectra = spectra[: cfg.debug.sample_peptides]
 
     # Calculate correlation on full dataset
-    correlation, pvalue, spec_dist_flat, pep_dist_flat = (
-        calculate_distance_correlation(spectra, peptides, alphabet)
-    )
+    correlation, pvalue, spec_dist_flat, pep_dist_flat = calculate_distance_correlation(spectra, peptides, alphabet)
 
     # Create visualization
-    plot_distance_correlation(
-        spec_dist_flat, pep_dist_flat, correlation, Path(cfg.logs.path)
-    )
+    plot_distance_correlation(spec_dist_flat, pep_dist_flat, correlation, Path(cfg.logs.path))
 
     results = [
         {
@@ -291,9 +275,7 @@ def main(cfg: DictConfig) -> None:
         }
     ]
 
-    logger.info(
-        f"Full dataset - Correlation: {correlation:.4f} " f"(p={pvalue:.4e})"
-    )
+    logger.info(f"Full dataset - Correlation: {correlation:.4f} " f"(p={pvalue:.4e})")
 
     # Save results
     results_df = pd.DataFrame(results)

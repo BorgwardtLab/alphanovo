@@ -3,6 +3,7 @@ from typing import List
 import numpy as np
 import spectrum_utils as sus
 
+
 class MassSpecTransform(ABC):
     def __init__(self, *args, **kwargs):
         pass

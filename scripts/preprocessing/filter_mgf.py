@@ -28,7 +28,7 @@ def get_sequence_from_params(params: Dict) -> Optional[str]:
     for _ in range(3):
         nterm_match = nterm_pattern.match(sequence)
         if nterm_match:
-            sequence = sequence[nterm_match.end():]
+            sequence = sequence[nterm_match.end() :]
         else:
             break
 
@@ -128,7 +128,9 @@ def filter_mgf(
 
         logger.info(f"Filtered {mgf_file.name}: {kept}/{total} spectra kept ({kept/total*100:.1f}%)")
 
-    logger.info(f"Total: {total_stats['kept']}/{total_stats['total']} spectra kept ({total_stats['kept']/total_stats['total']*100:.1f}%)")
+    logger.info(
+        f"Total: {total_stats['kept']}/{total_stats['total']} spectra kept ({total_stats['kept']/total_stats['total']*100:.1f}%)"
+    )
 
 
 if __name__ == "__main__":

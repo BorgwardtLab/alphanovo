@@ -19,9 +19,7 @@ from pyprojroot import here
 from nine_species_benchmark import setup_model, load_species_config
 
 
-@hydra.main(
-    version_base="1.3", config_path=str(here() / "config"), config_name="config"
-)
+@hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="config")
 def main(config: DictConfig) -> None:
     """
     Main function to benchmark inference on a single species.
@@ -40,9 +38,7 @@ def main(config: DictConfig) -> None:
     species_name = next(iter(species_config.species))
     logger.info(f"Benchmarking on species: {species_name}")
 
-    species_data_path = Path(species_config.species_data_root) / (
-        species_name.replace("_", "-") + ".hdf"
-    )
+    species_data_path = Path(species_config.species_data_root) / (species_name.replace("_", "-") + ".hdf")
 
     if not species_data_path.exists():
         logger.warning(f"Data path not found: {species_data_path}")

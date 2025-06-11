@@ -16,9 +16,7 @@ from alphapeptseq.utils.data import Results
 
 def setup_executor(config: DictConfig) -> submitit.AutoExecutor:
     """Setup the executor for the nine species benchmark."""
-    executor = submitit.AutoExecutor(
-        folder=config.inference.compute.submitit.folder
-    )
+    executor = submitit.AutoExecutor(folder=config.inference.compute.submitit.folder)
     executor.update_parameters(
         slurm_array_parallelism=config.inference.compute.submitit.array_parallelism,
         cpus_per_task=config.inference.compute.submitit.cpus_per_task,
@@ -33,14 +31,10 @@ def setup_executor(config: DictConfig) -> submitit.AutoExecutor:
 
 def evaluate_species(species_name, config, model_runner, results_by_species):
     logger.info(f"Evaluating species: {species_name}")
-    species_data_path = Path(config.inference.species_data_root) / (
-        species_name.replace("_", "-") + ".hdf"
-    )
+    species_data_path = Path(config.inference.species_data_root) / (species_name.replace("_", "-") + ".hdf")
 
     if not species_data_path.exists():
-        logger.warning(
-            f"Data path not found for {species_name}: {species_data_path}"
-        )
+        logger.warning(f"Data path not found for {species_name}: {species_data_path}")
         return {"path_not_found": species_data_path}
 
     results = model_runner.evaluate(species_data_path, name=species_name)
@@ -60,9 +54,7 @@ def save_results(results_by_species: list[Results], config: DictConfig) -> None:
         df["timestamp"] = result.timestamp
         df_all = pd.concat([df_all, df])
 
-    output_path = Path(config.inference.results.path) / Path(
-        config.inference.results.filename
-    )
+    output_path = Path(config.inference.results.path) / Path(config.inference.results.filename)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     df_all.to_csv(output_path)
     logger.info(f"Results from all species saved to: {output_path}")
@@ -88,9 +80,7 @@ def main(config: DictConfig) -> None:
 
     with executor.batch():
         jobs = []
-        for species_name, species_info in tqdm(
-            list(config.inference.species.items())
-        ):
+        for species_name, species_info in tqdm(list(config.inference.species.items())):
             job = executor.submit(
                 evaluate_species,
                 species_name,

@@ -48,17 +48,14 @@ class Alphabet:
 
         self.mass_equivalences = mass_equivalences
         self.mass_equivalences_idx = {
-            self.tok_to_idx[orig]: self.tok_to_idx[equiv]
-            for orig, equiv in mass_equivalences.items()
+            self.tok_to_idx[orig]: self.tok_to_idx[equiv] for orig, equiv in mass_equivalences.items()
         }
         self.smiles_equivalences = smiles_equivalences
         self.reverse = reverse
         self.masses = masses
         self.idx_to_mass = self._create_idx_to_mass(masses)
         self.idx_to_tok = self._create_idx_to_tok(self.tok_to_idx)
-        self.idx_to_single_char = self._create_idx_to_single_char(
-            self.idx_to_tok
-        )
+        self.idx_to_single_char = self._create_idx_to_single_char(self.idx_to_tok)
         self.token_masses = torch.zeros(self.vocab_size, dtype=torch.float32)
         for idx, aa in self.idx_to_tok.items():
             self.token_masses[idx] = self.masses.get(aa, 100)
@@ -90,9 +87,7 @@ class Alphabet:
         # Second pass: handle equivalences while maintaining contiguous indices
         for equiv_tok, target_tok in smiles_equivalences.items():
             if target_tok not in tok_to_idx:
-                raise ValueError(
-                    f"Target token {target_tok} not found in tokens"
-                )
+                raise ValueError(f"Target token {target_tok} not found in tokens")
             tok_to_idx[equiv_tok] = tok_to_idx[target_tok]
 
         return tok_to_idx
@@ -143,18 +138,14 @@ class Alphabet:
         available_chars = [
             chr(i)
             for i in range(33, 127)
-            if chr(i).isalnum()
-            and not chr(i).isupper()
-            or chr(i) in "!@#$%^&*()_+-=[]{}|;:,.<>/?"
+            if chr(i).isalnum() and not chr(i).isupper() or chr(i) in "!@#$%^&*()_+-=[]{}|;:,.<>/?"
         ]
         char_idx = 0
 
         for i, tok in idx_to_tok.items():
             if len(tok) == 1:
                 if tok in used_chars:
-                    raise ValueError(
-                        f"Character collision detected: '{tok}' is already in use"
-                    )
+                    raise ValueError(f"Character collision detected: '{tok}' is already in use")
                 idx_to_single_char[i] = tok
                 used_chars.add(tok)
             else:
@@ -168,15 +159,11 @@ class Alphabet:
                         break
                 else:
                     # If we've exhausted all available characters
-                    raise ValueError(
-                        f"Ran out of available characters. Need more characters to represent token: {tok}"
-                    )
+                    raise ValueError(f"Ran out of available characters. Need more characters to represent token: {tok}")
 
         return idx_to_single_char
 
-    def apply_modifications(
-        self, sequence: str, mods: str, positions: str
-    ) -> list:
+    def apply_modifications(self, sequence: str, mods: str, positions: str) -> list:
         """
         Apply modifications to a peptide sequence.
 
@@ -249,10 +236,7 @@ class Alphabet:
         list
             A list of token indices.
         """
-        return [
-            self.tok_to_idx.get(tok, self.unk_idx)
-            for tok in self.tokenize(sequence, mods, positions)
-        ]
+        return [self.tok_to_idx.get(tok, self.unk_idx) for tok in self.tokenize(sequence, mods, positions)]
 
     def decode(
         self,
@@ -283,9 +267,7 @@ class Alphabet:
 
         def _decode(indices):
             if to_single_char:
-                return "".join(
-                    [self.idx_to_single_char[i.item()] for i in indices]
-                )
+                return "".join([self.idx_to_single_char[i.item()] for i in indices])
             else:
                 return "".join([self.idx_to_tok[i.item()] for i in indices])
 
@@ -339,47 +321,29 @@ class Alphabet:
             The tensor with special tokens removed.
         """
         if tokens.dim() == 2:
-            mask = (
-                (tokens != self.cls_idx)
-                & (tokens != self.padding_idx)
-                & (tokens != self.eos_idx)
-            )
+            mask = (tokens != self.cls_idx) & (tokens != self.padding_idx) & (tokens != self.eos_idx)
             filtered_tokens = []
             for i, seq in enumerate(tokens):
                 seq_mask = mask[i]
 
                 if self.eos_idx in seq:
-                    eos_positions = (seq == self.eos_idx).nonzero(
-                        as_tuple=True
-                    )[0]
+                    eos_positions = (seq == self.eos_idx).nonzero(as_tuple=True)[0]
                     if len(eos_positions) > 0:
                         first_eos_pos = eos_positions[0]
-                        before_eos_mask = (
-                            torch.arange(len(seq), device=seq.device)
-                            < first_eos_pos
-                        )
+                        before_eos_mask = torch.arange(len(seq), device=seq.device) < first_eos_pos
                         seq_mask = seq_mask & before_eos_mask
 
                 filtered_tokens.append(seq[seq_mask])
 
             return filtered_tokens
         else:
-            mask = (
-                (tokens != self.cls_idx)
-                & (tokens != self.padding_idx)
-                & (tokens != self.eos_idx)
-            )
+            mask = (tokens != self.cls_idx) & (tokens != self.padding_idx) & (tokens != self.eos_idx)
 
             if self.eos_idx in tokens:
-                eos_positions = (tokens == self.eos_idx).nonzero(as_tuple=True)[
-                    0
-                ]
+                eos_positions = (tokens == self.eos_idx).nonzero(as_tuple=True)[0]
                 if len(eos_positions) > 0:
                     first_eos_pos = eos_positions[0]
-                    before_eos_mask = (
-                        torch.arange(len(tokens), device=tokens.device)
-                        < first_eos_pos
-                    )
+                    before_eos_mask = torch.arange(len(tokens), device=tokens.device) < first_eos_pos
                     mask = mask & before_eos_mask
 
             filtered_tokens = tokens[mask]
@@ -427,9 +391,7 @@ class Alphabet:
                     result.append(torch.cat([tensor, padding]))
             return result
 
-    def calc_mass(
-        self, sequence: str, mods: str, positions: str, charge: int = None
-    ) -> float:
+    def calc_mass(self, sequence: str, mods: str, positions: str, charge: int = None) -> float:
         """
         Calculate the mass of a peptide sequence with modifications.
 
@@ -450,24 +412,13 @@ class Alphabet:
             The computed mass or m/z.
         """
         tokens = self.tokenize(sequence, mods, positions)
-        calc_mass = (
-            sum(
-                [
-                    self.masses.get(aa, 100)
-                    for aa in tokens
-                    if aa in self.tok_to_idx
-                ]
-            )
-            + MASS_H2O
-        )
+        calc_mass = sum([self.masses.get(aa, 100) for aa in tokens if aa in self.tok_to_idx]) + MASS_H2O
         if charge is not None:
             calc_mass = (calc_mass + charge * MASS_PROTON) / charge
 
         return calc_mass
 
-    def calc_mass_batch_from_tokens(
-        self, token_sequences: torch.Tensor, charges: torch.Tensor
-    ) -> torch.Tensor:
+    def calc_mass_batch_from_tokens(self, token_sequences: torch.Tensor, charges: torch.Tensor) -> torch.Tensor:
         """
         Calculate masses for a batch of token sequences.
 
@@ -517,10 +468,7 @@ class Alphabet:
             float: The mass of the residue in Daltons.
                    If a charge is specified, returns m/z.
         """
-        mass = (
-            sum([self.masses.get(residue, 100) for residue in sequence])
-            + MASS_H2O
-        )
+        mass = sum([self.masses.get(residue, 100) for residue in sequence]) + MASS_H2O
         if charge:
             mass = (mass / charge) + MASS_PROTON
         return float(mass)

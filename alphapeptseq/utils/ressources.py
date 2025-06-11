@@ -16,9 +16,7 @@ from loguru import logger
 
 
 def compute_model_footprint(model):
-    mem_params = sum(
-        [param.nelement() * param.element_size() for param in model.parameters()]
-    )
+    mem_params = sum([param.nelement() * param.element_size() for param in model.parameters()])
     mem_bufs = sum([buf.nelement() * buf.element_size() for buf in model.buffers()])
     mem = mem_params + mem_bufs
     return mem * 1e-9
@@ -56,9 +54,7 @@ def compute_gpu_usage(
         vram_usage = 0
 
     if timestamp_label:
-        logger.info(
-            f"Timestamp: {timestamp_label} -- VRAM usage: {vram_usage} -- Max {vram_max}"
-        )
+        logger.info(f"Timestamp: {timestamp_label} -- VRAM usage: {vram_usage} -- Max {vram_max}")
 
     if return_max:
         return vram_usage, vram_max
@@ -105,9 +101,7 @@ def measure_memory(func: Callable, *args, **kwargs):
 
         current, peak = tracemalloc.get_traced_memory()
         tracemalloc.stop()
-        logger.info(
-            f"Function: {func.__name__}, Current memory usage: {current / 10**6}MB, Peak: {peak / 10**6}MB"
-        )
+        logger.info(f"Function: {func.__name__}, Current memory usage: {current / 10**6}MB, Peak: {peak / 10**6}MB")
         return result
 
     return memory_closure

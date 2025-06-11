@@ -38,9 +38,7 @@ def _test_peaks_from_batch(dataloader, target_pattern, expected_spectrum):
         for seq_idx, sequence in enumerate(tokenized_sequence):
             pattern_length = min(len(target_pattern), len(sequence))
 
-            if torch.all(
-                sequence[:pattern_length] == target_pattern[:pattern_length]
-            ):
+            if torch.all(sequence[:pattern_length] == target_pattern[:pattern_length]):
                 spectrum = mzs_intensities[seq_idx].numpy()
 
                 non_zero_mask = spectrum[:, 0] != 0
@@ -78,9 +76,7 @@ def test_tokenization_consistency(test_data):
     labels, tokenized = result
 
     assert labels[0] == test_data["vhkphk"]["sequence"]
-    assert torch.allclose(
-        tokenized, test_data["vhkphk"]["expected_tokens"].unsqueeze(0)
-    )
+    assert torch.allclose(tokenized, test_data["vhkphk"]["expected_tokens"].unsqueeze(0))
 
     # Test RPISADSAIMNPASK
     batch = {
@@ -93,17 +89,13 @@ def test_tokenization_consistency(test_data):
     labels, tokenized = result
 
     assert labels[0] == test_data["rpisadsaimnpask"]["sequence"]
-    assert torch.allclose(
-        tokenized, test_data["rpisadsaimnpask"]["expected_tokens"].unsqueeze(0)
-    )
+    assert torch.allclose(tokenized, test_data["rpisadsaimnpask"]["expected_tokens"].unsqueeze(0))
 
 
 def test_data_loader_and_collate(test_data):
     """Test that DataLoader with custom_collate works correctly with the dataset."""
     dataset = SpectraDataset(test_data["dataset_path"], n_peaks=50)
-    dataloader = _create_dataloader(
-        dataset, batch_size=8, alphabet=test_data["alphabet"]
-    )
+    dataloader = _create_dataloader(dataset, batch_size=8, alphabet=test_data["alphabet"])
 
     batch = next(iter(dataloader))
 
@@ -119,9 +111,7 @@ def test_data_loader_and_collate(test_data):
 
     # Check padding
     max_padded_length = tokenized_sequence.shape[1]
-    assert max_padded_length >= torch.count_nonzero(
-        tokenized_sequence[0] != test_data["alphabet"].padding_idx
-    )
+    assert max_padded_length >= torch.count_nonzero(tokenized_sequence[0] != test_data["alphabet"].padding_idx)
 
 
 def test_spectra_dataset(test_data):
@@ -144,12 +134,8 @@ def test_spectra_dataset(test_data):
         test_data["rpisadsaimnpask"]["expected_spectrum"],
     )
 
-    assert (
-        found_match_vhkphk
-    ), "Failed to find VHKPHK sequence in UniformSpectraDataset"
-    assert (
-        found_match_rpisadsaimnpask
-    ), "Failed to find RPISADSAIMNPASK sequence in UniformSpectraDataset"
+    assert found_match_vhkphk, "Failed to find VHKPHK sequence in UniformSpectraDataset"
+    assert found_match_rpisadsaimnpask, "Failed to find RPISADSAIMNPASK sequence in UniformSpectraDataset"
 
 
 def test_uniform_dataset(test_data):
@@ -173,9 +159,5 @@ def test_uniform_dataset(test_data):
         test_data["rpisadsaimnpask"]["expected_spectrum"],
     )
 
-    assert (
-        found_match_vhkphk
-    ), "Failed to find VHKPHK sequence in UniformSpectraDataset"
-    assert (
-        found_match_rpisadsaimnpask
-    ), "Failed to find RPISADSAIMNPASK sequence in UniformSpectraDataset"
+    assert found_match_vhkphk, "Failed to find VHKPHK sequence in UniformSpectraDataset"
+    assert found_match_rpisadsaimnpask, "Failed to find RPISADSAIMNPASK sequence in UniformSpectraDataset"

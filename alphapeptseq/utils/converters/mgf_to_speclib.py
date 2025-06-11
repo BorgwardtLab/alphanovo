@@ -90,9 +90,7 @@ class ModificationParser:
     """Class for parsing and validating peptide modifications."""
 
     @staticmethod
-    def get_modification_name(
-        residue: str, mass_shift: float, position: int
-    ) -> Optional[str]:
+    def get_modification_name(residue: str, mass_shift: float, position: int) -> Optional[str]:
         """
         Get the modification name based on the residue, mass shift, and position.
 
@@ -112,8 +110,7 @@ class ModificationParser:
         """
         for mod in ModificationConfig.ALLOWED_MODIFICATIONS:
             if (
-                abs(mass_shift - mod.mass_shift)
-                <= ModificationConfig.MASS_TOLERANCE
+                abs(mass_shift - mod.mass_shift) <= ModificationConfig.MASS_TOLERANCE
                 and (mod.residue is None or residue == mod.residue)
                 and (mod.position is None or position == mod.position)
             ):
@@ -160,17 +157,13 @@ class ModificationParser:
                 mass_shift = float(nterm_match.group(1))
                 sequence = sequence[nterm_match.end() :]
                 # The first position is 0 for N-terminal modifications
-                mod_name = ModificationParser.get_modification_name(
-                    None, mass_shift, 0
-                )
+                mod_name = ModificationParser.get_modification_name(None, mass_shift, 0)
                 if mod_name:
                     mods.append(mod_name)
                     mod_sites.append(0)
                 else:
                     # Unknown modification; raise an error
-                    raise ValueError(
-                        f"Unknown N-terminal modification with mass shift {mass_shift}"
-                    )
+                    raise ValueError(f"Unknown N-terminal modification with mass shift {mass_shift}")
             else:
                 break  # No more N-terminal modifications
 
@@ -184,9 +177,7 @@ class ModificationParser:
         while idx < len(sequence):
             match = pattern.match(sequence, idx)
             if not match:
-                raise ValueError(
-                    f"Invalid sequence format at position {position}: {sequence[idx:]}"
-                )
+                raise ValueError(f"Invalid sequence format at position {position}: {sequence[idx:]}")
 
             residue = match.group(1)
             mod_mass_str = match.group(2)
@@ -194,13 +185,9 @@ class ModificationParser:
 
             if mod_mass_str:
                 mass_shift = float(mod_mass_str)
-                mod_name = ModificationParser.get_modification_name(
-                    residue, mass_shift, position
-                )
+                mod_name = ModificationParser.get_modification_name(residue, mass_shift, position)
                 if not mod_name:
-                    raise ValueError(
-                        f"Unknown modification at position {position} with mass shift {mass_shift}"
-                    )
+                    raise ValueError(f"Unknown modification at position {position} with mass shift {mass_shift}")
                 mods.append(mod_name)
                 mod_sites.append(position)
 
@@ -263,9 +250,7 @@ class MGFParser:
         return float(params.get("rtinseconds", params.get("rtinminutes", "0")))
 
     @staticmethod
-    def _validate_fragment_arrays(
-        mz_array: List[float], intensity_array: List[float]
-    ):
+    def _validate_fragment_arrays(mz_array: List[float], intensity_array: List[float]):
         """
         Validate fragment arrays are not empty.
 
@@ -392,9 +377,7 @@ class MGFParser:
                 if not sequence:
                     raise ValueError("Sequence is missing in spectrum.")
 
-                aa_sequence, mods, mod_sites, nAA = (
-                    ModificationParser.parse_modifications(sequence)
-                )
+                aa_sequence, mods, mod_sites, nAA = ModificationParser.parse_modifications(sequence)
 
                 mz_array = spectrum.get("m/z array", [])
                 intensity_array = spectrum.get("intensity array", [])
@@ -402,10 +385,7 @@ class MGFParser:
 
                 fragment_start_idx = len(fragment_list)
                 fragment_list.extend(
-                    [
-                        {"mz": mz, "intensity": intensity}
-                        for mz, intensity in zip(mz_array, intensity_array)
-                    ]
+                    [{"mz": mz, "intensity": intensity} for mz, intensity in zip(mz_array, intensity_array)]
                 )
                 fragment_stop_idx = len(fragment_list)
 
@@ -414,29 +394,20 @@ class MGFParser:
                     "precursor_mz": precursor_mz,
                     "rt": rt,
                     "mods": ";".join(mods) if mods else "",
-                    "mod_sites": ";".join(map(str, mod_sites))
-                    if mod_sites
-                    else "",
+                    "mod_sites": ";".join(map(str, mod_sites)) if mod_sites else "",
                     "sequence": aa_sequence,
                     "nAA": nAA,
                     "flat_frag_start_idx": fragment_start_idx,
                     "flat_frag_stop_idx": fragment_stop_idx,
                 }
 
-                if any(
-                    not precursor_data[key]
-                    for key in cls.REQUIRED_PRECURSOR_FIELDS
-                ):
-                    raise ValueError(
-                        f"Missing required value in precursor data: {precursor_data}"
-                    )
+                if any(not precursor_data[key] for key in cls.REQUIRED_PRECURSOR_FIELDS):
+                    raise ValueError(f"Missing required value in precursor data: {precursor_data}")
 
                 precursor_list.append(precursor_data)
 
             except Exception as e:
-                warnings.warn(
-                    f"Error processing spectrum in {mgf_file.name}: {str(e)}"
-                )
+                warnings.warn(f"Error processing spectrum in {mgf_file.name}: {str(e)}")
                 continue
 
         # Save the processed file
@@ -512,9 +483,7 @@ def main():
             Path,
             typer.Argument(help="Path to input directory containing MGF files"),
         ],
-        output_dir: Annotated[
-            Path, typer.Argument(help="Output directory for HDF files")
-        ],
+        output_dir: Annotated[Path, typer.Argument(help="Output directory for HDF files")],
         n_jobs: Annotated[
             int,
             typer.Option(help="Number of parallel jobs to run"),

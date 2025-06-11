@@ -27,9 +27,7 @@ MOD_MAP = {
 }
 
 
-def format_sequence_with_mods(
-    sequence: str, mods_str: str, mod_sites_str: str
-) -> str:
+def format_sequence_with_mods(sequence: str, mods_str: str, mod_sites_str: str) -> str:
     """
     Formats the sequence string with modifications for the MGF SEQ field.
 
@@ -60,13 +58,9 @@ def format_sequence_with_mods(
         mod_name = site_to_mod[0]
         if mod_name in MOD_MAP:
             mass_shift = MOD_MAP[mod_name]
-            nterm_prefix = (
-                f"{mass_shift:+.3f}"
-            )
+            nterm_prefix = f"{mass_shift:+.3f}"
         else:
-            warnings.warn(
-                f"Unknown N-terminal modification '{mod_name}', skipping."
-            )
+            warnings.warn(f"Unknown N-terminal modification '{mod_name}', skipping.")
 
     result_sequence = ""
     for i, residue in enumerate(sequence):
@@ -76,13 +70,9 @@ def format_sequence_with_mods(
             mod_name = site_to_mod[position]
             if mod_name in MOD_MAP:
                 mass_shift = MOD_MAP[mod_name]
-                result_sequence += (
-                    f"{mass_shift:+.3f}"
-                )
+                result_sequence += f"{mass_shift:+.3f}"
             else:
-                warnings.warn(
-                    f"Unknown modification '{mod_name}' at position {position}, skipping."
-                )
+                warnings.warn(f"Unknown modification '{mod_name}' at position {position}, skipping.")
 
     return nterm_prefix + result_sequence
 
@@ -110,9 +100,7 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path):
     logger.info(f"Writing MGF to {output_mgf}...")
 
     precursor_df = speclib.precursor_df
-    fragment_df = (
-        speclib._fragment_df
-    )
+    fragment_df = speclib._fragment_df
 
     with open(output_mgf, "w") as outfile:
         for idx, precursor in tqdm(
@@ -134,9 +122,7 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path):
             fragments = fragment_df.iloc[frag_start:frag_end]
 
             outfile.write("BEGIN IONS\n")
-            outfile.write(
-                f"TITLE=Index={idx},SourceFile={input_hdf.stem}\n"
-            )
+            outfile.write(f"TITLE=Index={idx},SourceFile={input_hdf.stem}\n")
             outfile.write(f"PEPMASS={pepmass}\n")
             outfile.write(f"CHARGE={charge}+\n")
             if rt > 0:
@@ -144,9 +130,7 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path):
             outfile.write(f"SEQ={formatted_seq}\n")
 
             for _, frag in fragments.iterrows():
-                outfile.write(
-                    f"{frag['mz']} {frag['intensity']}\n"
-                )
+                outfile.write(f"{frag['mz']} {frag['intensity']}\n")
 
             outfile.write("END IONS\n\n")
 
@@ -155,9 +139,7 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path):
 
 def main():
     """Main function to handle CLI."""
-    app = typer.Typer(
-        help="Convert HDF spectral library files back to MGF format."
-    )
+    app = typer.Typer(help="Convert HDF spectral library files back to MGF format.")
 
     @app.command()
     def convert(

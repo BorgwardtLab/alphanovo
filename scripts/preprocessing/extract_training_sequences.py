@@ -8,9 +8,7 @@ from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
 
-def extract_training_sequences(
-    training_dir: str, cache_file: Path | None = None
-) -> set:
+def extract_training_sequences(training_dir: str, cache_file: Path | None = None) -> set:
     """
     Extract unique peptide sequences from training data, with optional caching.
 
@@ -31,9 +29,7 @@ def extract_training_sequences(
 
     for file_path in tqdm(training_files, desc="Processing training files"):
         with h5py.File(file_path, "r") as f:
-            sequences = np.vectorize(lambda x: x.decode("utf-8"))(
-                f["library"]["precursor_df"]["sequence"][:]
-            )
+            sequences = np.vectorize(lambda x: x.decode("utf-8"))(f["library"]["precursor_df"]["sequence"][:])
             unique_sequences.update(sequences)
 
     if cache_file:

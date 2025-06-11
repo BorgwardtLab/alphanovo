@@ -92,9 +92,7 @@ def plot_benchmark_results(df: pd.DataFrame):
     init_times = df.groupby("Dataset")["Dataset Init Time (s)"].first()
     labels = [x.replace("Dataset", "") for x in init_times.index]
     colors = [color_map[x] for x in init_times.index]
-    _bars2 = ax2.bar(
-        range(len(init_times)), init_times, tick_label=labels, color=colors
-    )
+    _bars2 = ax2.bar(range(len(init_times)), init_times, tick_label=labels, color=colors)
     ax2.set_ylabel("Init Time (s) - Log Scale")
     ax2.set_title("Dataset Initialization Time")
     ax2.grid(True, which="both", ls="-", alpha=0.2)
@@ -105,9 +103,7 @@ def plot_benchmark_results(df: pd.DataFrame):
     memory_usage = df.groupby("Dataset")["Dataset Init Memory (MB)"].first()
     labels = [x.replace("Dataset", "") for x in memory_usage.index]
     colors = [color_map[x] for x in memory_usage.index]
-    _bars3 = ax3.bar(
-        range(len(memory_usage)), memory_usage, tick_label=labels, color=colors
-    )
+    _bars3 = ax3.bar(range(len(memory_usage)), memory_usage, tick_label=labels, color=colors)
     ax3.set_ylabel("Memory Usage (MB) - Log Scale")
     ax3.set_title("Dataset Memory Usage")
     ax3.grid(True, which="both", ls="-", alpha=0.2)
@@ -201,9 +197,7 @@ def benchmark_datasets(
             batch_times = []
 
             for run in range(num_runs):
-                logger.info(
-                    f"Running {dataset_name} with batch size {batch_size}, run {run + 1}/{num_runs}..."
-                )
+                logger.info(f"Running {dataset_name} with batch size {batch_size}, run {run + 1}/{num_runs}...")
                 start_time = time.time()
 
                 for i, batch in enumerate(loader):
@@ -219,9 +213,7 @@ def benchmark_datasets(
 
                 batch_times.append(batch_time)
 
-                logger.info(
-                    f"Run {run + 1}: Average batch time: {batch_time:.4f} seconds"
-                )
+                logger.info(f"Run {run + 1}: Average batch time: {batch_time:.4f} seconds")
 
             avg_batch_time = sum(batch_times) / len(batch_times)
 
@@ -245,25 +237,19 @@ def benchmark_datasets(
     results_df.to_csv("benchmark_results.csv", index=False)
     plot_benchmark_results(results_df)
 
-    for dataset_name in tqdm(
-        results_df["Dataset"].unique(), desc="Summarizing results"
-    ):
+    for dataset_name in tqdm(results_df["Dataset"].unique(), desc="Summarizing results"):
         subset = results_df[results_df["Dataset"] == dataset_name]
         logger.info(f"\n{dataset_name} Summary:")
         for _, row in subset.iterrows():
             logger.info(f"  Batch size {int(row['Batch Size'])}:")
             logger.info(f"Dataset Init Time: {row['Dataset Init Time (s)']:.4f} sec")
-            logger.info(
-                f"DataLoader Creation Time: {row['DataLoader Creation Time (s)']:.4f} sec"
-            )
+            logger.info(f"DataLoader Creation Time: {row['DataLoader Creation Time (s)']:.4f} sec")
             logger.info(f"Average Batch Time: {row['Average Batch Time (s)']:.4f} sec")
 
     return results_df
 
 
-@hydra.main(
-    version_base="1.3", config_path=str(here() / "config"), config_name="benchmark"
-)
+@hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="benchmark")
 def main(cfg):
     """Main entry point for running dataset benchmarks.
 
@@ -289,18 +275,14 @@ def main(cfg):
         SpectraIterableDataset,
         UniformSpectraDataset,
     ]
-    assert len(dataset_classes) == len(cfg.dataset_params), (
-        "Number of dataset classes and dataset parameters must match"
-    )
+    assert len(dataset_classes) == len(
+        cfg.dataset_params
+    ), "Number of dataset classes and dataset parameters must match"
     for params in cfg.dataset_params:
         if not os.path.exists(params["root_dir"]):
-            raise FileNotFoundError(
-                f"Dataset directory not found: {params['root_dir']}"
-            )
+            raise FileNotFoundError(f"Dataset directory not found: {params['root_dir']}")
         else:
-            logger.info(
-                f"Files in root_dir ({params['root_dir']}): {len(os.listdir(params['root_dir']))}"
-            )
+            logger.info(f"Files in root_dir ({params['root_dir']}): {len(os.listdir(params['root_dir']))}")
 
     results_df = benchmark_datasets(
         dataset_classes=dataset_classes,

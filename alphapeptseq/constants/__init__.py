@@ -33,10 +33,7 @@ def generate_modifications():
         "Amidated@Any_C-term",
     }
     mod_df = MOD_DF[MOD_DF["mod_name"].isin(allowed_modifications)]
-    return {
-        f"[{name}]": mass
-        for name, mass in zip(mod_df["mod_name"], mod_df["mass"])
-    }
+    return {f"[{name}]": mass for name, mass in zip(mod_df["mod_name"], mod_df["mass"])}
 
 
 def update_masses_dict(masses_dict, modifications):
@@ -55,9 +52,7 @@ def update_masses_dict(masses_dict, modifications):
         ValueError: If a modification references an amino acid that doesn't exist in masses_dict
     """
     if not AMINO_ACIDS:
-        raise ValueError(
-            "AMINO_ACIDS global constant is empty or not properly initialized"
-        )
+        raise ValueError("AMINO_ACIDS global constant is empty or not properly initialized")
 
     for mod, mass in modifications.items():
         _mod_name, location = mod[1:-1].split("@")
@@ -65,9 +60,7 @@ def update_masses_dict(masses_dict, modifications):
             # For AA modifications or special cases like 'Q^Any_N-term'
             base_aa = location.split("^")[0] if "^" in location else location
             if base_aa not in masses_dict:
-                raise ValueError(
-                    f"Modification {mod} references unknown amino acid {base_aa}"
-                )
+                raise ValueError(f"Modification {mod} references unknown amino acid {base_aa}")
             masses_dict[mod] = masses_dict[base_aa] + mass
         else:
             # For terminal modifications

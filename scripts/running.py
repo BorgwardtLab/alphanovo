@@ -10,9 +10,7 @@ from pyprojroot import here
 from alphapeptseq.model.runner import ModelRunner
 
 
-@hydra.main(
-    version_base="1.3", config_path=str(here() / "config"), config_name="config"
-)
+@hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="config")
 def main(config: DictConfig) -> None:
     """Main training function for the model.
 
@@ -40,9 +38,7 @@ def main(config: DictConfig) -> None:
         level=config.logs.level,
     )
 
-    logger.info(
-        f"Running with the following config:\n {OmegaConf.to_yaml(config)}"
-    )
+    logger.info(f"Running with the following config:\n {OmegaConf.to_yaml(config)}")
     tic = time.time()
     model_runner = ModelRunner(config)
     model_runner.train(

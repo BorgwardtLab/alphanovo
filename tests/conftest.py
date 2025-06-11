@@ -50,11 +50,7 @@ def pytest_addoption(parser):
 def pytest_collection_modifyitems(config, items):
     if config.getoption(NO_SKIP_OPTION):
         for test in items:
-            test.own_markers = [
-                marker
-                for marker in test.own_markers
-                if marker.name not in ("skip", "skipif")
-            ]
+            test.own_markers = [marker for marker in test.own_markers if marker.name not in ("skip", "skipif")]
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -75,9 +71,7 @@ def setup_logging(request):
         encoding="utf-8",
     )
     logger.info(f"Logging level set to {log_level}")
-    logger.info(
-        f"Skipping tests operator set to {request.config.getoption(NO_SKIP_OPTION)}"
-    )
+    logger.info(f"Skipping tests operator set to {request.config.getoption(NO_SKIP_OPTION)}")
     return logger
 
 
@@ -381,12 +375,8 @@ def load_test_predictions():
 
 @pytest.fixture
 def load_test_predictions_torch():
-    preds = torch.load(
-        here() / "tests/test_data/raw_predictions.pt", weights_only=True
-    )
-    target = torch.load(
-        here() / "tests/test_data/raw_targets.pt", weights_only=True
-    )
+    preds = torch.load(here() / "tests/test_data/raw_predictions.pt", weights_only=True)
+    target = torch.load(here() / "tests/test_data/raw_targets.pt", weights_only=True)
     return preds, target
 
 
@@ -402,19 +392,13 @@ def test_data():
     test_vhkphk_mod_sites = ""
     test_vhkphk_mods = ""
 
-    vhkphk_encoded = alphabet.encode(
-        test_vhkphk_sequence, test_vhkphk_mods, test_vhkphk_mod_sites
-    )
-    expected_vhkphk_tokens = torch.tensor(
-        [alphabet.cls_idx] + vhkphk_encoded + [alphabet.eos_idx]
-    )
+    vhkphk_encoded = alphabet.encode(test_vhkphk_sequence, test_vhkphk_mods, test_vhkphk_mod_sites)
+    expected_vhkphk_tokens = torch.tensor([alphabet.cls_idx] + vhkphk_encoded + [alphabet.eos_idx])
 
     expected_vhkphk_precursor = np.array([745.4243, 2.0, 373.2158])
 
     vhkphk_mzs = np.load(os.path.join(dataset_path, "vhkphk_mzs.npy"))
-    vhkphk_intensities = np.load(
-        os.path.join(dataset_path, "vhkphk_intensities.npy")
-    )
+    vhkphk_intensities = np.load(os.path.join(dataset_path, "vhkphk_intensities.npy"))
     expected_vhkphk_spectrum = np.column_stack((vhkphk_mzs, vhkphk_intensities))
 
     test_rpisadsaimnpask_sequence = "RPISADSAIMNPASK"
@@ -426,23 +410,13 @@ def test_data():
         test_rpisadsaimnpask_mods,
         test_rpisadsaimnpask_mod_sites,
     )
-    expected_rpisadsaimnpask_tokens = torch.tensor(
-        [alphabet.cls_idx] + rpisadsaimnpask_encoded + [alphabet.eos_idx]
-    )
+    expected_rpisadsaimnpask_tokens = torch.tensor([alphabet.cls_idx] + rpisadsaimnpask_encoded + [alphabet.eos_idx])
 
-    expected_rpisadsaimnpask_precursor = np.array(
-        [1573.7925640898432, 3.0, 525.604797363281]
-    )
+    expected_rpisadsaimnpask_precursor = np.array([1573.7925640898432, 3.0, 525.604797363281])
 
-    rpisadsaimnpask_mzs = np.load(
-        os.path.join(dataset_path, "rpisadsaimnpask_mzs.npy")
-    )
-    rpisadsaimnpask_intensities = np.load(
-        os.path.join(dataset_path, "rpisadsaimnpask_intensities.npy")
-    )
-    expected_rpisadsaimnpask_spectrum = np.column_stack(
-        (rpisadsaimnpask_mzs, rpisadsaimnpask_intensities)
-    )
+    rpisadsaimnpask_mzs = np.load(os.path.join(dataset_path, "rpisadsaimnpask_mzs.npy"))
+    rpisadsaimnpask_intensities = np.load(os.path.join(dataset_path, "rpisadsaimnpask_intensities.npy"))
+    expected_rpisadsaimnpask_spectrum = np.column_stack((rpisadsaimnpask_mzs, rpisadsaimnpask_intensities))
 
     return {
         "dataset_path": dataset_path,

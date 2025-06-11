@@ -46,9 +46,7 @@ def filter_file(
 
         for col in f["library"]["precursor_df"]:
             if col in ["sequence", "mods", "mod_sites", "activation"]:
-                precursor_data[col] = np.vectorize(lambda x: x.decode("utf-8"))(
-                    f["library"]["precursor_df"][col][:]
-                )
+                precursor_data[col] = np.vectorize(lambda x: x.decode("utf-8"))(f["library"]["precursor_df"][col][:])
             else:
                 precursor_data[col] = f["library"]["precursor_df"][col][:]
 
@@ -65,9 +63,7 @@ def filter_file(
     precursor_df = precursor_df[mask]
 
     if precursor_df.empty:
-        logging.info(
-            f"No samples left after filtering {file_path.name}, skipping file."
-        )
+        logging.info(f"No samples left after filtering {file_path.name}, skipping file.")
         return
 
     filtered_lib = SpecLibFlat()
@@ -90,9 +86,7 @@ def filter_file(
     final_count = len(processed_lib.precursor_df)
 
     if final_count == 0:
-        logging.info(
-            f"No samples left after processing {file_path.name}, skipping file."
-        )
+        logging.info(f"No samples left after processing {file_path.name}, skipping file.")
         return
 
     dropped_count = initial_count - final_count
@@ -135,9 +129,7 @@ def main(cfg: DictConfig) -> None:
     if sequences_file and Path(sequences_file).exists():
         with open(sequences_file, "r") as f:
             training_sequences = set(f.read().splitlines())
-        logging.info(
-            f"Loaded {len(training_sequences):,} unique sequences from {sequences_file}"
-        )
+        logging.info(f"Loaded {len(training_sequences):,} unique sequences from {sequences_file}")
     else:
         logging.warning("No file with training sequences provided or file does not exist. Using empty set.")
         training_sequences = set()
