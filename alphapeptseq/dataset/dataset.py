@@ -385,12 +385,17 @@ class LibLoader:
     ):
         self._root_dir = root
 
-        if isinstance(root, str):
+        if isinstance(root, str) or isinstance(root, Path):
             if os.path.isdir(root):
-                self._files = [str(f.resolve().absolute()) for f in Path(root).glob("*.hdf")]
+                self._files = [
+                    str(f.resolve().absolute())
+                    for f in Path(root).glob("*.hdf")
+                ]
             elif os.path.isfile(root):
-                if Path(root).suffix.lower() not in ['.hdf', '.h5']:
-                    raise ValueError(f"Root file {root} is not a valid HDF file (.hdf or .h5)")
+                if Path(root).suffix.lower() not in [".hdf", ".h5"]:
+                    raise ValueError(
+                        f"Root file {root} is not a valid HDF file (.hdf or .h5)"
+                    )
                 self._files = [str(Path(root).resolve().absolute())]
             else:
                 raise ValueError(
@@ -400,22 +405,26 @@ class LibLoader:
             self._files = []
             for file_path_str in root:
                 if not isinstance(file_path_str, str):
-                    logger.warning(f"Item '{file_path_str}' in root list is not a string. Skipping.")
+                    logger.warning(
+                        f"Item '{file_path_str}' in root list is not a string. Skipping."
+                    )
                     continue
                 p = Path(file_path_str)
-                if p.is_file() and p.suffix.lower() in ['.hdf', '.h5']:
+                if p.is_file() and p.suffix.lower() in [".hdf", ".h5"]:
                     self._files.append(str(p.resolve().absolute()))
                 else:
                     logger.warning(
                         f"Provided file path '{file_path_str}' in list is not a valid HDF file or does not exist. Skipping."
                     )
             if not self._files and root:
-                logger.warning("No valid HDF files found in the provided list for LibLoader.")
+                logger.warning(
+                    "No valid HDF files found in the provided list for LibLoader."
+                )
         else:
             raise TypeError(
                 f"Expected root to be a string path or a list of string paths, got {type(root)}"
             )
-            
+
         self._files = sorted(self._files)
 
         if limit_loaded_files is not None:
@@ -436,7 +445,7 @@ class LibLoader:
             "nAA",
             "sequence_coverage",
             "activation",
-            "precursor_mz"
+            "precursor_mz",
         ]
         if "flat_frag_start_idx" not in self._precursor_columns:
             self._precursor_columns.extend(["flat_frag_start_idx"])
@@ -509,7 +518,13 @@ class LibLoader:
         precursor_data = {}
         fragment_data = {}
         for col in self._precursor_columns:
-            if col in ["sequence", "mods", "mod_sites", "raw_name", "activation"]:
+            if col in [
+                "sequence",
+                "mods",
+                "mod_sites",
+                "raw_name",
+                "activation",
+            ]:
                 precursor_data[col] = np.zeros(
                     total_precursor_rows, dtype=object
                 )
@@ -571,14 +586,21 @@ class LibLoader:
             n_precursors = len(valid_indices)
 
         # Copy precursor data
+        missing_columns = {
+            "missing_columns": [],
+        }
         for col in self._precursor_columns:
             if col not in precursor_df_current:
-                logger.warning(
-                    f"Column {col} not found in precursor data, skipping"
-                )
+                missing_columns["missing_columns"].append(col)
                 continue
 
-            if col in ["sequence", "mods", "mod_sites", "raw_name", "activation"]:
+            if col in [
+                "sequence",
+                "mods",
+                "mod_sites",
+                "raw_name",
+                "activation",
+            ]:
                 data = np.vectorize(lambda x: x.decode("utf-8"))(
                     precursor_df_current[col][:][valid_indices]
                 )
@@ -590,7 +612,9 @@ class LibLoader:
             elif col in ["flat_frag_start_idx", "flat_frag_stop_idx"]:
                 data = precursor_df_current[col][:][valid_indices].astype(int)
             elif col == "precursor_mz":
-                data = precursor_df_current[col][:][valid_indices].astype(np.float32)
+                data = precursor_df_current[col][:][valid_indices].astype(
+                    np.float32
+                )
             else:
                 data = precursor_df_current[col][:][valid_indices]
 
@@ -606,7 +630,7 @@ class LibLoader:
             precursor_idx : precursor_idx + n_precursors
         ] += fragment_idx
 
-        return precursor_idx + n_precursors, fragment_idx
+        return precursor_idx + n_precursors, fragment_idx, missing_columns
 
     def _load_fragments(
         self, file_handler: h5py.File, fragment_idx: int, fragment_data: dict
@@ -683,13 +707,17 @@ class LibLoader:
             for path in paths:
                 progress.update(task, advance=1)
                 with h5py.File(path, "r") as f:
-                    precursor_idx, fragment_idx = self._load_precursors(
-                        f, precursor_idx, fragment_idx, precursor_data
+                    precursor_idx, fragment_idx, missing_columns = (
+                        self._load_precursors(
+                            f, precursor_idx, fragment_idx, precursor_data
+                        )
                     )
+                    missing_columns["path"] = Path(path).name
                     fragment_idx = self._load_fragments(
                         f, fragment_idx, fragment_data
                     )
-
+        missing_columns_report = pd.DataFrame(missing_columns)
+        logger.warning(f"Missing columns: \n {missing_columns_report}")
         if precursor_idx < total_precursor_rows:
             for col in self._precursor_columns:
                 precursor_data[col] = precursor_data[col][:precursor_idx]
@@ -1169,7 +1197,13 @@ class SpectraIterableDataset(IterableDataset):
         precursor_data = {}
         fragment_data = {}
         for col in self._precursor_columns:
-            if col in ["sequence", "mods", "mod_sites", "raw_name", "activation"]:
+            if col in [
+                "sequence",
+                "mods",
+                "mod_sites",
+                "raw_name",
+                "activation",
+            ]:
                 precursor_data[col] = np.zeros(
                     total_precursor_rows, dtype=object
                 )
@@ -1238,7 +1272,13 @@ class SpectraIterableDataset(IterableDataset):
                 )
                 continue
 
-            if col in ["sequence", "mods", "mod_sites", "raw_name", "activation"]:
+            if col in [
+                "sequence",
+                "mods",
+                "mod_sites",
+                "raw_name",
+                "activation",
+            ]:
                 data = np.vectorize(lambda x: x.decode("utf-8"))(
                     precursor_df_current[col][:][valid_indices]
                 )

@@ -5,11 +5,23 @@ This script contains utility functions for parallel processing.
 """
 
 import contextlib
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from itertools import islice
-from typing import Any, Callable, Generator, Iterable, List
+from pathlib import Path
+from typing import (
+    Any,
+    Callable,
+    Generator,
+    Iterable,
+    List,
+    Optional,
+)
 
 import joblib
+import pandas as pd
 from joblib import Parallel, delayed
+from loguru import logger
 from tqdm import tqdm
 
 
@@ -160,3 +172,52 @@ def distribute_function(
                 delayed(func)(x, **kwargs) for x in X
             )
     return Xt
+
+
+@dataclass
+class Results:
+    """Results of a model evaluation."""
+
+    metrics: pd.DataFrame = field(default_factory=pd.DataFrame)
+    predictions: pd.DataFrame = field(default_factory=pd.DataFrame)
+    timestamp: str = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    name: Optional[str] = None
+    runtime: Optional[timedelta] = None
+
+    def __post_init__(self):
+        self.metrics = self.format_metrics()
+
+    def format_metrics(self) -> pd.DataFrame:
+        """Flatten the metrics dictionary."""
+        flat_metrics = {}
+        for metric_name, value in self.metrics.items():
+            if isinstance(value, dict):
+                for k, v in value.items():
+                    flat_metrics[f"{metric_name}_{k}"] = v
+            else:
+                flat_metrics[metric_name] = value
+        return pd.DataFrame.from_dict(
+            flat_metrics, orient="index", columns=["value"]
+        )
+
+    def save(self, path: Path) -> None:
+        path.mkdir(parents=True, exist_ok=True)
+        if not path.is_file():
+            filename = f"{self.name}_{self.timestamp}_metrics.csv"
+        else:
+            raise ValueError("The provided path is a file. Expected a directory.")
+        self.metrics.to_csv(path / filename)
+        self.predictions.to_csv(
+            path / f"{self.name}_{self.timestamp}_predictions.csv"
+        )
+
+    def log_results(self) -> None:
+        logger.info(f"Results for {self.name}:")
+        logger.info(f"Timestamp: {self.timestamp}")
+        for metric_name, value in self.metrics.to_dict().items():
+            if isinstance(value, dict):
+                logger.info(f"{metric_name}:")
+                for k, v in value.items():
+                    logger.info(f"  {k}: {v}")
+            else:
+                logger.info(f"{metric_name}: {value}")

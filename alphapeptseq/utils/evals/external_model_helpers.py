@@ -14,7 +14,7 @@ from loguru import logger
 from pyteomics import mgf
 
 from alphapeptseq.constants import TOKENS
-from alphapeptseq.model.evaluate import get_metrics
+from alphapeptseq.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
 from alphapeptseq.tokenizers import Alphabet, BatchConverter
 from alphapeptseq.utils.converters.mgf_to_speclib import ModificationParser
 
@@ -171,24 +171,34 @@ def _update_metrics(
     prec_mz: Optional[torch.Tensor],
     prec_charge: Optional[torch.Tensor],
     conf: Optional[torch.Tensor],
-) -> Dict[str, Any]:
+    alphabet: Alphabet,
+) -> None:
     """Update metrics with predictions."""
-    updated_metrics = {}
-
     for name, metric in metrics.items():
+        if name in get_unbatchable_metrics("test", alphabet):
+            continue
+
         logger.debug(f"Updating {name}...")
         metric.update(preds, targets, prec_mz=prec_mz, prec_charge=prec_charge, conf=conf)
-        updated_metrics[name] = metric
-
-    return updated_metrics
 
 
-def _compute_metric_results(metrics: Dict[str, Any]) -> Dict[str, Any]:
+def _compute_metric_results(
+    metrics: Dict[str, Any],
+    preds: torch.Tensor,
+    targets: torch.Tensor,
+    prec_mz: Optional[torch.Tensor],
+    prec_charge: Optional[torch.Tensor],
+    conf: Optional[torch.Tensor],
+    alphabet: Alphabet,
+) -> Dict[str, Any]:
     """Compute final results from updated metrics."""
     results = {}
 
     for name, metric in metrics.items():
-        results[name] = metric.compute()
+        if name in get_unbatchable_metrics("test", alphabet):
+            results[name] = metric.compute(preds, targets, prec_mz, prec_charge, conf)
+        else:
+            results[name] = metric.compute()
         logger.info(f"Metric {name}: {results[name]}")
 
     logger.debug(f"Calculated metrics: {results}")
@@ -225,13 +235,16 @@ def calculate_metrics(
     dict
         Dictionary containing calculated metrics
     """
-    metrics_dict = get_metrics("test", alphabet)
+    batchable_metrics = get_batchable_metrics("test", alphabet)
+    unbatchable_metrics = get_unbatchable_metrics("test", alphabet)
+
+    metrics_dict = {**batchable_metrics, **unbatchable_metrics}
 
     valid_metrics = _filter_valid_metrics(metrics_dict, conf, prec_mz, prec_charge)
 
-    updated_metrics = _update_metrics(valid_metrics, preds, targets, prec_mz, prec_charge, conf)
+    _update_metrics(valid_metrics, preds, targets, prec_mz, prec_charge, conf, alphabet)
 
-    return _compute_metric_results(updated_metrics)
+    return _compute_metric_results(valid_metrics, preds, targets, prec_mz, prec_charge, conf, alphabet)
 
 
 def _load_ground_truth(

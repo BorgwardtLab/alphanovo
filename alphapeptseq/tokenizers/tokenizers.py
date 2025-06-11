@@ -37,6 +37,15 @@ class Alphabet:
         self.eos_idx = self.tok_to_idx["<eos>"]
         self.mask_idx = self.tok_to_idx["<mask>"]
         self.unk_idx = self.tok_to_idx["<unk>"]
+
+        self.special_indices = {
+            self.padding_idx,
+            self.cls_idx,
+            self.eos_idx,
+            self.mask_idx,
+            self.unk_idx,
+        }
+
         self.mass_equivalences = mass_equivalences
         self.mass_equivalences_idx = {
             self.tok_to_idx[orig]: self.tok_to_idx[equiv]

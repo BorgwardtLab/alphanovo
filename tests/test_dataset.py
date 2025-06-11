@@ -1,3 +1,5 @@
+import functools
+
 import numpy as np
 import torch
 
@@ -5,13 +7,16 @@ from alphapeptseq.dataset.collate import custom_collate
 from alphapeptseq.dataset.dataset import SpectraDataset, UniformSpectraDataset
 
 
-def _create_dataloader(dataset, batch_size=32, shuffle=True):
+def _create_dataloader(dataset, batch_size=32, shuffle=True, alphabet=None):
     """Helper method to create a dataloader with standard parameters."""
+    if alphabet is None:
+        raise ValueError("Alphabet is required for creating dataloader")
+
     return torch.utils.data.DataLoader(
         dataset,
         batch_size=batch_size,
         shuffle=shuffle,
-        collate_fn=custom_collate,
+        collate_fn=functools.partial(custom_collate, alphabet=alphabet),
     )
 
 
@@ -96,7 +101,9 @@ def test_tokenization_consistency(test_data):
 def test_data_loader_and_collate(test_data):
     """Test that DataLoader with custom_collate works correctly with the dataset."""
     dataset = SpectraDataset(test_data["dataset_path"], n_peaks=50)
-    dataloader = _create_dataloader(dataset, batch_size=8)
+    dataloader = _create_dataloader(
+        dataset, batch_size=8, alphabet=test_data["alphabet"]
+    )
 
     batch = next(iter(dataloader))
 
@@ -123,7 +130,7 @@ def test_spectra_dataset(test_data):
     assert dataset is not None
     assert len(dataset) > 0
 
-    dataloader = _create_dataloader(dataset)
+    dataloader = _create_dataloader(dataset, alphabet=test_data["alphabet"])
 
     found_match_vhkphk = _test_peaks_from_batch(
         dataloader,
@@ -152,7 +159,7 @@ def test_uniform_dataset(test_data):
     assert dataset is not None
     assert len(dataset) > 0
 
-    dataloader = _create_dataloader(dataset)
+    dataloader = _create_dataloader(dataset, alphabet=test_data["alphabet"])
 
     found_match_vhkphk = _test_peaks_from_batch(
         dataloader,

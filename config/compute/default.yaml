@@ -1,0 +1,4 @@
+devices: auto
+accelerator: auto
+n_workers: 18
+compile: true

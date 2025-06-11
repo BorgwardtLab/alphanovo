@@ -1,101 +1,108 @@
 """Benchmark the model's performance across nine species datasets."""
 
-import time
 from pathlib import Path
 
 import hydra
 import pandas as pd
+import submitit
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 from tqdm import tqdm
 
 from alphapeptseq.model.runner import ModelRunner
+from alphapeptseq.utils.data import Results
 
 
-def load_species_config() -> DictConfig:
-    """Load the nine species configuration."""
-    config_path = (
-        here() / "experiments/species_benchmark" / "nine_species_benchmark.yaml"
+def setup_executor(config: DictConfig) -> submitit.AutoExecutor:
+    """Setup the executor for the nine species benchmark."""
+    executor = submitit.AutoExecutor(
+        folder=config.inference.compute.submitit.folder
     )
-    return OmegaConf.load(config_path)
+    executor.update_parameters(
+        slurm_array_parallelism=config.inference.compute.submitit.array_parallelism,
+        cpus_per_task=config.inference.compute.submitit.cpus_per_task,
+        mem_gb=config.inference.compute.submitit.mem_gb,
+        timeout_min=config.inference.compute.submitit.timeout_min,
+        slurm_job_name=config.inference.compute.submitit.job_name,
+        slurm_partition=config.inference.compute.submitit.partition,
+        slurm_gres=config.inference.compute.submitit.gres,
+    )
+    return executor
 
 
-def setup_model(config: DictConfig) -> ModelRunner:
-    """Initialize the model with the given checkpoint.
+def evaluate_species(species_name, config, model_runner, results_by_species):
+    logger.info(f"Evaluating species: {species_name}")
+    species_data_path = Path(config.inference.species_data_root) / (
+        species_name.replace("_", "-") + ".hdf"
+    )
 
-    Parameters
-    ----------
-    config : DictConfig
-        The model configuration
-    checkpoint_path : str
-        Path to the model checkpoint
+    if not species_data_path.exists():
+        logger.warning(
+            f"Data path not found for {species_name}: {species_data_path}"
+        )
+        return {"path_not_found": species_data_path}
 
-    Returns
-    -------
-    ModelRunner
-        Initialized model runner
-    """
-    return ModelRunner(config)
+    results = model_runner.evaluate(species_data_path, name=species_name)
+    results.log_results()
+
+    results.save(Path(config.inference.results.path) / species_name)
+
+    return results
+
+
+def save_results(results_by_species: list[Results], config: DictConfig) -> None:
+    df_all = pd.DataFrame()
+    for result in results_by_species:
+        df = result.metrics.reset_index()
+        df["name"] = result.name
+        df["runtime"] = result.runtime
+        df["timestamp"] = result.timestamp
+        df_all = pd.concat([df_all, df])
+
+    output_path = Path(config.inference.results.path) / Path(
+        config.inference.results.filename
+    )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    df_all.to_csv(output_path)
+    logger.info(f"Results from all species saved to: {output_path}")
 
 
 @hydra.main(
-    version_base="1.3", config_path=str(here() / "config"), config_name="config"
+    version_base="1.3",
+    config_path=str(here() / "config"),
+    config_name="config",
 )
 def main(config: DictConfig) -> None:
     """Main function to run the nine species benchmark."""
     logger.info(f"Config: {OmegaConf.to_yaml(config)}")
 
-    species_config = load_species_config()
+    checkpoint_path = config.inference.model.checkpoint
 
-    checkpoint_path = config.checkpoint.model_save_folder_path
     if not checkpoint_path or not Path(checkpoint_path).exists():
         raise ValueError(f"Invalid model checkpoint path: {checkpoint_path}")
 
-    model_runner = setup_model(config)
-
+    model_runner = ModelRunner(config)
+    executor = setup_executor(config)
     results_by_species = {}
 
-    for species_name, species_info in tqdm(
-        list(species_config.species.items())
-    ):
-        logger.info(f"Evaluating species: {species_name}")
-
-        species_data_path = Path(species_config.species_data_root) / (
-            species_name.replace("_", "-") + ".hdf"
-        )
-
-        if not species_data_path.exists():
-            logger.warning(
-                f"Data path not found for {species_name}: {species_data_path}"
+    with executor.batch():
+        jobs = []
+        for species_name, species_info in tqdm(
+            list(config.inference.species.items())
+        ):
+            job = executor.submit(
+                evaluate_species,
+                species_name,
+                config,
+                model_runner,
+                results_by_species,
             )
-            continue
+            jobs.append(job)
 
-        # Evaluate and store metrics
-        metrics = model_runner.evaluate(species_data_path)
+    results_by_species = [job.result() for job in jobs]
 
-        # Add timestamp and species info
-        metrics["species"] = species_name
-        metrics["timestamp"] = time.strftime("%Y-%m-%d %H:%M:%S")
-
-        results_by_species[species_name] = metrics
-
-        logger.info(f"Metrics for {species_name}:")
-        for metric_name, value in metrics.items():
-            logger.info(f"  {metric_name}: {value}")
-
-    # Convert results to DataFrame for easier analysis
-    results_df = pd.DataFrame.from_dict(results_by_species, orient="index")
-
-    # Save results
-    output_path = Path(config.nine_species_results.path) / Path(
-        config.nine_species_results.filename
-    )
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    results_df.to_csv(output_path)
-    logger.info(f"Results saved to: {output_path}")
-
-    return results_df
+    save_results(results_by_species, config)
 
 
 if __name__ == "__main__":

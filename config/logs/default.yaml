@@ -1,0 +1,34 @@
+prefix: ./logs/alphapeptseq
+path: ${logs.prefix}/${now:%Y-%m-%d_%H-%M-%S}
+log_every_n_steps: 40
+level: DEBUG
+wandb:
+  save_dir: ${logs.path}/wandb
+  enable: true
+  project: alphapeptseq
+  entity: BorgwardtLab
+  tags:
+    - alphapeptseq
+    - dev
+    - metaptcm_v07
+  notes: Initial training run
+  name: alphapeptseq
+  log_model: false
+  log_decoded_peptides:
+    enable: true
+    limit_rows: 10
+
+tb:
+  enable: true
+  save_dir: ${logs.path}/tensorboard
+  name: tb_logs
+csv:
+  enable: true
+  name: csv_logs
+  save_dir: ${logs.path}/csv
+system_resource_logger: false
+model_summary:
+  enable: true
+  max_depth: 3
+memory_usage:
+  enable: true

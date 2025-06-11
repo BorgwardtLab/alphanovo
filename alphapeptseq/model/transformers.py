@@ -298,5 +298,7 @@ class PeptideDecoder(nn.Module):
         """Transform tokens back into a peptide sequence."""
         if self.reverse:
             tokens = tokens.flip(dims=[0])
-        sequence = self.alphabet.decode(tokens.tolist())
+        if tokens.dim() == 0:
+            tokens = tokens.unsqueeze(0)
+        sequence = self.alphabet.decode(tokens)
         return sequence

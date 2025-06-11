@@ -11,7 +11,7 @@ import torch
 import torch.nn.functional as F
 
 from alphapeptseq.model.denovo import DeNovoModel
-from alphapeptseq.model.evaluate import get_metrics
+from alphapeptseq.model.evaluate import get_batchable_metrics
 from alphapeptseq.model.schedulers import CosineWarmupScheduler
 from alphapeptseq.model.transformers import PeptideDecoder, SpectrumEncoder
 from alphapeptseq.tokenizers import Alphabet
@@ -167,8 +167,12 @@ class Casanovo(pl.LightningModule, DeNovoModel):
             device=self.device,
             dtype=torch.long,
         )
-        self.val_metrics = get_metrics("val", self.alphabet, self.max_length)
-        self.test_metrics = get_metrics("test", self.alphabet, self.max_length)
+        self.val_metrics = get_batchable_metrics(
+            "val", self.alphabet, self.max_length
+        )
+        self.test_metrics = get_batchable_metrics(
+            "test", self.alphabet, self.max_length
+        )
 
     def forward(
         self,
@@ -645,7 +649,13 @@ class Casanovo(pl.LightningModule, DeNovoModel):
                     aa_scores,
                     pred_tokens
                     if as_tokens
-                    else "".join(self.decoder.detokenize(pred_tokens)),
+                    else "".join(
+                        self.decoder.detokenize(
+                            pred_tokens
+                            if pred_tokens.dim() > 0
+                            else pred_tokens.unsqueeze(0)
+                        )
+                    ),
                     raw_logits,
                 )
                 for pep_score, _, aa_scores, pred_tokens, raw_logits in top_peptides
@@ -991,6 +1001,8 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         """
         A single prediction step.
 
+        TODO: Build a use case of this function where the gt is not available.
+
         Parameters
         ----------
         batch : Tuple[torch.Tensor, torch.Tensor, torch.Tensor]
@@ -1004,28 +1016,29 @@ class Casanovo(pl.LightningModule, DeNovoModel):
             ids, precursor information, peptide sequences as well as peptide
             and amino acid-level confidence scores.
         """
+        precursor_charges = batch[1][:, 1].cpu().detach()
+        precursor_mzs = batch[1][:, 2].cpu().detach()
+        truths = batch[2].cpu().detach()
+        model_outputs = self.forward(batch[0], batch[1], as_tokens=True)
+
         predictions = []
-        for (
-            precursor_charge,
-            precursor_mz,
-            spectrum_i,
-            spectrum_preds,
-        ) in zip(
-            batch[1][:, 1].cpu().detach().numpy(),
-            batch[1][:, 2].cpu().detach().numpy(),
-            batch[2],
-            self.forward(batch[0], batch[1]),
+        for prec_charge, prec_mz, truth, model_output in zip(
+            precursor_charges,
+            precursor_mzs,
+            truths,
+            model_outputs,
         ):
-            for peptide_score, aa_scores, peptide in spectrum_preds:
+            # we loop over the predictions for each spectrum
+            for score, aa_scores, peptide, _ in model_output:
                 predictions.append(
-                    (
-                        spectrum_i,
-                        precursor_charge,
-                        precursor_mz,
-                        peptide,
-                        peptide_score,
-                        aa_scores,
-                    )
+                    {
+                        "truth": truth,
+                        "prec_charge": prec_charge.item(),
+                        "prec_mz": prec_mz.item(),
+                        "peptide_prediction": peptide,
+                        "score": score,
+                        "aa_scores": aa_scores,
+                    }
                 )
 
         return predictions

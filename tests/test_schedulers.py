@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import matplotlib.pyplot as plt
 import torch
 
@@ -32,6 +34,7 @@ def test_plot_cosine_warmup_scheduler():
     plt.title("Cosine Warmup Scheduler")
     plt.legend()
     plt.grid(True)
-
-    plt.savefig("./logs/test_logs/cosine_warmup_schedule.pdf")
+    out_path = Path("./logs/test_logs")
+    out_path.mkdir(parents=True, exist_ok=True)
+    plt.savefig(out_path / "cosine_warmup_schedule.pdf")
     plt.close()

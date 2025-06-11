@@ -1,10 +1,32 @@
-# Information from https://www.pnas.org/doi/10.1073/pnas.1705691114#st02
+compute:
+  submitit:
+    array_parallelism: 3
+    cpus_per_task: 10
+    mem_gb: 250
+    timeout_min: 11_520
+    partition: "p.hpcl91,p.hpcl94g"
+    job_name: "inference"
+    folder: "logs/inference/submitit"
+    gres: "gpu:h100:1"
 
 model:
-  reverse: false
+  checkpoint: /fs/pool/pool-mann-borgwardt/alphapeptseq/logs/n_peaks_exp/n_peaks_800/2025-05-25_16-36-29/checkpoints/last.ckpt
 
-species_data_root: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/ninespecies/ninespecies_filtered_metaptcm_massive_hdf
+# Max absolute difference allowed with respect to observed precursor m/z.
+# Predictions outside the tolerance range are assigned a negative peptide score.
+precursor_mass_tol: 50  # ppm
+# Isotopes to consider when comparing predicted and observed precursor m/z's.
+isotope_error_range: [0, 1]
+# The minimum length of predicted peptides.
+min_peptide_len: 6
 
+species_data_root: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/ninespecies/ninespecies_filtered_metaptcm_massive_hdf/
+
+results:
+  path: /fs/pool/pool-mann-borgwardt/alphapeptseq/inference/nine_species_filtered
+  filename: nine_sp_filtered_metaptcm_massive_hdf_results.csv
+
+# Information from https://www.pnas.org/doi/10.1073/pnas.1705691114#st02
 species:
   Mus_musculus:
     raw_files: 9

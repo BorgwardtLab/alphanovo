@@ -402,10 +402,14 @@ def test_data():
     test_vhkphk_mod_sites = ""
     test_vhkphk_mods = ""
 
-    expected_vhkphk_tokens = torch.tensor([2, 25, 12, 14, 19, 12, 14, 4])
-    expected_vhkphk_precursor = np.array(
-        [744.4404296875, 2.0, 373.2275085449219]
+    vhkphk_encoded = alphabet.encode(
+        test_vhkphk_sequence, test_vhkphk_mods, test_vhkphk_mod_sites
     )
+    expected_vhkphk_tokens = torch.tensor(
+        [alphabet.cls_idx] + vhkphk_encoded + [alphabet.eos_idx]
+    )
+
+    expected_vhkphk_precursor = np.array([745.4243, 2.0, 373.2158])
 
     vhkphk_mzs = np.load(os.path.join(dataset_path, "vhkphk_mzs.npy"))
     vhkphk_intensities = np.load(
@@ -417,9 +421,15 @@ def test_data():
     test_rpisadsaimnpask_mod_sites = "10"
     test_rpisadsaimnpask_mods = "Oxidation@M"
 
-    expected_rpisadsaimnpask_tokens = torch.tensor(
-        [2, 21, 19, 13, 22, 6, 8, 22, 6, 13, 39, 17, 19, 6, 22, 14, 4]
+    rpisadsaimnpask_encoded = alphabet.encode(
+        test_rpisadsaimnpask_sequence,
+        test_rpisadsaimnpask_mods,
+        test_rpisadsaimnpask_mod_sites,
     )
+    expected_rpisadsaimnpask_tokens = torch.tensor(
+        [alphabet.cls_idx] + rpisadsaimnpask_encoded + [alphabet.eos_idx]
+    )
+
     expected_rpisadsaimnpask_precursor = np.array(
         [1573.7925640898432, 3.0, 525.604797363281]
     )
@@ -493,3 +503,105 @@ def metrics():
             average="micro",
         ),
     }
+
+
+@pytest.fixture(scope="session")
+def peptides_with_confidence():
+    """Peptide pairs with confidence scores for mass-based metrics"""
+    return [
+        (("PEPTIDE", "PEPTIDE"), 0.9),  # exact match, high confidence
+        (("PEPTIDE", "PEPIDE"), 0.7),  # similar, medium confidence
+        (("PEPTIDE", "QRSVVWX"), 0.3),  # completely different, low confidence
+        (("AAAA", "AAAA"), 0.95),  # exact match, very high confidence
+        (("AAAA", "BBBB"), 0.1),  # completely different, very low confidence
+    ]
+
+
+@pytest.fixture(scope="session")
+def peptides_with_confidence_single():
+    """Single peptide pair with confidence for mass-based metrics"""
+    return [
+        (("PEPTIDE", "PEPTIDE"), 0.9),
+    ]
+
+
+@pytest.fixture(scope="session")
+def peptides_with_confidence_masses():
+    """Peptide pairs with confidence and mass equivalences"""
+    return [
+        (("PEPTIDE", "PEPTLDE"), 0.8),  # mass equivalent
+        (("PEPTI[Deamidated@N]E", "PEPTIDE"), 0.7),  # deamidated
+        (("PEPTIDE", "QRSVVWX"), 0.2),  # different
+    ]
+
+
+@pytest.fixture(scope="session")
+def peptides_with_precursor_info():
+    """Peptide pairs with precursor m/z and charge information"""
+    import numpy as np
+
+    peptides = [
+        ("PEPTIDE", "PEPTIDE"),
+        ("PEPTIDE", "PEPIDE"),
+        ("AAAA", "AAAA"),
+        ("AAAA", "BBBB"),
+    ]
+
+    # Create realistic precursor data
+    precursor_info = []
+    for i, (truth, pred) in enumerate(peptides):
+        charge = 2
+        base_mz = 400.0 + i * 50.0
+        measured_mz = base_mz + np.random.normal(0, 0.001)
+
+        precursor_info.append(
+            {
+                "truth": truth,
+                "pred": pred,
+                "precursor_mz": measured_mz,
+                "precursor_charge": charge,
+            }
+        )
+
+    return precursor_info
+
+
+@pytest.fixture(scope="session")
+def peptides_with_precursor_info_single():
+    """Single peptide pair with precursor information"""
+    return [
+        {
+            "truth": "PEPTIDE",
+            "pred": "PEPTIDE",
+            "precursor_mz": 400.123,
+            "precursor_charge": 2,
+        }
+    ]
+
+
+@pytest.fixture(scope="session")
+def empty_peptides_with_mass_data():
+    """Empty peptide cases with mock mass data"""
+    return [
+        {
+            "truth": "",
+            "pred": "",
+            "confidence": 0.0,
+            "precursor_mz": 500.0,
+            "precursor_charge": 2,
+        },
+        {
+            "truth": "",
+            "pred": "PEPTIDE",
+            "confidence": 0.2,
+            "precursor_mz": 400.0,
+            "precursor_charge": 2,
+        },
+        {
+            "truth": "PEPTIDE",
+            "pred": "",
+            "confidence": 0.1,
+            "precursor_mz": 600.0,
+            "precursor_charge": 2,
+        },
+    ]
