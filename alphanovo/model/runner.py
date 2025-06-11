@@ -24,29 +24,29 @@ from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
 from omegaconf import DictConfig
 
-from alphapeptseq.constants import (
+from alphanovo.constants import (
     MASS_EQUIVALENCES,
     SMILES_EQUIVALENCES,
     TOKENS,
 )
-from alphapeptseq.model.casanovo import Casanovo
-from alphapeptseq.model.datamodule import DeNovoDataModule
-from alphapeptseq.model.decoder import SpectrumDecoder
-from alphapeptseq.model.evaluate import (
+from alphanovo.model.casanovo import Casanovo
+from alphanovo.model.datamodule import DeNovoDataModule
+from alphanovo.model.decoder import SpectrumDecoder
+from alphanovo.model.evaluate import (
     get_batchable_metrics,
     get_unbatchable_metrics,
 )
-from alphapeptseq.tokenizers import (
+from alphanovo.tokenizers import (
     Alphabet,
 )
-from alphapeptseq.utils.callbacks import (
+from alphanovo.utils.callbacks import (
     LogDecodedPeptides,
     MemoryUsage,
     SetEpoch,
     SystemResourceLogger,
 )
-from alphapeptseq.utils.data import Results, flatten_lists
-from alphapeptseq.utils.progress import create_progress_bar
+from alphanovo.utils.data import Results, flatten_lists
+from alphanovo.utils.progress import create_progress_bar
 
 
 class ModelRunner:

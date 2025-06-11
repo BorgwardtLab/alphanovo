@@ -1,6 +1,6 @@
-"""Dataset validation script for AlphaPeptSeq.
+"""Dataset validation script for alphanovo.
 
-This script validates that a dataset can be properly loaded and processed through the AlphaPeptSeq pipeline.
+This script validates that a dataset can be properly loaded and processed through the alphanovo pipeline.
 It performs the following checks:
 1. Verifies the dataset path exists
 2. Attempts to load the dataset using SpectraDataset
@@ -11,7 +11,7 @@ Usage:
     typer scripts/preprocessing/validate_dataset.py run DATASET_PATH [OPTIONS]
 
 Example:
-    typer scripts/preprocessing/validate_dataset.py run /fs/pool/pool-mann-borgwardt/alphapeptseq/metaptcm/v0.7/training/ --num-workers 100 --min-sequence-coverage 0.8 --n-peaks 800 --pin-memory
+    typer scripts/preprocessing/validate_dataset.py run /fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/v0.7/training/ --num-workers 100 --min-sequence-coverage 0.8 --n-peaks 800 --pin-memory
 
 Get help:
     typer scripts/preprocessing/validate_dataset.py run --help
@@ -26,8 +26,8 @@ import typer
 from loguru import logger
 from tqdm import tqdm
 
-from alphapeptseq.dataset.collate import custom_collate
-from alphapeptseq.dataset.dataset import SpectraDataset
+from alphanovo.dataset.collate import custom_collate
+from alphanovo.dataset.dataset import SpectraDataset
 
 app = typer.Typer()
 

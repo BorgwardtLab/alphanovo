@@ -3,8 +3,8 @@ import functools
 import numpy as np
 import torch
 
-from alphapeptseq.dataset.collate import custom_collate
-from alphapeptseq.dataset.dataset import SpectraDataset, UniformSpectraDataset
+from alphanovo.dataset.collate import custom_collate
+from alphanovo.dataset.dataset import SpectraDataset, UniformSpectraDataset
 
 
 def _create_dataloader(dataset, batch_size=32, shuffle=True, alphabet=None):

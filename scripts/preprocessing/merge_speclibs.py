@@ -7,7 +7,7 @@ import typer
 import pandas as pd
 from loguru import logger
 
-from alphapeptseq.dataset.dataset import LibLoader
+from alphanovo.dataset.dataset import LibLoader
 
 
 app = typer.Typer(help="Merge multiple HDF spectral library files into a single HDF file.")

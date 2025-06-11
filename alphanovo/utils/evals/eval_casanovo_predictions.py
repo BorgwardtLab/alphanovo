@@ -11,7 +11,7 @@ from typing import Optional
 import pandas as pd
 from loguru import logger
 
-from alphapeptseq.utils.evals.external_model_helpers import (
+from alphanovo.utils.evals.external_model_helpers import (
     extract_aa_sequence_and_mod_details,
     process_prediction_folder,
 )
@@ -63,7 +63,7 @@ def main():
     parser.add_argument("pred_dir", help="Directory containing Casanovo mztab prediction files")
     parser.add_argument(
         "--mgf_dir",
-        default="/fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/ninespecies/ninespecies_mgf/",
+        default="/fs/pool/pool-mann-borgwardt/alphanovo/casanovo/ninespecies/ninespecies_mgf/",
         help="Directory containing ground truth MGF files",
     )
     parser.add_argument("--output", help="Output CSV file path", required=True)

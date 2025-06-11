@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "alphapeptseq"
-description = "AlphaPeptSeq: A deep learning model for de novo peptide sequencing"
+description = "alphapeptseq: A deep learning model for de novo peptide sequencing"
 dynamic = ["version"]
 dependencies = [
     "argparse",

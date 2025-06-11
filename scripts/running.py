@@ -7,7 +7,7 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
-from alphapeptseq.model.runner import ModelRunner
+from alphanovo.model.runner import ModelRunner
 
 
 @hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="config")
