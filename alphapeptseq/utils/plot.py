@@ -13,16 +13,12 @@ import matplotlib.font_manager as font_manager
 import matplotlib.pyplot as plt
 
 
-def setup_plotting_parameters(
-    resolution: int = 600, size: Tuple[float, float] = (7.8, 5.8)
-) -> None:
+def setup_plotting_parameters(resolution: int = 600, size: Tuple[float, float] = (7.8, 5.8)) -> None:
     """Setup plotting parameters."""
     plt.rcParams["figure.figsize"] = size
     plt.rcParams["savefig.dpi"] = resolution
     mpl.rcParams["font.family"] = "serif"
-    _ = font_manager.FontProperties(
-        fname=mpl.get_data_path() + "/fonts/ttf/cmr10.ttf"
-    )
+    _ = font_manager.FontProperties(fname=mpl.get_data_path() + "/fonts/ttf/cmr10.ttf")
     mpl.rcParams["font.serif"] = ["Palatino"]
     mpl.rcParams["mathtext.fontset"] = "cm"
     mpl.rcParams["axes.unicode_minus"] = False

@@ -48,25 +48,15 @@ class BatchConverter:
         mod_sites = batch["mod_sites"]
 
         batch_size = len(sequences)
-        seq_encoded_list = [
-            self.alphabet.encode(seq, mod, pos)
-            for seq, mod, pos in zip(sequences, mods, mod_sites)
-        ]
+        seq_encoded_list = [self.alphabet.encode(seq, mod, pos) for seq, mod, pos in zip(sequences, mods, mod_sites)]
 
-        seq_encoded_list = [
-            [self.alphabet.cls_idx] + seq + [self.alphabet.eos_idx]
-            for seq in seq_encoded_list
-        ]
+        seq_encoded_list = [[self.alphabet.cls_idx] + seq + [self.alphabet.eos_idx] for seq in seq_encoded_list]
 
         if self.truncation_seq_length:
-            seq_encoded_list = [
-                seq[: self.truncation_seq_length] for seq in seq_encoded_list
-            ]
+            seq_encoded_list = [seq[: self.truncation_seq_length] for seq in seq_encoded_list]
 
         max_len = max(len(seq) for seq in seq_encoded_list)
-        tokens = torch.full(
-            (batch_size, max_len), self.alphabet.padding_idx, dtype=torch.long
-        )
+        tokens = torch.full((batch_size, max_len), self.alphabet.padding_idx, dtype=torch.long)
 
         for i, seq in enumerate(seq_encoded_list):
             tokens[i, : len(seq)] = torch.tensor(seq, dtype=torch.long)

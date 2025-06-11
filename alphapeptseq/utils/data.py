@@ -164,13 +164,9 @@ def distribute_function(
 
     with tqdm_joblib(tqdm(desc=description, total=total)):
         if use_enumerate:
-            Xt = Parallel(n_jobs=n_jobs, prefer="threads")(
-                delayed(func)(idx, x, **kwargs) for idx, x in enumerate(X)
-            )
+            Xt = Parallel(n_jobs=n_jobs, prefer="threads")(delayed(func)(idx, x, **kwargs) for idx, x in enumerate(X))
         else:
-            Xt = Parallel(n_jobs=n_jobs, prefer="threads")(
-                delayed(func)(x, **kwargs) for x in X
-            )
+            Xt = Parallel(n_jobs=n_jobs, prefer="threads")(delayed(func)(x, **kwargs) for x in X)
     return Xt
 
 
@@ -196,9 +192,7 @@ class Results:
                     flat_metrics[f"{metric_name}_{k}"] = v
             else:
                 flat_metrics[metric_name] = value
-        return pd.DataFrame.from_dict(
-            flat_metrics, orient="index", columns=["value"]
-        )
+        return pd.DataFrame.from_dict(flat_metrics, orient="index", columns=["value"])
 
     def save(self, path: Path) -> None:
         path.mkdir(parents=True, exist_ok=True)
@@ -207,9 +201,7 @@ class Results:
         else:
             raise ValueError("The provided path is a file. Expected a directory.")
         self.metrics.to_csv(path / filename)
-        self.predictions.to_csv(
-            path / f"{self.name}_{self.timestamp}_predictions.csv"
-        )
+        self.predictions.to_csv(path / f"{self.name}_{self.timestamp}_predictions.csv")
 
     def log_results(self) -> None:
         logger.info(f"Results for {self.name}:")

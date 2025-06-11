@@ -34,23 +34,13 @@ app = typer.Typer()
 
 @app.command()
 def main(
-    dataset_path: str = typer.Argument(
-        ..., help="Path to the dataset to validate"
-    ),
-    min_sequence_coverage: float = typer.Option(
-        0.0, help="Minimum sequence coverage to filter by"
-    ),
+    dataset_path: str = typer.Argument(..., help="Path to the dataset to validate"),
+    min_sequence_coverage: float = typer.Option(0.0, help="Minimum sequence coverage to filter by"),
     n_peaks: int = typer.Option(150, help="Number of peaks to use"),
     batch_size: int = typer.Option(2048, help="Batch size for validation"),
-    num_workers: int = typer.Option(
-        18, help="Number of workers for data loading"
-    ),
-    max_batches: Optional[int] = typer.Option(
-        None, help="Maximum number of batches to process (None for all)"
-    ),
-    pin_memory: bool = typer.Option(
-        True, help="Use pin memory for data loading"
-    ),
+    num_workers: int = typer.Option(18, help="Number of workers for data loading"),
+    max_batches: Optional[int] = typer.Option(None, help="Maximum number of batches to process (None for all)"),
+    pin_memory: bool = typer.Option(True, help="Use pin memory for data loading"),
 ):
     """Validate that a dataset can be loaded and processed correctly.
 
@@ -115,9 +105,7 @@ def main(
             total_samples += batch_size
             batch_count += 1
 
-        logger.success(
-            f"Dataset validation complete! Processed {total_samples} samples in {batch_count} batches"
-        )
+        logger.success(f"Dataset validation complete! Processed {total_samples} samples in {batch_count} batches")
 
     except Exception as e:
         logger.error(f"Error validating dataset: {str(e)}")

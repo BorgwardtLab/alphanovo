@@ -30,28 +30,18 @@ class DeNovoModel:
             raise ValueError("Predictions or truth is None")
 
         if peptides_pred.numel() == 0 or peptide_truth.numel() == 0:
-            raise ValueError(
-                "Skipping metrics calculation: predictions or truth is empty"
-            )
+            raise ValueError("Skipping metrics calculation: predictions or truth is empty")
             return
 
-        if (peptides_pred == self.alphabet.padding_idx).all() or (
-            peptide_truth == self.alphabet.padding_idx
-        ).all():
-            raise ValueError(
-                "Skipping metrics calculation: predictions or truth contains only padding tokens"
-            )
+        if (peptides_pred == self.alphabet.padding_idx).all() or (peptide_truth == self.alphabet.padding_idx).all():
+            raise ValueError("Skipping metrics calculation: predictions or truth contains only padding tokens")
             return
 
         peptide_truth_list = [seq for seq in peptide_truth]
 
-        peptide_truth = pad_sequence(
-            peptide_truth_list, batch_first=True, padding_value=self.padding_idx
-        )
+        peptide_truth = pad_sequence(peptide_truth_list, batch_first=True, padding_value=self.padding_idx)
 
-        peptides_pred = pad_sequence(
-            peptides_pred, batch_first=True, padding_value=self.padding_idx
-        )
+        peptides_pred = pad_sequence(peptides_pred, batch_first=True, padding_value=self.padding_idx)
 
         max_len = max(peptide_truth.shape[1], peptides_pred.shape[1])
         if peptide_truth.shape[1] < max_len:
@@ -77,11 +67,7 @@ class DeNovoModel:
                 conf.cpu() if metric.conf_required else None,
             )
             value = metric.compute()
-            if (
-                isinstance(value, float)
-                or isinstance(value, torch.Tensor)
-                and value.numel() == 1
-            ):
+            if isinstance(value, float) or isinstance(value, torch.Tensor) and value.numel() == 1:
                 self.log(
                     name,
                     value,
@@ -99,18 +85,12 @@ class DeNovoModel:
                     prog_bar=prog_bar,
                 )
             else:
-                raise ValueError(
-                    f"Unknown metric value type: {type(value)} for metric {name}"
-                )
+                raise ValueError(f"Unknown metric value type: {type(value)} for metric {name}")
 
     def _post_process_predictions(self, batch, outputs, spectra_embeds_mask):
         spectra, precursors, peptides = batch
-        tokens = outputs.logits[:, spectra_embeds_mask.shape[1] :, :].argmax(
-            dim=-1
-        )
+        tokens = outputs.logits[:, spectra_embeds_mask.shape[1] :, :].argmax(dim=-1)
         # Create logits and set all spectral logits to -100
-        logits = torch.full_like(
-            outputs.logits[:, spectra_embeds_mask.shape[1] :, :], -100
-        )
+        logits = torch.full_like(outputs.logits[:, spectra_embeds_mask.shape[1] :, :], -100)
         logits = outputs.logits[:, spectra_embeds_mask.shape[1] :, :]
         return tokens, peptides, logits

@@ -26,9 +26,7 @@ def test_plot_cosine_warmup_scheduler():
 
     plt.figure(figsize=(10, 6))
     plt.plot(lrs, label="Learning Rate")
-    plt.axvline(
-        x=warmup_iters, color="r", linestyle="--", label="End of Warmup"
-    )
+    plt.axvline(x=warmup_iters, color="r", linestyle="--", label="End of Warmup")
     plt.xlabel("Iteration")
     plt.ylabel("Learning Rate")
     plt.title("Cosine Warmup Scheduler")

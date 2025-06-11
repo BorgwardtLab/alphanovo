@@ -49,9 +49,7 @@ def encode_peptides(alphabet: Alphabet, peptides: list[str]) -> torch.Tensor:
 
     padded_sequences = []
     for tokens in encoded:
-        padded = tokens + [alphabet.tok_to_idx["<pad>"]] * (
-            max_len - len(tokens)
-        )
+        padded = tokens + [alphabet.tok_to_idx["<pad>"]] * (max_len - len(tokens))
         padded_sequences.append(padded)
 
     final_sequences = []
@@ -59,11 +57,7 @@ def encode_peptides(alphabet: Alphabet, peptides: list[str]) -> torch.Tensor:
         seq_with_cls = [alphabet.cls_idx] + seq
 
         pad_start = next(
-            (
-                i
-                for i, x in enumerate(seq_with_cls)
-                if x == alphabet.padding_idx
-            ),
+            (i for i, x in enumerate(seq_with_cls) if x == alphabet.padding_idx),
             len(seq_with_cls),
         )
         seq_with_cls.insert(pad_start, alphabet.eos_idx)
@@ -452,9 +446,7 @@ def test_metric_reset(request, metric_class):
     """Test that metrics give different results for different peptide sets."""
     # Get two different sets of peptide pairs
     truth1, pred1, _ = prepare_peptides("exact_match_peptides", request)
-    truth2, pred2, _ = prepare_peptides(
-        "completely_different_peptides", request
-    )
+    truth2, pred2, _ = prepare_peptides("completely_different_peptides", request)
 
     # Create metric instance with appropriate parameters
     if issubclass(metric_class, AbstractPeptideMetric):
@@ -541,15 +533,9 @@ def prepare_mass_peptides(data_fixture, request):
             pred = encode_peptides(alphabet, pred_peptides)
             truth, pred = pad_sequences(truth, pred)
 
-            confidences = torch.tensor(
-                [item.get("confidence", 0.5) for item in data]
-            )
-            precursor_mzs = torch.tensor(
-                [item["precursor_mz"] for item in data]
-            )
-            precursor_charges = torch.tensor(
-                [item["precursor_charge"] for item in data]
-            )
+            confidences = torch.tensor([item.get("confidence", 0.5) for item in data])
+            precursor_mzs = torch.tensor([item["precursor_mz"] for item in data])
+            precursor_charges = torch.tensor([item["precursor_charge"] for item in data])
 
             return (
                 truth,
@@ -609,9 +595,7 @@ def compute_mass_metrics(
 )
 def test_mass_er(request, data_fixture, expected_range):
     """Test MassER metric (amino acid error rate)"""
-    truth, pred, confidences, _, _, data = prepare_mass_peptides(
-        data_fixture, request
-    )
+    truth, pred, confidences, _, _, data = prepare_mass_peptides(data_fixture, request)
 
     er_score = compute_mass_metrics(truth, pred, MassER)
 
@@ -623,8 +607,8 @@ def test_mass_er(request, data_fixture, expected_range):
 
 def test_mass_er_empty_sequences(request):
     """Test MassER with empty sequences"""
-    truth, pred, confidences, precursor_mzs, precursor_charges, data = (
-        prepare_mass_peptides("empty_peptides_with_mass_data", request)
+    truth, pred, confidences, precursor_mzs, precursor_charges, data = prepare_mass_peptides(
+        "empty_peptides_with_mass_data", request
     )
 
     # MassER should handle empty sequences gracefully
@@ -637,12 +621,8 @@ def test_mass_er_empty_sequences(request):
 
 def test_mass_er_reset(request):
     """Test that MassER metric resets properly"""
-    truth1, pred1, _, _, _, _ = prepare_mass_peptides(
-        "peptides_with_confidence_single", request
-    )
-    truth2, pred2, _, _, _, _ = prepare_mass_peptides(
-        "peptides_with_confidence", request
-    )
+    truth1, pred1, _, _, _, _ = prepare_mass_peptides("peptides_with_confidence_single", request)
+    truth2, pred2, _, _, _, _ = prepare_mass_peptides("peptides_with_confidence", request)
 
     metric = MassER(alphabet=alphabet)
 
@@ -661,26 +641,18 @@ def test_mass_er_reset(request):
     result3 = metric.compute()
 
     assert result1 == result3  # Should be reproducible
-    logger.info(
-        f"Reset test - Result 1: {result1}, Result 2: {result2}, Result 3: {result3}"
-    )
+    logger.info(f"Reset test - Result 1: {result1}, Result 2: {result2}, Result 3: {result3}")
 
 
-@pytest.mark.skipif(
-    True, reason="Need sufficient data points for AUC calculation"
-)
+@pytest.mark.skipif(True, reason="Need sufficient data points for AUC calculation")
 class TestMassAUC:
     """Tests for MassAUC metric (area under precision-recall curve)"""
 
     def test_mass_auc(self, request):
-        truth, pred, confidences, _, _, data = prepare_mass_peptides(
-            "peptides_with_confidence", request
-        )
+        truth, pred, confidences, _, _, data = prepare_mass_peptides("peptides_with_confidence", request)
 
         try:
-            auc_score = compute_mass_metrics(
-                truth, pred, MassAUC, confidences=confidences
-            )
+            auc_score = compute_mass_metrics(truth, pred, MassAUC, confidences=confidences)
             logger.info(f"Data: {data}")
             logger.info(f"AUC score: {auc_score}")
 
@@ -688,9 +660,7 @@ class TestMassAUC:
             assert 0.0 <= auc_score <= 1.0
         except AssertionError as e:
             # Expected for small datasets
-            logger.info(
-                f"AUC calculation failed as expected for small dataset: {e}"
-            )
+            logger.info(f"AUC calculation failed as expected for small dataset: {e}")
             pytest.skip("Insufficient data points for AUC calculation")
 
 
@@ -706,9 +676,7 @@ class TestMassPrecisionRecall:
         ],
     )
     def test_mass_precision_recall(self, request, data_fixture, threshold):
-        truth, pred, confidences, _, _, data = prepare_mass_peptides(
-            data_fixture, request
-        )
+        truth, pred, confidences, _, _, data = prepare_mass_peptides(data_fixture, request)
 
         result = compute_mass_metrics(
             truth,
@@ -733,21 +701,15 @@ class TestMassPrecisionRecall:
             assert 0.0 <= value <= 1.0, f"{key} value {value} not in [0,1]"
 
 
-@pytest.mark.skipif(
-    True, reason="Need sufficient data points for FDR calculation"
-)
+@pytest.mark.skipif(True, reason="Need sufficient data points for FDR calculation")
 class TestMassRecallAtFDR:
     """Tests for MassRecallAtFDR metric"""
 
     def test_mass_recall_at_fdr(self, request):
-        truth, pred, confidences, _, _, data = prepare_mass_peptides(
-            "peptides_with_confidence", request
-        )
+        truth, pred, confidences, _, _, data = prepare_mass_peptides("peptides_with_confidence", request)
 
         try:
-            result = compute_mass_metrics(
-                truth, pred, MassRecallAtFDR, confidences=confidences, fdr=0.05
-            )
+            result = compute_mass_metrics(truth, pred, MassRecallAtFDR, confidences=confidences, fdr=0.05)
 
             logger.info(f"Data: {data}")
             logger.info(f"Recall at FDR result: {result}")
@@ -761,9 +723,7 @@ class TestMassRecallAtFDR:
             assert 0.0 <= result["recall"] <= 1.0
 
         except Exception as e:
-            logger.info(
-                f"FDR calculation failed as expected for small dataset: {e}"
-            )
+            logger.info(f"FDR calculation failed as expected for small dataset: {e}")
             pytest.skip("Insufficient data points for FDR calculation")
 
 
@@ -778,9 +738,7 @@ class TestMassMatchesPrecursor:
         ],
     )
     def test_mass_matches_precursor(self, request, data_fixture):
-        truth, pred, _, precursor_mzs, precursor_charges, data = (
-            prepare_mass_peptides(data_fixture, request)
-        )
+        truth, pred, _, precursor_mzs, precursor_charges, data = prepare_mass_peptides(data_fixture, request)
 
         result = compute_mass_metrics(
             truth,
@@ -813,8 +771,8 @@ class TestMassMatchesPrecursor:
 
     def test_mass_matches_precursor_empty(self, request):
         """Test MassMatchesPrecursor with empty sequences"""
-        truth, pred, _, precursor_mzs, precursor_charges, data = (
-            prepare_mass_peptides("empty_peptides_with_mass_data", request)
+        truth, pred, _, precursor_mzs, precursor_charges, data = prepare_mass_peptides(
+            "empty_peptides_with_mass_data", request
         )
 
         result = compute_mass_metrics(
@@ -858,12 +816,8 @@ class TestMassMetricsReset:
             fixture2 = "peptides_with_confidence"
 
         # Get two different datasets
-        truth1, pred1, conf1, mz1, charge1, _ = prepare_mass_peptides(
-            fixture1, request
-        )
-        truth2, pred2, conf2, mz2, charge2, _ = prepare_mass_peptides(
-            fixture2, request
-        )
+        truth1, pred1, conf1, mz1, charge1, _ = prepare_mass_peptides(fixture1, request)
+        truth2, pred2, conf2, mz2, charge2, _ = prepare_mass_peptides(fixture2, request)
 
         # Create metric instance
         metric = metric_class(alphabet=alphabet)
@@ -871,35 +825,23 @@ class TestMassMetricsReset:
         # Check if metric is batchable and handle accordingly
         if not metric.is_batchable:
             # For non-batchable metrics, call compute directly
-            result1 = metric.compute(
-                truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1
-            )
-            result2 = metric.compute(
-                truth2, pred2, prec_mz=mz2, prec_charge=charge2, conf=conf2
-            )
-            result3 = metric.compute(
-                truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1
-            )
+            result1 = metric.compute(truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1)
+            result2 = metric.compute(truth2, pred2, prec_mz=mz2, prec_charge=charge2, conf=conf2)
+            result3 = metric.compute(truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1)
         else:
             # For batchable metrics, use update/compute pattern
             # First computation
-            metric.update(
-                truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1
-            )
+            metric.update(truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1)
             result1 = metric.compute()
 
             # Reset and second computation
             metric.reset()
-            metric.update(
-                truth2, pred2, prec_mz=mz2, prec_charge=charge2, conf=conf2
-            )
+            metric.update(truth2, pred2, prec_mz=mz2, prec_charge=charge2, conf=conf2)
             result2 = metric.compute()
 
             # Reset and repeat first computation
             metric.reset()
-            metric.update(
-                truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1
-            )
+            metric.update(truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1)
             result3 = metric.compute()
 
         logger.info(f"Metric class: {metric_class.__name__}")
@@ -963,9 +905,7 @@ def test_mass_precision_recall_equivalence():
 
     # Compute results
     # MassPrecisionRecall uses compute() directly with all data
-    unbatched_result = unbatched_precision_recall.compute(
-        truth, pred, conf=conf
-    )
+    unbatched_result = unbatched_precision_recall.compute(truth, pred, conf=conf)
 
     # MassPrecisionRecallBatched uses update() then compute() pattern
     batched_precision_recall.update(truth, pred, conf=conf)
@@ -979,22 +919,14 @@ def test_mass_precision_recall_equivalence():
             rtol=1e-5,
         ), f"Results differ for {key}: {unbatched_result[key]} vs {batched_result[key]}"
 
-    logger.info(
-        "MassPrecisionRecall and MassPrecisionRecallBatched results match"
-    )
+    logger.info("MassPrecisionRecall and MassPrecisionRecallBatched results match")
 
     # Test with threshold
     threshold = 0.5
-    unbatched_precision_recall = MassPrecisionRecall(
-        alphabet=alphabet, threshold=threshold
-    )
-    batched_precision_recall = MassPrecisionRecallBatched(
-        alphabet=alphabet, threshold=threshold
-    )
+    unbatched_precision_recall = MassPrecisionRecall(alphabet=alphabet, threshold=threshold)
+    batched_precision_recall = MassPrecisionRecallBatched(alphabet=alphabet, threshold=threshold)
 
-    unbatched_result = unbatched_precision_recall.compute(
-        truth, pred, conf=conf
-    )
+    unbatched_result = unbatched_precision_recall.compute(truth, pred, conf=conf)
 
     # Reset the batched metric and update with new threshold
     batched_precision_recall.reset()
@@ -1006,12 +938,6 @@ def test_mass_precision_recall_equivalence():
             torch.tensor(unbatched_result[key]),
             torch.tensor(batched_result[key]),
             rtol=1e-5,
-        ), (
-            f"Results differ for {key} with threshold: "
-            f"{unbatched_result[key]} vs {batched_result[key]}"
-        )
+        ), f"Results differ for {key} with threshold: " f"{unbatched_result[key]} vs {batched_result[key]}"
 
-    logger.info(
-        "MassPrecisionRecall and MassPrecisionRecallBatched "
-        "results match with threshold"
-    )
+    logger.info("MassPrecisionRecall and MassPrecisionRecallBatched " "results match with threshold")

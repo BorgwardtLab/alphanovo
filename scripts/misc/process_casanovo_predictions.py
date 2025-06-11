@@ -68,14 +68,10 @@ def process_sequences(
 
     for seq in sequences:
         try:
-            aa_sequence, mods, mod_sites, _ = (
-                ModificationParser.parse_modifications(seq)
-            )
+            aa_sequence, mods, mod_sites, _ = ModificationParser.parse_modifications(seq)
             processed_sequences.append(aa_sequence)
             processed_mods.append(";".join(mods) if mods else "")
-            processed_mod_sites.append(
-                ";".join(map(str, mod_sites)) if mod_sites else ""
-            )
+            processed_mod_sites.append(";".join(map(str, mod_sites)) if mod_sites else "")
         except ValueError as e:
             logger.error(f"Error processing sequence {seq}: {e}")
             continue
@@ -83,9 +79,7 @@ def process_sequences(
     return processed_sequences, processed_mods, processed_mod_sites
 
 
-def tokenize_sequences(
-    sequences: list[str], mods: list[str], mod_sites: list[str]
-) -> torch.Tensor:
+def tokenize_sequences(sequences: list[str], mods: list[str], mod_sites: list[str]) -> torch.Tensor:
     """Tokenize processed sequences.
 
     Parameters
@@ -111,9 +105,7 @@ def tokenize_sequences(
     return tokenized
 
 
-def calculate_metrics(
-    preds: torch.Tensor, targets: torch.Tensor, alphabet: Alphabet
-):
+def calculate_metrics(preds: torch.Tensor, targets: torch.Tensor, alphabet: Alphabet):
     """Calculate various peptide and amino acid level metrics.
 
     Parameters
@@ -135,9 +127,7 @@ def calculate_metrics(
     for _metric_name, metric in metrics_dict.items():
         metric.update(preds, targets)
 
-    results = {
-        name: metric.compute().item() for name, metric in metrics_dict.items()
-    }
+    results = {name: metric.compute().item() for name, metric in metrics_dict.items()}
 
     return results
 
@@ -170,20 +160,12 @@ def process_file_pair(mztab_path: str, mgf_path: str):
 
     df = pd.read_csv(mztab_path, sep="\t", skiprows=psh_line)
     mztab_raw_sequences = df["sequence"].tolist()
-    mztab_sequences, mztab_mods, mztab_mod_sites = process_sequences(
-        mztab_raw_sequences
-    )
+    mztab_sequences, mztab_mods, mztab_mod_sites = process_sequences(mztab_raw_sequences)
     mgf_raw_sequences = extract_sequences(mgf_path)
-    mgf_sequences, mgf_mods, mgf_mod_sites = process_sequences(
-        mgf_raw_sequences
-    )
+    mgf_sequences, mgf_mods, mgf_mod_sites = process_sequences(mgf_raw_sequences)
     try:
-        mztab_tokenized = tokenize_sequences(
-            mztab_sequences, mztab_mods, mztab_mod_sites
-        )
-        mgf_tokenized = tokenize_sequences(
-            mgf_sequences, mgf_mods, mgf_mod_sites
-        )
+        mztab_tokenized = tokenize_sequences(mztab_sequences, mztab_mods, mztab_mod_sites)
+        mgf_tokenized = tokenize_sequences(mgf_sequences, mgf_mods, mgf_mod_sites)
 
         alphabet = Alphabet(TOKENS)
         metrics = calculate_metrics(mztab_tokenized, mgf_tokenized, alphabet)
@@ -232,9 +214,7 @@ def process_prediction_folder(pred_dir, mgf_dir, output_csv):
         mgf_path = os.path.join(mgf_dir, f"{species_name}.mgf")
 
         if not os.path.exists(mgf_path):
-            logger.warning(
-                f"Warning: Corresponding MGF file not found for {species_name}"
-            )
+            logger.warning(f"Warning: Corresponding MGF file not found for {species_name}")
             continue
 
         logger.info(f"Processing {species_name}...")
@@ -257,12 +237,8 @@ def process_prediction_folder(pred_dir, mgf_dir, output_csv):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(
-        description="Process prediction files and create metrics CSV"
-    )
-    parser.add_argument(
-        "pred_dir", help="Directory containing prediction mztab files"
-    )
+    parser = argparse.ArgumentParser(description="Process prediction files and create metrics CSV")
+    parser.add_argument("pred_dir", help="Directory containing prediction mztab files")
     parser.add_argument(
         "--mgf_dir",
         default="/fs/home/lebedev/alphapeptseq/filtered_mgfs/mgf_files",

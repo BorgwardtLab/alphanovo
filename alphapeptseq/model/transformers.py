@@ -123,9 +123,7 @@ class SpectrumEncoder(torch.nn.Module):
         """
         zeros = ~spectra.sum(dim=2).bool()
         mask = [
-            torch.zeros(
-                (spectra.shape[0], 1), dtype=torch.bool, device=zeros.device
-            ),
+            torch.zeros((spectra.shape[0], 1), dtype=torch.bool, device=zeros.device),
             zeros,
         ]
         mask = torch.cat(mask, dim=1)
@@ -188,9 +186,7 @@ class PeptideDecoder(nn.Module):
         super().__init__()
         self.alphabet = alphabet
         self.reverse = reverse
-        self.batch_converter = BatchConverter(
-            self.alphabet, truncation_seq_length=100
-        )
+        self.batch_converter = BatchConverter(self.alphabet, truncation_seq_length=100)
 
         if pos_encoder:
             self.pos_encoder = PositionalEncoder(dim_model)
@@ -263,9 +259,7 @@ class PeptideDecoder(nn.Module):
         # Prepare mass and charge
         masses = self.mass_encoder(precursors[:, None, 0])
         charges = self.charge_encoder(precursors[:, 1].int() - 1)
-        precursors = (
-            masses + charges[:, None, :]
-        )  # Shape (batch_size, 1, dim_model)
+        precursors = masses + charges[:, None, :]  # Shape (batch_size, 1, dim_model)
 
         # Feed through model:
         if sequences is None:

@@ -65,7 +65,6 @@ def filter_and_preprocess_spectral_library(
         )
         processed_lib._fragment_df = fragment_dfs[0]
 
-
     if processed_lib.precursor_df.empty:
         logging.info("No spectra to process.")
         return processed_lib
@@ -95,10 +94,10 @@ def filter_and_preprocess_spectral_library(
                     intensities,
                     precursor_mz,
                     precursor_charge,
-                    n_peaks=2000, # Placeholder - adjust if peak limiting is desired here
+                    n_peaks=2000,  # Placeholder - adjust if peak limiting is desired here
                 )
                 if len(proc_mzs) == 0:
-                     raise ValueError("Preprocessing resulted in zero peaks.")
+                    raise ValueError("Preprocessing resulted in zero peaks.")
                 preprocessed_mzs_list.append(proc_mzs)
                 preprocessed_intensities_list.append(proc_intensities)
                 success_mask.append(True)
@@ -137,24 +136,20 @@ def filter_and_preprocess_spectral_library(
             successful_intensities = [i for i, s in zip(preprocessed_intensities_list, success_mask) if s]
 
             if not successful_mzs:
-                 logging.warning("No successful spectra to build fragment df for 'replace' mode.")
-                 processed_lib.precursor_df = processed_lib.precursor_df.iloc[0:0]
-                 processed_lib._fragment_df = pd.DataFrame({'mz': [], 'intensity': []})
-                 return processed_lib
-
+                logging.warning("No successful spectra to build fragment df for 'replace' mode.")
+                processed_lib.precursor_df = processed_lib.precursor_df.iloc[0:0]
+                processed_lib._fragment_df = pd.DataFrame({"mz": [], "intensity": []})
+                return processed_lib
 
             new_frag_mz = np.concatenate(successful_mzs)
             new_frag_intensity = np.concatenate(successful_intensities)
-            processed_lib._fragment_df = pd.DataFrame({
-                'mz': new_frag_mz,
-                'intensity': new_frag_intensity
-            })
+            processed_lib._fragment_df = pd.DataFrame({"mz": new_frag_mz, "intensity": new_frag_intensity})
 
             lengths = [len(mzs) for mzs in successful_mzs]
             indices = np.cumsum([0] + lengths)
             processed_lib.precursor_df = processed_lib.precursor_df.reset_index(drop=True)
-            processed_lib.precursor_df['flat_frag_start_idx'] = indices[:-1]
-            processed_lib.precursor_df['flat_frag_stop_idx'] = indices[1:]
+            processed_lib.precursor_df["flat_frag_start_idx"] = indices[:-1]
+            processed_lib.precursor_df["flat_frag_stop_idx"] = indices[1:]
 
     else:
         raise ValueError(f"Unknown preprocessing_mode: {preprocessing_mode}")

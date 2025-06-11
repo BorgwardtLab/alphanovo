@@ -62,20 +62,14 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
             self.peak_encoder = PeakEncoder(
                 dim_model=model_size_params["hidden_size"],
                 dim_intensity=dim_intensity,
-                learned_intensity_encoding=model_params[
-                    "learned_intensity_encoding"
-                ],
+                learned_intensity_encoding=model_params["learned_intensity_encoding"],
             )
         else:
-            self.peak_encoder = torch.nn.Linear(
-                2, model_size_params["hidden_size"]
-            )
+            self.peak_encoder = torch.nn.Linear(2, model_size_params["hidden_size"])
         self.mass_encoder = FloatEncoder(
             dim_model=model_size_params["hidden_size"],
         )
-        self.charge_encoder = torch.nn.Embedding(
-            max_charge, model_size_params["hidden_size"]
-        )
+        self.charge_encoder = torch.nn.Embedding(max_charge, model_size_params["hidden_size"])
 
         ### Model init
         vocab_params = {
@@ -111,22 +105,16 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
                     **kwargs,
                 ),
             )
-        self.peptide_encoder = torch.nn.Embedding(
-            self.alphabet.vocab_size, model_size_params["hidden_size"]
-        )
+        self.peptide_encoder = torch.nn.Embedding(self.alphabet.vocab_size, model_size_params["hidden_size"])
         self.full_validation_inference = full_validation_inference
         self.val_metrics = get_batchable_metrics("val", self.alphabet)
         self.test_metrics = get_batchable_metrics("test", self.alphabet)
 
-    def embed_spectra(
-        self, spectra: torch.Tensor, precursors: torch.Tensor
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+    def embed_spectra(self, spectra: torch.Tensor, precursors: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         # Should we add this information to the decoded sequence?
         zeros = ~spectra.sum(dim=2).bool()
         spectra_embeds_mask = [
-            torch.zeros(
-                (spectra.shape[0], 1), dtype=torch.bool, device=zeros.device
-            ),
+            torch.zeros((spectra.shape[0], 1), dtype=torch.bool, device=zeros.device),
             zeros,
         ]
         spectra_embeds_mask = (~torch.cat(spectra_embeds_mask, dim=1)).int()
@@ -149,9 +137,7 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
     ) -> List[List[Tuple[float, np.ndarray, str]]]:
         spectra, precursors, peptides = batch
 
-        spectra_embeds, spectra_embeds_mask = self.embed_spectra(
-            spectra, precursors
-        )
+        spectra_embeds, spectra_embeds_mask = self.embed_spectra(spectra, precursors)
         peptides_embeds = self.peptide_encoder(peptides)
         peptides_mask = (peptides != self.padding_idx).int()
 
@@ -176,9 +162,7 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
         if compute_loss:
             labels = torch.cat(
                 [
-                    torch.full(
-                        spectra_embeds.shape[:2], -100, device=self.device
-                    ),
+                    torch.full(spectra_embeds.shape[:2], -100, device=self.device),
                     torch.where(peptides == self.padding_idx, -100, peptides),
                 ],
                 dim=1,
@@ -216,13 +200,9 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
         return outputs.loss
 
     @torch.inference_mode
-    def validation_step(
-        self, batch: Tuple[torch.Tensor, torch.Tensor, List[str]], *args
-    ) -> torch.Tensor:
+    def validation_step(self, batch: Tuple[torch.Tensor, torch.Tensor, List[str]], *args) -> torch.Tensor:
         outputs, spectra_embeds_mask = self(batch, compute_loss=True)
-        pred, truth, logits = self._post_process_predictions(
-            batch, outputs, spectra_embeds_mask
-        )
+        pred, truth, logits = self._post_process_predictions(batch, outputs, spectra_embeds_mask)
         self.log(
             "valid_loss",
             outputs.loss.detach(),
@@ -234,13 +214,9 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
         self._log_metrics(self.val_metrics, pred, truth)
         return {"loss": outputs.loss, "pred": pred}
 
-    def test_step(
-        self, batch: Tuple[torch.Tensor, torch.Tensor, torch.Tensor], *args
-    ) -> torch.Tensor:
+    def test_step(self, batch: Tuple[torch.Tensor, torch.Tensor, torch.Tensor], *args) -> torch.Tensor:
         outputs, spectra_embeds_mask = self(batch, compute_loss=True)
-        pred, truth, logits = self._post_process_predictions(
-            batch, outputs, spectra_embeds_mask
-        )
+        pred, truth, logits = self._post_process_predictions(batch, outputs, spectra_embeds_mask)
         truth = torch.where(
             truth == self.alphabet.padding_idx,
             -100,

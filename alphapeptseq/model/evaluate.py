@@ -26,9 +26,7 @@ from alphapeptseq.utils.metrics import (
 )
 
 
-def get_batchable_metrics(
-    prefix: str, alphabet: Alphabet, max_len: int = 100
-) -> Dict[str, torchmetrics.Metric]:
+def get_batchable_metrics(prefix: str, alphabet: Alphabet, max_len: int = 100) -> Dict[str, torchmetrics.Metric]:
     """Get a dictionary of metrics for evaluating peptide sequence predictions.
 
     Parameters
@@ -78,18 +76,12 @@ def get_batchable_metrics(
         f"{prefix}/jaccard": PeptideJaccard(alphabet=alphabet),
         f"{prefix}/jaccardcount": PeptideJaccardCount(alphabet=alphabet),
         f"{prefix}/mass_er": MassER(alphabet=alphabet, max_len=max_len),
-        f"{prefix}/mass_matches_precursor": MassMatchesPrecursor(
-            alphabet=alphabet, max_len=max_len
-        ),
-        f"{prefix}/mass_precision_recall_batched": MassPrecisionRecallBatched(
-            alphabet=alphabet, max_len=max_len
-        ),
+        f"{prefix}/mass_matches_precursor": MassMatchesPrecursor(alphabet=alphabet, max_len=max_len),
+        f"{prefix}/mass_precision_recall_batched": MassPrecisionRecallBatched(alphabet=alphabet, max_len=max_len),
     }
 
 
-def get_unbatchable_metrics(
-    prefix: str, alphabet: Alphabet, max_len: int = 100
-) -> Dict[str, torchmetrics.Metric]:
+def get_unbatchable_metrics(prefix: str, alphabet: Alphabet, max_len: int = 100) -> Dict[str, torchmetrics.Metric]:
     """Get a dictionary of metrics for evaluating peptide sequence predictions.
 
     Parameters
@@ -107,10 +99,6 @@ def get_unbatchable_metrics(
     """
     return {
         f"{prefix}/mass_auc": MassAUC(alphabet=alphabet, max_len=max_len),
-        f"{prefix}/mass_precision_recall": MassPrecisionRecall(
-            alphabet=alphabet, max_len=max_len
-        ),
-        f"{prefix}/mass_recall_at_fdr": MassRecallAtFDR(
-            alphabet=alphabet, max_len=max_len
-        ),
+        f"{prefix}/mass_precision_recall": MassPrecisionRecall(alphabet=alphabet, max_len=max_len),
+        f"{prefix}/mass_recall_at_fdr": MassRecallAtFDR(alphabet=alphabet, max_len=max_len),
     }

@@ -125,11 +125,7 @@ class ModelRunner:
         ]
 
         if self.config.logs.wandb.log_decoded_peptides.enable:
-            self.callbacks.append(
-                LogDecodedPeptides(
-                    limit_rows=self.config.logs.wandb.log_decoded_peptides.limit_rows
-                )
-            )
+            self.callbacks.append(LogDecodedPeptides(limit_rows=self.config.logs.wandb.log_decoded_peptides.limit_rows))
         if self.config.logs.system_resource_logger:
             self.callbacks.append(SystemResourceLogger())
 
@@ -138,11 +134,7 @@ class ModelRunner:
         # self.callbacks.append(RichProgressBar())
 
         if self.config.logs.model_summary.enable:
-            self.callbacks.append(
-                RichModelSummary(
-                    max_depth=self.config.logs.model_summary.max_depth
-                )
-            )
+            self.callbacks.append(RichModelSummary(max_depth=self.config.logs.model_summary.max_depth))
 
         if self.config.training.checkpoint.save_top_k is not None:
             checkpoint_callback = ModelCheckpoint(
@@ -165,14 +157,9 @@ class ModelRunner:
             if (
                 hasattr(device_properties, "major")
                 and device_properties.major >= 7
-                and (
-                    self.config.training.precision == "16-mixed"
-                    or self.config.training.precision == 32
-                )
+                and (self.config.training.precision == "16-mixed" or self.config.training.precision == 32)
             ):
-                logger.info(
-                    "Tensor cores detected, setting float32 precision to 'medium'"
-                )
+                logger.info("Tensor cores detected, setting float32 precision to 'medium'")
                 torch.set_float32_matmul_precision("medium")
 
     def train(
@@ -187,10 +174,7 @@ class ModelRunner:
         self.datamodule.setup()
         self.initialize_model(load_weights=False)
         if self.config.training.validate_before_training:
-            logger.info(
-                "Running validation loop first to check the weight initialization "
-                "performance."
-            )
+            logger.info("Running validation loop first to check the weight initialization " "performance.")
             self.trainer.validate(self.model, datamodule=self.datamodule)
 
         logger.info("Starting training loop.")
@@ -200,14 +184,10 @@ class ModelRunner:
             datamodule=self.datamodule,
             ckpt_path=resume_from_checkpoint,
         )
-        logger.info(
-            "Wrapped up training loop. Running validation loop again to check trained model performance."
-        )
+        logger.info("Wrapped up training loop. Running validation loop again to check trained model performance.")
         self.trainer.validate(self.model, datamodule=self.datamodule)
 
-    def evaluate(
-        self, peak_path: Iterable[str], name: Optional[str] = None
-    ) -> Results:
+    def evaluate(self, peak_path: Iterable[str], name: Optional[str] = None) -> Results:
         """Evaluate peptide sequence predictions from a trained model.
 
         Parameters
@@ -284,20 +264,11 @@ class ModelRunner:
         additional_cfg = dict(
             devices=devices,
             callbacks=self.callbacks,
-            limit_train_batches=self.config.debug.limit_train_batches
-            if self.config.debug.enable
-            else None,
-            limit_val_batches=self.config.debug.limit_val_batches
-            if self.config.debug.enable
-            else None,
-            limit_test_batches=self.config.debug.limit_test_batches
-            if self.config.debug.enable
-            else None,
-            limit_predict_batches=self.config.debug.limit_predict_batches
-            if self.config.debug.enable
-            else None,
-            enable_checkpointing=self.config.training.checkpoint.save_top_k
-            is not None,
+            limit_train_batches=self.config.debug.limit_train_batches if self.config.debug.enable else None,
+            limit_val_batches=self.config.debug.limit_val_batches if self.config.debug.enable else None,
+            limit_test_batches=self.config.debug.limit_test_batches if self.config.debug.enable else None,
+            limit_predict_batches=self.config.debug.limit_predict_batches if self.config.debug.enable else None,
+            enable_checkpointing=self.config.training.checkpoint.save_top_k is not None,
             max_epochs=self.config.training.max_epochs,
             num_sanity_val_steps=self.config.training.num_sanity_val_steps,
             strategy=self._get_strategy(),
@@ -325,19 +296,13 @@ class ModelRunner:
         # calculate the total number of training iters and update the warmup_iters
         # parameter.
         n_devices = self._get_n_devices()
-        if (
-            self.datamodule is not None
-            and self.datamodule.train_dataset is not None
-        ):
+        if self.datamodule is not None and self.datamodule.train_dataset is not None:
             total_iters = math.ceil(
                 (
                     len(self.datamodule.train_dataset)
                     * self.config.training.max_epochs
                     / (
-                        (
-                            self.config.loaders.train.batch_size
-                            * self.config.training.accumulate_grad_batches
-                        )
+                        (self.config.loaders.train.batch_size * self.config.training.accumulate_grad_batches)
                         // n_devices
                     )
                 )
@@ -351,13 +316,9 @@ class ModelRunner:
             warmup_iters = self.config.training.warmup_iters
 
         if self.config.training.cosine_schedule_period_iters <= 1.0:
-            cosine_schedule_period_iters = (
-                self.config.training.cosine_schedule_period_iters * total_iters
-            )
+            cosine_schedule_period_iters = self.config.training.cosine_schedule_period_iters * total_iters
         else:
-            cosine_schedule_period_iters = (
-                self.config.training.cosine_schedule_period_iters
-            )
+            cosine_schedule_period_iters = self.config.training.cosine_schedule_period_iters
 
         if self.config.model.name == "casanovo":
             model_params = dict(
@@ -411,9 +372,7 @@ class ModelRunner:
                 precursor_mass_tol=self.config.inference.precursor_mass_tol,
                 isotope_error_range=self.config.inference.isotope_error_range,
                 min_peptide_len=self.config.inference.min_peptide_len,
-                model_size_params=self.config.model.model_size_params[
-                    self.config.model.size
-                ],
+                model_size_params=self.config.model.model_size_params[self.config.model.size],
                 model_params=self.config.model.model_params,
                 model_name=self.config.model.name,
                 n_peaks=self.config.preprocessing.n_peaks,
@@ -428,11 +387,7 @@ class ModelRunner:
         self.model = model_class(**model_params)
         if self.config.compute.compile and hasattr(self.model, "model"):
             self.model.model = torch.compile(self.model.model)
-        elif (
-            self.config.compute.compile
-            and hasattr(self.model, "encoder")
-            and hasattr(self.model, "decoder")
-        ):
+        elif self.config.compute.compile and hasattr(self.model, "encoder") and hasattr(self.model, "decoder"):
             self.model.encoder = torch.compile(self.model.encoder)
             self.model.decoder = torch.compile(self.model.decoder)
 
@@ -490,13 +445,11 @@ class ModelRunner:
             self.fit_epoch_progress = 0
             self.fit_step_progress = 0
         else:
-            checkpoint = torch.load(
-                self.config.training.resume_from_checkpoint, weights_only=False
-            )
+            checkpoint = torch.load(self.config.training.resume_from_checkpoint, weights_only=False)
             self.fit_epoch_progress = checkpoint["epoch"]
-            self.fit_step_progress = checkpoint["loops"]["fit_loop"][
-                "epoch_loop.batch_progress"
-            ]["current"]["processed"]
+            self.fit_step_progress = checkpoint["loops"]["fit_loop"]["epoch_loop.batch_progress"]["current"][
+                "processed"
+            ]
 
     def _get_strategy(self) -> Union[str, DDPStrategy]:
         """Get the strategy for the Trainer.
@@ -537,13 +490,9 @@ class ModelRunner:
             self.model.encoder = torch.compile(self.model.encoder)
             self.model.decoder = torch.compile(self.model.decoder)
         else:
-            raise ValueError(
-                "Model has no model or encoder/decoder attributes."
-            )
+            raise ValueError("Model has no model or encoder/decoder attributes.")
 
-    def _compute_dataset_metrics(
-        self, predictions_df: pd.DataFrame
-    ) -> Dict[str, float]:
+    def _compute_dataset_metrics(self, predictions_df: pd.DataFrame) -> Dict[str, float]:
         metric_values = {}
         logger.info(f"Computing metrics for {len(predictions_df)} predictions")
         batchable_metrics = get_batchable_metrics("test", self.alphabet)
@@ -555,16 +504,12 @@ class ModelRunner:
                 total=len(batchable_metrics) + len(unbatchable_metrics),
             )
             for metric in batchable_metrics:
-                progress.update(
-                    task, advance=1, description=f"[cyan]Computing {metric}..."
-                )
+                progress.update(task, advance=1, description=f"[cyan]Computing {metric}...")
                 batchable_metrics[metric].update(
                     preds=predictions_df["peptide_prediction"].tolist(),
                     targets=predictions_df["truth"].tolist(),
                     prec_mz=torch.tensor(predictions_df["prec_mz"].values),
-                    prec_charge=torch.tensor(
-                        predictions_df["prec_charge"].values
-                    ),
+                    prec_charge=torch.tensor(predictions_df["prec_charge"].values),
                     conf=torch.tensor(predictions_df["score"].values),
                 )
                 metric_values[metric] = batchable_metrics[metric].compute()
@@ -578,18 +523,14 @@ class ModelRunner:
                     preds=predictions_df["peptide_prediction"].tolist(),
                     targets=predictions_df["truth"].tolist(),
                     prec_mz=torch.tensor(predictions_df["prec_mz"].values),
-                    prec_charge=torch.tensor(
-                        predictions_df["prec_charge"].values
-                    ),
+                    prec_charge=torch.tensor(predictions_df["prec_charge"].values),
                     conf=torch.tensor(predictions_df["score"].values),
                 )
         return metric_values
 
     def _get_n_devices(self) -> int:
         if self.config.compute.devices == "auto":
-            n_devices = (
-                torch.cuda.device_count() if torch.cuda.is_available() else 1
-            )
+            n_devices = torch.cuda.device_count() if torch.cuda.is_available() else 1
         elif self.config.compute.devices == -1:
             n_devices = torch.cuda.device_count()
         elif self.config.compute.devices == "cpus":
@@ -658,13 +599,9 @@ class ModelRunner:
         checkpoint_path = Path(checkpoint_path)
 
         if not checkpoint_path.exists():
-            raise FileNotFoundError(
-                f"Checkpoint file not found: {checkpoint_path}"
-            )
+            raise FileNotFoundError(f"Checkpoint file not found: {checkpoint_path}")
 
-        other_lasts = sorted(
-            list(checkpoint_path.parent.glob("last*.ckpt")), reverse=True
-        )
+        other_lasts = sorted(list(checkpoint_path.parent.glob("last*.ckpt")), reverse=True)
         if len(other_lasts) == 0:
             return checkpoint_path
         elif len(other_lasts) == 1:
@@ -674,17 +611,13 @@ class ModelRunner:
 
     def _load_model(self) -> None:
         """Load the model from the checkpoint."""
-        check_point_path = self._get_latest_checkpoint(
-            self.config.inference.model.checkpoint
-        )
+        check_point_path = self._get_latest_checkpoint(self.config.inference.model.checkpoint)
         logger.info(f"Loading model from {check_point_path}")
         checkpoint = torch.load(check_point_path, weights_only=False)
         self.model.load_state_dict(checkpoint["state_dict"])
 
 
-def _get_peak_filenames(
-    paths: Iterable[str], supported_ext: Iterable[str]
-) -> List[str]:
+def _get_peak_filenames(paths: Iterable[str], supported_ext: Iterable[str]) -> List[str]:
     """
     Get all matching peak file names from the path pattern.
 

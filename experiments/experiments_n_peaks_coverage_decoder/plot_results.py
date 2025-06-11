@@ -6,11 +6,7 @@ from pyprojroot import here
 
 def load_default_casanovo_results():
     default_casanovo_results = pd.read_csv(
-        here()
-        / "logs"
-        / "nine_species_results"
-        / "encoder_decoder"
-        / "default_metrics_casanovo_results.csv",
+        here() / "logs" / "nine_species_results" / "encoder_decoder" / "default_metrics_casanovo_results.csv",
         index_col=0,
     )
     return default_casanovo_results
@@ -34,9 +30,7 @@ def make_plot(dfs):
 
     for metric in dfs["metric"].unique():
         # Create the figure with a larger size
-        plt.figure(
-            figsize=(12, 6)
-        )  # Set explicit figure size for better control
+        plt.figure(figsize=(12, 6))  # Set explicit figure size for better control
 
         # Remove top and right spines
         ax = plt.gca()
@@ -82,11 +76,7 @@ def make_plot(dfs):
 
         # Save the plot with extra width for legend
         plt.savefig(
-            here()
-            / "logs"
-            / "nine_species_results"
-            / "figures"
-            / f"nine_species_coverage_n_peaks_{metric}.pdf",
+            here() / "logs" / "nine_species_results" / "figures" / f"nine_species_coverage_n_peaks_{metric}.pdf",
             bbox_inches="tight",  # This ensures the legend is not cut off
             dpi=300,
         )
@@ -117,9 +107,7 @@ def main():
     default_casanovo_results = default_casanovo_results.reset_index(drop=False)
     common_species = default_casanovo_results.species.unique()
     # Replace hyphens with underscores in species names for default_casanovo_results
-    default_casanovo_results["species"] = default_casanovo_results[
-        "species"
-    ].apply(lambda spec: spec.replace("-", "_"))
+    default_casanovo_results["species"] = default_casanovo_results["species"].apply(lambda spec: spec.replace("-", "_"))
 
     default_casanovo_results["coverage"] = 0.0
     default_casanovo_results["n_peaks"] = 150
@@ -130,9 +118,7 @@ def main():
         var_name="metric",
         value_name="value",
     )
-    default_casanovo_results["metric"] = default_casanovo_results[
-        "metric"
-    ].str.replace("_epoch", "")
+    default_casanovo_results["metric"] = default_casanovo_results["metric"].str.replace("_epoch", "")
 
     # Also apply the same transformation to common_species list
     common_species = [spec.replace("-", "_") for spec in common_species]

@@ -37,15 +37,13 @@ def process_training_file(
     fragment_data = {}
     try:
         with h5py.File(file_path, "r") as f:
-
             for col in f["library"]["precursor_df"]:
                 if col in ["sequence", "mods", "mod_sites", "activation"]:
                     precursor_data[col] = f["library"]["precursor_df"][col][:]
                     if isinstance(precursor_data[col][0], bytes):
                         import numpy as np
-                        precursor_data[col] = np.vectorize(lambda x: x.decode("utf-8"))(
-                            precursor_data[col]
-                        )
+
+                        precursor_data[col] = np.vectorize(lambda x: x.decode("utf-8"))(precursor_data[col])
                 else:
                     precursor_data[col] = f["library"]["precursor_df"][col][:]
 

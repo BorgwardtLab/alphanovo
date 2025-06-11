@@ -17,6 +17,7 @@ import numpy as np
 import random
 from loguru import logger
 
+
 def seed_worker(worker_id):
     worker_seed = torch.initial_seed() % 2**32
     np.random.seed(worker_seed)
@@ -109,12 +110,7 @@ def read_fasta(
             sequence identifier and sequence.
     """
     if not total_lines:
-        total_lines = sum(
-            1
-            for _ in track(
-                open(file_path), description="[green]Getting total..."
-            )
-        )
+        total_lines = sum(1 for _ in track(open(file_path), description="[green]Getting total..."))
     with Progress() as progress:
         task = progress.add_task("[green]Reading...", total=total_lines)
 
@@ -164,10 +160,7 @@ def make_dir(
         logger.success(msg)
 
 
-
-def save_obj(
-    path: Path, obj
-) -> None:
+def save_obj(path: Path, obj) -> None:
     make_dir(path.parent)
 
     if path is None:
@@ -229,15 +222,11 @@ def calculate_and_create_subdirs(
         subdir_prefix (str, optional): Prefix for naming subdirectories. Defaults to "subdir_".
     """
     # Calculate the number of subdirectories needed using ceiling division
-    num_subdirs = -(
-        -num_files // files_per_dir
-    )  # Equivalent to math.ceil(num_files / files_per_dir)
+    num_subdirs = -(-num_files // files_per_dir)  # Equivalent to math.ceil(num_files / files_per_dir)
 
     # Create the subdirectories
     for i in range(num_subdirs):
-        os.makedirs(
-            os.path.join(base_dir, f"{subdir_prefix}{i+1}"), exist_ok=True
-        )
+        os.makedirs(os.path.join(base_dir, f"{subdir_prefix}{i+1}"), exist_ok=True)
 
 
 def save_file_to_subdir(

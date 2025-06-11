@@ -4,16 +4,13 @@ from pathlib import Path
 from typing import List
 
 import typer
-from alphabase.spectral_library.flat import SpecLibFlat
 import pandas as pd
 from loguru import logger
 
 from alphapeptseq.dataset.dataset import LibLoader
 
 
-app = typer.Typer(
-    help="Merge multiple HDF spectral library files into a single HDF file."
-)
+app = typer.Typer(help="Merge multiple HDF spectral library files into a single HDF file.")
 
 
 @app.command()
@@ -22,9 +19,7 @@ def main(
         ...,
         help="List of input HDF file paths or glob patterns (e.g., 'dir1/*.hdf', 'specific_file.h5'). Enclose glob patterns in quotes.",
     ),
-    output_file: str = typer.Argument(
-        ..., help="Path for the merged output HDF file."
-    ),
+    output_file: str = typer.Argument(..., help="Path for the merged output HDF file."),
     min_sequence_coverage: float = typer.Option(
         0.0,
         help="Minimum sequence coverage to filter precursors by. Precursors with coverage below this value will be excluded.",
@@ -53,51 +48,34 @@ def main(
     actual_hdf_files = sorted(list(set(actual_hdf_files)))
 
     if not actual_hdf_files:
-        logger.error(
-            f"No HDF files found for the given patterns: {input_patterns}"
-        )
+        logger.error(f"No HDF files found for the given patterns: {input_patterns}")
         raise typer.Exit(code=1)
 
-    logger.info(
-        f"Found {len(actual_hdf_files)} HDF files to merge:"
-    )
+    logger.info(f"Found {len(actual_hdf_files)} HDF files to merge:")
     for f_path in actual_hdf_files:
         logger.info(f"  - {f_path}")
 
-
     output_p = Path(output_file)
     if output_p.is_dir():
-        logger.error(
-            f"Output path '{output_file}' is a directory. Please specify a file path."
-        )
+        logger.error(f"Output path '{output_file}' is a directory. Please specify a file path.")
         raise typer.Exit(code=1)
-    
+
     if output_p.suffix.lower() not in [".hdf", ".h5"]:
         logger.warning(f"Output file '{output_file}' does not have an .hdf or .h5 extension. Proceeding anyway.")
-
 
     output_p.parent.mkdir(parents=True, exist_ok=True)
 
     logger.info("Starting library merging process...")
-    loader = LibLoader(
-        root=actual_hdf_files,
-        min_sequence_coverage=min_sequence_coverage
-    )
+    loader = LibLoader(root=actual_hdf_files, min_sequence_coverage=min_sequence_coverage)
     merged_library = loader.get_library()
     merged_library._protein_df = pd.DataFrame()
 
     if merged_library.precursor_df.empty:
-        logger.warning(
-            "The merged library is empty. No output file will be saved."
-        )
+        logger.warning("The merged library is empty. No output file will be saved.")
     else:
-        logger.info(
-            f"Saving merged library with {len(merged_library.precursor_df)} precursors to: {output_file}"
-        )
+        logger.info(f"Saving merged library with {len(merged_library.precursor_df)} precursors to: {output_file}")
         merged_library.save_hdf(output_file)
-        logger.success(
-            f"Successfully saved merged library to: {output_file}"
-        )
+        logger.success(f"Successfully saved merged library to: {output_file}")
 
 
 if __name__ == "__main__":
