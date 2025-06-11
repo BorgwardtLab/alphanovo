@@ -10,9 +10,9 @@ from torchmetrics.classification import (
     MulticlassRecall,
 )
 
-from alphapeptseq.constants import TOKENS
-from alphapeptseq.tokenizers import Alphabet
-from alphapeptseq.utils.metrics import (
+from alphanovo.constants import TOKENS
+from alphanovo.tokenizers import Alphabet
+from alphanovo.utils.metrics import (
     AbstractPeptideMetric,
     AminoAcidMetric,
     MassAUC,

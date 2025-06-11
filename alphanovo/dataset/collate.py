@@ -3,7 +3,7 @@ import torch
 from alphabase.constants.atom import MASS_PROTON
 from torch.nn.utils.rnn import pad_sequence
 
-from alphapeptseq.tokenizers import (
+from alphanovo.tokenizers import (
     Alphabet,
     BatchConverter,
 )

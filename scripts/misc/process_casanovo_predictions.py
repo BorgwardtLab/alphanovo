@@ -16,9 +16,9 @@ from loguru import logger
 from mgf_to_speclib import ModificationParser
 from pyteomics import mgf
 
-from alphapeptseq.constants import TOKENS
-from alphapeptseq.model.evaluate import get_batchable_metrics
-from alphapeptseq.tokenizers import (
+from alphanovo.constants import TOKENS
+from alphanovo.model.evaluate import get_batchable_metrics
+from alphanovo.tokenizers import (
     Alphabet,
     BatchConverter,
 )
@@ -241,7 +241,7 @@ if __name__ == "__main__":
     parser.add_argument("pred_dir", help="Directory containing prediction mztab files")
     parser.add_argument(
         "--mgf_dir",
-        default="/fs/home/lebedev/alphapeptseq/filtered_mgfs/mgf_files",
+        default="/fs/home/lebedev/alphanovo/filtered_mgfs/mgf_files",
         help="Directory containing ground truth MGF files",
     )
     parser.add_argument("--output", help="Output CSV file path", required=True)

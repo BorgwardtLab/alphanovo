@@ -25,7 +25,7 @@ from rich.progress import (
 from torch.distributed import get_rank, get_world_size, is_initialized
 from torch.utils.data import Dataset, IterableDataset, get_worker_info
 
-from alphapeptseq.utils.data import batched
+from alphanovo.utils.data import batched
 
 warnings.filterwarnings("ignore")
 

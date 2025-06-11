@@ -5,7 +5,7 @@ import pandas as pd
 from alphabase.peptide.fragment import remove_unused_fragments
 from alphabase.spectral_library.flat import SpecLibFlat
 
-from alphapeptseq.dataset.dataset import SpectraDataset
+from alphanovo.dataset.dataset import SpectraDataset
 
 
 def filter_and_preprocess_spectral_library(

@@ -11,7 +11,7 @@ from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 from tqdm.rich import tqdm
 
-from alphapeptseq.utils.spectra_processing import filter_and_preprocess_spectral_library
+from alphanovo.utils.spectra_processing import filter_and_preprocess_spectral_library
 
 
 def filter_file(

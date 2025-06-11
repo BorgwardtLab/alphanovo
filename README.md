@@ -1,4 +1,4 @@
-# AlphaPeptSeq
+# alphapeptseq
 
 ## Development - to get started
 

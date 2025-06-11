@@ -10,11 +10,11 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from alphapeptseq.model.denovo import DeNovoModel
-from alphapeptseq.model.evaluate import get_batchable_metrics
-from alphapeptseq.model.schedulers import CosineWarmupScheduler
-from alphapeptseq.model.transformers import PeptideDecoder, SpectrumEncoder
-from alphapeptseq.tokenizers import Alphabet
+from alphanovo.model.denovo import DeNovoModel
+from alphanovo.model.evaluate import get_batchable_metrics
+from alphanovo.model.schedulers import CosineWarmupScheduler
+from alphanovo.model.transformers import PeptideDecoder, SpectrumEncoder
+from alphanovo.tokenizers import Alphabet
 
 
 class Casanovo(pl.LightningModule, DeNovoModel):

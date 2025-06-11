@@ -10,13 +10,13 @@ import torch
 from loguru import logger
 from torch.utils.data import DataLoader
 
-from alphapeptseq.dataset.collate import custom_collate
-from alphapeptseq.dataset.dataset import (
+from alphanovo.dataset.collate import custom_collate
+from alphanovo.dataset.dataset import (
     SpectraDataset,
     SpectraIterableDataset,
     UniformSpectraDataset,
 )
-from alphapeptseq.tokenizers import Alphabet
+from alphanovo.tokenizers import Alphabet
 
 
 class ResumableRandomSampler(torch.utils.data.Sampler):
