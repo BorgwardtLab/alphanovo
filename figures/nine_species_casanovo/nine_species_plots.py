@@ -217,7 +217,7 @@ def main(cfg: DictConfig) -> None:
     logger.info(f"Found InstaNovo results for {len(instanovo_results)} species")
 
     total_found = sum(len(species_data) for species_data in results.values())
-    logger.info(f"Total AlphaPeptSeq data points found: {total_found}")
+    logger.info(f"Total alphanovo data points found: {total_found}")
     logger.info(f"Total InstaNovo data points found: {len(instanovo_results)}")
 
     if total_found > 0 or len(instanovo_results) > 0:
