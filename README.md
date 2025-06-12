@@ -1,4 +1,4 @@
-# AlphaPeptSeq
+# alphanovo
 
 ## Development - to get started
 
@@ -6,7 +6,7 @@ Here’re the instructions for getting this project to run for now:
 
 1. Create a new env with python 3.10
 2. Clone the repo and change the directory:
-`git clone https://github.com/MannLabs/alphapeptseq.git | cd alphapeptseq`
+`git clone https://github.com/MannLabs/alphanovo.git | cd alphanovo`
 3. Install the dependencies:
 ```bash
 pip install -e ".[dev]" && pre-commit install
