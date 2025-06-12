@@ -1,6 +1,6 @@
 # Directories for input and output
-training_input_dir: "/fs/pool/pool-mann-borgwardt/alphapeptseq/metaptcm/v0.7/"
-training_output_dir: "/fs/pool/pool-mann-borgwardt/alphapeptseq/metaptcm/v0.7/training"
+training_input_dir: "/fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/v0.7/"
+training_output_dir: "/fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/v0.7/training"
 
 # Spectra preprocessing mode:
 # - "none": No preprocessing

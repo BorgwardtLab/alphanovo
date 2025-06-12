@@ -10,7 +10,7 @@ compute:
     gres: "gpu:h100:1"
 
 model:
-  checkpoint: /fs/pool/pool-mann-borgwardt/alphapeptseq/logs/n_peaks_exp/n_peaks_800/2025-05-25_16-36-29/checkpoints/last.ckpt
+  checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/logs/n_peaks_exp/n_peaks_800/2025-05-25_16-36-29/checkpoints/last.ckpt
 
 # Max absolute difference allowed with respect to observed precursor m/z.
 # Predictions outside the tolerance range are assigned a negative peptide score.
@@ -20,10 +20,10 @@ isotope_error_range: [0, 1]
 # The minimum length of predicted peptides.
 min_peptide_len: 6
 
-species_data_root: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/ninespecies/ninespecies_filtered_metaptcm_massive_hdf/
+species_data_root: /fs/pool/pool-mann-borgwardt/alphanovo/casanovo/ninespecies/ninespecies_filtered_metaptcm_massive_hdf/
 
 results:
-  path: /fs/pool/pool-mann-borgwardt/alphapeptseq/inference/nine_species_filtered
+  path: /fs/pool/pool-mann-borgwardt/alphanovo/inference/nine_species_filtered
   filename: nine_sp_filtered_metaptcm_massive_hdf_results.csv
 
 # Information from https://www.pnas.org/doi/10.1073/pnas.1705691114#st02

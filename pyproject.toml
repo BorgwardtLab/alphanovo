@@ -3,8 +3,8 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "alphapeptseq"
-description = "alphapeptseq: A deep learning model for de novo peptide sequencing"
+name = "alphanovo"
+description = "alphanovo: A deep learning model for de novo peptide sequencing"
 dynamic = ["version"]
 dependencies = [
     "argparse",
@@ -50,7 +50,7 @@ figures = [
 
 
 [tool.setuptools]
-packages = ["alphapeptseq"]
+packages = ["alphanovo"]
 
 [tool.ruff]
 line-length = 120

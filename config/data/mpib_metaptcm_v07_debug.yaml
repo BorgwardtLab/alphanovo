@@ -1,4 +1,4 @@
-mpib_prefix: /fs/pool/pool-mann-borgwardt/alphapeptseq/
+mpib_prefix: /fs/pool/pool-mann-borgwardt/alphanovo/
 training_data_path: ${data.mpib_prefix}metaptcm/v0.7/training/
 validation_data_path: ${data.mpib_prefix}metaptcm/v0.7/validation/
 limit_loaded_files: 2

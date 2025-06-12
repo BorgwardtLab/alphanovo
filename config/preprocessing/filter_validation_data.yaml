@@ -1,10 +1,10 @@
 # Source directory containing all data
-source_dir: "/fs/pool/pool-mann-borgwardt/alphapeptseq/metaptcm/v0.7/"
+source_dir: "/fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/v0.7/"
 
 validation_dir: ${source_dir}/validation
 output_dir: ${source_dir}/filtered_validation
 
-sequences_file: "/fs/pool/pool-mann-borgwardt/alphapeptseq/training_sequences_metaptcmv07_massive.txt"
+sequences_file: "/fs/pool/pool-mann-borgwardt/alphanovo/training_sequences_metaptcmv07_massive.txt"
 
 # Spectra preprocessing mode:
 # - "none": No preprocessing
