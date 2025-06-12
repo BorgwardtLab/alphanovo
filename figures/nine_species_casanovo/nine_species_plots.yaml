@@ -1,8 +1,5 @@
-figure_data_dir: /fs/pool/pool-mann-borgwardt/alphapeptseq/figure_data/nine_species_casanovo_arch/
-output_dir: ${figure_data_dir}/figures/
-downloaded_filtered: ${figure_data_dir}/downloaded_filtered_species_metrics.csv
-downloaded_raw: ${figure_data_dir}/downloaded_raw_species_metrics.csv
-retrained_filtered: ${figure_data_dir}/retrained_filtered_species_metrics.csv
-retrained_raw: ${figure_data_dir}/retrained_raw_species_metrics.csv
-alphapeptseq_filtered: ${figure_data_dir}/alphapeptseq_filtered_species_metrics.csv
-metaptcm_filtered: ${figure_data_dir}/alphapeptseq_filtered_species_metrics_trained_on_metaptcm_v03.csv
+plot_settings:
+  metric_name: "test/mass_precision_recall_aa_prec"
+  base_path: "/fs/pool/pool-mann-borgwardt/alphapeptseq/inference/nine_sp_filtered/"
+  instanovo_csv_path: "/fs/home/lebedev/alphapeptseq/instanovo_9sp_results/metrics.csv"
+  output_filename_base: "non_leaky_comparison_with_instanovo"

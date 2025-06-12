@@ -1,448 +1,234 @@
-"""
-This script is used to plot the results of the nine species benchmark.
-"""
+"""Plotting script for comparing alphaNovo and InstaNovo on the 9 species dataset."""
 
+import ast
 from pathlib import Path
+from typing import Any, Dict, List, Optional
 
 import hydra
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
-import seaborn as sns
 from loguru import logger
+from matplotlib.axes import Axes
+from matplotlib.figure import Figure
 from omegaconf import DictConfig
-from pyprojroot import here
 
-from alphapeptseq.utils.io import make_dir
-from alphapeptseq.utils.plot import setup_plotting_parameters
+SPECIES_DISPLAY: Dict[str, str] = {
+    "Mus_musculus": "M. musculus",
+    "Vigna_mungo": "V. mungo",
+    "Methanosarcina_mazei": "M. mazei",
+    "Bacillus_subtilis": "B. subtilis",
+    "Candidatus_endoloripes": "C. endoloripes",
+    "Solanum_lycopersicum": "S. lycopersicum",
+    "Saccharomyces_cerevisiae": "S. cerevisiae",
+    "Apis_mellifera": "A. mellifera",
+    "H._sapiens": "H. sapiens",
+}
 
+METRIC_INFO: Dict[str, tuple] = {
+    "test/mass_precision_recall_pep_precision": ("Peptide Precision", "Test Peptide Precision", "pep_precision"),
+    "test/mass_precision_recall_pep_recall": ("Peptide Recall", "Test Peptide Recall", "pep_recall"),
+    "test/mass_precision_recall_aa_prec": ("Amino Acid Precision", "Test AA Precision", "aa_prec"),
+    "test/mass_precision_recall_aa_recall": ("Amino Acid Recall", "Test AA Recall", "aa_recall"),
+    "test/mass_precision_recall_len_precision": ("Length Precision", "Test Length Precision", "len_precision"),
+    "test/mass_precision_recall_len_recall": ("Length Recall", "Test Length Recall", "len_recall"),
+    "test/pep_acc": ("Peptide Accuracy", "Test Peptide Accuracy", "test/pep_acc"),
+}
 
-def create_accuracy_barplot(df: pd.DataFrame, output_dir: Path) -> None:
-    """Create a bar plot comparing amino acid and peptide accuracy.
-
-    Parameters
-    ----------
-    df : pd.DataFrame
-        DataFrame containing the results with columns: model, species, aa_acc, pep_acc
-    output_dir : Path
-        Directory to save the plot
-    """
-    # Set up the plot style
-    setup_plotting_parameters()
-    for metric in ["aa_acc", "pep_acc"]:
-        for leaky in ["filtered", "raw"]:
-            df_subset = df[df["filter"] == leaky]
-            df_subset = df_subset[df_subset["metric_name"] == metric]
-            plt.figure(figsize=(15, 8))
-            sns.set_style("whitegrid")
-            # Use both col and row parameters for splitting
-            # g = sns.FacetGrid(
-            #     df_subset,
-            #     col="metric_name",  # Split by metric (aa_acc vs pep_acc)
-            #     # row="filter",  # Split by filter (filtered vs raw)
-            #     height=6,
-            #     aspect=1.2,
-            # )
-
-            sns.barplot(
-                data=df_subset,
-                x="species",
-                y="metric_value",
-                hue="model",
-                palette="Set2",
-            )
-            plt.xticks(rotation=45, ha="right", fontsize=24)
-            plt.xlabel("Species", fontsize=24)
-            plt.ylabel("Accuracy", fontsize=24)
-            plt.title(f"{metric.upper()} Accuracy by Species and Model", fontsize=24)
-
-            # Customize the plot
-            # g.set_xticklabels(rotation=45, ha="right")
-            # g.set_axis_labels("Species", "Accuracy")
-            # g.fig.suptitle(
-            #     f"Accuracy by Species and Model ({metric.upper()})", y=1.05
-            # )
-
-            # Add legend with larger font
-            plt.legend(
-                title="Model",
-                bbox_to_anchor=(1.1, 0.5),
-                fontsize=24,
-                title_fontsize=24,
-            )
-
-            # Adjust layout to prevent label cutoff
-            plt.tight_layout()
-
-            # Save the plot
-            output_path = Path(output_dir) / f"performance_comparison_{metric}_{leaky}.pdf"
-            plt.savefig(output_path, dpi=300, bbox_inches="tight")
+N_PEAKS_VALUES: List[str] = ["150", "475", "800", "1200"]
+N_PEAKS_COLORS: List[str] = ["#A5D8DD", "#68C3D4", "#45B7C4", "#2A9BB5"]
+N_PEAKS_EDGE_COLORS: List[str] = ["#87C1C7", "#4FA9BA", "#358FA0", "#1F7A94"]
+INSTANOVO_COLOR: str = "#FF8C66"
+INSTANOVO_EDGE_COLOR: str = "#E06B47"
 
 
-def format_casanovo_pipeline(df: pd.DataFrame) -> pd.DataFrame:
-    """Format the casanovo pipeline results."""
-    df = df[
-        [
-            "aa_precision",
-            "peptide_precision",
-            "valid_loss",
-            "model",
-            "species",
-            "filter",
-        ]
-    ]
-    df = df.rename(
-        columns={
-            "aa_precision": "aa_acc",
-            "peptide_precision": "pep_acc",
-            "valid_loss": "loss",
-        }
-    )
-    df = df[["model", "species", "filter", "aa_acc", "pep_acc", "loss"]]
-    return df
+def parse_tensor_value(value: Any) -> float:
+    """Extract float from tensor string representation."""
+    if isinstance(value, str) and "tensor" in value:
+        return float(value.split("(")[1].split(")")[0])
+    return float(value)
 
 
-def format_alphapeptseq_pipeline(df: pd.DataFrame) -> pd.DataFrame:
-    """Format the alphapeptseq pipeline results."""
-    df = df.reset_index(drop=True)
-    df = df[
-        [
-            "test_acc_epoch",
-            "test_pep_acc_epoch",
-            "species",
-            "model",
-            "test_loss_epoch",
-            "filter",
-        ]
-    ]
-    df = df.rename(
-        columns={
-            "test_acc_epoch": "aa_acc",
-            "test_pep_acc_epoch": "pep_acc",
-            "test_loss_epoch": "loss",
-        }
-    )
-    # reorder columns
-    df = df[["model", "species", "filter", "aa_acc", "pep_acc", "loss"]]
-    return df
+def read_metric_from_csv(csv_path: Path, metric_name: str) -> Optional[float]:
+    """Read a specific metric from a CSV file."""
+    try:
+        df = pd.read_csv(csv_path)
+        metric_col = "index" if "index" in df.columns else "Unnamed: 0"
+
+        if metric_col in df.columns and "value" in df.columns:
+            metric_row = df[df[metric_col] == metric_name]
+            if not metric_row.empty:
+                return parse_tensor_value(metric_row["value"].values[0])
+    except Exception as e:
+        logger.error(f"Error reading {csv_path}: {e}")
+    return None
 
 
-def calculate_model_differences(df: pd.DataFrame, cfg: DictConfig) -> None:
-    """Calculate and print mean differences between model pairs and create LaTeX table.
+def read_peptide_accuracies(base_path: str, metric_name: str) -> Dict[str, Dict[str, float]]:
+    """Read peptide accuracies from directory structure."""
+    results: Dict[str, Dict[str, float]] = {}
+    all_species = list(SPECIES_DISPLAY.keys())
+    base_path_p = Path(base_path)
 
-    Parameters
-    ----------
-    df : pd.DataFrame
-        DataFrame with columns: model, species, metric_name, metric_value
-    cfg : DictConfig
-        Configuration object
-    """
-    # Pivot the data to get metrics in columns
-    pivot_df = df.pivot_table(
-        index=["species", "metric_name", "filter"],
-        columns="model",
-        values="metric_value",
-    ).reset_index()
-    pivot_df["species"] = pivot_df.species.replace("_", " ")
-    # Calculate differences between all model pairs
-    model_pairs = [
-        ("alphapeptseq", "downloaded"),
-        ("alphapeptseq", "retrained"),
-        ("downloaded", "retrained"),
-    ]
+    for n_peaks in N_PEAKS_VALUES:
+        folder_path = base_path_p / f"n_peaks_{n_peaks}"
+        if not folder_path.exists():
+            logger.warning(f"{folder_path} not found")
+            continue
 
-    # Start LaTeX table
-    latex_lines = [
-        "\\begin{table}[h]",
-        "\\centering",
-        "\\begin{tabular}{lccc}",
-        "\\toprule",
-        "Metric & Model Comparison & Mean Difference & Range \\\\",
-        "\\midrule",
-    ]
+        results[n_peaks] = {}
 
-    print("\nMean Differences Between Models (averaged across species):")
-    print("=" * 60)
+        for species in all_species:
+            species_path = folder_path / species
+            if not species_path.exists():
+                continue
 
-    for metric in ["aa_acc", "pep_acc"]:
-        metric_name = metric.upper().replace("_", " ")
-        print(f"\n{metric_name}:")
-        print("-" * 30)
-        metric_data = pivot_df[pivot_df["metric_name"] == metric]
+            metrics_files = list(species_path.glob("*_metrics.csv"))
+            if metrics_files:
+                value = read_metric_from_csv(metrics_files[0], metric_name)
+                if value is not None:
+                    results[n_peaks][species] = value
 
-        for model1, model2 in model_pairs:
-            diff = metric_data[model1] - metric_data[model2]
-            mean_diff = diff.mean()
-            std_diff = diff.std()
-
-            print(f"{model1} vs {model2}:")
-            print(f"  Mean difference: {mean_diff:.4f} ± {std_diff:.4f}")
-            print(f"  Range: [{diff.min():.4f}, {diff.max():.4f}]")
-
-            # Add row to LaTeX table
-            latex_lines.append(
-                f"{metric_name} & {model1} vs {model2} & "
-                f"${mean_diff:.4f} \\pm {std_diff:.4f}$ & "
-                f"$[{diff.min():.4f}, {diff.max():.4f}]$ \\\\"
-            )
-
-    # Complete LaTeX table
-    latex_lines.extend(
-        [
-            "\\bottomrule",
-            "\\end{tabular}",
-            "\\caption{Mean differences in model performance across species.}",
-            "\\label{tab:model_differences}",
-            "\\end{table}",
-        ]
-    )
-
-    # Save LaTeX table to file
-    latex_table = "\n".join(latex_lines)
-    output_path = Path(cfg.output_dir) / "model_differences_table.tex"
-    with open(output_path, "w") as f:
-        f.write(latex_table)
-
-    logger.info(f"\nLaTeX table saved to: {output_path}")
+    return results
 
 
-def calculate_filter_differences(df: pd.DataFrame, cfg: DictConfig) -> None:
-    """Calculate and print differences between filtered and raw benchmarks for each species.
+def read_instanovo_results(csv_path: str, metric_key: str) -> Dict[str, float]:
+    """Read InstaNovo results from CSV file."""
+    instanovo_results: Dict[str, float] = {}
 
-    Parameters
-    ----------
-    df : pd.DataFrame
-        DataFrame with columns: model, species, metric_name, metric_value, filter
-    cfg : DictConfig
-        Configuration object
-    """
-    df = df[df.model == "downloaded"]
-    # Pivot the data to get metrics in columns
-    pivot_df = df.pivot_table(
-        index=["species", "metric_name"],
-        columns="filter",
-        values="metric_value",
-    ).reset_index()
-    # Print aggregate statistics first
-    print("\nAggregate Statistics for Filtered vs Raw Data:")
-    print("=" * 60)
+    df = pd.read_csv(csv_path)
+    for _, row in df.iterrows():
+        species = row["species"].replace("-", "_")
 
-    for metric in ["aa_acc", "pep_acc"]:
-        print(f"\n{metric.upper()}:")
-        print("-" * 30)
-        metric_data = pivot_df[pivot_df["metric_name"] == metric]
+        if metric_key in row and pd.notna(row[metric_key]):
+            instanovo_results[species] = parse_tensor_value(row[metric_key])
+        elif "test/mass_precision_recall" in row and pd.notna(row["test/mass_precision_recall"]):
+            mass_pr_data = row["test/mass_precision_recall"]
+            if isinstance(mass_pr_data, str):
+                pr_dict = ast.literal_eval(mass_pr_data)
+                if metric_key in pr_dict:
+                    instanovo_results[species] = float(pr_dict[metric_key])
 
-        diffs = pivot_df["filtered"] - pivot_df["raw"]
-        rel_changes = (diffs / pivot_df["raw"]) * 100
-
-        print(f"  Mean absolute difference: {diffs.mean():.4f} ± {diffs.std():.4f}")
-        print(f"  Range of differences: [{diffs.min():.4f}, {diffs.max():.4f}]")
-        print(f"  Mean relative change: {rel_changes.mean():.2f}% ± {rel_changes.std():.2f}%")
-        print(f"  Range of relative changes: [{rel_changes.min():.2f}%, {rel_changes.max():.2f}%]")
-        print(f"  Number of species improved: {(diffs > 0).sum()}/{len(diffs)}")
-    # Create LaTeX table for aggregate statistics
-    latex_lines = [
-        "\\begin{table}[h]",
-        "\\centering",
-        "\\begin{tabular}{lccc}",
-        "\\toprule",
-        "Metric & Mean Difference & Mean Rel. Change (\\%) & Improved Species \\\\",
-        "\\midrule",
-    ]
-
-    for metric in ["aa_acc", "pep_acc"]:
-        metric_name = metric.upper().replace("_", " ")
-        metric_data = pivot_df[pivot_df["metric_name"] == metric]
-
-        diffs = metric_data["filtered"] - metric_data["raw"]
-        rel_changes = (diffs / metric_data["raw"]) * 100
-
-        latex_lines.append(
-            f"{metric_name} & "
-            f"${diffs.mean():.4f} \\pm {diffs.std():.4f}$ & "
-            f"${rel_changes.mean():.2f} \\pm {rel_changes.std():.2f}$ & "
-            f"{(diffs > 0).sum()}/{len(diffs)} \\\\"
-        )
-
-    # Complete LaTeX table
-    latex_lines.extend(
-        [
-            "\\bottomrule",
-            "\\end{tabular}",
-            "\\caption{Aggregate differences between leaky and non-leaky data across species.}",
-            "\\label{tab:filter_differences_aggregate}",
-            "\\end{table}",
-        ]
-    )
-
-    # Save aggregate LaTeX table
-    latex_table = "\n".join(latex_lines)
-    output_path = Path(cfg.output_dir) / "filter_differences_aggregate_table.tex"
-    with open(output_path, "w") as f:
-        f.write(latex_table)
-
-    logger.info(f"\nAggregate statistics LaTeX table saved to: {output_path}")
+    return instanovo_results
 
 
-def export_species_filter_differences(df: pd.DataFrame, cfg: DictConfig) -> None:
-    """Export per-species differences between filtered and raw data to a LaTeX table."""
-    df = df.loc[df.model == "downloaded"]
-    # Pivot the data to get metrics in columns
-    pivot_df = df.pivot_table(
-        index=["species", "metric_name"],
-        columns="filter",
-        values="metric_value",
-    ).reset_index()
+def add_bar_group(
+    ax: Axes,
+    x_pos: np.ndarray,
+    values: List[float],
+    width: float,
+    color: str,
+    edge_color: str,
+    label: str,
+    show_labels: bool = True,
+) -> Any:
+    """Add a group of bars with optional value labels."""
+    bars = ax.bar(x_pos, values, width, color=color, edgecolor=edge_color, linewidth=1.5, label=label)
 
-    # Replace underscores with spaces in species names
-    pivot_df["species"] = pivot_df["species"].str.replace("_", " ")
-
-    # Calculate differences and relative changes
-    pivot_df["diff"] = pivot_df["filtered"] - pivot_df["raw"]
-    pivot_df["rel_change"] = (pivot_df["diff"] / pivot_df["raw"]) * 100
-
-    # Get species data and calculate means for sorting
-    species_data = []
-    for species in sorted(pivot_df["species"].unique()):
-        species_data_row = pivot_df[pivot_df["species"] == species]
-
-        aa_data = species_data_row[species_data_row["metric_name"] == "aa_acc"]
-        pep_data = species_data_row[species_data_row["metric_name"] == "pep_acc"]
-
-        aa_diff_mean = aa_data["diff"].mean()
-        pep_diff_mean = pep_data["diff"].mean()
-
-        aa_rel_mean = aa_data["rel_change"].mean()
-        pep_rel_mean = pep_data["rel_change"].mean()
-        species_data.append(
-            {
-                "species": species,
-                "raw_aa_acc": species_data_row.loc[species_data_row["metric_name"] == "aa_acc"]["raw"].iloc[0],
-                "raw_pep_acc": species_data_row.loc[species_data_row["metric_name"] == "pep_acc"]["raw"].iloc[0],
-                "filtered_aa_acc": species_data_row.loc[species_data_row["metric_name"] == "aa_acc"]["filtered"].iloc[
-                    0
-                ],
-                "filtered_pep_acc": species_data_row.loc[species_data_row["metric_name"] == "pep_acc"]["filtered"].iloc[
-                    0
-                ],
-                "aa_diff_mean": aa_diff_mean,
-                "pep_diff_mean": pep_diff_mean,
-                "aa_rel_mean": aa_rel_mean,
-                "pep_rel_mean": pep_rel_mean,
-                "max_rel_change": max(aa_rel_mean, pep_rel_mean),
-            }
-        )
-
-    # Sort by maximum relative change to identify top 2
-    species_data.sort(key=lambda x: x["max_rel_change"], reverse=True)
-    # top_species = {species_data[0]["species"], species_data[1]["species"]}
-    # Create DataFrame for LaTeX table
-    table_data = []
-    for data in sorted(species_data, key=lambda x: x["species"]):
-        species = f"\emph{{{data['species']}}}"
-        # Format absolute differences
-        # aa_raw = f"${data['raw_aa_acc']:.2f}$"
-        pep_raw = f"${data['raw_pep_acc']:.2f}$"
-        # aa_filtered = f"${data['filtered_aa_acc']:.2f}$"
-        pep_filtered = f"${data['filtered_pep_acc']:.2f}$"
-        # aa_diff = f"${data['aa_diff_mean']:.2f}$"
-        # pep_diff = f"${data['pep_diff_mean']:.2f}$"
-
-        # Format relative changes
-        # aa_rel = f"${data['aa_rel_mean']:.2f}$"
-        pep_rel = f"${data['pep_rel_mean']:.2f}$"
-
-        table_data.append(
-            [
-                species,
-                # aa_raw,
-                pep_raw,
-                # aa_filtered,
-                pep_filtered,
-                # aa_rel,
-                pep_rel,
-            ]
-        )
-
-    # Create DataFrame
-    table_df = pd.DataFrame(
-        table_data,
-        columns=[
-            "Species",
-            # "AA ACC",
-            "PEP ACC (raw)",
-            "PEP ACC (filtered)",
-            # "$\Delta$ AA ACC",
-            # "$\Delta$ PEP ACC",
-            # "$\Delta$ AA ACC (\%)",
-            "$\Delta$ PEP ACC (\%)",
-        ],
-    )
-    # Export to LaTeX with updated parameters
-    latex_str = table_df.style.format(precision=2).to_latex(
-        caption="Per-species differences between filtered and raw data, averaged across models. Positive values indicate better performance with filtering. \\textbf{Bold} values indicate top two species by relative change.",
-        label="tab:species_filter_differences",
-        position="h",
-        hrules=True,
-        environment="table",  # Specify table environment explicitly
-        column_format="lcccc",
-        multicol_align="c",
-    )
-
-    # Add scalebox
-    latex_lines = latex_str.split("\n")
-    latex_lines.insert(1, "\\scalebox{0.8}{")
-    latex_lines.insert(-1, "}")
-    latex_str = "\n".join(latex_lines)
-
-    # Save to file
-    output_path = Path(cfg.output_dir) / "species_filter_differences_table.tex"
-    with open(output_path, "w") as f:
-        f.write(latex_str)
-
-    logger.info(f"\nPer-species differences table saved to: {output_path}")
+    if show_labels:
+        for bar, val in zip(bars, values):
+            if val > 0:
+                ax.text(
+                    bar.get_x() + bar.get_width() / 2.0,
+                    bar.get_height() + 0.005,
+                    f"{val:.3f}",
+                    ha="center",
+                    va="bottom",
+                    fontsize=9,
+                    rotation=45,
+                )
+    return bars
 
 
-@hydra.main(
-    version_base="1.3",
-    config_path=str(here() / "figures/nine_species_casanovo"),
-    config_name="nine_species_plots",
-)
-def main(cfg):
-    df = pd.DataFrame()
-    for i in ["downloaded", "retrained"]:
-        for j in ["filtered", "raw"]:
-            df_setup = pd.read_csv(cfg.figure_data_dir + f"{i}_{j}_species_metrics.csv")
-            df_setup["model"] = i
-            df_setup["filter"] = j
-            df = pd.concat([df, df_setup])
+def create_multi_peak_comparison_plot(
+    results: Dict[str, Dict[str, float]],
+    instanovo_results: Optional[Dict[str, float]] = None,
+    metric_name: Optional[str] = None,
+) -> Figure:
+    """Create grouped bar plot comparing metrics."""
+    fig, ax = plt.subplots(figsize=(20, 10))
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
 
-    df = format_casanovo_pipeline(df)
+    all_species = set()
+    for n_peaks_data in results.values():
+        all_species.update(n_peaks_data.keys())
 
-    for i in ["filtered", "raw"]:
-        df = df
-        df_alphapeptseq = pd.read_csv(cfg.figure_data_dir + f"alphapeptseq_{i}_species_metrics.csv")
-        df_alphapeptseq["filter"] = i
-        df_alphapeptseq["model"] = "alphapeptseq"
-        df_alphapeptseq = format_alphapeptseq_pipeline(df_alphapeptseq)
-        df = pd.concat([df, df_alphapeptseq])
+    species_list = [s for s in sorted(all_species) if all(s in results.get(n_peaks, {}) for n_peaks in N_PEAKS_VALUES)]
 
-    make_dir(cfg.output_dir)
-    df = df.melt(
-        id_vars=["model", "species", "filter"],
-        value_vars=["aa_acc", "pep_acc"],
-        var_name="metric_name",
-        value_name="metric_value",
-    )
-    create_accuracy_barplot(df, cfg.output_dir)
+    if not species_list:
+        species_list = sorted(all_species)
 
-    # # Calculate and print model differences
-    calculate_model_differences(df, cfg)
+    x = np.arange(len(species_list))
+    n_groups = len(N_PEAKS_VALUES) + (1 if instanovo_results else 0)
+    width = 0.85 / n_groups
 
-    # Calculate and print filter differences
-    calculate_filter_differences(df, cfg)
+    for i, n_peaks in enumerate(N_PEAKS_VALUES):
+        values = [results.get(n_peaks, {}).get(species, 0) for species in species_list]
+        offset = (i - n_groups / 2 + 0.5) * width
+        add_bar_group(ax, x + offset, values, width, N_PEAKS_COLORS[i], N_PEAKS_EDGE_COLORS[i], f"{n_peaks} peaks")
 
-    # Export per-species differences between filtered and raw data
-    export_species_filter_differences(df, cfg)
+    if instanovo_results:
+        values = [instanovo_results.get(species, 0) for species in species_list]
+        offset = (len(N_PEAKS_VALUES) - n_groups / 2 + 0.5) * width
+        add_bar_group(ax, x + offset, values, width, INSTANOVO_COLOR, INSTANOVO_EDGE_COLOR, "InstaNovo")
+
+    if metric_name and metric_name in METRIC_INFO:
+        metric_display, ylabel, _ = METRIC_INFO[metric_name]
+    elif metric_name:
+        title_cased = metric_name.split("/")[-1].replace("_", " ").title()
+        metric_display, ylabel = title_cased, title_cased
+    else:
+        metric_display, ylabel = "Metric", "Metric"
+
+    ax.set_title(f"{metric_display} Comparison: alphaNovo vs InstaNovo", pad=20, fontsize=26)
+    ax.set_ylabel(ylabel, fontsize=24)
+    ax.set_xlabel("Species", fontsize=24)
+
+    clean_names = [SPECIES_DISPLAY.get(s, s) for s in species_list]
+    ax.set_xticks(x)
+    ax.set_xticklabels(clean_names, rotation=30, ha="right", fontsize=14)
+
+    ax.tick_params(axis="y", labelsize=14)
+    ax.set_ylim(0, 1.0)
+    ax.grid(axis="y", alpha=0.3, linestyle="--")
+
+    ax.legend(fontsize=14, loc="upper left", bbox_to_anchor=(0.02, 1.4))
+    plt.tight_layout(pad=2.0)
+
+    return fig
+
+
+@hydra.main(config_path=".", config_name="nine_species_plots", version_base=None)
+def main(cfg: DictConfig) -> None:
+    """Run the plotting script."""
+    metric_name = cfg.plot_settings.metric_name
+    base_path = cfg.plot_settings.base_path
+    instanovo_csv_path = cfg.plot_settings.instanovo_csv_path
+
+    metric_info = METRIC_INFO.get(metric_name, (metric_name, metric_name, None))
+    metric_display_name, _, instanovo_metric_key = metric_info
+
+    logger.info(f"Reading metric '{metric_name}' from directory structure...")
+    results = read_peptide_accuracies(base_path, metric_name)
+
+    logger.info(f"Reading InstaNovo results for metric '{instanovo_metric_key}'...")
+    instanovo_results = read_instanovo_results(instanovo_csv_path, instanovo_metric_key)
+    logger.info(f"Found InstaNovo results for {len(instanovo_results)} species")
+
+    total_found = sum(len(species_data) for species_data in results.values())
+    logger.info(f"Total AlphaPeptSeq data points found: {total_found}")
+    logger.info(f"Total InstaNovo data points found: {len(instanovo_results)}")
+
+    if total_found > 0 or len(instanovo_results) > 0:
+        logger.info(f"Creating grouped bar plot for {metric_display_name}...")
+        _fig = create_multi_peak_comparison_plot(results, instanovo_results, metric_name)
+
+        filename_base = metric_display_name.lower().replace(" ", "_")
+        plt.savefig(f"{filename_base}_non_leaky_comparison_with_instanovo.pdf", dpi=300, bbox_inches="tight")
+        plt.show()
+    else:
+        logger.warning("No data found to plot. Please check the file paths and CSV structure.")
 
 
 if __name__ == "__main__":
