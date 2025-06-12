@@ -13,10 +13,10 @@ import torch
 from loguru import logger
 from pyteomics import mgf
 
-from alphapeptseq.constants import TOKENS
-from alphapeptseq.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
-from alphapeptseq.tokenizers import Alphabet, BatchConverter
-from alphapeptseq.utils.converters.mgf_to_speclib import ModificationParser
+from alphanovo.constants import TOKENS
+from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
+from alphanovo.tokenizers import Alphabet, BatchConverter
+from alphanovo.utils.converters.mgf_to_speclib import ModificationParser
 
 
 def _extract_precursor_mz(params: dict) -> float:

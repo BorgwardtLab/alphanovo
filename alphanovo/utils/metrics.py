@@ -11,7 +11,7 @@ import numpy as np
 import torch
 import torchmetrics
 
-from alphapeptseq.tokenizers import Alphabet
+from alphanovo.tokenizers import Alphabet
 
 CARBON_MASS_DELTA = 1.00335
 

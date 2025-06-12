@@ -12,7 +12,7 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
-from alphapeptseq.model.runner import ModelRunner
+from alphanovo.model.runner import ModelRunner
 
 
 def setup_model(config: DictConfig, checkpoint_path: str) -> ModelRunner:

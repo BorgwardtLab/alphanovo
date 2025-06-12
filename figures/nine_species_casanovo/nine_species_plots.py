@@ -12,8 +12,8 @@ from loguru import logger
 from omegaconf import DictConfig
 from pyprojroot import here
 
-from alphapeptseq.utils.io import make_dir
-from alphapeptseq.utils.plot import setup_plotting_parameters
+from alphanovo.utils.io import make_dir
+from alphanovo.utils.plot import setup_plotting_parameters
 
 
 def create_accuracy_barplot(df: pd.DataFrame, output_dir: Path) -> None:
@@ -101,8 +101,8 @@ def format_casanovo_pipeline(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def format_alphapeptseq_pipeline(df: pd.DataFrame) -> pd.DataFrame:
-    """Format the alphapeptseq pipeline results."""
+def format_alphanovo_pipeline(df: pd.DataFrame) -> pd.DataFrame:
+    """Format the alphanovo pipeline results."""
     df = df.reset_index(drop=True)
     df = df[
         [
@@ -145,8 +145,8 @@ def calculate_model_differences(df: pd.DataFrame, cfg: DictConfig) -> None:
     pivot_df["species"] = pivot_df.species.replace("_", " ")
     # Calculate differences between all model pairs
     model_pairs = [
-        ("alphapeptseq", "downloaded"),
-        ("alphapeptseq", "retrained"),
+        ("alphanovo", "downloaded"),
+        ("alphanovo", "retrained"),
         ("downloaded", "retrained"),
     ]
 
@@ -420,11 +420,11 @@ def main(cfg):
 
     for i in ["filtered", "raw"]:
         df = df
-        df_alphapeptseq = pd.read_csv(cfg.figure_data_dir + f"alphapeptseq_{i}_species_metrics.csv")
-        df_alphapeptseq["filter"] = i
-        df_alphapeptseq["model"] = "alphapeptseq"
-        df_alphapeptseq = format_alphapeptseq_pipeline(df_alphapeptseq)
-        df = pd.concat([df, df_alphapeptseq])
+        df_alphanovo = pd.read_csv(cfg.figure_data_dir + f"alphanovo_{i}_species_metrics.csv")
+        df_alphanovo["filter"] = i
+        df_alphanovo["model"] = "alphanovo"
+        df_alphanovo = format_alphanovo_pipeline(df_alphanovo)
+        df = pd.concat([df, df_alphanovo])
 
     make_dir(cfg.output_dir)
     df = df.melt(

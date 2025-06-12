@@ -8,7 +8,7 @@ import pandas as pd
 import seaborn as sns
 from pyprojroot import here
 
-from alphapeptseq.utils.plot import setup_plotting_parameters
+from alphanovo.utils.plot import setup_plotting_parameters
 
 
 def get_model_size_mapping() -> Dict[int, float]:

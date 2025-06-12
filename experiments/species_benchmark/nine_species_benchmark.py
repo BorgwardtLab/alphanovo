@@ -10,8 +10,8 @@ from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 from tqdm import tqdm
 
-from alphapeptseq.model.runner import ModelRunner
-from alphapeptseq.utils.data import Results
+from alphanovo.model.runner import ModelRunner
+from alphanovo.utils.data import Results
 
 
 def setup_executor(config: DictConfig) -> submitit.AutoExecutor:

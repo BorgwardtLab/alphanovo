@@ -18,7 +18,7 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from pyteomics import mgf
 from tqdm import tqdm
 from loguru import logger
-from alphapeptseq.utils.data import distribute_function, make_chunks
+from alphanovo.utils.data import distribute_function, make_chunks
 
 warnings.filterwarnings("ignore")
 

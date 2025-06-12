@@ -6,7 +6,7 @@ from depthcharge.components.encoders import (
 )
 from torch import nn
 
-from alphapeptseq.tokenizers import BatchConverter
+from alphanovo.tokenizers import BatchConverter
 
 
 def generate_tgt_mask(sz):

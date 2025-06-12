@@ -13,8 +13,8 @@ from pyprojroot import here
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from alphapeptseq.dataset.collate import custom_collate
-from alphapeptseq.dataset.dataset import (
+from alphanovo.dataset.collate import custom_collate
+from alphanovo.dataset.dataset import (
     SpectraDataset,
     SpectraIterableDataset,
     UniformSpectraDataset,

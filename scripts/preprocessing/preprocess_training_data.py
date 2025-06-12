@@ -9,8 +9,8 @@ import pandas as pd
 from alphabase.spectral_library.flat import SpecLibFlat
 
 
-from alphapeptseq.utils.data import distribute_function, make_chunks
-from alphapeptseq.utils.spectra_processing import filter_and_preprocess_spectral_library
+from alphanovo.utils.data import distribute_function, make_chunks
+from alphanovo.utils.spectra_processing import filter_and_preprocess_spectral_library
 
 
 def process_training_file(

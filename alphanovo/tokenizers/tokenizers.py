@@ -9,7 +9,7 @@ from typing import Dict, List
 import torch
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 
-from alphapeptseq.constants import (
+from alphanovo.constants import (
     MASS_EQUIVALENCES,
     MASSES,
     SMILES_EQUIVALENCES,

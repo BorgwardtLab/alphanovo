@@ -1,13 +1,13 @@
 #!python
 
 
-__project__ = "alphapeptseq"
+__project__ = "alphanovo"
 __version__ = "0.0.1"
 __license__ = "Apache"
 __description__ = "An open-source Python package of the AlphaPept ecosystem"
 __author__ = "Mann Labs"
 __author_email__ = "opensource@alphapept.com"
-__github__ = "https://github.com/MannLabs/alphapeptseq"
+__github__ = "https://github.com/MannLabs/alphanovo"
 __keywords__ = [
     "bioinformatics",
     "software",
@@ -29,7 +29,7 @@ __classifiers__ = [
     "Topic :: Scientific/Engineering :: Bio-Informatics",
 ]
 __console_scripts__ = [
-    "peptseq=alphapeptseq.cli:run",
+    "peptseq=alphanovo.cli:run",
 ]
 __urls__ = {
     "Mann Labs at MPIB": "https://www.biochem.mpg.de/mann",

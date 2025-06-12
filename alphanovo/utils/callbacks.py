@@ -16,7 +16,7 @@ from lightning.pytorch.utilities import grad_norm
 from lightning.pytorch.utilities.types import STEP_OUTPUT
 from loguru import logger
 
-from alphapeptseq.utils.ressources import compute_gpu_usage
+from alphanovo.utils.ressources import compute_gpu_usage
 
 
 def get_wandb_logger(trainer: Trainer) -> Optional[WandbLogger]:

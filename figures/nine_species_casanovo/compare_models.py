@@ -5,14 +5,14 @@ import pandas as pd
 import seaborn as sns
 
 # Read the CSV files
-# df_massive = pd.read_csv('/fs/pool/pool-mann-borgwardt/alphapeptseq/alphapeptseq/casanovo-arch/ninespecies_results/species_benchmark_results_casanovo_alphapeptseq_pipeline_12_layers.csv')
-# df_metaptcm = pd.read_csv('/fs/pool/pool-mann-borgwardt/alphapeptseq/alphapeptseq/casanovo-arch/ninespecies_results/species_benchmark_results_casanovo_alphapeptseq_pipeline_6_layers.csv')
+# df_massive = pd.read_csv('/fs/pool/pool-mann-borgwardt/alphanovo/alphanovo/casanovo-arch/ninespecies_results/species_benchmark_results_casanovo_alphanovo_pipeline_12_layers.csv')
+# df_metaptcm = pd.read_csv('/fs/pool/pool-mann-borgwardt/alphanovo/alphanovo/casanovo-arch/ninespecies_results/species_benchmark_results_casanovo_alphanovo_pipeline_6_layers.csv')
 df_6_layer = pd.read_csv(
-    "/fs/pool/pool-mann-borgwardt/alphapeptseq/alphapeptseq/casanovo-arch/ninespecies_results/scaling_n_layers_6_inference_metrics.csv",
+    "/fs/pool/pool-mann-borgwardt/alphanovo/alphanovo/casanovo-arch/ninespecies_results/scaling_n_layers_6_inference_metrics.csv",
     index_col=0,
 )
 df_12_layer = pd.read_csv(
-    "/fs/pool/pool-mann-borgwardt/alphapeptseq/alphapeptseq/casanovo-arch/ninespecies_results/scaling_n_layers_12_inference_metrics.csv",
+    "/fs/pool/pool-mann-borgwardt/alphanovo/alphanovo/casanovo-arch/ninespecies_results/scaling_n_layers_12_inference_metrics.csv",
     index_col=0,
 )
 

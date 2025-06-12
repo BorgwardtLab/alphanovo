@@ -3,7 +3,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import torch
 
-from alphapeptseq.model.schedulers import CosineWarmupScheduler
+from alphanovo.model.schedulers import CosineWarmupScheduler
 
 
 def test_plot_cosine_warmup_scheduler():
