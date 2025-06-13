@@ -10,7 +10,7 @@ compute:
     gres: "gpu:h100:1"
 
 model:
-  checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/logs/n_peaks_exp/n_peaks_800/2025-05-25_16-36-29/checkpoints/last.ckpt
+  checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/logs/n_peaks_exp/n_peaks_800/2025-05-25_16-36-29/checkpoints/last-v1.ckpt
 
 # Max absolute difference allowed with respect to observed precursor m/z.
 # Predictions outside the tolerance range are assigned a negative peptide score.
