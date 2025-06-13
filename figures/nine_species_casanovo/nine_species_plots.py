@@ -88,7 +88,8 @@ def read_peptide_accuracies(base_path: str, metric_name: str) -> Dict[str, Dict[
                 value = read_metric_from_csv(metrics_files[0], metric_name)
                 if value is not None:
                     results[n_peaks][species] = value
-
+    if len(results) == 0:
+        raise ValueError("No data found to plot. Please check the file paths and CSV structure.")
     return results
 
 

@@ -919,6 +919,8 @@ class MassPrecisionRecallBatched(MassMetrics):
         self,
         preds: torch.Tensor | list[torch.Tensor],
         targets: torch.Tensor | list[torch.Tensor],
+        prec_mz: torch.Tensor | list[torch.Tensor],
+        prec_charge: torch.Tensor | list[torch.Tensor],
         conf: torch.Tensor | list[float],
     ) -> None:
         n_targ_aa, n_pred_aa, n_match_aa, n_pred_pep, n_match_pep = self.aa_pep_matching(
@@ -1015,7 +1017,14 @@ class MassMatchesPrecursor(MassMetrics):
     def is_batchable(self):
         return True
 
-    def update(self, preds, targets, prec_mz, prec_charge, conf=None):
+    def update(
+        self,
+        preds: torch.Tensor | list[torch.Tensor],
+        targets: torch.Tensor | list[torch.Tensor],
+        prec_mz: torch.Tensor | list[torch.Tensor],
+        prec_charge: torch.Tensor | list[torch.Tensor],
+        conf: torch.Tensor | list[float],
+    ) -> None:
         if prec_mz is None or prec_charge is None:
             raise ValueError("Precursor mz and precursor charge are not provided")
 
@@ -1193,16 +1202,16 @@ class MassER(MassMetrics):
         peptides_predicted: torch.Tensor,
     ) -> float:
         """Compute amino-acid level error-rate."""
-        assert isinstance(
-            peptides_truth, torch.Tensor
-        ), f"peptides_truth must be a tensor, is instead: {peptides_truth}"
-        assert isinstance(
-            peptides_predicted, torch.Tensor
-        ), f"peptides_predicted must be a tensor, is instead: {peptides_predicted}"
+        assert isinstance(peptides_truth, torch.Tensor), (
+            f"peptides_truth must be a tensor, is instead: {peptides_truth}"
+        )
+        assert isinstance(peptides_predicted, torch.Tensor), (
+            f"peptides_predicted must be a tensor, is instead: {peptides_predicted}"
+        )
         assert peptides_truth.dim() == 1, f"peptides_truth must be a 1D tensor, is instead: {peptides_truth.dim()}"
-        assert (
-            peptides_predicted.dim() == 1
-        ), f"peptides_predicted must be a 1D tensor, is instead: {peptides_predicted.dim()}"
+        assert peptides_predicted.dim() == 1, (
+            f"peptides_predicted must be a 1D tensor, is instead: {peptides_predicted.dim()}"
+        )
         if peptides_truth.numel() == 0:
             warnings.warnings(f"compute_aa_er: empty truth tensor: {peptides_truth}")
         if peptides_predicted.numel() == 0:
