@@ -41,6 +41,7 @@ def evaluate_species(species_name, config, model_runner, results_by_species):
     results.log_results()
 
     results.save(Path(config.inference.results.path) / species_name)
+    results.predictions = pd.DataFrame()  # type: ignore[assignment]
 
     return results
 
