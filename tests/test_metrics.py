@@ -1,5 +1,6 @@
 """Methods to evaluate peptide-spectrum predictions."""
 
+
 import pytest
 import torch
 from loguru import logger
@@ -899,19 +900,18 @@ def test_mass_precision_recall_equivalence():
     pred = encode_peptides(alphabet, peptides)
     conf = torch.tensor(confidences)
 
-    # Initialize both metrics
     unbatched_precision_recall = MassPrecisionRecall(alphabet=alphabet)
     batched_precision_recall = MassPrecisionRecallBatched(alphabet=alphabet)
 
-    # Compute results
-    # MassPrecisionRecall uses compute() directly with all data
+    # Create dummy precursor information (not used by the metric but required by the API)
+    prec_mz = torch.zeros(len(peptides))
+    prec_charge = torch.ones(len(peptides), dtype=torch.int)
+
     unbatched_result = unbatched_precision_recall.compute(truth, pred, conf=conf)
 
-    # MassPrecisionRecallBatched uses update() then compute() pattern
-    batched_precision_recall.update(truth, pred, conf=conf)
+    batched_precision_recall.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge, conf=conf)
     batched_result = batched_precision_recall.compute()
 
-    # Compare results
     for key in unbatched_result.keys():
         assert torch.allclose(
             torch.tensor(unbatched_result[key]),
@@ -921,16 +921,14 @@ def test_mass_precision_recall_equivalence():
 
     logger.info("MassPrecisionRecall and MassPrecisionRecallBatched results match")
 
-    # Test with threshold
     threshold = 0.5
     unbatched_precision_recall = MassPrecisionRecall(alphabet=alphabet, threshold=threshold)
     batched_precision_recall = MassPrecisionRecallBatched(alphabet=alphabet, threshold=threshold)
 
     unbatched_result = unbatched_precision_recall.compute(truth, pred, conf=conf)
 
-    # Reset the batched metric and update with new threshold
     batched_precision_recall.reset()
-    batched_precision_recall.update(truth, pred, conf=conf)
+    batched_precision_recall.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge, conf=conf)
     batched_result = batched_precision_recall.compute()
 
     for key in unbatched_result.keys():
@@ -938,6 +936,6 @@ def test_mass_precision_recall_equivalence():
             torch.tensor(unbatched_result[key]),
             torch.tensor(batched_result[key]),
             rtol=1e-5,
-        ), f"Results differ for {key} with threshold: " f"{unbatched_result[key]} vs {batched_result[key]}"
+        ), f"Results differ for {key} with threshold: {unbatched_result[key]} vs {batched_result[key]}"
 
-    logger.info("MassPrecisionRecall and MassPrecisionRecallBatched " "results match with threshold")
+    logger.info("MassPrecisionRecall and MassPrecisionRecallBatched results match with threshold")
