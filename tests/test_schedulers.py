@@ -6,7 +6,7 @@ import torch
 from alphanovo.model.schedulers import CosineWarmupScheduler
 
 
-def test_plot_cosine_warmup_scheduler():
+def test_plot_cosine_warmup_scheduler() -> None:
     """Test that visualizes the cosine warmup scheduler's learning rate schedule."""
     param = torch.nn.Parameter(torch.zeros(1))
     optimizer = torch.optim.AdamW([param], lr=5e-4)

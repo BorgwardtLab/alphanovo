@@ -121,7 +121,7 @@ def main(cfg: DictConfig) -> None:
     It:
     - Denoise and scale the spectra (optional)
     - Limit number of peaks per spectrum (optional)
-    - Filter by activation type (optional)
+    - Filter by activation type (optional).
     """
     logging.basicConfig(level=logging.INFO)
     logging.info(OmegaConf.to_yaml(cfg))

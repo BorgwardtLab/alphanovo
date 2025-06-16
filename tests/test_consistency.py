@@ -16,14 +16,14 @@ from alphanovo.utils.metrics import (
 
 
 def compute_peptide_accuracy(df):
-    """Compute exact match accuracy at peptide level"""
+    """Compute exact match accuracy at peptide level."""
     exact_matches = (df["predicted_sequence"] == df["target_sequence"]).sum()
     total_peptides = len(df)
     return exact_matches / total_peptides
 
 
 def compute_peptide_recovery_torch(preds, target, alphabet):
-    """Compute exact match accuracy at peptide level using torchmetrics"""
+    """Compute exact match accuracy at peptide level using torchmetrics."""
     peptide_acc = PeptideRecovery(alphabet=alphabet)
     peptide_acc.update(preds, target)
     matches = peptide_acc.matches
@@ -31,7 +31,7 @@ def compute_peptide_recovery_torch(preds, target, alphabet):
 
 
 def compute_amino_acid_accuracy(df):
-    """Compute position-wise accuracy at amino acid level"""
+    """Compute position-wise accuracy at amino acid level."""
     aa_acc_lst = []
 
     for pred, target in zip(df["predicted_sequence"], df["target_sequence"], strict=False):
@@ -54,7 +54,7 @@ def compute_amino_acid_accuracy(df):
 
 
 def compute_amino_acid_accuracy_torch(preds, target, alphabet):
-    """Compute position-wise accuracy at amino acid level using torchmetrics"""
+    """Compute position-wise accuracy at amino acid level using torchmetrics."""
     aa_acc = AminoAcidMetric(
         metric_class=MulticlassAccuracy,
         alphabet=alphabet,
@@ -68,7 +68,7 @@ def compute_amino_acid_accuracy_torch(preds, target, alphabet):
 
 
 def compute_peptide_precision_torch(preds, target, alphabet):
-    """Compute peptide precision using torchmetrics"""
+    """Compute peptide precision using torchmetrics."""
     precision = AminoAcidMetric(
         metric_class=MulticlassPrecision,
         alphabet=alphabet,
@@ -82,7 +82,7 @@ def compute_peptide_precision_torch(preds, target, alphabet):
 
 
 def compute_peptide_recall_torch(preds, target, alphabet):
-    """Compute peptide recall using torchmetrics"""
+    """Compute peptide recall using torchmetrics."""
     recall = AminoAcidMetric(
         metric_class=MulticlassRecall,
         alphabet=alphabet,
@@ -96,7 +96,7 @@ def compute_peptide_recall_torch(preds, target, alphabet):
 
 
 def compute_peptide_f1_score_torch(preds, target, alphabet):
-    """Compute peptide f1 score using torchmetrics"""
+    """Compute peptide f1 score using torchmetrics."""
     f1 = AminoAcidMetric(
         metric_class=MulticlassF1Score,
         alphabet=alphabet,
@@ -109,7 +109,7 @@ def compute_peptide_f1_score_torch(preds, target, alphabet):
     return f1.compute(), f1_values
 
 
-def test_consistency_peptide_recovery(load_test_predictions, load_test_predictions_torch):
+def test_consistency_peptide_recovery(load_test_predictions, load_test_predictions_torch) -> None:
     df = load_test_predictions
     preds, target = load_test_predictions_torch
 
@@ -120,7 +120,7 @@ def test_consistency_peptide_recovery(load_test_predictions, load_test_predictio
     logger.info(f"Peptide-level accuracy (torch): {peptide_acc_torch}")
 
 
-def test_consistency_amino_acid_accuracy(load_test_predictions, load_test_predictions_torch):
+def test_consistency_amino_acid_accuracy(load_test_predictions, load_test_predictions_torch) -> None:
     df = load_test_predictions
     preds, target = load_test_predictions_torch
 
@@ -133,7 +133,7 @@ def test_consistency_amino_acid_accuracy(load_test_predictions, load_test_predic
     assert torch.allclose(torch.tensor(aa_acc_values), aa_acc_values_torch)
 
 
-def test_consistency_peptide_recovery_and_perfect_aa_acc(load_test_predictions_torch, alphabet):
+def test_consistency_peptide_recovery_and_perfect_aa_acc(load_test_predictions_torch, alphabet) -> None:
     """We want to test that the number of sequences with 100% correct AA
     accuracy is equal to the peptide recovery.
     """
@@ -145,7 +145,7 @@ def test_consistency_peptide_recovery_and_perfect_aa_acc(load_test_predictions_t
     assert sum(aa_acc_values == 1.0) == pep_rec_values.sum()
 
 
-def test_consistency_acc_and_recall_and_f1_score(load_test_predictions_torch, alphabet):
+def test_consistency_acc_and_recall_and_f1_score(load_test_predictions_torch, alphabet) -> None:
     """We want to test that the number of sequences with 100% correct AA
     performance is equal to the peptide recovery/precision/recall/f1 score.
     """

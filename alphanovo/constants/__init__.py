@@ -71,9 +71,7 @@ def update_masses_dict(masses_dict, modifications):
 
 
 def round_masses(masses_dict):
-    """
-    Round the masses to the nearest integer.
-    """
+    """Round the masses to the nearest integer."""
     for mod, mass in masses_dict.items():
         masses_dict[mod] = round(mass, 4)
     return masses_dict
@@ -82,8 +80,7 @@ def round_masses(masses_dict):
 def generate_masses_dict():
     masses_dict = {aa: AA_ASCII_MASS[ord(aa)] for aa in AMINO_ACIDS}
     masses_dict = update_masses_dict(masses_dict, MODIFICATIONS)
-    masses_dict = round_masses(masses_dict)
-    return masses_dict
+    return round_masses(masses_dict)
 
 
 def generate_tokens_dict():

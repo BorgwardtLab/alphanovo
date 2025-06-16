@@ -250,7 +250,7 @@ class MGFParser:
         return float(params.get("rtinseconds", params.get("rtinminutes", "0")))
 
     @staticmethod
-    def _validate_fragment_arrays(mz_array: list[float], intensity_array: list[float]):
+    def _validate_fragment_arrays(mz_array: list[float], intensity_array: list[float]) -> None:
         """
         Validate fragment arrays are not empty.
 
@@ -424,7 +424,7 @@ class MGFParser:
         return len(precursor_list)
 
     @staticmethod
-    def process_file_worker(files: list[Path], output_folder: Path, cls):
+    def process_file_worker(files: list[Path], output_folder: Path, cls) -> None:
         """Process a batch of MGF files and convert them to HDF format.
 
         Parameters
@@ -473,7 +473,7 @@ class MGFParser:
         logger.info(f"Number of fragments: {len(fragment_df)}")
 
 
-def main():
+def main() -> None:
     """Convert MGF files to HDF spectral library format."""
     from typing import Annotated
 
@@ -492,7 +492,7 @@ def main():
             int,
             typer.Option(help="Number of parallel jobs to run"),
         ] = 1,
-    ):
+    ) -> None:
         """Convert MGF files to HDF spectral library format with parallel processing."""
         output_dir.mkdir(parents=True, exist_ok=True)
 

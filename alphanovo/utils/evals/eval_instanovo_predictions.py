@@ -251,7 +251,7 @@ def _load_instanovo_predictions_helper(
     return sequences, mods, mod_sites, conf_tensor
 
 
-def main():
+def main() -> None:
     """Main entry point for InstaNovo prediction processing."""
     parser = argparse.ArgumentParser(description="Process InstaNovo prediction files and create metrics CSV")
     parser.add_argument("pred_dir", help="Directory containing InstaNovo prediction CSV files")

@@ -79,7 +79,7 @@ def filter_and_preprocess_spectral_library(
         n_total = len(processed_lib.precursor_df)
         logging.info(f"Preprocessing {n_total:,} spectra (mode: {preprocessing_mode})...")
 
-        for idx, precursor in processed_lib.precursor_df.iterrows():
+        for _idx, precursor in processed_lib.precursor_df.iterrows():
             start_idx = precursor["flat_frag_start_idx"]
             stop_idx = precursor["flat_frag_stop_idx"]
             precursor_mz = precursor["precursor_mz"]
@@ -146,7 +146,7 @@ def filter_and_preprocess_spectral_library(
             processed_lib._fragment_df = pd.DataFrame({"mz": new_frag_mz, "intensity": new_frag_intensity})
 
             lengths = [len(mzs) for mzs in successful_mzs]
-            indices = np.cumsum([0] + lengths)
+            indices = np.cumsum([0, *lengths])
             processed_lib.precursor_df = processed_lib.precursor_df.reset_index(drop=True)
             processed_lib.precursor_df["flat_frag_start_idx"] = indices[:-1]
             processed_lib.precursor_df["flat_frag_stop_idx"] = indices[1:]

@@ -1,4 +1,4 @@
-"""io.py
+"""io.py.
 
 I/O utilities.
 """
@@ -19,7 +19,7 @@ from loguru import logger
 from rich.progress import Progress, track
 
 
-def seed_worker(worker_id):
+def seed_worker(worker_id) -> None:
     worker_seed = torch.initial_seed() % 2**32
     np.random.seed(worker_seed)
     random.seed(worker_seed)
@@ -90,8 +90,7 @@ def json2dict(file_path) -> dict:
         Dict: A Python dictionary with the data from the JSON file.
     """
     with open(file_path) as f:
-        data = json.load(f)
-    return data
+        return json.load(f)
 
 
 def read_fasta(
@@ -208,8 +207,7 @@ def load_obj(
         raise ValueError(f"File {path} is not a pickle file")
     logger.info(f"Loading object from {path}")
     with open(path, "rb") as f:
-        obj = pickle.load(f)
-    return obj
+        return pickle.load(f)
 
 
 def calculate_and_create_subdirs(
@@ -217,7 +215,7 @@ def calculate_and_create_subdirs(
     num_files: int,
     files_per_dir: int,
     subdir_prefix: str = "subdir_",
-):
+) -> None:
     """Calculate the number of subdirectories needed and create them.
 
     Args:

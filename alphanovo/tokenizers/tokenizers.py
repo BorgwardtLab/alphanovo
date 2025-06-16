@@ -1,4 +1,4 @@
-"""tokenizers.py
+"""tokenizers.py.
 
 This module contains the Alphabet class, which is used to tokenize and encode
 peptide sequences.
@@ -16,9 +16,7 @@ from alphanovo.constants import (
 
 
 class Alphabet:
-    """
-    A class for tokenizing and encoding peptide sequences.
-    """
+    """A class for tokenizing and encoding peptide sequences."""
 
     def __init__(
         self,
@@ -112,7 +110,7 @@ class Alphabet:
     def _create_idx_to_mass(self, masses):
         idx_to_mass = {}
         for tok, i in self.tok_to_idx.items():
-            if tok in masses.keys():
+            if tok in masses:
                 idx_to_mass[i] = masses[tok]
             else:
                 idx_to_mass[i] = 0.0
@@ -192,7 +190,7 @@ class Alphabet:
             if index < 0:
                 seq_list.append(f"[{mod}]")
             elif index == 0:
-                seq_list = [f"[{mod}]"] + seq_list
+                seq_list = [f"[{mod}]", *seq_list]
             else:
                 index -= 1
             seq_list[index] = f"[{mod}]"
@@ -218,8 +216,7 @@ class Alphabet:
         list
             A list of tokens (amino acids and modifications).
         """
-        modified_sequence = self.apply_modifications(sequence, mods, positions)
-        return modified_sequence
+        return self.apply_modifications(sequence, mods, positions)
 
     def encode(self, sequence: str, mods: str, positions: str):
         """
@@ -349,8 +346,7 @@ class Alphabet:
                 before_eos_mask = torch.arange(len(tokens), device=tokens.device) < first_eos_pos
                 mask = mask & before_eos_mask
 
-        filtered_tokens = tokens[mask]
-        return filtered_tokens
+        return tokens[mask]
 
     def pad_to_length(
         self, tokens: torch.Tensor | list[torch.Tensor], length: int
@@ -372,30 +368,29 @@ class Alphabet:
             if tokens.dim() == 1:
                 if tokens.size(0) >= length:
                     return tokens[:length]
+                return None
+            padding = torch.full(
+                (length - tokens.size(0),),
+                self.padding_idx,
+                dtype=tokens.dtype,
+                device=tokens.device,
+            )
+            return torch.cat([tokens, padding])
+        result = []
+        for tensor in tokens:
+            if tensor.size(0) >= length:
+                result.append(tensor[:length])
             else:
                 padding = torch.full(
-                    (length - tokens.size(0),),
+                    (length - tensor.size(0),),
                     self.padding_idx,
-                    dtype=tokens.dtype,
-                    device=tokens.device,
+                    dtype=tensor.dtype,
+                    device=tensor.device,
                 )
-                return torch.cat([tokens, padding])
-        else:
-            result = []
-            for tensor in tokens:
-                if tensor.size(0) >= length:
-                    result.append(tensor[:length])
-                else:
-                    padding = torch.full(
-                        (length - tensor.size(0),),
-                        self.padding_idx,
-                        dtype=tensor.dtype,
-                        device=tensor.device,
-                    )
-                    result.append(torch.cat([tensor, padding]))
-            return result
+                result.append(torch.cat([tensor, padding]))
+        return result
 
-    def calc_mass(self, sequence: str, mods: str, positions: str, charge: int = None) -> float:
+    def calc_mass(self, sequence: str, mods: str, positions: str, charge: int | None = None) -> float:
         """
         Calculate the mass of a peptide sequence with modifications.
 
@@ -452,13 +447,11 @@ class Alphabet:
         token_masses = token_masses * valid_tokens_mask.float()
         sequence_masses = token_masses.sum(dim=1)
         sequence_masses += MASS_H2O
-        mz_values = (sequence_masses + charges * MASS_PROTON) / charges
-
-        return mz_values
+        return (sequence_masses + charges * MASS_PROTON) / charges
 
     def get_sequence_mass(self, sequence: str, charge: int | None) -> float:
         """Get the mass of a residue sequence.
-        TODO: refactor with calc_mass_batch_from_tokens and calc_mass
+        TODO: refactor with calc_mass_batch_from_tokens and calc_mass.
 
         Args:
             sequence (str):

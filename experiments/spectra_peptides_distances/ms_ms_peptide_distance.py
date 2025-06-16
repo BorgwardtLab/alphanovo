@@ -228,7 +228,7 @@ def main(cfg: DictConfig) -> None:
     all_spectra = []
     all_peptides = []
 
-    for batch_idx, (spectra, precursors, peptides) in tqdm(
+    for _batch_idx, (spectra, precursors, peptides) in tqdm(
         enumerate(dataloader),
         total=len(dataloader),
         desc="Processing batches",

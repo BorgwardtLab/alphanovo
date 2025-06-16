@@ -48,9 +48,7 @@ def extract_training_sequences(training_dir: str, cache_file: Path | None = None
     config_name="extract_training_sequences",
 )
 def main(cfg: DictConfig) -> None:
-    """
-    Main function to extract unique peptide sequences from training data.
-    """
+    """Main function to extract unique peptide sequences from training data."""
     logging.basicConfig(level=logging.INFO)
     logging.info(OmegaConf.to_yaml(cfg))
 

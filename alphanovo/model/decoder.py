@@ -20,9 +20,7 @@ from alphanovo.tokenizers import Alphabet
 
 
 class SpectrumDecoder(pl.LightningModule, DeNovoModel):
-    """
-    Decoder only transformer based on Llama
-    """
+    """Decoder only transformer based on Llama."""
 
     def __init__(
         self,
@@ -33,8 +31,8 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
         precursor_mass_tol: float = 50,
         isotope_error_range: tuple[int, int] = (0, 1),
         min_peptide_len: int = 6,
-        model_size_params: dict = None,
-        model_params: dict = None,
+        model_size_params: dict | None = None,
+        model_params: dict | None = None,
         peak_encoder: bool = True,
         warmup_iters: int = 100_000,
         cosine_schedule_period_iters: int = 600_000,
@@ -233,7 +231,7 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
         return {"loss": outputs.loss, "pred": pred}
 
     def on_test_epoch_end(self) -> None:
-        for k, v in self.test_metrics.items():
+        for v in self.test_metrics.values():
             v.reset()
 
     def predict_step(
@@ -245,7 +243,7 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
         pass
 
     def on_validation_epoch_end(self) -> None:
-        for k, v in self.val_metrics.items():
+        for v in self.val_metrics.values():
             v.reset()
 
     def on_predict_batch_end(

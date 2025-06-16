@@ -81,7 +81,7 @@ def main(config: DictConfig) -> None:
 
     with executor.batch():
         jobs = []
-        for species_name, species_info in tqdm(list(config.inference.species.items())):
+        for species_name, _species_info in tqdm(list(config.inference.species.items())):
             job = executor.submit(
                 evaluate_species,
                 species_name,

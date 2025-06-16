@@ -21,7 +21,7 @@ from alphanovo.dataset.dataset import (
 )
 
 
-def cleanup_memory():
+def cleanup_memory() -> None:
     """Force cleanup of memory between dataset runs."""
     # Delete any CUDA cache
     if torch.cuda.is_available():
@@ -48,7 +48,7 @@ def get_current_memory():
     return total_mem / (1024**2)
 
 
-def plot_benchmark_results(df: pd.DataFrame):
+def plot_benchmark_results(df: pd.DataFrame) -> None:
     """Plot benchmark results for different datasets.
 
     Creates a figure with three subplots showing:
@@ -249,7 +249,7 @@ def benchmark_datasets(
 
 
 @hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="benchmark")
-def main(cfg):
+def main(cfg) -> None:
     """Main entry point for running dataset benchmarks.
 
     This function loads the configuration and runs benchmarks on different dataset implementations.

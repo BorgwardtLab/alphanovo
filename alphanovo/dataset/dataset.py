@@ -40,7 +40,7 @@ class OOMSpectraDataset(Dataset, ABC):
     _ get_single_item : return a single item from the dataset given an int index
     _ get_batch (optional) : return a batch of items from the dataset given a list of indices
                             if not implemented, the default implementation will be used which
-                            calls get_single_item for each index in the list
+                            calls get_single_item for each index in the list.
 
     """
 
@@ -59,7 +59,7 @@ class OOMSpectraDataset(Dataset, ABC):
         is_preprocessed: bool = False,
     ):
         self._root_dir = root_dir
-        files_path = [f for f in Path(root_dir).rglob("*.hdf")]
+        files_path = list(Path(root_dir).rglob("*.hdf"))
         if limit_loaded_files is not None:
             files_path = files_path[:limit_loaded_files]
         self._file_handlers = [h5py.File(f, "r") for f in files_path]
@@ -168,7 +168,7 @@ class OOMSpectraDataset(Dataset, ABC):
         intensities = spectrum.intensity / np.linalg.norm(spectrum.intensity)
         return spectrum.mz, intensities
 
-    def _validate_columns(self, available_columns: list[str]):
+    def _validate_columns(self, available_columns: list[str]) -> None:
         """
         Validate that all specified columns exist in the precursor data.
 
@@ -216,7 +216,7 @@ class OOMSpectraDataset(Dataset, ABC):
     def _create_index(self, file_handlers: list[h5py.File]):
         """
         Create an index for the dataset to be used for accessing the data.
-        will be called in the __init__ method by passing the file handlers for all the files
+        will be called in the __init__ method by passing the file handlers for all the files.
 
         Parameters
         ----------
@@ -276,9 +276,9 @@ class UniformSpectraDataset(OOMSpectraDataset):
         )
         # validate the columns for each file
         for handler in self._file_handlers:
-            self._validate_columns([key for key in handler["library"]["precursor_df"].keys()])
+            self._validate_columns(list(handler["library"]["precursor_df"].keys()))
 
-    def _create_index(self, file_handlers: list[h5py.File]):
+    def _create_index(self, file_handlers: list[h5py.File]) -> None:
         self._file_sizes = [
             handler["library"]["precursor_df"]["flat_frag_start_idx"].shape[0] for handler in file_handlers
         ]
@@ -368,7 +368,7 @@ class LibLoader:
     ):
         self._root_dir = root
 
-        if isinstance(root, str) or isinstance(root, Path):
+        if isinstance(root, (str, Path)):
             if os.path.isdir(root):
                 self._files = [str(f.resolve().absolute()) for f in Path(root).glob("*.hdf")]
             elif os.path.isfile(root):
@@ -557,7 +557,7 @@ class LibLoader:
             ]:
                 data = np.vectorize(lambda x: x.decode("utf-8"))(precursor_df_current[col][:][valid_indices])
             elif col == "use_for_ms2":
-                if col in precursor_df_current.keys():
+                if col in precursor_df_current.keys():  # noqa
                     data = precursor_df_current[col][:][valid_indices]
                 else:
                     data = np.ones(n_precursors, dtype=bool)
@@ -728,7 +728,7 @@ class SpectraDataset(Dataset):
         logger.trace(f"SpectraDataset initialized with {len(self)} items")
         self._is_preprocessed = is_preprocessed
 
-    def _validate_columns(self):
+    def _validate_columns(self) -> None:
         """
         Validate that all specified columns exist in the precursor data.
 
@@ -767,8 +767,7 @@ class SpectraDataset(Dataset):
         if isinstance(idx, (int, np.int_)):
             return self._get_single_item(idx)
 
-        result = self.get_batch(idx)
-        return result
+        return self.get_batch(idx)
 
     @staticmethod
     def _get_spectrum_data(fragment_df, start: int, stop: int) -> tuple[np.ndarray, np.ndarray]:
@@ -958,7 +957,7 @@ class SpectraIterableDataset(IterableDataset):
     ):
         super().__init__()
         self._root_dir = root_dir
-        self._files = sorted([f for f in Path(root_dir).rglob("*.hdf")])
+        self._files = sorted(Path(root_dir).rglob("*.hdf"))
         if limit_loaded_files is not None:
             self._files = self._files[:limit_loaded_files]
         self._precursor_columns = precursor_columns or [
@@ -990,8 +989,8 @@ class SpectraIterableDataset(IterableDataset):
         self._is_preprocessed = is_preprocessed
         self._min_sequence_coverage = min_sequence_coverage
 
-    def set_epoch(self, epoch: int):
-        """Called by training loop at start of each epoch"""
+    def set_epoch(self, epoch: int) -> None:
+        """Called by training loop at start of each epoch."""
         self._epoch = epoch
 
     def __iter__(self) -> Iterator[dict[str, np.ndarray]]:
@@ -1026,7 +1025,7 @@ class SpectraIterableDataset(IterableDataset):
                     if item is not None:
                         yield item
 
-    def _validate_columns(self, speclib: SpecLibFlat):
+    def _validate_columns(self, speclib: SpecLibFlat) -> None:
         """
         Validate that all specified columns exist in the precursor data.
 
@@ -1089,10 +1088,7 @@ class SpectraIterableDataset(IterableDataset):
 
     def __len__(self) -> int:
         total_precursor_rows, _total_fragment_rows = self._calculate_total_rows(self._files)
-        if is_initialized():
-            world_size = get_world_size()
-        else:
-            world_size = 1
+        world_size = get_world_size() if is_initialized() else 1
         return total_precursor_rows // world_size
 
     def _preallocate_arrays(
@@ -1176,7 +1172,7 @@ class SpectraIterableDataset(IterableDataset):
             ]:
                 data = np.vectorize(lambda x: x.decode("utf-8"))(precursor_df_current[col][:][valid_indices])
             elif col == "use_for_ms2":
-                if col in precursor_df_current.keys():
+                if col in precursor_df_current.keys():  # noqa
                     data = precursor_df_current[col][:][valid_indices]
                 else:
                     data = np.ones(n_precursors, dtype=bool)
