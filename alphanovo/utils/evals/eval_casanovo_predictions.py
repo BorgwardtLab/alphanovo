@@ -6,7 +6,6 @@ including accuracy, precision, recall, F1 score, and more.
 """
 
 import argparse
-from typing import Optional
 
 import pandas as pd
 from loguru import logger
@@ -31,7 +30,7 @@ def load_casanovo_predictions(mztab_path: str) -> list[str]:
         List of peptide sequences
     """
     psh_line = None
-    with open(mztab_path, "r") as f:
+    with open(mztab_path) as f:
         for i, line in enumerate(f):
             if line.startswith("PSH"):
                 psh_line = i
@@ -47,7 +46,7 @@ def load_casanovo_predictions(mztab_path: str) -> list[str]:
 
 def _load_casanovo_predictions_helper(
     pred_path: str,
-) -> Optional[tuple[list[str], list[str], list[str], None]]:
+) -> tuple[list[str], list[str], list[str], None] | None:
     """Load and process Casanovo predictions."""
     raw_predictions = load_casanovo_predictions(pred_path)
     if not raw_predictions:

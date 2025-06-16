@@ -6,9 +6,10 @@ import glob
 import math
 import os
 import time
+from collections.abc import Iterable
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Union
+from typing import Any
 
 import lightning.pytorch as pl
 import omegaconf
@@ -166,7 +167,7 @@ class ModelRunner:
         self,
         train_peak_path: Iterable[str],
         valid_peak_path: Iterable[str],
-        resume_from_checkpoint: Optional[str] = None,
+        resume_from_checkpoint: str | None = None,
     ) -> None:
         """Train the model with WandB logging enabled."""
         self.initialize_trainer()
@@ -174,7 +175,7 @@ class ModelRunner:
         self.datamodule.setup()
         self.initialize_model(load_weights=False)
         if self.config.training.validate_before_training:
-            logger.info("Running validation loop first to check the weight initialization " "performance.")
+            logger.info("Running validation loop first to check the weight initialization performance.")
             self.trainer.validate(self.model, datamodule=self.datamodule)
 
         logger.info("Starting training loop.")
@@ -187,7 +188,7 @@ class ModelRunner:
         logger.info("Wrapped up training loop. Running validation loop again to check trained model performance.")
         self.trainer.validate(self.model, datamodule=self.datamodule)
 
-    def evaluate(self, peak_path: Iterable[str], name: Optional[str] = None) -> Results:
+    def evaluate(self, peak_path: Iterable[str], name: str | None = None) -> Results:
         """Evaluate peptide sequence predictions from a trained model.
 
         Parameters
@@ -219,12 +220,11 @@ class ModelRunner:
                 name=name,
                 runtime=timedelta(seconds=toc - tic),
             )
-        else:
-            return Results(
-                predictions=predictions_df,
-                name=name,
-                runtime=timedelta(seconds=toc - tic),
-            )
+        return Results(
+            predictions=predictions_df,
+            name=name,
+            runtime=timedelta(seconds=toc - tic),
+        )
 
     def predict(self, peak_path: Iterable[str], output: str) -> None:
         """Predict peptide sequences with a trained Casanovo model.
@@ -298,14 +298,9 @@ class ModelRunner:
         n_devices = self._get_n_devices()
         if self.datamodule is not None and self.datamodule.train_dataset is not None:
             total_iters = math.ceil(
-                (
-                    len(self.datamodule.train_dataset)
-                    * self.config.training.max_epochs
-                    / (
-                        (self.config.loaders.train.batch_size * self.config.training.accumulate_grad_batches)
-                        // n_devices
-                    )
-                )
+                len(self.datamodule.train_dataset)
+                * self.config.training.max_epochs
+                / ((self.config.loaders.train.batch_size * self.config.training.accumulate_grad_batches) // n_devices)
             )
         else:
             total_iters = 1.0
@@ -396,9 +391,9 @@ class ModelRunner:
 
     def initialize_data_module(
         self,
-        train_paths: Optional[str] = None,
-        valid_paths: Optional[str] = None,
-        test_paths: Optional[str] = None,
+        train_paths: str | None = None,
+        valid_paths: str | None = None,
+        test_paths: str | None = None,
     ) -> None:
         """Initialize the data module
 
@@ -451,7 +446,7 @@ class ModelRunner:
                 "processed"
             ]
 
-    def _get_strategy(self) -> Union[str, DDPStrategy]:
+    def _get_strategy(self) -> str | DDPStrategy:
         """Get the strategy for the Trainer.
 
         The DDP strategy works best when multiple GPUs are used. It can work
@@ -464,18 +459,15 @@ class ModelRunner:
             The strategy parameter for the Trainer.
 
         """
-        if self.config.compute.accelerator in ("cpu", "mps"):
+        if self.config.compute.accelerator in ("cpu", "mps") or self.config.compute.devices == 1:
             return "auto"
-        elif self.config.compute.devices == 1:
-            return "auto"
-        elif torch.cuda.device_count() > 1:
+        if torch.cuda.device_count() > 1:
             return "ddp"
             # return DDPStrategy(find_unused_parameters=True, static_graph=True)
-        else:
-            return "auto"
+        return "auto"
 
     @staticmethod
-    def _is_compiled_checkpoint(weights: Dict[str, Any]) -> bool:
+    def _is_compiled_checkpoint(weights: dict[str, Any]) -> bool:
         """Check if the weights are compiled."""
         if "state_dict" in weights:
             state_dict = weights["state_dict"]
@@ -492,7 +484,7 @@ class ModelRunner:
         else:
             raise ValueError("Model has no model or encoder/decoder attributes.")
 
-    def _compute_dataset_metrics(self, predictions_df: pd.DataFrame) -> Dict[str, float]:
+    def _compute_dataset_metrics(self, predictions_df: pd.DataFrame) -> dict[str, float]:
         metric_values = {}
         logger.info(f"Computing metrics for {len(predictions_df)} predictions")
         batchable_metrics = get_batchable_metrics("test", self.alphabet)
@@ -533,16 +525,14 @@ class ModelRunner:
             n_devices = torch.cuda.device_count() if torch.cuda.is_available() else 1
         elif self.config.compute.devices == -1:
             n_devices = torch.cuda.device_count()
-        elif self.config.compute.devices == "cpus":
-            n_devices = 1
-        elif self.config.compute.devices == "mps":
+        elif self.config.compute.devices == "cpus" or self.config.compute.devices == "mps":
             n_devices = 1
         else:
             n_devices = self.config.compute.devices
 
         return n_devices
 
-    def _get_full_config(self) -> Dict[str, Any]:
+    def _get_full_config(self) -> dict[str, Any]:
         """
         Get full configuration for WandB logging.
         """
@@ -575,7 +565,7 @@ class ModelRunner:
         return config_dict
 
     @staticmethod
-    def _get_latest_checkpoint(checkpoint_path: Union[str, Path]) -> str:
+    def _get_latest_checkpoint(checkpoint_path: str | Path) -> str:
         """
         Sometimes the checkpoint dir looks like this:
         .
@@ -604,10 +594,9 @@ class ModelRunner:
         other_lasts = sorted(list(checkpoint_path.parent.glob("last*.ckpt")), reverse=True)
         if len(other_lasts) == 0:
             return checkpoint_path
-        elif len(other_lasts) == 1:
+        if len(other_lasts) == 1:
             return other_lasts[0]
-        else:
-            return other_lasts[1]
+        return other_lasts[1]
 
     def _load_model(self) -> None:
         """Load the model from the checkpoint."""
@@ -617,7 +606,7 @@ class ModelRunner:
         self.model.load_state_dict(checkpoint["state_dict"])
 
 
-def _get_peak_filenames(paths: Iterable[str], supported_ext: Iterable[str]) -> List[str]:
+def _get_peak_filenames(paths: Iterable[str], supported_ext: Iterable[str]) -> list[str]:
     """
     Get all matching peak file names from the path pattern.
 

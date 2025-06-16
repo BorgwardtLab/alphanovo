@@ -6,7 +6,8 @@ This module contains common functionality used by both Casanovo and InstaNovo pr
 
 import glob
 import os
-from typing import Any, Callable, Dict, Optional
+from collections.abc import Callable
+from typing import Any
 
 import pandas as pd
 import torch
@@ -136,11 +137,11 @@ def tokenize_sequences(sequences: list[str], mods: list[str], mod_sites: list[st
 
 
 def _filter_valid_metrics(
-    metrics_dict: Dict[str, Any],
-    conf: Optional[torch.Tensor],
-    prec_mz: Optional[torch.Tensor],
-    prec_charge: Optional[torch.Tensor],
-) -> Dict[str, Any]:
+    metrics_dict: dict[str, Any],
+    conf: torch.Tensor | None,
+    prec_mz: torch.Tensor | None,
+    prec_charge: torch.Tensor | None,
+) -> dict[str, Any]:
     """Filter metrics based on available data."""
     valid_metrics = {}
 
@@ -165,12 +166,12 @@ def _filter_valid_metrics(
 
 
 def _update_metrics(
-    metrics: Dict[str, Any],
+    metrics: dict[str, Any],
     preds: torch.Tensor,
     targets: torch.Tensor,
-    prec_mz: Optional[torch.Tensor],
-    prec_charge: Optional[torch.Tensor],
-    conf: Optional[torch.Tensor],
+    prec_mz: torch.Tensor | None,
+    prec_charge: torch.Tensor | None,
+    conf: torch.Tensor | None,
     alphabet: Alphabet,
 ) -> None:
     """Update metrics with predictions."""
@@ -183,14 +184,14 @@ def _update_metrics(
 
 
 def _compute_metric_results(
-    metrics: Dict[str, Any],
+    metrics: dict[str, Any],
     preds: torch.Tensor,
     targets: torch.Tensor,
-    prec_mz: Optional[torch.Tensor],
-    prec_charge: Optional[torch.Tensor],
-    conf: Optional[torch.Tensor],
+    prec_mz: torch.Tensor | None,
+    prec_charge: torch.Tensor | None,
+    conf: torch.Tensor | None,
     alphabet: Alphabet,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Compute final results from updated metrics."""
     results = {}
 
@@ -212,7 +213,7 @@ def calculate_metrics(
     prec_mz: torch.Tensor | None = None,
     prec_charge: torch.Tensor | None = None,
     conf: torch.Tensor | None = None,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Calculate various peptide and amino acid level metrics.
 
     Parameters
@@ -249,7 +250,7 @@ def calculate_metrics(
 
 def _load_ground_truth(
     mgf_path: str,
-) -> Optional[tuple[list[str], list[str], list[str], Optional[torch.Tensor], Optional[torch.Tensor]]]:
+) -> tuple[list[str], list[str], list[str], torch.Tensor | None, torch.Tensor | None] | None:
     """Load and process ground truth from MGF file."""
     raw_sequences, prec_mz, prec_charge = extract_spectrum_info(mgf_path)
 
@@ -275,10 +276,10 @@ def _tokenize_and_calculate_metrics(
     mgf_sequences: list[str],
     mgf_mods: list[str],
     mgf_mod_sites: list[str],
-    prec_mz_tensor: Optional[torch.Tensor],
-    prec_charge_tensor: Optional[torch.Tensor],
-    conf_tensor: Optional[torch.Tensor],
-) -> Optional[Dict[str, Any]]:
+    prec_mz_tensor: torch.Tensor | None,
+    prec_charge_tensor: torch.Tensor | None,
+    conf_tensor: torch.Tensor | None,
+) -> dict[str, Any] | None:
     """Tokenize sequences and calculate metrics."""
     logger.info("Tokenizing sequences...")
 
@@ -301,7 +302,7 @@ def process_file_pair(
     pred_path: str,
     mgf_path: str,
     load_predictions_func: Callable[[str], Any],
-) -> Optional[Dict[str, Any]]:
+) -> dict[str, Any] | None:
     """Process and calculate metrics for a pair of prediction and MGF files.
 
     Parameters
@@ -347,12 +348,9 @@ def extract_species_name(filename: str) -> str:
     """Extract species name from the filename."""
     base_name = os.path.basename(filename)
     species_name = os.path.splitext(base_name)[0]
-    if species_name.endswith("_predictions"):
-        species_name = species_name[:-12]
-    if species_name.endswith("_reverse_false"):
-        species_name = species_name[:-14]
-    if species_name.endswith("_default"):
-        species_name = species_name[:-8]
+    species_name = species_name.removesuffix("_predictions")
+    species_name = species_name.removesuffix("_reverse_false")
+    species_name = species_name.removesuffix("_default")
     return species_name
 
 
@@ -384,7 +382,7 @@ def process_prediction_folder(
         logger.info(f"No {file_extension} files found in {pred_dir}")
         return
 
-    results: list[Dict[str, Any]] = []
+    results: list[dict[str, Any]] = []
 
     for pred_path in pred_files:
         species_name = extract_species_name(pred_path)

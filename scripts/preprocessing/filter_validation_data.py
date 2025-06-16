@@ -127,7 +127,7 @@ def main(cfg: DictConfig) -> None:
     Path(output_dir).mkdir(parents=True, exist_ok=True)
 
     if sequences_file and Path(sequences_file).exists():
-        with open(sequences_file, "r") as f:
+        with open(sequences_file) as f:
             training_sequences = set(f.read().splitlines())
         logging.info(f"Loaded {len(training_sequences):,} unique sequences from {sequences_file}")
     else:

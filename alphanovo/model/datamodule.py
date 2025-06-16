@@ -2,7 +2,6 @@
 
 import functools
 import os
-from typing import Optional
 
 import lightning.pytorch as pl
 import numpy as np
@@ -23,7 +22,8 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
     """A sampler that resumes from the last epoch. It skips the first
     `initial_num_batches_to_skip` batches of the dataset and proceeds to create
     indices for the rest of the dataset. For the subsequent epoch, all indices
-    are used."""
+    are used.
+    """
 
     def __init__(
         self,
@@ -114,20 +114,20 @@ class DeNovoDataModule(pl.LightningDataModule):
 
     def __init__(
         self,
-        train_paths: Optional[str] = None,
-        valid_paths: Optional[str] = None,
-        test_paths: Optional[str] = None,
-        limit_loaded_files: Optional[int] = None,
+        train_paths: str | None = None,
+        valid_paths: str | None = None,
+        test_paths: str | None = None,
+        limit_loaded_files: int | None = None,
         train_batch_size: int = 128,
         eval_batch_size: int = 1028,
-        n_peaks: Optional[int] = 150,
+        n_peaks: int | None = 150,
         min_mz: float = 50.0,
         max_mz: float = 2500.0,
         min_intensity: float = 0.01,
         remove_precursor_tol: float = 2.0,
         dataset_type: str = "uniform",
-        n_workers: Optional[int] = None,
-        random_state: Optional[int] = None,
+        n_workers: int | None = None,
+        random_state: int | None = None,
         shuffle_train: bool = True,
         shuffle_val: bool = False,
         is_preprocessed: bool = False,
@@ -187,9 +187,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             dataset_class = SpectraIterableDataset
         else:
             raise ValueError(
-                f"Unknown dataset type: {self.dataset_type}, "
-                "must be one of ['uniform', 'spectra', "
-                "'spectra_iterable']"
+                f"Unknown dataset type: {self.dataset_type}, must be one of ['uniform', 'spectra', 'spectra_iterable']"
             )
 
         make_dataset_fn = functools.partial(
@@ -230,7 +228,6 @@ class DeNovoDataModule(pl.LightningDataModule):
 
     def train_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the training DataLoader."""
-
         sampler = None
         if isinstance(self.train_dataset, torch.utils.data.IterableDataset):
             if self.shuffle_train:
@@ -245,26 +242,25 @@ class DeNovoDataModule(pl.LightningDataModule):
                     "Large number of workers degrades the performance of "
                     "IterableDatasets. Number of workers is set to 4. Consider reducing."
                 )
+        elif self.shuffle_train:
+            sampler = ResumableRandomSampler(
+                data_source=self.train_dataset,
+                trainer=self.trainer,
+                seed=self.seed,
+                batch_size=self.train_batch_size,
+                skip_batches=self.fit_step_progress,
+                epoch_to_resume_from=self.fit_epoch_progress,
+            )
         else:
-            if self.shuffle_train:
-                sampler = ResumableRandomSampler(
-                    data_source=self.train_dataset,
-                    trainer=self.trainer,
-                    seed=self.seed,
-                    batch_size=self.train_batch_size,
-                    skip_batches=self.fit_step_progress,
-                    epoch_to_resume_from=self.fit_epoch_progress,
+            if self.fit_step_progress > 0 or self.fit_epoch_progress > 0:
+                raise ValueError(
+                    "Shuffling is not supported when resuming from a "
+                    "checkpoint. Please shuffle the dataset or implement a "
+                    "custom resumable sequential sampler."
                 )
-            else:
-                if self.fit_step_progress > 0 or self.fit_epoch_progress > 0:
-                    raise ValueError(
-                        "Shuffling is not supported when resuming from a "
-                        "checkpoint. Please shuffle the dataset or implement a "
-                        "custom resumable sequential sampler."
-                    )
-                sampler = torch.utils.data.SequentialSampler(
-                    data_source=self.train_dataset,
-                )
+            sampler = torch.utils.data.SequentialSampler(
+                data_source=self.train_dataset,
+            )
 
         return DataLoader(
             self.train_dataset,

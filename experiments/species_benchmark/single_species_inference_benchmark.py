@@ -12,11 +12,9 @@ from pathlib import Path
 import hydra
 import pandas as pd
 from loguru import logger
+from nine_species_benchmark import load_species_config, setup_model
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
-
-
-from nine_species_benchmark import setup_model, load_species_config
 
 
 @hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="config")
@@ -42,7 +40,7 @@ def main(config: DictConfig) -> None:
 
     if not species_data_path.exists():
         logger.warning(f"Data path not found: {species_data_path}")
-        return
+        return None
 
     logger.info(f"Evaluating species: {species_name}")
     metrics = model_runner.evaluate(species_data_path)

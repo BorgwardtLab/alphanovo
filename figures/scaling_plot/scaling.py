@@ -1,7 +1,6 @@
 import glob
 import os
 from datetime import datetime
-from typing import Dict, Optional
 
 import matplotlib.pyplot as plt
 import pandas as pd
@@ -11,12 +10,12 @@ from pyprojroot import here
 from alphanovo.utils.plot import setup_plotting_parameters
 
 
-def get_model_size_mapping() -> Dict[int, float]:
+def get_model_size_mapping() -> dict[int, float]:
     """Define the mapping between number of layers and model sizes."""
     return {4: 0.5, 9: 1.0, 13: 1.5, 18: 2.0, 22: 2.5, 27: 3.0}
 
 
-def find_latest_run(base_path: str) -> Optional[str]:
+def find_latest_run(base_path: str) -> str | None:
     """Find the most recent experiment run in the given path."""
     run_dirs = glob.glob(os.path.join(base_path, "*/"))
 
@@ -39,7 +38,7 @@ def find_latest_run(base_path: str) -> Optional[str]:
     return latest_run
 
 
-def load_metrics_data(run_dir: str) -> Optional[pd.DataFrame]:
+def load_metrics_data(run_dir: str) -> pd.DataFrame | None:
     """Load metrics data from a specific run directory."""
     metrics_file = os.path.join(run_dir, "csv/csv_logs/version_0/metrics.csv")
     if os.path.exists(metrics_file):
@@ -47,7 +46,7 @@ def load_metrics_data(run_dir: str) -> Optional[pd.DataFrame]:
     return None
 
 
-def collect_all_data(layer_to_size: Dict[int, float]) -> pd.DataFrame:
+def collect_all_data(layer_to_size: dict[int, float]) -> pd.DataFrame:
     """Collect data from all model sizes into a single DataFrame."""
     all_data = []
 

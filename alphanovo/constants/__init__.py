@@ -7,7 +7,7 @@ from alphabase.constants.modification import MOD_DF
 VOCABULARY = {}
 # Load the vocabulary
 vocabulary_path = os.path.join(os.path.dirname(__file__), "vocabulary.yaml")
-with open(vocabulary_path, "r") as file:
+with open(vocabulary_path) as file:
     VOCABULARY = yaml.safe_load(file)
 
 
@@ -33,7 +33,7 @@ def generate_modifications():
         "Amidated@Any_C-term",
     }
     mod_df = MOD_DF[MOD_DF["mod_name"].isin(allowed_modifications)]
-    return {f"[{name}]": mass for name, mass in zip(mod_df["mod_name"], mod_df["mass"])}
+    return {f"[{name}]": mass for name, mass in zip(mod_df["mod_name"], mod_df["mass"], strict=False)}
 
 
 def update_masses_dict(masses_dict, modifications):
@@ -44,10 +44,12 @@ def update_masses_dict(masses_dict, modifications):
         masses_dict (dict): Dictionary mapping amino acids to their masses
         modifications (dict): Dictionary mapping modifications to their mass deltas
 
-    Returns:
+    Returns
+    -------
         dict: Updated masses dictionary with modification masses
 
-    Raises:
+    Raises
+    ------
         ValueError: If AMINO_ACIDS is empty or not properly initialized
         ValueError: If a modification references an amino acid that doesn't exist in masses_dict
     """
@@ -105,7 +107,8 @@ def generate_mass_equivalences(mass_tolerance=0.0001):
         mass_tolerance (float, optional): The mass tolerance for equivalence.
             Defaults to 0.0001.
 
-    Returns:
+    Returns
+    -------
         Dict[str, str]: A dictionary mapping tokens to their mass-equivalent representatives.
     """
     mass_equivalences = {}

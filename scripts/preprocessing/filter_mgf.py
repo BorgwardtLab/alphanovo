@@ -4,17 +4,16 @@ Filter MGF files by removing spectra with sequences present in exclusion set.
 
 import re
 from pathlib import Path
-from typing import Dict, Optional, Set, Tuple
 
 import typer
+from loguru import logger
 from pyteomics import mgf
 from tqdm import tqdm
-from loguru import logger
 
 app = typer.Typer()
 
 
-def get_sequence_from_params(params: Dict) -> Optional[str]:
+def get_sequence_from_params(params: dict) -> str | None:
     """Extract peptide sequence from spectrum parameters."""
     sequence = params.get("seq")
     if not sequence:
@@ -49,8 +48,8 @@ def get_sequence_from_params(params: Dict) -> Optional[str]:
 def filter_mgf_file(
     input_file: Path,
     output_file: Path,
-    exclusion_sequences: Set[str],
-) -> Tuple[int, int]:
+    exclusion_sequences: set[str],
+) -> tuple[int, int]:
     """
     Filter an MGF file, writing only spectra whose sequences are not in exclusion set.
 
@@ -89,10 +88,10 @@ def filter_mgf_file(
     return total_spectra, kept_spectra
 
 
-def load_exclusion_sequences(file_path: Optional[Path]) -> Set[str]:
+def load_exclusion_sequences(file_path: Path | None) -> set[str]:
     """Load sequences from a file into a set."""
     if file_path and file_path.exists():
-        with open(file_path, "r") as f:
+        with open(file_path) as f:
             return set(line.strip() for line in f)
     return set()
 
@@ -101,7 +100,7 @@ def load_exclusion_sequences(file_path: Optional[Path]) -> Set[str]:
 def filter_mgf(
     input_dir: Path = typer.Argument(..., help="Directory containing MGF files"),
     output_dir: Path = typer.Argument(..., help="Output directory for filtered MGF files"),
-    exclusion_file: Optional[Path] = typer.Option(None, help="File with sequences to exclude"),
+    exclusion_file: Path | None = typer.Option(None, help="File with sequences to exclude"),
 ):
     """
     Filter MGF files by removing spectra with sequences present in exclusion set.
@@ -126,10 +125,10 @@ def filter_mgf(
         total_stats["total"] += total
         total_stats["kept"] += kept
 
-        logger.info(f"Filtered {mgf_file.name}: {kept}/{total} spectra kept ({kept/total*100:.1f}%)")
+        logger.info(f"Filtered {mgf_file.name}: {kept}/{total} spectra kept ({kept / total * 100:.1f}%)")
 
     logger.info(
-        f"Total: {total_stats['kept']}/{total_stats['total']} spectra kept ({total_stats['kept']/total_stats['total']*100:.1f}%)"
+        f"Total: {total_stats['kept']}/{total_stats['total']} spectra kept ({total_stats['kept'] / total_stats['total'] * 100:.1f}%)"
     )
 
 

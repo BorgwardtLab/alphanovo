@@ -1,21 +1,16 @@
-# -*- coding: utf-8 -*-
 """parallel.py
 
 This script contains utility functions for parallel processing.
 """
 
 import contextlib
+from collections.abc import Callable, Generator, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from itertools import islice
 from pathlib import Path
 from typing import (
     Any,
-    Callable,
-    Generator,
-    Iterable,
-    List,
-    Optional,
 )
 
 import joblib
@@ -36,7 +31,7 @@ def batched(iterable, n):
         yield batch
 
 
-def flatten_lists(lists: List[List[Any]]) -> List[Any]:
+def flatten_lists(lists: list[list[Any]]) -> list[Any]:
     """Flatten a list of nested lists.
 
     Parameters
@@ -58,7 +53,7 @@ def flatten_lists(lists: List[List[Any]]) -> List[Any]:
     return flattened
 
 
-def make_chunks(lst: List[Any], n: int) -> List[List[Any]]:
+def make_chunks(lst: list[Any], n: int) -> list[list[Any]]:
     """Create chunks of a specified size from a list.
 
     Parameters
@@ -177,8 +172,8 @@ class Results:
     metrics: pd.DataFrame = field(default_factory=pd.DataFrame)
     predictions: pd.DataFrame = field(default_factory=pd.DataFrame)
     timestamp: str = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    name: Optional[str] = None
-    runtime: Optional[timedelta] = None
+    name: str | None = None
+    runtime: timedelta | None = None
 
     def __post_init__(self):
         self.metrics = self.format_metrics()

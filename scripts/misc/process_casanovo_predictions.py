@@ -148,7 +148,7 @@ def process_file_pair(mztab_path: str, mgf_path: str):
         Dictionary containing calculated metrics
     """
     psh_line = None
-    with open(mztab_path, "r") as f:
+    with open(mztab_path) as f:
         for i, line in enumerate(f):
             if line.startswith("PSH"):
                 psh_line = i
@@ -180,12 +180,9 @@ def extract_species_name(filename):
     """Extract species name from the filename."""
     base_name = os.path.basename(filename)
     species_name = os.path.splitext(base_name)[0]
-    if species_name.endswith("_predictions"):
-        species_name = species_name[:-12]
-    if species_name.endswith("_reverse_false"):
-        species_name = species_name[:-14]
-    if species_name.endswith("_default"):
-        species_name = species_name[:-8]
+    species_name = species_name.removesuffix("_predictions")
+    species_name = species_name.removesuffix("_reverse_false")
+    species_name = species_name.removesuffix("_default")
     return species_name
 
 

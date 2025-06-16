@@ -1,6 +1,5 @@
 """Methods to evaluate peptide-spectrum predictions."""
 
-
 import pytest
 import torch
 from loguru import logger
@@ -526,7 +525,7 @@ def prepare_mass_peptides(data_fixture, request):
 
             return truth, pred, torch.tensor(confidences), None, None, data
 
-        elif isinstance(data[0], dict):
+        if isinstance(data[0], dict):
             truth_peptides = [item["truth"] for item in data]
             pred_peptides = [item["pred"] for item in data]
 
@@ -572,16 +571,15 @@ def compute_mass_metrics(
             prec_charge=precursor_charges,
             conf=confidences,
         )
-    else:
-        # Use update/compute pattern for batchable metrics
-        metric.update(
-            truth,
-            pred,
-            prec_mz=precursor_mzs,
-            prec_charge=precursor_charges,
-            conf=confidences,
-        )
-        return metric.compute()
+    # Use update/compute pattern for batchable metrics
+    metric.update(
+        truth,
+        pred,
+        prec_mz=precursor_mzs,
+        prec_charge=precursor_charges,
+        conf=confidences,
+    )
+    return metric.compute()
 
 
 @pytest.mark.parametrize(
@@ -805,7 +803,6 @@ class TestMassMetricsReset:
     )
     def test_mass_metric_reset(self, request, metric_class):
         """Test that mass metrics give different results for different datasets and reset properly"""
-
         # Use appropriate datasets based on metric requirements
         if metric_class == MassMatchesPrecursor:
             # MassMatchesPrecursor requires precursor data

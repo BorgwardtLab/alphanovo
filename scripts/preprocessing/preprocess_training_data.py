@@ -3,11 +3,10 @@ from pathlib import Path
 
 import h5py
 import hydra
-from omegaconf import DictConfig, OmegaConf
-from pyprojroot import here
 import pandas as pd
 from alphabase.spectral_library.flat import SpecLibFlat
-
+from omegaconf import DictConfig, OmegaConf
+from pyprojroot import here
 
 from alphanovo.utils.data import distribute_function, make_chunks
 from alphanovo.utils.spectra_processing import filter_and_preprocess_spectral_library
@@ -52,7 +51,7 @@ def process_training_file(
                 "intensity": f["library"]["fragment_df"]["intensity"][:],
             }
     except Exception as e:
-        logging.error(f"Error processing {file_path.name}: {e}")
+        logging.exception(f"Error processing {file_path.name}: {e}")
         return
 
     raw_lib = SpecLibFlat()
