@@ -1,5 +1,7 @@
 """Methods to evaluate peptide-spectrum predictions."""
 
+from unittest import skip
+
 import pytest
 import torch
 from loguru import logger
@@ -888,7 +890,8 @@ class TestMassMetricsEdgeCases:
         assert result > 0.5
         logger.info(f"Completely different sequences ER: {result}")
 
-@skip # TODO fix: TypeError: MassPrecisionRecallBatched.update() missing 2 required positional arguments: 'prec_mz' and 'prec_charge'
+
+@skip  # TODO fix: TypeError: MassPrecisionRecallBatched.update() missing 2 required positional arguments: 'prec_mz' and 'prec_charge'
 def test_mass_precision_recall_equivalence():
     """Test that MassPrecisionRecall and MassPrecisionRecallBatched return same results"""
     # Test cases with different confidence values
@@ -938,6 +941,6 @@ def test_mass_precision_recall_equivalence():
             torch.tensor(unbatched_result[key]),
             torch.tensor(batched_result[key]),
             rtol=1e-5,
-        ), f"Results differ for {key} with threshold: " f"{unbatched_result[key]} vs {batched_result[key]}"
+        ), f"Results differ for {key} with threshold: {unbatched_result[key]} vs {batched_result[key]}"
 
-    logger.info("MassPrecisionRecall and MassPrecisionRecallBatched " "results match with threshold")
+    logger.info("MassPrecisionRecall and MassPrecisionRecallBatched results match with threshold")
