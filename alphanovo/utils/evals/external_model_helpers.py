@@ -165,7 +165,7 @@ def _filter_valid_metrics(
     return valid_metrics
 
 
-def _update_metrics(
+def _update_metrics(  # noqa: PLR0913 # Too many arguments
     metrics: dict[str, Any],
     preds: torch.Tensor,
     targets: torch.Tensor,
@@ -183,7 +183,7 @@ def _update_metrics(
         metric.update(preds, targets, prec_mz=prec_mz, prec_charge=prec_charge, conf=conf)
 
 
-def _compute_metric_results(
+def _compute_metric_results(  # noqa: PLR0913 # Too many arguments
     metrics: dict[str, Any],
     preds: torch.Tensor,
     targets: torch.Tensor,
@@ -206,7 +206,7 @@ def _compute_metric_results(
     return results
 
 
-def calculate_metrics(
+def calculate_metrics(  # noqa: PLR0913 # Too many arguments
     preds: torch.Tensor,
     targets: torch.Tensor,
     alphabet: Alphabet,
@@ -269,7 +269,7 @@ def _load_ground_truth(
     return sequences, mods, mod_sites, prec_mz_tensor, prec_charge_tensor
 
 
-def _tokenize_and_calculate_metrics(
+def _tokenize_and_calculate_metrics(  # noqa: PLR0913 # Too many arguments
     pred_sequences: list[str],
     pred_mods: list[str],
     pred_mod_sites: list[str],

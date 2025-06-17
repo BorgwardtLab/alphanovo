@@ -25,7 +25,7 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
     are used.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 # Too many arguments
         self,
         data_source: torch.utils.data.Dataset,
         trainer: pl.Trainer,
@@ -112,7 +112,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         The step to resume from.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 # Too many arguments
         self,
         train_paths: str | None = None,
         valid_paths: str | None = None,

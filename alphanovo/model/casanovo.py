@@ -80,7 +80,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         Additional keyword arguments passed to the Adam optimizer.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 # Too many arguments
         self,
         dim_model: int = 512,
         n_head: int = 8,
@@ -387,7 +387,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
 
         return finished_beams, beam_fits_precursor, discarded_beams
 
-    def _cache_finished_beams(
+    def _cache_finished_beams(  # noqa: PLR0913 # Too many arguments
         self,
         tokens: torch.Tensor,
         scores: torch.Tensor,
