@@ -59,7 +59,7 @@ def read_metric_from_csv(csv_path: Path, metric_name: str) -> float | None:
             metric_row = df[df[metric_col] == metric_name]
             if not metric_row.empty:
                 return parse_tensor_value(metric_row["value"].values[0])
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.error(f"Error reading {csv_path}: {e}")
     return None
 

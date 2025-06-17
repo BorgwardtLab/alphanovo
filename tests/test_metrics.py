@@ -717,7 +717,7 @@ class TestMassRecallAtFDR:
             # Recall should be between 0 and 1
             assert 0.0 <= result["recall"] <= 1.0
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.info(f"FDR calculation failed as expected for small dataset: {e}")
             pytest.skip("Insufficient data points for FDR calculation")
 

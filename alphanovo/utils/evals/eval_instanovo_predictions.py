@@ -130,7 +130,7 @@ def load_instanovo_predictions(csv_path: str, prediction_column: str) -> list[st
             logger.debug(f"Available columns: {df.columns.tolist()}")
             return []
         return df[prediction_column].tolist()
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.error(f"Error loading InstaNovo file {csv_path}: {e}")
         return []
 
@@ -146,7 +146,7 @@ def _try_load_column(csv_path: str, column: str) -> list | None:
 
         return df[column].tolist()
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.error(f"Error loading column {column} from {csv_path}: {e}")
         return None
 
