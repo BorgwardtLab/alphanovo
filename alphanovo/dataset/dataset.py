@@ -790,7 +790,7 @@ class SpectraDataset(Dataset):
             Arrays of m/z values and intensities for the spectrum.
         """
         spectrum = fragment_df.iloc[start:stop]
-        return spectrum["mz"].values, spectrum["intensity"].values
+        return spectrum["mz"].to_numpy(), spectrum["intensity"].to_numpy()
 
     @staticmethod
     def _preprocess_spectrum(
@@ -1277,8 +1277,8 @@ class SpectraIterableDataset(IterableDataset):
         tuple[np.ndarray, np.ndarray]
             Arrays of m/z values and intensities for the spectrum.
         """
-        mz_array = fragment_df["mz"].values[start:stop]
-        intensity_array = fragment_df["intensity"].values[start:stop]
+        mz_array = fragment_df["mz"].to_numpy()[start:stop]
+        intensity_array = fragment_df["intensity"].to_numpy()[start:stop]
         return mz_array, intensity_array
 
     def _preprocess_spectrum(

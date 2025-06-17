@@ -85,8 +85,8 @@ def filter_and_preprocess_spectral_library(
             precursor_mz = precursor["precursor_mz"]
             precursor_charge = precursor["charge"]
 
-            mzs = processed_lib._fragment_df["mz"].values[start_idx:stop_idx]
-            intensities = processed_lib._fragment_df["intensity"].values[start_idx:stop_idx]
+            mzs = processed_lib._fragment_df["mz"].to_numpy()[start_idx:stop_idx]
+            intensities = processed_lib._fragment_df["intensity"].to_numpy()[start_idx:stop_idx]
 
             try:
                 proc_mzs, proc_intensities = SpectraDataset._preprocess_spectrum(
