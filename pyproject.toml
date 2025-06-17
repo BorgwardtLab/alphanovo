@@ -68,12 +68,8 @@ convention = "numpy"
 
 [tool.ruff.lint]
 select = [
-    # "ALL"
+     "ALL"
 ]
-
-exclude = [
-]
-
 
 ignore = [
     "D",  # TODO fix
@@ -81,13 +77,15 @@ ignore = [
     "ANN",  # TODO fix
     "ARG", # TODO fix
     "T201", # TODO remove prints
-    "PLR",
-    #
-    "PD002", #pandas-use-of-inplace-argument # TODO revisit
-
-    "SLF001", # Private member accessed -> needs to be fixed in alphabase
+    "PGH003", # TODO fix: Use specific rule codes when ignoring type issues
+    "EXE001", # TODO fix: Shebang is present but file is not executable"
+    "PLR2004", # TODO fix: Magic value used in comparison
     "LOG015", # `info()` call on root logger # TODO fix -> https://docs.astral.sh/ruff/rules/root-logger-call/
     "B008", # TODO Do not perform function call `typer.Option` in argument defaults; instead, perform the call within the function, or read the default from a module-level singleton variable
+
+    "SLF001", # Private member accessed -> needs to be fixed in alphabase
+
+    "PD002", #pandas-use-of-inplace-argument # TODO revisit
 
     # same as pyproject.toml
     "E501",  # Line too long  (ruff wraps code, but not docstrings)
@@ -119,6 +117,12 @@ ignore = [
     "B023", # Function definition does not bind loop variable
     "PD901", # Avoid using the generic variable name `df` for DataFrames"
     "TC003" # Move standard library import into a type-checking block
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**.py" = [
+    "PLR2004", # Magic value used in comparison
+    "PLR0913"  #  Too many arguments in function definition
 ]
 
 
