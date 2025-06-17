@@ -68,7 +68,7 @@ convention = "numpy"
 
 [tool.ruff.lint]
 select = [
-    # "ALL"
+     "ALL"
 ]
 
 exclude = [
@@ -83,6 +83,10 @@ ignore = [
     "T201", # TODO remove prints
     #
     "PD002", #pandas-use-of-inplace-argument # TODO revisit
+
+    "SLF001", # Private member accessed -> needs to be fixed in alphabase
+    "LOG015", # `info()` call on root logger # TODO fix -> https://docs.astral.sh/ruff/rules/root-logger-call/
+
 
     # same as pyproject.toml
     "E501",  # Line too long  (ruff wraps code, but not docstrings)
