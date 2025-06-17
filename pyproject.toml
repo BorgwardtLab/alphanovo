@@ -87,7 +87,7 @@ ignore = [
 
     "SLF001", # Private member accessed -> needs to be fixed in alphabase
     "LOG015", # `info()` call on root logger # TODO fix -> https://docs.astral.sh/ruff/rules/root-logger-call/
-
+    "B008", # TODO Do not perform function call `typer.Option` in argument defaults; instead, perform the call within the function, or read the default from a module-level singleton variable
 
     # same as pyproject.toml
     "E501",  # Line too long  (ruff wraps code, but not docstrings)
