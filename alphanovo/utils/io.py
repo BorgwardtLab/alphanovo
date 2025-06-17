@@ -21,7 +21,7 @@ from rich.progress import Progress, track
 
 def seed_worker(worker_id) -> None:
     worker_seed = torch.initial_seed() % 2**32
-    np.random.seed(worker_seed)
+    np.random.seed(worker_seed)  # noqa: NPY002
     random.seed(worker_seed)
 
 
@@ -57,7 +57,7 @@ def retry(func, max_retries=3, delay=2):
             except Exception as e:  # noqa: BLE001, PERF203
                 logger.warning(f"Failure {i + 1}: {e!s}")
                 time.sleep(delay)
-        raise Exception(f"Still failed after {max_retries} attempts.")
+        raise Exception(f"Still failed after {max_retries} attempts.")  # noqa: TRY002
 
     return wrapper
 
@@ -115,15 +115,15 @@ def read_fasta(
             sequence identifier and sequence.
     """
     if not total_lines:
-        total_lines = sum(1 for _ in track(open(file_path), description="[green]Getting total..."))
+        total_lines = sum(1 for _ in track(open(file_path), description="[green]Getting total..."))  # noqa: SIM115
     with Progress() as progress:
         task = progress.add_task("[green]Reading...", total=total_lines)
 
         with open(file_path) as f:
             seq_id, seq_data = None, []
-            for line in f:
+            for line_ in f:
                 progress.update(task, advance=1)
-                line = line.strip()
+                line = line_.strip()
 
                 if line.startswith(">"):
                     if seq_id:
@@ -209,7 +209,7 @@ def load_obj(
         raise ValueError(f"File {path} is not a pickle file")
     logger.info(f"Loading object from {path}")
     with open(path, "rb") as f:
-        return pickle.load(f)
+        return pickle.load(f)  # noqa: S301
 
 
 def calculate_and_create_subdirs(

@@ -211,20 +211,22 @@ class DeNovoDataModule(pl.LightningDataModule):
             )
             logger.info(f"Training dataset: {len(self.train_dataset)}")
 
-        if stage in ("fit", "validate") or stage is None:
-            if self.valid_paths is not None and self.valid_dataset is None:
-                logger.trace("Creating validation dataset")
-                self.valid_dataset = make_dataset_fn(self.valid_paths)
-                logger.info(f"Validation dataset: {len(self.valid_dataset)}")
+        if (stage in ("fit", "validate") or stage is None) and (
+            self.valid_paths is not None and self.valid_dataset is None
+        ):
+            logger.trace("Creating validation dataset")
+            self.valid_dataset = make_dataset_fn(self.valid_paths)
+            logger.info(f"Validation dataset: {len(self.valid_dataset)}")
 
-        if stage in ("test", "predict") or stage is None:
-            if self.test_paths is not None and self.test_dataset is None:
-                logger.trace("Creating test/predict dataset")
-                self.test_dataset = make_dataset_fn(self.test_paths)
-                if hasattr(self.test_dataset, "__len__"):  # Iterable datasets might not have len immediately
-                    logger.info(f"Test/Predict dataset: {len(self.test_dataset)}")
-                else:
-                    logger.info("Test/Predict dataset (Iterable) created.")
+        if (stage in ("test", "predict") or stage is None) and (
+            self.test_paths is not None and self.test_dataset is None
+        ):
+            logger.trace("Creating test/predict dataset")
+            self.test_dataset = make_dataset_fn(self.test_paths)
+            if hasattr(self.test_dataset, "__len__"):  # Iterable datasets might not have len immediately
+                logger.info(f"Test/Predict dataset: {len(self.test_dataset)}")
+            else:
+                logger.info("Test/Predict dataset (Iterable) created.")
 
     def train_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the training DataLoader."""

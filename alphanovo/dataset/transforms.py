@@ -5,6 +5,7 @@ import spectrum_utils as sus
 
 
 class MassSpecTransform(ABC):
+    @abstractmethod
     def __init__(self, *args, **kwargs):
         pass
 

@@ -360,7 +360,7 @@ class LibLoader:
 
     """
 
-    def __init__(
+    def __init__(  # noqa: C901  # too complex
         self,
         root: str | list[str],
         limit_loaded_files: int | None = None,
@@ -559,7 +559,7 @@ class LibLoader:
             ]:
                 data = np.vectorize(lambda x: x.decode("utf-8"))(precursor_df_current[col][:][valid_indices])
             elif col == "use_for_ms2":
-                if col in precursor_df_current.keys():  # noqa
+                if col in precursor_df_current.keys():  # noqa: SIM118
                     data = precursor_df_current[col][:][valid_indices]
                 else:
                     data = np.ones(n_precursors, dtype=bool)
@@ -1176,7 +1176,7 @@ class SpectraIterableDataset(IterableDataset):
             ]:
                 data = np.vectorize(lambda x: x.decode("utf-8"))(precursor_df_current[col][:][valid_indices])
             elif col == "use_for_ms2":
-                if col in precursor_df_current.keys():  # noqa
+                if col in precursor_df_current.keys():  # noqa: SIM118
                     data = precursor_df_current[col][:][valid_indices]
                 else:
                     data = np.ones(n_precursors, dtype=bool)

@@ -50,7 +50,7 @@ def process_training_file(
                 "mz": f["library"]["fragment_df"]["mz"][:],
                 "intensity": f["library"]["fragment_df"]["intensity"][:],
             }
-    except Exception:  # noqa: BLE001
+    except Exception:
         logging.exception(f"Error processing {file_path.name}")
         return
 

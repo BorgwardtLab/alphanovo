@@ -92,9 +92,9 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
     speclib = SpecLibFlat()
     try:
         speclib.load_hdf(input_hdf)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.error(f"Error loading HDF file: {e}")
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from e
 
     logger.info(f"Loaded {len(speclib.precursor_df)} precursors.")
     logger.info(f"Writing MGF to {output_mgf}...")

@@ -53,7 +53,7 @@ from alphanovo.utils.progress import create_progress_bar
 class ModelRunner:
     """A class to run Casanovo models with WandB integration."""
 
-    def __init__(
+    def __init__(  # noqa: C901  too complex
         self,
         config: DictConfig,
     ) -> None:
@@ -620,8 +620,8 @@ def _get_peak_filenames(paths: Iterable[str], supported_ext: Iterable[str]) -> l
     """
     found_files = set()
     logger.info("paths", paths, supported_ext)
-    for path in paths:
-        path = os.path.expanduser(path)
+    for path_ in paths:
+        path = os.path.expanduser(path_)
         path = os.path.expandvars(path)
         for fname in glob.glob(path, recursive=True):
             if Path(fname).suffix.lower() in supported_ext:

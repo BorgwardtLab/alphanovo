@@ -54,13 +54,13 @@ class ModificationConfig:
     ----------
     MASS_TOLERANCE : float
         Mass tolerance in Daltons for matching modifications
-    ALLOWED_MODIFICATIONS : list of Modification
+    ALLOWED_MODIFICATIONS : tuple of Modification
         List of allowed modifications with their properties
     """
 
     MASS_TOLERANCE = 0.01  # Mass tolerance in Daltons
 
-    ALLOWED_MODIFICATIONS = [
+    ALLOWED_MODIFICATIONS = (
         Modification(residue="M", mass_shift=15.995, name="Oxidation@M"),
         Modification(residue="N", mass_shift=0.984, name="Deamidated@N"),
         Modification(residue="Q", mass_shift=0.984, name="Deamidated@Q"),
@@ -83,7 +83,7 @@ class ModificationConfig:
             name="Gln->pyro-Glu@Q^Any_N-term",
             position=0,
         ),
-    ]
+    )
 
 
 class ModificationParser:
@@ -203,17 +203,17 @@ class MGFParser:
 
     Attributes
     ----------
-    REQUIRED_PRECURSOR_FIELDS : list of str
+    REQUIRED_PRECURSOR_FIELDS : tuple of str
         Required fields that must be present in precursor data
     """
 
-    REQUIRED_PRECURSOR_FIELDS = [
+    REQUIRED_PRECURSOR_FIELDS = (
         "charge",
         "precursor_mz",
         "rt",
         "sequence",
         "nAA",
-    ]
+    )
 
     @staticmethod
     def _extract_charge(params: dict) -> int:
@@ -285,7 +285,7 @@ class MGFParser:
             Number of spectra in the file
         """
         try:
-            result = subprocess.run(
+            result = subprocess.run(  # noqa: S602
                 f"grep -c 'BEGIN IONS' {mgf_file_path}",
                 shell=True,
                 capture_output=True,
@@ -375,9 +375,9 @@ class MGFParser:
                 sequence = params.get("seq")
 
                 if not sequence:
-                    raise ValueError("Sequence is missing in spectrum.")
+                    raise ValueError("Sequence is missing in spectrum.")  # noqa: TRY301
 
-                aa_sequence, mods, mod_sites, nAA = ModificationParser.parse_modifications(sequence)
+                aa_sequence, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
 
                 mz_array = spectrum.get("m/z array", [])
                 intensity_array = spectrum.get("intensity array", [])
@@ -399,13 +399,13 @@ class MGFParser:
                     "mods": ";".join(mods) if mods else "",
                     "mod_sites": ";".join(map(str, mod_sites)) if mod_sites else "",
                     "sequence": aa_sequence,
-                    "nAA": nAA,
+                    "nAA": n_aa,
                     "flat_frag_start_idx": fragment_start_idx,
                     "flat_frag_stop_idx": fragment_stop_idx,
                 }
 
                 if any(not precursor_data[key] for key in cls.REQUIRED_PRECURSOR_FIELDS):
-                    raise ValueError(f"Missing required value in precursor data: {precursor_data}")
+                    raise ValueError(f"Missing required value in precursor data: {precursor_data}")  # noqa: TRY301
 
                 precursor_list.append(precursor_data)
 
