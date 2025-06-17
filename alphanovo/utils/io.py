@@ -95,8 +95,9 @@ def json2dict(file_path) -> dict:
 
 def read_fasta(
     file_path: str,
-    only_seq_id: bool = False,
     total_lines: int | None = None,
+    *,
+    only_seq_id: bool = False,
 ) -> Generator[str | tuple[str, str], None, None]:
     """Read a FASTA file, and optionally yield only sequence identifier while tracking
         progress.
@@ -137,6 +138,7 @@ def read_fasta(
 
 def make_dir(
     directory: str | Path,
+    *,
     verbose: bool = True,
     temporary: bool = False,
 ) -> None:

@@ -12,7 +12,7 @@ from rich.progress import (
 console = Console()
 
 
-def create_progress_bar(show_progress: bool = True) -> Progress:
+def create_progress_bar(*, show_progress: bool = True) -> Progress:
     """Creates a standardized progress bar with preset columns."""
     return Progress(
         TextColumn("[bold blue]{task.description}"),

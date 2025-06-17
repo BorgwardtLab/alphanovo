@@ -56,6 +56,7 @@ class OOMSpectraDataset(Dataset, ABC):
         remove_precursor_tol: float = 2.0,
         random_state: int | None = None,
         limit_loaded_files: int | None = None,
+        *,
         is_preprocessed: bool = False,
     ):
         self._root_dir = root_dir
@@ -259,6 +260,7 @@ class UniformSpectraDataset(OOMSpectraDataset):
         min_intensity: float = 0.01,
         remove_precursor_tol: float = 2.0,
         random_state: np.random.Generator | None = None,
+        *,
         is_preprocessed: bool = False,
     ):
         super().__init__(
@@ -695,6 +697,7 @@ class SpectraDataset(Dataset):
         min_intensity: float = 0.01,
         remove_precursor_tol: float = 2.0,
         random_state: int | None = None,
+        *,
         is_preprocessed: bool = False,
         min_sequence_coverage: float = 0.0,
     ):
@@ -952,6 +955,7 @@ class SpectraIterableDataset(IterableDataset):
         remove_precursor_tol: float = 2.0,
         random_state: np.random._generator.Generator | None = None,
         num_files_in_batch: int = 10,
+        *,
         is_preprocessed: bool = False,
         min_sequence_coverage: float = 0.0,
     ):

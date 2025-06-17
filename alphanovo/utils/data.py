@@ -126,6 +126,7 @@ def distribute_function(
     n_jobs: int,
     description: str = "",
     total: int = 1,
+    *,
     use_enumerate: bool = False,
     **kwargs,
 ) -> Any:

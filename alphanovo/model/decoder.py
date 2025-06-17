@@ -33,12 +33,13 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
         min_peptide_len: int = 6,
         model_size_params: dict | None = None,
         model_params: dict | None = None,
-        peak_encoder: bool = True,
         warmup_iters: int = 100_000,
         cosine_schedule_period_iters: int = 600_000,
         model_name: str = "llama",
-        full_validation_inference: bool = True,
         alphabet: Alphabet = None,
+        *,
+        peak_encoder: bool = True,
+        full_validation_inference: bool = True,
         **kwargs: dict,
     ):
         super().__init__()
@@ -131,6 +132,7 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
     def forward(
         self,
         batch: tuple[torch.Tensor, torch.Tensor, list[str]],
+        *,
         compute_loss: bool = False,
     ) -> list[list[tuple[float, np.ndarray, str]]]:
         spectra, precursors, peptides = batch

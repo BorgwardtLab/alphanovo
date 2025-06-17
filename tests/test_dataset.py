@@ -7,7 +7,7 @@ from alphanovo.dataset.collate import custom_collate
 from alphanovo.dataset.dataset import SpectraDataset, UniformSpectraDataset
 
 
-def _create_dataloader(dataset, batch_size=32, shuffle=True, alphabet=None):
+def _create_dataloader(dataset, batch_size=32, *, shuffle=True, alphabet=None):
     """Helper method to create a dataloader with standard parameters."""
     if alphabet is None:
         raise ValueError("Alphabet is required for creating dataloader")

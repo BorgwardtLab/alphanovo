@@ -121,6 +121,7 @@ def add_bar_group(
     color: str,
     edge_color: str,
     label: str,
+    *,
     show_labels: bool = True,
 ) -> Any:
     """Add a group of bars with optional value labels."""

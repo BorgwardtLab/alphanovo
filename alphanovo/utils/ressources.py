@@ -38,7 +38,7 @@ def compute_tensor_footprint(tensor):
 
 
 def compute_gpu_usage(
-    timestamp_label: str | None = None, return_max: bool = False
+    timestamp_label: str | None = None, *, return_max: bool = False
 ) -> float | tuple[float, float] | None:
     gpus = GPUtil.getGPUs()
     total, free = torch.cuda.mem_get_info()

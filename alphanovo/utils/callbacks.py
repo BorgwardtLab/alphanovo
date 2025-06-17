@@ -152,7 +152,7 @@ class SystemResourceLogger(pl.Callback):
 class EmptyCache(pl.Callback):
     """Callback to empty the cache after each batch."""
 
-    def __init__(self, verbose: bool = False, limit_rows: int = 10) -> None:
+    def __init__(self, limit_rows: int = 10, *, verbose: bool = False) -> None:
         super().__init__()
         self.verbose = verbose
 

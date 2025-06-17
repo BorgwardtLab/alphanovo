@@ -128,14 +128,15 @@ class DeNovoDataModule(pl.LightningDataModule):
         dataset_type: str = "uniform",
         n_workers: int | None = None,
         random_state: int | None = None,
-        shuffle_train: bool = True,
-        shuffle_val: bool = False,
-        is_preprocessed: bool = False,
         min_sequence_coverage: float = 0.0,
         alphabet: Alphabet = None,
         seed: int = 42,
         fit_epoch_progress: int = 0,
         fit_step_progress: int = 0,
+        *,
+        shuffle_train: bool = True,
+        shuffle_val: bool = False,
+        is_preprocessed: bool = False,
     ):
         super().__init__()
         self.train_paths = train_paths
@@ -166,7 +167,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.fit_epoch_progress = fit_epoch_progress
         self.fit_step_progress = fit_step_progress
 
-    def setup(self, stage: str | None = None, annotated: bool = True) -> None:
+    def setup(self, stage: str | None = None, *, annotated: bool = True) -> None:
         """
         Set up the PyTorch Datasets.
 

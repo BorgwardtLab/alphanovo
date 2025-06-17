@@ -61,19 +61,25 @@ packages = ["alphanovo"]
 [tool.ruff]
 line-length = 120
 target-version = "py312"
+# output-format = "concise"  # for Claude Code
 
 [tool.ruff.lint.pydocstyle]
 convention = "numpy"
 
 [tool.ruff.lint]
 select = [
-#    "ALL"
+    # "ALL"
 ]
 
 exclude = [
 ]
 
+
 ignore = [
+    "D",  # TODO fix
+    "PTH",  # TODO fix
+    "ANN",  # TODO fix
+    "ARG", # TODO fix
     "T201", # TODO remove prints
     #
     "PD002", #pandas-use-of-inplace-argument # TODO revisit

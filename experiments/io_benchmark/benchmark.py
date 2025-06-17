@@ -148,7 +148,7 @@ def benchmark_datasets(
     """
     results = []
 
-    def _make_loader(dataset, batch_size, shuffle=False):
+    def _make_loader(dataset, batch_size, *, shuffle=False):
         start_time = time.time()
         loader = DataLoader(
             dataset,

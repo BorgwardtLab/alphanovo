@@ -15,6 +15,7 @@ class DeNovoModel:
         prec_mz,
         prec_charge,
         conf,
+        *,
         on_step: bool = True,
         on_epoch: bool = True,
         sync_dist: bool = True,

@@ -282,7 +282,7 @@ class ModelRunner:
         logger.trace(f"Trainer configured with:\n{trainer_cfg}")
         self.trainer = pl.Trainer(**trainer_cfg)
 
-    def initialize_model(self, load_weights: bool = False) -> None:
+    def initialize_model(self, *, load_weights: bool = False) -> None:
         """Initialize the Casanovo model."""
         pl.seed_everything(
             self.config.training.seed.random_seed,

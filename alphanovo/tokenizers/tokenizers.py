@@ -24,6 +24,7 @@ class Alphabet:
         smiles_equivalences: dict[str, str] = SMILES_EQUIVALENCES,
         mass_equivalences: dict[str, str] = MASS_EQUIVALENCES,
         masses: dict[str, float] = MASSES,
+        *,
         reverse: bool = False,
     ):
         self.tokens = tokens
@@ -241,6 +242,7 @@ class Alphabet:
     def decode(
         self,
         indices: torch.Tensor | list[int],
+        *,
         to_mass_equivalent: bool = False,
         remove_special_tokens: bool = False,
         to_single_char: bool = False,

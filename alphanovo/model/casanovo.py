@@ -87,7 +87,6 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         dim_feedforward: int = 1024,
         n_layers: int = 9,
         activation: str = "gelu",
-        norm_first: bool = True,
         dropout: float = 0.0,
         dim_intensity: int | None = None,
         max_length: int = 100,
@@ -100,6 +99,8 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         train_label_smoothing: float = 0.01,
         warmup_iters: int = 100_000,
         cosine_schedule_period_iters: int = 600_000,
+        *,
+        norm_first: bool = True,
         reverse: bool = False,
         alphabet: Alphabet = None,
         **kwargs: dict,
@@ -165,6 +166,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         self,
         spectra: torch.Tensor,
         precursors: torch.Tensor,
+        *,
         as_tokens: bool = False,
         return_logits: bool = False,
     ) -> list[list[tuple[float, np.ndarray, str]]]:
@@ -208,6 +210,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         self,
         spectra: torch.Tensor,
         precursors: torch.Tensor,
+        *,
         as_tokens: bool = False,
         return_logits: bool = False,
     ) -> list[list[tuple[float, np.ndarray, str]]]:
@@ -392,6 +395,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         beams_to_cache: torch.Tensor,
         beam_fits_precursor: torch.Tensor,
         pred_cache: dict[int, list[tuple[float, float, np.ndarray, torch.Tensor]]],
+        *,
         cache_logits: bool = False,
     ) -> None:
         """
@@ -524,6 +528,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
     def _get_top_peptide(
         self,
         pred_cache: dict[int, list[tuple[float, float, np.ndarray, torch.Tensor]]],
+        *,
         as_tokens: bool = False,
     ) -> Iterable[list[tuple[float, np.ndarray, str]]]:
         """
@@ -660,8 +665,8 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         self,
         spectra: torch.Tensor,
         precursors: torch.Tensor,
-        return_logits: bool = True,
         *args,
+        return_logits: bool = True,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Common inference step."""
         # TODO: remove this loop and make the predictions a bit more transparent.

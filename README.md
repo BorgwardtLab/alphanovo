@@ -4,7 +4,7 @@
 
 Here’re the instructions for getting this project to run for now:
 
-1. Create a new env with python 3.10
+1. Create a new environment with python 3.12 (either in `mamba`, `conda`, `micromamba` or `miniconda`, or even `uvx`.)
 2. Clone the repo and change the directory:
 `git clone https://github.com/MannLabs/alphanovo.git | cd alphanovo`
 3. Install the dependencies:

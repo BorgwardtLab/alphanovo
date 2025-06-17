@@ -67,10 +67,11 @@ class SpectrumEncoder(torch.nn.Module):
         dim_feedforward=1024,
         n_layers=1,
         activation="gelu",
-        norm_first=True,
         dropout=0,
-        peak_encoder=True,
         dim_intensity=None,
+        *,
+        norm_first=True,
+        peak_encoder=True,
     ):
         """Initialize a SpectrumEncoder."""
         super().__init__()
@@ -175,12 +176,13 @@ class PeptideDecoder(nn.Module):
         dim_feedforward=1024,
         n_layers=1,
         activation="gelu",
-        norm_first=True,
         dropout=0,
-        pos_encoder=True,
-        reverse=True,
         max_charge=5,
         alphabet=None,
+        *,
+        norm_first=True,
+        pos_encoder=True,
+        reverse=True,
         **kwargs,
     ):
         super().__init__()
