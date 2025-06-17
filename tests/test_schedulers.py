@@ -31,7 +31,7 @@ def test_plot_cosine_warmup_scheduler() -> None:
     plt.ylabel("Learning Rate")
     plt.title("Cosine Warmup Scheduler")
     plt.legend()
-    plt.grid(True)
+    plt.grid(visible=True)
     out_path = Path("./logs/test_logs")
     out_path.mkdir(parents=True, exist_ok=True)
     plt.savefig(out_path / "cosine_warmup_schedule.pdf")

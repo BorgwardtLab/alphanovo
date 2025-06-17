@@ -639,7 +639,7 @@ def test_mass_er_reset(request) -> None:
     logger.info(f"Reset test - Result 1: {result1}, Result 2: {result2}, Result 3: {result3}")
 
 
-@pytest.mark.skipif(True, reason="Need sufficient data points for AUC calculation")
+@pytest.mark.skipif(condition=True, reason="Need sufficient data points for AUC calculation")
 class TestMassAUC:
     """Tests for MassAUC metric (area under precision-recall curve)."""
 
@@ -696,7 +696,7 @@ class TestMassPrecisionRecall:
             assert 0.0 <= value <= 1.0, f"{key} value {value} not in [0,1]"
 
 
-@pytest.mark.skipif(True, reason="Need sufficient data points for FDR calculation")
+@pytest.mark.skipif(condition=True, reason="Need sufficient data points for FDR calculation")
 class TestMassRecallAtFDR:
     """Tests for MassRecallAtFDR metric."""
 
