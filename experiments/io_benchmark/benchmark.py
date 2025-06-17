@@ -43,7 +43,7 @@ def get_current_memory():
         try:
             child_mem = child.memory_info().rss
             total_mem += child_mem
-        except psutil.NoSuchProcess:  # noqa: PERF203
+        except psutil.NoSuchProcess:
             pass
     return total_mem / (1024**2)
 

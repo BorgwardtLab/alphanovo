@@ -54,7 +54,7 @@ def retry(func, max_retries=3, delay=2):
         for i in range(max_retries):
             try:
                 return func(*args, **kwargs)
-            except Exception as e:  # noqa: BLE001, PERF203
+            except Exception as e:  # noqa: BLE001
                 logger.warning(f"Failure {i + 1}: {e!s}")
                 time.sleep(delay)
         raise Exception(f"Still failed after {max_retries} attempts.")  # noqa: TRY002

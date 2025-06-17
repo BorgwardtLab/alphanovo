@@ -409,7 +409,7 @@ class MGFParser:
 
                 precursor_list.append(precursor_data)
 
-            except Exception as e:  # noqa: BLE001, PERF203 # TODO: check potential performance issues
+            except Exception as e:  # noqa: BLE001 # TODO: check potential performance issues
                 warnings.warn(f"Error processing spectrum in {mgf_file.name}: {e!s}")
                 continue
 
