@@ -1,11 +1,12 @@
 import logging
-import h5py
-import numpy as np
 from pathlib import Path
-from tqdm.rich import tqdm
+
+import h5py
 import hydra
+import numpy as np
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
+from tqdm.rich import tqdm
 
 
 def extract_training_sequences(training_dir: str, cache_file: Path | None = None) -> set:

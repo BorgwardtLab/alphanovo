@@ -1,5 +1,3 @@
-from typing import List
-
 import torch
 
 
@@ -29,7 +27,7 @@ class BatchConverter:
         self.alphabet = alphabet
         self.truncation_seq_length = truncation_seq_length
 
-    def __call__(self, batch: dict[str, List[str]]):
+    def __call__(self, batch: dict[str, list[str]]):
         """
         Convert a batch of sequences to token indices.
 
@@ -48,7 +46,9 @@ class BatchConverter:
         mod_sites = batch["mod_sites"]
 
         batch_size = len(sequences)
-        seq_encoded_list = [self.alphabet.encode(seq, mod, pos) for seq, mod, pos in zip(sequences, mods, mod_sites)]
+        seq_encoded_list = [
+            self.alphabet.encode(seq, mod, pos) for seq, mod, pos in zip(sequences, mods, mod_sites, strict=False)
+        ]
 
         seq_encoded_list = [[self.alphabet.cls_idx] + seq + [self.alphabet.eos_idx] for seq in seq_encoded_list]
 
@@ -62,7 +62,7 @@ class BatchConverter:
             tokens[i, : len(seq)] = torch.tensor(seq, dtype=torch.long)
         return sequences, tokens
 
-    def process_batch(self, batch: dict[str, List[str]]):
+    def process_batch(self, batch: dict[str, list[str]]):
         """
         Process a batch of peptide data, applying modifications and converting to token indices.
 

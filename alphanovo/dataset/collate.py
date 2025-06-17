@@ -49,12 +49,12 @@ def custom_collate(batch: list[dict], alphabet: Alphabet = None) -> tuple[torch.
     intensities = []
 
     for item in batch:
-        for k in fixed_data.keys():
+        for k in fixed_data:
             fixed_data[k].append(item[k])
         mzs.append(torch.tensor(item["mzs"], dtype=torch.float32))
         intensities.append(torch.tensor(item["intensities"], dtype=torch.float32))
 
-    for k in fixed_data.keys():
+    for k in fixed_data:
         if isinstance(fixed_data[k][0], (int, float)):
             fixed_data[k] = torch.tensor(fixed_data[k])
         elif isinstance(fixed_data[k][0], str):

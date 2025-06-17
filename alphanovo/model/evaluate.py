@@ -1,7 +1,5 @@
 """Methods to evaluate peptide-spectrum predictions."""
 
-from typing import Dict
-
 import torchmetrics
 from torchmetrics.classification import (
     MulticlassAccuracy,
@@ -26,7 +24,7 @@ from alphanovo.utils.metrics import (
 )
 
 
-def get_batchable_metrics(prefix: str, alphabet: Alphabet, max_len: int = 100) -> Dict[str, torchmetrics.Metric]:
+def get_batchable_metrics(prefix: str, alphabet: Alphabet, max_len: int = 100) -> dict[str, torchmetrics.Metric]:
     """Get a dictionary of metrics for evaluating peptide sequence predictions.
 
     Parameters
@@ -81,7 +79,7 @@ def get_batchable_metrics(prefix: str, alphabet: Alphabet, max_len: int = 100) -
     }
 
 
-def get_unbatchable_metrics(prefix: str, alphabet: Alphabet, max_len: int = 100) -> Dict[str, torchmetrics.Metric]:
+def get_unbatchable_metrics(prefix: str, alphabet: Alphabet, max_len: int = 100) -> dict[str, torchmetrics.Metric]:
     """Get a dictionary of metrics for evaluating peptide sequence predictions.
 
     Parameters

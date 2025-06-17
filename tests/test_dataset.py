@@ -24,12 +24,14 @@ def _test_peaks_from_batch(dataloader, target_pattern, expected_spectrum):
     """
     Helper method that tests peaks extracted directly from a batch.
 
-    Parameters:
+    Parameters
+    ----------
         dataloader: The DataLoader to iterate through
         target_pattern: The tokenized sequence pattern to find
         expected_spectrum: The expected spectrum to compare against
 
-    Returns:
+    Returns
+    -------
         bool: Whether a matching sequence was found
     """
     for batch in dataloader:

@@ -8,7 +8,7 @@ including accuracy, precision, recall, F1 score, and more.
 import argparse
 import ast
 import math
-from typing import Any, Optional
+from typing import Any
 
 import pandas as pd
 import torch
@@ -135,7 +135,7 @@ def load_instanovo_predictions(csv_path: str, prediction_column: str) -> list[st
         return []
 
 
-def _try_load_column(csv_path: str, column: str) -> Optional[list]:
+def _try_load_column(csv_path: str, column: str) -> list | None:
     """Try to load a specific column from CSV file."""
     try:
         df = pd.read_csv(csv_path)
@@ -216,7 +216,7 @@ def _parse_token_confidence(log_prob_item: Any) -> float:
     return math.exp(sum_log_probs)
 
 
-def _calculate_instanovo_confidence(pred_path: str, num_sequences: int) -> Optional[torch.Tensor]:
+def _calculate_instanovo_confidence(pred_path: str, num_sequences: int) -> torch.Tensor | None:
     """Calculate confidence scores from InstaNovo token log probabilities."""
     raw_token_log_probs = load_instanovo_token_log_probs(pred_path)
 
@@ -237,7 +237,7 @@ def _calculate_instanovo_confidence(pred_path: str, num_sequences: int) -> Optio
 
 def _load_instanovo_predictions_helper(
     pred_path: str, instanovo_column: str
-) -> Optional[tuple[list[str], list[str], list[str], Optional[torch.Tensor]]]:
+) -> tuple[list[str], list[str], list[str], torch.Tensor | None] | None:
     """Load and process InstaNovo predictions."""
     raw_predictions = load_instanovo_predictions(pred_path, instanovo_column)
     if not raw_predictions:

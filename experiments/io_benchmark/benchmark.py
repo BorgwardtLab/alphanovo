@@ -1,7 +1,7 @@
 import gc
 import os
 import time
-from typing import Any, Dict, List, Type
+from typing import Any
 
 import hydra
 import matplotlib.pyplot as plt
@@ -64,11 +64,10 @@ def plot_benchmark_results(df: pd.DataFrame):
             - Dataset Init Time (s): Time to initialize the dataset
             - Dataset Init Memory (MB): Memory used to initialize the dataset
     """
-
     # Previous plotting code remains the same
     unique_datasets = df["Dataset"].unique()
     default_colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
-    color_map = dict(zip(unique_datasets, default_colors[: len(unique_datasets)]))
+    color_map = dict(zip(unique_datasets, default_colors[: len(unique_datasets)], strict=False))
 
     fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(20, 6))
 
@@ -117,9 +116,9 @@ def plot_benchmark_results(df: pd.DataFrame):
 
 
 def benchmark_datasets(
-    dataset_classes: List[Type[torch.utils.data.Dataset]],
-    dataset_params: List[Dict[str, Any]],
-    batch_sizes: List[int],
+    dataset_classes: list[type[torch.utils.data.Dataset]],
+    dataset_params: list[dict[str, Any]],
+    batch_sizes: list[int],
     num_batches: int = 100,
     num_runs: int = 3,
     n_workers: int = 1,
@@ -166,7 +165,7 @@ def benchmark_datasets(
     baseline_memory = get_current_memory()
     logger.info(f"Baseline memory usage: {baseline_memory:.2f} MB")
 
-    for dataset_class, params in zip(dataset_classes, dataset_params):
+    for dataset_class, params in zip(dataset_classes, dataset_params, strict=False):
         # Force cleanup before each dataset
         cleanup_memory()
 
@@ -275,14 +274,13 @@ def main(cfg):
         SpectraIterableDataset,
         UniformSpectraDataset,
     ]
-    assert len(dataset_classes) == len(
-        cfg.dataset_params
-    ), "Number of dataset classes and dataset parameters must match"
+    assert len(dataset_classes) == len(cfg.dataset_params), (
+        "Number of dataset classes and dataset parameters must match"
+    )
     for params in cfg.dataset_params:
         if not os.path.exists(params["root_dir"]):
             raise FileNotFoundError(f"Dataset directory not found: {params['root_dir']}")
-        else:
-            logger.info(f"Files in root_dir ({params['root_dir']}): {len(os.listdir(params['root_dir']))}")
+        logger.info(f"Files in root_dir ({params['root_dir']}): {len(os.listdir(params['root_dir']))}")
 
     results_df = benchmark_datasets(
         dataset_classes=dataset_classes,

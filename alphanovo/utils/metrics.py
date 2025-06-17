@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """metrics.py: Metrics for evaluating peptide sequence predictions."""
 
 import bisect
@@ -111,12 +110,11 @@ class AbstractPeptideMetric(torchmetrics.Metric, ABC):
             padded_preds = pad_tensor_list(preds)
             padded_targets = pad_tensor_list(targets)
             return padded_preds, padded_targets
-        elif isinstance(preds, list) or isinstance(targets, list):
+        if isinstance(preds, list) or isinstance(targets, list):
             raise ValueError("Both preds and targets must be either tensors or lists, not a mix")
-        else:
-            padded_preds = pad_single_tensor(preds)
-            padded_targets = pad_single_tensor(targets)
-            return padded_preds, padded_targets
+        padded_preds = pad_single_tensor(preds)
+        padded_targets = pad_single_tensor(targets)
+        return padded_preds, padded_targets
 
 
 class PeptideRecovery(AbstractPeptideMetric):
@@ -166,7 +164,7 @@ class PeptideRecovery(AbstractPeptideMetric):
             self.alphabet.decode(targets, to_single_char=True, remove_special_tokens=True),
         )
         sequence_match = torch.tensor(
-            [pred_str == target_str for pred_str, target_str in zip(pred_strings, target_strings)]
+            [pred_str == target_str for pred_str, target_str in zip(pred_strings, target_strings, strict=False)]
         )
         self.matches += sequence_match.sum()
         self.count += preds.shape[0]
@@ -339,7 +337,7 @@ class PeptideJaccard(AbstractPeptideMetric):
             self.alphabet.decode(preds, to_single_char=True, remove_special_tokens=True),
             self.alphabet.decode(targets, to_single_char=True, remove_special_tokens=True),
         )
-        for pred_string, target_string in zip(pred_strings, target_strings):
+        for pred_string, target_string in zip(pred_strings, target_strings, strict=False):
             unique_target_chars = set(target_string)
             unique_pred_chars = set(pred_string)
             self.jaccard += len(unique_pred_chars & unique_target_chars) / (len(unique_target_chars) + self.eps)
@@ -403,7 +401,7 @@ class PeptideJaccardCount(AbstractPeptideMetric):
             self.alphabet.decode(preds, to_single_char=True, remove_special_tokens=True),
             self.alphabet.decode(targets, to_single_char=True, remove_special_tokens=True),
         )
-        for pred_string, target_string in zip(pred_strings, target_strings):
+        for pred_string, target_string in zip(pred_strings, target_strings, strict=False):
             pred_counts = Counter(pred_string)
             target_counts = Counter(target_string)
             self.value_count_matches += sum(list((pred_counts & target_counts).values()))
@@ -469,10 +467,12 @@ class AminoAcidMetric(AbstractPeptideMetric):
             pred: Predicted sequence tensor
             tgt: Target sequence tensor
 
-        Returns:
+        Returns
+        -------
             torch.Tensor: Computed metric value, or 0.0 if either sequence is empty
 
-        Raises:
+        Raises
+        ------
             ValueError: If either sequence is empty
         """
         if pred.numel() == 0 or tgt.numel() == 0:
@@ -495,10 +495,12 @@ class AminoAcidMetric(AbstractPeptideMetric):
             preds: Predicted sequence tensor
             target: Target sequence tensor
 
-        Returns:
+        Returns
+        -------
             None
 
-        Raises:
+        Raises
+        ------
             ValueError: If input tensors are empty or invalid
         """
         preds, targets = self.pad_and_stack_sequences(preds, targets)
@@ -518,7 +520,7 @@ class AminoAcidMetric(AbstractPeptideMetric):
 
         # Calculate metric for each pair
         metric_values = []
-        for pred, tgt in zip(clean_preds, clean_target):
+        for pred, tgt in zip(clean_preds, clean_target, strict=False):
             if pred.numel() == 0 or tgt.numel() == 0:
                 raise ValueError("Skipping sequence pair due to empty tensors")
 
@@ -637,7 +639,6 @@ class MassMetrics(AbstractPeptideMetric):
             confidence: Optional model confidence.
             threshold: Optional confidence threshold.
         """
-
         n_targ_aa, n_pred_aa, n_match_aa, n_pred_pep, n_match_pep = self.aa_pep_matching(
             preds, targets, conf, threshold
         )

@@ -4,7 +4,7 @@ This is a collection of custom callbacks for lightning.
 """
 
 import tracemalloc
-from typing import Any, Optional
+from typing import Any
 
 import lightning.pytorch as pl
 import pandas as pd
@@ -19,7 +19,7 @@ from loguru import logger
 from alphanovo.utils.ressources import compute_gpu_usage
 
 
-def get_wandb_logger(trainer: Trainer) -> Optional[WandbLogger]:
+def get_wandb_logger(trainer: Trainer) -> WandbLogger | None:
     """Get the wandb logger from the trainer."""
     for pl_logger in trainer.loggers:
         if "wandb" in str(pl_logger):
@@ -42,11 +42,9 @@ class PrintGPUUsage(pl.Callback):
 
     def on_train_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
         compute_gpu_usage("Train -- on_train_start")
-        return None
 
     def on_train_epoch_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
         compute_gpu_usage("Train -- on_train_epoch_start")
-        return None
 
     def on_train_batch_start(
         self,
@@ -56,7 +54,6 @@ class PrintGPUUsage(pl.Callback):
         batch_idx: int,
     ) -> None:
         compute_gpu_usage("Train - on_train_batch_start")
-        return None
 
     def on_train_batch_end(
         self,
@@ -67,23 +64,18 @@ class PrintGPUUsage(pl.Callback):
         batch_idx: int,
     ) -> None:
         compute_gpu_usage("Train - on_train_batch_end")
-        return None
 
     def on_train_epoch_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
         compute_gpu_usage("Train - on_train_epoch_end")
-        return None
 
     def on_train_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
         compute_gpu_usage("Train - on_train_end")
-        return None
 
     def on_validation_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
         compute_gpu_usage("Validation - on_validation_start")
-        return None
 
     def on_validation_epoch_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
         compute_gpu_usage("Validation - on_validation_epoch_start")
-        return None
 
     def on_validation_batch_start(
         self,
@@ -93,7 +85,6 @@ class PrintGPUUsage(pl.Callback):
         batch_idx: int,
     ) -> None:
         compute_gpu_usage("Validation - on_validation_batch_start")
-        return None
 
     def on_validation_batch_end(
         self,
@@ -104,15 +95,12 @@ class PrintGPUUsage(pl.Callback):
         batch_idx: int,
     ) -> None:
         compute_gpu_usage("Validation - on_validation_batch_end")
-        return None
 
     def on_validation_epoch_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
         compute_gpu_usage("Validation - on_validation_epoch_end")
-        return None
 
     def on_validation_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
         compute_gpu_usage("Validation - on_validation_end")
-        return None
 
 
 class SystemResourceLogger(pl.Callback):
@@ -184,11 +172,9 @@ class EmptyCache(pl.Callback):
             pl_module.log(f"{step}_after", vram_after)
         else:
             torch.cuda.empty_cache()
-        return None
 
     def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
         torch.cuda.empty_cache()
-        return None
 
     def on_train_epoch_end(self, trainer, pl_module) -> None:
         if self.verbose:
@@ -200,7 +186,6 @@ class EmptyCache(pl.Callback):
             pl_module.log(f"{step}_after", vram_after)
         else:
             torch.cuda.empty_cache()
-        return None
 
     def on_validation_epoch_start(self, trainer, pl_module) -> None:
         if self.verbose:
@@ -212,7 +197,6 @@ class EmptyCache(pl.Callback):
             pl_module.log(f"{step}_after", vram_after)
         else:
             torch.cuda.empty_cache()
-        return None
 
     def on_validation_batch_end(
         self,
@@ -232,7 +216,6 @@ class EmptyCache(pl.Callback):
             pl_module.log(f"{step}_after", vram_after)
         else:
             torch.cuda.empty_cache()
-        return None
 
     def on_validation_epoch_end(self, trainer, pl_module) -> None:
         if self.verbose:
@@ -244,7 +227,6 @@ class EmptyCache(pl.Callback):
             pl_module.log(f"{step}_after", vram_after)
         else:
             torch.cuda.empty_cache()
-        return None
 
     def on_validation_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
         if self.verbose:
@@ -256,7 +238,6 @@ class EmptyCache(pl.Callback):
             print(f"{step}_after: {vram_after}")
         else:
             torch.cuda.empty_cache()
-        return None
 
 
 class CheckUnusedParameters(pl.Callback):
@@ -267,7 +248,6 @@ class CheckUnusedParameters(pl.Callback):
         for name, param in pl_module.named_parameters():
             if param.grad is None:
                 logger.info(f"Parameter {name} has no gradient")
-        return None
 
 
 class LogDecodedPeptides(pl.Callback):

@@ -4,8 +4,6 @@ This module contains the Alphabet class, which is used to tokenize and encode
 peptide sequences.
 """
 
-from typing import Dict, List
-
 import torch
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 
@@ -24,10 +22,10 @@ class Alphabet:
 
     def __init__(
         self,
-        tokens: List[str] = TOKENS,
-        smiles_equivalences: Dict[str, str] = SMILES_EQUIVALENCES,
-        mass_equivalences: Dict[str, str] = MASS_EQUIVALENCES,
-        masses: Dict[str, float] = MASSES,
+        tokens: list[str] = TOKENS,
+        smiles_equivalences: dict[str, str] = SMILES_EQUIVALENCES,
+        mass_equivalences: dict[str, str] = MASS_EQUIVALENCES,
+        masses: dict[str, float] = MASSES,
         reverse: bool = False,
     ):
         self.tokens = tokens
@@ -69,10 +67,12 @@ class Alphabet:
             tokens: List of tokens to be indexed.
             equivalences: Dictionary mapping equivalent tokens to their target tokens.
 
-        Returns:
+        Returns
+        -------
             Dictionary mapping from tokens to their indices.
 
-        Raises:
+        Raises
+        ------
             ValueError: If a target token is not found in the tokens list.
         """
         tok_to_idx = {}
@@ -99,7 +99,8 @@ class Alphabet:
         Args:
             tok_to_idx: Dictionary mapping tokens to indices.
 
-        Returns:
+        Returns
+        -------
             Dictionary mapping indices to tokens.
         """
         idx_to_tok = {}
@@ -126,10 +127,12 @@ class Alphabet:
         Args:
             idx_to_tok: Dictionary mapping indices to tokens
 
-        Returns:
+        Returns
+        -------
             Dictionary mapping indices to single characters
 
-        Raises:
+        Raises
+        ------
             ValueError: If there are any character collisions or if we run out
                 of available characters
         """
@@ -138,7 +141,7 @@ class Alphabet:
         available_chars = [
             chr(i)
             for i in range(33, 127)
-            if chr(i).isalnum() and not chr(i).isupper() or chr(i) in "!@#$%^&*()_+-=[]{}|;:,.<>/?"
+            if (chr(i).isalnum() and not chr(i).isupper()) or chr(i) in "!@#$%^&*()_+-=[]{}|;:,.<>/?"
         ]
         char_idx = 0
 
@@ -184,7 +187,7 @@ class Alphabet:
         if not mods:
             return list(sequence)
         seq_list = list(sequence)
-        for mod, position in zip(mods.split(";"), positions.split(";")):
+        for mod, position in zip(mods.split(";"), positions.split(";"), strict=False):
             index = int(position)
             if index < 0:
                 seq_list.append(f"[{mod}]")
@@ -257,7 +260,8 @@ class Alphabet:
             to_single_char: Whether to convert tokens to their single character
                 equivalents. Defaults to False.
 
-        Returns:
+        Returns
+        -------
             The decoded peptide sequence as a string.
         """
         if remove_special_tokens:
@@ -268,13 +272,11 @@ class Alphabet:
         def _decode(indices):
             if to_single_char:
                 return "".join([self.idx_to_single_char[i.item()] for i in indices])
-            else:
-                return "".join([self.idx_to_tok[i.item()] for i in indices])
+            return "".join([self.idx_to_tok[i.item()] for i in indices])
 
         if isinstance(indices, list) or indices.dim() == 2:
             return [_decode(seq) for seq in indices]
-        else:
-            return _decode(indices)
+        return _decode(indices)
 
     def remove_special_tokens(self, indices: torch.Tensor) -> torch.Tensor:
         """
@@ -283,7 +285,8 @@ class Alphabet:
         Args:
             indices: A tensor of token indices.
 
-        Returns:
+        Returns
+        -------
             A tensor with special tokens removed.
         """
         return self._remove_special_tokens(indices)
@@ -297,7 +300,8 @@ class Alphabet:
             indices: torch.Tensor of token indices, can be either 1D (sequence_length,)
                     or 2D (batch_size, sequence_length)
 
-        Returns:
+        Returns
+        -------
             torch.Tensor: The tensor with mass-equivalent token indices, same shape as input
         """
         for original_idx, equivalent_idx in self.mass_equivalences_idx.items():
@@ -336,18 +340,17 @@ class Alphabet:
                 filtered_tokens.append(seq[seq_mask])
 
             return filtered_tokens
-        else:
-            mask = (tokens != self.cls_idx) & (tokens != self.padding_idx) & (tokens != self.eos_idx)
+        mask = (tokens != self.cls_idx) & (tokens != self.padding_idx) & (tokens != self.eos_idx)
 
-            if self.eos_idx in tokens:
-                eos_positions = (tokens == self.eos_idx).nonzero(as_tuple=True)[0]
-                if len(eos_positions) > 0:
-                    first_eos_pos = eos_positions[0]
-                    before_eos_mask = torch.arange(len(tokens), device=tokens.device) < first_eos_pos
-                    mask = mask & before_eos_mask
+        if self.eos_idx in tokens:
+            eos_positions = (tokens == self.eos_idx).nonzero(as_tuple=True)[0]
+            if len(eos_positions) > 0:
+                first_eos_pos = eos_positions[0]
+                before_eos_mask = torch.arange(len(tokens), device=tokens.device) < first_eos_pos
+                mask = mask & before_eos_mask
 
-            filtered_tokens = tokens[mask]
-            return filtered_tokens
+        filtered_tokens = tokens[mask]
+        return filtered_tokens
 
     def pad_to_length(
         self, tokens: torch.Tensor | list[torch.Tensor], length: int
@@ -360,7 +363,8 @@ class Alphabet:
                                  or 2D (batch_size, sequence_length)
             length (int): Target length to pad to
 
-        Returns:
+        Returns
+        -------
             torch.Tensor: Padded tensor with shape (length,) for 1D input
                          or (batch_size, length) for 2D input
         """
@@ -464,7 +468,8 @@ class Alphabet:
             charge (int | None, optional):
                 Charge of the sequence to calculate the mass.
 
-        Returns:
+        Returns
+        -------
             float: The mass of the residue in Daltons.
                    If a charge is specified, returns m/z.
         """

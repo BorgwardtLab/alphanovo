@@ -72,7 +72,7 @@ def filter_and_preprocess_spectral_library(
     if preprocessing_mode == "none":
         return processed_lib
 
-    elif preprocessing_mode in ["filter_only", "replace"]:
+    if preprocessing_mode in ["filter_only", "replace"]:
         preprocessed_mzs_list = []
         preprocessed_intensities_list = []
         success_mask = []
@@ -132,8 +132,8 @@ def filter_and_preprocess_spectral_library(
             processed_lib._fragment_df = fragment_dfs[0]
 
         elif preprocessing_mode == "replace":
-            successful_mzs = [m for m, s in zip(preprocessed_mzs_list, success_mask) if s]
-            successful_intensities = [i for i, s in zip(preprocessed_intensities_list, success_mask) if s]
+            successful_mzs = [m for m, s in zip(preprocessed_mzs_list, success_mask, strict=False) if s]
+            successful_intensities = [i for i, s in zip(preprocessed_intensities_list, success_mask, strict=False) if s]
 
             if not successful_mzs:
                 logging.warning("No successful spectra to build fragment df for 'replace' mode.")

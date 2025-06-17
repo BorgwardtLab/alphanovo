@@ -11,13 +11,13 @@ import subprocess
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
 from alphabase.spectral_library.flat import SpecLibFlat
+from loguru import logger
 from pyteomics import mgf
 from tqdm import tqdm
-from loguru import logger
+
 from alphanovo.utils.data import distribute_function, make_chunks
 
 warnings.filterwarnings("ignore")
@@ -40,10 +40,10 @@ class Modification:
         The position of the modification in the peptide sequence
     """
 
-    residue: Optional[str]
+    residue: str | None
     mass_shift: float
     name: str
-    position: Optional[int] = None
+    position: int | None = None
 
 
 class ModificationConfig:
@@ -90,7 +90,7 @@ class ModificationParser:
     """Class for parsing and validating peptide modifications."""
 
     @staticmethod
-    def get_modification_name(residue: str, mass_shift: float, position: int) -> Optional[str]:
+    def get_modification_name(residue: str, mass_shift: float, position: int) -> str | None:
         """
         Get the modification name based on the residue, mass shift, and position.
 
@@ -120,7 +120,7 @@ class ModificationParser:
     @staticmethod
     def parse_modifications(
         sequence: str,
-    ) -> Tuple[str, List[str], List[int], int]:
+    ) -> tuple[str, list[str], list[int], int]:
         """
         Parse the sequence to extract the unmodified sequence and modifications.
 
@@ -216,7 +216,7 @@ class MGFParser:
     ]
 
     @staticmethod
-    def _extract_charge(params: Dict) -> int:
+    def _extract_charge(params: dict) -> int:
         """
         Extract charge from spectrum params.
 
@@ -233,7 +233,7 @@ class MGFParser:
         return int(re.sub(r"\D", "", str(params["charge"])))
 
     @staticmethod
-    def _extract_retention_time(params: Dict) -> float:
+    def _extract_retention_time(params: dict) -> float:
         """
         Extract retention time from spectrum params.
 
@@ -250,7 +250,7 @@ class MGFParser:
         return float(params.get("rtinseconds", params.get("rtinminutes", "0")))
 
     @staticmethod
-    def _validate_fragment_arrays(mz_array: List[float], intensity_array: List[float]):
+    def _validate_fragment_arrays(mz_array: list[float], intensity_array: list[float]):
         """
         Validate fragment arrays are not empty.
 
@@ -296,7 +296,7 @@ class MGFParser:
         except subprocess.CalledProcessError:
             # Fallback to Python implementation if grep fails
             count = 0
-            with open(mgf_file_path, "r") as f:
+            with open(mgf_file_path) as f:
                 for line in f:
                     if line.strip() == "BEGIN IONS":
                         count += 1
@@ -385,7 +385,10 @@ class MGFParser:
 
                 fragment_start_idx = len(fragment_list)
                 fragment_list.extend(
-                    [{"mz": mz, "intensity": intensity} for mz, intensity in zip(mz_array, intensity_array)]
+                    [
+                        {"mz": mz, "intensity": intensity}
+                        for mz, intensity in zip(mz_array, intensity_array, strict=False)
+                    ]
                 )
                 fragment_stop_idx = len(fragment_list)
 
@@ -407,7 +410,7 @@ class MGFParser:
                 precursor_list.append(precursor_data)
 
             except Exception as e:
-                warnings.warn(f"Error processing spectrum in {mgf_file.name}: {str(e)}")
+                warnings.warn(f"Error processing spectrum in {mgf_file.name}: {e!s}")
                 continue
 
         # Save the processed file
@@ -421,7 +424,7 @@ class MGFParser:
         return len(precursor_list)
 
     @staticmethod
-    def process_file_worker(files: List[Path], output_folder: Path, cls):
+    def process_file_worker(files: list[Path], output_folder: Path, cls):
         """Process a batch of MGF files and convert them to HDF format.
 
         Parameters
@@ -436,8 +439,8 @@ class MGFParser:
 
     @staticmethod
     def _save_results(
-        precursor_list: List[Dict],
-        fragment_list: List[Dict],
+        precursor_list: list[dict],
+        fragment_list: list[dict],
         output_folder: Path,
         output_filename: str,
     ) -> None:
@@ -472,8 +475,9 @@ class MGFParser:
 
 def main():
     """Convert MGF files to HDF spectral library format."""
+    from typing import Annotated
+
     import typer
-    from typing_extensions import Annotated
 
     app = typer.Typer()
 

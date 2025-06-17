@@ -7,12 +7,12 @@ and write them out as MGF (Mascot Generic Format) files.
 
 import warnings
 from pathlib import Path
+from typing import Annotated
 
 import typer
 from alphabase.spectral_library.flat import SpecLibFlat
-from tqdm import tqdm
-from typing_extensions import Annotated
 from loguru import logger
+from tqdm import tqdm
 
 warnings.filterwarnings("ignore")
 
@@ -51,7 +51,7 @@ def format_sequence_with_mods(sequence: str, mods_str: str, mod_sites_str: str) 
     mods = mods_str.split(";")
     sites = [int(s) for s in mod_sites_str.split(";")]
 
-    site_to_mod = dict(zip(sites, mods))
+    site_to_mod = dict(zip(sites, mods, strict=False))
 
     nterm_prefix = ""
     if 0 in site_to_mod:

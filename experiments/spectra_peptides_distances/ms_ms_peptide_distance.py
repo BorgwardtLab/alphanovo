@@ -1,7 +1,6 @@
 """Calculate correlation between spectrum and peptide distances."""
 
 from pathlib import Path
-from typing import List, Tuple
 
 import hydra
 import matplotlib.pyplot as plt
@@ -49,7 +48,7 @@ def calculate_spectrum_distances(spectra: torch.Tensor) -> np.ndarray:
     return distances.cpu().detach().numpy()
 
 
-def calculate_peptide_distances(peptides: List[str], alphabet: Alphabet) -> np.ndarray:
+def calculate_peptide_distances(peptides: list[str], alphabet: Alphabet) -> np.ndarray:
     """Calculate pairwise Levenshtein distances between peptides.
 
     Parameters
@@ -134,8 +133,8 @@ def plot_distance_correlation(
 
 
 def calculate_distance_correlation(
-    spectra: torch.Tensor, peptides: List[str], alphabet: Alphabet
-) -> Tuple[float, float, np.ndarray, np.ndarray]:
+    spectra: torch.Tensor, peptides: list[str], alphabet: Alphabet
+) -> tuple[float, float, np.ndarray, np.ndarray]:
     """Calculate correlation between spectrum and peptide distances.
 
     Parameters
@@ -275,7 +274,7 @@ def main(cfg: DictConfig) -> None:
         }
     ]
 
-    logger.info(f"Full dataset - Correlation: {correlation:.4f} " f"(p={pvalue:.4e})")
+    logger.info(f"Full dataset - Correlation: {correlation:.4f} (p={pvalue:.4e})")
 
     # Save results
     results_df = pd.DataFrame(results)

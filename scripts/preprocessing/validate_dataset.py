@@ -19,7 +19,6 @@ Get help:
 
 import sys
 from pathlib import Path
-from typing import Optional
 
 import torch
 import typer
@@ -39,7 +38,7 @@ def main(
     n_peaks: int = typer.Option(150, help="Number of peaks to use"),
     batch_size: int = typer.Option(2048, help="Batch size for validation"),
     num_workers: int = typer.Option(18, help="Number of workers for data loading"),
-    max_batches: Optional[int] = typer.Option(None, help="Maximum number of batches to process (None for all)"),
+    max_batches: int | None = typer.Option(None, help="Maximum number of batches to process (None for all)"),
     pin_memory: bool = typer.Option(True, help="Use pin memory for data loading"),
 ):
     """Validate that a dataset can be loaded and processed correctly.
@@ -52,13 +51,14 @@ def main(
         num_workers: Number of worker processes for data loading
         max_batches: Maximum number of batches to process (None for all batches)
 
-    Returns:
+    Returns
+    -------
         None. Exits with status code 1 if validation fails, 0 if successful.
 
-    Raises:
+    Raises
+    ------
         Exception: If there are any errors during dataset loading or processing
     """
-
     logger.info(f"Validating dataset at: {dataset_path}")
     logger.info(
         f"Parameters: coverage={min_sequence_coverage}, n_peaks={n_peaks}, "
@@ -108,7 +108,7 @@ def main(
         logger.success(f"Dataset validation complete! Processed {total_samples} samples in {batch_count} batches")
 
     except Exception as e:
-        logger.error(f"Error validating dataset: {str(e)}")
+        logger.error(f"Error validating dataset: {e!s}")
         raise
 
 

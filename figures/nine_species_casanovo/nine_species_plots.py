@@ -2,7 +2,7 @@
 
 import ast
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import hydra
 import matplotlib.pyplot as plt
@@ -13,7 +13,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from omegaconf import DictConfig
 
-SPECIES_DISPLAY: Dict[str, str] = {
+SPECIES_DISPLAY: dict[str, str] = {
     "Mus_musculus": "M. musculus",
     "Vigna_mungo": "V. mungo",
     "Methanosarcina_mazei": "M. mazei",
@@ -25,7 +25,7 @@ SPECIES_DISPLAY: Dict[str, str] = {
     "H._sapiens": "H. sapiens",
 }
 
-METRIC_INFO: Dict[str, tuple] = {
+METRIC_INFO: dict[str, tuple] = {
     "test/mass_precision_recall_pep_precision": ("Peptide Precision", "Test Peptide Precision", "pep_precision"),
     "test/mass_precision_recall_pep_recall": ("Peptide Recall", "Test Peptide Recall", "pep_recall"),
     "test/mass_precision_recall_aa_prec": ("Amino Acid Precision", "Test AA Precision", "aa_prec"),
@@ -35,9 +35,9 @@ METRIC_INFO: Dict[str, tuple] = {
     "test/pep_acc": ("Peptide Accuracy", "Test Peptide Accuracy", "test/pep_acc"),
 }
 
-N_PEAKS_VALUES: List[str] = ["150", "475", "800", "1200"]
-N_PEAKS_COLORS: List[str] = ["#A5D8DD", "#68C3D4", "#45B7C4", "#2A9BB5"]
-N_PEAKS_EDGE_COLORS: List[str] = ["#87C1C7", "#4FA9BA", "#358FA0", "#1F7A94"]
+N_PEAKS_VALUES: list[str] = ["150", "475", "800", "1200"]
+N_PEAKS_COLORS: list[str] = ["#A5D8DD", "#68C3D4", "#45B7C4", "#2A9BB5"]
+N_PEAKS_EDGE_COLORS: list[str] = ["#87C1C7", "#4FA9BA", "#358FA0", "#1F7A94"]
 INSTANOVO_COLOR: str = "#FF8C66"
 INSTANOVO_EDGE_COLOR: str = "#E06B47"
 
@@ -49,7 +49,7 @@ def parse_tensor_value(value: Any) -> float:
     return float(value)
 
 
-def read_metric_from_csv(csv_path: Path, metric_name: str) -> Optional[float]:
+def read_metric_from_csv(csv_path: Path, metric_name: str) -> float | None:
     """Read a specific metric from a CSV file."""
     try:
         df = pd.read_csv(csv_path)
@@ -64,9 +64,9 @@ def read_metric_from_csv(csv_path: Path, metric_name: str) -> Optional[float]:
     return None
 
 
-def read_peptide_accuracies(base_path: str, metric_name: str) -> Dict[str, Dict[str, float]]:
+def read_peptide_accuracies(base_path: str, metric_name: str) -> dict[str, dict[str, float]]:
     """Read peptide accuracies from directory structure."""
-    results: Dict[str, Dict[str, float]] = {}
+    results: dict[str, dict[str, float]] = {}
     all_species = list(SPECIES_DISPLAY.keys())
     base_path_p = Path(base_path)
 
@@ -93,9 +93,9 @@ def read_peptide_accuracies(base_path: str, metric_name: str) -> Dict[str, Dict[
     return results
 
 
-def read_instanovo_results(csv_path: str, metric_key: str) -> Dict[str, float]:
+def read_instanovo_results(csv_path: str, metric_key: str) -> dict[str, float]:
     """Read InstaNovo results from CSV file."""
-    instanovo_results: Dict[str, float] = {}
+    instanovo_results: dict[str, float] = {}
 
     df = pd.read_csv(csv_path)
     for _, row in df.iterrows():
@@ -116,7 +116,7 @@ def read_instanovo_results(csv_path: str, metric_key: str) -> Dict[str, float]:
 def add_bar_group(
     ax: Axes,
     x_pos: np.ndarray,
-    values: List[float],
+    values: list[float],
     width: float,
     color: str,
     edge_color: str,
@@ -127,7 +127,7 @@ def add_bar_group(
     bars = ax.bar(x_pos, values, width, color=color, edgecolor=edge_color, linewidth=1.5, label=label)
 
     if show_labels:
-        for bar, val in zip(bars, values):
+        for bar, val in zip(bars, values, strict=False):
             if val > 0:
                 ax.text(
                     bar.get_x() + bar.get_width() / 2.0,
@@ -142,9 +142,9 @@ def add_bar_group(
 
 
 def create_multi_peak_comparison_plot(
-    results: Dict[str, Dict[str, float]],
-    instanovo_results: Optional[Dict[str, float]] = None,
-    metric_name: Optional[str] = None,
+    results: dict[str, dict[str, float]],
+    instanovo_results: dict[str, float] | None = None,
+    metric_name: str | None = None,
 ) -> Figure:
     """Create grouped bar plot comparing metrics."""
     fig, ax = plt.subplots(figsize=(20, 10))

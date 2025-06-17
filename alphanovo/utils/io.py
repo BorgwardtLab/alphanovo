@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """io.py
 
 I/O utilities.
@@ -8,14 +7,16 @@ import importlib.util
 import json
 import os
 import pickle
-import time
-from pathlib import Path
-from typing import Any, Dict, Generator, List, Tuple, Union
-import torch
-from rich.progress import Progress, track
-import numpy as np
 import random
+import time
+from collections.abc import Generator
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
 from loguru import logger
+from rich.progress import Progress, track
 
 
 def seed_worker(worker_id):
@@ -24,7 +25,7 @@ def seed_worker(worker_id):
     random.seed(worker_seed)
 
 
-def retrieve_first_n_files(directory: str, n: int) -> List[str]:
+def retrieve_first_n_files(directory: str, n: int) -> list[str]:
     """
     Get the first n files in a directory.
 
@@ -32,7 +33,8 @@ def retrieve_first_n_files(directory: str, n: int) -> List[str]:
         directory (str): The path of the directory to scan.
         n (int): The number of files to retrieve.
 
-    Returns:
+    Returns
+    -------
         List[str]: A list containing the names of the first n files in the directory.
     """
     file_names = []
@@ -53,14 +55,14 @@ def retry(func, max_retries=3, delay=2):
             try:
                 return func(*args, **kwargs)
             except Exception as e:
-                logger.warning(f"Failure {i+1}: {str(e)}")
+                logger.warning(f"Failure {i + 1}: {e!s}")
                 time.sleep(delay)
         raise Exception(f"Still failed after {max_retries} attempts.")
 
     return wrapper
 
 
-def dict2json(data: Dict, file_path: str) -> None:
+def dict2json(data: dict, file_path: str) -> None:
     """
     Writes a Python dictionary to a JSON file.
 
@@ -68,24 +70,26 @@ def dict2json(data: Dict, file_path: str) -> None:
         data (Dict): The Python dictionary to be written.
         file_path (str): The file path where the JSON data will be saved.
 
-    Returns:
+    Returns
+    -------
         None
     """
     with open(file_path, "w") as f:
         json.dump(data, f)
 
 
-def json2dict(file_path) -> Dict:
+def json2dict(file_path) -> dict:
     """
     Reads a JSON file and returns a Python dictionary.
 
     Args:
         file_path (str): The file path of the JSON file to be read.
 
-    Returns:
+    Returns
+    -------
         Dict: A Python dictionary with the data from the JSON file.
     """
-    with open(file_path, "r") as f:
+    with open(file_path) as f:
         data = json.load(f)
     return data
 
@@ -93,8 +97,8 @@ def json2dict(file_path) -> Dict:
 def read_fasta(
     file_path: str,
     only_seq_id: bool = False,
-    total_lines: Union[int, None] = None,
-) -> Generator[Union[str, Tuple[str, str]], None, None]:
+    total_lines: int | None = None,
+) -> Generator[str | tuple[str, str], None, None]:
     """Read a FASTA file, and optionally yield only sequence identifier while tracking
         progress.
 
@@ -105,7 +109,8 @@ def read_fasta(
             Defaults to False.
         total_lines (Union[int, None], optional): The total number of lines in the file.
 
-    Yields:
+    Yields
+    ------
         Union[str, Tuple[str, str]]: Either the sequence identifier or a tuple of
             sequence identifier and sequence.
     """
@@ -114,7 +119,7 @@ def read_fasta(
     with Progress() as progress:
         task = progress.add_task("[green]Reading...", total=total_lines)
 
-        with open(file_path, "r") as f:
+        with open(file_path) as f:
             seq_id, seq_data = None, []
             for line in f:
                 progress.update(task, advance=1)
@@ -132,7 +137,7 @@ def read_fasta(
 
 
 def make_dir(
-    directory: Union[str, Path],
+    directory: str | Path,
     verbose: bool = True,
     temporary: bool = False,
 ) -> None:
@@ -143,7 +148,6 @@ def make_dir(
         directory (str): directory to be created
         temporary (bool): whether or not the output should stay in the stdout.
     """
-
     try:
         if isinstance(directory, str):
             directory = Path(directory)
@@ -186,15 +190,16 @@ def load_obj(
     Args:
         path (Path): path to pickle file
 
-    Raises:
+    Raises
+    ------
         FileNotFoundError: if file does not exist
         NotADirectoryError: if file is not a file
         ValueError: if file is not a pickle file
 
-    Returns:
+    Returns
+    -------
         Any: loaded object
     """
-
     if not os.path.exists(path):
         raise FileNotFoundError(f"File {path} does not exist")
     if not os.path.isfile(path):
@@ -226,7 +231,7 @@ def calculate_and_create_subdirs(
 
     # Create the subdirectories
     for i in range(num_subdirs):
-        os.makedirs(os.path.join(base_dir, f"{subdir_prefix}{i+1}"), exist_ok=True)
+        os.makedirs(os.path.join(base_dir, f"{subdir_prefix}{i + 1}"), exist_ok=True)
 
 
 def save_file_to_subdir(
@@ -259,7 +264,7 @@ def locate_file_by_index(
     file_index: int,
     files_per_dir: int,
     parent_dir: str,
-) -> Tuple[str, str]:
+) -> tuple[str, str]:
     """Locate a file based on its index."""
     # Calculate the subdirectory index based on the file index
     subdir_index, file_name = divmod(file_index, files_per_dir)
@@ -273,7 +278,8 @@ def import_from_path(name: str, path: str):
         name: The name of the module.
         path: The path to the Python file to import.
 
-    Returns:
+    Returns
+    -------
         The loaded module.
     """
     # Create a module spec from the file location

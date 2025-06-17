@@ -34,7 +34,7 @@ def compute_amino_acid_accuracy(df):
     """Compute position-wise accuracy at amino acid level"""
     aa_acc_lst = []
 
-    for pred, target in zip(df["predicted_sequence"], df["target_sequence"]):
+    for pred, target in zip(df["predicted_sequence"], df["target_sequence"], strict=False):
         # Get the minimum length to avoid penalizing length differences unfairly
         # Pad the shorter sequence with empty spaces to match the longer one
         max_length = max(len(pred), len(target))
@@ -42,7 +42,7 @@ def compute_amino_acid_accuracy(df):
         padded_target = target.ljust(max_length, " ")
 
         # Compare the full padded sequences
-        matches = sum(p == t for p, t in zip(padded_pred, padded_target))
+        matches = sum(p == t for p, t in zip(padded_pred, padded_target, strict=False))
         # Penalize for any length difference
         # TODO: This is not fully as expected, we should normalize by
         # TODO: len(target) instead, but this is consistent with the

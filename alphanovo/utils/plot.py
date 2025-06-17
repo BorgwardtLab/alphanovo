@@ -1,19 +1,15 @@
-# -*- coding: utf-8 -*-
-
 """plots.py
 
 This file contains plotting utilities
 
 """
 
-from typing import Tuple
-
 import matplotlib as mpl
-import matplotlib.font_manager as font_manager
 import matplotlib.pyplot as plt
+from matplotlib import font_manager
 
 
-def setup_plotting_parameters(resolution: int = 600, size: Tuple[float, float] = (7.8, 5.8)) -> None:
+def setup_plotting_parameters(resolution: int = 600, size: tuple[float, float] = (7.8, 5.8)) -> None:
     """Setup plotting parameters."""
     plt.rcParams["figure.figsize"] = size
     plt.rcParams["savefig.dpi"] = resolution

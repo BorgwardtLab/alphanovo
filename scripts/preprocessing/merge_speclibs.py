@@ -1,21 +1,19 @@
 import glob
 import sys
 from pathlib import Path
-from typing import List
 
-import typer
 import pandas as pd
+import typer
 from loguru import logger
 
 from alphanovo.dataset.dataset import LibLoader
-
 
 app = typer.Typer(help="Merge multiple HDF spectral library files into a single HDF file.")
 
 
 @app.command()
 def main(
-    input_patterns: List[str] = typer.Argument(
+    input_patterns: list[str] = typer.Argument(
         ...,
         help="List of input HDF file paths or glob patterns (e.g., 'dir1/*.hdf', 'specific_file.h5'). Enclose glob patterns in quotes.",
     ),
@@ -37,7 +35,7 @@ def main(
         format="<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <level>{message}</level>",
     )
 
-    actual_hdf_files: List[str] = []
+    actual_hdf_files: list[str] = []
     for pattern in input_patterns:
         expanded_paths = glob.glob(pattern, recursive=True)
         for path_str in expanded_paths:

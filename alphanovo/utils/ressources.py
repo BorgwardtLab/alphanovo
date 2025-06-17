@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """ressources.py
 
 System resource logger callback for PyTorch Lightning.
@@ -8,7 +7,7 @@ System resource logger callback for PyTorch Lightning.
 import functools
 import time
 import tracemalloc
-from typing import Callable, Optional, Tuple, Union
+from collections.abc import Callable
 
 import GPUtil
 import torch
@@ -40,8 +39,8 @@ def compute_tensor_footprint(tensor):
 
 
 def compute_gpu_usage(
-    timestamp_label: Optional[str] = None, return_max: bool = False
-) -> Optional[Union[float, Tuple[float, float]]]:
+    timestamp_label: str | None = None, return_max: bool = False
+) -> float | tuple[float, float] | None:
     gpus = GPUtil.getGPUs()
     total, free = torch.cuda.mem_get_info()
     if gpus and torch.cuda.device_count() == 1:
@@ -58,8 +57,7 @@ def compute_gpu_usage(
 
     if return_max:
         return vram_usage, vram_max
-    else:
-        return vram_usage
+    return vram_usage
 
 
 def timeit(func: Callable) -> Callable:

@@ -2,7 +2,8 @@
 
 import collections
 import heapq
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from collections.abc import Iterable
+from typing import Any
 
 import einops
 import lightning.pytorch as pl
@@ -88,11 +89,11 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         activation: str = "gelu",
         norm_first: bool = True,
         dropout: float = 0.0,
-        dim_intensity: Optional[int] = None,
+        dim_intensity: int | None = None,
         max_length: int = 100,
         max_charge: int = 5,
         precursor_mass_tol: float = 50,
-        isotope_error_range: Tuple[int, int] = (0, 1),
+        isotope_error_range: tuple[int, int] = (0, 1),
         min_peptide_len: int = 6,
         n_beams: int = 1,
         top_match: int = 1,
@@ -101,7 +102,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         cosine_schedule_period_iters: int = 600_000,
         reverse: bool = False,
         alphabet: Alphabet = None,
-        **kwargs: Dict,
+        **kwargs: dict,
     ):
         super().__init__()
         self.alphabet = alphabet
@@ -166,7 +167,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         precursors: torch.Tensor,
         as_tokens: bool = False,
         return_logits: bool = False,
-    ) -> List[List[Tuple[float, np.ndarray, str]]]:
+    ) -> list[list[tuple[float, np.ndarray, str]]]:
         """
         Predict peptide sequences for a batch of MS/MS spectra.
 
@@ -209,7 +210,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         precursors: torch.Tensor,
         as_tokens: bool = False,
         return_logits: bool = False,
-    ) -> List[List[Tuple[float, np.ndarray, str]]]:
+    ) -> list[list[tuple[float, np.ndarray, str]]]:
         """
         Beam search decoding of the spectrum predictions.
 
@@ -262,7 +263,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         scores = einops.rearrange(scores, "B L V S -> (B S) L V")
 
         # The main decoding loop.
-        for step in range(0, self.max_length):
+        for step in range(self.max_length):
             # Terminate beams exceeding the precursor m/z tolerance and track
             # all finished beams (either terminated or stop token predicted).
             (
@@ -310,7 +311,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         tokens: torch.Tensor,
         precursors: torch.Tensor,
         step: int,
-    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         device = tokens.device
         n_beams = tokens.shape[0]
         self.n_term = self.n_term.to(device)
@@ -390,7 +391,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         step: int,
         beams_to_cache: torch.Tensor,
         beam_fits_precursor: torch.Tensor,
-        pred_cache: Dict[int, List[Tuple[float, float, np.ndarray, torch.Tensor]]],
+        pred_cache: dict[int, list[tuple[float, float, np.ndarray, torch.Tensor]]],
         cache_logits: bool = False,
     ):
         """
@@ -479,7 +480,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         finished_beams: torch.Tensor,
         batch: int,
         step: int,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         beam = self.n_beams  # S
         vocab = self.alphabet.vocab_size  # V
 
@@ -525,9 +526,9 @@ class Casanovo(pl.LightningModule, DeNovoModel):
 
     def _get_top_peptide(
         self,
-        pred_cache: Dict[int, List[Tuple[float, float, np.ndarray, torch.Tensor]]],
+        pred_cache: dict[int, list[tuple[float, float, np.ndarray, torch.Tensor]]],
         as_tokens: bool = False,
-    ) -> Iterable[List[Tuple[float, np.ndarray, str]]]:
+    ) -> Iterable[list[tuple[float, np.ndarray, str]]]:
         """
         Return the peptide with the highest confidence score for each spectrum.
 
@@ -627,8 +628,8 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         self,
         spectra: torch.Tensor,
         precursors: torch.Tensor,
-        sequences: List[str],
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        sequences: list[str],
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """Forward learning step.
 
         Parameters
@@ -664,7 +665,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         precursors: torch.Tensor,
         return_logits: bool = True,
         *args,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """Common inference step."""
         # TODO: remove this loop and make the predictions a bit more transparent.
         predictions = []
@@ -676,6 +677,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
             precursor_mzs,
             spectra,
             peptide_predictions,
+            strict=False,
         ):
             peptide_score, aa_scores, peptide, raw_logits = peptide_preds_i[0]
             predictions.append(
@@ -750,7 +752,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
 
     def training_step(
         self,
-        batch: Tuple[torch.Tensor, torch.Tensor, List[str]],
+        batch: tuple[torch.Tensor, torch.Tensor, list[str]],
         *args,
     ) -> torch.Tensor:
         """
@@ -767,7 +769,6 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         torch.Tensor
             The loss of the training step.
         """
-
         pred, truth = self._forward_step(*batch)
 
         # TODO: this is not the best way to handle this, format pred as part of forward method.
@@ -790,7 +791,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
     """
 
     @torch.inference_mode()
-    def validation_step(self, batch: Tuple[torch.Tensor, torch.Tensor, List[str]], *args) -> torch.Tensor:
+    def validation_step(self, batch: tuple[torch.Tensor, torch.Tensor, list[str]], *args) -> torch.Tensor:
         """
         A single validation step.
 
@@ -840,7 +841,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         )
         return {"loss": valid_loss, "pred": peptides_pred}
 
-    def test_step(self, batch: Tuple[torch.Tensor, torch.Tensor, torch.Tensor], *args) -> torch.Tensor:
+    def test_step(self, batch: tuple[torch.Tensor, torch.Tensor, torch.Tensor], *args) -> torch.Tensor:
         spectra, precursors, truth = batch
         pred = self.inference_step(spectra, precursors, return_logits=True)
         pred_logits, truth = self._post_process_inference_predictions(pred, truth)
@@ -884,8 +885,8 @@ class Casanovo(pl.LightningModule, DeNovoModel):
             v.reset()
 
     def predict_step(
-        self, batch: Tuple[torch.Tensor, torch.Tensor, torch.Tensor], *args
-    ) -> List[Tuple[np.ndarray, float, float, str, float, np.ndarray]]:
+        self, batch: tuple[torch.Tensor, torch.Tensor, torch.Tensor], *args
+    ) -> list[tuple[np.ndarray, float, float, str, float, np.ndarray]]:
         """
         A single prediction step.
 
@@ -915,6 +916,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
             precursor_mzs,
             truths,
             model_outputs,
+            strict=False,
         ):
             # we loop over the predictions for each spectrum
             for score, aa_scores, peptide, _ in model_output:
@@ -935,7 +937,6 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         """
         Log the training loss at the end of each epoch.
         """
-        pass
 
     def on_validation_epoch_end(self) -> None:
         """
@@ -946,7 +947,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
 
     def on_predict_batch_end(
         self,
-        outputs: List[Tuple[np.ndarray, List[str], torch.Tensor]],
+        outputs: list[tuple[np.ndarray, list[str], torch.Tensor]],
         *args,
     ) -> None:
         """
@@ -967,7 +968,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
 
     def configure_optimizers(
         self,
-    ) -> Tuple[torch.optim.Optimizer, Dict[str, Any]]:
+    ) -> tuple[torch.optim.Optimizer, dict[str, Any]]:
         """
         Initialize the optimizer.
 
@@ -984,7 +985,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
 
 
-def _aa_pep_score(aa_scores: np.ndarray, fits_precursor_mz: bool) -> Tuple[np.ndarray, float]:
+def _aa_pep_score(aa_scores: np.ndarray, fits_precursor_mz: bool) -> tuple[np.ndarray, float]:
     """
     TODO: move to model.py
     Calculate amino acid and peptide-level confidence score from the raw amino

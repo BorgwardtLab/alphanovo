@@ -2,8 +2,8 @@ import itertools
 import os
 import warnings
 from abc import ABC, abstractmethod
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Callable, Iterator, List
 
 import h5py
 import numpy as np
@@ -223,7 +223,6 @@ class OOMSpectraDataset(Dataset, ABC):
         file_handlers : list[h5py.File]
             List of file handlers for all the files in the dataset.
         """
-        pass
 
     @abstractmethod
     def _get_single_item(self, idx: int) -> dict[str, np.ndarray]:
@@ -240,7 +239,6 @@ class OOMSpectraDataset(Dataset, ABC):
         dict[str, np.ndarray]
             Dictionary containing the data for the requested item.
         """
-        pass
 
 
 class UniformSpectraDataset(OOMSpectraDataset):
@@ -362,7 +360,7 @@ class LibLoader:
 
     def __init__(
         self,
-        root: str | List[str],
+        root: str | list[str],
         limit_loaded_files: int | None = None,
         precursor_columns: list[str] | None = None,
         fragment_columns: list[str] | None = None,

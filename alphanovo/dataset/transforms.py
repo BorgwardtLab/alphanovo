@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from typing import List
+
 import numpy as np
 import spectrum_utils as sus
 
@@ -14,7 +14,7 @@ class MassSpecTransform(ABC):
 
 
 class Compose(MassSpecTransform):
-    def __init__(self, transforms: List[MassSpecTransform]):
+    def __init__(self, transforms: list[MassSpecTransform]):
         self.transforms = transforms
 
     def __call__(self, *args, **kwargs):
