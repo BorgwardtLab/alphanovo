@@ -77,7 +77,7 @@ def format_sequence_with_mods(sequence: str, mods_str: str, mod_sites_str: str) 
     return nterm_prefix + result_sequence
 
 
-def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path):
+def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
     """
     Loads a SpecLibFlat from HDF and writes it to an MGF file.
 
@@ -137,7 +137,7 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path):
     logger.info(f"Successfully wrote {len(precursor_df)} spectra to {output_mgf}")
 
 
-def main():
+def main() -> None:
     """Main function to handle CLI."""
     app = typer.Typer(help="Convert HDF spectral library files back to MGF format.")
 
@@ -165,10 +165,8 @@ def main():
                 help="Path for the output MGF file.",
             ),
         ],
-    ):
-        """
-        Converts a single HDF spectral library file to MGF format.
-        """
+    ) -> None:
+        """Converts a single HDF spectral library file to MGF format."""
         output_mgf.parent.mkdir(parents=True, exist_ok=True)
         convert_speclib_to_mgf(input_hdf, output_mgf)
 

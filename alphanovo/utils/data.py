@@ -1,4 +1,4 @@
-"""parallel.py
+"""parallel.py.
 
 This script contains utility functions for parallel processing.
 """
@@ -73,8 +73,7 @@ def make_chunks(lst: list[Any], n: int) -> list[list[Any]]:
     If the length of the list is not evenly divisible by the chunk size,
     the last chunk may have fewer elements.
     """
-    chunks = [lst[i : i + n] for i in range(0, len(lst), n)]
-    return chunks
+    return [lst[i : i + n] for i in range(0, len(lst), n)]
 
 
 @contextlib.contextmanager

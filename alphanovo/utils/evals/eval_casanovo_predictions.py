@@ -56,7 +56,7 @@ def _load_casanovo_predictions_helper(
     return sequences, mods, mod_sites, None
 
 
-def main():
+def main() -> None:
     """Main entry point for Casanovo prediction processing."""
     parser = argparse.ArgumentParser(description="Process Casanovo prediction files and create metrics CSV")
     parser.add_argument("pred_dir", help="Directory containing Casanovo mztab prediction files")

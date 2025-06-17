@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
-"""
-Script for evaluating a model on a spectral library file.
-"""
+"""Script for evaluating a model on a spectral library file."""
 
 import time
 from pathlib import Path
@@ -40,9 +38,7 @@ def setup_model(config: DictConfig, checkpoint_path: str) -> ModelRunner:
     config_name="eval_speclib_config",
 )
 def main(eval_config: DictConfig) -> dict:
-    """
-    Main function to evaluate a model on a specified spectral library file.
-    """
+    """Main function to evaluate a model on a specified spectral library file."""
     logger.info(f"Effective configuration: {OmegaConf.to_yaml(eval_config)}")
 
     checkpoint_path_str = eval_config.get("model_checkpoint_path")

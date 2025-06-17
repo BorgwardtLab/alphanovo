@@ -350,8 +350,7 @@ def extract_species_name(filename: str) -> str:
     species_name = os.path.splitext(base_name)[0]
     species_name = species_name.removesuffix("_predictions")
     species_name = species_name.removesuffix("_reverse_false")
-    species_name = species_name.removesuffix("_default")
-    return species_name
+    return species_name.removesuffix("_default")
 
 
 def process_prediction_folder(
@@ -405,7 +404,7 @@ def process_prediction_folder(
         if "species" in df.columns:
             cols = df.columns.tolist()
             cols.remove("species")
-            cols = ["species"] + cols
+            cols = ["species", *cols]
             df = df[cols]
         else:
             logger.warning("Species column not found in metrics results, cannot reorder.")

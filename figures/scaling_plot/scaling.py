@@ -95,7 +95,7 @@ def save_plot(filename: str = "scaling_law.pdf") -> None:
     plt.close()
 
 
-def main():
+def main() -> None:
     """Main function to create the scaling law plot."""
     # Get data
     layer_to_size = get_model_size_mapping()

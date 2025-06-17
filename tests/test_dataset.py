@@ -20,7 +20,7 @@ def _create_dataloader(dataset, batch_size=32, shuffle=True, alphabet=None):
     )
 
 
-def _test_peaks_from_batch(dataloader, target_pattern, expected_spectrum):
+def _test_peaks_from_batch(dataloader, target_pattern, expected_spectrum) -> bool:
     """
     Helper method that tests peaks extracted directly from a batch.
 
@@ -65,7 +65,7 @@ def _test_peaks_from_batch(dataloader, target_pattern, expected_spectrum):
     return False
 
 
-def test_tokenization_consistency(test_data):
+def test_tokenization_consistency(test_data) -> None:
     """Test that tokenization correctly handles sequences with modifications."""
     # Test VHKPHK
     batch = {
@@ -94,7 +94,7 @@ def test_tokenization_consistency(test_data):
     assert torch.allclose(tokenized, test_data["rpisadsaimnpask"]["expected_tokens"].unsqueeze(0))
 
 
-def test_data_loader_and_collate(test_data):
+def test_data_loader_and_collate(test_data) -> None:
     """Test that DataLoader with custom_collate works correctly with the dataset."""
     dataset = SpectraDataset(test_data["dataset_path"], n_peaks=50)
     dataloader = _create_dataloader(dataset, batch_size=8, alphabet=test_data["alphabet"])
@@ -116,7 +116,7 @@ def test_data_loader_and_collate(test_data):
     assert max_padded_length >= torch.count_nonzero(tokenized_sequence[0] != test_data["alphabet"].padding_idx)
 
 
-def test_spectra_dataset(test_data):
+def test_spectra_dataset(test_data) -> None:
     dataset = SpectraDataset(test_data["dataset_path"])
 
     assert dataset is not None
@@ -140,7 +140,7 @@ def test_spectra_dataset(test_data):
     assert found_match_rpisadsaimnpask, "Failed to find RPISADSAIMNPASK sequence in UniformSpectraDataset"
 
 
-def test_uniform_dataset(test_data):
+def test_uniform_dataset(test_data) -> None:
     """Test the UniformSpectraDataset for OOM scenarios."""
     dataset = UniformSpectraDataset(test_data["dataset_path"])
 

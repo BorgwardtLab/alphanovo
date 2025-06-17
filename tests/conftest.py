@@ -31,7 +31,7 @@ NO_SKIP_OPTION = "--no-skip"
 LOG_LEVEL_OPTION = "--test-log-level"
 
 
-def pytest_addoption(parser):
+def pytest_addoption(parser) -> None:
     parser.addoption(
         NO_SKIP_OPTION,
         action="store_true",
@@ -47,7 +47,7 @@ def pytest_addoption(parser):
     )
 
 
-def pytest_collection_modifyitems(config, items):
+def pytest_collection_modifyitems(config, items) -> None:
     if config.getoption(NO_SKIP_OPTION):
         for test in items:
             test.own_markers = [marker for marker in test.own_markers if marker.name not in ("skip", "skipif")]
@@ -82,7 +82,7 @@ def alphabet():
 
 @pytest.fixture(scope="session")
 def exact_match_peptides(alphabet):
-    """Peptide pairs that are exact matches"""
+    """Peptide pairs that are exact matches."""
     return [
         ("PEPTIDE", "PEPTIDE"),
         ("AAAA", "AAAA"),
@@ -91,7 +91,7 @@ def exact_match_peptides(alphabet):
 
 @pytest.fixture(scope="session")
 def exact_match_peptides_single_sequence(alphabet):
-    """Peptide pairs that are exact matches"""
+    """Peptide pairs that are exact matches."""
     return [
         ("PEPTIDE", "PEPTIDE"),
     ]
@@ -99,7 +99,7 @@ def exact_match_peptides_single_sequence(alphabet):
 
 @pytest.fixture(scope="session")
 def different_order_peptides():
-    """Peptide pairs with same AAs but different order"""
+    """Peptide pairs with same AAs but different order."""
     return [
         ("PEPTIDE", "TIDEPEP"),
         ("AAAABC", "BCAAAA"),
@@ -108,7 +108,7 @@ def different_order_peptides():
 
 @pytest.fixture(scope="session")
 def different_order_peptides_single_sequence(alphabet):
-    """Peptide pairs with same AAs but different order"""
+    """Peptide pairs with same AAs but different order."""
     return [
         ("PEPTIDE", "TIDEPEP"),
     ]
@@ -116,7 +116,7 @@ def different_order_peptides_single_sequence(alphabet):
 
 @pytest.fixture(scope="session")
 def substring_peptides():
-    """Peptide pairs where one is substring of other"""
+    """Peptide pairs where one is substring of other."""
     return [
         ("PEPTIDE", "PEPT"),
         ("AAAAAA", "AAA"),
@@ -127,7 +127,7 @@ def substring_peptides():
 
 @pytest.fixture(scope="session")
 def substring_peptides_single_sequence(alphabet):
-    """Peptide pairs where one is substring of other"""
+    """Peptide pairs where one is substring of other."""
     return [
         ("PEPTIDE", "PEPT"),
     ]
@@ -135,7 +135,7 @@ def substring_peptides_single_sequence(alphabet):
 
 @pytest.fixture(scope="session")
 def similar_peptides():
-    """Peptide pairs that are similar but not identical"""
+    """Peptide pairs that are similar but not identical."""
     return [
         ("PEPTIDE", "PEPTINE"),
         ("PEPTIDE", "PEPIDE"),
@@ -145,7 +145,7 @@ def similar_peptides():
 
 @pytest.fixture(scope="session")
 def similar_peptides_single_sequence(alphabet):
-    """Peptide pairs that are similar but not identical"""
+    """Peptide pairs that are similar but not identical."""
     return [
         ("PEPTIDE", "PEPTINE"),
     ]
@@ -153,7 +153,7 @@ def similar_peptides_single_sequence(alphabet):
 
 @pytest.fixture(scope="session")
 def different_counts_peptides():
-    """Peptide pairs with different AA counts"""
+    """Peptide pairs with different AA counts."""
     return [
         ("PEPTIDE", "PEPPTIDE"),
         ("AAAABC", "AAAABCC"),
@@ -162,7 +162,7 @@ def different_counts_peptides():
 
 @pytest.fixture(scope="session")
 def different_counts_peptides_single_sequence(alphabet):
-    """Peptide pairs with different AA counts"""
+    """Peptide pairs with different AA counts."""
     return [
         ("PEPTIDE", "PEPPTIDE"),
     ]
@@ -170,7 +170,7 @@ def different_counts_peptides_single_sequence(alphabet):
 
 @pytest.fixture(scope="session")
 def completely_different_peptides():
-    """Peptide pairs that are completely different"""
+    """Peptide pairs that are completely different."""
     return [
         ("PEPTIDE", "QRSVVWX"),
         ("AAAAAA", "BBBBBB"),
@@ -179,7 +179,7 @@ def completely_different_peptides():
 
 @pytest.fixture(scope="session")
 def completely_different_peptides_single_sequence(alphabet):
-    """Peptide pairs that are completely different"""
+    """Peptide pairs that are completely different."""
     return [
         ("PEPTIDE", "QRSVVWX"),
     ]
@@ -187,7 +187,7 @@ def completely_different_peptides_single_sequence(alphabet):
 
 @pytest.fixture(scope="session")
 def corrupted_predicted_peptides(alphabet):
-    """Peptide pairs that are completely different"""
+    """Peptide pairs that are completely different."""
     return [
         (
             torch.tensor(
@@ -293,7 +293,7 @@ def corrupted_predicted_peptides(alphabet):
 
 @pytest.fixture(scope="session")
 def corrupted_predicted_peptides_single_sequence(alphabet):
-    """Peptide pairs that are completely different"""
+    """Peptide pairs that are completely different."""
     return [
         (
             torch.tensor(
@@ -321,7 +321,7 @@ def corrupted_predicted_peptides_single_sequence(alphabet):
 
 @pytest.fixture(scope="session")
 def addition_of_repeating_substrings():
-    """Peptide pairs with different AA counts"""
+    """Peptide pairs with different AA counts."""
     return [
         ("PEPTIDE", "PEPTIDEPEP"),
         ("PEPTIDE", "PEPTIDEAPEP"),
@@ -330,7 +330,7 @@ def addition_of_repeating_substrings():
 
 @pytest.fixture(scope="session")
 def addition_of_repeating_substrings_single_sequence(alphabet):
-    """Peptide pairs with different AA counts"""
+    """Peptide pairs with different AA counts."""
     return [
         ("PEPTIDE", "PEPTIDEPEP"),
     ]
@@ -338,7 +338,7 @@ def addition_of_repeating_substrings_single_sequence(alphabet):
 
 @pytest.fixture(scope="session")
 def mismatching_peptide_from_model():
-    """Peptide pairs with different AA counts"""
+    """Peptide pairs with different AA counts."""
     return [
         ("VVTSTLWDENEK", "VVTTTLWGEDADK"),
     ]
@@ -346,7 +346,7 @@ def mismatching_peptide_from_model():
 
 @pytest.fixture(scope="session")
 def equivalent_peptides_masses():
-    """Peptide pairs with different AA counts"""
+    """Peptide pairs with different AA counts."""
     return [
         ("PEPTIDE", "PEPTLDE"),
         ("PEPTI[Deamidated@N]E", "PEPTIDE"),
@@ -358,7 +358,7 @@ def equivalent_peptides_masses():
 
 @pytest.fixture(scope="session")
 def empty_peptides():
-    """Empty peptide to check if this breaks the metrics logic"""
+    """Empty peptide to check if this breaks the metrics logic."""
     return [
         ("", ""),
         ("", "PEPTIDE"),
@@ -369,8 +369,7 @@ def empty_peptides():
 @pytest.fixture
 def load_test_predictions():
     predictions_path = here() / "tests/test_data/peptide_predictions.csv"
-    df = pd.read_csv(predictions_path)
-    return df
+    return pd.read_csv(predictions_path)
 
 
 @pytest.fixture
@@ -393,7 +392,7 @@ def test_data():
     test_vhkphk_mods = ""
 
     vhkphk_encoded = alphabet.encode(test_vhkphk_sequence, test_vhkphk_mods, test_vhkphk_mod_sites)
-    expected_vhkphk_tokens = torch.tensor([alphabet.cls_idx] + vhkphk_encoded + [alphabet.eos_idx])
+    expected_vhkphk_tokens = torch.tensor([alphabet.cls_idx, *vhkphk_encoded, alphabet.eos_idx])
 
     expected_vhkphk_precursor = np.array([745.4243, 2.0, 373.2158])
 
@@ -410,7 +409,7 @@ def test_data():
         test_rpisadsaimnpask_mods,
         test_rpisadsaimnpask_mod_sites,
     )
-    expected_rpisadsaimnpask_tokens = torch.tensor([alphabet.cls_idx] + rpisadsaimnpask_encoded + [alphabet.eos_idx])
+    expected_rpisadsaimnpask_tokens = torch.tensor([alphabet.cls_idx, *rpisadsaimnpask_encoded, alphabet.eos_idx])
 
     expected_rpisadsaimnpask_precursor = np.array([1573.7925640898432, 3.0, 525.604797363281])
 
@@ -481,7 +480,7 @@ def metrics():
 
 @pytest.fixture(scope="session")
 def peptides_with_confidence():
-    """Peptide pairs with confidence scores for mass-based metrics"""
+    """Peptide pairs with confidence scores for mass-based metrics."""
     return [
         (("PEPTIDE", "PEPTIDE"), 0.9),  # exact match, high confidence
         (("PEPTIDE", "PEPIDE"), 0.7),  # similar, medium confidence
@@ -493,7 +492,7 @@ def peptides_with_confidence():
 
 @pytest.fixture(scope="session")
 def peptides_with_confidence_single():
-    """Single peptide pair with confidence for mass-based metrics"""
+    """Single peptide pair with confidence for mass-based metrics."""
     return [
         (("PEPTIDE", "PEPTIDE"), 0.9),
     ]
@@ -501,7 +500,7 @@ def peptides_with_confidence_single():
 
 @pytest.fixture(scope="session")
 def peptides_with_confidence_masses():
-    """Peptide pairs with confidence and mass equivalences"""
+    """Peptide pairs with confidence and mass equivalences."""
     return [
         (("PEPTIDE", "PEPTLDE"), 0.8),  # mass equivalent
         (("PEPTI[Deamidated@N]E", "PEPTIDE"), 0.7),  # deamidated
@@ -511,7 +510,7 @@ def peptides_with_confidence_masses():
 
 @pytest.fixture(scope="session")
 def peptides_with_precursor_info():
-    """Peptide pairs with precursor m/z and charge information"""
+    """Peptide pairs with precursor m/z and charge information."""
     import numpy as np
 
     peptides = [
@@ -542,7 +541,7 @@ def peptides_with_precursor_info():
 
 @pytest.fixture(scope="session")
 def peptides_with_precursor_info_single():
-    """Single peptide pair with precursor information"""
+    """Single peptide pair with precursor information."""
     return [
         {
             "truth": "PEPTIDE",
@@ -555,7 +554,7 @@ def peptides_with_precursor_info_single():
 
 @pytest.fixture(scope="session")
 def empty_peptides_with_mass_data():
-    """Empty peptide cases with mock mass data"""
+    """Empty peptide cases with mock mass data."""
     return [
         {
             "truth": "",

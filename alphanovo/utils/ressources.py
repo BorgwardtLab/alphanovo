@@ -1,4 +1,4 @@
-"""ressources.py
+"""ressources.py.
 
 System resource logger callback for PyTorch Lightning.
 
@@ -34,8 +34,7 @@ def compute_tensor_footprint(tensor):
     num_elements = tensor.numel()  # Number of elements in the tensor
     element_size_bytes = tensor.element_size()  # Size of each element in bytes
     tensor_size_bytes = num_elements * element_size_bytes
-    tensor_size_gb = tensor_size_bytes * 1e-9
-    return tensor_size_gb
+    return tensor_size_bytes * 1e-9
 
 
 def compute_gpu_usage(
@@ -61,7 +60,7 @@ def compute_gpu_usage(
 
 
 def timeit(func: Callable) -> Callable:
-    """Timeit decorator
+    """Timeit decorator.
 
     Args:
         func (Callable): function to time
@@ -73,7 +72,7 @@ def timeit(func: Callable) -> Callable:
 
     @functools.wraps(func)
     def time_closure(*args, **kwargs):
-        """time_wrapper's doc string"""
+        """time_wrapper's doc string."""
         start = time.perf_counter()
         result = func(*args, **kwargs)
         time_elapsed = time.perf_counter() - start
@@ -85,7 +84,7 @@ def timeit(func: Callable) -> Callable:
 
 def measure_memory(func: Callable, *args, **kwargs):
     """Decorator used to measure memory footprint
-    Partly from: https://gist.github.com/davidbegin/d24e25847a952441b62583d973b6c62e
+    Partly from: https://gist.github.com/davidbegin/d24e25847a952441b62583d973b6c62e.
 
     Args:
         func (Callable): function to measure memory footprint of.

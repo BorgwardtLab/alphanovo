@@ -1,6 +1,4 @@
-"""
-Filter MGF files by removing spectra with sequences present in exclusion set.
-"""
+"""Filter MGF files by removing spectra with sequences present in exclusion set."""
 
 import re
 from pathlib import Path
@@ -92,7 +90,7 @@ def load_exclusion_sequences(file_path: Path | None) -> set[str]:
     """Load sequences from a file into a set."""
     if file_path and file_path.exists():
         with open(file_path) as f:
-            return set(line.strip() for line in f)
+            return {line.strip() for line in f}
     return set()
 
 
@@ -101,10 +99,8 @@ def filter_mgf(
     input_dir: Path = typer.Argument(..., help="Directory containing MGF files"),
     output_dir: Path = typer.Argument(..., help="Output directory for filtered MGF files"),
     exclusion_file: Path | None = typer.Option(None, help="File with sequences to exclude"),
-):
-    """
-    Filter MGF files by removing spectra with sequences present in exclusion set.
-    """
+) -> None:
+    """Filter MGF files by removing spectra with sequences present in exclusion set."""
     output_dir.mkdir(parents=True, exist_ok=True)
 
     exclusion_sequences = load_exclusion_sequences(exclusion_file)

@@ -57,7 +57,7 @@ class ModelRunner:
         self,
         config: DictConfig,
     ) -> None:
-        """Initialize a ModelRunner with WandB support
+        """Initialize a ModelRunner with WandB support.
 
         Parameters
         ----------
@@ -158,7 +158,7 @@ class ModelRunner:
             if (
                 hasattr(device_properties, "major")
                 and device_properties.major >= 7
-                and (self.config.training.precision == "16-mixed" or self.config.training.precision == 32)
+                and (self.config.training.precision in {"16-mixed", 32})
             ):
                 logger.info("Tensor cores detected, setting float32 precision to 'medium'")
                 torch.set_float32_matmul_precision("medium")
@@ -248,39 +248,36 @@ class ModelRunner:
 
     def initialize_trainer(self) -> None:
         """Initialize the lightning Trainer."""
-        trainer_cfg = dict(
-            accelerator=self.config.compute.accelerator,
-            devices=1,
-            logger=self.loggers,
-            callbacks=self.callbacks,
-            log_every_n_steps=self.config.logs.log_every_n_steps,
-        )
+        trainer_cfg = {
+            "accelerator": self.config.compute.accelerator,
+            "devices": 1,
+            "logger": self.loggers,
+            "callbacks": self.callbacks,
+            "log_every_n_steps": self.config.logs.log_every_n_steps,
+        }
 
-        if self.config.compute.devices is None:
-            devices = "auto"
-        else:
-            devices = self.config.compute.devices
+        devices = "auto" if self.config.compute.devices is None else self.config.compute.devices
 
-        additional_cfg = dict(
-            devices=devices,
-            callbacks=self.callbacks,
-            limit_train_batches=self.config.debug.limit_train_batches if self.config.debug.enable else None,
-            limit_val_batches=self.config.debug.limit_val_batches if self.config.debug.enable else None,
-            limit_test_batches=self.config.debug.limit_test_batches if self.config.debug.enable else None,
-            limit_predict_batches=self.config.debug.limit_predict_batches if self.config.debug.enable else None,
-            enable_checkpointing=self.config.training.checkpoint.save_top_k is not None,
-            max_epochs=self.config.training.max_epochs,
-            num_sanity_val_steps=self.config.training.num_sanity_val_steps,
-            strategy=self._get_strategy(),
-            val_check_interval=self.config.training.val_check_interval,
-            check_val_every_n_epoch=self.config.training.check_val_every_n_epoch,
-            deterministic=self.config.training.deterministic,
-            precision=self.config.training.precision,
-            gradient_clip_val=self.config.training.gradient_clip_val,
-            gradient_clip_algorithm=self.config.training.gradient_clip_algorithm,
-            accumulate_grad_batches=self.config.training.accumulate_grad_batches,
-            reload_dataloaders_every_n_epochs=self.config.training.reload_dataloaders_every_n_epochs,
-        )
+        additional_cfg = {
+            "devices": devices,
+            "callbacks": self.callbacks,
+            "limit_train_batches": self.config.debug.limit_train_batches if self.config.debug.enable else None,
+            "limit_val_batches": self.config.debug.limit_val_batches if self.config.debug.enable else None,
+            "limit_test_batches": self.config.debug.limit_test_batches if self.config.debug.enable else None,
+            "limit_predict_batches": self.config.debug.limit_predict_batches if self.config.debug.enable else None,
+            "enable_checkpointing": self.config.training.checkpoint.save_top_k is not None,
+            "max_epochs": self.config.training.max_epochs,
+            "num_sanity_val_steps": self.config.training.num_sanity_val_steps,
+            "strategy": self._get_strategy(),
+            "val_check_interval": self.config.training.val_check_interval,
+            "check_val_every_n_epoch": self.config.training.check_val_every_n_epoch,
+            "deterministic": self.config.training.deterministic,
+            "precision": self.config.training.precision,
+            "gradient_clip_val": self.config.training.gradient_clip_val,
+            "gradient_clip_algorithm": self.config.training.gradient_clip_algorithm,
+            "accumulate_grad_batches": self.config.training.accumulate_grad_batches,
+            "reload_dataloaders_every_n_epochs": self.config.training.reload_dataloaders_every_n_epochs,
+        }
         trainer_cfg.update(additional_cfg)
         logger.trace(f"Trainer configured with:\n{trainer_cfg}")
         self.trainer = pl.Trainer(**trainer_cfg)
@@ -316,65 +313,65 @@ class ModelRunner:
             cosine_schedule_period_iters = self.config.training.cosine_schedule_period_iters
 
         if self.config.model.name == "casanovo":
-            model_params = dict(
-                dim_model=self.config.model.dim_model,
-                n_head=self.config.model.n_head,
-                dim_feedforward=self.config.model.dim_feedforward,
-                n_layers=self.config.model.n_layers,
-                activation=self.config.model.activation,
-                norm_first=self.config.model.norm_first,
-                dropout=self.config.model.dropout,
-                dim_intensity=self.config.model.dim_intensity,
-                max_length=self.config.model.max_length,
-                max_charge=self.config.model.max_charge,
-                precursor_mass_tol=self.config.inference.precursor_mass_tol,
-                isotope_error_range=self.config.inference.isotope_error_range,
-                min_peptide_len=self.config.inference.min_peptide_len,
-                n_beams=self.config.model.n_beams,
-                top_match=self.config.model.top_match,
-                train_label_smoothing=self.config.training.train_label_smoothing,
-                warmup_iters=warmup_iters,
-                cosine_schedule_period_iters=cosine_schedule_period_iters,
-                lr=self.config.training.learning_rate,
-                weight_decay=self.config.training.weight_decay,
-                alphabet=self.alphabet,
-            )
+            model_params = {
+                "dim_model": self.config.model.dim_model,
+                "n_head": self.config.model.n_head,
+                "dim_feedforward": self.config.model.dim_feedforward,
+                "n_layers": self.config.model.n_layers,
+                "activation": self.config.model.activation,
+                "norm_first": self.config.model.norm_first,
+                "dropout": self.config.model.dropout,
+                "dim_intensity": self.config.model.dim_intensity,
+                "max_length": self.config.model.max_length,
+                "max_charge": self.config.model.max_charge,
+                "precursor_mass_tol": self.config.inference.precursor_mass_tol,
+                "isotope_error_range": self.config.inference.isotope_error_range,
+                "min_peptide_len": self.config.inference.min_peptide_len,
+                "n_beams": self.config.model.n_beams,
+                "top_match": self.config.model.top_match,
+                "train_label_smoothing": self.config.training.train_label_smoothing,
+                "warmup_iters": warmup_iters,
+                "cosine_schedule_period_iters": cosine_schedule_period_iters,
+                "lr": self.config.training.learning_rate,
+                "weight_decay": self.config.training.weight_decay,
+                "alphabet": self.alphabet,
+            }
 
             # Reconfigurable non-architecture related parameters for a loaded model.
-            loaded_model_params = dict(
-                max_length=self.config.model.max_length,
-                precursor_mass_tol=self.config.inference.precursor_mass_tol,
-                isotope_error_range=self.config.inference.isotope_error_range,
-                n_beams=self.config.model.n_beams,
-                min_peptide_len=self.config.inference.min_peptide_len,
-                top_match=self.config.model.top_match,
-                train_label_smoothing=self.config.training.train_label_smoothing,
-                warmup_iters=self.config.training.warmup_iters,
-                cosine_schedule_period_iters=self.config.training.cosine_schedule_period_iters,
-                lr=self.config.training.learning_rate,
-                weight_decay=self.config.training.weight_decay,
-                alphabet=self.alphabet,
-            )
+            loaded_model_params = {
+                "max_length": self.config.model.max_length,
+                "precursor_mass_tol": self.config.inference.precursor_mass_tol,
+                "isotope_error_range": self.config.inference.isotope_error_range,
+                "n_beams": self.config.model.n_beams,
+                "min_peptide_len": self.config.inference.min_peptide_len,
+                "top_match": self.config.model.top_match,
+                "train_label_smoothing": self.config.training.train_label_smoothing,
+                "warmup_iters": self.config.training.warmup_iters,
+                "cosine_schedule_period_iters": self.config.training.cosine_schedule_period_iters,
+                "lr": self.config.training.learning_rate,
+                "weight_decay": self.config.training.weight_decay,
+                "alphabet": self.alphabet,
+            }
             model_params.update(loaded_model_params)
             model_class = Casanovo
         elif self.config.model.name in ["llama", "gpt2"]:
             # TODO: add llama logic here
             model_class = SpectrumDecoder
-            model_params = dict(
+            model_params = {
                 # dim_intensity=self.config.model.dim_intensity,
-                max_length=self.config.model.max_length,
-                max_charge=self.config.model.max_charge,
-                precursor_mass_tol=self.config.inference.precursor_mass_tol,
-                isotope_error_range=self.config.inference.isotope_error_range,
-                min_peptide_len=self.config.inference.min_peptide_len,
-                model_size_params=self.config.model.model_size_params[self.config.model.size],
-                model_params=self.config.model.model_params,
-                model_name=self.config.model.name,
-                n_peaks=self.config.preprocessing.n_peaks,
-                full_validation_inference=self.config.training.full_validation_inference,
-                alphabet=self.alphabet,
-            )
-            loaded_model_params = dict()
+                "max_length": self.config.model.max_length,
+                "max_charge": self.config.model.max_charge,
+                "precursor_mass_tol": self.config.inference.precursor_mass_tol,
+                "isotope_error_range": self.config.inference.isotope_error_range,
+                "min_peptide_len": self.config.inference.min_peptide_len,
+                "model_size_params": self.config.model.model_size_params[self.config.model.size],
+                "model_params": self.config.model.model_params,
+                "model_name": self.config.model.name,
+                "n_peaks": self.config.preprocessing.n_peaks,
+                "full_validation_inference": self.config.training.full_validation_inference,
+                "alphabet": self.alphabet,
+            }
+            loaded_model_params = {}
             model_params.update(loaded_model_params)
         else:
             raise ValueError(f"Unknown model name: {self.config.model.name}")
@@ -395,7 +392,7 @@ class ModelRunner:
         valid_paths: str | None = None,
         test_paths: str | None = None,
     ) -> None:
-        """Initialize the data module
+        """Initialize the data module.
 
         Parameters
         ----------
@@ -471,8 +468,7 @@ class ModelRunner:
         """Check if the weights are compiled."""
         if "state_dict" in weights:
             state_dict = weights["state_dict"]
-            has_orig_mod = any("_orig_mod." in k for k in state_dict.keys())
-            return has_orig_mod
+            return any("_orig_mod." in k for k in state_dict)
         return False
 
     def _compile_model(self, model: pl.LightningModule) -> None:
@@ -525,7 +521,7 @@ class ModelRunner:
             n_devices = torch.cuda.device_count() if torch.cuda.is_available() else 1
         elif self.config.compute.devices == -1:
             n_devices = torch.cuda.device_count()
-        elif self.config.compute.devices == "cpus" or self.config.compute.devices == "mps":
+        elif self.config.compute.devices in {"cpus", "mps"}:
             n_devices = 1
         else:
             n_devices = self.config.compute.devices
@@ -533,10 +529,8 @@ class ModelRunner:
         return n_devices
 
     def _get_full_config(self) -> dict[str, Any]:
-        """
-        Get full configuration for WandB logging.
-        """
-        config_dict = {
+        """Get full configuration for WandB logging."""
+        return {
             "model": {
                 "dim_model": self.config.model.dim_model,
                 "n_head": self.config.model.n_head,
@@ -562,7 +556,6 @@ class ModelRunner:
                 "remove_precursor_tol": self.config.preprocessing.remove_precursor_tol,
             },
         }
-        return config_dict
 
     @staticmethod
     def _get_latest_checkpoint(checkpoint_path: str | Path) -> str:
@@ -575,7 +568,7 @@ class ModelRunner:
         ├── model-epoch06-step194531-vloss1.3738.ckpt
         ├── model-epoch06-step202312-vloss1.3541.ckpt
         ├── ...
-        └── model-epoch09-step295687-vloss1.2790.ckpt
+        └── model-epoch09-step295687-vloss1.2790.ckpt.
 
         This function essentially returns the real last checkpoint.
 
@@ -591,7 +584,7 @@ class ModelRunner:
         if not checkpoint_path.exists():
             raise FileNotFoundError(f"Checkpoint file not found: {checkpoint_path}")
 
-        other_lasts = sorted(list(checkpoint_path.parent.glob("last*.ckpt")), reverse=True)
+        other_lasts = sorted(checkpoint_path.parent.glob("last*.ckpt"), reverse=True)
         if len(other_lasts) == 0:
             return checkpoint_path
         if len(other_lasts) == 1:
@@ -634,4 +627,4 @@ def _get_peak_filenames(paths: Iterable[str], supported_ext: Iterable[str]) -> l
             if Path(fname).suffix.lower() in supported_ext:
                 found_files.add(fname)
     logger.info("found_files", found_files)
-    return sorted(list(found_files))
+    return sorted(found_files)

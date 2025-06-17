@@ -44,7 +44,7 @@ def custom_collate(batch: list[dict], alphabet: Alphabet = None) -> tuple[torch.
                         precursor neutral mass, charge and m/z.
         - 'tokenized_sequence': Processed and tokenized peptide sequences of shape (batch_size, max_length_in_batch)
     """
-    fixed_data = {k: [] for k in batch[0].keys() if k not in ["mzs", "intensities"]}
+    fixed_data = {k: [] for k in batch[0] if k not in ["mzs", "intensities"]}
     mzs = []
     intensities = []
 

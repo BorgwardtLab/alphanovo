@@ -72,7 +72,7 @@ class SpectrumEncoder(torch.nn.Module):
         peak_encoder=True,
         dim_intensity=None,
     ):
-        """Initialize a SpectrumEncoder"""
+        """Initialize a SpectrumEncoder."""
         super().__init__()
 
         self.latent_spectrum = torch.nn.Parameter(torch.randn(1, 1, dim_model))
@@ -137,7 +137,7 @@ class SpectrumEncoder(torch.nn.Module):
 
     @property
     def device(self):
-        """The current device for the model"""
+        """The current device for the model."""
         return next(self.parameters()).device
 
 
@@ -262,10 +262,7 @@ class PeptideDecoder(nn.Module):
         precursors = masses + charges[:, None, :]  # Shape (batch_size, 1, dim_model)
 
         # Feed through model:
-        if sequences is None:
-            tgt = precursors
-        else:
-            tgt = torch.cat([precursors, self.aa_encoder(tokens)], dim=1)
+        tgt = precursors if sequences is None else torch.cat([precursors, self.aa_encoder(tokens)], dim=1)
 
         tgt_key_padding_mask = tgt.sum(axis=2) == 0
         tgt = self.pos_encoder(tgt)
@@ -281,11 +278,11 @@ class PeptideDecoder(nn.Module):
 
     @property
     def device(self):
-        """The current device for the model"""
+        """The current device for the model."""
         return next(self.parameters()).device
 
     def tokenize(self, sequence):
-        """Transform a peptide sequence into tokens"""
+        """Transform a peptide sequence into tokens."""
         return self.alphabet.encode(sequence)
 
     def detokenize(self, tokens):
@@ -294,5 +291,4 @@ class PeptideDecoder(nn.Module):
             tokens = tokens.flip(dims=[0])
         if tokens.dim() == 0:
             tokens = tokens.unsqueeze(0)
-        sequence = self.alphabet.decode(tokens)
-        return sequence
+        return self.alphabet.decode(tokens)

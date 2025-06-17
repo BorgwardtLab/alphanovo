@@ -40,7 +40,7 @@ def main(
     num_workers: int = typer.Option(18, help="Number of workers for data loading"),
     max_batches: int | None = typer.Option(None, help="Maximum number of batches to process (None for all)"),
     pin_memory: bool = typer.Option(True, help="Use pin memory for data loading"),
-):
+) -> None:
     """Validate that a dataset can be loaded and processed correctly.
 
     Args:

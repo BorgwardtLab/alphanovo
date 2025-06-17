@@ -124,12 +124,10 @@ def calculate_metrics(preds: torch.Tensor, targets: torch.Tensor, alphabet: Alph
     """
     metrics_dict = get_batchable_metrics("test", alphabet)
 
-    for _metric_name, metric in metrics_dict.items():
+    for metric in metrics_dict.values():
         metric.update(preds, targets)
 
-    results = {name: metric.compute().item() for name, metric in metrics_dict.items()}
-
-    return results
+    return {name: metric.compute().item() for name, metric in metrics_dict.items()}
 
 
 def process_file_pair(mztab_path: str, mgf_path: str):
@@ -182,11 +180,10 @@ def extract_species_name(filename):
     species_name = os.path.splitext(base_name)[0]
     species_name = species_name.removesuffix("_predictions")
     species_name = species_name.removesuffix("_reverse_false")
-    species_name = species_name.removesuffix("_default")
-    return species_name
+    return species_name.removesuffix("_default")
 
 
-def process_prediction_folder(pred_dir, mgf_dir, output_csv):
+def process_prediction_folder(pred_dir, mgf_dir, output_csv) -> None:
     """Process all prediction files in a folder and create a CSV summary.
 
     Parameters
@@ -225,7 +222,7 @@ def process_prediction_folder(pred_dir, mgf_dir, output_csv):
         df = pd.DataFrame(results)
         cols = df.columns.tolist()
         cols.remove("species")
-        cols = ["species"] + cols
+        cols = ["species", *cols]
         df = df[cols]
         df.to_csv(output_csv, index=False)
         logger.info(f"Results saved to {output_csv}")

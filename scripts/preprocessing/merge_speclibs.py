@@ -24,10 +24,8 @@ def main(
         min=0.0,
         max=1.0,
     ),
-):
-    """
-    Merges spectral libraries from specified HDF files/patterns into a single output HDF file.
-    """
+) -> None:
+    """Merges spectral libraries from specified HDF files/patterns into a single output HDF file."""
     logger.remove()
     logger.add(
         sys.stderr,
@@ -43,7 +41,7 @@ def main(
             if p.is_file() and p.suffix.lower() in [".hdf", ".h5"]:
                 actual_hdf_files.append(str(p.resolve().absolute()))
 
-    actual_hdf_files = sorted(list(set(actual_hdf_files)))
+    actual_hdf_files = sorted(set(actual_hdf_files))
 
     if not actual_hdf_files:
         logger.error(f"No HDF files found for the given patterns: {input_patterns}")

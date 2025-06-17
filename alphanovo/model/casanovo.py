@@ -393,7 +393,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         beam_fits_precursor: torch.Tensor,
         pred_cache: dict[int, list[tuple[float, float, np.ndarray, torch.Tensor]]],
         cache_logits: bool = False,
-    ):
+    ) -> None:
         """
         Cache terminated beams.
 
@@ -458,10 +458,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
 
             # Add the prediction to the cache (minimum priority queue, maximum
             # the number of beams elements).
-            if len(pred_cache[spec_idx]) < self.n_beams:
-                heapadd = heapq.heappush
-            else:
-                heapadd = heapq.heappushpop
+            heapadd = heapq.heappush if len(pred_cache[spec_idx]) < self.n_beams else heapq.heappushpop
             heapadd(
                 pred_cache[spec_idx],
                 (
@@ -878,10 +875,8 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         return loss
 
     def on_test_epoch_end(self) -> None:
-        """
-        Log the test metrics at the end of each epoch.
-        """
-        for k, v in self.test_metrics.items():
+        """Log the test metrics at the end of each epoch."""
+        for v in self.test_metrics.values():
             v.reset()
 
     def predict_step(
@@ -934,15 +929,11 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         return predictions
 
     def on_train_epoch_end(self) -> None:
-        """
-        Log the training loss at the end of each epoch.
-        """
+        """Log the training loss at the end of each epoch."""
 
     def on_validation_epoch_end(self) -> None:
-        """
-        Log the validation metrics at the end of each epoch.
-        """
-        for k, v in self.val_metrics.items():
+        """Log the validation metrics at the end of each epoch."""
+        for v in self.val_metrics.values():
             v.reset()
 
     def on_predict_batch_end(
@@ -956,12 +947,12 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         """
         # Triply nested lists: results -> batch -> step -> spectrum.
         for (
-            spectrum_i,
-            charge,
-            precursor_mz,
+            _spectrum_i,
+            _charge,
+            _precursor_mz,
             peptide,
-            peptide_score,
-            aa_scores,
+            _peptide_score,
+            _aa_scores,
         ) in outputs:
             if len(peptide) == 0:
                 continue

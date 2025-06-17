@@ -44,7 +44,7 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         self._indices = []
         self._update_indices_for_epoch()
 
-    def _update_indices_for_epoch(self):
+    def _update_indices_for_epoch(self) -> None:
         g = torch.Generator()
         g.manual_seed(
             self._seed + self._trainer.current_epoch
@@ -166,7 +166,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.fit_epoch_progress = fit_epoch_progress
         self.fit_step_progress = fit_step_progress
 
-    def setup(self, stage: str = None, annotated: bool = True) -> None:
+    def setup(self, stage: str | None = None, annotated: bool = True) -> None:
         """
         Set up the PyTorch Datasets.
 
@@ -202,14 +202,13 @@ class DeNovoDataModule(pl.LightningDataModule):
             min_sequence_coverage=self.min_sequence_coverage,
         )
 
-        if stage == "fit" or stage is None:
-            if self.train_paths is not None and self.train_dataset is None:
-                logger.trace("Creating training dataset")
-                self.train_dataset = make_dataset_fn(
-                    self.train_paths,
-                    random_state=self.rng,
-                )
-                logger.info(f"Training dataset: {len(self.train_dataset)}")
+        if (stage == "fit" or stage is None) and self.train_paths is not None and self.train_dataset is None:
+            logger.trace("Creating training dataset")
+            self.train_dataset = make_dataset_fn(
+                self.train_paths,
+                random_state=self.rng,
+            )
+            logger.info(f"Training dataset: {len(self.train_dataset)}")
 
         if stage in ("fit", "validate") or stage is None:
             if self.valid_paths is not None and self.valid_dataset is None:
@@ -269,7 +268,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             collate_fn=self.collate_fn,
             pin_memory=True,
             num_workers=self.n_workers,
-            persistent_workers=True if self.n_workers > 0 else False,
+            persistent_workers=self.n_workers > 0,
         )
 
     def val_dataloader(self) -> torch.utils.data.DataLoader:
@@ -304,6 +303,6 @@ class DeNovoDataModule(pl.LightningDataModule):
             collate_fn=self.collate_fn,
             pin_memory=True,
             num_workers=self.n_workers,
-            persistent_workers=True if self.n_workers > 0 else False,
+            persistent_workers=self.n_workers > 0,
             shuffle=False,
         )

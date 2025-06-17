@@ -23,7 +23,7 @@ class BatchConverter:
         Maximum sequence length for truncation.
     """
 
-    def __init__(self, alphabet, truncation_seq_length: int = None):
+    def __init__(self, alphabet, truncation_seq_length: int | None = None):
         self.alphabet = alphabet
         self.truncation_seq_length = truncation_seq_length
 
@@ -50,7 +50,7 @@ class BatchConverter:
             self.alphabet.encode(seq, mod, pos) for seq, mod, pos in zip(sequences, mods, mod_sites, strict=False)
         ]
 
-        seq_encoded_list = [[self.alphabet.cls_idx] + seq + [self.alphabet.eos_idx] for seq in seq_encoded_list]
+        seq_encoded_list = [[self.alphabet.cls_idx, *seq, self.alphabet.eos_idx] for seq in seq_encoded_list]
 
         if self.truncation_seq_length:
             seq_encoded_list = [seq[: self.truncation_seq_length] for seq in seq_encoded_list]

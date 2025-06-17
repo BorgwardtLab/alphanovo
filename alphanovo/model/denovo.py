@@ -19,7 +19,7 @@ class DeNovoModel:
         on_epoch: bool = True,
         sync_dist: bool = True,
         prog_bar: bool = False,
-    ):
+    ) -> None:
         if peptide_truth.shape[0] != len(peptides_pred):
             raise ValueError(
                 f"Mismatch between true ({peptide_truth.shape[0]}) and predicted ({len(peptides_pred)}) peptide counts"
@@ -36,7 +36,7 @@ class DeNovoModel:
             raise ValueError("Skipping metrics calculation: predictions or truth contains only padding tokens")
             return
 
-        peptide_truth_list = [seq for seq in peptide_truth]
+        peptide_truth_list = list(peptide_truth)
 
         peptide_truth = pad_sequence(peptide_truth_list, batch_first=True, padding_value=self.padding_idx)
 
