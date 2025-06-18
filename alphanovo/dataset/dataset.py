@@ -1,8 +1,11 @@
+from __future__ import annotations
+
 import itertools
 import os
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
+from typing import Any
 from pathlib import Path
 
 import h5py
@@ -214,7 +217,7 @@ class OOMSpectraDataset(Dataset, ABC):
         pass
 
     @abstractmethod
-    def _create_index(self, file_handlers: list[h5py.File]):
+    def _create_index(self, file_handlers: list[h5py.File]) -> Any:  # TODO: clarify return type
         """
         Create an index for the dataset to be used for accessing the data.
         will be called in the __init__ method by passing the file handlers for all the files.
@@ -504,8 +507,8 @@ class LibLoader:
         file_handler: h5py.File,
         precursor_idx: int,
         fragment_idx: int,
-        precursor_data: dict,
-    ) -> tuple[int, int]:
+        precursor_data: dict[str, np.ndarray],
+    ) -> tuple[int, int, dict[str, list[str]]]:
         """
         Load precursor data from a file into pre-allocated arrays.
 
@@ -522,8 +525,8 @@ class LibLoader:
 
         Returns
         -------
-        tuple[int, int]
-            Updated precursor_idx and fragment_idx
+        tuple[int, int, dict[str, list[str]]]
+            Updated precursor_idx, fragment_idx, and missing columns report
         """
         precursor_df_current = file_handler["library"]["precursor_df"]
 
@@ -532,7 +535,7 @@ class LibLoader:
             valid_mask = seq_coverage >= self._min_sequence_coverage
 
             if not np.any(valid_mask):
-                return precursor_idx, fragment_idx
+                return precursor_idx, fragment_idx, {"missing_columns": []}
 
             valid_indices = np.where(valid_mask)[0]
             n_precursors = len(valid_indices)
@@ -578,7 +581,7 @@ class LibLoader:
 
         return precursor_idx + n_precursors, fragment_idx, missing_columns
 
-    def _load_fragments(self, file_handler: h5py.File, fragment_idx: int, fragment_data: dict) -> int:
+    def _load_fragments(self, file_handler: h5py.File, fragment_idx: int, fragment_data: dict[str, np.ndarray]) -> int:
         """
         Load fragment data from a file into pre-allocated arrays.
 
@@ -975,11 +978,11 @@ class SpectraIterableDataset(IterableDataset):
             "sequence",
             "nAA",
         ]
-        if "flat_frag_start_idx" not in self.precursor_columns:
+        if "flat_frag_start_idx" not in self._precursor_columns:
             self._precursor_columns.extend(["flat_frag_start_idx"])
-        if "flat_frag_stop_idx" not in self.precursor_columns:
+        if "flat_frag_stop_idx" not in self._precursor_columns:
             self._precursor_columns.extend(["flat_frag_stop_idx"])
-        if "sequence_coverage" not in self.precursor_columns:
+        if "sequence_coverage" not in self._precursor_columns:
             self._precursor_columns.extend(["sequence_coverage"])
 
         self._fragment_columns = fragment_columns or ["mz", "intensity"]
@@ -1124,7 +1127,7 @@ class SpectraIterableDataset(IterableDataset):
         file_handler: h5py.File,
         precursor_idx: int,
         fragment_idx: int,
-        precursor_data: dict,
+        precursor_data: dict[str, np.ndarray],
     ) -> tuple[int, int]:
         """
         Load precursor data from a file into pre-allocated arrays.
@@ -1193,7 +1196,7 @@ class SpectraIterableDataset(IterableDataset):
 
         return precursor_idx + n_precursors, fragment_idx
 
-    def _load_fragments(self, file_handler: h5py.File, fragment_idx: int, fragment_data: dict) -> int:
+    def _load_fragments(self, file_handler: h5py.File, fragment_idx: int, fragment_data: dict[str, np.ndarray]) -> int:
         """
         Load fragment data from a file into pre-allocated arrays.
 
@@ -1249,7 +1252,7 @@ class SpectraIterableDataset(IterableDataset):
                 fragment_idx = self._load_fragments(f, fragment_idx, fragment_data)
 
         if precursor_idx < total_precursor_rows:
-            for col in self.precursor_columns:
+            for col in self._precursor_columns:
                 precursor_data[col] = precursor_data[col][:precursor_idx]
 
         if fragment_idx < total_fragment_rows:
@@ -1313,7 +1316,7 @@ class SpectraIterableDataset(IterableDataset):
         intensities = spectrum.intensity / np.linalg.norm(spectrum.intensity)
         return spectrum.mz, intensities
 
-    def _get_single_item(self, speclib: SpecLibFlat, idx: int) -> dict[str, np.ndarray]:
+    def _get_single_item(self, speclib: SpecLibFlat, idx: int) -> dict[str, np.ndarray] | None:
         """
         Get a single item from the dataset.
 
@@ -1324,31 +1327,34 @@ class SpectraIterableDataset(IterableDataset):
 
         Returns
         -------
-        dict[str, np.ndarray]
-            Dictionary containing the data for the requested item.
+        dict[str, np.ndarray] | None
+            Dictionary containing the data for the requested item, or None if preprocessing fails.
         """
-        precursor = speclib.precursor_df.iloc[idx]
-        start = precursor["flat_frag_start_idx"]
-        stop = precursor["flat_frag_stop_idx"]
-        precursor_mz = precursor["precursor_mz"]
-        precursor_charge = precursor["charge"]
+        try:
+            precursor = speclib.precursor_df.iloc[idx]
+            start = precursor["flat_frag_start_idx"]
+            stop = precursor["flat_frag_stop_idx"]
+            precursor_mz = precursor["precursor_mz"]
+            precursor_charge = precursor["charge"]
 
-        mzs, intensities = self._get_spectrum_data(speclib.fragment_df, start, stop)
-        if not self._is_preprocessed:
-            mzs, intensities = self._preprocess_spectrum(
-                mzs,
-                intensities,
-                precursor_mz,
-                precursor_charge,
-                min_mz=self._min_mz,
-                max_mz=self._max_mz,
-                min_intensity=self._min_intensity,
-                remove_precursor_tol=self._remove_precursor_tol,
-                n_peaks=self._n_peaks,
-            )
+            mzs, intensities = self._get_spectrum_data(speclib.fragment_df, start, stop)
+            if not self._is_preprocessed:
+                mzs, intensities = self._preprocess_spectrum(
+                    mzs,
+                    intensities,
+                    precursor_mz,
+                    precursor_charge,
+                    min_mz=self._min_mz,
+                    max_mz=self._max_mz,
+                    min_intensity=self._min_intensity,
+                    remove_precursor_tol=self._remove_precursor_tol,
+                    n_peaks=self._n_peaks,
+                )
 
-        result = {col: precursor[col] for col in self._precursor_columns}
-        result["mzs"] = mzs
-        result["intensities"] = intensities
+            result = {col: precursor[col] for col in self._precursor_columns}
+            result["mzs"] = mzs
+            result["intensities"] = intensities
 
-        return result
+            return result
+        except (ValueError, IndexError):
+            return None

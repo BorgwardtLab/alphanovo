@@ -19,7 +19,7 @@ from loguru import logger
 from rich.progress import Progress, track
 
 
-def seed_worker(worker_id) -> None:
+def seed_worker(worker_id: int) -> None:
     worker_seed = torch.initial_seed() % 2**32
     np.random.seed(worker_seed)  # noqa: NPY002
     random.seed(worker_seed)
@@ -47,10 +47,10 @@ def retrieve_first_n_files(directory: str, n: int) -> list[str]:
     return file_names
 
 
-def retry(func, max_retries=3, delay=2):
+def retry(func: Any, max_retries: int = 3, delay: int = 2) -> Any:
     """A retry decorator to fix I/O issues."""
 
-    def wrapper(*args, **kwargs):
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
         for i in range(max_retries):
             try:
                 return func(*args, **kwargs)
@@ -78,7 +78,7 @@ def dict2json(data: dict, file_path: str) -> None:
         json.dump(data, f)
 
 
-def json2dict(file_path) -> dict:
+def json2dict(file_path: str) -> dict:
     """
     Reads a JSON file and returns a Python dictionary.
 
@@ -165,7 +165,7 @@ def make_dir(
         logger.success(msg)
 
 
-def save_obj(path: Path, obj) -> None:
+def save_obj(path: Path, obj: Any) -> None:
     make_dir(path.parent)
 
     if path is None:
@@ -239,7 +239,7 @@ def save_file_to_subdir(
     file_index: int,
     files_per_dir: int,
     subdir_prefix: str = "subdir_",
-):
+) -> str:
     """Save a file to a specific subdirectory based on its index.
 
     Args:
@@ -271,7 +271,7 @@ def locate_file_by_index(
     return os.path.join(parent_dir, f"{subdir_index}/{file_name}.pt")
 
 
-def import_from_path(name: str, path: str):
+def import_from_path(name: str, path: str) -> Any:
     """Import a module from the given file path.
 
     Args:

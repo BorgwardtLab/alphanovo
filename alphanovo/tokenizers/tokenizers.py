@@ -4,6 +4,8 @@ This module contains the Alphabet class, which is used to tokenize and encode
 peptide sequences.
 """
 
+from __future__ import annotations
+
 import torch
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 
@@ -26,7 +28,7 @@ class Alphabet:
         masses: dict[str, float] = MASSES,
         *,
         reverse: bool = False,
-    ):
+    ) -> None:
         self.tokens = tokens
         self.tok_to_idx = self._create_tok_to_idx(tokens, smiles_equivalences)
         self.padding_idx = self.tok_to_idx["<pad>"]
@@ -57,7 +59,7 @@ class Alphabet:
         for idx, aa in self.idx_to_tok.items():
             self.token_masses[idx] = self.masses.get(aa, 100)
 
-    def _create_tok_to_idx(self, tokens, smiles_equivalences):
+    def _create_tok_to_idx(self, tokens: list[str], smiles_equivalences: dict[str, str]) -> dict[str, int]:
         """
         Create a mapping from tokens to indices, handling token equivalences.
         This returns a contiguously mapping from tokens to indices.
@@ -91,7 +93,7 @@ class Alphabet:
 
         return tok_to_idx
 
-    def _create_idx_to_tok(self, tok_to_idx):
+    def _create_idx_to_tok(self, tok_to_idx: dict[str, int]) -> dict[int, str]:
         """
         Create a mapping from indices to tokens.
 
@@ -108,7 +110,7 @@ class Alphabet:
                 idx_to_tok[i] = tok
         return idx_to_tok
 
-    def _create_idx_to_mass(self, masses):
+    def _create_idx_to_mass(self, masses: dict[str, float]) -> dict[int, float]:
         idx_to_mass = {}
         for tok, i in self.tok_to_idx.items():
             if tok in masses:
@@ -117,7 +119,7 @@ class Alphabet:
                 idx_to_mass[i] = 0.0
         return idx_to_mass
 
-    def _create_idx_to_single_char(self, idx_to_tok):
+    def _create_idx_to_single_char(self, idx_to_tok: dict[int, str]) -> dict[int, str]:
         """
         Create a mapping from indices to single characters, using ASCII
         characters for longer tokens.
@@ -199,7 +201,7 @@ class Alphabet:
             seq_list = seq_list[::-1]
         return seq_list
 
-    def tokenize(self, sequence: str, mods: str, positions: str):
+    def tokenize(self, sequence: str, mods: str, positions: str) -> list[str]:
         """
         Tokenize a peptide sequence with modifications.
 
@@ -219,7 +221,7 @@ class Alphabet:
         """
         return self.apply_modifications(sequence, mods, positions)
 
-    def encode(self, sequence: str, mods: str, positions: str):
+    def encode(self, sequence: str, mods: str, positions: str) -> list[int]:
         """
         Encode a peptide sequence with modifications to token indices.
 
@@ -246,7 +248,7 @@ class Alphabet:
         to_mass_equivalent: bool = False,
         remove_special_tokens: bool = False,
         to_single_char: bool = False,
-    ):
+    ) -> str | list[str]:
         """
         Decode token indices back to a peptide sequence.
 
@@ -268,7 +270,7 @@ class Alphabet:
         if to_mass_equivalent:
             indices = self._decode_to_mass_equivalent(indices)
 
-        def _decode(indices):
+        def _decode(indices: torch.Tensor) -> str:
             if to_single_char:
                 return "".join([self.idx_to_single_char[i.item()] for i in indices])
             return "".join([self.idx_to_tok[i.item()] for i in indices])
@@ -474,5 +476,5 @@ class Alphabet:
         return float(mass)
 
     @property
-    def vocab_size(self):
+    def vocab_size(self) -> int:
         return len(self.tokens)

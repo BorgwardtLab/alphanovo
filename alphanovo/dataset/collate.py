@@ -1,3 +1,7 @@
+from __future__ import annotations
+
+from typing import Any
+
 import numpy as np
 import torch
 from alphabase.constants.atom import MASS_PROTON
@@ -9,7 +13,7 @@ from alphanovo.tokenizers import (
 )
 
 
-def custom_collate(batch: list[dict], alphabet: Alphabet = None) -> tuple[torch.Tensor, torch.Tensor, np.ndarray]:
+def custom_collate(batch: list[dict[str, Any]], alphabet: Alphabet | None = None) -> tuple[torch.Tensor, torch.Tensor, np.ndarray]:
     """
     Custom collate function for batching data in a PyTorch DataLoader.
 

@@ -14,14 +14,14 @@ import torch
 from loguru import logger
 
 
-def compute_model_footprint(model):
+def compute_model_footprint(model: torch.nn.Module) -> float:
     mem_params = sum([param.nelement() * param.element_size() for param in model.parameters()])
     mem_bufs = sum([buf.nelement() * buf.element_size() for buf in model.buffers()])
     mem = mem_params + mem_bufs
     return mem * 1e-9
 
 
-def compute_tensor_footprint(tensor):
+def compute_tensor_footprint(tensor: torch.Tensor) -> float:
     """Calculates the size of a PyTorch tensor in gigabytes (GB).
 
     Args:
@@ -71,7 +71,7 @@ def timeit(func: Callable) -> Callable:
     """
 
     @functools.wraps(func)
-    def time_closure(*args, **kwargs):
+    def time_closure(*args, **kwargs):  # type: ignore[no-untyped-def]
         """time_wrapper's doc string."""
         start = time.perf_counter()
         result = func(*args, **kwargs)
@@ -82,7 +82,7 @@ def timeit(func: Callable) -> Callable:
     return time_closure
 
 
-def measure_memory(func: Callable, *args, **kwargs):
+def measure_memory(func: Callable) -> Callable:  # TODO: fix this function signature
     """Decorator used to measure memory footprint
     Partly from: https://gist.github.com/davidbegin/d24e25847a952441b62583d973b6c62e.
 
@@ -91,7 +91,7 @@ def measure_memory(func: Callable, *args, **kwargs):
     """
 
     @functools.wraps(func)
-    def memory_closure(*args, **kwargs):
+    def memory_closure(*args, **kwargs):  # type: ignore[no-untyped-def]
         tracemalloc.start()
 
         result = func(*args, **kwargs)

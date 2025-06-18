@@ -1,7 +1,9 @@
 """Data loaders for the de novo sequencing task."""
+from __future__ import annotations
 
 import functools
 import os
+from collections.abc import Iterator
 
 import lightning.pytorch as pl
 import numpy as np
@@ -57,7 +59,7 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
             samples_to_skip_count = min(samples_to_skip_count, self._num_samples)
         self._indices = all_indices[samples_to_skip_count:]
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[int]:
         return iter(self._indices)
 
     def __len__(self) -> int:

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import torch
 from depthcharge.components.encoders import (
     FloatEncoder,
@@ -9,7 +11,7 @@ from torch import nn
 from alphanovo.tokenizers import BatchConverter
 
 
-def generate_tgt_mask(sz):
+def generate_tgt_mask(sz: int) -> torch.Tensor:
     """Generate a square mask for the sequence.
 
     Parameters
@@ -20,7 +22,7 @@ def generate_tgt_mask(sz):
     return ~torch.triu(torch.ones(sz, sz, dtype=torch.bool)).transpose(0, 1)
 
 
-def listify(obj):
+def listify(obj: object) -> list[object]:  # TODO: clarify type
     """Turn an object into a list, but don't split strings."""
     try:
         assert not isinstance(obj, str)
@@ -62,17 +64,17 @@ class SpectrumEncoder(torch.nn.Module):
 
     def __init__(  # noqa: PLR0913 # Too many arguments
         self,
-        dim_model=128,
-        n_head=8,
-        dim_feedforward=1024,
-        n_layers=1,
-        activation="gelu",
-        dropout=0,
-        dim_intensity=None,
+        dim_model: int = 128,
+        n_head: int = 8,
+        dim_feedforward: int = 1024,
+        n_layers: int = 1,
+        activation: str = "gelu",
+        dropout: float = 0,
+        dim_intensity: int | None = None,
         *,
-        norm_first=True,
-        peak_encoder=True,
-    ):
+        norm_first: bool = True,
+        peak_encoder: bool = True,
+    ) -> None:
         """Initialize a SpectrumEncoder."""
         super().__init__()
 
@@ -102,7 +104,7 @@ class SpectrumEncoder(torch.nn.Module):
             num_layers=n_layers,
         )
 
-    def forward(self, spectra):
+    def forward(self, spectra: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """The forward pass.
 
         Parameters
@@ -137,7 +139,7 @@ class SpectrumEncoder(torch.nn.Module):
         return self.transformer_encoder(peaks, src_key_padding_mask=mask), mask
 
     @property
-    def device(self):
+    def device(self) -> torch.device:
         """The current device for the model."""
         return next(self.parameters()).device
 
@@ -171,20 +173,20 @@ class PeptideDecoder(nn.Module):
 
     def __init__(  # noqa: PLR0913 # Too many arguments
         self,
-        dim_model=128,
-        n_head=8,
-        dim_feedforward=1024,
-        n_layers=1,
-        activation="gelu",
-        dropout=0,
-        max_charge=5,
-        alphabet=None,
+        dim_model: int = 128,
+        n_head: int = 8,
+        dim_feedforward: int = 1024,
+        n_layers: int = 1,
+        activation: str = "gelu",
+        dropout: float = 0,
+        max_charge: int = 5,
+        alphabet=None,  # TODO: clarify type
         *,
-        norm_first=True,
-        pos_encoder=True,
-        reverse=True,
+        norm_first: bool = True,
+        pos_encoder: bool = True,
+        reverse: bool = True,
         **kwargs,
-    ):
+    ) -> None:
         super().__init__()
         self.alphabet = alphabet
         self.reverse = reverse
@@ -221,7 +223,7 @@ class PeptideDecoder(nn.Module):
 
         self.final = nn.Linear(dim_model, self.alphabet.vocab_size)
 
-    def forward(self, sequences, precursors, memory, memory_key_padding_mask):
+    def forward(self, sequences: list[str] | torch.Tensor | None, precursors: torch.Tensor, memory: torch.Tensor, memory_key_padding_mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Generate amino acid predictions for all positions in the sequences.
 
         For each position in the sequence, predicts probabilities for the next amino acid,
@@ -279,15 +281,15 @@ class PeptideDecoder(nn.Module):
         return self.final(preds), tokens
 
     @property
-    def device(self):
+    def device(self) -> torch.device:
         """The current device for the model."""
         return next(self.parameters()).device
 
-    def tokenize(self, sequence):
+    def tokenize(self, sequence: str) -> torch.Tensor:
         """Transform a peptide sequence into tokens."""
         return self.alphabet.encode(sequence)
 
-    def detokenize(self, tokens):
+    def detokenize(self, tokens: torch.Tensor) -> str:
         """Transform tokens back into a peptide sequence."""
         if self.reverse:
             tokens = tokens.flip(dims=[0])

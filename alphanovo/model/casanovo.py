@@ -1,5 +1,7 @@
 """A de novo peptide sequencing model."""
 
+from __future__ import annotations
+
 import collections
 import heapq
 from collections.abc import Iterable
@@ -669,7 +671,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         precursors: torch.Tensor,
         *_args: Any,  # TODO: unused args for interface compatibility
         return_logits: bool = True,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    ) -> list[tuple[torch.Tensor, float, float, torch.Tensor, float, np.ndarray, torch.Tensor]]:  # TODO: clarify type
         """Common inference step."""
         # TODO: remove this loop and make the predictions a bit more transparent.
         predictions = []
@@ -698,8 +700,8 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         return predictions
 
     def _post_process_inference_predictions(
-        self, predictions: list, truth: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+        self, predictions: list[tuple[Any, ...]], truth: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:  # TODO: clarify type
         """
         Process logits for inference by padding them so that
         they match the sequence length of the ground truth. Padding is applied along the
@@ -799,7 +801,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
     @torch.inference_mode()
     def validation_step(
         self, batch: tuple[torch.Tensor, torch.Tensor, list[str]], *_args: Any
-    ) -> torch.Tensor:  # TODO: unused args for interface compatibility
+    ) -> dict[str, torch.Tensor]:  # TODO: unused args for interface compatibility
         """
         A single validation step.
 
@@ -896,7 +898,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         self,
         batch: tuple[torch.Tensor, torch.Tensor, torch.Tensor],
         *_args: Any,  # TODO: unused args for interface compatibility
-    ) -> list[tuple[np.ndarray, float, float, str, float, np.ndarray]]:
+    ) -> list[dict[str, Any]]:
         """
         A single prediction step.
 
@@ -974,7 +976,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
 
     def configure_optimizers(
         self,
-    ) -> tuple[torch.optim.Optimizer, dict[str, Any]]:
+    ) -> tuple[list[torch.optim.Optimizer], dict[str, Any]]:
         """
         Initialize the optimizer.
 

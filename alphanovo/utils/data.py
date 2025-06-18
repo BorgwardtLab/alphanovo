@@ -21,7 +21,7 @@ from loguru import logger
 from tqdm import tqdm
 
 
-def batched(iterable, n):
+def batched(iterable: Iterable[Any], n: int) -> Generator[tuple[Any, ...], None, None]:
     # Raises ValueError if n < 1
     if n < 1:
         raise ValueError("n must be at least one")
@@ -176,7 +176,7 @@ class Results:
     name: str | None = None
     runtime: timedelta | None = None
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         self.metrics = self.format_metrics()
 
     def format_metrics(self) -> pd.DataFrame:
