@@ -33,7 +33,7 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         batch_size: int = 1,
         skip_batches: int = 0,
         epoch_to_resume_from: int = 0,
-    ):
+    ) -> None:
         self._data_source = data_source
         self._num_samples = len(self._data_source)
         self._trainer = trainer
@@ -60,7 +60,7 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
     def __iter__(self):
         return iter(self._indices)
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self._indices)
 
 
@@ -137,7 +137,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         shuffle_train: bool = True,
         shuffle_val: bool = False,
         is_preprocessed: bool = False,
-    ):
+    ) -> None:
         super().__init__()
         self.train_paths = train_paths
         self.valid_paths = valid_paths

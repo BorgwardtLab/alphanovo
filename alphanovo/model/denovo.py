@@ -4,7 +4,7 @@ from torch.nn.utils.rnn import pad_sequence
 
 
 class DeNovoModel:
-    def __init__(self):
+    def __init__(self) -> None:
         pass
 
     def _log_metrics(  # noqa: PLR0913 # Too many arguments

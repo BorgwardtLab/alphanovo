@@ -11,11 +11,11 @@ with open(vocabulary_path) as file:
     VOCABULARY = yaml.safe_load(file)
 
 
-def generate_amino_acids():
+def generate_amino_acids() -> list[str]:
     return aa_formula[aa_formula["smiles"].notna()].index.tolist()
 
 
-def generate_modifications():
+def generate_modifications() -> dict[str, float]:
     allowed_modifications = {
         "Acetyl@Any_N-term",
         "Acetyl@K",
@@ -36,7 +36,7 @@ def generate_modifications():
     return {f"[{name}]": mass for name, mass in zip(mod_df["mod_name"], mod_df["mass"], strict=False)}
 
 
-def update_masses_dict(masses_dict, modifications):
+def update_masses_dict(masses_dict: dict[str, float], modifications: dict[str, float]) -> dict[str, float]:
     """
     Update the masses dictionary with the masses of the modifications.
 
@@ -70,27 +70,27 @@ def update_masses_dict(masses_dict, modifications):
     return masses_dict
 
 
-def round_masses(masses_dict):
+def round_masses(masses_dict: dict[str, float]) -> dict[str, float]:
     """Round the masses to the nearest integer."""
     for mod, mass in masses_dict.items():
         masses_dict[mod] = round(mass, 4)
     return masses_dict
 
 
-def generate_masses_dict():
+def generate_masses_dict() -> dict[str, float]:
     masses_dict = {aa: AA_ASCII_MASS[ord(aa)] for aa in AMINO_ACIDS}
     masses_dict = update_masses_dict(masses_dict, MODIFICATIONS)
     return round_masses(masses_dict)
 
 
-def generate_tokens_dict():
+def generate_tokens_dict() -> list[str]:
     tokens = ["<pad>", "<unk>", "<cls>", "<sep>", "<eos>", "<mask>"]
     tokens.extend(AMINO_ACIDS)
     tokens.extend(MODIFICATIONS.keys())
     return tokens
 
 
-def generate_mass_equivalences(mass_tolerance=0.0001):
+def generate_mass_equivalences(mass_tolerance: float = 0.0001) -> dict[str, str]:
     """
     Generate a dictionary of mass equivalences for amino acids and modifications.
 

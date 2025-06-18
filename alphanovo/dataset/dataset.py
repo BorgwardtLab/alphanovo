@@ -58,7 +58,7 @@ class OOMSpectraDataset(Dataset, ABC):
         limit_loaded_files: int | None = None,
         *,
         is_preprocessed: bool = False,
-    ):
+    ) -> None:
         self._root_dir = root_dir
         files_path = list(Path(root_dir).rglob("*.hdf"))
         if limit_loaded_files is not None:
@@ -210,7 +210,7 @@ class OOMSpectraDataset(Dataset, ABC):
         return self._get_batch(idx)
 
     @abstractmethod
-    def __len__(self):
+    def __len__(self) -> int:
         pass
 
     @abstractmethod
@@ -262,7 +262,7 @@ class UniformSpectraDataset(OOMSpectraDataset):
         random_state: np.random.Generator | None = None,
         *,
         is_preprocessed: bool = False,
-    ):
+    ) -> None:
         super().__init__(
             root_dir=root_dir,
             limit_loaded_files=limit_loaded_files,
@@ -286,7 +286,7 @@ class UniformSpectraDataset(OOMSpectraDataset):
         ]
         self._end_indices = np.cumsum(self._file_sizes)
 
-    def __len__(self):
+    def __len__(self) -> int:
         return self._end_indices[-1]
 
     def _get_single_item(self, idx: int) -> dict[str, np.ndarray]:
@@ -367,7 +367,7 @@ class LibLoader:
         precursor_columns: list[str] | None = None,
         fragment_columns: list[str] | None = None,
         min_sequence_coverage: float = 0.0,
-    ):
+    ) -> None:
         self._root_dir = root
 
         if isinstance(root, (str, Path)):
@@ -700,7 +700,7 @@ class SpectraDataset(Dataset):
         *,
         is_preprocessed: bool = False,
         min_sequence_coverage: float = 0.0,
-    ):
+    ) -> None:
         self.root_dir = root_dir
 
         self.columns = columns or [
@@ -744,7 +744,7 @@ class SpectraDataset(Dataset):
         if missing_columns:
             raise ValueError(f"Columns {missing_columns} not found in precursor data")
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.speclib_flat.precursor_df)
 
     def __getitem__(
@@ -773,7 +773,7 @@ class SpectraDataset(Dataset):
         return self.get_batch(idx)
 
     @staticmethod
-    def _get_spectrum_data(fragment_df, start: int, stop: int) -> tuple[np.ndarray, np.ndarray]:
+    def _get_spectrum_data(fragment_df: pd.DataFrame, start: int, stop: int) -> tuple[np.ndarray, np.ndarray]:
         """
         Extract mz and intensity values for a single spectrum.
 
@@ -958,7 +958,7 @@ class SpectraIterableDataset(IterableDataset):
         *,
         is_preprocessed: bool = False,
         min_sequence_coverage: float = 0.0,
-    ):
+    ) -> None:
         super().__init__()
         self._root_dir = root_dir
         self._files = sorted(Path(root_dir).rglob("*.hdf"))
@@ -1072,7 +1072,7 @@ class SpectraIterableDataset(IterableDataset):
         return total_precursor_rows, total_fragment_rows
 
     @staticmethod
-    def get_worker_info_and_rank():
+    def get_worker_info_and_rank() -> tuple[int, int]:
         # Specific to dataloader multithreading
         worker_info = get_worker_info()
         if worker_info is not None:
