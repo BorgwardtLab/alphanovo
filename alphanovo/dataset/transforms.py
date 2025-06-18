@@ -7,11 +7,11 @@ import spectrum_utils as sus
 
 class MassSpecTransform(ABC):
     @abstractmethod
-    def __init__(self, *args: Any, **kwargs: Any) -> None:  # TODO: Generic interface requires Any types
+    def __init__(self, *args: Any, **kwargs: Any) -> None:  # TODO: (types) Generic interface requires Any types
         pass
 
     @abstractmethod
-    def __call__(self, *args: Any, **kwargs: Any) -> Any:  # TODO: Generic interface requires Any types
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:  # TODO: (types) Generic interface requires Any types
         pass
 
 
@@ -19,7 +19,7 @@ class Compose(MassSpecTransform):
     def __init__(self, transforms: list[MassSpecTransform]) -> None:
         self.transforms = transforms
 
-    def __call__(self, *args: Any, **kwargs: Any) -> Any:  # TODO: Generic composition requires Any types
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:  # TODO: (types) Generic composition requires Any types
         for transform in self.transforms:
             args = transform(*args, **kwargs)
         return args
@@ -35,7 +35,7 @@ class MSMSFilterScaler(MassSpecTransform):
 
     def __call__(
         self, mz: np.ndarray, intensity: np.ndarray, precursor_mz: float, precursor_charge: int, **_kwargs: Any
-    ) -> tuple[np.ndarray, np.ndarray]:  # TODO: Unused kwargs for interface compatibility
+    ) -> tuple[np.ndarray, np.ndarray]:  # TODO: (types) Unused kwargs for interface compatibility
         spectrum = sus.MsmsSpectrum(
             "",
             precursor_mz,

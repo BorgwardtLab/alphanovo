@@ -22,7 +22,7 @@ def generate_tgt_mask(sz: int) -> torch.Tensor:
     return ~torch.triu(torch.ones(sz, sz, dtype=torch.bool)).transpose(0, 1)
 
 
-def listify(obj: object) -> list[object]:  # TODO: clarify type
+def listify(obj: object) -> list[object]:  # TODO: (types) clarify type
     """Turn an object into a list, but don't split strings."""
     try:
         assert not isinstance(obj, str)
@@ -180,7 +180,7 @@ class PeptideDecoder(nn.Module):
         activation: str = "gelu",
         dropout: float = 0,
         max_charge: int = 5,
-        alphabet=None,  # TODO: clarify type
+        alphabet=None,  # TODO: (types) clarify type
         *,
         norm_first: bool = True,
         pos_encoder: bool = True,

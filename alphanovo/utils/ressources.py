@@ -82,7 +82,7 @@ def timeit(func: Callable) -> Callable:
     return time_closure
 
 
-def measure_memory(func: Callable) -> Callable:  # TODO: fix this function signature
+def measure_memory(func: Callable) -> Callable:  # TODO: (types) fix this function signature
     """Decorator used to measure memory footprint
     Partly from: https://gist.github.com/davidbegin/d24e25847a952441b62583d973b6c62e.
 

@@ -61,7 +61,7 @@ class AbstractPeptideMetric(torchmetrics.Metric, ABC):
         pass
 
     @abstractmethod
-    def compute(self) -> Any:  # TODO: clarify type
+    def compute(self) -> Any:  # TODO: (types) clarify type
         pass
 
     @abstractmethod
@@ -430,7 +430,7 @@ class AminoAcidMetric(AbstractPeptideMetric):
 
     def __init__(
         self,
-        metric_class: type,  # TODO: clarify type
+        metric_class: type,  # TODO: (types) clarify type
         alphabet: Alphabet,
         **metric_kwargs: Any,
     ) -> None:

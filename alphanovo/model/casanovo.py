@@ -669,9 +669,9 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         self,
         spectra: torch.Tensor,
         precursors: torch.Tensor,
-        *_args: Any,  # TODO: unused args for interface compatibility
+        *_args: Any,  # TODO: (types) unused args for interface compatibility
         return_logits: bool = True,
-    ) -> list[tuple[torch.Tensor, float, float, torch.Tensor, float, np.ndarray, torch.Tensor]]:  # TODO: clarify type
+    ) -> list[tuple[torch.Tensor, float, float, torch.Tensor, float, np.ndarray, torch.Tensor]]:  # TODO: (types) clarify type
         """Common inference step."""
         # TODO: remove this loop and make the predictions a bit more transparent.
         predictions = []
@@ -701,7 +701,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
 
     def _post_process_inference_predictions(
         self, predictions: list[tuple[Any, ...]], truth: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor]:  # TODO: clarify type
+    ) -> tuple[torch.Tensor, torch.Tensor]:  # TODO: (types) clarify type
         """
         Process logits for inference by padding them so that
         they match the sequence length of the ground truth. Padding is applied along the
@@ -761,7 +761,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
     def training_step(
         self,
         batch: tuple[torch.Tensor, torch.Tensor, list[str]],
-        *_args: Any,  # TODO: unused args for interface compatibility
+        *_args: Any,  # TODO: (types) unused args for interface compatibility
     ) -> torch.Tensor:
         """
         A single training step.
@@ -801,7 +801,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
     @torch.inference_mode()
     def validation_step(
         self, batch: tuple[torch.Tensor, torch.Tensor, list[str]], *_args: Any
-    ) -> dict[str, torch.Tensor]:  # TODO: unused args for interface compatibility
+    ) -> dict[str, torch.Tensor]:  # TODO: (types) unused args for interface compatibility
         """
         A single validation step.
 
@@ -853,7 +853,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
 
     def test_step(
         self, batch: tuple[torch.Tensor, torch.Tensor, torch.Tensor], *_args: Any
-    ) -> torch.Tensor:  # TODO: unused args for interface compatibility
+    ) -> torch.Tensor:  # TODO: (types) unused args for interface compatibility
         spectra, precursors, truth = batch
         pred = self.inference_step(spectra, precursors, return_logits=True)
         pred_logits, truth = self._post_process_inference_predictions(pred, truth)
@@ -897,7 +897,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
     def predict_step(
         self,
         batch: tuple[torch.Tensor, torch.Tensor, torch.Tensor],
-        *_args: Any,  # TODO: unused args for interface compatibility
+        *_args: Any,  # TODO: (types) unused args for interface compatibility
     ) -> list[dict[str, Any]]:
         """
         A single prediction step.
@@ -956,7 +956,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
     def on_predict_batch_end(
         self,
         outputs: list[tuple[np.ndarray, list[str], torch.Tensor]],
-        *_args: Any,  # TODO: unused args for interface compatibility
+        *_args: Any,  # TODO: (types) unused args for interface compatibility
     ) -> None:
         """
         Write the predicted peptide sequences and amino acid scores to the

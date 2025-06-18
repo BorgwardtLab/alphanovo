@@ -217,7 +217,7 @@ class OOMSpectraDataset(Dataset, ABC):
         pass
 
     @abstractmethod
-    def _create_index(self, file_handlers: list[h5py.File]) -> Any:  # TODO: clarify return type
+    def _create_index(self, file_handlers: list[h5py.File]) -> Any:  # TODO: (types) clarify return type
         """
         Create an index for the dataset to be used for accessing the data.
         will be called in the __init__ method by passing the file handlers for all the files.
