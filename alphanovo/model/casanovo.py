@@ -452,7 +452,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
                 aa_scores.append(0)
             aa_scores = np.asarray(aa_scores)
             # Calculate the updated amino acid-level and the peptide scores.
-            aa_scores, peptide_score = _aa_pep_score(aa_scores, beam_fits_precursor[i])
+            aa_scores, peptide_score = _aa_pep_score(aa_scores, fits_precursor_mz=bool(beam_fits_precursor[i]))
             # Omit the stop token from the amino acid-level scores.
             aa_scores = aa_scores[:-1]
 
