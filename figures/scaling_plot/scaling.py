@@ -28,7 +28,7 @@ def find_latest_run(base_path: str) -> str | None:
     for run_dir in run_dirs:
         dir_name = os.path.basename(os.path.dirname(run_dir))
         try:
-            timestamp = datetime.strptime(dir_name, "%Y-%m-%d_%H-%M-%S")
+            timestamp = datetime.strptime(dir_name, "%Y-%m-%d_%H-%M-%S")  # noqa: DTZ007
             if latest_timestamp is None or timestamp > latest_timestamp:
                 latest_timestamp = timestamp
                 latest_run = run_dir

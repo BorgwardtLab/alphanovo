@@ -309,9 +309,7 @@ class LogDecodedPeptides(pl.Callback):
                 )
                 truths.append(peptide)
 
-            data = []
-            for i in range(len(predictions)):
-                data.append([truths[i], predictions[i]])
+            data = [[truths[i], predictions[i]] for i in range(len(predictions))]
             df = pd.DataFrame(data, columns=["truth", "prediction"])
 
             logger.trace("df")

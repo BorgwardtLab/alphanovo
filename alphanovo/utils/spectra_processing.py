@@ -8,7 +8,7 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from alphanovo.dataset.dataset import SpectraDataset
 
 
-def filter_and_preprocess_spectral_library(
+def filter_and_preprocess_spectral_library(  # noqa: C901  # too complex
     spectra: SpecLibFlat,
     preprocessing_mode: str = "none",
     activations_to_exclude: list[str] | None = None,
@@ -97,7 +97,7 @@ def filter_and_preprocess_spectral_library(
                     n_peaks=2000,  # Placeholder - adjust if peak limiting is desired here
                 )
                 if len(proc_mzs) == 0:
-                    raise ValueError("Preprocessing resulted in zero peaks.")
+                    raise ValueError("Preprocessing resulted in zero peaks.")  # noqa: TRY301
                 preprocessed_mzs_list.append(proc_mzs)
                 preprocessed_intensities_list.append(proc_intensities)
                 success_mask.append(True)

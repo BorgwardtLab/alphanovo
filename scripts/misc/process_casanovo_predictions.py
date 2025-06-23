@@ -72,7 +72,7 @@ def process_sequences(
             processed_sequences.append(aa_sequence)
             processed_mods.append(";".join(mods) if mods else "")
             processed_mod_sites.append(";".join(map(str, mod_sites)) if mod_sites else "")
-        except ValueError as e:
+        except ValueError as e:  # noqa: PERF203 # TODO: check potential performance issues
             logger.error(f"Error processing sequence {seq}: {e}")
             continue
 

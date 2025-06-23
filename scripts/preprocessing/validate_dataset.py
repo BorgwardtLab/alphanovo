@@ -39,7 +39,7 @@ def main(
     batch_size: int = typer.Option(2048, help="Batch size for validation"),
     num_workers: int = typer.Option(18, help="Number of workers for data loading"),
     max_batches: int | None = typer.Option(None, help="Maximum number of batches to process (None for all)"),
-    pin_memory: bool = typer.Option(default=True, help="Use pin memory for data loading"),
+    pin_memory: bool = typer.Option(default=True, help="Use pin memory for data loading"),  # noqa: FBT001
 ) -> None:
     """Validate that a dataset can be loaded and processed correctly.
 

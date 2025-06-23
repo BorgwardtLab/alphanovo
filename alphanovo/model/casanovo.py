@@ -9,7 +9,7 @@ import einops
 import lightning.pytorch as pl
 import numpy as np
 import torch
-import torch.nn.functional as F
+import torch.nn.functional as F  # noqa: N812
 
 from alphanovo.model.denovo import DeNovoModel
 from alphanovo.model.evaluate import get_batchable_metrics
@@ -432,14 +432,14 @@ class Casanovo(pl.LightningModule, DeNovoModel):
                 continue
             # Find the starting index of the spectrum.
             spec_idx = i // self.n_beams
-            # FIXME: The next 3 lines are very similar as what's done in
+            # TODO: The next 3 lines are very similar as what's done in
             #  _finish_beams. Avoid code duplication?
             pred_tokens = tokens[i][: step + 1]
             # Omit the stop token from the peptide sequence (if predicted).
             has_stop_token = pred_tokens[-1] == self.stop_token
             # pred_peptide = pred_tokens[:-1] if has_stop_token else pred_tokens
             # ! To ensure we have a stop token.
-            pred_peptide = pred_tokens if has_stop_token else pred_tokens
+            pred_peptide = pred_tokens if has_stop_token else pred_tokens  # noqa: RUF034 TODO is this a bug?
             # Don't cache this peptide if it was already predicted previously.
             if any(torch.equal(pred_cached[-1], pred_peptide) for pred_cached in pred_cache[spec_idx]):
                 # TODO: Add duplicate predictions with their highest score.
@@ -452,7 +452,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
                 aa_scores.append(0)
             aa_scores = np.asarray(aa_scores)
             # Calculate the updated amino acid-level and the peptide scores.
-            aa_scores, peptide_score = _aa_pep_score(aa_scores, beam_fits_precursor[i])
+            aa_scores, peptide_score = _aa_pep_score(aa_scores, fits_precursor_mz=bool(beam_fits_precursor[i]))
             # Omit the stop token from the amino acid-level scores.
             aa_scores = aa_scores[:-1]
 
@@ -467,7 +467,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
                 pred_cache[spec_idx],
                 (
                     peptide_score,
-                    np.random.random_sample(),
+                    np.random.random_sample(),  # noqa: NPY002
                     aa_scores,
                     torch.clone(pred_peptide),
                     raw_logits,
@@ -728,10 +728,10 @@ class Casanovo(pl.LightningModule, DeNovoModel):
                 logits_list[i] = torch.zeros((1, vocab_size), device=logits_type_device)
 
         max_logit_length = max(logit.shape[0] for logit in logits_list)
-        padded_logits_list = []
 
+        padded_logits_list = []
         for logit in logits_list:
-            padded_logits_list.append(
+            padded_logits_list.append(  # noqa: PERF401
                 F.pad(
                     logit,
                     pad=(0, 0, 0, max_logit_length - logit.shape[0]),
@@ -981,7 +981,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
 
 
-def _aa_pep_score(aa_scores: np.ndarray, fits_precursor_mz: bool) -> tuple[np.ndarray, float]:
+def _aa_pep_score(aa_scores: np.ndarray, *, fits_precursor_mz: bool) -> tuple[np.ndarray, float]:
     """
     TODO: move to model.py
     Calculate amino acid and peptide-level confidence score from the raw amino

@@ -111,7 +111,7 @@ class AbstractPeptideMetric(torchmetrics.Metric, ABC):
             padded_targets = pad_tensor_list(targets)
             return padded_preds, padded_targets
         if isinstance(preds, list) or isinstance(targets, list):
-            raise ValueError("Both preds and targets must be either tensors or lists, not a mix")
+            raise ValueError("Both preds and targets must be either tensors or lists, not a mix")  # noqa: TRY004
         padded_preds = pad_single_tensor(preds)
         padded_targets = pad_single_tensor(targets)
         return padded_preds, padded_targets
@@ -1191,9 +1191,7 @@ class MassER(MassMetrics):
         self.count = torch.tensor(0)
 
     def batched_aa_er(self, tokenized_truth, tokenized_preds):
-        er = []
-        for i in range(tokenized_truth.shape[0]):
-            er.append(self.compute_aa_er(tokenized_truth[i], tokenized_preds[i]))
+        er = [self.compute_aa_er(tokenized_truth[i], tokenized_preds[i]) for i in range(tokenized_truth.shape[0])]
         return torch.tensor(er)
 
     def compute_aa_er(

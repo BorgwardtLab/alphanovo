@@ -15,6 +15,7 @@ from typing import (
 
 import joblib
 import pandas as pd
+import pytz
 from joblib import Parallel, delayed
 from loguru import logger
 from tqdm import tqdm
@@ -122,7 +123,7 @@ def tqdm_joblib(tqdm_object: tqdm) -> Generator[tqdm, None, None]:
 
 def distribute_function(
     func: Callable,
-    X: Iterable,
+    X: Iterable,  # noqa: N803
     n_jobs: int,
     description: str = "",
     total: int = 1,
@@ -159,10 +160,10 @@ def distribute_function(
 
     with tqdm_joblib(tqdm(desc=description, total=total)):
         if use_enumerate:
-            Xt = Parallel(n_jobs=n_jobs, prefer="threads")(delayed(func)(idx, x, **kwargs) for idx, x in enumerate(X))
+            xt = Parallel(n_jobs=n_jobs, prefer="threads")(delayed(func)(idx, x, **kwargs) for idx, x in enumerate(X))
         else:
-            Xt = Parallel(n_jobs=n_jobs, prefer="threads")(delayed(func)(x, **kwargs) for x in X)
-    return Xt
+            xt = Parallel(n_jobs=n_jobs, prefer="threads")(delayed(func)(x, **kwargs) for x in X)
+    return xt
 
 
 @dataclass
@@ -171,7 +172,7 @@ class Results:
 
     metrics: pd.DataFrame = field(default_factory=pd.DataFrame)
     predictions: pd.DataFrame = field(default_factory=pd.DataFrame)
-    timestamp: str = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    timestamp: str = datetime.now(tz=pytz.utc).strftime("%Y-%m-%d_%H-%M-%S")
     name: str | None = None
     runtime: timedelta | None = None
 

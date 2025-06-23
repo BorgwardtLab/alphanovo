@@ -90,7 +90,7 @@ def convert_instanovo_to_casanovo_format(sequences: list[str]) -> list[str]:
     list[str]
         List of sequences in the format expected by ModificationParser
     """
-    PTM_MAP = {
+    ptm_map = {
         "C[UNIMOD:4]": "C+57.021",
         "M[UNIMOD:35]": "M+15.995",
         "N[UNIMOD:7]": "N+0.984",
@@ -102,7 +102,7 @@ def convert_instanovo_to_casanovo_format(sequences: list[str]) -> list[str]:
 
     converted_sequences = []
     for seq in sequences:
-        converted_seq = _convert_single_sequence(seq, PTM_MAP)
+        converted_seq = _convert_single_sequence(seq, ptm_map)
         converted_sequences.append(converted_seq)
 
     return converted_sequences
