@@ -32,7 +32,7 @@ app = typer.Typer()
 
 
 @app.command()
-def main(
+def main(  # noqa: PLR0913 # Too many arguments
     dataset_path: str = typer.Argument(..., help="Path to the dataset to validate"),
     min_sequence_coverage: float = typer.Option(0.0, help="Minimum sequence coverage to filter by"),
     n_peaks: int = typer.Option(150, help="Number of peaks to use"),

@@ -121,7 +121,7 @@ def tqdm_joblib(tqdm_object: tqdm) -> Generator[tqdm, None, None]:
         tqdm_object.close()
 
 
-def distribute_function(
+def distribute_function(  # noqa: PLR0913 # Too many arguments
     func: Callable,
     X: Iterable,  # noqa: N803
     n_jobs: int,

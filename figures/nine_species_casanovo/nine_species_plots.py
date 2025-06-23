@@ -113,7 +113,7 @@ def read_instanovo_results(csv_path: str, metric_key: str) -> dict[str, float]:
     return instanovo_results
 
 
-def add_bar_group(
+def add_bar_group(  # noqa: PLR0913 # Too many arguments
     ax: Axes,
     x_pos: np.ndarray,
     values: list[float],

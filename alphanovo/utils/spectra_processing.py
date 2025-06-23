@@ -8,7 +8,7 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from alphanovo.dataset.dataset import SpectraDataset
 
 
-def filter_and_preprocess_spectral_library(  # noqa: C901  # too complex
+def filter_and_preprocess_spectral_library(  # noqa: C901, PLR0912, PLR0915  # too complex, Too many branches, Too many statements
     spectra: SpecLibFlat,
     preprocessing_mode: str = "none",
     activations_to_exclude: list[str] | None = None,

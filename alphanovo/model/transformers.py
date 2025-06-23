@@ -60,7 +60,7 @@ class SpectrumEncoder(torch.nn.Module):
         encoding the m/z value.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 # Too many arguments
         self,
         dim_model=128,
         n_head=8,
@@ -169,7 +169,7 @@ class PeptideDecoder(nn.Module):
         The maximum charge to embed.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 # Too many arguments
         self,
         dim_model=128,
         n_head=8,

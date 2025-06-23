@@ -22,7 +22,7 @@ from alphanovo.tokenizers import Alphabet
 class SpectrumDecoder(pl.LightningModule, DeNovoModel):
     """Decoder only transformer based on Llama."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 # Too many arguments
         self,
         dim_intensity: int | None = None,
         max_length: int = 100,

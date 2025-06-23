@@ -7,7 +7,7 @@ class DeNovoModel:
     def __init__(self):
         pass
 
-    def _log_metrics(
+    def _log_metrics(  # noqa: PLR0913 # Too many arguments
         self,
         metrics,
         peptides_pred,

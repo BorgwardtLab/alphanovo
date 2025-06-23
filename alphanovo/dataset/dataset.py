@@ -44,7 +44,7 @@ class OOMSpectraDataset(Dataset, ABC):
 
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 # Too many arguments
         self,
         root_dir: str,
         columns: list[str] | None = None,
@@ -108,7 +108,7 @@ class OOMSpectraDataset(Dataset, ABC):
         intensity = file_handler["library"]["fragment_df"]["intensity"][start:stop]
         return mz, intensity
 
-    def _preprocess_spectrum(
+    def _preprocess_spectrum(  # noqa: PLR0913 # Too many arguments
         self,
         mzs: np.ndarray,
         intensities: np.ndarray,
@@ -248,7 +248,7 @@ class UniformSpectraDataset(OOMSpectraDataset):
     This dataset class is designed for handling out-of-memory data by loading the data from the disk on the fly, and uses uniform sampling.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 # Too many arguments
         self,
         root_dir: str,
         limit_loaded_files: int | None = None,
@@ -360,7 +360,7 @@ class LibLoader:
 
     """
 
-    def __init__(  # noqa: C901  # too complex
+    def __init__(  # noqa: C901, PLR0912  # too complex, Too many branches
         self,
         root: str | list[str],
         limit_loaded_files: int | None = None,
@@ -685,7 +685,7 @@ class SpectraDataset(Dataset):
 
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 # Too many arguments
         self,
         root_dir: str,
         limit_loaded_files: int | None = None,
@@ -793,7 +793,7 @@ class SpectraDataset(Dataset):
         return spectrum["mz"].to_numpy(), spectrum["intensity"].to_numpy()
 
     @staticmethod
-    def _preprocess_spectrum(
+    def _preprocess_spectrum(  # noqa: PLR0913 # Too many arguments
         mzs: np.ndarray,
         intensities: np.ndarray,
         precursor_mz: float,
@@ -942,7 +942,7 @@ class SpectraIterableDataset(IterableDataset):
     In distributed mode, the data is automatically sharded across workers.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 # Too many arguments
         self,
         root_dir: str,
         limit_loaded_files: int | None = None,
@@ -1281,7 +1281,7 @@ class SpectraIterableDataset(IterableDataset):
         intensity_array = fragment_df["intensity"].to_numpy()[start:stop]
         return mz_array, intensity_array
 
-    def _preprocess_spectrum(
+    def _preprocess_spectrum(  # noqa: PLR0913 # Too many arguments
         self,
         mzs: np.ndarray,
         intensities: np.ndarray,

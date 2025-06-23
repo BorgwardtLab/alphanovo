@@ -198,7 +198,7 @@ class EmptyCache(pl.Callback):
         else:
             torch.cuda.empty_cache()
 
-    def on_validation_batch_end(
+    def on_validation_batch_end(  # noqa: PLR0913 # Too many arguments
         self,
         trainer: Trainer,
         pl_module: LightningModule,

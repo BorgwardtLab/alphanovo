@@ -43,7 +43,7 @@ def get_current_memory():
         try:
             child_mem = child.memory_info().rss
             total_mem += child_mem
-        except psutil.NoSuchProcess:  # noqa: PERF203
+        except psutil.NoSuchProcess:
             pass
     return total_mem / (1024**2)
 
@@ -115,7 +115,7 @@ def plot_benchmark_results(df: pd.DataFrame) -> None:
     plt.close()
 
 
-def benchmark_datasets(
+def benchmark_datasets(  # noqa: PLR0913 # Too many arguments
     dataset_classes: list[type[torch.utils.data.Dataset]],
     dataset_params: list[dict[str, Any]],
     batch_sizes: list[int],
