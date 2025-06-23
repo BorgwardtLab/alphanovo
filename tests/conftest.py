@@ -525,7 +525,7 @@ def peptides_with_precursor_info():
     for i, (truth, pred) in enumerate(peptides):
         charge = 2
         base_mz = 400.0 + i * 50.0
-        measured_mz = base_mz + np.random.Generator.normal(0, 0.001)  # noqa: NPY002
+        measured_mz = base_mz + np.random.normal(0, 0.001)  # noqa: NPY002
 
         precursor_info.append(
             {
