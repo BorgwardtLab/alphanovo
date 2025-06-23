@@ -103,11 +103,11 @@ def tqdm_joblib(tqdm_object: tqdm) -> Generator[tqdm, None, None]:
     class TqdmBatchCompletionCallback(joblib.parallel.BatchCompletionCallBack):
         """Inner callback class for updating tqdm progress during joblib execution."""
 
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
+        def __init__(self, *args, **kwargs: Any) -> None:
             """Initialize the callback, forwarding arguments to the parent class."""
             super().__init__(*args, **kwargs)
 
-        def __call__(self, *args: Any, **kwargs: Any) -> None:
+        def __call__(self, *args, **kwargs: Any) -> None:
             """Update tqdm progress upon batch completion."""
             tqdm_object.update(n=self.batch_size)
             return super().__call__(*args, **kwargs)

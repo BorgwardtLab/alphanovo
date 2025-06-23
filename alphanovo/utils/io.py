@@ -50,7 +50,7 @@ def retrieve_first_n_files(directory: str, n: int) -> list[str]:
 def retry(func: Any, max_retries: int = 3, delay: int = 2) -> Any:
     """A retry decorator to fix I/O issues."""
 
-    def wrapper(*args: Any, **kwargs: Any) -> Any:
+    def wrapper(*args, **kwargs: Any) -> Any:
         for i in range(max_retries):
             try:
                 return func(*args, **kwargs)
