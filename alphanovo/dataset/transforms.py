@@ -7,11 +7,11 @@ import spectrum_utils as sus
 
 class MassSpecTransform(ABC):
     @abstractmethod
-    def __init__(self, *args, **kwargs: Any) -> None:  # TODO: (types) Generic interface requires Any types
+    def __init__(self, *args, **kwargs) -> None:  # TODO: (types) Generic interface requires Any types
         pass
 
     @abstractmethod
-    def __call__(self, *args, **kwargs: Any) -> Any:  # TODO: (types) Generic interface requires Any types
+    def __call__(self, *args, **kwargs) -> Any:  # TODO: (types) Generic interface requires Any types
         pass
 
 
@@ -19,7 +19,7 @@ class Compose(MassSpecTransform):
     def __init__(self, transforms: list[MassSpecTransform]) -> None:
         self.transforms = transforms
 
-    def __call__(self, *args, **kwargs: Any) -> Any:  # TODO: (types) Generic composition requires Any types
+    def __call__(self, *args, **kwargs) -> Any:  # TODO: (types) Generic composition requires Any types
         for transform in self.transforms:
             args = transform(*args, **kwargs)
         return args

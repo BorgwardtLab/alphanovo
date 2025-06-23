@@ -685,7 +685,7 @@ class MassMetrics(AbstractPeptideMetric):
 
 
 class MassAUC(MassMetrics):
-    def __init__(self, alphabet: Alphabet, **kwargs: Any) -> None:
+    def __init__(self, alphabet: Alphabet, **kwargs) -> None:
         super().__init__(alphabet, **kwargs)
 
     @property
@@ -773,7 +773,7 @@ class MassAUC(MassMetrics):
 
 
 class MassRecallAtFDR(MassMetrics):
-    def __init__(self, alphabet: Alphabet, fdr: float = 0.05, **kwargs: Any) -> None:
+    def __init__(self, alphabet: Alphabet, fdr: float = 0.05, **kwargs) -> None:
         super().__init__(alphabet, **kwargs)
         self.fdr = fdr
 
@@ -862,7 +862,7 @@ class MassRecallAtFDR(MassMetrics):
 
 
 class MassPrecisionRecall(MassMetrics):
-    def __init__(self, alphabet: Alphabet, threshold: float = 0, **kwargs: Any) -> None:
+    def __init__(self, alphabet: Alphabet, threshold: float = 0, **kwargs) -> None:
         super().__init__(alphabet, **kwargs)
         self.threshold = threshold
 
@@ -922,7 +922,7 @@ class MassPrecisionRecall(MassMetrics):
 class MassPrecisionRecallBatched(MassMetrics):
     """Functionally equivalent to MassPrecisionRecall, but we can run it in batches."""
 
-    def __init__(self, alphabet: Alphabet, threshold: float = 0, **kwargs: Any) -> None:
+    def __init__(self, alphabet: Alphabet, threshold: float = 0, **kwargs) -> None:
         super().__init__(alphabet, **kwargs)
         self.threshold = threshold
         self.add_state("n_targ_aa", default=torch.tensor(0), dist_reduce_fx="sum")
@@ -1002,7 +1002,7 @@ class MassMatchesPrecursor(MassMetrics):
         self,
         alphabet: Alphabet,
         match_tolerance: float = 50,  # in ppm
-        **kwargs: Any,
+        **kwargs,
     ) -> None:
         super().__init__(alphabet, **kwargs)
         self.add_state("matches_truth", default=torch.tensor(0), dist_reduce_fx="sum")
@@ -1193,7 +1193,7 @@ class MassMatchesPrecursor(MassMetrics):
 
 
 class MassER(MassMetrics):
-    def __init__(self, alphabet: Alphabet, **kwargs: Any) -> None:
+    def __init__(self, alphabet: Alphabet, **kwargs) -> None:
         super().__init__(alphabet, **kwargs)
         self.add_state("aa_er", default=torch.tensor(0.0), dist_reduce_fx="sum")
         self.add_state("count", default=torch.tensor(0), dist_reduce_fx="sum")
