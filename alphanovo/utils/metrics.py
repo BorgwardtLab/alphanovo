@@ -1235,9 +1235,7 @@ class MassER(MassMetrics):
         self.aa_er = torch.tensor(0.0)
         self.count = torch.tensor(0)
 
-    def batched_aa_er(
-        self, tokenized_truth: torch.Tensor, tokenized_preds: torch.Tensor
-    ) -> torch.Tensor:
+    def batched_aa_er(self, tokenized_truth: torch.Tensor, tokenized_preds: torch.Tensor) -> torch.Tensor:
         er = [self.compute_aa_er(tokenized_truth[i], tokenized_preds[i]) for i in range(tokenized_truth.shape[0])]
         return torch.tensor(er)
 

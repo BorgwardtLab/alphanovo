@@ -223,7 +223,13 @@ class PeptideDecoder(nn.Module):
 
         self.final = nn.Linear(dim_model, self.alphabet.vocab_size)
 
-    def forward(self, sequences: list[str] | torch.Tensor | None, precursors: torch.Tensor, memory: torch.Tensor, memory_key_padding_mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def forward(
+        self,
+        sequences: list[str] | torch.Tensor | None,
+        precursors: torch.Tensor,
+        memory: torch.Tensor,
+        memory_key_padding_mask: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """Generate amino acid predictions for all positions in the sequences.
 
         For each position in the sequence, predicts probabilities for the next amino acid,

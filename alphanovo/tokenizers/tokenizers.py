@@ -113,10 +113,7 @@ class Alphabet:
     def _create_idx_to_mass(self, masses: dict[str, float]) -> dict[int, float]:
         idx_to_mass = {}
         for tok, i in self.tok_to_idx.items():
-            if tok in masses:
-                idx_to_mass[i] = masses[tok]
-            else:
-                idx_to_mass[i] = 0.0
+            idx_to_mass[i] = masses.get(tok, 0.0)
         return idx_to_mass
 
     def _create_idx_to_single_char(self, idx_to_tok: dict[int, str]) -> dict[int, str]:

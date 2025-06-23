@@ -1,4 +1,5 @@
 """Data loaders for the de novo sequencing task."""
+
 from __future__ import annotations
 
 import functools

@@ -5,8 +5,8 @@ import os
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
-from typing import Any
 from pathlib import Path
+from typing import Any
 
 import h5py
 import numpy as np
@@ -1252,7 +1252,7 @@ class SpectraIterableDataset(IterableDataset):
                 fragment_idx = self._load_fragments(f, fragment_idx, fragment_data)
 
         if precursor_idx < total_precursor_rows:
-            for col in self.precursor_columns: # TODO: bug? self._precursor_columns?
+            for col in self.precursor_columns:  # TODO: bug? self._precursor_columns?
                 precursor_data[col] = precursor_data[col][:precursor_idx]
 
         if fragment_idx < total_fragment_rows:

@@ -1,6 +1,7 @@
 """Training and testing functionality for the de novo peptide sequencing
 model.
 """
+
 from __future__ import annotations
 
 import glob

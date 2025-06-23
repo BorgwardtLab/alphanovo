@@ -91,7 +91,9 @@ class DeNovoModel:
             else:
                 raise ValueError(f"Unknown metric value type: {type(value)} for metric {name}")
 
-    def _post_process_predictions(self, batch: tuple[torch.Tensor, torch.Tensor, torch.Tensor], outputs: Any, spectra_embeds_mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:  # TODO: (types) clarify outputs type
+    def _post_process_predictions(
+        self, batch: tuple[torch.Tensor, torch.Tensor, torch.Tensor], outputs: Any, spectra_embeds_mask: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:  # TODO: (types) clarify outputs type
         spectra, precursors, peptides = batch
         tokens = outputs.logits[:, spectra_embeds_mask.shape[1] :, :].argmax(dim=-1)
         # Create logits and set all spectral logits to -100

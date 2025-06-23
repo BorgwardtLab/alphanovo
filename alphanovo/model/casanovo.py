@@ -671,7 +671,9 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         precursors: torch.Tensor,
         *_args: Any,  # TODO: (types) unused args for interface compatibility
         return_logits: bool = True,
-    ) -> list[tuple[torch.Tensor, float, float, torch.Tensor, float, np.ndarray, torch.Tensor]]:  # TODO: (types) clarify type
+    ) -> list[
+        tuple[torch.Tensor, float, float, torch.Tensor, float, np.ndarray, torch.Tensor]
+    ]:  # TODO: (types) clarify type
         """Common inference step."""
         # TODO: remove this loop and make the predictions a bit more transparent.
         predictions = []
@@ -955,7 +957,9 @@ class Casanovo(pl.LightningModule, DeNovoModel):
 
     def on_predict_batch_end(
         self,
-        outputs: list[tuple[int, float, float, list[str], float, np.ndarray]],  # TODO: (types) verify this matches actual data structure
+        outputs: list[
+            tuple[int, float, float, list[str], float, np.ndarray]
+        ],  # TODO: (types) verify this matches actual data structure
         *_args: Any,  # TODO: (types) unused args for interface compatibility
     ) -> None:
         """

@@ -426,7 +426,7 @@ class MGFParser:
         return len(precursor_list)
 
     @staticmethod
-    def process_file_worker(files: list[Path], output_folder: Path, cls: type["MGFParser"]) -> None:
+    def process_file_worker(files: list[Path], output_folder: Path, cls: type[MGFParser]) -> None:
         """Process a batch of MGF files and convert them to HDF format.
 
         Parameters
