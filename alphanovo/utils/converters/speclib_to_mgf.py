@@ -92,7 +92,7 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
     speclib = SpecLibFlat()
     try:
         speclib.load_hdf(input_hdf)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.error(f"Error loading HDF file: {e}")
         raise typer.Exit(code=1)
 

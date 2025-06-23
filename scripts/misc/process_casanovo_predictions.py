@@ -167,7 +167,7 @@ def process_file_pair(mztab_path: str, mgf_path: str):
 
         alphabet = Alphabet(TOKENS)
         metrics = calculate_metrics(mztab_tokenized, mgf_tokenized, alphabet)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.error(f"Error calculating metrics: {e}")
         return None
 

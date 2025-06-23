@@ -85,7 +85,7 @@ def plot_benchmark_results(df: pd.DataFrame) -> None:
     ax1.set_xlabel("Batch Size")
     ax1.set_ylabel("Average Batch Time (s)")
     ax1.set_title("Batch Processing Time vs Batch Size")
-    ax1.grid(True)
+    ax1.grid(visible=True)
     ax1.legend()
 
     init_times = df.groupby("Dataset")["Dataset Init Time (s)"].first()
@@ -94,7 +94,7 @@ def plot_benchmark_results(df: pd.DataFrame) -> None:
     _bars2 = ax2.bar(range(len(init_times)), init_times, tick_label=labels, color=colors)
     ax2.set_ylabel("Init Time (s) - Log Scale")
     ax2.set_title("Dataset Initialization Time")
-    ax2.grid(True, which="both", ls="-", alpha=0.2)
+    ax2.grid(visible=True, which="both", ls="-", alpha=0.2)
 
     for i, v in enumerate(init_times):
         ax2.text(i, v, f"{v:.2f}s", ha="center", va="bottom")
@@ -105,7 +105,7 @@ def plot_benchmark_results(df: pd.DataFrame) -> None:
     _bars3 = ax3.bar(range(len(memory_usage)), memory_usage, tick_label=labels, color=colors)
     ax3.set_ylabel("Memory Usage (MB) - Log Scale")
     ax3.set_title("Dataset Memory Usage")
-    ax3.grid(True, which="both", ls="-", alpha=0.2)
+    ax3.grid(visible=True, which="both", ls="-", alpha=0.2)
 
     for i, v in enumerate(memory_usage):
         ax3.text(i, v, f"{v:.0f}MB", ha="center", va="bottom")

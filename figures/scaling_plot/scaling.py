@@ -86,7 +86,7 @@ def customize_plot() -> None:
     plt.xlabel("Training Steps")
     plt.ylabel("Training Loss")
     plt.title("Training Loss vs Model Size")
-    plt.grid(True, alpha=0.3)
+    plt.grid(visible=True, alpha=0.3)
 
 
 def save_plot(filename: str = "scaling_law.pdf") -> None:
