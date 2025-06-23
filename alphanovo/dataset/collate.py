@@ -13,7 +13,7 @@ from alphanovo.tokenizers import (
 )
 
 
-def custom_collate(batch: list[dict[str, Any]], alphabet: Alphabet | None = None) -> tuple[torch.Tensor, torch.Tensor, np.ndarray]:
+def custom_collate(batch: list[dict[str, Any]], alphabet: Alphabet | None = None) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """
     Custom collate function for batching data in a PyTorch DataLoader.
 
@@ -84,6 +84,8 @@ def custom_collate(batch: list[dict[str, Any]], alphabet: Alphabet | None = None
         ],
         dim=-1,
     )
+    if alphabet is None:
+        raise ValueError("Alphabet cannot be None for custom_collate")
     batch_converter = BatchConverter(alphabet, truncation_seq_length=100)
     _, tokenized_sequence = batch_converter.process_batch(fixed_data)
     return mzs_intensities, precursors, tokenized_sequence

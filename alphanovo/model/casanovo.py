@@ -104,7 +104,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         *,
         norm_first: bool = True,
         reverse: bool = False,
-        alphabet: Alphabet = None,
+        alphabet: Alphabet | None = None,
         **kwargs: dict,
     ) -> None:
         super().__init__()
@@ -955,7 +955,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
 
     def on_predict_batch_end(
         self,
-        outputs: list[tuple[np.ndarray, list[str], torch.Tensor]],
+        outputs: list[tuple[int, float, float, list[str], float, np.ndarray]],  # TODO: (types) verify this matches actual data structure
         *_args: Any,  # TODO: (types) unused args for interface compatibility
     ) -> None:
         """

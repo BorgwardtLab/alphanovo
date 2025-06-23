@@ -131,7 +131,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         n_workers: int | None = None,
         random_state: int | None = None,
         min_sequence_coverage: float = 0.0,
-        alphabet: Alphabet = None,
+        alphabet: Alphabet | None = None,
         seed: int = 42,
         fit_epoch_progress: int = 0,
         fit_step_progress: int = 0,
@@ -235,7 +235,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         sampler = None
         if isinstance(self.train_dataset, torch.utils.data.IterableDataset):
             if self.shuffle_train:
-                raise logger.warning(
+                logger.warning(
                     "For IterableDatasets, shuffling is typically handled within the "
                     "dataset's __iter__ method. The `shuffle_train` flag of the "
                     "DataModule indicates intent but doesn't directly map to "

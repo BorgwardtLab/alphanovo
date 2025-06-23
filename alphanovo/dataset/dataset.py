@@ -956,7 +956,7 @@ class SpectraIterableDataset(IterableDataset):
         max_mz: float = 2500.0,
         min_intensity: float = 0.01,
         remove_precursor_tol: float = 2.0,
-        random_state: np.random._generator.Generator | None = None,
+        random_state: np.random.Generator | None = None,
         num_files_in_batch: int = 10,
         *,
         is_preprocessed: bool = False,
@@ -1010,7 +1010,7 @@ class SpectraIterableDataset(IterableDataset):
             precursor_df = self._select_precursors(precursor_df)
             precursor_df, fragment_df = remove_unused_fragments(
                 precursor_df,
-                [fragment_df],
+                (fragment_df,),
                 frag_start_col="flat_frag_start_idx",
                 frag_stop_col="flat_frag_stop_idx",
             )

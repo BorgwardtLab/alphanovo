@@ -38,7 +38,7 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
         warmup_iters: int = 100_000,
         cosine_schedule_period_iters: int = 600_000,
         model_name: str = "llama",
-        alphabet: Alphabet = None,
+        alphabet: Alphabet | None = None,
         *,
         peak_encoder: bool = True,
         full_validation_inference: bool = True,
