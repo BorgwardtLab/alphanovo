@@ -1,6 +1,9 @@
+from typing import TYPE_CHECKING
+
 import torch
 
-from alphanovo.tokenizers import Alphabet
+if TYPE_CHECKING:
+    from alphanovo.tokenizers import Alphabet
 
 
 class BatchConverter:
@@ -25,7 +28,7 @@ class BatchConverter:
         Maximum sequence length for truncation.
     """
 
-    def __init__(self, alphabet: Alphabet, truncation_seq_length: int | None = None) -> None:
+    def __init__(self, alphabet: "Alphabet", truncation_seq_length: int | None = None) -> None:
         self.alphabet = alphabet
         self.truncation_seq_length = truncation_seq_length
 
