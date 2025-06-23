@@ -535,7 +535,7 @@ class LibLoader:
             valid_mask = seq_coverage >= self._min_sequence_coverage
 
             if not np.any(valid_mask):
-                return precursor_idx, fragment_idx, {"missing_columns": []}
+                return precursor_idx, fragment_idx
 
             valid_indices = np.where(valid_mask)[0]
             n_precursors = len(valid_indices)
@@ -978,11 +978,11 @@ class SpectraIterableDataset(IterableDataset):
             "sequence",
             "nAA",
         ]
-        if "flat_frag_start_idx" not in self._precursor_columns:
+        if "flat_frag_start_idx" not in self.precursor_columns:  # TODO: bug? self._precursor_columns?
             self._precursor_columns.extend(["flat_frag_start_idx"])
-        if "flat_frag_stop_idx" not in self._precursor_columns:
+        if "flat_frag_stop_idx" not in self.precursor_columns:
             self._precursor_columns.extend(["flat_frag_stop_idx"])
-        if "sequence_coverage" not in self._precursor_columns:
+        if "sequence_coverage" not in self.precursor_columns:
             self._precursor_columns.extend(["sequence_coverage"])
 
         self._fragment_columns = fragment_columns or ["mz", "intensity"]
@@ -1252,7 +1252,7 @@ class SpectraIterableDataset(IterableDataset):
                 fragment_idx = self._load_fragments(f, fragment_idx, fragment_data)
 
         if precursor_idx < total_precursor_rows:
-            for col in self._precursor_columns:
+            for col in self.precursor_columns: # TODO: bug? self._precursor_columns?
                 precursor_data[col] = precursor_data[col][:precursor_idx]
 
         if fragment_idx < total_fragment_rows:
@@ -1316,7 +1316,7 @@ class SpectraIterableDataset(IterableDataset):
         intensities = spectrum.intensity / np.linalg.norm(spectrum.intensity)
         return spectrum.mz, intensities
 
-    def _get_single_item(self, speclib: SpecLibFlat, idx: int) -> dict[str, np.ndarray] | None:
+    def _get_single_item(self, speclib: SpecLibFlat, idx: int) -> dict[str, np.ndarray]:
         """
         Get a single item from the dataset.
 
@@ -1327,34 +1327,31 @@ class SpectraIterableDataset(IterableDataset):
 
         Returns
         -------
-        dict[str, np.ndarray] | None
-            Dictionary containing the data for the requested item, or None if preprocessing fails.
+        dict[str, np.ndarray]
+            Dictionary containing the data for the requested item.
         """
-        try:
-            precursor = speclib.precursor_df.iloc[idx]
-            start = precursor["flat_frag_start_idx"]
-            stop = precursor["flat_frag_stop_idx"]
-            precursor_mz = precursor["precursor_mz"]
-            precursor_charge = precursor["charge"]
+        precursor = speclib.precursor_df.iloc[idx]
+        start = precursor["flat_frag_start_idx"]
+        stop = precursor["flat_frag_stop_idx"]
+        precursor_mz = precursor["precursor_mz"]
+        precursor_charge = precursor["charge"]
 
-            mzs, intensities = self._get_spectrum_data(speclib.fragment_df, start, stop)
-            if not self._is_preprocessed:
-                mzs, intensities = self._preprocess_spectrum(
-                    mzs,
-                    intensities,
-                    precursor_mz,
-                    precursor_charge,
-                    min_mz=self._min_mz,
-                    max_mz=self._max_mz,
-                    min_intensity=self._min_intensity,
-                    remove_precursor_tol=self._remove_precursor_tol,
-                    n_peaks=self._n_peaks,
-                )
+        mzs, intensities = self._get_spectrum_data(speclib.fragment_df, start, stop)
+        if not self._is_preprocessed:
+            mzs, intensities = self._preprocess_spectrum(
+                mzs,
+                intensities,
+                precursor_mz,
+                precursor_charge,
+                min_mz=self._min_mz,
+                max_mz=self._max_mz,
+                min_intensity=self._min_intensity,
+                remove_precursor_tol=self._remove_precursor_tol,
+                n_peaks=self._n_peaks,
+            )
 
-            result = {col: precursor[col] for col in self._precursor_columns}
-            result["mzs"] = mzs
-            result["intensities"] = intensities
+        result = {col: precursor[col] for col in self._precursor_columns}
+        result["mzs"] = mzs
+        result["intensities"] = intensities
 
-            return result
-        except (ValueError, IndexError):
-            return None
+        return result

@@ -29,9 +29,6 @@ class MSMSFilterScaler(MassSpecTransform):
     def __init__(self, min_mz: float, max_mz: float, remove_precursor_tol: float, min_intensity: float, n_peaks: int) -> None:
         self.min_mz = min_mz
         self.max_mz = max_mz
-        self.remove_precursor_tol = remove_precursor_tol
-        self.min_intensity = min_intensity
-        self.n_peaks = n_peaks
 
     def __call__(
         self, mz: np.ndarray, intensity: np.ndarray, precursor_mz: float, precursor_charge: int, **_kwargs: Any

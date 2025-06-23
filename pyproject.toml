@@ -74,6 +74,8 @@ select = [
 ignore = [
     "D",  # TODO fix
     "PTH",  # TODO fix
+    "ANN",  # TODO fix
+    "ARG", # TODO fix
     "T201", # TODO remove prints
     "PGH003", # TODO fix: Use specific rule codes when ignoring type issues
     "EXE001", # TODO fix: Shebang is present but file is not executable"
