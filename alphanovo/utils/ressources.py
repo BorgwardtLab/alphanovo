@@ -57,7 +57,7 @@ def compute_gpu_usage(
 
     if return_max:
         return vram_usage, vram_max
-    return vram_usage
+    return vram_usage  # TODO: stick to one method signature, e.g. by adding ,-1
 
 
 def timeit(func: Callable) -> Callable:

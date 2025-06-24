@@ -997,7 +997,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
 
 
-def _aa_pep_score(aa_scores: np.ndarray, *, fits_precursor_mz: bool) -> tuple[np.ndarray, float]:
+def _aa_pep_score(aa_scores: np.ndarray, *, fits_precursor_mz: bool) -> tuple[np.ndarray, np.floating[Any]]:
     """
     TODO: move to model.py
     Calculate amino acid and peptide-level confidence score from the raw amino
