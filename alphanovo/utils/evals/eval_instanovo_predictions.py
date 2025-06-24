@@ -275,7 +275,7 @@ def main() -> None:
 
     args = parser.parse_args()
 
-    def load_predictions_func(pred_path):
+    def load_predictions_func(pred_path: str) -> tuple[list[str], list[str], list[str], torch.Tensor | None] | None:
         return _load_instanovo_predictions_helper(pred_path, args.instanovo_column)
 
     process_prediction_folder(

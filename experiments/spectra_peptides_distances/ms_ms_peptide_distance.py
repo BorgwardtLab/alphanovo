@@ -73,7 +73,7 @@ def calculate_peptide_distances(peptides: list[str], alphabet: Alphabet) -> np.n
     # Split pairs into chunks for parallel processing
     pair_chunks = make_chunks(pairs, n=100)
 
-    def process_chunk(chunk):
+    def process_chunk(chunk: list[tuple[int, int]]) -> list[tuple[int, int, float]]:
         chunk_results = []
         for i, j in chunk:
             local_lev = PeptideLevenshtein(alphabet=alphabet)

@@ -34,7 +34,7 @@ def cleanup_memory() -> None:
     time.sleep(1)
 
 
-def get_current_memory():
+def get_current_memory() -> float:
     """Get current memory usage in MB, including child processes."""
     process = psutil.Process()
     mem_info = process.memory_info()
@@ -122,7 +122,7 @@ def benchmark_datasets(  # noqa: PLR0913 # Too many arguments
     num_batches: int = 100,
     num_runs: int = 3,
     n_workers: int = 1,
-):
+) -> pd.DataFrame:
     """
     Benchmark different dataset implementations with proper memory cleanup.
 
@@ -148,7 +148,9 @@ def benchmark_datasets(  # noqa: PLR0913 # Too many arguments
     """
     results = []
 
-    def _make_loader(dataset, batch_size, *, shuffle=False):
+    def _make_loader(
+        dataset: torch.utils.data.Dataset, batch_size: int, *, shuffle: bool = False
+    ) -> tuple[DataLoader, float]:
         start_time = time.time()
         loader = DataLoader(
             dataset,
@@ -249,7 +251,7 @@ def benchmark_datasets(  # noqa: PLR0913 # Too many arguments
 
 
 @hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="benchmark")
-def main(cfg) -> None:
+def main(cfg: Any) -> None:
     """Main entry point for running dataset benchmarks.
 
     This function loads the configuration and runs benchmarks on different dataset implementations.

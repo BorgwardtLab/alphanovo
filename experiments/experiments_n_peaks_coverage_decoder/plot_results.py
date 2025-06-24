@@ -4,14 +4,14 @@ import seaborn as sns
 from pyprojroot import here
 
 
-def load_default_casanovo_results():
+def load_default_casanovo_results() -> pd.DataFrame:
     return pd.read_csv(
         here() / "logs" / "nine_species_results" / "encoder_decoder" / "default_metrics_casanovo_results.csv",
         index_col=0,
     )
 
 
-def make_plot(dfs) -> None:
+def make_plot(dfs: list[pd.DataFrame]) -> None:
     # Define custom colors for different settings
     colors = [
         "#FF7F62",

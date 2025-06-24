@@ -8,6 +8,7 @@ import functools
 import time
 import tracemalloc
 from collections.abc import Callable
+from typing import Any
 
 import GPUtil
 import torch
@@ -71,7 +72,7 @@ def timeit(func: Callable) -> Callable:
     """
 
     @functools.wraps(func)
-    def time_closure(*args, **kwargs):  # type: ignore[no-untyped-def]
+    def time_closure(*args, **kwargs) -> Any:
         """time_wrapper's doc string."""
         start = time.perf_counter()
         result = func(*args, **kwargs)
@@ -91,7 +92,7 @@ def measure_memory(func: Callable) -> Callable:  # TODO: (types) fix this functi
     """
 
     @functools.wraps(func)
-    def memory_closure(*args, **kwargs):  # type: ignore[no-untyped-def]
+    def memory_closure(*args, **kwargs) -> Any:
         tracemalloc.start()
 
         result = func(*args, **kwargs)
