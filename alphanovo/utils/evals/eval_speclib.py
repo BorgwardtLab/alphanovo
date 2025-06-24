@@ -67,7 +67,7 @@ def main(eval_config: DictConfig) -> dict:
 
     logger.info(f"Evaluating data file: {data_file_path.name}")
 
-    metrics = model_runner.evaluate(data_file_path)
+    metrics = model_runner.evaluate(data_file_path)  # type: ignore  TODO should be [str(data_file_path)] ?
     logger.info("Evaluation complete.")
 
     metrics["data_file"] = data_file_path.name

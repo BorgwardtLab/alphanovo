@@ -13,7 +13,7 @@ from alphanovo.tokenizers import (
 
 
 def custom_collate(
-    batch: list[dict[str, Any]], alphabet: Alphabet | None = None
+    batch: list[dict[str, Any]], alphabet: Alphabet
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """
     Custom collate function for batching data in a PyTorch DataLoader.

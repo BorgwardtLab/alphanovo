@@ -91,7 +91,7 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
     logger.info(f"Loading spectral library from {input_hdf}...")
     speclib = SpecLibFlat()
     try:
-        speclib.load_hdf(input_hdf)
+        speclib.load_hdf(str(input_hdf))
     except Exception as e:
         logger.error(f"Error loading HDF file: {e}")
         raise typer.Exit(code=1) from e

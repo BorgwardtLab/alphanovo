@@ -396,7 +396,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         step: int,
         beams_to_cache: torch.Tensor,
         beam_fits_precursor: torch.Tensor,
-        pred_cache: dict[int, list[tuple[float, float, np.ndarray, torch.Tensor]]],
+        pred_cache: dict[int, list[tuple[float, float, np.ndarray, torch.Tensor, torch.Tensor]]],
         *,
         cache_logits: bool = False,
     ) -> None:
@@ -420,12 +420,12 @@ class Casanovo(pl.LightningModule, DeNovoModel):
             Boolean tensor indicating whether the beams are within the
             precursor m/z tolerance.
         pred_cache : Dict[
-                int, List[Tuple[float, float, np.ndarray, torch.Tensor]]
+                int, List[Tuple[float, float, np.ndarray, torch.Tensor, torch.Tensor]]
         ]
             Priority queue with finished beams for each spectrum, ordered by
             peptide score. For each finished beam, a tuple with the (negated)
             peptide score, a random tie-breaking float, the amino acid-level
-            scores, and the predicted tokens is stored.
+            scores, the predicted tokens, and the raw logits is stored.
         cache_logits : bool
             If True, cache the logits for each position in the peptide sequence.
         """
@@ -529,7 +529,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
 
     def _get_top_peptide(
         self,
-        pred_cache: dict[int, list[tuple[float, float, np.ndarray, torch.Tensor]]],
+        pred_cache: dict[int, list[tuple[float, float, np.ndarray, torch.Tensor, torch.Tensor]]],
         *,
         as_tokens: bool = False,
     ) -> Iterable[list[tuple[float, np.ndarray, str]]]:
@@ -539,12 +539,12 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         Parameters
         ----------
         pred_cache : Dict[
-                int, List[Tuple[float, float, np.ndarray, torch.Tensor]]
+                int, List[Tuple[float, float, np.ndarray, torch.Tensor, torch.Tensor]]
         ]
             Priority queue with finished beams for each spectrum, ordered by
             peptide score. For each finished beam, a tuple with the peptide
             score, a random tie-breaking float, the amino acid-level scores,
-            and the predicted tokens is stored.
+            the predicted tokens, and the raw logits is stored.
         as_tokens : bool
             If True, return the predicted peptide as tokens. Otherwise,
             return the predicted peptide as a string.
