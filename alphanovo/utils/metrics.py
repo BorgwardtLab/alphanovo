@@ -432,7 +432,7 @@ class AminoAcidMetric(AbstractPeptideMetric):
         self,
         metric_class: type,  # TODO: (types) clarify type
         alphabet: Alphabet,
-        **metric_kwargs: Any,
+        **metric_kwargs,
     ) -> None:
         """Initialize the wrapper metric.
 

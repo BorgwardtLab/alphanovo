@@ -669,7 +669,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         self,
         spectra: torch.Tensor,
         precursors: torch.Tensor,
-        *_args: Any,  # TODO: (types) unused args for interface compatibility
+        *_args,  # TODO: (types) unused args for interface compatibility
         return_logits: bool = True,
     ) -> list[
         tuple[torch.Tensor, float, float, torch.Tensor, float, np.ndarray, torch.Tensor]
@@ -763,7 +763,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
     def training_step(
         self,
         batch: tuple[torch.Tensor, torch.Tensor, list[str]],
-        *_args: Any,  # TODO: (types) unused args for interface compatibility
+        *_args,  # TODO: (types) unused args for interface compatibility
     ) -> torch.Tensor:
         """
         A single training step.
@@ -802,7 +802,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
 
     @torch.inference_mode()
     def validation_step(
-        self, batch: tuple[torch.Tensor, torch.Tensor, list[str]], *_args: Any
+        self, batch: tuple[torch.Tensor, torch.Tensor, list[str]], *_args
     ) -> dict[str, torch.Tensor]:  # TODO: (types) unused args for interface compatibility
         """
         A single validation step.
@@ -854,7 +854,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         return {"loss": valid_loss, "pred": peptides_pred}
 
     def test_step(
-        self, batch: tuple[torch.Tensor, torch.Tensor, torch.Tensor], *_args: Any
+        self, batch: tuple[torch.Tensor, torch.Tensor, torch.Tensor], *_args
     ) -> torch.Tensor:  # TODO: (types) unused args for interface compatibility
         spectra, precursors, truth = batch
         pred = self.inference_step(spectra, precursors, return_logits=True)
@@ -899,7 +899,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
     def predict_step(
         self,
         batch: tuple[torch.Tensor, torch.Tensor, torch.Tensor],
-        *_args: Any,  # TODO: (types) unused args for interface compatibility
+        *_args,  # TODO: (types) unused args for interface compatibility
     ) -> list[dict[str, Any]]:
         """
         A single prediction step.
@@ -960,7 +960,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         outputs: list[
             tuple[int, float, float, list[str], float, np.ndarray]
         ],  # TODO: (types) verify this matches actual data structure
-        *_args: Any,  # TODO: (types) unused args for interface compatibility
+        *_args,  # TODO: (types) unused args for interface compatibility
     ) -> None:
         """
         Write the predicted peptide sequences and amino acid scores to the

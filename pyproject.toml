@@ -75,7 +75,7 @@ ignore = [
     "D",  # TODO fix
     "PTH",  # TODO fix
 #    "ANN",  # TODO fix
-    "ANN401",
+    "ANN401", # allow typing.Any
     "ARG", # TODO fix
     "T201", # TODO remove prints
     "PGH003", # TODO fix: Use specific rule codes when ignoring type issues

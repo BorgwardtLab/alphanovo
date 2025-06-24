@@ -33,7 +33,7 @@ class MSMSFilterScaler(MassSpecTransform):
         self.max_mz = max_mz
 
     def __call__(
-        self, mz: np.ndarray, intensity: np.ndarray, precursor_mz: float, precursor_charge: int, **_kwargs: Any
+        self, mz: np.ndarray, intensity: np.ndarray, precursor_mz: float, precursor_charge: int, **_kwargs
     ) -> tuple[np.ndarray, np.ndarray]:  # TODO: (types) Unused kwargs for interface compatibility
         spectrum = sus.MsmsSpectrum(
             "",
