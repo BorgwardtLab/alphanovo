@@ -74,8 +74,6 @@ select = [
 ignore = [
     "D",  # TODO fix
     "PTH",  # TODO fix
-#    "ANN",  # TODO fix
-    "ANN401", # allow typing.Any
     "ARG", # TODO fix
     "T201", # TODO remove prints
     "PGH003", # TODO fix: Use specific rule codes when ignoring type issues
@@ -88,6 +86,7 @@ ignore = [
 
     "PD002", # pandas-use-of-inplace-argument # TODO revisit
     "TC001", "TC002", # Move application/third-party import into a type-checking block # TODO revisit
+    "ANN401", # allow typing.Any
 
     # same as pyproject.toml
     "E501",  # Line too long  (ruff wraps code, but not docstrings)
@@ -134,6 +133,20 @@ ignore = [
     "ANN",
     "ARG"
 ]
+
+
+[tool.ty.src]
+include = ["alphanovo"]
+
+
+[tool.ty.rules]
+unresolved-import = "ignore"
+unknown-argument = "ignore"
+missing-argument = "ignore"
+unresolved-attribute = "ignore"
+no-matching-overload = "ignore"
+non-subscriptable = "ignore"
+not-iterable = "ignore"
 
 
 [tool.pytest.ini_options]
