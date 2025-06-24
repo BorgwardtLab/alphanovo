@@ -466,7 +466,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
             # the number of beams elements).
             heapadd = heapq.heappush if len(pred_cache[spec_idx]) < self.n_beams else heapq.heappushpop
             heapadd(
-                pred_cache[spec_idx],
+                pred_cache[spec_idx],  # type: ignore[invalid-argument-type]
                 (
                     peptide_score,
                     np.random.random_sample(),  # noqa: NPY002

@@ -240,7 +240,7 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
 
     def predict_step(
         self, batch: tuple[torch.Tensor, torch.Tensor, torch.Tensor], *args
-    ) -> list[tuple[np.ndarray, float, float, str, float, np.ndarray]]:
+    ) -> list[tuple[np.ndarray, float, float, str, float, np.ndarray]] | None:
         pass
 
     def on_train_epoch_end(self) -> None:

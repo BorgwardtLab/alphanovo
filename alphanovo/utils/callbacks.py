@@ -11,7 +11,7 @@ import pandas as pd
 import psutil
 import torch
 from lightning import LightningModule, Trainer
-from lightning.pytorch.loggers import WandbLogger
+from lightning.pytorch.loggers import Logger
 from lightning.pytorch.utilities import grad_norm
 from lightning.pytorch.utilities.types import STEP_OUTPUT
 from loguru import logger
@@ -19,7 +19,7 @@ from loguru import logger
 from alphanovo.utils.ressources import compute_gpu_usage
 
 
-def get_wandb_logger(trainer: Trainer) -> WandbLogger | None:
+def get_wandb_logger(trainer: Trainer) -> Logger | None:
     """Get the wandb logger from the trainer."""
     for pl_logger in trainer.loggers:
         if "wandb" in str(pl_logger):

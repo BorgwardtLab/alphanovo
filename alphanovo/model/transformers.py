@@ -285,7 +285,7 @@ class PeptideDecoder(nn.Module):
             tgt_key_padding_mask=tgt_key_padding_mask,
             memory_key_padding_mask=memory_key_padding_mask.to(self.device),
         )
-        return self.final(preds), tokens
+        return self.final(preds), tokens  # type: ignore[invalid-return-type] # TODO: fix
 
     @property
     def device(self) -> torch.device:

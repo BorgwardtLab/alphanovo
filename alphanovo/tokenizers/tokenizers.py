@@ -308,7 +308,7 @@ class Alphabet:
 
         return indices
 
-    def _remove_special_tokens(self, tokens: torch.Tensor) -> torch.Tensor:
+    def _remove_special_tokens(self, tokens: torch.Tensor) -> torch.Tensor | list[torch.Tensor]:
         """
         Remove special tokens (CLS, PAD, EOS) from a tensor of token indices.
 
@@ -351,7 +351,7 @@ class Alphabet:
 
     def pad_to_length(
         self, tokens: torch.Tensor | list[torch.Tensor], length: int
-    ) -> torch.Tensor | list[torch.Tensor]:
+    ) -> torch.Tensor | list[torch.Tensor] | None:
         """
         Pad a tensor of token indices to a specified length.
 

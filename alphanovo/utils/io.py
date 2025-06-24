@@ -264,7 +264,7 @@ def locate_file_by_index(
     file_index: int,
     files_per_dir: int,
     parent_dir: str,
-) -> tuple[str, str]:
+) -> str:
     """Locate a file based on its index."""
     # Calculate the subdirectory index based on the file index
     subdir_index, file_name = divmod(file_index, files_per_dir)

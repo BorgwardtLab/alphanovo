@@ -47,7 +47,8 @@ dev = [
     "pytest-xdist",
     "hydra-submitit-launcher",
     "commitizen",
-    "scalene"
+    "scalene",
+    "uv"
 ]
 figures = [
     "matplotlib",
@@ -61,7 +62,7 @@ packages = ["alphanovo"]
 [tool.ruff]
 line-length = 120
 target-version = "py312"
-# output-format = "concise"  # for Claude Code
+output-format = "concise"  # for Claude Code
 
 [tool.ruff.lint.pydocstyle]
 convention = "numpy"
@@ -137,7 +138,6 @@ ignore = [
 
 [tool.ty.src]
 include = ["alphanovo"]
-
 
 [tool.ty.rules]
 unresolved-import = "ignore"
