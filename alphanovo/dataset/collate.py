@@ -72,16 +72,14 @@ def custom_collate(
     intensities_padded = pad_sequence(intensities, batch_first=True)
 
     mzs_intensities = torch.stack([mzs_padded, intensities_padded], dim=-1)
-    pad_sequence(mzs_intensities, batch_first=True)
+
+    neutral_mass = (fixed_data["precursor_mz"] - MASS_PROTON) * fixed_data["charge"]
 
     precursors = torch.stack(
         [
-            torch.tensor(
-                (fixed_data["precursor_mz"] - MASS_PROTON) * fixed_data["charge"],
-                dtype=torch.float32,
-            ),
-            torch.tensor(fixed_data["charge"], dtype=torch.float32),
-            torch.tensor(fixed_data["precursor_mz"], dtype=torch.float32),
+            neutral_mass.float(),
+            fixed_data["charge"].float(),
+            fixed_data["precursor_mz"].float(),
         ],
         dim=-1,
     )
