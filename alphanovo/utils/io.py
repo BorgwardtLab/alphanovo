@@ -285,6 +285,8 @@ def import_from_path(name: str, path: str) -> Any:
     # Create a module spec from the file location
     spec = importlib.util.spec_from_file_location(name, path)
 
+    assert spec is not None
+
     # Create a new module based on the spec
     module = importlib.util.module_from_spec(spec)
 

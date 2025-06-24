@@ -273,8 +273,8 @@ class Alphabet:
             return "".join([self.idx_to_tok[i.item()] for i in indices])
 
         if isinstance(indices, list) or indices.dim() == 2:
-            return [_decode(seq) for seq in indices]
-        return _decode(indices)
+            return [_decode(seq) for seq in indices]  # type: ignore[invalid-argument-type] TODO (types): seq can be int when indices is list[int], but _decode expects Tensor
+        return _decode(indices)  # type: ignore[invalid-argument-type] TODO (types): indices can still be list[int] here, needs conversion to Tensor
 
     def remove_special_tokens(self, indices: torch.Tensor) -> torch.Tensor:
         """

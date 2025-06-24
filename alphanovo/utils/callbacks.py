@@ -362,8 +362,8 @@ class GradCheck(pl.Callback):
         # If using mixed precision, the gradients are already unscaled here
         # Check  if self.log_every_n_steps is set
         if trainer.log_every_n_steps is not None and (trainer.global_step + 1) % trainer.log_every_n_steps == 0:
-            encoder_norms = grad_norm(pl_module.encoder, norm_type=2)
-            decoder_norms = grad_norm(pl_module.decoder, norm_type=2)
+            encoder_norms = grad_norm(pl_module.encoder, norm_type=2)  # type: ignore[invalid-argument-type] TODO (types): pl_module.encoder could be Tensor|Module, but grad_norm expects Module
+            decoder_norms = grad_norm(pl_module.decoder, norm_type=2)  # type: ignore[invalid-argument-type] TODO (types): pl_module.decoder could be Tensor|Module, but grad_norm expects Module
             norms = {
                 "grad_norm/encoder": encoder_norms,
                 "grad_norm/decoder": decoder_norms,
