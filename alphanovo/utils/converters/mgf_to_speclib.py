@@ -6,6 +6,8 @@ and convert them into HDF spectral library format. It handles peptide modificati
 spectrum parsing, and chunked processing of large files.
 """
 
+from __future__ import annotations
+
 import re
 import subprocess
 import warnings
@@ -424,7 +426,7 @@ class MGFParser:
         return len(precursor_list)
 
     @staticmethod
-    def process_file_worker(files: list[Path], output_folder: Path, cls) -> None:
+    def process_file_worker(files: list[Path], output_folder: Path, cls: type[MGFParser]) -> None:
         """Process a batch of MGF files and convert them to HDF format.
 
         Parameters
@@ -433,6 +435,8 @@ class MGFParser:
             List of paths to MGF files to process
         output_folder : Path
             Directory where the output HDF files will be saved
+        cls : type[MGFParser]
+            The MGFParser class
         """
         for mgf_file in files:
             cls.process_single_file(mgf_file, output_folder)

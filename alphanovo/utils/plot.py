@@ -4,6 +4,8 @@ This file contains plotting utilities
 
 """
 
+from __future__ import annotations
+
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 from matplotlib import font_manager

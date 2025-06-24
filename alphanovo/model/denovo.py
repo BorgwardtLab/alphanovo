@@ -1,20 +1,24 @@
+from __future__ import annotations
+
+from typing import Any
+
 import torch
 from torch.nn import functional as F  # noqa: N812
 from torch.nn.utils.rnn import pad_sequence
 
 
 class DeNovoModel:
-    def __init__(self):
+    def __init__(self) -> None:
         pass
 
     def _log_metrics(  # noqa: PLR0913 # Too many arguments
         self,
-        metrics,
-        peptides_pred,
-        peptide_truth,
-        prec_mz,
-        prec_charge,
-        conf,
+        metrics: dict[str, Any],  # TODO: (types) clarify type
+        peptides_pred: torch.Tensor,
+        peptide_truth: torch.Tensor,
+        prec_mz: torch.Tensor,
+        prec_charge: torch.Tensor,
+        conf: torch.Tensor,
         *,
         on_step: bool = True,
         on_epoch: bool = True,
@@ -87,7 +91,9 @@ class DeNovoModel:
             else:
                 raise ValueError(f"Unknown metric value type: {type(value)} for metric {name}")
 
-    def _post_process_predictions(self, batch, outputs, spectra_embeds_mask):
+    def _post_process_predictions(
+        self, batch: tuple[torch.Tensor, torch.Tensor, torch.Tensor], outputs: Any, spectra_embeds_mask: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:  # TODO: (types) clarify outputs type
         spectra, precursors, peptides = batch
         tokens = outputs.logits[:, spectra_embeds_mask.shape[1] :, :].argmax(dim=-1)
         # Create logits and set all spectral logits to -100

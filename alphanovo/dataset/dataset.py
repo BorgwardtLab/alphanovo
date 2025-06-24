@@ -1,9 +1,12 @@
+from __future__ import annotations
+
 import itertools
 import os
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import h5py
 import numpy as np
@@ -58,7 +61,7 @@ class OOMSpectraDataset(Dataset, ABC):
         limit_loaded_files: int | None = None,
         *,
         is_preprocessed: bool = False,
-    ):
+    ) -> None:
         self._root_dir = root_dir
         files_path = list(Path(root_dir).rglob("*.hdf"))
         if limit_loaded_files is not None:
@@ -210,11 +213,11 @@ class OOMSpectraDataset(Dataset, ABC):
         return self._get_batch(idx)
 
     @abstractmethod
-    def __len__(self):
+    def __len__(self) -> int:
         pass
 
     @abstractmethod
-    def _create_index(self, file_handlers: list[h5py.File]):
+    def _create_index(self, file_handlers: list[h5py.File]) -> Any:  # TODO: (types) clarify return type
         """
         Create an index for the dataset to be used for accessing the data.
         will be called in the __init__ method by passing the file handlers for all the files.
@@ -262,7 +265,7 @@ class UniformSpectraDataset(OOMSpectraDataset):
         random_state: np.random.Generator | None = None,
         *,
         is_preprocessed: bool = False,
-    ):
+    ) -> None:
         super().__init__(
             root_dir=root_dir,
             limit_loaded_files=limit_loaded_files,
@@ -286,7 +289,7 @@ class UniformSpectraDataset(OOMSpectraDataset):
         ]
         self._end_indices = np.cumsum(self._file_sizes)
 
-    def __len__(self):
+    def __len__(self) -> int:
         return self._end_indices[-1]
 
     def _get_single_item(self, idx: int) -> dict[str, np.ndarray]:
@@ -367,7 +370,7 @@ class LibLoader:
         precursor_columns: list[str] | None = None,
         fragment_columns: list[str] | None = None,
         min_sequence_coverage: float = 0.0,
-    ):
+    ) -> None:
         self._root_dir = root
 
         if isinstance(root, (str, Path)):
@@ -504,8 +507,8 @@ class LibLoader:
         file_handler: h5py.File,
         precursor_idx: int,
         fragment_idx: int,
-        precursor_data: dict,
-    ) -> tuple[int, int]:
+        precursor_data: dict[str, np.ndarray],
+    ) -> tuple[int, int, dict[str, list[str]]]:
         """
         Load precursor data from a file into pre-allocated arrays.
 
@@ -522,8 +525,8 @@ class LibLoader:
 
         Returns
         -------
-        tuple[int, int]
-            Updated precursor_idx and fragment_idx
+        tuple[int, int, dict[str, list[str]]]
+            Updated precursor_idx, fragment_idx, and missing columns report
         """
         precursor_df_current = file_handler["library"]["precursor_df"]
 
@@ -578,7 +581,7 @@ class LibLoader:
 
         return precursor_idx + n_precursors, fragment_idx, missing_columns
 
-    def _load_fragments(self, file_handler: h5py.File, fragment_idx: int, fragment_data: dict) -> int:
+    def _load_fragments(self, file_handler: h5py.File, fragment_idx: int, fragment_data: dict[str, np.ndarray]) -> int:
         """
         Load fragment data from a file into pre-allocated arrays.
 
@@ -700,7 +703,7 @@ class SpectraDataset(Dataset):
         *,
         is_preprocessed: bool = False,
         min_sequence_coverage: float = 0.0,
-    ):
+    ) -> None:
         self.root_dir = root_dir
 
         self.columns = columns or [
@@ -744,7 +747,7 @@ class SpectraDataset(Dataset):
         if missing_columns:
             raise ValueError(f"Columns {missing_columns} not found in precursor data")
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.speclib_flat.precursor_df)
 
     def __getitem__(
@@ -773,7 +776,7 @@ class SpectraDataset(Dataset):
         return self.get_batch(idx)
 
     @staticmethod
-    def _get_spectrum_data(fragment_df, start: int, stop: int) -> tuple[np.ndarray, np.ndarray]:
+    def _get_spectrum_data(fragment_df: pd.DataFrame, start: int, stop: int) -> tuple[np.ndarray, np.ndarray]:
         """
         Extract mz and intensity values for a single spectrum.
 
@@ -953,12 +956,12 @@ class SpectraIterableDataset(IterableDataset):
         max_mz: float = 2500.0,
         min_intensity: float = 0.01,
         remove_precursor_tol: float = 2.0,
-        random_state: np.random._generator.Generator | None = None,
+        random_state: np.random.Generator | None = None,
         num_files_in_batch: int = 10,
         *,
         is_preprocessed: bool = False,
         min_sequence_coverage: float = 0.0,
-    ):
+    ) -> None:
         super().__init__()
         self._root_dir = root_dir
         self._files = sorted(Path(root_dir).rglob("*.hdf"))
@@ -975,7 +978,7 @@ class SpectraIterableDataset(IterableDataset):
             "sequence",
             "nAA",
         ]
-        if "flat_frag_start_idx" not in self.precursor_columns:
+        if "flat_frag_start_idx" not in self.precursor_columns:  # TODO: bug? self._precursor_columns?
             self._precursor_columns.extend(["flat_frag_start_idx"])
         if "flat_frag_stop_idx" not in self.precursor_columns:
             self._precursor_columns.extend(["flat_frag_stop_idx"])
@@ -1007,7 +1010,7 @@ class SpectraIterableDataset(IterableDataset):
             precursor_df = self._select_precursors(precursor_df)
             precursor_df, fragment_df = remove_unused_fragments(
                 precursor_df,
-                [fragment_df],
+                (fragment_df,),
                 frag_start_col="flat_frag_start_idx",
                 frag_stop_col="flat_frag_stop_idx",
             )
@@ -1072,7 +1075,7 @@ class SpectraIterableDataset(IterableDataset):
         return total_precursor_rows, total_fragment_rows
 
     @staticmethod
-    def get_worker_info_and_rank():
+    def get_worker_info_and_rank() -> tuple[int, int]:
         # Specific to dataloader multithreading
         worker_info = get_worker_info()
         if worker_info is not None:
@@ -1124,7 +1127,7 @@ class SpectraIterableDataset(IterableDataset):
         file_handler: h5py.File,
         precursor_idx: int,
         fragment_idx: int,
-        precursor_data: dict,
+        precursor_data: dict[str, np.ndarray],
     ) -> tuple[int, int]:
         """
         Load precursor data from a file into pre-allocated arrays.
@@ -1193,7 +1196,7 @@ class SpectraIterableDataset(IterableDataset):
 
         return precursor_idx + n_precursors, fragment_idx
 
-    def _load_fragments(self, file_handler: h5py.File, fragment_idx: int, fragment_data: dict) -> int:
+    def _load_fragments(self, file_handler: h5py.File, fragment_idx: int, fragment_data: dict[str, np.ndarray]) -> int:
         """
         Load fragment data from a file into pre-allocated arrays.
 
@@ -1249,7 +1252,7 @@ class SpectraIterableDataset(IterableDataset):
                 fragment_idx = self._load_fragments(f, fragment_idx, fragment_data)
 
         if precursor_idx < total_precursor_rows:
-            for col in self.precursor_columns:
+            for col in self.precursor_columns:  # TODO: bug? self._precursor_columns?
                 precursor_data[col] = precursor_data[col][:precursor_idx]
 
         if fragment_idx < total_fragment_rows:

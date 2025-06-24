@@ -1,5 +1,7 @@
 """A de novo peptide sequencing model."""
 
+from __future__ import annotations
+
 from typing import Any
 
 import lightning.pytorch as pl
@@ -36,7 +38,7 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
         warmup_iters: int = 100_000,
         cosine_schedule_period_iters: int = 600_000,
         model_name: str = "llama",
-        alphabet: Alphabet = None,
+        alphabet: Alphabet | None = None,
         *,
         peak_encoder: bool = True,
         full_validation_inference: bool = True,
@@ -134,7 +136,7 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
         batch: tuple[torch.Tensor, torch.Tensor, list[str]],
         *,
         compute_loss: bool = False,
-    ) -> list[list[tuple[float, np.ndarray, str]]]:
+    ) -> tuple[Any, torch.Tensor]:  # TODO: (types) clarify type
         spectra, precursors, peptides = batch
 
         spectra_embeds, spectra_embeds_mask = self.embed_spectra(spectra, precursors)
@@ -199,7 +201,7 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
         return outputs.loss
 
     @torch.inference_mode
-    def validation_step(self, batch: tuple[torch.Tensor, torch.Tensor, list[str]], *args) -> torch.Tensor:
+    def validation_step(self, batch: tuple[torch.Tensor, torch.Tensor, list[str]], *args) -> dict[str, Any]:
         outputs, spectra_embeds_mask = self(batch, compute_loss=True)
         pred, truth, logits = self._post_process_predictions(batch, outputs, spectra_embeds_mask)
         self.log(
@@ -213,7 +215,7 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
         self._log_metrics(self.val_metrics, pred, truth)
         return {"loss": outputs.loss, "pred": pred}
 
-    def test_step(self, batch: tuple[torch.Tensor, torch.Tensor, torch.Tensor], *args) -> torch.Tensor:
+    def test_step(self, batch: tuple[torch.Tensor, torch.Tensor, torch.Tensor], *args) -> dict[str, Any]:
         outputs, spectra_embeds_mask = self(batch, compute_loss=True)
         pred, truth, logits = self._post_process_predictions(batch, outputs, spectra_embeds_mask)
         truth = torch.where(
@@ -257,7 +259,7 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
 
     def configure_optimizers(
         self,
-    ) -> tuple[torch.optim.Optimizer, dict[str, Any]]:
+    ) -> tuple[list[torch.optim.Optimizer], dict[str, Any]]:
         optimizer = torch.optim.AdamW(self.parameters(), **self.opt_kwargs)
         # Apply learning rate scheduler per step.
         lr_scheduler = CosineWarmupScheduler(

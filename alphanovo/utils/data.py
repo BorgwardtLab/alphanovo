@@ -21,7 +21,7 @@ from loguru import logger
 from tqdm import tqdm
 
 
-def batched(iterable, n):
+def batched(iterable: Iterable[Any], n: int) -> Generator[tuple[Any, ...], None, None]:
     # Raises ValueError if n < 1
     if n < 1:
         raise ValueError("n must be at least one")
@@ -103,11 +103,11 @@ def tqdm_joblib(tqdm_object: tqdm) -> Generator[tqdm, None, None]:
     class TqdmBatchCompletionCallback(joblib.parallel.BatchCompletionCallBack):
         """Inner callback class for updating tqdm progress during joblib execution."""
 
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
+        def __init__(self, *args, **kwargs) -> None:
             """Initialize the callback, forwarding arguments to the parent class."""
             super().__init__(*args, **kwargs)
 
-        def __call__(self, *args: Any, **kwargs: Any) -> None:
+        def __call__(self, *args, **kwargs) -> None:
             """Update tqdm progress upon batch completion."""
             tqdm_object.update(n=self.batch_size)
             return super().__call__(*args, **kwargs)
@@ -176,7 +176,7 @@ class Results:
     name: str | None = None
     runtime: timedelta | None = None
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         self.metrics = self.format_metrics()
 
     def format_metrics(self) -> pd.DataFrame:

@@ -85,7 +85,8 @@ ignore = [
 
     "SLF001", # Private member accessed -> needs to be fixed in alphabase
 
-    "PD002", #pandas-use-of-inplace-argument # TODO revisit
+    "PD002", # pandas-use-of-inplace-argument # TODO revisit
+    "TC001", "TC002", # Move application/third-party import into a type-checking block # TODO revisit
 
     # same as pyproject.toml
     "E501",  # Line too long  (ruff wraps code, but not docstrings)

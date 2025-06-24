@@ -1,7 +1,10 @@
 """Data loaders for the de novo sequencing task."""
 
+from __future__ import annotations
+
 import functools
 import os
+from collections.abc import Iterator
 
 import lightning.pytorch as pl
 import numpy as np
@@ -33,7 +36,7 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         batch_size: int = 1,
         skip_batches: int = 0,
         epoch_to_resume_from: int = 0,
-    ):
+    ) -> None:
         self._data_source = data_source
         self._num_samples = len(self._data_source)
         self._trainer = trainer
@@ -57,10 +60,10 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
             samples_to_skip_count = min(samples_to_skip_count, self._num_samples)
         self._indices = all_indices[samples_to_skip_count:]
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[int]:
         return iter(self._indices)
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self._indices)
 
 
@@ -129,7 +132,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         n_workers: int | None = None,
         random_state: int | None = None,
         min_sequence_coverage: float = 0.0,
-        alphabet: Alphabet = None,
+        alphabet: Alphabet | None = None,
         seed: int = 42,
         fit_epoch_progress: int = 0,
         fit_step_progress: int = 0,
@@ -137,7 +140,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         shuffle_train: bool = True,
         shuffle_val: bool = False,
         is_preprocessed: bool = False,
-    ):
+    ) -> None:
         super().__init__()
         self.train_paths = train_paths
         self.valid_paths = valid_paths
@@ -233,7 +236,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         sampler = None
         if isinstance(self.train_dataset, torch.utils.data.IterableDataset):
             if self.shuffle_train:
-                raise logger.warning(
+                logger.warning(
                     "For IterableDatasets, shuffling is typically handled within the "
                     "dataset's __iter__ method. The `shuffle_train` flag of the "
                     "DataModule indicates intent but doesn't directly map to "

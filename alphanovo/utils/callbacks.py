@@ -30,7 +30,7 @@ def get_wandb_logger(trainer: Trainer) -> WandbLogger | None:
 class SetEpoch(pl.Callback):
     """A callback to set the epoch number for the dataset."""
 
-    def on_train_epoch_start(self, trainer, pl_module) -> None:
+    def on_train_epoch_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
         epoch = trainer.current_epoch
         dataset = trainer.train_dataloader.dataset
         if hasattr(dataset, "set_epoch"):
@@ -106,7 +106,9 @@ class PrintGPUUsage(pl.Callback):
 class SystemResourceLogger(pl.Callback):
     """Callback to log system resource usage."""
 
-    def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx) -> None:
+    def on_train_batch_end(
+        self, trainer: Trainer, pl_module: LightningModule, outputs: STEP_OUTPUT, batch: Any, batch_idx: int
+    ) -> None:
         cpu_usage = psutil.cpu_percent()
         ram_usage = psutil.virtual_memory().percent
         vram_usage, vram_max = compute_gpu_usage(return_max=True)
@@ -124,10 +126,10 @@ class SystemResourceLogger(pl.Callback):
             prog_bar=False,
         )
 
-    def on_train_end(self, trainer, pl_module) -> None:
+    def on_train_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
         torch.cuda.reset_peak_memory_stats()
 
-    def on_validation_epoch_end(self, trainer, pl_module) -> None:
+    def on_validation_epoch_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
         cpu_usage = psutil.cpu_percent()
         ram_usage = psutil.virtual_memory().percent
         vram_usage, vram_max = compute_gpu_usage(return_max=True)
@@ -145,7 +147,7 @@ class SystemResourceLogger(pl.Callback):
             prog_bar=False,
         )
 
-    def on_validation_end(self, trainer, pl_module) -> None:
+    def on_validation_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
         torch.cuda.reset_peak_memory_stats()
 
 
@@ -173,10 +175,12 @@ class EmptyCache(pl.Callback):
         else:
             torch.cuda.empty_cache()
 
-    def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx) -> None:
+    def on_train_batch_end(
+        self, trainer: Trainer, pl_module: LightningModule, outputs: STEP_OUTPUT, batch: Any, batch_idx: int
+    ) -> None:
         torch.cuda.empty_cache()
 
-    def on_train_epoch_end(self, trainer, pl_module) -> None:
+    def on_train_epoch_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
         if self.verbose:
             step = "on_train_epoch_end"
             vram_before = compute_gpu_usage()
@@ -187,7 +191,7 @@ class EmptyCache(pl.Callback):
         else:
             torch.cuda.empty_cache()
 
-    def on_validation_epoch_start(self, trainer, pl_module) -> None:
+    def on_validation_epoch_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
         if self.verbose:
             step = "on_validation_epoch_start"
             vram_before = compute_gpu_usage()
@@ -217,7 +221,7 @@ class EmptyCache(pl.Callback):
         else:
             torch.cuda.empty_cache()
 
-    def on_validation_epoch_end(self, trainer, pl_module) -> None:
+    def on_validation_epoch_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
         if self.verbose:
             step = "on_validation_epoch_end"
             vram_before = compute_gpu_usage()
@@ -253,11 +257,13 @@ class CheckUnusedParameters(pl.Callback):
 class LogDecodedPeptides(pl.Callback):
     """Callback to log decoded peptide sequences during training at specified intervals."""
 
-    def __init__(self, limit_rows: int = 10):
+    def __init__(self, limit_rows: int = 10) -> None:
         super().__init__()
         self.limit_rows = limit_rows
 
-    def on_validation_batch_end(self, trainer, pl_module, outputs, batch, batch_idx) -> None:
+    def on_validation_batch_end(
+        self, trainer: Trainer, pl_module: LightningModule, outputs: STEP_OUTPUT, batch: Any, batch_idx: int
+    ) -> None:
         """Log the decoded peptides for debugging."""
         if trainer.log_every_n_steps is not None:
             # Assuming outputs is logits from the model
@@ -337,10 +343,10 @@ class GradCheck(pl.Callback):
         gradient checking.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
 
-    def on_before_optimizer_step(self, trainer: pl.Trainer, pl_module: pl.LightningModule, optimizer) -> None:
+    def on_before_optimizer_step(self, trainer: pl.Trainer, pl_module: pl.LightningModule, optimizer: Any) -> None:
         """Check the gradient norm of the model parameters.
 
         Parameters
@@ -369,12 +375,14 @@ class GradCheck(pl.Callback):
 class MemoryUsage(pl.Callback):
     """A callback to log memory usage during training."""
 
-    def on_train_epoch_start(self, trainer, pl_module) -> None:
+    def on_train_epoch_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
         """Start memory tracing at the beginning of each training batch."""
         if not hasattr(tracemalloc, "is_tracing") and not tracemalloc.is_tracing():
             tracemalloc.start()
 
-    def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx) -> None:
+    def on_train_batch_end(
+        self, trainer: Trainer, pl_module: LightningModule, outputs: STEP_OUTPUT, batch: Any, batch_idx: int
+    ) -> None:
         """Log memory usage at the end of each training batch."""
         current, peak = tracemalloc.get_traced_memory()
         current_mb = current / 10**6
@@ -382,15 +390,17 @@ class MemoryUsage(pl.Callback):
         pl_module.log("batch_memory_usage_current", current_mb)
         pl_module.log("batch_memory_usage_peak", peak_mb)
 
-    def on_train_epoch_end(self, trainer, pl_module) -> None:
+    def on_train_epoch_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
         """Stop memory tracing at the end of each training epoch."""
         tracemalloc.stop()
 
-    def on_validation_epoch_start(self, trainer, pl_module) -> None:
+    def on_validation_epoch_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
         """Start memory tracing at the beginning of each validation epoch."""
         tracemalloc.start()
 
-    def on_validation_batch_end(self, trainer, pl_module, outputs, batch, batch_idx) -> None:
+    def on_validation_batch_end(
+        self, trainer: Trainer, pl_module: LightningModule, outputs: STEP_OUTPUT, batch: Any, batch_idx: int
+    ) -> None:
         """Log memory usage at the end of each validation batch."""
         current, peak = tracemalloc.get_traced_memory()
         current_mb = current / 10**6
@@ -398,6 +408,6 @@ class MemoryUsage(pl.Callback):
         pl_module.log("batch_memory_usage_current", current_mb)
         pl_module.log("batch_memory_usage_peak", peak_mb)
 
-    def on_validation_epoch_end(self, trainer, pl_module) -> None:
+    def on_validation_epoch_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
         """Stop memory tracing at the end of each validation epoch."""
         tracemalloc.stop()

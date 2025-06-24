@@ -1,4 +1,9 @@
+from typing import TYPE_CHECKING
+
 import torch
+
+if TYPE_CHECKING:
+    from alphanovo.tokenizers import Alphabet
 
 
 class BatchConverter:
@@ -23,11 +28,11 @@ class BatchConverter:
         Maximum sequence length for truncation.
     """
 
-    def __init__(self, alphabet, truncation_seq_length: int | None = None):
+    def __init__(self, alphabet: "Alphabet", truncation_seq_length: int | None = None) -> None:
         self.alphabet = alphabet
         self.truncation_seq_length = truncation_seq_length
 
-    def __call__(self, batch: dict[str, list[str]]):
+    def __call__(self, batch: dict[str, list[str]]) -> tuple[list[str], torch.Tensor]:
         """
         Convert a batch of sequences to token indices.
 
@@ -62,7 +67,7 @@ class BatchConverter:
             tokens[i, : len(seq)] = torch.tensor(seq, dtype=torch.long)
         return sequences, tokens
 
-    def process_batch(self, batch: dict[str, list[str]]):
+    def process_batch(self, batch: dict[str, list[str]]) -> tuple[list[str], torch.Tensor]:
         """
         Process a batch of peptide data, applying modifications and converting to token indices.
 
