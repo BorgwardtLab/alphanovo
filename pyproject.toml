@@ -62,7 +62,7 @@ packages = ["alphanovo"]
 [tool.ruff]
 line-length = 120
 target-version = "py312"
-output-format = "concise"  # for Claude Code
+# output-format = "concise"  # for LLM agents
 
 [tool.ruff.lint.pydocstyle]
 convention = "numpy"
@@ -141,12 +141,12 @@ include = ["alphanovo"]
 
 [tool.ty.rules]
 unresolved-import = "ignore"
-unknown-argument = "ignore"
-missing-argument = "ignore"
-unresolved-attribute = "ignore"
-no-matching-overload = "ignore"
-non-subscriptable = "ignore"
-not-iterable = "ignore"
+unknown-argument = "ignore" # TODO: revisit
+missing-argument = "ignore" # TODO: revisit
+unresolved-attribute = "ignore" # TODO: revisit
+no-matching-overload = "ignore" # TODO: revisit
+non-subscriptable = "ignore" # TODO: revisit
+not-iterable = "ignore" # TODO: revisit
 
 
 [tool.pytest.ini_options]
