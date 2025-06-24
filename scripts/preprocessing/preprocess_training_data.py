@@ -50,8 +50,8 @@ def process_training_file(
                 "mz": f["library"]["fragment_df"]["mz"][:],
                 "intensity": f["library"]["fragment_df"]["intensity"][:],
             }
-    except Exception as e:
-        logging.exception(f"Error processing {file_path.name}: {e}")
+    except Exception:
+        logging.exception(f"Error processing {file_path.name}")
         return
 
     raw_lib = SpecLibFlat()

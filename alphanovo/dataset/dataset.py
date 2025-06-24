@@ -423,11 +423,11 @@ class LibLoader:
             "precursor_mz",
         ]
         if "flat_frag_start_idx" not in self._precursor_columns:
-            self._precursor_columns.extend(["flat_frag_start_idx"])
+            self._precursor_columns.append("flat_frag_start_idx")
         if "flat_frag_stop_idx" not in self._precursor_columns:
-            self._precursor_columns.extend(["flat_frag_stop_idx"])
+            self._precursor_columns.append("flat_frag_stop_idx")
         if "sequence_coverage" not in self._precursor_columns and min_sequence_coverage > 0:
-            self._precursor_columns.extend(["sequence_coverage"])
+            self._precursor_columns.append("sequence_coverage")
 
         self._fragment_columns = fragment_columns or ["mz", "intensity"]
         self._min_sequence_coverage = min_sequence_coverage
@@ -978,12 +978,12 @@ class SpectraIterableDataset(IterableDataset):
             "sequence",
             "nAA",
         ]
-        if "flat_frag_start_idx" not in self.precursor_columns:  # TODO: bug? self._precursor_columns?
-            self._precursor_columns.extend(["flat_frag_start_idx"])
-        if "flat_frag_stop_idx" not in self.precursor_columns:
-            self._precursor_columns.extend(["flat_frag_stop_idx"])
-        if "sequence_coverage" not in self.precursor_columns:
-            self._precursor_columns.extend(["sequence_coverage"])
+        if "flat_frag_start_idx" not in self._precursor_columns:
+            self._precursor_columns.append("flat_frag_start_idx")
+        if "flat_frag_stop_idx" not in self._precursor_columns:
+            self._precursor_columns.append("flat_frag_stop_idx")
+        if "sequence_coverage" not in self._precursor_columns and min_sequence_coverage > 0:
+            self._precursor_columns.append("sequence_coverage")
 
         self._fragment_columns = fragment_columns or ["mz", "intensity"]
         self._n_peaks = n_peaks
@@ -1252,7 +1252,7 @@ class SpectraIterableDataset(IterableDataset):
                 fragment_idx = self._load_fragments(f, fragment_idx, fragment_data)
 
         if precursor_idx < total_precursor_rows:
-            for col in self.precursor_columns:  # TODO: bug? self._precursor_columns?
+            for col in self._precursor_columns:
                 precursor_data[col] = precursor_data[col][:precursor_idx]
 
         if fragment_idx < total_fragment_rows:
