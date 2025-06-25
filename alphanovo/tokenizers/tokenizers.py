@@ -273,8 +273,8 @@ class Alphabet:
             return "".join([self.idx_to_tok[i.item()] for i in indices])
 
         if isinstance(indices, list) or indices.dim() == 2:
-            return [_decode(seq) for seq in indices]
-        return _decode(indices)
+            return [_decode(seq) for seq in indices]  # type: ignore[invalid-argument-type] TODO (types): seq can be int when indices is list[int], but _decode expects Tensor
+        return _decode(indices)  # type: ignore[invalid-argument-type] # TODO: stick to one method signature, e.g. by adding ,{"missing_columns": []}
 
     def remove_special_tokens(self, indices: torch.Tensor) -> torch.Tensor:
         """
@@ -308,7 +308,7 @@ class Alphabet:
 
         return indices
 
-    def _remove_special_tokens(self, tokens: torch.Tensor) -> torch.Tensor:
+    def _remove_special_tokens(self, tokens: torch.Tensor) -> torch.Tensor | list[torch.Tensor]:
         """
         Remove special tokens (CLS, PAD, EOS) from a tensor of token indices.
 
@@ -351,7 +351,7 @@ class Alphabet:
 
     def pad_to_length(
         self, tokens: torch.Tensor | list[torch.Tensor], length: int
-    ) -> torch.Tensor | list[torch.Tensor]:
+    ) -> torch.Tensor | list[torch.Tensor] | None:
         """
         Pad a tensor of token indices to a specified length.
 

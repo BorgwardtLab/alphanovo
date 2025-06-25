@@ -1,6 +1,7 @@
 """Benchmark the model's performance across nine species datasets."""
 
 from pathlib import Path
+from typing import Any
 
 import hydra
 import pandas as pd
@@ -29,7 +30,9 @@ def setup_executor(config: DictConfig) -> submitit.AutoExecutor:
     return executor
 
 
-def evaluate_species(species_name, config, model_runner, results_by_species):
+def evaluate_species(
+    species_name: str, config: DictConfig, model_runner: ModelRunner, results_by_species: list[Results]
+) -> Results | dict[str, Any]:
     logger.info(f"Evaluating species: {species_name}")
     species_data_path = Path(config.inference.species_data_root) / (species_name.replace("_", "-") + ".hdf")
 

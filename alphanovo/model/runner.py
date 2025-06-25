@@ -588,10 +588,10 @@ class ModelRunner:
 
         other_lasts = sorted(checkpoint_path.parent.glob("last*.ckpt"), reverse=True)
         if len(other_lasts) == 0:
-            return checkpoint_path
+            return str(checkpoint_path)
         if len(other_lasts) == 1:
-            return other_lasts[0]
-        return other_lasts[1]
+            return str(other_lasts[0])
+        return str(other_lasts[1])
 
     def _load_model(self) -> None:
         """Load the model from the checkpoint."""

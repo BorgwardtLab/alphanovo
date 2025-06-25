@@ -10,6 +10,10 @@ jobs:
     steps:
     - uses: actions/checkout@v4
     - uses: actions/setup-python@v5
+    - name: Install uv
+      shell: bash -l {0}
+      run: |
+        pip install uv
     - uses: pre-commit/action@2c7b3805fd2a0fd8c1884dcaebf91fc102a13ecd # this is v3.0.1
 
   # For feature branches, we don't test the full matrix (os x [stable, loose]) in order to save time & resources.

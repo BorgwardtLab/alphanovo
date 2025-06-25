@@ -48,7 +48,7 @@ def calculate_spectrum_distances(spectra: torch.Tensor) -> np.ndarray:
     return distances.cpu().detach().numpy()
 
 
-def calculate_peptide_distances(peptides: list[str], alphabet: Alphabet) -> np.ndarray:
+def calculate_peptide_distances(peptides: torch.Tensor, alphabet: Alphabet) -> np.ndarray:
     """Calculate pairwise Levenshtein distances between peptides.
 
     Parameters
@@ -63,7 +63,7 @@ def calculate_peptide_distances(peptides: list[str], alphabet: Alphabet) -> np.n
     np.ndarray
         Matrix of shape (n_peptides, n_peptides) containing pairwise distances
     """
-    n_peptides = len(peptides)
+    n_peptides = len(peptides)  # type: ignore[invalid-argument-type] TODO (types): peptides is now torch.Tensor, implementation needs updating for tensor operations
     distances = np.zeros((n_peptides, n_peptides))
 
     # Calculate pairwise distances
@@ -73,7 +73,7 @@ def calculate_peptide_distances(peptides: list[str], alphabet: Alphabet) -> np.n
     # Split pairs into chunks for parallel processing
     pair_chunks = make_chunks(pairs, n=100)
 
-    def process_chunk(chunk):
+    def process_chunk(chunk: list[tuple[int, int]]) -> list[tuple[int, int, float]]:
         chunk_results = []
         for i, j in chunk:
             local_lev = PeptideLevenshtein(alphabet=alphabet)
@@ -133,7 +133,7 @@ def plot_distance_correlation(
 
 
 def calculate_distance_correlation(
-    spectra: torch.Tensor, peptides: list[str], alphabet: Alphabet
+    spectra: torch.Tensor, peptides: torch.Tensor, alphabet: Alphabet
 ) -> tuple[float, float, np.ndarray, np.ndarray]:
     """Calculate correlation between spectrum and peptide distances.
 

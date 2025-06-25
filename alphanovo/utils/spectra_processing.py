@@ -43,7 +43,7 @@ def filter_and_preprocess_spectral_library(  # noqa: C901, PLR0912, PLR0915  # t
     processed_lib = SpecLibFlat()
     processed_lib.precursor_df = spectra.precursor_df.copy()
     processed_lib._fragment_df = spectra._fragment_df.copy()
-    processed_lib._protein_df = spectra._protein_df.copy()
+    processed_lib._protein_df = spectra._protein_df.copy()  # type: ignore[unresolved-attribute]
 
     if activations_to_exclude:
         if "activation" not in processed_lib.precursor_df.columns:
@@ -61,7 +61,7 @@ def filter_and_preprocess_spectral_library(  # noqa: C901, PLR0912, PLR0915  # t
 
         processed_lib.precursor_df, fragment_dfs = remove_unused_fragments(
             processed_lib.precursor_df,
-            [processed_lib._fragment_df],
+            (processed_lib._fragment_df,),
             frag_start_col="flat_frag_start_idx",
             frag_stop_col="flat_frag_stop_idx",
         )
@@ -127,7 +127,7 @@ def filter_and_preprocess_spectral_library(  # noqa: C901, PLR0912, PLR0915  # t
         if preprocessing_mode == "filter_only":
             processed_lib.precursor_df, fragment_dfs = remove_unused_fragments(
                 processed_lib.precursor_df,
-                [processed_lib._fragment_df],
+                (processed_lib._fragment_df,),
                 frag_start_col="flat_frag_start_idx",
                 frag_stop_col="flat_frag_stop_idx",
             )

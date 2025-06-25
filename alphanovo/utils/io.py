@@ -264,7 +264,7 @@ def locate_file_by_index(
     file_index: int,
     files_per_dir: int,
     parent_dir: str,
-) -> tuple[str, str]:
+) -> str:
     """Locate a file based on its index."""
     # Calculate the subdirectory index based on the file index
     subdir_index, file_name = divmod(file_index, files_per_dir)
@@ -284,6 +284,8 @@ def import_from_path(name: str, path: str) -> Any:
     """
     # Create a module spec from the file location
     spec = importlib.util.spec_from_file_location(name, path)
+
+    assert spec is not None
 
     # Create a new module based on the spec
     module = importlib.util.module_from_spec(spec)

@@ -74,7 +74,7 @@ def filter_file(
     # Remove unused fragments
     filtered_lib.precursor_df, filtered_fragment_df = remove_unused_fragments(
         filtered_lib.precursor_df,
-        [filtered_lib._fragment_df],
+        (filtered_lib._fragment_df,),
         frag_start_col="flat_frag_start_idx",
         frag_stop_col="flat_frag_stop_idx",
     )

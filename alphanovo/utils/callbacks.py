@@ -11,7 +11,7 @@ import pandas as pd
 import psutil
 import torch
 from lightning import LightningModule, Trainer
-from lightning.pytorch.loggers import WandbLogger
+from lightning.pytorch.loggers import Logger
 from lightning.pytorch.utilities import grad_norm
 from lightning.pytorch.utilities.types import STEP_OUTPUT
 from loguru import logger
@@ -19,7 +19,7 @@ from loguru import logger
 from alphanovo.utils.ressources import compute_gpu_usage
 
 
-def get_wandb_logger(trainer: Trainer) -> WandbLogger | None:
+def get_wandb_logger(trainer: Trainer) -> Logger | None:
     """Get the wandb logger from the trainer."""
     for pl_logger in trainer.loggers:
         if "wandb" in str(pl_logger):
@@ -362,8 +362,8 @@ class GradCheck(pl.Callback):
         # If using mixed precision, the gradients are already unscaled here
         # Check  if self.log_every_n_steps is set
         if trainer.log_every_n_steps is not None and (trainer.global_step + 1) % trainer.log_every_n_steps == 0:
-            encoder_norms = grad_norm(pl_module.encoder, norm_type=2)
-            decoder_norms = grad_norm(pl_module.decoder, norm_type=2)
+            encoder_norms = grad_norm(pl_module.encoder, norm_type=2)  # type: ignore[invalid-argument-type] TODO (types): pl_module.encoder could be Tensor|Module, but grad_norm expects Module
+            decoder_norms = grad_norm(pl_module.decoder, norm_type=2)  # type: ignore[invalid-argument-type] TODO (types): pl_module.decoder could be Tensor|Module, but grad_norm expects Module
             norms = {
                 "grad_norm/encoder": encoder_norms,
                 "grad_norm/decoder": decoder_norms,

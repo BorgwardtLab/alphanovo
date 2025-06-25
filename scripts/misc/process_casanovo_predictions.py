@@ -9,6 +9,7 @@ processing multiple prediction files and saving the results to a CSV file.
 import argparse
 import glob
 import os
+from typing import Any
 
 import pandas as pd
 import torch
@@ -105,7 +106,7 @@ def tokenize_sequences(sequences: list[str], mods: list[str], mod_sites: list[st
     return tokenized
 
 
-def calculate_metrics(preds: torch.Tensor, targets: torch.Tensor, alphabet: Alphabet):
+def calculate_metrics(preds: torch.Tensor, targets: torch.Tensor, alphabet: Alphabet) -> dict[str, float]:
     """Calculate various peptide and amino acid level metrics.
 
     Parameters
@@ -130,7 +131,7 @@ def calculate_metrics(preds: torch.Tensor, targets: torch.Tensor, alphabet: Alph
     return {name: metric.compute().item() for name, metric in metrics_dict.items()}
 
 
-def process_file_pair(mztab_path: str, mgf_path: str):
+def process_file_pair(mztab_path: str, mgf_path: str) -> dict[str, Any] | None:
     """Process and calculate metrics for a pair of mztab and MGF files.
 
     Parameters
@@ -174,7 +175,7 @@ def process_file_pair(mztab_path: str, mgf_path: str):
     return metrics
 
 
-def extract_species_name(filename):
+def extract_species_name(filename: str) -> str:
     """Extract species name from the filename."""
     base_name = os.path.basename(filename)
     species_name = os.path.splitext(base_name)[0]
@@ -183,7 +184,7 @@ def extract_species_name(filename):
     return species_name.removesuffix("_default")
 
 
-def process_prediction_folder(pred_dir, mgf_dir, output_csv) -> None:
+def process_prediction_folder(pred_dir: str, mgf_dir: str, output_csv: str) -> None:
     """Process all prediction files in a folder and create a CSV summary.
 
     Parameters

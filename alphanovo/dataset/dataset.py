@@ -535,7 +535,7 @@ class LibLoader:
             valid_mask = seq_coverage >= self._min_sequence_coverage
 
             if not np.any(valid_mask):
-                return precursor_idx, fragment_idx
+                return precursor_idx, fragment_idx  # type: ignore # TODO: stick to one method signature, e.g. by adding ,{"missing_columns": []}
 
             valid_indices = np.where(valid_mask)[0]
             n_precursors = len(valid_indices)

@@ -117,8 +117,8 @@ class AbstractPeptideMetric(torchmetrics.Metric, ABC):
             return padded_preds, padded_targets
         if isinstance(preds, list) or isinstance(targets, list):
             raise ValueError("Both preds and targets must be either tensors or lists, not a mix")  # noqa: TRY004
-        padded_preds = pad_single_tensor(preds)
-        padded_targets = pad_single_tensor(targets)
+        padded_preds = pad_single_tensor(preds)  # type: ignore[invalid-argument-type] TODO (types): preds could still be list[torch.Tensor] here, need type narrowing
+        padded_targets = pad_single_tensor(targets)  # type: ignore[invalid-argument-type] TODO (types): targets could still be list[torch.Tensor] here, need type narrowing
         return padded_preds, padded_targets
 
 
@@ -432,7 +432,7 @@ class AminoAcidMetric(AbstractPeptideMetric):
         self,
         metric_class: type,  # TODO: (types) clarify type
         alphabet: Alphabet,
-        **metric_kwargs: Any,
+        **metric_kwargs,
     ) -> None:
         """Initialize the wrapper metric.
 

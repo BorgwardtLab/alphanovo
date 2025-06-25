@@ -9,6 +9,7 @@ from depthcharge.components.encoders import (
 from torch import nn
 
 from alphanovo.tokenizers import BatchConverter
+from alphanovo.tokenizers.tokenizers import Alphabet
 
 
 def generate_tgt_mask(sz: int) -> torch.Tensor:
@@ -180,7 +181,7 @@ class PeptideDecoder(nn.Module):
         activation: str = "gelu",
         dropout: float = 0,
         max_charge: int = 5,
-        alphabet=None,  # TODO: (types) clarify type
+        alphabet: Alphabet | None = None,
         *,
         norm_first: bool = True,
         pos_encoder: bool = True,
@@ -284,7 +285,7 @@ class PeptideDecoder(nn.Module):
             tgt_key_padding_mask=tgt_key_padding_mask,
             memory_key_padding_mask=memory_key_padding_mask.to(self.device),
         )
-        return self.final(preds), tokens
+        return self.final(preds), tokens  # type: ignore[invalid-return-type] # TODO: fix
 
     @property
     def device(self) -> torch.device:
