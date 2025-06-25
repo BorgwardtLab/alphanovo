@@ -7,7 +7,7 @@ interactive notebooks without pulling the full training stack.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +16,8 @@ import numpy as np
 import pandas as pd
 import spectrum_utils.spectrum as sus
 from loguru import logger
+
+VALID_HDF_SUFFIXES = (".hdf", ".h5")
 
 
 def ensure_mandatory_columns(columns: Sequence[str], mandatory: Sequence[str]) -> list[str]:
@@ -51,8 +53,6 @@ def preallocate_arrays(
     for col in precursor_columns:
         if col in {"sequence", "mods", "mod_sites", "raw_name", "activation"}:
             precursor_data[col] = np.zeros(total_precursor_rows, dtype=object)
-        elif col == "use_for_ms2":
-            precursor_data[col] = np.ones(total_precursor_rows, dtype=bool)
         elif col in {"flat_frag_start_idx", "flat_frag_stop_idx"}:
             precursor_data[col] = np.zeros(total_precursor_rows, dtype=int)
         else:
@@ -146,7 +146,7 @@ def load_precursors(  # noqa: PLR0913
     precursor_data: dict[str, np.ndarray],
     *,
     min_sequence_coverage: float = 0.0,
-) -> tuple[int, int, dict[str, list[str]] | None]:
+) -> tuple[int, int, dict[str, list[str]]]:
     """Copy precursor rows into the pre-allocated *precursor_data* arrays.
 
     Parameters
@@ -186,23 +186,11 @@ def load_precursors(  # noqa: PLR0913
             missing_columns["missing_columns"].append(col)
             continue
 
-        if col in {"sequence", "mods", "mod_sites", "raw_name", "activation"}:
-            data = np.vectorize(lambda x: x.decode("utf-8"))(precursor_df_current[col][:][valid_indices])
-        elif col == "use_for_ms2":
-            if col in precursor_df_current:
-                data = precursor_df_current[col][:][valid_indices]
-            else:
-                data = np.ones(n_precursors, dtype=bool)
-        elif col in {"flat_frag_start_idx", "flat_frag_stop_idx"}:
-            data = precursor_df_current[col][:][valid_indices].astype(int)
-        elif col == "precursor_mz":
-            data = precursor_df_current[col][:][valid_indices].astype(np.float32)
-        else:
-            data = precursor_df_current[col][:][valid_indices]
+        raw = precursor_df_current[col][:][valid_indices]
+        data = _convert_column(col, raw)
 
         precursor_data[col][precursor_idx : precursor_idx + n_precursors] = data
 
-    # shift frag indices
     precursor_data["flat_frag_start_idx"][precursor_idx : precursor_idx + n_precursors] += fragment_idx
     precursor_data["flat_frag_stop_idx"][precursor_idx : precursor_idx + n_precursors] += fragment_idx
 
@@ -236,10 +224,8 @@ def load_speclibs(
     tuple[pd.DataFrame, pd.DataFrame]
         The merged precursor and fragment DataFrames.
     """
-    # First pass: determine total table sizes so we can pre-allocate buffers
     total_precursor_rows, total_fragment_rows = calculate_total_rows(paths)
 
-    # Allocate buffers
     precursor_data, fragment_data = preallocate_arrays(
         total_precursor_rows,
         total_fragment_rows,
@@ -282,7 +268,7 @@ def load_speclibs(
                     min_sequence_coverage=min_sequence_coverage,
                 )
                 missing_columns_all["path"].append(Path(p).name)
-                missing_columns_all["missing_columns"].append(missing_columns["missing_columns"])
+                missing_columns_all["missing_columns"].extend(missing_columns["missing_columns"])
 
                 fragment_idx = load_fragments(
                     f,
@@ -291,7 +277,6 @@ def load_speclibs(
                     fragment_columns,
                 )
 
-    # Trim unused buffer space if we skipped any precursors/fragments
     if precursor_idx < total_precursor_rows:
         for col in precursor_columns:
             precursor_data[col] = precursor_data[col][:precursor_idx]
@@ -300,9 +285,62 @@ def load_speclibs(
         for col in fragment_columns:
             fragment_data[col] = fragment_data[col][:fragment_idx]
 
-    # Report any missing columns across libraries
     if missing_columns_all["missing_columns"]:
         missing_df = pd.DataFrame(missing_columns_all)
         logger.warning(f"Missing columns across libraries:\n{missing_df}")
 
     return pd.DataFrame(precursor_data, copy=False), pd.DataFrame(fragment_data, copy=False)
+
+
+def resolve_hdf_paths(
+    root: str | Path | Sequence[str | Path],
+    *,
+    limit: int | None = None,
+) -> list[str]:
+    if isinstance(root, (str, Path)):
+        roots = [Path(root)]
+    else:
+        roots = [Path(r) for r in root]
+
+    paths: set[Path] = set()
+    invalid: list[Path] = []
+
+    for r in roots:
+        if r.is_dir():
+            for suffix in VALID_HDF_SUFFIXES:
+                paths.update(r.glob(f"*{suffix}"))
+        elif r.is_file() and r.suffix.lower() in VALID_HDF_SUFFIXES:
+            paths.add(r)
+        else:
+            invalid.append(r)
+
+    for p in invalid:
+        logger.warning(f"Path {p} is not a valid HDF file or directory - skipped.")
+
+    sorted_paths = sorted(paths)
+    if limit is not None:
+        sorted_paths = sorted_paths[:limit]
+        logger.info(f"Limited loading to {len(sorted_paths)} files.")
+
+    return [str(p.resolve()) for p in sorted_paths]
+
+
+def _decode_utf8(arr: np.ndarray) -> np.ndarray:
+    return np.vectorize(lambda x: x.decode("utf-8") if isinstance(x, (bytes, bytearray)) else x)(arr)
+
+
+_COLUMN_CONVERTERS: dict[str, Callable[[np.ndarray], np.ndarray]] = {
+    "sequence": _decode_utf8,
+    "mods": _decode_utf8,
+    "mod_sites": _decode_utf8,
+    "raw_name": _decode_utf8,
+    "activation": _decode_utf8,
+    "flat_frag_start_idx": lambda a: a.astype(int, copy=False),
+    "flat_frag_stop_idx": lambda a: a.astype(int, copy=False),
+    "precursor_mz": lambda a: a.astype(np.float32, copy=False),
+}
+
+
+def _convert_column(col: str, arr: np.ndarray) -> np.ndarray:
+    """Apply the converter registered for *col* or return *arr* unchanged."""
+    return _COLUMN_CONVERTERS.get(col, lambda x: x)(arr)

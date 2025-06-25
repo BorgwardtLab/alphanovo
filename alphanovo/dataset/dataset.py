@@ -1,11 +1,9 @@
 from __future__ import annotations
 
 import itertools
-import os
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
-from pathlib import Path
 from typing import Any
 
 import h5py
@@ -20,57 +18,25 @@ from torch.utils.data import Dataset, IterableDataset, get_worker_info
 
 from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.spectra_utils import (
-    calculate_total_rows as _calc_total_rows_util,
-)
-from alphanovo.dataset.spectra_utils import (
-    get_spectrum_data as _get_spectrum_data_util,
-)
-from alphanovo.dataset.spectra_utils import (
-    load_speclibs as _load_speclibs_util,
-)
-from alphanovo.dataset.spectra_utils import (
-    preprocess_spectrum as _preprocess_spectrum_util,
+    calculate_total_rows,
+    get_spectrum_data,
+    load_speclibs,
+    preprocess_spectrum,
+    resolve_hdf_paths,
 )
 from alphanovo.utils.data import batched
 
 warnings.filterwarnings("ignore")
 
 
-# Shared, immutable column configuration
 _COLUMN_CONFIG = ColumnConfig()
 
 
 class BaseSpectraDataset(Dataset):
     """Common behaviour for all spectra dataset variants."""
 
-    def _preprocess_spectrum(  # noqa: PLR0913
-        self,
-        mzs: np.ndarray,
-        intensities: np.ndarray,
-        precursor_mz: float,
-        precursor_charge: int,
-        *,
-        min_mz: float = 140.0,
-        max_mz: float = 2500.0,
-        min_intensity: float = 0.01,
-        remove_precursor_tol: float = 2.0,
-        n_peaks: int = 150,
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """Delegate to shared util - available to every subclass."""
-        return _preprocess_spectrum_util(
-            mzs,
-            intensities,
-            precursor_mz,
-            precursor_charge,
-            min_mz=min_mz,
-            max_mz=max_mz,
-            min_intensity=min_intensity,
-            remove_precursor_tol=remove_precursor_tol,
-            n_peaks=n_peaks,
-        )
-
     def _validate_columns(self, available_columns: list[str]) -> None:
-        missing_columns = set(self._precursor_columns) - set(available_columns)
+        missing_columns = set(self._columns) - set(available_columns)
         if missing_columns:
             raise ValueError(f"Columns {missing_columns} not found in precursor data")
 
@@ -93,10 +59,10 @@ class BaseSpectraDataset(Dataset):
         precursor_mz = precursor["precursor_mz"]
         precursor_charge = precursor["charge"]
 
-        mzs, intensities = _get_spectrum_data_util(speclib.fragment_df, start, stop)
+        mzs, intensities = get_spectrum_data(speclib.fragment_df, start, stop)
 
         if not getattr(self, "_is_preprocessed", False):
-            mzs, intensities = self._preprocess_spectrum(
+            mzs, intensities = preprocess_spectrum(
                 mzs,
                 intensities,
                 precursor_mz,
@@ -173,11 +139,8 @@ class OOMSpectraDataset(BaseSpectraDataset, ABC):
         *,
         is_preprocessed: bool = False,
     ) -> None:
-        self._root_dir = root_dir
-        files_path = list(Path(root_dir).rglob("*.hdf"))
-        if limit_loaded_files is not None:
-            files_path = files_path[:limit_loaded_files]
-        self._file_handlers = [h5py.File(f, "r") for f in files_path]
+        self._files = resolve_hdf_paths(root_dir, limit=limit_loaded_files)
+        self._file_handlers = [h5py.File(f, "r") for f in self._files]
         self._create_index(self._file_handlers)
 
         self._columns = columns or [
@@ -199,24 +162,6 @@ class OOMSpectraDataset(BaseSpectraDataset, ABC):
         self._min_intensity = min_intensity
         self._remove_precursor_tol = remove_precursor_tol
         self._is_preprocessed = is_preprocessed
-
-    def _validate_columns(self, available_columns: list[str]) -> None:
-        """
-        Validate that all specified columns exist in the precursor data.
-
-        Parameters
-        ----------
-        available_columns : list[str]
-            List of columns available in the precursor data.
-
-        Raises
-        ------
-        ValueError
-            If any specified column is not found in the precursor data.
-        """
-        missing_columns = set(self._columns) - set(available_columns)
-        if missing_columns:
-            raise ValueError(f"Columns {missing_columns} not found in one of the precursor files.")
 
     def __getitem__(self, idx: int | list[int] | torch.Tensor) -> dict[str, np.ndarray]:
         """
@@ -354,10 +299,10 @@ class UniformSpectraDataset(OOMSpectraDataset):
         precursor_mz = result["precursor_mz"]
         precursor_charge = result["charge"]
         if self._is_preprocessed:
-            mzs, intensities = _get_spectrum_data_util(file_handler, starts, stops)
+            mzs, intensities = get_spectrum_data(file_handler, starts, stops)
         else:
-            mzs, intensities = _get_spectrum_data_util(file_handler, starts, stops)
-            mzs, intensities = self._preprocess_spectrum(
+            mzs, intensities = get_spectrum_data(file_handler, starts, stops)
+            mzs, intensities = preprocess_spectrum(
                 mzs,
                 intensities,
                 precursor_mz,
@@ -391,7 +336,7 @@ class LibLoader:
 
     """
 
-    def __init__(  # noqa: C901, PLR0912  # too complex, Too many branches
+    def __init__(
         self,
         root: str | list[str],
         limit_loaded_files: int | None = None,
@@ -399,51 +344,18 @@ class LibLoader:
         fragment_columns: list[str] | None = None,
         min_sequence_coverage: float = 0.0,
     ) -> None:
-        self._root_dir = root
+        self._files = resolve_hdf_paths(root, limit=limit_loaded_files)
 
-        if isinstance(root, (str, Path)):
-            if os.path.isdir(root):
-                self._files = [str(f.resolve().absolute()) for f in Path(root).glob("*.hdf")]
-            elif os.path.isfile(root):
-                if Path(root).suffix.lower() not in [".hdf", ".h5"]:
-                    raise ValueError(f"Root file {root} is not a valid HDF file (.hdf or .h5)")
-                self._files = [str(Path(root).resolve().absolute())]
-            else:
-                raise ValueError(f"Root path {root} does not exist or is not a valid file/directory")
-        elif isinstance(root, list):
-            self._files = []
-            for file_path_str in root:
-                if not isinstance(file_path_str, str):
-                    logger.warning(f"Item '{file_path_str}' in root list is not a string. Skipping.")
-                    continue
-                p = Path(file_path_str)
-                if p.is_file() and p.suffix.lower() in [".hdf", ".h5"]:
-                    self._files.append(str(p.resolve().absolute()))
-                else:
-                    logger.warning(
-                        f"Provided file path '{file_path_str}' in list is not a valid HDF file or does not exist. Skipping."
-                    )
-            if not self._files and root:
-                logger.warning("No valid HDF files found in the provided list for LibLoader.")
-        else:
-            raise TypeError(f"Expected root to be a string path or a list of string paths, got {type(root)}")
-
-        self._files = sorted(self._files)
-
-        if limit_loaded_files is not None:
-            self._files = self._files[:limit_loaded_files]
-            logger.info(f"Limited loading to {len(self._files)} files.")
-
-        self._precursor_columns = _COLUMN_CONFIG.build_precursor_columns(
+        self._columns = _COLUMN_CONFIG.build_precursor_columns(
             precursor_columns,
             include_sequence_coverage=min_sequence_coverage > 0,
         )
         self._fragment_columns = _COLUMN_CONFIG.build_fragment_columns(fragment_columns)
         self._min_sequence_coverage = min_sequence_coverage
 
-        self._accumlated_precursors, self._accumlated_fragments = _load_speclibs_util(
+        self._accumlated_precursors, self._accumlated_fragments = load_speclibs(
             self._files,
-            self._precursor_columns,
+            self._columns,
             self._fragment_columns,
             min_sequence_coverage=self._min_sequence_coverage,
         )
@@ -529,7 +441,7 @@ class SpectraDataset(BaseSpectraDataset):
     ) -> None:
         self.root_dir = root_dir
 
-        self.columns = columns or [
+        self._columns = columns or [
             "charge",
             "precursor_mz",
             "rt",
@@ -544,11 +456,11 @@ class SpectraDataset(BaseSpectraDataset):
         lib_loader = LibLoader(
             root_dir,
             limit_loaded_files=limit_loaded_files,
-            precursor_columns=self.columns,
+            precursor_columns=self._columns,
             min_sequence_coverage=min_sequence_coverage,
         )
         self.speclib_flat = lib_loader.get_library()
-        self._validate_columns()
+        self._validate_columns(self.speclib_flat.precursor_df.columns)
         self._n_peaks = n_peaks
         self._min_mz = min_mz
         self._max_mz = max_mz
@@ -556,19 +468,6 @@ class SpectraDataset(BaseSpectraDataset):
         self._remove_precursor_tol = remove_precursor_tol
         logger.trace(f"SpectraDataset initialized with {len(self)} items")
         self._is_preprocessed = is_preprocessed
-
-    def _validate_columns(self) -> None:
-        """
-        Validate that all specified columns exist in the precursor data.
-
-        Raises
-        ------
-        ValueError
-            If any specified column is not found in the precursor data.
-        """
-        missing_columns = set(self.columns) - set(self.speclib_flat.precursor_df.columns)
-        if missing_columns:
-            raise ValueError(f"Columns {missing_columns} not found in precursor data")
 
     def __len__(self) -> int:
         return len(self.speclib_flat.precursor_df)
@@ -594,7 +493,7 @@ class SpectraDataset(BaseSpectraDataset):
             idx = idx.tolist()  # type: ignore[attr-defined]
 
         if isinstance(idx, (int, np.int_)):
-            return super()._get_single_item(self.speclib_flat, idx, self.columns)
+            return super()._get_single_item(self.speclib_flat, idx, self._columns)
 
         return self.get_batch(idx)
 
@@ -636,7 +535,7 @@ class SpectraIterableDataset(IterableAdapter, BaseSpectraDataset, IterableDatase
 
     Attributes
     ----------
-    _precursor_columns : list[str]
+    _columns : list[str]
         Active precursor columns being loaded.
     _fragment_columns : list[str]
         Active fragment columns being loaded.
@@ -665,12 +564,9 @@ class SpectraIterableDataset(IterableAdapter, BaseSpectraDataset, IterableDatase
         min_sequence_coverage: float = 0.0,
     ) -> None:
         super().__init__()
-        self._root_dir = root_dir
-        self._files = sorted(Path(root_dir).rglob("*.hdf"))
-        if limit_loaded_files is not None:
-            self._files = self._files[:limit_loaded_files]
+        self._files = resolve_hdf_paths(root_dir, limit=limit_loaded_files)
         # Build precursor / fragment columns via shared config helper
-        self._precursor_columns = _COLUMN_CONFIG.build_precursor_columns(
+        self._columns = _COLUMN_CONFIG.build_precursor_columns(
             precursor_columns,
             include_sequence_coverage=min_sequence_coverage > 0,
         )
@@ -691,9 +587,9 @@ class SpectraIterableDataset(IterableAdapter, BaseSpectraDataset, IterableDatase
         epoch_rng = np.random.RandomState(epoch_seed)
         file_list = epoch_rng.choice(self._files, len(self._files), replace=False)
         for file_batch in batched(file_list, self._num_files_in_batch):
-            precursor_df, fragment_df = _load_speclibs_util(
+            precursor_df, fragment_df = load_speclibs(
                 file_batch,
-                self._precursor_columns,
+                self._columns,
                 self._fragment_columns,
                 min_sequence_coverage=self._min_sequence_coverage,
             )
@@ -708,53 +604,30 @@ class SpectraIterableDataset(IterableAdapter, BaseSpectraDataset, IterableDatase
             speclib = SpecLibFlat()
             speclib.precursor_df = precursor_df
             speclib._fragment_df = fragment_df[0]
-            self._validate_columns(speclib)
+            # Validate that the requested precursor columns are present in the current shard
+            self._validate_columns(speclib.precursor_df.columns)
             shuffled_idx = np.arange(precursor_df.shape[0])
             epoch_rng.shuffle(shuffled_idx)
             if overall_workers == 1:
                 for idx in shuffled_idx:
-                    item = super()._get_single_item(speclib, idx, self._precursor_columns)
+                    item = super()._get_single_item(speclib, idx, self._columns)
                     if item is not None:
                         yield item
             else:
                 for idx in itertools.islice(shuffled_idx, overall_worker_id, None, overall_workers):
-                    item = super()._get_single_item(speclib, idx, self._precursor_columns)
+                    item = super()._get_single_item(speclib, idx, self._columns)
                     if item is not None:
                         yield item
 
-    def _validate_columns(self, speclib: SpecLibFlat) -> None:
-        """
-        Validate that all specified columns exist in the precursor data.
-
-        Raises
-        ------
-        ValueError
-            If any specified column is not found in the precursor data.
-        """
-        missing_columns = set(self._precursor_columns) - set(speclib.precursor_df.columns)
-        if missing_columns:
-            raise ValueError(f"Columns {missing_columns} not found in precursor data")
-
     def _select_precursors(self, precursor_df: pd.DataFrame) -> pd.DataFrame:
-        """
-        Select precursors to include in the combined library.
+        """Override point for precursor-level filtering logic.
 
-        Parameters
-        ----------
-        precursor_df : pd.DataFrame
-            The precursor data to filter.
-
-        Returns
-        -------
-        pd.DataFrame
-            The filtered precursor data.
+        Subclasses can implement custom filtration (e.g. PIF, activation).
+        The default implementation returns *precursor_df* unchanged.
         """
-        # Apply any filtering required on the precursor level
-        # E.g filtering based on PIF/Sequence Coverage, activation...
-        # By default return all
         return precursor_df
 
     def __len__(self) -> int:
-        total_precursor_rows, _total_fragment_rows = _calc_total_rows_util(self._files)
+        total_precursor_rows, _total_fragment_rows = calculate_total_rows(self._files)
         world_size = get_world_size() if is_initialized() else 1
         return total_precursor_rows // world_size
