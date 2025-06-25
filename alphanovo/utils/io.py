@@ -291,6 +291,6 @@ def import_from_path(name: str, path: str) -> Any:
     module = importlib.util.module_from_spec(spec)
 
     # Execute the module, making its contents available
-    spec.loader.exec_module(module)
+    spec.loader.exec_module(module)  # type: ignore[attr-defined]
 
     return module

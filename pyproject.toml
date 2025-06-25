@@ -29,7 +29,7 @@ dependencies = [
     "transformers",
     "submitit",
     "joblib",
-    "jiwer"
+    "jiwer",
 ]
 readme = "README.md"
 license = {file = "LICENSE"}
@@ -48,7 +48,8 @@ dev = [
     "hydra-submitit-launcher",
     "commitizen",
     "scalene",
-    "uv"
+    "uv",
+    "ty==0.0.1-alpha.11"
 ]
 figures = [
     "matplotlib",

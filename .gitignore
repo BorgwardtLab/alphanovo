@@ -11,6 +11,9 @@ multirun/
 .submitit/
 casanovo/
 
+### UV ###
+uv.lock
+
 ### Hydra ###
 .hydra/
 

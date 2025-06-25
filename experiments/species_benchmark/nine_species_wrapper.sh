@@ -21,7 +21,7 @@ inference_dataset=("nine_sp_filtered", "nine_sp_unfiltered")
 # Launch job for 1000 peaks model only
 for i in {0..4}; do
     for dataset in ${inference_dataset[@]}; do
-        /fs/pool/pool-hartout/.conda/envs/alphapeptseq/bin/python experiments/species_benchmark/nine_species_benchmark.py \
+        .venv/bin/python experiments/species_benchmark/nine_species_benchmark.py \
             logs.wandb.enable=false \
             inference.model.checkpoint=${checkpoints[$i]} \
             preprocessing.n_peaks=${peaks[$i]} \

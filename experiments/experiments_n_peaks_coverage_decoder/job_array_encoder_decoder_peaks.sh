@@ -38,7 +38,7 @@ N_PEAKS="${N_PEAKS_EXPERIMENTS[$EXPERIMENT_ID]}"
 echo "Running experiment with n_peaks=${N_PEAKS}"
 
 # Run the experiment with the specified parameters
-/fs/pool/pool-hartout/.conda/envs/alphapeptseq/bin/python scripts/running.py \
+.venv/bin/python scripts/running.py \
     preprocessing.n_peaks=${N_PEAKS} \
     training.max_epochs=10 \
     logs.path=${LOG_PATH[$EXPERIMENT_ID]} \

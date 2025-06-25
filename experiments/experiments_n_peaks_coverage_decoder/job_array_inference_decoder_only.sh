@@ -31,4 +31,4 @@ declare -a results_paths=(
 MODEL_PATH=${model_paths[$SLURM_ARRAY_TASK_ID]}
 RESULTS_PATH=${results_paths[$SLURM_ARRAY_TASK_ID]}
 
-/fs/pool/pool-hartout/.conda/envs/alphapeptseq/bin/python experiments/species_benchmark/nine_species_benchmark.py +experiment=decoder_only/llama checkpoint.model_save_folder_path=${MODEL_PATH} results.path=${RESULTS_PATH}
+.venv/bin/python experiments/species_benchmark/nine_species_benchmark.py +experiment=decoder_only/llama checkpoint.model_save_folder_path=${MODEL_PATH} results.path=${RESULTS_PATH}

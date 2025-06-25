@@ -265,7 +265,7 @@ class PeptideDecoder(nn.Module):
             raise ValueError("Invalid input type for sequences.")
 
         if self.reverse:
-            tokens = tokens.flip(dims=[1])
+            tokens = tokens.flip(dims=[1])  # type: ignore[attr-defined]
 
         # Prepare mass and charge
         masses = self.mass_encoder(precursors[:, None, 0])

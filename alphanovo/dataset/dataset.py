@@ -25,7 +25,7 @@ from rich.progress import (
     TimeElapsedColumn,
     TimeRemainingColumn,
 )
-from torch.distributed import get_rank, get_world_size, is_initialized
+from torch.distributed import get_rank, get_world_size, is_initialized  # type: ignore[attr-defined]
 from torch.utils.data import Dataset, IterableDataset, get_worker_info
 
 from alphanovo.utils.data import batched
@@ -205,7 +205,7 @@ class OOMSpectraDataset(Dataset, ABC):
             Dictionary containing the requested data.
         """
         if torch.is_tensor(idx):
-            idx = idx.tolist()
+            idx = idx.tolist()  # type: ignore[attr-defined]
 
         if isinstance(idx, int):
             return self._get_single_item(idx)
@@ -768,7 +768,7 @@ class SpectraDataset(Dataset):
             Dictionary containing the requested data.
         """
         if torch.is_tensor(idx):
-            idx = idx.tolist()
+            idx = idx.tolist()  # type: ignore[attr-defined]
 
         if isinstance(idx, (int, np.int_)):
             return self._get_single_item(idx)

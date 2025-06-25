@@ -2,26 +2,50 @@
 
 ## Development - to get started
 
-Here’re the instructions for getting this project to run for now:
+Here're the instructions for getting this project to run for now:
 
-1. Create a new environment with python 3.12 (either in `mamba`, `conda`, `micromamba` or `miniconda`, or even `uvx`.)
-2. Clone the repo and change the directory:
-`git clone https://github.com/MannLabs/alphanovo.git | cd alphanovo`
-3. Install the dependencies:
+### Option 1: Using uv (Recommended)
+
+1. Install `uv` if you haven't already:
 ```bash
-pip install -e ".[dev]" && pre-commit install
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+2. Clone the repo and change the directory:
+```bash
+git clone https://github.com/MannLabs/alphanovo.git && cd alphanovo
+```
+
+3. Create and activate a virtual environment with Python 3.12:
+```bash
+uv venv --python 3.12
+source .venv/bin/activate
+```
+
+4. Install the dependencies:
+```bash
+uv sync --extra dev && pre-commit install
 ```
 This installs the package and adds hooks to avoid committing dirty code.
 
+### Final setup steps (for both options)
+
 4. Create a directory for the data that Georg provided and copy the files there:
-`ln -s /fs/pool/pool-mann-borgwardt/alphapeptseq ./data`
-5. To try out the script you can just run the following command
-`python scripts/running.py`
+```bash
+ln -s /fs/pool/pool-mann-borgwardt/alphapeptseq ./data
+```
 
-6. To run inference, you can run the following command
-`python experiments/species_benchmark/single_species_inference_benchmark.py logs.wandb.enable=false`
+5. To try out the script you can just run the following command:
+```bash
+python scripts/running.py
+```
 
-The config for the checkpoint is avaliable at `experiments/species_benchmark/nine_species_benchmark.yaml`
+6. To run inference, you can run the following command:
+```bash
+python experiments/species_benchmark/single_species_inference_benchmark.py logs.wandb.enable=false
+```
+
+The config for the checkpoint is available at `experiments/species_benchmark/nine_species_benchmark.yaml`
 
 ## Debugging
 

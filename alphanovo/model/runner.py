@@ -360,7 +360,7 @@ class ModelRunner:
             # TODO: add llama logic here
             model_class = SpectrumDecoder
             model_params = {
-                # dim_intensity=self.config.model.dim_intensity,
+                "dim_intensity": self.config.model.dim_intensity,
                 "max_length": self.config.model.max_length,
                 "max_charge": self.config.model.max_charge,
                 "precursor_mass_tol": self.config.inference.precursor_mass_tol,

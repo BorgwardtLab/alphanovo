@@ -32,7 +32,7 @@ class SetEpoch(pl.Callback):
 
     def on_train_epoch_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
         epoch = trainer.current_epoch
-        dataset = trainer.train_dataloader.dataset
+        dataset = trainer.train_dataloader.dataset  # type: ignore[attr-defined]
         if hasattr(dataset, "set_epoch"):
             dataset.set_epoch(epoch)
 
@@ -272,7 +272,7 @@ class LogDecodedPeptides(pl.Callback):
             seq_len = truth.shape[1]
             pred = outputs["pred"]
 
-            eos_idx = pl_module.alphabet.eos_idx
+            eos_idx = pl_module.alphabet.eos_idx  # type: ignore[attr-defined]
             seq_len = pred.shape[1]
             batch_size = pred.shape[0]
 
@@ -291,15 +291,15 @@ class LogDecodedPeptides(pl.Callback):
 
             valid_mask = positions <= first_eos_positions.unsqueeze(1)
 
-            pred_masked = pred.masked_fill(~valid_mask, pl_module.alphabet.padding_idx)
+            pred_masked = pred.masked_fill(~valid_mask, pl_module.alphabet.padding_idx)  # type: ignore[attr-defined]
 
             predictions = []
             for seq in pred_masked:
                 peptide = "".join(
                     [
-                        pl_module.alphabet.idx_to_tok[idx.item()]
+                        pl_module.alphabet.idx_to_tok[idx.item()]  # type: ignore[attr-defined]
                         for idx in seq
-                        if idx.item() != pl_module.alphabet.padding_idx
+                        if idx.item() != pl_module.alphabet.padding_idx  # type: ignore[attr-defined]
                     ]
                 )
                 predictions.append(peptide)
@@ -308,9 +308,9 @@ class LogDecodedPeptides(pl.Callback):
             for seq in truth:
                 peptide = "".join(
                     [
-                        pl_module.alphabet.idx_to_tok[idx.item()]
+                        pl_module.alphabet.idx_to_tok[idx.item()]  # type: ignore[attr-defined]
                         for idx in seq
-                        if idx.item() != pl_module.alphabet.padding_idx
+                        if idx.item() != pl_module.alphabet.padding_idx  # type: ignore[attr-defined]
                     ]
                 )
                 truths.append(peptide)
@@ -369,7 +369,7 @@ class GradCheck(pl.Callback):
                 "grad_norm/decoder": decoder_norms,
             }
             # logger.trace(f"Logged gradient norms")
-            trainer.logger.log_metrics(norms, step=trainer.global_step)
+            trainer.logger.log_metrics(norms, step=trainer.global_step)  # type: ignore[attr-defined]
 
 
 class MemoryUsage(pl.Callback):

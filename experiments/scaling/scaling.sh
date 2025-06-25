@@ -25,7 +25,7 @@ module purge
 # Read values from MODEL_SIZES array
 read DIM_FF DIM_MODEL N_HEAD N_LAYERS <<< "${MODEL_SIZES[$SCALING_FACTOR]}"
 
-/fs/pool/pool-hartout/.conda/envs/alphapeptseq/bin/python scripts/running.py \
+.venv/bin/python scripts/running.py \
     +experiment=scaling/scaling \
     model.dim_feedforward=$DIM_FF \
     model.dim_model=$DIM_MODEL \
