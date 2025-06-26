@@ -24,8 +24,8 @@ repos:
   hooks:
     - id: ty
       name: ty
-      entry: uvx ty==0.0.1-alpha.11 check --project
+      entry: uvx ty==0.0.1-alpha.11 check
       language: system
-      files: ^alphanovo/*\.py$
+      files: ^alphanovo/.*\.py$
       pass_filenames: true
       always_run: false
