@@ -104,7 +104,6 @@ def filter_and_preprocess_spectral_library(  # noqa: C901, PLR0912, PLR0915  # t
                 preprocessed_intensities_list.append(proc_intensities)
                 success_mask.append(True)
             except ValueError:
-                # logging.warning(f"Error preprocessing spectrum index {idx}: {e}")
                 success_mask.append(False)
                 preprocessed_mzs_list.append(np.array([]))
                 preprocessed_intensities_list.append(np.array([]))

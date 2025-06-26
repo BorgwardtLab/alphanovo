@@ -120,7 +120,7 @@ ignore = [
     "B023", # Function definition does not bind loop variable
     "PD901", # Avoid using the generic variable name `df` for DataFrames"
     "TC003", # Move standard library import into a type-checking block
-    "SIM108",  # Use ternary operator instead of if/else (i don't like this)
+    "SIM108",  # Use ternary operator instead of if/else
 ]
 
 [tool.ruff.lint.per-file-ignores]

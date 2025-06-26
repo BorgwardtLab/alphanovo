@@ -13,7 +13,11 @@ import torch
 from alphabase.peptide.fragment import remove_unused_fragments
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
-from torch.distributed import get_rank, get_world_size, is_initialized  # type: ignore[attr-defined]
+from torch.distributed import (
+    get_rank,  # type: ignore[attr-defined]
+    get_world_size,
+    is_initialized,
+)
 from torch.utils.data import Dataset, IterableDataset, get_worker_info
 
 from alphanovo.dataset.column_config import ColumnConfig
@@ -353,7 +357,7 @@ class LibLoader:
         self._fragment_columns = _COLUMN_CONFIG.build_fragment_columns(fragment_columns)
         self._min_sequence_coverage = min_sequence_coverage
 
-        self._accumlated_precursors, self._accumlated_fragments = load_speclibs(
+        self._accumulated_precursors, self._accumulated_fragments = load_speclibs(
             self._files,
             self._columns,
             self._fragment_columns,
@@ -361,8 +365,8 @@ class LibLoader:
         )
 
         self.library = SpecLibFlat()
-        self.library.precursor_df = self._accumlated_precursors
-        self.library._fragment_df = self._accumlated_fragments
+        self.library.precursor_df = self._accumulated_precursors
+        self.library._fragment_df = self._accumulated_fragments
 
     def get_library(self) -> SpecLibFlat:
         """
