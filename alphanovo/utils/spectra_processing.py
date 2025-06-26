@@ -7,7 +7,7 @@ import pandas as pd
 from alphabase.peptide.fragment import remove_unused_fragments
 from alphabase.spectral_library.flat import SpecLibFlat
 
-from alphanovo.dataset.dataset import SpectraDataset
+from alphanovo.dataset.spectra_utils import preprocess_spectrum
 
 
 def filter_and_preprocess_spectral_library(  # noqa: C901, PLR0912, PLR0915  # too complex, Too many branches, Too many statements
@@ -91,11 +91,11 @@ def filter_and_preprocess_spectral_library(  # noqa: C901, PLR0912, PLR0915  # t
             intensities = processed_lib._fragment_df["intensity"].to_numpy()[start_idx:stop_idx]
 
             try:
-                proc_mzs, proc_intensities = SpectraDataset._preprocess_spectrum(
-                    mzs,
-                    intensities,
-                    precursor_mz,
-                    precursor_charge,
+                proc_mzs, proc_intensities = preprocess_spectrum(
+                    mzs=mzs,
+                    intensities=intensities,
+                    precursor_mz=precursor_mz,
+                    precursor_charge=precursor_charge,
                     n_peaks=2000,  # Placeholder - adjust if peak limiting is desired here
                 )
                 if len(proc_mzs) == 0:
@@ -104,7 +104,6 @@ def filter_and_preprocess_spectral_library(  # noqa: C901, PLR0912, PLR0915  # t
                 preprocessed_intensities_list.append(proc_intensities)
                 success_mask.append(True)
             except ValueError:
-                # logging.warning(f"Error preprocessing spectrum index {idx}: {e}")
                 success_mask.append(False)
                 preprocessed_mzs_list.append(np.array([]))
                 preprocessed_intensities_list.append(np.array([]))
