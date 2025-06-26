@@ -1,4 +1,4 @@
-name: Pre-commit
+name: Main workflow
 
 on:
   pull_request:

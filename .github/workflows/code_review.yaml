@@ -1,5 +1,5 @@
 # Create an automated AI code review that runs when a PR is labeled with 'code-review'
-name: code-review
+name: Code review
 
 on:
   pull_request:
