@@ -74,8 +74,19 @@ jobs:
         uv sync --extra dev --extra tests --extra figures
         uv pip install -e ".[tests]"
 
-    - name: Run tests
-      run: uv run python -m pytest ./tests/
+    - name: Run tests with coverage
+      run: |
+        uv run python -m pytest ./tests/ \
+          --cov=alphanovo \
+          --cov-report=term-missing \
+          --cov-report=html
+
+    - name: Upload coverage report
+      uses: actions/upload-artifact@v4
+      with:
+        name: coverage-report
+        path: htmlcov/
+        retention-days: 5
 
     - name: Cache Python installation
       uses: actions/cache@v4

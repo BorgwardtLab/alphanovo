@@ -6,6 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "alphanovo"
 description = "alphanovo: A deep learning model for de novo peptide sequencing"
 dynamic = ["version"]
+requires-python = ">=3.12"
 dependencies = [
     "argparse",
     "pandas",
@@ -49,7 +50,8 @@ dev = [
     "commitizen",
     "scalene",
     "uv",
-    "ty==0.0.1-alpha.11"
+    "ty==0.0.1-alpha.11",
+    "pytest-cov>=6.2.1",
 ]
 figures = [
     "matplotlib",
