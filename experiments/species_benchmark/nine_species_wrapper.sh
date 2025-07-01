@@ -1,5 +1,5 @@
 #!/bin/bash
-logs_path_prefix="/fs/pool/pool-mann-borgwardt/alphapeptseq/logs/n_peaks_exp/"
+logs_path_prefix="/fs/pool/pool-mann-borgwardt/alphanovo/logs/n_peaks_exp/"
 declare -A peaks=(
     ["0"]="150"
     ["1"]="475"
@@ -30,7 +30,7 @@ for i in {0..4}; do
             inference.compute.submitit.gres=gpu:1 \
             inference.compute.submitit.job_name=nine_species_${dataset}_n_peaks_${peaks[$i]} \
             inference=${dataset} \
-            inference.results.path=/fs/pool/pool-mann-borgwardt/alphapeptseq/inference/${dataset}/n_peaks_${peaks[$i]}/ \
+            inference.results.path=/fs/pool/pool-mann-borgwardt/alphanovo/inference/debug/${dataset}/n_peaks_${peaks[$i]}/ \
             inference.results.filename=${dataset}_n_peaks_${peaks[$i]}_results.csv \
             loaders=l40 &
     done
