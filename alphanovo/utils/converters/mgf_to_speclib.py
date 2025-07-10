@@ -13,8 +13,10 @@ import subprocess
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Annotated
 
 import pandas as pd
+import typer
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 from pyteomics import mgf
@@ -67,6 +69,9 @@ class ModificationConfig:
         Modification(residue="N", mass_shift=0.984, name="Deamidated@N"),
         Modification(residue="Q", mass_shift=0.984, name="Deamidated@Q"),
         Modification(residue="C", mass_shift=57.021, name="Carbamidomethyl@C"),
+        Modification(residue="S", mass_shift=79.966, name="Phospho@S"),
+        Modification(residue="T", mass_shift=79.966, name="Phospho@T"),
+        Modification(residue="Y", mass_shift=79.966, name="Phospho@Y"),
         Modification(
             residue=None,
             mass_shift=42.011,
@@ -92,7 +97,7 @@ class ModificationParser:
     """Class for parsing and validating peptide modifications."""
 
     @staticmethod
-    def get_modification_name(residue: str, mass_shift: float, position: int) -> str | None:
+    def get_modification_name(residue: str | None, mass_shift: float, position: int) -> str | None:
         """
         Get the modification name based on the residue, mass shift, and position.
 
@@ -213,7 +218,6 @@ class MGFParser:
         "charge",
         "precursor_mz",
         "rt",
-        "sequence",
         "nAA",
     )
 
@@ -376,10 +380,13 @@ class MGFParser:
                 rt = cls._extract_retention_time(params)
                 sequence = params.get("seq")
 
-                if not sequence:
-                    raise ValueError("Sequence is missing in spectrum.")  # noqa: TRY301
-
-                aa_sequence, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
+                if sequence:
+                    aa_sequence, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
+                else:
+                    aa_sequence = ""
+                    mods = []
+                    mod_sites = []
+                    n_aa = 0
 
                 mz_array = spectrum.get("m/z array", [])
                 intensity_array = spectrum.get("intensity array", [])
@@ -406,7 +413,9 @@ class MGFParser:
                     "flat_frag_stop_idx": fragment_stop_idx,
                 }
 
-                if any(not precursor_data[key] for key in cls.REQUIRED_PRECURSOR_FIELDS):
+                if any(
+                    key not in precursor_data or precursor_data[key] is None for key in cls.REQUIRED_PRECURSOR_FIELDS
+                ):
                     raise ValueError(f"Missing required value in precursor data: {precursor_data}")  # noqa: TRY301
 
                 precursor_list.append(precursor_data)
@@ -470,7 +479,7 @@ class MGFParser:
         speclib._fragment_df = fragment_df
         speclib._protein_df = pd.DataFrame()
 
-        speclib.save_hdf(output_folder / output_filename)
+        speclib.save_hdf(str(output_folder / output_filename))
 
         logger.info(f"\nSaved {output_filename}:")
         logger.info(f"Number of precursors: {len(precursor_df)}")
@@ -479,9 +488,6 @@ class MGFParser:
 
 def main() -> None:
     """Convert MGF files to HDF spectral library format."""
-    from typing import Annotated
-
-    import typer
 
     app = typer.Typer()
 
