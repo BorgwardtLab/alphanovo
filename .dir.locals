@@ -1,0 +1,2 @@
+((python-mode
+  (eglot-server-programs . ((python-mode . (".venv/bin/ruff" "server"))))))
