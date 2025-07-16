@@ -9,9 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from itertools import islice
 from pathlib import Path
-from typing import (
-    Any,
-)
+from typing import Any
 
 import joblib
 import pandas as pd

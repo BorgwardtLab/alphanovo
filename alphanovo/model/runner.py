@@ -17,38 +17,20 @@ import lightning.pytorch as pl
 import omegaconf
 import pandas as pd
 import torch
-from lightning.pytorch.callbacks import (
-    LearningRateMonitor,
-    ModelCheckpoint,
-    RichModelSummary,
-)
+from lightning.pytorch.callbacks import LearningRateMonitor, ModelCheckpoint, RichModelSummary
 from lightning.pytorch.loggers import CSVLogger, TensorBoardLogger, WandbLogger
 from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
 from omegaconf import DictConfig
 
-from alphanovo.constants import (
-    MASS_EQUIVALENCES,
-    SMILES_EQUIVALENCES,
-    TOKENS,
-)
+from alphanovo.constants import MASS_EQUIVALENCES, SMILES_EQUIVALENCES, TOKENS
 from alphanovo.model.casanovo import Casanovo
 from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.model.decoder import SpectrumDecoder
-from alphanovo.model.evaluate import (
-    get_batchable_metrics,
-    get_unbatchable_metrics,
-)
-from alphanovo.tokenizers import (
-    Alphabet,
-)
-from alphanovo.utils.callbacks import (
-    LogDecodedPeptides,
-    MemoryUsage,
-    SetEpoch,
-    SystemResourceLogger,
-)
-from alphanovo.utils.data import Results, flatten_lists
+from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
+from alphanovo.tokenizers import Alphabet
+from alphanovo.utils.callbacks import LogDecodedPeptides, MemoryUsage, SetEpoch, SystemResourceLogger
+from alphanovo.utils.data import Results, _tensor_to_list, flatten_lists
 from alphanovo.utils.progress import create_progress_bar
 
 
@@ -213,8 +195,18 @@ class ModelRunner:
         predictions = self.trainer.predict(self.model, self.datamodule)
         toc = time.time()
         predictions = flatten_lists(predictions)
-        predictions_df = pd.DataFrame(predictions)
-        if "truth" in predictions_df.columns:
+
+        predictions_df = pd.DataFrame(predictions).applymap(_tensor_to_list)
+
+        if "peptide_prediction" in predictions_df.columns and "prec_charge" in predictions_df.columns:
+            predictions_df["predicted_mz"] = [
+                self.alphabet.get_sequence_mass(seq, int(charge))
+                for seq, charge in zip(
+                    predictions_df["peptide_prediction"], predictions_df["prec_charge"], strict=False
+                )
+            ]
+
+        if "truth" in predictions_df.columns and self.config.inference.compute_metrics:
             metrics = self._compute_dataset_metrics(predictions_df)
             return Results(
                 metrics=metrics,

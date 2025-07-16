@@ -391,33 +391,6 @@ class Alphabet:
                 result.append(torch.cat([tensor, padding]))
         return result
 
-    def calc_mass(self, sequence: str, mods: str, positions: str, charge: int | None = None) -> float:
-        """
-        Calculate the mass of a peptide sequence with modifications.
-
-        Parameters
-        ----------
-        sequence : str
-            The peptide sequence.
-        mods : str
-            String of modifications separated by semicolons.
-        positions : str
-            String of positions for the modifications, separated by semicolons.
-        charge : int, optional
-            The charge used to compute m/z. Otherwise the neutral peptide mass
-
-        Returns
-        -------
-        float
-            The computed mass or m/z.
-        """
-        tokens = self.tokenize(sequence, mods, positions)
-        calc_mass = sum([self.masses.get(aa, 100) for aa in tokens if aa in self.tok_to_idx]) + MASS_H2O
-        if charge is not None:
-            calc_mass = (calc_mass + charge * MASS_PROTON) / charge
-
-        return calc_mass
-
     def calc_mass_batch_from_tokens(self, token_sequences: torch.Tensor, charges: torch.Tensor) -> torch.Tensor:
         """
         Calculate masses for a batch of token sequences.
@@ -441,36 +414,45 @@ class Alphabet:
             & (token_sequences != self.eos_idx)
         )
 
-        # Get masses for each token
         token_masses = self.token_masses.to(device)[token_sequences]
 
-        # Zero out masses for invalid tokens
         token_masses = token_masses * valid_tokens_mask.float()
         sequence_masses = token_masses.sum(dim=1)
         sequence_masses += MASS_H2O
         return (sequence_masses + charges * MASS_PROTON) / charges
 
-    def get_sequence_mass(self, sequence: str, charge: int | None) -> float:
-        """Get the mass of a residue sequence.
-        TODO: refactor with calc_mass_batch_from_tokens and calc_mass.
+    def get_sequence_mass(self, token_sequence: torch.Tensor | list[int], charge: int) -> float:
+        """Calculate the m/z of **one** tokenised peptide sequence.
 
-        Args:
-            sequence (str):
-                The residue sequence whose mass to calculate.
-                All residues must be in the residue set or
-                this will raise a `KeyError`.
-            charge (int | None, optional):
-                Charge of the sequence to calculate the mass.
+        Parameters
+        ----------
+        token_sequence : torch.Tensor | list[int]
+            A 1-dimensional tensor **or** Python list containing token IDs that
+            represent the peptide.
+        charge : int
+            The precursor charge.
 
         Returns
         -------
-            float: The mass of the residue in Daltons.
-                   If a charge is specified, returns m/z.
+        float
+            The calculated m/z of the peptide.
         """
-        mass = sum([self.masses.get(residue, 100) for residue in sequence]) + MASS_H2O
-        if charge:
-            mass = (mass / charge) + MASS_PROTON
-        return float(mass)
+        if isinstance(token_sequence, list):
+            token_sequence = torch.tensor(token_sequence, dtype=torch.long)
+        device = token_sequence.device
+
+        valid_mask = (
+            (token_sequence != self.padding_idx) & (token_sequence != self.cls_idx) & (token_sequence != self.eos_idx)
+        )
+
+        per_token_mass = self.token_masses.to(device)[token_sequence] * valid_mask.float()
+
+        sequence_mass = per_token_mass.sum() + MASS_H2O
+
+        if charge is not None and charge != 0:
+            sequence_mass = (sequence_mass + charge * MASS_PROTON) / charge
+
+        return float(sequence_mass)
 
     @property
     def vocab_size(self) -> int:
