@@ -33,6 +33,7 @@ from matplotlib.container import BarContainer
 from matplotlib.figure import Figure
 from pyprojroot import here
 
+# TODO: separate the plot settings to a separate file common for the whole project
 N_PEAKS_VALUES = ["150", "475", "1000", "1200"]
 N_PEAKS_COLORS = ["#A5D8DD", "#68C3D4", "#45B7C4", "#2A9BB5"]
 N_PEAKS_EDGE_COLORS = ["#87C1C7", "#4FA9BA", "#358FA0", "#1F7A94"]
@@ -183,7 +184,7 @@ def read_peptide_accuracies(
 
 
 def read_instanovo_results(csv_path: str | Path, metric_key: str) -> dict[str, float]:
-    """Return a mapping of ``species → metric`` extracted from an InstaNovo CSV.
+    """Return a mapping of [species to metric value] extracted from an InstaNovo CSV.
 
     Parameters
     ----------
