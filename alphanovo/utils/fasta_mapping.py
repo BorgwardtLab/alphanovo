@@ -25,6 +25,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 import ahocorasick
+from loguru import logger
 
 __all__ = [
     "parse_fasta",
@@ -52,9 +53,14 @@ def parse_fasta(fasta_path: str | Path) -> dict[str, str]:
     current_id: str | None = None
     current_seq: list[str] = []
 
-    open_fn = (lambda p, mode: __import__("gzip").open(p, mode)) if str(fasta_path).endswith(".gz") else open  # type: ignore[arg-type]
+    if str(fasta_path).lower().endswith(".gz"):
+        import gzip
 
-    with open_fn(fasta_path, "rt", encoding="utf-8") as handle:  # type: ignore[arg-type]
+        open_fn = gzip.open
+    else:
+        open_fn = open
+
+    with open_fn(fasta_path, "rt", encoding="utf-8") as handle:
         for line in handle:
             line = line.strip()  # noqa: PLW2901
             if not line:
@@ -63,6 +69,8 @@ def parse_fasta(fasta_path: str | Path) -> dict[str, str]:
                 if current_id is not None:
                     sequences[current_id] = "".join(current_seq)
                 current_id = line[1:].split(maxsplit=1)[0]
+                if current_id in sequences:
+                    logger.warning(f"Duplicate protein ID found: {current_id}")
                 current_seq = []
             else:
                 current_seq.append(line)
@@ -75,7 +83,6 @@ def parse_fasta(fasta_path: str | Path) -> dict[str, str]:
 def peptide_search(
     peptide_list: Iterable[str],
     fasta_path: str | Path,
-    peptide_length: int = 9,
 ) -> tuple[set[str], dict[str, set[str]], dict[str, set[str]]]:
     """Search *k*-mer peptides in a FASTA file and build mapping tables.
 
@@ -89,9 +96,6 @@ def peptide_search(
         Collection (any iterable) of peptide strings to be searched for.
     fasta_path : str | pathlib.Path
         Path to the FASTA file containing protein sequences.
-    peptide_length : int, default=9
-        Only peptides of exactly this length are considered. This behaviour can
-        be changed by passing a different value.
 
     Returns
     -------
@@ -103,9 +107,12 @@ def peptide_search(
 
     fasta = parse_fasta(fasta_path)
 
-    peptides: set[str] = {p for p in peptide_list if isinstance(p, str) and len(p) == peptide_length}
+    peptides: set[str] = {p for p in peptide_list if isinstance(p, str)}
+    if not peptides:
+        logger.warning("No peptides provided")
+        return set(), {}, {}
 
-    automaton: ahocorasick.Automaton[str, str] = ahocorasick.Automaton()
+    automaton = ahocorasick.Automaton()
     for pep in peptides:
         automaton.add_word(pep, pep)
     automaton.make_automaton()
@@ -114,10 +121,10 @@ def peptide_search(
     protein_to_peptides: dict[str, set[str]] = defaultdict(set)
 
     for prot_id, seq in fasta.items():
-        for _, pep in automaton.iter(seq):
+        for _end_index, pep in automaton.iter(seq):
             peptide_to_proteins[pep].add(prot_id)
             protein_to_peptides[prot_id].add(pep)
 
-    not_found: set[str] = peptides - peptide_to_proteins.keys()
+    not_found: set[str] = peptides - set(peptide_to_proteins.keys())
 
     return not_found, peptide_to_proteins, protein_to_peptides
