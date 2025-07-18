@@ -103,15 +103,18 @@ def preprocess_spectrum(  # noqa: PLR0913
     spectrum = sus.MsmsSpectrum("", precursor_mz, precursor_charge, mzs, intensities)
     spectrum.set_mz_range(min_mz, max_mz)
     if len(spectrum.mz) == 0:
-        raise ValueError("No peaks remain after setting m/z range.")
+        logger.warning("No peaks remain after setting m/z range.")
+        return np.array([0]), np.array([0])
 
     spectrum.remove_precursor_peak(remove_precursor_tol, "Da")
     if len(spectrum.mz) == 0:
-        raise ValueError("No peaks remain after removing precursor peak.")
+        logger.warning("No peaks remain after removing precursor peak.")
+        return np.array([0]), np.array([0])
 
     spectrum.filter_intensity(min_intensity, n_peaks)
     if len(spectrum.mz) == 0:
-        raise ValueError("No peaks remain after intensity filtering.")
+        logger.warning("No peaks remain after intensity filtering.")
+        return np.array([0]), np.array([0])
 
     spectrum.scale_intensity("root", 1)
     norm_intens = spectrum.intensity / np.linalg.norm(spectrum.intensity)

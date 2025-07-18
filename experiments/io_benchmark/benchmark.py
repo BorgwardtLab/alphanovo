@@ -250,7 +250,7 @@ def benchmark_datasets(  # noqa: PLR0913 # Too many arguments
     return results_df
 
 
-@hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="benchmark")
+@hydra.main(version_base="1.3", config_path=str(here() / "experiments" / "io_benchmark"), config_name="benchmark")
 def main(cfg: Any) -> None:
     """Main entry point for running dataset benchmarks.
 

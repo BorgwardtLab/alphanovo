@@ -14,9 +14,14 @@ from typing import Any
 import joblib
 import pandas as pd
 import pytz
+import torch
 from joblib import Parallel, delayed
 from loguru import logger
 from tqdm import tqdm
+
+
+def _tensor_to_list(val: torch.Tensor | list) -> list:
+    return val.tolist() if isinstance(val, torch.Tensor) else val
 
 
 def batched(iterable: Iterable[Any], n: int) -> Generator[tuple[Any, ...], None, None]:
@@ -168,19 +173,20 @@ def distribute_function(  # noqa: PLR0913 # Too many arguments
 class Results:
     """Results of a model evaluation."""
 
-    metrics: pd.DataFrame = field(default_factory=pd.DataFrame)
+    metrics: dict[str, float] | None
     predictions: pd.DataFrame = field(default_factory=pd.DataFrame)
     timestamp: str = datetime.now(tz=pytz.utc).strftime("%Y-%m-%d_%H-%M-%S")
     name: str | None = None
     runtime: timedelta | None = None
 
     def __post_init__(self) -> None:
-        self.metrics = self.format_metrics()
+        if self.metrics is not None:
+            self.metrics_df = self.format_metrics(self.metrics)
 
-    def format_metrics(self) -> pd.DataFrame:
+    def format_metrics(self, metrics: dict[str, float]) -> pd.DataFrame:
         """Flatten the metrics dictionary."""
         flat_metrics = {}
-        for metric_name, value in self.metrics.items():
+        for metric_name, value in metrics.items():
             if isinstance(value, dict):
                 for k, v in value.items():
                     flat_metrics[f"{metric_name}_{k}"] = v
@@ -190,17 +196,14 @@ class Results:
 
     def save(self, path: Path) -> None:
         path.mkdir(parents=True, exist_ok=True)
-        if not path.is_file():
-            filename = f"{self.name}_{self.timestamp}_metrics.csv"
-        else:
-            raise ValueError("The provided path is a file. Expected a directory.")
-        self.metrics.to_csv(path / filename)
-        self.predictions.to_csv(path / f"{self.name}_{self.timestamp}_predictions.csv")
+        if self.metrics_df is not None:
+            self.metrics_df.to_csv(path / f"{self.name}_metrics.csv")
+        self.predictions.to_csv(path / f"{self.name}_predictions.csv", index=False)
 
     def log_results(self) -> None:
         logger.info(f"Results for {self.name}:")
         logger.info(f"Timestamp: {self.timestamp}")
-        for metric_name, value in self.metrics.to_dict().items():
+        for metric_name, value in self.metrics_df.to_dict().items():
             if isinstance(value, dict):
                 logger.info(f"{metric_name}:")
                 for k, v in value.items():

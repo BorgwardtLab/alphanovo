@@ -14,10 +14,7 @@ import pandas as pd
 import torch
 from loguru import logger
 
-from alphanovo.utils.evals.external_model_helpers import (
-    extract_aa_sequence_and_mod_details,
-    process_prediction_folder,
-)
+from alphanovo.utils.evals.external_model_helpers import extract_aa_sequence_and_mod_details, process_prediction_folder
 
 
 def _extract_nterm_modifications(seq: str, ptm_map: dict) -> tuple[str, str]:
@@ -98,6 +95,9 @@ def convert_instanovo_to_casanovo_format(sequences: list[str]) -> list[str]:
         "[UNIMOD:1]": "+42.011",
         "[UNIMOD:5]": "+43.006",
         "[UNIMOD:385]": "-17.027",
+        "S[UNIMOD:21]": "S+79.966",
+        "T[UNIMOD:21]": "T+79.966",
+        "Y[UNIMOD:21]": "Y+79.966",
     }
 
     converted_sequences = []

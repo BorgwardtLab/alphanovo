@@ -3,7 +3,7 @@ defaults:
   - model: encoder_decoder
   - preprocessing: default
   - training: default
-  - inference: nine_sp_filtered
+  - inference: default
   - logs: default
   - loaders: h100
   - compute: default

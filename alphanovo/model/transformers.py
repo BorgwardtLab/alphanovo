@@ -1,11 +1,7 @@
 from __future__ import annotations
 
 import torch
-from depthcharge.components.encoders import (
-    FloatEncoder,
-    PeakEncoder,
-    PositionalEncoder,
-)
+from depthcharge.components.encoders import FloatEncoder, PeakEncoder, PositionalEncoder
 from torch import nn
 
 from alphanovo.tokenizers import BatchConverter
@@ -199,6 +195,7 @@ class PeptideDecoder(nn.Module):
             self.pos_encoder = nn.Identity()
 
         self.charge_encoder = nn.Embedding(max_charge, dim_model)
+        self.max_charge = max_charge
         self.aa_encoder = nn.Embedding(
             self.alphabet.vocab_size,
             dim_model,
@@ -269,7 +266,9 @@ class PeptideDecoder(nn.Module):
 
         # Prepare mass and charge
         masses = self.mass_encoder(precursors[:, None, 0])
-        charges = self.charge_encoder(precursors[:, 1].int() - 1)
+        # all peptides have a charge of at least one, otherwise they are not observable with MS
+        charges_int = torch.clamp(precursors[:, 1].int(), 1, self.max_charge)
+        charges = self.charge_encoder(charges_int - 1)
         precursors = masses + charges[:, None, :]  # Shape (batch_size, 1, dim_model)
 
         # Feed through model:

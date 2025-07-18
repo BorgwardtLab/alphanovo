@@ -25,7 +25,7 @@ species_data_root: /fs/pool/pool-mann-borgwardt/alphanovo/casanovo/ninespecies/n
 results:
   path: /fs/pool/pool-mann-borgwardt/alphanovo/inference/nine_species_filtered_debug
   filename: nine_sp_filtered_debug_metaptcm_massive_hdf_results.csv
-
+output_path: /fs/pool/pool-mann-borgwardt/alphanovo/inference/nine_species_filtered_debug
 # Information from https://www.pnas.org/doi/10.1073/pnas.1705691114#st02
 species:
   Mus_musculus:
@@ -54,3 +54,5 @@ species:
       precursor_mass_ppm: 15
       fragment_ion_da: 0.05
     accession: PXD004947
+
+compute_metrics: true

@@ -309,7 +309,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
 
         # Return the peptide with the highest confidence score, within the
         # precursor m/z tolerance if possible.
-        return list(self._get_top_peptide(pred_cache, as_tokens))
+        return list(self._get_top_peptide(pred_cache, as_tokens=as_tokens))
 
     def _finish_beams(
         self,

@@ -52,10 +52,13 @@ dev = [
     "uv",
     "ty==0.0.1-alpha.11",
     "pytest-cov>=6.2.1",
+    "ipykernel>=6.29.5",
 ]
 figures = [
     "matplotlib",
+    "upsetplot",
     "seaborn",
+    "matplotlib_venn",
 ]
 
 

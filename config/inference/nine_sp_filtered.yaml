@@ -25,6 +25,7 @@ species_data_root: /fs/pool/pool-mann-borgwardt/alphanovo/casanovo/ninespecies/n
 results:
   path: /fs/pool/pool-mann-borgwardt/alphanovo/inference/nine_species_filtered
   filename: nine_sp_filtered_metaptcm_massive_hdf_results.csv
+output_path: /fs/pool/pool-mann-borgwardt/alphanovo/inference/nine_species_filtered
 
 # Information from https://www.pnas.org/doi/10.1073/pnas.1705691114#st02
 species:
@@ -108,3 +109,5 @@ species:
       precursor_mass_ppm: 20
       fragment_ion_da: 0.02
     accession: PXD004424
+
+compute_metrics: true

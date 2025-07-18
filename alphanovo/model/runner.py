@@ -172,7 +172,7 @@ class ModelRunner:
         logger.info("Wrapped up training loop. Running validation loop again to check trained model performance.")
         self.trainer.validate(self.model, datamodule=self.datamodule)
 
-    def evaluate(self, peak_path: Iterable[str], name: str | None = None) -> Results:
+    def evaluate(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results:
         """Evaluate peptide sequence predictions from a trained model.
 
         Parameters
@@ -215,6 +215,7 @@ class ModelRunner:
                 runtime=timedelta(seconds=toc - tic),
             )
         return Results(
+            metrics=None,
             predictions=predictions_df,
             name=name,
             runtime=timedelta(seconds=toc - tic),
