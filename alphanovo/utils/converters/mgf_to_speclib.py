@@ -154,7 +154,6 @@ class ModificationParser:
         mod_sites = []
         sequence = sequence.strip()
 
-        # Handle N-terminal modifications that appear before the sequence
         nterm_pattern = re.compile(r"^([+-]?[0-9]*\.?[0-9]+)")
 
         max_expected_nterm_mods = 3
@@ -163,21 +162,18 @@ class ModificationParser:
             if nterm_match:
                 mass_shift = float(nterm_match.group(1))
                 sequence = sequence[nterm_match.end() :]
-                # The first position is 0 for N-terminal modifications
                 mod_name = ModificationParser.get_modification_name(None, mass_shift, 0)
                 if mod_name:
                     mods.append(mod_name)
                     mod_sites.append(0)
                 else:
-                    # Unknown modification; raise an error
                     raise ValueError(f"Unknown N-terminal modification with mass shift {mass_shift}")
             else:
-                break  # No more N-terminal modifications
+                break
 
         aa_sequence = ""
         position = 1
 
-        # Handle residue modifications
         pattern = re.compile(r"([A-Z])(?:\+([-]?[0-9]*\.?[0-9]+))?")
 
         idx = 0
@@ -300,7 +296,6 @@ class MGFParser:
             )
             return int(result.stdout.strip())
         except subprocess.CalledProcessError:
-            # Fallback to Python implementation if grep fails
             count = 0
             with open(mgf_file_path) as f:
                 for line in f:
@@ -424,7 +419,6 @@ class MGFParser:
                 warnings.warn(f"Error processing spectrum in {mgf_file.name}: {e!s}")
                 continue
 
-        # Save the processed file
         output_filename = mgf_file.stem + ".hdf"
         cls._save_results(
             precursor_list,
