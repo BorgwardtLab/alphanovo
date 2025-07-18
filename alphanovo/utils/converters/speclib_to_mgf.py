@@ -117,7 +117,7 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
             frag_start = int(precursor["flat_frag_start_idx"])
             frag_end = int(precursor["flat_frag_stop_idx"])
 
-            formatted_seq = format_sequence_with_mods(sequence, mods, mod_sites)
+            formatted_seq = format_sequence_with_mods(str(sequence), mods or "", mod_sites or "")
 
             fragments = fragment_df.iloc[frag_start:frag_end]
 
@@ -129,8 +129,8 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
                 outfile.write(f"RTINSECONDS={rt}\n")
             outfile.write(f"SEQ={formatted_seq}\n")
 
-            for _, frag in fragments.iterrows():
-                outfile.write(f"{frag['mz']} {frag['intensity']}\n")
+            fragment_lines = [f"{frag.mz} {frag.intensity}\n" for frag in fragments.itertuples()]
+            outfile.write("".join(fragment_lines))
 
             outfile.write("END IONS\n\n")
 
