@@ -14,7 +14,6 @@ import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
-from loguru import logger
 from pyteomics import mgf
 from tqdm import tqdm
 
@@ -69,6 +68,11 @@ class ModificationConfig:
         Modification(residue="T", mass_shift=79.966, name="Phospho@T"),
         Modification(residue="Y", mass_shift=79.966, name="Phospho@Y"),
         Modification(
+            residue="Q",
+            mass_shift=-17.027,
+            name="Gln->pyro-Glu@Q^Any_N-term",
+        ),
+        Modification(
             residue=None,
             mass_shift=42.011,
             name="Acetyl@Any_N-term",
@@ -79,17 +83,6 @@ class ModificationConfig:
             mass_shift=43.006,
             name="Carbamyl@Any_N-term",
             position=0,
-        ),
-        Modification(
-            residue=None,
-            mass_shift=-17.027,
-            name="Gln->pyro-Glu@Q^Any_N-term",
-            position=0,
-        ),
-        Modification(
-            residue="Q",
-            mass_shift=-17.027,
-            name="Gln->pyro-Glu@Q^Any_N-term",
         ),
     )
 
@@ -280,46 +273,13 @@ class MGFParser(BaseSpectrumConverter):
                 check=True,
             )
             return int(result.stdout.strip())
-        except Exception as e:  # noqa: BLE001
-            logger.error(f"Error counting spectra in {mgf_file_path}: {e}")
-            # Fallback to Python implementation if grep fails
+        except subprocess.CalledProcessError:
             count = 0
-            try:
-                with open(mgf_file_path) as f:
-                    for line in f:
-                        if line.strip() == "BEGIN IONS":
-                            count += 1
-            except Exception as e:  # noqa: BLE001
-                logger.error(f"Error counting spectra in {mgf_file_path}: {e}")
-                return 0
+            with open(mgf_file_path) as f:
+                for line in f:
+                    if line.strip() == "BEGIN IONS":
+                        count += 1
             return count
-
-    @classmethod
-    def process_mgf_files(
-        cls,
-        input_folder: Path,
-        output_folder: Path,
-        n_jobs: int = 1,
-    ) -> None:
-        """
-        Process multiple MGF files in parallel.
-
-        Parameters
-        ----------
-        input_folder : Path
-            Path to folder containing MGF files
-        output_folder : Path
-            Output directory for HDF files
-        n_jobs : int
-            Number of parallel jobs to run
-        """
-        cls.process_files_parallel(
-            input_folder,
-            output_folder,
-            "*.mgf",
-            n_jobs=n_jobs,
-            description="Processing MGF files",
-        )
 
     @classmethod
     def process_single_file(cls, mgf_file: Path, output_folder: Path) -> int:
@@ -344,60 +304,56 @@ class MGFParser(BaseSpectrumConverter):
         total_spectra = cls.count_spectra(str(mgf_file))
         spectra_iterator = mgf.read(str(mgf_file), use_index=False)
 
-        try:
-            for spectrum in tqdm(
-                spectra_iterator,
-                total=total_spectra,
-                desc=f"Processing {mgf_file.name}",
-            ):
-                try:
-                    params = spectrum.get("params", {})
+        for spectrum in tqdm(
+            spectra_iterator,
+            total=total_spectra,
+            desc=f"Processing {mgf_file.name}",
+        ):
+            try:
+                params = spectrum.get("params", {})
 
-                    charge = cls._extract_charge(params)
-                    precursor_mz = float(params["pepmass"][0])
-                    rt = cls._extract_retention_time(params)
-                    sequence = params.get("seq")
+                charge = cls._extract_charge(params)
+                precursor_mz = float(params["pepmass"][0])
+                rt = cls._extract_retention_time(params)
+                sequence = params.get("seq")
 
-                    if sequence:
-                        aa_sequence, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
-                    else:
-                        aa_sequence = ""
-                        mods = []
-                        mod_sites = []
-                        n_aa = 0
+                if sequence:
+                    aa_sequence, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
+                else:
+                    aa_sequence = ""
+                    mods = []
+                    mod_sites = []
+                    n_aa = 0
 
-                    mz_array = spectrum.get("m/z array", [])
-                    intensity_array = spectrum.get("intensity array", [])
-                    cls.validate_spectrum_arrays(mz_array, intensity_array)
+                mz_array = spectrum.get("m/z array", [])
+                intensity_array = spectrum.get("intensity array", [])
+                cls.validate_spectrum_arrays(mz_array, intensity_array)
 
-                    fragment_start_idx, fragment_stop_idx = cls.create_fragment_data(
-                        mz_array, intensity_array, fragment_list
-                    )
+                fragment_start_idx, fragment_stop_idx = cls.create_fragment_data(
+                    mz_array, intensity_array, fragment_list
+                )
 
-                    precursor_data = {
-                        "charge": charge,
-                        "precursor_mz": precursor_mz,
-                        "rt": rt,
-                        "mods": ";".join(mods) if mods else "",
-                        "mod_sites": ";".join(map(str, mod_sites)) if mod_sites else "",
-                        "sequence": aa_sequence,
-                        "nAA": n_aa,
-                        "flat_frag_start_idx": fragment_start_idx,
-                        "flat_frag_stop_idx": fragment_stop_idx,
-                    }
+                precursor_data = {
+                    "charge": charge,
+                    "precursor_mz": precursor_mz,
+                    "rt": rt,
+                    "mods": ";".join(mods) if mods else "",
+                    "mod_sites": ";".join(map(str, mod_sites)) if mod_sites else "",
+                    "sequence": aa_sequence,
+                    "nAA": n_aa,
+                    "flat_frag_start_idx": fragment_start_idx,
+                    "flat_frag_stop_idx": fragment_stop_idx,
+                }
 
-                    # Use instance method for validation but create temporary instance
-                    temp_instance = cls()
-                    temp_instance.validate_precursor_data(precursor_data)
+                # Use instance method for validation but create temporary instance
+                temp_instance = cls()
+                temp_instance.validate_precursor_data(precursor_data)
 
-                    precursor_list.append(precursor_data)
+                precursor_list.append(precursor_data)
 
-                except Exception as e:  # noqa: BLE001 # TODO: check potential performance issues
-                    logger.error(f"Error processing spectrum in {mgf_file.name}: {e!s}")
-                    continue
-        except Exception as e:  # noqa: BLE001
-            logger.error(f"Error reading MGF file {mgf_file.name}: {e!s}")
-            # Continue with whatever spectra were successfully processed
+            except Exception as e:  # noqa: BLE001 # TODO: check potential performance issues
+                warnings.warn(f"Error processing spectrum in {mgf_file.name}: {e!s}")
+                continue
 
         # Save the processed file
         output_filename = mgf_file.stem + ".hdf"
