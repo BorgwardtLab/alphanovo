@@ -100,7 +100,6 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
     precursor_df = speclib.precursor_df
     fragment_df = speclib._fragment_df
 
-    # Ensure output directory exists
     output_mgf.parent.mkdir(parents=True, exist_ok=True)
 
     with open(output_mgf, "w") as outfile:
@@ -185,20 +184,16 @@ def main() -> None:
     ) -> None:
         """Converts HDF spectral library file(s) to MGF format."""
         if input_path.is_file():
-            # Single file processing
             if not output_path.suffix:
-                # Output path is a directory, create filename
                 output_path.mkdir(parents=True, exist_ok=True)
                 output_mgf = output_path / f"{input_path.stem}.mgf"
             else:
-                # Output path is a file
                 output_path.parent.mkdir(parents=True, exist_ok=True)
                 output_mgf = output_path
 
             convert_speclib_to_mgf(input_path, output_mgf)
 
         elif input_path.is_dir():
-            # Folder processing
             output_path.mkdir(parents=True, exist_ok=True)
             process_folder(input_path, output_path)
         else:

@@ -146,7 +146,6 @@ class ModificationParser:
         mod_sites = []
         sequence = sequence.strip()
 
-        # Handle N-terminal modifications that appear before the sequence
         nterm_pattern = re.compile(r"^([+-]?[0-9]*\.?[0-9]+)")
 
         max_expected_nterm_mods = 3
@@ -155,21 +154,18 @@ class ModificationParser:
             if nterm_match:
                 mass_shift = float(nterm_match.group(1))
                 sequence = sequence[nterm_match.end() :]
-                # The first position is 0 for N-terminal modifications
                 mod_name = ModificationParser.get_modification_name(None, mass_shift, 0)
                 if mod_name:
                     mods.append(mod_name)
                     mod_sites.append(0)
                 else:
-                    # Unknown modification; raise an error
                     raise ValueError(f"Unknown N-terminal modification with mass shift {mass_shift}")
             else:
-                break  # No more N-terminal modifications
+                break
 
         aa_sequence = ""
         position = 1
 
-        # Handle residue modifications
         pattern = re.compile(r"([A-Z])(?:([-+]?[0-9]*\.?[0-9]+))?")
 
         idx = 0
@@ -343,17 +339,15 @@ class MGFParser(BaseSpectrumConverter):
                     "flat_frag_stop_idx": fragment_stop_idx,
                 }
 
-                # Use instance method for validation but create temporary instance
                 temp_instance = cls()
                 temp_instance.validate_precursor_data(precursor_data)
 
                 precursor_list.append(precursor_data)
 
-            except Exception as e:  # noqa: BLE001 # TODO: check potential performance issues
+            except Exception as e:  # noqa: BLE001
                 warnings.warn(f"Error processing spectrum in {mgf_file.name}: {e!s}")
                 continue
 
-        # Save the processed file
         output_filename = mgf_file.stem + ".hdf"
         cls.save_results(
             precursor_list,

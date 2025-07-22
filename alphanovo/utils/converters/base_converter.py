@@ -108,11 +108,9 @@ class BaseSpectrumConverter(ABC):
         if len(precursor_list) == 0 or len(fragment_list) == 0:
             raise ValueError("No precursor or fragment data to save.")
 
-        # Normal case - non-empty data
         precursor_df = pd.DataFrame(precursor_list)
         fragment_df = pd.DataFrame(fragment_list)
 
-        # Ensure mods and mod_sites columns exist and are properly formatted
         if "mods" not in precursor_df.columns:
             precursor_df["mods"] = ""
         if "mod_sites" not in precursor_df.columns:
@@ -196,11 +194,9 @@ class BaseSpectrumConverter(ABC):
         logger.info(f"Found {len(input_files)} files to process")
 
         if n_jobs == 1:
-            # Process sequentially
             for file_path in input_files:
                 cls.process_single_file(file_path, output_folder)
         else:
-            # Process in parallel
             chunks = make_chunks(input_files, n=10)
             distribute_function(
                 func=cls.process_file_worker,
@@ -289,15 +285,12 @@ class BaseSpectrumConverter(ABC):
         description : str
             Description for progress bar
         """
-        # Resolve patterns to actual files
         files = BaseSpectrumConverter.resolve_file_patterns(file_patterns)
 
         if len(files) == 1:
-            # Process single file
             logger.info(f"Processing single file: {files[0]}")
             converter_class.process_single_file(files[0], output_folder)
         else:
-            # Process multiple files
             logger.info(f"Processing {len(files)} files")
             converter_class.process_files_parallel(
                 files,
@@ -354,7 +347,6 @@ class BaseSpectrumConverter(ABC):
                 description=f"Processing {file_type} files",
             )
 
-        # Update the docstring with file type specific information
         convert.__doc__ = f"Convert {file_type} files to HDF spectral library format with parallel processing."
 
         return app
