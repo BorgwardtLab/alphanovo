@@ -102,6 +102,9 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
     precursor_df = speclib.precursor_df
     fragment_df = speclib._fragment_df
 
+    # Ensure output directory exists
+    output_mgf.parent.mkdir(parents=True, exist_ok=True)
+
     with open(output_mgf, "w") as outfile:
         for idx, precursor in tqdm(
             precursor_df.iterrows(),
@@ -137,38 +140,71 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
     logger.info(f"Successfully wrote {len(precursor_df)} spectra to {output_mgf}")
 
 
+def process_folder(input_folder: Path, output_folder: Path) -> None:
+    """
+    Process all HDF files in a folder and convert them to MGF format.
+
+    Parameters
+    ----------
+    input_folder : Path
+        Path to folder containing HDF files
+    output_folder : Path
+        Output directory for MGF files
+    """
+    hdf_files = list(input_folder.glob("*.hdf"))
+    if not hdf_files:
+        raise ValueError(f"No HDF files found in {input_folder}")
+
+    logger.info(f"Found {len(hdf_files)} HDF files to process")
+
+    for hdf_file in tqdm(hdf_files, desc="Converting HDF files to MGF"):
+        output_mgf = output_folder / f"{hdf_file.stem}.mgf"
+        convert_speclib_to_mgf(hdf_file, output_mgf)
+
+
 def main() -> None:
     """Main function to handle CLI."""
     app = typer.Typer(help="Convert HDF spectral library files back to MGF format.")
 
     @app.command()
     def convert(
-        input_hdf: Annotated[
+        input_path: Annotated[
             Path,
             typer.Argument(
                 exists=True,
-                file_okay=True,
-                dir_okay=False,
-                writable=False,
                 readable=True,
                 resolve_path=True,
-                help="Path to the input HDF spectral library file.",
+                help="Path to input HDF file or directory containing HDF files.",
             ),
         ],
-        output_mgf: Annotated[
+        output_path: Annotated[
             Path,
             typer.Argument(
-                file_okay=True,
-                dir_okay=False,
-                writable=True,
                 resolve_path=True,
-                help="Path for the output MGF file.",
+                help="Path for output MGF file (for single file) or directory (for folder processing).",
             ),
         ],
     ) -> None:
-        """Converts a single HDF spectral library file to MGF format."""
-        output_mgf.parent.mkdir(parents=True, exist_ok=True)
-        convert_speclib_to_mgf(input_hdf, output_mgf)
+        """Converts HDF spectral library file(s) to MGF format."""
+        if input_path.is_file():
+            # Single file processing
+            if not output_path.suffix:
+                # Output path is a directory, create filename
+                output_path.mkdir(parents=True, exist_ok=True)
+                output_mgf = output_path / f"{input_path.stem}.mgf"
+            else:
+                # Output path is a file
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+                output_mgf = output_path
+
+            convert_speclib_to_mgf(input_path, output_mgf)
+
+        elif input_path.is_dir():
+            # Folder processing
+            output_path.mkdir(parents=True, exist_ok=True)
+            process_folder(input_path, output_path)
+        else:
+            raise typer.BadParameter(f"Input path does not exist: {input_path}")
 
     app()
 

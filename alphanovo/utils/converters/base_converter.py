@@ -12,6 +12,7 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Annotated
 
+import h5py
 import pandas as pd
 import typer
 from alphabase.spectral_library.flat import SpecLibFlat
@@ -88,6 +89,62 @@ class BaseSpectrumConverter(ABC):
         return fragment_start_idx, fragment_stop_idx
 
     @staticmethod
+    def _save_empty_file(output_folder: Path, output_filename: str) -> None:
+        """Save an empty spectral library file."""
+        logger.info(f"\nNo spectra processed for {output_filename}")
+        logger.info("Number of precursors: 0")
+        logger.info("Number of fragments: 0")
+
+        output_path = output_folder / output_filename
+        try:
+            with h5py.File(str(output_path), "w") as f:
+                # Create minimal structure expected by SpecLibFlat
+                grp = f.create_group("library")
+                precursor_grp = grp.create_group("precursor_df")
+                fragment_grp = grp.create_group("fragment_df")
+
+                # Create empty datasets with proper types
+                precursor_grp.create_dataset("charge", (0,), dtype="i4", maxshape=(None,))
+                precursor_grp.create_dataset("precursor_mz", (0,), dtype="f8", maxshape=(None,))
+                precursor_grp.create_dataset("rt", (0,), dtype="f8", maxshape=(None,))
+                precursor_grp.create_dataset("nAA", (0,), dtype="i4", maxshape=(None,))
+                precursor_grp.create_dataset("flat_frag_start_idx", (0,), dtype="i4", maxshape=(None,))
+                precursor_grp.create_dataset("flat_frag_stop_idx", (0,), dtype="i4", maxshape=(None,))
+
+                # Create empty string datasets using h5py's variable-length string type
+                str_dtype = h5py.string_dtype(encoding="utf-8")
+                precursor_grp.create_dataset("sequence", (0,), dtype=str_dtype, maxshape=(None,))
+                precursor_grp.create_dataset("mods", (0,), dtype=str_dtype, maxshape=(None,))
+                precursor_grp.create_dataset("mod_sites", (0,), dtype=str_dtype, maxshape=(None,))
+
+                # Create empty fragment datasets
+                fragment_grp.create_dataset("mz", (0,), dtype="f8", maxshape=(None,))
+                fragment_grp.create_dataset("intensity", (0,), dtype="f8", maxshape=(None,))
+
+            logger.info(f"\nSaved empty {output_filename}")
+        except ImportError:
+            # If h5py is not available, fall back to SpecLibFlat
+            logger.warning("h5py not available, falling back to SpecLibFlat for empty file")
+
+            # Create empty dataframes for SpecLibFlat
+            precursor_df = pd.DataFrame()
+            fragment_df = pd.DataFrame()
+
+            # Ensure mods and mod_sites columns exist
+            precursor_df["mods"] = ""
+            precursor_df["mod_sites"] = ""
+
+            speclib = SpecLibFlat()
+            speclib.precursor_df = precursor_df
+            speclib._fragment_df = fragment_df
+            speclib._protein_df = pd.DataFrame()
+
+            speclib.save_hdf(str(output_folder / output_filename))
+            logger.info(f"\nSaved {output_filename}:")
+            logger.info("Number of precursors: 0")
+            logger.info("Number of fragments: 0")
+
+    @staticmethod
     def save_results(
         precursor_list: list[dict],
         fragment_list: list[dict],
@@ -108,8 +165,20 @@ class BaseSpectrumConverter(ABC):
         output_filename : str
             Name for output file
         """
+        # Handle empty data case
+        if len(precursor_list) == 0:
+            BaseSpectrumConverter._save_empty_file(output_folder, output_filename)
+            return
+
+        # Normal case - non-empty data
         precursor_df = pd.DataFrame(precursor_list)
         fragment_df = pd.DataFrame(fragment_list)
+
+        # Ensure mods and mod_sites columns exist and are properly formatted
+        if "mods" not in precursor_df.columns:
+            precursor_df["mods"] = ""
+        if "mod_sites" not in precursor_df.columns:
+            precursor_df["mod_sites"] = ""
 
         speclib = SpecLibFlat()
         speclib.precursor_df = precursor_df
@@ -122,12 +191,64 @@ class BaseSpectrumConverter(ABC):
         logger.info(f"Number of precursors: {len(precursor_df)}")
         logger.info(f"Number of fragments: {len(fragment_df)}")
 
+    @staticmethod
+    def resolve_file_patterns(file_patterns: list[str]) -> list[Path]:
+        """
+        Resolve file patterns (like *.hdf, *.mgf) to actual file paths.
+
+        Parameters
+        ----------
+        file_patterns : list of str
+            List of file patterns or explicit file paths
+
+        Returns
+        -------
+        list[Path]
+            List of resolved file paths
+
+        Raises
+        ------
+        ValueError
+            If no files are found matching the patterns
+        """
+        all_files = []
+
+        for pattern in file_patterns:
+            pattern_path = Path(pattern)
+
+            if pattern_path.exists() and pattern_path.is_file():
+                # Direct file path
+                all_files.append(pattern_path)
+            else:
+                # Pattern matching - use the current directory as base
+                parent_dir = pattern_path.parent if pattern_path.parent.exists() else Path(".")
+                pattern_name = pattern_path.name
+
+                # Find files matching the pattern
+                matched_files = list(parent_dir.glob(pattern_name))
+                if matched_files:
+                    all_files.extend(matched_files)
+                else:
+                    logger.warning(f"No files found matching pattern: {pattern}")
+
+        if not all_files:
+            raise ValueError(f"No files found matching patterns: {file_patterns}")
+
+        # Remove duplicates and ensure all are files
+        unique_files = []
+        seen = set()
+        for file_path in all_files:
+            if file_path.is_file() and file_path not in seen:
+                unique_files.append(file_path)
+                seen.add(file_path)
+
+        return unique_files
+
     @classmethod
     def process_files_parallel(
         cls,
-        input_folder: Path,
+        input_files: list[Path],
         output_folder: Path,
-        file_pattern: str,
         n_jobs: int = 1,
         description: str = "Processing files",
     ) -> None:
@@ -136,30 +257,27 @@ class BaseSpectrumConverter(ABC):
 
         Parameters
         ----------
-        input_folder : Path
-            Path to folder containing input files
+        input_files : list[Path]
+            List of input file paths to process
         output_folder : Path
             Output directory for HDF files
-        file_pattern : str
-            File pattern to match (e.g., "*.mgf", "*.mzML")
         n_jobs : int
             Number of parallel jobs to run
         description : str
             Description for progress bar
         """
-        files = list(input_folder.glob(file_pattern))
-        if not files:
-            raise ValueError(f"No {file_pattern} files found in {input_folder}")
+        if not input_files:
+            raise ValueError("No input files provided")
 
-        logger.info(f"Found {len(files)} {file_pattern} files to process")
+        logger.info(f"Found {len(input_files)} files to process")
 
         if n_jobs == 1:
             # Process sequentially
-            for file_path in files:
+            for file_path in input_files:
                 cls.process_single_file(file_path, output_folder)
         else:
             # Process in parallel
-            chunks = make_chunks(files, n=10)
+            chunks = make_chunks(input_files, n=10)
             distribute_function(
                 func=cls.process_file_worker,
                 X=chunks,
@@ -224,6 +342,47 @@ class BaseSpectrumConverter(ABC):
         """
 
     @staticmethod
+    def process_file_patterns(
+        file_patterns: list[str],
+        output_folder: Path,
+        converter_class: type[BaseSpectrumConverter],
+        n_jobs: int = 1,
+        description: str = "Processing files",
+    ) -> None:
+        """
+        Process files from patterns or explicit file paths.
+
+        Parameters
+        ----------
+        file_patterns : list[str]
+            List of file patterns (like "*.hdf", "*.mgf") or explicit file paths
+        output_folder : Path
+            Output directory for processed files
+        converter_class : type[BaseSpectrumConverter]
+            The converter class to use
+        n_jobs : int
+            Number of parallel jobs to run
+        description : str
+            Description for progress bar
+        """
+        # Resolve patterns to actual files
+        files = BaseSpectrumConverter.resolve_file_patterns(file_patterns)
+
+        if len(files) == 1:
+            # Process single file
+            logger.info(f"Processing single file: {files[0]}")
+            converter_class.process_single_file(files[0], output_folder)
+        else:
+            # Process multiple files
+            logger.info(f"Processing {len(files)} files")
+            converter_class.process_files_parallel(
+                files,
+                output_folder,
+                n_jobs=n_jobs,
+                description=description,
+            )
+
+    @staticmethod
     def create_cli_app(
         file_type: str,
         file_extension: str,
@@ -250,31 +409,28 @@ class BaseSpectrumConverter(ABC):
 
         @app.command()
         def convert(
-            input_dir: Annotated[
-                Path,
-                typer.Argument(help="Path to input directory containing files"),
+            files: Annotated[
+                list[str],
+                typer.Argument(help="File patterns (like *.hdf, *.mgf) or explicit file paths to convert"),
             ],
-            output_dir: Annotated[Path, typer.Argument(help="Output directory for HDF files")],
+            output_dir: Annotated[Path, typer.Option("--output", "-o", help="Output directory for converted files")],
             n_jobs: Annotated[
                 int,
-                typer.Option(help="Number of parallel jobs to run"),
+                typer.Option("--jobs", "-j", help="Number of parallel jobs to run"),
             ] = 1,
         ) -> None:
             """Convert files to HDF spectral library format with parallel processing."""
-            # Update the help text dynamically
-            convert.__annotations__["input_dir"] = Annotated[
-                Path,
-                typer.Argument(help=f"Path to input directory containing {file_type} files"),
-            ]
-
             output_dir.mkdir(parents=True, exist_ok=True)
 
-            converter_class.process_files_parallel(
-                input_dir,
+            BaseSpectrumConverter.process_file_patterns(
+                files,
                 output_dir,
-                file_extension,
+                converter_class,
                 n_jobs=n_jobs,
                 description=f"Processing {file_type} files",
             )
+
+        # Update the docstring with file type specific information
+        convert.__doc__ = f"Convert {file_type} files to HDF spectral library format with parallel processing."
 
         return app
