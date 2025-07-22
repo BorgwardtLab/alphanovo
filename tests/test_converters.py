@@ -12,30 +12,23 @@ This module contains comprehensive tests for all converter functionality includi
 
 import re
 import shutil
+import subprocess
 import tempfile
 import warnings
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import numpy as np
+import pyteomics
 import pytest
 import typer
 from alphabase.spectral_library.flat import SpecLibFlat
 from pyprojroot import here
 
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
-from alphanovo.utils.converters.mgf_to_speclib import (
-    MGFParser,
-    Modification,
-    ModificationConfig,
-    ModificationParser,
-)
+from alphanovo.utils.converters.mgf_to_speclib import MGFParser, Modification, ModificationConfig, ModificationParser
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
-from alphanovo.utils.converters.speclib_to_mgf import (
-    convert_speclib_to_mgf,
-    format_sequence_with_mods,
-    process_folder,
-)
+from alphanovo.utils.converters.speclib_to_mgf import convert_speclib_to_mgf, format_sequence_with_mods, process_folder
 
 # Test data paths
 TEST_DATA_DIR = here() / "tests" / "test_data" / "conversion"
@@ -385,7 +378,7 @@ class TestMGFParser:
     def test_count_spectra_fallback(self, mock_open, mock_run):
         """Test fallback counting method when subprocess fails."""
         # Make subprocess fail
-        mock_run.side_effect = Exception("Subprocess failed")
+        mock_run.side_effect = subprocess.CalledProcessError(2, "Subprocess failed")
 
         # Mock file content
         mock_file = Mock()
@@ -691,7 +684,7 @@ class TestErrorHandling:
             output_folder.mkdir()
 
             # Should raise ValueError for malformed spectrum
-            with pytest.raises(ValueError):
+            with pytest.raises(pyteomics.auxiliary.structures.PyteomicsError):
                 MGFParser.process_single_file(malformed_mgf, output_folder)
 
     def test_empty_file_handling(self):
