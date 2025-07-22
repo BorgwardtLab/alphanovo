@@ -252,7 +252,7 @@ class BaseSpectrumConverter(ABC):
         def convert(
             input_dir: Annotated[
                 Path,
-                typer.Argument(help=f"Path to input directory containing {file_type} files"),
+                typer.Argument(help="Path to input directory containing files"),
             ],
             output_dir: Annotated[Path, typer.Argument(help="Output directory for HDF files")],
             n_jobs: Annotated[
@@ -261,6 +261,12 @@ class BaseSpectrumConverter(ABC):
             ] = 1,
         ) -> None:
             """Convert files to HDF spectral library format with parallel processing."""
+            # Update the help text dynamically
+            convert.__annotations__["input_dir"] = Annotated[
+                Path,
+                typer.Argument(help=f"Path to input directory containing {file_type} files"),
+            ]
+
             output_dir.mkdir(parents=True, exist_ok=True)
 
             converter_class.process_files_parallel(
