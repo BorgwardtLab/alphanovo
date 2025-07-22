@@ -12,7 +12,6 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Annotated
 
-import h5py
 import pandas as pd
 import typer
 from alphabase.spectral_library.flat import SpecLibFlat
@@ -89,62 +88,6 @@ class BaseSpectrumConverter(ABC):
         return fragment_start_idx, fragment_stop_idx
 
     @staticmethod
-    def _save_empty_file(output_folder: Path, output_filename: str) -> None:
-        """Save an empty spectral library file."""
-        logger.info(f"\nNo spectra processed for {output_filename}")
-        logger.info("Number of precursors: 0")
-        logger.info("Number of fragments: 0")
-
-        output_path = output_folder / output_filename
-        try:
-            with h5py.File(str(output_path), "w") as f:
-                # Create minimal structure expected by SpecLibFlat
-                grp = f.create_group("library")
-                precursor_grp = grp.create_group("precursor_df")
-                fragment_grp = grp.create_group("fragment_df")
-
-                # Create empty datasets with proper types
-                precursor_grp.create_dataset("charge", (0,), dtype="i4", maxshape=(None,))
-                precursor_grp.create_dataset("precursor_mz", (0,), dtype="f8", maxshape=(None,))
-                precursor_grp.create_dataset("rt", (0,), dtype="f8", maxshape=(None,))
-                precursor_grp.create_dataset("nAA", (0,), dtype="i4", maxshape=(None,))
-                precursor_grp.create_dataset("flat_frag_start_idx", (0,), dtype="i4", maxshape=(None,))
-                precursor_grp.create_dataset("flat_frag_stop_idx", (0,), dtype="i4", maxshape=(None,))
-
-                # Create empty string datasets using h5py's variable-length string type
-                str_dtype = h5py.string_dtype(encoding="utf-8")
-                precursor_grp.create_dataset("sequence", (0,), dtype=str_dtype, maxshape=(None,))
-                precursor_grp.create_dataset("mods", (0,), dtype=str_dtype, maxshape=(None,))
-                precursor_grp.create_dataset("mod_sites", (0,), dtype=str_dtype, maxshape=(None,))
-
-                # Create empty fragment datasets
-                fragment_grp.create_dataset("mz", (0,), dtype="f8", maxshape=(None,))
-                fragment_grp.create_dataset("intensity", (0,), dtype="f8", maxshape=(None,))
-
-            logger.info(f"\nSaved empty {output_filename}")
-        except ImportError:
-            # If h5py is not available, fall back to SpecLibFlat
-            logger.warning("h5py not available, falling back to SpecLibFlat for empty file")
-
-            # Create empty dataframes for SpecLibFlat
-            precursor_df = pd.DataFrame()
-            fragment_df = pd.DataFrame()
-
-            # Ensure mods and mod_sites columns exist
-            precursor_df["mods"] = ""
-            precursor_df["mod_sites"] = ""
-
-            speclib = SpecLibFlat()
-            speclib.precursor_df = precursor_df
-            speclib._fragment_df = fragment_df
-            speclib._protein_df = pd.DataFrame()
-
-            speclib.save_hdf(str(output_folder / output_filename))
-            logger.info(f"\nSaved {output_filename}:")
-            logger.info("Number of precursors: 0")
-            logger.info("Number of fragments: 0")
-
-    @staticmethod
     def save_results(
         precursor_list: list[dict],
         fragment_list: list[dict],
@@ -165,10 +108,8 @@ class BaseSpectrumConverter(ABC):
         output_filename : str
             Name for output file
         """
-        # Handle empty data case
-        if len(precursor_list) == 0:
-            BaseSpectrumConverter._save_empty_file(output_folder, output_filename)
-            return
+        if len(precursor_list) == 0 or len(fragment_list) == 0:
+            raise ValueError("No precursor or fragment data to save.")
 
         # Normal case - non-empty data
         precursor_df = pd.DataFrame(precursor_list)
@@ -216,16 +157,10 @@ class BaseSpectrumConverter(ABC):
         for pattern in file_patterns:
             pattern_path = Path(pattern)
 
-            if pattern_path.exists() and pattern_path.is_file():
-                # Direct file path
+            if pattern_path.is_file():
                 all_files.append(pattern_path)
             else:
-                # Pattern matching - use the current directory as base
-                parent_dir = pattern_path.parent if pattern_path.parent.exists() else Path(".")
-                pattern_name = pattern_path.name
-
-                # Find files matching the pattern
-                matched_files = list(parent_dir.glob(pattern_name))
+                matched_files = list(pattern_path.parent.glob(pattern_path.name))
                 if matched_files:
                     all_files.extend(matched_files)
                 else:
@@ -234,15 +169,7 @@ class BaseSpectrumConverter(ABC):
         if not all_files:
             raise ValueError(f"No files found matching patterns: {file_patterns}")
 
-        # Remove duplicates and ensure all are files
-        unique_files = []
-        seen = set()
-        for file_path in all_files:
-            if file_path.is_file() and file_path not in seen:
-                unique_files.append(file_path)
-                seen.add(file_path)
-
-        return unique_files
+        return list({f for f in dict.fromkeys(all_files) if f.is_file()})
 
     @classmethod
     def process_files_parallel(

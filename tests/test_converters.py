@@ -10,12 +10,14 @@ This module contains comprehensive tests for all converter functionality includi
 - Integration tests with real data files
 """
 
+import re
 import shutil
 import tempfile
 import warnings
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import numpy as np
 import pytest
 import typer
 from alphabase.spectral_library.flat import SpecLibFlat
@@ -674,7 +676,7 @@ class TestErrorHandling:
     """Test error handling and edge cases."""
 
     def test_mgf_parser_malformed_spectrum(self):
-        """Test MGF parser handles malformed spectrum gracefully."""
+        """Test MGF parser raises ValueError for malformed spectrum."""
         with tempfile.TemporaryDirectory() as temp_dir:
             # Create malformed MGF file
             malformed_mgf = Path(temp_dir) / "malformed.mgf"
@@ -688,14 +690,9 @@ class TestErrorHandling:
             output_folder = Path(temp_dir) / "output"
             output_folder.mkdir()
 
-            # Should handle errors gracefully
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                _ = MGFParser.process_single_file(malformed_mgf, output_folder)
-
-            # Should create output file even if no valid spectra
-            output_file = output_folder / "malformed.hdf"
-            assert output_file.exists()
+            # Should raise ValueError for malformed spectrum
+            with pytest.raises(ValueError):
+                MGFParser.process_single_file(malformed_mgf, output_folder)
 
     def test_empty_file_handling(self):
         """Test handling of empty files."""
@@ -706,9 +703,9 @@ class TestErrorHandling:
             output_folder = Path(temp_dir) / "output"
             output_folder.mkdir()
 
-            # Should handle empty file gracefully
-            num_spectra = MGFParser.process_single_file(empty_mgf, output_folder)
-            assert num_spectra == 0
+            # Should raise ValueError for empty file
+            with pytest.raises(ValueError):
+                MGFParser.process_single_file(empty_mgf, output_folder)
 
     def test_invalid_hdf_file(self):
         """Test error handling for invalid HDF files."""
@@ -732,3 +729,310 @@ class TestErrorHandling:
             # Should raise appropriate error
             with pytest.raises(FileNotFoundError):
                 MGFParser.process_single_file(nonexistent_file, output_folder)
+
+
+def _parse_mgf_content(mgf_path):
+    """Parse MGF file and extract comparable data."""
+    spectra = []
+    with open(mgf_path) as f:
+        content = f.read()
+
+    # Split by spectrum
+    spectrum_blocks = content.split("BEGIN IONS")[1:]  # Skip empty first element
+
+    for block in spectrum_blocks:
+        if "END IONS" not in block:
+            continue
+
+        lines = block.strip().split("\n")
+        spectrum_data = {}
+        peaks = []
+
+        for line in lines:
+            stripped_line = line.strip()
+            if stripped_line.startswith("PEPMASS="):
+                spectrum_data["pepmass"] = float(stripped_line.split("=")[1])
+            elif stripped_line.startswith("CHARGE="):
+                spectrum_data["charge"] = int(stripped_line.split("=")[1].replace("+", ""))
+            elif stripped_line.startswith("SEQ="):
+                spectrum_data["sequence"] = stripped_line.split("=")[1]
+            elif stripped_line.startswith("RTINSECONDS="):
+                spectrum_data["rt"] = float(stripped_line.split("=")[1])
+            elif " " in stripped_line and not stripped_line.startswith(("TITLE=", "END")):
+                # This should be a peak line
+                try:
+                    mz, intensity = map(float, stripped_line.split())
+                    peaks.append((mz, intensity))
+                except ValueError:
+                    continue
+
+        spectrum_data["peaks"] = peaks
+        spectra.append(spectrum_data)
+
+    return spectra
+
+
+class TestReferenceFileComparison:
+    """Test that conversion outputs match reference files in the conversion directory."""
+
+    def test_mgf_to_hdf_matches_reference(self):
+        """Test that MGF to HDF conversion produces output matching the reference HDF file."""
+        if not TINY_MGF.exists() or not TINY_HDF.exists():
+            pytest.skip("Test data files not found")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_folder = Path(temp_dir)
+
+            # Convert MGF to HDF
+            _ = MGFParser.process_single_file(TINY_MGF, output_folder)
+            converted_hdf = output_folder / "tiny.hdf"
+
+            # Load both the converted and reference files
+            converted_lib = SpecLibFlat()
+            converted_lib.load_hdf(str(converted_hdf))
+
+            reference_lib = SpecLibFlat()
+            reference_lib.load_hdf(str(TINY_HDF))
+
+            # Compare basic structure
+            assert len(converted_lib.precursor_df) == len(reference_lib.precursor_df)
+            assert len(converted_lib._fragment_df) == len(reference_lib._fragment_df)
+
+            # Compare precursor data (allowing for minor numerical differences)
+            for col in ["charge", "precursor_mz", "rt", "nAA"]:
+                if col in converted_lib.precursor_df.columns and col in reference_lib.precursor_df.columns:
+                    converted_vals = converted_lib.precursor_df[col].values
+                    reference_vals = reference_lib.precursor_df[col].values
+
+                    if np.issubdtype(converted_vals.dtype, np.floating):
+                        # For floating point values, use approximate equality
+                        np.testing.assert_allclose(converted_vals, reference_vals, rtol=1e-5, atol=1e-8)
+                    else:
+                        # For integer/string values, use exact equality
+                        np.testing.assert_array_equal(converted_vals, reference_vals)
+
+            # Compare fragment data
+            for col in ["mz", "intensity"]:
+                if col in converted_lib._fragment_df.columns and col in reference_lib._fragment_df.columns:
+                    converted_vals = converted_lib._fragment_df[col].values
+                    reference_vals = reference_lib._fragment_df[col].values
+                    np.testing.assert_allclose(converted_vals, reference_vals, rtol=1e-5, atol=1e-8)
+
+    def test_hdf_to_mgf_matches_reference(self):
+        """Test that HDF to MGF conversion produces output matching the reference MGF file."""
+        if not TINY_HDF.exists() or not TINY_MGF.exists():
+            pytest.skip("Test data files not found")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            converted_mgf = Path(temp_dir) / "converted.mgf"
+
+            # Convert HDF to MGF
+            convert_speclib_to_mgf(TINY_HDF, converted_mgf)
+
+            # Read both files and compare content
+            converted_spectra = _parse_mgf_content(converted_mgf)
+            reference_spectra = _parse_mgf_content(TINY_MGF)
+
+            # Compare number of spectra
+            assert len(converted_spectra) == len(reference_spectra)
+
+            # Compare each spectrum
+            for conv_spec, ref_spec in zip(converted_spectra, reference_spectra, strict=False):
+                # Compare metadata (with tolerance for floating point)
+                if "pepmass" in conv_spec and "pepmass" in ref_spec:
+                    assert abs(conv_spec["pepmass"] - ref_spec["pepmass"]) < 1e-6
+                if "charge" in conv_spec and "charge" in ref_spec:
+                    assert conv_spec["charge"] == ref_spec["charge"]
+                if "rt" in conv_spec and "rt" in ref_spec:
+                    assert abs(conv_spec["rt"] - ref_spec["rt"]) < 1e-6
+
+                # Compare peaks
+                assert len(conv_spec["peaks"]) == len(ref_spec["peaks"])
+                for (conv_mz, conv_int), (ref_mz, ref_int) in zip(conv_spec["peaks"], ref_spec["peaks"], strict=False):
+                    assert abs(conv_mz - ref_mz) < 1e-6
+                    assert abs(conv_int - ref_int) < 1e-6
+
+    def _extract_mgf_key_data(self, mgf_content):
+        """Extract comparable data from MGF content."""
+        data = {}
+
+        # Extract peak data
+        peak_pattern = r"(\d+\.?\d*)\s+(\d+\.?\d*)"
+        peaks = []
+        for match in re.finditer(peak_pattern, mgf_content):
+            mz, intensity = float(match.group(1)), float(match.group(2))
+            peaks.append((mz, intensity))
+        data["peaks"] = sorted(peaks)  # Sort for consistent comparison
+
+        # Extract metadata
+        if "PEPMASS=" in mgf_content:
+            pepmass = re.search(r"PEPMASS=([^\n]+)", mgf_content)
+            if pepmass:
+                data["pepmass"] = float(pepmass.group(1))
+
+        if "CHARGE=" in mgf_content:
+            charge = re.search(r"CHARGE=([^\n]+)", mgf_content)
+            if charge:
+                data["charge"] = charge.group(1).strip()
+
+        return data
+
+    def _perform_round_trip_conversion(self, input_mgf_path, temp_path):
+        """Perform MGF -> HDF -> MGF round-trip conversion."""
+        # Step 1: MGF -> HDF
+        MGFParser.process_single_file(input_mgf_path, temp_path)
+        intermediate_hdf = temp_path / "tiny.hdf"  # MGFParser names it after input
+
+        # Step 2: HDF -> MGF
+        final_mgf = temp_path / "final.mgf"
+        convert_speclib_to_mgf(intermediate_hdf, final_mgf)
+
+        return final_mgf
+
+    def _compare_mgf_data(self, original_data, final_data):
+        """Compare extracted MGF data for consistency."""
+        # Compare metadata
+        if "pepmass" in original_data and "pepmass" in final_data:
+            assert abs(original_data["pepmass"] - final_data["pepmass"]) < 1e-6
+        if "charge" in original_data and "charge" in final_data:
+            assert original_data["charge"] == final_data["charge"]
+
+        # Compare peaks
+        assert len(original_data["peaks"]) == len(final_data["peaks"])
+        for (orig_mz, orig_int), (final_mz, final_int) in zip(
+            original_data["peaks"], final_data["peaks"], strict=False
+        ):
+            assert abs(orig_mz - final_mz) < 1e-6
+            assert abs(orig_int - final_int) < 1e-6
+
+    def test_round_trip_consistency_with_reference(self):
+        """Test that round-trip conversion (MGF -> HDF -> MGF) produces consistent results."""
+        if not TINY_MGF.exists():
+            pytest.skip("Test data file not found")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+
+            # Perform round-trip conversion
+            final_mgf = self._perform_round_trip_conversion(TINY_MGF, temp_path)
+
+            # Read original and final MGF files
+            with open(TINY_MGF) as f:
+                original_content = f.read()
+            with open(final_mgf) as f:
+                final_content = f.read()
+
+            # Extract and compare key data
+            original_data = self._extract_mgf_key_data(original_content)
+            final_data = self._extract_mgf_key_data(final_content)
+
+            self._compare_mgf_data(original_data, final_data)
+
+    @pytest.mark.skipif(not SMALL_MGF.exists() or not SMALL_HDF.exists(), reason="Large test files not available")
+    def test_large_file_conversion_matches_reference(self):
+        """Test that large file conversions produce output matching reference files."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_folder = Path(temp_dir)
+
+            # Convert large MGF to HDF
+            _ = MGFParser.process_single_file(SMALL_MGF, output_folder)
+            converted_hdf = output_folder / "small.hdf"
+
+            # Load both files
+            converted_lib = SpecLibFlat()
+            converted_lib.load_hdf(str(converted_hdf))
+
+            reference_lib = SpecLibFlat()
+            reference_lib.load_hdf(str(SMALL_HDF))
+
+            # Compare basic structure
+            assert len(converted_lib.precursor_df) == len(reference_lib.precursor_df)
+            assert len(converted_lib._fragment_df) == len(reference_lib._fragment_df)
+
+            # For large files, do statistical comparison rather than exact comparison
+            # Compare means and standard deviations of key columns
+            for col in ["charge", "precursor_mz", "rt"]:
+                if col in converted_lib.precursor_df.columns and col in reference_lib.precursor_df.columns:
+                    conv_mean = converted_lib.precursor_df[col].mean()
+                    ref_mean = reference_lib.precursor_df[col].mean()
+                    conv_std = converted_lib.precursor_df[col].std()
+                    ref_std = reference_lib.precursor_df[col].std()
+
+                    # Allow for small differences in floating point calculations
+                    assert abs(conv_mean - ref_mean) < 1e-5 * abs(ref_mean) if ref_mean != 0 else abs(conv_mean) < 1e-8
+                    assert abs(conv_std - ref_std) < 1e-5 * abs(ref_std) if ref_std != 0 else abs(conv_std) < 1e-8
+
+    def test_conversion_preserves_data_integrity(self):
+        """Test that conversions preserve data integrity by comparing specific fields."""
+        if not TINY_MGF.exists() or not TINY_HDF.exists():
+            pytest.skip("Test data files not found")
+
+        # Load reference HDF file
+        reference_lib = SpecLibFlat()
+        reference_lib.load_hdf(str(TINY_HDF))
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_folder = Path(temp_dir)
+
+            # Convert MGF to HDF
+            MGFParser.process_single_file(TINY_MGF, output_folder)
+            converted_hdf = output_folder / "tiny.hdf"
+
+            converted_lib = SpecLibFlat()
+            converted_lib.load_hdf(str(converted_hdf))
+
+            # Test specific data integrity requirements
+            # Check that we have the same number of spectra (rows), but allow column differences
+            assert converted_lib.precursor_df.shape[0] == reference_lib.precursor_df.shape[0]
+            assert converted_lib._fragment_df.shape[0] == reference_lib._fragment_df.shape[0]
+
+            # Check that all required columns exist
+            required_precursor_cols = [
+                "charge",
+                "precursor_mz",
+                "rt",
+                "nAA",
+                "sequence",
+                "flat_frag_start_idx",
+                "flat_frag_stop_idx",
+            ]
+            required_fragment_cols = ["mz", "intensity"]
+
+            for col in required_precursor_cols:
+                assert col in converted_lib.precursor_df.columns
+                assert col in reference_lib.precursor_df.columns
+
+            for col in required_fragment_cols:
+                assert col in converted_lib._fragment_df.columns
+                assert col in reference_lib._fragment_df.columns
+
+            # Check that data in common columns matches
+            common_cols = set(converted_lib.precursor_df.columns) & set(reference_lib.precursor_df.columns)
+            for col in common_cols:
+                conv_dtype = converted_lib.precursor_df[col].dtype
+                ref_dtype = reference_lib.precursor_df[col].dtype
+
+                # Allow for some dtype flexibility (e.g., int32 vs int64)
+                if np.issubdtype(conv_dtype, np.integer) and np.issubdtype(ref_dtype, np.integer):
+                    # For integer columns, check exact match
+                    np.testing.assert_array_equal(
+                        converted_lib.precursor_df[col].values,
+                        reference_lib.precursor_df[col].values,
+                        err_msg=f"Integer column {col} values don't match",
+                    )
+                elif np.issubdtype(conv_dtype, np.floating) and np.issubdtype(ref_dtype, np.floating):
+                    # For floating point columns, use approximate equality
+                    np.testing.assert_allclose(
+                        converted_lib.precursor_df[col].values,
+                        reference_lib.precursor_df[col].values,
+                        rtol=1e-5,
+                        atol=1e-8,
+                        err_msg=f"Float column {col} values don't match",
+                    )
+                else:
+                    # For string/object columns, check exact match
+                    np.testing.assert_array_equal(
+                        converted_lib.precursor_df[col].values,
+                        reference_lib.precursor_df[col].values,
+                        err_msg=f"Column {col} values don't match",
+                    )
