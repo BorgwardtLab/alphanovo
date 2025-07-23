@@ -196,7 +196,7 @@ class Results:
 
     def save(self, path: Path) -> None:
         path.mkdir(parents=True, exist_ok=True)
-        if self.metrics_df is not None:
+        if hasattr("metrics_df", self) and self.metrics_df is not None:
             self.metrics_df.to_csv(path / f"{self.name}_metrics.csv")
         self.predictions.to_csv(path / f"{self.name}_predictions.csv", index=False)
 
