@@ -182,6 +182,8 @@ class Results:
     def __post_init__(self) -> None:
         if self.metrics is not None:
             self.metrics_df = self.format_metrics(self.metrics)
+        else:
+            self.metrics_df = None
 
     def format_metrics(self, metrics: dict[str, float]) -> pd.DataFrame:
         """Flatten the metrics dictionary."""
@@ -196,7 +198,7 @@ class Results:
 
     def save(self, path: Path) -> None:
         path.mkdir(parents=True, exist_ok=True)
-        if hasattr("metrics_df", self) and self.metrics_df is not None:
+        if self.metrics_df is not None:
             self.metrics_df.to_csv(path / f"{self.name}_metrics.csv")
         self.predictions.to_csv(path / f"{self.name}_predictions.csv", index=False)
 
