@@ -182,6 +182,8 @@ class Results:
     def __post_init__(self) -> None:
         if self.metrics is not None:
             self.metrics_df = self.format_metrics(self.metrics)
+        else:
+            self.metrics_df = None
 
     def format_metrics(self, metrics: dict[str, float]) -> pd.DataFrame:
         """Flatten the metrics dictionary."""

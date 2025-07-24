@@ -13,18 +13,11 @@ import subprocess
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated
 
-import pandas as pd
-import typer
-from alphabase.spectral_library.flat import SpecLibFlat
-from loguru import logger
 from pyteomics import mgf
 from tqdm import tqdm
 
-from alphanovo.utils.data import distribute_function, make_chunks
-
-warnings.filterwarnings("ignore")
+from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
 
 
 @dataclass
@@ -73,6 +66,11 @@ class ModificationConfig:
         Modification(residue="T", mass_shift=79.966, name="Phospho@T"),
         Modification(residue="Y", mass_shift=79.966, name="Phospho@Y"),
         Modification(
+            residue="Q",
+            mass_shift=-17.027,
+            name="Gln->pyro-Glu@Q^Any_N-term",
+        ),
+        Modification(
             residue=None,
             mass_shift=42.011,
             name="Acetyl@Any_N-term",
@@ -82,12 +80,6 @@ class ModificationConfig:
             residue=None,
             mass_shift=43.006,
             name="Carbamyl@Any_N-term",
-            position=0,
-        ),
-        Modification(
-            residue=None,
-            mass_shift=-17.027,
-            name="Gln->pyro-Glu@Q^Any_N-term",
             position=0,
         ),
     )
@@ -154,7 +146,6 @@ class ModificationParser:
         mod_sites = []
         sequence = sequence.strip()
 
-        # Handle N-terminal modifications that appear before the sequence
         nterm_pattern = re.compile(r"^([+-]?[0-9]*\.?[0-9]+)")
 
         max_expected_nterm_mods = 3
@@ -163,22 +154,19 @@ class ModificationParser:
             if nterm_match:
                 mass_shift = float(nterm_match.group(1))
                 sequence = sequence[nterm_match.end() :]
-                # The first position is 0 for N-terminal modifications
                 mod_name = ModificationParser.get_modification_name(None, mass_shift, 0)
                 if mod_name:
                     mods.append(mod_name)
                     mod_sites.append(0)
                 else:
-                    # Unknown modification; raise an error
                     raise ValueError(f"Unknown N-terminal modification with mass shift {mass_shift}")
             else:
-                break  # No more N-terminal modifications
+                break
 
         aa_sequence = ""
         position = 1
 
-        # Handle residue modifications
-        pattern = re.compile(r"([A-Z])(?:\+([-]?[0-9]*\.?[0-9]+))?")
+        pattern = re.compile(r"([A-Z])(?:([-+]?[0-9]*\.?[0-9]+))?")
 
         idx = 0
         while idx < len(sequence):
@@ -204,7 +192,7 @@ class ModificationParser:
         return aa_sequence, mods, mod_sites, position - 1
 
 
-class MGFParser:
+class MGFParser(BaseSpectrumConverter):
     """
     Class for parsing MGF files and creating dataframes.
 
@@ -256,26 +244,6 @@ class MGFParser:
         return float(params.get("rtinseconds", params.get("rtinminutes", "0")))
 
     @staticmethod
-    def _validate_fragment_arrays(mz_array: list[float], intensity_array: list[float]) -> None:
-        """
-        Validate fragment arrays are not empty.
-
-        Parameters
-        ----------
-        mz_array : list of float
-            List of m/z values
-        intensity_array : list of float
-            List of intensity values
-
-        Raises
-        ------
-        ValueError
-            If either array is empty
-        """
-        if len(mz_array) == 0 or len(intensity_array) == 0:
-            raise ValueError("Fragment m/z or intensity data is missing.")
-
-    @staticmethod
     def count_spectra(mgf_file_path: str) -> int:
         """
         Count the total number of spectra in an MGF file using a shell command.
@@ -300,49 +268,12 @@ class MGFParser:
             )
             return int(result.stdout.strip())
         except subprocess.CalledProcessError:
-            # Fallback to Python implementation if grep fails
             count = 0
             with open(mgf_file_path) as f:
                 for line in f:
                     if line.strip() == "BEGIN IONS":
                         count += 1
             return count
-
-    @classmethod
-    def process_mgf_files(
-        cls,
-        input_folder: Path,
-        output_folder: Path,
-        n_jobs: int = 1,
-    ) -> None:
-        """
-        Process multiple MGF files in parallel.
-
-        Parameters
-        ----------
-        input_folder : Path
-            Path to folder containing MGF files
-        output_folder : Path
-            Output directory for HDF files
-        n_jobs : int
-            Number of parallel jobs to run
-        """
-        mgf_files = list(input_folder.glob("*.mgf"))
-        if not mgf_files:
-            raise ValueError(f"No MGF files found in {input_folder}")
-
-        logger.info(f"Found {len(mgf_files)} MGF files to process")
-
-        chunks = make_chunks(mgf_files, n=10)
-        distribute_function(
-            func=cls.process_file_worker,
-            X=chunks,
-            cls=cls,
-            n_jobs=n_jobs,
-            description="Processing MGF files",
-            total=len(chunks),
-            output_folder=output_folder,
-        )
 
     @classmethod
     def process_single_file(cls, mgf_file: Path, output_folder: Path) -> int:
@@ -390,16 +321,11 @@ class MGFParser:
 
                 mz_array = spectrum.get("m/z array", [])
                 intensity_array = spectrum.get("intensity array", [])
-                cls._validate_fragment_arrays(mz_array, intensity_array)
+                cls.validate_spectrum_arrays(mz_array, intensity_array)
 
-                fragment_start_idx = len(fragment_list)
-                fragment_list.extend(
-                    [
-                        {"mz": mz, "intensity": intensity}
-                        for mz, intensity in zip(mz_array, intensity_array, strict=False)
-                    ]
+                fragment_start_idx, fragment_stop_idx = cls.create_fragment_data(
+                    mz_array, intensity_array, fragment_list
                 )
-                fragment_stop_idx = len(fragment_list)
 
                 precursor_data = {
                     "charge": charge,
@@ -413,20 +339,17 @@ class MGFParser:
                     "flat_frag_stop_idx": fragment_stop_idx,
                 }
 
-                if any(
-                    key not in precursor_data or precursor_data[key] is None for key in cls.REQUIRED_PRECURSOR_FIELDS
-                ):
-                    raise ValueError(f"Missing required value in precursor data: {precursor_data}")  # noqa: TRY301
+                temp_instance = cls()
+                temp_instance.validate_precursor_data(precursor_data)
 
                 precursor_list.append(precursor_data)
 
-            except Exception as e:  # noqa: BLE001 # TODO: check potential performance issues
+            except Exception as e:  # noqa: BLE001
                 warnings.warn(f"Error processing spectrum in {mgf_file.name}: {e!s}")
                 continue
 
-        # Save the processed file
         output_filename = mgf_file.stem + ".hdf"
-        cls._save_results(
+        cls.save_results(
             precursor_list,
             fragment_list,
             output_folder,
@@ -434,84 +357,10 @@ class MGFParser:
         )
         return len(precursor_list)
 
-    @staticmethod
-    def process_file_worker(files: list[Path], output_folder: Path, cls: type[MGFParser]) -> None:
-        """Process a batch of MGF files and convert them to HDF format.
-
-        Parameters
-        ----------
-        files : List[Path]
-            List of paths to MGF files to process
-        output_folder : Path
-            Directory where the output HDF files will be saved
-        cls : type[MGFParser]
-            The MGFParser class
-        """
-        for mgf_file in files:
-            cls.process_single_file(mgf_file, output_folder)
-
-    @staticmethod
-    def _save_results(
-        precursor_list: list[dict],
-        fragment_list: list[dict],
-        output_folder: Path,
-        output_filename: str,
-    ) -> None:
-        """
-        Save processed data as a spectral library.
-
-        Parameters
-        ----------
-        precursor_list : list of dict
-            List of precursor data dictionaries
-        fragment_list : list of dict
-            List of fragment data dictionaries
-        output_folder : Path
-            Output directory path
-        output_filename : str
-            Name for output file
-        """
-        precursor_df = pd.DataFrame(precursor_list)
-        fragment_df = pd.DataFrame(fragment_list)
-
-        speclib = SpecLibFlat()
-        speclib.precursor_df = precursor_df
-        speclib._fragment_df = fragment_df
-        speclib._protein_df = pd.DataFrame()
-
-        speclib.save_hdf(str(output_folder / output_filename))
-
-        logger.info(f"\nSaved {output_filename}:")
-        logger.info(f"Number of precursors: {len(precursor_df)}")
-        logger.info(f"Number of fragments: {len(fragment_df)}")
-
 
 def main() -> None:
     """Convert MGF files to HDF spectral library format."""
-
-    app = typer.Typer()
-
-    @app.command()
-    def convert(
-        input_dir: Annotated[
-            Path,
-            typer.Argument(help="Path to input directory containing MGF files"),
-        ],
-        output_dir: Annotated[Path, typer.Argument(help="Output directory for HDF files")],
-        n_jobs: Annotated[
-            int,
-            typer.Option(help="Number of parallel jobs to run"),
-        ] = 1,
-    ) -> None:
-        """Convert MGF files to HDF spectral library format with parallel processing."""
-        output_dir.mkdir(parents=True, exist_ok=True)
-
-        MGFParser.process_mgf_files(
-            input_dir,
-            output_dir,
-            n_jobs=n_jobs,
-        )
-
+    app = BaseSpectrumConverter.create_cli_app("MGF", "*.mgf", MGFParser)
     app()
 
 

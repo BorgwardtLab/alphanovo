@@ -14,8 +14,6 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 from tqdm import tqdm
 
-warnings.filterwarnings("ignore")
-
 MOD_MAP = {
     "Oxidation@M": 15.995,
     "Deamidated@N": 0.984,
@@ -102,6 +100,8 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
     precursor_df = speclib.precursor_df
     fragment_df = speclib._fragment_df
 
+    output_mgf.parent.mkdir(parents=True, exist_ok=True)
+
     with open(output_mgf, "w") as outfile:
         for idx, precursor in tqdm(
             precursor_df.iterrows(),
@@ -117,7 +117,7 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
             frag_start = int(precursor["flat_frag_start_idx"])
             frag_end = int(precursor["flat_frag_stop_idx"])
 
-            formatted_seq = format_sequence_with_mods(sequence, mods, mod_sites)
+            formatted_seq = format_sequence_with_mods(str(sequence), mods or "", mod_sites or "")
 
             fragments = fragment_df.iloc[frag_start:frag_end]
 
@@ -129,12 +129,34 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
                 outfile.write(f"RTINSECONDS={rt}\n")
             outfile.write(f"SEQ={formatted_seq}\n")
 
-            for _, frag in fragments.iterrows():
-                outfile.write(f"{frag['mz']} {frag['intensity']}\n")
+            fragment_lines = [f"{frag.mz} {frag.intensity}\n" for frag in fragments.itertuples()]
+            outfile.write("".join(fragment_lines))
 
             outfile.write("END IONS\n\n")
 
     logger.info(f"Successfully wrote {len(precursor_df)} spectra to {output_mgf}")
+
+
+def process_folder(input_folder: Path, output_folder: Path) -> None:
+    """
+    Process all HDF files in a folder and convert them to MGF format.
+
+    Parameters
+    ----------
+    input_folder : Path
+        Path to folder containing HDF files
+    output_folder : Path
+        Output directory for MGF files
+    """
+    hdf_files = list(input_folder.glob("*.hdf"))
+    if not hdf_files:
+        raise ValueError(f"No HDF files found in {input_folder}")
+
+    logger.info(f"Found {len(hdf_files)} HDF files to process")
+
+    for hdf_file in tqdm(hdf_files, desc="Converting HDF files to MGF"):
+        output_mgf = output_folder / f"{hdf_file.stem}.mgf"
+        convert_speclib_to_mgf(hdf_file, output_mgf)
 
 
 def main() -> None:
@@ -143,32 +165,39 @@ def main() -> None:
 
     @app.command()
     def convert(
-        input_hdf: Annotated[
+        input_path: Annotated[
             Path,
             typer.Argument(
                 exists=True,
-                file_okay=True,
-                dir_okay=False,
-                writable=False,
                 readable=True,
                 resolve_path=True,
-                help="Path to the input HDF spectral library file.",
+                help="Path to input HDF file or directory containing HDF files.",
             ),
         ],
-        output_mgf: Annotated[
+        output_path: Annotated[
             Path,
             typer.Argument(
-                file_okay=True,
-                dir_okay=False,
-                writable=True,
                 resolve_path=True,
-                help="Path for the output MGF file.",
+                help="Path for output MGF file (for single file) or directory (for folder processing).",
             ),
         ],
     ) -> None:
-        """Converts a single HDF spectral library file to MGF format."""
-        output_mgf.parent.mkdir(parents=True, exist_ok=True)
-        convert_speclib_to_mgf(input_hdf, output_mgf)
+        """Converts HDF spectral library file(s) to MGF format."""
+        if input_path.is_file():
+            if not output_path.suffix:
+                output_path.mkdir(parents=True, exist_ok=True)
+                output_mgf = output_path / f"{input_path.stem}.mgf"
+            else:
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+                output_mgf = output_path
+
+            convert_speclib_to_mgf(input_path, output_mgf)
+
+        elif input_path.is_dir():
+            output_path.mkdir(parents=True, exist_ok=True)
+            process_folder(input_path, output_path)
+        else:
+            raise typer.BadParameter(f"Input path does not exist: {input_path}")
 
     app()
 

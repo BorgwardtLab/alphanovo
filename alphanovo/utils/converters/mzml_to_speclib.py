@@ -1,0 +1,224 @@
+"""
+Module for converting mzML files to HDF spectral library format.
+
+This module provides functionality to parse mzML files using pyteomics
+and convert them into HDF spectral library format. It tracks spectrum indices.
+"""
+
+from __future__ import annotations
+
+import re
+import warnings
+from pathlib import Path
+
+from loguru import logger
+from pyteomics import mzml
+from tqdm import tqdm
+
+from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
+from alphanovo.utils.converters.mgf_to_speclib import ModificationParser
+
+
+class MzMLParser(BaseSpectrumConverter):
+    """
+    Class for parsing mzML files and creating spectral library dataframes.
+
+    Attributes
+    ----------
+    REQUIRED_PRECURSOR_FIELDS : tuple of str
+        Required fields that must be present in precursor data
+    """
+
+    REQUIRED_PRECURSOR_FIELDS = (
+        "charge",
+        "precursor_mz",
+        "rt",
+        "spec_idx",
+        "ms_level",
+        "scan_id",
+    )
+
+    @staticmethod
+    def _parse_scan_number(scan_number: str, index: int) -> int:
+        if scan_number.isdigit():
+            return int(scan_number)
+
+        match = re.search(r"scan=(\d+)", scan_number)
+        if match:
+            return int(match.group(1))
+
+        return index
+
+    @staticmethod
+    def _extract_precursor_info(spectrum: dict, spectrum_index: int) -> dict:
+        """
+        Extract precursor information from spectrum.
+
+        Parameters
+        ----------
+        spectrum : dict
+            Spectrum dictionary from pyteomics
+        spectrum_index : int
+            Index/position of this spectrum in the file
+
+        Returns
+        -------
+        dict
+            Precursor information dictionary
+
+        Raises
+        ------
+        ValueError
+            If a required precursor field is missing.
+        """
+        try:
+            precursor_info = spectrum["precursorList"]["precursor"]
+            if isinstance(precursor_info, list):
+                precursor_info = precursor_info[0]
+
+            selected_ion_info = precursor_info["selectedIonList"]["selectedIon"]
+            if isinstance(selected_ion_info, list):
+                selected_ion_info = selected_ion_info[0]
+
+            sel_ion = selected_ion_info
+
+            precursor_mz = float(sel_ion.get("selected ion m/z") or sel_ion.get("isolation window target m/z"))
+            charge = int(sel_ion["charge state"])
+
+            try:
+                rt = float(spectrum["scan start time"])
+            except KeyError:
+                rt = float(spectrum["scanList"]["scan"][0]["scan start time"])
+
+            ms_level = int(spectrum["ms level"])
+
+        except (KeyError, IndexError, TypeError, ValueError) as e:
+            raise ValueError(f"Missing or invalid precursor field: {e!r}") from e
+
+        return {
+            "precursor_mz": precursor_mz,
+            "charge": charge,
+            "rt": rt,
+            "spec_idx": spectrum_index,
+            "ms_level": ms_level,
+            "scan_id": MzMLParser._parse_scan_number(spectrum.get("id", f"scan_{spectrum_index}"), spectrum_index),
+        }
+
+    @classmethod
+    def process_single_file(cls, mzml_file: Path, output_folder: Path) -> int:
+        """
+        Process a single mzML file and save the result.
+
+        Parameters
+        ----------
+        mzml_file : Path
+            Path to the mzML file
+        output_folder : Path
+            The folder to save the output files
+
+        Returns
+        -------
+        int
+            Number of processed spectra
+        """
+        precursor_list = []
+        fragment_list = []
+
+        logger.info(f"Processing {mzml_file.name}...")
+
+        with mzml.MzML(str(mzml_file)) as mzml_reader:
+            for spectrum_index, spectrum in enumerate(tqdm(mzml_reader, desc=f"Processing {mzml_file.name}")):
+                try:
+                    if spectrum.get("ms level", None) != 2:
+                        continue
+
+                    precursor_data = cls._extract_precursor_info(spectrum, spectrum_index)
+
+                    precursor_data["source_file"] = mzml_file.name
+
+                    sequence = spectrum.get("seq")
+                    if sequence:
+                        try:
+                            aa_sequence, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
+                        except ValueError as e:
+                            warnings.warn(f"Could not parse sequence for spectrum {spectrum_index}: {e}")
+                            aa_sequence, mods, mod_sites, n_aa = "", [], [], 0
+                    else:
+                        aa_sequence, mods, mod_sites, n_aa = "", [], [], 0
+
+                    mz_array = spectrum.get("m/z array", [])
+                    intensity_array = spectrum.get("intensity array", [])
+                    cls.validate_spectrum_arrays(mz_array, intensity_array)
+
+                    fragment_start_idx, fragment_stop_idx = cls.create_fragment_data(
+                        mz_array, intensity_array, fragment_list
+                    )
+
+                    precursor_data.update(
+                        {
+                            "flat_frag_start_idx": fragment_start_idx,
+                            "flat_frag_stop_idx": fragment_stop_idx,
+                            "nAA": n_aa,
+                            "sequence": aa_sequence,
+                            "mods": ";".join(mods) if mods else "",
+                            "mod_sites": ";".join(map(str, mod_sites)) if mod_sites else "",
+                        }
+                    )
+
+                    temp_instance = cls()
+                    temp_instance.validate_precursor_data(precursor_data)
+
+                    precursor_list.append(precursor_data)
+
+                except ValueError as e:
+                    logger.warning(f"Skipping spectrum {spectrum_index} in {mzml_file.name}: {e}")
+                    continue
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"Error processing spectrum {spectrum_index} in {mzml_file.name}: {e}")
+                    continue
+
+        # Save the processed file
+        output_filename = mzml_file.stem + ".hdf"
+        cls.save_results(
+            precursor_list,
+            fragment_list,
+            output_folder,
+            output_filename,
+        )
+        return len(precursor_list)
+
+    @classmethod
+    def process_mzml_files(
+        cls,
+        input_files: list[Path],
+        output_folder: Path,
+        n_jobs: int = 1,
+    ) -> None:
+        """
+        Process multiple mzML files in parallel.
+
+        Parameters
+        ----------
+        input_files : list[Path]
+            List of input file paths to process
+        output_folder : Path
+            Output directory for HDF files
+        n_jobs : int
+            Number of parallel jobs to run
+        """
+        cls.process_files_parallel(
+            input_files,
+            output_folder,
+            n_jobs=n_jobs,
+            description="Processing mzML files",
+        )
+
+
+def main() -> None:
+    """Convert mzML files to HDF spectral library format."""
+    app = BaseSpectrumConverter.create_cli_app("mzML", "*.mzML", MzMLParser)
+    app()
+
+
+if __name__ == "__main__":
+    main()
