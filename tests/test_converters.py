@@ -26,7 +26,8 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from pyprojroot import here
 
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
-from alphanovo.utils.converters.mgf_to_speclib import MGFParser, Modification, ModificationConfig, ModificationParser
+from alphanovo.utils.converters.mgf_to_speclib import MGFParser
+from alphanovo.utils.converters.modification_parser import Modification, ModificationConfig, ModificationParser
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
 from alphanovo.utils.converters.speclib_to_mgf import convert_speclib_to_mgf, format_sequence_with_mods, process_folder
 

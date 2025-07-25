@@ -14,15 +14,12 @@ from typing import Any
 import pandas as pd
 import torch
 from loguru import logger
-from mgf_to_speclib import ModificationParser
 from pyteomics import mgf
 
 from alphanovo.constants import TOKENS
 from alphanovo.model.evaluate import get_batchable_metrics
-from alphanovo.tokenizers import (
-    Alphabet,
-    BatchConverter,
-)
+from alphanovo.tokenizers import Alphabet, BatchConverter
+from alphanovo.utils.converters.modification_parser import ModificationParser
 
 
 def extract_sequences(mgf_file: str) -> list[str]:

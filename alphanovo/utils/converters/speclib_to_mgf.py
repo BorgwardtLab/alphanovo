@@ -20,8 +20,12 @@ MOD_MAP = {
     "Deamidated@Q": 0.984,
     "Carbamidomethyl@C": 57.021,
     "Acetyl@Any_N-term": 42.011,
+    "Acetyl@Protein_N-term": 42.011,
     "Carbamyl@Any_N-term": 43.006,
     "Gln->pyro-Glu@Q^Any_N-term": -17.027,
+    "Phospho@S": 79.966,
+    "Phospho@T": 79.966,
+    "Phospho@Y": 79.966,
 }
 
 
@@ -56,6 +60,7 @@ def format_sequence_with_mods(sequence: str, mods_str: str, mod_sites_str: str) 
         mod_name = site_to_mod[0]
         if mod_name in MOD_MAP:
             mass_shift = MOD_MAP[mod_name]
+            # nterm_prefix = f"({mass_shift:+.2f})"
             nterm_prefix = f"{mass_shift:+.3f}"
         else:
             warnings.warn(f"Unknown N-terminal modification '{mod_name}', skipping.")
@@ -68,6 +73,7 @@ def format_sequence_with_mods(sequence: str, mods_str: str, mod_sites_str: str) 
             mod_name = site_to_mod[position]
             if mod_name in MOD_MAP:
                 mass_shift = MOD_MAP[mod_name]
+                # result_sequence += f"({mass_shift:+.2f})"
                 result_sequence += f"{mass_shift:+.3f}"
             else:
                 warnings.warn(f"Unknown modification '{mod_name}' at position {position}, skipping.")
