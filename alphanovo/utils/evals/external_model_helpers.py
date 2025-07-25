@@ -334,7 +334,7 @@ def process_file_pair(
     mgf_sequences, mgf_mods, mgf_mod_sites, prec_mz_tensor, prec_charge_tensor = gt_data
     if len(pred_sequences) != len(mgf_sequences):
         logger.error(
-            f"Number of sequences in prediction and ground truth do not match: {len(pred_sequences)} != {len(mgf_sequences)}"
+            f"Sequence count mismatch between predictions ({len(pred_sequences)}) and ground truth ({len(mgf_sequences)})"
         )
         return None
 

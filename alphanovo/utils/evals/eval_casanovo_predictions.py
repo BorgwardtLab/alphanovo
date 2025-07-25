@@ -45,17 +45,24 @@ def load_casanovo_predictions(mztab_path: str) -> pd.DataFrame | None:
 
 
 def process_casanovo_predictions(mztab_path: str) -> list[str]:
-    """Load peptide sequences from Casanovo mztab file.
+    """
+    Load peptide sequences from a Casanovo mztab file and align them with scan indices.
+
+    This function reads peptide predictions and aligns them to their corresponding
+    scan numbers. If a scan number is missing in the predictions, an empty string
+    is inserted into the returned list, ensuring that the list length matches the
+    highest scan number.
 
     Parameters
     ----------
     mztab_path : str
-        Path to mztab file with predictions
+        Path to the mztab file with predictions.
 
     Returns
     -------
     list[str]
-        List of peptide sequences
+        A list of peptide sequences aligned by scan index. Empty strings are used
+        as placeholders for scans without a corresponding prediction.
     """
     df = load_casanovo_predictions(mztab_path)
 

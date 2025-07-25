@@ -122,7 +122,7 @@ class ModificationParser:
                     mods.append(f"{tag_name}@Any_C-term")
                     mod_sites.append(-1)
 
-        except (ProFormaError, Exception) as proforma_err:
+        except (ProFormaError, ValueError, AttributeError, TypeError) as proforma_err:
             logger.debug(f"ProForma parsing failed for {seq!r}: {proforma_err}. Falling back to numeric parser.")
             return None
 
@@ -190,7 +190,7 @@ class ModificationParser:
         """
         sequence = sequence.strip()
 
-        if "[" in sequence and "]" in sequence:
+        if re.search(r"\[[a-zA-Z]+\]", sequence):
             proforma_result = ModificationParser._parse_proforma(sequence)
             if proforma_result:
                 aa_sequence, mods, mod_sites = proforma_result
