@@ -149,6 +149,84 @@ class ModificationParser:
             return aa_sequence, mods, mod_sites
 
     @staticmethod
+    def _parse_numeric(sequence: str) -> tuple[str, list[str], list[int], int]:
+        """
+        Parse a sequence with numeric mass shifts.
+
+        Parameters
+        ----------
+        sequence : str
+            The peptide sequence with numeric modifications.
+
+        Returns
+        -------
+        tuple
+            Contains:
+            - str: Unmodified amino acid sequence
+            - list of str: List of modification names
+            - list of int: List of modification positions
+            - int: Total number of amino acids
+
+        Raises
+        ------
+        ValueError
+            If sequence format is invalid or modification is unknown
+        """
+        mods = []
+        mod_sites = []
+
+        nterm_pattern = re.compile(r"^([+-]?[0-9]*\.?[0-9]+)")
+
+        max_expected_nterm_mods = 3
+        for _ in range(max_expected_nterm_mods):
+            nterm_match = nterm_pattern.match(sequence)
+            if not nterm_match:
+                break
+            mass_shift = float(nterm_match.group(1))
+            remaining_sequence = sequence[nterm_match.end() :]
+            first_residue = remaining_sequence[0] if remaining_sequence else None
+
+            # Try to find a mod name with the first residue, then fall back to no residue
+            mod_name = ModificationParser.get_modification_name(first_residue, mass_shift, 0)
+            if not mod_name:
+                mod_name = ModificationParser.get_modification_name(None, mass_shift, 0)
+
+            if mod_name:
+                mods.append(mod_name)
+                mod_sites.append(0)
+                sequence = remaining_sequence
+            else:
+                raise ValueError(f"Unknown N-terminal modification with mass shift {mass_shift}")
+
+        aa_sequence = ""
+        position = 1
+
+        pattern = re.compile(r"([A-Z])(?:([-+]?[0-9]*\.?[0-9]+))?")
+
+        idx = 0
+        while idx < len(sequence):
+            match = pattern.match(sequence, idx)
+            if not match:
+                raise ValueError(f"Invalid sequence format at position {position}: {sequence[idx:]}")
+
+            residue = match.group(1)
+            mod_mass_str = match.group(2)
+            aa_sequence += residue
+
+            if mod_mass_str:
+                mass_shift = float(mod_mass_str)
+                mod_name = ModificationParser.get_modification_name(residue, mass_shift, position)
+                if not mod_name:
+                    raise ValueError(f"Unknown modification at position {position} with mass shift {mass_shift}")
+                mods.append(mod_name)
+                mod_sites.append(position)
+
+            position += 1
+            idx = match.end()
+
+        return aa_sequence, mods, mod_sites, position - 1
+
+    @staticmethod
     def get_modification_name(residue: str | None, mass_shift: float, position: int) -> str | None:
         """
         Get the modification name based on the residue, mass shift, and position.
@@ -183,6 +261,10 @@ class ModificationParser:
         """
         Parse the sequence to extract the unmodified sequence and modifications.
 
+        This function first attempts to parse the sequence using the ProForma
+        standard. If that fails, it falls back to a numeric parser for
+        sequences with mass shifts.
+
         Parameters
         ----------
         sequence : str
@@ -204,57 +286,9 @@ class ModificationParser:
         """
         sequence = sequence.strip()
 
-        if re.search(r"\[[a-zA-Z\-]+\]", sequence):
-            proforma_result = ModificationParser._parse_proforma(sequence)
-            if proforma_result:
-                aa_sequence, mods, mod_sites = proforma_result
-                return aa_sequence, mods, mod_sites, len(aa_sequence)
+        proforma_result = ModificationParser._parse_proforma(sequence)
+        if proforma_result:
+            aa_sequence, mods, mod_sites = proforma_result
+            return aa_sequence, mods, mod_sites, len(aa_sequence)
 
-        # Fallback to numeric parsing
-        mods = []
-        mod_sites = []
-
-        nterm_pattern = re.compile(r"^([+-]?[0-9]*\.?[0-9]+)")
-
-        max_expected_nterm_mods = 3
-        for _ in range(max_expected_nterm_mods):
-            nterm_match = nterm_pattern.match(sequence)
-            if nterm_match:
-                mass_shift = float(nterm_match.group(1))
-                sequence = sequence[nterm_match.end() :]
-                mod_name = ModificationParser.get_modification_name(None, mass_shift, 0)
-                if mod_name:
-                    mods.append(mod_name)
-                    mod_sites.append(0)
-                else:
-                    raise ValueError(f"Unknown N-terminal modification with mass shift {mass_shift}")
-            else:
-                break
-
-        aa_sequence = ""
-        position = 1
-
-        pattern = re.compile(r"([A-Z])(?:([-+]?[0-9]*\.?[0-9]+))?")
-
-        idx = 0
-        while idx < len(sequence):
-            match = pattern.match(sequence, idx)
-            if not match:
-                raise ValueError(f"Invalid sequence format at position {position}: {sequence[idx:]}")
-
-            residue = match.group(1)
-            mod_mass_str = match.group(2)
-            aa_sequence += residue
-
-            if mod_mass_str:
-                mass_shift = float(mod_mass_str)
-                mod_name = ModificationParser.get_modification_name(residue, mass_shift, position)
-                if not mod_name:
-                    raise ValueError(f"Unknown modification at position {position} with mass shift {mass_shift}")
-                mods.append(mod_name)
-                mod_sites.append(position)
-
-            position += 1
-            idx = match.end()
-
-        return aa_sequence, mods, mod_sites, position - 1
+        return ModificationParser._parse_numeric(sequence)
