@@ -18,8 +18,8 @@ from pyteomics import mgf
 
 from alphanovo.constants import TOKENS
 from alphanovo.model.evaluate import get_batchable_metrics
-from alphanovo.tokenizers import Alphabet, BatchConverter
-from alphanovo.utils.converters.modification_parser import ModificationParser
+from alphanovo.tokenizers import Alphabet
+from alphanovo.utils.evals.external_model_helpers import extract_aa_sequence_and_mod_details, tokenize_sequences
 
 
 def extract_sequences(mgf_file: str) -> list[str]:
@@ -43,64 +43,6 @@ def extract_sequences(mgf_file: str) -> list[str]:
             sequences.append(params["seq"])
 
     return sequences
-
-
-def process_sequences(
-    sequences: list[str],
-) -> tuple[list[str], list[str], list[str]]:
-    """Process raw peptide sequences using ModificationParser.
-
-    Parameters
-    ----------
-    sequences : list[str]
-        List of raw sequences
-
-    Returns
-    -------
-    tuple[list[str], list[str], list[str]]
-        Tuple containing (sequences, mods, mod_sites)
-    """
-    processed_sequences = []
-    processed_mods = []
-    processed_mod_sites = []
-
-    for seq in sequences:
-        try:
-            aa_sequence, mods, mod_sites, _ = ModificationParser.parse_modifications(seq)
-            processed_sequences.append(aa_sequence)
-            processed_mods.append(";".join(mods) if mods else "")
-            processed_mod_sites.append(";".join(map(str, mod_sites)) if mod_sites else "")
-        except ValueError as e:  # TODO: check potential performance issues
-            logger.error(f"Error processing sequence {seq}: {e}")
-            continue
-
-    return processed_sequences, processed_mods, processed_mod_sites
-
-
-def tokenize_sequences(sequences: list[str], mods: list[str], mod_sites: list[str]) -> torch.Tensor:
-    """Tokenize processed sequences.
-
-    Parameters
-    ----------
-    sequences : list[str]
-        List of amino acid sequences
-    mods : list[str]
-        List of modifications (semicolon-separated)
-    mod_sites : list[str]
-        List of modification sites (semicolon-separated)
-
-    Returns
-    -------
-    torch.Tensor
-        Tensor containing tokenized sequences
-    """
-    batch = {"sequence": sequences, "mods": mods, "mod_sites": mod_sites}
-
-    alphabet = Alphabet(TOKENS)
-    batch_converter = BatchConverter(alphabet)
-
-    _, tokenized = batch_converter.process_batch(batch)
-    return tokenized
 
 
 def calculate_metrics(preds: torch.Tensor, targets: torch.Tensor, alphabet: Alphabet) -> dict[str, float]:
@@ -156,9 +98,9 @@ def process_file_pair(mztab_path: str, mgf_path: str) -> dict[str, Any] | None:
 
     df = pd.read_csv(mztab_path, sep="\t", skiprows=psh_line)
     mztab_raw_sequences = df["sequence"].tolist()
-    mztab_sequences, mztab_mods, mztab_mod_sites = process_sequences(mztab_raw_sequences)
+    mztab_sequences, mztab_mods, mztab_mod_sites = extract_aa_sequence_and_mod_details(mztab_raw_sequences)
     mgf_raw_sequences = extract_sequences(mgf_path)
-    mgf_sequences, mgf_mods, mgf_mod_sites = process_sequences(mgf_raw_sequences)
+    mgf_sequences, mgf_mods, mgf_mod_sites = extract_aa_sequence_and_mod_details(mgf_raw_sequences)
     try:
         mztab_tokenized = tokenize_sequences(mztab_sequences, mztab_mods, mztab_mod_sites)
         mgf_tokenized = tokenize_sequences(mgf_sequences, mgf_mods, mgf_mod_sites)

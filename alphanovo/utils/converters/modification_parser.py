@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
+from typing import ClassVar
 
 from pyteomics.proforma import ProForma, ProFormaError
 
@@ -75,6 +76,13 @@ class ModificationConfig:
         ),
     )
 
+    PROFORMA_NTERM_MAP: ClassVar[dict[str, dict[str, str]]] = {
+        "Ammonia-loss": {
+            "name": "Gln->pyro-Glu@Q^Any_N-term",
+            "residue": "Q",
+        }
+    }
+
 
 class ModificationParser:
     """Class for parsing and validating peptide modifications."""
@@ -111,9 +119,15 @@ class ModificationParser:
                     mod_sites.append(idx)
 
             if pf.n_term:
+                first_residue = pf.sequence[0][0] if pf.sequence else None
                 for tag in pf.n_term:
                     tag_name = getattr(tag, "name", str(tag))
-                    mods.append(f"{tag_name}@Any_N-term")
+
+                    mapped_mod = ModificationConfig.PROFORMA_NTERM_MAP.get(tag_name)
+                    if mapped_mod and mapped_mod.get("residue") == first_residue:
+                        mods.append(mapped_mod["name"])
+                    else:
+                        mods.append(f"{tag_name}@Any_N-term")
                     mod_sites.append(0)
 
             if pf.c_term:
@@ -190,7 +204,7 @@ class ModificationParser:
         """
         sequence = sequence.strip()
 
-        if re.search(r"\[[a-zA-Z]+\]", sequence):
+        if re.search(r"\[[a-zA-Z\-]+\]", sequence):
             proforma_result = ModificationParser._parse_proforma(sequence)
             if proforma_result:
                 aa_sequence, mods, mod_sites = proforma_result
