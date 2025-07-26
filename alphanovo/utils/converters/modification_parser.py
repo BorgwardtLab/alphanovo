@@ -285,10 +285,10 @@ class ModificationParser:
             If sequence format is invalid or modification is unknown
         """
         sequence = sequence.strip()
-
-        proforma_result = ModificationParser._parse_proforma(sequence)
-        if proforma_result:
-            aa_sequence, mods, mod_sites = proforma_result
-            return aa_sequence, mods, mod_sites, len(aa_sequence)
+        if re.search(r"\[[a-zA-Z\-]+\]", sequence):
+            proforma_result = ModificationParser._parse_proforma(sequence)
+            if proforma_result:
+                aa_sequence, mods, mod_sites = proforma_result
+                return aa_sequence, mods, mod_sites, len(aa_sequence)
 
         return ModificationParser._parse_numeric(sequence)

@@ -29,17 +29,45 @@ import numpy as np
 import pandas as pd
 from loguru import logger
 from matplotlib.axes import Axes
+from matplotlib.colors import to_hex, to_rgb
 from matplotlib.container import BarContainer
 from matplotlib.figure import Figure
 from pyprojroot import here
 
-# TODO: separate the plot settings to a separate file common for the whole project
-N_PEAKS_VALUES = ["150", "475", "1000", "1200"]
-N_PEAKS_COLORS = ["#A5D8DD", "#68C3D4", "#45B7C4", "#2A9BB5"]
-N_PEAKS_EDGE_COLORS = ["#87C1C7", "#4FA9BA", "#358FA0", "#1F7A94"]
 
-INSTANOVO_COLOR = "#FF8C66"
-INSTANOVO_EDGE_COLOR = "#E06B47"
+def lighten_color(color: str, amount: float = 0.3) -> str:
+    """Return a lighter shade of *color* by blending it with white.
+
+    Parameters
+    ----------
+    color : str
+        A hex color string.
+    amount : float, optional
+        Blend factor where 0 returns the original color and 1 returns white.
+
+    Returns
+    -------
+    str
+        The lightened color as hex string.
+    """
+    r, g, b = to_rgb(color)
+    r += (1 - r) * amount
+    g += (1 - g) * amount
+    b += (1 - b) * amount
+    return to_hex((r, g, b), keep_alpha=False)
+
+
+# TODO: separate the plot settings to a separate file common for the whole project
+N_PEAKS_VALUES = ["475"]
+N_PEAKS_EDGE_COLORS = ["#0d7d87"]  # Teal
+INSTANOVO_EDGE_COLOR = "#f55f74"  # Pink
+CASANOVO_EDGE_COLOR = "#8cc5e3"  # Blue
+PIRIPRIMENOVO_EDGE_COLOR = "#4a2377"  # Purple
+
+N_PEAKS_COLORS = [lighten_color(N_PEAKS_EDGE_COLORS[0])]
+INSTANOVO_COLOR = lighten_color(INSTANOVO_EDGE_COLOR)
+CASANOVO_COLOR = lighten_color(CASANOVO_EDGE_COLOR)
+PIRIPRIMENOVO_COLOR = lighten_color(PIRIPRIMENOVO_EDGE_COLOR)
 
 SPECIES_DISPLAY = {
     "Chromera_Velia": "C. velia",
@@ -140,6 +168,43 @@ def read_metric_from_csv(csv_path: str | Path, metric_name: str) -> float | None
     return None
 
 
+def read_competitor_results(csv_path: str | Path, metric_key: str) -> dict[str, float]:
+    """Return a mapping of [species to metric value] from a competitor's CSV.
+
+    Parameters
+    ----------
+    csv_path : str | Path
+        Path to the results CSV file.
+    metric_key : str
+        The key for the metric in the CSV.
+
+    Returns
+    -------
+    dict[str, float]
+        A mapping from species to the metric value.
+    """
+    results: dict[str, float] = {}
+    df = pd.read_csv(csv_path)
+
+    for _, row in df.iterrows():
+        species = row["species"]
+        if metric_key in row and not pd.isna(row[metric_key]):
+            results[species] = parse_tensor_value(row[metric_key])
+            continue
+        if "test/mass_precision_recall" in row and not pd.isna(row["test/mass_precision_recall"]):
+            pr_dict = ast.literal_eval(row["test/mass_precision_recall"])
+            if metric_key in pr_dict:
+                results[species] = float(pr_dict[metric_key])
+                continue
+        if "test/mass_precision_recall_batched" in row and not pd.isna(row["test/mass_precision_recall_batched"]):
+            mpr_raw = row["test/mass_precision_recall_batched"]
+            safe_str = re.sub(r"(tensor|np\.float32)\(([^)]+)\)", r"\2", mpr_raw)
+            pr_dict = ast.literal_eval(safe_str)
+            if metric_key in pr_dict:
+                results[species] = float(pr_dict[metric_key])
+    return results
+
+
 def read_peptide_accuracies(
     base_path: str | Path,
     metric_name: str,
@@ -181,43 +246,6 @@ def read_peptide_accuracies(
                 if val is not None:
                     results[n_peaks][species] = val
     return results
-
-
-def read_instanovo_results(csv_path: str | Path, metric_key: str) -> dict[str, float]:
-    """Return a mapping of [species to metric value] extracted from an InstaNovo CSV.
-
-    Parameters
-    ----------
-    csv_path : str | Path
-        Path to the InstaNovo results CSV file.
-    metric_key : str
-        The key for the metric in the CSV.
-
-    Returns
-    -------
-    dict[str, float]
-        A mapping from species to the metric value.
-    """
-    instanovo_results: dict[str, float] = {}
-    df = pd.read_csv(csv_path)
-
-    for _, row in df.iterrows():
-        species = row["species"]
-        if metric_key in row and not pd.isna(row[metric_key]):
-            instanovo_results[species] = parse_tensor_value(row[metric_key])
-            continue
-        if "test/mass_precision_recall" in row and not pd.isna(row["test/mass_precision_recall"]):
-            pr_dict = ast.literal_eval(row["test/mass_precision_recall"])
-            if metric_key in pr_dict:
-                instanovo_results[species] = float(pr_dict[metric_key])
-                continue
-        if "test/mass_precision_recall_batched" in row and not pd.isna(row["test/mass_precision_recall_batched"]):
-            mpr_raw = row["test/mass_precision_recall_batched"]
-            safe_str = re.sub(r"(tensor|np\\.float32)\\(([^)]+)\\)", r"\\2", mpr_raw)
-            pr_dict = ast.literal_eval(safe_str)
-            if metric_key in pr_dict:
-                instanovo_results[species] = float(pr_dict[metric_key])
-    return instanovo_results
 
 
 def add_bar_group(  # noqa: PLR0913
@@ -282,8 +310,8 @@ def add_bar_group(  # noqa: PLR0913
 
 
 def create_three_part_plot(
-    results: Mapping[str, Mapping[str, float]],
-    instanovo_results: Mapping[str, float] | None,
+    alphanovo_results: Mapping[str, Mapping[str, float]],
+    competitors: Mapping[str, Mapping[str, Any]],
     metric_name: str,
     *,
     n_peaks_values: Iterable[str] = N_PEAKS_VALUES,
@@ -292,10 +320,11 @@ def create_three_part_plot(
 
     Parameters
     ----------
-    results : Mapping[str, Mapping[str, float]]
+    alphanovo_results : Mapping[str, Mapping[str, float]]
         A nested dictionary with the AlphaNovo results.
-    instanovo_results : Mapping[str, float] | None
-        A dictionary with the InstaNovo results.
+    competitors : Mapping[str, Mapping[str, Any]]
+        A mapping from competitor name to a dict containing keys ``data`` (species→value),
+        ``face`` (bar face color) and ``edge`` (bar edge color).
     metric_name : str
         The name of the metric to plot.
     n_peaks_values : Iterable[str], optional
@@ -314,8 +343,9 @@ def create_three_part_plot(
         ),
     )[:2]
 
-    n_groups = len(list(n_peaks_values)) + (1 if instanovo_results else 0)
-    width = 0.85 / n_groups
+    n_groups = len(list(n_peaks_values)) + len(competitors)
+    spacing = 0.85 / n_groups
+    bar_width = spacing * 0.973
     width_ratios = [len(v) for v in CATEGORY_MAP.values()]
 
     fig, axes = plt.subplots(
@@ -333,29 +363,34 @@ def create_three_part_plot(
         x = np.arange(n_species)
 
         for i, n_peaks in enumerate(n_peaks_values):
-            heights = [results.get(n_peaks, {}).get(sp, 0) for sp in species_list]
-            offset = (i - n_groups / 2 + 0.5) * width
+            heights = [alphanovo_results.get(n_peaks, {}).get(sp, 0) for sp in species_list]
+            offset = (i - n_groups / 2 + 0.5) * spacing
             add_bar_group(
                 ax,
                 x + offset,
                 heights,
-                width,
+                bar_width,
                 N_PEAKS_COLORS[i % len(N_PEAKS_COLORS)],
                 N_PEAKS_EDGE_COLORS[i % len(N_PEAKS_EDGE_COLORS)],
-                f"{n_peaks} peaks" if cat_name == "Tryptic" else None,
+                "AlphaNovo" if cat_name == "Tryptic" else None,
                 show_labels=True,
             )
-        if instanovo_results:
-            heights = [instanovo_results.get(sp, 0) for sp in species_list]
-            offset = (len(list(n_peaks_values)) - n_groups / 2 + 0.5) * width
+
+        base_idx = len(list(n_peaks_values))
+        for comp_offset, (comp_name, comp_info) in enumerate(competitors.items(), start=base_idx):
+            comp_data: Mapping[str, float] = comp_info.get("data", {})
+            facecolor: str = comp_info.get("face", "#CCCCCC")
+            edgecolor: str = comp_info.get("edge", "#999999")
+            heights = [comp_data.get(sp, 0) for sp in species_list]
+            offset = (comp_offset - n_groups / 2 + 0.5) * spacing
             add_bar_group(
                 ax,
                 x + offset,
                 heights,
-                width,
-                INSTANOVO_COLOR,
-                INSTANOVO_EDGE_COLOR,
-                "InstaNovo" if cat_name == "Tryptic" else None,
+                bar_width,
+                facecolor,
+                edgecolor,
+                comp_name if cat_name == "Tryptic" else None,
                 show_labels=True,
             )
 
@@ -387,26 +422,54 @@ def create_three_part_plot(
 if __name__ == "__main__":
     METRIC_NAME = "test/mass_precision_recall_pep_precision"
     BASE_PATH = "/fs/pool/pool-mann-borgwardt/alphanovo/inference/five_sp_filtered/"
-    instanovo_csv_path = "/fs/home/lebedev/alphapeptseq/five_species/instanovo_results.csv"
+    instanovo_csv_path = (
+        "/fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/instanovo_results/five_species/instanovo_five_species.csv"
+    )
+    casanovo_csv_path = (
+        "/fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/casanovo_results/five_species/casanovo_five_species.csv"
+    )
+    piprimenovo_csv_path = (
+        "/fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/piprimenovo_results/five_species/piprimenovo_five_species.csv"
+    )
 
     logger.info("Reading AlphaNovo metrics…")
     results = read_peptide_accuracies(BASE_PATH, METRIC_NAME, n_peaks_values=N_PEAKS_VALUES)
 
     metric_key = METRIC_INFO[METRIC_NAME][2]
     logger.info("Reading InstaNovo results…")
-    instanovo_results = read_instanovo_results(instanovo_csv_path, metric_key)
+    instanovo_results = read_competitor_results(instanovo_csv_path, metric_key)
     logger.info(f"Found InstaNovo results for {len(instanovo_results)} species")
+
+    logger.info("Reading CasaNovo results…")
+    casanovo_results = read_competitor_results(casanovo_csv_path, metric_key)
+    logger.info(f"Found CasaNovo results for {len(casanovo_results)} species")
+
+    logger.info("Reading PiriPrenovo results…")
+    piprimenovo_results = read_competitor_results(piprimenovo_csv_path, metric_key)
+    logger.info(f"Found PiriPrenovo results for {len(piprimenovo_results)} species")
 
     total_found = sum(len(species_data) for species_data in results.values())
     logger.info(f"Total AlphaNovo data points found: {total_found}")
     logger.info(f"Total InstaNovo data points found: {len(instanovo_results)}")
+    logger.info(f"Total CasaNovo data points found: {len(casanovo_results)}")
+    logger.info(f"Total PiriPrenovo data points found: {len(piprimenovo_results)}")
 
-    if total_found > 0 or instanovo_results:
+    if total_found > 0 or instanovo_results or casanovo_results or piprimenovo_results:
         logger.info("Creating three-panel grouped bar plot…")
-        fig = create_three_part_plot(results, instanovo_results, METRIC_NAME, n_peaks_values=N_PEAKS_VALUES)
+        competitors = {
+            "InstaNovo": {"data": instanovo_results, "face": INSTANOVO_COLOR, "edge": INSTANOVO_EDGE_COLOR},
+            "CasaNovo": {"data": casanovo_results, "face": CASANOVO_COLOR, "edge": CASANOVO_EDGE_COLOR},
+            "PiPrimenovo": {"data": piprimenovo_results, "face": PIRIPRIMENOVO_COLOR, "edge": PIRIPRIMENOVO_EDGE_COLOR},
+        }
+        fig = create_three_part_plot(
+            results,
+            competitors,
+            METRIC_NAME,
+            n_peaks_values=N_PEAKS_VALUES,
+        )
 
         metric_display_name = METRIC_INFO[METRIC_NAME][0].lower().replace(" ", "_")
-        base_fname = f"{metric_display_name}_five_species_comparison_with_instanovo_three_panel"
+        base_fname = f"{metric_display_name}_five_species_comparison_with_competitors_three_panel"
         output_png = here() / "figures" / f"{base_fname}.png"
         output_pdf = here() / "figures" / f"{base_fname}.pdf"
 
