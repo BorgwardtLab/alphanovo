@@ -14,19 +14,49 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 from tqdm import tqdm
 
-MOD_MAP = {
-    "Oxidation@M": 15.995,
-    "Deamidated@N": 0.984,
-    "Deamidated@Q": 0.984,
-    "Carbamidomethyl@C": 57.021,
-    "Acetyl@Any_N-term": 42.011,
-    "Acetyl@Protein_N-term": 42.011,
-    "Carbamyl@Any_N-term": 43.006,
-    "Gln->pyro-Glu@Q^Any_N-term": -17.027,
-    "Phospho@S": 79.966,
-    "Phospho@T": 79.966,
-    "Phospho@Y": 79.966,
-}
+from alphanovo.tokenizers.tokenizers import Alphabet
+
+_ALPHABET = Alphabet()
+_MASSES = _ALPHABET.masses
+
+
+def _get_mass_shift(mod_name: str) -> float | None:
+    """Return the mass *delta* for a modification name.
+
+    Parameters
+    ----------
+    mod_name : str
+        Modification name in alphabase format, e.g. ``"Oxidation@M"`` or
+        ``"Acetyl@Any_N-term"``.
+
+    Returns
+    -------
+    float | None
+        The delta mass (Da) rounded to 3 decimals, or ``None`` if the
+        modification is unknown.
+    """
+
+    token_key = f"[{mod_name}]"
+    if token_key not in _MASSES:
+        logger.warning(f"Unknown modification '{mod_name}', skipping.")
+        return None
+
+    total_mass = _MASSES[token_key]
+
+    try:
+        _, location = mod_name.split("@", 1)
+    except ValueError:
+        logger.warning(f"Unknown modification '{mod_name}', skipping.")
+        return None
+
+    if "^" in location:
+        residue, _ = location.split("^", 1)
+    else:
+        residue = location
+
+    if len(residue) == 1 and residue in _MASSES:
+        return round(total_mass - _MASSES[residue], 3)
+    return round(total_mass, 3)
 
 
 def format_sequence_with_mods(sequence: str, mods_str: str, mod_sites_str: str) -> str:
@@ -58,9 +88,8 @@ def format_sequence_with_mods(sequence: str, mods_str: str, mod_sites_str: str) 
     nterm_prefix = ""
     if 0 in site_to_mod:
         mod_name = site_to_mod[0]
-        if mod_name in MOD_MAP:
-            mass_shift = MOD_MAP[mod_name]
-            # nterm_prefix = f"({mass_shift:+.2f})"
+        mass_shift = _get_mass_shift(mod_name)
+        if mass_shift is not None:
             nterm_prefix = f"{mass_shift:+.3f}"
         else:
             warnings.warn(f"Unknown N-terminal modification '{mod_name}', skipping.")
@@ -71,9 +100,8 @@ def format_sequence_with_mods(sequence: str, mods_str: str, mod_sites_str: str) 
         result_sequence += residue
         if position in site_to_mod:
             mod_name = site_to_mod[position]
-            if mod_name in MOD_MAP:
-                mass_shift = MOD_MAP[mod_name]
-                # result_sequence += f"({mass_shift:+.2f})"
+            mass_shift = _get_mass_shift(mod_name)
+            if mass_shift is not None:
                 result_sequence += f"{mass_shift:+.3f}"
             else:
                 warnings.warn(f"Unknown modification '{mod_name}' at position {position}, skipping.")
