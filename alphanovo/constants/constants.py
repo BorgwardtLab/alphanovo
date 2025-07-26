@@ -32,6 +32,7 @@ def generate_modifications() -> dict[str, float]:
         "Phospho@T",
         "Amidated@Any_C-term",
     }
+    # TODO: add Phospho@Y, Carbamyl@Any_N-term
     mod_df = MOD_DF[MOD_DF["mod_name"].isin(allowed_modifications)]
     return {f"[{name}]": mass for name, mass in zip(mod_df["mod_name"], mod_df["mass"], strict=False)}
 

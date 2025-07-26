@@ -16,7 +16,7 @@ from pyteomics import mzml
 from tqdm import tqdm
 
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
-from alphanovo.utils.converters.mgf_to_speclib import ModificationParser
+from alphanovo.utils.converters.modification_parser import ModificationParser
 
 
 class MzMLParser(BaseSpectrumConverter):

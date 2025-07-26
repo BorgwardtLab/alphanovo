@@ -17,7 +17,7 @@ from pyteomics import mgf
 from alphanovo.constants import TOKENS
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
 from alphanovo.tokenizers import Alphabet, BatchConverter
-from alphanovo.utils.converters.mgf_to_speclib import ModificationParser
+from alphanovo.utils.converters.modification_parser import ModificationParser
 
 
 def _extract_precursor_mz(params: dict) -> float:
@@ -97,10 +97,12 @@ def extract_aa_sequence_and_mod_details(
     for seq in sequences:
         try:
             aa_sequence, mods, mod_sites, _ = ModificationParser.parse_modifications(seq)
+
             processed_sequences.append(aa_sequence)
             processed_mods.append(";".join(mods) if mods else "")
             processed_mod_sites.append(";".join(map(str, mod_sites)) if mod_sites else "")
-        except ValueError as e:  # TODO: check potential performance issues
+
+        except ValueError as e:
             logger.error(f"Error processing sequence {seq}: {e}")
             processed_sequences.append("")
             processed_mods.append("")
@@ -330,6 +332,11 @@ def process_file_pair(
         return None
 
     mgf_sequences, mgf_mods, mgf_mod_sites, prec_mz_tensor, prec_charge_tensor = gt_data
+    if len(pred_sequences) != len(mgf_sequences):
+        logger.error(
+            f"Sequence count mismatch between predictions ({len(pred_sequences)}) and ground truth ({len(mgf_sequences)})"
+        )
+        return None
 
     return _tokenize_and_calculate_metrics(
         pred_sequences,
