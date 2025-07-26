@@ -57,17 +57,26 @@ def lighten_color(color: str, amount: float = 0.3) -> str:
     return to_hex((r, g, b), keep_alpha=False)
 
 
-# TODO: separate the plot settings to a separate file common for the whole project
 N_PEAKS_VALUES = ["475"]
-N_PEAKS_EDGE_COLORS = ["#0d7d87"]  # Teal
-INSTANOVO_EDGE_COLOR = "#f55f74"  # Pink
-CASANOVO_EDGE_COLOR = "#8cc5e3"  # Blue
-PIRIPRIMENOVO_EDGE_COLOR = "#4a2377"  # Purple
 
-N_PEAKS_COLORS = [lighten_color(N_PEAKS_EDGE_COLORS[0])]
-INSTANOVO_COLOR = lighten_color(INSTANOVO_EDGE_COLOR)
-CASANOVO_COLOR = lighten_color(CASANOVO_EDGE_COLOR)
-PIRIPRIMENOVO_COLOR = lighten_color(PIRIPRIMENOVO_EDGE_COLOR)
+EDGE_COLORS = {
+    "AlphaNovo": "#0d7d87",
+    "InstaNovo": "#f55f74",
+    "CasaNovo": "#8cc5e3",
+    "PiPrimenovo": "#4a2377",
+}
+
+FACE_COLORS = {k: lighten_color(v) for k, v in EDGE_COLORS.items()}
+
+N_PEAKS_EDGE_COLORS = [EDGE_COLORS["AlphaNovo"]]
+INSTANOVO_EDGE_COLOR = EDGE_COLORS["InstaNovo"]
+CASANOVO_EDGE_COLOR = EDGE_COLORS["CasaNovo"]
+PIRIPRIMENOVO_EDGE_COLOR = EDGE_COLORS["PiPrimenovo"]
+
+N_PEAKS_COLORS = [FACE_COLORS["AlphaNovo"]]
+INSTANOVO_COLOR = FACE_COLORS["InstaNovo"]
+CASANOVO_COLOR = FACE_COLORS["CasaNovo"]
+PIRIPRIMENOVO_COLOR = FACE_COLORS["PiPrimenovo"]
 
 SPECIES_DISPLAY = {
     "Chromera_Velia": "C. velia",
