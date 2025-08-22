@@ -6,6 +6,8 @@ import torch
 from torch.nn import functional as F  # noqa: N812
 from torch.nn.utils.rnn import pad_sequence
 
+from alphanovo.dataset.batch_types import BatchDict
+
 
 class DeNovoModel:
     def __init__(self) -> None:
@@ -92,9 +94,22 @@ class DeNovoModel:
                 raise ValueError(f"Unknown metric value type: {type(value)} for metric {name}")
 
     def _post_process_predictions(
-        self, batch: tuple[torch.Tensor, torch.Tensor, torch.Tensor], outputs: Any, spectra_embeds_mask: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:  # TODO: (types) clarify outputs type
-        spectra, precursors, peptides = batch
+        self, batch: BatchDict, outputs: Any, spectra_embeds_mask: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Post-process model outputs to obtain decoded tokens and logits.
+
+        Parameters
+        ----------
+        batch : BatchDict
+            The batched inputs produced by `custom_collate` containing the keys specified in BatchDict.
+        outputs : Any
+            The raw outputs returned by the underlying HF model.
+        spectra_embeds_mask : torch.Tensor
+            Boolean mask indicating which positions correspond to the spectral
+            embeddings (i.e. non-peptide tokens).
+        """
+
+        peptides = batch["seq_tokens"]
         tokens = outputs.logits[:, spectra_embeds_mask.shape[1] :, :].argmax(dim=-1)
         # Create logits and set all spectral logits to -100
         logits = torch.full_like(outputs.logits[:, spectra_embeds_mask.shape[1] :, :], -100)

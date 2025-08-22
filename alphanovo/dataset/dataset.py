@@ -302,6 +302,7 @@ class UniformSpectraDataset(OOMSpectraDataset):
         stops = result["flat_frag_stop_idx"]
         precursor_mz = result["precursor_mz"]
         precursor_charge = result["charge"]
+        spec_idx = result.get("spec_idx", idx)
         if self._is_preprocessed:
             mzs, intensities = get_spectrum_data(file_handler, starts, stops)
         else:
@@ -319,7 +320,7 @@ class UniformSpectraDataset(OOMSpectraDataset):
             )
         result["mzs"] = mzs
         result["intensities"] = intensities
-
+        result["spec_idx"] = spec_idx
         return result
 
 
@@ -364,9 +365,16 @@ class LibLoader:
             min_sequence_coverage=self._min_sequence_coverage,
         )
 
+        spec_col = self._accumulated_precursors["spec_idx"]
+        if spec_col.isna().any() or spec_col.nunique(dropna=False) != len(self._accumulated_precursors):
+            self._accumulated_precursors["spec_idx"] = np.arange(len(self._accumulated_precursors), dtype=int)
+
         self.library = SpecLibFlat()
         self.library.precursor_df = self._accumulated_precursors
         self.library._fragment_df = self._accumulated_fragments
+
+        self.library.precursor_df.sort_values("flat_frag_start_idx", inplace=True)
+        self.library.precursor_df.reset_index(drop=True, inplace=True)
 
     def get_library(self) -> SpecLibFlat:
         """
@@ -456,6 +464,7 @@ class SpectraDataset(BaseSpectraDataset):
             "sequence",
             "nAA",
             "sequence_coverage",
+            "spec_idx",
         ]
         lib_loader = LibLoader(
             root_dir,
@@ -610,6 +619,8 @@ class SpectraIterableDataset(IterableAdapter, BaseSpectraDataset, IterableDatase
             speclib._fragment_df = fragment_df[0]
             # Validate that the requested precursor columns are present in the current shard
             self._validate_columns(speclib.precursor_df.columns)
+            speclib.precursor_df.sort_values("flat_frag_start_idx", inplace=True)
+            speclib.precursor_df.reset_index(drop=True, inplace=True)
             shuffled_idx = np.arange(precursor_df.shape[0])
             epoch_rng.shuffle(shuffled_idx)
             if overall_workers == 1:

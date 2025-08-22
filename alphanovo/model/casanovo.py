@@ -13,6 +13,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F  # noqa: N812
 
+from alphanovo.dataset.batch_types import BatchDict
 from alphanovo.model.denovo import DeNovoModel
 from alphanovo.model.evaluate import get_batchable_metrics
 from alphanovo.model.schedulers import CosineWarmupScheduler
@@ -586,29 +587,35 @@ class Casanovo(pl.LightningModule, DeNovoModel):
     def _post_process_training_predictions(
         self, pred: torch.Tensor, truth: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Convert raw model predictions to token indices and handle
-        end-of-sequence padding.
+        """Convert raw model predictions to final token indices and align with ground-truth.
 
-        Takes raw model logits, converts them to token indices using argmax, and
-        adds padding tokens after any end-of-sequence (EOS) tokens. If no EOS
-        token is found, pads after the full sequence length. For reverse mode,
-        flips both predictions and truth tensors.
+        This utility is used during *training* to turn the decoder logits into
+        padded token predictions that are directly comparable to ``truth``.
+
+        The procedure is:
+        1. ``argmax`` over the vocabulary dimension → predicted token indices.
+        2. If the decoder runs in *reverse* mode, flip both predictions and
+           truth along the sequence dimension so that the first position is the
+           amino-terminal residue.
+        3. After the first ``<eos>`` (stop token) in each sequence, replace all
+           following positions with the padding index.  If no ``<eos>`` is
+           present, padding starts after the last valid position.
 
         Parameters
         ----------
-        batch : Tuple[torch.Tensor, torch.Tensor, List[str]]
-            The input batch containing MS/MS spectra and metadata.
         pred : torch.Tensor
-            Raw model predictions tensor (logits).
+            Raw model logits of shape ``(batch_size * seq_len, vocab_size)``.
         truth : torch.Tensor
-            Ground truth tensor.
+            Ground-truth token indices of shape ``(batch_size, seq_len)``.
 
         Returns
         -------
-        pred_tokens_modified : torch.Tensor
-            Token indices with padding after EOS tokens or sequence end.
+        pred_tokens_padded : torch.Tensor
+            Predicted token indices with correct post-EOS padding, shape
+            ``(batch_size, seq_len)``.
         truth : torch.Tensor
-            Ground truth tensor, reversed if decoder is in reverse mode.
+            The (possibly flipped) ground-truth tensor, shape
+            ``(batch_size, seq_len)``.
         """
         # TODO: move this to a separate method
         batch_size = truth.shape[0]
@@ -762,7 +769,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
 
     def training_step(
         self,
-        batch: tuple[torch.Tensor, torch.Tensor, list[str]],
+        batch: BatchDict,
         *_args,  # TODO: (types) unused args for interface compatibility
     ) -> torch.Tensor:
         """
@@ -770,16 +777,19 @@ class Casanovo(pl.LightningModule, DeNovoModel):
 
         Parameters
         ----------
-        batch : Tuple[torch.Tensor, torch.Tensor, List[str]]
-            A batch of (i) MS/MS spectra, (ii) precursor information, (iii)
-            peptide sequences as torch Tensors.
+        batch : BatchDict
+            A dict containing the keys specified in BatchDict.
 
         Returns
         -------
         torch.Tensor
             The loss of the training step.
         """
-        pred, truth = self._forward_step(*batch)
+        spectra = batch["spectra"]
+        precursors = batch["precursors"]
+        sequences = batch["seq_tokens"]
+
+        pred, truth = self._forward_step(spectra, precursors, sequences)
 
         # TODO: this is not the best way to handle this, format pred as part of forward method.
         loss = self.train_loss(pred, truth.flatten())
@@ -801,24 +811,23 @@ class Casanovo(pl.LightningModule, DeNovoModel):
     """
 
     @torch.inference_mode()
-    def validation_step(
-        self, batch: tuple[torch.Tensor, torch.Tensor, list[str]], *_args
-    ) -> dict[str, torch.Tensor]:  # TODO: (types) unused args for interface compatibility
+    def validation_step(self, batch: BatchDict, *_args: Any) -> dict[str, torch.Tensor]:
         """
         A single validation step.
 
         Parameters
         ----------
-        batch : Tuple[torch.Tensor, torch.Tensor, List[str]]
-            A batch of (i) MS/MS spectra, (ii) precursor information, (iii)
-            peptide sequences.
+        batch : BatchDict
+            A dict containing the keys specified in BatchDict.
 
         Returns
         -------
         torch.Tensor
             The loss of the validation step.
         """
-        spectra, precursors, truth = batch
+        spectra = batch["spectra"]
+        precursors = batch["precursors"]
+        truth = batch["seq_tokens"]
         pred = self.inference_step(spectra, precursors, return_logits=True)
         pred_logits, truth = self._post_process_inference_predictions(pred, truth)
         peptides_probs = self.softmax(pred_logits)
@@ -853,10 +862,10 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         )
         return {"loss": valid_loss, "pred": peptides_pred}
 
-    def test_step(
-        self, batch: tuple[torch.Tensor, torch.Tensor, torch.Tensor], *_args
-    ) -> torch.Tensor:  # TODO: (types) unused args for interface compatibility
-        spectra, precursors, truth = batch
+    def test_step(self, batch: BatchDict, *_args: Any) -> torch.Tensor:
+        spectra = batch["spectra"]
+        precursors = batch["precursors"]
+        truth = batch["seq_tokens"]
         pred = self.inference_step(spectra, precursors, return_logits=True)
         pred_logits, truth = self._post_process_inference_predictions(pred, truth)
         peptides_probs = self.softmax(pred_logits)
@@ -898,8 +907,8 @@ class Casanovo(pl.LightningModule, DeNovoModel):
 
     def predict_step(
         self,
-        batch: tuple[torch.Tensor, torch.Tensor, torch.Tensor],
-        *_args,  # TODO: (types) unused args for interface compatibility
+        batch: BatchDict,
+        *_args: Any,
     ) -> list[dict[str, Any]]:
         """
         A single prediction step.
@@ -908,9 +917,8 @@ class Casanovo(pl.LightningModule, DeNovoModel):
 
         Parameters
         ----------
-        batch : Tuple[torch.Tensor, torch.Tensor, torch.Tensor]
-            A batch of (i) MS/MS spectra, (ii) precursor information, (iii)
-            spectrum identifiers as torch Tensors.
+        batch : BatchDict
+            A dict containing the keys specified in BatchDict.
 
         Returns
         -------
@@ -919,18 +927,24 @@ class Casanovo(pl.LightningModule, DeNovoModel):
             ids, precursor information, peptide sequences as well as peptide
             and amino acid-level confidence scores.
         """
-        precursor_charges = batch[1][:, 1].cpu().detach()
-        precursor_mzs = batch[1][:, 2].cpu().detach()
-        truths = batch[2].cpu().detach()
-        model_outputs = self.forward(batch[0], batch[1], as_tokens=True)
+        spectra = batch["spectra"]
+        precursors = batch["precursors"]
+        precursor_charges = precursors[:, 1].cpu().detach()
+        precursor_mzs = precursors[:, 2].cpu().detach()
+        truths = batch["seq_tokens"].cpu().detach()
+        spec_indices = batch["spec_idx"]
+
+        model_outputs = self.forward(spectra, precursors, as_tokens=True)
 
         predictions = []
-        for prec_charge, prec_mz, truth, model_output in zip(
+
+        for prec_charge, prec_mz, truth, model_output, spec_idx in zip(
             precursor_charges,
             precursor_mzs,
             truths,
             model_outputs,
-            strict=False,
+            spec_indices,
+            strict=True,
         ):
             # we loop over the predictions for each spectrum
             for score, aa_scores, peptide, _ in model_output:
@@ -942,6 +956,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
                         "peptide_prediction": peptide,
                         "score": score,
                         "aa_scores": aa_scores,
+                        "spec_idx": spec_idx,
                     }
                 )
 
@@ -957,26 +972,13 @@ class Casanovo(pl.LightningModule, DeNovoModel):
 
     def on_predict_batch_end(
         self,
-        outputs: list[
-            tuple[int, float, float, list[str], float, np.ndarray]
-        ],  # TODO: (types) verify this matches actual data structure
+        outputs: list[dict[str, Any]],  # TODO: (types) verify this matches actual data structure
         *_args,  # TODO: (types) unused args for interface compatibility
     ) -> None:
         """
         Write the predicted peptide sequences and amino acid scores to the
         output file.
         """
-        # Triply nested lists: results -> batch -> step -> spectrum.
-        for (
-            _spectrum_i,
-            _charge,
-            _precursor_mz,
-            peptide,
-            _peptide_score,
-            _aa_scores,
-        ) in outputs:
-            if len(peptide) == 0:
-                continue
 
     def configure_optimizers(
         self,

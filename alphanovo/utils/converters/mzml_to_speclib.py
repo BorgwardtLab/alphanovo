@@ -35,7 +35,7 @@ class MzMLParser(BaseSpectrumConverter):
         "rt",
         "spec_idx",
         "ms_level",
-        "scan_id",
+        "spec_idx",
     )
 
     @staticmethod
@@ -99,7 +99,7 @@ class MzMLParser(BaseSpectrumConverter):
             "precursor_mz": precursor_mz,
             "charge": charge,
             "rt": rt,
-            "spec_idx": spectrum_index,
+            "spec_idx": MzMLParser._parse_scan_number(spectrum.get("id", f"scan_{spectrum_index}"), spectrum_index),
             "ms_level": ms_level,
             "scan_id": MzMLParser._parse_scan_number(spectrum.get("id", f"scan_{spectrum_index}"), spectrum_index),
         }

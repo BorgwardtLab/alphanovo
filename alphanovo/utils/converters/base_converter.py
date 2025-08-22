@@ -121,6 +121,9 @@ class BaseSpectrumConverter(ABC):
         speclib._fragment_df = fragment_df
         speclib._protein_df = pd.DataFrame()
 
+        speclib.precursor_df.sort_values("flat_frag_start_idx", inplace=True)
+        speclib.precursor_df.reset_index(drop=True, inplace=True)
+
         speclib.save_hdf(str(output_folder / output_filename))
 
         logger.info(f"\nSaved {output_filename}:")
@@ -239,8 +242,11 @@ class BaseSpectrumConverter(ABC):
         ValueError
             If required fields are missing
         """
-        if any(key not in precursor_data or precursor_data[key] is None for key in self.REQUIRED_PRECURSOR_FIELDS):
-            raise ValueError(f"Missing required value in precursor data: {precursor_data}")
+        missing_fields = [
+            key for key in self.REQUIRED_PRECURSOR_FIELDS if key not in precursor_data or precursor_data[key] is None
+        ]
+        if missing_fields:
+            raise ValueError(f"Missing required fields: {missing_fields} in {precursor_data}")
 
     @classmethod
     @abstractmethod

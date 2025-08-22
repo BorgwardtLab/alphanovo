@@ -137,7 +137,7 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
     output_mgf.parent.mkdir(parents=True, exist_ok=True)
 
     with open(output_mgf, "w") as outfile:
-        for idx, precursor in tqdm(
+        for _idx, precursor in tqdm(
             precursor_df.iterrows(),
             total=len(precursor_df),
             desc="Writing MGF entries",
@@ -150,13 +150,14 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
             mod_sites = precursor.get("mod_sites", "")
             frag_start = int(precursor["flat_frag_start_idx"])
             frag_end = int(precursor["flat_frag_stop_idx"])
+            spec_idx = precursor["spec_idx"]
 
             formatted_seq = format_sequence_with_mods(str(sequence), mods or "", mod_sites or "")
 
             fragments = fragment_df.iloc[frag_start:frag_end]
 
             outfile.write("BEGIN IONS\n")
-            outfile.write(f"TITLE=Index={idx},SourceFile={input_hdf.stem}\n")
+            outfile.write(f"TITLE=Index={spec_idx},SourceFile={input_hdf.stem}\n")
             outfile.write(f"PEPMASS={pepmass}\n")
             outfile.write(f"CHARGE={charge}+\n")
             if rt > 0:

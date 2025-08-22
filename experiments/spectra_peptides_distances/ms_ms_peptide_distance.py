@@ -228,11 +228,14 @@ def main(cfg: DictConfig) -> None:
     all_spectra = []
     all_peptides = []
 
-    for _batch_idx, (spectra, precursors, peptides) in tqdm(
+    for _batch_idx, batch in tqdm(
         enumerate(dataloader),
         total=len(dataloader),
         desc="Processing batches",
     ):
+        spectra = batch["spectra"]
+        precursors = batch["precursors"]
+        peptides = batch["seq_tokens"]
         embedded_spectra, mask = embed_spectra(spectra, precursors)
         all_spectra.append(embedded_spectra)
         all_peptides.append(peptides)
