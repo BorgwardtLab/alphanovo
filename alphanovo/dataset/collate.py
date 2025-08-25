@@ -38,12 +38,7 @@ def custom_collate(batch: list[dict[str, Any]], alphabet: Alphabet) -> BatchDict
     Returns
     -------
     dict
-        Dictionary with at least the following keys:
-
-        - ``spectra`` (torch.Tensor): padded spectra, shape (batch, n_peaks, 2)
-        - ``precursors`` (torch.Tensor): precursor neutral mass / charge / m/z, shape (batch, 3)
-        - ``seq_tokens`` (torch.Tensor): tokenised peptide sequences, shape (batch, L)
-        - ``spec_idx`` (torch.Tensor): spectrum indices, shape (batch,)
+        Dictionary with the keys from the BatchDict type.
     """
     fixed_data = {k: [] for k in batch[0] if k not in ["mzs", "intensities"]}
     mzs = []

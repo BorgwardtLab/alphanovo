@@ -10,7 +10,6 @@ cache
 multirun/
 .submitit/
 casanovo/
-training_sequences/
 
 ### UV ###
 uv.lock

@@ -970,16 +970,6 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         for v in self.val_metrics.values():
             v.reset()
 
-    def on_predict_batch_end(
-        self,
-        outputs: list[dict[str, Any]],  # TODO: (types) verify this matches actual data structure
-        *_args,  # TODO: (types) unused args for interface compatibility
-    ) -> None:
-        """
-        Write the predicted peptide sequences and amino acid scores to the
-        output file.
-        """
-
     def configure_optimizers(
         self,
     ) -> tuple[list[torch.optim.Optimizer], dict[str, Any]]:

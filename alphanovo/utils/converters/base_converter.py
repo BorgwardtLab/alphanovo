@@ -117,12 +117,9 @@ class BaseSpectrumConverter(ABC):
             precursor_df["mod_sites"] = ""
 
         speclib = SpecLibFlat()
-        speclib.precursor_df = precursor_df
+        speclib._precursor_df = precursor_df
         speclib._fragment_df = fragment_df
         speclib._protein_df = pd.DataFrame()
-
-        speclib.precursor_df.sort_values("flat_frag_start_idx", inplace=True)
-        speclib.precursor_df.reset_index(drop=True, inplace=True)
 
         speclib.save_hdf(str(output_folder / output_filename))
 

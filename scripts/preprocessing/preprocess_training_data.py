@@ -55,7 +55,7 @@ def process_training_file(
         return
 
     raw_lib = SpecLibFlat()
-    raw_lib.precursor_df = pd.DataFrame(precursor_data)
+    raw_lib._precursor_df = pd.DataFrame(precursor_data)
     raw_lib._fragment_df = pd.DataFrame(fragment_data)
     raw_lib._protein_df = pd.DataFrame()
 

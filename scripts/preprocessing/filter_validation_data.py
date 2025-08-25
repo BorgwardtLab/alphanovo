@@ -67,12 +67,12 @@ def filter_file(
         return
 
     filtered_lib = SpecLibFlat()
-    filtered_lib.precursor_df = precursor_df
+    filtered_lib._precursor_df = precursor_df
     filtered_lib._fragment_df = fragment_df
     filtered_lib._protein_df = pd.DataFrame()
 
     # Remove unused fragments
-    filtered_lib.precursor_df, filtered_fragment_df = remove_unused_fragments(
+    filtered_lib._precursor_df, filtered_fragment_df = remove_unused_fragments(
         filtered_lib.precursor_df,
         (filtered_lib._fragment_df,),
         frag_start_col="flat_frag_start_idx",

@@ -270,10 +270,9 @@ def load_speclibs(
                     precursor_data,
                     min_sequence_coverage=min_sequence_coverage,
                 )
-                if missing_columns["missing_columns"]:
-                    for col in missing_columns["missing_columns"]:
-                        missing_columns_all["path"].append(Path(p).name)
-                        missing_columns_all["missing_columns"].append(col)
+                for col in missing_columns["missing_columns"]:
+                    missing_columns_all["path"].append(Path(p).name)
+                    missing_columns_all["missing_columns"].append(col)
 
                 fragment_idx = load_fragments(
                     f,

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TypedDict
+from typing import Required, TypedDict
 
 import torch
 
@@ -20,7 +20,7 @@ class BatchDict(TypedDict, total=False):
         Spectrum indices within original file/library, shape (batch,).
     """
 
-    spectra: torch.Tensor
-    precursors: torch.Tensor
-    seq_tokens: torch.Tensor
-    spec_idx: torch.Tensor
+    spectra: Required[torch.Tensor]
+    precursors: Required[torch.Tensor]
+    seq_tokens: Required[torch.Tensor]
+    spec_idx: Required[torch.Tensor]
