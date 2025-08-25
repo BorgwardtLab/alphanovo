@@ -21,6 +21,7 @@ class ColumnConfig:
         "mod_sites",
         "sequence",
         "nAA",
+        "spec_idx",
     )
     default_fragment: Sequence[str] = (
         "mz",

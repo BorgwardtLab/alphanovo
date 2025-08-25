@@ -4,11 +4,7 @@ import numpy as np
 import torch
 
 from alphanovo.dataset.collate import custom_collate
-from alphanovo.dataset.dataset import (
-    SpectraDataset,
-    SpectraIterableDataset,
-    UniformSpectraDataset,
-)
+from alphanovo.dataset.dataset import SpectraDataset, SpectraIterableDataset, UniformSpectraDataset
 
 
 def _create_dataloader(dataset, batch_size=32, *, shuffle=True, alphabet=None):
@@ -39,7 +35,8 @@ def _test_peaks_from_batch(dataloader, target_pattern, expected_spectrum) -> boo
         bool: Whether a matching sequence was found
     """
     for batch in dataloader:
-        mzs_intensities, _precursors, tokenized_sequence = batch
+        mzs_intensities = batch["spectra"]
+        tokenized_sequence = batch["seq_tokens"]
 
         for seq_idx, sequence in enumerate(tokenized_sequence):
             pattern_length = min(len(target_pattern), len(sequence))
@@ -105,8 +102,12 @@ def test_data_loader_and_collate(test_data) -> None:
 
     batch = next(iter(dataloader))
 
-    assert len(batch) == 3  # (mzs_intensities, precursors, tokenized_sequence)
-    mzs_intensities, precursors, tokenized_sequence = batch
+    expected_keys = {"spectra", "precursors", "seq_tokens"}
+    assert expected_keys.issubset(batch.keys())
+
+    mzs_intensities = batch["spectra"]
+    precursors = batch["precursors"]
+    tokenized_sequence = batch["seq_tokens"]
 
     assert mzs_intensities.shape[0] == 8  # Batch size
     assert mzs_intensities.shape[2] == 2  # (m/z, intensity) pairs
@@ -178,7 +179,7 @@ def test_iterable_dataset(test_data) -> None:
     # Epoch 0
     dataset.set_epoch(0)
     dataloader_epoch0 = _create_dataloader(dataset, shuffle=False, alphabet=test_data["alphabet"])
-    order_ep0 = [row.clone() for row in next(iter(dataloader_epoch0))[2]]
+    order_ep0 = [row.clone() for row in next(iter(dataloader_epoch0))["seq_tokens"]]
 
     peptide_cases = [
         (test_data["vhkphk"]["expected_tokens"], test_data["vhkphk"]["expected_spectrum"]),
@@ -191,7 +192,7 @@ def test_iterable_dataset(test_data) -> None:
     # Epoch 1
     dataset.set_epoch(1)
     dataloader_epoch1 = _create_dataloader(dataset, shuffle=False, alphabet=test_data["alphabet"])
-    order_ep1 = [row.clone() for row in next(iter(dataloader_epoch1))[2]]
+    order_ep1 = [row.clone() for row in next(iter(dataloader_epoch1))["seq_tokens"]]
 
     for tokens, spectrum in peptide_cases:
         assert _test_peaks_from_batch(dataloader_epoch1, tokens, spectrum)
@@ -199,7 +200,8 @@ def test_iterable_dataset(test_data) -> None:
     # Repeat epoch 0
     dataset.set_epoch(0)
     order_ep0_repeat = [
-        row.clone() for row in next(iter(_create_dataloader(dataset, shuffle=False, alphabet=test_data["alphabet"])))[2]
+        row.clone()
+        for row in next(iter(_create_dataloader(dataset, shuffle=False, alphabet=test_data["alphabet"])))["seq_tokens"]
     ]
 
     # Ordering assertions

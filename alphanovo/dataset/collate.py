@@ -1,18 +1,16 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import torch
 from alphabase.constants.atom import MASS_PROTON
 from torch.nn.utils.rnn import pad_sequence
 
-from alphanovo.tokenizers import (
-    Alphabet,
-    BatchConverter,
-)
+from alphanovo.dataset.batch_types import BatchDict
+from alphanovo.tokenizers import Alphabet, BatchConverter
 
 
-def custom_collate(batch: list[dict[str, Any]], alphabet: Alphabet) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+def custom_collate(batch: list[dict[str, Any]], alphabet: Alphabet) -> BatchDict:
     """
     Custom collate function for batching data in a PyTorch DataLoader.
 
@@ -39,13 +37,8 @@ def custom_collate(batch: list[dict[str, Any]], alphabet: Alphabet) -> tuple[tor
 
     Returns
     -------
-    tuple
-        A tuple containing processed and batched data with the following sequences:
-        - 'mzs_intensities': Padded and stacked tensor of shape (batch_size, max_peaks, 2)
-                     containing m/z values and intensities
-        - 'precursors': Stacked tensor of shape (batch_size, 3) containing
-                        precursor neutral mass, charge and m/z.
-        - 'tokenized_sequence': Processed and tokenized peptide sequences of shape (batch_size, max_length_in_batch)
+    dict
+        Dictionary with the keys from the BatchDict type.
     """
     fixed_data = {k: [] for k in batch[0] if k not in ["mzs", "intensities"]}
     mzs = []
@@ -82,5 +75,14 @@ def custom_collate(batch: list[dict[str, Any]], alphabet: Alphabet) -> tuple[tor
         dim=-1,
     )
     batch_converter = BatchConverter(alphabet, truncation_seq_length=100)
-    _, tokenized_sequence = batch_converter.process_batch(fixed_data)
-    return mzs_intensities, precursors, tokenized_sequence
+    _sequences, tokenized_sequence = batch_converter.process_batch(fixed_data)
+
+    return cast(
+        "BatchDict",
+        {
+            "spectra": mzs_intensities,
+            "precursors": precursors,
+            "seq_tokens": tokenized_sequence,
+            "spec_idx": torch.tensor(fixed_data["spec_idx"], dtype=torch.long),
+        },
+    )

@@ -302,6 +302,7 @@ class UniformSpectraDataset(OOMSpectraDataset):
         stops = result["flat_frag_stop_idx"]
         precursor_mz = result["precursor_mz"]
         precursor_charge = result["charge"]
+        spec_idx = result.get("spec_idx", idx)
         if self._is_preprocessed:
             mzs, intensities = get_spectrum_data(file_handler, starts, stops)
         else:
@@ -319,7 +320,7 @@ class UniformSpectraDataset(OOMSpectraDataset):
             )
         result["mzs"] = mzs
         result["intensities"] = intensities
-
+        result["spec_idx"] = spec_idx
         return result
 
 
@@ -364,8 +365,12 @@ class LibLoader:
             min_sequence_coverage=self._min_sequence_coverage,
         )
 
+        spec_col = self._accumulated_precursors["spec_idx"]
+        if (spec_col == 0).all():  # if the data is missing
+            self._accumulated_precursors["spec_idx"] = np.arange(len(self._accumulated_precursors), dtype=int)
+
         self.library = SpecLibFlat()
-        self.library.precursor_df = self._accumulated_precursors
+        self.library._precursor_df = self._accumulated_precursors
         self.library._fragment_df = self._accumulated_fragments
 
     def get_library(self) -> SpecLibFlat:
@@ -456,6 +461,7 @@ class SpectraDataset(BaseSpectraDataset):
             "sequence",
             "nAA",
             "sequence_coverage",
+            "spec_idx",
         ]
         lib_loader = LibLoader(
             root_dir,
@@ -606,7 +612,7 @@ class SpectraIterableDataset(IterableAdapter, BaseSpectraDataset, IterableDatase
             )
 
             speclib = SpecLibFlat()
-            speclib.precursor_df = precursor_df
+            speclib._precursor_df = precursor_df
             speclib._fragment_df = fragment_df[0]
             # Validate that the requested precursor columns are present in the current shard
             self._validate_columns(speclib.precursor_df.columns)

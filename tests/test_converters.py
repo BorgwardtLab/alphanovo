@@ -163,7 +163,7 @@ class TestBaseSpectrumConverter:
         # Missing 'rt' field
         precursor_data = {"charge": 2, "precursor_mz": 500.0}
 
-        with pytest.raises(ValueError, match="Missing required value in precursor data"):
+        with pytest.raises(ValueError, match="Missing required fields"):
             converter.validate_precursor_data(precursor_data)
 
     def test_validate_precursor_data_none_value(self):
@@ -181,7 +181,7 @@ class TestBaseSpectrumConverter:
         # 'rt' field is None
         precursor_data = {"charge": 2, "precursor_mz": 500.0, "rt": None}
 
-        with pytest.raises(ValueError, match="Missing required value in precursor data"):
+        with pytest.raises(ValueError, match="Missing required fields"):
             converter.validate_precursor_data(precursor_data)
 
     def test_validate_precursor_data_valid(self):
@@ -421,9 +421,8 @@ class TestMzMLParser:
         assert info["precursor_mz"] == 500.0
         assert info["charge"] == 2
         assert info["rt"] == 100.0
-        assert info["spec_idx"] == 0
+        assert info["spec_idx"] == 123
         assert info["ms_level"] == 2
-        assert info["scan_id"] == 123
 
     def test_extract_precursor_info_lists(self):
         """Test extracting precursor info when values are in lists."""
@@ -457,7 +456,7 @@ class TestMzMLParser:
         assert "rt" in MzMLParser.REQUIRED_PRECURSOR_FIELDS
         assert "spec_idx" in MzMLParser.REQUIRED_PRECURSOR_FIELDS
         assert "ms_level" in MzMLParser.REQUIRED_PRECURSOR_FIELDS
-        assert "scan_id" in MzMLParser.REQUIRED_PRECURSOR_FIELDS
+        assert "spec_idx" in MzMLParser.REQUIRED_PRECURSOR_FIELDS
 
 
 class TestSpecLibToMGF:
@@ -1013,7 +1012,7 @@ class TestReferenceFileComparison:
                 "flat_frag_stop_idx",
                 "spec_idx",
                 "ms_level",
-                "scan_id",
+                "spec_idx",
             ]
             required_fragment_cols = ["mz", "intensity"]
 
@@ -1089,6 +1088,7 @@ class TestReferenceFileComparison:
                 "sequence",
                 "flat_frag_start_idx",
                 "flat_frag_stop_idx",
+                "spec_idx",
             ]
             required_fragment_cols = ["mz", "intensity"]
 

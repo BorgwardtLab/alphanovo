@@ -53,7 +53,7 @@ def preallocate_arrays(
     for col in precursor_columns:
         if col in {"sequence", "mods", "mod_sites", "raw_name", "activation"}:
             precursor_data[col] = np.zeros(total_precursor_rows, dtype=object)
-        elif col in {"flat_frag_start_idx", "flat_frag_stop_idx"}:
+        elif col in {"flat_frag_start_idx", "flat_frag_stop_idx", "spec_idx", "nAA", "charge"}:
             precursor_data[col] = np.zeros(total_precursor_rows, dtype=int)
         else:
             precursor_data[col] = np.zeros(total_precursor_rows, dtype=np.float64)
@@ -270,8 +270,9 @@ def load_speclibs(
                     precursor_data,
                     min_sequence_coverage=min_sequence_coverage,
                 )
-                missing_columns_all["path"].append(Path(p).name)
-                missing_columns_all["missing_columns"].extend(missing_columns["missing_columns"])
+                for col in missing_columns["missing_columns"]:
+                    missing_columns_all["path"].append(Path(p).name)
+                    missing_columns_all["missing_columns"].append(col)
 
                 fragment_idx = load_fragments(
                     f,

@@ -30,12 +30,18 @@ class MGFParser(BaseSpectrumConverter):
         Required fields that must be present in precursor data
     """
 
-    REQUIRED_PRECURSOR_FIELDS = (
-        "charge",
-        "precursor_mz",
-        "rt",
-        "nAA",
-    )
+    REQUIRED_PRECURSOR_FIELDS = ("charge", "precursor_mz", "rt", "nAA", "spec_idx")
+
+    @staticmethod
+    def _parse_scan_number(scan_number: str, index: int) -> int:
+        if scan_number.isdigit():
+            return int(scan_number)
+
+        match = re.search(r"Index=(\d+)", scan_number)
+        if match:
+            return int(match.group(1))
+
+        return index
 
     @staticmethod
     def _extract_charge(params: dict) -> int:
@@ -138,7 +144,7 @@ class MGFParser(BaseSpectrumConverter):
                 precursor_mz = float(params["pepmass"][0])
                 rt = cls._extract_retention_time(params)
                 sequence = params.get("seq")
-
+                scan_id = cls._parse_scan_number(params.get("title", ""), 0)
                 if sequence:
                     aa_sequence, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
                 else:
@@ -165,6 +171,7 @@ class MGFParser(BaseSpectrumConverter):
                     "nAA": n_aa,
                     "flat_frag_start_idx": fragment_start_idx,
                     "flat_frag_stop_idx": fragment_stop_idx,
+                    "spec_idx": scan_id,
                 }
 
                 temp_instance = cls()

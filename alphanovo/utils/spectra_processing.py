@@ -41,7 +41,7 @@ def filter_and_preprocess_spectral_library(  # noqa: C901, PLR0912, PLR0915  # t
         A new spectral library object containing the processed data.
     """
     processed_lib = SpecLibFlat()
-    processed_lib.precursor_df = spectra.precursor_df.copy()
+    processed_lib._precursor_df = spectra.precursor_df.copy()
     processed_lib._fragment_df = spectra._fragment_df.copy()
     processed_lib._protein_df = spectra._protein_df.copy()  # type: ignore[unresolved-attribute]
 
@@ -53,13 +53,13 @@ def filter_and_preprocess_spectral_library(  # noqa: C901, PLR0912, PLR0915  # t
             activation_mask = ~processed_lib.precursor_df["activation"].str.contains(
                 "|".join(activations_to_exclude), case=False, na=False
             )
-        processed_lib.precursor_df = processed_lib.precursor_df[activation_mask]
+        processed_lib._precursor_df = processed_lib.precursor_df[activation_mask]
 
         if processed_lib.precursor_df.empty:
             logging.warning("No spectra left after activation filtering.")
             return processed_lib
 
-        processed_lib.precursor_df, fragment_dfs = remove_unused_fragments(
+        processed_lib._precursor_df, fragment_dfs = remove_unused_fragments(
             processed_lib.precursor_df,
             (processed_lib._fragment_df,),
             frag_start_col="flat_frag_start_idx",
@@ -116,15 +116,15 @@ def filter_and_preprocess_spectral_library(  # noqa: C901, PLR0912, PLR0915  # t
         if n_success == 0:
             logging.warning("No spectra passed preprocessing.")
             # Return an empty library structure
-            processed_lib.precursor_df = processed_lib.precursor_df.iloc[0:0]
+            processed_lib._precursor_df = processed_lib.precursor_df.iloc[0:0]
             processed_lib._fragment_df = processed_lib._fragment_df.iloc[0:0]
             return processed_lib
 
         # Filter precursors based on success
-        processed_lib.precursor_df = processed_lib.precursor_df[success_mask].copy()
+        processed_lib._precursor_df = processed_lib.precursor_df[success_mask].copy()
 
         if preprocessing_mode == "filter_only":
-            processed_lib.precursor_df, fragment_dfs = remove_unused_fragments(
+            processed_lib._precursor_df, fragment_dfs = remove_unused_fragments(
                 processed_lib.precursor_df,
                 (processed_lib._fragment_df,),
                 frag_start_col="flat_frag_start_idx",
@@ -138,7 +138,7 @@ def filter_and_preprocess_spectral_library(  # noqa: C901, PLR0912, PLR0915  # t
 
             if not successful_mzs:
                 logging.warning("No successful spectra to build fragment df for 'replace' mode.")
-                processed_lib.precursor_df = processed_lib.precursor_df.iloc[0:0]
+                processed_lib._precursor_df = processed_lib.precursor_df.iloc[0:0]
                 processed_lib._fragment_df = pd.DataFrame({"mz": [], "intensity": []})
                 return processed_lib
 
@@ -148,9 +148,9 @@ def filter_and_preprocess_spectral_library(  # noqa: C901, PLR0912, PLR0915  # t
 
             lengths = [len(mzs) for mzs in successful_mzs]
             indices = np.cumsum([0, *lengths])
-            processed_lib.precursor_df = processed_lib.precursor_df.reset_index(drop=True)
-            processed_lib.precursor_df["flat_frag_start_idx"] = indices[:-1]
-            processed_lib.precursor_df["flat_frag_stop_idx"] = indices[1:]
+            processed_lib._precursor_df = processed_lib.precursor_df.reset_index(drop=True)
+            processed_lib._precursor_df["flat_frag_start_idx"] = indices[:-1]
+            processed_lib._precursor_df["flat_frag_stop_idx"] = indices[1:]
 
     else:
         raise ValueError(f"Unknown preprocessing_mode: {preprocessing_mode}")

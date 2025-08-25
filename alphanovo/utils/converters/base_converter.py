@@ -117,7 +117,7 @@ class BaseSpectrumConverter(ABC):
             precursor_df["mod_sites"] = ""
 
         speclib = SpecLibFlat()
-        speclib.precursor_df = precursor_df
+        speclib._precursor_df = precursor_df
         speclib._fragment_df = fragment_df
         speclib._protein_df = pd.DataFrame()
 
@@ -239,8 +239,11 @@ class BaseSpectrumConverter(ABC):
         ValueError
             If required fields are missing
         """
-        if any(key not in precursor_data or precursor_data[key] is None for key in self.REQUIRED_PRECURSOR_FIELDS):
-            raise ValueError(f"Missing required value in precursor data: {precursor_data}")
+        missing_fields = [
+            key for key in self.REQUIRED_PRECURSOR_FIELDS if key not in precursor_data or precursor_data[key] is None
+        ]
+        if missing_fields:
+            raise ValueError(f"Missing required fields: {missing_fields} in {precursor_data}")
 
     @classmethod
     @abstractmethod
