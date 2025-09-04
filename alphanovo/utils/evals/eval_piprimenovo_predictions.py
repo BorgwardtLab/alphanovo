@@ -18,7 +18,13 @@ import pandas as pd
 import torch
 from loguru import logger
 
-from alphanovo.utils.evals.external_model_helpers import extract_aa_sequence_and_mod_details, process_prediction_folder
+from alphanovo.utils.evals.external_model_helpers import (
+    export_prediction_folder,
+    extract_aa_sequence_and_mod_details,
+    process_prediction_folder,
+)
+
+pd.set_option("display.max_columns", None)
 
 
 def load_piprimenovo_predictions(tsv_path: str) -> pd.DataFrame | None:
@@ -144,6 +150,20 @@ def main() -> None:
     )
     parser.add_argument("--output", help="Output CSV file path", required=True)
     parser.add_argument(
+        "--export-tokenized-only",
+        action="store_true",
+        help="Only export tokenized predictions, skip metrics calculation",
+    )
+    parser.add_argument(
+        "--export-tokenized-with-metrics",
+        action="store_true",
+        help="Export tokenized predictions in addition to metrics calculation",
+    )
+    parser.add_argument(
+        "--output-tokenized",
+        help="Output path for tokenized predictions CSV (required if --export-tokenized-only or --export-tokenized-with-metrics is used)",
+    )
+    parser.add_argument(
         "--log_level",
         default="INFO",
         choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
@@ -154,6 +174,19 @@ def main() -> None:
     logger.remove()
     logger.add(lambda msg: print(msg, end=""), level=args.log_level)
 
+    if (args.export_tokenized_only or args.export_tokenized_with_metrics) and not args.output_tokenized:
+        parser.error("--output-tokenized is required when using export options")
+
+    if args.export_tokenized_only:
+        export_prediction_folder(
+            args.pred_dir,
+            args.mgf_dir,
+            args.output_tokenized,
+            ".tsv",
+            _load_piprimenovo_predictions_helper,
+        )
+        return
+
     process_prediction_folder(
         args.pred_dir,
         args.mgf_dir,
@@ -161,6 +194,15 @@ def main() -> None:
         ".tsv",
         _load_piprimenovo_predictions_helper,
     )
+
+    if args.export_tokenized_with_metrics:
+        export_prediction_folder(
+            args.pred_dir,
+            args.mgf_dir,
+            args.output_tokenized,
+            ".tsv",
+            _load_piprimenovo_predictions_helper,
+        )
 
 
 if __name__ == "__main__":

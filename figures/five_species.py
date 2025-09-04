@@ -29,54 +29,26 @@ import numpy as np
 import pandas as pd
 from loguru import logger
 from matplotlib.axes import Axes
-from matplotlib.colors import to_hex, to_rgb
 from matplotlib.container import BarContainer
 from matplotlib.figure import Figure
 from pyprojroot import here
 
+from alphanovo.utils.figures.visual_config import EDGE_COLORS, FACE_COLORS, FONT_SIZES, apply_style
 
-def lighten_color(color: str, amount: float = 0.3) -> str:
-    """Return a lighter shade of *color* by blending it with white.
-
-    Parameters
-    ----------
-    color : str
-        A hex color string.
-    amount : float, optional
-        Blend factor where 0 returns the original color and 1 returns white.
-
-    Returns
-    -------
-    str
-        The lightened color as hex string.
-    """
-    r, g, b = to_rgb(color)
-    r += (1 - r) * amount
-    g += (1 - g) * amount
-    b += (1 - b) * amount
-    return to_hex((r, g, b), keep_alpha=False)
+apply_style()
 
 
 N_PEAKS_VALUES = ["475"]
 
-EDGE_COLORS = {
-    "AlphaNovo": "#0d7d87",
-    "InstaNovo": "#f55f74",
-    "CasaNovo": "#8cc5e3",
-    "PiPrimenovo": "#4a2377",
-}
-
-FACE_COLORS = {k: lighten_color(v) for k, v in EDGE_COLORS.items()}
-
 N_PEAKS_EDGE_COLORS = [EDGE_COLORS["AlphaNovo"]]
 INSTANOVO_EDGE_COLOR = EDGE_COLORS["InstaNovo"]
 CASANOVO_EDGE_COLOR = EDGE_COLORS["CasaNovo"]
-PIRIPRIMENOVO_EDGE_COLOR = EDGE_COLORS["PiPrimenovo"]
+PIRIPRIMENOVO_EDGE_COLOR = EDGE_COLORS["PiPrimeNovo"]
 
 N_PEAKS_COLORS = [FACE_COLORS["AlphaNovo"]]
 INSTANOVO_COLOR = FACE_COLORS["InstaNovo"]
 CASANOVO_COLOR = FACE_COLORS["CasaNovo"]
-PIRIPRIMENOVO_COLOR = FACE_COLORS["PiPrimenovo"]
+PIRIPRIMENOVO_COLOR = FACE_COLORS["PiPrimeNovo"]
 
 SPECIES_DISPLAY = {
     "Chromera_Velia": "C. velia",
@@ -99,37 +71,37 @@ CATEGORY_MAP: Mapping[str, list[str]] = {
 METRIC_INFO: Mapping[str, tuple[str, str, str]] = {
     "test/mass_precision_recall_pep_precision": (
         "Peptide Precision",
-        "Test Peptide Precision",
+        "Peptide Precision",
         "pep_precision",
     ),
     "test/mass_precision_recall_pep_recall": (
         "Peptide Recall",
-        "Test Peptide Recall",
+        "Peptide Recall",
         "pep_recall",
     ),
     "test/mass_precision_recall_aa_prec": (
         "Amino-Acid Precision",
-        "Test AA Precision",
+        "Amino-Acid Precision",
         "aa_prec",
     ),
     "test/mass_precision_recall_aa_recall": (
         "Amino-Acid Recall",
-        "Test AA Recall",
+        "Amino-Acid Recall",
         "aa_recall",
     ),
     "test/mass_precision_recall_len_precision": (
         "Length Precision",
-        "Test Length Precision",
+        "Length Precision",
         "len_precision",
     ),
     "test/mass_precision_recall_len_recall": (
         "Length Recall",
-        "Test Length Recall",
+        "Length Recall",
         "len_recall",
     ),
     "test/pep_acc": (
         "Peptide Accuracy",
-        "Test Peptide Accuracy",
+        "Peptide Accuracy",
         "test/pep_acc",
     ),
 }
@@ -300,7 +272,7 @@ def add_bar_group(  # noqa: PLR0913
         width=width,
         color=facecolor,
         edgecolor=edgecolor,
-        linewidth=1.3,
+        linewidth=1.5,
         label=label,
     )
     if show_labels:
@@ -309,11 +281,11 @@ def add_bar_group(  # noqa: PLR0913
                 ax.text(
                     bar.get_x() + bar.get_width() / 2.0,
                     bar.get_height() + 0.005,
-                    f"{val:.3f}",
+                    f"{val:.2f}",
                     ha="center",
                     va="bottom",
-                    fontsize=9,
-                    rotation=45,
+                    fontsize=FONT_SIZES["bar_annotation"],
+                    rotation=0,
                 )
     return bars
 
@@ -354,7 +326,7 @@ def create_three_part_plot(
 
     n_groups = len(list(n_peaks_values)) + len(competitors)
     spacing = 0.85 / n_groups
-    bar_width = spacing * 0.973
+    bar_width = spacing * 0.9
     width_ratios = [len(v) for v in CATEGORY_MAP.values()]
 
     fig, axes = plt.subplots(
@@ -403,33 +375,37 @@ def create_three_part_plot(
                 show_labels=True,
             )
 
-        ax.set_title(cat_name, fontsize=18, pad=10)
+        ax.set_title(cat_name, fontsize=FONT_SIZES["axes_title"], pad=10)
         ax.set_xticks(x)
-        ax.set_xticklabels([SPECIES_DISPLAY.get(s, s) for s in species_list], rotation=30, ha="right", fontsize=12)
-        ax.grid(axis="y", alpha=0.3, linestyle="--")
+        ax.set_xticklabels(
+            [SPECIES_DISPLAY.get(s, s) for s in species_list],
+            rotation=0,
+            ha="center",
+            fontsize=FONT_SIZES["species_label"],
+        )
+        ax.tick_params(axis="y", labelsize=FONT_SIZES["species_label"])
         ax.set_xlim(-0.5, n_species - 0.5)
-        ax.set_ylim(0, 1.0)
+        ax.set_ylim(0.01, 0.99)
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
 
-    axes_array[0].set_ylabel(ylabel, fontsize=14)
+    axes_array[0].set_ylabel(ylabel, fontsize=FONT_SIZES["axes_label"])
+    axes_array[0].tick_params(axis="y", labelsize=FONT_SIZES["species_label"])
     handles, labels = axes_array[0].get_legend_handles_labels()
     if handles:
         fig.legend(
             handles,
             labels,
-            loc="lower center",
-            bbox_to_anchor=(0.5, -0.06),
-            ncol=n_groups,
-            frameon=False,
-            fontsize=12,
+            loc="upper right",
+            frameon=True,
+            fontsize=FONT_SIZES["legend"],
         )
     fig.tight_layout(rect=(0, 0.03, 1, 0.93))
     return fig
 
 
 if __name__ == "__main__":
-    METRIC_NAME = "test/mass_precision_recall_pep_precision"
+    METRIC_NAME = "test/mass_precision_recall_pep_recall"
     BASE_PATH = "/fs/pool/pool-mann-borgwardt/alphanovo/inference/five_sp_filtered/"
     instanovo_csv_path = (
         "/fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/instanovo_results/five_species/instanovo_five_species.csv"

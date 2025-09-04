@@ -360,6 +360,100 @@ def extract_species_name(filename: str) -> str:
     return species_name.removesuffix("_default")
 
 
+def export_prediction_folder(
+    pred_dir: str,
+    mgf_dir: str,
+    output_csv: str,
+    file_extension: str,
+    load_predictions_func: Callable[[str], Any],
+) -> None:
+    """Export tokenized predictions for all files in a folder.
+
+    Parameters
+    ----------
+    pred_dir : str
+        Directory containing prediction files
+    mgf_dir : str
+        Directory containing ground truth MGF files
+    output_csv : str
+        Path to output CSV file
+    file_extension : str
+        File extension to look for
+    load_predictions_func : callable
+        Function to load predictions (format-specific)
+    """
+    pred_files = glob.glob(os.path.join(pred_dir, f"*{file_extension}"))
+
+    if not pred_files:
+        logger.info(f"No {file_extension} files found in {pred_dir}")
+        return
+
+    all_export_data: list[dict[str, Any]] = []
+
+    for pred_path in pred_files:
+        species_name = extract_species_name(pred_path)
+        mgf_path = os.path.join(mgf_dir, f"{species_name}.mgf")
+
+        if not os.path.exists(mgf_path):
+            logger.warning(f"Warning: Corresponding MGF file not found for {species_name}")
+            continue
+
+        logger.info(f"Processing {species_name} for export...")
+
+        pred_data = load_predictions_func(pred_path)
+        if pred_data is None:
+            continue
+
+        pred_sequences, pred_mods, pred_mod_sites, conf_tensor = pred_data
+
+        gt_data = _load_ground_truth(mgf_path)
+        if gt_data is None:
+            continue
+
+        mgf_sequences, mgf_mods, mgf_mod_sites, prec_mz_tensor, prec_charge_tensor = gt_data
+
+        if len(pred_sequences) != len(mgf_sequences):
+            logger.error(
+                f"Sequence count mismatch between predictions ({len(pred_sequences)}) and ground truth ({len(mgf_sequences)})"
+            )
+            continue
+
+        pred_tokenized = tokenize_sequences(pred_sequences, pred_mods, pred_mod_sites)
+        mgf_tokenized = tokenize_sequences(mgf_sequences, mgf_mods, mgf_mod_sites)
+
+        alphabet = Alphabet(TOKENS)
+        for i in range(len(pred_tokenized)):
+            pred_list = pred_tokenized[i].tolist()
+            mgf_list = mgf_tokenized[i].tolist()
+
+            pred_processed = alphabet.remove_special_tokens(pred_tokenized[i])
+            pred_processed = alphabet._decode_to_mass_equivalent(pred_processed)
+            pred_decoded = [alphabet.idx_to_tok[int(idx.item())] for idx in pred_processed]
+
+            mgf_processed = alphabet.remove_special_tokens(mgf_tokenized[i])
+            mgf_processed = alphabet._decode_to_mass_equivalent(mgf_processed)
+            mgf_decoded = [alphabet.idx_to_tok[int(idx.item())] for idx in mgf_processed]
+
+            row_data = {
+                "species": species_name,
+                "pred_sequences": pred_list,
+                "mgf_sequences": mgf_list,
+                "is_correct": pred_decoded == mgf_decoded,
+            }
+
+            if conf_tensor is not None:
+                row_data["score"] = conf_tensor[i].item()
+
+            all_export_data.append(row_data)
+
+    if all_export_data:
+        df = pd.DataFrame(all_export_data)
+        df.to_csv(output_csv, index=False)
+        logger.info(f"All tokenized predictions exported to {output_csv}")
+    else:
+        logger.info("No predictions to export")
+
+
 def process_prediction_folder(
     pred_dir: str,
     mgf_dir: str,
