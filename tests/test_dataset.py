@@ -113,7 +113,7 @@ def test_data_loader_and_collate(test_data) -> None:
     assert mzs_intensities.shape[2] == 2  # (m/z, intensity) pairs
     assert mzs_intensities.shape[1] == 50  # Number of peaks
     assert precursors.shape[0] == 8  # Batch size
-    assert precursors.shape[1] == 3  # (neutral mass, charge, precursor m/z)
+    assert precursors.shape[1] == 4  # (neutral mass, charge, precursor m/z, rt_norm)
     assert tokenized_sequence.shape[0] == 8  # Batch size
 
     # Check padding
