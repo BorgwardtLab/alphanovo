@@ -13,14 +13,17 @@ class BatchDict(TypedDict, total=False):
     spectra: torch.Tensor
         Padded MS/MS spectra, shape (batch, n_peaks, 2).
     precursors: torch.Tensor
-        Precursor neutral mass / charge / m/z, shape (batch, 3).
+        Precursor neutral mass / charge / m/z / rt_norm, shape (batch, 4).
     seq_tokens: torch.Tensor
         Tokenised peptide sequences, shape (batch, L).
     spec_idx: torch.Tensor
         Spectrum indices within original file/library, shape (batch,).
+    rt_norm: torch.Tensor
+        Retention time, shape (batch,).
     """
 
     spectra: Required[torch.Tensor]
     precursors: Required[torch.Tensor]
     seq_tokens: Required[torch.Tensor]
     spec_idx: Required[torch.Tensor]
+    rt_norm: Required[torch.Tensor]

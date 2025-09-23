@@ -184,9 +184,9 @@ class Casanovo(pl.LightningModule, DeNovoModel):
             the MS/MS spectrum, and axis 2 is essentially a 2-tuple specifying
             the m/z-intensity pair for each peak. These should be zero-padded,
             such that all the spectra in the batch are the same length.
-        precursors : torch.Tensor of size (n_spectra, 3)
-            The measured precursor mass (axis 0), precursor charge (axis 1), and
-            precursor m/z (axis 2) of each MS/MS spectrum.
+        precursors : torch.Tensor of size (n_spectra, 4)
+            The measured precursor mass (axis 0), precursor charge (axis 1),
+            precursor m/z (axis 2), and normalized retention time (axis 3) of each MS/MS spectrum.
 
         as_tokens : bool
             If True, return the predicted peptide as tokens. Otherwise,
@@ -228,9 +228,9 @@ class Casanovo(pl.LightningModule, DeNovoModel):
             the MS/MS spectrum, and axis 2 is essentially a 2-tuple specifying
             the m/z-intensity pair for each peak. These should be zero-padded,
             such that all the spectra in the batch are the same length.
-        precursors : torch.Tensor of size (n_spectra, 3)
-            The measured precursor mass (axis 0), precursor charge (axis 1), and
-            precursor m/z (axis 2) of each MS/MS spectrum.
+        precursors : torch.Tensor of size (n_spectra, 4)
+            The measured precursor mass (axis 0), precursor charge (axis 1),
+            precursor m/z (axis 2), and normalized retention time (axis 3) of each MS/MS spectrum.
 
         Returns
         -------
@@ -653,9 +653,9 @@ class Casanovo(pl.LightningModule, DeNovoModel):
             the MS/MS spectrum, and axis 2 is essentially a 2-tuple specifying
             the m/z-intensity pair for each peak. These should be zero-padded,
             such that all the spectra in the batch are the same length.
-        precursors : torch.Tensor of size (n_spectra, 3)
-            The measured precursor mass (axis 0), precursor charge (axis 1), and
-            precursor m/z (axis 2) of each MS/MS spectrum.
+        precursors : torch.Tensor of size (n_spectra, 4)
+            The measured precursor mass (axis 0), precursor charge (axis 1),
+            precursor m/z (axis 2), and normalized retention time (axis 3) of each MS/MS spectrum.
         sequences : List[str] of length n_spectra
             The partial peptide sequences to predict.
         TODO: investigate why the last character of each prediction is missing
@@ -933,17 +933,19 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         precursor_mzs = precursors[:, 2].cpu().detach()
         truths = batch["seq_tokens"].cpu().detach()
         spec_indices = batch["spec_idx"]
+        rt_norms = batch["rt_norm"]
 
         model_outputs = self.forward(spectra, precursors, as_tokens=True)
 
         predictions = []
 
-        for prec_charge, prec_mz, truth, model_output, spec_idx in zip(
+        for prec_charge, prec_mz, truth, model_output, spec_idx, rt_norm in zip(
             precursor_charges,
             precursor_mzs,
             truths,
             model_outputs,
             spec_indices,
+            rt_norms,
             strict=True,
         ):
             # we loop over the predictions for each spectrum
@@ -957,6 +959,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
                         "score": score,
                         "aa_scores": aa_scores,
                         "spec_idx": spec_idx,
+                        "rt_norm": rt_norm,
                     }
                 )
 

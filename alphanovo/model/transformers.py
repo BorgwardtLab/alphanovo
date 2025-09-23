@@ -204,6 +204,7 @@ class PeptideDecoder(nn.Module):
 
         # Additional model components
         self.mass_encoder = FloatEncoder(dim_model)
+        self.rt_encoder = FloatEncoder(dim_model)
         layer = nn.TransformerDecoderLayer(
             d_model=dim_model,
             nhead=n_head,
@@ -237,8 +238,8 @@ class PeptideDecoder(nn.Module):
         ----------
         sequences : list of str or torch.Tensor
             The input peptide sequences. Can be either string sequences or token indices.
-        precursors : torch.Tensor of size (batch_size, 2)
-            The measured precursor mass (axis 0) and charge (axis 1) of each tandem mass spectrum
+        precursors : torch.Tensor of size (batch_size, 4)
+            The measured precursor mass (axis 0), charge (axis 1), m/z (axis 2), and rt_norm (axis 3) of each tandem mass spectrum
         memory : torch.Tensor of shape (batch_size, n_peaks, dim_model)
             The representations from a `TransformerEncoder`, such as a `SpectrumEncoder`.
         memory_key_padding_mask : torch.Tensor of shape (batch_size, n_peaks)
@@ -264,12 +265,13 @@ class PeptideDecoder(nn.Module):
         if self.reverse:
             tokens = tokens.flip(dims=[1])  # type: ignore[attr-defined]
 
-        # Prepare mass and charge
+        # Prepare mass, charge, and rt_norm
         masses = self.mass_encoder(precursors[:, None, 0])
         # all peptides have a charge of at least one, otherwise they are not observable with MS
         charges_int = torch.clamp(precursors[:, 1].int(), 1, self.max_charge)
         charges = self.charge_encoder(charges_int - 1)
-        precursors = masses + charges[:, None, :]  # Shape (batch_size, 1, dim_model)
+        rt_times = self.rt_encoder(precursors[:, None, 3]) if precursors.size(1) > 3 else torch.zeros_like(masses)
+        precursors = masses + charges[:, None, :] + rt_times  # Shape (batch_size, 1, dim_model)
 
         # Feed through model:
         tgt = precursors if sequences is None else torch.cat([precursors, self.aa_encoder(tokens)], dim=1)

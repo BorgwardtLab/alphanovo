@@ -142,24 +142,16 @@ class OOMSpectraDataset(BaseSpectraDataset, ABC):
         limit_loaded_files: int | None = None,
         *,
         is_preprocessed: bool = False,
+        min_sequence_coverage: float = 0.0,
     ) -> None:
         self._files = resolve_hdf_paths(root_dir, limit=limit_loaded_files)
         self._file_handlers = [h5py.File(f, "r") for f in self._files]
         self._create_index(self._file_handlers)
 
-        self._columns = columns or [
-            "charge",
-            "precursor_mz",
-            "rt",
-            # "nce",
-            # "ms_level",
-            "mods",
-            "mod_sites",
-            "sequence",
-            "nAA",
-            "flat_frag_start_idx",
-            "flat_frag_stop_idx",
-        ]
+        self._columns = _COLUMN_CONFIG.build_precursor_columns(
+            columns,
+            include_sequence_coverage=min_sequence_coverage > 0,
+        )
         self._n_peaks = n_peaks
         self._min_mz = min_mz
         self._max_mz = max_mz
@@ -242,6 +234,7 @@ class UniformSpectraDataset(OOMSpectraDataset):
         random_state: np.random.Generator | None = None,
         *,
         is_preprocessed: bool = False,
+        min_sequence_coverage: float = 0.0,
     ) -> None:
         super().__init__(
             root_dir=root_dir,
@@ -255,6 +248,7 @@ class UniformSpectraDataset(OOMSpectraDataset):
             remove_precursor_tol=remove_precursor_tol,
             random_state=random_state,
             is_preprocessed=is_preprocessed,
+            min_sequence_coverage=min_sequence_coverage,
         )
         # validate the columns for each file
         for handler in self._file_handlers:
@@ -303,6 +297,7 @@ class UniformSpectraDataset(OOMSpectraDataset):
         precursor_mz = result["precursor_mz"]
         precursor_charge = result["charge"]
         spec_idx = result.get("spec_idx", idx)
+        rt_norm = result["rt_norm"]
         if self._is_preprocessed:
             mzs, intensities = get_spectrum_data(file_handler, starts, stops)
         else:
@@ -321,6 +316,7 @@ class UniformSpectraDataset(OOMSpectraDataset):
         result["mzs"] = mzs
         result["intensities"] = intensities
         result["spec_idx"] = spec_idx
+        result["rt_norm"] = rt_norm
         return result
 
 
@@ -450,19 +446,10 @@ class SpectraDataset(BaseSpectraDataset):
     ) -> None:
         self.root_dir = root_dir
 
-        self._columns = columns or [
-            "charge",
-            "precursor_mz",
-            "rt",
-            # "nce",
-            # "ms_level",
-            "mods",
-            "mod_sites",
-            "sequence",
-            "nAA",
-            "sequence_coverage",
-            "spec_idx",
-        ]
+        self._columns = _COLUMN_CONFIG.build_precursor_columns(
+            columns,
+            include_sequence_coverage=min_sequence_coverage > 0,
+        )
         lib_loader = LibLoader(
             root_dir,
             limit_loaded_files=limit_loaded_files,
