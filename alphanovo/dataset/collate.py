@@ -24,7 +24,7 @@ def custom_collate(batch: list[dict[str, Any]], alphabet: Alphabet) -> BatchDict
         Keys include:
         - 'charge': Peptide charge state (tensor of integers)
         - 'precursor_mz': Precursor mass-to-charge ratio (tensor of floats)
-        - 'rt': Retention time (tensor of floats)
+        - 'rt_norm': Normalized retention time (tensor of floats)
         - 'mods': Peptide modifications (list of strings)
         - 'mod_sites': Modification sites (list of strings)
         - 'sequence': Peptide sequence (list of strings)
@@ -71,6 +71,7 @@ def custom_collate(batch: list[dict[str, Any]], alphabet: Alphabet) -> BatchDict
             neutral_mass.float(),
             fixed_data["charge"].float(),
             fixed_data["precursor_mz"].float(),
+            fixed_data["rt_norm"].float(),
         ],
         dim=-1,
     )
@@ -84,5 +85,6 @@ def custom_collate(batch: list[dict[str, Any]], alphabet: Alphabet) -> BatchDict
             "precursors": precursors,
             "seq_tokens": tokenized_sequence,
             "spec_idx": torch.tensor(fixed_data["spec_idx"], dtype=torch.long),
+            "rt_norm": torch.tensor(fixed_data["rt_norm"], dtype=torch.float32),
         },
     )

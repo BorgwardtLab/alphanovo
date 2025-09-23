@@ -116,6 +116,7 @@ class BaseSpectrumConverter(ABC):
         if "mod_sites" not in precursor_df.columns:
             precursor_df["mod_sites"] = ""
 
+        precursor_df["rt_norm"] = precursor_df["rt"] / precursor_df["rt"].max()
         speclib = SpecLibFlat()
         speclib._precursor_df = precursor_df
         speclib._fragment_df = fragment_df

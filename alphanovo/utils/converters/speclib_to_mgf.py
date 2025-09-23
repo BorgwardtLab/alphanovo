@@ -144,7 +144,7 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
         ):
             pepmass = precursor["precursor_mz"]
             charge = int(precursor["charge"])
-            rt = precursor.get("rt", 0.0)
+            rt = precursor["rt"]
             sequence = precursor["sequence"]
             mods = precursor.get("mods", "")
             mod_sites = precursor.get("mod_sites", "")

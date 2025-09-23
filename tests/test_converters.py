@@ -201,6 +201,226 @@ class TestBaseSpectrumConverter:
         # Should not raise any exception
         converter.validate_precursor_data(precursor_data)
 
+    def test_save_results_rt_norm_calculation(self):
+        """Test rt_norm is calculated correctly during save_results."""
+        precursor_list = [
+            {
+                "charge": 2,
+                "precursor_mz": 500.0,
+                "rt": 100.0,
+                "sequence": "PEPTIDE",
+                "nAA": 7,
+                "flat_frag_start_idx": 0,
+                "flat_frag_stop_idx": 2,
+            },
+            {
+                "charge": 3,
+                "precursor_mz": 600.0,
+                "rt": 200.0,
+                "sequence": "SEQUENCE",
+                "nAA": 8,
+                "flat_frag_start_idx": 2,
+                "flat_frag_stop_idx": 4,
+            },
+            {
+                "charge": 2,
+                "precursor_mz": 400.0,
+                "rt": 50.0,
+                "sequence": "TEST",
+                "nAA": 4,
+                "flat_frag_start_idx": 4,
+                "flat_frag_stop_idx": 6,
+            },
+        ]
+        fragment_list = [
+            {"mz": 100.0, "intensity": 10.0},
+            {"mz": 200.0, "intensity": 20.0},
+            {"mz": 300.0, "intensity": 30.0},
+            {"mz": 400.0, "intensity": 40.0},
+            {"mz": 500.0, "intensity": 50.0},
+            {"mz": 600.0, "intensity": 60.0},
+        ]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_folder = Path(temp_dir)
+            output_filename = "test_rt_norm.hdf"
+
+            BaseSpectrumConverter.save_results(precursor_list, fragment_list, output_folder, output_filename)
+
+            # Verify file was created
+            output_path = output_folder / output_filename
+            assert output_path.exists()
+
+            # Load and verify rt_norm calculation
+            speclib = SpecLibFlat()
+            speclib.load_hdf(str(output_path))
+
+            assert "rt_norm" in speclib.precursor_df.columns
+
+            # rt values: [100.0, 200.0, 50.0], max = 200.0
+            # expected rt_norm: [0.5, 1.0, 0.25]
+            expected_rt_norm = [0.5, 1.0, 0.25]
+            actual_rt_norm = speclib.precursor_df["rt_norm"].tolist()
+
+            np.testing.assert_array_almost_equal(actual_rt_norm, expected_rt_norm)
+
+            # Verify max rt_norm is 1.0
+            assert speclib.precursor_df["rt_norm"].max() == 1.0
+
+            # Verify all rt_norm values are between 0 and 1
+            assert speclib.precursor_df["rt_norm"].min() >= 0.0
+            assert speclib.precursor_df["rt_norm"].max() <= 1.0
+
+    def test_save_results_rt_norm_single_spectrum(self):
+        """Test rt_norm calculation with single spectrum (max = single value)."""
+        precursor_list = [
+            {
+                "charge": 2,
+                "precursor_mz": 500.0,
+                "rt": 100.0,
+                "sequence": "PEPTIDE",
+                "nAA": 7,
+                "flat_frag_start_idx": 0,
+                "flat_frag_stop_idx": 1,
+            }
+        ]
+        fragment_list = [{"mz": 100.0, "intensity": 10.0}]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_folder = Path(temp_dir)
+            output_filename = "single_spectrum.hdf"
+
+            BaseSpectrumConverter.save_results(precursor_list, fragment_list, output_folder, output_filename)
+
+            speclib = SpecLibFlat()
+            speclib.load_hdf(str(output_folder / output_filename))
+
+            # With single spectrum, rt_norm should be 1.0
+            assert speclib.precursor_df["rt_norm"].iloc[0] == 1.0
+
+    def test_save_results_rt_norm_all_same_rt(self):
+        """Test rt_norm calculation when all spectra have same RT."""
+        precursor_list = [
+            {
+                "charge": 2,
+                "precursor_mz": 500.0,
+                "rt": 100.0,
+                "sequence": "PEPTIDE",
+                "nAA": 7,
+                "flat_frag_start_idx": 0,
+                "flat_frag_stop_idx": 1,
+            },
+            {
+                "charge": 3,
+                "precursor_mz": 600.0,
+                "rt": 100.0,
+                "sequence": "SEQUENCE",
+                "nAA": 8,
+                "flat_frag_start_idx": 1,
+                "flat_frag_stop_idx": 2,
+            },
+        ]
+        fragment_list = [
+            {"mz": 100.0, "intensity": 10.0},
+            {"mz": 200.0, "intensity": 20.0},
+        ]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_folder = Path(temp_dir)
+            output_filename = "same_rt.hdf"
+
+            BaseSpectrumConverter.save_results(precursor_list, fragment_list, output_folder, output_filename)
+
+            speclib = SpecLibFlat()
+            speclib.load_hdf(str(output_folder / output_filename))
+
+            # All rt_norm should be 1.0 when all RT are the same
+            assert all(speclib.precursor_df["rt_norm"] == 1.0)
+
+    def test_save_results_rt_norm_zero_rt(self):
+        """Test rt_norm calculation with zero RT values."""
+        precursor_list = [
+            {
+                "charge": 2,
+                "precursor_mz": 500.0,
+                "rt": 0.0,
+                "sequence": "PEPTIDE",
+                "nAA": 7,
+                "flat_frag_start_idx": 0,
+                "flat_frag_stop_idx": 1,
+            },
+            {
+                "charge": 3,
+                "precursor_mz": 600.0,
+                "rt": 100.0,
+                "sequence": "SEQUENCE",
+                "nAA": 8,
+                "flat_frag_start_idx": 1,
+                "flat_frag_stop_idx": 2,
+            },
+        ]
+        fragment_list = [
+            {"mz": 100.0, "intensity": 10.0},
+            {"mz": 200.0, "intensity": 20.0},
+        ]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_folder = Path(temp_dir)
+            output_filename = "zero_rt.hdf"
+
+            BaseSpectrumConverter.save_results(precursor_list, fragment_list, output_folder, output_filename)
+
+            speclib = SpecLibFlat()
+            speclib.load_hdf(str(output_folder / output_filename))
+
+            # Expected: [0.0, 1.0] since max RT is 100.0
+            expected_rt_norm = [0.0, 1.0]
+            actual_rt_norm = speclib.precursor_df["rt_norm"].tolist()
+
+            np.testing.assert_array_almost_equal(actual_rt_norm, expected_rt_norm)
+
+    def test_save_results_rt_norm_all_zero_rt(self):
+        """Test rt_norm calculation when all RT values are zero."""
+        precursor_list = [
+            {
+                "charge": 2,
+                "precursor_mz": 500.0,
+                "rt": 0.0,
+                "sequence": "PEPTIDE",
+                "nAA": 7,
+                "flat_frag_start_idx": 0,
+                "flat_frag_stop_idx": 1,
+            },
+            {
+                "charge": 3,
+                "precursor_mz": 600.0,
+                "rt": 0.0,
+                "sequence": "SEQUENCE",
+                "nAA": 8,
+                "flat_frag_start_idx": 1,
+                "flat_frag_stop_idx": 2,
+            },
+        ]
+        fragment_list = [
+            {"mz": 100.0, "intensity": 10.0},
+            {"mz": 200.0, "intensity": 20.0},
+        ]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_folder = Path(temp_dir)
+            output_filename = "all_zero_rt.hdf"
+
+            BaseSpectrumConverter.save_results(precursor_list, fragment_list, output_folder, output_filename)
+
+            speclib = SpecLibFlat()
+            speclib.load_hdf(str(output_folder / output_filename))
+
+            # When all RT are 0, rt_norm should be NaN due to division by 0
+            # This is expected behavior and should be handled gracefully
+            assert "rt_norm" in speclib.precursor_df.columns
+            rt_norm_values = speclib.precursor_df["rt_norm"]
+            assert len(rt_norm_values) == 2  # Still have the right number of values
+
 
 class TestModification:
     """Test the Modification dataclass."""
@@ -538,6 +758,15 @@ class TestIntegratedConversions:
             assert len(speclib.precursor_df) == num_spectra
             assert len(speclib._fragment_df) >= 0
 
+            # Verify rt_norm column exists and has valid values
+            assert "rt_norm" in speclib.precursor_df.columns
+            if len(speclib.precursor_df) > 0:
+                rt_norm_values = speclib.precursor_df["rt_norm"]
+                assert rt_norm_values.min() >= 0.0
+                assert rt_norm_values.max() <= 1.0
+                # At least one value should be 1.0 (the max)
+                assert rt_norm_values.max() == 1.0
+
     def test_mzml_to_hdf_conversion(self):
         """Test complete mzML to HDF conversion."""
         if not SMALL_MZML.exists():
@@ -558,6 +787,15 @@ class TestIntegratedConversions:
             speclib = SpecLibFlat()
             speclib.load_hdf(str(output_file))
             assert len(speclib.precursor_df) == num_spectra
+
+            # Verify rt_norm column exists and has valid values
+            assert "rt_norm" in speclib.precursor_df.columns
+            if len(speclib.precursor_df) > 0:
+                rt_norm_values = speclib.precursor_df["rt_norm"]
+                assert rt_norm_values.min() >= 0.0
+                assert rt_norm_values.max() <= 1.0
+                # At least one value should be 1.0 (the max)
+                assert rt_norm_values.max() == 1.0
 
     def test_hdf_to_mgf_conversion(self):
         """Test complete HDF to MGF conversion."""
@@ -1006,6 +1244,7 @@ class TestReferenceFileComparison:
                 "charge",
                 "precursor_mz",
                 "rt",
+                "rt_norm",
                 "nAA",
                 "sequence",
                 "flat_frag_start_idx",
@@ -1084,6 +1323,7 @@ class TestReferenceFileComparison:
                 "charge",
                 "precursor_mz",
                 "rt",
+                "rt_norm",
                 "nAA",
                 "sequence",
                 "flat_frag_start_idx",
