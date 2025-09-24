@@ -341,8 +341,6 @@ class ModelRunner:
                 "min_peptide_len": self.config.inference.min_peptide_len,
                 "top_match": self.config.model.top_match,
                 "train_label_smoothing": self.config.training.train_label_smoothing,
-                "warmup_iters": self.config.training.warmup_iters,
-                "cosine_schedule_period_iters": self.config.training.cosine_schedule_period_iters,
                 "lr": self.config.training.learning_rate,
                 "weight_decay": self.config.training.weight_decay,
                 "alphabet": self.alphabet,
