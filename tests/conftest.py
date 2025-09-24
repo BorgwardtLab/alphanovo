@@ -5,20 +5,13 @@ import numpy as np
 import pandas as pd
 import pytest
 import torch
+from hydra import compose, initialize
 from loguru import logger
 from pyprojroot import here
-from torchmetrics.classification import (
-    MulticlassAccuracy,
-    MulticlassF1Score,
-    MulticlassPrecision,
-    MulticlassRecall,
-)
+from torchmetrics.classification import MulticlassAccuracy, MulticlassF1Score, MulticlassPrecision, MulticlassRecall
 
 from alphanovo.constants import TOKENS
-from alphanovo.tokenizers import (
-    Alphabet,
-    BatchConverter,
-)
+from alphanovo.tokenizers import Alphabet, BatchConverter
 from alphanovo.utils.metrics import (
     AminoAcidMetric,
     PeptideJaccard,
@@ -578,3 +571,38 @@ def empty_peptides_with_mass_data():
             "precursor_charge": 2,
         },
     ]
+
+
+@pytest.fixture
+def hydra_config():
+    """Fixture to provide Hydra config with customizable overrides."""
+
+    def _get_config(config_name="config", overrides=None):
+        with initialize(version_base="1.3", config_path="../config"):
+            return compose(config_name=config_name, overrides=overrides or [])
+
+    return _get_config
+
+
+@pytest.fixture
+def test_config(hydra_config):
+    """Fixture providing common test config settings with override capability."""
+
+    def _get_test_config(config_name="config", overrides=None):
+        config = hydra_config(config_name=config_name, overrides=overrides)
+
+        config.training.cosine_schedule_period_iters = 1.0
+        config.training.warmup_iters = 0.05
+        config.training.max_epochs = 2
+        config.loaders.train.batch_size = 32
+        config.training.accumulate_grad_batches = 4
+
+        config.logs.wandb.enable = False
+        config.logs.system_resource_logger = False
+        config.logs.model_summary.enable = False
+        config.logs.memory_usage.enable = False
+        config.training.checkpoint.save_top_k = None
+
+        return config
+
+    return _get_test_config

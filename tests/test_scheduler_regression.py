@@ -3,31 +3,16 @@
 import math
 from unittest.mock import Mock, patch
 
-from hydra import compose, initialize
-
 from alphanovo.model.casanovo import Casanovo
 from alphanovo.model.runner import ModelRunner
 
 
-def test_model_runner_with_fractional_scheduler_params():
+def test_model_runner_with_fractional_scheduler_params(test_config):
     """
     Tests ModelRunner with real config containing fractional scheduler parameters.
     Verifies that the model receives calculated values, not raw config fractions.
     """
-    with initialize(version_base="1.3", config_path="../config"):
-        config = compose(config_name="config")
-
-        config.training.cosine_schedule_period_iters = 1.0  # FRACTION
-        config.training.warmup_iters = 0.05
-        config.training.max_epochs = 2
-        config.loaders.train.batch_size = 32
-        config.training.accumulate_grad_batches = 4
-
-        config.logs.wandb.enable = False
-        config.logs.system_resource_logger = False
-        config.logs.model_summary.enable = False
-        config.logs.memory_usage.enable = False
-        config.training.checkpoint.save_top_k = None
+    config = test_config()
 
     dataset_size = 1000
     mock_datamodule = Mock()
@@ -78,7 +63,10 @@ def test_loaded_model_params_structure_compliance():
     Tests the actual source code structure to ensure loaded_model_params
     never contains scheduler parameters.
     """
+    import ast
     import inspect
+
+    import pytest
 
     source = inspect.getsource(ModelRunner.initialize_model)
 
@@ -99,20 +87,29 @@ def test_loaded_model_params_structure_compliance():
     loaded_params_lines = lines[loaded_model_params_start : loaded_model_params_end + 1]
     loaded_params_content = "\n".join(loaded_params_lines)
 
-    forbidden_patterns = [
-        '"warmup_iters"',
-        "'warmup_iters'",
-        '"cosine_schedule_period_iters"',
-        "'cosine_schedule_period_iters'",
-    ]
+    dict_str = loaded_params_content.split("=", 1)[1].strip()
+    try:
+        expr = ast.parse(dict_str, mode="eval")
+    except SyntaxError as parse_error:
+        pytest.fail(f"Could not parse loaded_model_params dict: {parse_error}\nSnippet:\n{dict_str}")
 
-    for pattern in forbidden_patterns:
-        assert pattern not in loaded_params_content, (
-            f"BUG DETECTED: Found {pattern} in loaded_model_params!\n"
-            f"This will cause the scheduler parameter override bug.\n"
-            f"loaded_model_params content:\n{loaded_params_content}"
-        )
+    assert isinstance(expr.body, ast.Dict), "Expected a dict literal for loaded_model_params"
 
-    allowed_patterns = ['"lr"', '"weight_decay"', '"train_label_smoothing"']
-    for pattern in allowed_patterns:
-        assert pattern in loaded_params_content, f"Test setup error: Expected {pattern} in loaded_model_params"
+    loaded_keys = {k.value for k in expr.body.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)}
+
+    forbidden = {"warmup_iters", "cosine_schedule_period_iters"}
+    overlap = forbidden & loaded_keys
+    assert not overlap, (
+        f"BUG DETECTED: Found forbidden scheduler keys in loaded_model_params: {sorted(overlap)}\n"
+        f"This will cause the scheduler parameter override bug.\n"
+        f"loaded_model_params keys: {sorted(loaded_keys)}\n"
+        f"loaded_model_params snippet:\n{dict_str}"
+    )
+
+    expected = {"lr", "weight_decay", "train_label_smoothing"}
+    missing = expected - loaded_keys
+    assert not missing, (
+        f"Test setup error: Missing expected keys in loaded_model_params: {sorted(missing)}\n"
+        f"loaded_model_params keys: {sorted(loaded_keys)}\n"
+        f"loaded_model_params snippet:\n{dict_str}"
+    )
