@@ -65,10 +65,12 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
             )
         else:
             self.peak_encoder = torch.nn.Linear(2, model_size_params["hidden_size"])
-        self.mass_encoder = FloatEncoder(
-            dim_model=model_size_params["hidden_size"],
-        )
-        self.charge_encoder = torch.nn.Embedding(max_charge, model_size_params["hidden_size"])
+        precursor_dim = model_size_params["hidden_size"] // 3
+        self.mass_encoder = FloatEncoder(dim_model=precursor_dim)
+        self.charge_encoder = torch.nn.Embedding(max_charge, precursor_dim)
+        self.rt_encoder = FloatEncoder(dim_model=precursor_dim)
+
+        self.precursor_projection = torch.nn.Linear(3 * precursor_dim, model_size_params["hidden_size"])
 
         ### Model init
         vocab_params = {
@@ -119,9 +121,13 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
         spectra_embeds_mask = (~torch.cat(spectra_embeds_mask, dim=1)).int()
 
         peaks = self.peak_encoder(spectra)
-        masses = self.mass_encoder(precursors[:, None, 0])
-        charges = self.charge_encoder(precursors[:, 1].int() - 1)
-        precursors = masses + charges[:, None, :]
+
+        masses = self.mass_encoder(precursors[:, None, 0])  # Shape (batch_size, 1, precursor_dim)
+        charges = self.charge_encoder(precursors[:, 1].int() - 1).unsqueeze(1)  # Shape (batch_size, 1, precursor_dim)
+        rt_times = self.rt_encoder(precursors[:, None, 3])  # Shape (batch_size, 1, precursor_dim)
+
+        precursor_concat = torch.cat([masses, charges, rt_times], dim=2)  # Shape (batch_size, 1, 3*precursor_dim)
+        precursors = self.precursor_projection(precursor_concat)  # Shape (batch_size, 1, hidden_size)
 
         spectra_embeds = torch.cat(
             [peaks, precursors],
