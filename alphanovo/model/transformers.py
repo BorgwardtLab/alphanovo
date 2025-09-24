@@ -194,7 +194,6 @@ class PeptideDecoder(nn.Module):
         else:
             self.pos_encoder = nn.Identity()
 
-        self.charge_encoder = nn.Embedding(max_charge, dim_model)
         self.max_charge = max_charge
         self.aa_encoder = nn.Embedding(
             self.alphabet.vocab_size,
@@ -202,9 +201,12 @@ class PeptideDecoder(nn.Module):
             padding_idx=self.alphabet.padding_idx,
         )
 
-        # Additional model components
-        self.mass_encoder = FloatEncoder(dim_model)
-        self.rt_encoder = FloatEncoder(dim_model)
+        precursor_dim = dim_model // 3
+        self.mass_encoder = FloatEncoder(precursor_dim)
+        self.charge_encoder = nn.Embedding(max_charge, precursor_dim)
+        self.rt_encoder = FloatEncoder(precursor_dim)
+
+        self.precursor_projection = nn.Linear(3 * precursor_dim, dim_model)
         layer = nn.TransformerDecoderLayer(
             d_model=dim_model,
             nhead=n_head,
@@ -265,13 +267,14 @@ class PeptideDecoder(nn.Module):
         if self.reverse:
             tokens = tokens.flip(dims=[1])  # type: ignore[attr-defined]
 
-        # Prepare mass, charge, and rt_norm
-        masses = self.mass_encoder(precursors[:, None, 0])
+        masses = self.mass_encoder(precursors[:, None, 0])  # Shape (batch_size, 1, precursor_dim)
         # all peptides have a charge of at least one, otherwise they are not observable with MS
         charges_int = torch.clamp(precursors[:, 1].int(), 1, self.max_charge)
-        charges = self.charge_encoder(charges_int - 1)
-        rt_times = self.rt_encoder(precursors[:, None, 3]) if precursors.size(1) > 3 else torch.zeros_like(masses)
-        precursors = masses + charges[:, None, :] + rt_times  # Shape (batch_size, 1, dim_model)
+        charges = self.charge_encoder(charges_int - 1).unsqueeze(1)  # Shape (batch_size, 1, precursor_dim)
+        rt_times = self.rt_encoder(precursors[:, None, 3])  # Shape (batch_size, 1, precursor_dim)
+
+        precursor_concat = torch.cat([masses, charges, rt_times], dim=2)  # Shape (batch_size, 1, 3*precursor_dim)
+        precursors = self.precursor_projection(precursor_concat)  # Shape (batch_size, 1, dim_model)
 
         # Feed through model:
         tgt = precursors if sequences is None else torch.cat([precursors, self.aa_encoder(tokens)], dim=1)
