@@ -144,7 +144,7 @@ class OOMSpectraDataset(BaseSpectraDataset, ABC):
         is_preprocessed: bool = False,
     ) -> None:
         self._files = resolve_hdf_paths(root_dir, limit=limit_loaded_files)
-        self._file_handlers = [h5py.File(f, "r") for f in self._files]
+        self._file_handlers = [h5py.File(f, "r", swmr=True) for f in self._files]
         self._create_index(self._file_handlers)
 
         self._columns = columns or [

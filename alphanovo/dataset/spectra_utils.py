@@ -34,7 +34,7 @@ def calculate_total_rows(paths: Sequence[str | Path]) -> tuple[int, int]:
     total_precursor_rows = 0
     total_fragment_rows = 0
     for p in paths:
-        with h5py.File(p, "r") as f:
+        with h5py.File(p, "r", swmr=True) as f:
             total_precursor_rows += f["library"]["precursor_df"]["charge"].shape[0]
             total_fragment_rows += f["library"]["fragment_df"]["mz"].shape[0]
     return total_precursor_rows, total_fragment_rows
@@ -261,7 +261,7 @@ def load_speclibs(
         task = progress.add_task("Loading spectral libraries", total=len(paths))
         for p in paths:
             progress.update(task, advance=1)
-            with h5py.File(p, "r") as f:
+            with h5py.File(p, "r", swmr=True) as f:
                 precursor_idx, fragment_idx, missing_columns = load_precursors(
                     f,
                     precursor_idx,

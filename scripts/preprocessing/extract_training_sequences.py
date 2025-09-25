@@ -29,7 +29,7 @@ def extract_training_sequences(training_dir: str, cache_file: Path | None = None
     unique_sequences = set()
 
     for file_path in tqdm(training_files, desc="Processing training files"):
-        with h5py.File(file_path, "r") as f:
+        with h5py.File(file_path, "r", swmr=True) as f:
             sequences = np.vectorize(lambda x: x.decode("utf-8"))(f["library"]["precursor_df"]["sequence"][:])
             unique_sequences.update(sequences)
 

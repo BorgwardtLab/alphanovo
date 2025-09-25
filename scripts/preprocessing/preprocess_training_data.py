@@ -35,7 +35,7 @@ def process_training_file(
     precursor_data = {}
     fragment_data = {}
     try:
-        with h5py.File(file_path, "r") as f:
+        with h5py.File(file_path, "r", swmr=True) as f:
             for col in f["library"]["precursor_df"]:
                 if col in ["sequence", "mods", "mod_sites", "activation"]:
                     precursor_data[col] = f["library"]["precursor_df"][col][:]

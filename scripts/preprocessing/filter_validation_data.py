@@ -41,7 +41,7 @@ def filter_file(
     activations_to_exclude : list[str]
         List of activations to exclude
     """
-    with h5py.File(file_path, "r") as f:
+    with h5py.File(file_path, "r", swmr=True) as f:
         precursor_data = {}
 
         for col in f["library"]["precursor_df"]:
