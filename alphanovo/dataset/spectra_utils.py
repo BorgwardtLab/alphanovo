@@ -15,6 +15,7 @@ import h5py
 import numpy as np
 import pandas as pd
 import spectrum_utils.spectrum as sus
+from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
 VALID_HDF_SUFFIXES = (".hdf", ".h5")
@@ -72,12 +73,13 @@ def get_spectrum_data(
     """Extract m/z and intensity arrays from *container* between *start* and *stop*.
 
     *container* can be either:
-    • a ``pandas.DataFrame`` with *mz* and *intensity* columns, or
-    • an ``h5py.File`` object pointing at the HDF spectral library.
+    • a SpecLibFlat.fragment_df with *mz* and *intensity* columns, or
+    • an h5py.File object with library.fragment_df.mz and library.fragment_df.intensity.
     """
-    if isinstance(container, pd.DataFrame):
-        slice_df = container.iloc[start:stop]
-        return slice_df["mz"].to_numpy(), slice_df["intensity"].to_numpy()
+    if isinstance(container, SpecLibFlat):
+        mz_array = container.fragment_df["mz"].to_numpy()
+        intensity_array = container.fragment_df["intensity"].to_numpy()
+        return mz_array[start:stop], intensity_array[start:stop]
 
     if isinstance(container, h5py.File):
         mz = container["library"]["fragment_df"]["mz"][start:stop]
@@ -348,3 +350,88 @@ _COLUMN_CONVERTERS: dict[str, Callable[[np.ndarray], np.ndarray]] = {
 def _convert_column(col: str, arr: np.ndarray) -> np.ndarray:
     """Apply the converter registered for *col* or return *arr* unchanged."""
     return _COLUMN_CONVERTERS.get(col, lambda x: x)(arr)
+
+
+def convert_single_value(column: str, value: Any) -> Any:
+    """
+    Convert a single value based on column type.
+    Handles both scalar values (HDF5 single access) and arrays (batch operations).
+
+    Parameters
+    ----------
+    column : str
+        Column name to determine conversion
+    value : Any
+        Value to convert
+
+    Returns
+    -------
+    Any
+        Converted value with appropriate type
+    """
+    if column in {"sequence", "mods", "mod_sites", "raw_name", "activation"}:
+        if isinstance(value, bytes):
+            return value.decode("utf-8")
+        if isinstance(value, np.ndarray) and value.dtype.kind in ("S", "U"):
+            return _decode_utf8(value)
+
+    elif column in {"flat_frag_start_idx", "flat_frag_stop_idx", "spec_idx", "nAA", "charge"}:
+        return int(value) if np.isscalar(value) else value.astype(int, copy=False)
+
+    elif column in {"precursor_mz", "rt_norm", "sequence_coverage"}:
+        return float(value) if np.isscalar(value) else value.astype(np.float32, copy=False)
+
+    return value
+
+
+def build_precursor_dict(
+    source: SpecLibFlat | h5py.File | h5py.Group,
+    idx: int,
+    columns: list[str],
+    file_offset: int = 0,
+) -> dict[str, Any]:
+    """
+    Build a dictionary of precursor data from any data source.
+
+    Parameters
+    ----------
+    source : SpecLibFlat or h5py.File or h5py.Group
+        Data source containing precursor information
+    idx : int
+        Local index within this source
+    columns : list[str]
+        Columns to extract
+    file_offset : int
+        Fragment index offset for multi-file scenarios
+
+    Returns
+    -------
+    dict[str, Any]
+        Dictionary with consistent typing regardless of source
+    """
+    if isinstance(source, SpecLibFlat):
+        row = source.precursor_df.iloc[idx]
+        result = {col: row[col] for col in columns}
+
+    elif isinstance(source, (h5py.File, h5py.Group)):
+        if isinstance(source, h5py.File):
+            precursor_df = source["library"]["precursor_df"]
+        else:
+            precursor_df = source
+
+        result = {}
+        for col in columns:
+            if col in precursor_df:
+                value = precursor_df[col][idx]
+                result[col] = convert_single_value(col, value)
+
+    else:
+        raise TypeError(f"Unsupported source type: {type(source)}")
+
+    if file_offset > 0:
+        if "flat_frag_start_idx" in result:
+            result["flat_frag_start_idx"] += file_offset
+        if "flat_frag_stop_idx" in result:
+            result["flat_frag_stop_idx"] += file_offset
+
+    return result

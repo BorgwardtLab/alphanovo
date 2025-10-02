@@ -22,6 +22,7 @@ from torch.utils.data import Dataset, IterableDataset, get_worker_info
 
 from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.spectra_utils import (
+    build_precursor_dict,
     calculate_total_rows,
     get_spectrum_data,
     load_speclibs,
@@ -46,31 +47,37 @@ class BaseSpectraDataset(Dataset):
 
     def _get_single_item(
         self,
-        speclib: SpecLibFlat,
+        source: SpecLibFlat | h5py.File | h5py.Group,
         idx: int,
         columns: list[str],
+        file_offset: int = 0,
     ) -> dict[str, np.ndarray]:
-        """Return a single spectrum/precursor entry extracted from *speclib*.
+        """Return a single spectrum/precursor entry from any data source.
 
         This consolidates the logic previously duplicated across
-        `SpectraDataset` and `SpectraIterableDataset`.
+        `SpectraDataset` and `SpectraIterableDataset`, and now also supports
+        direct HDF5 access for UniformSpectraDataset.
+
+        Parameters
+        ----------
+        source : SpecLibFlat, h5py.File, or h5py.Group
+            Data source containing precursor and fragment information
+        idx : int
+            Index to retrieve
+        columns : list[str]
+            Columns to extract
+        file_offset : int
+            Fragment offset for multi-file scenarios
         """
-
-        precursor = speclib.precursor_df.iloc[idx]
-
-        start = precursor["flat_frag_start_idx"]
-        stop = precursor["flat_frag_stop_idx"]
-        precursor_mz = precursor["precursor_mz"]
-        precursor_charge = precursor["charge"]
-
-        mzs, intensities = get_spectrum_data(speclib.fragment_df, start, stop)
+        item = build_precursor_dict(source, idx, columns, file_offset)
+        mzs, intensities = get_spectrum_data(source, item["flat_frag_start_idx"], item["flat_frag_stop_idx"])
 
         if not getattr(self, "_is_preprocessed", False):
             mzs, intensities = preprocess_spectrum(
                 mzs,
                 intensities,
-                precursor_mz,
-                precursor_charge,
+                item["precursor_mz"],
+                item["charge"],
                 min_mz=self._min_mz,
                 max_mz=self._max_mz,
                 min_intensity=self._min_intensity,
@@ -78,10 +85,37 @@ class BaseSpectraDataset(Dataset):
                 n_peaks=self._n_peaks,
             )
 
-        item = {col: precursor[col] for col in columns}
         item["mzs"] = mzs
         item["intensities"] = intensities
         return item
+
+
+class FileIndexResolver:
+    """Helper to map global indices to (file, local_index, fragment_offset)."""
+
+    def __init__(self, file_handlers: list[h5py.File]):
+        self.file_handlers = file_handlers
+        self.file_sizes = []
+        self.fragment_offsets = []
+
+        frag_offset = 0
+        for handler in file_handlers:
+            n_precursors = handler["library"]["precursor_df"]["charge"].shape[0]
+            n_fragments = handler["library"]["fragment_df"]["mz"].shape[0]
+
+            self.file_sizes.append(n_precursors)
+            self.fragment_offsets.append(frag_offset)
+            frag_offset += n_fragments
+
+        self.cumulative_sizes = np.cumsum([0, *self.file_sizes])
+
+    def resolve(self, global_idx: int) -> tuple[h5py.File, int, int]:
+        """
+        Returns (file_handler, local_idx, fragment_offset)
+        """
+        file_idx = np.searchsorted(self.cumulative_sizes[1:], global_idx, side="right")
+        local_idx = global_idx - self.cumulative_sizes[file_idx]
+        return self.file_handlers[file_idx], local_idx, self.fragment_offsets[file_idx]
 
 
 class IterableAdapter:
@@ -145,7 +179,7 @@ class OOMSpectraDataset(BaseSpectraDataset, ABC):
         min_sequence_coverage: float = 0.0,
     ) -> None:
         self._files = resolve_hdf_paths(root_dir, limit=limit_loaded_files)
-        self._file_handlers = [h5py.File(f, "r") for f in self._files]
+        self._file_handlers = [h5py.File(f, "r", swmr=True) for f in self._files]
         self._create_index(self._file_handlers)
 
         self._columns = _COLUMN_CONFIG.build_precursor_columns(
@@ -255,69 +289,34 @@ class UniformSpectraDataset(OOMSpectraDataset):
             self._validate_columns(list(handler["library"]["precursor_df"].keys()))
 
     def _create_index(self, file_handlers: list[h5py.File]) -> None:
-        self._file_sizes = [
-            handler["library"]["precursor_df"]["flat_frag_start_idx"].shape[0] for handler in file_handlers
-        ]
-        self._end_indices = np.cumsum(self._file_sizes)
+        self._resolver = FileIndexResolver(file_handlers)
 
     def __len__(self) -> int:
-        return self._end_indices[-1]
+        return self._resolver.cumulative_sizes[-1]
 
     def _get_single_item(self, idx: int) -> dict[str, np.ndarray]:
         """
-        Load a single item from the dataset.
+        Load a single item from the dataset using the unified base class implementation.
 
         Parameters
         ----------
         idx : int
-            Index of the item to retrieve.
+            Global index of the item to retrieve.
 
         Returns
         -------
         dict[str, np.ndarray]
-            Dictionary containing the data for the requested item contains:
-            - mzs : np.ndarray
-                Array of m/z values.
-            - intensities : np.ndarray
-                Array of intensity values.
-            - all columns sepcified in self._columns
+            Dictionary containing the data for the requested item.
         """
-        # get the file index from the precursor index
-        file_idx = np.argmax(idx < self._end_indices)
-        file_handler = self._file_handlers[file_idx]
-        # correct the index to be the index in the file
-        idx = idx - (self._end_indices[file_idx - 1] if file_idx > 0 else 0)
-        result = {}
-        for col in self._columns:
-            value = file_handler["library"]["precursor_df"][col][idx]
-            result[col] = value.decode() if isinstance(value, bytes) else value
+        file_handler, local_idx, _frag_offset = self._resolver.resolve(idx)
 
-        starts = result["flat_frag_start_idx"]
-        stops = result["flat_frag_stop_idx"]
-        precursor_mz = result["precursor_mz"]
-        precursor_charge = result["charge"]
-        spec_idx = result.get("spec_idx", idx)
-        rt_norm = result["rt_norm"]
-        if self._is_preprocessed:
-            mzs, intensities = get_spectrum_data(file_handler, starts, stops)
-        else:
-            mzs, intensities = get_spectrum_data(file_handler, starts, stops)
-            mzs, intensities = preprocess_spectrum(
-                mzs,
-                intensities,
-                precursor_mz,
-                precursor_charge,
-                min_mz=self._min_mz,
-                max_mz=self._max_mz,
-                min_intensity=self._min_intensity,
-                remove_precursor_tol=self._remove_precursor_tol,
-                n_peaks=self._n_peaks,
-            )
-        result["mzs"] = mzs
-        result["intensities"] = intensities
-        result["spec_idx"] = spec_idx
-        result["rt_norm"] = rt_norm
-        return result
+        return BaseSpectraDataset._get_single_item(
+            self,
+            file_handler,
+            local_idx,
+            self._columns,
+            file_offset=0,
+        )
 
 
 class LibLoader:
