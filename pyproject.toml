@@ -32,16 +32,15 @@ dependencies = [
     "joblib",
     "jiwer",
     "pyteomics>=4.7.5",
+    "psutil",
 ]
 readme = "README.md"
 license = {file = "LICENSE"}
 
 [project.optional-dependencies]
-tests = [
+dev = [
     "pytest",
     "pytest-xdist",
-]
-dev = [
     "ruff",
     "pre-commit",
     "ipython",
@@ -54,14 +53,11 @@ dev = [
     "ty==0.0.1-alpha.11",
     "pytest-cov>=6.2.1",
     "ipykernel>=6.29.5",
-]
-figures = [
     "matplotlib",
     "upsetplot",
     "seaborn",
     "matplotlib_venn",
 ]
-
 
 [tool.setuptools]
 packages = ["alphanovo"]
