@@ -57,6 +57,7 @@ dev = [
     "upsetplot",
     "seaborn",
     "matplotlib_venn",
+    "textual>=6.2.1",
 ]
 
 [tool.setuptools]
