@@ -18,7 +18,7 @@ wandb:
   log_decoded_peptides:
     enable: true
     limit_rows: 10
-
+  resume: "never"
 tb:
   enable: false
   save_dir: ${logs.path}/tensorboard
