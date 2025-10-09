@@ -18,6 +18,7 @@ wandb:
     enable: true
     limit_rows: 10
   resume: allow
+  id: null
 tb:
   enable: true
   save_dir: ${logs.path}/tensorboard

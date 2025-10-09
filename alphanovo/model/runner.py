@@ -91,6 +91,7 @@ class ModelRunner:
                 project=config.logs.wandb.project,
                 entity=config.logs.wandb.entity,
                 name=config.logs.wandb.name,
+                id=config.logs.wandb.id,
                 tags=config.logs.wandb.tags,
                 notes=config.logs.wandb.notes,
                 config=omegaconf.OmegaConf.to_container(
