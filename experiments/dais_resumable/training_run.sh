@@ -50,11 +50,11 @@ error_handler() {
     echo "Training failed with exit code ${exit_code} at $(date)"
     echo "Restart count: ${SLURM_RESTART_COUNT:-0}"
     echo "Node: ${SLURMD_NODENAME:-unknown}"
-    
+
     if [ -n "${CKPT_DIR}" ] && [ -d "${CKPT_DIR}" ]; then
         echo "Checkpoint directory exists: ${CKPT_DIR}"
     fi
-    
+
     # Check if any checkpoint was created
     if ls "${CKPT_DIR}"/last*.ckpt 1> /dev/null 2>&1; then
         echo "Checkpoint found - attempting to requeue and retry"
