@@ -32,7 +32,7 @@ RUN_DIR=/dais/fs/scratch/phih/alphanovo/runs/${USER}/${SLURM_JOB_NAME}/${SLURM_J
 CKPT_DIR="${RUN_DIR}/checkpoints"
 mkdir -p "${CKPT_DIR}"
 
-# auto-pick latest last*.ckpt if present or requeued
+# auto-pick latest last*.ckpt if present
 CKPT=$(ls -1t "${CKPT_DIR}"/last*.ckpt 2>/dev/null | head -n1 || true)
 RESUME=()
 if [ -n "${CKPT}" ]; then
@@ -51,7 +51,6 @@ error_handler() {
     echo "Restart count: ${SLURM_RESTART_COUNT:-0}"
     echo "Node: ${SLURMD_NODENAME:-unknown}"
     
-    # Log last few lines of stderr if available
     if [ -n "${CKPT_DIR}" ] && [ -d "${CKPT_DIR}" ]; then
         echo "Checkpoint directory exists: ${CKPT_DIR}"
     fi
@@ -97,10 +96,10 @@ srun python scripts/train.py \
   data=dais_metaptcm \
   logs.path="${RUN_DIR}" \
   training.checkpoint.model_save_folder_path="${CKPT_DIR}" \
+  logs.wandb.id="${SLURM_JOB_NAME}-${SLURM_JOB_ID}" \
   "${RESUME[@]}"
 
 # If training completes naturally, kill the timer
 kill $TIMER_PID 2>/dev/null || true
-wait $TIMER_PID 2>/dev/null || true
 
 echo "Training completed successfully at $(date)"
