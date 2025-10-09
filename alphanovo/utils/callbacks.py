@@ -456,12 +456,12 @@ class SaveOnPreemption(pl.Callback):
             self._save_checkpoint(tag="exception")
 
     def _register_handlers(self) -> None:
-        try:
-            for sig in self._signals:
+        for sig in self._signals:
+            try:
                 self._old_handlers[sig] = signal.getsignal(sig)
                 signal.signal(sig, self._signal_handler)
-        except (ValueError, OSError, RuntimeError) as e:
-            logger.debug(f"Skipping signal {sig}: {e}")
+            except (ValueError, OSError, RuntimeError) as e:
+                logger.debug(f"Skipping signal {sig}: {e}")
 
     def _restore_handlers(self) -> None:
         for sig, handler in self._old_handlers.items():
@@ -469,7 +469,7 @@ class SaveOnPreemption(pl.Callback):
                 signal.signal(sig, handler)
             except (ValueError, OSError, RuntimeError) as e:
                 logger.debug(f"Failed to restore handler for {sig}: {e}")
-            self._old_handlers.clear()
+        self._old_handlers.clear()
 
     def _signal_handler(self, signum: int, _frame: Any) -> None:
         trainer = self._trainer
