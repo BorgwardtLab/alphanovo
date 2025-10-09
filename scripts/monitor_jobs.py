@@ -4,14 +4,17 @@ TUI app to monitor SLURM jobs with automatic refresh.
 Shows jobs from past 24 hours, requeue counts, and current status.
 """
 
-import os
+import getpass
+import re
+import shutil
 import subprocess
-from typing import List, Tuple, Optional
+from typing import ClassVar
+
 from textual.app import App, ComposeResult
-from textual.widgets import Header, Footer, DataTable, Static
 from textual.containers import Container, VerticalScroll
 from textual.timer import Timer
- 
+from textual.widgets import DataTable, Footer, Header, Static
+
 
 class JobStats(Static):
     """Widget to display job statistics."""
@@ -77,39 +80,61 @@ DataTable > .datatable--header {
 """
 
 
+_SAFE_USERNAME = re.compile(r"^[A-Za-z0-9_.-]+$")
+
+
+def _get_current_username() -> str:
+    """Return a sanitized username suitable for CLI usage."""
+    username = getpass.getuser()
+    if not username:
+        msg = "Unable to determine the current username."
+        raise ValueError(msg)
+    if not _SAFE_USERNAME.fullmatch(username):
+        msg = f"Unsafe characters detected in username: {username!r}"
+        raise ValueError(msg)
+    return username
+
+
+def _resolve_executable(executable: str) -> str:
+    """Return the absolute path to an executable, raising if it is missing."""
+    resolved = shutil.which(executable)
+    if resolved is None:
+        msg = f"Executable {executable!r} was not found on PATH."
+        raise FileNotFoundError(msg)
+    return resolved
+
+
 class SlurmMonitor(App):
     """Textual TUI app for monitoring SLURM jobs."""
-    
+
     # Disable command palette
     ENABLE_COMMAND_PALETTE = False
     CSS = MINIMAL_CSS
-
-
-    BINDINGS = [
+    BINDINGS: ClassVar[tuple[tuple[str, str, str], ...]] = (
         ("q", "quit", "Quit"),
         ("r", "refresh", "Refresh Now"),
-    ]
+    )
 
     def __init__(self) -> None:
         super().__init__()
         self.refresh_interval: float = 2.0
-        self.auto_refresh_timer: Optional[Timer] = None
+        self.auto_refresh_timer: Timer | None = None
 
     def compose(self) -> ComposeResult:
         """Create the UI layout."""
         yield Header(show_clock=True)
-        
+
         with Container(id="stats-container"):
             yield JobStats()
-        
+
         with VerticalScroll(id="running-table"):
             yield Static("[bold]🏃 Currently Running/Pending Jobs[/bold]")
             yield DataTable(id="running_jobs_table")
-        
+
         with VerticalScroll(id="history-table"):
             yield Static("[bold]📜 Job History (Last 24 Hours)[/bold]")
             yield DataTable(id="history_jobs_table")
-        
+
         yield Footer()
 
     def on_mount(self) -> None:
@@ -125,82 +150,104 @@ class SlurmMonitor(App):
         self.refresh_data()
         self.auto_refresh_timer = self.set_interval(self.refresh_interval, self.refresh_data)
 
-    def get_running_jobs(self) -> List[Tuple[str, ...]]:
+    def get_running_jobs(self) -> list[tuple[str, ...]]:
         """Return running/pending jobs from squeue."""
         try:
-            username = os.environ.get("USER", os.getlogin())
-            result = subprocess.run(
-                ["squeue", "-u", username, "-o", "%.10i|%.15j|%.8T|%.10M|%.4D|%.12R"],
+            username = _get_current_username()
+            squeue = _resolve_executable("squeue")
+            command = [
+                squeue,
+                "-u",
+                username,
+                "-o",
+                "%.10i|%.15j|%.8T|%.10M|%.4D|%.12R",
+            ]
+            # Command uses a sanitized username and an absolute executable path.
+            result = subprocess.run(  # noqa: S603
+                command,
                 capture_output=True,
                 text=True,
-                timeout=5
+                timeout=5,
+                check=False,
             )
-            
-            if result.returncode != 0:
-                return []
-
-            lines = result.stdout.strip().split("\n")
-            if len(lines) <= 1:  # Only header or empty
-                return []
-
-            jobs = []
-            for line in lines[1:]:  # Skip header
-                parts = line.split("|")
-                if len(parts) >= 6:
-                    jobs.append(tuple(parts))
-            
-            return jobs
-        except Exception as e:
-            self.log(f"Error getting running jobs: {e}")
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            self.log(f"Error getting running jobs: {exc}")
             return []
 
-    def get_job_history(self) -> Tuple[List[Tuple[str, ...]], int, int, int]:
+        if result.returncode != 0:
+            return []
+
+        lines = result.stdout.strip().split("\n")
+        if len(lines) <= 1:  # Only header or empty
+            return []
+
+        jobs: list[tuple[str, ...]] = []
+        for line in lines[1:]:  # Skip header
+            parts = line.split("|")
+            if len(parts) >= 6:
+                jobs.append(tuple(parts))
+
+        return jobs
+
+    def get_job_history(self) -> tuple[list[tuple[str, ...]], int, int, int]:
         """Return job history for the last 24 hours (sacct)."""
         try:
-            username = os.environ.get("USER", os.getlogin())
-            result = subprocess.run(
-                ["sacct", "-u", username, "--format=JobID,JobName,State,Restart,Elapsed,ExitCode,NodeList", 
-                 "-S", "today", "-X", "-P"],
+            username = _get_current_username()
+            sacct = _resolve_executable("sacct")
+            command = [
+                sacct,
+                "-u",
+                username,
+                "--format=JobID,JobName,State,Restart,Elapsed,ExitCode,NodeList",
+                "-S",
+                "today",
+                "-X",
+                "-P",
+            ]
+            # Command uses a sanitized username and an absolute executable path.
+            result = subprocess.run(  # noqa: S603
+                command,
                 capture_output=True,
                 text=True,
-                timeout=5
+                timeout=5,
+                check=False,
             )
-            
-            if result.returncode != 0:
-                return [], 0, 0, 0
-
-            lines = result.stdout.strip().split("\n")
-            if len(lines) <= 1:  # Only header or empty
-                return [], 0, 0, 0
-
-            jobs = []
-            total_requeues = 0
-            max_requeues = 0
-            
-            for line in lines[1:]:  # Skip header
-                parts = line.split("|")
-                if len(parts) >= 7:
-                    jobs.append(tuple(parts))
-                    try:
-                        restart_count = int(parts[3])
-                        total_requeues += restart_count
-                        max_requeues = max(max_requeues, restart_count)
-                    except (ValueError, IndexError):
-                        pass
-            
-            total_jobs = len(jobs)
-            
-            return jobs, total_jobs, total_requeues, max_requeues
-        except Exception as e:
-            self.log(f"Error getting job history: {e}")
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            self.log(f"Error getting job history: {exc}")
             return [], 0, 0, 0
+
+        if result.returncode != 0:
+            return [], 0, 0, 0
+
+        lines = result.stdout.strip().split("\n")
+        if len(lines) <= 1:  # Only header or empty
+            return [], 0, 0, 0
+
+        jobs: list[tuple[str, ...]] = []
+        total_requeues = 0
+        max_requeues = 0
+
+        for line in lines[1:]:  # Skip header
+            parts = line.split("|")
+            if len(parts) >= 7:
+                jobs.append(tuple(parts))
+                try:
+                    restart_count = int(parts[3])
+                    total_requeues += restart_count
+                    max_requeues = max(max_requeues, restart_count)
+                except (ValueError, IndexError):
+                    pass
+
+        total_jobs = len(jobs)
+
+        return jobs, total_jobs, total_requeues, max_requeues
 
     def refresh_data(self) -> None:
         """Refresh tables and summary statistics."""
         running_jobs = self.get_running_jobs()
         running_table = self.query_one("#running_jobs_table", DataTable)
         running_table.clear()
-        
+
         for job in running_jobs:
             running_table.add_row(*job)
 
@@ -208,7 +255,7 @@ class SlurmMonitor(App):
         history_jobs, total_jobs, total_requeues, max_requeues = self.get_job_history()
         history_table = self.query_one("#history_jobs_table", DataTable)
         history_table.clear()
-        
+
         for job in history_jobs:
             history_table.add_row(*job)
 
@@ -236,4 +283,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
