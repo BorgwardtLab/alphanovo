@@ -1,7 +1,7 @@
 ### Custom Directories ###
 logs
 logs/
-runs/
+runs
 !config/logs/
 data.bkp/
 data
