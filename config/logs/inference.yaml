@@ -20,7 +20,7 @@ wandb:
     limit_rows: 10
   resume: "never"
   id: null
-  
+
 tb:
   enable: false
   save_dir: ${logs.path}/tensorboard
