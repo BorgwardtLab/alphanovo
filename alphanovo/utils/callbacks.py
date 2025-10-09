@@ -419,6 +419,7 @@ class MemoryUsage(pl.Callback):
         """Stop memory tracing at the end of each validation epoch."""
         tracemalloc.stop()
 
+
 class SaveOnPreemption(pl.Callback):
     """Save a checkpoint when the job receives a preemption/termination signal or crashes.
 
@@ -426,9 +427,10 @@ class SaveOnPreemption(pl.Callback):
     - Writes to the same checkpoints directory configured for ModelCheckpoint.
     - Saves 'last.ckpt' so existing resume logic keeps working, and also a timestamped copy.
 
-    We don't want to save checkpoints on SIGINT - this is only used for local runs (Ctrl+C should not save a checkpoint, 
+    We don't want to save checkpoints on SIGINT - this is only used for local runs (Ctrl+C should not save a checkpoint,
     it should just stop the training).
     """
+
     def __init__(self, filename: str = "last.ckpt") -> None:
         super().__init__()
         self.filename = filename
@@ -479,7 +481,6 @@ class SaveOnPreemption(pl.Callback):
             self._save_checkpoint(tag=f"sig{signum}")
 
     def _save_checkpoint(self, tag: str) -> None:
-
         trainer = self._trainer
         if trainer is None:
             return
@@ -502,7 +503,6 @@ class SaveOnPreemption(pl.Callback):
 
     @staticmethod
     def _get_checkpoint_dir(trainer: Trainer) -> "Path":
-
         # Prefer the configured ModelCheckpoint directory
         for cb in getattr(trainer, "callbacks", []):
             if isinstance(cb, ModelCheckpoint) and getattr(cb, "dirpath", None):

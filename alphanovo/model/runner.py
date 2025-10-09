@@ -7,18 +7,20 @@ from __future__ import annotations
 import glob
 import math
 import os
+import signal
 import time
 from collections.abc import Iterable
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
-import signal
+
 import lightning.pytorch as pl
 import omegaconf
 import pandas as pd
 import torch
 from lightning.pytorch.callbacks import LearningRateMonitor, ModelCheckpoint, RichModelSummary
 from lightning.pytorch.loggers import CSVLogger, TensorBoardLogger, WandbLogger
+from lightning.pytorch.plugins.environments import SLURMEnvironment
 from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
 from omegaconf import DictConfig
@@ -32,7 +34,7 @@ from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import LogDecodedPeptides, MemoryUsage, SaveOnPreemption, SetEpoch, SystemResourceLogger
 from alphanovo.utils.data import Results, _tensor_to_list, flatten_lists
 from alphanovo.utils.progress import create_progress_bar
-from lightning.pytorch.plugins.environments import SLURMEnvironment
+
 
 class ModelRunner:
     """A class to run Casanovo models with WandB integration."""
