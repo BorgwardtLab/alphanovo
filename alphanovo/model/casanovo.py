@@ -440,13 +440,18 @@ class Casanovo(pl.LightningModule, DeNovoModel):
             pred_tokens = tokens[i][: step + 1]
             # Omit the stop token from the peptide sequence (if predicted).
             has_stop_token = pred_tokens[-1] == self.stop_token
-            # pred_peptide = pred_tokens[:-1] if has_stop_token else pred_tokens
-            # ! To ensure we have a stop token.
-            pred_peptide = pred_tokens if has_stop_token else pred_tokens  # noqa: RUF034 TODO is this a bug?
-            # Don't cache this peptide if it was already predicted previously.
-            if any(torch.equal(pred_cached[-1], pred_peptide) for pred_cached in pred_cache[spec_idx]):
+            pred_peptide = pred_tokens[:-1] if has_stop_token else pred_tokens
+
+            pred_peptide_cpu = pred_peptide.cpu()
+            duplicate = False
+            for pred_cached in pred_cache[spec_idx]:
                 # TODO: Add duplicate predictions with their highest score.
+                if torch.equal(pred_cached[-2], pred_peptide_cpu):
+                    duplicate = True
+                    break
+            if duplicate:
                 continue
+
             smx = self.softmax(scores[i : i + 1, : step + 1, :])
             aa_scores = smx[0, range(len(pred_tokens)), pred_tokens].tolist()
             # Add an explicit score 0 for the missing stop token in case this
@@ -472,7 +477,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
                     peptide_score,
                     np.random.random_sample(),  # noqa: NPY002
                     aa_scores,
-                    torch.clone(pred_peptide),
+                    torch.clone(pred_peptide_cpu),
                     raw_logits,
                 ),
             )
