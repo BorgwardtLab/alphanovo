@@ -196,7 +196,7 @@ class ModelRunner:
         toc = time.time()
         predictions = flatten_lists(predictions)
 
-        predictions_df = pd.DataFrame(predictions).applymap(_tensor_to_list)
+        predictions_df = pd.DataFrame(predictions)
 
         if "peptide_prediction" in predictions_df.columns and "prec_charge" in predictions_df.columns:
             predictions_df["predicted_mz"] = [
@@ -206,17 +206,19 @@ class ModelRunner:
                 )
             ]
 
+        predictions_df_export = predictions_df.applymap(_tensor_to_list)
+
         if "truth" in predictions_df.columns and self.config.inference.compute_metrics:
             metrics = self._compute_dataset_metrics(predictions_df)
             return Results(
                 metrics=metrics,
-                predictions=predictions_df,
+                predictions=predictions_df_export,
                 name=name,
                 runtime=timedelta(seconds=toc - tic),
             )
         return Results(
             metrics=None,
-            predictions=predictions_df,
+            predictions=predictions_df_export,
             name=name,
             runtime=timedelta(seconds=toc - tic),
         )
