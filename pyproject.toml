@@ -44,8 +44,6 @@ dev = [
     "ruff",
     "pre-commit",
     "ipython",
-    "pytest",
-    "pytest-xdist",
     "hydra-submitit-launcher",
     "commitizen",
     "scalene",
