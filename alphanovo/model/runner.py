@@ -7,6 +7,7 @@ from __future__ import annotations
 import glob
 import math
 import os
+import signal
 import time
 from collections.abc import Iterable
 from datetime import timedelta
@@ -19,6 +20,7 @@ import pandas as pd
 import torch
 from lightning.pytorch.callbacks import LearningRateMonitor, ModelCheckpoint, RichModelSummary
 from lightning.pytorch.loggers import CSVLogger, TensorBoardLogger, WandbLogger
+from lightning.pytorch.plugins.environments import SLURMEnvironment
 from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
 from omegaconf import DictConfig
@@ -29,7 +31,7 @@ from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.model.decoder import SpectrumDecoder
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.callbacks import LogDecodedPeptides, MemoryUsage, SetEpoch, SystemResourceLogger
+from alphanovo.utils.callbacks import LogDecodedPeptides, MemoryUsage, SaveOnPreemption, SetEpoch, SystemResourceLogger
 from alphanovo.utils.data import Results, _tensor_to_list, flatten_lists
 from alphanovo.utils.progress import create_progress_bar
 
@@ -91,6 +93,7 @@ class ModelRunner:
                 project=config.logs.wandb.project,
                 entity=config.logs.wandb.entity,
                 name=config.logs.wandb.name,
+                id=config.logs.wandb.id,
                 tags=config.logs.wandb.tags,
                 notes=config.logs.wandb.notes,
                 config=omegaconf.OmegaConf.to_container(
@@ -100,6 +103,7 @@ class ModelRunner:
                 ),
                 log_model=config.logs.wandb.log_model,
                 save_dir=config.logs.wandb.save_dir,
+                resume=config.logs.wandb.resume,
             )
             self.loggers.append(wandb_logger)
 
@@ -113,6 +117,8 @@ class ModelRunner:
             self.callbacks.append(LogDecodedPeptides(limit_rows=self.config.logs.wandb.log_decoded_peptides.limit_rows))
         if self.config.logs.system_resource_logger:
             self.callbacks.append(SystemResourceLogger())
+        if self.config.training.checkpoint.save_on_preemption:
+            self.callbacks.append(SaveOnPreemption())
 
         # if not config.debug.enable:
         # * Note: RichProgressBar is not playing nice with ipython's embed function.
@@ -131,6 +137,8 @@ class ModelRunner:
                 save_last=True,
                 auto_insert_metric_name=False,
                 enable_version_counter=False,
+                every_n_train_steps=self.config.training.checkpoint.every_n_train_steps,
+                save_on_train_epoch_end=self.config.training.checkpoint.save_on_train_epoch_end,
             )
             self.callbacks.append(checkpoint_callback)
 
@@ -276,6 +284,13 @@ class ModelRunner:
             "reload_dataloaders_every_n_epochs": self.config.training.reload_dataloaders_every_n_epochs,
         }
         trainer_cfg.update(additional_cfg)
+        plugins = []
+
+        if os.environ.get("SLURM_JOB_ID"):
+            plugins.append(SLURMEnvironment(auto_requeue=True, requeue_signal=signal.SIGUSR1))
+        if plugins:
+            trainer_cfg["plugins"] = plugins
+
         logger.trace(f"Trainer configured with:\n{trainer_cfg}")
         self.trainer = pl.Trainer(**trainer_cfg)
 

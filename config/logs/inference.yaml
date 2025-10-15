@@ -18,6 +18,8 @@ wandb:
   log_decoded_peptides:
     enable: true
     limit_rows: 10
+  resume: "never"
+  id: null
 
 tb:
   enable: false

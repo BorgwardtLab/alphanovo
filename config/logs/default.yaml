@@ -1,4 +1,4 @@
-prefix: ./logs/alphapeptseq
+prefix: ./logs/alphanovo
 path: ${logs.prefix}/${now:%Y-%m-%d_%H-%M-%S}
 log_every_n_steps: 40
 level: DEBUG
@@ -8,16 +8,17 @@ wandb:
   project: alphapeptseq
   entity: BorgwardtLab
   tags:
-    - alphapeptseq
+    - alphanovo
     - dev
     - metaptcm_v07
   notes: Initial training run
-  name: alphapeptseq
+  name: alphanovo
   log_model: false
   log_decoded_peptides:
     enable: true
     limit_rows: 10
-
+  resume: allow
+  id: null
 tb:
   enable: true
   save_dir: ${logs.path}/tensorboard

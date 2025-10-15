@@ -71,8 +71,8 @@ jobs:
 
     - name: Install dependencies
       run: |
-        uv sync --extra dev --extra tests --extra figures
-        uv pip install -e ".[tests]"
+        uv sync --extra dev
+        uv pip install -e ".[dev]"
 
     - name: Run tests with coverage
       run: |
