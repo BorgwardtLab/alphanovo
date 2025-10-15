@@ -267,7 +267,7 @@ class PeptideDecoder(nn.Module):
         masses = self.mass_encoder(precursors[:, None, 0])  # Shape (batch_size, 1, precursor_dim)
         # all peptides have a charge of at least one, otherwise they are not observable with MS
         charges_int = torch.clamp(precursors[:, 1].int(), 1, self.max_charge)
-        charges = self.charge_encoder(charges_int - 1).unsqueeze(1)  # Shape (batch_size, 1, precursor_dim)
+        charges = self.charge_encoder(charges_int - 1)  # Shape (batch_size, 1, precursor_dim)
         precursors = masses + charges[:, None, :]  # Shape (batch_size, 1, dim_model)
 
         # Feed through model:
