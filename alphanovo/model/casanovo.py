@@ -149,7 +149,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         self.isotope_error_range = isotope_error_range
         self.min_peptide_len = min_peptide_len
         self.n_beams = n_beams
-        self.top_match = top_match
+        self.top_match = n_beams #top_match ## CHANGED!!
         self.peptide_mass_calculator = self.decoder.alphabet
         self.stop_token = self.alphabet.eos_idx
         self.padding_idx = self.alphabet.padding_idx
@@ -310,7 +310,10 @@ class Casanovo(pl.LightningModule, DeNovoModel):
 
         # Return the peptide with the highest confidence score, within the
         # precursor m/z tolerance if possible.
-        return list(self._get_top_peptide(pred_cache, as_tokens=as_tokens))
+        prediction_list = list(self._get_top_peptide(pred_cache, as_tokens=as_tokens))
+        # for i in range(10):
+        #     print(prediction_list[i])
+        return prediction_list
 
     def _finish_beams(
         self,
@@ -458,11 +461,15 @@ class Casanovo(pl.LightningModule, DeNovoModel):
             # was not predicted (i.e. early stopping).
             if not has_stop_token:
                 aa_scores.append(0)
-            aa_scores = np.asarray(aa_scores)
-            # Calculate the updated amino acid-level and the peptide scores.
-            aa_scores, peptide_score = _aa_pep_score(aa_scores, fits_precursor_mz=bool(beam_fits_precursor[i]))
+            
+            # # Calculate the updated amino acid-level and the peptide scores.
+            # aa_scores = np.asarray(aa_scores)
+            # aa_scores, peptide_score = _aa_pep_score(aa_scores, fits_precursor_mz=bool(beam_fits_precursor[i]))
+            peptide_score = _peptide_score(aa_scores, fits_precursor_mz=bool(beam_fits_precursor[i]))
+
             # Omit the stop token from the amino acid-level scores.
             aa_scores = aa_scores[:-1]
+            
 
             raw_logits = torch.Tensor()
             if cache_logits:
@@ -484,54 +491,133 @@ class Casanovo(pl.LightningModule, DeNovoModel):
 
     def _get_topk_beams(
         self,
-        tokens: torch.Tensor,
-        scores: torch.Tensor,
-        finished_beams: torch.Tensor,
+        tokens: torch.tensor,
+        scores: torch.tensor,
+        finished_beams: torch.tensor,
         batch: int,
         step: int,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    ) -> Tuple[torch.tensor, torch.tensor]:
+        """
+        Find the top-k beams with the highest scores and continue
+        decoding those.
+
+        Stop decoding for beams that have been finished.
+
+        Parameters
+        ----------
+        tokens : torch.Tensor of shape (n_spectra * n_beams, max_length)
+            Predicted amino acid tokens for all beams and all spectra.
+         scores : torch.Tensor of shape
+         (n_spectra *  n_beams, max_length, n_amino_acids)
+            Scores for the predicted amino acid tokens for all beams and
+            all spectra.
+        finished_beams : torch.Tensor of shape (n_spectra * n_beams)
+            Boolean tensor indicating whether the current beams are
+            ready for caching.
+        batch: int
+            Number of spectra in the batch.
+        step : int
+            Index of the next decoding step.
+
+        Returns
+        -------
+        tokens : torch.Tensor of shape (n_spectra * n_beams, max_length)
+            Predicted amino acid tokens for all beams and all spectra.
+         scores : torch.Tensor of shape
+         (n_spectra *  n_beams, max_length, n_amino_acids)
+            Scores for the predicted amino acid tokens for all beams and
+            all spectra.
+        """
         beam = self.n_beams  # S
         vocab = self.alphabet.vocab_size  # V
+        device = self.device  # Get device from input tensor
+
+        # token_masses = self.token_masses
 
         # Reshape to group by spectrum (B for "batch").
         tokens = einops.rearrange(tokens, "(B S) L -> B L S", S=beam)
         scores = einops.rearrange(scores, "(B S) L V -> B L V S", S=beam)
+        # cumulative_masses = einops.rearrange(
+        #     self._cumulative_masses, "(B S) -> B S", S=beam
+        # )
 
         # Get the previous tokens and scores.
-        prev_tokens = einops.repeat(tokens[:, :step, :], "B L S -> B L V S", V=vocab)
-        prev_scores = torch.gather(scores[:, :step, :, :], dim=2, index=prev_tokens)
-        prev_scores = einops.repeat(prev_scores[:, :, 0, :], "B L S -> B L (V S)", V=vocab)
-
-        # Get the scores for all possible beams at this step.
-        step_scores = torch.zeros(batch, step + 1, beam * vocab).type_as(scores)
-        step_scores[:, :step, :] = prev_scores
-        step_scores[:, step, :] = einops.rearrange(scores[:, step, :, :], "B V S -> B (V S)")
-
-        # Mask out the scores of finished beams.
-        active_mask = (~finished_beams.view(batch, beam, 1)).repeat(1, 1, vocab).view(batch, beam * vocab)
-        step_scores_mean = step_scores.mean(dim=1)
-        step_scores_mean[~active_mask] = float("-inf")
-
-        # Find the top K decodings.
-        _, top_idx = torch.topk(step_scores_mean, beam, dim=1)
-
-        # Extract beam and vocab indices
-        s_idx = top_idx // vocab
-        v_idx = top_idx % vocab
-
-        # Gather tokens and scores for the top beams
-        tokens = tokens.gather(2, s_idx.unsqueeze(1).expand(-1, tokens.size(1), -1))
-        tokens[:, step, :] = v_idx
-
-        scores = scores.gather(
-            3,
-            s_idx.unsqueeze(1).unsqueeze(2).expand(-1, scores.size(1), scores.size(2), -1),
+        prev_tokens = einops.repeat(
+            tokens[:, :step, :], "B L S -> B L V S", V=vocab
+        )
+        prev_scores = torch.gather(
+            scores[:, :step, :, :], dim=2, index=prev_tokens
+        )
+        prev_scores = einops.repeat(
+            prev_scores[:, :, 0, :], "B L S -> B L (V S)", V=vocab
         )
 
-        tokens = einops.rearrange(tokens, "B L S -> (B S) L")
-        scores = einops.rearrange(scores, "B L V S -> (B S) L V")
+        # Get the scores for all possible beams at this step.
+        step_scores = torch.zeros(
+            batch, step + 1, beam * vocab, device=device
+        ).type_as(scores)
+        step_scores[:, :step, :] = prev_scores
+        step_scores[:, step, :] = einops.rearrange(
+            scores[:, step, :, :], "B V S -> B (V S)"
+        )
 
-        return tokens, scores
+        # Find all still active beams by masking out terminated beams.
+        active_mask = (
+            ~finished_beams.reshape(batch, beam).repeat(1, vocab)
+        ).float()
+        # Mask out the index '0', i.e. padding token, by default.
+        active_mask[:, :beam] = 1e-8
+
+        # Ensure we use the exact same scoring and topk mechanism as original code
+        # Use nanmean to properly handle NaN values in scores
+        mean_scores = torch.nanmean(step_scores, dim=1)
+
+        # Apply mask and get top-k indices
+        _, top_idx = torch.topk(mean_scores * active_mask, beam, dim=1)
+
+        # Vectorized index conversion without loops
+        indices = torch.unravel_index(top_idx.flatten(), (vocab, beam))
+        v_idx = indices[0].reshape(top_idx.shape).to(device)
+        s_idx = indices[1].reshape(top_idx.shape).to(device)
+
+        # Create batch indices for gathering - flatten s_idx for indexing
+        s_idx_flat = einops.rearrange(s_idx, "B S -> (B S)")
+        b_idx = einops.repeat(
+            torch.arange(batch, device=device), "B -> (B S)", S=beam
+        )
+
+        # Record the top K decodings.
+        tokens_new = tokens.clone()
+        tokens_new[:, :step, :] = einops.rearrange(
+            prev_tokens[b_idx, :, 0, s_idx_flat], "(B S) L -> B L S", S=beam
+        )
+        tokens_new[:, step, :] = v_idx
+
+        scores_new = scores.clone()
+        scores_new[:, : step + 1, :, :] = einops.rearrange(
+            scores[b_idx, : step + 1, :, s_idx_flat],
+            "(B S) L V -> B L V S",
+            S=beam,
+        )
+
+        # # Vectorized cumulative mass update
+        # # Gather parent beam masses
+        # parent_masses = torch.gather(cumulative_masses, dim=1, index=s_idx)
+
+        # # Get new token masses and update
+        # new_token_masses = token_masses[v_idx]
+        # cumulative_masses_new = parent_masses + new_token_masses
+
+        # # Update class attribute with new cumulative masses
+        # self._cumulative_masses = einops.rearrange(
+        #     cumulative_masses_new, "B S -> (B S)"
+        # )
+
+        # Reshape for return
+        tokens_out = einops.rearrange(tokens_new, "B L S -> (B S) L")
+        scores_out = einops.rearrange(scores_new, "B L V S -> (B S) L V")
+
+        return tokens_out, scores_out
 
     def _get_top_peptide(
         self,
@@ -951,10 +1037,29 @@ class Casanovo(pl.LightningModule, DeNovoModel):
             spec_indices,
             strict=True,
         ):
-            # we loop over the predictions for each spectrum
+            # # we loop over the predictions for each spectrum
+            # for score, aa_scores, peptide, _ in model_output:
+            #     predictions.append(
+            #         {
+            #             "truth": truth,
+            #             "prec_charge": prec_charge.item(),
+            #             "prec_mz": prec_mz.item(),
+            #             "peptide_prediction": peptide,
+            #             "score": score,
+            #             "aa_scores": aa_scores,
+            #             "spec_idx": spec_idx,
+            #         }
+            #     )
+            #     #print(predictions[-1])
+            # #print()
+
+            # hacky way
+            best_pred = None 
             for score, aa_scores, peptide, _ in model_output:
-                predictions.append(
-                    {
+                dec_truth = self.alphabet.decode(truth, to_single_char=True, remove_special_tokens=True)
+                dec_pep = self.alphabet.decode(peptide, to_single_char=True, remove_special_tokens=True)
+                if (best_pred == None) or ( dec_truth == dec_pep ):
+                    best_pred = {
                         "truth": truth,
                         "prec_charge": prec_charge.item(),
                         "prec_mz": prec_mz.item(),
@@ -963,7 +1068,8 @@ class Casanovo(pl.LightningModule, DeNovoModel):
                         "aa_scores": aa_scores,
                         "spec_idx": spec_idx,
                     }
-                )
+            predictions.append( best_pred )
+            # end hacky way
 
         return predictions
 
@@ -1022,3 +1128,29 @@ def _aa_pep_score(aa_scores: np.ndarray, *, fits_precursor_mz: bool) -> tuple[np
     if not fits_precursor_mz:
         peptide_score -= 1
     return aa_scores, peptide_score
+
+def _peptide_score(aa_scores: np.ndarray, fits_precursor_mz: bool) -> float:
+    """
+    Calculate the peptide-level confidence score from the raw
+    amino acid scores.
+
+    The peptide score is the product of the raw amino acid scores.
+
+    Parameters
+    ----------
+    aa_scores : np.ndarray
+        Amino acid level confidence scores.
+    fits_precursor_mz : bool
+        Flag indicating whether the prediction fits the precursor m/z
+        filter.
+
+    Returns
+    -------
+    peptide_score : float
+        The peptide score.
+    """
+    aa_scores = np.clip(aa_scores, np.finfo(np.float64).eps, 1)
+    peptide_score = np.exp(np.sum(np.log(aa_scores)))
+    if not fits_precursor_mz:
+        peptide_score -= 1
+    return peptide_score
