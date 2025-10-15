@@ -64,8 +64,8 @@ class Alphabet:
     @staticmethod
     def _create_tok_to_idx(tokens: list[str], smiles_equivalences: dict[str, str]) -> dict[str, int]:
         """
-        Create a mapping from tokens to indices, handling token equivalences.
-        This returns a contiguously mapping from tokens to indices.
+        Create a contiguous mapping from tokens to indices and validate SMILES equivalences.
+
 
         Args:
             tokens: List of tokens to be indexed.
@@ -79,20 +79,12 @@ class Alphabet:
         ------
             ValueError: If a target token is not found in the tokens list.
         """
-        tok_to_idx = {}
-        next_idx = 0
+        tok_to_idx = {tok: idx for idx, tok in enumerate(tokens)}
 
-        # First pass: assign indices to all non-equivalent tokens
-        for tok in tokens:
-            if tok not in smiles_equivalences:
-                tok_to_idx[tok] = next_idx
-                next_idx += 1
-
-        # Second pass: handle equivalences while maintaining contiguous indices
-        for equiv_tok, target_tok in smiles_equivalences.items():
-            if target_tok not in tok_to_idx:
-                raise ValueError(f"Target token {target_tok} not found in tokens")
-            tok_to_idx[equiv_tok] = tok_to_idx[target_tok]
+        missing_targets = [target for target in smiles_equivalences.values() if target not in tok_to_idx]
+        if missing_targets:
+            missing = ", ".join(sorted(set(missing_targets)))
+            raise ValueError(f"Target tokens missing from vocabulary: {missing}")
 
         return tok_to_idx
 
@@ -267,6 +259,7 @@ class Alphabet:
         remove_special_tokens: bool = False,
         to_single_char: bool = False,
         remove_modifications: bool = False,
+        to_smiles_equivalent: bool = True,
     ) -> str | list[str]:
         """
         Decode token indices back to a peptide sequence.
@@ -281,6 +274,8 @@ class Alphabet:
                 equivalents. Defaults to False.
             remove_modifications: Whether to remove modifications from the decoded
                 sequence. Defaults to False.
+            to_smiles_equivalent: Whether to map decoded tokens to their
+                SMILES-equivalent representatives. Defaults to True.
 
         Returns
         -------
@@ -294,13 +289,34 @@ class Alphabet:
             indices = self._remove_modified_residues(indices)
 
         def _decode(indices: torch.Tensor) -> str:
+            tokens = [self.idx_to_tok[i.item()] for i in indices]
+            if to_smiles_equivalent:
+                tokens = self._apply_smiles_equivalences(tokens)
             if to_single_char:
-                return "".join([self.idx_to_single_char[i.item()] for i in indices])
-            return "".join([self.idx_to_tok[i.item()] for i in indices])
+                return "".join([self.idx_to_single_char[self.tok_to_idx[tok]] for tok in tokens])
+            return "".join(tokens)
 
-        if isinstance(indices, list) or indices.dim() == 2:
-            return [_decode(seq) for seq in indices]  # type: ignore[invalid-argument-type] TODO (types): seq can be int when indices is list[int], but _decode expects Tensor
-        return _decode(indices)  # type: ignore[invalid-argument-type] # TODO: stick to one method signature, e.g. by adding ,{"missing_columns": []}
+        if isinstance(indices, list):
+            if all(isinstance(x, int) for x in indices):
+                indices = torch.tensor(indices, dtype=torch.long)
+            else:
+                decoded_sequences = []
+                for seq in indices:
+                    if not isinstance(seq, torch.Tensor):
+                        seq = torch.tensor(seq, dtype=torch.long)
+                    decoded_sequences.append(_decode(seq))
+                return decoded_sequences
+
+        if isinstance(indices, torch.Tensor) and indices.dim() == 2:
+            return [_decode(seq) for seq in indices]
+
+        if not isinstance(indices, torch.Tensor):
+            indices = torch.tensor(indices, dtype=torch.long)
+        return _decode(indices)
+
+    def _apply_smiles_equivalences(self, tokens: list[str]) -> list[str]:
+        """Map tokens to their SMILES-equivalent representatives."""
+        return [self.smiles_equivalences.get(tok, tok) for tok in tokens]
 
     def remove_special_tokens(self, indices: torch.Tensor) -> torch.Tensor:
         """

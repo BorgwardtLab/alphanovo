@@ -88,8 +88,13 @@ class AbstractPeptideMetric(torchmetrics.Metric, ABC):
 
         def pad_tensor_list(tensor_list: list[torch.Tensor]) -> torch.Tensor:
             """Pad each tensor in a list to max_len and stack them."""
+            reference_tensor = next((t for t in tensor_list if isinstance(t, torch.Tensor)), None)
+            reference_dtype = reference_tensor.dtype if reference_tensor is not None else torch.long
+            reference_device = reference_tensor.device if reference_tensor is not None else torch.device("cpu")
             padded_list = []
             for tensor in tensor_list:
+                if not isinstance(tensor, torch.Tensor):
+                    tensor = torch.as_tensor(tensor, dtype=reference_dtype, device="cpu").to(reference_device)
                 if tensor.dim() > 1:
                     for i in range(tensor.shape[0]):
                         single_tensor = tensor[i].unsqueeze(0)
@@ -582,6 +587,25 @@ class MassMetrics(AbstractPeptideMetric):
         conf: torch.Tensor | None = None,
     ) -> None: ...
 
+    def _ensure_tensor_sequence(
+        self,
+        seq: torch.Tensor | list[Any],
+    ) -> torch.Tensor | list[torch.Tensor]:
+        """Return a tensor or list of tensors regardless of input type."""
+        if isinstance(seq, list):
+            reference_tensor = next((item for item in seq if isinstance(item, torch.Tensor)), None)
+            reference_dtype = reference_tensor.dtype if reference_tensor is not None else torch.long
+            reference_device = reference_tensor.device if reference_tensor is not None else torch.device("cpu")
+            tensors: list[torch.Tensor] = []
+            for item in seq:
+                if not isinstance(item, torch.Tensor):
+                    item = torch.as_tensor(item, dtype=reference_dtype, device="cpu")
+                if item.device != reference_device:
+                    item = item.to(reference_device)
+                tensors.append(item)
+            return tensors
+        return seq
+
     def reset(self) -> None: ...
 
     def aa_pep_matching(
@@ -598,6 +622,9 @@ class MassMetrics(AbstractPeptideMetric):
             0,
             0,
         )
+
+        preds = self._ensure_tensor_sequence(preds)
+        targets = self._ensure_tensor_sequence(targets)
 
         if conf is None or threshold is None:
             threshold = 0
