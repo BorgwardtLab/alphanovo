@@ -6,6 +6,8 @@ peptide sequences.
 
 from __future__ import annotations
 
+from typing import cast
+
 import torch
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 
@@ -482,8 +484,9 @@ class Alphabet:
             token_sequence = torch.tensor(token_sequence, dtype=torch.long)
         device = token_sequence.device
 
-        valid_mask = (
-            (token_sequence != self.padding_idx) & (token_sequence != self.cls_idx) & (token_sequence != self.eos_idx)
+        valid_mask = cast(
+            "torch.Tensor",
+            (token_sequence != self.padding_idx) & (token_sequence != self.cls_idx) & (token_sequence != self.eos_idx),
         )
 
         per_token_mass = self.token_masses.to(device)[token_sequence] * valid_mask.float()
