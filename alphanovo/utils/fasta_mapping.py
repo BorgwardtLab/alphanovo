@@ -10,7 +10,7 @@ sequences in a FASTA file.
 Typical usage example
 ---------------------
 >>> peptides = {"ABCDEFGHI", "PQRSTUVWX"}
->>> not_found, pep_to_prot, prot_to_pep = peptide_search(peptides, "proteome.fasta", peptide_length=9)
+>>> not_found, pep_to_prot, prot_to_pep = peptide_search(peptides, "proteome.fasta")
 
 The function returns three collections:
 1. ``not_found`` - peptides that were **not** observed in any protein.
@@ -21,7 +21,7 @@ The function returns three collections:
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import ahocorasick
@@ -31,6 +31,10 @@ __all__ = [
     "parse_fasta",
     "peptide_search",
 ]
+
+
+def _identity(value: str) -> str:
+    return value
 
 
 def parse_fasta(fasta_path: str | Path) -> dict[str, str]:
@@ -83,6 +87,7 @@ def parse_fasta(fasta_path: str | Path) -> dict[str, str]:
 def peptide_search(
     peptide_list: Iterable[str],
     fasta_path: str | Path,
+    normalizer: Callable[[str], str] | None = None,
 ) -> tuple[set[str], dict[str, set[str]], dict[str, set[str]]]:
     """Search *k*-mer peptides in a FASTA file and build mapping tables.
 
@@ -96,6 +101,10 @@ def peptide_search(
         Collection (any iterable) of peptide strings to be searched for.
     fasta_path : str | pathlib.Path
         Path to the FASTA file containing protein sequences.
+    normalizer : Callable[[str], str] | None, optional
+        Function applied to both peptide strings and protein sequences prior to
+        matching (e.g., to perform case folding or I/L collapsing). When ``None``,
+        strings are matched as-is.
 
     Returns
     -------
@@ -105,15 +114,27 @@ def peptide_search(
         * ``protein_to_peptides`` - reverse mapping from protein ID to the set of peptides found within that protein.
     """
 
+    if normalizer is None:
+        normalizer = _identity
+
     fasta = parse_fasta(fasta_path)
 
-    peptides: set[str] = {p for p in peptide_list if isinstance(p, str)}
-    if not peptides:
+    peptides_original: list[str] = [p for p in peptide_list if isinstance(p, str)]
+    if not peptides_original:
         logger.warning("No peptides provided")
         return set(), {}, {}
 
+    normalized_to_original: dict[str, set[str]] = defaultdict(set)
+    for pep in peptides_original:
+        normalized_to_original[normalizer(pep)].add(pep)
+
+    peptides_normalized: set[str] = set(normalized_to_original.keys())
+    if not peptides_normalized:
+        logger.warning("No peptides provided after normalization")
+        return set(), {}, {}
+
     automaton = ahocorasick.Automaton()
-    for pep in peptides:
+    for pep in peptides_normalized:
         automaton.add_word(pep, pep)
     automaton.make_automaton()
 
@@ -121,10 +142,12 @@ def peptide_search(
     protein_to_peptides: dict[str, set[str]] = defaultdict(set)
 
     for prot_id, seq in fasta.items():
-        for _end_index, pep in automaton.iter(seq):
-            peptide_to_proteins[pep].add(prot_id)
-            protein_to_peptides[prot_id].add(pep)
+        normalized_seq = normalizer(seq)
+        for _end_index, normalized_peptide in automaton.iter(normalized_seq):
+            for original in normalized_to_original[normalized_peptide]:
+                peptide_to_proteins[original].add(prot_id)
+                protein_to_peptides[prot_id].add(original)
 
-    not_found: set[str] = peptides - set(peptide_to_proteins.keys())
+    not_found: set[str] = set(peptides_original) - set(peptide_to_proteins.keys())
 
     return not_found, peptide_to_proteins, protein_to_peptides
