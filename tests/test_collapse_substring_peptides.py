@@ -67,3 +67,8 @@ def test_isoleucine_leucine_agnostic_collapsing():
 
     collapsed = collapse_peptides(peptides)
     assert collapsed == ["PEPTLDEK"]
+
+
+def test_collapse_peptides_accepts_iterables():
+    collapsed = collapse_peptides(pep for pep in ["PEPTIDEK", "EPTID"])
+    assert collapsed == ["PEPTIDEK"]

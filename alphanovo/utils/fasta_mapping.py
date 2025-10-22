@@ -18,8 +18,6 @@ The function returns three collections:
 3. ``prot_to_pep`` - reverse mapping [protein identifier -> set of peptides].
 """
 
-from __future__ import annotations
-
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -119,22 +117,21 @@ def peptide_search(
 
     fasta = parse_fasta(fasta_path)
 
-    peptides_original: list[str] = [p for p in peptide_list if isinstance(p, str)]
-    if not peptides_original:
+    normalized_to_original: dict[str, set[str]] = defaultdict(set)
+    original_peptides: set[str] = set()
+    for index, pep in enumerate(peptide_list):
+        if not isinstance(pep, str):
+            msg = f"peptide_list must contain only str values; received {type(pep).__name__} at position {index}"
+            raise TypeError(msg)
+        original_peptides.add(pep)
+        normalized_to_original[normalizer(pep)].add(pep)
+
+    if not original_peptides:
         logger.warning("No peptides provided")
         return set(), {}, {}
 
-    normalized_to_original: dict[str, set[str]] = defaultdict(set)
-    for pep in peptides_original:
-        normalized_to_original[normalizer(pep)].add(pep)
-
-    peptides_normalized: set[str] = set(normalized_to_original.keys())
-    if not peptides_normalized:
-        logger.warning("No peptides provided after normalization")
-        return set(), {}, {}
-
     automaton = ahocorasick.Automaton()
-    for pep in peptides_normalized:
+    for pep in normalized_to_original:
         automaton.add_word(pep, pep)
     automaton.make_automaton()
 
@@ -148,6 +145,6 @@ def peptide_search(
                 peptide_to_proteins[original].add(prot_id)
                 protein_to_peptides[prot_id].add(original)
 
-    not_found: set[str] = set(peptides_original) - set(peptide_to_proteins.keys())
+    not_found: set[str] = original_peptides - set(peptide_to_proteins.keys())
 
     return not_found, peptide_to_proteins, protein_to_peptides

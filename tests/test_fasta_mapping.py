@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-# ruff: noqa: E402
 import sys
 from pathlib import Path
+
+# ruff: noqa: E402
+import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
@@ -77,3 +79,11 @@ def test_collapse_peptides_and_search_interplay(tmp_path: Path) -> None:
     assert not_found == set()
     assert pep_to_prot == {"PEPTIDEK": {"P1"}}
     assert prot_to_pep == {"P1": {"PEPTIDEK"}}
+
+
+def test_peptide_search_rejects_non_string_input(tmp_path: Path) -> None:
+    fasta_path = tmp_path / "proteome.fasta"
+    write_fasta(fasta_path, {"P1": "ACDE"})
+
+    with pytest.raises(TypeError):
+        peptide_search(["ACDE", None], fasta_path)
