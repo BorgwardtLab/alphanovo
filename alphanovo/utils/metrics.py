@@ -343,7 +343,12 @@ class PeptideJaccard(AbstractPeptideMetric):
         for pred_string, target_string in zip(pred_strings, target_strings, strict=False):
             unique_target_chars = set(target_string)
             unique_pred_chars = set(pred_string)
-            self.jaccard += len(unique_pred_chars & unique_target_chars) / (len(unique_target_chars) + self.eps)
+            self.jaccard += len(unique_pred_chars & unique_target_chars) / (
+                len(unique_target_chars)
+                + len(unique_pred_chars)
+                - len(unique_pred_chars & unique_target_chars)
+                + self.eps
+            )
             self.total += 1
 
     def compute(self) -> torch.Tensor:
