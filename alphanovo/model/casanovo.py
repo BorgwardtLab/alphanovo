@@ -1012,8 +1012,9 @@ def _aa_pep_score(aa_scores: np.ndarray, *, fits_precursor_mz: bool) -> tuple[np
     peptide_score : float
         The peptide score.
     """
-    peptide_score = np.mean(aa_scores)
+    dtype = aa_scores.dtype if np.issubdtype(aa_scores.dtype, np.floating) else np.float64
+    peptide_score = np.asarray(np.mean(aa_scores), dtype=dtype)
     aa_scores = (aa_scores + peptide_score) / 2
     if not fits_precursor_mz:
-        peptide_score -= 1
+        peptide_score = peptide_score - np.asarray(1, dtype=dtype)
     return aa_scores, peptide_score

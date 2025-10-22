@@ -15,8 +15,8 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 from torch.distributed import (
     get_rank,  # type: ignore[attr-defined]
-    get_world_size,
-    is_initialized,
+    get_world_size,  # type: ignore[attr-defined]
+    is_initialized,  # type: ignore[attr-defined]
 )
 from torch.utils.data import Dataset, IterableDataset, get_worker_info
 
