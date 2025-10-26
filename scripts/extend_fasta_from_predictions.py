@@ -137,7 +137,7 @@ def _append_to_fasta(input_fasta_path: Path, output_fasta_path: Path, peptides: 
     with output_fasta_path.open("w", encoding="utf-8") as handle:
         handle.write(input_text)
         for idx, peptide in enumerate(peptides, start=1):
-            handle.write(f">alphanovo_peptide_{idx}\n{peptide}\n")
+            handle.write(f">a|alphanovo_{idx}|alphanovo_{idx}\n{peptide}\n")
 
 
 def build_summary_line(label: str, total: int, passed: int) -> str:
