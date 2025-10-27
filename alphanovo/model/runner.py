@@ -26,6 +26,7 @@ from loguru import logger
 from omegaconf import DictConfig
 
 from alphanovo.constants import MASS_EQUIVALENCES, SMILES_EQUIVALENCES, TOKENS
+from alphanovo.model.alphanovo import AlphaNovo, InferenceOutput
 from alphanovo.model.casanovo import Casanovo
 from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.model.decoder import SpectrumDecoder
@@ -202,9 +203,19 @@ class ModelRunner:
         tic = time.time()
         predictions = self.trainer.predict(self.model, self.datamodule)
         toc = time.time()
-        predictions = flatten_lists(predictions)
+        if self.config.model.name == "alphanovo":
+            predictions = InferenceOutput.concat(predictions, self.model.alphabet)
+            # Take the first sequence for each spectrum for now
+            # TODO: add a way to change this if needed.
+            predictions.gen_pred = predictions.gen_pred[:, 0, :]
+            predictions_df = InferenceOutput.to_df(predictions)
 
-        predictions_df = pd.DataFrame(predictions)
+        else:
+            predictions = flatten_lists(predictions)
+            predictions_df = pd.DataFrame(
+                predictions,
+                columns=["truth", "prec_charge", "prec_mz", "peptide_prediction", "score", "aa_scores", "spec_idx"],
+            )
 
         if "peptide_prediction" in predictions_df.columns and "prec_charge" in predictions_df.columns:
             predictions_df["predicted_mz"] = [
@@ -294,7 +305,7 @@ class ModelRunner:
         logger.trace(f"Trainer configured with:\n{trainer_cfg}")
         self.trainer = pl.Trainer(**trainer_cfg)
 
-    def initialize_model(self, *, load_weights: bool = False) -> None:
+    def initialize_model(self, *, load_weights: bool = False) -> None:  # noqa: PLR0912 too many branches
         """Initialize the Casanovo model."""
         pl.seed_everything(
             self.config.training.seed.random_seed,
@@ -382,6 +393,39 @@ class ModelRunner:
                 "alphabet": self.alphabet,
             }
             loaded_model_params = {}
+            model_params.update(loaded_model_params)
+        elif self.config.model.name == "alphanovo":
+            model_class = AlphaNovo
+            model_params = {
+                "dim_model": self.config.model.dim_model,
+                "n_head": self.config.model.n_head,
+                "dim_feedforward": self.config.model.dim_feedforward,
+                "n_layers": self.config.model.n_layers,
+                "activation": self.config.model.activation,
+                "dropout": self.config.model.dropout,
+                "dim_intensity": self.config.model.dim_intensity,
+                "max_length": self.config.model.max_length,
+                "max_charge": self.config.model.max_charge,
+                "precursor_mass_tol": self.config.inference.precursor_mass_tol,
+                "isotope_error_range": self.config.inference.isotope_error_range,
+                "min_peptide_len": self.config.inference.min_peptide_len,
+                "train_label_smoothing": self.config.training.train_label_smoothing,
+                "warmup_iters": warmup_iters,
+                "cosine_schedule_period_iters": cosine_schedule_period_iters,
+                "lr": self.config.training.learning_rate,
+                "norm_first": self.config.model.norm_first,
+                "do_sample": self.config.model.do_sample,
+                "alphabet": self.alphabet,
+            }
+
+            # Reconfigurable non-architecture related parameters for a loaded model.
+            loaded_model_params = {
+                "n_beams": self.config.model.n_beams,
+                "top_k": self.config.model.top_k,
+                "top_p": self.config.model.top_p,
+                "temperature": self.config.model.temperature,
+                "num_return_sequences": self.config.model.num_return_sequences,
+            }
             model_params.update(loaded_model_params)
         else:
             raise ValueError(f"Unknown model name: {self.config.model.name}")
