@@ -436,18 +436,19 @@ class Alphabet:
         >>> print(padded)  # tensor([[1, 2, 0, 0], [3, 4, 5, 0]])
         """
         if isinstance(tokens, torch.Tensor):
-            if tokens.dim() == 1:
-                L = tokens.size(0)  # noqa: N806
+            tensor: torch.Tensor = tokens  # Explicitly narrow type for type checker
+            if tensor.dim() == 1:
+                L = tensor.size(0)  # noqa: N806
                 if length <= L:
-                    return tokens[:length]
-                pad = torch.full((length - L,), self.padding_idx, dtype=tokens.dtype, device=tokens.device)
-                return torch.cat([tokens, pad], dim=0)
-            if tokens.dim() == 2:
-                B, L = tokens.size()  # noqa: N806
+                    return tensor[:length]
+                pad = torch.full((length - L,), self.padding_idx, dtype=tensor.dtype, device=tensor.device)
+                return torch.cat([tensor, pad], dim=0)
+            if tensor.dim() == 2:
+                B, L = tensor.size()  # noqa: N806
                 if length <= L:
-                    return tokens[:, :length]
-                pad = torch.full((B, length - L), self.padding_idx, dtype=tokens.dtype, device=tokens.device)
-                return torch.cat([tokens, pad], dim=1)
+                    return tensor[:, :length]
+                pad = torch.full((B, length - L), self.padding_idx, dtype=tensor.dtype, device=tensor.device)
+                return torch.cat([tensor, pad], dim=1)
             raise ValueError("tokens must be 1D or 2D")
         # list[Tensor] path: pad each, then stack
         padded = []

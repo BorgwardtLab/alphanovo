@@ -33,7 +33,9 @@ class InferenceOutput:
 
     def to_cpu(self) -> InferenceOutput:
         def _cpu(x: torch.Tensor | None) -> torch.Tensor | None:
-            return x.detach().cpu() if isinstance(x, torch.Tensor) else None
+            if x is None:
+                return None
+            return x.detach().cpu()
 
         return InferenceOutput(
             logits=_cpu(self.logits),
@@ -113,11 +115,18 @@ class InferenceOutput:
         if self.gen_pred is None and self.logits is None:
             raise ValueError("gen_pred and logits are not available.")
 
-        length = self.gen_pred.shape[0] if self.gen_pred is not None else self.logits.shape[0]
+        # Determine length from available prediction
+        if self.gen_pred is not None:
+            length = self.gen_pred.shape[0]
+        elif self.logits is not None:
+            length = self.logits.shape[0]
+        else:
+            length = 0
 
         # Helper function to convert attributes to lists
         def to_list_or_none(attr: str) -> list[Any]:
-            return getattr(self, attr).tolist() if getattr(self, attr) is not None else [None] * length
+            val = getattr(self, attr)
+            return val.tolist() if val is not None else [None] * length
 
         seq_tokens = to_list_or_none("seq_tokens")
         gen_pred = to_list_or_none("gen_pred")
