@@ -392,47 +392,72 @@ class Alphabet:
 
         return stripped_indices[mask]
 
-    def pad_to_length(
-        self, tokens: torch.Tensor | list[torch.Tensor], length: int
-    ) -> torch.Tensor | list[torch.Tensor] | None:
+    def pad_to_length(self, tokens: torch.Tensor | list[torch.Tensor], length: int) -> torch.Tensor:
         """
-        Pad a tensor of token indices to a specified length.
+        Pad or truncate token sequences to a specified length.
 
-        Args:
-            tokens (torch.Tensor): Input tensor of token indices. Can be 1D (sequence_length,)
-                                 or 2D (batch_size, sequence_length)
-            length (int): Target length to pad to
+        This function ensures that all token sequences have the same length by either:
+        - Padding shorter sequences with padding tokens (<pad>)
+        - Truncating longer sequences to the specified length
+
+        Parameters
+        ----------
+        tokens : torch.Tensor | list[torch.Tensor]
+            Input token sequences. Can be:
+            - 1D tensor: single sequence of shape (sequence_length,)
+            - 2D tensor: batch of sequences of shape (batch_size, sequence_length)
+            - list[torch.Tensor]: list of 1D tensors of varying lengths
+        length : int
+            Target length for all sequences. Sequences longer than this will be
+            truncated, shorter sequences will be padded.
 
         Returns
         -------
-            torch.Tensor: Padded tensor with shape (length,) for 1D input
-                         or (batch_size, length) for 2D input
+        torch.Tensor
+            Padded/truncated sequences as a 2D tensor of shape (batch_size, length).
+            For single 1D input, returns 1D tensor of shape (length,).
+
+        Raises
+        ------
+        ValueError
+            If input tensor has more than 2 dimensions.
+
+        Examples
+        --------
+        >>> alphabet = Alphabet()
+        >>> # Single sequence
+        >>> seq = torch.tensor([1, 2, 3])
+        >>> padded = alphabet.pad_to_length(seq, 5)
+        >>> print(padded)  # tensor([1, 2, 3, 0, 0])  # assuming 0 is padding_idx
+
+        >>> # Batch of sequences
+        >>> batch = torch.tensor([[1, 2], [3, 4, 5]])
+        >>> padded = alphabet.pad_to_length(batch, 4)
+        >>> print(padded)  # tensor([[1, 2, 0, 0], [3, 4, 5, 0]])
         """
         if isinstance(tokens, torch.Tensor):
             if tokens.dim() == 1:
-                if tokens.size(0) >= length:
+                L = tokens.size(0)  # noqa: N806
+                if length <= L:
                     return tokens[:length]
-                return None
-            padding = torch.full(
-                (length - tokens.size(0),),
-                self.padding_idx,
-                dtype=tokens.dtype,
-                device=tokens.device,
-            )
-            return torch.cat([tokens, padding])
-        result = []
-        for tensor in tokens:
-            if tensor.size(0) >= length:
-                result.append(tensor[:length])
+                pad = torch.full((length - L,), self.padding_idx, dtype=tokens.dtype, device=tokens.device)
+                return torch.cat([tokens, pad], dim=0)
+            if tokens.dim() == 2:
+                B, L = tokens.size()  # noqa: N806
+                if length <= L:
+                    return tokens[:, :length]
+                pad = torch.full((B, length - L), self.padding_idx, dtype=tokens.dtype, device=tokens.device)
+                return torch.cat([tokens, pad], dim=1)
+            raise ValueError("tokens must be 1D or 2D")
+        # list[Tensor] path: pad each, then stack
+        padded = []
+        for t in tokens:
+            if t.size(0) >= length:
+                padded.append(t[:length])
             else:
-                padding = torch.full(
-                    (length - tensor.size(0),),
-                    self.padding_idx,
-                    dtype=tensor.dtype,
-                    device=tensor.device,
-                )
-                result.append(torch.cat([tensor, padding]))
-        return result
+                pad = torch.full((length - t.size(0),), self.padding_idx, dtype=t.dtype, device=t.device)
+                padded.append(torch.cat([t, pad], dim=0))
+        return torch.stack(padded, dim=0)
 
     def calc_mass_batch_from_tokens(self, token_sequences: torch.Tensor, charges: torch.Tensor) -> torch.Tensor:
         """
