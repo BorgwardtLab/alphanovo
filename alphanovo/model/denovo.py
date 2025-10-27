@@ -6,7 +6,7 @@ import torch
 from torch.nn import functional as F  # noqa: N812
 from torch.nn.utils.rnn import pad_sequence
 
-from alphanovo.dataset.batch_types import BatchDict
+from alphanovo.dataset.types import BatchDict
 
 
 class DeNovoModel:
