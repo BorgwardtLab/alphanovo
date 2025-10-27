@@ -1,6 +1,6 @@
 defaults:
   - data: mpib_metaptcm_v07
-  - model: encoder_decoder
+  - model: casanovo
   - preprocessing: default
   - training: default
   - inference: default
