@@ -21,7 +21,7 @@ from tqdm import tqdm
 
 
 def _tensor_to_list(val: torch.Tensor | list) -> list:
-    return val.tolist() if isinstance(val, torch.Tensor) else val
+    return val.tolist() if isinstance(val, torch.Tensor) else val  # type: ignore possibly-unbound-attribute
 
 
 def batched(iterable: Iterable[Any], n: int) -> Generator[tuple[Any, ...], None, None]:
