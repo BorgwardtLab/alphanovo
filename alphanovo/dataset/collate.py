@@ -6,7 +6,7 @@ import torch
 from alphabase.constants.atom import MASS_PROTON
 from torch.nn.utils.rnn import pad_sequence
 
-from alphanovo.dataset.batch_types import BatchDict
+from alphanovo.dataset.types import BatchDict
 from alphanovo.tokenizers import Alphabet, BatchConverter
 
 
