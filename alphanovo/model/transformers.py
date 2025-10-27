@@ -31,33 +31,86 @@ def listify(obj: object) -> list[object]:  # TODO: (types) clarify type
 
 
 class SpectrumEncoder(torch.nn.Module):
-    """A Transformer encoder for input mass spectra.
+    """A Transformer-based encoder for tandem mass spectra.
+
+    This module embeds a batch of variable-length spectra into a fixed-width
+    latent representation suitable for cross-attending peptide decoders.
+
+    Each input spectrum is provided as a padded list of peaks with m/z and
+    intensity. A learned "spectrum token" is prepended to the peak embeddings
+    so the encoder output length becomes (n_peaks + 1). A boolean key-padding
+    mask is returned alongside the latents to indicate padding positions.
 
     Parameters
     ----------
     dim_model : int, optional
-        The latent dimensionality to represent peaks in the mass spectrum.
+        Latent dimensionality D for peak and spectrum embeddings. Default: 128.
     n_head : int, optional
-        The number of attention heads in each layer. ``dim_model`` must be
-        divisible by ``n_head``.
+        Number of attention heads per encoder layer. `dim_model` must be
+        divisible by `n_head`. Default: 8.
     dim_feedforward : int, optional
-        The dimensionality of the fully connected layers in the Transformer
-        layers of the model.
+        Hidden size of the feed-forward layers in Transformer blocks. Default: 1024.
     n_layers : int, optional
-        The number of Transformer layers.
+        Number of TransformerEncoder layers. Default: 1.
     activation : str, optional
-        The activation function to use in the Transformer layers.
+        Activation used by TransformerEncoder layers (e.g., "gelu", "relu"). Default: "gelu".
     norm_first : bool, optional
-        If True, normalization is applied before each sub-layer.
+        If True, apply Pre-LN (normalization before sub-layers). Default: True.
     dropout : float, optional
-        The dropout probability for all layers.
+        Dropout probability for Transformer layers. Default: 0.0.
     peak_encoder : bool, optional
-        Use positional encodings m/z values of each peak.
-    dim_intensity: int or None, optional
-        The number of features to use for encoding peak intensity.
-        The remaining (``dim_model - dim_intensity``) are reserved for
-        encoding the m/z value.
+        If True, use a `PeakEncoder` to embed m/z and intensity; otherwise, use
+        a linear layer over the raw 2D inputs. Default: True.
+    dim_intensity : int | None, optional
+        When using `PeakEncoder`, number of channels reserved for intensity
+        features; the remainder of `dim_model` is used for m/z encoding. If None,
+        intensity is projected to `dim_model` and combined with m/z internally.
+
+    Attributes
+    ----------
+    latent_spectrum : torch.nn.Parameter
+        Learnable spectrum token of shape (1, 1, D) that is prepended to peak
+        embeddings for every spectrum in the batch.
+    peak_encoder : torch.nn.Module
+        Module that maps raw peak pairs (m/z, intensity) to D-dimensional embeddings.
+    transformer_encoder : torch.nn.TransformerEncoder
+        Stack of TransformerEncoder layers operating over the sequence
+        [spectrum_token, peak_1, ..., peak_P].
+
+    Input
+    -----
+    spectra : torch.Tensor
+        Shape (B, P, 2). Padded peaks per spectrum. Padding
+        positions must be all-zeros across both channels (m/z and intensity).
+
+    Output
+    ------
+    latent : torch.Tensor
+        Shape (B, P+1, D). Encoder representations for the spectrum token (index 0)
+        followed by each peak.
+    mem_mask : torch.Tensor
+        Shape (B, P+1), dtype=bool. True indicates positions that should be
+        masked (ignored) by attention. The prepended spectrum token is always
+        unmasked (False). Padded peak positions are True.
+
+    Notes
+    -----
+    - Padding detection uses `zeros = ~spectra.sum(dim=2).bool()`. Ensure padded
+      peaks have both m/z and intensity equal to 0.
+    - The returned `mem_mask` is suitable for PyTorch's `src_key_padding_mask`
+      (True = masked) in `nn.TransformerEncoder`.
+
+    Example
+    -------
+    >>> B, P, D = 8, 150, 128
+    >>> spectra = torch.zeros(B, P, 2).float()         # (B, P, 2)
+    >>> encoder = SpectrumEncoder(dim_model=D, n_layers=2, n_head=8)
+    >>> latent, mem_mask = encoder(spectra)
+    >>> latent.shape, mem_mask.shape
+    (torch.Size([8, 151, 128]), torch.Size([8, 151]))
     """
+
+    main_input_name = "spectra"
 
     def __init__(  # noqa: PLR0913 # Too many arguments
         self,
@@ -228,29 +281,41 @@ class PeptideDecoder(nn.Module):
         memory: torch.Tensor,
         memory_key_padding_mask: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Generate amino acid predictions for all positions in the sequences.
+        """
+        Generate amino acid predictions for all positions in the sequences.
 
         For each position in the sequence, predicts probabilities for the next amino acid,
         using only information from previous positions (via causal masking).
 
         Parameters
         ----------
-        sequences : list of str or torch.Tensor
-            The input peptide sequences. Can be either string sequences or token indices.
-        precursors : torch.Tensor of size (batch_size, 2)
-            The measured precursor mass (axis 0) and charge (axis 1) of each tandem mass spectrum
-        memory : torch.Tensor of shape (batch_size, n_peaks, dim_model)
-            The representations from a `TransformerEncoder`, such as a `SpectrumEncoder`.
-        memory_key_padding_mask : torch.Tensor of shape (batch_size, n_peaks)
-            The mask that indicates which elements of `memory` are padding.
+        sequences : list[str] | torch.Tensor | None
+            Input peptide sequences.
+            - If a torch.Tensor of shape (B, L): token indices for the sequences.
+            - If None: decoding is conditioned only on the precursor embedding (no sequence tokens).
+            - Note: The list[str] case is not fully implemented in the current code.
+        precursors : torch.Tensor
+            Precursor features with at least two columns, shape (B, 2) or (B, 3).
+        memory : torch.Tensor
+            Encoder outputs of shape (B, P+1, D), where:
+            - P+1 = n_peaks + 1 (the extra position is the learned latent spectrum token)
+            - D = dim_model
+        memory_key_padding_mask : torch.Tensor
+            Boolean mask of shape (B, P+1), dtype=bool.
+            True indicates positions in `memory` that should be masked (padding).
 
         Returns
         -------
-        scores : torch.Tensor of size (batch_size, len_sequence, n_amino_acids)
-            The raw output for the final linear layer. These can be Softmax
-            transformed to yield the probability of each amino acid for the prediction.
-        tokens : torch.Tensor of size (batch_size, len_sequence)
-            The input padded tokens.
+        scores : torch.Tensor
+            Raw logits before softmax over the vocabulary, shape (V,).
+            - If `sequences` is provided: (B, L+1, V) where:
+              - position 0: precursor embedding
+              - positions 1 to L: sequence positions
+            - If `sequences` is None: (B, 1, V) for the precursor step only.
+        tokens : torch.Tensor
+            The input token tensor used by the decoder:
+            - If `sequences` is provided: shape (B, L)
+            - If `sequences` is None: shape (1, 0) - empty batch with no sequence
         """
         if sequences is None:
             tokens = torch.tensor([[]]).to(self.device)
