@@ -13,6 +13,7 @@ from transformers.utils import ModelOutput
 from alphanovo.tokenizers import Alphabet
 
 
+@dataclass
 class ForwardOutput(ModelOutput):
     logits: torch.Tensor
     attention_mask: torch.Tensor | None = None
@@ -89,8 +90,8 @@ class InferenceOutput:
         return torch.cat(padded_attr, dim=0)
 
     @staticmethod
-    def concat(outputs: list[InferenceOutput], alphabet: Alphabet) -> InferenceOutput:
-        if len(outputs) == 0:
+    def concat(outputs: list[InferenceOutput] | None, alphabet: Alphabet) -> InferenceOutput:
+        if outputs is None or len(outputs) == 0:
             raise ValueError("No InferenceOutput instances to concatenate.")
 
         outputs_cpu = [o.to_cpu() for o in outputs]
