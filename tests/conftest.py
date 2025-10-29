@@ -1,5 +1,6 @@
 import os
 import sys
+from unittest.mock import MagicMock
 
 import numpy as np
 import pandas as pd
@@ -11,6 +12,9 @@ from pyprojroot import here
 from torchmetrics.classification import MulticlassAccuracy, MulticlassF1Score, MulticlassPrecision, MulticlassRecall
 
 from alphanovo.constants import TOKENS
+from alphanovo.dataset.types import BatchDict
+from alphanovo.model.alphanovo import AlphaNovo
+from alphanovo.model.casanovo import Casanovo
 from alphanovo.tokenizers import Alphabet, BatchConverter
 from alphanovo.utils.metrics import (
     AminoAcidMetric,
@@ -504,7 +508,6 @@ def peptides_with_confidence_masses():
 @pytest.fixture(scope="session")
 def peptides_with_precursor_info():
     """Peptide pairs with precursor m/z and charge information."""
-    import numpy as np
 
     peptides = [
         ("PEPTIDE", "PEPTIDE"),
@@ -606,3 +609,64 @@ def test_config(hydra_config):
         return config
 
     return _get_test_config
+
+
+@pytest.fixture
+def create_test_batch(alphabet):
+    """Create a test batch for AlphaNovo models."""
+
+    def _create_test_batch(batch_size=2, n_peaks=100, seq_len=20):
+        spectra = torch.randn(batch_size, n_peaks, 2)
+        precursors = torch.tensor([[500.0, 2.0, 250.0], [600.0, 3.0, 200.0]])
+        seq_tokens = torch.randint(
+            alphabet.cls_idx + 1,
+            alphabet.vocab_size - 1,
+            (batch_size, seq_len),
+        )
+        seq_tokens[:, 0] = alphabet.cls_idx
+        seq_tokens[:, -1] = alphabet.eos_idx
+        spec_idx = torch.arange(batch_size)
+
+        return BatchDict(
+            {
+                "spectra": spectra,
+                "precursors": precursors,
+                "seq_tokens": seq_tokens,
+                "spec_idx": spec_idx,
+            }
+        )
+
+    return _create_test_batch
+
+
+@pytest.fixture
+def tiny_alphanovo_model(alphabet: Alphabet) -> AlphaNovo:
+    """Create a tiny AlphaNovo model for testing."""
+    model = AlphaNovo(
+        alphabet=alphabet,
+        dim_model=16,
+        n_head=2,
+        n_layers=1,
+        dim_feedforward=16,
+        num_return_sequences=2,
+        n_beams=2,
+        max_length=20,
+    )
+    # Attach a mock trainer to the model for testing
+    mock_trainer = MagicMock()
+    mock_trainer.precision = "32-true"  # Default to full precision
+    model._trainer = mock_trainer
+    return model
+
+
+@pytest.fixture
+def tiny_casanovo_model(alphabet: Alphabet) -> Casanovo:
+    """Create a tiny Casanovo model for testing."""
+    model = Casanovo(
+        alphabet=alphabet, dim_model=16, n_head=2, n_layers=1, dim_feedforward=16, max_length=20, top_match=1
+    )
+    # Attach a mock trainer to the model for testing
+    mock_trainer = MagicMock()
+    mock_trainer.precision = "32-true"  # Default to full precision
+    model._trainer = mock_trainer
+    return model
