@@ -124,7 +124,8 @@ class AlphaNovo(pl.LightningModule, DeNovoModel, GenerationMixin):  # type: igno
         super().__init__()
         self.alphabet = alphabet
         self.save_hyperparameters(ignore=["alphabet"])
-        # Build the model.
+
+        # Model components (encoder, decoder, and loss functions).
         self.encoder = SpectrumEncoder(
             dim_model=dim_model,
             n_head=n_head,
@@ -153,7 +154,8 @@ class AlphaNovo(pl.LightningModule, DeNovoModel, GenerationMixin):  # type: igno
         )
         self.valid_loss = torch.nn.CrossEntropyLoss(ignore_index=self.alphabet.padding_idx)
         self.test_loss = torch.nn.CrossEntropyLoss(ignore_index=self.alphabet.padding_idx)
-        # Model properties.
+
+        # Model architecture hyperparameters.
         self.dim_model = dim_model
         self.n_head = n_head
         self.dim_feedforward = dim_feedforward
@@ -161,14 +163,17 @@ class AlphaNovo(pl.LightningModule, DeNovoModel, GenerationMixin):  # type: igno
         self.activation = activation
         self.dropout = dropout
         self.dim_intensity = dim_intensity
-        self.max_length = max_length
         self.max_charge = max_charge
+
+        # Generation/decoding hyperparameters.
+        self.max_length = max_length
+        self.min_peptide_len = min_peptide_len
         self.top_p = top_p
         self.top_k = top_k
         self.temperature = temperature
         self.num_return_sequences = num_return_sequences
 
-        # Optimizer settings.
+        # Optimizer hyperparameters.
         self.warmup_iters = warmup_iters
         self.cosine_schedule_period_iters = cosine_schedule_period_iters
         self.lr = lr
@@ -176,24 +181,26 @@ class AlphaNovo(pl.LightningModule, DeNovoModel, GenerationMixin):  # type: igno
         self.eps = eps
         self.weight_decay = weight_decay
         self.ams_grad = ams_grad
-        # Data properties.
-        self.max_length = max_length
+
+        # Peptide validation and mass calculation.
         self.precursor_mass_tol = precursor_mass_tol
         self.isotope_error_range = isotope_error_range
-        self.min_peptide_len = min_peptide_len
         self.peptide_mass_calculator = self.decoder.alphabet
         self.stop_token = self.alphabet.eos_idx
         self.padding_idx = self.alphabet.padding_idx
 
+        # Precomputed amino acid lookups.
         self.aa_neg_mass = [None] + [aa for aa, mass in self.peptide_mass_calculator.masses.items() if mass < 0]
-
-        # Precompute N-terminal residue indices
         self.n_term = torch.tensor(
             [self.alphabet.tok_to_idx[aa] for aa in self.peptide_mass_calculator.masses if "@Any_N-term" in aa],
             dtype=torch.long,
         )
+
+        # Evaluation metrics.
         self.val_metrics = get_batchable_metrics("val", self.alphabet, self.max_length)
         self.test_metrics = get_batchable_metrics("test", self.alphabet, self.max_length)
+
+        # HuggingFace Transformers configuration.
         self.config = PretrainedConfig(
             is_encoder_decoder=True,
             pad_token_id=self.alphabet.padding_idx,
