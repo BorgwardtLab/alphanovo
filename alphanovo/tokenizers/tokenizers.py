@@ -526,4 +526,7 @@ class Alphabet:
 
     @property
     def vocab_size(self) -> int:
-        return len(self.tokens)
+        """
+        This is the size of the vocabulary accounting for smiles equivalences.
+        """
+        return len(self.idx_to_tok)
