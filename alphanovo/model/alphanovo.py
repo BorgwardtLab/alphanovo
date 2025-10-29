@@ -118,7 +118,7 @@ class AlphaNovo(pl.LightningModule, DeNovoModel, GenerationMixin):  # type: igno
         betas: tuple[float, float] = (0.9, 0.999),
         eps: float = 1e-8,
         weight_decay: float = 1e-5,
-        ams_grad: bool = False,
+        amsgrad: bool = False,
         **kwargs: dict,
     ) -> None:
         super().__init__()
@@ -180,7 +180,7 @@ class AlphaNovo(pl.LightningModule, DeNovoModel, GenerationMixin):  # type: igno
         self.betas = betas
         self.eps = eps
         self.weight_decay = weight_decay
-        self.ams_grad = ams_grad
+        self.amsgrad = amsgrad
 
         # Peptide validation and mass calculation.
         self.precursor_mass_tol = precursor_mass_tol
@@ -506,7 +506,7 @@ class AlphaNovo(pl.LightningModule, DeNovoModel, GenerationMixin):  # type: igno
             betas=self.betas,
             eps=self.eps,
             weight_decay=self.weight_decay,
-            ams_grad=self.ams_grad,
+            amsgrad=self.amsgrad,
         )
         # Apply learning rate scheduler per step.
         lr_scheduler = CosineWarmupScheduler(optimizer, self.warmup_iters, self.cosine_schedule_period_iters)
