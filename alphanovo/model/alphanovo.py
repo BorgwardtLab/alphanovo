@@ -256,7 +256,7 @@ class AlphaNovo(pl.LightningModule, DeNovoModel, GenerationMixin):  # type: igno
             )
 
             if self.generation_config.num_return_sequences > 1:
-                gen_ids = einops.rearrange(gen_ids, "(b n) l -> b n l")
+                gen_ids = einops.rearrange(gen_ids, "(b n) l -> b n l", n=self.generation_config.num_return_sequences)
             else:
                 gen_ids = gen_ids.unsqueeze(1)
             outputs.gen_pred = gen_ids
