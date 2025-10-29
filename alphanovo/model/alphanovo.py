@@ -15,11 +15,16 @@ from alphanovo.model.denovo import DeNovoModel
 from alphanovo.model.evaluate import get_batchable_metrics
 from alphanovo.model.schedulers import CosineWarmupScheduler
 from alphanovo.model.transformers import PeptideDecoder, SpectrumEncoder
-from alphanovo.model.utils import ForwardOutput, InferenceOutput
+from alphanovo.model.utils import EncoderDecoderGenerationMixin, ForwardOutput, InferenceOutput
 from alphanovo.tokenizers import Alphabet
 
 
-class AlphaNovo(pl.LightningModule, DeNovoModel, GenerationMixin):  # type: ignore[reportUnsupportedBase]
+class AlphaNovo(
+    pl.LightningModule,
+    DeNovoModel,
+    EncoderDecoderGenerationMixin,
+    GenerationMixin,  # type: ignore[reportUnsupportedBase]
+):
     """
     A Transformer model for de novo peptide sequencing.
 
@@ -80,12 +85,6 @@ class AlphaNovo(pl.LightningModule, DeNovoModel, GenerationMixin):  # type: igno
     **kwargs : Dict
         Additional keyword arguments passed to the Adam optimizer.
     """
-
-    # A bunch of properties that are required for the GenerationMixin to work
-    base_model_prefix: str = "alphanovo"
-    main_input_name: str = "spectra"
-    _is_stateful: bool = True
-    _supports_cache_class: bool = False  # TODO: add support for cache class
 
     def __init__(  # noqa: PLR0913 # Too many arguments
         self,
@@ -270,58 +269,6 @@ class AlphaNovo(pl.LightningModule, DeNovoModel, GenerationMixin):  # type: igno
             outputs.gen_config = self.generation_config.to_dict()
 
         return outputs
-
-    def get_encoder(self) -> SpectrumEncoder:
-        """This is required for the GenerationMixin to work"""
-        return self.encoder
-
-    def get_decoder(self) -> PeptideDecoder:
-        """This is required for the GenerationMixin to work"""
-        return self.decoder
-
-    def encode_inputs(self, spectra: torch.Tensor) -> tuple[BaseModelOutput, torch.Tensor]:
-        memories, mem_masks = self.encoder(spectra)
-        return BaseModelOutput(last_hidden_state=memories), mem_masks
-
-    def prepare_inputs_for_generation(self, input_ids: torch.Tensor, **model_kwargs: Any) -> dict[str, Any]:
-        """Prepare the inputs for generation."""
-        return {
-            "input_ids": input_ids,
-            "encoder_outputs": model_kwargs.get("encoder_outputs"),
-            "encoder_attention_mask": model_kwargs.get("encoder_attention_mask"),
-            "precursors": model_kwargs.get("precursors"),
-        }
-
-    def prepare_logits_for_generation(self, logits: torch.Tensor, cur_len: int, **kwargs: dict) -> torch.Tensor:
-        """Prepare the logits for generation.
-        So here we can e.g. disallow special tokens that shouldn't appear in the generated string by setting
-        logits[..., self.special_tokens_ids] = -inf
-
-        CHECK: do we need to [:, :-1, :] here?
-        """
-        return logits
-
-    def _expand_inputs_for_generation(
-        self, input_ids: torch.Tensor, expand_size: int = 1, **model_kwargs: Any
-    ) -> tuple[torch.Tensor, dict[str, Any]]:
-        """Expand the inputs for generation, needs to be implemented for GenerationMixin to work."""
-        if self.config.is_encoder_decoder:
-            enc_out = model_kwargs.get("encoder_outputs")
-            model_kwargs["encoder_outputs"] = BaseModelOutput(
-                last_hidden_state=enc_out.last_hidden_state.repeat_interleave(expand_size, dim=0)  # type: ignore[possibly-unbound]
-            )
-
-        if model_kwargs.get("encoder_attention_mask") is not None:
-            model_kwargs["encoder_attention_mask"] = model_kwargs["encoder_attention_mask"].repeat_interleave(
-                expand_size, dim=0
-            )
-
-        if model_kwargs.get("precursors") is not None:
-            model_kwargs["precursors"] = model_kwargs["precursors"].repeat_interleave(expand_size, dim=0)
-
-        input_ids = input_ids.repeat_interleave(expand_size, dim=0)
-
-        return input_ids, model_kwargs
 
     def forward(
         self,
