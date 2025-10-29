@@ -862,6 +862,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         )
         return {"loss": valid_loss, "pred": peptides_pred}
 
+    @torch.inference_mode()
     def test_step(self, batch: BatchDict, *_args: Any) -> torch.Tensor:
         spectra = batch["spectra"]
         precursors = batch["precursors"]
