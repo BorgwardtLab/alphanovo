@@ -1,6 +1,6 @@
 name: alphanovo
 # Enable Casanovo-style constraints during generation
-use_casanovo_constraints: true
+use_constraints: true
 
 # Number of PSMs for each spectrum.
 top_match: 1
