@@ -425,6 +425,7 @@ class ModelRunner:
                 "top_p": self.config.model.top_p,
                 "temperature": self.config.model.temperature,
                 "num_return_sequences": self.config.model.num_return_sequences,
+                "use_constraints": self.config.model.use_constraints,
             }
             model_params.update(loaded_model_params)
         else:

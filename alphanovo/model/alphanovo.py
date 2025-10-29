@@ -8,9 +8,16 @@ import einops
 import lightning.pytorch as pl
 import torch
 from transformers import GenerationConfig, GenerationMixin, PretrainedConfig
+from transformers.generation import LogitsProcessorList, StoppingCriteriaList  # type: ignore
 from transformers.modeling_outputs import BaseModelOutput
 
 from alphanovo.dataset.types import BatchDict
+from alphanovo.model.constraints import (
+    MinimumLengthLogitsProcessor,
+    NTerminalModificationLogitsProcessor,
+    PeptideStoppingCriteria,
+    PrecursorMassLogitsProcessor,
+)
 from alphanovo.model.denovo import DeNovoModel
 from alphanovo.model.evaluate import get_batchable_metrics
 from alphanovo.model.schedulers import CosineWarmupScheduler
@@ -117,6 +124,7 @@ class AlphaNovo(
         lr: float = 5e-4,
         norm_first: bool = True,
         reverse: bool = False,
+        use_constraints: bool = True,
         weight_decay: float = 1e-5,
         **kwargs: dict,
     ) -> None:
@@ -171,6 +179,7 @@ class AlphaNovo(
         self.top_k = top_k
         self.temperature = temperature
         self.num_return_sequences = num_return_sequences
+        self.use_constraints = use_constraints
 
         # Optimizer hyperparameters.
         self.warmup_iters = warmup_iters
@@ -253,13 +262,24 @@ class AlphaNovo(
                 (spectra.size(0), 1), self.alphabet.cls_idx, dtype=torch.long, device=spectra.device
             )
 
-            gen_ids = self.generate(
-                decoder_input_ids=decoder_start,
-                encoder_outputs=encoder_outputs,
-                encoder_attention_mask=encoder_attention_mask,
-                precursors=precursors,
-                generation_config=self.generation_config,
-            )
+            # Prepare generation arguments
+            gen_kwargs = {
+                "decoder_input_ids": decoder_start,
+                "encoder_outputs": encoder_outputs,
+                "encoder_attention_mask": encoder_attention_mask,
+                "precursors": precursors,
+                "generation_config": self.generation_config,
+            }
+
+            # Add min length, N-terminal modification, m/z constraints if enabled
+            if self.use_constraints:
+                logits_processor, stopping_criteria = self._create_generation_constraints(
+                    precursors=precursors,
+                )
+                gen_kwargs["logits_processor"] = logits_processor
+                gen_kwargs["stopping_criteria"] = stopping_criteria
+
+            gen_ids = self.generate(**gen_kwargs)
 
             if self.generation_config.num_return_sequences > 1:
                 gen_ids = einops.rearrange(gen_ids, "(b n) l -> b n l", n=self.generation_config.num_return_sequences)
@@ -458,6 +478,67 @@ class AlphaNovo(
         # Apply learning rate scheduler per step.
         lr_scheduler = CosineWarmupScheduler(optimizer, self.warmup_iters, self.cosine_schedule_period_iters)
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
+
+    def _create_generation_constraints(
+        self,
+        precursors: torch.Tensor,
+    ) -> tuple[LogitsProcessorList, StoppingCriteriaList]:
+        """
+        Create Casanovo-style generation constraints.
+
+        Parameters
+        ----------
+        precursors : torch.Tensor of shape (batch_size, 3)
+            Precursor information for each spectrum.
+
+        Returns
+        -------
+        logits_processor : LogitsProcessorList
+            List of logits processors for constraint enforcement.
+        stopping_criteria : StoppingCriteriaList
+            List of stopping criteria for generation.
+        """
+        logits_processor = LogitsProcessorList(
+            [
+                # Enforce minimum length before allowing EOS
+                MinimumLengthLogitsProcessor(
+                    min_length=self.min_peptide_len,
+                    eos_token_id=self.alphabet.eos_idx,
+                    bos_token_id=self.alphabet.cls_idx,
+                ),
+                # Prevent invalid N-terminal modifications
+                NTerminalModificationLogitsProcessor(
+                    n_term_indices=self.n_term,
+                    bos_token_id=self.alphabet.cls_idx,
+                ),
+                # Enforce precursor mass constraints
+                PrecursorMassLogitsProcessor(
+                    precursors=precursors,
+                    alphabet=self.alphabet,
+                    precursor_mass_tol=self.precursor_mass_tol,
+                    isotope_error_range=self.isotope_error_range,
+                    aa_neg_mass=self.aa_neg_mass,
+                    eos_token_id=self.alphabet.eos_idx,
+                ),
+            ]
+        )
+
+        stopping_criteria = StoppingCriteriaList(
+            [
+                PeptideStoppingCriteria(
+                    precursors=precursors,
+                    alphabet=self.alphabet,
+                    min_peptide_len=self.min_peptide_len,
+                    n_term_indices=self.n_term,
+                    precursor_mass_tol=self.precursor_mass_tol,
+                    isotope_error_range=self.isotope_error_range,
+                    padding_idx=self.padding_idx,
+                    eos_token_id=self.alphabet.eos_idx,
+                )
+            ]
+        )
+
+        return logits_processor, stopping_criteria
 
     def _validate_forward_inputs(
         self, encoder_outputs: BaseModelOutput | None, precursors: torch.Tensor | None
