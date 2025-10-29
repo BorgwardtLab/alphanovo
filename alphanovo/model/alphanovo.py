@@ -153,6 +153,21 @@ class AlphaNovo(pl.LightningModule, DeNovoModel, GenerationMixin):  # type: igno
         )
         self.valid_loss = torch.nn.CrossEntropyLoss(ignore_index=self.alphabet.padding_idx)
         self.test_loss = torch.nn.CrossEntropyLoss(ignore_index=self.alphabet.padding_idx)
+        # Model properties.
+        self.dim_model = dim_model
+        self.n_head = n_head
+        self.dim_feedforward = dim_feedforward
+        self.n_layers = n_layers
+        self.activation = activation
+        self.dropout = dropout
+        self.dim_intensity = dim_intensity
+        self.max_length = max_length
+        self.max_charge = max_charge
+        self.top_p = top_p
+        self.top_k = top_k
+        self.temperature = temperature
+        self.num_return_sequences = num_return_sequences
+
         # Optimizer settings.
         self.warmup_iters = warmup_iters
         self.cosine_schedule_period_iters = cosine_schedule_period_iters
