@@ -102,8 +102,8 @@ class AlphaNovo(pl.LightningModule, DeNovoModel, GenerationMixin):  # type: igno
         isotope_error_range: tuple[int, int] = (0, 1),
         min_peptide_len: int = 6,
         n_beams: int = 1,
-        top_k: int = 1,
-        top_p: float = 1.0,
+        top_p: float | None = None,
+        top_k: int = 50,
         temperature: float = 1.0,
         num_return_sequences: int = 1,
         train_label_smoothing: float = 0.01,
@@ -114,6 +114,11 @@ class AlphaNovo(pl.LightningModule, DeNovoModel, GenerationMixin):  # type: igno
         reverse: bool = False,
         do_sample: bool = False,
         alphabet: Alphabet | None = None,
+        lr: float = 5e-4,
+        betas: tuple[float, float] = (0.9, 0.999),
+        eps: float = 1e-8,
+        weight_decay: float = 1e-5,
+        ams_grad: bool = False,
         **kwargs: dict,
     ) -> None:
         super().__init__()
@@ -151,8 +156,11 @@ class AlphaNovo(pl.LightningModule, DeNovoModel, GenerationMixin):  # type: igno
         # Optimizer settings.
         self.warmup_iters = warmup_iters
         self.cosine_schedule_period_iters = cosine_schedule_period_iters
-        self.opt_kwargs = kwargs
-
+        self.lr = lr
+        self.betas = betas
+        self.eps = eps
+        self.weight_decay = weight_decay
+        self.ams_grad = ams_grad
         # Data properties.
         self.max_length = max_length
         self.precursor_mass_tol = precursor_mass_tol
@@ -469,7 +477,14 @@ class AlphaNovo(pl.LightningModule, DeNovoModel, GenerationMixin):  # type: igno
         Tuple[torch.optim.Optimizer, Dict[str, Any]]
             The initialized Adam optimizer and its learning rate scheduler.
         """
-        optimizer = torch.optim.AdamW(self.parameters(), **self.opt_kwargs)
+        optimizer = torch.optim.AdamW(
+            self.parameters(),
+            lr=self.lr,
+            betas=self.betas,
+            eps=self.eps,
+            weight_decay=self.weight_decay,
+            ams_grad=self.ams_grad,
+        )
         # Apply learning rate scheduler per step.
         lr_scheduler = CosineWarmupScheduler(optimizer, self.warmup_iters, self.cosine_schedule_period_iters)
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
