@@ -372,7 +372,7 @@ class AlphaNovo(pl.LightningModule, DeNovoModel, GenerationMixin):  # type: igno
     """
 
     @torch.inference_mode()
-    def validation_step(self, batch: BatchDict, *_args: Any) -> dict[str, torch.Tensor]:
+    def validation_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> dict[str, torch.Tensor]:
         """
         A single validation step.
 
@@ -416,7 +416,8 @@ class AlphaNovo(pl.LightningModule, DeNovoModel, GenerationMixin):  # type: igno
 
         return {"valid_loss": valid_loss.detach(), "pred": outputs.argmax_pred}
 
-    def test_step(self, batch: BatchDict, *_args: Any) -> torch.Tensor:
+    @torch.inference_mode()
+    def test_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> torch.Tensor:
         precursors = batch["precursors"]
         seq_tokens = batch["seq_tokens"]  # Ground truth sequences
         outputs: InferenceOutput = self.inference_step(batch, return_logits=True, return_gen=True)
