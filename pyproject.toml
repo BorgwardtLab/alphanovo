@@ -150,6 +150,9 @@ unresolved-attribute = "ignore" # TODO: revisit
 no-matching-overload = "ignore" # TODO: revisit
 non-subscriptable = "ignore" # TODO: revisit
 not-iterable = "ignore" # TODO: revisit
+# torch.Tensor, other types are not supported on the CI for now.
+possibly-unbound-attribute = "ignore" # ty not narrowing types properly for torch.Tensor.
+call-non-callable = "ignore" # ty not narrowing types properly for torch.Tensor
 
 
 [tool.pytest.ini_options]
