@@ -13,6 +13,9 @@ import numpy as np
 import torch
 import torch.nn.functional as F  # noqa: N812
 
+from tqdm import tqdm
+import math
+
 import alphabase
 from alphanovo.dataset.batch_types import BatchDict
 from alphanovo.model.denovo import DeNovoModel
@@ -20,6 +23,59 @@ from alphanovo.model.evaluate import get_batchable_metrics
 from alphanovo.model.schedulers import CosineWarmupScheduler
 from alphanovo.model.transformers import PeptideDecoder, SpectrumEncoder
 from alphanovo.tokenizers import Alphabet
+
+
+class DPWeight():
+    def __init__(self, token_masses, factor):
+        self.FACTOR = factor # Daltons to int units: 50 allows 0.01 Da error
+        self.allowed_error = 0.499 / self.FACTOR 
+        self.ROUND = 100
+        self.isotope_error_range = (0, 1)
+
+        self.token_to_weights = token_masses
+        self.weights = list(set([val.item() for val in token_masses]))
+
+        self.N = len(self.weights)
+        self.max_aa_cnt = 10
+        self.max_weight = 1200*self.FACTOR*self.ROUND  # at most 1.2kDa
+        self.memo = [{} for i in range(0, self.N+1)]
+        self.memo[0][0] = 1
+        self.lookup = torch.zeros(self.max_weight//self.ROUND + 2, dtype=torch.bool)
+        self.pre_compute()
+
+    def pre_compute(self):
+        for i in tqdm(range(0, self.N)):
+            for cur_weight in self.memo[i]:
+                for count in range(self.max_aa_cnt):
+                    new_weight = cur_weight + math.floor( self.FACTOR*self.ROUND * count*self.weights[i] ) 
+                    if new_weight <= self.max_weight:
+                        self.memo[i+1][new_weight] = 1
+                    else: break
+        for key in self.memo[self.N]:
+            self.lookup[ round(key / self.ROUND) ] = True
+            self.lookup[ round( (key+self.N) / self.ROUND) ] = True
+
+    def find_possible(self, target):
+        target = target.unsqueeze(-1) 
+        targets = target - self.token_to_weights 
+        out = torch.zeros(targets.shape, dtype=bool)
+
+        for isotope in range(self.isotope_error_range[0], self.isotope_error_range[1] + 1):
+            # positive error
+            de_rounded_targets = torch.round( (targets - isotope*1.00335 + self.allowed_error) * self.FACTOR).to(torch.int64)  # shape: (N,)
+            out |= (de_rounded_targets >= self.max_weight//self.ROUND).clone() # more than max weight in feasibility table
+            de_rounded_targets[de_rounded_targets < 0] = self.max_weight//self.ROUND+1
+            de_rounded_targets = de_rounded_targets.clamp(0, self.max_weight//self.ROUND+1)
+            out |= self.lookup[de_rounded_targets]  
+
+            # negative error
+            de_rounded_targets = torch.round( (targets - isotope*1.00335 - self.allowed_error) * self.FACTOR).to(torch.int64)  # shape: (N,)
+            out |= (de_rounded_targets >= self.max_weight//self.ROUND).clone() # more than max weight in feasibility table
+            de_rounded_targets[de_rounded_targets < 0] = self.max_weight//self.ROUND+1
+            de_rounded_targets = de_rounded_targets.clamp(0, self.max_weight//self.ROUND+1)
+            out |= self.lookup[de_rounded_targets]  
+
+        return out
 
 
 class Casanovo(pl.LightningModule, DeNovoModel):
@@ -166,6 +222,11 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         self.val_metrics = get_batchable_metrics("val", self.alphabet, self.max_length)
         self.test_metrics = get_batchable_metrics("test", self.alphabet, self.max_length)
 
+        factor = 250//precursor_mass_tol # 0.5 / ( 2000 Da * tol_ppm * 1e6)
+        token_masses = self.alphabet.token_masses
+        token_masses[token_masses == 100.0] = 0.0
+        self.dp = DPWeight(token_masses, factor)
+
     def forward(
         self,
         spectra: torch.Tensor,
@@ -215,6 +276,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         spectra: torch.Tensor,
         precursors: torch.Tensor,
         use_logprobs = False,
+        use_constrained = False,
     ):
         counter = itertools.count()
         token_masses = self.alphabet.token_masses.to(self.encoder.device)
@@ -267,6 +329,10 @@ class Casanovo(pl.LightningModule, DeNovoModel):
                 memories[~finished_beams, :, :],
                 mem_masks[~finished_beams, :],
             )
+
+            if use_constrained:
+                weight_feasibility_mask = self.dp.find_possible(delta_masses.cpu()).to(tokens.device) 
+                pred[:, step, :][~weight_feasibility_mask] = -float('inf')
             
 
             logp = F.log_softmax(pred[:, step, :], dim=-1) 
