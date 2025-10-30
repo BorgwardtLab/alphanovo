@@ -413,6 +413,7 @@ class ModelRunner:
                 "warmup_iters": warmup_iters,
                 "cosine_schedule_period_iters": cosine_schedule_period_iters,
                 "lr": self.config.training.learning_rate,
+                "weight_decay": self.config.training.weight_decay,
                 "norm_first": self.config.model.norm_first,
                 "do_sample": self.config.model.do_sample,
                 "alphabet": self.alphabet,
