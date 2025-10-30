@@ -245,7 +245,7 @@ class AlphaNovo(
         outputs = InferenceOutput(spec_idx=spec_idx, seq_tokens=seq_tokens, precursors=precursors)
         if return_logits:
             logits, _ = self.decoder(seq_tokens, precursors, encoder_outputs.last_hidden_state, encoder_attention_mask)
-            logits = logits[:, 1:, :]
+            logits = logits[:, :-1, :]
 
             peptides_probs = self.softmax(logits)
             peptides_pred = torch.argmax(peptides_probs, dim=-1)
@@ -339,7 +339,7 @@ class AlphaNovo(
         logits, _ = self.decoder(seq_tokens, precursors[:, :2], memories, mem_masks)
 
         loss = self.train_loss(
-            einops.rearrange(logits[:, 1:, :], "b t v -> (b t) v"),
+            einops.rearrange(logits[:, :-1, :], "b t v -> (b t) v"),
             einops.rearrange(seq_tokens, "b t -> (b t)"),
         )
 
