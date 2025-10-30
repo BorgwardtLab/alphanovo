@@ -6,14 +6,16 @@ use_constraints: true
 top_match: 1
 
 # Number of beams used in beam search.
-n_beams: 4
+n_beams: 1
 
-# Model architecture
+# Model architecture (matching Casanovo defaults)
 dim_model: 512
 n_head: 8
 dim_feedforward: 1024
 n_layers: 9
 dropout: 0.0
+activation: relu
+norm_first: false
 
 # Number of dimensions to use for encoding peak intensity.
 # Projected up to `dim_model` by default and summed with the peak m/z encoding.
@@ -21,17 +23,10 @@ dim_intensity:
 
 max_length: 100
 max_charge: 10
-activation: relu
-norm_first: false
 
 # Generation parameters
-do_sample: true
-top_k: 10
-top_p: 0.95
-temperature: 0.7
-num_return_sequences: 4
-
-# Casanovo-style constraints
-precursor_mass_tol: 50.0  # Precursor mass tolerance in ppm
-isotope_error_range: [0, 1]  # Range of isotope errors to consider
-min_peptide_len: 6  # Minimum peptide length
+do_sample: false
+top_k: 50
+top_p:
+temperature: 1.0
+num_return_sequences: 1
