@@ -652,7 +652,29 @@ class ModelRunner:
         check_point_path = self._get_latest_checkpoint(self.config.inference.model.checkpoint)
         logger.info(f"Loading model from {check_point_path}")
         checkpoint = torch.load(check_point_path, weights_only=False)
-        self.model.load_state_dict(checkpoint["state_dict"])
+
+        # Handle compiled model/checkpoint mismatch
+        state_dict = checkpoint["state_dict"]
+        checkpoint_is_compiled = self._is_compiled_checkpoint(checkpoint)
+        model_is_compiled = any("_orig_mod." in k for k in self.model.state_dict())
+
+        if checkpoint_is_compiled and not model_is_compiled:
+            # Checkpoint is compiled but model is not -> strip _orig_mod.
+            logger.info("Detected compiled checkpoint, stripping _orig_mod. prefix from keys")
+            state_dict = {k.replace("_orig_mod.", ""): v for k, v in state_dict.items()}
+        elif not checkpoint_is_compiled and model_is_compiled:
+            # Checkpoint is not compiled but model is -> add _orig_mod.
+            logger.info("Detected non-compiled checkpoint but compiled model, adding _orig_mod. prefix to keys")
+            state_dict = {
+                k.replace("encoder.", "encoder._orig_mod.").replace("decoder.", "decoder._orig_mod.")
+                if k.startswith(("encoder.", "decoder."))
+                else k: v
+                for k, v in state_dict.items()
+            }
+
+        missing, unexpected = self.model.load_state_dict(state_dict)
+        logger.info(f"Missing keys: {missing}")
+        logger.info(f"Unexpected keys: {unexpected}")
 
 
 def _get_peak_filenames(paths: Iterable[str], supported_ext: Iterable[str]) -> list[str]:
