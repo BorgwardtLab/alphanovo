@@ -2,6 +2,12 @@ name: alphanovo
 # Enable Casanovo-style constraints during generation
 use_constraints: true
 
+# Use mean of logits for beam scoring instead of sum (reduces bias towards shorter sequences)
+use_mean_logits_scoring: false
+
+# Use knapsack-like beam search (InstaNovo-style, more efficient mass constraint handling)
+use_knapsack_beam_search: false
+
 # Number of PSMs for each spectrum.
 top_match: 1
 
