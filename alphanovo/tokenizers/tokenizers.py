@@ -431,7 +431,7 @@ class Alphabet:
         >>> print(padded)  # tensor([1, 2, 3, 0, 0])  # assuming 0 is padding_idx
 
         >>> # Batch of sequences
-        >>> batch = torch.tensor([[1, 2], [3, 4, 5]])
+        >>> batch = torch.tensor([[1, 2, 0], [3, 4, 5]])
         >>> padded = alphabet.pad_to_length(batch, 4)
         >>> print(padded)  # tensor([[1, 2, 0, 0], [3, 4, 5, 0]])
         """
