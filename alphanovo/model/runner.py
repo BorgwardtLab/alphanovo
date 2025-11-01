@@ -672,9 +672,9 @@ class ModelRunner:
                 for k, v in state_dict.items()
             }
 
-        missing, unexpected = self.model.load_state_dict(state_dict)
-        logger.info(f"Missing keys: {missing}")
-        logger.info(f"Unexpected keys: {unexpected}")
+        result = self.model.load_state_dict(state_dict)
+        logger.info(f"Missing keys: {result.missing_keys}")
+        logger.info(f"Unexpected keys: {result.unexpected_keys}")
 
 
 def _get_peak_filenames(paths: Iterable[str], supported_ext: Iterable[str]) -> list[str]:
