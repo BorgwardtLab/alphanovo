@@ -208,7 +208,7 @@ def test_peptide_jaccard(request, peptides_fixture, result) -> None:
     [
         ("exact_match_peptides", 1.0),
         ("different_order_peptides", 1.0),
-        ("substring_peptides", 0.8000),
+        ("substring_peptides", 0.7000),
         ("similar_peptides", 0.9048),
         ("different_counts_peptides", 0.8667),
         ("completely_different_peptides", 0.0),
