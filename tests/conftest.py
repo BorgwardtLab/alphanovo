@@ -1,4 +1,5 @@
 import os
+import random
 import sys
 from unittest.mock import MagicMock
 
@@ -26,6 +27,7 @@ from alphanovo.utils.metrics import (
 
 NO_SKIP_OPTION = "--no-skip"
 LOG_LEVEL_OPTION = "--test-log-level"
+SEED = 42
 
 
 def pytest_addoption(parser) -> None:
@@ -51,8 +53,33 @@ def pytest_collection_modifyitems(config, items) -> None:
 
 
 @pytest.fixture(scope="session", autouse=True)
+def set_random_seeds():
+    """
+    Set random seeds for reproducibility across all tests.
+
+    This fixture sets seeds for:
+    - Python's random module
+    - NumPy
+    - PyTorch (CPU and CUDA)
+
+    Notes
+    -----
+    This is a session-scoped fixture that runs once before all tests,
+    ensuring consistent behavior across test runs.
+    """
+    random.seed(SEED)
+    np.random.default_rng(SEED)
+    torch.manual_seed(SEED)
+    torch.cuda.manual_seed(SEED)
+    torch.cuda.manual_seed_all(SEED)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+    logger.info(f"Random seeds set to {SEED}")
+
+
+@pytest.fixture(scope="session", autouse=True)
 def setup_logging(request):
-    logger.remove()  # Remove existing handlers
+    logger.remove()
     log_level = request.config.getoption(LOG_LEVEL_OPTION)
     logger.add(
         sys.stderr,
