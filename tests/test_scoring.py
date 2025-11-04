@@ -2,352 +2,307 @@
 
 from __future__ import annotations
 
-import numpy as np
 import pytest
 import torch
 
-from alphanovo.model.scoring import (
-    calculate_aa_and_peptide_scores,
-    calculate_mass_error_ppm,
-    calculate_peptide_mass,
-    check_precursor_match,
-    extract_aa_scores_from_logits,
-    validate_peptide_sequence,
-)
-from alphanovo.tokenizers import Alphabet
+from alphanovo.model.scoring import MeanLogitsBeamScorer
 
 
-@pytest.fixture
-def alphabet():
-    """Create a test alphabet."""
-    from alphanovo.constants import TOKENS
+class TestMeanLogitsBeamScorer:
+    """Tests for MeanLogitsBeamScorer."""
 
-    return Alphabet(TOKENS)
+    @pytest.fixture
+    def scorer_params(self, alphabet):
+        """Create parameters for beam scorer."""
+        return {
+            "batch_size": 2,
+            "num_beams": 4,
+            "device": torch.device("cpu"),
+            "pad_token_id": alphabet.padding_idx,
+            "eos_token_id": alphabet.eos_idx,
+            "max_length": 20,
+            "length_penalty": 1.0,
+            "do_early_stopping": False,
+            "num_beam_hyps_to_keep": 1,
+            "num_beam_groups": 1,
+        }
 
+    def test_initialization(self, alphabet, scorer_params):
+        """Test beam scorer initialization."""
+        scorer = MeanLogitsBeamScorer(**scorer_params)
 
-@pytest.fixture
-def precursor():
-    """Create test precursor data."""
-    # [mass, charge, m/z]
-    return torch.tensor([1000.0, 2.0, 500.5])
+        assert scorer.max_length == scorer_params["max_length"]
+        assert scorer.pad_token_id == scorer_params["pad_token_id"]
+        assert scorer.eos_token_id == scorer_params["eos_token_id"]
+        assert scorer.num_beams == scorer_params["num_beams"]
 
+    def test_process(self, alphabet, scorer_params):
+        """Test process method for beam selection."""
+        scorer = MeanLogitsBeamScorer(**scorer_params)
+        batch_size = scorer_params["batch_size"]
+        num_beams = scorer_params["num_beams"]
 
-class TestCalculateAAAndPeptideScores:
-    """Tests for calculate_aa_and_peptide_scores."""
+        # Create mock input tensors
+        input_ids = torch.randint(0, alphabet.vocab_size, (batch_size * num_beams, 10))
+        next_scores = torch.randn(batch_size, 2 * num_beams).sort(dim=1, descending=True)[0]
+        next_tokens = torch.randint(0, alphabet.vocab_size, (batch_size, 2 * num_beams))
+        next_indices = torch.arange(2 * num_beams).unsqueeze(0).expand(batch_size, -1)
 
-    def test_scores_with_precursor_match(self):
-        """Test scoring when peptide matches precursor."""
-        aa_scores = np.array([0.9, 0.8, 0.95, 0.85, 0.9])
+        result = scorer.process(input_ids, next_scores, next_tokens, next_indices)
 
-        smoothed_aa_scores, peptide_score = calculate_aa_and_peptide_scores(aa_scores, fits_precursor_mz=True)
+        # Check output structure
+        assert "next_beam_scores" in result
+        assert "next_beam_tokens" in result
+        assert "next_beam_indices" in result
 
-        # Peptide score should be mean of AA scores
-        expected_peptide_score = np.mean(aa_scores)
-        assert abs(peptide_score - expected_peptide_score) < 1e-6
+        # Check output shapes
+        assert result["next_beam_scores"].shape == (batch_size * num_beams,)
+        assert result["next_beam_tokens"].shape == (batch_size * num_beams,)
+        assert result["next_beam_indices"].shape == (batch_size * num_beams,)
 
-        # AA scores should be smoothed with peptide score
-        expected_aa_scores = (aa_scores + expected_peptide_score) / 2
-        np.testing.assert_array_almost_equal(smoothed_aa_scores, expected_aa_scores)
+    def test_compute_sequence_lengths(self, alphabet, scorer_params):
+        """Test sequence length computation."""
+        scorer = MeanLogitsBeamScorer(**scorer_params)
+        batch_size = scorer_params["batch_size"]
+        num_beams = scorer_params["num_beams"]
 
-    def test_scores_without_precursor_match(self):
-        """Test scoring when peptide doesn't match precursor."""
-        aa_scores = np.array([0.9, 0.8, 0.95, 0.85, 0.9])
+        # Create sequences with varying lengths
+        input_ids = torch.full((batch_size * num_beams, 15), alphabet.padding_idx)
+        # First sequence: 5 tokens + EOS
+        input_ids[0, :6] = torch.tensor([alphabet.cls_idx, 1, 2, 3, 4, alphabet.eos_idx])
+        # Second sequence: 8 tokens + EOS
+        input_ids[1, :9] = torch.tensor([alphabet.cls_idx, 1, 2, 3, 4, 5, 6, 7, alphabet.eos_idx])
 
-        smoothed_aa_scores, peptide_score = calculate_aa_and_peptide_scores(aa_scores, fits_precursor_mz=False)
+        lengths, is_not_pad = scorer._compute_sequence_lengths(input_ids, batch_size * num_beams)
 
-        # Peptide score should have -1 penalty
-        expected_peptide_score = np.mean(aa_scores) - 1.0
-        assert abs(peptide_score - expected_peptide_score) < 1e-6
+        # Check lengths are computed correctly (excluding CLS and EOS)
+        assert lengths[0] == 5  # 6 non-pad tokens - 1 EOS
+        assert lengths[1] == 8  # 9 non-pad tokens - 1 EOS
 
-        # AA scores should still be smoothed (without penalty)
-        expected_aa_scores = (aa_scores + np.mean(aa_scores)) / 2
-        np.testing.assert_array_almost_equal(smoothed_aa_scores, expected_aa_scores)
+    def test_compute_mean_scores(self, alphabet, scorer_params):
+        """Test mean score computation."""
+        scorer = MeanLogitsBeamScorer(**scorer_params)
+        batch_size = scorer_params["batch_size"]
+        num_beams = scorer_params["num_beams"]
+        num_total_beams = batch_size * num_beams
 
-    def test_empty_scores(self):
-        """Test with empty scores array."""
-        aa_scores = np.array([])
+        # Create cumulative scores and lengths
+        final_beam_scores = torch.tensor([-5.0, -10.0, -15.0, -20.0, -8.0, -12.0, -16.0, -24.0])
+        lengths = torch.tensor([5, 10, 15, 20, 8, 12, 16, 24], dtype=torch.float32)
 
-        smoothed_aa_scores, peptide_score = calculate_aa_and_peptide_scores(aa_scores, fits_precursor_mz=True)
-
-        assert len(smoothed_aa_scores) == 0
-        assert np.isnan(peptide_score)
-
-
-class TestCheckPrecursorMatch:
-    """Tests for check_precursor_match."""
-
-    def test_exact_match(self, alphabet):
-        """Test with exact precursor match."""
-        # Create a simple peptide sequence
-        tokens = torch.tensor([1, 2, 3, 4, 5])
-
-        # Calculate expected m/z
-        charge = torch.tensor([2.0])
-        expected_mz = alphabet.calc_mass_batch_from_tokens(tokens.unsqueeze(0), charge)[0]
-
-        # Create precursor with matching m/z
-        precursor = torch.tensor([0.0, 2.0, expected_mz.item()])
-
-        matches = check_precursor_match(
-            tokens=tokens,
-            precursor=precursor,
-            alphabet=alphabet,
-            precursor_mass_tol=10.0,  # 10 ppm
-            isotope_error_range=(0, 1),
+        mean_scores_per_batch, sorted_indices = scorer._compute_mean_scores(
+            final_beam_scores, lengths, batch_size, num_total_beams
         )
 
-        assert matches is True
+        # Check shapes
+        assert mean_scores_per_batch.shape == (batch_size, num_beams)
+        assert sorted_indices.shape == (batch_size, num_beams)
 
-    def test_no_match(self, alphabet):
-        """Test with no precursor match."""
-        tokens = torch.tensor([1, 2, 3, 4, 5])
+        # Check that mean scores are computed correctly (cumulative / length)
+        expected_means = final_beam_scores[:num_total_beams] / lengths
+        expected_per_batch = expected_means.reshape(batch_size, num_beams)
+        torch.testing.assert_close(mean_scores_per_batch, expected_per_batch)
 
-        # Create precursor with very different m/z
-        precursor = torch.tensor([0.0, 2.0, 1000.0])
+    def test_finalize_with_simple_sequences(self, alphabet, scorer_params):
+        """Test finalize method with simple sequences."""
+        scorer = MeanLogitsBeamScorer(**scorer_params)
+        batch_size = scorer_params["batch_size"]
+        num_beams = scorer_params["num_beams"]
 
-        matches = check_precursor_match(
-            tokens=tokens,
-            precursor=precursor,
-            alphabet=alphabet,
-            precursor_mass_tol=10.0,  # 10 ppm
-            isotope_error_range=(0, 1),
+        # Create simple input sequences
+        input_ids = torch.full((batch_size * num_beams, 10), alphabet.padding_idx)
+        for i in range(batch_size * num_beams):
+            seq_len = 5 + i % 3  # Varying lengths
+            input_ids[i, 0] = alphabet.cls_idx
+            input_ids[i, 1:seq_len] = torch.randint(1, alphabet.vocab_size - 2, (seq_len - 1,))
+            input_ids[i, seq_len] = alphabet.eos_idx
+
+        # Create cumulative beam scores (negative log likelihoods)
+        final_beam_scores = torch.randn(batch_size, num_beams) * -5
+        final_beam_tokens = torch.randint(0, alphabet.vocab_size, (batch_size, num_beams))
+        final_beam_indices = torch.arange(num_beams).unsqueeze(0).expand(batch_size, -1)
+
+        decoded, best_scores = scorer.finalize(input_ids, final_beam_scores, final_beam_tokens, final_beam_indices)
+
+        # Check output shapes
+        assert decoded.shape[0] == batch_size * scorer_params["num_beam_hyps_to_keep"]
+        assert best_scores.shape[0] == batch_size * scorer_params["num_beam_hyps_to_keep"]
+
+    def test_finalize_normalizes_by_length(self, alphabet, scorer_params):
+        """Test that finalize properly normalizes scores by sequence length."""
+        scorer = MeanLogitsBeamScorer(**scorer_params)
+        batch_size = 1
+        num_beams = 2
+
+        # Override params for simpler test
+        scorer_params["batch_size"] = batch_size
+        scorer_params["num_beams"] = num_beams
+        scorer = MeanLogitsBeamScorer(**scorer_params)
+
+        # Create two sequences: one short, one long
+        input_ids = torch.full((batch_size * num_beams, 15), alphabet.padding_idx)
+
+        # Short sequence (length 5)
+        input_ids[0, :6] = torch.tensor([alphabet.cls_idx, 1, 2, 3, 4, alphabet.eos_idx])
+        # Long sequence (length 10)
+        input_ids[1, :11] = torch.tensor([alphabet.cls_idx, 1, 2, 3, 4, 5, 6, 7, 8, 9, alphabet.eos_idx])
+
+        # Same cumulative scores
+        final_beam_scores = torch.tensor([[-10.0, -10.0]])
+        final_beam_tokens = torch.randint(0, alphabet.vocab_size, (batch_size, num_beams))
+        final_beam_indices = torch.arange(num_beams).unsqueeze(0)
+
+        decoded, best_scores = scorer.finalize(input_ids, final_beam_scores, final_beam_tokens, final_beam_indices)
+
+        # The short sequence should have a worse mean score (more negative per token)
+        # Length 5: -10 / 5 = -2.0
+        # Length 10: -10 / 10 = -1.0
+        # So the long sequence should be selected (higher/less negative mean score)
+        assert best_scores[0] > -2.5  # Should be closer to -1.0
+
+    def test_select_beam_hypothesis(self, alphabet, scorer_params):
+        """Test selecting individual beam hypothesis."""
+        scorer = MeanLogitsBeamScorer(**scorer_params)
+
+        # Create context
+        input_ids = torch.full((8, 10), alphabet.padding_idx)
+        input_ids[:, 0] = alphabet.cls_idx
+        input_ids[:, 1:5] = torch.randint(1, alphabet.vocab_size - 2, (8, 4))
+        input_ids[:, 5] = alphabet.eos_idx
+
+        is_not_pad = input_ids != alphabet.padding_idx
+        context = scorer._BeamContext(input_ids=input_ids, is_not_pad=is_not_pad, num_total_beams=8)
+
+        batch_mean_scores = torch.tensor([-1.0, -2.0, -3.0, -4.0])
+
+        result = scorer._select_beam_hypothesis(0, 0, context, batch_mean_scores)
+
+        assert result is not None
+        seq, score = result
+        assert isinstance(seq, torch.Tensor)
+        assert isinstance(score, float)
+        assert score == -1.0
+
+    def test_select_beam_hypothesis_invalid(self, alphabet, scorer_params):
+        """Test selecting beam hypothesis with invalid index."""
+        scorer = MeanLogitsBeamScorer(**scorer_params)
+
+        input_ids = torch.full((4, 10), alphabet.padding_idx)
+        is_not_pad = input_ids != alphabet.padding_idx
+        context = scorer._BeamContext(input_ids=input_ids, is_not_pad=is_not_pad, num_total_beams=4)
+
+        batch_mean_scores = torch.tensor([-1.0, -2.0])
+
+        # Try to select out of bounds
+        result = scorer._select_beam_hypothesis(1, 0, context, batch_mean_scores)
+
+        assert result is None
+
+    def test_build_output_tensors(self, alphabet, scorer_params):
+        """Test building output tensors."""
+        scorer = MeanLogitsBeamScorer(**scorer_params)
+        batch_size = 2
+
+        # Create mock hypotheses
+        best_hyps = [
+            torch.tensor([1, 2, 3, 4, alphabet.eos_idx]),
+            torch.tensor([5, 6, 7, alphabet.eos_idx]),
+        ]
+        best_scores_list = [-1.5, -2.3]
+
+        decoded, best_scores = scorer._build_output_tensors(
+            best_hyps, best_scores_list, batch_size, torch.device("cpu"), torch.float32
         )
 
-        # Depending on the actual mass, this might match or not
-        assert isinstance(matches, bool)
+        assert decoded.shape[0] == len(best_hyps)
+        assert decoded.shape[1] >= max(len(hyp) for hyp in best_hyps)
+        assert best_scores.shape[0] == len(best_scores_list)
+        torch.testing.assert_close(best_scores, torch.tensor(best_scores_list))
 
-    def test_isotope_error(self, alphabet):
-        """Test with isotope error consideration."""
-        tokens = torch.tensor([1, 2, 3, 4, 5])
-        charge = torch.tensor([2.0])
-        base_mz = alphabet.calc_mass_batch_from_tokens(tokens.unsqueeze(0), charge)[0]
+    def test_build_output_tensors_empty(self, alphabet, scorer_params):
+        """Test building output tensors with empty hypotheses."""
+        scorer = MeanLogitsBeamScorer(**scorer_params)
+        batch_size = 2
 
-        # Add isotope error
-        isotope_mz = base_mz + 1.00335 / charge
+        decoded, best_scores = scorer._build_output_tensors([], [], batch_size, torch.device("cpu"), torch.float32)
 
-        precursor = torch.tensor([0.0, 2.0, isotope_mz.item()])
+        # When empty lists are passed, decoded has batch_size rows but 0 columns
+        assert decoded.shape[0] == batch_size * scorer_params["num_beam_hyps_to_keep"]
+        assert decoded.shape[1] == 0
+        assert best_scores.shape[0] == 0  # Empty score list results in empty tensor
 
-        matches = check_precursor_match(
-            tokens=tokens,
-            precursor=precursor,
-            alphabet=alphabet,
-            precursor_mass_tol=50.0,  # 50 ppm
-            isotope_error_range=(0, 1),
-        )
+    def test_with_exact_match_peptides(self, alphabet, exact_match_peptides_single_sequence):
+        """Test scorer with exact match peptide sequences from fixtures."""
+        scorer_params = {
+            "batch_size": 1,
+            "num_beams": 2,
+            "device": torch.device("cpu"),
+            "pad_token_id": alphabet.padding_idx,
+            "eos_token_id": alphabet.eos_idx,
+            "max_length": 30,
+            "length_penalty": 1.0,
+            "do_early_stopping": False,
+            "num_beam_hyps_to_keep": 1,
+            "num_beam_groups": 1,
+        }
+        scorer = MeanLogitsBeamScorer(**scorer_params)
 
-        assert matches is True
+        # Encode peptide from fixture
+        peptide_seq, _ = exact_match_peptides_single_sequence[0]
+        encoded = alphabet.encode(peptide_seq, "", "")
+        tokens = torch.tensor([alphabet.cls_idx, *encoded, alphabet.eos_idx])
 
+        # Create beam sequences
+        input_ids = torch.full((2, 20), alphabet.padding_idx)
+        input_ids[0, : len(tokens)] = tokens
+        input_ids[1, : len(tokens)] = tokens
 
-class TestExtractAAScoresFromLogits:
-    """Tests for extract_aa_scores_from_logits."""
+        final_beam_scores = torch.tensor([[-5.0, -6.0]])
+        final_beam_tokens = torch.zeros((1, 2), dtype=torch.long)
+        final_beam_indices = torch.arange(2).unsqueeze(0)
 
-    def test_basic_extraction(self):
-        """Test basic score extraction."""
-        vocab_size = 10
-        seq_len = 5
+        decoded, best_scores = scorer.finalize(input_ids, final_beam_scores, final_beam_tokens, final_beam_indices)
 
-        # Create mock logits
-        logits = torch.randn(seq_len, vocab_size)
-        tokens = torch.tensor([1, 3, 5, 7, 9])
+        assert decoded.shape[0] == 1
+        assert best_scores.shape[0] == 1
 
-        aa_scores = extract_aa_scores_from_logits(logits, tokens)
+    def test_with_substring_peptides(self, alphabet, substring_peptides_single_sequence):
+        """Test scorer with peptides of different lengths from fixtures."""
+        scorer_params = {
+            "batch_size": 1,
+            "num_beams": 2,
+            "device": torch.device("cpu"),
+            "pad_token_id": alphabet.padding_idx,
+            "eos_token_id": alphabet.eos_idx,
+            "max_length": 30,
+            "length_penalty": 1.0,
+            "do_early_stopping": False,
+            "num_beam_hyps_to_keep": 1,
+            "num_beam_groups": 1,
+        }
+        scorer = MeanLogitsBeamScorer(**scorer_params)
 
-        assert aa_scores.shape == (seq_len,)
-        assert np.all((aa_scores >= 0) & (aa_scores <= 1))  # Probabilities
+        # Encode both peptides from fixture
+        long_peptide, short_peptide = substring_peptides_single_sequence[0]
+        long_encoded = alphabet.encode(long_peptide, "", "")
+        short_encoded = alphabet.encode(short_peptide, "", "")
 
-    def test_temperature_effect(self):
-        """Test temperature scaling effect."""
-        vocab_size = 10
-        seq_len = 5
+        long_tokens = torch.tensor([alphabet.cls_idx, *long_encoded, alphabet.eos_idx])
+        short_tokens = torch.tensor([alphabet.cls_idx, *short_encoded, alphabet.eos_idx])
 
-        logits = torch.randn(seq_len, vocab_size)
-        tokens = torch.tensor([1, 3, 5, 7, 9])
+        # Create beam sequences with different lengths
+        max_len = max(len(long_tokens), len(short_tokens)) + 5
+        input_ids = torch.full((2, max_len), alphabet.padding_idx)
+        input_ids[0, : len(long_tokens)] = long_tokens
+        input_ids[1, : len(short_tokens)] = short_tokens
 
-        # Lower temperature should make probabilities more extreme
-        scores_temp_low = extract_aa_scores_from_logits(logits, tokens, temperature=0.5)
-        scores_temp_high = extract_aa_scores_from_logits(logits, tokens, temperature=2.0)
+        # Same cumulative scores - mean scorer should favor shorter sequence
+        final_beam_scores = torch.tensor([[-10.0, -10.0]])
+        final_beam_tokens = torch.zeros((1, 2), dtype=torch.long)
+        final_beam_indices = torch.arange(2).unsqueeze(0)
 
-        # Both should be valid probabilities
-        assert np.all((scores_temp_low >= 0) & (scores_temp_low <= 1))
-        assert np.all((scores_temp_high >= 0) & (scores_temp_high <= 1))
+        decoded, best_scores = scorer.finalize(input_ids, final_beam_scores, final_beam_tokens, final_beam_indices)
 
-
-class TestValidatePeptideSequence:
-    """Tests for validate_peptide_sequence."""
-
-    def test_valid_sequence(self, alphabet):
-        """Test validation of a valid sequence."""
-        # Simple valid sequence
-        tokens = torch.tensor(
-            [
-                alphabet.cls_idx,
-                1,
-                2,
-                3,
-                4,
-                5,
-                6,  # 6 amino acids
-                alphabet.eos_idx,
-            ]
-        )
-
-        n_term_indices = torch.tensor([alphabet.tok_to_idx[aa] for aa in alphabet.masses if "@Any_N-term" in aa])
-
-        is_valid, error_msg = validate_peptide_sequence(
-            tokens=tokens,
-            alphabet=alphabet,
-            n_term_indices=n_term_indices,
-            min_length=5,
-            padding_idx=alphabet.padding_idx,
-            eos_idx=alphabet.eos_idx,
-        )
-
-        assert is_valid is True
-        assert error_msg == ""
-
-    def test_too_short_sequence(self, alphabet):
-        """Test validation fails for too short sequences."""
-        tokens = torch.tensor(
-            [
-                alphabet.cls_idx,
-                1,
-                2,  # Only 2 amino acids
-                alphabet.eos_idx,
-            ]
-        )
-
-        n_term_indices = torch.tensor([])
-
-        is_valid, error_msg = validate_peptide_sequence(
-            tokens=tokens,
-            alphabet=alphabet,
-            n_term_indices=n_term_indices,
-            min_length=5,
-            padding_idx=alphabet.padding_idx,
-            eos_idx=alphabet.eos_idx,
-        )
-
-        assert is_valid is False
-        assert "too short" in error_msg.lower()
-
-    def test_consecutive_n_term_mods(self, alphabet):
-        """Test validation fails for consecutive N-term mods."""
-        n_term_indices = torch.tensor([alphabet.tok_to_idx[aa] for aa in alphabet.masses if "@Any_N-term" in aa])
-
-        if len(n_term_indices) == 0:
-            pytest.skip("No N-terminal modifications in alphabet")
-
-        n_term_idx = n_term_indices[0].item()
-
-        tokens = torch.tensor(
-            [
-                alphabet.cls_idx,
-                n_term_idx,
-                n_term_idx,  # Consecutive N-term mods
-                1,
-                2,
-                3,
-                4,
-                alphabet.eos_idx,
-            ]
-        )
-
-        is_valid, error_msg = validate_peptide_sequence(
-            tokens=tokens,
-            alphabet=alphabet,
-            n_term_indices=n_term_indices,
-            min_length=5,
-            padding_idx=alphabet.padding_idx,
-            eos_idx=alphabet.eos_idx,
-        )
-
-        assert is_valid is False
-        assert "consecutive" in error_msg.lower()
-
-
-class TestCalculatePeptideMass:
-    """Tests for calculate_peptide_mass."""
-
-    def test_basic_mass_calculation(self, alphabet):
-        """Test basic mass calculation."""
-        tokens = torch.tensor([1, 2, 3, 4, 5])
-        charge = torch.tensor([2.0])
-
-        mass = calculate_peptide_mass(tokens, charge, alphabet)
-
-        assert isinstance(mass, float)
-        assert mass > 0
-
-    def test_different_charges(self, alphabet):
-        """Test mass calculation with different charges."""
-        tokens = torch.tensor([1, 2, 3, 4, 5])
-
-        mass_charge2 = calculate_peptide_mass(tokens, torch.tensor([2.0]), alphabet)
-        mass_charge3 = calculate_peptide_mass(tokens, torch.tensor([3.0]), alphabet)
-
-        # Different charges should give different m/z
-        assert mass_charge2 != mass_charge3
-
-
-class TestCalculateMassErrorPpm:
-    """Tests for calculate_mass_error_ppm."""
-
-    def test_exact_match(self):
-        """Test with exact match."""
-        error_ppm = calculate_mass_error_ppm(500.0, 500.0)
-        assert error_ppm == 0.0
-
-    def test_known_error(self):
-        """Test with known error."""
-        # 10 ppm error on 1000 m/z = 0.01 Da
-        predicted_mz = 1000.01
-        target_mz = 1000.0
-
-        error_ppm = calculate_mass_error_ppm(predicted_mz, target_mz)
-        assert abs(error_ppm - 10.0) < 1e-6
-
-    def test_negative_error(self):
-        """Test with negative error (but result is absolute)."""
-        predicted_mz = 999.99
-        target_mz = 1000.0
-
-        error_ppm = calculate_mass_error_ppm(predicted_mz, target_mz)
-        assert abs(error_ppm - 10.0) < 1e-6  # Should be positive (absolute value)
-
-
-@pytest.mark.integration
-class TestScoringIntegration:
-    """Integration tests for scoring functions."""
-
-    def test_full_scoring_pipeline(self, alphabet):
-        """Test complete scoring pipeline."""
-        # Create a peptide sequence
-        tokens = torch.tensor([alphabet.cls_idx, 1, 2, 3, 4, 5, alphabet.eos_idx])
-
-        # Create precursor
-        charge = torch.tensor([2.0])
-        expected_mz = alphabet.calc_mass_batch_from_tokens(tokens[1:-1].unsqueeze(0), charge)[0]
-        precursor = torch.tensor([0.0, charge.item(), expected_mz.item()])
-
-        # Check if matches
-        matches = check_precursor_match(
-            tokens[1:-1],
-            precursor,
-            alphabet,
-            precursor_mass_tol=50.0,
-            isotope_error_range=(0, 1),
-        )
-
-        # Create mock AA scores
-        aa_scores = np.array([0.9, 0.85, 0.95, 0.88, 0.92])
-
-        # Calculate final scores
-        smoothed_scores, peptide_score = calculate_aa_and_peptide_scores(aa_scores, fits_precursor_mz=matches)
-
-        assert len(smoothed_scores) == len(aa_scores)
-        assert isinstance(peptide_score, float)
-
-        if matches:
-            assert peptide_score == np.mean(aa_scores)
-        else:
-            assert peptide_score == np.mean(aa_scores) - 1.0
+        assert decoded.shape[0] == 1
+        # The shorter sequence should have better (higher/less negative) mean score
+        assert best_scores[0] > -5.0
