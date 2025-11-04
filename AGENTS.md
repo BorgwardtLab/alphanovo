@@ -1,0 +1,51 @@
+# Agents Markdown specification.
+
+This a file intended for AI coding agents to instruct them how to interact with this codebase.
+
+## Project management
+We are using `uv` for managing dependencies.
+
+## Testing
+
+Use a `pytest`-based test suite. Make extensive use of fixtures, instead of setup and teardowns.
+
+## Logging
+
+Use `loguru` for logging. I want the logs in the standard output and a file.
+
+## Docstrings
+
+I want to use `numpy`-style docstrings.
+
+## Multi-GPU Support
+
+The pipeline is designed to run on multiple GPUs using PyTorch Lightning's distributed training capabilities.
+
+### Metrics
+
+All metrics inherit from `torchmetrics.Metric` and are designed to work correctly in distributed training environments:
+
+- **Distributed Reduction**: Each metric's state variables use the `dist_reduce_fx` parameter to specify how values should be aggregated across GPUs:
+  - `sum`: Aggregates counts, distances, and error rates (e.g., `PeptideRecovery`, `MassER`)
+  - `cat`: Concatenates per-sequence results before computing final metrics (e.g., `AminoAcidMetric`)
+
+- **Device Placement**: Tensors are kept on their original device (GPU) during metric updates. Do NOT move tensors to CPU before updating metrics, as this breaks distributed synchronization.
+
+- **Synchronization**: The `sync_dist=True` flag in PyTorch Lightning's `self.log()` ensures metrics are properly synchronized across all processes.
+
+### Testing Multi-GPU Consistency
+
+The test suite includes comprehensive multi-GPU tests (in `tests/test_metrics.py`) that verify:
+1. Metrics return identical values when run on a single GPU vs split across multiple GPUs
+2. The `dist_reduce_fx` parameter correctly aggregates state across devices
+3. Device placement is handled correctly
+
+These tests are automatically skipped if fewer than 2 GPUs are available.
+
+### Best Practices
+
+When implementing new metrics:
+1. Use `self.add_state(name, default=..., dist_reduce_fx="sum"|"cat")` for all state variables
+2. Keep tensors on their original device during `update()` - don't move to CPU
+3. Add corresponding multi-GPU consistency tests
+4. Document the distributed training behavior in the metric's docstring
