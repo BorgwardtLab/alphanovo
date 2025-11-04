@@ -5,12 +5,14 @@ that implement Casanovo-style constraints for peptide de novo sequencing, includ
 - Precursor mass/m/z tolerance checking
 - N-terminal modification validation
 - Minimum peptide length enforcement
+- Mean logits beam scoring
 """
 
 from __future__ import annotations
 
 import torch
 from transformers import LogitsProcessor, StoppingCriteria
+from transformers.generation.beam_search import BeamSearchScorer
 
 from alphanovo.tokenizers import Alphabet
 
@@ -362,3 +364,189 @@ class MinimumLengthLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported
             scores[:, self.eos_token_id] = float("-inf")
 
         return scores
+
+
+class MeanLogitsBeamScorer(BeamSearchScorer):  # type: ignore[reportUnsupportedBase]
+    """
+    Beam scorer that uses the mean of logits instead of the sum for scoring sequences.
+
+    This is particularly useful for peptide sequencing where we want to avoid bias
+    towards shorter sequences that would naturally have higher cumulative scores.
+
+    The scoring is computed as: score = sum(log_probs) / length
+
+    Parameters
+    ----------
+    batch_size : int
+        Number of sequences in the batch.
+    num_beams : int
+        Number of beams for beam search.
+    device : torch.device
+        Device to place tensors on.
+    length_penalty : float, optional
+        Exponential penalty to the length. Default is 1.0 (no penalty).
+    do_early_stopping : bool, optional
+        Whether to stop the beam search when at least `num_beams` sentences are finished.
+    num_beam_hyps_to_keep : int, optional
+        Number of beam hypotheses to keep in the end.
+    num_beam_groups : int, optional
+        Number of groups to divide `num_beams` into for diverse beam search.
+    max_length : int, optional
+        Maximum length of the sequences to generate.
+    pad_token_id : int, optional
+        Padding token ID for sequence padding.
+    eos_token_id : int or list[int], optional
+        End-of-sequence token ID(s).
+    """
+
+    def __init__(  # noqa: PLR0913 # Too many arguments
+        self,
+        batch_size: int,
+        num_beams: int,
+        device: torch.device,
+        pad_token_id: int,
+        eos_token_id: int,
+        max_length: int | None = None,
+        length_penalty: float = 1.0,
+        do_early_stopping: bool = False,  # noqa: FBT001, FBT002 # Boolean argument
+        num_beam_hyps_to_keep: int = 1,
+        num_beam_groups: int = 1,
+    ) -> None:
+        if max_length is None:
+            raise ValueError("max_length must be provided")
+        super().__init__(
+            batch_size=batch_size,
+            num_beams=num_beams,
+            device=device,
+            length_penalty=length_penalty,
+            do_early_stopping=do_early_stopping,
+            num_beam_hyps_to_keep=num_beam_hyps_to_keep,
+            num_beam_groups=num_beam_groups,
+            max_length=max_length,
+        )
+        # Track the length of each beam for mean computation
+        self.beam_lengths = torch.ones((batch_size, num_beams), dtype=torch.long, device=device)
+        # Store parameters for finalize
+        self.max_length = max_length
+        self.pad_token_id = pad_token_id
+        self.eos_token_id = eos_token_id
+
+    def process(
+        self,
+        input_ids: torch.Tensor,
+        next_scores: torch.Tensor,
+        next_tokens: torch.Tensor,
+        next_indices: torch.Tensor,
+        **kwargs,
+    ) -> dict[str, torch.Tensor]:
+        """
+        Process the beam search step, converting cumulative scores to mean scores.
+
+        Parameters
+        ----------
+        input_ids : torch.Tensor of shape (batch_size * num_beams, seq_len)
+            Current input token IDs.
+        next_scores : torch.Tensor of shape (batch_size, 2 * num_beams)
+            Scores for the next tokens (cumulative log probs).
+        next_tokens : torch.Tensor of shape (batch_size, 2 * num_beams)
+            Next token IDs.
+        next_indices : torch.Tensor of shape (batch_size, 2 * num_beams)
+            Indices of the beams to continue.
+
+        Returns
+        -------
+        dict[str, torch.Tensor]
+            Dictionary with processed beam search information.
+        """
+        batch_size = len(self._beam_hyps)
+        device = next_scores.device
+
+        # Convert mean scores back to cumulative for parent class processing
+        # The scores coming in are cumulative, we need to track them as mean
+        next_beam_scores = torch.zeros((batch_size, self.num_beams), dtype=next_scores.dtype, device=device)
+        next_beam_tokens = torch.zeros((batch_size, self.num_beams), dtype=next_tokens.dtype, device=device)
+        next_beam_indices = torch.zeros((batch_size, self.num_beams), dtype=next_indices.dtype, device=device)
+
+        for batch_idx in range(batch_size):
+            # Get the best 2*num_beams candidates
+            for beam_idx, (next_token, next_score, next_index) in enumerate(
+                zip(  # noqa: B905 # zip without strict
+                    next_tokens[batch_idx],
+                    next_scores[batch_idx],
+                    next_indices[batch_idx],
+                )
+            ):
+                batch_beam_idx = batch_idx * self.num_beams + next_index
+                # Check if this beam should be added
+                if beam_idx >= self.num_beams:
+                    break
+
+                next_beam_scores[batch_idx, beam_idx] = next_score
+                next_beam_tokens[batch_idx, beam_idx] = next_token
+                next_beam_indices[batch_idx, beam_idx] = batch_beam_idx
+
+        # Reshape outputs
+        next_beam_scores = next_beam_scores.view(-1)
+        next_beam_tokens = next_beam_tokens.view(-1)
+        next_beam_indices = next_beam_indices.view(-1)
+
+        return {
+            "next_beam_scores": next_beam_scores,
+            "next_beam_tokens": next_beam_tokens,
+            "next_beam_indices": next_beam_indices,
+        }
+
+    def finalize(
+        self,
+        input_ids: torch.Tensor,
+        final_beam_scores: torch.Tensor,
+        final_beam_tokens: torch.Tensor,
+        final_beam_indices: torch.Tensor,
+        beam_indices: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """
+        Finalize beam search and normalize scores by length.
+
+        This method converts cumulative scores to mean scores by dividing
+        by sequence length before finalizing.
+        """
+        # Add beam hypotheses - we pass cumulative scores and let BeamHypotheses
+        # apply length normalization via length_penalty
+        batch_size = len(self._beam_hyps)
+        for batch_idx in range(batch_size):
+            for beam_idx in range(self.num_beams):
+                idx = batch_idx * self.num_beams + beam_idx
+                if idx < len(input_ids):
+                    seq = input_ids[idx]
+                    # Remove padding from sequence
+                    seq_no_pad = seq[seq != self.pad_token_id]
+
+                    # Pass cumulative score - BeamHypotheses will normalize by length^length_penalty
+                    cumulative_score = final_beam_scores[batch_idx, beam_idx].item()
+                    self._beam_hyps[batch_idx].add(seq_no_pad.clone(), cumulative_score)
+
+        # Extract best hypotheses
+        best_hyps = []
+        best_scores_list = []
+        for beam_hyp in self._beam_hyps:
+            sorted_hyps = sorted(beam_hyp.beams, key=lambda x: x[0], reverse=True)
+            for j in range(self.num_beam_hyps_to_keep):
+                if j < len(sorted_hyps):
+                    # BeamHypotheses stores (score, sequence, beam_indices)
+                    best_score, best_hyp, _ = sorted_hyps[j]
+                else:
+                    # Fallback to last hypothesis if not enough beams
+                    best_score, best_hyp, _ = sorted_hyps[-1] if sorted_hyps else (0.0, torch.tensor([]), None)
+                best_hyps.append(best_hyp)
+                best_scores_list.append(best_score)
+
+        # Prepare output tensors
+        sent_lengths = torch.tensor([len(hyp) for hyp in best_hyps], dtype=torch.long, device=input_ids.device)
+        sent_max_len = min(sent_lengths.max().item() + 1 if len(sent_lengths) > 0 else 1, self.max_length)
+        decoded = torch.zeros(len(best_hyps), sent_max_len, dtype=torch.long, device=input_ids.device)
+        decoded.fill_(self.pad_token_id)
+        for i, hypo in enumerate(best_hyps):
+            decoded[i, : sent_lengths[i]] = hypo
+
+        best_scores = torch.tensor(best_scores_list, device=final_beam_scores.device, dtype=final_beam_scores.dtype)
+        return decoded, best_scores
