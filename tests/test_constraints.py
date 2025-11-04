@@ -8,6 +8,7 @@ from transformers.generation import LogitsProcessorList
 
 from alphanovo.constants import TOKENS
 from alphanovo.model.constraints import (
+    KnapsackBeamSearchLogitsProcessor,
     MeanLogitsBeamScorer,
     MinimumLengthLogitsProcessor,
     NTerminalModificationLogitsProcessor,
