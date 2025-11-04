@@ -16,6 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import torch
+from alphabase.constants.atom import MASS_ISOTOPE
 from transformers import LogitsProcessor, StoppingCriteria
 from transformers.generation.beam_search import BeamSearchScorer
 
@@ -676,7 +677,7 @@ class KnapsackBeamSearchLogitsProcessor(LogitsProcessor):  # type: ignore[unsupp
         self.min_aa_mass = valid_masses.min().item() if len(valid_masses) > 0 else 57.0  # ~Glycine
         self.max_aa_mass = valid_masses.max().item() if len(valid_masses) > 0 else 186.0  # ~Tryptophan
 
-    def __call__(self, input_ids: torch.Tensor, scores: torch.Tensor) -> torch.Tensor:  # noqa: PLR0912, C901 # Complex
+    def __call__(self, input_ids: torch.Tensor, scores: torch.Tensor) -> torch.Tensor:
         """
         Apply knapsack constraints to logits during generation.
 
@@ -702,82 +703,79 @@ class KnapsackBeamSearchLogitsProcessor(LogitsProcessor):  # type: ignore[unsupp
 
         # Expand precursors for beam search
         precursors_expanded = self.precursors.repeat_interleave(num_beams, dim=0)
-        precursor_charges = precursors_expanded[:, 1]
-        precursor_mzs = precursors_expanded[:, 2]
+        precursor_charges = precursors_expanded[:, 1]  # (batch_size_times_beams,)
+        precursor_mzs = precursors_expanded[:, 2]  # (batch_size_times_beams,)
 
         # Calculate current m/z for all beams
-        current_mzs = self.alphabet.calc_mass_batch_from_tokens(input_ids, precursor_charges)
+        current_mzs = self.alphabet.calc_mass_batch_from_tokens(
+            input_ids, precursor_charges
+        )  # (batch_size_times_beams,)
+        current_length = input_ids.shape[-1]
+        remaining_positions = self.max_length - current_length
 
-        for seq_idx in range(batch_size_times_beams):
-            current_mz = current_mzs[seq_idx]
-            charge = precursor_charges[seq_idx]
-            precursor_mz = precursor_mzs[seq_idx]
-            current_length = input_ids.shape[-1]
+        # Vectorized isotope error calculations
+        # Create all possible isotope offsets
+        isotope_range = torch.arange(
+            self.isotope_error_range[0],
+            self.isotope_error_range[1] + 1,
+            device=device,
+            dtype=torch.float32,
+        )
 
-            # Calculate remaining positions
-            remaining_positions = self.max_length - current_length
+        # Calculate target m/z for all sequences and all isotope errors
+        # Shape: (batch_size_times_beams, num_isotopes)
+        target_mzs = precursor_mzs.unsqueeze(1) - isotope_range.unsqueeze(
+            0
+        ) * MASS_ISOTOPE / precursor_charges.unsqueeze(1)
 
-            # For each possible isotope error, calculate the target mz
-            best_isotope_target = None
-            min_delta = float("inf")
+        # Find best isotope target for each sequence
+        deltas = torch.abs(current_mzs.unsqueeze(1) - target_mzs)  # (batch_size_times_beams, num_isotopes)
+        best_isotope_indices = torch.argmin(deltas, dim=1)  # (batch_size_times_beams,)
+        best_isotope_targets = torch.gather(target_mzs, 1, best_isotope_indices.unsqueeze(1)).squeeze(
+            1
+        )  # (batch_size_times_beams,)
 
-            for isotope in range(self.isotope_error_range[0], self.isotope_error_range[1] + 1):
-                target_mz = precursor_mz - isotope * 1.00335 / charge
-                delta = abs(current_mz - target_mz)
-                if delta < min_delta:
-                    min_delta = delta
-                    best_isotope_target = target_mz
+        # Calculate mass difference for all sequences (in Da, not m/z)
+        mass_diffs = (best_isotope_targets - current_mzs) * precursor_charges  # (batch_size_times_beams,)
 
-            if best_isotope_target is None:
-                continue
+        # Calculate mass after adding each possible token
+        # Shape: (batch_size_times_beams, vocab_size)
+        new_mass_diffs = mass_diffs.unsqueeze(1) - self.aa_masses.unsqueeze(0)
 
-            # Calculate mass difference (in Da, not m/z)
-            mass_diff = (best_isotope_target - current_mz) * charge
+        # Calculate bounds for remaining positions
+        min_additional_mass = max(0, remaining_positions - 1) * self.min_aa_mass
+        max_additional_mass = max(0, remaining_positions - 1) * self.max_aa_mass
 
-            # Knapsack logic: determine which tokens are feasible
-            for token_idx in range(self.alphabet.vocab_size):
-                if token_idx == self.eos_token_id:
-                    # Handle EOS separately - only allow if we're close to target
-                    # Exclude CLS token when checking peptide length
-                    if (current_length - 1) < self.min_peptide_len:
-                        scores[seq_idx, token_idx] = float("-inf")
-                    else:
-                        # Check if current mass is within tolerance
-                        is_within_tolerance = False
-                        for isotope in range(self.isotope_error_range[0], self.isotope_error_range[1] + 1):
-                            target_mz = precursor_mz - isotope * 1.00335 / charge
-                            delta_mass_ppm = abs(((current_mz - target_mz) / precursor_mz) * 1e6)
-                            if delta_mass_ppm <= self.precursor_mass_tol:
-                                is_within_tolerance = True
-                                break
-                        if not is_within_tolerance:
-                            scores[seq_idx, token_idx] = float("-inf")
-                    continue
+        # Mask for special tokens (zero mass)
+        is_special_token = self.aa_masses == 0
 
-                token_mass = self.aa_masses[token_idx].item()
+        # Mask tokens that overshoot
+        overshoot_mask = new_mass_diffs < -max_additional_mass
 
-                # Skip special tokens (zero mass)
-                if token_mass == 0:
-                    continue
+        # Mask tokens that can't reach target (only relevant if running out of positions)
+        if remaining_positions <= 1:
+            undershoot_mask = new_mass_diffs > min_additional_mass
+        else:
+            undershoot_mask = torch.zeros_like(overshoot_mask, dtype=torch.bool)
 
-                # Calculate mass after adding this token
-                new_mass_diff = mass_diff - token_mass
+        # Apply knapsack masking (exclude special tokens from this masking)
+        knapsack_invalid = (overshoot_mask | undershoot_mask) & ~is_special_token.unsqueeze(0)
+        scores[knapsack_invalid] = float("-inf")
 
-                # Check if we can still reach the target with remaining positions
-                # Minimum additional mass needed after this token
-                min_additional_mass = max(0, remaining_positions - 1) * self.min_aa_mass
+        # Handle EOS token separately
+        # Check minimum peptide length (exclude CLS token)
+        too_short = (current_length - 1) < self.min_peptide_len
+        if too_short:
+            scores[:, self.eos_token_id] = float("-inf")
+        else:
+            # Check if current mass is within tolerance for any isotope
+            # Shape: (batch_size_times_beams, num_isotopes)
+            delta_mass_ppm = torch.abs((current_mzs.unsqueeze(1) - target_mzs) / precursor_mzs.unsqueeze(1)) * 1e6
 
-                # Maximum additional mass possible after this token
-                max_additional_mass = max(0, remaining_positions - 1) * self.max_aa_mass
+            # Check if within tolerance for at least one isotope
+            within_tolerance = torch.any(delta_mass_ppm <= self.precursor_mass_tol, dim=1)  # (batch_size_times_beams,)
 
-                # Check if this token leads to an achievable state
-                # We need: new_mass_diff to be achievable with remaining positions
-                if new_mass_diff < -max_additional_mass:
-                    # We would overshoot even with lightest amino acids
-                    scores[seq_idx, token_idx] = float("-inf")
-                elif new_mass_diff > min_additional_mass and remaining_positions <= 1:
-                    # We can't reach target even with heaviest amino acids
-                    # and we're running out of positions
-                    scores[seq_idx, token_idx] = float("-inf")
+            # Mask EOS where not within tolerance
+            scores[~within_tolerance, self.eos_token_id] = float("-inf")
 
         return scores
