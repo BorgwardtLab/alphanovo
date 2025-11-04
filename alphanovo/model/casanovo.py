@@ -10,6 +10,7 @@ import lightning.pytorch as pl
 import numpy as np
 import torch
 import torch.nn.functional as F  # noqa: N812
+from alphabase.constants.atom import MASS_ISOTOPE
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.denovo import DeNovoModel
@@ -371,13 +372,13 @@ class Casanovo(pl.LightningModule, DeNovoModel):
 
         for isotope in range(self.isotope_error_range[0], self.isotope_error_range[1] + 1):
             delta_mass_ppm = (
-                (calc_mzs - (precursor_mzs - isotope * 1.00335 / precursor_charges)) / precursor_mzs
+                (calc_mzs - (precursor_mzs - isotope * MASS_ISOTOPE / precursor_charges)) / precursor_mzs
             ) * 1e6
             matches_precursor_mz |= delta_mass_ppm.abs() < self.precursor_mass_tol
 
             min_calc_mzs = calc_mzs + min_mass_correction / precursor_charges
             delta_mass_ppm_min = (
-                (min_calc_mzs - (precursor_mzs - isotope * 1.00335 / precursor_charges)) / precursor_mzs
+                (min_calc_mzs - (precursor_mzs - isotope * MASS_ISOTOPE / precursor_charges)) / precursor_mzs
             ) * 1e6
             exceeds_precursor_mz |= ~finished_beams & (delta_mass_ppm_min > self.precursor_mass_tol)
 

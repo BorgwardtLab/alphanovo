@@ -42,11 +42,9 @@ import jiwer
 import numpy as np
 import torch
 import torchmetrics
-from alphabase.constants.atom import CHEM_MONO_MASS
+from alphabase.constants.atom import MASS_ISOTOPE
 
 from alphanovo.tokenizers import Alphabet
-
-CARBON_MASS_DELTA = CHEM_MONO_MASS["13C"] - CHEM_MONO_MASS["C"]  # Da, mass difference between C13 and C12 isotopes
 
 # Set of metrics that cannot be processed in batches via the .update() method.
 UNBATCHABLE_METRICS = ["MassAUC", "MassPrecisionRecall", "MassRecallAtFDR"]
@@ -1295,7 +1293,7 @@ class MassMatchesPrecursor(MassMetrics):
         isotope: int = 0,
     ) -> float:
         """Calculate the mass error between theoretical and actual mz in ppm."""
-        return float((mz_theoretical - (mz_measured - isotope * CARBON_MASS_DELTA / charge)) / mz_measured * 10**6)
+        return float((mz_theoretical - (mz_measured - isotope * MASS_ISOTOPE / charge)) / mz_measured * 10**6)
 
 
 class MassER(MassMetrics):

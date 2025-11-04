@@ -16,6 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import torch
+from alphabase.constants.atom import MASS_ISOTOPE
 from transformers import LogitsProcessor, StoppingCriteria
 from transformers.generation.beam_search import BeamSearchScorer
 
@@ -119,7 +120,7 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported
                 # Check if this would exceed tolerance for ALL isotope errors
                 exceeds_for_all_isotopes = True
                 for isotope in range(self.isotope_error_range[0], self.isotope_error_range[1] + 1):
-                    target_mz = precursor_mz - isotope * 1.00335 / charge
+                    target_mz = precursor_mz - isotope * MASS_ISOTOPE / charge
                     delta_mass_ppm = abs(((hypothetical_mz - target_mz) / precursor_mz) * 1e6)
 
                     if delta_mass_ppm <= self.precursor_mass_tol:
@@ -258,7 +259,7 @@ class PeptideStoppingCriteria(StoppingCriteria):  # type: ignore[unsupported-bas
 
         # Check against all isotope errors
         for isotope in range(self.isotope_error_range[0], self.isotope_error_range[1] + 1):
-            target_mz = precursor_mz - isotope * 1.00335 / charge
+            target_mz = precursor_mz - isotope * MASS_ISOTOPE / charge
             delta_mass_ppm = abs(((calc_mz - target_mz) / precursor_mz) * 1e6)
 
             if delta_mass_ppm < self.precursor_mass_tol:
