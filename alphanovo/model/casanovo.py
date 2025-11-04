@@ -1,7 +1,5 @@
 """A de novo peptide sequencing model."""
 
-from __future__ import annotations
-
 import collections
 import heapq
 from collections.abc import Iterable

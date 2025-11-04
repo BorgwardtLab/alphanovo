@@ -1,7 +1,5 @@
 """metrics.py: Metrics for evaluating peptide sequence predictions."""
 
-from __future__ import annotations
-
 import bisect
 import warnings
 from abc import ABC, abstractmethod

@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import torch
 from depthcharge.components.encoders import FloatEncoder, PeakEncoder, PositionalEncoder
 from torch import nn

@@ -8,6 +8,8 @@ that implement Casanovo-style constraints for peptide de novo sequencing, includ
 - Mean logits beam scoring
 """
 
+# Required for nested class type annotations (_BeamContext used as type hint in MeanLogitsBeamScorer methods)
+# This allows using the nested class name in type annotations before Python 3.10
 from __future__ import annotations
 
 from dataclasses import dataclass

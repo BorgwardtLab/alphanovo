@@ -1,7 +1,5 @@
 """A de novo peptide sequencing model."""
 
-from __future__ import annotations
-
 from typing import Any
 
 import lightning.pytorch as pl
