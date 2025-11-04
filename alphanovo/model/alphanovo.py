@@ -11,6 +11,7 @@ from transformers.modeling_outputs import BaseModelOutput
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.constraints import (
+    KnapsackBeamSearchLogitsProcessor,
     MeanLogitsBeamScorer,
     MinimumLengthLogitsProcessor,
     NTerminalModificationLogitsProcessor,
@@ -88,6 +89,8 @@ class AlphaNovo(
         Whether to log training metrics.
     log_val_metrics : bool
         Whether to log validation metrics.
+    use_mean_logits_scoring : bool
+        Whether to use mean of logits for beam scoring instead of sum.
     **kwargs : Dict
         Additional keyword arguments passed to the Adam optimizer.
     """
@@ -124,6 +127,8 @@ class AlphaNovo(
         norm_first: bool = True,
         reverse: bool = False,
         use_constraints: bool = True,
+        use_mean_logits_scoring: bool = False,
+        use_knapsack_beam_search: bool = False,
         weight_decay: float = 1e-5,
         **kwargs: dict,
     ) -> None:
@@ -179,6 +184,8 @@ class AlphaNovo(
         self.temperature = temperature
         self.num_return_sequences = num_return_sequences
         self.use_constraints = use_constraints
+        self.use_mean_logits_scoring = use_mean_logits_scoring
+        self.use_knapsack_beam_search = use_knapsack_beam_search
 
         # Optimizer hyperparameters.
         self.warmup_iters = warmup_iters
@@ -278,21 +285,16 @@ class AlphaNovo(
                 gen_kwargs["logits_processor"] = logits_processor
                 gen_kwargs["stopping_criteria"] = stopping_criteria
 
-            # Add custom beam scorer for beam search
-            # NOTE: beam_scorer is passed to generate() as a kwarg. HuggingFace internally uses it
-            # during beam search, but validates it as a model_kwarg. That's why forward() accepts
-            # it as a parameter (see forward() method for details).
-            if self.generation_config.num_beams > 1:
+            # Add custom beam scorer for mean logits scoring if enabled
+            if self.use_mean_logits_scoring and self.generation_config.num_beams > 1:
                 beam_scorer = MeanLogitsBeamScorer(
                     batch_size=spectra.size(0),
                     num_beams=self.generation_config.num_beams,
                     device=spectra.device,
-                    pad_token_id=self.alphabet.padding_idx,
-                    eos_token_id=self.alphabet.eos_idx,
-                    max_length=self.generation_config.max_length,
                     length_penalty=self.generation_config.length_penalty,
                     do_early_stopping=self.generation_config.early_stopping,
                     num_beam_hyps_to_keep=self.generation_config.num_return_sequences,
+                    max_length=self.generation_config.max_length,
                 )
                 gen_kwargs["beam_scorer"] = beam_scorer
 
@@ -532,19 +534,35 @@ class AlphaNovo(
         stopping_criteria : StoppingCriteriaList
             List of stopping criteria for generation.
         """
-        logits_processor = LogitsProcessorList(
-            [
-                # Enforce minimum length before allowing EOS
-                MinimumLengthLogitsProcessor(
-                    min_length=self.min_peptide_len,
+        processors = [
+            # Enforce minimum length before allowing EOS
+            MinimumLengthLogitsProcessor(
+                min_length=self.min_peptide_len,
+                eos_token_id=self.alphabet.eos_idx,
+                bos_token_id=self.alphabet.cls_idx,
+            ),
+            # Prevent invalid N-terminal modifications
+            NTerminalModificationLogitsProcessor(
+                n_term_indices=self.n_term,
+                bos_token_id=self.alphabet.cls_idx,
+            ),
+        ]
+
+        # Add knapsack beam search or standard precursor mass constraints
+        if self.use_knapsack_beam_search:
+            processors.append(
+                KnapsackBeamSearchLogitsProcessor(
+                    precursors=precursors,
+                    alphabet=self.alphabet,
+                    precursor_mass_tol=self.precursor_mass_tol,
+                    isotope_error_range=self.isotope_error_range,
+                    max_length=self.max_length,
+                    min_peptide_len=self.min_peptide_len,
                     eos_token_id=self.alphabet.eos_idx,
-                    bos_token_id=self.alphabet.cls_idx,
-                ),
-                # Prevent invalid N-terminal modifications
-                NTerminalModificationLogitsProcessor(
-                    n_term_indices=self.n_term,
-                    bos_token_id=self.alphabet.cls_idx,
-                ),
+                )
+            )
+        else:
+            processors.append(
                 # Enforce precursor mass constraints
                 PrecursorMassLogitsProcessor(
                     precursors=precursors,
@@ -553,9 +571,10 @@ class AlphaNovo(
                     isotope_error_range=self.isotope_error_range,
                     aa_neg_mass=self.aa_neg_mass,
                     eos_token_id=self.alphabet.eos_idx,
-                ),
-            ]
-        )
+                )
+            )
+
+        logits_processor = LogitsProcessorList(processors)
 
         stopping_criteria = StoppingCriteriaList(
             [
