@@ -1190,8 +1190,8 @@ class MassMatchesPrecursor(MassMetrics):
         if torch.any(torch.isnan(prec_mz)) or torch.any(torch.isinf(prec_mz)):
             raise ValueError("Precursor mz contains NaN or Inf values")
 
-        if torch.any(prec_charge <= 0):
-            raise ValueError(f"Precursor charge must be positive, got values: {prec_charge[prec_charge <= 0].tolist()}")
+        if torch.any(prec_charge <= 0):  # type: ignore[unsupported-operator]
+            raise ValueError(f"Precursor charge must be positive, got values: {prec_charge[prec_charge <= 0].tolist()}")  # type: ignore[unsupported-operator]
 
         preds, targets = self.pad_and_stack_sequences(preds, targets)
 
