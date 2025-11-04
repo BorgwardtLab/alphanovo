@@ -134,36 +134,6 @@ class AlphaNovo(
         self.alphabet = alphabet
         self.save_hyperparameters(ignore=["alphabet"])
 
-        # Model components (encoder, decoder, and loss functions).
-        self.encoder = SpectrumEncoder(
-            dim_model=dim_model,
-            n_head=n_head,
-            dim_feedforward=dim_feedforward,
-            n_layers=n_layers,
-            activation=activation,
-            norm_first=norm_first,
-            dropout=dropout,
-            dim_intensity=dim_intensity,
-        )
-        self.decoder = PeptideDecoder(
-            dim_model=dim_model,
-            n_head=n_head,
-            dim_feedforward=dim_feedforward,
-            n_layers=n_layers,
-            activation=activation,
-            norm_first=norm_first,
-            dropout=dropout,
-            max_charge=max_charge,
-            reverse=reverse,
-            alphabet=self.alphabet,
-        )
-        self.softmax = torch.nn.Softmax(2)
-        self.train_loss = torch.nn.CrossEntropyLoss(
-            ignore_index=self.alphabet.padding_idx, label_smoothing=train_label_smoothing
-        )
-        self.valid_loss = torch.nn.CrossEntropyLoss(ignore_index=self.alphabet.padding_idx)
-        self.test_loss = torch.nn.CrossEntropyLoss(ignore_index=self.alphabet.padding_idx)
-
         # Model architecture hyperparameters.
         self.dim_model = dim_model
         self.n_head = n_head
@@ -196,14 +166,43 @@ class AlphaNovo(
         # Peptide validation and mass calculation.
         self.precursor_mass_tol = precursor_mass_tol
         self.isotope_error_range = isotope_error_range
-        self.peptide_mass_calculator = self.decoder.alphabet
         self.stop_token = self.alphabet.eos_idx
         self.padding_idx = self.alphabet.padding_idx
 
+        # Model components (encoder, decoder, and loss functions).
+        self.encoder = SpectrumEncoder(
+            dim_model=self.dim_model,
+            n_head=self.n_head,
+            dim_feedforward=self.dim_feedforward,
+            n_layers=self.n_layers,
+            activation=self.activation,
+            norm_first=norm_first,
+            dropout=self.dropout,
+            dim_intensity=self.dim_intensity,
+        )
+        self.decoder = PeptideDecoder(
+            dim_model=self.dim_model,
+            n_head=self.n_head,
+            dim_feedforward=self.dim_feedforward,
+            n_layers=self.n_layers,
+            activation=self.activation,
+            norm_first=norm_first,
+            dropout=self.dropout,
+            max_charge=self.max_charge,
+            reverse=reverse,
+            alphabet=self.alphabet,
+        )
+        self.softmax = torch.nn.Softmax(2)
+        self.train_loss = torch.nn.CrossEntropyLoss(
+            ignore_index=self.padding_idx, label_smoothing=train_label_smoothing
+        )
+        self.valid_loss = torch.nn.CrossEntropyLoss(ignore_index=self.padding_idx)
+        self.test_loss = torch.nn.CrossEntropyLoss(ignore_index=self.padding_idx)
+
         # Precomputed amino acid lookups.
-        self.aa_neg_mass = [None] + [aa for aa, mass in self.peptide_mass_calculator.masses.items() if mass < 0]
+        self.aa_neg_mass = [None] + [aa for aa, mass in self.decoder.alphabet.masses.items() if mass < 0]
         self.n_term = torch.tensor(
-            [self.alphabet.tok_to_idx[aa] for aa in self.peptide_mass_calculator.masses if "@Any_N-term" in aa],
+            [self.alphabet.tok_to_idx[aa] for aa in self.decoder.alphabet.masses if "@Any_N-term" in aa],
             dtype=torch.long,
         )
 
