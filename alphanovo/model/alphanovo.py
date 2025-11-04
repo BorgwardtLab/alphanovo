@@ -11,6 +11,7 @@ from transformers.modeling_outputs import BaseModelOutput
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.constraints import (
+    MeanLogitsBeamScorer,
     MinimumLengthLogitsProcessor,
     NTerminalModificationLogitsProcessor,
     PeptideStoppingCriteria,
@@ -277,6 +278,24 @@ class AlphaNovo(
                 gen_kwargs["logits_processor"] = logits_processor
                 gen_kwargs["stopping_criteria"] = stopping_criteria
 
+            # Add custom beam scorer for beam search
+            # NOTE: beam_scorer is passed to generate() as a kwarg. HuggingFace internally uses it
+            # during beam search, but validates it as a model_kwarg. That's why forward() accepts
+            # it as a parameter (see forward() method for details).
+            if self.generation_config.num_beams > 1:
+                beam_scorer = MeanLogitsBeamScorer(
+                    batch_size=spectra.size(0),
+                    num_beams=self.generation_config.num_beams,
+                    device=spectra.device,
+                    pad_token_id=self.alphabet.padding_idx,
+                    eos_token_id=self.alphabet.eos_idx,
+                    max_length=self.generation_config.max_length,
+                    length_penalty=self.generation_config.length_penalty,
+                    do_early_stopping=self.generation_config.early_stopping,
+                    num_beam_hyps_to_keep=self.generation_config.num_return_sequences,
+                )
+                gen_kwargs["beam_scorer"] = beam_scorer
+
             gen_ids = self.generate(**gen_kwargs)
 
             if self.generation_config.num_return_sequences > 1:
@@ -295,9 +314,26 @@ class AlphaNovo(
         encoder_outputs: BaseModelOutput | None = None,
         encoder_attention_mask: torch.Tensor | None = None,
         precursors: torch.Tensor | None = None,  # shape (batch, 3) or (batch, 2) as you use it
+        # NOTE: beam_scorer is NOT used in forward(). It's a pass-through parameter that exists
+        # solely to satisfy HuggingFace's generate() validation, which requires all model_kwargs
+        # to be accepted by either prepare_inputs_for_generation() or forward(). Our custom
+        # MeanLogitsBeamScorer is passed to generate() and used internally by HF's beam search.
+        beam_scorer: Any | None = None,
         **kwargs,
     ) -> ForwardOutput:
-        """Forward method for the model."""
+        """
+        Forward method for the model.
+
+        Note on beam_scorer parameter
+        ------------------------------
+        The `beam_scorer` parameter is not used in this method. It exists solely to satisfy
+        HuggingFace Transformers' validation in `generate()`, which checks that all model_kwargs
+        are accepted by either `prepare_inputs_for_generation()` or `forward()`.
+
+        Our custom beam scorer (MeanLogitsBeamScorer) is passed to `generate()` and used
+        internally by HuggingFace's beam search implementation. This pass-through parameter
+        declaration prevents validation errors while keeping the custom scorer functional.
+        """
         self._validate_forward_inputs(encoder_outputs, precursors)
 
         memory: torch.Tensor = encoder_outputs.last_hidden_state  # type: ignore[attr-defined]

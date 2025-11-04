@@ -6,309 +6,248 @@ and amino acid scores based on precursor m/z matching.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from dataclasses import dataclass
 
-import numpy as np
 import torch
-
-if TYPE_CHECKING:
-    from alphanovo.tokenizers import Alphabet
+from transformers.generation.beam_search import BeamSearchScorer
 
 
-def calculate_aa_and_peptide_scores(
-    aa_scores: np.ndarray,
-    *,
-    fits_precursor_mz: bool,
-) -> tuple[np.ndarray, float]:
+class MeanLogitsBeamScorer(BeamSearchScorer):  # type: ignore[reportUnsupportedBase]
     """
-    Calculate amino acid and peptide-level confidence scores.
+    Beam scorer that uses the mean of logits instead of the sum for scoring sequences.
 
-    This follows Casanovo's scoring approach:
-    1. Peptide score is the mean of raw amino acid scores
-    2. Amino acid scores are smoothed with the peptide score: (aa + peptide) / 2
-    3. If peptide doesn't fit precursor m/z, apply -1 penalty to peptide score
+    This is particularly useful for peptide sequencing where we want to avoid bias
+    towards shorter sequences that would naturally have higher cumulative scores.
+
+    The scoring is computed as: score = sum(log_probs) / length
 
     Parameters
     ----------
-    aa_scores : np.ndarray of shape (seq_len,)
-        Raw amino acid confidence scores.
-    fits_precursor_mz : bool
-        Whether the peptide matches the precursor m/z within tolerance.
-
-    Returns
-    -------
-    aa_scores : np.ndarray
-        Smoothed amino acid scores.
-    peptide_score : float
-        Overall peptide confidence score.
+    batch_size : int
+        Number of sequences in the batch.
+    num_beams : int
+        Number of beams for beam search.
+    device : torch.device
+        Device to place tensors on.
+    length_penalty : float, optional
+        Exponential penalty to the length. Default is 1.0 (no penalty).
+    do_early_stopping : bool, optional
+        Whether to stop the beam search when at least `num_beams` sentences are finished.
+    num_beam_hyps_to_keep : int, optional
+        Number of beam hypotheses to keep in the end.
+    num_beam_groups : int, optional
+        Number of groups to divide `num_beams` into for diverse beam search.
+    max_length : int, optional
+        Maximum length of the sequences to generate.
+    pad_token_id : int, optional
+        Padding token ID for sequence padding.
+    eos_token_id : int or list[int], optional
+        End-of-sequence token ID(s).
     """
-    dtype = aa_scores.dtype if np.issubdtype(aa_scores.dtype, np.floating) else np.float64
-    peptide_score = np.asarray(np.mean(aa_scores), dtype=dtype)
 
-    # Smooth amino acid scores with peptide score
-    aa_scores = (aa_scores + peptide_score) / 2
+    def __init__(  # noqa: PLR0913 # Too many arguments
+        self,
+        batch_size: int,
+        num_beams: int,
+        device: torch.device,
+        pad_token_id: int,
+        eos_token_id: int,
+        max_length: int,
+        length_penalty: float = 1.0,
+        do_early_stopping: bool = False,  # noqa: FBT001, FBT002 # Boolean argument
+        num_beam_hyps_to_keep: int = 1,
+        num_beam_groups: int = 1,
+    ) -> None:
+        super().__init__(
+            batch_size=batch_size,
+            num_beams=num_beams,
+            device=device,
+            length_penalty=length_penalty,
+            do_early_stopping=do_early_stopping,
+            num_beam_hyps_to_keep=num_beam_hyps_to_keep,
+            num_beam_groups=num_beam_groups,
+            max_length=max_length,
+        )
+        self.max_length = max_length
+        self.pad_token_id = pad_token_id
+        self.eos_token_id = eos_token_id
 
-    # Apply penalty if peptide doesn't match precursor
-    if not fits_precursor_mz:
-        peptide_score = peptide_score - np.asarray(1, dtype=dtype)
+    def process(
+        self,
+        input_ids: torch.Tensor,
+        next_scores: torch.Tensor,
+        next_tokens: torch.Tensor,
+        next_indices: torch.Tensor,
+        **kwargs,
+    ) -> dict[str, torch.Tensor]:
+        """
+        Process the beam search step by selecting top num_beams candidates.
 
-    return aa_scores, float(peptide_score)
+        Parameters
+        ----------
+        input_ids : torch.Tensor of shape (batch_size * num_beams, seq_len)
+            Current input token IDs.
+        next_scores : torch.Tensor of shape (batch_size, 2 * num_beams)
+            Scores for the next tokens (cumulative log probs).
+        next_tokens : torch.Tensor of shape (batch_size, 2 * num_beams)
+            Next token IDs.
+        next_indices : torch.Tensor of shape (batch_size, 2 * num_beams)
+            Indices of the beams to continue.
 
+        Returns
+        -------
+        dict[str, torch.Tensor]
+            Dictionary with processed beam search information.
+        """
+        batch_size = len(self._beam_hyps)
+        device = next_scores.device
 
-def check_precursor_match(
-    tokens: torch.Tensor,
-    precursor: torch.Tensor,
-    alphabet: Alphabet,
-    precursor_mass_tol: float,
-    isotope_error_range: tuple[int, int],
-) -> bool:
-    """
-    Check if a peptide sequence matches the precursor m/z within tolerance.
+        # Select top num_beams from 2*num_beams candidates per batch (already sorted)
+        batch_offset = torch.arange(batch_size, device=device).unsqueeze(1) * self.num_beams
 
-    Parameters
-    ----------
-    tokens : torch.Tensor of shape (seq_len,)
-        Token sequence representing the peptide.
-    precursor : torch.Tensor of shape (3,)
-        Precursor information: [mass, charge, m/z].
-    alphabet : Alphabet
-        Tokenizer for mass calculations.
-    precursor_mass_tol : float
-        Precursor mass tolerance in ppm.
-    isotope_error_range : tuple[int, int]
-        Range of isotope errors to consider (min, max).
+        return {
+            "next_beam_scores": next_scores[:, : self.num_beams].flatten(),
+            "next_beam_tokens": next_tokens[:, : self.num_beams].flatten(),
+            "next_beam_indices": (next_indices[:, : self.num_beams] + batch_offset).flatten(),
+        }
 
-    Returns
-    -------
-    bool
-        True if peptide matches precursor m/z within tolerance.
-    """
-    charge = precursor[1]
-    precursor_mz = precursor[2]
+    def _compute_sequence_lengths(
+        self, input_ids: torch.Tensor, num_total_beams: int
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Compute sequence lengths excluding padding and EOS tokens."""
+        is_not_pad = input_ids[:num_total_beams] != self.pad_token_id
+        seq_lengths_no_pad = is_not_pad.sum(dim=1)
+        has_eos = ((input_ids[:num_total_beams] == self.eos_token_id) & is_not_pad).any(dim=1)
+        lengths = (seq_lengths_no_pad - has_eos.int()).clamp(min=1)
+        return lengths, is_not_pad
 
-    # Calculate peptide m/z
-    calc_mz = alphabet.calc_mass_batch_from_tokens(tokens.unsqueeze(0), charge.unsqueeze(0))[0]
+    def _compute_mean_scores(
+        self, final_beam_scores: torch.Tensor, lengths: torch.Tensor, batch_size: int, num_total_beams: int
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Compute mean scores per beam and sort indices."""
+        cumulative_scores_flat = final_beam_scores.flatten()[:num_total_beams]
+        mean_scores = cumulative_scores_flat / lengths.float()
+        mean_scores_per_batch = mean_scores[: batch_size * self.num_beams].reshape(batch_size, self.num_beams)
+        sorted_indices = torch.argsort(mean_scores_per_batch, dim=1, descending=True)
+        return mean_scores_per_batch, sorted_indices
 
-    # Check against all isotope errors
-    for isotope in range(isotope_error_range[0], isotope_error_range[1] + 1):
-        target_mz = precursor_mz - isotope * 1.00335 / charge
-        delta_mass_ppm = abs(((calc_mz - target_mz) / precursor_mz) * 1e6)
+    @dataclass
+    class _BeamContext:
+        """Context for beam processing operations."""
 
-        if delta_mass_ppm < precursor_mass_tol:
-            return True
+        input_ids: torch.Tensor
+        is_not_pad: torch.Tensor
+        num_total_beams: int
 
-    return False
+        @property
+        def device(self) -> torch.device:
+            """Get device from input_ids."""
+            return self.input_ids.device
 
+    def _select_beam_hypothesis(
+        self,
+        batch_idx: int,
+        beam_idx: int,
+        context: _BeamContext,
+        batch_mean_scores: torch.Tensor,
+    ) -> tuple[torch.Tensor, float] | None:
+        """Select a single beam hypothesis, returning sequence and score or None if invalid."""
+        idx = batch_idx * self.num_beams + beam_idx
+        if idx >= context.num_total_beams:
+            return None
+        seq = context.input_ids[idx]
+        seq_no_pad = seq[context.is_not_pad[idx]]
+        if len(seq_no_pad) == 0:
+            return None
+        mean_score = batch_mean_scores[beam_idx].item()
+        return seq_no_pad.clone(), mean_score
 
-def extract_aa_scores_from_logits(
-    logits: torch.Tensor,
-    tokens: torch.Tensor,
-    temperature: float = 1.0,
-) -> np.ndarray:
-    """
-    Extract per-amino-acid confidence scores from model logits.
+    def _select_batch_hypotheses(
+        self,
+        batch_idx: int,
+        sorted_indices: torch.Tensor,
+        mean_scores_per_batch: torch.Tensor,
+        context: _BeamContext,
+    ) -> list[tuple[torch.Tensor, float]]:
+        """Select the top hypotheses from all beams for a single batch."""
+        batch_sorted_indices = sorted_indices[batch_idx]
+        batch_mean_scores = mean_scores_per_batch[batch_idx]
+        selected = []
 
-    Parameters
-    ----------
-    logits : torch.Tensor of shape (seq_len, vocab_size)
-        Raw model logits for each position.
-    tokens : torch.Tensor of shape (seq_len,)
-        Generated token IDs.
-    temperature : float, optional
-        Temperature for softmax. Default is 1.0.
+        for i in range(self.num_beam_hyps_to_keep):
+            if i < len(batch_sorted_indices):
+                beam_idx = batch_sorted_indices[i].item()
+                result = self._select_beam_hypothesis(batch_idx, beam_idx, context, batch_mean_scores)
+                if result is not None:
+                    selected.append(result)
+                    continue
 
-    Returns
-    -------
-    np.ndarray of shape (seq_len,)
-        Confidence scores for each amino acid in the sequence.
-    """
-    # Apply temperature and softmax
-    probs = torch.softmax(logits / temperature, dim=-1)
+            # Fallback to last valid hypothesis
+            if len(batch_sorted_indices) > 0:
+                beam_idx = batch_sorted_indices[-1].item()
+                result = self._select_beam_hypothesis(batch_idx, beam_idx, context, batch_mean_scores)
+                if result is not None:
+                    selected.append(result)
+                else:
+                    selected.append((torch.tensor([], dtype=torch.long, device=context.device), 0.0))
+            else:
+                selected.append((torch.tensor([], dtype=torch.long, device=context.device), 0.0))
 
-    # Extract probabilities for the actual generated tokens
-    return probs[range(len(tokens)), tokens].cpu().numpy()
+        return selected
 
+    def _build_output_tensors(
+        self,
+        best_hyps: list[torch.Tensor],
+        best_scores_list: list[float],
+        batch_size: int,
+        device: torch.device,
+        score_dtype: torch.dtype,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Build output tensors from selected hypotheses."""
+        if best_hyps:
+            seq_lengths = torch.tensor([len(hyp) for hyp in best_hyps], dtype=torch.long, device=device)
+            max_seq_len = min(seq_lengths.max().item() + 1 if len(seq_lengths) > 0 else 1, self.max_length)
+            decoded = torch.full((len(best_hyps), max_seq_len), self.pad_token_id, dtype=torch.long, device=device)
+            for i, hyp in enumerate(best_hyps):
+                decoded[i, : seq_lengths[i]] = hyp
+        else:
+            decoded = torch.empty((batch_size * self.num_beam_hyps_to_keep, 0), dtype=torch.long, device=device)
+            seq_lengths = torch.zeros(batch_size * self.num_beam_hyps_to_keep, dtype=torch.long, device=device)
 
-def validate_peptide_sequence(  # noqa: PLR0913
-    tokens: torch.Tensor,
-    alphabet: Alphabet,
-    n_term_indices: torch.Tensor,
-    min_length: int,
-    padding_idx: int,
-    eos_idx: int,
-) -> tuple[bool, str]:
-    """
-    Validate a peptide sequence against structural constraints.
+        best_scores = torch.tensor(best_scores_list, device=device, dtype=score_dtype)
+        return decoded, best_scores
 
-    Parameters
-    ----------
-    tokens : torch.Tensor of shape (seq_len,)
-        Token sequence to validate.
-    alphabet : Alphabet
-        Tokenizer for decoding.
-    n_term_indices : torch.Tensor
-        Indices of N-terminal modification tokens.
-    min_length : int
-        Minimum allowed peptide length.
-    padding_idx : int
-        Padding token index.
-    eos_idx : int
-        End-of-sequence token index.
+    def finalize(
+        self,
+        input_ids: torch.Tensor,
+        final_beam_scores: torch.Tensor,
+        final_beam_tokens: torch.Tensor,
+        final_beam_indices: torch.Tensor,
+        beam_indices: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """
+        Finalize beam search and normalize scores by length.
 
-    Returns
-    -------
-    is_valid : bool
-        Whether the sequence is valid.
-    error_msg : str
-        Error message if invalid, empty string if valid.
-    """
-    # Remove padding and special tokens
-    valid_tokens = tokens[(tokens != padding_idx) & (tokens != eos_idx)]
+        This method converts cumulative scores to mean scores by dividing
+        by sequence length before finalizing. Length calculation excludes
+        CLS/BOS tokens (typically at position 0) but includes EOS tokens.
+        """
+        batch_size = len(self._beam_hyps)
+        device = input_ids.device
+        num_total_beams = min(batch_size * self.num_beams, input_ids.shape[0])
 
-    # Check minimum length
-    if len(valid_tokens) < min_length:
-        return False, f"Sequence too short: {len(valid_tokens)} < {min_length}"
+        lengths, is_not_pad = self._compute_sequence_lengths(input_ids, num_total_beams)
+        mean_scores_per_batch, sorted_indices = self._compute_mean_scores(
+            final_beam_scores, lengths, batch_size, num_total_beams
+        )
 
-    # Check for multiple consecutive N-terminal modifications
-    n_term_mask = torch.isin(valid_tokens, n_term_indices)
-    if len(valid_tokens) > 1:
-        for i in range(len(valid_tokens) - 1):
-            if n_term_mask[i] and n_term_mask[i + 1]:
-                return False, "Multiple consecutive N-terminal modifications"
+        context = self._BeamContext(input_ids=input_ids, is_not_pad=is_not_pad, num_total_beams=num_total_beams)
+        best_hyps = []
+        best_scores_list = []
+        for batch_idx in range(batch_size):
+            selected = self._select_batch_hypotheses(batch_idx, sorted_indices, mean_scores_per_batch, context)
+            for hyp, score in selected:
+                best_hyps.append(hyp)
+                best_scores_list.append(score)
 
-    # Check for internal N-terminal modifications
-    # N-term should only appear at the start
-    if len(valid_tokens) > 1 and n_term_mask[1:].any():
-        # Find positions of internal N-terms
-        internal_positions = torch.where(n_term_mask[1:])[0] + 1
-        return False, f"Internal N-terminal modifications at positions {internal_positions.tolist()}"
-
-    return True, ""
-
-
-def calculate_peptide_mass(
-    tokens: torch.Tensor,
-    charge: torch.Tensor,
-    alphabet: Alphabet,
-) -> float:
-    """
-    Calculate the m/z value for a peptide sequence.
-
-    Parameters
-    ----------
-    tokens : torch.Tensor of shape (seq_len,)
-        Token sequence representing the peptide.
-    charge : torch.Tensor or float
-        Precursor charge state.
-    alphabet : Alphabet
-        Tokenizer for mass calculations.
-
-    Returns
-    -------
-    float
-        Calculated m/z value.
-    """
-    if not isinstance(charge, torch.Tensor):
-        charge = torch.tensor([charge], dtype=torch.long, device=tokens.device)
-    elif charge.dim() == 0:
-        charge = charge.unsqueeze(0)
-
-    mz = alphabet.calc_mass_batch_from_tokens(tokens.unsqueeze(0), charge)[0]
-
-    return float(mz.item())
-
-
-def calculate_mass_error_ppm(
-    predicted_mz: float,
-    target_mz: float,
-) -> float:
-    """
-    Calculate mass error in parts per million (ppm).
-
-    Parameters
-    ----------
-    predicted_mz : float
-        Predicted m/z value.
-    target_mz : float
-        Target m/z value.
-
-    Returns
-    -------
-    float
-        Mass error in ppm.
-    """
-    return abs((predicted_mz - target_mz) / target_mz) * 1e6
-
-
-def beam_decode_output_to_peptides(  # noqa: PLR0913 # Too many arguments
-    gen_ids: torch.Tensor,
-    scores: torch.Tensor | None,
-    precursors: torch.Tensor,
-    alphabet: Alphabet,
-    precursor_mass_tol: float,
-    isotope_error_range: tuple[int, int],
-) -> list[list[dict]]:
-    """
-    Convert beam search outputs to peptide predictions with scores.
-
-    Parameters
-    ----------
-    gen_ids : torch.Tensor of shape (batch_size, num_beams, seq_len)
-        Generated token IDs from beam search.
-    scores : torch.Tensor or None
-        Sequence scores from beam search (if available).
-    precursors : torch.Tensor of shape (batch_size, 3)
-        Precursor information for each spectrum.
-    alphabet : Alphabet
-        Tokenizer for decoding.
-    precursor_mass_tol : float
-        Precursor mass tolerance in ppm.
-    isotope_error_range : tuple[int, int]
-        Range of isotope errors to consider.
-
-    Returns
-    -------
-    list[list[dict]]
-        For each spectrum, a list of peptide predictions, each containing:
-        - 'sequence': decoded peptide string
-        - 'tokens': token tensor
-        - 'score': confidence score
-        - 'matches_precursor': whether it matches precursor m/z
-    """
-    batch_size, num_beams, seq_len = gen_ids.shape
-    predictions = []
-
-    for batch_idx in range(batch_size):
-        spectrum_predictions = []
-
-        for beam_idx in range(num_beams):
-            tokens = gen_ids[batch_idx, beam_idx]
-
-            # Remove padding and decode
-            valid_tokens = tokens[tokens != alphabet.padding_idx]
-            sequence = "".join(alphabet.detokenize(valid_tokens.unsqueeze(0)))
-
-            # Check precursor match
-            matches_precursor = check_precursor_match(
-                valid_tokens,
-                precursors[batch_idx],
-                alphabet,
-                precursor_mass_tol,
-                isotope_error_range,
-            )
-
-            # Get score if available
-            score = float(scores[batch_idx, beam_idx]) if scores is not None else 0.0
-
-            spectrum_predictions.append(
-                {
-                    "sequence": sequence,
-                    "tokens": valid_tokens,
-                    "score": score,
-                    "matches_precursor": matches_precursor,
-                }
-            )
-
-        predictions.append(spectrum_predictions)
-
-    return predictions
+        return self._build_output_tensors(best_hyps, best_scores_list, batch_size, device, final_beam_scores.dtype)
