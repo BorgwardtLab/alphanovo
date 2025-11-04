@@ -399,7 +399,7 @@ class PeptideJaccard(AbstractPeptideMetric):
 
     def compute(self) -> torch.Tensor:
         """Compute the final performance metric."""
-        return self.jaccard / self.total if self.total > 0 else torch.tensor(0.0)
+        return self.jaccard / self.total if self.total > 0 else torch.tensor(0.0, device=self.jaccard.device)
 
     def reset(self) -> None:
         """Reset the state of the metric."""
@@ -487,7 +487,9 @@ class PeptideJaccardCount(AbstractPeptideMetric):
     def compute(self) -> torch.Tensor:
         """Compute the final performance metric."""
         return (
-            self.value_count_matches / self.total_target_counts if self.total_target_counts > 0 else torch.tensor(0.0)
+            self.value_count_matches / self.total_target_counts
+            if self.total_target_counts > 0
+            else torch.tensor(0.0, device=self.value_count_matches.device)
         )
 
     def reset(self) -> None:
