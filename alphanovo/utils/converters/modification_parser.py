@@ -1,7 +1,5 @@
 """A standalone parser for handling peptide sequence modifications."""
 
-from __future__ import annotations
-
 import logging
 import re
 from dataclasses import dataclass

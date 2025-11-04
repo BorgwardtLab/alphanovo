@@ -4,8 +4,6 @@ This module contains the Alphabet class, which is used to tokenize and encode
 peptide sequences.
 """
 
-from __future__ import annotations
-
 from typing import cast
 
 import torch

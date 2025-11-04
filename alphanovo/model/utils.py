@@ -1,5 +1,6 @@
 """Dataclasses and mixins for the de novo peptide sequencing model."""
 
+# Required for self-referencing type annotations (e.g., InferenceOutput methods returning InferenceOutput)
 from __future__ import annotations
 
 from dataclasses import dataclass
