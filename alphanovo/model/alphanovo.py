@@ -211,8 +211,9 @@ class AlphaNovo(
         )
 
         # Evaluation metrics.
-        self.val_metrics = get_batchable_metrics("val", self.alphabet, self.max_length)
-        self.test_metrics = get_batchable_metrics("test", self.alphabet, self.max_length)
+        # Wrap in ModuleDict so metrics are properly moved to device with the model
+        self.val_metrics = torch.nn.ModuleDict(get_batchable_metrics("val", self.alphabet, self.max_length))
+        self.test_metrics = torch.nn.ModuleDict(get_batchable_metrics("test", self.alphabet, self.max_length))
 
         # HuggingFace Transformers configuration.
         self.config = PretrainedConfig(

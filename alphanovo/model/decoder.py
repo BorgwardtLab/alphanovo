@@ -104,8 +104,9 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
             )
         self.peptide_encoder = torch.nn.Embedding(self.alphabet.vocab_size, model_size_params["hidden_size"])
         self.full_validation_inference = full_validation_inference
-        self.val_metrics = get_batchable_metrics("val", self.alphabet)
-        self.test_metrics = get_batchable_metrics("test", self.alphabet)
+        # Wrap in ModuleDict so metrics are properly moved to device with the model
+        self.val_metrics = torch.nn.ModuleDict(get_batchable_metrics("val", self.alphabet))
+        self.test_metrics = torch.nn.ModuleDict(get_batchable_metrics("test", self.alphabet))
 
     def embed_spectra(self, spectra: torch.Tensor, precursors: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         # Should we add this information to the decoded sequence?
