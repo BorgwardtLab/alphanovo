@@ -27,7 +27,7 @@ class InferenceOutput:
     # TODO: see if concat needs to be a static method. This is ugly now.
     logits: torch.Tensor | None = None
     conf: torch.Tensor | None = None
-    argmax_pred: torch.Tensor | None = None
+    greedy_prediction: torch.Tensor | None = None
     gen_pred: torch.Tensor | None = None
     spec_idx: torch.Tensor | None = None
     gen_config: dict[str, Any] | None = None
@@ -43,7 +43,7 @@ class InferenceOutput:
         return InferenceOutput(
             logits=_cpu(self.logits),
             conf=_cpu(self.conf),
-            argmax_pred=_cpu(self.argmax_pred),
+            greedy_prediction=_cpu(self.greedy_prediction),
             gen_pred=_cpu(self.gen_pred),
             spec_idx=_cpu(self.spec_idx),
             seq_tokens=_cpu(self.seq_tokens),
@@ -106,7 +106,7 @@ class InferenceOutput:
         return InferenceOutput(
             logits=InferenceOutput._gather_attribute(outputs_cpu, "logits"),
             conf=InferenceOutput._gather_attribute(outputs_cpu, "conf"),
-            argmax_pred=InferenceOutput._gather_attribute(outputs_cpu, "argmax_pred"),
+            greedy_prediction=InferenceOutput._gather_attribute(outputs_cpu, "greedy_prediction"),
             gen_pred=InferenceOutput._gather_attribute_unequal_shape(outputs_cpu, alphabet, "gen_pred"),
             spec_idx=InferenceOutput._gather_attribute(outputs_cpu, "spec_idx"),
             seq_tokens=InferenceOutput._gather_attribute_unequal_shape(outputs_cpu, alphabet, "seq_tokens"),
@@ -133,7 +133,7 @@ class InferenceOutput:
 
         seq_tokens = to_list_or_none("seq_tokens")
         gen_pred = to_list_or_none("gen_pred")
-        argmax_pred = to_list_or_none("argmax_pred")
+        greedy_prediction = to_list_or_none("greedy_prediction")
         conf = to_list_or_none("conf")
         spec_idx = to_list_or_none("spec_idx")
 
@@ -151,7 +151,7 @@ class InferenceOutput:
                 "prec_charge": prec_charge,
                 "prec_mz": prec_mz,
                 "peptide_prediction": gen_pred,
-                "argmax_pred": argmax_pred,
+                "greedy_prediction": greedy_prediction,
                 "conf": conf,
                 "spec_idx": spec_idx,
             },

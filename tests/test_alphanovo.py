@@ -199,12 +199,12 @@ def test_inference_step_with_logits(
     """Test inference_step with return_logits=True."""
     model = tiny_alphanovo_model
     batch = create_test_batch(batch_size=2, n_peaks=10)
-    output = model.inference_step(batch, return_logits=True, return_gen=False)
+    output = model.inference_step(batch, predict_greedy=True, predict_generate=False)
 
     assert isinstance(output, InferenceOutput)
     assert output.logits is not None
     assert output.conf is not None
-    assert output.argmax_pred is not None
+    assert output.greedy_prediction is not None
     assert output.gen_pred is None
 
 
@@ -214,7 +214,7 @@ def test_inference_step_with_generation(
     """Test inference_step with return_gen=True."""
     model = tiny_alphanovo_model
     batch = create_test_batch(batch_size=2, n_peaks=10)
-    output = model.inference_step(batch, return_logits=False, return_gen=True)
+    output = model.inference_step(batch, predict_greedy=False, predict_generate=True)
 
     assert isinstance(output, InferenceOutput)
     assert output.logits is None
@@ -227,7 +227,7 @@ def test_inference_step_with_both(
     """Test inference_step with both return_logits and return_gen."""
     model = tiny_alphanovo_model
     batch = create_test_batch(batch_size=2, n_peaks=10)
-    output = model.inference_step(batch, return_logits=True, return_gen=True)
+    output = model.inference_step(batch, predict_greedy=True, predict_generate=True)
 
     assert output.logits is not None
     assert output.gen_pred is not None
@@ -280,7 +280,7 @@ def test_inference_step_spec_idx_preserved(
     """Test that spec_idx is preserved in inference output."""
     model = tiny_alphanovo_model
     batch = create_test_batch(batch_size=2, n_peaks=10)
-    output = model.inference_step(batch, return_logits=False, return_gen=True)
+    output = model.inference_step(batch, predict_greedy=False, predict_generate=True)
 
     assert output.spec_idx is not None
     assert torch.equal(output.spec_idx, batch["spec_idx"])
@@ -292,7 +292,7 @@ def test_inference_step_precursors_preserved(
     """Test that precursors are preserved in inference output."""
     model = tiny_alphanovo_model
     batch = create_test_batch(batch_size=2, n_peaks=10)
-    output = model.inference_step(batch, return_logits=False, return_gen=True)
+    output = model.inference_step(batch, predict_greedy=False, predict_generate=True)
 
     assert output.precursors is not None
     assert torch.equal(output.precursors, batch["precursors"])

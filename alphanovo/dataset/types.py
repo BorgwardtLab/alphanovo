@@ -6,16 +6,20 @@ import torch
 class BatchDict(TypedDict, total=False):
     """Type describing a batched input for AlphaNovo models.
 
-    Keys
-    ----
-    spectra: torch.Tensor
-        Padded MS/MS spectra, shape (batch, n_peaks, 2).
-    precursors: torch.Tensor
-        Precursor neutral mass / charge / m/z, shape (batch, 3).
-    seq_tokens: torch.Tensor
-        Tokenised peptide sequences, shape (batch, L).
-    spec_idx: torch.Tensor
-        Spectrum indices within original file/library, shape (batch,).
+    Attributes
+    ----------
+    spectra : torch.Tensor
+        Padded MS/MS spectra with peak m/z and intensity values.
+        Shape: (batch, n_peaks, 2) where the last dimension contains [m/z, intensity].
+    precursors : torch.Tensor
+        Precursor information containing m/z, charge, and neutral mass.
+        Shape: (batch, 3) where the last dimension contains [m/z, charge, mass].
+    seq_tokens : torch.Tensor
+        Tokenized peptide sequences.
+        Shape: (batch, max_length).
+    spec_idx : torch.Tensor
+        Spectrum indices within the original file or library.
+        Shape: (batch,).
     """
 
     spectra: Required[torch.Tensor]
