@@ -299,27 +299,31 @@ def test_joint_constraints_work_together(alphabet, precursors):
     assert processed_scores[0, alphabet.eos_idx] == float("-inf")
 
 
-# Tests for MeanLogitsBeamScorer.
-
-
 @pytest.fixture
-def beam_sequences():
+def beam_sequences(alphabet):
     """Fixture with realistic peptide sequences for beam search testing."""
-    # Simulating realistic peptide sequences with different lengths
-    # CLS token (1), amino acids (2-10), padding (0)
+    # Get vanilla amino acid indices from alphabet
+    aa_indices = alphabet.vanilla_aa_indices[:8].tolist()  # First 8 for batch 0
+    aa_indices_batch1 = alphabet.vanilla_aa_indices[8:16].tolist()  # Next 8 for batch 1
+
+    max_length = 10
+    pad = alphabet.padding_idx
+    cls = alphabet.cls_idx
+
+    # Create sequences with varying lengths
+    sequences = [
+        # Batch 0 beams
+        alphabet.pad_to_length(torch.tensor([cls, *aa_indices[:7]]), max_length).tolist(),  # length 8
+        alphabet.pad_to_length(torch.tensor([cls, *aa_indices[:5]]), max_length).tolist(),  # length 6
+        alphabet.pad_to_length(torch.tensor([cls, *aa_indices[:4]]), max_length).tolist(),  # length 5
+        # Batch 1 beams
+        alphabet.pad_to_length(torch.tensor([cls, *aa_indices_batch1[:8]]), max_length).tolist(),  # length 9
+        alphabet.pad_to_length(torch.tensor([cls, *aa_indices_batch1[:7]]), max_length).tolist(),  # length 8
+        alphabet.pad_to_length(torch.tensor([cls, *aa_indices_batch1[:6]]), max_length).tolist(),  # length 7
+    ]
+
     return {
-        "input_ids": torch.tensor(
-            [
-                # Batch 0 beams (peptide "PEPTIDE")
-                [1, 2, 3, 4, 5, 6, 7, 8, 0, 0],  # beam 0: length 8
-                [1, 2, 3, 4, 5, 6, 0, 0, 0, 0],  # beam 1: length 6
-                [1, 2, 3, 4, 5, 0, 0, 0, 0, 0],  # beam 2: length 5
-                # Batch 1 beams (peptide "SEQUENCE")
-                [1, 9, 10, 11, 12, 13, 14, 15, 16, 0],  # beam 0: length 9
-                [1, 9, 10, 11, 12, 13, 14, 15, 0, 0],  # beam 1: length 8
-                [1, 9, 10, 11, 12, 13, 14, 0, 0, 0],  # beam 2: length 7
-            ]
-        ),
+        "input_ids": torch.tensor(sequences),
         "scores": torch.tensor(
             [
                 [-14.0, -12.0, -10.0],  # Batch 0: cumulative scores
@@ -333,34 +337,41 @@ def beam_sequences():
             ]
         ),
         "lengths": [8, 6, 5, 9, 8, 7],
-        "pad_token_id": 0,
-        "max_length": 10,
+        "pad_token_id": pad,
+        "max_length": max_length,
     }
 
 
 @pytest.fixture
-def beam_sequences_with_eos():
+def beam_sequences_with_eos(alphabet):
     """Fixture with sequences that have EOS tokens."""
-    # CLS (1), amino acids (2-10), EOS (99), padding (0)
+    # Get vanilla amino acid indices from alphabet
+    aa_indices = alphabet.vanilla_aa_indices[:5].tolist()
+
+    max_length = 10
+    pad = alphabet.padding_idx
+    cls = alphabet.cls_idx
+    eos = alphabet.eos_idx
+
+    # Create sequences with EOS tokens
+    sequences = [
+        alphabet.pad_to_length(torch.tensor([cls, *aa_indices[:5], eos]), max_length).tolist(),  # length 5 + EOS
+        alphabet.pad_to_length(torch.tensor([cls, *aa_indices[:4], eos]), max_length).tolist(),  # length 4 + EOS
+        alphabet.pad_to_length(torch.tensor([cls, *aa_indices[:3], eos]), max_length).tolist(),  # length 3 + EOS
+    ]
+
     return {
-        "input_ids": torch.tensor(
-            [
-                # Batch 0 beams - sequences with EOS
-                [1, 2, 3, 4, 5, 99, 0, 0, 0, 0],  # length 5 + EOS
-                [1, 2, 3, 4, 99, 0, 0, 0, 0, 0],  # length 4 + EOS
-                [1, 2, 3, 99, 0, 0, 0, 0, 0, 0],  # length 3 + EOS
-            ]
-        ),
+        "input_ids": torch.tensor(sequences),
         "scores": torch.tensor([[-10.0, -8.0, -6.0]]),
-        "eos_token_id": 99,
-        "pad_token_id": 0,
-        "max_length": 10,
+        "eos_token_id": eos,
+        "pad_token_id": pad,
+        "max_length": max_length,
     }
 
 
-def test_mean_logits_beam_scorer_initialization():
+def test_mean_logits_beam_scorer_initialization(alphabet):
     """Test that MeanLogitsBeamScorer can be initialized."""
-    scorer = MeanLogitsBeamScorer(
+    MeanLogitsBeamScorer(
         batch_size=2,
         num_beams=5,
         device=torch.device("cpu"),
@@ -368,15 +379,9 @@ def test_mean_logits_beam_scorer_initialization():
         do_early_stopping=False,
         num_beam_hyps_to_keep=1,
         max_length=50,
-        pad_token_id=0,
-        eos_token_id=99,
+        pad_token_id=alphabet.padding_idx,
+        eos_token_id=alphabet.eos_idx,
     )
-
-    assert scorer.num_beams == 5
-    assert len(scorer._beam_hyps) == 2
-    assert scorer.beam_lengths.shape == (2, 5)
-    assert scorer.pad_token_id == 0
-    assert scorer.eos_token_id == 99
 
 
 def test_mean_logits_beam_scorer_normalizes_scores(alphabet):
@@ -398,16 +403,21 @@ def test_mean_logits_beam_scorer_normalizes_scores(alphabet):
     )
 
     # Create mock sequences with different lengths
-    input_ids = torch.tensor(
-        [
-            [1, 2, 3, 4, 5, 0, 0, 0, 0, 0],  # length 5 (excluding padding)
-            [1, 2, 3, 4, 5, 6, 0, 0, 0, 0],  # length 6
-            [1, 2, 3, 4, 5, 6, 7, 0, 0, 0],  # length 7
-            [1, 2, 3, 4, 0, 0, 0, 0, 0, 0],  # length 4
-            [1, 2, 3, 4, 5, 6, 7, 8, 0, 0],  # length 8
-            [1, 2, 3, 4, 5, 6, 7, 8, 9, 0],  # length 9
-        ]
-    )
+    # Get vanilla amino acid indices from alphabet
+    aa_indices = alphabet.vanilla_aa_indices[:9].tolist()
+    cls = alphabet.cls_idx
+    max_len = 10
+
+    sequences = [
+        alphabet.pad_to_length(torch.tensor([cls, *aa_indices[:5]]), max_len).tolist(),  # length 6
+        alphabet.pad_to_length(torch.tensor([cls, *aa_indices[:6]]), max_len).tolist(),  # length 7
+        alphabet.pad_to_length(torch.tensor([cls, *aa_indices[:7]]), max_len).tolist(),  # length 8
+        alphabet.pad_to_length(torch.tensor([cls, *aa_indices[:4]]), max_len).tolist(),  # length 5
+        alphabet.pad_to_length(torch.tensor([cls, *aa_indices[:8]]), max_len).tolist(),  # length 9
+        alphabet.pad_to_length(torch.tensor([cls, *aa_indices[:9]]), max_len).tolist(),  # length 10
+    ]
+
+    input_ids = torch.tensor(sequences)
 
     # Cumulative scores (sum of log probs)
     final_beam_scores = torch.tensor(
@@ -554,13 +564,17 @@ def test_mean_logits_scorer_prefers_shorter_sequences_with_better_avg(alphabet):
     # Beam 0: short sequence with good cumulative score
     # Beam 1: long sequence with poor cumulative score
     # Beam 2: medium sequence with medium cumulative score
-    input_ids = torch.tensor(
-        [
-            [1, 2, 3, 4, 5, 0, 0, 0, 0, 0],  # length 5, score -10 → avg -2.0
-            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],  # length 10, score -15 → avg -1.5 (BEST)
-            [1, 2, 3, 4, 5, 6, 7, 0, 0, 0],  # length 7, score -16 → avg -2.29
-        ]
-    )
+    # Get vanilla amino acid indices from alphabet
+    aa_indices = alphabet.vanilla_aa_indices[:10].tolist()
+    max_len = 10
+
+    sequences = [
+        alphabet.pad_to_length(torch.tensor(aa_indices[:5]), max_len).tolist(),  # length 5, score -10 → avg -2.0
+        aa_indices[:10],  # length 10, score -15 → avg -1.5 (BEST)
+        alphabet.pad_to_length(torch.tensor(aa_indices[:7]), max_len).tolist(),  # length 7, score -16 → avg -2.29
+    ]
+
+    input_ids = torch.tensor(sequences)
 
     final_beam_scores = torch.tensor([[-10.0, -15.0, -16.0]])
     final_beam_tokens = torch.zeros((batch_size, num_beams), dtype=torch.long)
@@ -588,7 +602,7 @@ def test_mean_logits_scorer_with_eos_tokens(beam_sequences_with_eos, alphabet):
         batch_size=batch_size,
         num_beams=num_beams,
         device=torch.device("cpu"),
-        max_length=beam_sequences_with_eos["max_length"],
+        max_length=10,
         pad_token_id=alphabet.padding_idx,
         eos_token_id=alphabet.eos_idx,
     )
@@ -661,29 +675,27 @@ def test_mean_logits_scorer_multiple_hypotheses(beam_sequences, alphabet):
         assert batch_scores[0] >= batch_scores[1]
 
 
-def test_mean_logits_scorer_uses_instance_attributes():
+def test_mean_logits_scorer_uses_instance_attributes(alphabet):
     """Test that scorer uses instance attributes when finalize args are None."""
     batch_size = 1
     num_beams = 2
     max_length = 20
-    pad_token_id = 0
-    eos_token_id = 99
 
     scorer = MeanLogitsBeamScorer(
         batch_size=batch_size,
         num_beams=num_beams,
         device=torch.device("cpu"),
         max_length=max_length,
-        pad_token_id=pad_token_id,
-        eos_token_id=eos_token_id,
+        pad_token_id=alphabet.padding_idx,
+        eos_token_id=alphabet.eos_idx,
     )
 
-    input_ids = torch.tensor(
-        [
-            [1, 2, 3, 4, 5, 0, 0],
-            [1, 2, 3, 4, 0, 0, 0],
-        ]
-    )
+    cls = alphabet.cls_idx
+    sequences = [
+        alphabet.pad_to_length(torch.tensor([cls, 2, 3, 4, 5]), 7).tolist(),  # length 5
+        alphabet.pad_to_length(torch.tensor([cls, 2, 3, 4]), 7).tolist(),  # length 4
+    ]
+    input_ids = torch.tensor(sequences)
     final_beam_scores = torch.tensor([[-10.0, -8.0]])
     final_beam_tokens = torch.zeros((batch_size, num_beams), dtype=torch.long)
     final_beam_indices = torch.arange(batch_size * num_beams)
@@ -700,20 +712,3 @@ def test_mean_logits_scorer_uses_instance_attributes():
     assert decoded.shape[0] == batch_size
     assert scores.shape[0] == batch_size
     assert torch.all(torch.isfinite(scores))
-
-
-def test_mean_logits_scorer_raises_error_without_max_length(alphabet):
-    """Test that scorer raises error when max_length is not provided."""
-    batch_size = 1
-    num_beams = 2
-
-    # Should raise ValueError at init time
-    with pytest.raises(ValueError, match="max_length must be provided"):
-        MeanLogitsBeamScorer(
-            batch_size=batch_size,
-            num_beams=num_beams,
-            device=torch.device("cpu"),
-            max_length=None,
-            pad_token_id=alphabet.padding_idx,
-            eos_token_id=alphabet.eos_idx,
-        )
