@@ -11,7 +11,6 @@ from transformers.modeling_outputs import BaseModelOutput
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.constraints import (
-    KnapsackBeamSearchLogitsProcessor,
     MeanLogitsBeamScorer,
     MinimumLengthLogitsProcessor,
     NTerminalModificationLogitsProcessor,
@@ -128,7 +127,6 @@ class AlphaNovo(
         reverse: bool = False,
         use_constraints: bool = True,
         use_mean_logits_scoring: bool = False,
-        use_knapsack_beam_search: bool = False,
         weight_decay: float = 1e-5,
         **kwargs: dict,
     ) -> None:
@@ -185,7 +183,6 @@ class AlphaNovo(
         self.num_return_sequences = num_return_sequences
         self.use_constraints = use_constraints
         self.use_mean_logits_scoring = use_mean_logits_scoring
-        self.use_knapsack_beam_search = use_knapsack_beam_search
 
         # Optimizer hyperparameters.
         self.warmup_iters = warmup_iters
@@ -548,31 +545,16 @@ class AlphaNovo(
             ),
         ]
 
-        # Add knapsack beam search or standard precursor mass constraints
-        if self.use_knapsack_beam_search:
-            processors.append(
-                KnapsackBeamSearchLogitsProcessor(
-                    precursors=precursors,
-                    alphabet=self.alphabet,
-                    precursor_mass_tol=self.precursor_mass_tol,
-                    isotope_error_range=self.isotope_error_range,
-                    max_length=self.max_length,
-                    min_peptide_len=self.min_peptide_len,
-                    eos_token_id=self.alphabet.eos_idx,
-                )
+        processors.append(
+            PrecursorMassLogitsProcessor(
+                precursors=precursors,
+                alphabet=self.alphabet,
+                precursor_mass_tol=self.precursor_mass_tol,
+                isotope_error_range=self.isotope_error_range,
+                aa_neg_mass=self.aa_neg_mass,
+                eos_token_id=self.alphabet.eos_idx,
             )
-        else:
-            processors.append(
-                # Enforce precursor mass constraints
-                PrecursorMassLogitsProcessor(
-                    precursors=precursors,
-                    alphabet=self.alphabet,
-                    precursor_mass_tol=self.precursor_mass_tol,
-                    isotope_error_range=self.isotope_error_range,
-                    aa_neg_mass=self.aa_neg_mass,
-                    eos_token_id=self.alphabet.eos_idx,
-                )
-            )
+        )
 
         logits_processor = LogitsProcessorList(processors)
 
