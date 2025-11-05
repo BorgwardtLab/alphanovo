@@ -74,21 +74,13 @@ class InferenceOutput(ModelOutput):
             raise ValueError(f"Some outputs have `{attr}` while others don't; cannot concatenate.")
 
         max_seq_len = max(tensor.size(-1) for tensor in present)
-        padded_attr = []
-        for tensor in present:
-            if tensor.size(-1) < max_seq_len:
-                pad_length = max_seq_len - tensor.size(-1)
-                padding_shape = [*list(tensor.shape[:-1]), pad_length]
-                padding_tensor = torch.full(
-                    padding_shape,
-                    alphabet.padding_idx,
-                    dtype=tensor.dtype,
-                    device=tensor.device,
-                )
-                padded_attr.append(torch.cat([tensor, padding_tensor], dim=-1))
-            else:
-                padded_attr.append(tensor)
-        return torch.cat(padded_attr, dim=0)
+
+        # Flatten list of potentially 2D tensors into list of 1D tensors
+        # e.g., [(B1, L1), (B2, L2)] -> [seq1, seq2, ..., seqN]
+        flattened = torch.cat(present, dim=0) if present[0].dim() > 1 else torch.stack(present, dim=0)
+
+        # Use Alphabet's pad_to_length to handle padding
+        return alphabet.pad_to_length(flattened, max_seq_len)
 
     @staticmethod
     def concat(outputs: list[InferenceOutput] | None, alphabet: Alphabet) -> InferenceOutput:
