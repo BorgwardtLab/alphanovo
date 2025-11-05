@@ -1312,15 +1312,15 @@ class MassMatchesPrecursor(MassMetrics):
             delta_mass_ppm.append(delta_mass_ppm_seq)
         return torch.tensor(matches), torch.tensor(delta_mass_ppm)
 
-    def _mass(self, seq_tokens: torch.Tensor, charge: int) -> float:
+    def _mass(self, gt_tokens: torch.Tensor, charge: int) -> float:
         """Calculate a peptide's m/z from a 1D tensor of token indices."""
         if charge <= 0:
             raise ValueError(f"Charge must be positive to calculate m/z. Received: {charge}")
 
-        seq_tokens_batch = seq_tokens.unsqueeze(0)
-        charges_tensor = torch.tensor([charge], dtype=torch.long, device=seq_tokens.device)
+        gt_tokens_batch = gt_tokens.unsqueeze(0)
+        charges_tensor = torch.tensor([charge], dtype=torch.long, device=gt_tokens.device)
 
-        mz_value_tensor = self.alphabet.calc_mass_batch_from_tokens(seq_tokens_batch, charges_tensor)
+        mz_value_tensor = self.alphabet.calc_mass_batch_from_tokens(gt_tokens_batch, charges_tensor)
         return float(mz_value_tensor.item())
 
     def _calc_mass_error(

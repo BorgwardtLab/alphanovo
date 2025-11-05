@@ -109,7 +109,7 @@ class InferenceOutput(ModelOutput):
             gen_pred=InferenceOutput._gather_attribute_unequal_shape(outputs_cpu, alphabet, "gen_pred"),
             spec_idx=InferenceOutput._gather_attribute(outputs_cpu, "spec_idx"),
             generate_prediction=merged_config,
-            gt_tokens=InferenceOutput._gather_attribute_unequal_shape(outputs_cpu, alphabet, "seq_tokens"),
+            gt_tokens=InferenceOutput._gather_attribute_unequal_shape(outputs_cpu, alphabet, "gt_tokens"),
             precursors=InferenceOutput._gather_attribute(outputs_cpu, "precursors"),
         )
 
@@ -130,7 +130,7 @@ class InferenceOutput(ModelOutput):
             val = getattr(self, attr)
             return val.tolist() if val is not None else [None] * length
 
-        seq_tokens = to_list_or_none("seq_tokens")
+        gt_tokens = to_list_or_none("gt_tokens")
         gen_pred = to_list_or_none("gen_pred")
         greedy_prediction = to_list_or_none("greedy_prediction")
         conf = to_list_or_none("conf")
@@ -146,7 +146,7 @@ class InferenceOutput(ModelOutput):
 
         return pd.DataFrame(
             {
-                "truth": seq_tokens,
+                "truth": gt_tokens,
                 "prec_charge": prec_charge,
                 "prec_mz": prec_mz,
                 "peptide_prediction": gen_pred,

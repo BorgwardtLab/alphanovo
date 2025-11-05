@@ -136,7 +136,7 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
     ) -> tuple[Any, torch.Tensor]:
         spectra = batch["spectra"]
         precursors = batch["precursors"]
-        peptides = batch["seq_tokens"]
+        peptides = batch["gt_tokens"]
 
         spectra_embeds, spectra_embeds_mask = self.embed_spectra(spectra, precursors)
         peptides_embeds = self.peptide_encoder(peptides)

@@ -80,7 +80,7 @@ def custom_collate(batch: list[dict[str, Any]], alphabet: Alphabet) -> BatchDict
         {
             "spectra": mzs_intensities,
             "precursors": precursors,
-            "seq_tokens": tokenized_sequence,
+            "gt_tokens": tokenized_sequence,
             "spec_idx": torch.tensor(fixed_data["spec_idx"], dtype=torch.long),
         },
     )

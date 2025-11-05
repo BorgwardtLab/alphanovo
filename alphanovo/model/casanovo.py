@@ -786,7 +786,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         """
         spectra = batch["spectra"]
         precursors = batch["precursors"]
-        sequences = batch["seq_tokens"]
+        sequences = batch["gt_tokens"]
 
         pred, truth = self._forward_step(spectra, precursors, sequences)
 
@@ -826,7 +826,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         """
         spectra = batch["spectra"]
         precursors = batch["precursors"]
-        truth = batch["seq_tokens"]
+        truth = batch["gt_tokens"]
         pred = self.inference_step(spectra, precursors, return_logits=True)
         pred_logits, truth = self._post_process_inference_predictions(pred, truth)
         peptides_probs = self.softmax(pred_logits)
@@ -865,7 +865,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
     def test_step(self, batch: BatchDict, *_args: Any) -> torch.Tensor:
         spectra = batch["spectra"]
         precursors = batch["precursors"]
-        truth = batch["seq_tokens"]
+        truth = batch["gt_tokens"]
         pred = self.inference_step(spectra, precursors, return_logits=True)
         pred_logits, truth = self._post_process_inference_predictions(pred, truth)
         peptides_probs = self.softmax(pred_logits)
@@ -931,7 +931,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         precursors = batch["precursors"]
         precursor_charges = precursors[:, 1].cpu().detach()
         precursor_mzs = precursors[:, 2].cpu().detach()
-        truths = batch["seq_tokens"].cpu().detach()
+        truths = batch["gt_tokens"].cpu().detach()
         spec_indices = batch["spec_idx"]
 
         model_outputs = self.forward(spectra, precursors, as_tokens=True)

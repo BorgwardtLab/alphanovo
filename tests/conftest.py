@@ -645,20 +645,20 @@ def create_test_batch(alphabet):
     def _create_test_batch(batch_size=2, n_peaks=100, seq_len=20):
         spectra = torch.randn(batch_size, n_peaks, 2)
         precursors = torch.tensor([[500.0, 2.0, 250.0], [600.0, 3.0, 200.0]])
-        seq_tokens = torch.randint(
+        gt_tokens = torch.randint(
             alphabet.cls_idx + 1,
             alphabet.vocab_size - 1,
             (batch_size, seq_len),
         )
-        seq_tokens[:, 0] = alphabet.cls_idx
-        seq_tokens[:, -1] = alphabet.eos_idx
+        gt_tokens[:, 0] = alphabet.cls_idx
+        gt_tokens[:, -1] = alphabet.eos_idx
         spec_idx = torch.arange(batch_size)
 
         return BatchDict(
             {
                 "spectra": spectra,
                 "precursors": precursors,
-                "seq_tokens": seq_tokens,
+                "gt_tokens": gt_tokens,
                 "spec_idx": spec_idx,
             }
         )

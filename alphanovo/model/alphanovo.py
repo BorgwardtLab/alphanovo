@@ -255,7 +255,7 @@ class AlphaNovo(
             - spectra: Peak intensities and m/z values
             - precursors: Precursor m/z, charge, and mass
             - spec_idx: Spectrum indices
-            - seq_tokens: Ground truth sequence tokens (for teacher forcing)
+            - gt_tokens: Ground truth sequence tokens (for teacher forcing)
         predict_greedy : bool, default=True
             If True, perform teacher-forced decoding to compute logits and
             confidence scores from the ground truth sequences.
@@ -268,7 +268,7 @@ class AlphaNovo(
         InferenceOutput
             An object containing the inference results, including:
             - spec_idx: Spectrum indices
-            - seq_tokens: Ground truth sequences
+            - gt_tokens: Ground truth sequences
             - precursors: Precursor information
             - logits: Teacher-forced logits (if predict_greedy=True)
             - conf: Confidence scores (if predict_greedy=True)
@@ -279,19 +279,19 @@ class AlphaNovo(
         spectra = batch["spectra"]
         precursors = batch["precursors"]
         spec_idx = batch["spec_idx"]
-        seq_tokens = batch["seq_tokens"]  # Ground truth sequences
+        gt_tokens = batch["gt_tokens"]  # Ground truth sequences
 
         encoder_outputs, encoder_attention_mask = self.encode_inputs(spectra)
 
-        outputs = InferenceOutput(spec_idx=spec_idx, gt_tokens=seq_tokens, precursors=precursors)
+        outputs = InferenceOutput(spec_idx=spec_idx, gt_tokens=gt_tokens, precursors=precursors)
         if predict_greedy:
-            logits, _ = self.decoder(seq_tokens, precursors, encoder_outputs.last_hidden_state, encoder_attention_mask)
+            logits, _ = self.decoder(gt_tokens, precursors, encoder_outputs.last_hidden_state, encoder_attention_mask)
             logits = logits[:, :-1, :]
 
             peptides_probs = self.softmax(logits)
             greedy_prediction = torch.argmax(peptides_probs, dim=-1)
             max_probs = torch.max(peptides_probs, dim=-1).values
-            mask = seq_tokens != self.padding_idx
+            mask = gt_tokens != self.padding_idx
             conf = (max_probs * mask.float()).sum(dim=1) / mask.float().sum(dim=1)
             outputs.logits = logits
             outputs.conf = conf
@@ -398,14 +398,14 @@ class AlphaNovo(
         """
         spectra = batch["spectra"]
         precursors = batch["precursors"]
-        seq_tokens = batch["seq_tokens"]  # Ground truth sequences
+        gt_tokens = batch["gt_tokens"]  # Ground truth sequences
 
         memories, mem_masks = self.encoder(spectra)
-        logits, _ = self.decoder(seq_tokens, precursors[:, :2], memories, mem_masks)
+        logits, _ = self.decoder(gt_tokens, precursors[:, :2], memories, mem_masks)
 
         loss = self.train_loss(
             einops.rearrange(logits[:, :-1, :], "b t v -> (b t) v"),
-            einops.rearrange(seq_tokens, "b t -> (b t)"),
+            einops.rearrange(gt_tokens, "b t -> (b t)"),
         )
 
         self.log(
@@ -441,13 +441,13 @@ class AlphaNovo(
             The loss of the validation step.
         """
         precursors = batch["precursors"]
-        seq_tokens = batch["seq_tokens"]  # Ground truth sequences
+        gt_tokens = batch["gt_tokens"]  # Ground truth sequences
 
         outputs = self.inference_step(batch, predict_greedy=True, predict_generate=False)
 
         valid_loss = self.valid_loss(
             einops.rearrange(outputs.logits, "b t v -> (b t) v"),
-            einops.rearrange(seq_tokens, "b t -> (b t)"),
+            einops.rearrange(gt_tokens, "b t -> (b t)"),
         )
 
         self.log(
@@ -462,7 +462,7 @@ class AlphaNovo(
         self._log_metrics(
             metrics=self.val_metrics,
             peptides_pred=outputs.greedy_prediction,
-            peptide_truth=seq_tokens,
+            peptide_truth=gt_tokens,
             prec_mz=precursors[:, 2],
             prec_charge=precursors[:, 1],
             conf=outputs.conf,
@@ -473,11 +473,11 @@ class AlphaNovo(
     @torch.inference_mode()
     def test_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> torch.Tensor:
         precursors = batch["precursors"]
-        seq_tokens = batch["seq_tokens"]  # Ground truth sequences
+        gt_tokens = batch["gt_tokens"]  # Ground truth sequences
         outputs: InferenceOutput = self.inference_step(batch, predict_greedy=True, predict_generate=True)
         test_loss = self.test_loss(
             einops.rearrange(outputs.logits, "b t v -> (b t) v"),
-            einops.rearrange(seq_tokens, "b t -> (b t)"),
+            einops.rearrange(gt_tokens, "b t -> (b t)"),
         )
         self.log(
             "test_loss",
@@ -490,7 +490,7 @@ class AlphaNovo(
         self._log_metrics(
             metrics=self.test_metrics,
             peptides_pred=outputs.greedy_prediction,
-            peptide_truth=seq_tokens,
+            peptide_truth=gt_tokens,
             prec_mz=precursors[:, 2],
             prec_charge=precursors[:, 1],
             conf=outputs.conf,

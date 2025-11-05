@@ -235,7 +235,7 @@ def main(cfg: DictConfig) -> None:
     ):
         spectra = batch["spectra"]
         precursors = batch["precursors"]
-        peptides = batch["seq_tokens"]
+        peptides = batch["gt_tokens"]
         embedded_spectra, mask = embed_spectra(spectra, precursors)
         all_spectra.append(embedded_spectra)
         all_peptides.append(peptides)

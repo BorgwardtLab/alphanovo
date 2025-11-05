@@ -192,12 +192,12 @@ def test_forward_step(tiny_casanovo_model: Casanovo, create_test_batch: Callable
     batch = create_test_batch(batch_size=2, n_peaks=100)
 
     # Pass token tensors directly to _forward_step
-    sequences = batch["seq_tokens"]
+    sequences = batch["gt_tokens"]
     pred, truth = model._forward_step(batch["spectra"], batch["precursors"], sequences)
 
     assert isinstance(pred, torch.Tensor)
     assert isinstance(truth, torch.Tensor)
-    assert pred.shape == (2 * batch["seq_tokens"].shape[1], model.alphabet.vocab_size)
+    assert pred.shape == (2 * batch["gt_tokens"].shape[1], model.alphabet.vocab_size)
 
 
 def test_post_process_training_predictions(tiny_casanovo_model: Casanovo):

@@ -139,7 +139,7 @@ class DeNovoModel:
             embeddings (i.e. non-peptide tokens).
         """
 
-        peptides = batch["seq_tokens"]
+        peptides = batch["gt_tokens"]
         tokens = outputs.logits[:, spectra_embeds_mask.shape[1] :, :].argmax(dim=-1)
         # Create logits and set all spectral logits to -100
         logits = torch.full_like(outputs.logits[:, spectra_embeds_mask.shape[1] :, :], -100)
