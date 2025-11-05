@@ -75,12 +75,33 @@ class InferenceOutput(ModelOutput):
 
         max_seq_len = max(tensor.size(-1) for tensor in present)
 
-        # Flatten list of potentially 2D tensors into list of 1D tensors
-        # e.g., [(B1, L1), (B2, L2)] -> [seq1, seq2, ..., seqN]
-        flattened = torch.cat(present, dim=0) if present[0].dim() > 1 else torch.stack(present, dim=0)
+        # Pad each tensor to max_seq_len before concatenating
+        # This handles tensors with different sequence lengths
+        padded_tensors = []
+        for tensor in present:
+            if tensor.dim() == 3:
+                # For 3D tensors (batch, beams, seq_len), pad along last dimension
+                batch_size, beams, seq_len = tensor.size()
+                if max_seq_len > seq_len:
+                    pad = torch.full(
+                        (batch_size, beams, max_seq_len - seq_len),
+                        alphabet.padding_idx,
+                        dtype=tensor.dtype,
+                        device=tensor.device,
+                    )
+                    padded_tensor = torch.cat([tensor, pad], dim=2)
+                else:
+                    padded_tensor = tensor[:, :, :max_seq_len]
+            elif tensor.dim() == 2:
+                # For 2D tensors (batch, seq_len), use alphabet.pad_to_length
+                padded_tensor = alphabet.pad_to_length(tensor, max_seq_len)
+            elif tensor.dim() == 1:
+                # For 1D tensors (seq_len), use alphabet.pad_to_length
+                padded_tensor = alphabet.pad_to_length(tensor, max_seq_len)
+            padded_tensors.append(padded_tensor)
 
-        # Use Alphabet's pad_to_length to handle padding
-        return alphabet.pad_to_length(flattened, max_seq_len)
+        # Now concatenate along batch dimension (dim=0)
+        return torch.cat(padded_tensors, dim=0)
 
     @staticmethod
     def concat(outputs: list[InferenceOutput] | None, alphabet: Alphabet) -> InferenceOutput:
