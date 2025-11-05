@@ -134,7 +134,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
             alphabet=self.alphabet,
         )
         self.softmax = torch.nn.Softmax(2)
-        self.train_loss = torch.nn.CrossEntropyLoss(ignore_index=0, label_smoothing=train_label_smoothing)
+        self.train_tf_loss = torch.nn.CrossEntropyLoss(ignore_index=0, label_smoothing=train_label_smoothing)
         self.valid_loss = torch.nn.CrossEntropyLoss(ignore_index=0)
         self.test_loss = torch.nn.CrossEntropyLoss(ignore_index=0)
         # Optimizer settings.
@@ -791,9 +791,9 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         pred, truth = self._forward_step(spectra, precursors, sequences)
 
         # TODO: this is not the best way to handle this, format pred as part of forward method.
-        loss = self.train_loss(pred, truth.flatten())
+        loss = self.train_tf_loss(pred, truth.flatten())
         self.log(
-            "train_loss",
+            "train_tf_loss",
             loss.detach(),
             on_step=True,
             on_epoch=True,

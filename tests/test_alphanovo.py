@@ -177,20 +177,23 @@ def test_validation_step(tiny_alphanovo_model: AlphaNovo, create_test_batch: Cal
     batch = create_test_batch(batch_size=2, n_peaks=10)
     result = model.validation_step(batch, 0)
 
-    assert "valid_loss" in result
+    assert "valid_greedy_loss" in result
     assert "pred" in result
-    assert isinstance(result["valid_loss"], torch.Tensor)
-    assert result["valid_loss"].requires_grad is False
+    assert isinstance(result["valid_greedy_loss"], torch.Tensor)
+    assert result["valid_greedy_loss"].requires_grad is False
 
 
 def test_test_step(tiny_alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]) -> None:
     """Test test_step method."""
     model = tiny_alphanovo_model
     batch = create_test_batch(batch_size=2, n_peaks=10)
-    loss = model.test_step(batch, 0)
+    output = model.test_step(batch, 0)
 
-    assert isinstance(loss, torch.Tensor)
-    assert loss.requires_grad is False
+    assert isinstance(output, InferenceOutput)
+    assert output.gt_tokens is not None
+    assert output.precursors is not None
+    assert output.greedy_prediction is not None
+    assert output.conf is not None
 
 
 def test_inference_step_with_logits(
@@ -319,4 +322,4 @@ def test_validation_step_logs_metrics(
 
     # Should log valid_loss
     log_names = [args[0] if args else kwargs.get("name") for args, kwargs in log_calls]
-    assert "valid_loss" in log_names
+    assert "valid_greedy_loss" in log_names

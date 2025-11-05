@@ -197,11 +197,10 @@ class AlphaNovo(
             alphabet=self.alphabet,
         )
         self.softmax = torch.nn.Softmax(2)
-        self.train_loss = torch.nn.CrossEntropyLoss(
+        self.train_tf_loss = torch.nn.CrossEntropyLoss(
             ignore_index=self.padding_idx, label_smoothing=train_label_smoothing
         )
-        self.valid_loss = torch.nn.CrossEntropyLoss(ignore_index=self.padding_idx)
-        self.test_loss = torch.nn.CrossEntropyLoss(ignore_index=self.padding_idx)
+        self.valid_greedy_loss = torch.nn.CrossEntropyLoss(ignore_index=self.padding_idx)
 
         # Precomputed amino acid lookups.
         self.aa_neg_mass = [None] + [aa for aa, mass in self.decoder.alphabet.masses.items() if mass < 0]
@@ -403,13 +402,13 @@ class AlphaNovo(
         memories, mem_masks = self.encoder(spectra)
         logits, _ = self.decoder(gt_tokens, precursors[:, :2], memories, mem_masks)
 
-        loss = self.train_loss(
+        loss = self.train_tf_loss(
             einops.rearrange(logits[:, :-1, :], "b t v -> (b t) v"),
             einops.rearrange(gt_tokens, "b t -> (b t)"),
         )
 
         self.log(
-            "train_loss",
+            "train_tf_loss",
             loss.detach(),
             on_step=True,
             on_epoch=True,
@@ -445,13 +444,13 @@ class AlphaNovo(
 
         outputs = self.inference_step(batch, predict_greedy=True, predict_generate=False)
 
-        valid_loss = self.valid_loss(
+        valid_loss = self.valid_greedy_loss(
             einops.rearrange(outputs.logits, "b t v -> (b t) v"),
             einops.rearrange(gt_tokens, "b t -> (b t)"),
         )
 
         self.log(
-            "valid_loss",
+            "valid_greedy_loss",
             valid_loss.detach(),
             on_step=True,
             on_epoch=True,
@@ -468,25 +467,13 @@ class AlphaNovo(
             conf=outputs.conf,
         )
 
-        return {"valid_loss": valid_loss.detach(), "pred": outputs.greedy_prediction}
+        return {"valid_greedy_loss": valid_loss.detach(), "pred": outputs.greedy_prediction}
 
     @torch.inference_mode()
     def test_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> torch.Tensor:
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]  # Ground truth sequences
         outputs: InferenceOutput = self.inference_step(batch, predict_greedy=True, predict_generate=True)
-        test_loss = self.test_loss(
-            einops.rearrange(outputs.logits, "b t v -> (b t) v"),
-            einops.rearrange(gt_tokens, "b t -> (b t)"),
-        )
-        self.log(
-            "test_loss",
-            test_loss.detach(),
-            on_step=True,
-            on_epoch=True,
-            sync_dist=True,
-            prog_bar=False,
-        )
         self._log_metrics(
             metrics=self.test_metrics,
             peptides_pred=outputs.greedy_prediction,
@@ -495,7 +482,7 @@ class AlphaNovo(
             prec_charge=precursors[:, 1],
             conf=outputs.conf,
         )
-        return test_loss
+        return outputs
 
     def predict_step(
         self,

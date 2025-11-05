@@ -190,7 +190,7 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
             compute_loss=True,
         )
         self.log(
-            "train_loss",
+            "train_tf_loss",
             outputs.loss.detach(),
             on_step=True,
             on_epoch=True,
