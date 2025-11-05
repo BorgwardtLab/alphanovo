@@ -100,8 +100,8 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported
         # Get masses for each token in vocabulary
         token_masses = torch.zeros(self.alphabet.vocab_size, device=scores.device, dtype=torch.float32)
         for idx in range(self.alphabet.vocab_size):
-            token_str = self.alphabet.idx_to_tok.get(idx, "")
-            token_masses[idx] = self.alphabet.masses.get(token_str, 0.0)
+            token_str = self.alphabet.idx_to_tok[idx]
+            token_masses[idx] = self.alphabet.masses[token_str]
 
         # For each sequence in batch, check each possible next token
         for seq_idx in range(batch_size_times_beams):

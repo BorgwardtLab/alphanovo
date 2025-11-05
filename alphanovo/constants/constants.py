@@ -81,6 +81,10 @@ def round_masses(masses_dict: dict[str, float]) -> dict[str, float]:
 def generate_masses_dict() -> dict[str, float]:
     masses_dict = {aa: AA_ASCII_MASS[ord(aa)] for aa in AMINO_ACIDS}
     masses_dict = update_masses_dict(masses_dict, MODIFICATIONS)
+    # Add special tokens with mass 0
+    special_tokens = ["<pad>", "<unk>", "<cls>", "<sep>", "<eos>", "<mask>"]
+    for token in special_tokens:
+        masses_dict[token] = 0.0
     return round_masses(masses_dict)
 
 
