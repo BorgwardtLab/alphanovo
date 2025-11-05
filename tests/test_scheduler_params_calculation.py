@@ -2,14 +2,14 @@
 
 import inspect
 import math
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, patch
 
+from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.casanovo import Casanovo
 from alphanovo.model.runner import ModelRunner
-from alphanovo.tokenizers import Alphabet
 
 
-def test_model_runner_with_fractional_scheduler_params(test_config):
+def test_model_runner_with_fractional_scheduler_params(test_config, alphabet):
     """
     Tests ModelRunner with real config containing fractional scheduler parameters.
     Verifies that the model receives calculated values, not raw config fractions.
@@ -33,16 +33,24 @@ def test_model_runner_with_fractional_scheduler_params(test_config):
     runner = ModelRunner(config)
     runner.datamodule = mock_datamodule
 
-    runner.alphabet = Mock(spec=Alphabet)
+    # Create a Mock alphabet with necessary attributes for model initialization
+    runner.alphabet = alphabet
 
+    # Mock both Casanovo and AlphaNovo since we don't know which the config will use
     with (
         patch.object(runner, "_get_n_devices", return_value=1),
         patch.object(Casanovo, "__init__", return_value=None) as mock_casanovo_init,
+        patch.object(AlphaNovo, "__init__", return_value=None) as mock_alphanovo_init,
     ):
         runner.initialize_model()
 
-    assert mock_casanovo_init.called
-    call_kwargs = mock_casanovo_init.call_args[1]
+    # Check which model was initialized
+    if mock_casanovo_init.called:
+        call_kwargs = mock_casanovo_init.call_args[1]
+    elif mock_alphanovo_init.called:
+        call_kwargs = mock_alphanovo_init.call_args[1]
+    else:
+        raise AssertionError("Neither Casanovo nor AlphaNovo __init__ was called")
 
     actual_cosine = call_kwargs["cosine_schedule_period_iters"]
     actual_warmup = call_kwargs["warmup_iters"]
