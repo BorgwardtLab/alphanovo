@@ -1,12 +1,15 @@
 """Custom generation constraints for peptide sequencing.
 
-This module provides HuggingFace-compatible LogitsProcessors and StoppingCriteria
-that implement Casanovo-style constraints for peptide de novo sequencing, including:
+This module provides HuggingFace-compatible LogitsProcessors that implement
+Casanovo-style constraints for peptide de novo sequencing, including:
 - Precursor mass/m/z tolerance checking
 - N-terminal modification validation
 - Minimum peptide length enforcement
 - Mean logits beam scoring
-- Mean logits beam scoring
+
+Note: Constraints are enforced through LogitsProcessors (which mask invalid tokens
+by setting their scores to -inf) rather than StoppingCriteria. This approach is
+more efficient as it prevents invalid sequences from being explored in the first place.
 """
 
 # Required for nested class type annotations (_BeamContext used as type hint in MeanLogitsBeamScorer methods)
@@ -17,7 +20,7 @@ from dataclasses import dataclass
 
 import torch
 from alphabase.constants.atom import MASS_ISOTOPE
-from transformers import LogitsProcessor, StoppingCriteria
+from transformers import LogitsProcessor
 from transformers.generation.beam_search import BeamSearchScorer
 
 from alphanovo.tokenizers import Alphabet
@@ -132,140 +135,6 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported
                     scores[seq_idx, token_idx] = float("-inf")
 
         return scores
-
-
-class PeptideStoppingCriteria(StoppingCriteria):  # type: ignore[unsupported-base]
-    """
-    Custom stopping criteria for peptide sequencing that checks:
-    1. N-terminal modification validity (no multiple consecutive, no internal)
-    2. Minimum peptide length
-    3. Precursor m/z matching
-
-    Note: This is a "soft" stopping criterion - it doesn't force stop but
-    indicates when sequences COULD stop. The actual stopping is handled by
-    EOS token generation.
-
-    Parameters
-    ----------
-    precursors : torch.Tensor of shape (batch_size, 3)
-        Precursor information: [mass, charge, m/z] for each spectrum.
-    alphabet : Alphabet
-        The tokenizer/alphabet for validation.
-    min_peptide_len : int
-        Minimum allowed peptide length.
-    n_term_indices : torch.Tensor
-        Indices of N-terminal modification tokens.
-    precursor_mass_tol : float
-        Precursor mass tolerance in ppm.
-    isotope_error_range : tuple[int, int]
-        Range of isotope errors to consider.
-    padding_idx : int
-        Padding token index.
-    eos_token_id : int
-        End-of-sequence token ID.
-    """
-
-    def __init__(  # noqa: PLR0913 # Too many arguments
-        self,
-        precursors: torch.Tensor,
-        alphabet: Alphabet,
-        min_peptide_len: int,
-        n_term_indices: torch.Tensor,
-        precursor_mass_tol: float,
-        isotope_error_range: tuple[int, int],
-        padding_idx: int,
-        eos_token_id: int,
-    ) -> None:
-        self.precursors = precursors
-        self.alphabet = alphabet
-        self.min_peptide_len = min_peptide_len
-        self.n_term = n_term_indices
-        self.precursor_mass_tol = precursor_mass_tol
-        self.isotope_error_range = isotope_error_range
-        self.padding_idx = padding_idx
-        self.eos_token_id = eos_token_id
-
-    def __call__(self, input_ids: torch.Tensor, scores: torch.Tensor, **kwargs) -> bool:
-        """
-        Check if all sequences in the batch have finished generation.
-
-        Parameters
-        ----------
-        input_ids : torch.Tensor of shape (batch_size * num_beams, seq_len)
-            Currently generated token IDs.
-        scores : torch.Tensor of shape (batch_size * num_beams, vocab_size)
-            Logits for the next token (unused here).
-
-        Returns
-        -------
-        bool
-            True if all sequences should stop, False otherwise.
-        """
-        # This is primarily handled by EOS token, so we return False
-        # to let generation continue. The actual constraint enforcement
-        # happens in the LogitsProcessor.
-        return False
-
-    def _has_invalid_n_term_mods(self, seq: torch.Tensor) -> bool:
-        """
-        Check if sequence has invalid N-terminal modifications.
-
-        Parameters
-        ----------
-        seq : torch.Tensor of shape (seq_len,)
-            Token sequence to check.
-
-        Returns
-        -------
-        bool
-            True if sequence has invalid N-terminal modifications.
-        """
-        device = seq.device
-        self.n_term = self.n_term.to(device)
-
-        # Check for multiple consecutive N-term mods
-        if len(seq) > 1:
-            for i in range(1, len(seq)):
-                if i >= len(seq):
-                    break
-                if torch.isin(seq[i], self.n_term) and torch.isin(seq[i - 1], self.n_term):
-                    return True
-
-        # Check for internal N-term mods (should only be at position 0 or 1)
-        # Position 0 might be CLS token, so N-term can be at position 0 or 1
-        return bool(len(seq) > 2 and torch.isin(seq[2:], self.n_term).any())
-
-    def _matches_precursor_mz(self, seq: torch.Tensor, precursor: torch.Tensor) -> bool:
-        """
-        Check if peptide mass matches precursor m/z within tolerance.
-
-        Parameters
-        ----------
-        seq : torch.Tensor of shape (seq_len,)
-            Token sequence to check.
-        precursor : torch.Tensor of shape (3,)
-            Precursor information [mass, charge, m/z].
-
-        Returns
-        -------
-        bool
-            True if sequence matches precursor m/z.
-        """
-        charge = precursor[1]
-        precursor_mz = precursor[2]
-
-        # Calculate peptide m/z
-        calc_mz = self.alphabet.calc_mass_batch_from_tokens(seq.unsqueeze(0), charge.unsqueeze(0))[0]
-
-        # Check against all isotope errors
-        for isotope in range(self.isotope_error_range[0], self.isotope_error_range[1] + 1):
-            target_mz = precursor_mz - isotope * MASS_ISOTOPE / charge
-            delta_mass_ppm = abs(((calc_mz - target_mz) / precursor_mz) * 1e6)
-
-            if delta_mass_ppm < self.precursor_mass_tol:
-                return True
-
-        return False
 
 
 class NTerminalModificationLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported-base]

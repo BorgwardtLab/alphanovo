@@ -15,7 +15,6 @@ from alphanovo.model.constraints import (
     MeanLogitsBeamScorer,
     MinimumLengthLogitsProcessor,
     NTerminalModificationLogitsProcessor,
-    PeptideStoppingCriteria,
     PrecursorMassLogitsProcessor,
 )
 from alphanovo.model.denovo import DeNovoModel
@@ -203,9 +202,9 @@ class AlphaNovo(
         self.valid_greedy_loss = torch.nn.CrossEntropyLoss(ignore_index=self.padding_idx)
 
         # Precomputed amino acid lookups.
-        self.aa_neg_mass = [None] + [aa for aa, mass in self.decoder.alphabet.masses.items() if mass < 0]
+        self.aa_neg_mass = [None] + [aa for aa, mass in self.alphabet.masses.items() if mass < 0]
         self.n_term = torch.tensor(
-            [self.alphabet.tok_to_idx[aa] for aa in self.decoder.alphabet.masses if "@Any_N-term" in aa],
+            [self.alphabet.tok_to_idx[aa] for aa in self.alphabet.masses if "@Any_N-term" in aa],
             dtype=torch.long,
         )
 
@@ -538,6 +537,11 @@ class AlphaNovo(
         """
         Create Casanovo-style generation constraints.
 
+        All constraints are enforced through LogitsProcessors which mask invalid
+        tokens by setting their scores to -inf. This approach is more efficient
+        than using StoppingCriteria as it prevents invalid sequences from being
+        explored in the first place.
+
         Parameters
         ----------
         precursors : torch.Tensor of shape (batch_size, 3)
@@ -548,7 +552,7 @@ class AlphaNovo(
         logits_processor : LogitsProcessorList
             List of logits processors for constraint enforcement.
         stopping_criteria : StoppingCriteriaList
-            List of stopping criteria for generation.
+            Empty list - all constraints are enforced via LogitsProcessors.
         """
         processors = [
             # Enforce minimum length before allowing EOS
@@ -577,20 +581,8 @@ class AlphaNovo(
 
         logits_processor = LogitsProcessorList(processors)
 
-        stopping_criteria = StoppingCriteriaList(
-            [
-                PeptideStoppingCriteria(
-                    precursors=precursors,
-                    alphabet=self.alphabet,
-                    min_peptide_len=self.min_peptide_len,
-                    n_term_indices=self.n_term,
-                    precursor_mass_tol=self.precursor_mass_tol,
-                    isotope_error_range=self.isotope_error_range,
-                    padding_idx=self.padding_idx,
-                    eos_token_id=self.alphabet.eos_idx,
-                )
-            ]
-        )
+        # No stopping criteria needed - constraints are enforced by processors
+        stopping_criteria = StoppingCriteriaList([])
 
         return logits_processor, stopping_criteria
 

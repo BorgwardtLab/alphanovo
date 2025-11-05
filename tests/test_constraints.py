@@ -11,7 +11,6 @@ from alphanovo.model.constraints import (
     MeanLogitsBeamScorer,
     MinimumLengthLogitsProcessor,
     NTerminalModificationLogitsProcessor,
-    PeptideStoppingCriteria,
     PrecursorMassLogitsProcessor,
 )
 from alphanovo.tokenizers import Alphabet
@@ -175,88 +174,6 @@ def test_batch_processing(alphabet, precursors):
 
     # Should return same shape
     assert processed_scores.shape == scores.shape
-
-
-# Tests for PeptideStoppingCriteria.
-
-
-def test_initialization(alphabet, precursors):
-    """Test that stopping criteria can be initialized."""
-    n_term_indices = torch.tensor([alphabet.tok_to_idx[aa] for aa in alphabet.masses if "@Any_N-term" in aa])
-
-    criteria = PeptideStoppingCriteria(
-        precursors=precursors,
-        alphabet=alphabet,
-        min_peptide_len=6,
-        n_term_indices=n_term_indices,
-        precursor_mass_tol=50.0,
-        isotope_error_range=(0, 1),
-        padding_idx=alphabet.padding_idx,
-        eos_token_id=alphabet.eos_idx,
-    )
-
-    # Should not stop initially
-    input_ids = torch.tensor([[alphabet.cls_idx, 1, 2, 3]])
-    scores = torch.zeros(1, alphabet.vocab_size)
-
-    should_stop = criteria(input_ids, scores)
-    assert isinstance(should_stop, bool)
-
-
-def test_has_invalid_n_term_mods(alphabet, precursors):
-    """Test detection of invalid N-terminal modifications."""
-    n_term_indices = torch.tensor([alphabet.tok_to_idx[aa] for aa in alphabet.masses if "@Any_N-term" in aa])
-
-    if len(n_term_indices) == 0:
-        pytest.skip("No N-terminal modifications in alphabet")
-
-    criteria = PeptideStoppingCriteria(
-        precursors=precursors[:1],
-        alphabet=alphabet,
-        min_peptide_len=3,
-        n_term_indices=n_term_indices,
-        precursor_mass_tol=50.0,
-        isotope_error_range=(0, 1),
-        padding_idx=alphabet.padding_idx,
-        eos_token_id=alphabet.eos_idx,
-    )
-
-    # Test consecutive N-term mods
-    n_term_idx = n_term_indices[0].item()
-    seq = torch.tensor([alphabet.cls_idx, n_term_idx, n_term_idx, 1, 2])
-
-    has_invalid = criteria._has_invalid_n_term_mods(seq)
-    assert has_invalid is True
-
-    # Test valid sequence
-    seq_valid = torch.tensor([alphabet.cls_idx, n_term_idx, 1, 2, 3])
-    has_invalid_valid = criteria._has_invalid_n_term_mods(seq_valid)
-    assert has_invalid_valid is False
-
-
-def test_matches_precursor_mz(alphabet):
-    """Test precursor m/z matching."""
-    # Create a precursor with known values
-    test_precursor = torch.tensor([1000.0, 2.0, 500.5])
-
-    n_term_indices = torch.tensor([alphabet.tok_to_idx[aa] for aa in alphabet.masses if "@Any_N-term" in aa])
-
-    criteria = PeptideStoppingCriteria(
-        precursors=test_precursor.unsqueeze(0),
-        alphabet=alphabet,
-        min_peptide_len=3,
-        n_term_indices=n_term_indices,
-        precursor_mass_tol=50.0,  # 50 ppm tolerance
-        isotope_error_range=(0, 1),
-        padding_idx=alphabet.padding_idx,
-        eos_token_id=alphabet.eos_idx,
-    )
-
-    # Test with a simple sequence
-    seq = torch.tensor([alphabet.cls_idx, 1, 2, 3])
-    matches = criteria._matches_precursor_mz(seq, test_precursor)
-
-    assert isinstance(matches, bool)
 
 
 def test_joint_constraints_work_together(alphabet, precursors):
