@@ -282,7 +282,7 @@ class AlphaNovo(
 
         encoder_outputs, encoder_attention_mask = self.encode_inputs(spectra)
 
-        outputs = InferenceOutput(spec_idx=spec_idx, seq_tokens=seq_tokens, precursors=precursors)
+        outputs = InferenceOutput(spec_idx=spec_idx, gt_tokens=seq_tokens, precursors=precursors)
         if predict_greedy:
             logits, _ = self.decoder(seq_tokens, precursors, encoder_outputs.last_hidden_state, encoder_attention_mask)
             logits = logits[:, :-1, :]
@@ -338,7 +338,7 @@ class AlphaNovo(
             else:
                 gen_ids = gen_ids.unsqueeze(1)
             outputs.gen_pred = gen_ids
-            outputs.gen_config = self.generation_config.to_dict()
+            outputs.generate_prediction = self.generation_config.to_dict()
 
         return outputs
 

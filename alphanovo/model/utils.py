@@ -23,15 +23,14 @@ class ForwardOutput(ModelOutput):
 
 
 @dataclass
-class InferenceOutput:
-    # TODO: see if concat needs to be a static method. This is ugly now.
+class InferenceOutput(ModelOutput):
     logits: torch.Tensor | None = None
     conf: torch.Tensor | None = None
     greedy_prediction: torch.Tensor | None = None
     gen_pred: torch.Tensor | None = None
     spec_idx: torch.Tensor | None = None
-    gen_config: dict[str, Any] | None = None
-    seq_tokens: torch.Tensor | None = None
+    generate_prediction: dict[str, Any] | None = None
+    gt_tokens: torch.Tensor | None = None
     precursors: torch.Tensor | None = None
 
     def to_cpu(self) -> InferenceOutput:
@@ -46,9 +45,9 @@ class InferenceOutput:
             greedy_prediction=_cpu(self.greedy_prediction),
             gen_pred=_cpu(self.gen_pred),
             spec_idx=_cpu(self.spec_idx),
-            seq_tokens=_cpu(self.seq_tokens),
+            generate_prediction=self.generate_prediction,
+            gt_tokens=_cpu(self.gt_tokens),
             precursors=_cpu(self.precursors),
-            gen_config=self.gen_config,
         )
 
     @staticmethod
@@ -98,7 +97,7 @@ class InferenceOutput:
 
         outputs_cpu = [o.to_cpu() for o in outputs]
 
-        configs = [o.gen_config for o in outputs_cpu if o.gen_config is not None]
+        configs = [o.generate_prediction for o in outputs_cpu if o.generate_prediction is not None]
         if len(configs) > 1 and any(cfg != configs[0] for cfg in configs[1:]):
             raise ValueError("gen_config differs between InferenceOutput instances.")
         merged_config = configs[0] if len(configs) > 0 else None
@@ -109,9 +108,9 @@ class InferenceOutput:
             greedy_prediction=InferenceOutput._gather_attribute(outputs_cpu, "greedy_prediction"),
             gen_pred=InferenceOutput._gather_attribute_unequal_shape(outputs_cpu, alphabet, "gen_pred"),
             spec_idx=InferenceOutput._gather_attribute(outputs_cpu, "spec_idx"),
-            seq_tokens=InferenceOutput._gather_attribute_unequal_shape(outputs_cpu, alphabet, "seq_tokens"),
+            generate_prediction=merged_config,
+            gt_tokens=InferenceOutput._gather_attribute_unequal_shape(outputs_cpu, alphabet, "seq_tokens"),
             precursors=InferenceOutput._gather_attribute(outputs_cpu, "precursors"),
-            gen_config=merged_config,
         )
 
     def to_df(self) -> pd.DataFrame:

@@ -1034,3 +1034,411 @@ def test_mass_precision_recall_equivalence():
         ), f"Results differ for {key} with threshold: {unbatched_result[key]} vs {batched_result[key]}"
 
     logger.info("MassPrecisionRecall and MassPrecisionRecallBatched results match with threshold")
+
+
+# ============================================================================
+# Multi-GPU Consistency Tests
+# ============================================================================
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.device_count() < 2, reason="Requires at least 2 GPUs")
+class TestMultiGPUConsistency:
+    """Test that metrics return the same values when run on multiple GPUs.
+
+    These tests verify that distributed training works correctly by:
+    1. Running metrics on a single device
+    2. Splitting the batch across multiple devices and running metrics
+    3. Comparing the results to ensure they match
+
+    Notes
+    -----
+    These tests require at least 2 GPUs to run.
+    """
+
+    def test_peptide_recovery_multigpu(self, request) -> None:
+        """Test PeptideRecovery returns same values on single GPU vs multiple GPUs."""
+        truth, pred, peptide_pairs = prepare_peptides("exact_match_peptides", request)
+
+        # Single GPU test
+        device = torch.device("cuda:0")
+        metric_single = PeptideRecovery(alphabet=alphabet).to(device)
+        metric_single.update(truth.to(device), pred.to(device))
+        result_single = metric_single.compute()
+
+        # Multi-GPU test - split batch across 2 GPUs
+        n_gpus = min(2, torch.cuda.device_count())
+        batch_size = truth.shape[0]
+        # Calculate split sizes to distribute all sequences across GPUs
+        base_size = batch_size // n_gpus
+        remainder = batch_size % n_gpus
+        split_sizes = [base_size + (1 if i < remainder else 0) for i in range(n_gpus)]
+        splits = torch.split(torch.arange(batch_size), split_sizes)
+
+        metrics_multi = [PeptideRecovery(alphabet=alphabet).to(f"cuda:{i}") for i in range(n_gpus)]
+
+        for i, (metric, split_idx) in enumerate(zip(metrics_multi, splits, strict=False)):
+            device = torch.device(f"cuda:{i}")
+            truth_split = truth[split_idx].to(device)
+            pred_split = pred[split_idx].to(device)
+            metric.update(truth_split, pred_split)
+
+        # Manually aggregate results (simulating what dist_reduce_fx does)
+        # Move to CPU for aggregation since tensors are on different devices
+        total_matches = sum(m.matches.cpu() for m in metrics_multi)
+        total_count = sum(m.count.cpu() for m in metrics_multi)
+        result_multi = total_matches.float() / total_count.float()
+
+        assert torch.allclose(result_single.cpu(), result_multi, rtol=1e-5), (
+            f"Multi-GPU result {result_multi} differs from single GPU {result_single}"
+        )
+        logger.info(f"PeptideRecovery multi-GPU test passed: {result_single} == {result_multi}")
+
+    def test_peptide_levenshtein_multigpu(self, request) -> None:
+        """Test PeptideLevenshtein returns same values on single GPU vs multiple GPUs."""
+        truth, pred, peptide_pairs = prepare_peptides("similar_peptides", request)
+
+        # Single GPU test
+        device = torch.device("cuda:0")
+        metric_single = PeptideLevenshtein(alphabet=alphabet).to(device)
+        metric_single.update(truth.to(device), pred.to(device))
+        result_single = metric_single.compute()
+
+        # Multi-GPU test - split batch across 2 GPUs
+        n_gpus = min(2, torch.cuda.device_count())
+        batch_size = truth.shape[0]
+        # Calculate split sizes to distribute all sequences across GPUs
+        base_size = batch_size // n_gpus
+        remainder = batch_size % n_gpus
+        split_sizes = [base_size + (1 if i < remainder else 0) for i in range(n_gpus)]
+        splits = torch.split(torch.arange(batch_size), split_sizes)
+
+        metrics_multi = [PeptideLevenshtein(alphabet=alphabet).to(f"cuda:{i}") for i in range(n_gpus)]
+
+        for i, (metric, split_idx) in enumerate(zip(metrics_multi, splits, strict=False)):
+            device = torch.device(f"cuda:{i}")
+            truth_split = truth[split_idx].to(device)
+            pred_split = pred[split_idx].to(device)
+            metric.update(truth_split, pred_split)
+
+        # Manually aggregate results (simulating what dist_reduce_fx does)
+        # For Levenshtein, we need to aggregate by computing each GPU's result
+        # and then combining them weighted by batch size
+        total_distance = 0.0
+        total_count = 0
+        for metric, split_idx in zip(metrics_multi, splits, strict=False):
+            # Each metric computes average distance for its split
+            metric_result = metric.compute().cpu()
+            batch_count = len(split_idx)
+            total_distance += metric_result.item() * batch_count
+            total_count += batch_count
+
+        result_multi = torch.tensor(total_distance / total_count if total_count > 0 else 0.0)
+
+        assert torch.allclose(result_single.cpu(), result_multi, rtol=1e-5), (
+            f"Multi-GPU result {result_multi} differs from single GPU {result_single}"
+        )
+        logger.info(f"PeptideLevenshtein multi-GPU test passed: {result_single} == {result_multi}")
+
+    def test_peptide_jaccard_multigpu(self, request) -> None:
+        """Test PeptideJaccard returns same values on single GPU vs multiple GPUs."""
+        truth, pred, peptide_pairs = prepare_peptides("different_order_peptides", request)
+
+        # Single GPU test
+        device = torch.device("cuda:0")
+        metric_single = PeptideJaccard(alphabet=alphabet).to(device)
+        metric_single.update(truth.to(device), pred.to(device))
+        result_single = metric_single.compute()
+
+        # Multi-GPU test - split batch across 2 GPUs
+        n_gpus = min(2, torch.cuda.device_count())
+        batch_size = truth.shape[0]
+        # Calculate split sizes to distribute all sequences across GPUs
+        base_size = batch_size // n_gpus
+        remainder = batch_size % n_gpus
+        split_sizes = [base_size + (1 if i < remainder else 0) for i in range(n_gpus)]
+        splits = torch.split(torch.arange(batch_size), split_sizes)
+
+        metrics_multi = [PeptideJaccard(alphabet=alphabet).to(f"cuda:{i}") for i in range(n_gpus)]
+
+        for i, (metric, split_idx) in enumerate(zip(metrics_multi, splits, strict=False)):
+            device = torch.device(f"cuda:{i}")
+            truth_split = truth[split_idx].to(device)
+            pred_split = pred[split_idx].to(device)
+            metric.update(truth_split, pred_split)
+
+        # Manually aggregate results (simulating what dist_reduce_fx does)
+        # Move to CPU for aggregation since tensors are on different devices
+        total_jaccard = sum(m.jaccard.cpu() for m in metrics_multi)
+        total_count = sum(m.total.cpu() for m in metrics_multi)
+        result_multi = total_jaccard / total_count
+
+        assert torch.allclose(result_single.cpu(), result_multi, rtol=1e-5), (
+            f"Multi-GPU result {result_multi} differs from single GPU {result_single}"
+        )
+        logger.info(f"PeptideJaccard multi-GPU test passed: {result_single} == {result_multi}")
+
+    def test_peptide_jaccard_count_multigpu(self, request) -> None:
+        """Test PeptideJaccardCount returns same values on single GPU vs multiple GPUs."""
+        truth, pred, peptide_pairs = prepare_peptides("different_counts_peptides", request)
+
+        # Single GPU test
+        device = torch.device("cuda:0")
+        metric_single = PeptideJaccardCount(alphabet=alphabet).to(device)
+        metric_single.update(truth.to(device), pred.to(device))
+        result_single = metric_single.compute()
+
+        # Multi-GPU test - split batch across 2 GPUs
+        n_gpus = min(2, torch.cuda.device_count())
+        batch_size = truth.shape[0]
+        # Calculate split sizes to distribute all sequences across GPUs
+        base_size = batch_size // n_gpus
+        remainder = batch_size % n_gpus
+        split_sizes = [base_size + (1 if i < remainder else 0) for i in range(n_gpus)]
+        splits = torch.split(torch.arange(batch_size), split_sizes)
+
+        metrics_multi = [PeptideJaccardCount(alphabet=alphabet).to(f"cuda:{i}") for i in range(n_gpus)]
+
+        for i, (metric, split_idx) in enumerate(zip(metrics_multi, splits, strict=False)):
+            device = torch.device(f"cuda:{i}")
+            truth_split = truth[split_idx].to(device)
+            pred_split = pred[split_idx].to(device)
+            metric.update(truth_split, pred_split)
+
+        # Manually aggregate results (simulating what dist_reduce_fx does)
+        # Move to CPU for aggregation since tensors are on different devices
+        total_matches = sum(m.value_count_matches.cpu() for m in metrics_multi)
+        total_counts = sum(m.total_target_counts.cpu() for m in metrics_multi)
+        result_multi = total_matches / total_counts
+
+        assert torch.allclose(result_single.cpu(), result_multi, rtol=1e-5), (
+            f"Multi-GPU result {result_multi} differs from single GPU {result_single}"
+        )
+        logger.info(f"PeptideJaccardCount multi-GPU test passed: {result_single} == {result_multi}")
+
+    def test_amino_acid_metric_multigpu(self, request) -> None:
+        """Test AminoAcidMetric returns same values on single GPU vs multiple GPUs."""
+        truth, pred, peptide_pairs = prepare_peptides("similar_peptides", request)
+
+        # Single GPU test
+        device = torch.device("cuda:0")
+        metric_single = AminoAcidMetric(
+            metric_class=MulticlassF1Score,
+            alphabet=alphabet,
+            num_classes=len(alphabet.tokens),
+            ignore_index=alphabet.padding_idx,
+            average="micro",
+        ).to(device)
+        metric_single.update(truth.to(device), pred.to(device))
+        result_single = metric_single.compute()
+
+        # Multi-GPU test - split batch across 2 GPUs
+        n_gpus = min(2, torch.cuda.device_count())
+        batch_size = truth.shape[0]
+        # Calculate split sizes to distribute all sequences across GPUs
+        base_size = batch_size // n_gpus
+        remainder = batch_size % n_gpus
+        split_sizes = [base_size + (1 if i < remainder else 0) for i in range(n_gpus)]
+        splits = torch.split(torch.arange(batch_size), split_sizes)
+
+        metrics_multi = [
+            AminoAcidMetric(
+                metric_class=MulticlassF1Score,
+                alphabet=alphabet,
+                num_classes=len(alphabet.tokens),
+                ignore_index=alphabet.padding_idx,
+                average="micro",
+            ).to(f"cuda:{i}")
+            for i in range(n_gpus)
+        ]
+
+        for i, (metric, split_idx) in enumerate(zip(metrics_multi, splits, strict=False)):
+            device = torch.device(f"cuda:{i}")
+            truth_split = truth[split_idx].to(device)
+            pred_split = pred[split_idx].to(device)
+            metric.update(truth_split, pred_split)
+
+        # Manually aggregate results (simulating what dist_reduce_fx does with 'cat')
+        # Move to CPU for aggregation since tensors are on different devices
+        all_metrics = torch.cat([m.sequence_metrics.cpu() for m in metrics_multi])
+        result_multi = all_metrics.mean()
+
+        assert torch.allclose(result_single.cpu(), result_multi, rtol=1e-5), (
+            f"Multi-GPU result {result_multi} differs from single GPU {result_single}"
+        )
+        logger.info(f"AminoAcidMetric multi-GPU test passed: {result_single} == {result_multi}")
+
+    def test_mass_er_multigpu(self, request) -> None:
+        """Test MassER returns same values on single GPU vs multiple GPUs."""
+        truth, pred, confidences, _, _, data = prepare_mass_peptides("peptides_with_confidence", request)
+
+        # Single GPU test
+        device = torch.device("cuda:0")
+        metric_single = MassER(alphabet=alphabet).to(device)
+        metric_single.update(truth.to(device), pred.to(device))
+        result_single = metric_single.compute()
+
+        # Multi-GPU test - split batch across 2 GPUs
+        n_gpus = min(2, torch.cuda.device_count())
+        batch_size = truth.shape[0]
+        # Calculate split sizes to distribute all sequences across GPUs
+        base_size = batch_size // n_gpus
+        remainder = batch_size % n_gpus
+        split_sizes = [base_size + (1 if i < remainder else 0) for i in range(n_gpus)]
+        splits = torch.split(torch.arange(batch_size), split_sizes)
+
+        metrics_multi = [MassER(alphabet=alphabet).to(f"cuda:{i}") for i in range(n_gpus)]
+
+        for i, (metric, split_idx) in enumerate(zip(metrics_multi, splits, strict=False)):
+            device = torch.device(f"cuda:{i}")
+            truth_split = truth[split_idx].to(device)
+            pred_split = pred[split_idx].to(device)
+            metric.update(truth_split, pred_split)
+
+        # Manually aggregate results (simulating what dist_reduce_fx does)
+        # Move to CPU for aggregation since tensors are on different devices
+        total_er = sum(m.aa_er.cpu() for m in metrics_multi)
+        total_count = sum(m.count.cpu() for m in metrics_multi)
+        result_multi = total_er.float() / total_count.float()
+
+        assert torch.allclose(result_single.cpu(), result_multi, rtol=1e-5), (
+            f"Multi-GPU result {result_multi} differs from single GPU {result_single}"
+        )
+        logger.info(f"MassER multi-GPU test passed: {result_single} == {result_multi}")
+
+    def test_mass_matches_precursor_multigpu(self, request) -> None:
+        """Test MassMatchesPrecursor returns same values on single GPU vs multiple GPUs."""
+        truth, pred, _, precursor_mzs, precursor_charges, data = prepare_mass_peptides(
+            "peptides_with_precursor_info", request
+        )
+
+        # Single GPU test
+        device = torch.device("cuda:0")
+        metric_single = MassMatchesPrecursor(alphabet=alphabet).to(device)
+        metric_single.update(
+            truth.to(device),
+            pred.to(device),
+            prec_mz=precursor_mzs.to(device),
+            prec_charge=precursor_charges.to(device),
+        )
+        result_single = metric_single.compute()
+
+        # Multi-GPU test - split batch across 2 GPUs
+        n_gpus = min(2, torch.cuda.device_count())
+        batch_size = truth.shape[0]
+        # Calculate split sizes to distribute all sequences across GPUs
+        base_size = batch_size // n_gpus
+        remainder = batch_size % n_gpus
+        split_sizes = [base_size + (1 if i < remainder else 0) for i in range(n_gpus)]
+        splits = torch.split(torch.arange(batch_size), split_sizes)
+
+        metrics_multi = [MassMatchesPrecursor(alphabet=alphabet).to(f"cuda:{i}") for i in range(n_gpus)]
+
+        for i, (metric, split_idx) in enumerate(zip(metrics_multi, splits, strict=False)):
+            device = torch.device(f"cuda:{i}")
+            truth_split = truth[split_idx].to(device)
+            pred_split = pred[split_idx].to(device)
+            prec_mz_split = precursor_mzs[split_idx].to(device)
+            prec_charge_split = precursor_charges[split_idx].to(device)
+            metric.update(truth_split, pred_split, prec_mz=prec_mz_split, prec_charge=prec_charge_split)
+
+        # Manually aggregate results (simulating what dist_reduce_fx does)
+        # Move to CPU for aggregation since tensors are on different devices
+        total_count = sum(m.count.cpu() for m in metrics_multi)
+        result_multi = {
+            "matches_truth": sum(m.matches_truth.cpu() for m in metrics_multi).float() / total_count.float(),
+            "matches_preds": sum(m.matches_preds.cpu() for m in metrics_multi).float() / total_count.float(),
+            "delta_mass_ppm_truth_isotope_0": sum(m.delta_mass_ppm_truth_isotope_0.cpu() for m in metrics_multi).float()
+            / total_count.float(),
+            "delta_mass_ppm_truth_isotope_1": sum(m.delta_mass_ppm_truth_isotope_1.cpu() for m in metrics_multi).float()
+            / total_count.float(),
+            "delta_mass_ppm_preds_isotope_0": sum(m.delta_mass_ppm_preds_isotope_0.cpu() for m in metrics_multi).float()
+            / total_count.float(),
+            "delta_mass_ppm_preds_isotope_1": sum(m.delta_mass_ppm_preds_isotope_1.cpu() for m in metrics_multi).float()
+            / total_count.float(),
+        }
+
+        # Compare all keys
+        for key in result_single:
+            assert torch.allclose(result_single[key].cpu(), result_multi[key], rtol=1e-5), (
+                f"Multi-GPU result for {key} {result_multi[key]} differs from single GPU {result_single[key]}"
+            )
+
+        logger.info("MassMatchesPrecursor multi-GPU test passed")
+
+    def test_mass_precision_recall_batched_multigpu(self, request) -> None:
+        """Test MassPrecisionRecallBatched returns same values on single GPU vs multiple GPUs."""
+        truth, pred, confidences, _, _, data = prepare_mass_peptides("peptides_with_confidence", request)
+
+        # Single GPU test
+        device = torch.device("cuda:0")
+        metric_single = MassPrecisionRecallBatched(alphabet=alphabet).to(device)
+        prec_mz = torch.zeros(len(truth), device=device)
+        prec_charge = torch.ones(len(truth), dtype=torch.int, device=device)
+        metric_single.update(
+            truth.to(device),
+            pred.to(device),
+            prec_mz=prec_mz,
+            prec_charge=prec_charge,
+            conf=confidences.to(device),
+        )
+        result_single = metric_single.compute()
+
+        # Multi-GPU test - split batch across 2 GPUs
+        n_gpus = min(2, torch.cuda.device_count())
+        batch_size = truth.shape[0]
+        # Calculate split sizes to distribute all sequences across GPUs
+        base_size = batch_size // n_gpus
+        remainder = batch_size % n_gpus
+        split_sizes = [base_size + (1 if i < remainder else 0) for i in range(n_gpus)]
+        splits = torch.split(torch.arange(batch_size), split_sizes)
+
+        metrics_multi = [MassPrecisionRecallBatched(alphabet=alphabet).to(f"cuda:{i}") for i in range(n_gpus)]
+
+        for i, (metric, split_idx) in enumerate(zip(metrics_multi, splits, strict=False)):
+            device = torch.device(f"cuda:{i}")
+            truth_split = truth[split_idx].to(device)
+            pred_split = pred[split_idx].to(device)
+            conf_split = confidences[split_idx].to(device)
+            prec_mz_split = torch.zeros(len(split_idx), device=device)
+            prec_charge_split = torch.ones(len(split_idx), dtype=torch.int, device=device)
+            metric.update(
+                truth_split,
+                pred_split,
+                prec_mz=prec_mz_split,
+                prec_charge=prec_charge_split,
+                conf=conf_split,
+            )
+
+        # Manually aggregate results (simulating what dist_reduce_fx does)
+        # Move to CPU for aggregation since tensors are on different devices
+        n_targ_pep = sum(m.n_targ_pep.cpu() for m in metrics_multi)
+        n_targ_aa = sum(m.n_targ_aa.cpu() for m in metrics_multi)
+        n_pred_aa = sum(m.n_pred_aa.cpu() for m in metrics_multi)
+        n_match_aa = sum(m.n_match_aa.cpu() for m in metrics_multi)
+        n_pred_pep = sum(m.n_pred_pep.cpu() for m in metrics_multi)
+        n_match_pep = sum(m.n_match_pep.cpu() for m in metrics_multi)
+
+        pep_recall = n_match_pep.float() / n_targ_pep.float()
+        aa_recall = n_match_aa.float() / n_targ_aa.float()
+
+        if n_pred_pep == 0:
+            pep_precision = torch.tensor(1.0)
+            aa_prec = torch.tensor(1.0)
+        else:
+            pep_precision = n_match_pep.float() / n_pred_pep.float()
+            aa_prec = n_match_aa.float() / n_pred_aa.float()
+
+        result_multi = {
+            "aa_prec": aa_prec,
+            "aa_recall": aa_recall,
+            "pep_recall": pep_recall,
+            "pep_precision": pep_precision,
+        }
+
+        # Compare all keys
+        for key in result_single:
+            assert torch.allclose(result_single[key].cpu(), result_multi[key], rtol=1e-5), (
+                f"Multi-GPU result for {key} {result_multi[key]} differs from single GPU {result_single[key]}"
+            )
+
+        logger.info("MassPrecisionRecallBatched multi-GPU test passed")

@@ -25,6 +25,38 @@ class DeNovoModel:
         sync_dist: bool = True,
         prog_bar: bool = False,
     ) -> None:
+        """Log metrics for peptide predictions.
+
+        Notes
+        -----
+        For proper distributed training support, tensors are kept on their
+        original device during metric updates. TorchMetrics handles
+        synchronization across GPUs automatically using the dist_reduce_fx
+        parameter set in each metric's state variables.
+
+        Parameters
+        ----------
+        metrics : dict[str, Any]
+            Dictionary of metrics to update and log.
+        peptides_pred : torch.Tensor
+            Predicted peptide sequences.
+        peptide_truth : torch.Tensor
+            Ground truth peptide sequences.
+        prec_mz : torch.Tensor
+            Precursor m/z values.
+        prec_charge : torch.Tensor
+            Precursor charge states.
+        conf : torch.Tensor
+            Confidence scores.
+        on_step : bool, optional
+            Whether to log at each step.
+        on_epoch : bool, optional
+            Whether to log at each epoch.
+        sync_dist : bool, optional
+            Whether to synchronize across distributed processes.
+        prog_bar : bool, optional
+            Whether to display in progress bar.
+        """
         if peptide_truth.shape[0] != len(peptides_pred):
             raise ValueError(
                 f"Mismatch between true ({peptide_truth.shape[0]}) and predicted ({len(peptides_pred)}) peptide counts"
@@ -64,11 +96,11 @@ class DeNovoModel:
 
         for name, metric in metrics.items():
             metric.update(
-                peptides_pred.cpu(),
-                peptide_truth.cpu(),
-                prec_mz.cpu() if metric.prec_mz_required else None,
-                prec_charge.cpu() if metric.prec_charge_required else None,
-                conf.cpu() if metric.conf_required else None,
+                peptides_pred,
+                peptide_truth,
+                prec_mz if metric.prec_mz_required else None,
+                prec_charge if metric.prec_charge_required else None,
+                conf if metric.conf_required else None,
             )
             value = metric.compute()
             if isinstance(value, float) or (isinstance(value, torch.Tensor) and value.numel() == 1):

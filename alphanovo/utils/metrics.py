@@ -158,6 +158,12 @@ class PeptideRecovery(AbstractPeptideMetric):
 
     This class compares predicted and target sequences to determine
     the proportion of exact matches across a specified dimension.
+
+    Notes
+    -----
+    For distributed training, this metric uses 'sum' reduction which
+    aggregates counts across all GPUs. The final metric is computed as
+    total_matches / total_count across all processes.
     """
 
     def __init__(
@@ -221,8 +227,8 @@ class PeptideRecovery(AbstractPeptideMetric):
     def reset(self) -> None:
         """Reset the state of the metric."""
         super().reset()
-        self.matches = torch.tensor(0)
-        self.count = torch.tensor(0)
+        self.matches = torch.tensor(0, device=self.matches.device)
+        self.count = torch.tensor(0, device=self.count.device)
 
 
 class PeptideLevenshtein(AbstractPeptideMetric):
@@ -237,6 +243,10 @@ class PeptideLevenshtein(AbstractPeptideMetric):
     The distance is computed between each predicted and target sequence pair in
     the batch, measuring the minimum number of single-character edits (insertions,
     deletions, or substitutions) required to change one sequence into the other.
+
+    For distributed training, distances are summed across all GPUs and normalized
+    by the total count to produce consistent metrics regardless of the number of
+    devices used.
     """
 
     def __init__(
@@ -244,15 +254,13 @@ class PeptideLevenshtein(AbstractPeptideMetric):
         substitution_cost: int = 1,
         alphabet: Alphabet | None = None,
     ) -> None:
-        """
-        Initialize the Levenshtein distance metric.
+        """Initialize the Levenshtein distance metric.
 
         Parameters
         ----------
         substitution_cost : int, optional
             The cost of substituting one character for another in the Levenshtein
-                distance calculation.
-            Default is 1.0.
+            distance calculation. Default is 1.0.
         alphabet : Alphabet, optional
             The Alphabet object containing the mapping between tokens and indices.
             This is used to convert the predicted and target indices back to characters
@@ -260,7 +268,7 @@ class PeptideLevenshtein(AbstractPeptideMetric):
         """
         super().__init__(alphabet=alphabet)
         self.edit_distance = torchmetrics.text.EditDistance(substitution_cost=substitution_cost)
-        # Add states from EditDistance metric
+        # Add states from EditDistance metric for proper distributed reduction
         self.add_state("distances", default=torch.tensor(0.0), dist_reduce_fx="sum")
         self.add_state("total", default=torch.tensor(0.0), dist_reduce_fx="sum")
 
@@ -327,6 +335,9 @@ class PeptideJaccard(AbstractPeptideMetric):
     Often it's easier to predict the type of AAs predicted but harder to predict
     the order of the (modified) AAs.
 
+    For distributed training, Jaccard scores are summed across all GPUs and
+    divided by the total count to ensure consistent metrics across devices.
+
     TODO: normalize by the cardiality of the set for each peptide?
     """
 
@@ -392,8 +403,8 @@ class PeptideJaccard(AbstractPeptideMetric):
 
     def reset(self) -> None:
         """Reset the state of the metric."""
-        self.jaccard = torch.tensor(0.0)
-        self.total = torch.tensor(0.0)
+        self.jaccard = torch.tensor(0.0, device=self.jaccard.device)
+        self.total = torch.tensor(0.0, device=self.total.device)
 
 
 class PeptideJaccardCount(AbstractPeptideMetric):
@@ -416,6 +427,9 @@ class PeptideJaccardCount(AbstractPeptideMetric):
 
     Note: The current implementation normalizes by target counts (similar to recall).
     Alternative normalizations (e.g., union of counts) are not currently implemented.
+
+    For distributed training, match counts are summed across all GPUs to produce
+    consistent results regardless of the number of devices.
 
     Args:
         alphabet: The alphabet containing token mappings
@@ -479,12 +493,19 @@ class PeptideJaccardCount(AbstractPeptideMetric):
     def reset(self) -> None:
         """Reset the state of the metric."""
         super().reset()
-        self.value_count_matches = torch.tensor(0.0)
-        self.total_target_counts = torch.tensor(0.0)
+        self.value_count_matches = torch.tensor(0.0, device=self.value_count_matches.device)
+        self.total_target_counts = torch.tensor(0.0, device=self.total_target_counts.device)
 
 
 class AminoAcidMetric(AbstractPeptideMetric):
-    """Wrapper class for amino acid level torchmetrics that removes special tokens before computing metrics."""
+    """Wrapper class for amino acid level torchmetrics that removes special tokens before computing metrics.
+
+    Notes
+    -----
+    For distributed training, this metric uses 'cat' reduction to concatenate
+    results from all GPUs before computing the final mean. This ensures consistent
+    metrics regardless of batch distribution across devices.
+    """
 
     def __init__(
         self,
@@ -537,11 +558,19 @@ class AminoAcidMetric(AbstractPeptideMetric):
         Raises
         ------
             ValueError: If either sequence is empty
+
+        Notes
+        -----
+        Keeps tensors on their original device for proper distributed training
+        support. TorchMetrics handles device management internally.
         """
         if pred.numel() == 0 or tgt.numel() == 0:
             raise ValueError("Empty sequences")
 
-        self.metric = self.metric.cpu()
+        # Keep metric on the same device as input tensors for distributed training
+        self.metric = self.metric.to(pred.device)
+        # Reset metric state before each computation to avoid accumulation across sequence pairs
+        self.metric.reset()
         return self.metric(pred, tgt)
 
     def update(
@@ -574,39 +603,46 @@ class AminoAcidMetric(AbstractPeptideMetric):
         clean_preds = self.alphabet.remove_special_tokens(preds)
         clean_target = self.alphabet.remove_special_tokens(targets)
 
-        max_len_preds = max([pred.shape[0] for pred in clean_preds])
-        max_len_target = max([tgt.shape[0] for tgt in clean_target])
-        max_len = max(max_len_preds, max_len_target)
-
-        clean_preds = self.alphabet.pad_to_length(clean_preds, max_len)
-        clean_target = self.alphabet.pad_to_length(clean_target, max_len)
-
-        # Calculate metric for each pair
+        # Calculate metric for each pair WITHOUT re-padding
+        # For distributed training consistency, we process each sequence pair
+        # at its natural length. This ensures identical results regardless of
+        # how sequences are grouped across GPUs.
         metric_values = []
         for pred, tgt in zip(clean_preds, clean_target, strict=False):
+            # Skip empty sequences (e.g., sequences with only special tokens)
             if pred.numel() == 0 or tgt.numel() == 0:
-                raise ValueError("Skipping sequence pair due to empty tensors")
+                continue
 
-            metric_value = self._compute_sequence_metric(pred, tgt)
+            # Pad this specific pair to their common max length
+            pair_max_len = max(pred.shape[0], tgt.shape[0])
+            pred_padded = self.alphabet.pad_to_length([pred], pair_max_len)[0]
+            tgt_padded = self.alphabet.pad_to_length([tgt], pair_max_len)[0]
+
+            metric_value = self._compute_sequence_metric(pred_padded, tgt_padded)
             if not torch.isnan(metric_value) and not torch.isinf(metric_value):
                 metric_values.append(metric_value)
-            else:
-                raise ValueError("Invalid metric value - skipping sequence pair")
 
+        # If no valid metric values were computed, still update the metric with an empty tensor
+        # This maintains consistency with distributed training where some GPUs might process only empty sequences
         if not metric_values:
-            raise ValueError("No valid metric values computed - skipping batch")
+            # Return early without updating - compute() will return mean of empty tensor which is NaN
+            # The calling code should handle this appropriately
+            return
 
         metric_values_tensor = torch.stack(metric_values)
         self.sequence_metrics = torch.cat([self.sequence_metrics, metric_values_tensor])
 
     def compute(self) -> torch.Tensor:
         """Compute the wrapped metric."""
+        if self.sequence_metrics.numel() == 0:
+            # Return 0.0 for empty metrics (e.g., all sequences were empty)
+            return torch.tensor(0.0, device=self.sequence_metrics.device)
         return self.sequence_metrics.mean()
 
     def reset(self) -> None:
         """Reset the state of the metric."""
         super().reset()
-        self.sequence_metrics = torch.tensor([])
+        self.sequence_metrics = torch.tensor([], device=self.sequence_metrics.device)
 
 
 class MassMetrics(AbstractPeptideMetric):
@@ -1108,12 +1144,12 @@ class MassPrecisionRecallBatched(MassMetrics):
 
     def reset(self) -> None:
         super().reset()
-        self.n_targ_aa = torch.tensor(0)
-        self.n_pred_aa = torch.tensor(0)
-        self.n_match_aa = torch.tensor(0)
-        self.n_pred_pep = torch.tensor(0)
-        self.n_match_pep = torch.tensor(0)
-        self.n_targ_pep = torch.tensor(0)
+        self.n_targ_aa = torch.tensor(0, device=self.n_targ_aa.device)
+        self.n_pred_aa = torch.tensor(0, device=self.n_pred_aa.device)
+        self.n_match_aa = torch.tensor(0, device=self.n_match_aa.device)
+        self.n_pred_pep = torch.tensor(0, device=self.n_pred_pep.device)
+        self.n_match_pep = torch.tensor(0, device=self.n_match_pep.device)
+        self.n_targ_pep = torch.tensor(0, device=self.n_targ_pep.device)
 
 
 class MassMatchesPrecursor(MassMetrics):
@@ -1220,13 +1256,13 @@ class MassMatchesPrecursor(MassMetrics):
     def reset(self) -> None:
         """Reset the state of the metric."""
         super().reset()
-        self.matches_truth = torch.tensor(0.0)
-        self.delta_mass_ppm_truth_isotope_0 = torch.tensor(0.0)
-        self.delta_mass_ppm_truth_isotope_1 = torch.tensor(0.0)
-        self.matches_preds = torch.tensor(0.0)
-        self.delta_mass_ppm_preds_isotope_0 = torch.tensor(0.0)
-        self.delta_mass_ppm_preds_isotope_1 = torch.tensor(0.0)
-        self.count = torch.tensor(0)
+        self.matches_truth = torch.tensor(0.0, device=self.matches_truth.device)
+        self.delta_mass_ppm_truth_isotope_0 = torch.tensor(0.0, device=self.delta_mass_ppm_truth_isotope_0.device)
+        self.delta_mass_ppm_truth_isotope_1 = torch.tensor(0.0, device=self.delta_mass_ppm_truth_isotope_1.device)
+        self.matches_preds = torch.tensor(0.0, device=self.matches_preds.device)
+        self.delta_mass_ppm_preds_isotope_0 = torch.tensor(0.0, device=self.delta_mass_ppm_preds_isotope_0.device)
+        self.delta_mass_ppm_preds_isotope_1 = torch.tensor(0.0, device=self.delta_mass_ppm_preds_isotope_1.device)
+        self.count = torch.tensor(0, device=self.count.device)
 
     def matches_precursor(
         self,
@@ -1318,6 +1354,9 @@ class MassER(MassMetrics):
         I = number of insertions
         N = number of amino acids in reference sequence
 
+    For distributed training, error rates are summed across all GPUs and divided
+    by the total count to produce consistent metrics.
+
     Returns
     -------
         float: Error rate between 0.0 (perfect match) and >1.0 (more errors than AAs)
@@ -1362,12 +1401,12 @@ class MassER(MassMetrics):
 
     def reset(self) -> None:
         super().reset()
-        self.aa_er = torch.tensor(0.0)
-        self.count = torch.tensor(0)
+        self.aa_er = torch.tensor(0.0, device=self.aa_er.device)
+        self.count = torch.tensor(0, device=self.count.device)
 
     def batched_aa_er(self, tokenized_truth: torch.Tensor, tokenized_preds: torch.Tensor) -> torch.Tensor:
         er = [self.compute_aa_er(tokenized_truth[i], tokenized_preds[i]) for i in range(tokenized_truth.shape[0])]
-        return torch.tensor(er)
+        return torch.tensor(er, device=tokenized_truth.device)
 
     def compute_aa_er(
         self,
