@@ -3,6 +3,7 @@ import random
 import sys
 from unittest.mock import MagicMock
 
+import lightning
 import numpy as np
 import pandas as pd
 import pytest
@@ -74,6 +75,7 @@ def set_random_seeds():
     torch.cuda.manual_seed_all(SEED)
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
+    lightning.seed_everything(SEED, workers=True)
     logger.info(f"Random seeds set to {SEED}")
 
 
