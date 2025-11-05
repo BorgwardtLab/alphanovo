@@ -14,6 +14,8 @@ from pyprojroot import here
 from torchmetrics.classification import MulticlassAccuracy, MulticlassF1Score, MulticlassPrecision, MulticlassRecall
 
 from alphanovo.constants import TOKENS
+from alphanovo.dataset.collate import custom_collate
+from alphanovo.dataset.dataset import UniformSpectraDataset
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.casanovo import Casanovo
@@ -642,28 +644,54 @@ def test_config(hydra_config):
 
 @pytest.fixture
 def create_test_batch(alphabet):
-    """Create a test batch for AlphaNovo models."""
+    """Create a test batch for AlphaNovo models using real data from HDF files.
 
-    def _create_test_batch(batch_size=2, n_peaks=100, seq_len=20):
-        spectra = torch.randn(batch_size, n_peaks, 2)
-        precursors = torch.tensor([[500.0, 2.0, 250.0], [600.0, 3.0, 200.0]])
-        gt_tokens = torch.randint(
-            alphabet.cls_idx + 1,
-            alphabet.vocab_size - 1,
-            (batch_size, seq_len),
-        )
-        gt_tokens[:, 0] = alphabet.cls_idx
-        gt_tokens[:, -1] = alphabet.eos_idx
-        spec_idx = torch.arange(batch_size)
+    Loads actual spectra and sequences from tests/test_data/Homo_sapiens.hdf
+    instead of generating random data.
 
-        return BatchDict(
-            {
-                "spectra": spectra,
-                "precursors": precursors,
-                "gt_tokens": gt_tokens,
-                "spec_idx": spec_idx,
-            }
+    Parameters
+    ----------
+    alphabet : Alphabet
+        The alphabet instance for tokenization.
+
+    Returns
+    -------
+    callable
+        A function that creates a BatchDict with real data.
+    """
+
+    def _create_test_batch(batch_size=2, n_peaks=100, seq_len=None) -> BatchDict:
+        """Create a test batch using real data from HDF files.
+
+        Parameters
+        ----------
+        batch_size : int, optional
+            Number of samples in the batch (default: 2).
+        n_peaks : int, optional
+            Maximum number of peaks per spectrum (default: 100).
+        seq_len : int, optional
+            Not used; kept for backward compatibility. Sequence length is
+            determined by actual peptide sequences in the data.
+
+        Returns
+        -------
+        BatchDict
+            A dictionary containing spectra, precursors, gt_tokens, and spec_idx.
+        """
+        dataset_path = here() / "tests/test_data/Homo_sapiens.hdf"
+
+        # Load dataset with specified n_peaks
+        dataset = UniformSpectraDataset(
+            str(dataset_path),
+            n_peaks=n_peaks,
+            is_preprocessed=False,
         )
+
+        # Get the first batch_size samples from the dataset
+        batch = [dataset[i] for i in range(min(batch_size, len(dataset)))]
+
+        # Use custom_collate to create a proper BatchDict
+        return custom_collate(batch, alphabet)
 
     return _create_test_batch
 
