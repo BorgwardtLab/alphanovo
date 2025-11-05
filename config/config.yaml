@@ -1,6 +1,6 @@
 defaults:
   - data: mpib_metaptcm_v07
-  - model: casanovo
+  - model: alphanovo
   - preprocessing: default
   - training: default
   - inference: default
