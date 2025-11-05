@@ -2,7 +2,7 @@
 
 import inspect
 import math
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from alphanovo.model.casanovo import Casanovo
 from alphanovo.model.runner import ModelRunner
@@ -17,9 +17,9 @@ def test_model_runner_with_fractional_scheduler_params(test_config):
     config = test_config()
 
     dataset_size = 1000
-    mock_datamodule = Mock()
-    mock_train_dataset = Mock()
-    mock_train_dataset.__len__ = Mock(return_value=dataset_size)
+    mock_datamodule = MagicMock()
+    mock_train_dataset = MagicMock()
+    mock_train_dataset.__len__.return_value = dataset_size
     mock_datamodule.train_dataset = mock_train_dataset
 
     expected_total_iters = math.ceil(
