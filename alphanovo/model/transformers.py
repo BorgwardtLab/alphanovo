@@ -291,9 +291,12 @@ class PeptideDecoder(nn.Module):
             Input peptide sequences.
             - If a torch.Tensor of shape (B, L): token indices for the sequences.
             - If None: decoding is conditioned only on the precursor embedding (no sequence tokens).
+              This is used by Casanovo for the initial beam search step.
             - Note: The list[str] case is not fully implemented in the current code.
         precursors : torch.Tensor
-            Precursor features with at least two columns, shape (B, 2) or (B, 3).
+            Precursor features of shape (B, 2+) with columns [mass, charge, ...].
+            Only the first two columns (mass and charge) are used by the decoder.
+            Additional columns (e.g., precursor_mz) are ignored but allowed.
         memory : torch.Tensor
             Encoder outputs of shape (B, P+1, D), where:
             - P+1 = n_peaks + 1 (the extra position is the learned latent spectrum token)
@@ -327,7 +330,8 @@ class PeptideDecoder(nn.Module):
         if self.reverse:
             tokens = tokens.flip(dims=[1])  # type: ignore[attr-defined]
 
-        # Prepare mass and charge
+        # Prepare mass and charge (use only first 2 columns: mass and charge)
+        precursors = precursors[:, :2]
         masses = self.mass_encoder(precursors[:, None, 0])
         # all peptides have a charge of at least one, otherwise they are not observable with MS
         charges_int = torch.clamp(precursors[:, 1].int(), 1, self.max_charge)

@@ -399,7 +399,7 @@ class AlphaNovo(
         gt_tokens = batch["gt_tokens"]  # Ground truth sequences
 
         memories, mem_masks = self.encoder(spectra)
-        logits, _ = self.decoder(gt_tokens, precursors[:, :2], memories, mem_masks)
+        logits, _ = self.decoder(gt_tokens, precursors, memories, mem_masks)
 
         loss = self.train_tf_loss(
             einops.rearrange(logits[:, :-1, :], "b t v -> (b t) v"),
