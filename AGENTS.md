@@ -5,17 +5,83 @@ This a file intended for AI coding agents to instruct them how to interact with 
 ## Project management
 We are using `uv` for managing dependencies.
 
+## Docstrings
+
+I want to use `numpy`-style docstrings.
+
 ## Testing
 
 Use a `pytest`-based test suite. Make extensive use of fixtures, instead of setup and teardowns.
+
+### Docstring Testing
+
+Docstring examples are automatically tested when running `pytest`. The test suite uses both `xdoctest` and Python's built-in `doctest` to verify examples.
+
+**Requirements for testable docstring examples:**
+
+1. **Include all necessary imports**:
+   ```python
+   Example
+   -------
+   >>> import torch
+   >>> from alphanovo.model.transformers import SpectrumEncoder
+   >>> encoder = SpectrumEncoder(dim_model=128)
+   ```
+
+2. **Show expected output**:
+   ```python
+   >>> x = torch.tensor([1, 2, 3])
+   >>> x.sum()
+   tensor(6)
+   ```
+
+3. **Keep examples simple and focused** on demonstrating core functionality
+
+4. **Use complete, runnable code** - avoid placeholder comments like `# code here`
+
+**Example template:**
+```python
+def my_function(x: torch.Tensor) -> torch.Tensor:
+    """Process input tensor.
+
+    Parameters
+    ----------
+    x : torch.Tensor
+        Input tensor of shape (B, N).
+
+    Returns
+    -------
+    torch.Tensor
+        Processed tensor of shape (B, N).
+
+    Example
+    -------
+    >>> import torch
+    >>> from alphanovo.module import my_function
+    >>> x = torch.randn(4, 10)
+    >>> result = my_function(x)
+    >>> result.shape
+    torch.Size([4, 10])
+    """
+    return x * 2
+```
+
+**Running docstring tests:**
+```bash
+# Run all tests including docstring examples
+pytest
+
+# Run docstring tests for specific module
+pytest alphanovo/tokenizers/tokenizers.py --xdoctest-modules -v
+```
+
+**Note:** `alphanovo/model/transformers.py` is excluded from automatic docstring testing due to naming conflicts with the HuggingFace transformers package.
 
 ## Logging
 
 Use `loguru` for logging. I want the logs in the standard output and a file.
 
-## Docstrings
 
-I want to use `numpy`-style docstrings.
 
 ## Multi-GPU Support
 
