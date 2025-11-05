@@ -303,16 +303,15 @@ class ModelRunner:
         logger.trace(f"Trainer configured with:\n{trainer_cfg}")
         self.trainer = pl.Trainer(**trainer_cfg)
 
-    def initialize_model(self, *, load_weights: bool = False) -> None:  # noqa: PLR0912 too many branches
-        """Initialize the Casanovo model."""
-        pl.seed_everything(
-            self.config.training.seed.random_seed,
-            workers=self.config.training.seed.workers,
-        )
+    def _compute_training_schedule(self) -> tuple[float, float]:
+        """
+        Compute warmup iterations and cosine schedule period.
 
-        # If warmup_iters is set as a fraction of the total training iters,
-        # calculate the total number of training iters and update the warmup_iters
-        # parameter.
+        Returns
+        -------
+        tuple[float, float]
+            (warmup_iters, cosine_schedule_period_iters)
+        """
         n_devices = self._get_n_devices()
         if self.datamodule is not None and self.datamodule.train_dataset is not None:
             total_iters = math.ceil(
@@ -333,109 +332,157 @@ class ModelRunner:
         else:
             cosine_schedule_period_iters = self.config.training.cosine_schedule_period_iters
 
+        return warmup_iters, cosine_schedule_period_iters
+
+    def _initialize_casanovo_model(self, warmup_iters: float, cosine_schedule_period_iters: float) -> Casanovo:
+        """
+        Initialize Casanovo model with configuration.
+
+        Parameters
+        ----------
+        warmup_iters : float
+            Number of warmup iterations
+        cosine_schedule_period_iters : float
+            Period for cosine learning rate schedule
+
+        Returns
+        -------
+        Casanovo
+            Initialized Casanovo model
+        """
+        model_params = {
+            "dim_model": self.config.model.dim_model,
+            "n_head": self.config.model.n_head,
+            "dim_feedforward": self.config.model.dim_feedforward,
+            "n_layers": self.config.model.n_layers,
+            "activation": self.config.model.activation,
+            "norm_first": self.config.model.norm_first,
+            "dropout": self.config.model.dropout,
+            "dim_intensity": self.config.model.dim_intensity,
+            "max_length": self.config.model.max_length,
+            "max_charge": self.config.model.max_charge,
+            "precursor_mass_tol": self.config.inference.precursor_mass_tol,
+            "isotope_error_range": self.config.inference.isotope_error_range,
+            "min_peptide_len": self.config.inference.min_peptide_len,
+            "n_beams": self.config.model.n_beams,
+            "top_match": self.config.model.top_match,
+            "train_label_smoothing": self.config.training.train_label_smoothing,
+            "warmup_iters": warmup_iters,
+            "cosine_schedule_period_iters": cosine_schedule_period_iters,
+            "lr": self.config.training.learning_rate,
+            "weight_decay": self.config.training.weight_decay,
+            "alphabet": self.alphabet,
+        }
+        return Casanovo(**model_params)
+
+    def _initialize_spectrum_decoder_model(self) -> SpectrumDecoder:
+        """
+        Initialize SpectrumDecoder model (LLaMA/GPT2) with configuration.
+
+        Returns
+        -------
+        SpectrumDecoder
+            Initialized SpectrumDecoder model
+        """
+        model_params = {
+            "dim_intensity": self.config.model.dim_intensity,
+            "max_length": self.config.model.max_length,
+            "max_charge": self.config.model.max_charge,
+            "precursor_mass_tol": self.config.inference.precursor_mass_tol,
+            "isotope_error_range": self.config.inference.isotope_error_range,
+            "min_peptide_len": self.config.inference.min_peptide_len,
+            "model_size_params": self.config.model.model_size_params[self.config.model.size],
+            "model_params": self.config.model.model_params,
+            "model_name": self.config.model.name,
+            "n_peaks": self.config.preprocessing.n_peaks,
+            "full_validation_inference": self.config.training.full_validation_inference,
+            "alphabet": self.alphabet,
+        }
+        return SpectrumDecoder(**model_params)
+
+    def _initialize_alphanovo_model(self, warmup_iters: float, cosine_schedule_period_iters: float) -> AlphaNovo:
+        """
+        Initialize AlphaNovo model with configuration.
+
+        Parameters
+        ----------
+        warmup_iters : float
+            Number of warmup iterations
+        cosine_schedule_period_iters : float
+            Period for cosine learning rate schedule
+
+        Returns
+        -------
+        AlphaNovo
+            Initialized AlphaNovo model
+        """
+        model_params = {
+            "dim_model": self.config.model.dim_model,
+            "n_head": self.config.model.n_head,
+            "dim_feedforward": self.config.model.dim_feedforward,
+            "n_layers": self.config.model.n_layers,
+            "activation": self.config.model.activation,
+            "dropout": self.config.model.dropout,
+            "dim_intensity": self.config.model.dim_intensity,
+            "max_length": self.config.model.max_length,
+            "max_charge": self.config.model.max_charge,
+            "precursor_mass_tol": self.config.inference.precursor_mass_tol,
+            "isotope_error_range": self.config.inference.isotope_error_range,
+            "min_peptide_len": self.config.inference.min_peptide_len,
+            "train_label_smoothing": self.config.training.train_label_smoothing,
+            "warmup_iters": warmup_iters,
+            "cosine_schedule_period_iters": cosine_schedule_period_iters,
+            "lr": self.config.training.learning_rate,
+            "weight_decay": self.config.training.weight_decay,
+            "norm_first": self.config.model.norm_first,
+            "do_sample": self.config.model.do_sample,
+            "alphabet": self.alphabet,
+            "n_beams": self.config.model.n_beams,
+            "top_k": self.config.model.top_k,
+            "top_p": self.config.model.top_p,
+            "temperature": self.config.model.temperature,
+            "num_return_sequences": self.config.model.num_return_sequences,
+            "use_constraints": self.config.model.use_constraints,
+        }
+        return AlphaNovo(**model_params)
+
+    def _compile_model(self, model: pl.LightningModule) -> None:
+        """
+        Compile model components if enabled in configuration.
+
+        Parameters
+        ----------
+        model : pl.LightningModule
+            Model to compile
+        """
+        if not self.config.compute.compile:
+            return
+
+        if hasattr(model, "model"):
+            model.model = torch.compile(model.model)
+        elif hasattr(model, "encoder") and hasattr(model, "decoder"):
+            model.encoder = torch.compile(model.encoder)
+            model.decoder = torch.compile(model.decoder)
+
+    def initialize_model(self, *, load_weights: bool = False) -> None:
+        """Initialize the model based on configuration."""
+        pl.seed_everything(
+            self.config.training.seed.random_seed,
+            workers=self.config.training.seed.workers,
+        )
+
+        warmup_iters, cosine_schedule_period_iters = self._compute_training_schedule()
+
         if self.config.model.name == "casanovo":
-            model_params = {
-                "dim_model": self.config.model.dim_model,
-                "n_head": self.config.model.n_head,
-                "dim_feedforward": self.config.model.dim_feedforward,
-                "n_layers": self.config.model.n_layers,
-                "activation": self.config.model.activation,
-                "norm_first": self.config.model.norm_first,
-                "dropout": self.config.model.dropout,
-                "dim_intensity": self.config.model.dim_intensity,
-                "max_length": self.config.model.max_length,
-                "max_charge": self.config.model.max_charge,
-                "precursor_mass_tol": self.config.inference.precursor_mass_tol,
-                "isotope_error_range": self.config.inference.isotope_error_range,
-                "min_peptide_len": self.config.inference.min_peptide_len,
-                "n_beams": self.config.model.n_beams,
-                "top_match": self.config.model.top_match,
-                "train_label_smoothing": self.config.training.train_label_smoothing,
-                "warmup_iters": warmup_iters,
-                "cosine_schedule_period_iters": cosine_schedule_period_iters,
-                "lr": self.config.training.learning_rate,
-                "weight_decay": self.config.training.weight_decay,
-                "alphabet": self.alphabet,
-            }
-
-            # Reconfigurable non-architecture related parameters for a loaded model.
-            loaded_model_params = {
-                "max_length": self.config.model.max_length,
-                "precursor_mass_tol": self.config.inference.precursor_mass_tol,
-                "isotope_error_range": self.config.inference.isotope_error_range,
-                "n_beams": self.config.model.n_beams,
-                "min_peptide_len": self.config.inference.min_peptide_len,
-                "top_match": self.config.model.top_match,
-                "train_label_smoothing": self.config.training.train_label_smoothing,
-                "lr": self.config.training.learning_rate,
-                "weight_decay": self.config.training.weight_decay,
-                "alphabet": self.alphabet,
-            }
-            model_params.update(loaded_model_params)
-            model_class = Casanovo
+            self.model = self._initialize_casanovo_model(warmup_iters, cosine_schedule_period_iters)
         elif self.config.model.name in ["llama", "gpt2"]:
-            # TODO: add llama logic here
-            model_class = SpectrumDecoder
-            model_params = {
-                "dim_intensity": self.config.model.dim_intensity,
-                "max_length": self.config.model.max_length,
-                "max_charge": self.config.model.max_charge,
-                "precursor_mass_tol": self.config.inference.precursor_mass_tol,
-                "isotope_error_range": self.config.inference.isotope_error_range,
-                "min_peptide_len": self.config.inference.min_peptide_len,
-                "model_size_params": self.config.model.model_size_params[self.config.model.size],
-                "model_params": self.config.model.model_params,
-                "model_name": self.config.model.name,
-                "n_peaks": self.config.preprocessing.n_peaks,
-                "full_validation_inference": self.config.training.full_validation_inference,
-                "alphabet": self.alphabet,
-            }
-            loaded_model_params = {}
-            model_params.update(loaded_model_params)
+            self.model = self._initialize_spectrum_decoder_model()
         elif self.config.model.name == "alphanovo":
-            model_class = AlphaNovo
-            model_params = {
-                "dim_model": self.config.model.dim_model,
-                "n_head": self.config.model.n_head,
-                "dim_feedforward": self.config.model.dim_feedforward,
-                "n_layers": self.config.model.n_layers,
-                "activation": self.config.model.activation,
-                "dropout": self.config.model.dropout,
-                "dim_intensity": self.config.model.dim_intensity,
-                "max_length": self.config.model.max_length,
-                "max_charge": self.config.model.max_charge,
-                "precursor_mass_tol": self.config.inference.precursor_mass_tol,
-                "isotope_error_range": self.config.inference.isotope_error_range,
-                "min_peptide_len": self.config.inference.min_peptide_len,
-                "train_label_smoothing": self.config.training.train_label_smoothing,
-                "warmup_iters": warmup_iters,
-                "cosine_schedule_period_iters": cosine_schedule_period_iters,
-                "lr": self.config.training.learning_rate,
-                "weight_decay": self.config.training.weight_decay,
-                "norm_first": self.config.model.norm_first,
-                "do_sample": self.config.model.do_sample,
-                "alphabet": self.alphabet,
-            }
-
-            # Reconfigurable non-architecture related parameters for a loaded model.
-            loaded_model_params = {
-                "n_beams": self.config.model.n_beams,
-                "top_k": self.config.model.top_k,
-                "top_p": self.config.model.top_p,
-                "temperature": self.config.model.temperature,
-                "num_return_sequences": self.config.model.num_return_sequences,
-                "use_constraints": self.config.model.use_constraints,
-            }
-            model_params.update(loaded_model_params)
+            self.model = self._initialize_alphanovo_model(warmup_iters, cosine_schedule_period_iters)
         else:
             raise ValueError(f"Unknown model name: {self.config.model.name}")
 
-        self.model = model_class(**model_params)
-        if self.config.compute.compile and hasattr(self.model, "model"):
-            self.model.model = torch.compile(self.model.model)
-        elif self.config.compute.compile and hasattr(self.model, "encoder") and hasattr(self.model, "decoder"):
-            self.model.encoder = torch.compile(self.model.encoder)
-            self.model.decoder = torch.compile(self.model.decoder)
+        self._compile_model(self.model)
 
         if load_weights:
             self._load_model()
@@ -524,15 +571,6 @@ class ModelRunner:
             state_dict = weights["state_dict"]
             return any("_orig_mod." in k for k in state_dict)
         return False
-
-    def _compile_model(self, model: pl.LightningModule) -> None:
-        if hasattr(self.model, "model"):
-            self.model.model = torch.compile(self.model.model)
-        elif hasattr(self.model, "encoder") and hasattr(self.model, "decoder"):
-            self.model.encoder = torch.compile(self.model.encoder)
-            self.model.decoder = torch.compile(self.model.decoder)
-        else:
-            raise ValueError("Model has no model or encoder/decoder attributes.")
 
     def _compute_dataset_metrics(self, predictions_df: pd.DataFrame) -> dict[str, float]:
         metric_values = {}
