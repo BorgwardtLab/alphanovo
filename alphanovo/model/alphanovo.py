@@ -12,15 +12,16 @@ from transformers.modeling_outputs import BaseModelOutput
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.constraints import (
-    MeanLogitsBeamScorer,
     MinimumLengthLogitsProcessor,
     NTerminalModificationLogitsProcessor,
     PrecursorMassLogitsProcessor,
 )
+from alphanovo.model.decoder import PeptideDecoder
 from alphanovo.model.denovo import DeNovoModel
+from alphanovo.model.encoder import SpectrumEncoder
 from alphanovo.model.evaluate import get_batchable_metrics
 from alphanovo.model.schedulers import CosineWarmupScheduler
-from alphanovo.model.transformers import PeptideDecoder, SpectrumEncoder
+from alphanovo.model.scoring import MeanLogitsBeamScorer
 from alphanovo.model.utils import EncoderDecoderGenerationMixin, ForwardOutput, InferenceOutput
 from alphanovo.tokenizers import Alphabet
 

@@ -27,7 +27,6 @@ from alphanovo.constants import MASS_EQUIVALENCES, SMILES_EQUIVALENCES, TOKENS
 from alphanovo.model.alphanovo import AlphaNovo, InferenceOutput
 from alphanovo.model.casanovo import Casanovo
 from alphanovo.model.datamodule import DeNovoDataModule
-from alphanovo.model.decoder import SpectrumDecoder
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import LogDecodedPeptides, MemoryUsage, SaveOnPreemption, SetEpoch, SystemResourceLogger
@@ -374,31 +373,6 @@ class ModelRunner:
             "alphabet": self.alphabet,
         }
         return Casanovo(**model_params)
-
-    def _initialize_spectrum_decoder_model(self) -> SpectrumDecoder:
-        """
-        Initialize SpectrumDecoder model (LLaMA/GPT2) with configuration.
-
-        Returns
-        -------
-        SpectrumDecoder
-            Initialized SpectrumDecoder model
-        """
-        model_params = {
-            "dim_intensity": self.config.model.dim_intensity,
-            "max_length": self.config.model.max_length,
-            "max_charge": self.config.model.max_charge,
-            "precursor_mass_tol": self.config.inference.precursor_mass_tol,
-            "isotope_error_range": self.config.inference.isotope_error_range,
-            "min_peptide_len": self.config.inference.min_peptide_len,
-            "model_size_params": self.config.model.model_size_params[self.config.model.size],
-            "model_params": self.config.model.model_params,
-            "model_name": self.config.model.name,
-            "n_peaks": self.config.preprocessing.n_peaks,
-            "full_validation_inference": self.config.training.full_validation_inference,
-            "alphabet": self.alphabet,
-        }
-        return SpectrumDecoder(**model_params)
 
     def _initialize_alphanovo_model(self, warmup_iters: float, cosine_schedule_period_iters: float) -> AlphaNovo:
         """

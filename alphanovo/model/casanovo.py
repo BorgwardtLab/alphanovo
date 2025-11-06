@@ -13,10 +13,11 @@ import torch.nn.functional as F  # noqa: N812
 from alphabase.constants.atom import MASS_ISOTOPE
 
 from alphanovo.dataset.types import BatchDict
+from alphanovo.model.decoder import PeptideDecoder
 from alphanovo.model.denovo import DeNovoModel
+from alphanovo.model.encoder import SpectrumEncoder
 from alphanovo.model.evaluate import get_batchable_metrics
 from alphanovo.model.schedulers import CosineWarmupScheduler
-from alphanovo.model.transformers import PeptideDecoder, SpectrumEncoder
 from alphanovo.tokenizers import Alphabet
 
 
