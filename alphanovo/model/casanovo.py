@@ -60,7 +60,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         Take into account the error introduced by choosing a non-monoisotopic
         peak for fragmentation by not penalizing predicted precursor m/z's that
         fit the specified isotope error:
-        `abs(calc_mz - (precursor_mz - isotope * 1.00335 / precursor_charge))
+        `abs(calc_mz - (precursor_mz - isotope * MASS_ISOTOPE / precursor_charge))
         < precursor_mass_tol`
     min_peptide_len : int
         The minimum length of predicted peptides.

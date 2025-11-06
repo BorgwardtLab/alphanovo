@@ -657,7 +657,7 @@ class MassMetrics(AbstractPeptideMetric):
     isotope_error_range : list[int], default=[0, 1]
         Range of isotope errors to consider when matching precursor masses.
         [0, 1] means to check both C12 (no isotope shift) and C13 (one isotope shift).
-        Each isotope adds approximately 1.00335 Da to the precursor mass.
+        Each isotope adds approximately MASS_ISOTOPE Da to the precursor mass.
         This accounts for incorrect isotope peak selection during precursor detection.
     cum_mass_threshold : float, default=0.5
         Threshold in Daltons for cumulative mass matching in the NOVOR algorithm.
