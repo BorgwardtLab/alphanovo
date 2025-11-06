@@ -65,7 +65,7 @@ class InferenceOutput(ModelOutput):
     def _gather_attribute_unequal_shape(
         outputs_cpu: list[InferenceOutput], alphabet: Alphabet, attr: str
     ) -> torch.Tensor | None:
-        """Helper to gather and pad gen_pred sequences."""
+        """Helper to gather and pad sequences with potentially unequal lengths."""
         vals = [getattr(o, attr) for o in outputs_cpu]
         present = [v for v in vals if v is not None]
         if len(present) == 0:
@@ -75,32 +75,11 @@ class InferenceOutput(ModelOutput):
 
         max_seq_len = max(tensor.size(-1) for tensor in present)
 
-        # Pad each tensor to max_seq_len before concatenating
-        # This handles tensors with different sequence lengths
-        padded_tensors = []
-        for tensor in present:
-            if tensor.dim() == 3:
-                # For 3D tensors (batch, beams, seq_len), pad along last dimension
-                batch_size, beams, seq_len = tensor.size()
-                if max_seq_len > seq_len:
-                    pad = torch.full(
-                        (batch_size, beams, max_seq_len - seq_len),
-                        alphabet.padding_idx,
-                        dtype=tensor.dtype,
-                        device=tensor.device,
-                    )
-                    padded_tensor = torch.cat([tensor, pad], dim=2)
-                else:
-                    padded_tensor = tensor[:, :, :max_seq_len]
-            elif tensor.dim() == 2:
-                # For 2D tensors (batch, seq_len), use alphabet.pad_to_length
-                padded_tensor = alphabet.pad_to_length(tensor, max_seq_len)
-            elif tensor.dim() == 1:
-                # For 1D tensors (seq_len), use alphabet.pad_to_length
-                padded_tensor = alphabet.pad_to_length(tensor, max_seq_len)
-            padded_tensors.append(padded_tensor)
+        # Pad each tensor to max_seq_len using alphabet.pad_to_length
+        # This works for 1D, 2D, and 3D tensors
+        padded_tensors = [alphabet.pad_to_length(tensor, max_seq_len) for tensor in present]
 
-        # Now concatenate along batch dimension (dim=0)
+        # Concatenate along batch dimension (dim=0)
         return torch.cat(padded_tensors, dim=0)
 
     @staticmethod

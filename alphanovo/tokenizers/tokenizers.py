@@ -415,6 +415,7 @@ class Alphabet:
             Input token sequences. Can be:
             - 1D tensor: single sequence of shape (sequence_length,)
             - 2D tensor: batch of sequences of shape (batch_size, sequence_length)
+            - 3D tensor: beam search results of shape (batch_size, num_beams, sequence_length)
             - list[torch.Tensor]: list of 1D tensors of varying lengths
         length : int
             Target length for all sequences. Sequences longer than this will be
@@ -423,13 +424,16 @@ class Alphabet:
         Returns
         -------
         torch.Tensor
-            Padded/truncated sequences as a 2D tensor of shape (batch_size, length).
-            For single 1D input, returns 1D tensor of shape (length,).
+            Padded/truncated sequences. Shape depends on input:
+            - 1D input: (length,)
+            - 2D input: (batch_size, length)
+            - 3D input: (batch_size, num_beams, length)
+            - list input: (batch_size, length)
 
         Raises
         ------
         ValueError
-            If input tensor has more than 2 dimensions.
+            If input tensor has more than 3 dimensions.
 
         Examples
         --------
@@ -443,22 +447,65 @@ class Alphabet:
         >>> batch = torch.tensor([[1, 2, 0], [3, 4, 5]])
         >>> padded = alphabet.pad_to_length(batch, 4)
         >>> print(padded)  # tensor([[1, 2, 0, 0], [3, 4, 5, 0]])
+
+        >>> # Beam search results (batch_size=2, num_beams=3, seq_len=4)
+        >>> beams = torch.randint(0, 10, (2, 3, 4))
+        >>> padded = alphabet.pad_to_length(beams, 6)
+        >>> print(padded.shape)  # torch.Size([2, 3, 6])
         """
         if isinstance(tokens, torch.Tensor):
             tensor: torch.Tensor = tokens  # Explicitly narrow type for type checker
             if tensor.dim() == 1:
-                L = tensor.size(0)  # noqa: N806
-                if length <= L:
-                    return tensor[:length]
-                pad = torch.full((length - L,), self.padding_idx, dtype=tensor.dtype, device=tensor.device)
-                return torch.cat([tensor, pad], dim=0)
-            if tensor.dim() == 2:
-                B, L = tensor.size()  # noqa: N806
-                if length <= L:
-                    return tensor[:, :length]
-                pad = torch.full((B, length - L), self.padding_idx, dtype=tensor.dtype, device=tensor.device)
-                return torch.cat([tensor, pad], dim=1)
-            raise ValueError("tokens must be 1D or 2D")
+                current_length = tensor.size(0)
+                result = (
+                    tensor[:length]
+                    if length <= current_length
+                    else torch.cat(
+                        [
+                            tensor,
+                            torch.full(
+                                (length - current_length,), self.padding_idx, dtype=tensor.dtype, device=tensor.device
+                            ),
+                        ],
+                        dim=0,
+                    )
+                )
+            elif tensor.dim() == 2:
+                B, current_length = tensor.size()  # noqa: N806
+                result = (
+                    tensor[:, :length]
+                    if length <= current_length
+                    else torch.cat(
+                        [
+                            tensor,
+                            torch.full(
+                                (B, length - current_length), self.padding_idx, dtype=tensor.dtype, device=tensor.device
+                            ),
+                        ],
+                        dim=1,
+                    )
+                )
+            elif tensor.dim() == 3:
+                B, N, current_length = tensor.size()  # noqa: N806
+                result = (
+                    tensor[:, :, :length]
+                    if length <= current_length
+                    else torch.cat(
+                        [
+                            tensor,
+                            torch.full(
+                                (B, N, length - current_length),
+                                self.padding_idx,
+                                dtype=tensor.dtype,
+                                device=tensor.device,
+                            ),
+                        ],
+                        dim=2,
+                    )
+                )
+            else:
+                raise ValueError(f"tokens must be 1D, 2D, or 3D, got {tensor.dim()}D")
+            return result
         # list[Tensor] path: pad each, then stack
         padded = []
         for t in tokens:
