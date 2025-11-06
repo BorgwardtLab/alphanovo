@@ -696,7 +696,7 @@ def create_test_batch(alphabet):
     return _create_test_batch
 
 
-@pytest.fixture
+@pytest.fixture(name="alphanovo_model")
 def tiny_alphanovo_model(alphabet: Alphabet) -> AlphaNovo:
     """Create a tiny AlphaNovo model for testing."""
     model = AlphaNovo(
@@ -716,7 +716,7 @@ def tiny_alphanovo_model(alphabet: Alphabet) -> AlphaNovo:
     return model
 
 
-@pytest.fixture
+@pytest.fixture(name="casanovo_model")
 def tiny_casanovo_model(alphabet: Alphabet) -> Casanovo:
     """Create a tiny Casanovo model for testing."""
     model = Casanovo(
