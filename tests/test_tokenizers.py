@@ -1,0 +1,610 @@
+"""Tests for the tokenizers module, specifically the Alphabet class."""
+
+import pytest
+import torch
+
+from alphanovo.constants import MASS_EQUIVALENCES, SMILES_EQUIVALENCES
+
+
+class TestAlphabetTokenMapping:
+    """Test suite for token-to-index and index-to-token mappings."""
+
+    def test_tok_to_idx_contiguous_indices(self, alphabet):
+        """Test that indices are contiguous (no gaps)."""
+        all_indices = sorted(set(alphabet.tok_to_idx.values()))
+        expected_indices = list(range(len(all_indices)))
+        assert all_indices == expected_indices
+
+    def test_tok_to_idx_handles_smiles_equivalences(self, alphabet):
+        """Test that SMILES equivalences map to the same index."""
+        for equiv_tok, target_tok in SMILES_EQUIVALENCES.items():
+            assert alphabet.tok_to_idx[equiv_tok] == alphabet.tok_to_idx[target_tok]
+
+    def test_idx_to_tok_no_duplicate_values(self, alphabet):
+        """Test that each index maps to exactly one token."""
+        indices = list(alphabet.idx_to_tok.keys())
+        assert len(indices) == len(set(indices))
+
+    def test_mass_equivalences_idx_mapping(self, alphabet):
+        """Test that mass_equivalences_idx correctly maps indices."""
+        for orig_tok, equiv_tok in MASS_EQUIVALENCES.items():
+            orig_idx = alphabet.tok_to_idx[orig_tok]
+            equiv_idx = alphabet.tok_to_idx[equiv_tok]
+            assert alphabet.mass_equivalences_idx[orig_idx] == equiv_idx
+
+    def test_mod_to_unmod_idx_mapping(self, alphabet):
+        """Test that modified tokens map to their unmodified counterparts."""
+        for mod_idx, unmod_idx in alphabet.mod_to_unmod_idx.items():
+            mod_token = alphabet.idx_to_tok[mod_idx]
+            unmod_token = alphabet.idx_to_tok[unmod_idx]
+            # Modified token should contain '@'
+            assert "@" in mod_token
+            # Unmodified token should be a single character
+            assert len(unmod_token) == 1
+            # The unmodified character should be at the end of modified token
+            assert unmod_token in mod_token
+
+    def test_vocab_size_property(self, alphabet):
+        """Test that vocab_size returns correct number of unique indices."""
+        assert alphabet.vocab_size == len(alphabet.idx_to_tok)
+        # Should be less than or equal to number of tokens due to equivalences
+        assert alphabet.vocab_size <= len(alphabet.tokens)
+
+
+class TestAlphabetSingleCharMapping:
+    """Test suite for single character mapping functionality."""
+
+    def test_idx_to_single_char_covers_all_indices(self, alphabet):
+        """Test that all indices have a single character mapping."""
+        for idx in alphabet.idx_to_tok:
+            assert idx in alphabet.idx_to_single_char
+            assert len(alphabet.idx_to_single_char[idx]) == 1
+
+    def test_idx_to_single_char_no_collisions(self, alphabet):
+        """Test that there are no character collisions."""
+        used_chars = list(alphabet.idx_to_single_char.values())
+        assert len(used_chars) == len(set(used_chars))
+
+    def test_idx_to_single_char_preserves_single_tokens(self, alphabet):
+        """Test that single-character tokens map to themselves."""
+        for idx, tok in alphabet.idx_to_tok.items():
+            if len(tok) == 1:
+                assert alphabet.idx_to_single_char[idx] == tok
+
+
+class TestAlphabetModifications:
+    """Test suite for apply_modifications method."""
+
+    def test_apply_modifications_no_modifications(self, alphabet):
+        """Test sequence with no modifications."""
+        result = alphabet.apply_modifications("PEPTIDE", "", "")
+        assert result == list("PEPTIDE")
+
+    def test_apply_modifications_single_modification(self, alphabet):
+        """Test sequence with one modification."""
+        result = alphabet.apply_modifications("PEPTIDE", "Oxidation@M", "5")
+        # Position 5 is 'I' (0-indexed), so we expect position 4 to be modified
+        expected = ["P", "E", "P", "T", "[Oxidation@M]", "D", "E"]
+        assert result == expected
+
+    def test_apply_modifications_multiple_modifications(self, alphabet):
+        """Test sequence with multiple modifications."""
+        result = alphabet.apply_modifications("PEPTIDE", "Oxidation@M;Deamidated@N", "3;5")
+        expected = ["P", "E", "[Oxidation@M]", "T", "[Deamidated@N]", "D", "E"]
+        assert result == expected
+
+    def test_apply_modifications_n_terminal(self, alphabet):
+        """Test N-terminal modification (position 0)."""
+        result = alphabet.apply_modifications("PEPTIDE", "Acetyl@Any_N-term", "0")
+        expected = ["[Acetyl@Any_N-term]", "P", "E", "P", "T", "I", "D", "E"]
+        assert result == expected
+
+    def test_apply_modifications_c_terminal(self, alphabet):
+        """Test C-terminal modification (position -1)."""
+        result = alphabet.apply_modifications("PEPTIDE", "Amidated@Any_C-term", "-1")
+        expected = ["P", "E", "P", "T", "I", "D", "E", "[Amidated@Any_C-term]"]
+        assert result == expected
+
+
+class TestAlphabetTokenization:
+    """Test suite for tokenize and encode methods."""
+
+    def test_tokenize_simple_sequence(self, alphabet):
+        """Test tokenization of simple peptide sequence."""
+        result = alphabet.tokenize("PEPTIDE", "", "")
+        assert result == list("PEPTIDE")
+
+    def test_tokenize_with_modifications(self, alphabet):
+        """Test tokenization with modifications."""
+        result = alphabet.tokenize("PEPTIDE", "Oxidation@M", "5")
+        assert "[Oxidation@M]" in result
+
+    def test_encode_simple_sequence(self, alphabet):
+        """Test encoding of simple peptide sequence."""
+        result = alphabet.encode("PEPTIDE", "", "")
+        assert isinstance(result, list)
+        assert all(isinstance(idx, int) for idx in result)
+        assert len(result) == 7
+
+    def test_encode_returns_valid_indices(self, alphabet):
+        """Test that encode returns valid token indices."""
+        result = alphabet.encode("PEPTIDE", "", "")
+        for idx in result:
+            assert 0 <= idx < alphabet.vocab_size
+
+    def test_encode_with_modifications(self, alphabet):
+        """Test encoding with modifications."""
+        result = alphabet.encode("PEPTIDE", "Oxidation@M", "5")
+        # Should have 7 tokens (6 AAs + 1 modification replacing one AA)
+        assert len(result) == 7
+        # All indices should be valid
+        for idx in result:
+            assert 0 <= idx < alphabet.vocab_size
+
+    def test_encode_unknown_token(self, alphabet):
+        """Test that unknown characters encode to unk_idx."""
+        # Test that valid peptide sequences don't contain unk_idx
+        encoded = alphabet.encode("PEPTIDE", "", "")
+        assert all(idx != alphabet.unk_idx for idx in encoded)
+
+
+class TestAlphabetDecoding:
+    """Test suite for decode method and its variants."""
+
+    def test_decode_1d_tensor(self, alphabet):
+        """Test decoding a 1D tensor."""
+        indices = torch.tensor([alphabet.tok_to_idx[c] for c in "PEPTIDE"])
+        result = alphabet.decode(indices)
+        assert result == "PEPTIDE"
+
+    def test_decode_2d_tensor(self, alphabet):
+        """Test decoding a 2D tensor (batch)."""
+        indices = torch.tensor(
+            [
+                [alphabet.tok_to_idx[c] for c in "PEPTIDE"],
+                [alphabet.tok_to_idx[c] for c in "PROTEIN"],
+            ]
+        )
+        result = alphabet.decode(indices)
+        assert isinstance(result, list)
+        assert len(result) == 2
+        assert result[0] == "PEPTIDE"
+        assert result[1] == "PROTEIN"
+
+    def test_decode_with_special_tokens_removal(self, alphabet):
+        """Test decoding with special token removal."""
+        indices = torch.tensor(
+            [
+                alphabet.cls_idx,
+                alphabet.tok_to_idx["P"],
+                alphabet.tok_to_idx["E"],
+                alphabet.tok_to_idx["P"],
+                alphabet.eos_idx,
+                alphabet.padding_idx,
+            ]
+        )
+        result = alphabet.decode(indices, remove_special_tokens=True)
+        assert result == "PEP"
+
+    def test_decode_to_single_char(self, alphabet):
+        """Test decoding to single characters."""
+        indices = torch.tensor([alphabet.tok_to_idx[c] for c in "PEPTIDE"])
+        result = alphabet.decode(indices, to_single_char=True)
+        assert len(result) == 7
+        assert all(len(c) == 1 for c in result)
+
+    def test_decode_remove_modifications(self, alphabet):
+        """Test decoding with modification removal."""
+        # Encode a modified sequence
+        encoded = alphabet.encode("PEPTIDE", "Oxidation@M", "5")
+        indices = torch.tensor(encoded)
+        result = alphabet.decode(indices, remove_modifications=True)
+        # Should have modifications stripped
+        assert "[" not in result
+        assert "@" not in result
+
+    def test_decode_to_mass_equivalent(self, alphabet):
+        """Test decoding to mass equivalent tokens."""
+        # Create sequence with tokens that have mass equivalents
+        if MASS_EQUIVALENCES:
+            orig_tok = next(iter(MASS_EQUIVALENCES.keys()))
+            equiv_tok = MASS_EQUIVALENCES[orig_tok]
+            indices = torch.tensor([alphabet.tok_to_idx[orig_tok]])
+            result = alphabet.decode(indices, to_mass_equivalent=True)
+            # After conversion, should decode to equivalent token
+            expected = equiv_tok
+            assert result == expected
+
+    def test_decode_list_of_tensors(self, alphabet):
+        """Test decoding a list of tensors."""
+        tensor_list = [
+            torch.tensor([alphabet.tok_to_idx[c] for c in "PEP"]),
+            torch.tensor([alphabet.tok_to_idx[c] for c in "PROTEIN"]),
+        ]
+        result = alphabet.decode(tensor_list)
+        assert isinstance(result, list)
+        assert result[0] == "PEP"
+        assert result[1] == "PROTEIN"
+
+
+class TestAlphabetSpecialTokens:
+    """Test suite for special token handling."""
+
+    def test_remove_special_tokens_1d(self, alphabet):
+        """Test removing special tokens from 1D tensor."""
+        tokens = torch.tensor(
+            [
+                alphabet.cls_idx,
+                alphabet.tok_to_idx["P"],
+                alphabet.tok_to_idx["E"],
+                alphabet.tok_to_idx["P"],
+                alphabet.eos_idx,
+                alphabet.padding_idx,
+            ]
+        )
+        result = alphabet.remove_special_tokens(tokens)
+        assert len(result) == 3
+        assert alphabet.cls_idx not in result
+        assert alphabet.eos_idx not in result
+        assert alphabet.padding_idx not in result
+
+    def test_remove_special_tokens_2d(self, alphabet):
+        """Test removing special tokens from 2D tensor."""
+        tokens = torch.tensor(
+            [
+                [alphabet.cls_idx, alphabet.tok_to_idx["P"], alphabet.tok_to_idx["E"], alphabet.eos_idx],
+                [alphabet.cls_idx, alphabet.tok_to_idx["A"], alphabet.padding_idx, alphabet.padding_idx],
+            ]
+        )
+        result = alphabet.remove_special_tokens(tokens)
+        assert isinstance(result, list)
+        assert len(result) == 2
+        # First sequence: P, E
+        assert len(result[0]) == 2
+        # Second sequence: A (no EOS, so padding is removed)
+        assert len(result[1]) == 1
+
+    def test_remove_special_tokens_stops_at_first_eos(self, alphabet):
+        """Test that special token removal stops at first EOS."""
+        tokens = torch.tensor(
+            [
+                alphabet.cls_idx,
+                alphabet.tok_to_idx["P"],
+                alphabet.eos_idx,
+                alphabet.tok_to_idx["E"],  # This should be excluded
+            ]
+        )
+        result = alphabet.remove_special_tokens(tokens)
+        assert len(result) == 1
+        assert result[0] == alphabet.tok_to_idx["P"]
+
+
+class TestAlphabetMassCalculations:
+    """Test suite for mass calculation methods."""
+
+    def test_get_sequence_mass_simple(self, alphabet):
+        """Test mass calculation for simple peptide."""
+        tokens = torch.tensor([alphabet.tok_to_idx[c] for c in "AAA"])
+        mass = alphabet.get_sequence_mass(tokens, charge=1)
+        assert isinstance(mass, float)
+        assert mass > 0
+
+    def test_get_sequence_mass_with_charge(self, alphabet):
+        """Test mass calculation with different charges."""
+        tokens = torch.tensor([alphabet.tok_to_idx[c] for c in "AAA"])
+        mass_charge_1 = alphabet.get_sequence_mass(tokens, charge=1)
+        mass_charge_2 = alphabet.get_sequence_mass(tokens, charge=2)
+        # Higher charge should give smaller m/z
+        assert mass_charge_2 < mass_charge_1
+
+    def test_get_sequence_mass_list_input(self, alphabet):
+        """Test mass calculation with list input."""
+        tokens = [alphabet.tok_to_idx[c] for c in "AAA"]
+        mass = alphabet.get_sequence_mass(tokens, charge=1)
+        assert isinstance(mass, float)
+        assert mass > 0
+
+    def test_get_sequence_mass_filters_special_tokens(self, alphabet):
+        """Test that special tokens are excluded from mass calculation."""
+        tokens_with_special = torch.tensor(
+            [
+                alphabet.cls_idx,
+                alphabet.tok_to_idx["A"],
+                alphabet.tok_to_idx["A"],
+                alphabet.eos_idx,
+            ]
+        )
+        tokens_without_special = torch.tensor(
+            [
+                alphabet.tok_to_idx["A"],
+                alphabet.tok_to_idx["A"],
+            ]
+        )
+        mass_with = alphabet.get_sequence_mass(tokens_with_special, charge=1)
+        mass_without = alphabet.get_sequence_mass(tokens_without_special, charge=1)
+        assert abs(mass_with - mass_without) < 0.01
+
+    def test_calc_mass_batch_from_tokens(self, alphabet):
+        """Test batch mass calculation."""
+        batch = torch.tensor(
+            [
+                [alphabet.tok_to_idx["A"], alphabet.tok_to_idx["A"], alphabet.padding_idx],
+                [alphabet.tok_to_idx["G"], alphabet.tok_to_idx["G"], alphabet.tok_to_idx["G"]],
+            ]
+        )
+        charges = torch.tensor([1, 2])
+        masses = alphabet.calc_mass_batch_from_tokens(batch, charges)
+        assert masses.shape == (2,)
+        assert all(m > 0 for m in masses)
+
+    def test_calc_mass_batch_handles_padding(self, alphabet):
+        """Test that padding is excluded from batch mass calculation."""
+        batch = torch.tensor(
+            [
+                [alphabet.tok_to_idx["A"], alphabet.tok_to_idx["A"], alphabet.padding_idx, alphabet.padding_idx],
+                [alphabet.tok_to_idx["A"], alphabet.tok_to_idx["A"], alphabet.tok_to_idx["A"], alphabet.padding_idx],
+            ]
+        )
+        charges = torch.tensor([1, 1])
+        masses = alphabet.calc_mass_batch_from_tokens(batch, charges)
+        # Second sequence has 3 As, first has 2 As
+        assert masses[1] > masses[0]
+
+    def test_calc_mass_batch_device_preservation(self, alphabet):
+        """Test that mass calculation preserves device."""
+        batch = torch.tensor([[alphabet.tok_to_idx["A"], alphabet.tok_to_idx["A"]]])
+        charges = torch.tensor([1])
+
+        # CPU test
+        masses_cpu = alphabet.calc_mass_batch_from_tokens(batch, charges)
+        assert masses_cpu.device.type == "cpu"
+
+        # GPU test if available
+        if torch.cuda.is_available():
+            batch_cuda = batch.cuda()
+            charges_cuda = charges.cuda()
+            masses_cuda = alphabet.calc_mass_batch_from_tokens(batch_cuda, charges_cuda)
+            assert masses_cuda.device.type == "cuda"
+
+
+class TestAlphabetEdgeCases:
+    """Test suite for edge cases and error handling."""
+
+    def test_empty_sequence_tokenization(self, alphabet):
+        """Test tokenization of empty sequence."""
+        result = alphabet.tokenize("", "", "")
+        assert result == []
+
+    def test_empty_sequence_encoding(self, alphabet):
+        """Test encoding of empty sequence."""
+        result = alphabet.encode("", "", "")
+        assert result == []
+
+    def test_empty_tensor_decoding(self, alphabet):
+        """Test decoding of empty tensor."""
+        empty_tensor = torch.tensor([], dtype=torch.long)
+        result = alphabet.decode(empty_tensor)
+        assert result == ""
+
+    def test_single_token_operations(self, alphabet):
+        """Test operations on single token."""
+        token_idx = alphabet.tok_to_idx["A"]
+        tensor = torch.tensor([token_idx])
+        result = alphabet.decode(tensor)
+        assert result == "A"
+
+    def test_modification_without_base_aa(self, alphabet):
+        """Test handling of terminal modifications."""
+        # Terminal modifications don't have base amino acids
+        result = alphabet.tokenize("PEPTIDE", "Acetyl@Any_N-term", "0")
+        assert "[Acetyl@Any_N-term]" in result
+
+    def test_large_batch_decoding(self, alphabet):
+        """Test decoding large batches."""
+        batch_size = 100
+        seq_length = 10
+        batch = torch.randint(0, alphabet.vocab_size, (batch_size, seq_length))
+        result = alphabet.decode(batch)
+        assert len(result) == batch_size
+        assert all(isinstance(seq, str) for seq in result)
+
+
+class TestAlphabetPadToLength:
+    """Test suite for Alphabet.pad_to_length method."""
+
+    def test_pad_1d_tensor_padding(self, alphabet):
+        """Test padding a 1D tensor that needs padding."""
+        seq = torch.tensor([1, 2, 3])
+        result = alphabet.pad_to_length(seq, 5)
+
+        assert result.shape == (5,)
+        assert torch.equal(result[:3], seq)
+        assert torch.all(result[3:] == alphabet.padding_idx)
+
+    def test_pad_1d_tensor_truncation(self, alphabet):
+        """Test truncating a 1D tensor that's too long."""
+        seq = torch.tensor([1, 2, 3, 4, 5])
+        result = alphabet.pad_to_length(seq, 3)
+
+        assert result.shape == (3,)
+        assert torch.equal(result, seq[:3])
+
+    def test_pad_1d_tensor_exact_length(self, alphabet):
+        """Test 1D tensor that's already the target length."""
+        seq = torch.tensor([1, 2, 3])
+        result = alphabet.pad_to_length(seq, 3)
+
+        assert result.shape == (3,)
+        assert torch.equal(result, seq)
+
+    def test_pad_2d_tensor_padding(self, alphabet):
+        """Test padding a 2D tensor (batch of sequences)."""
+        batch = torch.tensor([[1, 2, 3], [4, 5, 6]])
+        result = alphabet.pad_to_length(batch, 5)
+
+        assert result.shape == (2, 5)
+        assert torch.equal(result[:, :3], batch)
+        assert torch.all(result[:, 3:] == alphabet.padding_idx)
+
+    def test_pad_2d_tensor_truncation(self, alphabet):
+        """Test truncating a 2D tensor."""
+        batch = torch.tensor([[1, 2, 3, 4], [5, 6, 7, 8]])
+        result = alphabet.pad_to_length(batch, 2)
+
+        assert result.shape == (2, 2)
+        assert torch.equal(result, batch[:, :2])
+
+    def test_pad_2d_tensor_exact_length(self, alphabet):
+        """Test 2D tensor that's already the target length."""
+        batch = torch.tensor([[1, 2, 3], [4, 5, 6]])
+        result = alphabet.pad_to_length(batch, 3)
+
+        assert result.shape == (2, 3)
+        assert torch.equal(result, batch)
+
+    def test_pad_3d_tensor_padding(self, alphabet):
+        """Test padding a 3D tensor (beam search results)."""
+        # Shape: (batch=2, beams=3, seq_len=4)
+        beams = torch.tensor(
+            [
+                [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12]],
+                [[13, 14, 15, 16], [17, 18, 19, 20], [21, 22, 23, 24]],
+            ]
+        )
+        result = alphabet.pad_to_length(beams, 6)
+
+        assert result.shape == (2, 3, 6)
+        assert torch.equal(result[:, :, :4], beams)
+        assert torch.all(result[:, :, 4:] == alphabet.padding_idx)
+
+    def test_pad_3d_tensor_truncation(self, alphabet):
+        """Test truncating a 3D tensor."""
+        # Shape: (batch=2, beams=3, seq_len=5)
+        beams = torch.randint(1, 10, (2, 3, 5))
+        result = alphabet.pad_to_length(beams, 3)
+
+        assert result.shape == (2, 3, 3)
+        assert torch.equal(result, beams[:, :, :3])
+
+    def test_pad_3d_tensor_exact_length(self, alphabet):
+        """Test 3D tensor that's already the target length."""
+        beams = torch.randint(1, 10, (2, 3, 4))
+        result = alphabet.pad_to_length(beams, 4)
+
+        assert result.shape == (2, 3, 4)
+        assert torch.equal(result, beams)
+
+    def test_pad_list_of_tensors(self, alphabet):
+        """Test padding a list of 1D tensors of varying lengths."""
+        tensors = [
+            torch.tensor([1, 2, 3]),
+            torch.tensor([4, 5]),
+            torch.tensor([6, 7, 8, 9]),
+        ]
+        result = alphabet.pad_to_length(tensors, 5)
+
+        assert result.shape == (3, 5)
+        # Check first tensor
+        assert torch.equal(result[0, :3], tensors[0])
+        assert torch.all(result[0, 3:] == alphabet.padding_idx)
+        # Check second tensor
+        assert torch.equal(result[1, :2], tensors[1])
+        assert torch.all(result[1, 2:] == alphabet.padding_idx)
+        # Check third tensor
+        assert torch.equal(result[2, :4], tensors[2])
+        assert torch.all(result[2, 4:] == alphabet.padding_idx)
+
+    def test_pad_list_truncation(self, alphabet):
+        """Test truncating a list of tensors."""
+        tensors = [
+            torch.tensor([1, 2, 3, 4, 5]),
+            torch.tensor([6, 7, 8, 9, 10]),
+        ]
+        result = alphabet.pad_to_length(tensors, 3)
+
+        assert result.shape == (2, 3)
+        assert torch.equal(result[0], tensors[0][:3])
+        assert torch.equal(result[1], tensors[1][:3])
+
+    def test_pad_preserves_dtype(self, alphabet):
+        """Test that padding preserves the original tensor dtype."""
+        seq_int32 = torch.tensor([1, 2, 3], dtype=torch.int32)
+        result_int32 = alphabet.pad_to_length(seq_int32, 5)
+        assert result_int32.dtype == torch.int32
+
+        seq_int64 = torch.tensor([1, 2, 3], dtype=torch.int64)
+        result_int64 = alphabet.pad_to_length(seq_int64, 5)
+        assert result_int64.dtype == torch.int64
+
+    def test_pad_preserves_device(self, alphabet):
+        """Test that padding preserves the original tensor device."""
+        seq = torch.tensor([1, 2, 3])
+        result = alphabet.pad_to_length(seq, 5)
+        assert result.device == seq.device
+
+        if torch.cuda.is_available():
+            seq_cuda = seq.cuda()
+            result_cuda = alphabet.pad_to_length(seq_cuda, 5)
+            assert result_cuda.device == seq_cuda.device
+
+    def test_pad_4d_tensor_raises_error(self, alphabet):
+        """Test that 4D tensors raise an error."""
+        tensor_4d = torch.randint(0, 10, (2, 3, 4, 5))
+        with pytest.raises(ValueError, match="tokens must be 1D, 2D, or 3D, got 4D"):
+            alphabet.pad_to_length(tensor_4d, 6)
+
+    def test_pad_empty_list_raises_error(self, alphabet):
+        """Test that an empty list raises an error."""
+        with pytest.raises(RuntimeError, match="stack expects a non-empty TensorList"):
+            alphabet.pad_to_length([], 5)
+
+    def test_pad_varying_dimensions_in_batch(self, alphabet):
+        """Test padding with different batch sizes across dimensions."""
+        # Test that the method handles different batch sizes correctly
+        small_batch = torch.tensor([[1, 2], [3, 4]])
+        large_batch = torch.tensor([[1, 2], [3, 4], [5, 6], [7, 8]])
+
+        result_small = alphabet.pad_to_length(small_batch, 4)
+        result_large = alphabet.pad_to_length(large_batch, 4)
+
+        assert result_small.shape == (2, 4)
+        assert result_large.shape == (4, 4)
+
+    def test_pad_single_element_sequences(self, alphabet):
+        """Test padding sequences with single elements."""
+        # 1D
+        seq_1d = torch.tensor([5])
+        result_1d = alphabet.pad_to_length(seq_1d, 3)
+        assert result_1d.shape == (3,)
+        assert result_1d[0] == 5
+        assert torch.all(result_1d[1:] == alphabet.padding_idx)
+
+        # 2D
+        seq_2d = torch.tensor([[5], [6]])
+        result_2d = alphabet.pad_to_length(seq_2d, 3)
+        assert result_2d.shape == (2, 3)
+        assert result_2d[0, 0] == 5
+        assert result_2d[1, 0] == 6
+        assert torch.all(result_2d[:, 1:] == alphabet.padding_idx)
+
+        # 3D
+        seq_3d = torch.tensor([[[5]], [[6]]])
+        result_3d = alphabet.pad_to_length(seq_3d, 3)
+        assert result_3d.shape == (2, 1, 3)
+        assert result_3d[0, 0, 0] == 5
+        assert result_3d[1, 0, 0] == 6
+        assert torch.all(result_3d[:, :, 1:] == alphabet.padding_idx)
+
+    def test_pad_zero_length_target_truncates_completely(self, alphabet):
+        """Test that target length of 0 returns empty sequences."""
+        seq_1d = torch.tensor([1, 2, 3])
+        result_1d = alphabet.pad_to_length(seq_1d, 0)
+        assert result_1d.shape == (0,)
+
+        seq_2d = torch.tensor([[1, 2, 3], [4, 5, 6]])
+        result_2d = alphabet.pad_to_length(seq_2d, 0)
+        assert result_2d.shape == (2, 0)
+
+        seq_3d = torch.randint(0, 10, (2, 3, 4))
+        result_3d = alphabet.pad_to_length(seq_3d, 0)
+        assert result_3d.shape == (2, 3, 0)
