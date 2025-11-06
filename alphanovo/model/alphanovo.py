@@ -124,7 +124,6 @@ class AlphaNovo(
         eps: float = 1e-8,
         lr: float = 5e-4,
         norm_first: bool = True,
-        reverse: bool = False,
         use_constraints: bool = True,
         use_mean_logits_scoring: bool = False,
         weight_decay: float = 1e-5,
@@ -192,7 +191,6 @@ class AlphaNovo(
             norm_first=norm_first,
             dropout=self.dropout,
             max_charge=self.max_charge,
-            reverse=reverse,
             alphabet=self.alphabet,
         )
         self.softmax = torch.nn.Softmax(2)
