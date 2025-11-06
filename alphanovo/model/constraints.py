@@ -38,30 +38,26 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported
         Precursor mass tolerance in ppm.
     isotope_error_range : tuple[int, int]
         Range of isotope errors to consider (min, max).
-    aa_neg_mass : list
-        List of amino acids with negative mass modifications.
     eos_token_id : int
         End-of-sequence token ID (never masked).
     """
 
-    def __init__(  # noqa: PLR0913 # Too many arguments
+    def __init__(  # Too many arguments
         self,
         precursors: torch.Tensor,
         alphabet: Alphabet,
         precursor_mass_tol: float,
         isotope_error_range: tuple[int, int],
-        aa_neg_mass: list,
         eos_token_id: int,
     ) -> None:
         self.precursors = precursors
         self.alphabet = alphabet
         self.precursor_mass_tol = precursor_mass_tol
         self.isotope_error_range = isotope_error_range
-        self.aa_neg_mass = aa_neg_mass
         self.eos_token_id = eos_token_id
 
         # Precompute minimum mass correction
-        self.min_mass_correction = sum(self.alphabet.masses.get(aa, 0) for aa in self.aa_neg_mass[1:])
+        self.min_mass_correction = sum(self.alphabet.masses.get(aa, 0) for aa in self.alphabet.aa_neg_mass[1:])
 
     def __call__(self, input_ids: torch.Tensor, scores: torch.Tensor) -> torch.Tensor:
         """

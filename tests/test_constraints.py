@@ -125,14 +125,12 @@ def test_allows_n_term_at_start(alphabet):
 
 def test_masks_tokens_exceeding_mass(alphabet, precursors):
     """Test that tokens exceeding precursor mass are masked."""
-    aa_neg_mass = [None] + [aa for aa, mass in alphabet.masses.items() if mass < 0]
 
     processor = PrecursorMassLogitsProcessor(
         precursors=precursors[:1],  # Single precursor
         alphabet=alphabet,
         precursor_mass_tol=10.0,  # 10 ppm
         isotope_error_range=(0, 1),
-        aa_neg_mass=aa_neg_mass,
         eos_token_id=alphabet.eos_idx,
     )
 
@@ -149,14 +147,11 @@ def test_masks_tokens_exceeding_mass(alphabet, precursors):
 
 def test_batch_processing(alphabet, precursors):
     """Test that processor works with batched inputs."""
-    aa_neg_mass = [None] + [aa for aa, mass in alphabet.masses.items() if mass < 0]
-
     processor = PrecursorMassLogitsProcessor(
         precursors=precursors,  # Multiple precursors
         alphabet=alphabet,
         precursor_mass_tol=10.0,
         isotope_error_range=(0, 1),
-        aa_neg_mass=aa_neg_mass,
         eos_token_id=alphabet.eos_idx,
     )
 
@@ -178,7 +173,6 @@ def test_batch_processing(alphabet, precursors):
 def test_joint_constraints_work_together(alphabet, precursors):
     """Test that multiple constraints can be applied together."""
 
-    aa_neg_mass = [None] + [aa for aa, mass in alphabet.masses.items() if mass < 0]
     n_term_indices = torch.tensor([alphabet.tok_to_idx[aa] for aa in alphabet.masses if "@Any_N-term" in aa])
 
     processors = LogitsProcessorList(
@@ -197,7 +191,6 @@ def test_joint_constraints_work_together(alphabet, precursors):
                 alphabet=alphabet,
                 precursor_mass_tol=10.0,
                 isotope_error_range=(0, 1),
-                aa_neg_mass=aa_neg_mass,
                 eos_token_id=alphabet.eos_idx,
             ),
         ]

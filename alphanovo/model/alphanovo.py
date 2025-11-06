@@ -201,12 +201,10 @@ class AlphaNovo(
         self.valid_greedy_loss = torch.nn.CrossEntropyLoss(ignore_index=self.padding_idx)
 
         # Precomputed amino acid lookups.
-        self.aa_neg_mass = [None] + [aa for aa, mass in self.alphabet.masses.items() if mass < 0]
         self.n_term = torch.tensor(
             [self.alphabet.tok_to_idx[aa] for aa in self.alphabet.masses if "@Any_N-term" in aa],
             dtype=torch.long,
         )
-
         # Evaluation metrics.
         # Wrap in ModuleDict so metrics are properly moved to device with the model
         self.val_metrics = torch.nn.ModuleDict(get_batchable_metrics("val", self.alphabet, self.max_length))
@@ -573,7 +571,6 @@ class AlphaNovo(
                 alphabet=self.alphabet,
                 precursor_mass_tol=self.precursor_mass_tol,
                 isotope_error_range=self.isotope_error_range,
-                aa_neg_mass=self.aa_neg_mass,
                 eos_token_id=self.alphabet.eos_idx,
             )
         )

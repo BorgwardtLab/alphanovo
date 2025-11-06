@@ -71,6 +71,7 @@ class Alphabet:
         self.token_masses = torch.zeros(self.vocab_size, dtype=torch.float32)
         for idx, aa in self.idx_to_tok.items():
             self.token_masses[idx] = self.masses.get(aa, 100)
+        self.aa_neg_mass = [aa for aa, mass in self.masses.items() if mass < 0]
 
     @staticmethod
     def _create_tok_to_idx(tokens: list[str], smiles_equivalences: dict[str, str]) -> dict[str, int]:
