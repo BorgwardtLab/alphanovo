@@ -200,11 +200,6 @@ class AlphaNovo(
         )
         self.valid_greedy_loss = torch.nn.CrossEntropyLoss(ignore_index=self.padding_idx)
 
-        # Precomputed amino acid lookups.
-        self.n_term = torch.tensor(
-            [self.alphabet.tok_to_idx[aa] for aa in self.alphabet.masses if "@Any_N-term" in aa],
-            dtype=torch.long,
-        )
         # Evaluation metrics.
         # Wrap in ModuleDict so metrics are properly moved to device with the model
         self.val_metrics = torch.nn.ModuleDict(get_batchable_metrics("val", self.alphabet, self.max_length))
@@ -560,7 +555,7 @@ class AlphaNovo(
             ),
             # Prevent invalid N-terminal modifications
             NTerminalModificationLogitsProcessor(
-                n_term_indices=self.n_term,
+                n_term_indices=self.alphabet.n_term,
                 bos_token_id=self.alphabet.cls_idx,
             ),
         ]
