@@ -181,17 +181,30 @@ class ModelRunner:
     def evaluate(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results:
         """Evaluate peptide sequence predictions from a trained model.
 
+        This method requires annotated data (ground truth peptide sequences) to compute
+        performance metrics. Use `predict()` instead for unannotated data where no
+        ground truth is available.
+
         Parameters
         ----------
         peak_path : iterable of str
             The path with MS data files for predicting peptide sequences.
+            The data must include ground truth peptide sequence annotations.
+        name : str, optional
+            Name for this evaluation run, used in the returned Results object.
 
         Returns
         -------
-        Dict[str, float]
-            Dictionary containing the evaluation metrics
+        Results
+            Object containing:
+            - metrics: Dictionary of performance metrics (precision, recall, etc.)
+            - predictions: DataFrame with predicted sequences and ground truth
+            - name: The name provided or None
+            - runtime: Time taken for prediction
 
-        TODO: Make ground truth optional for evaluation to support unannotated data
+        See Also
+        --------
+        predict : For making predictions on unannotated data without computing metrics.
         """
         self.initialize_trainer()
         self.initialize_model(load_weights=True)
@@ -240,18 +253,27 @@ class ModelRunner:
         )
 
     def predict(self, peak_path: Iterable[str], output: str) -> None:
-        """Predict peptide sequences with a trained Casanovo model.
+        """Predict peptide sequences with a trained model.
+
+        This method works with unannotated data (no ground truth required) and does not
+        compute performance metrics. Use `evaluate()` instead if you have annotated data
+        and want to assess model performance.
 
         Parameters
         ----------
         peak_path : iterable of str
             The path with the MS data files for predicting peptide sequences.
+            Ground truth annotations are not required.
         output : str
-            Where should the output be saved?
+            Where the predictions should be saved.
 
         Returns
         -------
-        self
+        None
+
+        See Also
+        --------
+        evaluate : For evaluating model performance on annotated data with metrics.
         """
         self.initialize_trainer()
         self.initialize_model(load_weights=True)
