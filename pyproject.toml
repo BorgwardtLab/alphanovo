@@ -163,7 +163,6 @@ python_files = ["test_*.py"]
 addopts = [
     "--xdoctest-modules",
     "--doctest-modules",  # Also enable built-in doctest
-    "--ignore=alphanovo/model/transformers.py",  # Naming conflict with HuggingFace transformers
 ]
 doctest_optionflags = ["NORMALIZE_WHITESPACE", "ELLIPSIS"]
 

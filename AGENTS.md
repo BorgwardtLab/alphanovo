@@ -24,7 +24,7 @@ Docstring examples are automatically tested when running `pytest`. The test suit
    Example
    -------
    >>> import torch
-   >>> from alphanovo.model.transformers import SpectrumEncoder
+   >>> from alphanovo.model.encoder import SpectrumEncoder
    >>> encoder = SpectrumEncoder(dim_model=128)
    ```
 
@@ -74,8 +74,6 @@ pytest
 # Run docstring tests for specific module
 pytest alphanovo/tokenizers/tokenizers.py --xdoctest-modules -v
 ```
-
-**Note:** `alphanovo/model/transformers.py` is excluded from automatic docstring testing due to naming conflicts with the HuggingFace transformers package.
 
 ## Logging
 
