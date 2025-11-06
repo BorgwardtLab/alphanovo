@@ -13,7 +13,6 @@ from loguru import logger
 from pyprojroot import here
 from torchmetrics.classification import MulticlassAccuracy, MulticlassF1Score, MulticlassPrecision, MulticlassRecall
 
-from alphanovo.constants import TOKENS
 from alphanovo.dataset.collate import custom_collate
 from alphanovo.dataset.dataset import UniformSpectraDataset
 from alphanovo.dataset.types import BatchDict
@@ -105,7 +104,7 @@ def setup_logging(request):
 
 @pytest.fixture(scope="session")
 def alphabet():
-    return Alphabet(TOKENS)
+    return Alphabet()
 
 
 @pytest.fixture(scope="session")
@@ -411,7 +410,7 @@ def load_test_predictions_torch():
 def test_data():
     """Set up test environment with paths to test data."""
     dataset_path = here() / "tests/test_data/"
-    alphabet = Alphabet(TOKENS)
+    alphabet = Alphabet()
     batch_converter = BatchConverter(alphabet, truncation_seq_length=100)
 
     # Setup VHKPHK example

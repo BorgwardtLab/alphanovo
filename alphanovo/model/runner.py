@@ -23,7 +23,6 @@ from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
 from omegaconf import DictConfig
 
-from alphanovo.constants import MASS_EQUIVALENCES, SMILES_EQUIVALENCES, TOKENS
 from alphanovo.model.alphanovo import AlphaNovo, InferenceOutput
 from alphanovo.model.casanovo import Casanovo
 from alphanovo.model.datamodule import DeNovoDataModule
@@ -52,12 +51,7 @@ class ModelRunner:
             but not for training a model from scratch.
         """
         self.config = config
-        self.alphabet = Alphabet(
-            tokens=TOKENS,
-            reverse=self.config.preprocessing.reverse,
-            smiles_equivalences=SMILES_EQUIVALENCES,
-            mass_equivalences=MASS_EQUIVALENCES,
-        )
+        self.alphabet = Alphabet(reverse=self.config.preprocessing.reverse)
 
         # Initialized later:
         self.tmp_dir = None

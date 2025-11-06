@@ -1,29 +1,45 @@
 """tokenizers.py.
 
-This module contains the Alphabet class, which is used to tokenize and encode
-peptide sequences.
+This module contains the Alphabet class and tokenization-related utilities.
+It transforms biochemical constants into a token-based representation suitable
+for neural network models.
 """
 
-from typing import cast
+from typing import ClassVar, cast
 
 import torch
+from alphabase.constants.aa import AA_ASCII_MASS
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 
-from alphanovo.constants import MASS_EQUIVALENCES, MASSES, SMILES_EQUIVALENCES, TOKENS
+from alphanovo.constants import AMINO_ACIDS, MODIFICATIONS, SMILES_EQUIVALENCES
 
 
 class Alphabet:
     """A class for tokenizing and encoding peptide sequences."""
 
+    SPECIAL_TOKENS: ClassVar[tuple[str, ...]] = ("<pad>", "<unk>", "<cls>", "<sep>", "<eos>", "<mask>")
+
     def __init__(
         self,
-        tokens: list[str] = TOKENS,
-        smiles_equivalences: dict[str, str] = SMILES_EQUIVALENCES,
-        mass_equivalences: dict[str, str] = MASS_EQUIVALENCES,
-        masses: dict[str, float] = MASSES,
+        amino_acids: list[str] | None = None,
+        modifications: dict[str, float] | None = None,
+        smiles_equivalences: dict[str, str] | None = None,
         *,
         reverse: bool = False,
     ) -> None:
+        # Use defaults from constants module if not provided
+        if amino_acids is None:
+            amino_acids = AMINO_ACIDS
+        if modifications is None:
+            modifications = MODIFICATIONS
+        if smiles_equivalences is None:
+            smiles_equivalences = SMILES_EQUIVALENCES
+
+        # Generate tokens, masses, and mass_equivalences using static methods
+        tokens = self._generate_tokens(amino_acids, modifications)
+        masses = self._generate_masses(amino_acids, modifications)
+        mass_equivalences = self._generate_mass_equivalences(masses)
+
         self.tokens = tokens
         self.tok_to_idx = self._create_tok_to_idx(tokens, smiles_equivalences)
         self.padding_idx = self.tok_to_idx["<pad>"]
@@ -76,6 +92,164 @@ class Alphabet:
             [self.tok_to_idx[aa] for aa in self.masses if "@Any_N-term" in aa],
             dtype=torch.long,
         )
+
+    @staticmethod
+    def _generate_tokens(amino_acids: list[str], modifications: dict[str, float]) -> list[str]:
+        """Generate the complete list of tokens for tokenization.
+
+        This includes special tokens (for padding, masking, etc.), amino acids,
+        and post-translational modifications.
+
+        Parameters
+        ----------
+        amino_acids : list[str]
+            List of amino acid single-letter codes.
+        modifications : dict[str, float]
+            Dictionary of modifications.
+
+        Returns
+        -------
+        list[str]
+            Complete list of tokens including special tokens, amino acids, and modifications.
+        """
+        tokens = list(Alphabet.SPECIAL_TOKENS)
+        tokens.extend(amino_acids)
+        tokens.extend(modifications.keys())
+        return tokens
+
+    @staticmethod
+    def _update_masses_dict(
+        masses_dict: dict[str, float], modifications: dict[str, float], amino_acids: list[str]
+    ) -> dict[str, float]:
+        """Update masses dictionary with modification masses.
+
+        Parameters
+        ----------
+        masses_dict : dict[str, float]
+            Dictionary mapping amino acids to their masses.
+        modifications : dict[str, float]
+            Dictionary mapping modifications to their mass deltas.
+        amino_acids : list[str]
+            List of amino acid tokens.
+
+        Returns
+        -------
+        dict[str, float]
+            Updated masses dictionary with modification masses.
+
+        Raises
+        ------
+        ValueError
+            If amino_acids is empty or if a modification references an unknown amino acid.
+        """
+        if not amino_acids:
+            raise ValueError("amino_acids is empty or not properly initialized")
+
+        for mod, mass in modifications.items():
+            _mod_name, location = mod[1:-1].split("@")
+            if location in amino_acids or "^" in location:
+                # For AA modifications or special cases like 'Q^Any_N-term'
+                base_aa = location.split("^")[0] if "^" in location else location
+                if base_aa not in masses_dict:
+                    raise ValueError(f"Modification {mod} references unknown amino acid {base_aa}")
+                masses_dict[mod] = masses_dict[base_aa] + mass
+            else:
+                # For terminal modifications
+                masses_dict[mod] = mass
+        return masses_dict
+
+    @staticmethod
+    def _round_masses(masses_dict: dict[str, float]) -> dict[str, float]:
+        """Round masses to 4 decimal places for consistency.
+
+        Parameters
+        ----------
+        masses_dict : dict[str, float]
+            Dictionary of token masses.
+
+        Returns
+        -------
+        dict[str, float]
+            Dictionary with rounded masses.
+        """
+        for mod, mass in masses_dict.items():
+            masses_dict[mod] = round(mass, 4)
+        return masses_dict
+
+    @staticmethod
+    def _generate_masses(amino_acids: list[str], modifications: dict[str, float]) -> dict[str, float]:
+        """Generate complete dictionary of token masses.
+
+        This includes amino acid masses, modification masses, and special tokens
+        (which have mass 0).
+
+        Parameters
+        ----------
+        amino_acids : list[str]
+            List of amino acid tokens.
+        modifications : dict[str, float]
+            Dictionary of modifications and their mass deltas.
+
+        Returns
+        -------
+        dict[str, float]
+            Complete dictionary mapping all tokens to their masses.
+        """
+        masses_dict = {aa: AA_ASCII_MASS[ord(aa)] for aa in amino_acids}
+        masses_dict = Alphabet._update_masses_dict(masses_dict, modifications, amino_acids)
+        # Add special tokens with mass 0
+        for token in Alphabet.SPECIAL_TOKENS:
+            masses_dict[token] = 0.0
+        return Alphabet._round_masses(masses_dict)
+
+    @staticmethod
+    def _generate_mass_equivalences(masses: dict[str, float], mass_tolerance: float = 0.0001) -> dict[str, str]:
+        """Generate dictionary of mass-equivalent tokens.
+
+        This identifies tokens that have the same mass within a specified tolerance
+        and maps them to a representative token. This is used during decoding to
+        handle mass-based equivalences.
+
+        Note: The tolerance is required because masses from alphabase are not
+        perfectly rounded.
+
+        Parameters
+        ----------
+        masses : dict[str, float]
+            Dictionary mapping tokens to their masses.
+        mass_tolerance : float, optional
+            The mass tolerance for equivalence, by default 0.0001.
+
+        Returns
+        -------
+        dict[str, str]
+            Dictionary mapping tokens to their mass-equivalent representatives.
+        """
+        mass_equivalences = {}
+
+        mass_groups = {}
+        for token, mass in masses.items():
+            # Skip special tokens
+            if token.startswith("<") and token.endswith(">"):
+                continue
+
+            found_group = False
+            for group_mass, group_tokens in mass_groups.items():
+                if abs(mass - group_mass) < mass_tolerance:
+                    group_tokens.append(token)
+                    found_group = True
+                    break
+
+            if not found_group:
+                mass_groups[mass] = [token]
+
+        for group_tokens in mass_groups.values():
+            if len(group_tokens) > 1:
+                representative = group_tokens[0]
+                for token in group_tokens[1:]:
+                    mass_equivalences[token] = representative
+
+        return mass_equivalences
 
     @staticmethod
     def _create_tok_to_idx(tokens: list[str], smiles_equivalences: dict[str, str]) -> dict[str, int]:

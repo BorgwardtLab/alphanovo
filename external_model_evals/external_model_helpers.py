@@ -14,7 +14,6 @@ import torch
 from loguru import logger
 from pyteomics import mgf
 
-from alphanovo.constants import TOKENS
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
 from alphanovo.tokenizers import Alphabet, BatchConverter
 from alphanovo.utils.converters.modification_parser import ModificationParser
@@ -131,7 +130,7 @@ def tokenize_sequences(sequences: list[str], mods: list[str], mod_sites: list[st
     """
     batch = {"sequence": sequences, "mods": mods, "mod_sites": mod_sites}
 
-    alphabet = Alphabet(TOKENS)
+    alphabet = Alphabet()
     batch_converter = BatchConverter(alphabet)
 
     _, tokenized = batch_converter.process_batch(batch)
@@ -288,7 +287,7 @@ def _tokenize_and_calculate_metrics(  # noqa: PLR0913 # Too many arguments
     pred_tokenized = tokenize_sequences(pred_sequences, pred_mods, pred_mod_sites)
     mgf_tokenized = tokenize_sequences(mgf_sequences, mgf_mods, mgf_mod_sites)
 
-    alphabet = Alphabet(TOKENS)
+    alphabet = Alphabet()
 
     return calculate_metrics(
         pred_tokenized,

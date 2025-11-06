@@ -7,7 +7,6 @@ from torchmetrics.classification import (
     MulticlassRecall,
 )
 
-from alphanovo.constants import TOKENS
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.metrics import (
     AminoAcidMetric,
@@ -115,7 +114,7 @@ def test_consistency_peptide_recovery(load_test_predictions, load_test_predictio
 
     # Compute accuracies
     peptide_acc = compute_peptide_accuracy(df)
-    peptide_acc_torch = compute_peptide_recovery_torch(preds, target, alphabet=Alphabet(TOKENS))
+    peptide_acc_torch = compute_peptide_recovery_torch(preds, target, alphabet=Alphabet())
     logger.info(f"Peptide-level accuracy: {peptide_acc}")
     logger.info(f"Peptide-level accuracy (torch): {peptide_acc_torch}")
 
@@ -126,7 +125,7 @@ def test_consistency_amino_acid_accuracy(load_test_predictions, load_test_predic
 
     aa_acc, aa_acc_values = compute_amino_acid_accuracy(df)
 
-    aa_acc_torch, aa_acc_values_torch = compute_amino_acid_accuracy_torch(target, preds, alphabet=Alphabet(TOKENS))
+    aa_acc_torch, aa_acc_values_torch = compute_amino_acid_accuracy_torch(target, preds, alphabet=Alphabet())
     logger.info(f"Amino acid-level accuracy: {aa_acc}")
     logger.info(f"Amino acid-level accuracy (torch): {aa_acc_torch}")
 

@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from alphanovo.constants import MASS_EQUIVALENCES, SMILES_EQUIVALENCES
+from alphanovo.constants import SMILES_EQUIVALENCES
 
 
 class TestAlphabetTokenMapping:
@@ -27,7 +27,7 @@ class TestAlphabetTokenMapping:
 
     def test_mass_equivalences_idx_mapping(self, alphabet):
         """Test that mass_equivalences_idx correctly maps indices."""
-        for orig_tok, equiv_tok in MASS_EQUIVALENCES.items():
+        for orig_tok, equiv_tok in alphabet.mass_equivalences.items():
             orig_idx = alphabet.tok_to_idx[orig_tok]
             equiv_idx = alphabet.tok_to_idx[equiv_tok]
             assert alphabet.mass_equivalences_idx[orig_idx] == equiv_idx
@@ -206,9 +206,9 @@ class TestAlphabetDecoding:
     def test_decode_to_mass_equivalent(self, alphabet):
         """Test decoding to mass equivalent tokens."""
         # Create sequence with tokens that have mass equivalents
-        if MASS_EQUIVALENCES:
-            orig_tok = next(iter(MASS_EQUIVALENCES.keys()))
-            equiv_tok = MASS_EQUIVALENCES[orig_tok]
+        if alphabet.mass_equivalences:
+            orig_tok = next(iter(alphabet.mass_equivalences.keys()))
+            equiv_tok = alphabet.mass_equivalences[orig_tok]
             indices = torch.tensor([alphabet.tok_to_idx[orig_tok]])
             result = alphabet.decode(indices, to_mass_equivalent=True)
             # After conversion, should decode to equivalent token

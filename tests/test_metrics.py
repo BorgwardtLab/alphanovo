@@ -10,7 +10,6 @@ from torchmetrics.classification import (
     MulticlassRecall,
 )
 
-from alphanovo.constants import TOKENS
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.metrics import (
     AbstractPeptideMetric,
@@ -27,7 +26,7 @@ from alphanovo.utils.metrics import (
     PeptideRecovery,
 )
 
-alphabet = Alphabet(TOKENS)
+alphabet = Alphabet()
 
 
 def encode_peptides(alphabet: Alphabet, peptides: list[str]) -> torch.Tensor:

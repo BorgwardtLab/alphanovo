@@ -6,7 +6,6 @@ import pytest
 import torch
 from transformers.generation import LogitsProcessorList
 
-from alphanovo.constants import TOKENS
 from alphanovo.model.constraints import (
     MinimumLengthLogitsProcessor,
     NTerminalModificationLogitsProcessor,
@@ -18,7 +17,7 @@ from alphanovo.tokenizers import Alphabet
 @pytest.fixture
 def alphabet():
     """Create a test alphabet."""
-    return Alphabet(tokens=TOKENS)
+    return Alphabet()
 
 
 @pytest.fixture
