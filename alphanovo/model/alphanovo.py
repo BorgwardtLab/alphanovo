@@ -228,6 +228,109 @@ class AlphaNovo(
             bos_token_id=self.alphabet.cls_idx,
         )
 
+    def _autoregressive_greedy_decode(
+        self,
+        encoder_outputs: BaseModelOutput,
+        encoder_attention_mask: torch.Tensor,
+        precursors: torch.Tensor,
+        batch_size: int,
+        target_length: int | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """
+        Perform autoregressive greedy decoding.
+
+        Parameters
+        ----------
+        encoder_outputs : BaseModelOutput
+            Encoder outputs containing hidden states.
+        encoder_attention_mask : torch.Tensor
+            Attention mask for encoder outputs.
+        precursors : torch.Tensor
+            Precursor information (m/z, charge, mass).
+        batch_size : int
+            Batch size.
+        target_length : int, optional
+            If provided, pad the outputs to this length for loss computation.
+
+        Returns
+        -------
+        logits : torch.Tensor
+            Logits for each position, shape (batch_size, target_length, vocab_size).
+        greedy_prediction : torch.Tensor
+            Greedy predictions, shape (batch_size, target_length).
+        conf : torch.Tensor
+            Confidence scores, shape (batch_size,).
+        """
+        # Start with CLS token
+        decoder_input = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=self.device)
+
+        # Store all logits and probabilities for each position
+        all_logits = []
+        all_probs = []
+        finished = torch.zeros(batch_size, dtype=torch.bool, device=self.device)
+
+        # Decode autoregressively
+        for _ in range(self.max_length):
+            # Get logits for current sequence
+            logits, _ = self.decoder(
+                decoder_input, precursors, encoder_outputs.last_hidden_state, encoder_attention_mask
+            )
+
+            # Get logits and probs for the last position only
+            current_logits = logits[:, -1, :]  # (batch_size, vocab_size)
+            current_probs = self.softmax(current_logits.unsqueeze(1)).squeeze(1)  # (batch_size, vocab_size)
+
+            # Get next token greedily
+            next_token = torch.argmax(current_probs, dim=-1, keepdim=True)  # (batch_size, 1)
+
+            # Store logits and probs
+            all_logits.append(current_logits)
+            all_probs.append(torch.max(current_probs, dim=-1).values)
+
+            # Append next token to sequence
+            decoder_input = torch.cat([decoder_input, next_token], dim=1)
+
+            # Check if finished (hit EOS token)
+            finished |= next_token.squeeze(1) == self.alphabet.eos_idx
+            if finished.all():
+                break
+
+        # Stack all logits: (batch_size, seq_len, vocab_size)
+        logits = torch.stack(all_logits, dim=1)
+
+        # Get greedy prediction (excluding CLS token at position 0)
+        greedy_prediction = decoder_input[:, 1:]  # (batch_size, seq_len)
+
+        # Adjust to target length if specified (for loss computation with ground truth)
+        if target_length is not None:
+            current_length = greedy_prediction.size(1)
+            if current_length < target_length:
+                # Pad predictions with padding_idx
+                pad_length = target_length - current_length
+                greedy_prediction = torch.nn.functional.pad(greedy_prediction, (0, pad_length), value=self.padding_idx)
+
+                # Pad logits with zeros (will be masked by ignore_index anyway)
+                logits = torch.nn.functional.pad(logits, (0, 0, 0, pad_length), value=0.0)
+
+                # Pad probs with ones (neutral for masked positions)
+                probs_tensor = torch.stack(all_probs, dim=1)
+                probs_tensor = torch.nn.functional.pad(probs_tensor, (0, pad_length), value=1.0)
+            elif current_length > target_length:
+                # Truncate to target length
+                greedy_prediction = greedy_prediction[:, :target_length]
+                logits = logits[:, :target_length, :]
+                probs_tensor = torch.stack(all_probs, dim=1)[:, :target_length]
+            else:
+                probs_tensor = torch.stack(all_probs, dim=1)
+        else:
+            probs_tensor = torch.stack(all_probs, dim=1)  # (batch_size, seq_len)
+
+        # Calculate confidence scores
+        mask = greedy_prediction != self.padding_idx
+        conf = (probs_tensor * mask.float()).sum(dim=1) / mask.float().sum(dim=1)
+
+        return logits, greedy_prediction, conf
+
     def inference_step(
         self, batch: BatchDict, *, predict_greedy: bool = True, predict_generate: bool = True
     ) -> InferenceOutput:
@@ -235,7 +338,7 @@ class AlphaNovo(
         Perform inference on a batch of spectra.
 
         This method processes a batch through the encoder and optionally performs:
-        1. Teacher-forced decoding to compute logits and confidence scores
+        1. Autoregressive greedy decoding to compute logits and confidence scores
         2. Autoregressive generation using beam search with constraints
 
         Parameters
@@ -245,10 +348,10 @@ class AlphaNovo(
             - spectra: Peak intensities and m/z values
             - precursors: Precursor m/z, charge, and mass
             - spec_idx: Spectrum indices
-            - gt_tokens: Ground truth sequence tokens (for teacher forcing)
+            - gt_tokens: Ground truth sequence tokens
         predict_greedy : bool, default=True
-            If True, perform teacher-forced decoding to compute logits and
-            confidence scores from the ground truth sequences.
+            If True, perform autoregressive greedy decoding to compute logits and
+            confidence scores by predicting the next most likely token at each step.
         predict_generate : bool, default=True
             If True, perform autoregressive generation using beam search to
             generate peptide sequence predictions.
@@ -260,7 +363,7 @@ class AlphaNovo(
             - spec_idx: Spectrum indices
             - gt_tokens: Ground truth sequences
             - precursors: Precursor information
-            - logits: Teacher-forced logits (if predict_greedy=True)
+            - logits: Autoregressive logits (if predict_greedy=True)
             - conf: Confidence scores (if predict_greedy=True)
             - greedy_prediction: Argmax predictions from logits (if predict_greedy=True)
             - gen_pred: Generated predictions from beam search (if predict_generate=True)
@@ -275,14 +378,16 @@ class AlphaNovo(
 
         outputs = InferenceOutput(spec_idx=spec_idx, gt_tokens=gt_tokens, precursors=precursors)
         if predict_greedy:
-            logits, _ = self.decoder(gt_tokens, precursors, encoder_outputs.last_hidden_state, encoder_attention_mask)
-            logits = logits[:, :-1, :]
-
-            peptides_probs = self.softmax(logits)
-            greedy_prediction = torch.argmax(peptides_probs, dim=-1)
-            max_probs = torch.max(peptides_probs, dim=-1).values
-            mask = gt_tokens != self.padding_idx
-            conf = (max_probs * mask.float()).sum(dim=1) / mask.float().sum(dim=1)
+            # Pass gt_tokens length for padding to enable loss computation
+            target_length = gt_tokens.size(1) if gt_tokens is not None else None
+            logits, greedy_prediction, conf = self._autoregressive_greedy_decode(
+                encoder_outputs=encoder_outputs,
+                encoder_attention_mask=encoder_attention_mask,
+                precursors=precursors,
+                batch_size=spectra.size(0),
+                device=spectra.device,
+                target_length=target_length,
+            )
             outputs.logits = logits
             outputs.conf = conf
             outputs.greedy_prediction = greedy_prediction
