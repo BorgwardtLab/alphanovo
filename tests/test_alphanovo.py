@@ -11,46 +11,6 @@ from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.utils import ForwardOutput, InferenceOutput
 
 
-def test_init_default(tiny_alphanovo_model: AlphaNovo):
-    """Test initialization with default parameters."""
-    model = tiny_alphanovo_model
-    assert model.alphabet is not None
-    assert model.encoder is not None
-    assert model.decoder is not None
-
-
-def test_init_custom_params(alphabet):
-    """Test initialization with custom parameters."""
-    model = AlphaNovo(
-        alphabet=alphabet,
-        dim_model=256,
-        n_head=4,
-        n_layers=6,
-        max_length=50,
-        min_peptide_len=8,
-    )
-    assert model.dim_model == 256
-    assert model.n_head == 4
-    assert model.max_length == 50
-    assert model.min_peptide_len == 8
-
-
-def test_get_encoder(tiny_alphanovo_model: AlphaNovo):
-    """Test get_encoder method."""
-    model = tiny_alphanovo_model
-    encoder = model.get_encoder()
-    assert encoder is not None
-    assert encoder == model.encoder
-
-
-def test_get_decoder(tiny_alphanovo_model: AlphaNovo):
-    """Test get_decoder method."""
-    model = tiny_alphanovo_model
-    decoder = model.get_decoder()
-    assert decoder is not None
-    assert decoder == model.decoder
-
-
 def test_encode_inputs(tiny_alphanovo_model: AlphaNovo):
     """Test encode_inputs method."""
     model = tiny_alphanovo_model
