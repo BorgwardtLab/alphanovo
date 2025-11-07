@@ -117,12 +117,7 @@ class InferenceOutput(ModelOutput):
             raise ValueError("prediction and logits are not available.")
 
         # Determine length from available prediction
-        if self.prediction is not None:
-            length = self.prediction.shape[0]
-        elif self.logits is not None:
-            length = self.logits.shape[0]
-        else:
-            length = 0
+        length = (self.prediction if self.prediction is not None else self.logits).shape[0]
 
         # Helper function to convert attributes to lists
         def to_list_or_none(attr: str) -> list[Any]:
