@@ -192,46 +192,31 @@ class InferenceOutput(ModelOutput):
         )
 
     def to_df(self) -> pd.DataFrame:
-        if self.prediction is None and self.logits is None:
-            raise ValueError("prediction and logits are not available.")
+        """Convert inference outputs to a pandas DataFrame.
 
-        # Determine length from available prediction
-        length = (self.prediction if self.prediction is not None else self.logits).shape[0]
+        Returns
+        -------
+        pd.DataFrame
+            DataFrame with columns:
+            - truth: Ground truth tokens (if available)
+            - prec_charge: Precursor charge
+            - prec_mz: Precursor m/z
+            - peptide_prediction: Predicted peptide tokens
+            - conf: Confidence scores (1D for greedy, 2D for beam search)
+            - spec_idx: Spectrum indices
 
-        # Helper function to convert attributes to lists
-        def to_list_or_none(attr: str) -> list[Any]:
-            val = getattr(self, attr)
-            return val.tolist() if val is not None else [None] * length
-
-        gt_tokens = to_list_or_none("gt_tokens")
-        prediction = to_list_or_none("prediction")
-        # Handle conf: can be 1D or 2D
-        if self.conf is not None:
-            if self.conf.dim() == 2:
-                # 2D: flatten to list of lists
-                conf = self.conf.tolist()
-            else:
-                # 1D: convert to list
-                conf = self.conf.tolist()
-        else:
-            conf = [None] * length
-        spec_idx = to_list_or_none("spec_idx")
-
-        # Handle precursors specially since we need to slice columns
-        if self.precursors is not None:
-            prec_charge = self.precursors[:, 1].tolist()
-            prec_mz = self.precursors[:, 2].tolist()
-        else:
-            prec_charge = [None] * length
-            prec_mz = [None] * length
-
+        Notes
+        -----
+        Expects `prediction` to be available. Fields with None values will
+        be represented as None in the DataFrame columns.
+        """
         return pd.DataFrame(
             {
-                "truth": gt_tokens,
-                "prec_charge": prec_charge,
-                "prec_mz": prec_mz,
-                "peptide_prediction": prediction,
-                "conf": conf,
-                "spec_idx": spec_idx,
+                "truth": self.gt_tokens.tolist() if self.gt_tokens is not None else None,
+                "prec_charge": self.precursors[:, 1].tolist() if self.precursors is not None else None,
+                "prec_mz": self.precursors[:, 2].tolist() if self.precursors is not None else None,
+                "peptide_prediction": self.prediction.tolist() if self.prediction is not None else None,
+                "conf": self.conf.tolist() if self.conf is not None else None,
+                "spec_idx": self.spec_idx.tolist() if self.spec_idx is not None else None,
             },
         )
