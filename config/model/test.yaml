@@ -1,6 +1,7 @@
 # Test model configuration - minimal size for fast testing
 name: alphanovo
-use_constraints: false
+use_constraints: true
+use_mean_logits_scoring: true
 
 # Number of PSMs for each spectrum
 top_match: 1
