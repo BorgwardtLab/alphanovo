@@ -172,6 +172,19 @@ def test_inference_step_with_generation(
     assert output.logits is None
     assert output.prediction is not None
     assert output.generate_prediction is not None
+    # Should have confidence scores for beam search
+    assert output.conf is not None
+    # Conf should be 2D: (batch_size, num_return_sequences)
+    assert output.conf.dim() == 2
+    assert output.conf.shape[0] == batch["spectra"].shape[0]
+    assert output.conf.shape[1] == alphanovo_model.generation_config.num_return_sequences
+    # Prediction should be 3D: (batch_size, num_return_sequences, seq_len)
+    assert output.prediction.dim() == 3
+    assert output.prediction.shape[0] == batch["spectra"].shape[0]
+    assert output.prediction.shape[1] == alphanovo_model.generation_config.num_return_sequences
+    # Conf and prediction should have matching batch and sequence dimensions
+    assert output.conf.shape[0] == output.prediction.shape[0]
+    assert output.conf.shape[1] == output.prediction.shape[1]
 
 
 def test_inference_step_with_both(
@@ -270,3 +283,37 @@ def test_validation_step_logs_metrics(
     # Should log valid_loss
     log_names = [args[0] if args else kwargs.get("name") for args, kwargs in log_calls]
     assert "valid_greedy_loss" in log_names
+
+
+def test_beam_search_confidence_scores_multiple_sequences(
+    alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
+) -> None:
+    """Test that beam search with num_return_sequences > 1 returns 2D confidence matching predictions."""
+    # Set num_return_sequences > 1
+    alphanovo_model.generation_config.num_return_sequences = 3
+    alphanovo_model.generation_config.num_beams = 5
+
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+    output = alphanovo_model.inference_step(batch, prediction_method="constrained")
+
+    assert output.conf is not None
+    assert output.conf.dim() == 2
+    assert output.conf.shape == (2, 3)  # (batch_size, num_return_sequences)
+    assert output.prediction.shape[:2] == output.conf.shape  # Matching batch and sequence dimensions
+
+
+def test_beam_search_confidence_scores_single_sequence(
+    alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
+) -> None:
+    """Test that beam search with num_return_sequences = 1 returns 2D confidence (batch, 1)."""
+    # Set num_return_sequences = 1
+    alphanovo_model.generation_config.num_return_sequences = 1
+    alphanovo_model.generation_config.num_beams = 5
+
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+    output = alphanovo_model.inference_step(batch, prediction_method="constrained")
+
+    assert output.conf is not None
+    assert output.conf.dim() == 2
+    assert output.conf.shape == (2, 1)  # (batch_size, 1)
+    assert output.prediction.shape[:2] == output.conf.shape

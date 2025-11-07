@@ -71,6 +71,7 @@ class MeanLogitsBeamScorer(BeamSearchScorer):  # type: ignore[reportUnsupportedB
         self.max_length = max_length
         self.pad_token_id = pad_token_id
         self.eos_token_id = eos_token_id
+        self.final_scores: torch.Tensor | None = None
 
     def process(
         self,
@@ -215,6 +216,7 @@ class MeanLogitsBeamScorer(BeamSearchScorer):  # type: ignore[reportUnsupportedB
             seq_lengths = torch.zeros(batch_size * self.num_beam_hyps_to_keep, dtype=torch.long, device=device)
 
         best_scores = torch.tensor(best_scores_list, device=device, dtype=score_dtype)
+        self.final_scores = best_scores
         return decoded, best_scores
 
     def finalize(

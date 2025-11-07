@@ -61,6 +61,7 @@ def test_concat_single_output(alphabet):
         generate_prediction=None,
         gt_tokens=torch.randint(0, 100, (2, 15)),
         precursors=torch.randn(2, 3),
+        scores_available=True,
     )
 
     result = InferenceOutput.concat([output], alphabet)
@@ -83,6 +84,7 @@ def test_concat_multiple_outputs(alphabet):
             generate_prediction=None,
             gt_tokens=torch.randint(0, 100, (2, 15)),
             precursors=torch.randn(2, 3),
+            scores_available=True,
         )
         outputs.append(output)
 
@@ -93,6 +95,45 @@ def test_concat_multiple_outputs(alphabet):
     assert result.conf.shape == (6,)
     assert result.spec_idx.shape == (6,)
     assert result.prediction.shape == (6, 1, 14)  # Padded to max length
+
+
+def test_concat_multiple_outputs_2d_conf(alphabet):
+    """Test concat with multiple outputs having 2D confidence tensors."""
+    outputs = []
+    for i in range(3):
+        output = InferenceOutput(
+            logits=None,
+            conf=torch.randn(2, 3),  # 2D conf: (batch, num_sequences)
+            prediction=torch.randint(0, 100, (2, 3, 12 + i)),  # 3D tensor: (batch, num_sequences, length)
+            spec_idx=torch.arange(2) + i * 2,
+            generate_prediction=None,
+            gt_tokens=torch.randint(0, 100, (2, 15)),
+            precursors=torch.randn(2, 3),
+            scores_available=True,
+        )
+        outputs.append(output)
+
+    result = InferenceOutput.concat(outputs, alphabet)
+
+    assert result.conf is not None
+    assert result.conf.dim() == 2
+    assert result.conf.shape == (6, 3)  # Concatenated along batch dimension
+    assert result.prediction.shape[:2] == result.conf.shape  # Matching dimensions
+
+
+def test_concat_mixed_conf_dims(alphabet):
+    """Test concat raises error when mixing 1D and 2D confidence tensors."""
+    output1 = InferenceOutput(
+        conf=torch.randn(2),  # 1D: shape ()
+        prediction=torch.randint(0, 100, (2, 1, 10)),  # 3D to match output2
+    )
+    output2 = InferenceOutput(
+        conf=torch.randn(2, 1),  # 2D: shape (1,)
+        prediction=torch.randint(0, 100, (2, 1, 10)),
+    )
+
+    with pytest.raises(ValueError, match="Confidence tensors have inconsistent shapes"):
+        InferenceOutput.concat([output1, output2], alphabet)
 
 
 def test_concat_inconsistent_attributes(alphabet):
@@ -152,3 +193,18 @@ def test_to_df_with_only_prediction(alphabet):
 
     df = output.to_df()
     assert len(df) == 3
+
+
+def test_to_df_with_2d_conf(alphabet):
+    """Test to_df works with 2D confidence tensors."""
+    output = InferenceOutput(
+        prediction=torch.randint(0, 100, (2, 3, 12)),  # (batch, num_sequences, length)
+        conf=torch.randn(2, 3),  # (batch, num_sequences)
+    )
+
+    df = output.to_df()
+    assert len(df) == 2
+    assert "conf" in df.columns
+    # Conf should be converted to list of lists
+    assert isinstance(df["conf"].iloc[0], list)
+    assert len(df["conf"].iloc[0]) == 3
