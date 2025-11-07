@@ -23,7 +23,6 @@ from alphanovo.model.encoder import SpectrumEncoder
 from alphanovo.model.evaluate import get_batchable_metrics
 from alphanovo.model.mixins import EncoderDecoderGenerationMixin
 from alphanovo.model.schedulers import CosineWarmupScheduler
-from alphanovo.model.scoring import MeanLogitsBeamScorer
 from alphanovo.tokenizers import Alphabet
 
 
@@ -90,8 +89,6 @@ class AlphaNovo(
         Whether to log training metrics.
     log_val_metrics : bool
         Whether to log validation metrics.
-    use_mean_logits_scoring : bool
-        Whether to use mean of logits for beam scoring instead of sum.
     **kwargs : Dict
         Additional keyword arguments.
     """
@@ -127,7 +124,6 @@ class AlphaNovo(
         lr: float = 5e-4,
         norm_first: bool = True,
         use_constraints: bool = True,
-        use_mean_logits_scoring: bool = False,
         weight_decay: float = 1e-5,
         **kwargs: Any,
     ) -> None:
@@ -153,7 +149,6 @@ class AlphaNovo(
         self.temperature = temperature
         self.num_return_sequences = num_return_sequences
         self.use_constraints = use_constraints
-        self.use_mean_logits_scoring = use_mean_logits_scoring
 
         # Optimizer hyperparameters.
         self.warmup_iters = warmup_iters
@@ -228,6 +223,7 @@ class AlphaNovo(
             pad_token_id=self.alphabet.padding_idx,
             bos_token_id=self.alphabet.cls_idx,
         )
+        self.generation_config.length_penalty = 1.0
 
     def _autoregressive_greedy_decode(
         self,
@@ -390,7 +386,6 @@ class AlphaNovo(
             outputs.logits = logits
             outputs.conf = conf
             outputs.prediction = prediction
-            outputs.scores_available = True  # Greedy decoding always computes scores
 
         elif prediction_method == "constrained":
             batch_size = spectra.size(0)
@@ -414,23 +409,8 @@ class AlphaNovo(
                 gen_kwargs["logits_processor"] = logits_processor
                 gen_kwargs["stopping_criteria"] = stopping_criteria
 
-            # Add custom beam scorer for mean logits scoring if enabled
-            beam_scorer = None
-            if self.use_mean_logits_scoring and self.generation_config.num_beams > 1:
-                beam_scorer = MeanLogitsBeamScorer(
-                    batch_size=batch_size,
-                    num_beams=self.generation_config.num_beams,
-                    device=spectra.device,
-                    length_penalty=self.generation_config.length_penalty,
-                    do_early_stopping=self.generation_config.early_stopping,
-                    num_beam_hyps_to_keep=self.generation_config.num_return_sequences,
-                    max_length=self.generation_config.max_length,
-                )
-                gen_kwargs["beam_scorer"] = beam_scorer
-
-            # Request scores to be returned for confidence computation
+            # Request sequence scores via return dict
             gen_kwargs["return_dict_in_generate"] = True
-            gen_kwargs["output_scores"] = True
 
             gen_output = self.generate(**gen_kwargs)
 
@@ -442,17 +422,14 @@ class AlphaNovo(
             else:
                 gen_ids = gen_ids.unsqueeze(1)
 
-            # Extract beam scores to compute confidence
-            beam_conf, scores_available = self._compute_beam_confidence(
+            # Extract final sequence scores for confidence
+            beam_conf = self._compute_beam_confidence(
                 gen_output=gen_output,
-                beam_scorer=beam_scorer,
                 batch_size=batch_size,
-                device=spectra.device,
             )
 
             outputs.prediction = gen_ids
             outputs.conf = beam_conf
-            outputs.scores_available = scores_available
             outputs.generate_prediction = self.generation_config.to_dict()
 
         return outputs
@@ -460,62 +437,35 @@ class AlphaNovo(
     def _compute_beam_confidence(
         self,
         gen_output: Any,
-        beam_scorer: Any | None,
         batch_size: int,
-        device: torch.device,
-    ) -> tuple[torch.Tensor, bool]:
+    ) -> torch.Tensor:
         """
-        Compute beam confidence scores from generation output.
-
-        Attempts to compute confidence scores from available sources in order:
-        1. Custom beam scorer final scores (if available)
-        2. Generation output step-wise scores (if available)
-        3. Uniform confidence (fallback when scores unavailable)
+        Compute final beam confidence from HuggingFace sequence scores.
 
         Parameters
         ----------
         gen_output : Any
             Generation output from HuggingFace's generate() method.
-        beam_scorer : Any | None
-            Custom beam scorer instance, if used.
         batch_size : int
             Batch size.
-        device : torch.device
-            Device to create tensors on.
 
         Returns
         -------
-        beam_conf : torch.Tensor
+        torch.Tensor
             Confidence scores of shape (batch_size, num_return_sequences).
-        scores_available : bool
-            True if scores were successfully computed, False if uniform confidence was used.
         """
         num_return_sequences = self.generation_config.num_return_sequences
 
-        # Try custom beam scorer first
-        if beam_scorer is not None and beam_scorer.final_scores is not None:
-            scores_1d = beam_scorer.final_scores
-            if num_return_sequences > 1:
-                beam_conf = einops.rearrange(scores_1d, "(b n) -> b n", b=batch_size, n=num_return_sequences)
-            else:
-                beam_conf = scores_1d[:batch_size].unsqueeze(1)
-            return beam_conf, True
+        scores_1d = gen_output.sequences_scores
+        if scores_1d is None:
+            raise ValueError(
+                "sequences_scores not available in generation output. Ensure GenerationConfig.output_scores=True "
+                "when calling generate()."
+            )
 
-        # Try generation output step-wise scores
-        if gen_output.scores is not None and len(gen_output.scores) > 0:
-            final_step_scores = gen_output.scores[-1]  # (batch_size * num_beams, vocab_size)
-            max_probs = torch.max(torch.softmax(final_step_scores, dim=-1), dim=-1).values  # (batch_size * num_beams,)
-
-            num_beams = self.generation_config.num_beams
-            if num_beams > 1:
-                beam_conf = einops.rearrange(max_probs, "(b n) -> b n", b=batch_size, n=num_beams)
-                beam_conf = beam_conf[:, :num_return_sequences]
-            else:
-                beam_conf = max_probs.unsqueeze(1)
-            return beam_conf, True
-
-        # Scores unavailable: use uniform confidence
-        return torch.ones(batch_size, num_return_sequences, device=device), False
+        if num_return_sequences > 1:
+            return einops.rearrange(scores_1d, "(b n) -> b n", b=batch_size, n=num_return_sequences)
+        return scores_1d[:batch_size].unsqueeze(1)
 
     def forward(
         self,

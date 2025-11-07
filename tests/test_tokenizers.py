@@ -147,6 +147,18 @@ class TestAlphabetTokenization:
         encoded = alphabet.encode(test_peptide_base, "", "")
         assert all(idx != alphabet.unk_idx for idx in encoded)
 
+    def test_encode_sequence_with_unknown_residue(self, alphabet, test_peptide_base):
+        """Test that sequences containing unknown residues (e.g., U or Z) map them to unk_idx."""
+        candidates = ("U", "Z")
+        unknown_residue = next((aa for aa in candidates if aa not in alphabet.tok_to_idx), None)
+        if unknown_residue is None:
+            pytest.skip("All candidate residues are part of the configured alphabet.")
+
+        peptide_with_unknown = f"{test_peptide_base}{unknown_residue}"
+        encoded = alphabet.encode(peptide_with_unknown, "", "")
+        assert encoded[-1] == alphabet.unk_idx
+        assert alphabet.unk_idx in encoded
+
 
 class TestAlphabetDecoding:
     """Test suite for decode method and its variants."""

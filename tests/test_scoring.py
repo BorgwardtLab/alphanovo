@@ -1,308 +1,162 @@
-"""Tests for scoring functions."""
+"""Tests for Hugging Face beam search scorer."""
 
 from __future__ import annotations
 
 import pytest
 import torch
+from transformers.generation.beam_search import BeamHypotheses, BeamSearchScorer
 
-from alphanovo.model.scoring import MeanLogitsBeamScorer
+from alphanovo.tokenizers import Alphabet
 
 
-class TestMeanLogitsBeamScorer:
-    """Tests for MeanLogitsBeamScorer."""
+def test_hf_initialization_exposes_basic_config():
+    """BeamSearchScorer exposes fundamental configuration attributes."""
+    batch_size, num_beams = 2, 4
+    device = torch.device("cpu")
+    scorer = BeamSearchScorer(
+        batch_size=batch_size,
+        num_beams=num_beams,
+        device=device,
+        length_penalty=2.0,
+        do_early_stopping=False,
+        num_beam_hyps_to_keep=2,
+        max_length=32,
+    )
 
-    @pytest.fixture
-    def scorer_params(self, alphabet):
-        """Create parameters for beam scorer."""
-        return {
-            "batch_size": 2,
-            "num_beams": 4,
-            "device": torch.device("cpu"),
-            "pad_token_id": alphabet.padding_idx,
-            "eos_token_id": alphabet.eos_idx,
-            "max_length": 20,
-            "length_penalty": 1.0,
-            "do_early_stopping": False,
-            "num_beam_hyps_to_keep": 1,
-            "num_beam_groups": 1,
-        }
+    assert scorer.num_beams == num_beams
+    assert scorer.group_size == num_beams  # num_beam_groups defaults to 1
+    assert scorer.device == device
+    assert scorer.length_penalty == 2.0
 
-    def test_initialization(self, alphabet, scorer_params):
-        """Test beam scorer initialization."""
-        scorer = MeanLogitsBeamScorer(**scorer_params)
 
-        assert scorer.max_length == scorer_params["max_length"]
-        assert scorer.pad_token_id == scorer_params["pad_token_id"]
-        assert scorer.eos_token_id == scorer_params["eos_token_id"]
-        assert scorer.num_beams == scorer_params["num_beams"]
+def test_hf_process_topk_selection():
+    """process returns the highest-scoring beams per batch with correct indices."""
+    batch_size, num_beams = 2, 4
+    device = torch.device("cpu")
+    alphabet = Alphabet()
+    scorer = BeamSearchScorer(
+        batch_size=batch_size,
+        num_beams=num_beams,
+        device=device,
+        length_penalty=1.0,
+        do_early_stopping=False,
+        num_beam_hyps_to_keep=1,
+        max_length=20,
+    )
 
-    def test_process(self, alphabet, scorer_params):
-        """Test process method for beam selection."""
-        scorer = MeanLogitsBeamScorer(**scorer_params)
-        batch_size = scorer_params["batch_size"]
-        num_beams = scorer_params["num_beams"]
+    pad_token_id = alphabet.padding_idx
+    eos_token_id = alphabet.eos_idx
 
-        # Create mock input tensors
-        input_ids = torch.randint(0, alphabet.vocab_size, (batch_size * num_beams, 10))
-        next_scores = torch.randn(batch_size, 2 * num_beams).sort(dim=1, descending=True)[0]
-        next_tokens = torch.randint(0, alphabet.vocab_size, (batch_size, 2 * num_beams))
-        next_indices = torch.arange(2 * num_beams).unsqueeze(0).expand(batch_size, -1)
+    valid_tokens = alphabet.vanilla_aa_indices.to(device)
 
-        result = scorer.process(input_ids, next_scores, next_tokens, next_indices)
+    input_ids = torch.stack([valid_tokens.roll(-shift)[:6] for shift in range(batch_size * num_beams)], dim=0)
 
-        # Check output structure
-        assert "next_beam_scores" in result
-        assert "next_beam_tokens" in result
-        assert "next_beam_indices" in result
+    raw_scores = torch.linspace(-0.1, -0.8, steps=2 * num_beams, device=device, dtype=torch.float32)
+    raw_scores = raw_scores.reshape(1, -1).repeat(batch_size, 1)
+    next_scores, _ = raw_scores.sort(dim=1, descending=True)
 
-        # Check output shapes
-        assert result["next_beam_scores"].shape == (batch_size * num_beams,)
-        assert result["next_beam_tokens"].shape == (batch_size * num_beams,)
-        assert result["next_beam_indices"].shape == (batch_size * num_beams,)
+    token_pool = valid_tokens[6 : 6 + 2 * num_beams]
+    if token_pool.numel() < 2 * num_beams:
+        repeats = 2 * num_beams - token_pool.numel()
+        token_pool = torch.cat([token_pool, valid_tokens[:repeats]])
+    next_tokens = token_pool.reshape(1, -1).repeat(batch_size, 1)
+    parent_beams = torch.arange(num_beams, device=device).reshape(1, -1).repeat(batch_size, 1)
+    next_indices = torch.cat([parent_beams, parent_beams], dim=1)
 
-    def test_compute_sequence_lengths(self, alphabet, scorer_params):
-        """Test sequence length computation."""
-        scorer = MeanLogitsBeamScorer(**scorer_params)
-        batch_size = scorer_params["batch_size"]
-        num_beams = scorer_params["num_beams"]
+    output = scorer.process(
+        input_ids=input_ids,
+        next_scores=next_scores,
+        next_tokens=next_tokens,
+        next_indices=next_indices,
+        pad_token_id=pad_token_id,
+        eos_token_id=eos_token_id,
+        beam_indices=None,
+        group_index=0,
+        decoder_prompt_len=0,
+    )
 
-        # Create sequences with varying lengths
-        input_ids = torch.full((batch_size * num_beams, 15), alphabet.padding_idx)
-        # First sequence: 5 tokens + EOS
-        input_ids[0, :6] = torch.tensor([alphabet.cls_idx, 1, 2, 3, 4, alphabet.eos_idx])
-        # Second sequence: 8 tokens + EOS
-        input_ids[1, :9] = torch.tensor([alphabet.cls_idx, 1, 2, 3, 4, 5, 6, 7, alphabet.eos_idx])
+    expected_scores = next_scores[:, :num_beams].reshape(-1)
+    expected_tokens = next_tokens[:, :num_beams].reshape(-1)
+    batch_offsets = torch.arange(batch_size, device=device).unsqueeze(1) * num_beams
+    expected_indices = (next_indices[:, :num_beams] + batch_offsets).reshape(-1)
 
-        lengths, is_not_pad = scorer._compute_sequence_lengths(input_ids, batch_size * num_beams)
+    torch.testing.assert_close(output["next_beam_scores"], expected_scores)
+    torch.testing.assert_close(output["next_beam_tokens"], expected_tokens)
+    torch.testing.assert_close(output["next_beam_indices"], expected_indices)
 
-        # Check lengths are computed correctly (excluding CLS and EOS)
-        assert lengths[0] == 5  # 6 non-pad tokens - 1 EOS
-        assert lengths[1] == 8  # 9 non-pad tokens - 1 EOS
 
-    def test_compute_mean_scores(self, alphabet, scorer_params):
-        """Test mean score computation."""
-        scorer = MeanLogitsBeamScorer(**scorer_params)
-        batch_size = scorer_params["batch_size"]
-        num_beams = scorer_params["num_beams"]
-        num_total_beams = batch_size * num_beams
+def test_hf_finalize_applies_length_penalty():
+    """finalize ranks beams using mean log probability when length_penalty=1."""
+    device = torch.device("cpu")
+    batch_size, num_beams, num_keep = 1, 2, 2
+    length_penalty = 1.0
+    scorer = BeamSearchScorer(
+        batch_size=batch_size,
+        num_beams=num_beams,
+        device=device,
+        length_penalty=length_penalty,
+        do_early_stopping=False,
+        num_beam_hyps_to_keep=num_keep,
+        max_length=20,
+    )
 
-        # Create cumulative scores and lengths
-        final_beam_scores = torch.tensor([-5.0, -10.0, -15.0, -20.0, -8.0, -12.0, -16.0, -24.0])
-        lengths = torch.tensor([5, 10, 15, 20, 8, 12, 16, 24], dtype=torch.float32)
+    alphabet = Alphabet()
+    pad_token = torch.tensor(alphabet.padding_idx, device=device)
+    cls_token = torch.tensor(alphabet.cls_idx, device=device)
+    eos_token = torch.tensor(alphabet.eos_idx, device=device)
 
-        mean_scores_per_batch, sorted_indices = scorer._compute_mean_scores(
-            final_beam_scores, lengths, batch_size, num_total_beams
+    token_pool = alphabet.vanilla_aa_indices.to(device)
+    if token_pool.numel() < 13:
+        pytest.skip("Alphabet does not provide enough vanilla amino acid tokens for length-penalty test.")
+
+    def build_sequence(start: int, generated_length: int) -> torch.Tensor:
+        body = token_pool[start : start + generated_length]
+        if body.numel() < generated_length:
+            repeats = generated_length - body.numel()
+            body = torch.cat([body, token_pool[:repeats]], dim=0)
+        return torch.cat(
+            (
+                cls_token.unsqueeze(0),
+                body,
+                eos_token.unsqueeze(0),
+            )
         )
 
-        # Check shapes
-        assert mean_scores_per_batch.shape == (batch_size, num_beams)
-        assert sorted_indices.shape == (batch_size, num_beams)
+    short_generated_len, long_generated_len = 4, 9
+    short_sequence = build_sequence(0, short_generated_len)
+    long_sequence = build_sequence(short_generated_len, long_generated_len)
 
-        # Check that mean scores are computed correctly (cumulative / length)
-        expected_means = final_beam_scores[:num_total_beams] / lengths
-        expected_per_batch = expected_means.reshape(batch_size, num_beams)
-        torch.testing.assert_close(mean_scores_per_batch, expected_per_batch)
+    scorer._done[:] = True  # prevent finalize from re-adding open hypotheses
+    beam_hyp: BeamHypotheses = scorer._beam_hyps[0]
+    beam_hyp.add(short_sequence, sum_logprobs=-5.0, generated_len=short_generated_len)
+    beam_hyp.add(long_sequence, sum_logprobs=-9.0, generated_len=long_generated_len)
 
-    def test_finalize_with_simple_sequences(self, alphabet, scorer_params):
-        """Test finalize method with simple sequences."""
-        scorer = MeanLogitsBeamScorer(**scorer_params)
-        batch_size = scorer_params["batch_size"]
-        num_beams = scorer_params["num_beams"]
+    dummy_shape = (batch_size * num_beams, 1)
+    input_ids = torch.full(dummy_shape, pad_token, device=device, dtype=torch.long)
+    final_scores = torch.zeros(dummy_shape[0], device=device)
+    final_tokens = torch.zeros_like(final_scores, dtype=torch.long)
+    final_indices = torch.zeros_like(final_scores, dtype=torch.long)
 
-        # Create simple input sequences
-        input_ids = torch.full((batch_size * num_beams, 10), alphabet.padding_idx)
-        for i in range(batch_size * num_beams):
-            seq_len = 5 + i % 3  # Varying lengths
-            input_ids[i, 0] = alphabet.cls_idx
-            input_ids[i, 1:seq_len] = torch.randint(1, alphabet.vocab_size - 2, (seq_len - 1,))
-            input_ids[i, seq_len] = alphabet.eos_idx
+    result = scorer.finalize(
+        input_ids=input_ids,
+        final_beam_scores=final_scores,
+        final_beam_tokens=final_tokens,
+        final_beam_indices=final_indices,
+        pad_token_id=pad_token.item(),
+        eos_token_id=eos_token.item(),
+        max_length=20,
+        decoder_prompt_len=1,
+    )
 
-        # Create cumulative beam scores (negative log likelihoods)
-        final_beam_scores = torch.randn(batch_size, num_beams) * -5
-        final_beam_tokens = torch.randint(0, alphabet.vocab_size, (batch_size, num_beams))
-        final_beam_indices = torch.arange(num_beams).unsqueeze(0).expand(batch_size, -1)
+    expected_scores = torch.tensor(
+        [
+            -9.0 / (long_generated_len**length_penalty),
+            -5.0 / (short_generated_len**length_penalty),
+        ],
+        device=device,
+    )
+    torch.testing.assert_close(result["sequence_scores"], expected_scores)
 
-        decoded, best_scores = scorer.finalize(input_ids, final_beam_scores, final_beam_tokens, final_beam_indices)
-
-        # Check output shapes
-        assert decoded.shape[0] == batch_size * scorer_params["num_beam_hyps_to_keep"]
-        assert best_scores.shape[0] == batch_size * scorer_params["num_beam_hyps_to_keep"]
-
-    def test_finalize_normalizes_by_length(self, alphabet, scorer_params):
-        """Test that finalize properly normalizes scores by sequence length."""
-        scorer = MeanLogitsBeamScorer(**scorer_params)
-        batch_size = 1
-        num_beams = 2
-
-        # Override params for simpler test
-        scorer_params["batch_size"] = batch_size
-        scorer_params["num_beams"] = num_beams
-        scorer = MeanLogitsBeamScorer(**scorer_params)
-
-        # Create two sequences: one short, one long
-        input_ids = torch.full((batch_size * num_beams, 15), alphabet.padding_idx)
-
-        # Short sequence (length 5)
-        input_ids[0, :6] = torch.tensor([alphabet.cls_idx, 1, 2, 3, 4, alphabet.eos_idx])
-        # Long sequence (length 10)
-        input_ids[1, :11] = torch.tensor([alphabet.cls_idx, 1, 2, 3, 4, 5, 6, 7, 8, 9, alphabet.eos_idx])
-
-        # Same cumulative scores
-        final_beam_scores = torch.tensor([[-10.0, -10.0]])
-        final_beam_tokens = torch.randint(0, alphabet.vocab_size, (batch_size, num_beams))
-        final_beam_indices = torch.arange(num_beams).unsqueeze(0)
-
-        decoded, best_scores = scorer.finalize(input_ids, final_beam_scores, final_beam_tokens, final_beam_indices)
-
-        # The short sequence should have a worse mean score (more negative per token)
-        # Length 5: -10 / 5 = -2.0
-        # Length 10: -10 / 10 = -1.0
-        # So the long sequence should be selected (higher/less negative mean score)
-        assert best_scores[0] > -2.5  # Should be closer to -1.0
-
-    def test_select_beam_hypothesis(self, alphabet, scorer_params):
-        """Test selecting individual beam hypothesis."""
-        scorer = MeanLogitsBeamScorer(**scorer_params)
-
-        # Create context
-        input_ids = torch.full((8, 10), alphabet.padding_idx)
-        input_ids[:, 0] = alphabet.cls_idx
-        input_ids[:, 1:5] = torch.randint(1, alphabet.vocab_size - 2, (8, 4))
-        input_ids[:, 5] = alphabet.eos_idx
-
-        is_not_pad = input_ids != alphabet.padding_idx
-        context = scorer._BeamContext(input_ids=input_ids, is_not_pad=is_not_pad, num_total_beams=8)
-
-        batch_mean_scores = torch.tensor([-1.0, -2.0, -3.0, -4.0])
-
-        result = scorer._select_beam_hypothesis(0, 0, context, batch_mean_scores)
-
-        assert result is not None
-        seq, score = result
-        assert isinstance(seq, torch.Tensor)
-        assert isinstance(score, float)
-        assert score == -1.0
-
-    def test_select_beam_hypothesis_invalid(self, alphabet, scorer_params):
-        """Test selecting beam hypothesis with invalid index."""
-        scorer = MeanLogitsBeamScorer(**scorer_params)
-
-        input_ids = torch.full((4, 10), alphabet.padding_idx)
-        is_not_pad = input_ids != alphabet.padding_idx
-        context = scorer._BeamContext(input_ids=input_ids, is_not_pad=is_not_pad, num_total_beams=4)
-
-        batch_mean_scores = torch.tensor([-1.0, -2.0])
-
-        # Try to select out of bounds
-        result = scorer._select_beam_hypothesis(1, 0, context, batch_mean_scores)
-
-        assert result is None
-
-    def test_build_output_tensors(self, alphabet, scorer_params):
-        """Test building output tensors."""
-        scorer = MeanLogitsBeamScorer(**scorer_params)
-        batch_size = 2
-
-        # Create mock hypotheses
-        best_hyps = [
-            torch.tensor([1, 2, 3, 4, alphabet.eos_idx]),
-            torch.tensor([5, 6, 7, alphabet.eos_idx]),
-        ]
-        best_scores_list = [-1.5, -2.3]
-
-        decoded, best_scores = scorer._build_output_tensors(
-            best_hyps, best_scores_list, batch_size, torch.device("cpu"), torch.float32
-        )
-
-        assert decoded.shape[0] == len(best_hyps)
-        assert decoded.shape[1] >= max(len(hyp) for hyp in best_hyps)
-        assert best_scores.shape[0] == len(best_scores_list)
-        torch.testing.assert_close(best_scores, torch.tensor(best_scores_list))
-
-    def test_build_output_tensors_empty(self, alphabet, scorer_params):
-        """Test building output tensors with empty hypotheses."""
-        scorer = MeanLogitsBeamScorer(**scorer_params)
-        batch_size = 2
-
-        decoded, best_scores = scorer._build_output_tensors([], [], batch_size, torch.device("cpu"), torch.float32)
-
-        # When empty lists are passed, decoded has batch_size rows but 0 columns
-        assert decoded.shape[0] == batch_size * scorer_params["num_beam_hyps_to_keep"]
-        assert decoded.shape[1] == 0
-        assert best_scores.shape[0] == 0  # Empty score list results in empty tensor
-
-    def test_with_exact_match_peptides(self, alphabet, exact_match_peptides_single_sequence):
-        """Test scorer with exact match peptide sequences from fixtures."""
-        scorer_params = {
-            "batch_size": 1,
-            "num_beams": 2,
-            "device": torch.device("cpu"),
-            "pad_token_id": alphabet.padding_idx,
-            "eos_token_id": alphabet.eos_idx,
-            "max_length": 30,
-            "length_penalty": 1.0,
-            "do_early_stopping": False,
-            "num_beam_hyps_to_keep": 1,
-            "num_beam_groups": 1,
-        }
-        scorer = MeanLogitsBeamScorer(**scorer_params)
-
-        # Encode peptide from fixture
-        peptide_seq, _ = exact_match_peptides_single_sequence[0]
-        encoded = alphabet.encode(peptide_seq, "", "")
-        tokens = torch.tensor([alphabet.cls_idx, *encoded, alphabet.eos_idx])
-
-        # Create beam sequences
-        input_ids = torch.full((2, 20), alphabet.padding_idx)
-        input_ids[0, : len(tokens)] = tokens
-        input_ids[1, : len(tokens)] = tokens
-
-        final_beam_scores = torch.tensor([[-5.0, -6.0]])
-        final_beam_tokens = torch.zeros((1, 2), dtype=torch.long)
-        final_beam_indices = torch.arange(2).unsqueeze(0)
-
-        decoded, best_scores = scorer.finalize(input_ids, final_beam_scores, final_beam_tokens, final_beam_indices)
-
-        assert decoded.shape[0] == 1
-        assert best_scores.shape[0] == 1
-
-    def test_with_substring_peptides(self, alphabet, substring_peptides_single_sequence):
-        """Test scorer with peptides of different lengths from fixtures."""
-        scorer_params = {
-            "batch_size": 1,
-            "num_beams": 2,
-            "device": torch.device("cpu"),
-            "pad_token_id": alphabet.padding_idx,
-            "eos_token_id": alphabet.eos_idx,
-            "max_length": 30,
-            "length_penalty": 1.0,
-            "do_early_stopping": False,
-            "num_beam_hyps_to_keep": 1,
-            "num_beam_groups": 1,
-        }
-        scorer = MeanLogitsBeamScorer(**scorer_params)
-
-        # Encode both peptides from fixture
-        long_peptide, short_peptide = substring_peptides_single_sequence[0]
-        long_encoded = alphabet.encode(long_peptide, "", "")
-        short_encoded = alphabet.encode(short_peptide, "", "")
-
-        long_tokens = torch.tensor([alphabet.cls_idx, *long_encoded, alphabet.eos_idx])
-        short_tokens = torch.tensor([alphabet.cls_idx, *short_encoded, alphabet.eos_idx])
-
-        # Create beam sequences with different lengths
-        max_len = max(len(long_tokens), len(short_tokens)) + 5
-        input_ids = torch.full((2, max_len), alphabet.padding_idx)
-        input_ids[0, : len(long_tokens)] = long_tokens
-        input_ids[1, : len(short_tokens)] = short_tokens
-
-        # Same cumulative scores - mean scorer should favor shorter sequence
-        final_beam_scores = torch.tensor([[-10.0, -10.0]])
-        final_beam_tokens = torch.zeros((1, 2), dtype=torch.long)
-        final_beam_indices = torch.arange(2).unsqueeze(0)
-
-        decoded, best_scores = scorer.finalize(input_ids, final_beam_scores, final_beam_tokens, final_beam_indices)
-
-        assert decoded.shape[0] == 1
-        # The shorter sequence should have better (higher/less negative) mean score
-        assert best_scores[0] > -5.0
+    decoded_sequences = result["sequences"]
+    torch.testing.assert_close(decoded_sequences[0, : long_sequence.size(0)], long_sequence)
+    torch.testing.assert_close(decoded_sequences[1, : short_sequence.size(0)], short_sequence)

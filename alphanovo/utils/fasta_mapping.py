@@ -7,7 +7,7 @@ Aho-Corasick automaton to efficiently
 search for all occurrences of *k*-mer peptide sequences across a set of protein
 sequences in a FASTA file.
 
-Typical usage example
+Typical usage:
 ---------------------
 >>> peptides = {"ABCDEFGHI", "PQRSTUVWX"}
 >>> not_found, pep_to_prot, prot_to_pep = peptide_search(peptides, "proteome.fasta")

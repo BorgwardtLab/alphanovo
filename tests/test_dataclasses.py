@@ -62,7 +62,6 @@ def test_concat_single_output(alphabet):
         generate_prediction=None,
         gt_tokens=torch.randint(0, 100, (2, 15)),
         precursors=torch.randn(2, 3),
-        scores_available=True,
     )
 
     result = InferenceOutput.concat([output], alphabet)
@@ -85,7 +84,6 @@ def test_concat_multiple_outputs(alphabet):
             generate_prediction=None,
             gt_tokens=torch.randint(0, 100, (2, 15)),
             precursors=torch.randn(2, 3),
-            scores_available=True,
         )
         outputs.append(output)
 
@@ -110,7 +108,6 @@ def test_concat_multiple_outputs_2d_conf(alphabet):
             generate_prediction=None,
             gt_tokens=torch.randint(0, 100, (2, 15)),
             precursors=torch.randn(2, 3),
-            scores_available=True,
         )
         outputs.append(output)
 

@@ -8,7 +8,7 @@ from typing import Any
 import pandas as pd
 import torch
 from transformers.cache_utils import EncoderDecoderCache
-from transformers.utils import ModelOutput
+from transformers.utils.generic import ModelOutput
 
 from alphanovo.tokenizers import Alphabet
 
@@ -29,7 +29,6 @@ class InferenceOutput(ModelOutput):
     generate_prediction: dict[str, Any] | None = None
     gt_tokens: torch.Tensor | None = None
     precursors: torch.Tensor | None = None
-    scores_available: bool | None = None
 
     def to_cpu(self) -> InferenceOutput:
         def _cpu(x: torch.Tensor | None) -> torch.Tensor | None:
@@ -45,7 +44,6 @@ class InferenceOutput(ModelOutput):
             generate_prediction=self.generate_prediction,
             gt_tokens=_cpu(self.gt_tokens),
             precursors=_cpu(self.precursors),
-            scores_available=self.scores_available,
         )
 
     @staticmethod
@@ -79,32 +77,6 @@ class InferenceOutput(ModelOutput):
 
         # Concatenate along batch dimension (dim=0)
         return torch.cat(padded_tensors, dim=0)
-
-    @staticmethod
-    def _validate_scores_available(outputs_cpu: list[InferenceOutput]) -> bool:
-        """Validate that scores_available is consistent across all outputs.
-
-        Parameters
-        ----------
-        outputs_cpu : list[InferenceOutput]
-            List of InferenceOutput instances to validate.
-
-        Returns
-        -------
-        bool
-            The scores_available value (must be the same for all outputs).
-
-        Raises
-        ------
-        ValueError
-            If scores_available is not available for all outputs or differs between outputs.
-        """
-        scores_available_vals = [o.scores_available for o in outputs_cpu]
-        if not all(v is not None for v in scores_available_vals):
-            raise ValueError("scores_available must be set for all InferenceOutput instances; cannot concatenate.")
-        if len(set(scores_available_vals)) > 1:
-            raise ValueError("scores_available differs between InferenceOutput instances; cannot concatenate.")
-        return scores_available_vals[0]
 
     @staticmethod
     def concat(outputs: list[InferenceOutput] | None, alphabet: Alphabet) -> InferenceOutput:
@@ -177,9 +149,6 @@ class InferenceOutput(ModelOutput):
         else:
             conf = None
 
-        # Handle scores_available: validate that all outputs have the same value
-        scores_available = InferenceOutput._validate_scores_available(outputs_cpu)
-
         return InferenceOutput(
             logits=InferenceOutput._gather_attribute(outputs_cpu, "logits"),
             conf=conf,
@@ -188,7 +157,6 @@ class InferenceOutput(ModelOutput):
             generate_prediction=merged_config,
             gt_tokens=InferenceOutput._gather_attribute_unequal_shape(outputs_cpu, alphabet, "gt_tokens"),
             precursors=InferenceOutput._gather_attribute(outputs_cpu, "precursors"),
-            scores_available=scores_available,
         )
 
     def to_df(self) -> pd.DataFrame:
