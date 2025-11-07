@@ -2,7 +2,6 @@
 model.
 """
 
-import glob
 import math
 import os
 import signal
@@ -141,10 +140,10 @@ class ModelRunner:
             device_properties = torch.cuda.get_device_properties(0)
             if (
                 hasattr(device_properties, "major")
-                and device_properties.major >= 7
-                and (self.config.training.precision in {"16-mixed", 32})
+                and device_properties.major >= 8
+                and (str(self.config.training.precision) in {"16-mixed", "32", "32-true"})
             ):
-                logger.info("Tensor cores detected, setting float32 precision to 'medium'")
+                logger.info("Ampere+ GPU detected, setting float32 matmul precision to 'medium' (TF32)")
                 torch.set_float32_matmul_precision("medium")
 
     def train(
@@ -719,34 +718,3 @@ class ModelRunner:
         result = self.model.load_state_dict(state_dict)
         logger.info(f"Missing keys: {result.missing_keys}")
         logger.info(f"Unexpected keys: {result.unexpected_keys}")
-
-
-def _get_peak_filenames(paths: Iterable[str], supported_ext: Iterable[str]) -> list[str]:
-    """
-    Get all matching peak file names from the path pattern.
-
-    Performs cross-platform path expansion akin to the Unix shell (glob, expand
-    user, expand vars).
-
-    Parameters
-    ----------
-    paths : Iterable[str]
-        The path pattern(s).
-    supported_ext : Iterable[str]
-        Extensions of supported peak file formats.
-
-    Returns
-    -------
-    List[str]
-        The peak file names matching the path pattern.
-    """
-    found_files = set()
-    logger.info("paths", paths, supported_ext)
-    for path_ in paths:
-        path = os.path.expanduser(path_)
-        path = os.path.expandvars(path)
-        for fname in glob.glob(path, recursive=True):
-            if Path(fname).suffix.lower() in supported_ext:
-                found_files.add(fname)
-    logger.info("found_files", found_files)
-    return sorted(found_files)
