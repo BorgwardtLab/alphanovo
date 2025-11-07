@@ -45,6 +45,7 @@ class InferenceOutput(ModelOutput):
     precursors : torch.Tensor | None
         Precursor information (m/z, charge, mass) aligned with each spectrum.
     """
+
     logits: torch.Tensor | None = None
     conf: torch.Tensor | None = None
     prediction: torch.Tensor | None = None
