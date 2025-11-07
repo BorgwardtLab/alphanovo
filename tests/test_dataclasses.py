@@ -1,3 +1,4 @@
+import pandas as pd
 import pytest
 import torch
 
@@ -178,11 +179,20 @@ def test_to_df_with_logits():
 
 
 def test_to_df_missing_data():
-    """Test to_df raises error when neither logits nor prediction are available."""
+    """Test to_df creates DataFrame with None values when data is missing."""
     output = InferenceOutput()
 
-    with pytest.raises(ValueError, match="prediction and logits are not available"):
-        output.to_df()
+    df = output.to_df()
+
+    assert isinstance(df, pd.DataFrame)
+    assert "truth" in df.columns
+    assert "prec_charge" in df.columns
+    assert "prec_mz" in df.columns
+    assert "peptide_prediction" in df.columns
+    assert "conf" in df.columns
+    assert "spec_idx" in df.columns
+    # When all values are None, pandas creates an empty DataFrame
+    assert len(df) == 0
 
 
 def test_to_df_with_only_prediction(alphabet):
