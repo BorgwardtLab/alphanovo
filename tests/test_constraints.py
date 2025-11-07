@@ -197,12 +197,14 @@ def test_joint_constraints_work_together(alphabet, precursors):
 
     input_ids = torch.tensor([[alphabet.cls_idx, 1, 2, 3]])
     scores = torch.zeros(1, alphabet.vocab_size)
+    original_scores = scores.clone()
 
     # Apply all processors
     processed_scores = processors(input_ids, scores)
 
     # Should have modified some scores
     assert processed_scores.shape == scores.shape
+    assert not torch.equal(processed_scores, original_scores), "Scores should have been modified by processors"
     # EOS should be masked (min length not reached)
     assert processed_scores[0, alphabet.eos_idx] == float("-inf")
 
