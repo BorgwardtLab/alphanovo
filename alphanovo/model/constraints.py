@@ -57,7 +57,7 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported
         self.eos_token_id = eos_token_id
 
         # Precompute minimum mass correction
-        self.min_mass_correction = sum(self.alphabet.masses.get(aa, 0) for aa in self.alphabet.aa_neg_mass[1:])
+        self.min_mass_correction = sum(self.alphabet.masses[aa] for aa in self.alphabet.aa_neg_mass[1:])
 
     def __call__(self, input_ids: torch.Tensor, scores: torch.Tensor) -> torch.Tensor:
         """
