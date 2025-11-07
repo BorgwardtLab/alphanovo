@@ -700,6 +700,17 @@ def create_test_batch(alphabet):
     -------
     callable
         A function that creates a BatchDict with real data.
+
+    Notes
+    -----
+    This fixture uses a closure pattern: the outer fixture receives `alphabet` via
+    pytest's dependency injection, and the inner function captures it in its closure.
+    This allows:
+    1. The fixture to receive dependencies (alphabet) from pytest's fixture system
+    2. Tests to call the returned function with parameters (batch_size, n_peaks)
+    3. The inner function to access `alphabet` without it being passed as a parameter
+    Without this nesting, we couldn't both inject dependencies AND allow test
+    parameterization, since pytest fixtures can't accept parameters from test functions.
     """
 
     def _create_test_batch(batch_size=2, n_peaks=100, seq_len=None) -> BatchDict:
