@@ -203,22 +203,20 @@ class Alphabet:
         return Alphabet._round_masses(masses_dict)
 
     @staticmethod
-    def _generate_mass_equivalences(masses: dict[str, float], mass_tolerance: float = 0.0001) -> dict[str, str]:
+    def _generate_mass_equivalences(masses: dict[str, float]) -> dict[str, str]:
         """Generate dictionary of mass-equivalent tokens.
 
-        This identifies tokens that have the same mass within a specified tolerance
-        and maps them to a representative token. This is used during decoding to
-        handle mass-based equivalences.
+        This identifies tokens that have the same mass (after rounding to 4 decimal
+        places) and maps them to a representative token. This is used during decoding
+        to handle mass-based equivalences.
 
-        Note: The tolerance is required because masses from alphabase are not
-        perfectly rounded.
+        Note: Masses are already rounded to 4 decimal places by `_round_masses` before
+        being passed to this function, so exact equality comparison is sufficient.
 
         Parameters
         ----------
         masses : dict[str, float]
-            Dictionary mapping tokens to their masses.
-        mass_tolerance : float, optional
-            The mass tolerance for equivalence, by default 0.0001.
+            Dictionary mapping tokens to their masses (already rounded to 4 decimal places).
 
         Returns
         -------
@@ -233,14 +231,10 @@ class Alphabet:
             if token.startswith("<") and token.endswith(">"):
                 continue
 
-            found_group = False
-            for group_mass, group_tokens in mass_groups.items():
-                if abs(mass - group_mass) < mass_tolerance:
-                    group_tokens.append(token)
-                    found_group = True
-                    break
-
-            if not found_group:
+            # Since masses are already rounded to 4 decimal places, exact equality is sufficient
+            if mass in mass_groups:
+                mass_groups[mass].append(token)
+            else:
                 mass_groups[mass] = [token]
 
         for group_tokens in mass_groups.values():
