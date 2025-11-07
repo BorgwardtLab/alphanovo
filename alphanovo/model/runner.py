@@ -211,7 +211,7 @@ class ModelRunner:
             predictions = InferenceOutput.concat(predictions, self.model.alphabet)
             # Take the first sequence for each spectrum for now
             # TODO: add a way to change this if needed.
-            predictions.gen_pred = predictions.gen_pred[:, 0, :]
+            predictions.prediction = predictions.prediction[:, 0, :]
             predictions_df = InferenceOutput.to_df(predictions)
 
         else:

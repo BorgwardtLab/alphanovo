@@ -26,8 +26,7 @@ class ForwardOutput(ModelOutput):
 class InferenceOutput(ModelOutput):
     logits: torch.Tensor | None = None
     conf: torch.Tensor | None = None
-    greedy_prediction: torch.Tensor | None = None
-    gen_pred: torch.Tensor | None = None
+    prediction: torch.Tensor | None = None
     spec_idx: torch.Tensor | None = None
     generate_prediction: dict[str, Any] | None = None
     gt_tokens: torch.Tensor | None = None
@@ -42,8 +41,7 @@ class InferenceOutput(ModelOutput):
         return InferenceOutput(
             logits=_cpu(self.logits),
             conf=_cpu(self.conf),
-            greedy_prediction=_cpu(self.greedy_prediction),
-            gen_pred=_cpu(self.gen_pred),
+            prediction=_cpu(self.prediction),
             spec_idx=_cpu(self.spec_idx),
             generate_prediction=self.generate_prediction,
             gt_tokens=_cpu(self.gt_tokens),
@@ -94,11 +92,20 @@ class InferenceOutput(ModelOutput):
             raise ValueError("gen_config differs between InferenceOutput instances.")
         merged_config = configs[0] if len(configs) > 0 else None
 
+        # Determine if prediction needs padding (3D tensor) or not (2D tensor)
+        # Check first non-None prediction to determine dimensionality
+        pred_vals = [o.prediction for o in outputs_cpu if o.prediction is not None]
+        if len(pred_vals) > 0 and pred_vals[0].dim() == 3:
+            # 3D tensor (batch, num_sequences, length) - needs padding
+            prediction = InferenceOutput._gather_attribute_unequal_shape(outputs_cpu, alphabet, "prediction")
+        else:
+            # 2D tensor (batch, length) - standard concatenation
+            prediction = InferenceOutput._gather_attribute(outputs_cpu, "prediction")
+
         return InferenceOutput(
             logits=InferenceOutput._gather_attribute(outputs_cpu, "logits"),
             conf=InferenceOutput._gather_attribute(outputs_cpu, "conf"),
-            greedy_prediction=InferenceOutput._gather_attribute(outputs_cpu, "greedy_prediction"),
-            gen_pred=InferenceOutput._gather_attribute_unequal_shape(outputs_cpu, alphabet, "gen_pred"),
+            prediction=prediction,
             spec_idx=InferenceOutput._gather_attribute(outputs_cpu, "spec_idx"),
             generate_prediction=merged_config,
             gt_tokens=InferenceOutput._gather_attribute_unequal_shape(outputs_cpu, alphabet, "gt_tokens"),
@@ -106,12 +113,12 @@ class InferenceOutput(ModelOutput):
         )
 
     def to_df(self) -> pd.DataFrame:
-        if self.gen_pred is None and self.logits is None:
-            raise ValueError("gen_pred and logits are not available.")
+        if self.prediction is None and self.logits is None:
+            raise ValueError("prediction and logits are not available.")
 
         # Determine length from available prediction
-        if self.gen_pred is not None:
-            length = self.gen_pred.shape[0]
+        if self.prediction is not None:
+            length = self.prediction.shape[0]
         elif self.logits is not None:
             length = self.logits.shape[0]
         else:
@@ -123,8 +130,7 @@ class InferenceOutput(ModelOutput):
             return val.tolist() if val is not None else [None] * length
 
         gt_tokens = to_list_or_none("gt_tokens")
-        gen_pred = to_list_or_none("gen_pred")
-        greedy_prediction = to_list_or_none("greedy_prediction")
+        prediction = to_list_or_none("prediction")
         conf = to_list_or_none("conf")
         spec_idx = to_list_or_none("spec_idx")
 
@@ -141,8 +147,7 @@ class InferenceOutput(ModelOutput):
                 "truth": gt_tokens,
                 "prec_charge": prec_charge,
                 "prec_mz": prec_mz,
-                "peptide_prediction": gen_pred,
-                "greedy_prediction": greedy_prediction,
+                "peptide_prediction": prediction,
                 "conf": conf,
                 "spec_idx": spec_idx,
             },

@@ -9,8 +9,7 @@ def test_to_cpu():
     output = InferenceOutput(
         logits=torch.randn(2, 10, 100, requires_grad=True),
         conf=torch.randn(2),
-        greedy_prediction=torch.randint(0, 100, (2, 10)),
-        gen_pred=torch.randint(0, 100, (2, 1, 15)),
+        prediction=torch.randint(0, 100, (2, 10)),
         spec_idx=torch.arange(2),
         generate_prediction=None,
         gt_tokens=torch.randint(0, 100, (2, 15)),
@@ -32,8 +31,7 @@ def test_to_cpu_with_none_values():
     output = InferenceOutput(
         logits=None,
         conf=None,
-        greedy_prediction=None,
-        gen_pred=None,
+        prediction=None,
         spec_idx=None,
         generate_prediction=None,
         gt_tokens=None,
@@ -44,7 +42,7 @@ def test_to_cpu_with_none_values():
 
     assert result.logits is None
     assert result.conf is None
-    assert result.greedy_prediction is None
+    assert result.prediction is None
 
 
 def test_concat_empty_list(alphabet):
@@ -58,8 +56,7 @@ def test_concat_single_output(alphabet):
     output = InferenceOutput(
         logits=torch.randn(2, 10, 100),
         conf=torch.randn(2),
-        greedy_prediction=torch.randint(0, 100, (2, 10)),
-        gen_pred=None,
+        prediction=torch.randint(0, 100, (2, 10)),
         spec_idx=torch.arange(2),
         generate_prediction=None,
         gt_tokens=torch.randint(0, 100, (2, 15)),
@@ -81,8 +78,7 @@ def test_concat_multiple_outputs(alphabet):
         output = InferenceOutput(
             logits=torch.randn(2, 10, 100),
             conf=torch.randn(2),
-            greedy_prediction=torch.randint(0, 100, (2, 10)),
-            gen_pred=torch.randint(0, 100, (2, 1, 12 + i)),
+            prediction=torch.randint(0, 100, (2, 1, 12 + i)),  # 3D tensor for constrained generation
             spec_idx=torch.arange(2) + i * 2,
             generate_prediction=None,
             gt_tokens=torch.randint(0, 100, (2, 15)),
@@ -96,7 +92,7 @@ def test_concat_multiple_outputs(alphabet):
     assert result.logits.shape == (6, 10, 100)
     assert result.conf.shape == (6,)
     assert result.spec_idx.shape == (6,)
-    assert result.gen_pred.shape == (6, 1, 14)  # Padded to max length
+    assert result.prediction.shape == (6, 1, 14)  # Padded to max length
 
 
 def test_concat_inconsistent_attributes(alphabet):
@@ -122,8 +118,7 @@ def test_to_df_with_logits():
     output = InferenceOutput(
         logits=torch.randn(2, 10, 100),
         conf=torch.randn(2),
-        greedy_prediction=torch.randint(0, 100, (2, 10)),
-        gen_pred=torch.randint(0, 100, (2, 1, 12)),
+        prediction=torch.randint(0, 100, (2, 10)),
         spec_idx=torch.arange(2),
         generate_prediction=None,
         gt_tokens=torch.randint(0, 100, (2, 15)),
@@ -137,23 +132,22 @@ def test_to_df_with_logits():
     assert "prec_charge" in df.columns
     assert "prec_mz" in df.columns
     assert "peptide_prediction" in df.columns
-    assert "greedy_prediction" in df.columns
     assert "conf" in df.columns
     assert "spec_idx" in df.columns
 
 
 def test_to_df_missing_data():
-    """Test to_df raises error when neither logits nor gen_pred are available."""
+    """Test to_df raises error when neither logits nor prediction are available."""
     output = InferenceOutput()
 
-    with pytest.raises(ValueError, match="gen_pred and logits are not available"):
+    with pytest.raises(ValueError, match="prediction and logits are not available"):
         output.to_df()
 
 
-def test_to_df_with_only_gen_pred(alphabet):
-    """Test to_df works with only gen_pred."""
+def test_to_df_with_only_prediction(alphabet):
+    """Test to_df works with only prediction."""
     output = InferenceOutput(
-        gen_pred=torch.randint(0, 100, (3, 1, 12)),
+        prediction=torch.randint(0, 100, (3, 1, 12)),
     )
 
     df = output.to_df()

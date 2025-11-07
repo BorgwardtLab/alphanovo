@@ -331,13 +331,11 @@ class AlphaNovo(
 
         return logits, greedy_prediction, conf
 
-    def inference_step(
-        self, batch: BatchDict, *, predict_greedy: bool = True, predict_generate: bool = True
-    ) -> InferenceOutput:
+    def inference_step(self, batch: BatchDict, *, prediction_method: str = "greedy") -> InferenceOutput:
         """
         Perform inference on a batch of spectra.
 
-        This method processes a batch through the encoder and optionally performs:
+        This method processes a batch through the encoder and performs either:
         1. Autoregressive greedy decoding to compute logits and confidence scores
         2. Autoregressive generation using beam search with constraints
 
@@ -349,12 +347,10 @@ class AlphaNovo(
             - precursors: Precursor m/z, charge, and mass
             - spec_idx: Spectrum indices
             - gt_tokens: Ground truth sequence tokens
-        predict_greedy : bool, default=True
-            If True, perform autoregressive greedy decoding to compute logits and
-            confidence scores by predicting the next most likely token at each step.
-        predict_generate : bool, default=True
-            If True, perform autoregressive generation using beam search to
-            generate peptide sequence predictions.
+        prediction_method : str, default="greedy"
+            The prediction method to use. Either "greedy" for autoregressive greedy
+            decoding or "constrained" for autoregressive generation using beam search
+            with constraints.
 
         Returns
         -------
@@ -363,12 +359,14 @@ class AlphaNovo(
             - spec_idx: Spectrum indices
             - gt_tokens: Ground truth sequences
             - precursors: Precursor information
-            - logits: Autoregressive logits (if predict_greedy=True)
-            - conf: Confidence scores (if predict_greedy=True)
-            - greedy_prediction: Argmax predictions from logits (if predict_greedy=True)
-            - gen_pred: Generated predictions from beam search (if predict_generate=True)
-            - gen_config: Generation configuration (if predict_generate=True)
+            - prediction: Predicted sequences (shape depends on prediction_method)
+            - logits: Autoregressive logits (only if prediction_method="greedy")
+            - conf: Confidence scores (only if prediction_method="greedy")
+            - generate_prediction: Generation configuration (only if prediction_method="constrained")
         """
+        if prediction_method not in ("greedy", "constrained"):
+            raise ValueError(f"prediction_method must be 'greedy' or 'constrained', got '{prediction_method}'")
+
         spectra = batch["spectra"]
         precursors = batch["precursors"]
         spec_idx = batch["spec_idx"]
@@ -377,22 +375,22 @@ class AlphaNovo(
         encoder_outputs, encoder_attention_mask = self.encode_inputs(spectra)
 
         outputs = InferenceOutput(spec_idx=spec_idx, gt_tokens=gt_tokens, precursors=precursors)
-        if predict_greedy:
+
+        if prediction_method == "greedy":
             # Pass gt_tokens length for padding to enable loss computation
             target_length = gt_tokens.size(1) if gt_tokens is not None else None
-            logits, greedy_prediction, conf = self._autoregressive_greedy_decode(
+            logits, prediction, conf = self._autoregressive_greedy_decode(
                 encoder_outputs=encoder_outputs,
                 encoder_attention_mask=encoder_attention_mask,
                 precursors=precursors,
                 batch_size=spectra.size(0),
-                device=spectra.device,
                 target_length=target_length,
             )
             outputs.logits = logits
             outputs.conf = conf
-            outputs.greedy_prediction = greedy_prediction
+            outputs.prediction = prediction
 
-        if predict_generate:
+        elif prediction_method == "constrained":
             batch_size = spectra.size(0)
             # Start the generation with the CLS token
             decoder_start = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=spectra.device)
@@ -433,7 +431,7 @@ class AlphaNovo(
                 gen_ids = einops.rearrange(gen_ids, "(b n) l -> b n l", n=self.generation_config.num_return_sequences)
             else:
                 gen_ids = gen_ids.unsqueeze(1)
-            outputs.gen_pred = gen_ids
+            outputs.prediction = gen_ids
             outputs.generate_prediction = self.generation_config.to_dict()
 
         return outputs
@@ -538,7 +536,7 @@ class AlphaNovo(
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]  # Ground truth sequences
 
-        outputs = self.inference_step(batch, predict_greedy=True, predict_generate=False)
+        outputs = self.inference_step(batch, prediction_method="greedy")
 
         valid_loss = self.valid_greedy_loss(
             einops.rearrange(outputs.logits, "b t v -> (b t) v"),
@@ -556,23 +554,23 @@ class AlphaNovo(
 
         self._log_metrics(
             metrics=self.val_metrics,
-            peptides_pred=outputs.greedy_prediction,
+            peptides_pred=outputs.prediction,
             peptide_truth=gt_tokens,
             prec_mz=precursors[:, 2],
             prec_charge=precursors[:, 1],
             conf=outputs.conf,
         )
 
-        return {"valid_greedy_loss": valid_loss.detach(), "pred": outputs.greedy_prediction}
+        return {"valid_greedy_loss": valid_loss.detach(), "pred": outputs.prediction}
 
     @torch.inference_mode()
     def test_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> torch.Tensor:
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]  # Ground truth sequences
-        outputs: InferenceOutput = self.inference_step(batch, predict_greedy=True, predict_generate=True)
+        outputs: InferenceOutput = self.inference_step(batch, prediction_method="greedy")
         self._log_metrics(
             metrics=self.test_metrics,
-            peptides_pred=outputs.greedy_prediction,
+            peptides_pred=outputs.prediction,
             peptide_truth=gt_tokens,
             prec_mz=precursors[:, 2],
             prec_charge=precursors[:, 1],
@@ -584,10 +582,9 @@ class AlphaNovo(
         self,
         batch: BatchDict,
         *_args: Any,
-        return_gen: bool = True,
-        return_logits: bool = False,
+        prediction_method: str = "constrained",
     ) -> InferenceOutput:
-        return self.inference_step(batch, predict_greedy=return_logits, predict_generate=return_gen)
+        return self.inference_step(batch, prediction_method=prediction_method)
 
     def on_train_epoch_end(self) -> None:
         """Log the training loss at the end of each epoch."""

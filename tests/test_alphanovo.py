@@ -144,45 +144,51 @@ def test_test_step(alphanovo_model: AlphaNovo, create_test_batch: Callable[[int,
     assert isinstance(output, InferenceOutput)
     assert output.gt_tokens is not None
     assert output.precursors is not None
-    assert output.greedy_prediction is not None
+    assert output.prediction is not None
     assert output.conf is not None
 
 
 def test_inference_step_with_logits(
     alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
 ) -> None:
-    """Test inference_step with return_logits=True."""
+    """Test inference_step with prediction_method='greedy'."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
-    output = alphanovo_model.inference_step(batch, predict_greedy=True, predict_generate=False)
+    output = alphanovo_model.inference_step(batch, prediction_method="greedy")
 
     assert isinstance(output, InferenceOutput)
     assert output.logits is not None
     assert output.conf is not None
-    assert output.greedy_prediction is not None
-    assert output.gen_pred is None
+    assert output.prediction is not None
 
 
 def test_inference_step_with_generation(
     alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
 ) -> None:
-    """Test inference_step with return_gen=True."""
+    """Test inference_step with prediction_method='constrained'."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
-    output = alphanovo_model.inference_step(batch, predict_greedy=False, predict_generate=True)
+    output = alphanovo_model.inference_step(batch, prediction_method="constrained")
 
     assert isinstance(output, InferenceOutput)
     assert output.logits is None
-    assert output.gen_pred is not None
+    assert output.prediction is not None
+    assert output.generate_prediction is not None
 
 
 def test_inference_step_with_both(
     alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
 ) -> None:
-    """Test inference_step with both return_logits and return_gen."""
+    """Test inference_step can run both greedy and constrained separately."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
-    output = alphanovo_model.inference_step(batch, predict_greedy=True, predict_generate=True)
 
-    assert output.logits is not None
-    assert output.gen_pred is not None
+    # Test greedy
+    output_greedy = alphanovo_model.inference_step(batch, prediction_method="greedy")
+    assert output_greedy.logits is not None
+    assert output_greedy.prediction is not None
+
+    # Test constrained
+    output_constrained = alphanovo_model.inference_step(batch, prediction_method="constrained")
+    assert output_constrained.prediction is not None
+    assert output_constrained.generate_prediction is not None
 
 
 def test_predict_step(alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]) -> None:
@@ -226,7 +232,7 @@ def test_inference_step_spec_idx_preserved(
 ) -> None:
     """Test that spec_idx is preserved in inference output."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
-    output = alphanovo_model.inference_step(batch, predict_greedy=False, predict_generate=True)
+    output = alphanovo_model.inference_step(batch, prediction_method="constrained")
 
     assert output.spec_idx is not None
     assert torch.equal(output.spec_idx, batch["spec_idx"])
@@ -237,7 +243,7 @@ def test_inference_step_precursors_preserved(
 ) -> None:
     """Test that precursors are preserved in inference output."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
-    output = alphanovo_model.inference_step(batch, predict_greedy=False, predict_generate=True)
+    output = alphanovo_model.inference_step(batch, prediction_method="constrained")
 
     assert output.precursors is not None
     assert torch.equal(output.precursors, batch["precursors"])
