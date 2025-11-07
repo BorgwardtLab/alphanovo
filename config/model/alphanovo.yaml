@@ -2,7 +2,6 @@ name: alphanovo
 # Enable Casanovo-style constraints during generation
 use_constraints: true
 
-# Use mean of logits for beam scoring instead of sum (reduces bias towards shorter sequences)
 use_mean_logits_scoring: false
 
 
