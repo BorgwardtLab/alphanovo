@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from alphanovo.model.utils import InferenceOutput
+from alphanovo.model.dataclasses import InferenceOutput
 
 
 def test_to_cpu():

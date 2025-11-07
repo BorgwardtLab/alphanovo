@@ -16,13 +16,14 @@ from alphanovo.model.constraints import (
     NTerminalModificationLogitsProcessor,
     PrecursorMassLogitsProcessor,
 )
+from alphanovo.model.dataclasses import ForwardOutput, InferenceOutput
 from alphanovo.model.decoder import PeptideDecoder
 from alphanovo.model.denovo import DeNovoModel
 from alphanovo.model.encoder import SpectrumEncoder
 from alphanovo.model.evaluate import get_batchable_metrics
+from alphanovo.model.mixins import EncoderDecoderGenerationMixin
 from alphanovo.model.schedulers import CosineWarmupScheduler
 from alphanovo.model.scoring import MeanLogitsBeamScorer
-from alphanovo.model.utils import EncoderDecoderGenerationMixin, ForwardOutput, InferenceOutput
 from alphanovo.tokenizers import Alphabet
 
 

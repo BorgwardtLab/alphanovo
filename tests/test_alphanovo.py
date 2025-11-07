@@ -8,7 +8,7 @@ from transformers.modeling_outputs import BaseModelOutput
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.alphanovo import AlphaNovo
-from alphanovo.model.utils import ForwardOutput, InferenceOutput
+from alphanovo.model.dataclasses import ForwardOutput, InferenceOutput
 
 
 def test_encode_inputs(alphanovo_model: AlphaNovo):
