@@ -172,6 +172,42 @@ class ModelRunner:
         logger.info("Wrapped up training loop. Running validation loop again to check trained model performance.")
         self.trainer.validate(self.model, datamodule=self.datamodule)
 
+    def _process_predictions(self, predictions: list) -> pd.DataFrame:
+        """Process raw predictions into a DataFrame.
+
+        Parameters
+        ----------
+        predictions : list
+            Raw predictions from trainer.predict()
+
+        Returns
+        -------
+        pd.DataFrame
+            Processed predictions with predicted_mz and tensors converted to lists
+        """
+        if self.config.model.name == "alphanovo":
+            predictions = InferenceOutput.concat(predictions, self.model.alphabet)
+            # Take the first sequence for each spectrum for now
+            # TODO: add a way to change this if needed.
+            predictions.prediction = predictions.prediction[:, 0, :]
+            predictions_df = InferenceOutput.to_df(predictions)
+        else:
+            predictions = flatten_lists(predictions)
+            predictions_df = pd.DataFrame(
+                predictions,
+                columns=["truth", "prec_charge", "prec_mz", "peptide_prediction", "score", "aa_scores", "spec_idx"],
+            )
+
+        if "peptide_prediction" in predictions_df.columns and "prec_charge" in predictions_df.columns:
+            predictions_df["predicted_mz"] = [
+                self.alphabet.get_sequence_mass(seq, int(charge))
+                for seq, charge in zip(
+                    predictions_df["peptide_prediction"], predictions_df["prec_charge"], strict=False
+                )
+            ]
+
+        return predictions_df.applymap(_tensor_to_list)
+
     def evaluate(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results:
         """Evaluate peptide sequence predictions from a trained model.
 
@@ -207,41 +243,20 @@ class ModelRunner:
         tic = time.time()
         predictions = self.trainer.predict(self.model, self.datamodule)
         toc = time.time()
-        if self.config.model.name == "alphanovo":
-            predictions = InferenceOutput.concat(predictions, self.model.alphabet)
-            # Take the first sequence for each spectrum for now
-            # TODO: add a way to change this if needed.
-            predictions.prediction = predictions.prediction[:, 0, :]
-            predictions_df = InferenceOutput.to_df(predictions)
 
-        else:
-            predictions = flatten_lists(predictions)
-            predictions_df = pd.DataFrame(
-                predictions,
-                columns=["truth", "prec_charge", "prec_mz", "peptide_prediction", "score", "aa_scores", "spec_idx"],
-            )
-
-        if "peptide_prediction" in predictions_df.columns and "prec_charge" in predictions_df.columns:
-            predictions_df["predicted_mz"] = [
-                self.alphabet.get_sequence_mass(seq, int(charge))
-                for seq, charge in zip(
-                    predictions_df["peptide_prediction"], predictions_df["prec_charge"], strict=False
-                )
-            ]
-
-        predictions_df_export = predictions_df.applymap(_tensor_to_list)
+        predictions_df = self._process_predictions(predictions)
 
         if "truth" in predictions_df.columns and self.config.inference.compute_metrics:
             metrics = self._compute_dataset_metrics(predictions_df)
             return Results(
                 metrics=metrics,
-                predictions=predictions_df_export,
+                predictions=predictions_df,
                 name=name,
                 runtime=timedelta(seconds=toc - tic),
             )
         return Results(
             metrics=None,
-            predictions=predictions_df_export,
+            predictions=predictions_df,
             name=name,
             runtime=timedelta(seconds=toc - tic),
         )
@@ -273,7 +288,10 @@ class ModelRunner:
         self.initialize_model(load_weights=True)
         self.initialize_data_module(test_paths=peak_path)
         self.datamodule.setup(stage="test", annotated=False)
-        _ = self.trainer.predict(self.model, self.datamodule.test_dataloader())
+        predictions = self.trainer.predict(self.model, self.datamodule)
+
+        predictions_df = self._process_predictions(predictions)
+        predictions_df.to_csv(output, index=False)
 
     def initialize_trainer(self) -> None:
         """Initialize the lightning Trainer."""
