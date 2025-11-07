@@ -11,7 +11,8 @@ I want to use `numpy`-style docstrings.
 
 ## Testing
 
-Use a `pytest`-based test suite. Make extensive use of fixtures, instead of setup and teardowns.
+Use a `pytest`-based test suite. Make extensive use of fixtures, instead of setup and teardowns and variables created
+locally. If you see the same types of variables created in different tests, make a fixture.
 
 ### Docstring Testing
 
