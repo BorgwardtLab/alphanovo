@@ -16,9 +16,6 @@ class MeanLogitsBeamScorer(BeamSearchScorer):  # type: ignore[reportUnsupportedB
     """
     Beam scorer that uses the mean of logits instead of the sum for scoring sequences.
 
-    This is particularly useful for peptide sequencing where we want to avoid bias
-    towards shorter sequences that would naturally have higher cumulative scores.
-
     The scoring is computed as: score = sum(log_probs) / length
 
     Parameters
