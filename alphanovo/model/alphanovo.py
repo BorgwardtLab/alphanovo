@@ -738,7 +738,7 @@ class AlphaNovo(
             ),
             # Prevent invalid N-terminal modifications
             NTerminalModificationLogitsProcessor(
-                n_term_indices=self.alphabet.n_term,
+                n_term_indices=self.alphabet.possible_n_term_mod_tokens,
                 bos_token_id=self.alphabet.cls_idx,
             ),
         ]

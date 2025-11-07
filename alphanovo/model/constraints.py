@@ -143,7 +143,7 @@ class NTerminalModificationLogitsProcessor(LogitsProcessor):  # type: ignore[uns
     """
 
     def __init__(self, n_term_indices: torch.Tensor, bos_token_id: int) -> None:
-        self.n_term = n_term_indices
+        self.possible_n_term_mod_tokens = n_term_indices
         self.bos_token_id = bos_token_id
 
     def __call__(self, input_ids: torch.Tensor, scores: torch.Tensor) -> torch.Tensor:
@@ -163,7 +163,7 @@ class NTerminalModificationLogitsProcessor(LogitsProcessor):  # type: ignore[uns
             Modified scores with invalid N-term tokens masked to -inf.
         """
         device = scores.device
-        self.n_term = self.n_term.to(device)
+        self.possible_n_term_mod_tokens = self.possible_n_term_mod_tokens.to(device)
 
         for seq_idx in range(input_ids.shape[0]):
             seq = input_ids[seq_idx]
@@ -174,14 +174,14 @@ class NTerminalModificationLogitsProcessor(LogitsProcessor):  # type: ignore[uns
                 last_token = seq[-1]
 
                 # Rule 1: No consecutive N-term modifications
-                if torch.isin(last_token, self.n_term):
+                if torch.isin(last_token, self.possible_n_term_mod_tokens):
                     # Mask all N-term tokens
-                    scores[seq_idx, self.n_term] = float("-inf")
+                    scores[seq_idx, self.possible_n_term_mod_tokens] = float("-inf")
 
                 # Rule 2: After position 1 (or 2 if considering BOS), no N-term allowed
                 # Allow N-term at position 0 and 1 (1 after BOS)
                 if seq_len > 2:  # After BOS and first token
-                    scores[seq_idx, self.n_term] = float("-inf")
+                    scores[seq_idx, self.possible_n_term_mod_tokens] = float("-inf")
 
         return scores
 

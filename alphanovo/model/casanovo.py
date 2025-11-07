@@ -158,7 +158,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         self.aa_neg_mass = [None] + [aa for aa, mass in self.alphabet.masses.items() if mass < 0]
 
         # Precompute N-terminal residue indices
-        self.n_term = torch.tensor(
+        self.possible_n_term_mod_tokens = torch.tensor(
             [self.alphabet.tok_to_idx[aa] for aa in self.alphabet.masses if "@Any_N-term" in aa],
             device=self.device,
             dtype=torch.long,
@@ -322,7 +322,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         device = tokens.device
         n_beams = tokens.shape[0]
-        self.n_term = self.n_term.to(device)
+        self.possible_n_term_mod_tokens = self.possible_n_term_mod_tokens.to(device)
 
         # Initialize status tensors
         finished_beams = torch.zeros(n_beams, dtype=torch.bool, device=device)
@@ -341,15 +341,15 @@ class Casanovo(pl.LightningModule, DeNovoModel):
             final_pos[ends_stop_token] = step - 1
 
             # Check for multiple N-terminal modifications
-            multiple_mods = torch.isin(tokens[torch.arange(n_beams), final_pos], self.n_term) & torch.isin(
-                tokens[torch.arange(n_beams), final_pos - 1], self.n_term
-            )
+            multiple_mods = torch.isin(
+                tokens[torch.arange(n_beams), final_pos], self.possible_n_term_mod_tokens
+            ) & torch.isin(tokens[torch.arange(n_beams), final_pos - 1], self.possible_n_term_mod_tokens)
 
             # Check for internal N-terminal modifications
             mask = (final_pos - 1).unsqueeze(1) >= torch.arange(tokens.shape[1], device=device)
             internal_mods = torch.isin(
                 torch.where(mask, tokens, torch.tensor(0, device=device)),
-                self.n_term,
+                self.possible_n_term_mod_tokens,
             ).any(dim=1)
 
             # Discard beams with invalid N-terminal modifications
