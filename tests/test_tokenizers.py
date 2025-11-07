@@ -75,33 +75,33 @@ class TestAlphabetSingleCharMapping:
 class TestAlphabetModifications:
     """Test suite for apply_modifications method."""
 
-    def test_apply_modifications_no_modifications(self, alphabet):
+    def test_apply_modifications_no_modifications(self, alphabet, test_peptide_base):
         """Test sequence with no modifications."""
-        result = alphabet.apply_modifications("PEPTIDE", "", "")
-        assert result == list("PEPTIDE")
+        result = alphabet.apply_modifications(test_peptide_base, "", "")
+        assert result == list(test_peptide_base)
 
-    def test_apply_modifications_single_modification(self, alphabet):
+    def test_apply_modifications_single_modification(self, alphabet, test_peptide_base):
         """Test sequence with one modification."""
-        result = alphabet.apply_modifications("PEPTIDE", "Oxidation@M", "5")
+        result = alphabet.apply_modifications(test_peptide_base, "Oxidation@M", "5")
         # Position 5 is 'I' (0-indexed), so we expect position 4 to be modified
         expected = ["P", "E", "P", "T", "[Oxidation@M]", "D", "E"]
         assert result == expected
 
-    def test_apply_modifications_multiple_modifications(self, alphabet):
+    def test_apply_modifications_multiple_modifications(self, alphabet, test_peptide_base):
         """Test sequence with multiple modifications."""
-        result = alphabet.apply_modifications("PEPTIDE", "Oxidation@M;Deamidated@N", "3;5")
+        result = alphabet.apply_modifications(test_peptide_base, "Oxidation@M;Deamidated@N", "3;5")
         expected = ["P", "E", "[Oxidation@M]", "T", "[Deamidated@N]", "D", "E"]
         assert result == expected
 
-    def test_apply_modifications_n_terminal(self, alphabet):
+    def test_apply_modifications_n_terminal(self, alphabet, test_peptide_base):
         """Test N-terminal modification (position 0)."""
-        result = alphabet.apply_modifications("PEPTIDE", "Acetyl@Any_N-term", "0")
+        result = alphabet.apply_modifications(test_peptide_base, "Acetyl@Any_N-term", "0")
         expected = ["[Acetyl@Any_N-term]", "P", "E", "P", "T", "I", "D", "E"]
         assert result == expected
 
-    def test_apply_modifications_c_terminal(self, alphabet):
+    def test_apply_modifications_c_terminal(self, alphabet, test_peptide_base):
         """Test C-terminal modification (position -1)."""
-        result = alphabet.apply_modifications("PEPTIDE", "Amidated@Any_C-term", "-1")
+        result = alphabet.apply_modifications(test_peptide_base, "Amidated@Any_C-term", "-1")
         expected = ["P", "E", "P", "T", "I", "D", "E", "[Amidated@Any_C-term]"]
         assert result == expected
 
@@ -109,67 +109,67 @@ class TestAlphabetModifications:
 class TestAlphabetTokenization:
     """Test suite for tokenize and encode methods."""
 
-    def test_tokenize_simple_sequence(self, alphabet):
+    def test_tokenize_simple_sequence(self, alphabet, test_peptide_base):
         """Test tokenization of simple peptide sequence."""
-        result = alphabet.tokenize("PEPTIDE", "", "")
-        assert result == list("PEPTIDE")
+        result = alphabet.tokenize(test_peptide_base, "", "")
+        assert result == list(test_peptide_base)
 
-    def test_tokenize_with_modifications(self, alphabet):
+    def test_tokenize_with_modifications(self, alphabet, test_peptide_base):
         """Test tokenization with modifications."""
-        result = alphabet.tokenize("PEPTIDE", "Oxidation@M", "5")
+        result = alphabet.tokenize(test_peptide_base, "Oxidation@M", "5")
         assert "[Oxidation@M]" in result
 
-    def test_encode_simple_sequence(self, alphabet):
+    def test_encode_simple_sequence(self, alphabet, test_peptide_base):
         """Test encoding of simple peptide sequence."""
-        result = alphabet.encode("PEPTIDE", "", "")
+        result = alphabet.encode(test_peptide_base, "", "")
         assert isinstance(result, list)
         assert all(isinstance(idx, int) for idx in result)
         assert len(result) == 7
 
-    def test_encode_returns_valid_indices(self, alphabet):
+    def test_encode_returns_valid_indices(self, alphabet, test_peptide_base):
         """Test that encode returns valid token indices."""
-        result = alphabet.encode("PEPTIDE", "", "")
+        result = alphabet.encode(test_peptide_base, "", "")
         for idx in result:
             assert 0 <= idx < alphabet.vocab_size
 
-    def test_encode_with_modifications(self, alphabet):
+    def test_encode_with_modifications(self, alphabet, test_peptide_base):
         """Test encoding with modifications."""
-        result = alphabet.encode("PEPTIDE", "Oxidation@M", "5")
+        result = alphabet.encode(test_peptide_base, "Oxidation@M", "5")
         # Should have 7 tokens (6 AAs + 1 modification replacing one AA)
         assert len(result) == 7
         # All indices should be valid
         for idx in result:
             assert 0 <= idx < alphabet.vocab_size
 
-    def test_encode_unknown_token(self, alphabet):
+    def test_encode_unknown_token(self, alphabet, test_peptide_base):
         """Test that unknown characters encode to unk_idx."""
         # Test that valid peptide sequences don't contain unk_idx
-        encoded = alphabet.encode("PEPTIDE", "", "")
+        encoded = alphabet.encode(test_peptide_base, "", "")
         assert all(idx != alphabet.unk_idx for idx in encoded)
 
 
 class TestAlphabetDecoding:
     """Test suite for decode method and its variants."""
 
-    def test_decode_1d_tensor(self, alphabet):
+    def test_decode_1d_tensor(self, alphabet, test_peptide_base):
         """Test decoding a 1D tensor."""
-        indices = torch.tensor([alphabet.tok_to_idx[c] for c in "PEPTIDE"])
+        indices = torch.tensor([alphabet.tok_to_idx[c] for c in test_peptide_base])
         result = alphabet.decode(indices)
-        assert result == "PEPTIDE"
+        assert result == test_peptide_base
 
-    def test_decode_2d_tensor(self, alphabet):
+    def test_decode_2d_tensor(self, alphabet, test_peptide_base, test_peptide_protein):
         """Test decoding a 2D tensor (batch)."""
         indices = torch.tensor(
             [
-                [alphabet.tok_to_idx[c] for c in "PEPTIDE"],
-                [alphabet.tok_to_idx[c] for c in "PROTEIN"],
+                [alphabet.tok_to_idx[c] for c in test_peptide_base],
+                [alphabet.tok_to_idx[c] for c in test_peptide_protein],
             ]
         )
         result = alphabet.decode(indices)
         assert isinstance(result, list)
         assert len(result) == 2
-        assert result[0] == "PEPTIDE"
-        assert result[1] == "PROTEIN"
+        assert result[0] == test_peptide_base
+        assert result[1] == test_peptide_protein
 
     def test_decode_with_special_tokens_removal(self, alphabet):
         """Test decoding with special token removal."""
@@ -186,17 +186,17 @@ class TestAlphabetDecoding:
         result = alphabet.decode(indices, remove_special_tokens=True)
         assert result == "PEP"
 
-    def test_decode_to_single_char(self, alphabet):
+    def test_decode_to_single_char(self, alphabet, test_peptide_base):
         """Test decoding to single characters."""
-        indices = torch.tensor([alphabet.tok_to_idx[c] for c in "PEPTIDE"])
+        indices = torch.tensor([alphabet.tok_to_idx[c] for c in test_peptide_base])
         result = alphabet.decode(indices, to_single_char=True)
         assert len(result) == 7
         assert all(len(c) == 1 for c in result)
 
-    def test_decode_remove_modifications(self, alphabet):
+    def test_decode_remove_modifications(self, alphabet, test_peptide_base):
         """Test decoding with modification removal."""
         # Encode a modified sequence
-        encoded = alphabet.encode("PEPTIDE", "Oxidation@M", "5")
+        encoded = alphabet.encode(test_peptide_base, "Oxidation@M", "5")
         indices = torch.tensor(encoded)
         result = alphabet.decode(indices, remove_modifications=True)
         # Should have modifications stripped
@@ -393,10 +393,10 @@ class TestAlphabetEdgeCases:
         result = alphabet.decode(tensor)
         assert result == "A"
 
-    def test_modification_without_base_aa(self, alphabet):
+    def test_modification_without_base_aa(self, alphabet, test_peptide_base):
         """Test handling of terminal modifications."""
         # Terminal modifications don't have base amino acids
-        result = alphabet.tokenize("PEPTIDE", "Acetyl@Any_N-term", "0")
+        result = alphabet.tokenize(test_peptide_base, "Acetyl@Any_N-term", "0")
         assert "[Acetyl@Any_N-term]" in result
 
     def test_large_batch_decoding(self, alphabet):

@@ -107,6 +107,49 @@ def alphabet():
     return Alphabet()
 
 
+# Common test peptide sequences - reusable across tests
+@pytest.fixture
+def test_peptide_base():
+    """Base test peptide sequence used extensively across tests."""
+    return "PEPTIDE"
+
+
+@pytest.fixture
+def test_peptide_with_k():
+    """Test peptide sequence with K at the end, used in substring/collapse tests."""
+    return "PEPTIDEK"
+
+
+@pytest.fixture
+def test_peptide_acde():
+    """Test peptide sequence ACDE, used in fasta mapping tests."""
+    return "ACDE"
+
+
+@pytest.fixture
+def test_peptide_acdil():
+    """Test peptide sequence ACDIL, used in fasta mapping tests."""
+    return "ACDIL"
+
+
+@pytest.fixture
+def test_peptide_acd():
+    """Test peptide sequence ACD, used in fasta mapping tests."""
+    return "ACD"
+
+
+@pytest.fixture
+def test_peptide_different():
+    """Test peptide sequence that is completely different from base, used for negative tests."""
+    return "QWERTYU"
+
+
+@pytest.fixture
+def test_peptide_protein():
+    """Test peptide sequence PROTEIN, used in tokenizer decode tests."""
+    return "PROTEIN"
+
+
 @pytest.fixture(scope="session")
 def exact_match_peptides(alphabet):
     """Peptide pairs that are exact matches."""

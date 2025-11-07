@@ -855,10 +855,10 @@ class TestMassMetricsReset:
 class TestMassMetricsEdgeCases:
     """Test edge cases for mass metrics."""
 
-    def test_single_sequence_mass_er(self) -> None:
+    def test_single_sequence_mass_er(self, test_peptide_base) -> None:
         """Test MassER with single identical sequence."""
         # Create single sequence
-        peptide = "PEPTIDE"
+        peptide = test_peptide_base
         truth = encode_peptides(alphabet, [peptide])
         pred = encode_peptides(alphabet, [peptide])
 
@@ -870,10 +870,10 @@ class TestMassMetricsEdgeCases:
         assert result == 0.0
         logger.info(f"Single identical sequence ER: {result}")
 
-    def test_completely_different_mass_er(self) -> None:
+    def test_completely_different_mass_er(self, test_peptide_base, test_peptide_different) -> None:
         """Test MassER with completely different sequences."""
-        truth = encode_peptides(alphabet, ["PEPTIDE"])
-        pred = encode_peptides(alphabet, ["QWERTYU"])
+        truth = encode_peptides(alphabet, [test_peptide_base])
+        pred = encode_peptides(alphabet, [test_peptide_different])
 
         metric = MassER(alphabet=alphabet)
         metric.update(truth, pred)
@@ -884,9 +884,9 @@ class TestMassMetricsEdgeCases:
         logger.info(f"Completely different sequences ER: {result}")
 
 
-def test_peptide_jaccard_symmetric():
+def test_peptide_jaccard_symmetric(test_peptide_base):
     """Test that Jaccard similarity is symmetric."""
-    pep1 = "PEPTIDE"
+    pep1 = test_peptide_base
     pep2 = "EDITPEP"
 
     truth1 = encode_peptides(alphabet, [pep1])
@@ -907,9 +907,9 @@ def test_peptide_jaccard_symmetric():
     logger.info(f"Jaccard symmetry test passed: {score1} == {score2}")
 
 
-def test_mass_matches_precursor_zero_charge():
+def test_mass_matches_precursor_zero_charge(test_peptide_base):
     """Test that zero charge raises appropriate error."""
-    peptide = "PEPTIDE"
+    peptide = test_peptide_base
     truth = encode_peptides(alphabet, [peptide])
     pred = encode_peptides(alphabet, [peptide])
 
@@ -922,9 +922,9 @@ def test_mass_matches_precursor_zero_charge():
         metric.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge)
 
 
-def test_mass_matches_precursor_nan_mz():
+def test_mass_matches_precursor_nan_mz(test_peptide_base):
     """Test that NaN m/z raises appropriate error."""
-    peptide = "PEPTIDE"
+    peptide = test_peptide_base
     truth = encode_peptides(alphabet, [peptide])
     pred = encode_peptides(alphabet, [peptide])
 
@@ -937,9 +937,9 @@ def test_mass_matches_precursor_nan_mz():
         metric.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge)
 
 
-def test_mass_matches_precursor_inf_mz():
+def test_mass_matches_precursor_inf_mz(test_peptide_base):
     """Test that Inf m/z raises appropriate error."""
-    peptide = "PEPTIDE"
+    peptide = test_peptide_base
     truth = encode_peptides(alphabet, [peptide])
     pred = encode_peptides(alphabet, [peptide])
 
@@ -952,9 +952,9 @@ def test_mass_matches_precursor_inf_mz():
         metric.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge)
 
 
-def test_mass_matches_precursor_negative_charge():
+def test_mass_matches_precursor_negative_charge(test_peptide_base):
     """Test that negative charge raises appropriate error."""
-    peptide = "PEPTIDE"
+    peptide = test_peptide_base
     truth = encode_peptides(alphabet, [peptide])
     pred = encode_peptides(alphabet, [peptide])
 
@@ -967,11 +967,11 @@ def test_mass_matches_precursor_negative_charge():
         metric.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge)
 
 
-def test_all_metrics_device_consistency():
+def test_all_metrics_device_consistency(test_peptide_base):
     """Test that all metrics preserve device placement."""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    peptide = "PEPTIDE"
+    peptide = test_peptide_base
     truth = encode_peptides(alphabet, [peptide]).to(device)
     pred = encode_peptides(alphabet, [peptide]).to(device)
 
@@ -985,10 +985,10 @@ def test_all_metrics_device_consistency():
             assert result.device.type in (device.type, "cpu")
 
 
-def test_mass_precision_recall_equivalence():
+def test_mass_precision_recall_equivalence(test_peptide_base, test_peptide_different):
     """Test that MassPrecisionRecall and MassPrecisionRecallBatched return same results."""
     # Test cases with different confidence values
-    peptides = ["PEPTIDE", "QWERTYU", "MASSIVE"]
+    peptides = [test_peptide_base, test_peptide_different, "MASSIVE"]
     confidences = [0.8, 0.3, 0.9]
 
     truth = encode_peptides(alphabet, peptides)

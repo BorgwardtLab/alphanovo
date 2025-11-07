@@ -114,14 +114,14 @@ class TestBaseSpectrumConverter:
         with pytest.raises(ValueError, match="No files found matching patterns"):
             BaseSpectrumConverter.resolve_file_patterns(["nonexistent/*.xyz"])
 
-    def test_save_results(self):
+    def test_save_results(self, test_peptide_base):
         """Test saving results to HDF file."""
         precursor_list = [
             {
                 "charge": 2,
                 "precursor_mz": 500.0,
                 "rt": 100.0,
-                "sequence": "PEPTIDE",
+                "sequence": test_peptide_base,
                 "nAA": 7,
                 "flat_frag_start_idx": 0,
                 "flat_frag_stop_idx": 2,
@@ -263,12 +263,12 @@ class TestModificationParser:
         result = ModificationParser.get_modification_name(None, 42.011, 0)
         assert result == "Acetyl@Any_N-term"
 
-    def test_parse_modifications_simple_sequence(self):
+    def test_parse_modifications_simple_sequence(self, test_peptide_base):
         """Test parsing simple unmodified sequence."""
-        sequence = "PEPTIDE"
+        sequence = test_peptide_base
         aa_seq, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
 
-        assert aa_seq == "PEPTIDE"
+        assert aa_seq == test_peptide_base
         assert mods == []
         assert mod_sites == []
         assert n_aa == 7
@@ -283,12 +283,12 @@ class TestModificationParser:
         assert mod_sites == [5]
         assert n_aa == 8
 
-    def test_parse_modifications_nterm_acetyl(self):
+    def test_parse_modifications_nterm_acetyl(self, test_peptide_base):
         """Test parsing sequence with N-terminal acetylation."""
-        sequence = "+42.011PEPTIDE"
+        sequence = "+42.011" + test_peptide_base
         aa_seq, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
 
-        assert aa_seq == "PEPTIDE"
+        assert aa_seq == test_peptide_base
         assert mods == ["Acetyl@Any_N-term"]
         assert mod_sites == [0]
         assert n_aa == 7
@@ -462,14 +462,14 @@ class TestMzMLParser:
 class TestSpecLibToMGF:
     """Test the spectral library to MGF conversion functions."""
 
-    def test_format_sequence_with_mods_no_mods(self):
+    def test_format_sequence_with_mods_no_mods(self, test_peptide_base):
         """Test formatting sequence without modifications."""
-        sequence = "PEPTIDE"
+        sequence = test_peptide_base
         mods_str = ""
         mod_sites_str = ""
 
         result = format_sequence_with_mods(sequence, mods_str, mod_sites_str)
-        assert result == "PEPTIDE"
+        assert result == test_peptide_base
 
     def test_format_sequence_with_mods_oxidation(self):
         """Test formatting sequence with oxidation."""
@@ -480,14 +480,14 @@ class TestSpecLibToMGF:
         result = format_sequence_with_mods(sequence, mods_str, mod_sites_str)
         assert result == "PEPTM+15.995IDE"
 
-    def test_format_sequence_with_mods_nterm(self):
+    def test_format_sequence_with_mods_nterm(self, test_peptide_base):
         """Test formatting sequence with N-terminal modification."""
-        sequence = "PEPTIDE"
+        sequence = test_peptide_base
         mods_str = "Acetyl@Any_N-term"
         mod_sites_str = "0"
 
         result = format_sequence_with_mods(sequence, mods_str, mod_sites_str)
-        assert result == "+42.011PEPTIDE"
+        assert result == "+42.011" + test_peptide_base
 
     def test_format_sequence_with_mods_multiple(self):
         """Test formatting sequence with multiple modifications."""
@@ -498,9 +498,9 @@ class TestSpecLibToMGF:
         result = format_sequence_with_mods(sequence, mods_str, mod_sites_str)
         assert result == "+42.011PEPTM+15.995IDE"
 
-    def test_format_sequence_with_mods_unknown(self):
+    def test_format_sequence_with_mods_unknown(self, test_peptide_base):
         """Test formatting with unknown modification shows warning."""
-        sequence = "PEPTIDE"
+        sequence = test_peptide_base
         mods_str = "UnknownMod@P"
         mod_sites_str = "1"
 
@@ -508,7 +508,7 @@ class TestSpecLibToMGF:
             warnings.simplefilter("always")
             result = format_sequence_with_mods(sequence, mods_str, mod_sites_str)
 
-            assert result == "PEPTIDE"  # Unknown mod skipped
+            assert result == test_peptide_base  # Unknown mod skipped
             assert len(w) == 1
             assert "Unknown modification" in str(w[0].message)
 
