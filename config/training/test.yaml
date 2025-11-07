@@ -1,0 +1,32 @@
+# Test training configuration - minimal for fast testing
+validate_before_training: false
+
+# Random seed for reproducibility
+seed:
+  random_seed: 42
+  workers: true
+
+deterministic: false
+max_epochs: 2
+num_sanity_val_steps: 0
+warmup_iters: 0.05  # Small fraction of total iterations
+cosine_schedule_period_iters: 1.0
+learning_rate: 1e-4
+weight_decay: 1e-5
+train_label_smoothing: 0.01
+gradient_clip_val: 1.0
+gradient_clip_algorithm: "norm"
+accumulate_grad_batches: 1
+precision: "32-true"
+val_check_interval: 1.0
+check_val_every_n_epoch: 1
+full_validation_inference: false
+resume_from_checkpoint: null
+reload_dataloaders_every_n_epochs: 0
+
+checkpoint:
+  save_top_k: null  # Don't save checkpoints in tests
+  model_save_folder_path: ${logs.path}/checkpoints/
+  every_n_train_steps: null
+  save_on_train_epoch_end: true
+  save_on_preemption: false

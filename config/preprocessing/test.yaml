@@ -1,0 +1,13 @@
+# Test preprocessing configuration - minimal for testing
+reverse: false
+
+# Reduced number of peaks for faster testing
+n_peaks: 150
+
+# Standard filtering parameters
+min_mz: 50.0
+max_mz: 2500.0
+min_intensity: 0.01
+remove_precursor_tol: 2.0
+max_charge: 10
+min_sequence_coverage: 0.0

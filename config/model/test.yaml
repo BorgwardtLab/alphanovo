@@ -1,0 +1,30 @@
+# Test model configuration - minimal size for fast testing
+name: alphanovo
+use_constraints: false
+
+# Number of PSMs for each spectrum
+top_match: 1
+
+# Number of beams used in beam search
+n_beams: 2
+
+# Minimal model architecture for testing
+dim_model: 128
+n_head: 4
+dim_feedforward: 512
+n_layers: 2
+dropout: 0.1
+activation: gelu
+norm_first: true
+
+dim_intensity: null
+
+max_length: 100
+max_charge: 10
+
+# Generation parameters
+do_sample: false
+top_k: 50
+top_p: 1.0
+temperature: 1.0
+num_return_sequences: 1

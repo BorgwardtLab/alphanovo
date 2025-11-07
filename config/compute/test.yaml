@@ -1,0 +1,5 @@
+# Test compute configuration - CPU only, no compilation
+devices: 1
+accelerator: cpu
+n_workers: 0  # Single worker for deterministic testing
+compile: false  # No compilation for faster test startup
