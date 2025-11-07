@@ -22,6 +22,29 @@ class ForwardOutput(ModelOutput):
 
 @dataclass
 class InferenceOutput(ModelOutput):
+    """Container for batched inference results.
+
+    Attributes
+    ----------
+    logits : torch.Tensor | None
+        Autoregressive decoder logits with shape ``(batch, seq_len, vocab)`` when
+        greedy decoding is used.
+    conf : torch.Tensor | None
+        Confidence or sequence score tensor. This is ``None`` when the decoding
+        path does not emit scores (for example, when mocks only provide tokens or
+        when a generation backend omits sequence probabilities).
+    prediction : torch.Tensor | None
+        Predicted token ids. Beam-search outputs keep the beam dimension
+        (``batch, num_return_sequences, seq_len``).
+    spec_idx : torch.Tensor | None
+        Spectrum indices corresponding to each prediction.
+    generate_prediction : dict[str, Any] | None
+        Hugging Face generation configuration used for constrained decoding.
+    gt_tokens : torch.Tensor | None
+        Ground-truth token ids for supervised evaluation.
+    precursors : torch.Tensor | None
+        Precursor information (m/z, charge, mass) aligned with each spectrum.
+    """
     logits: torch.Tensor | None = None
     conf: torch.Tensor | None = None
     prediction: torch.Tensor | None = None
@@ -106,8 +129,7 @@ class InferenceOutput(ModelOutput):
         ------
         ValueError
             If outputs is None or empty, if generate_prediction configs differ
-            between outputs, if confidence tensors have inconsistent shapes, or
-            if scores_available differs between outputs.
+            between outputs, or if confidence tensors have inconsistent shapes.
 
         Notes
         -----

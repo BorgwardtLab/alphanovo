@@ -287,14 +287,13 @@ class TestProcessPredictions:
         runner.initialize_trainer()
         runner.initialize_model(load_weights=False)
 
-        # Create mock predictions with scores_available set
+        # Create mock predictions
         mock_output = InferenceOutput(
             prediction=torch.tensor([[[1, 2, 3, 4, 0, 0]]]),  # (1, 1, seq_len)
             gt_tokens=torch.tensor([[1, 2, 3, 4, 0, 0]]),
             precursors=torch.tensor([[500.0, 2.0, 250.0]]),
             conf=torch.tensor([[0.9]]),
             spec_idx=torch.tensor([0]),
-            scores_available=True,  # Required for concatenation
         )
 
         predictions_df = runner._process_predictions([mock_output])
