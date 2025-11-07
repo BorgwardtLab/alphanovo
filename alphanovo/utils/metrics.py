@@ -1343,7 +1343,6 @@ class MassER(MassMetrics):
 
     The mass-equivalent representation ensures that, for example:
     - I (Isoleucine) and L (Leucine) are treated as identical (both 113.08 Da)
-    - Q (Glutamine) and K (Lysine) are treated as identical (both 128.09 Da)
 
     This is more appropriate for mass spectrometry applications where mass
     differences are what's measured, not the exact amino acid identity.
