@@ -196,7 +196,7 @@ class AlphaNovo(
             alphabet=self.alphabet,
         )
         self.softmax = torch.nn.Softmax(2)
-        self.train_tf_loss = torch.nn.CrossEntropyLoss(
+        self.train_teacher_forcing_loss = torch.nn.CrossEntropyLoss(
             ignore_index=self.padding_idx, label_smoothing=train_label_smoothing
         )
         self.valid_greedy_loss = torch.nn.CrossEntropyLoss(ignore_index=self.padding_idx)
@@ -497,13 +497,13 @@ class AlphaNovo(
         memories, mem_masks = self.encoder(spectra)
         logits, _ = self.decoder(gt_tokens, precursors, memories, mem_masks)
 
-        loss = self.train_tf_loss(
+        loss = self.train_teacher_forcing_loss(
             einops.rearrange(logits[:, :-1, :], "b t v -> (b t) v"),
             einops.rearrange(gt_tokens, "b t -> (b t)"),
         )
 
         self.log(
-            "train_tf_loss",
+            "train_teacher_forcing_loss",
             loss.detach(),
             on_step=True,
             on_epoch=True,
