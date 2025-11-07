@@ -210,13 +210,17 @@ class InferenceOutput(ModelOutput):
         Expects `prediction` to be available. Fields with None values will
         be represented as None in the DataFrame columns.
         """
-        return pd.DataFrame(
-            {
-                "truth": self.gt_tokens.tolist() if self.gt_tokens is not None else None,
-                "prec_charge": self.precursors[:, 1].tolist() if self.precursors is not None else None,
-                "prec_mz": self.precursors[:, 2].tolist() if self.precursors is not None else None,
-                "peptide_prediction": self.prediction.tolist() if self.prediction is not None else None,
-                "conf": self.conf.tolist() if self.conf is not None else None,
-                "spec_idx": self.spec_idx.tolist() if self.spec_idx is not None else None,
-            },
-        )
+        data = {
+            "truth": self.gt_tokens.tolist() if self.gt_tokens is not None else None,
+            "prec_charge": self.precursors[:, 1].tolist() if self.precursors is not None else None,
+            "prec_mz": self.precursors[:, 2].tolist() if self.precursors is not None else None,
+            "peptide_prediction": self.prediction.tolist() if self.prediction is not None else None,
+            "conf": self.conf.tolist() if self.conf is not None else None,
+            "spec_idx": self.spec_idx.tolist() if self.spec_idx is not None else None,
+        }
+
+        # Find length from first non-None value, or use empty list if all None
+        length = next((len(v) for v in data.values() if v is not None), 0)
+        data = {k: v if v is not None else ([None] * length if length > 0 else []) for k, v in data.items()}
+
+        return pd.DataFrame(data) if length > 0 else pd.DataFrame(columns=data.keys())
