@@ -50,6 +50,41 @@ class TestAlphabetTokenMapping:
         # Should be less than or equal to number of tokens due to equivalences
         assert alphabet.vocab_size <= len(alphabet.tokens)
 
+    def test_contiguous_indices_after_all_equivalences(self, alphabet):
+        """Test that indices remain contiguous after applying all equivalences."""
+        # Check that idx_to_tok (final vocabulary after equivalences) has contiguous indices
+        all_indices = sorted(alphabet.idx_to_tok.keys())
+        expected_indices = list(range(len(all_indices)))
+        assert all_indices == expected_indices, (
+            f"Indices are not contiguous. Got {all_indices[:10]}...{all_indices[-10:]}, "
+            f"expected {expected_indices[:10]}...{expected_indices[-10:]}"
+        )
+
+        # Verify that vocab_size matches the number of unique indices
+        assert alphabet.vocab_size == len(all_indices)
+
+        # Check that after SMILES equivalences, unique indices are still contiguous
+        unique_indices_after_smiles = sorted(set(alphabet.tok_to_idx.values()))
+        expected_smiles_indices = list(range(len(unique_indices_after_smiles)))
+        assert unique_indices_after_smiles == expected_smiles_indices, (
+            f"Indices after SMILES equivalences are not contiguous. "
+            f"Got {unique_indices_after_smiles[:10]}...{unique_indices_after_smiles[-10:]}, "
+            f"expected {expected_smiles_indices[:10]}...{expected_smiles_indices[-10:]}"
+        )
+
+        # Check that mass equivalences map to valid indices in the vocabulary
+        if alphabet.mass_equivalences_idx:
+            mass_equiv_indices = set(alphabet.mass_equivalences_idx.values())
+            # All mass equivalent indices should be in the vocabulary
+            assert all(idx in alphabet.idx_to_tok for idx in mass_equiv_indices), (
+                "Some mass equivalent indices are not in the vocabulary"
+            )
+            # All source indices should also be in the vocabulary
+            mass_source_indices = set(alphabet.mass_equivalences_idx.keys())
+            assert all(idx in alphabet.idx_to_tok for idx in mass_source_indices), (
+                "Some mass equivalent source indices are not in the vocabulary"
+            )
+
 
 class TestAlphabetSingleCharMapping:
     """Test suite for single character mapping functionality."""
