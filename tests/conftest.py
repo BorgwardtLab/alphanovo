@@ -70,7 +70,6 @@ def set_random_seeds():
     ensuring consistent behavior across test runs.
     """
     random.seed(SEED)
-    np.random.default_rng(SEED)
     torch.manual_seed(SEED)
     torch.cuda.manual_seed(SEED)
     torch.cuda.manual_seed_all(SEED)
