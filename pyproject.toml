@@ -8,15 +8,12 @@ description = "alphanovo: A deep learning model for de novo peptide sequencing"
 dynamic = ["version"]
 requires-python = ">=3.12"
 dependencies = [
-    "argparse",
     "pandas",
     "tqdm",
     "pyyaml",
     "colorama",
     "alphabase",
     "spectrum_utils",
-    "torchvision",
-    "torchaudio",
     "lightning",
     "depthcharge-ms==0.2.3",
     "tensorboard",
@@ -36,6 +33,9 @@ dependencies = [
 ]
 readme = "README.md"
 license = {file = "LICENSE"}
+
+[tool.setuptools.dynamic]
+version = {attr = "alphanovo.__version__"}
 
 [project.optional-dependencies]
 dev = [
