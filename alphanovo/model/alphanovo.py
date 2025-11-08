@@ -6,8 +6,10 @@ import einops
 import lightning.pytorch as pl
 import torch
 from loguru import logger
+from alphabase.constants.atom import MASS_ISOTOPE
 from transformers import GenerationConfig, GenerationMixin, PretrainedConfig
 from transformers.generation import LogitsProcessorList, StoppingCriteriaList  # type: ignore
+from transformers.generation.beam_search import BeamSearchScorer
 from transformers.modeling_outputs import BaseModelOutput
 
 from alphanovo.dataset.types import BatchDict
@@ -409,6 +411,20 @@ class AlphaNovo(
                 gen_kwargs["logits_processor"] = logits_processor
                 gen_kwargs["stopping_criteria"] = stopping_criteria
 
+            beam_scorer: BeamSearchScorer | None = None
+            if self.generation_config.num_beams > 1:
+                beam_scorer = BeamSearchScorer(
+                    batch_size=batch_size,
+                    num_beams=self.generation_config.num_beams,
+                    device=spectra.device,
+                    length_penalty=self.generation_config.length_penalty,
+                    do_early_stopping=self.generation_config.early_stopping,
+                    num_beam_hyps_to_keep=self.generation_config.num_return_sequences,
+                    num_beam_groups=self.generation_config.num_beam_groups,
+                    max_length=self.generation_config.max_length,
+                )
+                gen_kwargs["beam_scorer"] = beam_scorer
+
             # Request sequence scores via return dict
             gen_kwargs["return_dict_in_generate"] = True
 
@@ -426,6 +442,8 @@ class AlphaNovo(
             beam_conf = self._compute_beam_confidence(
                 gen_output=gen_output,
                 batch_size=batch_size,
+                precursors=precursors,
+                predictions=gen_ids,
             )
 
             outputs.prediction = gen_ids
@@ -434,10 +452,54 @@ class AlphaNovo(
 
         return outputs
 
+    def _compute_precursor_match_mask(
+        self,
+        predictions: torch.Tensor,
+        precursors: torch.Tensor,
+    ) -> torch.Tensor:
+        """
+        Determine whether each predicted peptide fits the precursor m/z tolerance.
+
+        Parameters
+        ----------
+        predictions : torch.Tensor
+            Generated token IDs of shape (batch_size, num_return_sequences, seq_len).
+        precursors : torch.Tensor
+            Precursor information tensor of shape (batch_size, 3).
+
+        Returns
+        -------
+        torch.Tensor
+            Boolean mask of shape (batch_size, num_return_sequences) indicating
+            whether each peptide matches the precursor tolerance.
+        """
+        batch_size, num_return_sequences, _ = predictions.shape
+        device = predictions.device
+
+        flat_predictions = predictions.view(batch_size * num_return_sequences, -1)
+
+        charges = precursors[:, 1].to(device=device, dtype=torch.float32)
+        precursor_mzs = precursors[:, 2].to(device=device, dtype=torch.float32)
+
+        charges = charges.repeat_interleave(num_return_sequences)
+        precursor_mzs = precursor_mzs.repeat_interleave(num_return_sequences)
+
+        calc_mzs = self.alphabet.calc_mass_batch_from_tokens(flat_predictions, charges)
+
+        matches = torch.zeros_like(calc_mzs, dtype=torch.bool)
+        for isotope in range(self.isotope_error_range[0], self.isotope_error_range[1] + 1):
+            target_mz = precursor_mzs - isotope * MASS_ISOTOPE / charges
+            delta_mass_ppm = ((calc_mzs - target_mz) / precursor_mzs) * 1e6
+            matches |= delta_mass_ppm.abs() <= self.precursor_mass_tol
+
+        return matches.view(batch_size, num_return_sequences)
+
     def _compute_beam_confidence(
         self,
         gen_output: Any,
         batch_size: int,
+        precursors: torch.Tensor,
+        predictions: torch.Tensor,
     ) -> torch.Tensor:
         """
         Compute final beam confidence from HuggingFace sequence scores.
@@ -464,8 +526,16 @@ class AlphaNovo(
             )
 
         if num_return_sequences > 1:
-            return einops.rearrange(scores_1d, "(b n) -> b n", b=batch_size, n=num_return_sequences)
-        return scores_1d[:batch_size].unsqueeze(1)
+            scores = einops.rearrange(scores_1d, "(b n) -> b n", b=batch_size, n=num_return_sequences)
+        else:
+            scores = scores_1d[:batch_size].unsqueeze(1)
+
+        matches_precursor = self._compute_precursor_match_mask(predictions, precursors)
+        penalty = (~matches_precursor).to(dtype=scores.dtype)
+        if torch.any(penalty):
+            scores = scores - penalty
+
+        return scores
 
     def forward(
         self,
@@ -474,10 +544,9 @@ class AlphaNovo(
         encoder_outputs: BaseModelOutput | None = None,
         encoder_attention_mask: torch.Tensor | None = None,
         precursors: torch.Tensor | None = None,  # shape (batch, 3) or (batch, 2) as you use it
-        # NOTE: beam_scorer is NOT used in forward(). It's a pass-through parameter that exists
-        # solely to satisfy HuggingFace's generate() validation, which requires all model_kwargs
-        # to be accepted by either prepare_inputs_for_generation() or forward(). Our custom
-        # MeanLogitsBeamScorer is passed to generate() and used internally by HF's beam search.
+        # NOTE: beam_scorer is not used in forward(). It exists solely to satisfy
+        # HuggingFace's generate() validation, which checks that all model_kwargs
+        # are accepted by either prepare_inputs_for_generation() or forward().
         beam_scorer: Any | None = None,
         **kwargs,
     ) -> ForwardOutput:
