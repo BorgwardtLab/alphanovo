@@ -10,12 +10,12 @@ from transformers import GenerationConfig, GenerationMixin, PretrainedConfig
 from transformers.modeling_outputs import BaseModelOutput
 
 from alphanovo.dataset.types import BatchDict
-from alphanovo.model.dataclasses import ForwardOutput, InferenceOutput
 from alphanovo.model.decoder import PeptideDecoder
 from alphanovo.model.denovo import DeNovoModel
 from alphanovo.model.encoder import SpectrumEncoder
 from alphanovo.model.evaluate import get_batchable_metrics
 from alphanovo.model.mixins import EncoderDecoderGenerationMixin, InferenceHelpersMixin
+from alphanovo.model.outputs import ForwardOutput, InferenceOutput
 from alphanovo.model.schedulers import CosineWarmupScheduler
 from alphanovo.tokenizers import Alphabet
 

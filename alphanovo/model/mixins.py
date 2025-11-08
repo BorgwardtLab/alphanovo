@@ -15,7 +15,7 @@ from alphanovo.model.constraints import (
     NTerminalModificationLogitsProcessor,
     PrecursorMassLogitsProcessor,
 )
-from alphanovo.model.dataclasses import InferenceOutput
+from alphanovo.model.outputs import InferenceOutput
 
 
 class EncoderDecoderGenerationMixin:

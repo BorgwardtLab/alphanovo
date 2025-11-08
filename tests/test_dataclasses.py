@@ -2,7 +2,7 @@ import pandas as pd
 import pytest
 import torch
 
-from alphanovo.model.dataclasses import InferenceOutput
+from alphanovo.model.outputs import InferenceOutput
 
 
 def test_to_cpu():
