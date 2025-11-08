@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-#SBATCH --job-name=res
-#SBATCH --cpus-per-task=12
-#SBATCH --mem=243G
-#SBATCH --gres=gpu:h200:1
+#SBATCH --job-name=anovo
+#SBATCH --cpus-per-gpu=12
+#SBATCH --mem-per-gpu=243G
+#SBATCH --gres=gpu:h200:8
 #SBATCH --time=1-00:00:00
 #SBATCH --requeue
 #SBATCH --output=/dais/fs/scratch/%u/alphanovo/runs/%u/%x/%j/slurm-%j.out
