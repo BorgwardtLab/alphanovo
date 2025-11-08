@@ -76,7 +76,7 @@ def test_constrained_inference_uses_beam_scorer(monkeypatch: pytest.MonkeyPatch)
             RecordingBeamSearchScorer.created_count += 1
             super().__init__(*args, **kwargs)
 
-    monkeypatch.setattr("alphanovo.model.alphanovo.BeamSearchScorer", RecordingBeamSearchScorer)
+    monkeypatch.setattr("alphanovo.model.mixins.BeamSearchScorer", RecordingBeamSearchScorer)
 
     torch.manual_seed(0)
     with torch.inference_mode():

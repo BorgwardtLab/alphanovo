@@ -253,8 +253,6 @@ class AlphaNovo(
             - conf: Confidence scores (only if prediction_method="greedy")
             - generate_prediction: Generation configuration (only if prediction_method="constrained")
         """
-        if prediction_method not in ("greedy", "constrained"):
-            raise ValueError(f"prediction_method must be 'greedy' or 'constrained', got '{prediction_method}'")
 
         spectra = batch["spectra"]
         precursors = batch["precursors"]
@@ -263,36 +261,28 @@ class AlphaNovo(
 
         encoder_outputs, encoder_attention_mask = self.encode_inputs(spectra)
 
-        outputs = InferenceOutput(spec_idx=spec_idx, gt_tokens=gt_tokens, precursors=precursors)
-
-        if prediction_method == "greedy":
-            # Pass gt_tokens length for padding to enable loss computation
-            target_length = gt_tokens.size(1) if gt_tokens is not None else None
-            logits, prediction, conf = self._autoregressive_greedy_decode(
-                encoder_outputs=encoder_outputs,
-                encoder_attention_mask=encoder_attention_mask,
-                precursors=precursors,
-                batch_size=spectra.size(0),
-                target_length=target_length,
-            )
-            outputs.logits = logits
-            outputs.conf = conf
-            outputs.prediction = prediction
-
-        elif prediction_method == "constrained":
-            gen_ids, beam_conf, gen_config_dict = self._constrained_generation(
-                encoder_outputs=encoder_outputs,
-                encoder_attention_mask=encoder_attention_mask,
-                precursors=precursors,
-                batch_size=spectra.size(0),
-                device=spectra.device,
-            )
-
-            outputs.prediction = gen_ids
-            outputs.conf = beam_conf
-            outputs.gen_config = gen_config_dict
-
-        return outputs
+        match prediction_method:
+            case "greedy":
+                return self._autoregressive_greedy_decode(
+                    encoder_outputs=encoder_outputs,
+                    encoder_attention_mask=encoder_attention_mask,
+                    precursors=precursors,
+                    batch_size=spectra.size(0),
+                    spec_idx=spec_idx,
+                    gt_tokens=gt_tokens,
+                )
+            case "constrained":
+                return self._constrained_generation(
+                    encoder_outputs=encoder_outputs,
+                    encoder_attention_mask=encoder_attention_mask,
+                    precursors=precursors,
+                    batch_size=spectra.size(0),
+                    device=spectra.device,
+                    spec_idx=spec_idx,
+                    gt_tokens=gt_tokens,
+                )
+            case _:
+                raise ValueError(f"prediction_method must be 'greedy' or 'constrained', got '{prediction_method}'")
 
     def forward(
         self,

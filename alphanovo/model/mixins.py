@@ -14,6 +14,7 @@ from alphanovo.model.constraints import (
     NTerminalModificationLogitsProcessor,
     PrecursorMassLogitsProcessor,
 )
+from alphanovo.model.dataclasses import InferenceOutput
 
 
 class EncoderDecoderGenerationMixin:
@@ -208,8 +209,10 @@ class InferenceHelpersMixin:
         encoder_attention_mask: torch.Tensor,
         precursors: torch.Tensor,
         batch_size: int,
-        target_length: int | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        *,
+        spec_idx: torch.Tensor | None = None,
+        gt_tokens: torch.Tensor | None = None,
+    ) -> InferenceOutput:
         """
         Perform autoregressive greedy decoding.
 
@@ -223,18 +226,13 @@ class InferenceHelpersMixin:
             Precursor information (m/z, charge, mass).
         batch_size : int
             Batch size.
-        target_length : int, optional
-            If provided, pad the outputs to this length for loss computation.
 
         Returns
         -------
-        logits : torch.Tensor
-            Logits for each position, shape (batch_size, target_length, vocab_size).
-        greedy_prediction : torch.Tensor
-            Greedy predictions, shape (batch_size, target_length).
-        conf : torch.Tensor
-            Confidence scores, shape (batch_size,).
+        InferenceOutput
+            Output container with logits, predictions, confidences, and other metadata.
         """
+        target_length = gt_tokens.size(1) if gt_tokens is not None else None
         # Start with CLS token
         decoder_input = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=self.device)  # type: ignore[attr-defined]
 
@@ -307,7 +305,14 @@ class InferenceHelpersMixin:
         mask = greedy_prediction != self.alphabet.padding_idx  # type: ignore[attr-defined]
         conf = (probs_tensor * mask.float()).sum(dim=1) / mask.float().sum(dim=1)
 
-        return logits, greedy_prediction, conf
+        return InferenceOutput(
+            logits=logits,
+            conf=conf,
+            prediction=greedy_prediction,
+            spec_idx=spec_idx,
+            gt_tokens=gt_tokens,
+            precursors=precursors,
+        )
 
     def _compute_precursor_match_mask(
         self,
@@ -460,7 +465,10 @@ class InferenceHelpersMixin:
         precursors: torch.Tensor,
         batch_size: int,
         device: torch.device,
-    ) -> tuple[torch.Tensor, torch.Tensor, dict[str, Any]]:
+        *,
+        spec_idx: torch.Tensor | None = None,
+        gt_tokens: torch.Tensor | None = None,
+    ) -> InferenceOutput:
         """
         Perform constrained generation using beam search with optional constraints.
 
@@ -479,11 +487,8 @@ class InferenceHelpersMixin:
 
         Returns
         -------
-        tuple[torch.Tensor, torch.Tensor, dict[str, Any]]
-            A tuple containing:
-            - Generated predictions of shape (batch_size, num_return_sequences, seq_len)
-            - Confidence scores of shape (batch_size, num_return_sequences)
-            - Generation config dictionary
+        InferenceOutput
+            Output container with generated sequences, confidence scores, and config.
         """
         # Start the generation with the CLS token
         decoder_start = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=device)  # type: ignore[attr-defined]
@@ -540,7 +545,14 @@ class InferenceHelpersMixin:
             predictions=gen_ids,
         )
 
-        return gen_ids, beam_conf, self.generation_config.to_dict()  # type: ignore[attr-defined]
+        return InferenceOutput(
+            prediction=gen_ids,
+            conf=beam_conf,
+            spec_idx=spec_idx,
+            gt_tokens=gt_tokens,
+            precursors=precursors,
+            gen_config=self.generation_config.to_dict(),  # type: ignore[attr-defined]
+        )
 
     def _validate_forward_inputs(
         self, encoder_outputs: BaseModelOutput | None, precursors: torch.Tensor | None
