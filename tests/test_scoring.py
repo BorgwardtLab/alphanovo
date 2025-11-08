@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from transformers.generation.beam_search import BeamSearchScorer as HFBeamSearchScorer
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.alphanovo import AlphaNovo
@@ -67,7 +68,6 @@ def test_constrained_inference_uses_beam_scorer(monkeypatch: pytest.MonkeyPatch)
         "spec_idx": spec_idx,
     }
 
-    from transformers.generation.beam_search import BeamSearchScorer as HFBeamSearchScorer
 
     class RecordingBeamSearchScorer(HFBeamSearchScorer):
         created_count = 0

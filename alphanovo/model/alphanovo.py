@@ -5,25 +5,18 @@ from typing import Any
 import einops
 import lightning.pytorch as pl
 import torch
-from alphabase.constants.atom import MASS_ISOTOPE
 from loguru import logger
 from transformers import GenerationConfig, GenerationMixin, PretrainedConfig
-from transformers.generation import LogitsProcessorList, StoppingCriteriaList  # type: ignore
 from transformers.generation.beam_search import BeamSearchScorer
 from transformers.modeling_outputs import BaseModelOutput
 
 from alphanovo.dataset.types import BatchDict
-from alphanovo.model.constraints import (
-    MinimumLengthLogitsProcessor,
-    NTerminalModificationLogitsProcessor,
-    PrecursorMassLogitsProcessor,
-)
 from alphanovo.model.dataclasses import ForwardOutput, InferenceOutput
 from alphanovo.model.decoder import PeptideDecoder
 from alphanovo.model.denovo import DeNovoModel
 from alphanovo.model.encoder import SpectrumEncoder
 from alphanovo.model.evaluate import get_batchable_metrics
-from alphanovo.model.mixins import EncoderDecoderGenerationMixin
+from alphanovo.model.mixins import EncoderDecoderGenerationMixin, InferenceHelpersMixin
 from alphanovo.model.schedulers import CosineWarmupScheduler
 from alphanovo.tokenizers import Alphabet
 
@@ -32,6 +25,7 @@ class AlphaNovo(
     pl.LightningModule,
     DeNovoModel,
     EncoderDecoderGenerationMixin,
+    InferenceHelpersMixin,
     GenerationMixin,  # type: ignore[reportUnsupportedBase]
 ):
     """
@@ -227,109 +221,6 @@ class AlphaNovo(
         )
         self.generation_config.length_penalty = 1.0
 
-    def _autoregressive_greedy_decode(
-        self,
-        encoder_outputs: BaseModelOutput,
-        encoder_attention_mask: torch.Tensor,
-        precursors: torch.Tensor,
-        batch_size: int,
-        target_length: int | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """
-        Perform autoregressive greedy decoding.
-
-        Parameters
-        ----------
-        encoder_outputs : BaseModelOutput
-            Encoder outputs containing hidden states.
-        encoder_attention_mask : torch.Tensor
-            Attention mask for encoder outputs.
-        precursors : torch.Tensor
-            Precursor information (m/z, charge, mass).
-        batch_size : int
-            Batch size.
-        target_length : int, optional
-            If provided, pad the outputs to this length for loss computation.
-
-        Returns
-        -------
-        logits : torch.Tensor
-            Logits for each position, shape (batch_size, target_length, vocab_size).
-        greedy_prediction : torch.Tensor
-            Greedy predictions, shape (batch_size, target_length).
-        conf : torch.Tensor
-            Confidence scores, shape (batch_size,).
-        """
-        # Start with CLS token
-        decoder_input = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=self.device)
-
-        # Store all logits and probabilities for each position
-        all_logits = []
-        all_probs = []
-        finished = torch.zeros(batch_size, dtype=torch.bool, device=self.device)
-
-        # Decode autoregressively
-        for _ in range(self.max_length):
-            # Get logits for current sequence
-            logits, _ = self.decoder(
-                decoder_input, precursors, encoder_outputs.last_hidden_state, encoder_attention_mask
-            )
-
-            # Get logits and probs for the last position only
-            current_logits = logits[:, -1, :]  # (batch_size, vocab_size)
-            current_probs = self.softmax(current_logits.unsqueeze(1)).squeeze(1)  # (batch_size, vocab_size)
-
-            # Get next token greedily
-            next_token = torch.argmax(current_probs, dim=-1, keepdim=True)  # (batch_size, 1)
-
-            # Store logits and probs
-            all_logits.append(current_logits)
-            all_probs.append(torch.max(current_probs, dim=-1).values)
-
-            # Append next token to sequence
-            decoder_input = torch.cat([decoder_input, next_token], dim=1)
-
-            # Check if finished (hit EOS token)
-            finished |= next_token.squeeze(1) == self.alphabet.eos_idx
-            if finished.all():
-                break
-
-        # Stack all logits: (batch_size, seq_len, vocab_size)
-        logits = torch.stack(all_logits, dim=1)
-
-        # Get greedy prediction (excluding CLS token at position 0)
-        greedy_prediction = decoder_input[:, 1:]  # (batch_size, seq_len)
-
-        # Adjust to target length if specified (for loss computation with ground truth)
-        if target_length is not None:
-            current_length = greedy_prediction.size(1)
-            if current_length < target_length:
-                # Pad predictions with padding_idx
-                pad_length = target_length - current_length
-                greedy_prediction = torch.nn.functional.pad(greedy_prediction, (0, pad_length), value=self.padding_idx)
-
-                # Pad logits with zeros (will be masked by ignore_index anyway)
-                logits = torch.nn.functional.pad(logits, (0, 0, 0, pad_length), value=0.0)
-
-                # Pad probs with ones (neutral for masked positions)
-                probs_tensor = torch.stack(all_probs, dim=1)
-                probs_tensor = torch.nn.functional.pad(probs_tensor, (0, pad_length), value=1.0)
-            elif current_length > target_length:
-                # Truncate to target length
-                greedy_prediction = greedy_prediction[:, :target_length]
-                logits = logits[:, :target_length, :]
-                probs_tensor = torch.stack(all_probs, dim=1)[:, :target_length]
-            else:
-                probs_tensor = torch.stack(all_probs, dim=1)
-        else:
-            probs_tensor = torch.stack(all_probs, dim=1)  # (batch_size, seq_len)
-
-        # Calculate confidence scores
-        mask = greedy_prediction != self.padding_idx
-        conf = (probs_tensor * mask.float()).sum(dim=1) / mask.float().sum(dim=1)
-
-        return logits, greedy_prediction, conf
-
     def inference_step(self, batch: BatchDict, *, prediction_method: str = "greedy") -> InferenceOutput:
         """
         Perform inference on a batch of spectra.
@@ -451,91 +342,6 @@ class AlphaNovo(
             outputs.generate_prediction = self.generation_config.to_dict()
 
         return outputs
-
-    def _compute_precursor_match_mask(
-        self,
-        predictions: torch.Tensor,
-        precursors: torch.Tensor,
-    ) -> torch.Tensor:
-        """
-        Determine whether each predicted peptide fits the precursor m/z tolerance.
-
-        Parameters
-        ----------
-        predictions : torch.Tensor
-            Generated token IDs of shape (batch_size, num_return_sequences, seq_len).
-        precursors : torch.Tensor
-            Precursor information tensor of shape (batch_size, 3).
-
-        Returns
-        -------
-        torch.Tensor
-            Boolean mask of shape (batch_size, num_return_sequences) indicating
-            whether each peptide matches the precursor tolerance.
-        """
-        batch_size, num_return_sequences, _ = predictions.shape
-        device = predictions.device
-
-        flat_predictions = predictions.view(batch_size * num_return_sequences, -1)
-
-        charges = precursors[:, 1].to(device=device, dtype=torch.float32)
-        precursor_mzs = precursors[:, 2].to(device=device, dtype=torch.float32)
-
-        charges = charges.repeat_interleave(num_return_sequences)
-        precursor_mzs = precursor_mzs.repeat_interleave(num_return_sequences)
-
-        calc_mzs = self.alphabet.calc_mass_batch_from_tokens(flat_predictions, charges)
-
-        matches = torch.zeros_like(calc_mzs, dtype=torch.bool)
-        for isotope in range(self.isotope_error_range[0], self.isotope_error_range[1] + 1):
-            target_mz = precursor_mzs - isotope * MASS_ISOTOPE / charges
-            delta_mass_ppm = ((calc_mzs - target_mz) / precursor_mzs) * 1e6
-            matches |= delta_mass_ppm.abs() <= self.precursor_mass_tol
-
-        return matches.view(batch_size, num_return_sequences)
-
-    def _compute_beam_confidence(
-        self,
-        gen_output: Any,
-        batch_size: int,
-        precursors: torch.Tensor,
-        predictions: torch.Tensor,
-    ) -> torch.Tensor:
-        """
-        Compute final beam confidence from HuggingFace sequence scores.
-
-        Parameters
-        ----------
-        gen_output : Any
-            Generation output from HuggingFace's generate() method.
-        batch_size : int
-            Batch size.
-
-        Returns
-        -------
-        torch.Tensor
-            Confidence scores of shape (batch_size, num_return_sequences).
-        """
-        num_return_sequences = self.generation_config.num_return_sequences
-
-        scores_1d = gen_output.sequences_scores
-        if scores_1d is None:
-            raise ValueError(
-                "sequences_scores not available in generation output. Ensure GenerationConfig.output_scores=True "
-                "when calling generate()."
-            )
-
-        if num_return_sequences > 1:
-            scores = einops.rearrange(scores_1d, "(b n) -> b n", b=batch_size, n=num_return_sequences)
-        else:
-            scores = scores_1d[:batch_size].unsqueeze(1)
-
-        matches_precursor = self._compute_precursor_match_mask(predictions, precursors)
-        penalty = (~matches_precursor).to(dtype=scores.dtype)
-        if torch.any(penalty):
-            scores = scores - penalty
-
-        return scores
 
     def forward(
         self,
