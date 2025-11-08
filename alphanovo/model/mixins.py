@@ -9,6 +9,7 @@ from transformers.generation import LogitsProcessorList, StoppingCriteriaList  #
 from transformers.generation.beam_search import BeamSearchScorer
 from transformers.modeling_outputs import BaseModelOutput
 
+from alphanovo.dataset.types import BatchDict
 from alphanovo.model.constraints import (
     MinimumLengthLogitsProcessor,
     NTerminalModificationLogitsProcessor,
@@ -207,11 +208,7 @@ class InferenceHelpersMixin:
         self,
         encoder_outputs: BaseModelOutput,
         encoder_attention_mask: torch.Tensor,
-        precursors: torch.Tensor,
-        batch_size: int,
-        *,
-        spec_idx: torch.Tensor | None = None,
-        gt_tokens: torch.Tensor | None = None,
+        batch: BatchDict,
     ) -> InferenceOutput:
         """
         Perform autoregressive greedy decoding.
@@ -224,14 +221,19 @@ class InferenceHelpersMixin:
             Attention mask for encoder outputs.
         precursors : torch.Tensor
             Precursor information (m/z, charge, mass).
-        batch_size : int
-            Batch size.
+        batch : BatchDict
+            Batch dictionary containing the keys specified in BatchDict.
 
         Returns
         -------
         InferenceOutput
             Output container with logits, predictions, confidences, and other metadata.
         """
+        batch_size = batch["spectra"].size(0)
+        precursors = batch["precursors"]
+        gt_tokens = batch["gt_tokens"]
+        spec_idx = batch["spec_idx"]
+
         target_length = gt_tokens.size(1) if gt_tokens is not None else None
         # Start with CLS token
         decoder_input = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=self.device)  # type: ignore[attr-defined]
@@ -462,12 +464,7 @@ class InferenceHelpersMixin:
         self,
         encoder_outputs: BaseModelOutput,
         encoder_attention_mask: torch.Tensor,
-        precursors: torch.Tensor,
-        batch_size: int,
-        device: torch.device,
-        *,
-        spec_idx: torch.Tensor | None = None,
-        gt_tokens: torch.Tensor | None = None,
+        batch: BatchDict,
     ) -> InferenceOutput:
         """
         Perform constrained generation using beam search with optional constraints.
@@ -478,20 +475,21 @@ class InferenceHelpersMixin:
             Encoder outputs containing hidden states.
         encoder_attention_mask : torch.Tensor
             Attention mask for encoder outputs.
-        precursors : torch.Tensor
-            Precursor information (m/z, charge, mass).
-        batch_size : int
-            Batch size.
-        device : torch.device
-            Device to perform generation on.
+        batch : BatchDict
+            Batch dictionary containing the keys specified in BatchDict.
 
         Returns
         -------
         InferenceOutput
             Output container with generated sequences, confidence scores, and config.
         """
+        batch_size = batch["spectra"].size(0)
+        precursors = batch["precursors"]
+        gt_tokens = batch["gt_tokens"]
+        spec_idx = batch["spec_idx"]
+
         # Start the generation with the CLS token
-        decoder_start = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=device)  # type: ignore[attr-defined]
+        decoder_start = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=self.device)  # type: ignore[attr-defined]
 
         # Prepare generation arguments
         gen_kwargs = {
@@ -515,7 +513,7 @@ class InferenceHelpersMixin:
             beam_scorer = BeamSearchScorer(
                 batch_size=batch_size,
                 num_beams=self.generation_config.num_beams,  # type: ignore[attr-defined]
-                device=device,
+                device=self.device,
                 length_penalty=self.generation_config.length_penalty,  # type: ignore[attr-defined]
                 do_early_stopping=self.generation_config.early_stopping,  # type: ignore[attr-defined]
                 num_beam_hyps_to_keep=self.generation_config.num_return_sequences,  # type: ignore[attr-defined]

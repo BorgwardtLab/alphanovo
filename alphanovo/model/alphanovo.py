@@ -253,33 +253,20 @@ class AlphaNovo(
             - conf: Confidence scores (only if prediction_method="greedy")
             - generate_prediction: Generation configuration (only if prediction_method="constrained")
         """
-
-        spectra = batch["spectra"]
-        precursors = batch["precursors"]
-        spec_idx = batch["spec_idx"]
-        gt_tokens = batch["gt_tokens"]  # Ground truth sequences
-
-        encoder_outputs, encoder_attention_mask = self.encode_inputs(spectra)
+        encoder_outputs, encoder_attention_mask = self.encode_inputs(batch["spectra"])
 
         match prediction_method:
             case "greedy":
                 return self._autoregressive_greedy_decode(
                     encoder_outputs=encoder_outputs,
                     encoder_attention_mask=encoder_attention_mask,
-                    precursors=precursors,
-                    batch_size=spectra.size(0),
-                    spec_idx=spec_idx,
-                    gt_tokens=gt_tokens,
+                    batch=batch,
                 )
             case "constrained":
                 return self._constrained_generation(
                     encoder_outputs=encoder_outputs,
                     encoder_attention_mask=encoder_attention_mask,
-                    precursors=precursors,
-                    batch_size=spectra.size(0),
-                    device=spectra.device,
-                    spec_idx=spec_idx,
-                    gt_tokens=gt_tokens,
+                    batch=batch,
                 )
             case _:
                 raise ValueError(f"prediction_method must be 'greedy' or 'constrained', got '{prediction_method}'")

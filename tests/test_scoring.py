@@ -68,7 +68,6 @@ def test_constrained_inference_uses_beam_scorer(monkeypatch: pytest.MonkeyPatch)
         "spec_idx": spec_idx,
     }
 
-
     class RecordingBeamSearchScorer(HFBeamSearchScorer):
         created_count = 0
 
