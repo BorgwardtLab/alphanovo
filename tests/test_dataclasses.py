@@ -12,7 +12,7 @@ def test_to_cpu():
         conf=torch.randn(2),
         prediction=torch.randint(0, 100, (2, 10)),
         spec_idx=torch.arange(2),
-        generate_prediction=None,
+        gen_config=None,
         gt_tokens=torch.randint(0, 100, (2, 15)),
         precursors=torch.randn(2, 3),
     )
@@ -24,7 +24,7 @@ def test_to_cpu():
     assert result.logits.device.type == "cpu"
     assert result.conf is not None
     assert result.conf.device.type == "cpu"
-    assert result.generate_prediction is None
+    assert result.gen_config is None
 
 
 def test_to_cpu_with_none_values():
@@ -34,7 +34,7 @@ def test_to_cpu_with_none_values():
         conf=None,
         prediction=None,
         spec_idx=None,
-        generate_prediction=None,
+        gen_config=None,
         gt_tokens=None,
         precursors=None,
     )
@@ -59,7 +59,7 @@ def test_concat_single_output(alphabet):
         conf=torch.randn(2),
         prediction=torch.randint(0, 100, (2, 10)),
         spec_idx=torch.arange(2),
-        generate_prediction=None,
+        gen_config=None,
         gt_tokens=torch.randint(0, 100, (2, 15)),
         precursors=torch.randn(2, 3),
     )
@@ -81,7 +81,7 @@ def test_concat_multiple_outputs(alphabet):
             conf=torch.randn(2),
             prediction=torch.randint(0, 100, (2, 1, 12 + i)),  # 3D tensor for constrained generation
             spec_idx=torch.arange(2) + i * 2,
-            generate_prediction=None,
+            gen_config=None,
             gt_tokens=torch.randint(0, 100, (2, 15)),
             precursors=torch.randn(2, 3),
         )
@@ -105,7 +105,7 @@ def test_concat_multiple_outputs_2d_conf(alphabet):
             conf=torch.randn(2, 3),  # 2D conf: (batch, num_sequences)
             prediction=torch.randint(0, 100, (2, 3, 12 + i)),  # 3D tensor: (batch, num_sequences, length)
             spec_idx=torch.arange(2) + i * 2,
-            generate_prediction=None,
+            gen_config=None,
             gt_tokens=torch.randint(0, 100, (2, 15)),
             precursors=torch.randn(2, 3),
         )
@@ -145,8 +145,8 @@ def test_concat_inconsistent_attributes(alphabet):
 
 def test_concat_different_gen_configs(alphabet):
     """Test concat raises error when gen_configs differ."""
-    output1 = InferenceOutput(generate_prediction={"param": 1})
-    output2 = InferenceOutput(generate_prediction={"param": 2})
+    output1 = InferenceOutput(gen_config={"param": 1})
+    output2 = InferenceOutput(gen_config={"param": 2})
 
     with pytest.raises(ValueError, match="gen_config differs between InferenceOutput instances"):
         InferenceOutput.concat([output1, output2], alphabet)
@@ -159,7 +159,7 @@ def test_to_df_with_logits():
         conf=torch.randn(2),
         prediction=torch.randint(0, 100, (2, 10)),
         spec_idx=torch.arange(2),
-        generate_prediction=None,
+        gen_config=None,
         gt_tokens=torch.randint(0, 100, (2, 15)),
         precursors=torch.randn(2, 3),
     )

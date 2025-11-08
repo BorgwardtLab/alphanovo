@@ -38,7 +38,7 @@ class InferenceOutput(ModelOutput):
         (``batch, num_return_sequences, seq_len``).
     spec_idx : torch.Tensor | None
         Spectrum indices corresponding to each prediction.
-    generate_prediction : dict[str, Any] | None
+    gen_config : dict[str, Any] | None
         Hugging Face generation configuration used for constrained decoding.
     gt_tokens : torch.Tensor | None
         Ground-truth token ids for supervised evaluation.
@@ -50,7 +50,7 @@ class InferenceOutput(ModelOutput):
     conf: torch.Tensor | None = None
     prediction: torch.Tensor | None = None
     spec_idx: torch.Tensor | None = None
-    generate_prediction: dict[str, Any] | None = None
+    gen_config: dict[str, Any] | None = None
     gt_tokens: torch.Tensor | None = None
     precursors: torch.Tensor | None = None
 
@@ -65,7 +65,7 @@ class InferenceOutput(ModelOutput):
             conf=_cpu(self.conf),
             prediction=_cpu(self.prediction),
             spec_idx=_cpu(self.spec_idx),
-            generate_prediction=self.generate_prediction,
+            gen_config=self.gen_config,
             gt_tokens=_cpu(self.gt_tokens),
             precursors=_cpu(self.precursors),
         )
@@ -129,7 +129,7 @@ class InferenceOutput(ModelOutput):
         Raises
         ------
         ValueError
-            If outputs is None or empty, if generate_prediction configs differ
+            If outputs is None or empty, if gen_config configs differ
             between outputs, or if confidence tensors have inconsistent shapes.
 
         Notes
@@ -147,7 +147,7 @@ class InferenceOutput(ModelOutput):
 
         outputs_cpu = [o.to_cpu() for o in outputs]
 
-        configs = [o.generate_prediction for o in outputs_cpu if o.generate_prediction is not None]
+        configs = [o.gen_config for o in outputs_cpu if o.gen_config is not None]
         if len(configs) > 1 and any(cfg != configs[0] for cfg in configs[1:]):
             raise ValueError("gen_config differs between InferenceOutput instances.")
         merged_config = configs[0] if len(configs) > 0 else None
@@ -177,7 +177,7 @@ class InferenceOutput(ModelOutput):
             conf=conf,
             prediction=prediction,
             spec_idx=InferenceOutput._gather_attribute(outputs_cpu, "spec_idx"),
-            generate_prediction=merged_config,
+            gen_config=merged_config,
             gt_tokens=InferenceOutput._gather_attribute_unequal_shape(outputs_cpu, alphabet, "gt_tokens"),
             precursors=InferenceOutput._gather_attribute(outputs_cpu, "precursors"),
         )

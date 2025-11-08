@@ -7,7 +7,6 @@ import lightning.pytorch as pl
 import torch
 from loguru import logger
 from transformers import GenerationConfig, GenerationMixin, PretrainedConfig
-from transformers.generation.beam_search import BeamSearchScorer
 from transformers.modeling_outputs import BaseModelOutput
 
 from alphanovo.dataset.types import BatchDict
@@ -281,65 +280,17 @@ class AlphaNovo(
             outputs.prediction = prediction
 
         elif prediction_method == "constrained":
-            batch_size = spectra.size(0)
-            # Start the generation with the CLS token
-            decoder_start = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=spectra.device)
-
-            # Prepare generation arguments
-            gen_kwargs = {
-                "decoder_input_ids": decoder_start,
-                "encoder_outputs": encoder_outputs,
-                "encoder_attention_mask": encoder_attention_mask,
-                "precursors": precursors,
-                "generation_config": self.generation_config,
-            }
-
-            # Add min length, N-terminal modification, m/z constraints if enabled
-            if self.use_constraints:
-                logits_processor, stopping_criteria = self._create_generation_constraints(
-                    precursors=precursors,
-                )
-                gen_kwargs["logits_processor"] = logits_processor
-                gen_kwargs["stopping_criteria"] = stopping_criteria
-
-            beam_scorer: BeamSearchScorer | None = None
-            if self.generation_config.num_beams > 1:
-                beam_scorer = BeamSearchScorer(
-                    batch_size=batch_size,
-                    num_beams=self.generation_config.num_beams,
-                    device=spectra.device,
-                    length_penalty=self.generation_config.length_penalty,
-                    do_early_stopping=self.generation_config.early_stopping,
-                    num_beam_hyps_to_keep=self.generation_config.num_return_sequences,
-                    num_beam_groups=self.generation_config.num_beam_groups,
-                    max_length=self.generation_config.max_length,
-                )
-                gen_kwargs["beam_scorer"] = beam_scorer
-
-            # Request sequence scores via return dict
-            gen_kwargs["return_dict_in_generate"] = True
-
-            gen_output = self.generate(**gen_kwargs)
-
-            # Extract sequences
-            gen_ids = gen_output.sequences
-
-            if self.generation_config.num_return_sequences > 1:
-                gen_ids = einops.rearrange(gen_ids, "(b n) l -> b n l", n=self.generation_config.num_return_sequences)
-            else:
-                gen_ids = gen_ids.unsqueeze(1)
-
-            # Extract final sequence scores for confidence
-            beam_conf = self._compute_beam_confidence(
-                gen_output=gen_output,
-                batch_size=batch_size,
+            gen_ids, beam_conf, gen_config_dict = self._constrained_generation(
+                encoder_outputs=encoder_outputs,
+                encoder_attention_mask=encoder_attention_mask,
                 precursors=precursors,
-                predictions=gen_ids,
+                batch_size=spectra.size(0),
+                device=spectra.device,
             )
 
             outputs.prediction = gen_ids
             outputs.conf = beam_conf
-            outputs.generate_prediction = self.generation_config.to_dict()
+            outputs.gen_config = gen_config_dict
 
         return outputs
 

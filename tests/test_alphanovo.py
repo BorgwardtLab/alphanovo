@@ -171,7 +171,7 @@ def test_inference_step_with_generation(
     assert isinstance(output, InferenceOutput)
     assert output.logits is None
     assert output.prediction is not None
-    assert output.generate_prediction is not None
+    assert output.gen_config is not None
     # Should have confidence scores for beam search
     assert output.conf is not None
     # Conf should be 2D: (batch_size, num_return_sequences)
@@ -201,7 +201,7 @@ def test_inference_step_with_both(
     # Test constrained
     output_constrained = alphanovo_model.inference_step(batch, prediction_method="constrained")
     assert output_constrained.prediction is not None
-    assert output_constrained.generate_prediction is not None
+    assert output_constrained.gen_config is not None
 
 
 def test_predict_step(alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]) -> None:
