@@ -54,7 +54,16 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
 
         samples_to_skip_count = 0
         if self._trainer.current_epoch == self._epoch_to_resume_from and self._skip_batches > 0:
-            samples_to_skip_count = self._skip_batches * self._batch_size
+            # Effective batch size accounts for multi-GPU training and gradient accumulation.
+            # Each optimizer step processes: per_gpu_batch_size * num_devices * accumulate_grad_batches samples
+            accumulate_grad_batches = getattr(self._trainer, "accumulate_grad_batches", 1)
+            if isinstance(accumulate_grad_batches, dict):
+                # Handle per-epoch accumulation schedule
+                accumulate_grad_batches = accumulate_grad_batches.get(self._trainer.current_epoch, 1)
+            effective_batch_size = (
+                self._batch_size * self._trainer.num_devices * accumulate_grad_batches
+            )
+            samples_to_skip_count = self._skip_batches * effective_batch_size
             samples_to_skip_count = min(samples_to_skip_count, self._num_samples)
         self._indices = all_indices[samples_to_skip_count:]
 
