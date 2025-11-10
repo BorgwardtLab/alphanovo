@@ -12,8 +12,19 @@
 # =========================================================================
 # CONFIGURATION: Change these paths to relocate your run
 # =========================================================================
-PROJECT_DIR="/u/phih/Documents/Git/alphanovo"
 LOG_BASE_DIR="/dais/fs/scratch/phih/alphanovo/runs"
+case "${USER}" in
+    phih)
+        PROJECT_DIR="/u/phih/Documents/Git/alphanovo"
+        ;;
+    mleb)
+        PROJECT_DIR="/dais/u/mleb/alphanovo-main"
+        ;;
+    *)
+        echo "Unknown user '${USER}'. Please add your PROJECT_DIR to the script."
+        exit 1
+        ;;
+esac
 # Define the list of users who should have access
 USERS=("phih" "mleb")
 # =========================================================================
