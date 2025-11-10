@@ -102,6 +102,7 @@ srun python scripts/train.py \
   data=dais_metaptcm \
   loaders=h200 \
   logs.path="${RUN_DIR}" \
+  training.validate_before_training=false \
   training.checkpoint.model_save_folder_path="${CKPT_DIR}" \
   logs.wandb.id="${SLURM_JOB_NAME}-${SLURM_JOB_ID}" \
   "${RESUME[@]}"

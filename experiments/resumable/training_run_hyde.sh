@@ -2,7 +2,7 @@
 #SBATCH --job-name=anovo
 #SBATCH --cpus-per-gpu=12
 #SBATCH --mem-per-gpu=243G
-#SBATCH --gres=gpu:h100:4
+#SBATCH --gres=gpu:h100:2
 #SBATCH --time=10-00:00:00
 #SBATCH --partition=p.hpcl94g,p.hpcl91
 #SBATCH --requeue
@@ -106,6 +106,7 @@ done
 srun python scripts/train.py \
   data=mpib_metaptcm \
   logs.path="${RUN_DIR}" \
+  training.validate_before_training=false \
   training.checkpoint.model_save_folder_path="${CKPT_DIR}" \
   logs.wandb.id="${SLURM_JOB_NAME}-${SLURM_JOB_ID}" \
   "${RESUME[@]}"
