@@ -15,6 +15,7 @@ PROJECT_DIR="/fs/pool/pool-hartout/Documents/Git/alphanovo"
 LOG_BASE_DIR="/fs/pool/pool-mann-borgwardt/alphanovo/logs"
 # Define the list of users who should have access
 USERS=("hartout" "lebedev")
+GROUPS=("b_borgwardt" "b_mann")
 # =========================================================================
 
 echo "========================================="
@@ -96,6 +97,9 @@ TIMER_PID=$!
 # Set ACL permissions for each user
 for user in "${USERS[@]}"; do
     setfacl -R -m u:${user}:rwx "${RUN_DIR}"
+done
+for group in "${GROUPS[@]}"; do
+    setfacl -R -m g:${group}:rwx "${RUN_DIR}"
 done
 # Run training
 srun python scripts/train.py \
