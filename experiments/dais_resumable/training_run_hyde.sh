@@ -2,11 +2,12 @@
 #SBATCH --job-name=anovo
 #SBATCH --cpus-per-gpu=12
 #SBATCH --mem-per-gpu=243G
-#SBATCH --gres=gpu:h200:8
-#SBATCH --time=1-00:00:00
+#SBATCH --gres=gpu:h100:4
+#SBATCH --time=10-00:00:00
+#SBATCH --partition=p.hpcl94g,p.hpcl91
 #SBATCH --requeue
-#SBATCH --output=/dais/fs/scratch/%u/alphanovo/runs/%u/%x/%j/slurm-%j.out
-#SBATCH --error=/dais/fs/scratch/%u/alphanovo/runs/%u/%x/%j/slurm-%j.err
+#SBATCH --output=/fs/pool/pool-mann-borgwardt/alphanovo/logs/%u/%x/%j/slurm-%j.out
+#SBATCH --error=/fs/pool/pool-mann-borgwardt/alphanovo/logs/%u/%x/%j/slurm-%j.err
 
 # =========================================================================
 # CONFIGURATION: Change these paths to relocate your run
