@@ -104,7 +104,7 @@ for group in "${GROUPS[@]}"; do
 done
 # Run training
 srun python scripts/train.py \
-  data=dais_metaptcm \
+  data=mpib_metaptcm \
   logs.path="${RUN_DIR}" \
   training.checkpoint.model_save_folder_path="${CKPT_DIR}" \
   logs.wandb.id="${SLURM_JOB_NAME}-${SLURM_JOB_ID}" \
