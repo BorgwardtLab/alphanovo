@@ -3,6 +3,7 @@
 #SBATCH --cpus-per-gpu=12
 #SBATCH --mem-per-gpu=243G
 #SBATCH --gres=gpu:h200:8
+#SBATCH --nodes=1
 #SBATCH --time=1-00:00:00
 #SBATCH --requeue
 #SBATCH --output=/dais/fs/scratch/%u/alphanovo/runs/%u/%x/%j/slurm-%j.out
