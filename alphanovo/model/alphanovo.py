@@ -184,6 +184,7 @@ class AlphaNovo(
             dropout=self.dropout,
             max_charge=self.max_charge,
             alphabet=self.alphabet,
+            reverse=self.alphabet.reverse,
         )
         self.softmax = torch.nn.Softmax(2)
         self.train_teacher_forcing_loss = torch.nn.CrossEntropyLoss(

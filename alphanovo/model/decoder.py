@@ -59,7 +59,7 @@ class PeptideDecoder(nn.Module):
         *,
         norm_first: bool = True,
         pos_encoder: bool = True,
-        reverse: bool = True,
+        reverse: bool = False,
         **kwargs,
     ) -> None:
         super().__init__()
