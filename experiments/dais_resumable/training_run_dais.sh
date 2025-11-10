@@ -1,22 +1,31 @@
 #!/usr/bin/env bash
-#SBATCH --job-name=res_test
-#SBATCH --cpus-per-task=12
-#SBATCH --mem=240G
-#SBATCH --gres=gpu:h200:1
-#SBATCH --time=0:03:00
+#SBATCH --job-name=anovo
+#SBATCH --cpus-per-gpu=12
+#SBATCH --mem-per-gpu=243G
+#SBATCH --gres=gpu:h200:8
+#SBATCH --time=1-00:00:00
 #SBATCH --requeue
 #SBATCH --output=/dais/fs/scratch/%u/alphanovo/runs/%u/%x/%j/slurm-%j.out
 #SBATCH --error=/dais/fs/scratch/%u/alphanovo/runs/%u/%x/%j/slurm-%j.err
+
+# =========================================================================
+# CONFIGURATION: Change these paths to relocate your run
+# =========================================================================
+PROJECT_DIR="/u/phih/Documents/Git/alphanovo"
+LOG_BASE_DIR="/dais/fs/scratch/phih/alphanovo/runs"
+# Define the list of users who should have access
+USERS=("phih" "mleb")
+# =========================================================================
 
 echo "========================================="
 echo "Job started at: $(date)"
 echo "Job ID: ${SLURM_JOB_ID}"
 echo "Restart count: ${SLURM_RESTART_COUNT:-0}"
-echo "Time limit: 3 minutes"
+echo "Time limit: 24 hours"
 echo "========================================="
 
 # Safety: Limit maximum requeues to prevent infinite loops from persistent errors
-MAX_REQUEUES=10
+MAX_REQUEUES=50
 CURRENT_RESTART=${SLURM_RESTART_COUNT:-0}
 if [ "$CURRENT_RESTART" -ge "$MAX_REQUEUES" ]; then
     echo "ERROR: Reached maximum requeues ($MAX_REQUEUES)"
@@ -25,10 +34,10 @@ if [ "$CURRENT_RESTART" -ge "$MAX_REQUEUES" ]; then
 fi
 
 set -euo pipefail
-cd /u/phih/Documents/Git/alphanovo
+cd "${PROJECT_DIR}"
 source .venv/bin/activate
 
-RUN_DIR=/dais/fs/scratch/phih/alphanovo/runs/${USER}/${SLURM_JOB_NAME}/${SLURM_JOB_ID}
+RUN_DIR="${LOG_BASE_DIR}/${USER}/${SLURM_JOB_NAME}/${SLURM_JOB_ID}"
 CKPT_DIR="${RUN_DIR}/checkpoints"
 mkdir -p "${CKPT_DIR}"
 
@@ -70,11 +79,11 @@ error_handler() {
 }
 trap error_handler ERR
 
-# Timer-based requeue for testing: requeue after 2 minutes (120 seconds)
-# This gives 1 minute buffer before 3-minute limit
-WORK_TIME=$((2 * 60))  # 2 minutes = 120 seconds
+# Timer-based requeue: requeue after 23.5 hours (84600 seconds)
+# This gives 30 minutes buffer before 24-hour limit
+WORK_TIME=$((23 * 3600 + 30 * 60))
 
-echo "Starting background timer to requeue at ${WORK_TIME}s (2 minutes)"
+echo "Starting background timer to requeue at ${WORK_TIME}s (23.5 hours)"
 (
     sleep $WORK_TIME
     echo ""
@@ -84,17 +93,17 @@ echo "Starting background timer to requeue at ${WORK_TIME}s (2 minutes)"
 ) &
 TIMER_PID=$!
 
+# Set ACL permissions for each user
+for user in "${USERS[@]}"; do
+    setfacl -R -m u:${user}:rwx "${RUN_DIR}"
+done
 # Run training
 srun python scripts/train.py \
-    data=dais_metaptcm \
-    data.limit_loaded_files=10 \
-    debug=debug \
-    training.validate_before_training=false \
-    training.val_check_interval=0.5 training.checkpoint.every_n_train_steps=5 \
-    logs.path="${RUN_DIR}" \
-    training.checkpoint.model_save_folder_path="${CKPT_DIR}" \
-    logs.wandb.id="${SLURM_JOB_NAME}-${SLURM_JOB_ID}" \
-    "${RESUME[@]}"
+  data=dais_metaptcm \
+  logs.path="${RUN_DIR}" \
+  training.checkpoint.model_save_folder_path="${CKPT_DIR}" \
+  logs.wandb.id="${SLURM_JOB_NAME}-${SLURM_JOB_ID}" \
+  "${RESUME[@]}"
 
 # If training completes naturally, kill the timer
 kill $TIMER_PID 2>/dev/null || true
