@@ -9,7 +9,7 @@ max_epochs: 10
 num_sanity_val_steps: 0
 warmup_iters: 1000
 cosine_schedule_period_iters: 1.0
-learning_rate: 1e-2
+learning_rate: 1e-4
 weight_decay: 1e-5
 train_label_smoothing: 0.01
 gradient_clip_val: 1.0
