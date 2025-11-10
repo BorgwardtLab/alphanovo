@@ -30,8 +30,8 @@ def custom_collate(batch: list[dict[str, Any]], alphabet: Alphabet) -> BatchDict
         - 'mzs': Mass-to-charge ratios of fragment ions (tensor of floats)
         - 'intensities': Intensities of fragment ions (tensor of floats)
 
-    reverse : bool
-        Whether to reverse the peptide sequence.
+    alphabet : Alphabet
+        Alphabet to use for tokenization.
 
     Returns
     -------
