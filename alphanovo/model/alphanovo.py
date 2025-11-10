@@ -188,9 +188,11 @@ class AlphaNovo(
         )
         self.softmax = torch.nn.Softmax(2)
         self.train_teacher_forcing_loss = torch.nn.CrossEntropyLoss(
-            ignore_index=self.padding_idx, label_smoothing=train_label_smoothing
+            ignore_index=self.padding_idx,
+            label_smoothing=train_label_smoothing,
+            reduction="mean",
         )
-        self.valid_greedy_loss = torch.nn.CrossEntropyLoss(ignore_index=self.padding_idx)
+        self.valid_greedy_loss = torch.nn.CrossEntropyLoss(ignore_index=self.padding_idx, reduction="mean")
 
         # Evaluation metrics.
         # Wrap in ModuleDict so metrics are properly moved to device with the model
