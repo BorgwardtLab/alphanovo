@@ -21,7 +21,7 @@ class DeNovoModel:
         prec_charge: torch.Tensor,
         conf: torch.Tensor,
         *,
-        on_step: bool = True,
+        on_step: bool = False,
         on_epoch: bool = True,
         sync_dist: bool = True,
         prog_bar: bool = False,
