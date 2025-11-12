@@ -186,10 +186,13 @@ class ModelRunner:
         """
         if self.config.model.name == "alphanovo":
             predictions = InferenceOutput.concat(predictions, self.model.alphabet)
+            if predictions.prediction.dim() == 2:
+                predictions.prediction = predictions.prediction.unsqueeze(1)
             # Take the first sequence for each spectrum for now
             # TODO: add a way to change this if needed.
             predictions.prediction = predictions.prediction[:, 0, :]
             predictions_df = InferenceOutput.to_df(predictions)
+            predictions_df.rename(columns={"conf": "score"}, inplace=True)
         else:
             predictions = flatten_lists(predictions)
             predictions_df = pd.DataFrame(
@@ -594,8 +597,8 @@ class ModelRunner:
             for metric in batchable_metrics:
                 progress.update(task, advance=1, description=f"[cyan]Computing {metric}...")
                 batchable_metrics[metric].update(
-                    preds=predictions_df["peptide_prediction"].tolist(),
-                    targets=predictions_df["truth"].tolist(),
+                    preds=torch.tensor(predictions_df["peptide_prediction"].to_list()),
+                    targets=torch.tensor(predictions_df["truth"].to_list()),
                     prec_mz=torch.tensor(predictions_df["prec_mz"].values),
                     prec_charge=torch.tensor(predictions_df["prec_charge"].values),
                     conf=torch.tensor(predictions_df["score"].values),
@@ -608,8 +611,8 @@ class ModelRunner:
                     description=f"[cyan]Computing {metric}...",
                 )
                 metric_values[metric] = unbatchable_metrics[metric].compute(
-                    preds=predictions_df["peptide_prediction"].tolist(),
-                    targets=predictions_df["truth"].tolist(),
+                    preds=torch.tensor(predictions_df["peptide_prediction"].to_list()),
+                    targets=torch.tensor(predictions_df["truth"].to_list()),
                     prec_mz=torch.tensor(predictions_df["prec_mz"].values),
                     prec_charge=torch.tensor(predictions_df["prec_charge"].values),
                     conf=torch.tensor(predictions_df["score"].values),

@@ -274,34 +274,28 @@ class InferenceHelpersMixin:
 
         # Get greedy prediction (excluding CLS token at position 0)
         greedy_prediction = decoder_input[:, 1:]  # (batch_size, seq_len)
+        probs_tensor = torch.stack(all_probs, dim=1)  # (batch_size, seq_len)
+
+        greedy_prediction, valid_mask = self._apply_stop_token_padding(greedy_prediction)
+        logits = logits.masked_fill(~valid_mask.unsqueeze(-1), 0.0)
+        probs_tensor = probs_tensor.masked_fill(~valid_mask, 1.0)
 
         # Adjust to target length if specified (for loss computation with ground truth)
         if target_length is not None:
             current_length = greedy_prediction.size(1)
             if current_length < target_length:
-                # Pad predictions with padding_idx
                 pad_length = target_length - current_length
                 greedy_prediction = torch.nn.functional.pad(
                     greedy_prediction,
                     (0, pad_length),
                     value=self.alphabet.padding_idx,  # type: ignore[attr-defined]
                 )
-
-                # Pad logits with zeros (will be masked by ignore_index anyway)
                 logits = torch.nn.functional.pad(logits, (0, 0, 0, pad_length), value=0.0)
-
-                # Pad probs with ones (neutral for masked positions)
-                probs_tensor = torch.stack(all_probs, dim=1)
                 probs_tensor = torch.nn.functional.pad(probs_tensor, (0, pad_length), value=1.0)
             elif current_length > target_length:
-                # Truncate to target length
                 greedy_prediction = greedy_prediction[:, :target_length]
                 logits = logits[:, :target_length, :]
-                probs_tensor = torch.stack(all_probs, dim=1)[:, :target_length]
-            else:
-                probs_tensor = torch.stack(all_probs, dim=1)
-        else:
-            probs_tensor = torch.stack(all_probs, dim=1)  # (batch_size, seq_len)
+                probs_tensor = probs_tensor[:, :target_length]
 
         # Calculate confidence scores
         mask = greedy_prediction != self.alphabet.padding_idx  # type: ignore[attr-defined]
@@ -315,6 +309,54 @@ class InferenceHelpersMixin:
             gt_tokens=gt_tokens,
             precursors=precursors,
         )
+
+    def _apply_stop_token_padding(self, tokens: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """
+        Replace positions following the first <eos> token with padding.
+
+        Parameters
+        ----------
+        tokens : torch.Tensor
+            Predicted token IDs of shape ``(batch, seq_len)`` or
+            ``(batch, num_return_sequences, seq_len)``.
+
+        Returns
+        -------
+        tuple[torch.Tensor, torch.Tensor]
+            The updated tokens with post-EOS positions set to ``padding_idx`` and a
+            boolean mask where True denotes positions up to and including the first
+            EOS (or the full sequence if EOS is absent).
+        """
+        if tokens.dim() == 0:
+            return tokens, torch.zeros_like(tokens, dtype=torch.bool)
+        if tokens.dim() == 3:
+            batch, beams, seq_len = tokens.shape
+            reshaped = tokens.view(-1, seq_len)
+            trimmed, mask = self._apply_stop_token_padding(reshaped)
+            return trimmed.view(batch, beams, seq_len), mask.view(batch, beams, seq_len)
+        if tokens.dim() != 2:
+            raise ValueError(f"Expected 2D or 3D tensor, got {tokens.dim()}D")
+
+        batch_size, seq_len = tokens.shape
+        if seq_len == 0:
+            empty_mask = torch.zeros_like(tokens, dtype=torch.bool)
+            return tokens, empty_mask
+
+        eos_positions = tokens == self.stop_token  # type: ignore[attr-defined]
+        eos_found = eos_positions.any(dim=1)
+        first_eos_idx = torch.where(
+            eos_found,
+            eos_positions.float().argmax(dim=1).to(dtype=torch.long),
+            torch.full((batch_size,), seq_len - 1, device=tokens.device, dtype=torch.long),
+        )
+
+        positions = torch.arange(seq_len, device=tokens.device).unsqueeze(0).expand(batch_size, -1)
+        valid_mask = positions <= first_eos_idx.unsqueeze(1)
+
+        trimmed_tokens = tokens.clone()
+        trimmed_tokens = trimmed_tokens.masked_fill(~valid_mask, self.alphabet.padding_idx)  # type: ignore[attr-defined]
+
+        return trimmed_tokens, valid_mask
 
     def _compute_precursor_match_mask(
         self,
@@ -385,8 +427,10 @@ class InferenceHelpersMixin:
             Confidence scores of shape (batch_size, num_return_sequences).
         """
         num_return_sequences = self.generation_config.num_return_sequences  # type: ignore[attr-defined]
-
-        scores_1d = gen_output.sequences_scores
+        # fmt: off
+        # from IPython import embed; embed(); exit() 
+        # fmt: on
+        scores_1d = gen_output.get("sequences_scores", None)
         if scores_1d is None:
             raise ValueError(
                 "sequences_scores not available in generation output. Ensure GenerationConfig.output_scores=True "
@@ -534,6 +578,8 @@ class InferenceHelpersMixin:
             gen_ids = einops.rearrange(gen_ids, "(b n) l -> b n l", n=self.generation_config.num_return_sequences)  # type: ignore[attr-defined]
         else:
             gen_ids = gen_ids.unsqueeze(1)
+
+        gen_ids, _ = self._apply_stop_token_padding(gen_ids)
 
         # Extract final sequence scores for confidence
         beam_conf = self._compute_beam_confidence(

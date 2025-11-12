@@ -93,11 +93,30 @@ class InferenceOutput(ModelOutput):
         if len(present) != len(vals):
             raise ValueError(f"Some outputs have `{attr}` while others don't; cannot concatenate.")
 
-        max_seq_len = max(tensor.size(-1) for tensor in present)
+        # Determine which dimension represents sequence length for the given attribute.
+        # - For logits tensors of shape (B, L, V), the sequence dimension is -2 (dim=1).
+        # - For token tensors (prediction, gt_tokens) of shape (..., L), the sequence
+        #   dimension is the last dimension (-1).
+        if attr == "logits":
+            # Pad along sequence dimension (dim=1), keep vocab dimension (dim=2) unchanged.
+            max_seq_len = max(tensor.size(-2) for tensor in present)
 
-        # Pad each tensor to max_seq_len using alphabet.pad_to_length
-        # This works for 1D, 2D, and 3D tensors
-        padded_tensors = [alphabet.pad_to_length(tensor, max_seq_len) for tensor in present]
+            padded_tensors = []
+            for tensor in present:
+                if tensor.dim() != 3:
+                    raise ValueError(f"Expected 3D logits tensor, got {tensor.dim()}D for attr `{attr}`")
+                B, L, V = tensor.size()
+                if max_seq_len == L:
+                    padded_tensors.append(tensor)
+                elif max_seq_len < L:
+                    padded_tensors.append(tensor[:, :max_seq_len, :])
+                else:
+                    pad = torch.zeros((B, max_seq_len - L, V), dtype=tensor.dtype, device=tensor.device)
+                    padded_tensors.append(torch.cat([tensor, pad], dim=1))
+        else:
+            # Token-like tensors: pad along last dimension using alphabet utility.
+            max_seq_len = max(tensor.size(-1) for tensor in present)
+            padded_tensors = [alphabet.pad_to_length(tensor, max_seq_len) for tensor in present]
 
         # Concatenate along batch dimension (dim=0)
         return torch.cat(padded_tensors, dim=0)
@@ -152,11 +171,7 @@ class InferenceOutput(ModelOutput):
             raise ValueError("gen_config differs between InferenceOutput instances.")
         merged_config = configs[0] if len(configs) > 0 else None
 
-        pred_vals = [o.prediction for o in outputs_cpu if o.prediction is not None]
-        if len(pred_vals) > 0 and pred_vals[0].dim() == 3:
-            prediction = InferenceOutput._gather_attribute_unequal_shape(outputs_cpu, alphabet, "prediction")
-        else:
-            prediction = InferenceOutput._gather_attribute(outputs_cpu, "prediction")
+        prediction = InferenceOutput._gather_attribute_unequal_shape(outputs_cpu, alphabet, "prediction")
 
         # Handle confidence scores: can be 1D (greedy) or 2D (beam search)
         # Validate all conf tensors have same shape (except batch dimension)
@@ -171,9 +186,8 @@ class InferenceOutput(ModelOutput):
             conf = InferenceOutput._gather_attribute(outputs_cpu, "conf")
         else:
             conf = None
-
         return InferenceOutput(
-            logits=InferenceOutput._gather_attribute(outputs_cpu, "logits"),
+            logits=InferenceOutput._gather_attribute_unequal_shape(outputs_cpu, alphabet, "logits"),
             conf=conf,
             prediction=prediction,
             spec_idx=InferenceOutput._gather_attribute(outputs_cpu, "spec_idx"),
