@@ -191,6 +191,8 @@ class ModelRunner:
             # Take the first sequence for each spectrum for now
             # TODO: add a way to change this if needed.
             predictions.prediction = predictions.prediction[:, 0, :]
+            if predictions.conf is not None and predictions.conf.dim() > 1:
+                predictions.conf = predictions.conf[:, 0]
             predictions_df = InferenceOutput.to_df(predictions)
             predictions_df.rename(columns={"conf": "score"}, inplace=True)
         else:
@@ -594,6 +596,7 @@ class ModelRunner:
                 "[cyan]Computing metrics...",
                 total=len(batchable_metrics) + len(unbatchable_metrics),
             )
+            scores = torch.as_tensor(pd.to_numeric(predictions_df["score"], errors="coerce").to_numpy())
             for metric in batchable_metrics:
                 progress.update(task, advance=1, description=f"[cyan]Computing {metric}...")
                 batchable_metrics[metric].update(
@@ -601,7 +604,7 @@ class ModelRunner:
                     targets=torch.tensor(predictions_df["truth"].to_list()),
                     prec_mz=torch.tensor(predictions_df["prec_mz"].values),
                     prec_charge=torch.tensor(predictions_df["prec_charge"].values),
-                    conf=torch.tensor(predictions_df["score"].values),
+                    conf=scores,
                 )
                 metric_values[metric] = batchable_metrics[metric].compute()
             for metric in unbatchable_metrics:
@@ -615,7 +618,7 @@ class ModelRunner:
                     targets=torch.tensor(predictions_df["truth"].to_list()),
                     prec_mz=torch.tensor(predictions_df["prec_mz"].values),
                     prec_charge=torch.tensor(predictions_df["prec_charge"].values),
-                    conf=torch.tensor(predictions_df["score"].values),
+                    conf=scores,
                 )
         return metric_values
 

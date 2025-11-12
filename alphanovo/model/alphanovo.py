@@ -164,25 +164,21 @@ class AlphaNovo(
         if kwargs:
             logger.warning(f"Unknown keyword arguments: {kwargs}")
 
-        default_prediction_methods = {
+        supported_prediction_keys = {"inference", "validation", "test", "predict"}
+        self._prediction_methods: dict[str, str] = {
             "inference": "greedy",
             "validation": "greedy",
             "test": "greedy",
             "predict": "greedy",
         }
         if prediction_methods:
-            unsupported = set(prediction_methods) - set(default_prediction_methods)
+            unsupported = set(prediction_methods) - supported_prediction_keys
             if unsupported:
                 raise ValueError(
                     f"Unsupported prediction method keys: {unsupported}. "
-                    f"Supported keys are {tuple(default_prediction_methods)}."
+                    f"Supported keys are {tuple(sorted(supported_prediction_keys))}."
                 )
-            default_prediction_methods.update(prediction_methods)
-
-        self.prediction_method_inference = default_prediction_methods["inference"]
-        self.prediction_method_validation = default_prediction_methods["validation"]
-        self.prediction_method_test = default_prediction_methods["test"]
-        self.prediction_method_predict = default_prediction_methods["predict"]
+            self._prediction_methods.update(prediction_methods)
 
         # Model components (encoder, decoder, and loss functions).
         self.encoder = SpectrumEncoder(
@@ -244,11 +240,7 @@ class AlphaNovo(
         )
         self.generation_config.length_penalty = 1.0
 
-    _DEFAULT_PREDICTION_METHOD = "__default__"
-
-    def inference_step(
-        self, batch: BatchDict, *, prediction_method: str = _DEFAULT_PREDICTION_METHOD
-    ) -> InferenceOutput:
+    def inference_step(self, batch: BatchDict, *, prediction_method: str | None = None) -> InferenceOutput:
         """
         Perform inference on a batch of spectra.
 
@@ -267,8 +259,8 @@ class AlphaNovo(
         prediction_method : str, optional
             The prediction method to use. Either ``"greedy"`` for autoregressive greedy
             decoding or ``"constrained"`` for beam-search generation with constraints.
-            When omitted, the model falls back to the method configured under
-            ``prediction_methods.inference``.
+            When omitted, the model falls back to the method configured for the
+            ``inference`` stage.
 
         Returns
         -------
@@ -283,23 +275,20 @@ class AlphaNovo(
             - generate_prediction: Generation configuration (only if prediction_method="constrained")
         """
         encoder_outputs, encoder_attention_mask = self.encode_inputs(batch["spectra"])
-        if prediction_method == self._DEFAULT_PREDICTION_METHOD:
-            prediction_method = self.prediction_method_inference
-        match prediction_method:
-            case "greedy":
-                return self._autoregressive_greedy_decode(
-                    encoder_outputs=encoder_outputs,
-                    encoder_attention_mask=encoder_attention_mask,
-                    batch=batch,
-                )
-            case "constrained":
-                return self._constrained_generation(
-                    encoder_outputs=encoder_outputs,
-                    encoder_attention_mask=encoder_attention_mask,
-                    batch=batch,
-                )
-            case _:
-                raise ValueError(f"prediction_method must be 'greedy' or 'constrained', got '{prediction_method}'")
+        method = prediction_method or self._prediction_methods["inference"]
+        if method == "greedy":
+            return self._autoregressive_greedy_decode(
+                encoder_outputs=encoder_outputs,
+                encoder_attention_mask=encoder_attention_mask,
+                batch=batch,
+            )
+        if method == "constrained":
+            return self._constrained_generation(
+                encoder_outputs=encoder_outputs,
+                encoder_attention_mask=encoder_attention_mask,
+                batch=batch,
+            )
+        raise ValueError(f"prediction_method must be 'greedy' or 'constrained', got '{method}'")
 
     def forward(
         self,
@@ -400,7 +389,7 @@ class AlphaNovo(
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]  # Ground truth sequences
 
-        outputs = self.inference_step(batch, prediction_method=self.prediction_method_validation)
+        outputs = self.inference_step(batch, prediction_method=self._prediction_methods["validation"])
 
         valid_loss = self.valid_greedy_loss(
             einops.rearrange(outputs.logits, "b t v -> (b t) v"),
@@ -431,7 +420,7 @@ class AlphaNovo(
     def test_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> torch.Tensor:
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]  # Ground truth sequences
-        outputs: InferenceOutput = self.inference_step(batch, prediction_method=self.prediction_method_test)
+        outputs: InferenceOutput = self.inference_step(batch, prediction_method=self._prediction_methods["test"])
         self._log_metrics(
             metrics=self.test_metrics,
             peptides_pred=outputs.prediction,
@@ -446,13 +435,9 @@ class AlphaNovo(
         self,
         batch: BatchDict,
         *_args: Any,
-        prediction_method: str = _DEFAULT_PREDICTION_METHOD,
+        prediction_method: str | None = None,
     ) -> InferenceOutput:
-        method = (
-            self.prediction_method_predict
-            if prediction_method == self._DEFAULT_PREDICTION_METHOD
-            else prediction_method
-        )
+        method = prediction_method or self._prediction_methods["predict"]
         return self.inference_step(batch, prediction_method=method)
 
     def on_train_epoch_end(self) -> None:
