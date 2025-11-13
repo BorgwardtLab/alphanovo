@@ -28,7 +28,7 @@ from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import LogDecodedPeptides, MemoryUsage, SaveOnPreemption, SetEpoch, SystemResourceLogger
-from alphanovo.utils.data import Results, _tensor_to_list, flatten_lists
+from alphanovo.utils.data import Results, _tensor_to_list, coerce_token_sequences, flatten_lists
 from alphanovo.utils.progress import create_progress_bar
 
 
@@ -591,19 +591,24 @@ class ModelRunner:
         batchable_metrics = get_batchable_metrics("test", self.alphabet)
         unbatchable_metrics = get_unbatchable_metrics("test", self.alphabet)
 
+        pred_sequences = coerce_token_sequences(predictions_df["peptide_prediction"].tolist())
+        target_sequences = coerce_token_sequences(predictions_df["truth"].tolist())
+        prec_mz = torch.tensor(predictions_df["prec_mz"].values)
+        prec_charge = torch.tensor(predictions_df["prec_charge"].values)
+        scores = torch.as_tensor(pd.to_numeric(predictions_df["score"], errors="coerce").to_numpy())
+
         with create_progress_bar(show_progress=True) as progress:
             task = progress.add_task(
                 "[cyan]Computing metrics...",
                 total=len(batchable_metrics) + len(unbatchable_metrics),
             )
-            scores = torch.as_tensor(pd.to_numeric(predictions_df["score"], errors="coerce").to_numpy())
             for metric in batchable_metrics:
                 progress.update(task, advance=1, description=f"[cyan]Computing {metric}...")
                 batchable_metrics[metric].update(
-                    preds=torch.tensor(predictions_df["peptide_prediction"].to_list()),
-                    targets=torch.tensor(predictions_df["truth"].to_list()),
-                    prec_mz=torch.tensor(predictions_df["prec_mz"].values),
-                    prec_charge=torch.tensor(predictions_df["prec_charge"].values),
+                    preds=pred_sequences,
+                    targets=target_sequences,
+                    prec_mz=prec_mz,
+                    prec_charge=prec_charge,
                     conf=scores,
                 )
                 metric_values[metric] = batchable_metrics[metric].compute()
@@ -614,10 +619,10 @@ class ModelRunner:
                     description=f"[cyan]Computing {metric}...",
                 )
                 metric_values[metric] = unbatchable_metrics[metric].compute(
-                    preds=torch.tensor(predictions_df["peptide_prediction"].to_list()),
-                    targets=torch.tensor(predictions_df["truth"].to_list()),
-                    prec_mz=torch.tensor(predictions_df["prec_mz"].values),
-                    prec_charge=torch.tensor(predictions_df["prec_charge"].values),
+                    preds=pred_sequences,
+                    targets=target_sequences,
+                    prec_mz=prec_mz,
+                    prec_charge=prec_charge,
                     conf=scores,
                 )
         return metric_values

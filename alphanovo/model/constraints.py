@@ -113,7 +113,7 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported
                 exceeds_for_all_isotopes = True
                 for isotope in range(self.isotope_error_range[0], self.isotope_error_range[1] + 1):
                     target_mz = precursor_mz - isotope * MASS_ISOTOPE / charge
-                    delta_mass_ppm = abs(((hypothetical_mz - target_mz) / precursor_mz) * 1e6)
+                    delta_mass_ppm = ((hypothetical_mz - target_mz) / precursor_mz) * 1e6
 
                     if delta_mass_ppm <= self.precursor_mass_tol:
                         exceeds_for_all_isotopes = False
@@ -123,6 +123,17 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported
                 if exceeds_for_all_isotopes:
                     scores[seq_idx, token_idx] = float("-inf")
 
+        return scores
+
+
+class PadTokenLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported-base]
+    """Prevent generation of the padding token."""
+
+    def __init__(self, pad_token_id: int) -> None:
+        self.pad_token_id = pad_token_id
+
+    def __call__(self, input_ids: torch.Tensor, scores: torch.Tensor) -> torch.Tensor:
+        scores[..., self.pad_token_id] = float("-inf")
         return scores
 
 

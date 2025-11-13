@@ -5,6 +5,7 @@ from typing import Any
 import einops
 import torch
 from alphabase.constants.atom import MASS_ISOTOPE
+from torch.nn import functional
 from transformers.generation import LogitsProcessorList, StoppingCriteriaList  # type: ignore
 from transformers.generation.beam_search import BeamSearchScorer
 from transformers.modeling_outputs import BaseModelOutput
@@ -13,6 +14,7 @@ from alphanovo.dataset.types import BatchDict
 from alphanovo.model.constraints import (
     MinimumLengthLogitsProcessor,
     NTerminalModificationLogitsProcessor,
+    PadTokenLogitsProcessor,
     PrecursorMassLogitsProcessor,
 )
 from alphanovo.model.outputs import InferenceOutput
@@ -395,6 +397,7 @@ class InferenceHelpersMixin:
         matches = torch.zeros_like(calc_mzs, dtype=torch.bool)
         for isotope in range(self.isotope_error_range[0], self.isotope_error_range[1] + 1):  # type: ignore[attr-defined]
             target_mz = precursor_mzs - isotope * MASS_ISOTOPE / charges
+            # PPM error is referenced to the observed precursor m/z to stay consistent with vendor tooling.
             delta_mass_ppm = ((calc_mzs - target_mz) / precursor_mzs) * 1e6
             matches |= delta_mass_ppm.abs() <= self.precursor_mass_tol  # type: ignore[attr-defined]
 
@@ -427,14 +430,12 @@ class InferenceHelpersMixin:
             Confidence scores of shape (batch_size, num_return_sequences).
         """
         num_return_sequences = self.generation_config.num_return_sequences  # type: ignore[attr-defined]
-        # fmt: off
-        # from IPython import embed; embed(); exit() 
-        # fmt: on
         scores_1d = gen_output.get("sequences_scores", None)
         if scores_1d is None:
-            raise ValueError(
-                "sequences_scores not available in generation output. Ensure GenerationConfig.output_scores=True "
-                "when calling generate()."
+            scores_1d = self._compute_sequence_scores_from_token_scores(
+                gen_output=gen_output,
+                predictions=predictions,
+                batch_size=batch_size,
             )
 
         if num_return_sequences > 1:
@@ -447,7 +448,53 @@ class InferenceHelpersMixin:
         if torch.any(penalty):
             scores = scores - penalty
 
-        return scores
+        return torch.exp(scores)
+
+    def _compute_sequence_scores_from_token_scores(
+        self,
+        gen_output: Any,
+        predictions: torch.Tensor,
+        batch_size: int,
+    ) -> torch.Tensor:
+        """
+        Derive sequence-level scores from token-level logits when sequences_scores are unavailable.
+        """
+        token_scores = gen_output.get("scores", None)
+        if token_scores is None or len(token_scores) == 0:
+            raise ValueError(
+                "sequence scores are unavailable and generation output does not contain token-level scores."
+            )
+
+        num_return_sequences = self.generation_config.num_return_sequences  # type: ignore[attr-defined]
+        flat_predictions = einops.rearrange(predictions, "b n l -> (b n) l")
+
+        # Drop the explicit BOS token if present - generate() prepends it to every sequence.
+        if torch.all(flat_predictions[:, 0] == self.alphabet.cls_idx):  # type: ignore[attr-defined]
+            flat_predictions = flat_predictions[:, 1:]
+
+        max_generated_steps = len(token_scores)
+        if flat_predictions.size(1) < max_generated_steps:
+            pad_width = max_generated_steps - flat_predictions.size(1)
+            pad_tokens = flat_predictions.new_full(
+                (flat_predictions.size(0), pad_width),
+                self.alphabet.padding_idx,  # type: ignore[attr-defined]
+            )
+            flat_predictions = torch.cat([flat_predictions, pad_tokens], dim=1)
+        elif flat_predictions.size(1) > max_generated_steps:
+            flat_predictions = flat_predictions[:, :max_generated_steps]
+
+        log_probs_per_step = []
+        for step_idx, step_scores in enumerate(token_scores):
+            log_probs = functional.log_softmax(step_scores, dim=-1)
+            step_tokens = flat_predictions[:, step_idx].unsqueeze(-1)
+            log_probs_per_step.append(log_probs.gather(-1, step_tokens).squeeze(-1))
+
+        stacked_log_probs = torch.stack(log_probs_per_step, dim=1)
+        valid_mask = flat_predictions != self.alphabet.padding_idx  # type: ignore[attr-defined]
+        stacked_log_probs = stacked_log_probs.masked_fill(~valid_mask, 0.0)
+
+        sequence_scores = stacked_log_probs.sum(dim=1)
+        return sequence_scores[: batch_size * num_return_sequences]
 
     def _create_generation_constraints(
         self,
@@ -474,6 +521,8 @@ class InferenceHelpersMixin:
             Empty list - all constraints are enforced via LogitsProcessors.
         """
         processors = [
+            # Prevent generation of the padding token which leads to empty sequences in greedy decoding.
+            PadTokenLogitsProcessor(pad_token_id=int(self.alphabet.padding_idx)),  # type: ignore[attr-defined]
             # Enforce minimum length before allowing EOS
             MinimumLengthLogitsProcessor(
                 min_length=self.min_peptide_len,  # type: ignore[attr-defined]
@@ -566,8 +615,9 @@ class InferenceHelpersMixin:
             )
             gen_kwargs["beam_scorer"] = beam_scorer
 
-        # Request sequence scores via return dict
+        # Request HuggingFace to return sequence-level log-probabilities.
         gen_kwargs["return_dict_in_generate"] = True
+        gen_kwargs.setdefault("output_scores", True)
 
         gen_output = self.generate(**gen_kwargs)  # type: ignore[attr-defined]
 

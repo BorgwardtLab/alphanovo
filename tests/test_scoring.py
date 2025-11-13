@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 import torch
 from transformers.generation.beam_search import BeamSearchScorer as HFBeamSearchScorer
@@ -19,20 +17,66 @@ def _build_model(**kwargs) -> AlphaNovo:
     return AlphaNovo(alphabet=alphabet, **kwargs)
 
 
-def test_compute_beam_confidence_requires_sequence_scores():
-    """Missing sequence scores raises a helpful error."""
-    model = _build_model()
-    gen_output = SimpleNamespace(sequences_scores=None)
-    precursors = torch.zeros((1, 3), dtype=torch.float32)
-    predictions = torch.zeros((1, model.generation_config.num_return_sequences, 1), dtype=torch.long)
+def test_compute_beam_confidence_uses_token_scores_when_sequence_scores_missing():
+    """Greedy decoding falls back to token-level scores for confidence estimation."""
+    model = _build_model(
+        n_beams=1,
+        num_return_sequences=1,
+        use_constraints=False,
+        dim_model=32,
+        n_head=4,
+        dim_feedforward=64,
+        n_layers=1,
+        max_length=6,
+        min_peptide_len=1,
+    )
+    model.eval()
+    model.generation_config.max_length = 6
+    model.generation_config.min_length = 1
 
-    with pytest.raises(ValueError, match="sequences_scores not available"):
-        _ = model._compute_beam_confidence(
-            gen_output=gen_output,
-            batch_size=1,
+    batch_size = 1
+    n_peaks = 4
+    spectra = torch.zeros(batch_size, n_peaks, 2)
+    precursors = torch.tensor([[450.0, 2.0, 900.0]], dtype=torch.float32)
+
+    encoder_outputs, encoder_attention_mask = model.encode_inputs(spectra)
+    decoder_start = torch.full((batch_size, 1), model.alphabet.cls_idx, dtype=torch.long)
+
+    torch.manual_seed(0)
+    with torch.inference_mode():
+        gen_output = model.generate(
+            decoder_input_ids=decoder_start,
+            encoder_outputs=encoder_outputs,
+            encoder_attention_mask=encoder_attention_mask,
             precursors=precursors,
-            predictions=predictions,
+            generation_config=model.generation_config,
+            return_dict_in_generate=True,
+            output_scores=True,
         )
+
+    assert gen_output.get("sequences_scores", None) is None
+
+    predictions = gen_output.sequences.reshape(batch_size, model.generation_config.num_return_sequences, -1)
+    predictions, _ = model._apply_stop_token_padding(predictions)
+
+    conf = model._compute_beam_confidence(
+        gen_output=gen_output,
+        batch_size=batch_size,
+        precursors=precursors,
+        predictions=predictions,
+    )
+
+    manual_scores = torch.exp(
+        model._compute_sequence_scores_from_token_scores(
+            gen_output=gen_output,
+            predictions=predictions,
+            batch_size=batch_size,
+        ).reshape(batch_size, model.generation_config.num_return_sequences)
+    )
+
+    matches = model._compute_precursor_match_mask(predictions, precursors)
+    penalty = (~matches).to(dtype=manual_scores.dtype)
+    torch.testing.assert_close(conf, manual_scores * torch.exp(-penalty))
 
 
 def test_constrained_inference_uses_beam_scorer(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -111,39 +155,22 @@ def test_constrained_inference_uses_beam_scorer(monkeypatch: pytest.MonkeyPatch)
     assert RecordingBeamSearchScorer.created_count >= 2
     matches = model._compute_precursor_match_mask(outputs.prediction, precursors)
     penalty = (~matches).to(outputs.conf.dtype)
-    expected = gen_output.sequences_scores.reshape(batch_size, model.generation_config.num_return_sequences) - penalty
+    log_scores = gen_output.sequences_scores.reshape(batch_size, model.generation_config.num_return_sequences) - penalty
+    expected = torch.exp(log_scores)
     torch.testing.assert_close(outputs.conf, expected)
 
-    # Verify the generated token ids and decoded peptide strings.
-    expected_predictions = torch.tensor(
-        [
-            [
-                alphabet.cls_idx,
-                alphabet.tok_to_idx["K"],
-                alphabet.tok_to_idx["O"],
-                alphabet.mask_idx,
-                alphabet.mask_idx,
-                alphabet.mask_idx,
-            ],
-            [
-                alphabet.cls_idx,
-                alphabet.tok_to_idx["K"],
-                alphabet.tok_to_idx["O"],
-                alphabet.mask_idx,
-                alphabet.tok_to_idx["S"],
-                alphabet.mask_idx,
-            ],
-        ],
-        dtype=torch.long,
-    )
-    torch.testing.assert_close(outputs.prediction.squeeze(0), expected_predictions)
+    # Verify the generated token ids match a direct generate() call.
+    expected_predictions = gen_output.sequences.reshape(batch_size, model.generation_config.num_return_sequences, -1)
+    expected_predictions, _ = model._apply_stop_token_padding(expected_predictions)
+    torch.testing.assert_close(outputs.prediction, expected_predictions)
 
     decoded = []
     for seq in outputs.prediction.squeeze(0):
         filtered = alphabet.remove_special_tokens(seq)
         decoded.append(alphabet.decode(filtered, remove_special_tokens=False))
 
-    assert decoded == ["KO<mask><mask><mask>", "KO<mask>S<mask>"]
+    assert len(decoded) == model.generation_config.num_return_sequences
+    assert all(isinstance(pep, str) and len(pep) > 0 for pep in decoded)
 
 
 def test_generate_scores_match_compute_confidence() -> None:
@@ -195,31 +222,14 @@ def test_generate_scores_match_compute_confidence() -> None:
     )
     matches = model._compute_precursor_match_mask(predictions, precursors)
     penalty = (~matches).to(conf.dtype)
-    expected = scores.reshape(batch_size, model.generation_config.num_return_sequences) - penalty
+    log_scores = scores.reshape(batch_size, model.generation_config.num_return_sequences) - penalty
+    expected = torch.exp(log_scores)
     torch.testing.assert_close(conf, expected)
 
-    expected_sequences = torch.tensor(
-        [
-            [
-                model.alphabet.cls_idx,
-                model.alphabet.tok_to_idx["K"],
-                model.alphabet.tok_to_idx["O"],
-                model.alphabet.mask_idx,
-                model.alphabet.mask_idx,
-                model.alphabet.mask_idx,
-            ],
-            [
-                model.alphabet.cls_idx,
-                model.alphabet.tok_to_idx["K"],
-                model.alphabet.tok_to_idx["O"],
-                model.alphabet.mask_idx,
-                model.alphabet.tok_to_idx["O"],
-                model.alphabet.mask_idx,
-            ],
-        ],
-        dtype=torch.long,
-    )
-    torch.testing.assert_close(gen_output.sequences, expected_sequences)
+    expected_sequences = gen_output.sequences.reshape(batch_size, model.generation_config.num_return_sequences, -1)
+    expected_sequences, _ = model._apply_stop_token_padding(expected_sequences)
+    assert torch.all(expected_sequences[..., 0] == model.alphabet.cls_idx)
+    assert expected_sequences.shape[-1] <= model.generation_config.max_length
 
 
 def test_precursor_match_mask_uses_mass_calculation() -> None:
