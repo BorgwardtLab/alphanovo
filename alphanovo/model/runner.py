@@ -344,12 +344,13 @@ class ModelRunner:
         tuple[float, float]
             (warmup_iters, cosine_schedule_period_iters)
         """
-        n_devices = self._get_n_devices()
         if self.datamodule is not None and self.datamodule.train_dataset is not None:
+            # Effective batch size across all devices: batch_size * accumulate_grad_batches
+            # Total iterations = (total_samples * epochs) / effective_batch_size
             total_iters = math.ceil(
                 len(self.datamodule.train_dataset)
                 * self.config.training.max_epochs
-                / ((self.config.loaders.train.batch_size * self.config.training.accumulate_grad_batches) // n_devices)
+                / (self.config.loaders.train.batch_size * self.config.training.accumulate_grad_batches)
             )
         else:
             total_iters = 1.0
