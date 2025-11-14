@@ -80,6 +80,8 @@ class AlphaNovo(
         The number of iterations for the linear warm-up of the learning rate.
     cosine_schedule_period_iters : int
         The number of iterations for the cosine half period of the learning rate.
+    prediction_method : str, optional
+        Default decoding strategy for inference, testing, and prediction. Either ``"greedy"`` or ``"constrained"``.
     log_train_metrics : bool
         Whether to log training metrics.
     log_val_metrics : bool
@@ -111,7 +113,7 @@ class AlphaNovo(
         train_label_smoothing: float = 0.01,
         warmup_iters: int = 100_000,
         *,
-        prediction_methods: dict[str, str] | None = None,
+        prediction_method: str = "greedy",
         alphabet: Alphabet | None = None,
         amsgrad: bool = False,
         betas: tuple[float, float] = (0.9, 0.999),
@@ -164,21 +166,7 @@ class AlphaNovo(
         if kwargs:
             logger.warning(f"Unknown keyword arguments: {kwargs}")
 
-        supported_prediction_keys = {"inference", "validation", "test", "predict"}
-        self._prediction_methods: dict[str, str] = {
-            "inference": "greedy",
-            "validation": "greedy",
-            "test": "greedy",
-            "predict": "greedy",
-        }
-        if prediction_methods:
-            unsupported = set(prediction_methods) - supported_prediction_keys
-            if unsupported:
-                raise ValueError(
-                    f"Unsupported prediction method keys: {unsupported}. "
-                    f"Supported keys are {tuple(sorted(supported_prediction_keys))}."
-                )
-            self._prediction_methods.update(prediction_methods)
+        self.prediction_method = prediction_method
 
         # Model components (encoder, decoder, and loss functions).
         self.encoder = SpectrumEncoder(
@@ -259,8 +247,7 @@ class AlphaNovo(
         prediction_method : str, optional
             The prediction method to use. Either ``"greedy"`` for autoregressive greedy
             decoding or ``"constrained"`` for beam-search generation with constraints.
-            When omitted, the model falls back to the method configured for the
-            ``inference`` stage.
+            When omitted, the model falls back to the default configured at initialization.
 
         Returns
         -------
@@ -275,7 +262,7 @@ class AlphaNovo(
             - generate_prediction: Generation configuration (only if prediction_method="constrained")
         """
         encoder_outputs, encoder_attention_mask = self.encode_inputs(batch["spectra"])
-        method = prediction_method or self._prediction_methods["inference"]
+        method = prediction_method or self.prediction_method
         if method == "greedy":
             return self._autoregressive_greedy_decode(
                 encoder_outputs=encoder_outputs,
@@ -389,7 +376,7 @@ class AlphaNovo(
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]  # Ground truth sequences
 
-        outputs = self.inference_step(batch, prediction_method=self._prediction_methods["validation"])
+        outputs = self.inference_step(batch, prediction_method="greedy")
 
         valid_loss = self.valid_greedy_loss(
             einops.rearrange(outputs.logits, "b t v -> (b t) v"),
@@ -420,7 +407,7 @@ class AlphaNovo(
     def test_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> torch.Tensor:
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]  # Ground truth sequences
-        outputs: InferenceOutput = self.inference_step(batch, prediction_method=self._prediction_methods["test"])
+        outputs: InferenceOutput = self.inference_step(batch, prediction_method=self.prediction_method)
         self._log_metrics(
             metrics=self.test_metrics,
             peptides_pred=outputs.prediction,
@@ -437,7 +424,7 @@ class AlphaNovo(
         *_args: Any,
         prediction_method: str | None = None,
     ) -> InferenceOutput:
-        method = prediction_method or self._prediction_methods["predict"]
+        method = prediction_method or self.prediction_method
         return self.inference_step(batch, prediction_method=method)
 
     def on_train_epoch_end(self) -> None:

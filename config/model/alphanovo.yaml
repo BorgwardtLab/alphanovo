@@ -25,6 +25,7 @@ max_length: 100
 max_charge: 10
 
 # Generation parameters
+prediction_method: greedy
 do_sample: false
 top_k: 50
 top_p:
