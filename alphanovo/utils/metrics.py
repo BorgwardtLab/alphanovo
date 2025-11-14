@@ -105,51 +105,27 @@ class AbstractPeptideMetric(torchmetrics.Metric, ABC):
         Note: if a list of tensors is provided, they are stacked into a single tensor.
         """
 
-        def pad_single_tensor(tensor: torch.Tensor) -> torch.Tensor:
-            """Pad a single tensor to max_len."""
+        def _prepare(tensor_like: torch.Tensor | list[torch.Tensor]) -> torch.Tensor:
+            if isinstance(tensor_like, list):
+                flattened: list[torch.Tensor] = []
+                for item in tensor_like:
+                    if item.dim() == 1:
+                        flattened.append(item)
+                    else:
+                        flattened.extend(list(item.unbind(dim=0)))
+                return self.alphabet.pad_to_length(flattened, self.max_len)
+            tensor = tensor_like
             if tensor.dim() == 1:
                 tensor = tensor.unsqueeze(0)
-            return torch.nn.functional.pad(
-                tensor,
-                (0, self.max_len - tensor.shape[1]),
-                value=self.alphabet.padding_idx,
-            )
+            return self.alphabet.pad_to_length(tensor, self.max_len)
 
-        def pad_tensor_list(tensor_list: list[torch.Tensor]) -> torch.Tensor:
-            """Pad each tensor in a list to max_len and stack them."""
-            padded_list = []
-            for tensor in tensor_list:
-                if tensor.dim() > 1:
-                    for i in range(tensor.shape[0]):
-                        single_tensor = tensor[i].unsqueeze(0)
-                        padded = torch.nn.functional.pad(
-                            single_tensor,
-                            (0, self.max_len - single_tensor.shape[1]),
-                            value=self.alphabet.padding_idx,
-                        )
-                        padded_list.append(padded.squeeze(0))
-                else:
-                    if len(tensor) < self.max_len:
-                        padded = torch.nn.functional.pad(
-                            tensor,
-                            (0, self.max_len - len(tensor)),
-                            value=self.alphabet.padding_idx,
-                        )
-                    else:
-                        padded = tensor[: self.max_len]
-                    padded_list.append(padded)
-            return torch.stack(padded_list)
+        preds_is_list = isinstance(preds, list)
+        targets_is_list = isinstance(targets, list)
+        if preds_is_list != targets_is_list:
+            raise ValueError("Both preds and targets must be either tensors or lists, not a mix")
 
-        if isinstance(preds, list) and isinstance(targets, list):
-            padded_preds = pad_tensor_list(preds)
-            padded_targets = pad_tensor_list(targets)
-            return padded_preds, padded_targets
-        if isinstance(preds, list) or isinstance(targets, list):
-            raise ValueError("Both preds and targets must be either tensors or lists, not a mix")  # noqa: TRY004
-        assert isinstance(preds, torch.Tensor)
-        assert isinstance(targets, torch.Tensor)
-        padded_preds = pad_single_tensor(preds)
-        padded_targets = pad_single_tensor(targets)
+        padded_preds = _prepare(preds)
+        padded_targets = _prepare(targets)
         return padded_preds, padded_targets
 
 

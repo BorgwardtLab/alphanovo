@@ -98,21 +98,13 @@ class InferenceOutput(ModelOutput):
         # - For token tensors (prediction, gt_tokens) of shape (..., L), the sequence
         #   dimension is the last dimension (-1).
         if attr == "logits":
-            # Pad along sequence dimension (dim=1), keep vocab dimension (dim=2) unchanged.
             max_seq_len = max(tensor.size(-2) for tensor in present)
-
             padded_tensors = []
             for tensor in present:
                 if tensor.dim() != 3:
                     raise ValueError(f"Expected 3D logits tensor, got {tensor.dim()}D for attr `{attr}`")
-                B, L, V = tensor.size()
-                if max_seq_len == L:
-                    padded_tensors.append(tensor)
-                elif max_seq_len < L:
-                    padded_tensors.append(tensor[:, :max_seq_len, :])
-                else:
-                    pad = torch.zeros((B, max_seq_len - L, V), dtype=tensor.dtype, device=tensor.device)
-                    padded_tensors.append(torch.cat([tensor, pad], dim=1))
+                padded, mask = alphabet.pad_to_length(tensor, max_seq_len, dim=1, return_mask=True)
+                padded_tensors.append(padded.masked_fill(mask, 0.0))
         else:
             # Token-like tensors: pad along last dimension using alphabet utility.
             max_seq_len = max(tensor.size(-1) for tensor in present)

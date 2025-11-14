@@ -284,20 +284,17 @@ class InferenceHelpersMixin:
 
         # Adjust to target length if specified (for loss computation with ground truth)
         if target_length is not None:
-            current_length = greedy_prediction.size(1)
-            if current_length < target_length:
-                pad_length = target_length - current_length
-                greedy_prediction = torch.nn.functional.pad(
-                    greedy_prediction,
-                    (0, pad_length),
-                    value=self.alphabet.padding_idx,  # type: ignore[attr-defined]
-                )
-                logits = torch.nn.functional.pad(logits, (0, 0, 0, pad_length), value=0.0)
-                probs_tensor = torch.nn.functional.pad(probs_tensor, (0, pad_length), value=1.0)
-            elif current_length > target_length:
-                greedy_prediction = greedy_prediction[:, :target_length]
-                logits = logits[:, :target_length, :]
-                probs_tensor = probs_tensor[:, :target_length]
+            greedy_prediction, _ = self.alphabet.pad_to_length(  # type: ignore[attr-defined]
+                greedy_prediction, target_length, return_mask=True
+            )
+            logits, logits_pad_mask = self.alphabet.pad_to_length(  # type: ignore[attr-defined]
+                logits, target_length, dim=1, return_mask=True
+            )
+            probs_tensor, probs_pad_mask = self.alphabet.pad_to_length(  # type: ignore[attr-defined]
+                probs_tensor, target_length, return_mask=True
+            )
+            logits = logits.masked_fill(logits_pad_mask, 0.0)
+            probs_tensor = probs_tensor.masked_fill(probs_pad_mask, 1.0)
 
         # Calculate confidence scores
         mask = greedy_prediction != self.alphabet.padding_idx  # type: ignore[attr-defined]

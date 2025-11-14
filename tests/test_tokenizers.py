@@ -594,11 +594,13 @@ class TestAlphabetPadToLength:
             result_cuda = alphabet.pad_to_length(seq_cuda, 5)
             assert result_cuda.device == seq_cuda.device
 
-    def test_pad_4d_tensor_raises_error(self, alphabet):
-        """Test that 4D tensors raise an error."""
-        tensor_4d = torch.randint(0, 10, (2, 3, 4, 5))
-        with pytest.raises(ValueError, match="tokens must be 1D, 2D, or 3D, got 4D"):
-            alphabet.pad_to_length(tensor_4d, 6)
+    def test_pad_4d_tensor_supported(self, alphabet):
+        """Test padding on tensors with more than 3 dimensions."""
+        tensor_4d = torch.randint(0, 10, (2, 3, 4, 2))
+        result = alphabet.pad_to_length(tensor_4d, 6)
+        assert result.shape == (2, 3, 4, 6)
+        assert torch.equal(result[..., :2], tensor_4d[..., :2])
+        assert torch.all(result[..., 2:] == alphabet.padding_idx)
 
     def test_pad_empty_list_raises_error(self, alphabet):
         """Test that an empty list raises an error."""
@@ -655,3 +657,27 @@ class TestAlphabetPadToLength:
         seq_3d = torch.randint(0, 10, (2, 3, 4))
         result_3d = alphabet.pad_to_length(seq_3d, 0)
         assert result_3d.shape == (2, 3, 0)
+
+    def test_pad_returns_mask(self, alphabet):
+        """Test optional padding mask."""
+        seq = torch.tensor([1, 2, 3])
+        padded, mask = alphabet.pad_to_length(seq, 5, return_mask=True)
+        assert torch.equal(padded, torch.tensor([1, 2, 3, alphabet.padding_idx, alphabet.padding_idx]))
+        assert torch.equal(mask, torch.tensor([False, False, False, True, True]))
+
+    def test_pad_along_specific_dimension(self, alphabet):
+        """Test padding along a non-trailing dimension."""
+        logits = torch.randn(2, 3, 5)
+        padded, mask = alphabet.pad_to_length(logits, 5, dim=1, return_mask=True)
+        assert padded.shape == (2, 5, 5)
+        assert torch.equal(padded[:, :3], logits)
+        assert torch.all(~mask[:, :3])
+        assert torch.all(mask[:, 3:])
+        assert torch.all(padded[:, 3:] == alphabet.padding_idx)
+
+    def test_truncate_along_specific_dimension(self, alphabet):
+        """Test truncation along a chosen dimension."""
+        logits = torch.randn(2, 6, 5)
+        truncated = alphabet.pad_to_length(logits, 4, dim=1)
+        assert truncated.shape == (2, 4, 5)
+        assert torch.equal(truncated, logits[:, :4])

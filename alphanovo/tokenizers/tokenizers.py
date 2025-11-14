@@ -606,12 +606,19 @@ class Alphabet:
 
         return stripped_indices[mask]
 
-    def pad_to_length(self, tokens: torch.Tensor | list[torch.Tensor], length: int) -> torch.Tensor:
+    def pad_to_length(
+        self,
+        tokens: torch.Tensor | list[torch.Tensor],
+        length: int,
+        *,
+        dim: int = -1,
+        return_mask: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         """
         Pad or truncate token sequences to a specified length.
 
         This function ensures that all token sequences have the same length by either:
-        - Padding shorter sequences with padding tokens (<pad>)
+        - Padding shorter sequences with the padding token
         - Truncating longer sequences to the specified length
 
         Parameters
@@ -621,105 +628,75 @@ class Alphabet:
             - 1D tensor: single sequence of shape (sequence_length,)
             - 2D tensor: batch of sequences of shape (batch_size, sequence_length)
             - 3D tensor: beam search results of shape (batch_size, num_beams, sequence_length)
-            - list[torch.Tensor]: list of 1D tensors of varying lengths
+            - list[torch.Tensor]: list of tensors (typically 1D) of varying lengths
         length : int
             Target length for all sequences. Sequences longer than this will be
             truncated, shorter sequences will be padded.
+        dim : int, default = -1
+            Dimension along which padding/truncation is applied.
+        return_mask : bool, default = False
+            Whether to also return a boolean mask indicating padded positions.
 
         Returns
         -------
-        torch.Tensor
-            Padded/truncated sequences. Shape depends on input:
-            - 1D input: (length,)
-            - 2D input: (batch_size, length)
-            - 3D input: (batch_size, num_beams, length)
-            - list input: (batch_size, length)
-
-        Raises
-        ------
-        ValueError
-            If input tensor has more than 3 dimensions.
+        torch.Tensor | tuple[torch.Tensor, torch.Tensor]
+            Padded/truncated sequences, optionally with a padding mask of the same shape
+            (True where padding was added).
 
         Examples
         --------
         >>> alphabet = Alphabet()
-        >>> # Single sequence
         >>> seq = torch.tensor([1, 2, 3])
         >>> padded = alphabet.pad_to_length(seq, 5)
-        >>> print(padded)  # tensor([1, 2, 3, 0, 0])  # assuming 0 is padding_idx
-
-        >>> # Batch of sequences
-        >>> batch = torch.tensor([[1, 2, 0], [3, 4, 5]])
-        >>> padded = alphabet.pad_to_length(batch, 4)
-        >>> print(padded)  # tensor([[1, 2, 0, 0], [3, 4, 5, 0]])
-
-        >>> # Beam search results (batch_size=2, num_beams=3, seq_len=4)
-        >>> beams = torch.randint(0, 10, (2, 3, 4))
-        >>> padded = alphabet.pad_to_length(beams, 6)
-        >>> print(padded.shape)  # torch.Size([2, 3, 6])
+        >>> padded.shape
+        torch.Size([5])
         """
+
+        def _pad_tensor(tensor: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+            ndim = tensor.dim()
+            axis = dim if dim >= 0 else ndim + dim
+            if axis < 0 or axis >= ndim:
+                raise ValueError(f"dim={dim} is out of bounds for tensor with {ndim} dimensions")
+
+            current_length = tensor.size(axis)
+            if current_length == length:
+                mask = torch.zeros_like(tensor, dtype=torch.bool)
+                return tensor, mask
+
+            if length < current_length:
+                slices = [slice(None)] * ndim
+                slices[axis] = slice(0, length)
+                trimmed = tensor[tuple(slices)]
+                mask = torch.zeros_like(trimmed, dtype=torch.bool)
+                return trimmed, mask
+
+            pad_shape = list(tensor.shape)
+            pad_shape[axis] = length - current_length
+            pad = torch.full(pad_shape, self.padding_idx, dtype=tensor.dtype, device=tensor.device)
+
+            mask = torch.zeros_like(tensor, dtype=torch.bool)
+            pad_mask = torch.ones(pad_shape, dtype=torch.bool, device=tensor.device)
+
+            padded_tensor = torch.cat([tensor, pad], dim=axis)
+            padded_mask = torch.cat([mask, pad_mask], dim=axis)
+            return padded_tensor, padded_mask
+
+        if isinstance(tokens, list):
+            padded_tensors: list[torch.Tensor] = []
+            padded_masks: list[torch.Tensor] = []
+            for tensor in tokens:
+                padded, mask = _pad_tensor(tensor)
+                padded_tensors.append(padded)
+                padded_masks.append(mask)
+            stacked = torch.stack(padded_tensors, dim=0)
+            stacked_mask = torch.stack(padded_masks, dim=0)
+            return (stacked, stacked_mask) if return_mask else stacked
+
         if isinstance(tokens, torch.Tensor):
-            tensor: torch.Tensor = tokens  # Explicitly narrow type for type checker
-            if tensor.dim() == 1:
-                current_length = tensor.size(0)
-                result = (
-                    tensor[:length]
-                    if length <= current_length
-                    else torch.cat(
-                        [
-                            tensor,
-                            torch.full(
-                                (length - current_length,), self.padding_idx, dtype=tensor.dtype, device=tensor.device
-                            ),
-                        ],
-                        dim=0,
-                    )
-                )
-            elif tensor.dim() == 2:
-                B, current_length = tensor.size()  # noqa: N806
-                result = (
-                    tensor[:, :length]
-                    if length <= current_length
-                    else torch.cat(
-                        [
-                            tensor,
-                            torch.full(
-                                (B, length - current_length), self.padding_idx, dtype=tensor.dtype, device=tensor.device
-                            ),
-                        ],
-                        dim=1,
-                    )
-                )
-            elif tensor.dim() == 3:
-                B, N, current_length = tensor.size()  # noqa: N806
-                result = (
-                    tensor[:, :, :length]
-                    if length <= current_length
-                    else torch.cat(
-                        [
-                            tensor,
-                            torch.full(
-                                (B, N, length - current_length),
-                                self.padding_idx,
-                                dtype=tensor.dtype,
-                                device=tensor.device,
-                            ),
-                        ],
-                        dim=2,
-                    )
-                )
-            else:
-                raise ValueError(f"tokens must be 1D, 2D, or 3D, got {tensor.dim()}D")
-            return result
-        # list[Tensor] path: pad each, then stack
-        padded = []
-        for t in tokens:
-            if t.size(0) >= length:
-                padded.append(t[:length])
-            else:
-                pad = torch.full((length - t.size(0),), self.padding_idx, dtype=t.dtype, device=t.device)
-                padded.append(torch.cat([t, pad], dim=0))
-        return torch.stack(padded, dim=0)
+            padded, mask = _pad_tensor(tokens)
+            return (padded, mask) if return_mask else padded
+
+        raise TypeError("tokens must be a Tensor or list of Tensors")
 
     def calc_mass_batch_from_tokens(self, token_sequences: torch.Tensor, charges: torch.Tensor) -> torch.Tensor:
         """
