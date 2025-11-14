@@ -9,8 +9,8 @@ sequences in a FASTA file.
 
 Typical usage:
 ---------------------
->>> peptides = {"ABCDEFGHI", "PQRSTUVWX"}
->>> not_found, pep_to_prot, prot_to_pep = peptide_search(peptides, "proteome.fasta")
+>>> peptides = {"ABCDEFGHI", "PQRSTUVWX"}  # doctest: +SKIP
+>>> not_found, pep_to_prot, prot_to_pep = peptide_search(peptides, "proteome.fasta")  # doctest: +SKIP
 
 The function returns three collections:
 1. ``not_found`` - peptides that were **not** observed in any protein.

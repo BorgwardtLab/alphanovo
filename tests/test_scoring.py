@@ -57,7 +57,7 @@ def test_compute_beam_confidence_uses_token_scores_when_sequence_scores_missing(
     assert gen_output.get("sequences_scores", None) is None
 
     predictions = gen_output.sequences.reshape(batch_size, model.generation_config.num_return_sequences, -1)
-    predictions, _ = model._apply_stop_token_padding(predictions)
+    predictions, _ = model.alphabet.trim_after_eos(predictions)  # type: ignore[attr-defined]
 
     conf = model._compute_beam_confidence(
         gen_output=gen_output,
@@ -161,7 +161,7 @@ def test_constrained_inference_uses_beam_scorer(monkeypatch: pytest.MonkeyPatch)
 
     # Verify the generated token ids match a direct generate() call.
     expected_predictions = gen_output.sequences.reshape(batch_size, model.generation_config.num_return_sequences, -1)
-    expected_predictions, _ = model._apply_stop_token_padding(expected_predictions)
+    expected_predictions, _ = model.alphabet.trim_after_eos(expected_predictions)  # type: ignore[attr-defined]
     torch.testing.assert_close(outputs.prediction, expected_predictions)
 
     decoded = []
@@ -227,7 +227,7 @@ def test_generate_scores_match_compute_confidence() -> None:
     torch.testing.assert_close(conf, expected)
 
     expected_sequences = gen_output.sequences.reshape(batch_size, model.generation_config.num_return_sequences, -1)
-    expected_sequences, _ = model._apply_stop_token_padding(expected_sequences)
+    expected_sequences, _ = model.alphabet.trim_after_eos(expected_sequences)  # type: ignore[attr-defined]
     assert torch.all(expected_sequences[..., 0] == model.alphabet.cls_idx)
     assert expected_sequences.shape[-1] <= model.generation_config.max_length
 

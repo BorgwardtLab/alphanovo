@@ -278,7 +278,7 @@ class InferenceHelpersMixin:
         greedy_prediction = decoder_input[:, 1:]  # (batch_size, seq_len)
         probs_tensor = torch.stack(all_probs, dim=1)  # (batch_size, seq_len)
 
-        greedy_prediction, valid_mask = self._apply_stop_token_padding(greedy_prediction)
+        greedy_prediction, valid_mask = self.alphabet.trim_after_eos(greedy_prediction)  # type: ignore[attr-defined]
         logits = logits.masked_fill(~valid_mask.unsqueeze(-1), 0.0)
         probs_tensor = probs_tensor.masked_fill(~valid_mask, 1.0)
 
@@ -311,54 +311,6 @@ class InferenceHelpersMixin:
             gt_tokens=gt_tokens,
             precursors=precursors,
         )
-
-    def _apply_stop_token_padding(self, tokens: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """
-        Replace positions following the first <eos> token with padding.
-
-        Parameters
-        ----------
-        tokens : torch.Tensor
-            Predicted token IDs of shape ``(batch, seq_len)`` or
-            ``(batch, num_return_sequences, seq_len)``.
-
-        Returns
-        -------
-        tuple[torch.Tensor, torch.Tensor]
-            The updated tokens with post-EOS positions set to ``padding_idx`` and a
-            boolean mask where True denotes positions up to and including the first
-            EOS (or the full sequence if EOS is absent).
-        """
-        if tokens.dim() == 0:
-            return tokens, torch.zeros_like(tokens, dtype=torch.bool)
-        if tokens.dim() == 3:
-            batch, beams, seq_len = tokens.shape
-            reshaped = tokens.view(-1, seq_len)
-            trimmed, mask = self._apply_stop_token_padding(reshaped)
-            return trimmed.view(batch, beams, seq_len), mask.view(batch, beams, seq_len)
-        if tokens.dim() != 2:
-            raise ValueError(f"Expected 2D or 3D tensor, got {tokens.dim()}D")
-
-        batch_size, seq_len = tokens.shape
-        if seq_len == 0:
-            empty_mask = torch.zeros_like(tokens, dtype=torch.bool)
-            return tokens, empty_mask
-
-        eos_positions = tokens == self.stop_token  # type: ignore[attr-defined]
-        eos_found = eos_positions.any(dim=1)
-        first_eos_idx = torch.where(
-            eos_found,
-            eos_positions.float().argmax(dim=1).to(dtype=torch.long),
-            torch.full((batch_size,), seq_len - 1, device=tokens.device, dtype=torch.long),
-        )
-
-        positions = torch.arange(seq_len, device=tokens.device).unsqueeze(0).expand(batch_size, -1)
-        valid_mask = positions <= first_eos_idx.unsqueeze(1)
-
-        trimmed_tokens = tokens.clone()
-        trimmed_tokens = trimmed_tokens.masked_fill(~valid_mask, self.alphabet.padding_idx)  # type: ignore[attr-defined]
-
-        return trimmed_tokens, valid_mask
 
     def _compute_precursor_match_mask(
         self,
@@ -629,7 +581,7 @@ class InferenceHelpersMixin:
         else:
             gen_ids = gen_ids.unsqueeze(1)
 
-        gen_ids, _ = self._apply_stop_token_padding(gen_ids)
+        gen_ids, _ = self.alphabet.trim_after_eos(gen_ids)  # type: ignore[attr-defined]
 
         # Extract final sequence scores for confidence
         beam_conf = self._compute_beam_confidence(

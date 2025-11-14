@@ -486,18 +486,69 @@ class Alphabet:
             return [_decode(seq) for seq in indices]  # type: ignore[invalid-argument-type] TODO (types): seq can be int when indices is list[int], but _decode expects Tensor
         return _decode(indices)  # type: ignore[invalid-argument-type] # TODO: stick to one method signature, e.g. by adding ,{"missing_columns": []}
 
-    def remove_special_tokens(self, indices: torch.Tensor) -> torch.Tensor:
+    def remove_special_tokens(self, indices: torch.Tensor) -> torch.Tensor | list[torch.Tensor]:
         """
-        Remove special tokens (CLS, PAD, EOS) from a tensor of token indices.
+        Remove special tokens (CLS, PAD, EOS) from token indices.
 
-        Args:
-            indices: A tensor of token indices.
+        Parameters
+        ----------
+        indices : torch.Tensor
+            Token tensor of shape ``(seq_len,)`` or ``(batch, seq_len)``.
 
         Returns
         -------
-            A tensor with special tokens removed.
+        torch.Tensor | list[torch.Tensor]
+            The filtered tensor for 1D inputs, or a list of tensors (one per row)
+            for 2D inputs.
         """
         return self._remove_special_tokens(indices)
+
+    def trim_after_eos(self, tokens: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """
+        Replace positions following the first ``<eos>`` token with padding.
+
+        Parameters
+        ----------
+        tokens : torch.Tensor
+            Token tensor of shape ``(seq_len,)``, ``(batch, seq_len)``, or
+            ``(batch, beams, seq_len)``.
+
+        Returns
+        -------
+        tuple[torch.Tensor, torch.Tensor]
+            Trimmed tokens (with post-EOS positions set to padding) and a boolean
+            mask indicating valid positions (up to and including the first EOS).
+        """
+        if tokens.dim() == 1:
+            trimmed, mask = self.trim_after_eos(tokens.unsqueeze(0))
+            return trimmed.squeeze(0), mask.squeeze(0)
+        if tokens.dim() == 3:
+            batch, beams, seq_len = tokens.shape
+            reshaped = tokens.view(-1, seq_len)
+            trimmed, mask = self.trim_after_eos(reshaped)
+            return trimmed.view(batch, beams, seq_len), mask.view(batch, beams, seq_len)
+        if tokens.dim() != 2:
+            raise ValueError(f"Expected tensor with 1, 2, or 3 dims, got {tokens.dim()}D")
+
+        batch_size, seq_len = tokens.shape
+        if seq_len == 0:
+            empty_mask = torch.zeros_like(tokens, dtype=torch.bool)
+            return tokens.clone(), empty_mask
+
+        eos_mask = tokens == self.eos_idx
+        has_eos = eos_mask.any(dim=1)
+        first_eos_idx = torch.where(
+            has_eos,
+            eos_mask.float().argmax(dim=1).to(dtype=torch.long),
+            torch.full((batch_size,), seq_len - 1, device=tokens.device, dtype=torch.long),
+        )
+
+        positions = torch.arange(seq_len, device=tokens.device).unsqueeze(0).expand(batch_size, -1)
+        valid_mask = positions <= first_eos_idx.unsqueeze(1)
+
+        trimmed_tokens = tokens.clone()
+        trimmed_tokens = trimmed_tokens.masked_fill(~valid_mask, self.padding_idx)
+        return trimmed_tokens, valid_mask
 
     def _decode_to_mass_equivalent(self, indices: torch.Tensor) -> torch.Tensor:
         """
@@ -520,43 +571,24 @@ class Alphabet:
 
     def _remove_special_tokens(self, tokens: torch.Tensor) -> torch.Tensor | list[torch.Tensor]:
         """
-        Remove special tokens (CLS, PAD, EOS) from a tensor of token indices.
-
-        Parameters
-        ----------
-        tokens : torch.Tensor
-            A tensor of token indices.
-
-        Returns
-        -------
-        torch.Tensor
-            The tensor with special tokens removed.
+        Core implementation for removing special tokens.
         """
         if tokens.dim() == 2:
-            mask = (tokens != self.cls_idx) & (tokens != self.padding_idx) & (tokens != self.eos_idx)
-            filtered_tokens = []
-            for i, seq in enumerate(tokens):
-                seq_mask = mask[i]
+            trimmed, mask = self.trim_after_eos(tokens)
+            filtered = []
+            for seq, seq_mask in zip(trimmed, mask, strict=False):
+                keep = seq_mask & (seq != self.cls_idx) & (seq != self.padding_idx) & (seq != self.eos_idx)
+                filtered.append(seq[keep])
+            return filtered
 
-                if self.eos_idx in seq:
-                    eos_positions = (seq == self.eos_idx).nonzero(as_tuple=True)[0]
-                    if len(eos_positions) > 0:
-                        first_eos_pos = eos_positions[0]
-                        before_eos_mask = torch.arange(len(seq), device=seq.device) < first_eos_pos
-                        seq_mask = seq_mask & before_eos_mask
+        if tokens.dim() != 1:
+            raise ValueError(f"Expected 1D or 2D tensor, got {tokens.dim()}D")
 
-                filtered_tokens.append(seq[seq_mask])
-            return filtered_tokens
-        mask = (tokens != self.cls_idx) & (tokens != self.padding_idx) & (tokens != self.eos_idx)
-
-        if self.eos_idx in tokens:
-            eos_positions = (tokens == self.eos_idx).nonzero(as_tuple=True)[0]
-            if len(eos_positions) > 0:
-                first_eos_pos = eos_positions[0]
-                before_eos_mask = torch.arange(len(tokens), device=tokens.device) < first_eos_pos
-                mask = mask & before_eos_mask
-
-        return tokens[mask]
+        trimmed, mask = self.trim_after_eos(tokens.unsqueeze(0))
+        seq = trimmed.squeeze(0)
+        seq_mask = mask.squeeze(0)
+        keep = seq_mask & (seq != self.cls_idx) & (seq != self.padding_idx) & (seq != self.eos_idx)
+        return seq[keep]
 
     def _remove_modified_residues(self, indices: torch.Tensor) -> torch.Tensor:
         """
