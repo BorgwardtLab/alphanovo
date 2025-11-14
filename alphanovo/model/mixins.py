@@ -7,7 +7,6 @@ import torch
 from alphabase.constants.atom import MASS_ISOTOPE
 from torch.nn import functional
 from transformers.generation import LogitsProcessorList, StoppingCriteriaList  # type: ignore
-from transformers.generation.beam_search import BeamSearchScorer
 from transformers.modeling_outputs import BaseModelOutput
 
 from alphanovo.dataset.types import BatchDict
@@ -18,6 +17,7 @@ from alphanovo.model.constraints import (
     PrecursorMassLogitsProcessor,
 )
 from alphanovo.model.outputs import InferenceOutput
+from alphanovo.model.scoring import MeanLogitsBeamScorer
 
 
 class EncoderDecoderGenerationMixin:
@@ -550,17 +550,19 @@ class InferenceHelpersMixin:
             gen_kwargs["logits_processor"] = logits_processor
             gen_kwargs["stopping_criteria"] = stopping_criteria
 
-        beam_scorer: BeamSearchScorer | None = None
+        beam_scorer: MeanLogitsBeamScorer | None = None
         if self.generation_config.num_beams > 1:  # type: ignore[attr-defined]
-            beam_scorer = BeamSearchScorer(
+            beam_scorer = MeanLogitsBeamScorer(
                 batch_size=batch_size,
                 num_beams=self.generation_config.num_beams,  # type: ignore[attr-defined]
                 device=self.device,
+                pad_token_id=int(self.alphabet.padding_idx),  # type: ignore[attr-defined]
+                eos_token_id=int(self.alphabet.eos_idx),  # type: ignore[attr-defined]
+                max_length=self.generation_config.max_length,  # type: ignore[attr-defined]
                 length_penalty=self.generation_config.length_penalty,  # type: ignore[attr-defined]
                 do_early_stopping=self.generation_config.early_stopping,  # type: ignore[attr-defined]
                 num_beam_hyps_to_keep=self.generation_config.num_return_sequences,  # type: ignore[attr-defined]
                 num_beam_groups=self.generation_config.num_beam_groups,  # type: ignore[attr-defined]
-                max_length=self.generation_config.max_length,  # type: ignore[attr-defined]
             )
             gen_kwargs["beam_scorer"] = beam_scorer
 

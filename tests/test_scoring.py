@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import pytest
 import torch
-from transformers.generation.beam_search import BeamSearchScorer as HFBeamSearchScorer
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.alphanovo import AlphaNovo
+from alphanovo.model.scoring import MeanLogitsBeamScorer
 from alphanovo.tokenizers import Alphabet
 
 
@@ -15,6 +15,139 @@ def _build_model(**kwargs) -> AlphaNovo:
     alphabet = Alphabet()
     torch.manual_seed(0)
     return AlphaNovo(alphabet=alphabet, **kwargs)
+
+
+class TestMeanLogitsBeamScorer:
+    """Unit tests for the custom beam scorer."""
+
+    @pytest.fixture
+    def scorer_params(self, alphabet):
+        return {
+            "batch_size": 2,
+            "num_beams": 4,
+            "device": torch.device("cpu"),
+            "pad_token_id": alphabet.padding_idx,
+            "eos_token_id": alphabet.eos_idx,
+            "max_length": 20,
+            "length_penalty": 1.0,
+            "do_early_stopping": False,
+            "num_beam_hyps_to_keep": 1,
+            "num_beam_groups": 1,
+        }
+
+    def test_initialization(self, scorer_params):
+        scorer = MeanLogitsBeamScorer(**scorer_params)
+        assert scorer.max_length == scorer_params["max_length"]
+        assert scorer.pad_token_id == scorer_params["pad_token_id"]
+        assert scorer.eos_token_id == scorer_params["eos_token_id"]
+        assert scorer.num_beams == scorer_params["num_beams"]
+
+    def test_process(self, alphabet, scorer_params):
+        scorer = MeanLogitsBeamScorer(**scorer_params)
+        batch_size = scorer_params["batch_size"]
+        num_beams = scorer_params["num_beams"]
+
+        input_ids = torch.randint(0, alphabet.vocab_size, (batch_size * num_beams, 10))
+        next_scores = torch.randn(batch_size, 2 * num_beams).sort(dim=1, descending=True)[0]
+        next_tokens = torch.randint(0, alphabet.vocab_size, (batch_size, 2 * num_beams))
+        next_indices = torch.arange(2 * num_beams).unsqueeze(0).expand(batch_size, -1)
+
+        result = scorer.process(input_ids, next_scores, next_tokens, next_indices)
+        assert result["next_beam_scores"].shape == (batch_size * num_beams,)
+        assert result["next_beam_tokens"].shape == (batch_size * num_beams,)
+        assert result["next_beam_indices"].shape == (batch_size * num_beams,)
+
+    def test_compute_sequence_lengths(self, alphabet, scorer_params):
+        scorer = MeanLogitsBeamScorer(**scorer_params)
+        num_total_beams = scorer_params["batch_size"] * scorer_params["num_beams"]
+        input_ids = torch.full((num_total_beams, 15), alphabet.padding_idx)
+        input_ids[0, :6] = torch.tensor([alphabet.cls_idx, 1, 2, 3, 4, alphabet.eos_idx])
+        input_ids[1, :9] = torch.tensor([alphabet.cls_idx, 1, 2, 3, 4, 5, 6, 7, alphabet.eos_idx])
+
+        lengths, is_not_pad = scorer._compute_sequence_lengths(input_ids, num_total_beams)
+        assert lengths[0] == 5
+        assert lengths[1] == 8
+        assert int(is_not_pad[0].sum()) == 6
+        assert int(is_not_pad[1].sum()) == 9
+
+    def test_compute_mean_scores(self, scorer_params):
+        scorer = MeanLogitsBeamScorer(**scorer_params)
+        batch_size = scorer_params["batch_size"]
+        num_beams = scorer_params["num_beams"]
+        num_total_beams = batch_size * num_beams
+        final_beam_scores = torch.tensor([-5.0, -10.0, -15.0, -20.0, -8.0, -12.0, -16.0, -24.0])
+        lengths = torch.tensor([5, 10, 15, 20, 8, 12, 16, 24], dtype=torch.float32)
+
+        mean_scores_per_batch, sorted_indices = scorer._compute_mean_scores(
+            final_beam_scores, lengths, batch_size, num_total_beams
+        )
+        assert mean_scores_per_batch.shape == (batch_size, num_beams)
+        assert sorted_indices.shape == (batch_size, num_beams)
+
+    def test_finalize_with_simple_sequences(self, alphabet, scorer_params):
+        scorer = MeanLogitsBeamScorer(**scorer_params)
+        batch_size = scorer_params["batch_size"]
+        num_beams = scorer_params["num_beams"]
+        input_ids = torch.full((batch_size * num_beams, 10), alphabet.padding_idx)
+        for i in range(batch_size * num_beams):
+            seq_len = 5 + i % 3
+            input_ids[i, 0] = alphabet.cls_idx
+            input_ids[i, 1:seq_len] = torch.randint(1, alphabet.vocab_size - 2, (seq_len - 1,))
+            input_ids[i, seq_len] = alphabet.eos_idx
+
+        final_beam_scores = torch.randn(batch_size, num_beams) * -5
+
+        decoded, best_scores = scorer.finalize(
+            input_ids=input_ids,
+            final_beam_scores=final_beam_scores,
+            final_beam_tokens=torch.randint(0, alphabet.vocab_size, (batch_size, num_beams)),
+            final_beam_indices=torch.arange(num_beams).unsqueeze(0).expand(batch_size, -1),
+        )
+        assert decoded.shape[0] == batch_size * scorer_params["num_beam_hyps_to_keep"]
+        assert best_scores.shape[0] == batch_size * scorer_params["num_beam_hyps_to_keep"]
+
+    def test_finalize_normalizes_by_length(self, alphabet, scorer_params):
+        params = {**scorer_params, "batch_size": 1, "num_beams": 2}
+        scorer = MeanLogitsBeamScorer(**params)
+        input_ids = torch.full((params["batch_size"] * params["num_beams"], 15), alphabet.padding_idx)
+        input_ids[0, :6] = torch.tensor([alphabet.cls_idx, 1, 2, 3, 4, alphabet.eos_idx])
+        input_ids[1, :11] = torch.tensor([alphabet.cls_idx, 1, 2, 3, 4, 5, 6, 7, 8, 9, alphabet.eos_idx])
+        final_beam_scores = torch.tensor([[-10.0, -10.0]])
+        decoded, best_scores = scorer.finalize(
+            input_ids=input_ids,
+            final_beam_scores=final_beam_scores,
+            final_beam_tokens=torch.randint(0, alphabet.vocab_size, (params["batch_size"], params["num_beams"])),
+            final_beam_indices=torch.arange(params["num_beams"]).unsqueeze(0),
+        )
+        assert decoded.shape[0] == params["batch_size"] * params["num_beam_hyps_to_keep"]
+        assert best_scores[0] > -2.5  # closer to -1.0 after normalization
+
+    def test_select_beam_hypothesis(self, alphabet, scorer_params):
+        scorer = MeanLogitsBeamScorer(**scorer_params)
+        input_ids = torch.full((8, 10), alphabet.padding_idx)
+        input_ids[:, 0] = alphabet.cls_idx
+        input_ids[:, 1:5] = torch.randint(1, alphabet.vocab_size - 2, (8, 4))
+        input_ids[:, 5] = alphabet.eos_idx
+        is_not_pad = input_ids != alphabet.padding_idx
+        context = scorer._BeamContext(input_ids=input_ids, is_not_pad=is_not_pad, num_total_beams=8)
+        batch_mean_scores = torch.tensor([-1.0, -2.0, -3.0, -4.0])
+
+        result = scorer._select_beam_hypothesis(0, 0, context, batch_mean_scores)
+        assert result is not None
+        seq, score = result
+        assert isinstance(seq, torch.Tensor)
+        assert isinstance(score, float)
+        assert score == -1.0
+
+    def test_select_beam_hypothesis_invalid(self, alphabet, scorer_params):
+        scorer = MeanLogitsBeamScorer(**scorer_params)
+        input_ids = torch.full((4, 10), alphabet.padding_idx)
+        is_not_pad = input_ids != alphabet.padding_idx
+        context = scorer._BeamContext(input_ids=input_ids, is_not_pad=is_not_pad, num_total_beams=4)
+        batch_mean_scores = torch.tensor([-1.0, -2.0])
+
+        result = scorer._select_beam_hypothesis(1, 0, context, batch_mean_scores)
+        assert result is None
 
 
 def test_compute_beam_confidence_uses_token_scores_when_sequence_scores_missing():
@@ -80,7 +213,7 @@ def test_compute_beam_confidence_uses_token_scores_when_sequence_scores_missing(
 
 
 def test_constrained_inference_uses_beam_scorer(monkeypatch: pytest.MonkeyPatch) -> None:
-    """inference_step wires HuggingFace BeamSearchScorer into generate()."""
+    """inference_step wires MeanLogitsBeamScorer into generate()."""
     alphabet = Alphabet()
     torch.manual_seed(0)
     model = AlphaNovo(
@@ -112,14 +245,14 @@ def test_constrained_inference_uses_beam_scorer(monkeypatch: pytest.MonkeyPatch)
         "spec_idx": spec_idx,
     }
 
-    class RecordingBeamSearchScorer(HFBeamSearchScorer):
+    class RecordingBeamSearchScorer(MeanLogitsBeamScorer):
         created_count = 0
 
         def __init__(self, *args, **kwargs):
             RecordingBeamSearchScorer.created_count += 1
             super().__init__(*args, **kwargs)
 
-    monkeypatch.setattr("alphanovo.model.mixins.BeamSearchScorer", RecordingBeamSearchScorer)
+    monkeypatch.setattr("alphanovo.model.mixins.MeanLogitsBeamScorer", RecordingBeamSearchScorer)
 
     torch.manual_seed(0)
     with torch.inference_mode():
@@ -134,11 +267,13 @@ def test_constrained_inference_uses_beam_scorer(monkeypatch: pytest.MonkeyPatch)
         batch_size=batch_size,
         num_beams=model.generation_config.num_beams,
         device=spectra.device,
+        pad_token_id=model.alphabet.padding_idx,
+        eos_token_id=model.alphabet.eos_idx,
+        max_length=model.generation_config.max_length,
         length_penalty=model.generation_config.length_penalty,
         do_early_stopping=model.generation_config.early_stopping,
         num_beam_hyps_to_keep=model.generation_config.num_return_sequences,
         num_beam_groups=model.generation_config.num_beam_groups,
-        max_length=model.generation_config.max_length,
     )
     with torch.inference_mode():
         gen_output = model.generate(
