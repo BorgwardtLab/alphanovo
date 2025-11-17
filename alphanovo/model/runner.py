@@ -188,12 +188,17 @@ class ModelRunner:
             predictions = InferenceOutput.concat(predictions, self.model.alphabet)
             if predictions.prediction.dim() == 2:
                 predictions.prediction = predictions.prediction.unsqueeze(1)
+            if predictions.prediction.dim() == 2:
+                predictions.prediction = predictions.prediction.unsqueeze(1)
             # Take the first sequence for each spectrum for now
             # TODO: add a way to change this if needed.
             predictions.prediction = predictions.prediction[:, 0, :]
             if predictions.conf is not None and predictions.conf.dim() > 1:
                 predictions.conf = predictions.conf[:, 0]
+            if predictions.conf is not None and predictions.conf.dim() > 1:
+                predictions.conf = predictions.conf[:, 0]
             predictions_df = InferenceOutput.to_df(predictions)
+            predictions_df.rename(columns={"conf": "score"}, inplace=True)
             predictions_df.rename(columns={"conf": "score"}, inplace=True)
         else:
             predictions = flatten_lists(predictions)

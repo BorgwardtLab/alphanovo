@@ -292,6 +292,7 @@ def test_constrained_inference_uses_beam_scorer(monkeypatch: pytest.MonkeyPatch)
     penalty = (~matches).to(outputs.conf.dtype)
     log_scores = gen_output.sequences_scores.reshape(batch_size, model.generation_config.num_return_sequences) - penalty
     expected = torch.exp(log_scores)
+
     torch.testing.assert_close(outputs.conf, expected)
 
     # Verify the generated token ids match a direct generate() call.

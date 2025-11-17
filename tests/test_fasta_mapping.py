@@ -29,6 +29,20 @@ def write_fasta(path: Path, entries: dict[str, str]) -> None:
             handle.write(f">{ident}\n{sequence}\n")
 
 
+@pytest.fixture(scope="session")
+def toy_fasta_path() -> Path:
+    return PROJECT_ROOT / "tests" / "test_data" / "toy_proteome.fasta"
+
+
+@pytest.fixture(scope="session")
+def toy_fasta_sequences() -> dict[str, str]:
+    return {
+        "TOY_PROT_ALPHA": "ACDEFGHIKLM",
+        "TOY_PROT_BETA": "MNPACDILTTT",
+        "TOY_PROT_GAMMA": "QQQPEPTIDEK",
+    }
+
+
 def test_parse_fasta_reads_sequences(tmp_path: Path, test_peptide_acde) -> None:
     fasta_path = tmp_path / "proteome.fasta"
     write_fasta(fasta_path, {"P1": test_peptide_acde, "P2": "ILIL"})
@@ -87,3 +101,21 @@ def test_peptide_search_rejects_non_string_input(tmp_path: Path, test_peptide_ac
 
     with pytest.raises(TypeError):
         peptide_search([test_peptide_acde, None], fasta_path)
+
+
+def test_parse_fasta_reads_packaged_fixture(toy_fasta_path: Path, toy_fasta_sequences: dict[str, str]) -> None:
+    parsed = parse_fasta(toy_fasta_path)
+    assert parsed == toy_fasta_sequences
+
+
+def test_peptide_search_with_packaged_fixture(toy_fasta_path: Path) -> None:
+    peptides = ["ACDIL", "PEPTIDE", "GHIK", "XYZ"]
+    not_found, pep_to_prot, prot_to_pep = peptide_search(peptides, toy_fasta_path)
+
+    assert not_found == {"XYZ"}
+    assert pep_to_prot["ACDIL"] == {"TOY_PROT_BETA"}
+    assert pep_to_prot["PEPTIDE"] == {"TOY_PROT_GAMMA"}
+    assert pep_to_prot["GHIK"] == {"TOY_PROT_ALPHA"}
+    assert prot_to_pep["TOY_PROT_BETA"] == {"ACDIL"}
+    assert prot_to_pep["TOY_PROT_GAMMA"] == {"PEPTIDE"}
+    assert prot_to_pep["TOY_PROT_ALPHA"] == {"GHIK"}

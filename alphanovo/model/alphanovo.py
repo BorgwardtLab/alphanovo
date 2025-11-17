@@ -1,6 +1,6 @@
 """AlphaNovo model implementation."""
 
-from typing import Any
+from typing import Any, Literal
 
 import einops
 import lightning.pytorch as pl
@@ -80,7 +80,7 @@ class AlphaNovo(
         The number of iterations for the linear warm-up of the learning rate.
     cosine_schedule_period_iters : int
         The number of iterations for the cosine half period of the learning rate.
-    prediction_method : str, optional
+    prediction_method : Literal["greedy", "constrained"], optional
         Default decoding strategy for inference, testing, and prediction. Either ``"greedy"`` or ``"constrained"``.
     log_train_metrics : bool
         Whether to log training metrics.
@@ -113,7 +113,7 @@ class AlphaNovo(
         train_label_smoothing: float = 0.01,
         warmup_iters: int = 100_000,
         *,
-        prediction_method: str = "greedy",
+        prediction_method: Literal["greedy", "constrained"] = "greedy",
         alphabet: Alphabet | None = None,
         amsgrad: bool = False,
         betas: tuple[float, float] = (0.9, 0.999),
@@ -228,7 +228,12 @@ class AlphaNovo(
         )
         self.generation_config.length_penalty = 1.0
 
-    def inference_step(self, batch: BatchDict, *, prediction_method: str | None = None) -> InferenceOutput:
+    def inference_step(
+        self,
+        batch: BatchDict,
+        *,
+        prediction_method: Literal["greedy", "constrained"] = "greedy",
+    ) -> InferenceOutput:
         """
         Perform inference on a batch of spectra.
 
@@ -244,7 +249,7 @@ class AlphaNovo(
             - precursors: Precursor m/z, charge, and mass
             - spec_idx: Spectrum indices
             - gt_tokens: Ground truth sequence tokens
-        prediction_method : str, optional
+        prediction_method : Literal["greedy", "constrained"]
             The prediction method to use. Either ``"greedy"`` for autoregressive greedy
             decoding or ``"constrained"`` for beam-search generation with constraints.
             When omitted, the model falls back to the default configured at initialization.
@@ -262,20 +267,19 @@ class AlphaNovo(
             - generate_prediction: Generation configuration (only if prediction_method="constrained")
         """
         encoder_outputs, encoder_attention_mask = self.encode_inputs(batch["spectra"])
-        method = prediction_method or self.prediction_method
-        if method == "greedy":
+        if prediction_method == "greedy":
             return self._autoregressive_greedy_decode(
                 encoder_outputs=encoder_outputs,
                 encoder_attention_mask=encoder_attention_mask,
                 batch=batch,
             )
-        if method == "constrained":
+        if prediction_method == "constrained":
             return self._constrained_generation(
                 encoder_outputs=encoder_outputs,
                 encoder_attention_mask=encoder_attention_mask,
                 batch=batch,
             )
-        raise ValueError(f"prediction_method must be 'greedy' or 'constrained', got '{method}'")
+        raise ValueError(f"prediction_method must be 'greedy' or 'constrained', got '{prediction_method}'")
 
     def forward(
         self,
@@ -404,7 +408,7 @@ class AlphaNovo(
         return {"valid_greedy_loss": valid_loss.detach(), "pred": outputs.prediction}
 
     @torch.inference_mode()
-    def test_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> torch.Tensor:
+    def test_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> InferenceOutput:
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]  # Ground truth sequences
         outputs: InferenceOutput = self.inference_step(batch, prediction_method=self.prediction_method)
@@ -422,10 +426,8 @@ class AlphaNovo(
         self,
         batch: BatchDict,
         *_args: Any,
-        prediction_method: str | None = None,
     ) -> InferenceOutput:
-        method = prediction_method or self.prediction_method
-        return self.inference_step(batch, prediction_method=method)
+        return self.inference_step(batch, prediction_method=self.prediction_method)
 
     def on_train_epoch_end(self) -> None:
         """Log the training loss at the end of each epoch."""

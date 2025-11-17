@@ -238,23 +238,23 @@ class InferenceHelpersMixin:
 
         target_length = gt_tokens.size(1) if gt_tokens is not None else None
         # Start with CLS token
-        decoder_input = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=self.device)  # type: ignore[attr-defined]
+        decoder_input = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=self.device)
 
         # Store all logits and probabilities for each position
         all_logits = []
         all_probs = []
-        finished = torch.zeros(batch_size, dtype=torch.bool, device=self.device)  # type: ignore[attr-defined]
+        finished = torch.zeros(batch_size, dtype=torch.bool, device=self.device)
 
         # Decode autoregressively
-        for _ in range(self.max_length):  # type: ignore[attr-defined]
+        for _ in range(self.max_length):
             # Get logits for current sequence
-            logits, _ = self.decoder(  # type: ignore[attr-defined]
+            logits, _ = self.decoder(
                 decoder_input, precursors, encoder_outputs.last_hidden_state, encoder_attention_mask
             )
 
             # Get logits and probs for the last position only
             current_logits = logits[:, -1, :]  # (batch_size, vocab_size)
-            current_probs = self.softmax(current_logits.unsqueeze(1)).squeeze(1)  # type: ignore[attr-defined]  # (batch_size, vocab_size)
+            current_probs = self.softmax(current_logits.unsqueeze(1)).squeeze(1)  # (batch_size, vocab_size)
 
             # Get next token greedily
             next_token = torch.argmax(current_probs, dim=-1, keepdim=True)  # (batch_size, 1)
@@ -267,7 +267,7 @@ class InferenceHelpersMixin:
             decoder_input = torch.cat([decoder_input, next_token], dim=1)
 
             # Check if finished (hit EOS token)
-            finished |= next_token.squeeze(1) == self.alphabet.eos_idx  # type: ignore[attr-defined]
+            finished |= next_token.squeeze(1) == self.alphabet.eos_idx
             if finished.all():
                 break
 
@@ -278,26 +278,20 @@ class InferenceHelpersMixin:
         greedy_prediction = decoder_input[:, 1:]  # (batch_size, seq_len)
         probs_tensor = torch.stack(all_probs, dim=1)  # (batch_size, seq_len)
 
-        greedy_prediction, valid_mask = self.alphabet.trim_after_eos(greedy_prediction)  # type: ignore[attr-defined]
+        greedy_prediction, valid_mask = self.alphabet.trim_after_eos(greedy_prediction)
         logits = logits.masked_fill(~valid_mask.unsqueeze(-1), 0.0)
         probs_tensor = probs_tensor.masked_fill(~valid_mask, 1.0)
 
         # Adjust to target length if specified (for loss computation with ground truth)
         if target_length is not None:
-            greedy_prediction, _ = self.alphabet.pad_to_length(  # type: ignore[attr-defined]
-                greedy_prediction, target_length, return_mask=True
-            )
-            logits, logits_pad_mask = self.alphabet.pad_to_length(  # type: ignore[attr-defined]
-                logits, target_length, dim=1, return_mask=True
-            )
-            probs_tensor, probs_pad_mask = self.alphabet.pad_to_length(  # type: ignore[attr-defined]
-                probs_tensor, target_length, return_mask=True
-            )
+            greedy_prediction, _ = self.alphabet.pad_to_length(greedy_prediction, target_length, return_mask=True)
+            logits, logits_pad_mask = self.alphabet.pad_to_length(logits, target_length, dim=1, return_mask=True)
+            probs_tensor, probs_pad_mask = self.alphabet.pad_to_length(probs_tensor, target_length, return_mask=True)
             logits = logits.masked_fill(logits_pad_mask, 0.0)
             probs_tensor = probs_tensor.masked_fill(probs_pad_mask, 1.0)
 
         # Calculate confidence scores
-        mask = greedy_prediction != self.alphabet.padding_idx  # type: ignore[attr-defined]
+        mask = greedy_prediction != self.alphabet.padding_idx
         conf = (probs_tensor * mask.float()).sum(dim=1) / mask.float().sum(dim=1)
 
         return InferenceOutput(
@@ -341,14 +335,14 @@ class InferenceHelpersMixin:
         charges = charges.repeat_interleave(num_return_sequences)
         precursor_mzs = precursor_mzs.repeat_interleave(num_return_sequences)
 
-        calc_mzs = self.alphabet.calc_mass_batch_from_tokens(flat_predictions, charges)  # type: ignore[attr-defined]
+        calc_mzs = self.alphabet.calc_mass_batch_from_tokens(flat_predictions, charges)
 
         matches = torch.zeros_like(calc_mzs, dtype=torch.bool)
-        for isotope in range(self.isotope_error_range[0], self.isotope_error_range[1] + 1):  # type: ignore[attr-defined]
+        for isotope in range(self.isotope_error_range[0], self.isotope_error_range[1] + 1):
             target_mz = precursor_mzs - isotope * MASS_ISOTOPE / charges
             # PPM error is referenced to the observed precursor m/z to stay consistent with vendor tooling.
             delta_mass_ppm = ((calc_mzs - target_mz) / precursor_mzs) * 1e6
-            matches |= delta_mass_ppm.abs() <= self.precursor_mass_tol  # type: ignore[attr-defined]
+            matches |= delta_mass_ppm.abs() <= self.precursor_mass_tol
 
         return matches.view(batch_size, num_return_sequences)
 
@@ -414,11 +408,11 @@ class InferenceHelpersMixin:
                 "sequence scores are unavailable and generation output does not contain token-level scores."
             )
 
-        num_return_sequences = self.generation_config.num_return_sequences  # type: ignore[attr-defined]
+        num_return_sequences = self.generation_config.num_return_sequences
         flat_predictions = einops.rearrange(predictions, "b n l -> (b n) l")
 
         # Drop the explicit BOS token if present - generate() prepends it to every sequence.
-        if torch.all(flat_predictions[:, 0] == self.alphabet.cls_idx):  # type: ignore[attr-defined]
+        if torch.all(flat_predictions[:, 0] == self.alphabet.cls_idx):
             flat_predictions = flat_predictions[:, 1:]
 
         max_generated_steps = len(token_scores)
@@ -426,7 +420,7 @@ class InferenceHelpersMixin:
             pad_width = max_generated_steps - flat_predictions.size(1)
             pad_tokens = flat_predictions.new_full(
                 (flat_predictions.size(0), pad_width),
-                self.alphabet.padding_idx,  # type: ignore[attr-defined]
+                self.alphabet.padding_idx,
             )
             flat_predictions = torch.cat([flat_predictions, pad_tokens], dim=1)
         elif flat_predictions.size(1) > max_generated_steps:
@@ -439,7 +433,7 @@ class InferenceHelpersMixin:
             log_probs_per_step.append(log_probs.gather(-1, step_tokens).squeeze(-1))
 
         stacked_log_probs = torch.stack(log_probs_per_step, dim=1)
-        valid_mask = flat_predictions != self.alphabet.padding_idx  # type: ignore[attr-defined]
+        valid_mask = flat_predictions != self.alphabet.padding_idx
         stacked_log_probs = stacked_log_probs.masked_fill(~valid_mask, 0.0)
 
         sequence_scores = stacked_log_probs.sum(dim=1)
@@ -471,27 +465,27 @@ class InferenceHelpersMixin:
         """
         processors = [
             # Prevent generation of the padding token which leads to empty sequences in greedy decoding.
-            PadTokenLogitsProcessor(pad_token_id=int(self.alphabet.padding_idx)),  # type: ignore[attr-defined]
+            PadTokenLogitsProcessor(pad_token_id=self.alphabet.padding_idx, eos_token_id=self.alphabet.eos_idx),
             # Enforce minimum length before allowing EOS
             MinimumLengthLogitsProcessor(
-                min_length=self.min_peptide_len,  # type: ignore[attr-defined]
-                bos_token_id=self.alphabet.cls_idx,  # type: ignore[attr-defined]
-                eos_token_id=self.alphabet.eos_idx,  # type: ignore[attr-defined]
+                min_length=self.min_peptide_len,
+                bos_token_id=self.alphabet.cls_idx,
+                eos_token_id=self.alphabet.eos_idx,
             ),
             # Prevent invalid N-terminal modifications
             NTerminalModificationLogitsProcessor(
-                n_term_indices=self.alphabet.possible_n_term_mod_tokens,  # type: ignore[attr-defined]
-                bos_token_id=self.alphabet.cls_idx,  # type: ignore[attr-defined]
+                n_term_indices=self.alphabet.possible_n_term_mod_tokens,
+                bos_token_id=self.alphabet.cls_idx,
             ),
         ]
 
         processors.append(
             PrecursorMassLogitsProcessor(
                 precursors=precursors,
-                alphabet=self.alphabet,  # type: ignore[attr-defined]
-                precursor_mass_tol=self.precursor_mass_tol,  # type: ignore[attr-defined]
-                isotope_error_range=self.isotope_error_range,  # type: ignore[attr-defined]
-                eos_token_id=self.alphabet.eos_idx,  # type: ignore[attr-defined]
+                alphabet=self.alphabet,
+                precursor_mass_tol=self.precursor_mass_tol,
+                isotope_error_range=self.isotope_error_range,
+                eos_token_id=self.alphabet.eos_idx,
             )
         )
 
@@ -531,7 +525,7 @@ class InferenceHelpersMixin:
         spec_idx = batch["spec_idx"]
 
         # Start the generation with the CLS token
-        decoder_start = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=self.device)  # type: ignore[attr-defined]
+        decoder_start = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=self.device)
 
         # Prepare generation arguments
         gen_kwargs = {
@@ -539,11 +533,11 @@ class InferenceHelpersMixin:
             "encoder_outputs": encoder_outputs,
             "encoder_attention_mask": encoder_attention_mask,
             "precursors": precursors,
-            "generation_config": self.generation_config,  # type: ignore[attr-defined]
+            "generation_config": self.generation_config,
         }
 
         # Add min length, N-terminal modification, m/z constraints if enabled
-        if self.use_constraints:  # type: ignore[attr-defined]
+        if self.use_constraints:
             logits_processor, stopping_criteria = self._create_generation_constraints(
                 precursors=precursors,
             )
@@ -551,18 +545,18 @@ class InferenceHelpersMixin:
             gen_kwargs["stopping_criteria"] = stopping_criteria
 
         beam_scorer: MeanLogitsBeamScorer | None = None
-        if self.generation_config.num_beams > 1:  # type: ignore[attr-defined]
+        if self.generation_config.num_beams > 1:
             beam_scorer = MeanLogitsBeamScorer(
                 batch_size=batch_size,
-                num_beams=self.generation_config.num_beams,  # type: ignore[attr-defined]
+                num_beams=self.generation_config.num_beams,
                 device=self.device,
-                pad_token_id=int(self.alphabet.padding_idx),  # type: ignore[attr-defined]
-                eos_token_id=int(self.alphabet.eos_idx),  # type: ignore[attr-defined]
-                max_length=self.generation_config.max_length,  # type: ignore[attr-defined]
-                length_penalty=self.generation_config.length_penalty,  # type: ignore[attr-defined]
-                do_early_stopping=self.generation_config.early_stopping,  # type: ignore[attr-defined]
-                num_beam_hyps_to_keep=self.generation_config.num_return_sequences,  # type: ignore[attr-defined]
-                num_beam_groups=self.generation_config.num_beam_groups,  # type: ignore[attr-defined]
+                pad_token_id=self.alphabet.padding_idx,
+                eos_token_id=self.alphabet.eos_idx,
+                max_length=self.generation_config.max_length,
+                length_penalty=self.generation_config.length_penalty,
+                do_early_stopping=self.generation_config.early_stopping,
+                num_beam_hyps_to_keep=self.generation_config.num_return_sequences,
+                num_beam_groups=self.generation_config.num_beam_groups,
             )
             gen_kwargs["beam_scorer"] = beam_scorer
 
@@ -570,17 +564,17 @@ class InferenceHelpersMixin:
         gen_kwargs["return_dict_in_generate"] = True
         gen_kwargs.setdefault("output_scores", True)
 
-        gen_output = self.generate(**gen_kwargs)  # type: ignore[attr-defined]
+        gen_output = self.generate(**gen_kwargs)
 
         # Extract sequences
         gen_ids = gen_output.sequences
 
-        if self.generation_config.num_return_sequences > 1:  # type: ignore[attr-defined]
-            gen_ids = einops.rearrange(gen_ids, "(b n) l -> b n l", n=self.generation_config.num_return_sequences)  # type: ignore[attr-defined]
+        if self.generation_config.num_return_sequences > 1:
+            gen_ids = einops.rearrange(gen_ids, "(b n) l -> b n l", n=self.generation_config.num_return_sequences)
         else:
             gen_ids = gen_ids.unsqueeze(1)
 
-        gen_ids, _ = self.alphabet.trim_after_eos(gen_ids)  # type: ignore[attr-defined]
+        gen_ids, _ = self.alphabet.trim_after_eos(gen_ids)
 
         # Extract final sequence scores for confidence
         beam_conf = self._compute_beam_confidence(
@@ -596,7 +590,7 @@ class InferenceHelpersMixin:
             spec_idx=spec_idx,
             gt_tokens=gt_tokens,
             precursors=precursors,
-            gen_config=self.generation_config.to_dict(),  # type: ignore[attr-defined]
+            gen_config=self.generation_config.to_dict(),
         )
 
     def _validate_forward_inputs(

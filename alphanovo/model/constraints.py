@@ -75,53 +75,42 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported
         torch.Tensor
             Modified scores with invalid tokens masked to -inf.
         """
+        device = scores.device
+        base_batch_size = self.precursors.shape[0]
         batch_size_times_beams = input_ids.shape[0]
-        num_beams = batch_size_times_beams // self.precursors.shape[0]
+        num_beams = batch_size_times_beams // base_batch_size
 
-        # Expand precursors for beam search
-        precursors_expanded = self.precursors.repeat_interleave(num_beams, dim=0)
+        precursors_expanded = self.precursors.repeat_interleave(num_beams, dim=0).to(device)
         precursor_charges = precursors_expanded[:, 1]
         precursor_mzs = precursors_expanded[:, 2]
 
-        # Calculate current m/z for all beams
         current_mzs = self.alphabet.calc_mass_batch_from_tokens(input_ids, precursor_charges)
+        float_dtype = current_mzs.dtype
 
-        # Get masses for each token in vocabulary
-        token_masses = torch.zeros(self.alphabet.vocab_size, device=scores.device, dtype=torch.float32)
-        for idx in range(self.alphabet.vocab_size):
-            token_str = self.alphabet.idx_to_tok[idx]
-            token_masses[idx] = self.alphabet.masses[token_str]
+        precursor_charges = precursor_charges.to(dtype=float_dtype)
+        precursor_mzs = precursor_mzs.to(dtype=float_dtype)
 
-        # For each sequence in batch, check each possible next token
-        for seq_idx in range(batch_size_times_beams):
-            current_mz = current_mzs[seq_idx]
-            charge = precursor_charges[seq_idx]
-            precursor_mz = precursor_mzs[seq_idx]
+        token_masses = self.alphabet.token_masses.to(device=device, dtype=current_mzs.dtype)
+        min_mass_increase = token_masses + self.min_mass_correction
 
-            for token_idx in range(self.alphabet.vocab_size):
-                # Never mask EOS token
-                if token_idx == self.eos_token_id:
-                    continue
+        # Hypothetical m/z if we were to add each token next (broadcasted over beams and vocab).
+        hypothetical_mz = current_mzs[:, None] + min_mass_increase.unsqueeze(0) / precursor_charges[:, None]
 
-                # Calculate minimum possible mass if we add this token
-                # (minimum because we account for negative mass AAs)
-                token_mass = token_masses[token_idx]
-                min_possible_mass_increase = token_mass + self.min_mass_correction
-                hypothetical_mz = current_mz + min_possible_mass_increase / charge
+        isotope_errors = torch.arange(
+            self.isotope_error_range[0],
+            self.isotope_error_range[1] + 1,
+            device=device,
+            dtype=current_mzs.dtype,
+        )
 
-                # Check if this would exceed tolerance for ALL isotope errors
-                exceeds_for_all_isotopes = True
-                for isotope in range(self.isotope_error_range[0], self.isotope_error_range[1] + 1):
-                    target_mz = precursor_mz - isotope * MASS_ISOTOPE / charge
-                    delta_mass_ppm = ((hypothetical_mz - target_mz) / precursor_mz) * 1e6
+        isotope_mass = torch.tensor(float(MASS_ISOTOPE), device=device, dtype=current_mzs.dtype)
+        target_mz = precursor_mzs[:, None] - isotope_errors[None, :] * (isotope_mass / precursor_charges[:, None])
 
-                    if delta_mass_ppm <= self.precursor_mass_tol:
-                        exceeds_for_all_isotopes = False
-                        break
+        delta_mass_ppm = (hypothetical_mz[:, None, :] - target_mz[:, :, None]) / precursor_mzs[:, None, None] * 1e6
 
-                # If it exceeds for all isotope errors, mask this token
-                if exceeds_for_all_isotopes:
-                    scores[seq_idx, token_idx] = float("-inf")
+        mask = (delta_mass_ppm > self.precursor_mass_tol).all(dim=1)
+        mask[:, self.eos_token_id] = False
+        scores.masked_fill_(mask, float("-inf"))
 
         return scores
 
@@ -129,11 +118,13 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported
 class PadTokenLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported-base]
     """Prevent generation of the padding token."""
 
-    def __init__(self, pad_token_id: int) -> None:
+    def __init__(self, pad_token_id: int, eos_token_id: int) -> None:
         self.pad_token_id = pad_token_id
+        self.eos_token_id = eos_token_id
 
     def __call__(self, input_ids: torch.Tensor, scores: torch.Tensor) -> torch.Tensor:
-        scores[..., self.pad_token_id] = float("-inf")
+        seen_eos = input_ids.eq(self.eos_token_id).any(dim=-1)
+        scores[~seen_eos, self.pad_token_id] = float("-inf")
         return scores
 
 

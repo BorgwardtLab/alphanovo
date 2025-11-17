@@ -40,6 +40,12 @@ def coerce_token_sequences(values: Iterable[Any], *, dtype: torch.dtype = torch.
     -------
     list[torch.Tensor]
         List of 1D tensors suitable for downstream metric computation.
+
+    Examples
+    --------
+    >>> values = [[1, 2, 3], [4, 5, 6]]
+    >>> coerce_token_sequences(values)
+    [tensor([1, 2, 3]), tensor([4, 5, 6])]
     """
     tensors: list[torch.Tensor] = []
     for value in values:

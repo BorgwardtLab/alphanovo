@@ -471,7 +471,7 @@ class Alphabet:
             The decoded peptide sequence as a string.
         """
         if remove_special_tokens:
-            indices = self._remove_special_tokens(indices)
+            indices = self.remove_special_tokens(indices)
         if to_mass_equivalent:
             indices = self._decode_to_mass_equivalent(indices)
         if remove_modifications:
@@ -486,26 +486,9 @@ class Alphabet:
             return [_decode(seq) for seq in indices]  # type: ignore[invalid-argument-type] TODO (types): seq can be int when indices is list[int], but _decode expects Tensor
         return _decode(indices)  # type: ignore[invalid-argument-type] # TODO: stick to one method signature, e.g. by adding ,{"missing_columns": []}
 
-    def remove_special_tokens(self, indices: torch.Tensor) -> torch.Tensor | list[torch.Tensor]:
-        """
-        Remove special tokens (CLS, PAD, EOS) from token indices.
-
-        Parameters
-        ----------
-        indices : torch.Tensor
-            Token tensor of shape ``(seq_len,)`` or ``(batch, seq_len)``.
-
-        Returns
-        -------
-        torch.Tensor | list[torch.Tensor]
-            The filtered tensor for 1D inputs, or a list of tensors (one per row)
-            for 2D inputs.
-        """
-        return self._remove_special_tokens(indices)
-
     def trim_after_eos(self, tokens: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """
-        Replace positions following the first ``<eos>`` token with padding.
+        Replace positions following the first ``<eos>`` token with ``<pad>`` tokens.
 
         Parameters
         ----------
@@ -569,9 +552,20 @@ class Alphabet:
 
         return indices
 
-    def _remove_special_tokens(self, tokens: torch.Tensor) -> torch.Tensor | list[torch.Tensor]:
+    def remove_special_tokens(self, tokens: torch.Tensor) -> torch.Tensor | list[torch.Tensor]:
         """
-        Core implementation for removing special tokens.
+        Remove special tokens (CLS, PAD, EOS) from token indices.
+
+        Parameters
+        ----------
+        indices : torch.Tensor
+            Token tensor of shape ``(seq_len,)`` or ``(batch, seq_len)``.
+
+        Returns
+        -------
+        torch.Tensor | list[torch.Tensor]
+            The filtered tensor for 1D inputs, or a list of tensors (one per row)
+            for 2D inputs.
         """
         if tokens.dim() == 2:
             trimmed, mask = self.trim_after_eos(tokens)
