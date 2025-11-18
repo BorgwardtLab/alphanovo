@@ -121,10 +121,10 @@ class ModelRunner:
         if self.config.training.checkpoint.save_top_k is not None:
             checkpoint_callback = ModelCheckpoint(
                 dirpath=self.config.training.checkpoint.model_save_folder_path,
-                monitor="valid_loss",
-                mode="min",
+                monitor="pep_recall",
+                mode="max",
                 save_top_k=self.config.training.checkpoint.save_top_k,
-                filename="model-epoch{epoch:02d}-step{step:06d}-vloss{valid_loss:.4f}",
+                filename="model-epoch{epoch:02d}-step{step:06d}-pep_recall{pep_recall:.4f}",
                 save_last=True,
                 auto_insert_metric_name=False,
                 enable_version_counter=False,
