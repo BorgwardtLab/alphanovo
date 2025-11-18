@@ -53,7 +53,7 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         Per-rank batch size (local batch size).
     skip_batches : int, default=0
         Number of optimizer steps already completed at ``epoch_to_resume_from``.
-        The sampler uses this along with gradient accumulation and world size to
+        The sampler uses this along with the world size to
         compute how many global samples to skip when resuming.
     epoch_to_resume_from : int, default=0
         Epoch number to apply ``skip_batches``. In other epochs, no skipping is
@@ -122,13 +122,6 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
             return int(torch.distributed.get_rank())
         return 0
 
-    def _accumulation_for_epoch(self, epoch: int) -> int:
-        accum = getattr(self._trainer, "accumulate_grad_batches", 1)
-        # This is when one sets a different accumulation schedule per epoch
-        if isinstance(accum, dict):
-            accum = accum.get(epoch, 1)
-        return max(1, accum)
-
     def _current_epoch(self) -> int:
         return int(self._trainer.current_epoch if self._epoch_override is None else self._epoch_override)
 
@@ -143,10 +136,9 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         # Compute how many samples to skip when resuming
         samples_to_skip_count = 0
         if epoch == self._epoch_to_resume_from and self._skip_batches > 0:
-            world_size = self._get_world_size(), self._get_rank()
-            accum = self._accumulation_for_epoch(epoch)
+            world_size, _rank = self._get_world_size(), self._get_rank()
             global_microbatch = self._batch_size * max(1, world_size)
-            samples_to_skip_count = self._skip_batches * accum * global_microbatch
+            samples_to_skip_count = self._skip_batches * global_microbatch
             samples_to_skip_count = min(samples_to_skip_count, self._num_samples)
 
         remaining = all_indices[samples_to_skip_count:]
