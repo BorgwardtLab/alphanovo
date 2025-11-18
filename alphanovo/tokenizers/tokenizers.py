@@ -145,17 +145,27 @@ class Alphabet:
         if not amino_acids:
             raise ValueError("amino_acids is empty or not properly initialized")
 
-        for mod, mass in modifications.items():
-            _mod_name, location = mod[1:-1].split("@")
-            if location in amino_acids or "^" in location:
-                # For AA modifications or special cases like 'Q^Any_N-term'
-                base_aa = location.split("^")[0] if "^" in location else location
-                if base_aa not in masses_dict:
-                    raise ValueError(f"Modification {mod} references unknown amino acid {base_aa}")
-                masses_dict[mod] = masses_dict[base_aa] + mass
-            else:
-                # For terminal modifications
-                masses_dict[mod] = mass
+        parsed_locations = [(mod, mass, mod[1:-1].split("@", 1)[1]) for mod, mass in modifications.items()]
+
+        residue_mods = [
+            (mod, mass, location.split("^", 1)[0] if "^" in location else location)
+            for mod, mass, location in parsed_locations
+            if location in amino_acids or ("^" in location and "Any_N-term" not in location)
+        ]
+
+        terminal_mods = [
+            (mod, mass)
+            for mod, mass, location in parsed_locations
+            if location not in amino_acids and ("^" not in location or "Any_N-term" in location)
+        ]
+
+        for mod, mass, base_aa in residue_mods:
+            if base_aa not in masses_dict:
+                raise ValueError(f"Modification {mod} references unknown amino acid {base_aa}")
+            masses_dict[mod] = mass + masses_dict[base_aa]
+
+        masses_dict |= {mod: float(mass) for mod, mass in terminal_mods}
+
         return masses_dict
 
     @staticmethod
@@ -388,20 +398,34 @@ class Alphabet:
             The modified peptide sequence with modifications in square brackets.
         """
         if not mods:
-            return list(sequence)
-        seq_list = list(sequence)
+            tokens = list(sequence)
+            return tokens[::-1] if self.reverse else tokens
+
+        residues: list[dict[str, str]] = [{"base": aa, "token": aa} for aa in sequence]
+        n_term_mods: list[str] = []
+        c_term_mods: list[str] = []
+
         for mod, position in zip(mods.split(";"), positions.split(";"), strict=False):
             index = int(position)
+            mod_token = f"[{mod}]"
+
             if index < 0:
-                seq_list.append(f"[{mod}]")
-            elif index == 0:
-                seq_list = [f"[{mod}]", *seq_list]
-            else:
-                index -= 1
-            seq_list[index] = f"[{mod}]"
+                c_term_mods.append(mod_token)
+                continue
+
+            if index == 0:
+                n_term_mods.append(mod_token)
+                continue
+
+            residue_idx = index - 1
+            residues[residue_idx]["token"] = mod_token
+
+        ordered_tokens = [entry["token"] for entry in residues]
+        final_tokens = [*n_term_mods, *ordered_tokens, *c_term_mods]
+
         if self.reverse:
-            seq_list = seq_list[::-1]
-        return seq_list
+            return final_tokens[::-1]
+        return final_tokens
 
     def tokenize(self, sequence: str, mods: str, positions: str) -> list[str]:
         """
