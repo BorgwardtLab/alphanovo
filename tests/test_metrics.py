@@ -183,8 +183,6 @@ def test_peptide_levenshtein(request, peptides_fixture, result) -> None:
         ("corrupted_predicted_peptides_single_sequence", 1.0),
         ("mismatching_peptide_from_model", 0.6364),
         ("equivalent_peptides_masses", 0.6774),
-        ("mismatching_peptide_from_model", 0.6364),
-        ("equivalent_peptides_masses", 0.6774),
         ("empty_peptides", 0.0),
     ],
 )

@@ -140,6 +140,86 @@ class TestAlphabetModifications:
         expected = ["P", "E", "P", "T", "I", "D", "E", "[Amidated@Any_C-term]"]
         assert result == expected
 
+    @pytest.mark.parametrize(
+        ("sequence", "mods", "sites", "expected_tokens", "charge", "expected_mz"),
+        [
+            (
+                "QKPHPSMEKHPPRTT",
+                "Gln->pyro-Glu@Q^Any_N-term;Oxidation@M",
+                "0;7",
+                [
+                    "[Gln->pyro-Glu@Q^Any_N-term]",
+                    "Q",
+                    "K",
+                    "P",
+                    "H",
+                    "P",
+                    "S",
+                    "[Oxidation@M]",
+                    "E",
+                    "K",
+                    "H",
+                    "P",
+                    "P",
+                    "R",
+                    "T",
+                    "T",
+                ],
+                4,
+                443.22433,
+            ),
+            (
+                "AAVAVGAASGC",
+                "Acetyl@Any_N-term;Carbamidomethyl@C",
+                "0;11",
+                [
+                    "[Acetyl@Any_N-term]",
+                    "A",
+                    "A",
+                    "V",
+                    "A",
+                    "V",
+                    "G",
+                    "A",
+                    "A",
+                    "S",
+                    "G",
+                    "[Carbamidomethyl@C]",
+                ],
+                2,
+                488.23184,
+            ),
+        ],
+    )
+    def test_apply_modifications_and_mass(
+        self,
+        alphabet,
+        sequence,
+        mods,
+        sites,
+        expected_tokens,
+        charge,
+        expected_mz,
+    ):
+        """Ensure complex modification combinations preserve residue alignment and masses."""
+
+        tokens = alphabet.apply_modifications(sequence, mods, sites)
+        assert tokens == expected_tokens
+
+        token_indices = alphabet.encode(sequence, mods, sites)
+        token_tensor = torch.tensor(token_indices, dtype=torch.long)
+        mz = alphabet.calc_mass_batch_from_tokens(
+            token_tensor.unsqueeze(0), torch.tensor([charge], dtype=torch.float32)
+        ).item()
+        assert mz == pytest.approx(expected_mz, rel=1e-4)
+
+        tokenized = alphabet.tokenize(sequence, mods, sites)
+        assert tokenized == expected_tokens
+
+        encoded = alphabet.encode(sequence, mods, sites)
+        mass = alphabet.get_sequence_mass(encoded, charge)
+        assert mass == pytest.approx(expected_mz, rel=0, abs=1e-4)
+
 
 class TestAlphabetTokenization:
     """Test suite for tokenize and encode methods."""

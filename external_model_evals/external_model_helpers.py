@@ -420,7 +420,7 @@ def export_prediction_folder(
         pred_tokenized = tokenize_sequences(pred_sequences, pred_mods, pred_mod_sites)
         mgf_tokenized = tokenize_sequences(mgf_sequences, mgf_mods, mgf_mod_sites)
 
-        alphabet = Alphabet(TOKENS)
+        alphabet = Alphabet()
         for i in range(len(pred_tokenized)):
             pred_list = pred_tokenized[i].tolist()
             mgf_list = mgf_tokenized[i].tolist()
