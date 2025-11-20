@@ -410,7 +410,7 @@ def export_prediction_folder(
         if gt_data is None:
             continue
 
-        mgf_sequences, mgf_mods, mgf_mod_sites, prec_mz_tensor, prec_charge_tensor = gt_data
+        mgf_sequences, mgf_mods, mgf_mod_sites, _prec_mz_tensor, _prec_charge_tensor = gt_data
 
         if len(pred_sequences) != len(mgf_sequences):
             logger.error(

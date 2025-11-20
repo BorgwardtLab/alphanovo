@@ -11,7 +11,7 @@ The script:
 1. Loads AlphaNovo inference results from the standardized directory structure
 2. Loads tokenized competitor model predictions from CSV files (output from
 
-  python alphanovo/utils/evals/eval_casanovo_predictions.py \
+  python -m external_model_evals casanovo \
     /fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/casanovo_results/five_species/ \
     --mgf_dir /fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/mgf/ \
     --output /dev/null \

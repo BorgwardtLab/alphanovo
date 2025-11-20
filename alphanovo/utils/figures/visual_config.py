@@ -1,10 +1,19 @@
 """Visual configuration for consistent matplotlib styling across figures."""
 
+import json
 from pathlib import Path
 
 import matplotlib as mpl
 from matplotlib import font_manager
 from matplotlib.colors import to_hex, to_rgb
+
+RC_PARAMS_PATH = Path(__file__).with_name("rcparams.json")
+
+
+def load_rcparams() -> dict[str, object]:
+    """Load rcParams configuration from the bundled JSON file."""
+    with RC_PARAMS_PATH.open() as f:
+        return json.load(f)
 
 
 def setup_fonts() -> None:
@@ -25,23 +34,8 @@ def apply_style() -> None:
     """Apply consistent matplotlib rcParams styling."""
     setup_fonts()
 
-    mpl.rcParams.update(
-        {
-            "font.family": "Roboto",
-            "font.sans-serif": ["Roboto", "DejaVu Sans"],
-            "pdf.fonttype": 42,
-            "ps.fonttype": 42,
-            # Custom colors
-            "text.color": "#505153",
-            "axes.labelcolor": "#505153",
-            "axes.edgecolor": "#505153",
-            "axes.titlecolor": "#505153",
-            "xtick.color": "#505153",
-            "ytick.color": "#505153",
-            "grid.color": "#505153",
-            "axes.linewidth": 1.5,
-        }
-    )
+    rc_config = load_rcparams()
+    mpl.rcParams.update(rc_config)
 
 
 def lighten_color(color: str, amount: float = 0.25) -> str:
