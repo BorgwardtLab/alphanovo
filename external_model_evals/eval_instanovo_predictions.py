@@ -5,7 +5,6 @@ This script processes InstaNovo peptide sequence predictions and calculates vari
 including accuracy, precision, recall, F1 score, and more.
 """
 
-import argparse
 import ast
 import math
 from typing import Any
@@ -14,7 +13,19 @@ import pandas as pd
 import torch
 from loguru import logger
 
-from alphanovo.utils.evals.external_model_helpers import extract_aa_sequence_and_mod_details, process_prediction_folder
+from external_model_evals._common import (
+    EvalRunConfig,
+    configure_logger,
+    normalize_log_level,
+)
+from external_model_evals.external_model_helpers import (
+    export_prediction_folder,
+    extract_aa_sequence_and_mod_details,
+    process_prediction_folder,
+)
+
+DEFAULT_MGF_DIR = "/fs/pool/pool-mann-borgwardt/alphanovo/casanovo/ninespecies/ninespecies_mgf/"
+DEFAULT_INSTANOVO_COLUMN = "transformer_predictions"
 
 
 def _extract_nterm_modifications(seq: str, ptm_map: dict) -> tuple[str, str]:
@@ -251,41 +262,37 @@ def _load_instanovo_predictions_helper(
     return sequences, mods, mod_sites, conf_tensor
 
 
-def main() -> None:
-    """Main entry point for InstaNovo prediction processing."""
-    parser = argparse.ArgumentParser(description="Process InstaNovo prediction files and create metrics CSV")
-    parser.add_argument("pred_dir", help="Directory containing InstaNovo prediction CSV files")
-    parser.add_argument(
-        "--mgf_dir",
-        default="/fs/pool/pool-mann-borgwardt/alphanovo/casanovo/ninespecies/ninespecies_mgf/",
-        help="Directory containing ground truth MGF files",
-    )
-    parser.add_argument("--output", help="Output CSV file path", required=True)
-    parser.add_argument(
-        "--instanovo_column",
-        default="transformer_predictions",
-        help="Column name for InstaNovo predictions",
-    )
-    parser.add_argument(
-        "--log_level",
-        default="INFO",
-        choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
-        help="Set the logging level (default: INFO)",
-    )
-
-    args = parser.parse_args()
+def run(config: EvalRunConfig, instanovo_column: str = DEFAULT_INSTANOVO_COLUMN) -> None:
+    """Execute the InstaNovo evaluation workflow."""
+    normalized_level = normalize_log_level(config.log_level)
+    configure_logger(normalized_level)
 
     def load_predictions_func(pred_path: str) -> tuple[list[str], list[str], list[str], torch.Tensor | None] | None:
-        return _load_instanovo_predictions_helper(pred_path, args.instanovo_column)
+        return _load_instanovo_predictions_helper(pred_path, instanovo_column)
+
+    if config.export_tokenized_only:
+        export_prediction_folder(
+            config.pred_dir,
+            config.mgf_dir,
+            config.output_tokenized,
+            ".csv",
+            load_predictions_func,
+        )
+        return
 
     process_prediction_folder(
-        args.pred_dir,
-        args.mgf_dir,
-        args.output,
+        config.pred_dir,
+        config.mgf_dir,
+        config.output,
         ".csv",
         load_predictions_func,
     )
 
-
-if __name__ == "__main__":
-    main()
+    if config.export_tokenized_with_metrics:
+        export_prediction_folder(
+            config.pred_dir,
+            config.mgf_dir,
+            config.output_tokenized,
+            ".csv",
+            load_predictions_func,
+        )

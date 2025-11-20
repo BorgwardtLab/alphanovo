@@ -11,14 +11,26 @@ the spectra in the corresponding MGF file. When a scan index is missing in the p
 empty placeholders are inserted to keep the alignment intact.
 """
 
-import argparse
 import re
 
 import pandas as pd
 import torch
 from loguru import logger
 
-from alphanovo.utils.evals.external_model_helpers import extract_aa_sequence_and_mod_details, process_prediction_folder
+from external_model_evals._common import (
+    EvalRunConfig,
+    configure_logger,
+    normalize_log_level,
+)
+from external_model_evals.external_model_helpers import (
+    export_prediction_folder,
+    extract_aa_sequence_and_mod_details,
+    process_prediction_folder,
+)
+
+DEFAULT_MGF_DIR = "/fs/pool/pool-mann-borgwardt/alphanovo/piprimenovo/ninespecies/ninespecies_mgf/"
+
+pd.set_option("display.max_columns", None)
 
 
 def load_piprimenovo_predictions(tsv_path: str) -> pd.DataFrame | None:
@@ -131,37 +143,34 @@ def _load_piprimenovo_predictions_helper(
     return sequences, mods, mod_sites, conf_tensor
 
 
-def main() -> None:
-    """Entry point for evaluating PiPrimeNovo predictions."""
-    parser = argparse.ArgumentParser(
-        description="Process PiPrimeNovo prediction files and create a metrics CSV",
-    )
-    parser.add_argument("pred_dir", help="Directory containing PiPrimeNovo prediction files")
-    parser.add_argument(
-        "--mgf_dir",
-        default="/fs/pool/pool-mann-borgwardt/alphanovo/piprimenovo/ninespecies/ninespecies_mgf/",
-        help="Directory containing ground truth MGF files",
-    )
-    parser.add_argument("--output", help="Output CSV file path", required=True)
-    parser.add_argument(
-        "--log_level",
-        default="INFO",
-        choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
-        help="Set the logging level (default: INFO)",
-    )
+def run(config: EvalRunConfig) -> None:
+    """Execute the PiPrimeNovo evaluation workflow."""
+    normalized_level = normalize_log_level(config.log_level)
+    configure_logger(normalized_level)
 
-    args = parser.parse_args()
-    logger.remove()
-    logger.add(lambda msg: print(msg, end=""), level=args.log_level)
+    if config.export_tokenized_only:
+        export_prediction_folder(
+            config.pred_dir,
+            config.mgf_dir,
+            config.output_tokenized,
+            ".tsv",
+            _load_piprimenovo_predictions_helper,
+        )
+        return
 
     process_prediction_folder(
-        args.pred_dir,
-        args.mgf_dir,
-        args.output,
+        config.pred_dir,
+        config.mgf_dir,
+        config.output,
         ".tsv",
         _load_piprimenovo_predictions_helper,
     )
 
-
-if __name__ == "__main__":
-    main()
+    if config.export_tokenized_with_metrics:
+        export_prediction_folder(
+            config.pred_dir,
+            config.mgf_dir,
+            config.output_tokenized,
+            ".tsv",
+            _load_piprimenovo_predictions_helper,
+        )

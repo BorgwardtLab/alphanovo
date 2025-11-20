@@ -6,13 +6,20 @@ ProForma notation (e.g., "VM[Oxidation]QYFLK") and calculates various metrics in
 accuracy, precision, recall, F1 score, and more.
 """
 
-import argparse
 import re
 
 import pandas as pd
+import torch
 from loguru import logger
 
-from alphanovo.utils.evals.external_model_helpers import extract_aa_sequence_and_mod_details, process_prediction_folder
+from external_model_evals._common import EvalRunConfig, configure_logger, normalize_log_level
+from external_model_evals.external_model_helpers import (
+    export_prediction_folder,
+    extract_aa_sequence_and_mod_details,
+    process_prediction_folder,
+)
+
+DEFAULT_MGF_DIR = "/fs/pool/pool-mann-borgwardt/alphanovo/casanovo/ninespecies/ninespecies_mgf/"
 
 
 def load_casanovo_predictions(mztab_path: str) -> pd.DataFrame | None:
@@ -116,45 +123,126 @@ def process_casanovo_predictions(mztab_path: str) -> list[str]:
     return sequences_full
 
 
+def process_casanovo_confidence_scores(mztab_path: str) -> list[float]:
+    """
+    Load confidence scores from a Casanovo mztab file and align them with scan indices.
+
+    Uses the same alignment logic as process_casanovo_predictions to ensure scores
+    match the sequence alignment.
+
+    Parameters
+    ----------
+    mztab_path : str
+        Path to the mztab file with predictions.
+
+    Returns
+    -------
+    list[float]
+        A list of confidence scores aligned by scan index. NaN values are used
+        as placeholders for scans without a corresponding prediction.
+    """
+    df = load_casanovo_predictions(mztab_path)
+
+    if df is None:
+        return []
+
+    if "spectra_ref" not in df.columns:
+        logger.info(f"No spectra_ref column found in {mztab_path}, cannot align scores")
+        return []
+
+    if len(df.columns) < 9:
+        logger.warning(f"Not enough columns in {mztab_path} for confidence scores")
+        return []
+
+    confidence_scores = df.iloc[:, 8].astype(float)
+    spectra_refs = df["spectra_ref"].astype(str)
+
+    scan_indices: list[int] = []
+    for ref in spectra_refs:
+        match = re.search(r"index=(\d+)", ref)
+        if match:
+            scan_indices.append(int(match.group(1)))
+        else:
+            scan_indices.append(-1)
+
+    valid_indices = [idx for idx in scan_indices if idx >= 0]
+
+    if not valid_indices:
+        logger.info(f"No valid scan indices found in {mztab_path}")
+        return []
+
+    max_scan = max(valid_indices)
+    scores_full: list[float] = [float("nan")] * (max_scan + 1)
+
+    for score, idx in zip(confidence_scores, scan_indices, strict=False):
+        if idx < 0:
+            continue
+
+        if not pd.isna(scores_full[idx]):
+            logger.debug(f"Duplicate score for scan index {idx} - keeping the first occurrence.")
+            continue
+
+        scores_full[idx] = float(score)
+
+    num_missing = sum(1 for s in scores_full if pd.isna(s))
+    logger.info(
+        f"Loaded {len(confidence_scores)} confidence scores from {mztab_path}. "
+        f"Inserted {num_missing} NaN score(s) for missing scans (total scans = {len(scores_full)})."
+    )
+
+    return scores_full
+
+
 def _load_casanovo_predictions_helper(
     pred_path: str,
-) -> tuple[list[str], list[str], list[str], None] | None:
-    """Load and process Casanovo predictions."""
+) -> tuple[list[str], list[str], list[str], torch.Tensor | None] | None:
+    """Load and process Casanovo predictions with confidence scores."""
     raw_predictions = process_casanovo_predictions(pred_path)
     if not raw_predictions:
         return None
 
     sequences, mods, mod_sites = extract_aa_sequence_and_mod_details(raw_predictions)
-    return sequences, mods, mod_sites, None
+
+    confidence_scores = process_casanovo_confidence_scores(pred_path)
+    conf_tensor = None
+    if confidence_scores and len(confidence_scores) == len(sequences):
+        conf_tensor = torch.tensor(confidence_scores, dtype=torch.float32)
+    elif confidence_scores:
+        logger.warning(
+            f"Confidence scores length ({len(confidence_scores)}) doesn't match sequences length ({len(sequences)})"
+        )
+
+    return sequences, mods, mod_sites, conf_tensor
 
 
-def main() -> None:
-    """Main entry point for Casanovo prediction processing."""
-    parser = argparse.ArgumentParser(description="Process Casanovo prediction files and create metrics CSV")
-    parser.add_argument("pred_dir", help="Directory containing Casanovo mztab prediction files")
-    parser.add_argument(
-        "--mgf_dir",
-        default="/fs/pool/pool-mann-borgwardt/alphanovo/casanovo/ninespecies/ninespecies_mgf/",
-        help="Directory containing ground truth MGF files",
-    )
-    parser.add_argument("--output", help="Output CSV file path", required=True)
-    parser.add_argument(
-        "--log_level",
-        default="INFO",
-        choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
-        help="Set the logging level (default: INFO)",
-    )
+def run(config: EvalRunConfig) -> None:
+    """Execute the Casanovo evaluation workflow."""
+    normalized_level = normalize_log_level(config.log_level)
+    configure_logger(normalized_level)
 
-    args = parser.parse_args()
+    if config.export_tokenized_only:
+        export_prediction_folder(
+            config.pred_dir,
+            config.mgf_dir,
+            config.output_tokenized,
+            ".mztab",
+            _load_casanovo_predictions_helper,
+        )
+        return
 
     process_prediction_folder(
-        args.pred_dir,
-        args.mgf_dir,
-        args.output,
+        config.pred_dir,
+        config.mgf_dir,
+        config.output,
         ".mztab",
         _load_casanovo_predictions_helper,
     )
 
-
-if __name__ == "__main__":
-    main()
+    if config.export_tokenized_with_metrics:
+        export_prediction_folder(
+            config.pred_dir,
+            config.mgf_dir,
+            config.output_tokenized,
+            ".mztab",
+            _load_casanovo_predictions_helper,
+        )
