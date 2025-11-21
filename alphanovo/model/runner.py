@@ -523,10 +523,6 @@ class ModelRunner:
         test_paths : AnnotatedSpectrumIndex or SpectrumIndex, optional
             A spectrum index for evaluation or inference.
         """
-        n_devices = self.trainer.num_devices
-        train_bs = self.config.loaders.train.batch_size // n_devices
-        eval_bs = self.config.loaders.val.batch_size // n_devices
-
         self._get_loader_state_from_ckpt()
 
         self.datamodule = DeNovoDataModule(
@@ -539,8 +535,8 @@ class ModelRunner:
             min_intensity=self.config.preprocessing.min_intensity,
             remove_precursor_tol=self.config.preprocessing.remove_precursor_tol,
             n_workers=self.config.compute.n_workers,
-            train_batch_size=train_bs,
-            eval_batch_size=eval_bs,
+            train_batch_size=self.config.loaders.train.batch_size,
+            eval_batch_size=self.config.loaders.val.batch_size,
             dataset_type=self.config.data.dataset_type,
             is_preprocessed=self.config.loaders.is_preprocessed,
             min_sequence_coverage=self.config.preprocessing.min_sequence_coverage,
