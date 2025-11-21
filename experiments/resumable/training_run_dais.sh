@@ -117,6 +117,7 @@ srun python scripts/train.py \
   training.validate_before_training=false \
   training.checkpoint.model_save_folder_path="${CKPT_DIR}" \
   logs.wandb.id="${SLURM_JOB_NAME}-${SLURM_JOB_ID}" \
+  logs.wandb.name="${SLURM_JOB_NAME}-${SLURM_JOB_ID}" \
   "${RESUME[@]}"
 
 # If training completes naturally, kill the timer
