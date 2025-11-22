@@ -146,6 +146,19 @@ class ModelRunner:
                 logger.info("Ampere+ GPU detected, setting float32 matmul precision to 'medium' (TF32)")
                 torch.set_float32_matmul_precision("medium")
 
+    @property
+    def effective_batch_size(self) -> int:
+        """Calculate the effective batch size."""
+        if self.trainer is None:
+            raise RuntimeError("Trainer must be initialized to calculate effective batch size.")
+
+        return (
+            self.config.loaders.train.batch_size
+            * self.config.training.accumulate_grad_batches
+            * self.trainer.num_devices
+            * self.trainer.num_nodes
+        )
+
     def train(
         self,
         train_peak_path: Iterable[str],
@@ -156,6 +169,7 @@ class ModelRunner:
         self.initialize_trainer()
         self.initialize_data_module(train_peak_path, valid_peak_path)
         self.datamodule.setup()
+
         self.initialize_model(load_weights=False)
         if self.config.training.validate_before_training:
             logger.info("Running validation loop first to check the weight initialization performance.")
@@ -248,6 +262,7 @@ class ModelRunner:
         self.initialize_trainer()
         self.initialize_model(load_weights=True)
         self.initialize_data_module(test_paths=peak_path)
+
         self.datamodule.setup(stage="test", annotated=True)
         tic = time.time()
         predictions = self.trainer.predict(self.model, self.datamodule)
@@ -344,6 +359,7 @@ class ModelRunner:
 
         logger.trace(f"Trainer configured with:\n{trainer_cfg}")
         self.trainer = pl.Trainer(**trainer_cfg)
+        self._log_hardware_configuration()
 
     def _compute_training_schedule(self) -> tuple[float, float]:
         """
@@ -355,12 +371,8 @@ class ModelRunner:
             (warmup_iters, cosine_schedule_period_iters)
         """
         if self.datamodule is not None and self.datamodule.train_dataset is not None:
-            # Effective batch size across all devices: batch_size * accumulate_grad_batches
-            # Total iterations = (total_samples * epochs) / effective_batch_size
             total_iters = math.ceil(
-                len(self.datamodule.train_dataset)
-                * self.config.training.max_epochs
-                / (self.config.loaders.train.batch_size * self.config.training.accumulate_grad_batches)
+                len(self.datamodule.train_dataset) * self.config.training.max_epochs / self.effective_batch_size
             )
         else:
             total_iters = 1.0
@@ -732,3 +744,14 @@ class ModelRunner:
         result = self.model.load_state_dict(state_dict)
         logger.info(f"Missing keys: {result.missing_keys}")
         logger.info(f"Unexpected keys: {result.unexpected_keys}")
+
+    def _log_hardware_configuration(self) -> None:
+        """Log the hardware configuration."""
+        logger.info("Training run configuration:")
+        logger.info(f"Effective batch size: {self.effective_batch_size}")
+        logger.info(f"Number of devices: {self.trainer.num_devices}")
+        logger.info(f"Number of nodes: {self.trainer.num_nodes}")
+        logger.info(f"Number of processes per node: {self.trainer.num_processes_per_node}")
+        logger.info(f"Number of processes: {self.trainer.num_processes}")
+        logger.info(f"Number of GPUs: {self.trainer.num_gpus}")
+        logger.info(f"Number of CPUs: {self.trainer.num_cpus}")
