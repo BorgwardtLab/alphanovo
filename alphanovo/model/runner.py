@@ -751,7 +751,4 @@ class ModelRunner:
         logger.info(f"Effective batch size: {self.effective_batch_size}")
         logger.info(f"Number of devices: {self.trainer.num_devices}")
         logger.info(f"Number of nodes: {self.trainer.num_nodes}")
-        logger.info(f"Number of processes per node: {self.trainer.num_processes_per_node}")
-        logger.info(f"Number of processes: {self.trainer.num_processes}")
-        logger.info(f"Number of GPUs: {self.trainer.num_gpus}")
-        logger.info(f"Number of CPUs: {self.trainer.num_cpus}")
+        logger.info(f"Number of GPUs: {self.trainer.world_size}")
