@@ -130,7 +130,7 @@ class DeNovoModel:
         Parameters
         ----------
         batch : BatchDict
-            The batched inputs produced by `custom_collate` containing the keys specified in BatchDict.
+            The batched inputs produced by `CustomCollate` containing the keys specified in BatchDict.
         outputs : Any
             The raw outputs returned by the underlying HF model.
         spectra_embeds_mask : torch.Tensor

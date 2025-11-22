@@ -1,9 +1,7 @@
-import functools
-
 import numpy as np
 import torch
 
-from alphanovo.dataset.collate import custom_collate
+from alphanovo.dataset.collate import CustomCollate
 from alphanovo.dataset.dataset import SpectraDataset, SpectraIterableDataset, UniformSpectraDataset
 
 
@@ -16,7 +14,7 @@ def _create_dataloader(dataset, batch_size=32, *, shuffle=True, alphabet=None):
         dataset,
         batch_size=batch_size,
         shuffle=shuffle,
-        collate_fn=functools.partial(custom_collate, alphabet=alphabet),
+        collate_fn=CustomCollate(alphabet),
     )
 
 
@@ -96,7 +94,7 @@ def test_tokenization_consistency(test_data) -> None:
 
 
 def test_data_loader_and_collate(test_data) -> None:
-    """Test that DataLoader with custom_collate works correctly with the dataset."""
+    """Test that DataLoader with CustomCollate works correctly with the dataset."""
     dataset = SpectraDataset(test_data["dataset_path"], n_peaks=50)
     dataloader = _create_dataloader(dataset, batch_size=8, alphabet=test_data["alphabet"])
 

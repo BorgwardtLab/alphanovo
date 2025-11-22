@@ -9,7 +9,7 @@ import torch
 from loguru import logger
 from torch.utils.data import DataLoader
 
-from alphanovo.dataset.collate import custom_collate
+from alphanovo.dataset.collate import CustomCollate
 from alphanovo.dataset.dataset import (
     SpectraDataset,
     SpectraIterableDataset,
@@ -115,7 +115,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.dataset_type = dataset_type
         if alphabet is None:
             raise ValueError("Alphabet is required")
-        self.collate_fn = functools.partial(custom_collate, alphabet=alphabet)
+        self.collate_fn = CustomCollate(alphabet)
         self.is_preprocessed = is_preprocessed
         self.min_sequence_coverage = min_sequence_coverage
         self.seed = seed

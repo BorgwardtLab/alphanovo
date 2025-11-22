@@ -8,79 +8,82 @@ from alphanovo.dataset.types import BatchDict
 from alphanovo.tokenizers import Alphabet, BatchConverter
 
 
-def custom_collate(batch: list[dict[str, Any]], alphabet: Alphabet) -> BatchDict:
+class CustomCollate:
     """
-    Custom collate function for batching data in a PyTorch DataLoader.
+    Custom collate class for batching data in a PyTorch DataLoader.
 
-    This function handles variable-length data by padding sequences and
-    organizing the batch into a dictionary of tensors.
+    This class handles variable-length data by padding sequences and organizing
+    the batch into a dictionary of tensors. It processes batches of peptide
+    spectrum data, including mass-to-charge ratios, intensities, precursor
+    information, and sequences.
 
-    Parameters
+    Attributes
     ----------
-    batch : list
-        List of dictionaries, each containing data for a single peptide spectrum.
-        Keys include:
-        - 'charge': Peptide charge state (tensor of integers)
-        - 'precursor_mz': Precursor mass-to-charge ratio (tensor of floats)
-        - 'rt': Retention time (tensor of floats)
-        - 'mods': Peptide modifications (list of strings)
-        - 'mod_sites': Modification sites (list of strings)
-        - 'sequence': Peptide sequence (list of strings)
-        - 'nAA': Number of amino acids in the peptide (tensor of integers)
-        - 'mzs': Mass-to-charge ratios of fragment ions (tensor of floats)
-        - 'intensities': Intensities of fragment ions (tensor of floats)
-
     alphabet : Alphabet
-        Alphabet to use for tokenization.
+        Alphabet to use for tokenization of peptide sequences.
 
-    Returns
-    -------
-    dict
-        Dictionary with the keys from the BatchDict type.
+    Notes
+    -----
+    The input batch should be a list of dictionaries, each containing data for
+    a single peptide spectrum. Expected keys include:
+    - 'charge': Peptide charge state (tensor of integers)
+    - 'precursor_mz': Precursor mass-to-charge ratio (tensor of floats)
+    - 'rt': Retention time (tensor of floats)
+    - 'mods': Peptide modifications (list of strings)
+    - 'mod_sites': Modification sites (list of strings)
+    - 'sequence': Peptide sequence (list of strings)
+    - 'nAA': Number of amino acids in the peptide (tensor of integers)
+    - 'mzs': Mass-to-charge ratios of fragment ions (tensor of floats)
+    - 'intensities': Intensities of fragment ions (tensor of floats)
     """
-    fixed_data = {k: [] for k in batch[0] if k not in ["mzs", "intensities"]}
-    mzs = []
-    intensities = []
 
-    for item in batch:
-        for k in fixed_data:  # noqa: PLC0206
-            fixed_data[k].append(item[k])
-        mzs.append(torch.tensor(item["mzs"], dtype=torch.float32))
-        intensities.append(torch.tensor(item["intensities"], dtype=torch.float32))
+    def __init__(self, alphabet: Alphabet) -> None:
+        self.alphabet = alphabet
 
-    for k in fixed_data:  # noqa: PLC0206
-        if isinstance(fixed_data[k][0], (int, float)):
-            fixed_data[k] = torch.tensor(fixed_data[k])
-        elif isinstance(fixed_data[k][0], str):
-            pass
-        else:
-            fixed_data[k] = torch.tensor(fixed_data[k])
+    def __call__(self, batch: list[dict[str, Any]]) -> BatchDict:
+        fixed_data = {k: [] for k in batch[0] if k not in ["mzs", "intensities"]}
+        mzs = []
+        intensities = []
 
-    # Pad variable-length data
-    mzs_padded = pad_sequence(mzs, batch_first=True)
-    intensities_padded = pad_sequence(intensities, batch_first=True)
+        for item in batch:
+            for k, v in fixed_data.items():
+                v.append(item[k])
+            mzs.append(torch.tensor(item["mzs"], dtype=torch.float32))
+            intensities.append(torch.tensor(item["intensities"], dtype=torch.float32))
 
-    mzs_intensities = torch.stack([mzs_padded, intensities_padded], dim=-1)
+        for k, v in fixed_data.items():
+            if isinstance(v[0], (int, float)):
+                fixed_data[k] = torch.tensor(v)
+            elif isinstance(v[0], str):
+                pass
+            else:
+                fixed_data[k] = torch.tensor(v)
 
-    neutral_mass = (fixed_data["precursor_mz"] - MASS_PROTON) * fixed_data["charge"]
+        # Pad variable-length data
+        mzs_padded = pad_sequence(mzs, batch_first=True)
+        intensities_padded = pad_sequence(intensities, batch_first=True)
 
-    precursors = torch.stack(
-        [
-            neutral_mass.float(),
-            fixed_data["charge"].float(),
-            fixed_data["precursor_mz"].float(),
-        ],
-        dim=-1,
-    )
-    batch_converter = BatchConverter(alphabet, truncation_seq_length=100)
-    _sequences, tokenized_sequence = batch_converter.process_batch(fixed_data)
+        mzs_intensities = torch.stack([mzs_padded, intensities_padded], dim=-1)
 
-    return cast(
-        "BatchDict",
-        {
-            "spectra": mzs_intensities,
-            "precursors": precursors,
-            "gt_tokens": tokenized_sequence,
-            "spec_idx": torch.tensor(fixed_data["spec_idx"], dtype=torch.long),
-        },
-    )
+        neutral_mass = (fixed_data["precursor_mz"] - MASS_PROTON) * fixed_data["charge"]
+
+        precursors = torch.stack(
+            [
+                neutral_mass.float(),
+                fixed_data["charge"].float(),
+                fixed_data["precursor_mz"].float(),
+            ],
+            dim=-1,
+        )
+        batch_converter = BatchConverter(self.alphabet, truncation_seq_length=100)
+        _sequences, tokenized_sequence = batch_converter.process_batch(fixed_data)
+
+        return cast(
+            "BatchDict",
+            {
+                "spectra": mzs_intensities,
+                "precursors": precursors,
+                "gt_tokens": tokenized_sequence,
+                "spec_idx": torch.tensor(fixed_data["spec_idx"], dtype=torch.long),
+            },
+        )
