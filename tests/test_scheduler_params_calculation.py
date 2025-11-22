@@ -22,16 +22,27 @@ def test_model_runner_with_fractional_scheduler_params(test_config, alphabet):
     mock_train_dataset.__len__.return_value = dataset_size
     mock_datamodule.train_dataset = mock_train_dataset
 
+    # Create mock trainer with required attributes for effective_batch_size calculation
+    mock_trainer = MagicMock()
+    mock_trainer.num_devices = 1
+    mock_trainer.num_nodes = 1
+
     expected_total_iters = math.ceil(
         dataset_size
         * config.training.max_epochs
-        / (config.loaders.train.batch_size * config.training.accumulate_grad_batches)
+        / (
+            config.loaders.train.batch_size
+            * config.training.accumulate_grad_batches
+            * mock_trainer.num_devices
+            * mock_trainer.num_nodes
+        )
     )
     expected_cosine_period = 1.0 * expected_total_iters
     expected_warmup_iters = 0.05 * expected_total_iters
 
     runner = ModelRunner(config)
     runner.datamodule = mock_datamodule
+    runner.trainer = mock_trainer
 
     # Create a Mock alphabet with necessary attributes for model initialization
     runner.alphabet = alphabet
@@ -60,10 +71,8 @@ def test_model_runner_with_fractional_scheduler_params(test_config, alphabet):
     )
     assert actual_warmup == expected_warmup_iters, f"Expected warmup_iters={expected_warmup_iters}, got {actual_warmup}"
 
-    assert actual_cosine != 1.0, "BUG: Model received config fraction (1.0) instead of calculated value!"
-    assert actual_warmup != 0.05, "BUG: Model received config fraction (0.05) instead of calculated value!"
-
-    print(f"✓ Calculated scheduler params correctly: cosine={actual_cosine}, warmup={actual_warmup}")
+    assert actual_cosine != 1.0, "Model received config fraction (1.0) instead of calculated value!"
+    assert actual_warmup != 0.05, "Model received config fraction (0.05) instead of calculated value!"
 
 
 def test_loaded_model_params_structure_compliance():
@@ -105,5 +114,3 @@ def test_loaded_model_params_structure_compliance():
     assert "cosine_schedule_period_iters" in alphanovo_source, (
         "AlphaNovo should receive cosine_schedule_period_iters parameter"
     )
-
-    print("✓ Model initialization methods correctly use computed scheduler parameters")
