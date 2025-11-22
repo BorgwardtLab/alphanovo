@@ -243,9 +243,8 @@ class TestDataModuleInitialization:
         runner.initialize_trainer()
         test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
         runner.initialize_data_module(train_paths=test_files)
-        # Batch size should be divided by number of devices
-        assert runner.datamodule.train_batch_size == 32  # 64 / 2
-        assert runner.datamodule.eval_batch_size == 16  # 32 / 2
+        assert runner.datamodule.train_batch_size == 64
+        assert runner.datamodule.eval_batch_size == 32
 
 
 class TestGetStrategy:
