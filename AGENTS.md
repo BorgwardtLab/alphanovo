@@ -114,3 +114,4 @@ When implementing new metrics:
 2. Keep tensors on their original device during `update()` - don't move to CPU
 3. Add corresponding multi-GPU consistency tests
 4. Document the distributed training behavior in the metric's docstring
+5. Hoist imports to the top. I'd rather now in the beginning if some dependency cannot be imported than later.
