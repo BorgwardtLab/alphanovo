@@ -764,6 +764,7 @@ def tiny_alphanovo_model(alphabet: Alphabet) -> AlphaNovo:
     # Attach a mock trainer to the model for testing
     mock_trainer = MagicMock()
     mock_trainer.precision = "32-true"  # Default to full precision
+    mock_trainer.world_size = 1  # Set world_size as integer for single GPU testing
     model._trainer = mock_trainer
     return model
 
@@ -777,5 +778,6 @@ def tiny_casanovo_model(alphabet: Alphabet) -> Casanovo:
     # Attach a mock trainer to the model for testing
     mock_trainer = MagicMock()
     mock_trainer.precision = "32-true"  # Default to full precision
+    mock_trainer.world_size = 1  # Set world_size as integer for single GPU testing
     model._trainer = mock_trainer
     return model
