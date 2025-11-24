@@ -1,14 +1,19 @@
 """Comprehensive tests for the AlphaNovo model and utility classes."""
 
+import math
 from collections.abc import Callable
+from unittest.mock import patch
 
 import pytest
 import torch
+from loguru import logger
 from transformers.modeling_outputs import BaseModelOutput
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.outputs import ForwardOutput, InferenceOutput
+from alphanovo.tokenizers import Alphabet
+from tests.test_utils import encode_peptides
 
 
 def test_encode_inputs(alphanovo_model: AlphaNovo):
@@ -134,6 +139,161 @@ def test_validation_step(alphanovo_model: AlphaNovo, create_test_batch: Callable
     assert "pred" in result
     assert isinstance(result["valid_greedy_loss"], torch.Tensor)
     assert result["valid_greedy_loss"].requires_grad is False
+
+
+def _create_identical_logits(
+    val_targets: torch.Tensor,
+    batch_size: int,
+    target_len: int,
+    vocab_size: int,
+    padding_idx: int,
+    device: torch.device,
+) -> torch.Tensor:
+    """Create logits for identical scenario (perfect predictions)."""
+    logits = torch.full((batch_size, target_len, vocab_size), -100.0, device=device)
+    for t in range(target_len):
+        target_token = val_targets[0, t].item()
+        if target_token != padding_idx:
+            logits[0, t, target_token] = 100.0
+    return logits
+
+
+def _create_random_logits(batch_size: int, target_len: int, vocab_size: int, device: torch.device) -> torch.Tensor:
+    """Create logits for random scenario (random predictions)."""
+    return torch.randn(batch_size, target_len, vocab_size, device=device)
+
+
+def _create_disjoint_logits(
+    alphabet: Alphabet,
+    target_len: int,
+    batch_size: int,
+    vocab_size: int,
+    padding_idx: int,
+    device: torch.device,
+) -> torch.Tensor:
+    """Create logits for disjoint scenario (wrong but valid predictions)."""
+    wrong_peptide = "ALANINE"
+    wrong_tokens = encode_peptides(alphabet, [wrong_peptide]).to(device)
+    wrong_targets = wrong_tokens[:, 1:]
+
+    # Pad or truncate to match target_len
+    if wrong_targets.shape[1] < target_len:
+        padding = torch.full(
+            (batch_size, target_len - wrong_targets.shape[1]),
+            padding_idx,
+            device=device,
+            dtype=wrong_targets.dtype,
+        )
+        wrong_targets = torch.cat([wrong_targets, padding], dim=1)
+    elif wrong_targets.shape[1] > target_len:
+        wrong_targets = wrong_targets[:, :target_len]
+
+    logits = torch.full((batch_size, target_len, vocab_size), -100.0, device=device)
+    for t in range(target_len):
+        wrong_token = wrong_targets[0, t].item()
+        if wrong_token != padding_idx:
+            logits[0, t, wrong_token] = 100.0
+    return logits
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected_loss_max", "expected_loss_min"),
+    [
+        ("identical", 1e-6, None),  # Loss should be ≈ 0
+        ("random", None, None),  # Loss should be high (random predictions)
+        ("disjoint", None, 2.0),  # Loss should be high (wrong but valid peptides)
+    ],
+)
+def test_validation_step_loss_scenarios(
+    alphanovo_model: AlphaNovo,
+    alphabet: Alphabet,
+    scenario: str,
+    expected_loss_max: float | None,
+    expected_loss_min: float | None,
+) -> None:
+    """Test validation_step loss computation with different peptide scenarios.
+
+    Tests three scenarios:
+    - Identical: Predictions match ground truth exactly → loss ≈ 0
+    - Random: Predictions are random tokens → loss should be high (~ln(vocab_size))
+    - Disjoint: Predictions are completely different valid peptides → loss should be high
+
+    Parameters
+    ----------
+    alphanovo_model : AlphaNovo
+        The AlphaNovo model instance.
+    alphabet : Alphabet
+        The alphabet instance for tokenization (from conftest fixture).
+    scenario : str
+        The test scenario: "identical", "random", or "disjoint".
+    expected_loss_max : float | None
+        Maximum expected loss value (for identical scenario).
+    expected_loss_min : float | None
+        Minimum expected loss value (for random/disjoint scenarios).
+    """
+    device = next(alphanovo_model.parameters()).device
+    vocab_size = alphabet.vocab_size
+    padding_idx = alphabet.padding_idx
+
+    if scenario == "random":
+        expected_loss_min = math.log(vocab_size) - 1.0
+        logger.info(f"Expected loss min: {expected_loss_min}")
+
+    # Create a simple peptide and encode it
+    peptide = "PEPTIDE"
+    gt_tokens = encode_peptides(alphabet, [peptide]).to(device)
+
+    # After removing CLS token, targets are gt_tokens[:, 1:]
+    val_targets = gt_tokens[:, 1:]
+    batch_size, target_len = val_targets.shape
+
+    # Create logits based on scenario
+    scenario_creators = {
+        "identical": lambda: _create_identical_logits(
+            val_targets, batch_size, target_len, vocab_size, padding_idx, device
+        ),
+        "random": lambda: _create_random_logits(batch_size, target_len, vocab_size, device),
+        "disjoint": lambda: _create_disjoint_logits(alphabet, target_len, batch_size, vocab_size, padding_idx, device),
+    }
+
+    if scenario not in scenario_creators:
+        msg = f"Unknown scenario: {scenario}"
+        raise ValueError(msg)
+
+    logits = scenario_creators[scenario]()
+    predictions = logits.argmax(dim=-1)
+
+    def mock_inference_step(batch: BatchDict, **kwargs) -> InferenceOutput:
+        return InferenceOutput(
+            logits=logits,
+            prediction=predictions,
+            conf=torch.ones(batch_size, device=device),
+            spec_idx=batch["spec_idx"],
+            gt_tokens=batch["gt_tokens"].to(device),
+            precursors=batch["precursors"].to(device),
+        )
+
+    # Create minimal batch
+    batch: BatchDict = {
+        "spectra": torch.zeros(batch_size, 10, 2),
+        "precursors": torch.tensor([[500.0, 2.0, 250.0]] * batch_size, dtype=torch.float32),
+        "gt_tokens": gt_tokens,
+        "spec_idx": torch.arange(batch_size, dtype=torch.long),
+    }
+
+    with patch.object(alphanovo_model, "inference_step", side_effect=mock_inference_step):
+        result = alphanovo_model.validation_step(batch, 0)
+
+    loss = result["valid_greedy_loss"].item()
+
+    if expected_loss_max is not None:
+        assert loss < expected_loss_max, (
+            f"{scenario.capitalize()} peptides should have loss < {expected_loss_max}, got {loss}"
+        )
+    if expected_loss_min is not None:
+        assert loss > expected_loss_min, (
+            f"{scenario.capitalize()} peptides should have loss > {expected_loss_min}, got {loss}"
+        )
 
 
 def test_test_step(alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]) -> None:
