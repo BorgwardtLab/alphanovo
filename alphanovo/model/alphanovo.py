@@ -382,9 +382,18 @@ class AlphaNovo(
 
         outputs = self.inference_step(batch, prediction_method="greedy")
 
+        if outputs.logits is None:
+            msg = "Greedy inference must return logits for validation loss computation."
+            raise RuntimeError(msg)
+
+        # Drop the leading CLS token from the targets so logits line up with predicted tokens.
+        val_targets = gt_tokens[:, 1:]
+        target_len = val_targets.size(1)
+        val_logits = outputs.logits[:, :target_len, :]
+
         valid_loss = self.valid_greedy_loss(
-            einops.rearrange(outputs.logits, "b t v -> (b t) v"),
-            einops.rearrange(gt_tokens, "b t -> (b t)"),
+            einops.rearrange(val_logits, "b t v -> (b t) v"),
+            einops.rearrange(val_targets, "b t -> (b t)"),
         )
 
         self.log(
