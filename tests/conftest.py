@@ -666,7 +666,7 @@ def test_config(hydra_config):
     def _get_test_config(config_name="config", overrides=None):
         config = hydra_config(config_name=config_name, overrides=overrides)
 
-        config.training.cosine_schedule_period_iters = 1.0
+        config.training.cosine.cosine_schedule_period_iters = 1.0
         config.training.warmup_iters = 0.05
         config.training.max_epochs = 2
         config.loaders.train.batch_size = 32

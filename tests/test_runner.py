@@ -202,14 +202,14 @@ class TestModelInitialization:
         runner.datamodule = MagicMock()
         runner.datamodule.train_dataset = [1] * 1000  # 1000 samples
 
-        warmup_iters, cosine_iters = runner._compute_training_schedule()
+        warmup_iters, cosine_iters = runner._get_schedule_params()
 
         assert warmup_iters >= 0
         assert cosine_iters > 0
 
     def test_compute_training_schedule_no_datamodule(self, runner):
         """Test training schedule computation without datamodule."""
-        warmup_iters, cosine_iters = runner._compute_training_schedule()
+        warmup_iters, cosine_iters = runner._get_schedule_params()
         # Should return default values
         assert warmup_iters >= 0
         assert cosine_iters > 0

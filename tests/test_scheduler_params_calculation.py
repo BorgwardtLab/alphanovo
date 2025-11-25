@@ -15,6 +15,8 @@ def test_model_runner_with_fractional_scheduler_params(test_config, alphabet):
     Verifies that the model receives calculated values, not raw config fractions.
     """
     config = test_config()
+    # Force cosine schedule type for this test as we check for cosine params
+    config.training.schedule_type = "cosine"
 
     dataset_size = 1000
     mock_datamodule = MagicMock()
@@ -63,8 +65,10 @@ def test_model_runner_with_fractional_scheduler_params(test_config, alphabet):
     else:
         raise AssertionError("Neither Casanovo nor AlphaNovo __init__ was called")
 
-    actual_cosine = call_kwargs["cosine_schedule_period_iters"]
-    actual_warmup = call_kwargs["warmup_iters"]
+    # Scheduler parameters are now encapsulated in the scheduler_factory
+    scheduler_factory = call_kwargs["scheduler_factory"]
+    actual_cosine = scheduler_factory.keywords["cosine_schedule_period_iters"]
+    actual_warmup = scheduler_factory.keywords["warmup_iters"]
 
     assert actual_cosine == expected_cosine_period, (
         f"Expected cosine_schedule_period_iters={expected_cosine_period}, got {actual_cosine}"
@@ -77,10 +81,9 @@ def test_model_runner_with_fractional_scheduler_params(test_config, alphabet):
 
 def test_loaded_model_params_structure_compliance():
     """
-    Tests the model initialization methods to ensure scheduler parameters
-    are correctly passed from the computed values, not overridden by config fractions.
+    Tests the model initialization methods to ensure scheduler factory
+    is correctly passed.
     """
-
     # Check that scheduler parameters are computed in _compute_training_schedule
     schedule_source = inspect.getsource(ModelRunner._compute_training_schedule)
     assert "warmup_iters" in schedule_source, "warmup_iters should be computed in _compute_training_schedule"
@@ -88,29 +91,8 @@ def test_loaded_model_params_structure_compliance():
         "cosine_schedule_period_iters should be computed in _compute_training_schedule"
     )
 
-    # Check Casanovo model initialization receives computed scheduler params
-    casanovo_source = inspect.getsource(ModelRunner._initialize_casanovo_model)
-    assert "warmup_iters" in casanovo_source, "Casanovo should receive warmup_iters parameter"
-    assert "cosine_schedule_period_iters" in casanovo_source, (
-        "Casanovo should receive cosine_schedule_period_iters parameter"
-    )
-
-    # Verify scheduler params are passed as function arguments, not from config
-    lines = casanovo_source.split("\n")
-    for line in lines:
-        # Check that scheduler params are assigned from function arguments, not config
-        if '"warmup_iters"' in line or "'warmup_iters'" in line:
-            assert "warmup_iters" in line, "warmup_iters should be in the line"
-            assert "self.config" not in line, "warmup_iters should use computed value from argument, not config"
-        if '"cosine_schedule_period_iters"' in line or "'cosine_schedule_period_iters'" in line:
-            assert "cosine_schedule_period_iters" in line, "cosine_schedule_period_iters should be in the line"
-            assert "self.config" not in line, (
-                "cosine_schedule_period_iters should use computed value from argument, not config"
-            )
-
-    # Check AlphaNovo model initialization receives computed scheduler params
-    alphanovo_source = inspect.getsource(ModelRunner._initialize_alphanovo_model)
-    assert "warmup_iters" in alphanovo_source, "AlphaNovo should receive warmup_iters parameter"
-    assert "cosine_schedule_period_iters" in alphanovo_source, (
-        "AlphaNovo should receive cosine_schedule_period_iters parameter"
-    )
+    # Check that initialization methods receive scheduler_factory parameter
+    for method_name in ["_initialize_casanovo_model", "_initialize_alphanovo_model"]:
+        method = getattr(ModelRunner, method_name)
+        sig = inspect.signature(method)
+        assert "scheduler_factory" in sig.parameters, f"{method_name} should receive scheduler_factory parameter"

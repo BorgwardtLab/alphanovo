@@ -374,6 +374,13 @@ def test_predict_step(alphanovo_model: AlphaNovo, create_test_batch: Callable[[i
 
 def test_configure_optimizers(alphanovo_model: AlphaNovo):
     """Test configure_optimizers method."""
+
+    # Mock scheduler factory
+    def mock_scheduler_factory(optimizer):
+        return torch.optim.lr_scheduler.StepLR(optimizer, step_size=10)
+
+    alphanovo_model.scheduler_factory = mock_scheduler_factory
+
     optimizers, schedulers = alphanovo_model.configure_optimizers()
 
     assert len(optimizers) == 1

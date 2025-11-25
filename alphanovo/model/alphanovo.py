@@ -1,11 +1,14 @@
 """AlphaNovo model implementation."""
 
+from collections.abc import Callable
 from typing import Any, Literal
 
 import einops
 import lightning.pytorch as pl
 import torch
 from loguru import logger
+from torch.optim import Optimizer
+from torch.optim.lr_scheduler import LRScheduler
 from transformers import GenerationConfig, GenerationMixin, PretrainedConfig
 from transformers.modeling_outputs import BaseModelOutput
 
@@ -16,7 +19,6 @@ from alphanovo.model.encoder import SpectrumEncoder
 from alphanovo.model.evaluate import get_batchable_metrics
 from alphanovo.model.mixins import EncoderDecoderGenerationMixin, InferenceHelpersMixin
 from alphanovo.model.outputs import ForwardOutput, InferenceOutput
-from alphanovo.model.schedulers import CosineWarmupScheduler
 from alphanovo.tokenizers import Alphabet
 
 
@@ -76,10 +78,8 @@ class AlphaNovo(
         Number of PSMs to return for each spectrum.
     train_label_smoothing : float
         Smoothing factor when calculating the training loss.
-    warmup_iters : int
-        The number of iterations for the linear warm-up of the learning rate.
-    cosine_schedule_period_iters : int
-        The number of iterations for the cosine half period of the learning rate.
+    scheduler_factory : Callable[[torch.optim.Optimizer], torch.optim.lr_scheduler.LRScheduler], optional
+        Factory function to create the learning rate scheduler.
     prediction_method : Literal["greedy", "constrained"], optional
         Default decoding strategy for inference, testing, and prediction. Either ``"greedy"`` or ``"constrained"``.
     log_train_metrics : bool
@@ -93,7 +93,6 @@ class AlphaNovo(
     def __init__(  # noqa: PLR0913 # Too many arguments
         self,
         activation: str = "gelu",
-        cosine_schedule_period_iters: int = 600_000,
         dim_feedforward: int = 1024,
         dim_intensity: int | None = None,
         dim_model: int = 512,
@@ -111,7 +110,6 @@ class AlphaNovo(
         top_k: int = 50,
         top_p: float | None = None,
         train_label_smoothing: float = 0.01,
-        warmup_iters: int = 100_000,
         *,
         prediction_method: Literal["greedy", "constrained"] = "greedy",
         alphabet: Alphabet | None = None,
@@ -123,11 +121,12 @@ class AlphaNovo(
         norm_first: bool = True,
         use_constraints: bool = True,
         weight_decay: float = 1e-5,
+        scheduler_factory: Callable[[Optimizer], LRScheduler] | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__()
         self.alphabet = alphabet
-        self.save_hyperparameters(ignore=["alphabet"])
+        self.save_hyperparameters(ignore=["alphabet", "scheduler_factory"])
 
         # Model architecture hyperparameters.
         self.dim_model = dim_model
@@ -149,8 +148,7 @@ class AlphaNovo(
         self.use_constraints = use_constraints
 
         # Optimizer hyperparameters.
-        self.warmup_iters = warmup_iters
-        self.cosine_schedule_period_iters = cosine_schedule_period_iters
+        self.scheduler_factory = scheduler_factory
         self.lr = lr
         self.betas = betas
         self.eps = eps
@@ -466,5 +464,10 @@ class AlphaNovo(
             amsgrad=self.amsgrad,
         )
         # Apply learning rate scheduler per step.
-        lr_scheduler = CosineWarmupScheduler(optimizer, self.warmup_iters, self.cosine_schedule_period_iters)
+        lr_scheduler = self.configure_lr_scheduler(optimizer)
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
+
+    def configure_lr_scheduler(self, optimizer: torch.optim.Optimizer) -> torch.optim.lr_scheduler.LRScheduler:
+        if self.scheduler_factory is not None:
+            return self.scheduler_factory(optimizer)
+        raise ValueError("Scheduler factory not initialized")

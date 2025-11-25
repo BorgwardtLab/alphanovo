@@ -2,7 +2,7 @@
 
 import collections
 import heapq
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 import einops
@@ -11,13 +11,14 @@ import numpy as np
 import torch
 import torch.nn.functional as F  # noqa: N812
 from alphabase.constants.atom import MASS_ISOTOPE
+from torch.optim import Optimizer
+from torch.optim.lr_scheduler import LRScheduler
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.decoder import PeptideDecoder
 from alphanovo.model.denovo import DeNovoModel
 from alphanovo.model.encoder import SpectrumEncoder
 from alphanovo.model.evaluate import get_batchable_metrics
-from alphanovo.model.schedulers import CosineWarmupScheduler
 from alphanovo.tokenizers import Alphabet
 
 
@@ -71,10 +72,8 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         Number of PSMs to return for each spectrum.
     train_label_smoothing : float
         Smoothing factor when calculating the training loss.
-    warmup_iters : int
-        The number of iterations for the linear warm-up of the learning rate.
-    cosine_schedule_period_iters : int
-        The number of iterations for the cosine half period of the learning rate.
+    scheduler_factory : Callable[[torch.optim.Optimizer], torch.optim.lr_scheduler.LRScheduler], optional
+        Factory function to create the learning rate scheduler.
     log_train_metrics : bool
         Whether to log training metrics.
     log_val_metrics : bool
@@ -100,17 +99,16 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         n_beams: int = 1,
         top_match: int = 1,
         train_label_smoothing: float = 0.01,
-        warmup_iters: int = 100_000,
-        cosine_schedule_period_iters: int = 600_000,
         *,
         norm_first: bool = True,
         reverse: bool = False,
         alphabet: Alphabet | None = None,
+        scheduler_factory: Callable[[Optimizer], LRScheduler] | None = None,
         **kwargs: dict,
     ) -> None:
         super().__init__()
         self.alphabet = alphabet
-        self.save_hyperparameters(ignore=["alphabet"])
+        self.save_hyperparameters(ignore=["alphabet", "scheduler_factory"])
         # Build the model.
         self.encoder = SpectrumEncoder(
             dim_model=dim_model,
@@ -141,8 +139,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         self.valid_loss = torch.nn.CrossEntropyLoss(ignore_index=0)
         self.test_loss = torch.nn.CrossEntropyLoss(ignore_index=0)
         # Optimizer settings.
-        self.warmup_iters = warmup_iters
-        self.cosine_schedule_period_iters = cosine_schedule_period_iters
+        self.scheduler_factory = scheduler_factory
         self.opt_kwargs = kwargs
 
         # Data properties.
@@ -988,7 +985,10 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         """
         optimizer = torch.optim.AdamW(self.parameters(), **self.opt_kwargs)
         # Apply learning rate scheduler per step.
-        lr_scheduler = CosineWarmupScheduler(optimizer, self.warmup_iters, self.cosine_schedule_period_iters)
+        if self.scheduler_factory is None:
+            raise ValueError("Scheduler factory is not initialized.")
+
+        lr_scheduler = self.scheduler_factory(optimizer)
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
 
 
