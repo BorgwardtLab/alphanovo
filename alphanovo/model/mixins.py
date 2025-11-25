@@ -17,7 +17,6 @@ from alphanovo.model.constraints import (
     PrecursorMassLogitsProcessor,
 )
 from alphanovo.model.outputs import InferenceOutput
-from alphanovo.model.scoring import MeanLogitsBeamScorer
 
 
 class EncoderDecoderGenerationMixin:
@@ -543,22 +542,6 @@ class InferenceHelpersMixin:
             )
             gen_kwargs["logits_processor"] = logits_processor
             gen_kwargs["stopping_criteria"] = stopping_criteria
-
-        beam_scorer: MeanLogitsBeamScorer | None = None
-        if self.generation_config.num_beams > 1:
-            beam_scorer = MeanLogitsBeamScorer(
-                batch_size=batch_size,
-                num_beams=self.generation_config.num_beams,
-                device=self.device,
-                pad_token_id=self.alphabet.padding_idx,
-                eos_token_id=self.alphabet.eos_idx,
-                max_length=self.generation_config.max_length,
-                length_penalty=self.generation_config.length_penalty,
-                do_early_stopping=self.generation_config.early_stopping,
-                num_beam_hyps_to_keep=self.generation_config.num_return_sequences,
-                num_beam_groups=self.generation_config.num_beam_groups,
-            )
-            gen_kwargs["beam_scorer"] = beam_scorer
 
         # Request HuggingFace to return sequence-level log-probabilities.
         gen_kwargs["return_dict_in_generate"] = True

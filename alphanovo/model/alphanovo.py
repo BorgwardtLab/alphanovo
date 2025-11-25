@@ -302,10 +302,6 @@ class AlphaNovo(
         The `beam_scorer` parameter is not used in this method. It exists solely to satisfy
         HuggingFace Transformers' validation in `generate()`, which checks that all model_kwargs
         are accepted by either `prepare_inputs_for_generation()` or `forward()`.
-
-        Our custom beam scorer (MeanLogitsBeamScorer) is passed to `generate()` and used
-        internally by HuggingFace's beam search implementation. This pass-through parameter
-        declaration prevents validation errors while keeping the custom scorer functional.
         """
         self._validate_forward_inputs(encoder_outputs, precursors)
 
