@@ -391,28 +391,17 @@ class ModelRunner:
             warmup_iters = self.config.training.warmup_iters
 
         # Only compute cosine_schedule_period_iters if using cosine schedule
-        schedule_type = getattr(self.config.training, "schedule_type", "cosine")
-
-        if schedule_type == "cosine":
-            # Try to get cosine_schedule_period_iters from nested config or top-level
-            cosine_period_config = getattr(self.config.training, "cosine", None)
-            if cosine_period_config is not None and hasattr(cosine_period_config, "cosine_schedule_period_iters"):
-                cosine_period_value = cosine_period_config.cosine_schedule_period_iters
-            elif hasattr(self.config.training, "cosine_schedule_period_iters"):
-                cosine_period_value = self.config.training.cosine_schedule_period_iters
-            else:
-                # Default to total_iters if not specified
-                cosine_period_value = 1.0
-
+        if self.config.training.schedule_type == "cosine":
+            cosine_period_value = self.config.training.cosine.cosine_schedule_period_iters
             if cosine_period_value <= 1.0:
                 cosine_schedule_period_iters = cosine_period_value * total_iters
             else:
                 cosine_schedule_period_iters = cosine_period_value
+            logger.info(f"Cosine schedule period iterations: {cosine_schedule_period_iters}")
         else:
             # For linear schedules, cosine_schedule_period_iters is not used
             # but we still need to return a value for compatibility
             cosine_schedule_period_iters = 0.0
-
         return warmup_iters, cosine_schedule_period_iters
 
     def _compute_training_schedule(self) -> Callable[[Optimizer], LRScheduler]:
@@ -426,24 +415,24 @@ class ModelRunner:
         """
         warmup_iters, cosine_schedule_period_iters = self._get_schedule_params()
 
-        schedule_type = getattr(self.config.training, "schedule_type", "cosine")
-        start_factor = getattr(self.config.training, "start_factor", 0.01)
-        end_factor = getattr(self.config.training, "end_factor", 1.0)
-
-        if schedule_type == "cosine":
+        if self.config.training.schedule_type == "cosine":
             return partial(
                 CosineWarmupScheduler,
                 warmup_iters=warmup_iters,
                 cosine_schedule_period_iters=cosine_schedule_period_iters,
             )
-        if schedule_type == "linear":
+        if self.config.training.schedule_type == "linear":
             return partial(
                 torch.optim.lr_scheduler.LinearLR,
-                start_factor=start_factor,
-                end_factor=end_factor,
-                total_iters=warmup_iters,
+                start_factor=self.config.training.linear.start_factor,
+                end_factor=self.config.training.linear.end_factor,
+                total_iters=cosine_schedule_period_iters,
             )
-        raise ValueError(f"Invalid schedule type: {schedule_type}")
+
+        logger.info(f"Schedule type: {self.config.training.schedule_type}")
+        logger.info(f"Warmup iterations: {warmup_iters}")
+
+        raise ValueError(f"Invalid schedule type: {self.config.training.schedule_type}")
 
     def _initialize_casanovo_model(self, scheduler_factory: Callable[[Optimizer], LRScheduler]) -> Casanovo:
         """
