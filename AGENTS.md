@@ -114,3 +114,4 @@ When implementing new metrics:
 2. Keep tensors on their original device during `update()` - don't move to CPU
 3. Add corresponding multi-GPU consistency tests
 4. Document the distributed training behavior in the metric's docstring
+5. Avoid using `getattr` to access attributes. We want things to fail if they are not accessible, we don't want it to go on without knowing something is misconfigured.
