@@ -508,7 +508,7 @@ class ModelRunner:
             self.model = self._initialize_casanovo_model(warmup_iters, cosine_schedule_period_iters)
         elif self.config.model.name in ["llama", "gpt2"]:
             self.model = self._initialize_spectrum_decoder_model()
-        elif self.config.model.name == "alphanovo":
+        elif "alphanovo" in self.config.model.name:  # Can be different variants of the model, e.g. alphanovo_reducer
             self.model = self._initialize_alphanovo_model(warmup_iters, cosine_schedule_period_iters)
         else:
             raise ValueError(f"Unknown model name: {self.config.model.name}")
