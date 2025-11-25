@@ -25,41 +25,9 @@ from alphanovo.utils.metrics import (
     PeptideLevenshtein,
     PeptideRecovery,
 )
+from tests.test_utils import encode_peptides
 
 alphabet = Alphabet()
-
-
-def encode_peptides(alphabet: Alphabet, peptides: list[str]) -> torch.Tensor:
-    """Batch of encoded peptides with padding."""
-    encoded = []
-    token_lengths = []
-
-    for peptide in peptides:
-        tokens = [] if not peptide else alphabet.encode(peptide, mods="", positions="")
-        encoded.append(tokens)
-        token_lengths.append(len(tokens))
-
-    max_len = max(token_lengths) if token_lengths else 0
-    if max_len == 0:
-        max_len = 1
-
-    padded_sequences = []
-    for tokens in encoded:
-        padded = tokens + [alphabet.tok_to_idx["<pad>"]] * (max_len - len(tokens))
-        padded_sequences.append(padded)
-
-    final_sequences = []
-    for seq in padded_sequences:
-        seq_with_cls = [alphabet.cls_idx, *seq]
-
-        pad_start = next(
-            (i for i, x in enumerate(seq_with_cls) if x == alphabet.padding_idx),
-            len(seq_with_cls),
-        )
-        seq_with_cls.insert(pad_start, alphabet.eos_idx)
-        final_sequences.append(seq_with_cls)
-
-    return torch.tensor(final_sequences)
 
 
 def prepare_peptides(peptides_fixture, request):

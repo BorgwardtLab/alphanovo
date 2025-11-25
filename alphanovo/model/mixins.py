@@ -593,6 +593,37 @@ class InferenceHelpersMixin:
             gen_config=self.generation_config.to_dict(),
         )
 
+    def _align_logits_with_targets(
+        self, gt_tokens: torch.Tensor, logits: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """
+        Align logits with ground truth targets by dropping the leading CLS token.
+
+        Drops the leading CLS token from the ground truth tokens so that logits
+        line up with predicted tokens for loss computation.
+
+        Parameters
+        ----------
+        gt_tokens : torch.Tensor
+            Ground truth token IDs of shape (batch_size, seq_len) including CLS token.
+        logits : torch.Tensor
+            Model logits of shape (batch_size, seq_len, vocab_size).
+
+        Returns
+        -------
+        tuple[torch.Tensor, torch.Tensor]
+            A tuple containing:
+            - val_targets: Ground truth tokens without the leading CLS token,
+              shape (batch_size, seq_len - 1)
+            - val_logits: Logits aligned to the target length,
+              shape (batch_size, target_len, vocab_size)
+        """
+        # Drop the leading CLS token from the targets so logits line up with predicted tokens.
+        val_targets = gt_tokens[:, 1:]
+        target_len = val_targets.size(1)
+        val_logits = logits[:, :target_len, :]
+        return val_targets, val_logits
+
     def _validate_forward_inputs(
         self, encoder_outputs: BaseModelOutput | None, precursors: torch.Tensor | None
     ) -> None:
