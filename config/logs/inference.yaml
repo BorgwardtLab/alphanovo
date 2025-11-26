@@ -35,3 +35,5 @@ model_summary:
   max_depth: 3
 memory_usage:
   enable: true
+grad_check:
+  enable: false

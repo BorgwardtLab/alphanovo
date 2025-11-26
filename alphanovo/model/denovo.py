@@ -14,6 +14,7 @@ class DeNovoModel:
 
     def _log_metrics(  # noqa: PLR0913 # Too many arguments
         self,
+        prefix: str,
         metrics: dict[str, Any],  # TODO: (types) clarify type
         peptides_pred: torch.Tensor,
         peptide_truth: torch.Tensor,
@@ -37,6 +38,8 @@ class DeNovoModel:
 
         Parameters
         ----------
+        prefix : str
+            Prefix to add to metric names to distinguish between training/validation/test.
         metrics : dict[str, Any]
             Dictionary of metrics to update and log.
         peptides_pred : torch.Tensor
@@ -104,7 +107,7 @@ class DeNovoModel:
             value = metric.compute()
             if isinstance(value, float) or (isinstance(value, torch.Tensor) and value.numel() == 1):
                 self.log(
-                    name,
+                    f"{prefix}/{name}",
                     value,
                     on_step=on_step,
                     on_epoch=on_epoch,

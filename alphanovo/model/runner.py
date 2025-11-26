@@ -17,7 +17,7 @@ import omegaconf
 import pandas as pd
 import torch
 from lightning.pytorch.callbacks import LearningRateMonitor, ModelCheckpoint, RichModelSummary
-from lightning.pytorch.loggers import CSVLogger, TensorBoardLogger, WandbLogger
+from lightning.pytorch.loggers import CometLogger, CSVLogger, TensorBoardLogger, WandbLogger
 from lightning.pytorch.plugins.environments import SLURMEnvironment
 from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
@@ -37,9 +37,9 @@ from alphanovo.utils.progress import create_progress_bar
 
 
 class ModelRunner:
-    """A class to run Casanovo models with WandB integration."""
+    """A class to run models with logging integration."""
 
-    def __init__(  # noqa: C901  too complex
+    def __init__(
         self,
         config: DictConfig,
     ) -> None:
@@ -65,49 +65,95 @@ class ModelRunner:
 
         # Configure loggers
         self.loggers = []
-
-        # Create logs directory if it doesn't exist
         os.makedirs(config.logs.path, exist_ok=True)
-
-        if config.logs.csv.enable:
-            csv_logger = CSVLogger(
-                save_dir=config.logs.csv.save_dir,
-                name=config.logs.csv.name,
-            )
-            self.loggers.append(csv_logger)
-
-        if config.logs.tb.enable:
-            tb_logger = TensorBoardLogger(
-                save_dir=config.logs.tb.save_dir,
-                name=config.logs.tb.name,
-            )
-            self.loggers.append(tb_logger)
-
-        if self.config.logs.wandb.enable:
-            wandb_logger = WandbLogger(
-                project=config.logs.wandb.project,
-                entity=config.logs.wandb.entity,
-                name=config.logs.wandb.name,
-                id=config.logs.wandb.id,
-                tags=config.logs.wandb.tags,
-                notes=config.logs.wandb.notes,
-                config=omegaconf.OmegaConf.to_container(
-                    self.config,
-                    resolve=True,
-                    throw_on_missing=True,
-                ),
-                log_model=config.logs.wandb.log_model,
-                save_dir=config.logs.wandb.save_dir,
-                resume=config.logs.wandb.resume,
-            )
-            self.loggers.append(wandb_logger)
+        self._setup_loggers()
 
         # Configure callbacks
         self.callbacks = [
             LearningRateMonitor(logging_interval="step"),
             SetEpoch(),
         ]
+        self._setup_callbacks()
 
+        if torch.cuda.is_available():
+            device_properties = torch.cuda.get_device_properties(0)
+            if (
+                hasattr(device_properties, "major")
+                and device_properties.major >= 8
+                and (str(self.config.training.precision) in {"16-mixed", "32", "32-true"})
+            ):
+                logger.info("Ampere+ GPU detected, setting float32 matmul precision to 'medium' (TF32)")
+                torch.set_float32_matmul_precision("medium")
+
+    def _setup_loggers(self) -> None:
+        """Initialize all configured loggers."""
+        if self.config.logs.csv.enable:
+            self.loggers.append(self._create_csv_logger())
+        if self.config.logs.tb.enable:
+            self.loggers.append(self._create_tensorboard_logger())
+        if self.config.logs.wandb.enable:
+            self.loggers.append(self._create_wandb_logger())
+        if self.config.logs.comet.enable:
+            self.loggers.append(self._create_comet_logger())
+
+    def _create_csv_logger(self) -> CSVLogger:
+        """Create and return a CSV logger."""
+        return CSVLogger(
+            save_dir=self.config.logs.csv.save_dir,
+            name=self.config.logs.csv.name,
+        )
+
+    def _create_tensorboard_logger(self) -> TensorBoardLogger:
+        """Create and return a TensorBoard logger."""
+        return TensorBoardLogger(
+            save_dir=self.config.logs.tb.save_dir,
+            name=self.config.logs.tb.name,
+        )
+
+    def _create_wandb_logger(self) -> WandbLogger:
+        """Create and return a Weights & Biases logger."""
+        return WandbLogger(
+            project=self.config.logs.wandb.project,
+            entity=self.config.logs.wandb.entity,
+            name=self.config.logs.wandb.name,
+            id=self.config.logs.wandb.id,
+            tags=self.config.logs.wandb.tags,
+            notes=self.config.logs.wandb.notes,
+            config=omegaconf.OmegaConf.to_container(
+                self.config,
+                resolve=True,
+                throw_on_missing=True,
+            ),
+            log_model=self.config.logs.wandb.log_model,
+            save_dir=self.config.logs.wandb.save_dir,
+            resume=self.config.logs.wandb.resume,
+        )
+
+    def _create_comet_logger(self) -> CometLogger:
+        """Create and return a Comet ML logger."""
+        comet_logger = CometLogger(
+            api_key=os.environ.get("COMET_API_KEY"),
+            save_dir=self.config.logs.comet.save_dir,
+            project_name=self.config.logs.comet.project_name,
+            workspace=self.config.logs.comet.workspace,
+            experiment_name=self.config.logs.comet.experiment_name,
+            experiment_key=self.config.logs.comet.experiment_key,
+            offline=self.config.logs.comet.offline,
+            prefix=self.config.logs.comet.prefix,
+        )
+        comet_logger.experiment.log_parameters(
+            omegaconf.OmegaConf.to_container(
+                self.config,
+                resolve=True,
+                throw_on_missing=True,
+            )
+        )
+        if self.config.logs.comet.tags:
+            comet_logger.experiment.add_tags(self.config.logs.comet.tags)
+        return comet_logger
+
+    def _setup_callbacks(self) -> None:
+        """Initialize all configured callbacks."""
         if self.config.logs.wandb.log_decoded_peptides.enable:
             self.callbacks.append(LogDecodedPeptides(limit_rows=self.config.logs.wandb.log_decoded_peptides.limit_rows))
         if self.config.logs.system_resource_logger:
@@ -123,32 +169,24 @@ class ModelRunner:
             self.callbacks.append(RichModelSummary(max_depth=self.config.logs.model_summary.max_depth))
 
         if self.config.training.checkpoint.save_top_k is not None:
-            checkpoint_callback = ModelCheckpoint(
-                dirpath=self.config.training.checkpoint.model_save_folder_path,
-                monitor="pep_recall",
-                mode="max",
-                save_top_k=self.config.training.checkpoint.save_top_k,
-                filename="model-epoch{epoch:02d}-step{step:06d}-pep_recall{pep_recall:.4f}",
-                save_last=True,
-                auto_insert_metric_name=False,
-                enable_version_counter=False,
-                every_n_train_steps=self.config.training.checkpoint.every_n_train_steps,
-                save_on_train_epoch_end=self.config.training.checkpoint.save_on_train_epoch_end,
-            )
-            self.callbacks.append(checkpoint_callback)
-
+            self.callbacks.append(self._create_checkpoint_callback())
         if self.config.logs.memory_usage.enable:
             self.callbacks.append(MemoryUsage())
 
-        if torch.cuda.is_available():
-            device_properties = torch.cuda.get_device_properties(0)
-            if (
-                hasattr(device_properties, "major")
-                and device_properties.major >= 8
-                and (str(self.config.training.precision) in {"16-mixed", "32", "32-true"})
-            ):
-                logger.info("Ampere+ GPU detected, setting float32 matmul precision to 'medium' (TF32)")
-                torch.set_float32_matmul_precision("medium")
+    def _create_checkpoint_callback(self) -> ModelCheckpoint:
+        """Create and return a model checkpoint callback."""
+        return ModelCheckpoint(
+            dirpath=self.config.training.checkpoint.model_save_folder_path,
+            monitor="pep_recall",
+            mode="max",
+            save_top_k=self.config.training.checkpoint.save_top_k,
+            filename="model-epoch{epoch:02d}-step{step:06d}-pep_recall{pep_recall:.4f}",
+            save_last=True,
+            auto_insert_metric_name=False,
+            enable_version_counter=False,
+            every_n_train_steps=self.config.training.checkpoint.every_n_train_steps,
+            save_on_train_epoch_end=self.config.training.checkpoint.save_on_train_epoch_end,
+        )
 
     @property
     def effective_batch_size(self) -> int:

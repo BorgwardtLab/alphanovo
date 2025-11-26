@@ -1,0 +1,168 @@
+import time
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from loguru import logger
+from watchdog.events import FileSystemEvent, FileSystemEventHandler
+from watchdog.observers import Observer
+
+TIMEZONE = "Europe/Amsterdam"
+
+
+def get_username_from_run_path(run_path: Path) -> str:
+    """Extract username from run path.
+
+    The run path structure is expected to be:
+    .../runs/{username}/{subdir}/{run_name}
+
+    Parameters
+    ----------
+    run_path : Path
+        Path to the run directory.
+
+    Returns
+    -------
+    str
+        Username extracted from the path (2 levels up from run_path).
+    """
+    return run_path.parent.parent.name
+
+
+def get_subfolder_from_run_path(run_path: Path) -> str:
+    """Extract subfolder name from run path.
+
+    The run path structure is expected to be:
+    .../runs/{username}/{subdir}/{run_name}
+
+    Parameters
+    ----------
+    run_path : Path
+        Path to the run directory.
+
+    Returns
+    -------
+    str
+        Subfolder name extracted from the path (1 level up from run_path).
+    """
+    return run_path.parent.name
+
+
+EXCLUDED_DIRS = {"wandb"}
+
+
+def create_run_mirror(run_path: Path, target_path: Path) -> None:
+    """Create a directory that mirrors a run with symlinks, excluding certain dirs.
+
+    Instead of symlinking the entire run directory, this creates a real directory
+    and symlinks each item inside (excluding directories in EXCLUDED_DIRS).
+    This prevents tensorboard from scanning excluded directories.
+
+    Parameters
+    ----------
+    run_path : Path
+        Path to the source run directory.
+    target_path : Path
+        Path where the mirror directory should be created.
+    """
+    target_path.mkdir(exist_ok=True)
+
+    for item in run_path.iterdir():
+        if item.is_dir() and item.name in EXCLUDED_DIRS:
+            continue
+
+        link_path = target_path / item.name
+        if not link_path.exists():
+            link_path.symlink_to(item.absolute())
+
+
+class RunWatcher(FileSystemEventHandler):
+    def __init__(self, source_dirs: list[Path], target_dir: str | Path) -> None:
+        self.source_dirs = [Path(d) for d in source_dirs]
+        self.target_dir = Path(target_dir)
+        self.target_dir.mkdir(exist_ok=True)
+
+    def on_created(self, event: FileSystemEvent) -> None:
+        if event.is_directory:
+            run_path = Path(event.src_path)
+            if run_path.parent in self.source_dirs:
+                self.create_run_entry(run_path)
+
+    def create_run_entry(self, run_path: Path) -> None:
+        if run_path.name in EXCLUDED_DIRS:
+            return
+
+        ctime = run_path.stat().st_ctime
+        timestamp = datetime.fromtimestamp(ctime, tz=ZoneInfo(TIMEZONE)).strftime("%y-%m-%d_%H-%M-%S")
+        username = get_username_from_run_path(run_path)
+        subfolder = get_subfolder_from_run_path(run_path)
+
+        # Count existing entries to get index
+        existing = len(list(self.target_dir.iterdir()))
+        entry_name = f"{existing:03d}_{timestamp}_{subfolder}_{username}_{run_path.name}"
+
+        entry_path = self.target_dir / entry_name
+        if not entry_path.exists():
+            create_run_mirror(run_path, entry_path)
+            logger.info(f"Created run mirror: {entry_name}")
+
+
+if __name__ == "__main__":
+    # Parent directories containing run subdirectories
+    parent_dirs = [
+        Path("/dais/fs/scratch/phih/alphanovo/runs/phih"),
+        Path("/dais/fs/scratch/phih/alphanovo/runs/mleb"),
+    ]
+    target = "/dais/fs/scratch/phih/alphanovo/runs_sorted"
+
+    # Create initial run mirrors for existing runs
+    target_path = Path(target)
+    target_path.mkdir(exist_ok=True)
+
+    # Collect all run directories from all parent directories
+    run_times: list[tuple[Path, float]] = []
+    source_dirs: list[Path] = []
+
+    for parent_dir in parent_dirs:
+        if parent_dir.exists():
+            # Each subdir of the parent is a source directory to watch
+            subdirs = [d for d in parent_dir.iterdir() if d.is_dir()]
+            source_dirs.extend(subdirs)
+            # Collect runs from all source directories (excluding wandb directories)
+            for source_dir in subdirs:
+                run_times.extend(
+                    (run_path, run_path.stat().st_ctime)
+                    for run_path in source_dir.iterdir()
+                    if run_path.is_dir() and run_path.name not in EXCLUDED_DIRS
+                )
+
+    # Sort all runs by creation time
+    run_times.sort(key=lambda x: x[1])
+
+    for idx, (run_path, ctime) in enumerate(run_times):
+        timestamp = datetime.fromtimestamp(ctime, tz=ZoneInfo(TIMEZONE)).strftime("%y-%m-%d_%H-%M-%S")
+        username = get_username_from_run_path(run_path)
+        subfolder = get_subfolder_from_run_path(run_path)
+        entry_name = f"{idx:03d}_{timestamp}_{subfolder}_{username}_{run_path.name}"
+        entry_path = target_path / entry_name
+        if not entry_path.exists():
+            create_run_mirror(run_path, entry_path)
+            logger.info(f"Created initial run mirror: {entry_name}")
+
+    # Start watching all source directories
+    event_handler = RunWatcher(source_dirs, target)
+    observer = Observer()
+    for source_dir in source_dirs:
+        observer.schedule(event_handler, str(source_dir), recursive=False)
+        logger.info(f"Watching: {source_dir}")
+    observer.start()
+
+    logger.info(f"Run mirrors created in {target}")
+    logger.info("Press Ctrl+C to stop")
+
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        observer.stop()
+    observer.join()
