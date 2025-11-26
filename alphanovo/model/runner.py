@@ -365,7 +365,7 @@ class ModelRunner:
         self.trainer = pl.Trainer(**trainer_cfg)
         self._log_hardware_configuration()
 
-    def _compute_non_warmup_iters(self) -> float:
+    def _compute_cosine_half_period_iter(self) -> float:
         """Compute the number of non-warmup iterations."""
         training_cfg = self.config.training
 
@@ -383,16 +383,16 @@ class ModelRunner:
 
     def _get_schedule_params(self) -> tuple[float, float]:
         """
-        Compute warmup iterations and cosine schedule period.
+        Compute warmup iterations and cosine half-period iterations.
 
         Computes warmup iterations for both cosine and linear schedules.
-        Only computes cosine_schedule_period_iters when schedule_type is "cosine".
-        For linear schedules, cosine_schedule_period_iters is set to 0.0 (unused).
+        The cosine_half_period_iter is used by the cosine scheduler. Linear
+        schedules use warmup_iters directly for total_iters in _compute_training_schedule.
 
         Returns
         -------
         tuple[float, float]
-            (warmup_iters, cosine_schedule_period_iters)
+            (warmup_iters, cosine_half_period_iter)
         """
         if self.datamodule is not None and self.datamodule.train_dataset is not None:
             total_iters = math.ceil(
@@ -406,12 +406,11 @@ class ModelRunner:
         else:
             warmup_iters = self.config.training.warmup_iters
 
-        if self.config.training.schedule_type == "cosine":
-            non_warmup_iters = self._compute_non_warmup_iters()
-            if non_warmup_iters <= 1.0:
-                non_warmup_iters = non_warmup_iters * total_iters
-            logger.info(f"Non-warmup iterations: {non_warmup_iters}")
-        return warmup_iters, non_warmup_iters
+        cosine_half_period_iter = self._compute_cosine_half_period_iter()
+        if cosine_half_period_iter <= 1.0:
+            cosine_half_period_iter = cosine_half_period_iter * total_iters
+        logger.info(f"Cosine half-period iterations: {cosine_half_period_iter}")
+        return warmup_iters, cosine_half_period_iter
 
     def _compute_training_schedule(self) -> Callable[[Optimizer], LRScheduler]:
         """
