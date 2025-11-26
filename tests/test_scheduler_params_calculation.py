@@ -79,6 +79,68 @@ def test_model_runner_with_fractional_scheduler_params(test_config, alphabet):
     assert actual_warmup != 0.05, "Model received config fraction (0.05) instead of calculated value!"
 
 
+def test_linear_scheduler_uses_warmup_iters(test_config, alphabet):
+    """
+    Tests ModelRunner with linear schedule to ensure total_iters matches warmup_iters.
+    """
+    config = test_config()
+    config.training.schedule_type = "linear"
+
+    dataset_size = 1000
+    mock_datamodule = MagicMock()
+    mock_train_dataset = MagicMock()
+    mock_train_dataset.__len__.return_value = dataset_size
+    mock_datamodule.train_dataset = mock_train_dataset
+
+    mock_trainer = MagicMock()
+    mock_trainer.num_devices = 1
+    mock_trainer.num_nodes = 1
+
+    expected_total_iters = math.ceil(
+        dataset_size
+        * config.training.max_epochs
+        / (
+            config.loaders.train.batch_size
+            * config.training.accumulate_grad_batches
+            * mock_trainer.num_devices
+            * mock_trainer.num_nodes
+        )
+    )
+    expected_warmup_iters = (
+        config.training.warmup_iters * expected_total_iters
+        if config.training.warmup_iters < 1.0
+        else config.training.warmup_iters
+    )
+    expected_linear_total_iters = max(1, math.ceil(expected_warmup_iters))
+
+    runner = ModelRunner(config)
+    runner.datamodule = mock_datamodule
+    runner.trainer = mock_trainer
+    runner.alphabet = alphabet
+
+    with (
+        patch.object(runner, "_get_n_devices", return_value=1),
+        patch.object(Casanovo, "__init__", return_value=None) as mock_casanovo_init,
+        patch.object(AlphaNovo, "__init__", return_value=None) as mock_alphanovo_init,
+    ):
+        runner.initialize_model()
+
+    if mock_casanovo_init.called:
+        call_kwargs = mock_casanovo_init.call_args[1]
+    elif mock_alphanovo_init.called:
+        call_kwargs = mock_alphanovo_init.call_args[1]
+    else:
+        raise AssertionError("Neither Casanovo nor AlphaNovo __init__ was called")
+
+    scheduler_factory = call_kwargs["scheduler_factory"]
+    actual_total_iters = scheduler_factory.keywords["total_iters"]
+
+    assert actual_total_iters == expected_linear_total_iters, (
+        f"Expected LinearLR total_iters={expected_linear_total_iters}, got {actual_total_iters}"
+    )
+    assert actual_total_iters > 0, "LinearLR total_iters must be positive"
+
+
 def test_loaded_model_params_structure_compliance():
     """
     Tests the model initialization methods to ensure scheduler factory
