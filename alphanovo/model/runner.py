@@ -422,20 +422,20 @@ class ModelRunner:
         Callable[[Optimizer], LRScheduler]
             scheduler_factory
         """
-        warmup_iters, cosine_schedule_period_iters = self._get_schedule_params()
+        warmup_iters, non_warmup_iters = self._get_schedule_params()
 
         if self.config.training.schedule_type == "cosine":
             return partial(
                 CosineWarmupScheduler,
                 warmup_iters=warmup_iters,
-                cosine_schedule_period_iters=cosine_schedule_period_iters,
+                cosine_schedule_period_iters=non_warmup_iters,
             )
         if self.config.training.schedule_type == "linear":
             return partial(
                 torch.optim.lr_scheduler.LinearLR,
                 start_factor=self.config.training.linear.start_factor,
                 end_factor=self.config.training.linear.end_factor,
-                total_iters=cosine_schedule_period_iters,
+                total_iters=max(1, math.ceil(warmup_iters)),
             )
 
         logger.info(f"Schedule type: {self.config.training.schedule_type}")
@@ -700,35 +700,6 @@ class ModelRunner:
             n_devices = self.config.compute.devices
 
         return n_devices
-
-    def _get_full_config(self) -> dict[str, Any]:
-        """Get full configuration for WandB logging."""
-        return {
-            "model": {
-                "dim_model": self.config.model.dim_model,
-                "n_head": self.config.model.n_head,
-                "dim_feedforward": self.config.model.dim_feedforward,
-                "n_layers": self.config.model.n_layers,
-                "dropout": self.config.model.dropout,
-                "max_length": self.config.model.max_length,
-                "max_charge": self.config.model.max_charge,
-            },
-            "training": {
-                "batch_size": self.config.loaders.train.batch_size,
-                "eval_batch_size": self.config.loaders.val.batch_size,
-                "max_epochs": self.config.training.max_epochs,
-                "learning_rate": self.config.training.learning_rate,
-                "weight_decay": self.config.training.weight_decay,
-                "warmup_steps": self.config.training.warmup_iters,
-                "cosine_period": self.config.training.cosine_schedule_period_iters,
-            },
-            "data": {
-                "min_mz": self.config.preprocessing.min_mz,
-                "max_mz": self.config.preprocessing.max_mz,
-                "min_intensity": self.config.preprocessing.min_intensity,
-                "remove_precursor_tol": self.config.preprocessing.remove_precursor_tol,
-            },
-        }
 
     @staticmethod
     def _get_latest_checkpoint(checkpoint_path: str | Path) -> str:
