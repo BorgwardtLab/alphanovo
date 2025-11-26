@@ -105,10 +105,19 @@ class ModelRunner:
 
     def _create_tensorboard_logger(self) -> TensorBoardLogger:
         """Create and return a TensorBoard logger."""
-        return TensorBoardLogger(
+        tb_logger = TensorBoardLogger(
             save_dir=self.config.logs.tb.save_dir,
             name=self.config.logs.tb.name,
+            version=self.config.logs.tb.version,
         )
+        tb_logger.log_hyperparams(
+            omegaconf.OmegaConf.to_container(
+                self.config,
+                resolve=True,
+                throw_on_missing=True,
+            )
+        )
+        return tb_logger
 
     def _create_wandb_logger(self) -> WandbLogger:
         """Create and return a Weights & Biases logger."""
