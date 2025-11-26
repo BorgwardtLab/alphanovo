@@ -1,3 +1,10 @@
+"""Symlink maintainer for run directories.
+
+This script creates a directory that mirrors the run directories and symlinks each item inside.
+Certain directories are intentionally excluded from symlinking to prevent TensorBoard from scanning locations that are
+inaccessible, irrelevant, or unnecessary for monitoring purposes.
+"""
+
 import time
 from datetime import datetime
 from pathlib import Path
