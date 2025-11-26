@@ -31,7 +31,14 @@ from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
 from alphanovo.model.schedulers import CosineWarmupScheduler
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.callbacks import LogDecodedPeptides, MemoryUsage, SaveOnPreemption, SetEpoch, SystemResourceLogger
+from alphanovo.utils.callbacks import (
+    GradCheck,
+    LogDecodedPeptides,
+    MemoryUsage,
+    SaveOnPreemption,
+    SetEpoch,
+    SystemResourceLogger,
+)
 from alphanovo.utils.data import Results, _tensor_to_list, coerce_token_sequences, flatten_lists
 from alphanovo.utils.progress import create_progress_bar
 
@@ -142,12 +149,12 @@ class ModelRunner:
         """Create and return a Comet ML logger."""
         comet_logger = CometLogger(
             api_key=os.environ.get("COMET_API_KEY"),
-            save_dir=self.config.logs.comet.save_dir,
-            project_name=self.config.logs.comet.project_name,
+            offline_directory=self.config.logs.comet.offline_directory,
+            project=self.config.logs.comet.project,
             workspace=self.config.logs.comet.workspace,
-            experiment_name=self.config.logs.comet.experiment_name,
+            name=self.config.logs.comet.name,
             experiment_key=self.config.logs.comet.experiment_key,
-            offline=self.config.logs.comet.offline,
+            online=self.config.logs.comet.online,
             prefix=self.config.logs.comet.prefix,
         )
         comet_logger.experiment.log_parameters(
@@ -158,7 +165,7 @@ class ModelRunner:
             )
         )
         if self.config.logs.comet.tags:
-            comet_logger.experiment.add_tags(self.config.logs.comet.tags)
+            comet_logger.experiment.add_tags(list(self.config.logs.comet.tags))
         return comet_logger
 
     def _setup_callbacks(self) -> None:
@@ -171,7 +178,8 @@ class ModelRunner:
             self.callbacks.append(SaveOnPreemption())
         if self.config.logs.model_summary.enable:
             self.callbacks.append(RichModelSummary(max_depth=self.config.logs.model_summary.max_depth))
-
+        if self.config.logs.grad_check.enable:
+            self.callbacks.append(GradCheck())
         if self.config.training.checkpoint.save_top_k is not None:
             self.callbacks.append(self._create_checkpoint_callback())
         if self.config.logs.memory_usage.enable:
