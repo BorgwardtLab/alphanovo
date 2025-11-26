@@ -124,7 +124,7 @@ class SystemResourceLogger(pl.Callback):
                 "percent_vram": vram_usage,
                 "percent_vram_max": vram_max,
             },
-            on_epoch=True,
+            on_epoch=False,
             on_step=True,
             sync_dist=True,
             prog_bar=False,
@@ -400,7 +400,7 @@ class GradCheck(pl.Callback):
 
         return grad_norm
 
-    def on_after_backward(self, trainer: Trainer, *args, **kwargs) -> None:
+    def on_after_backward(self, trainer: Trainer) -> None:
         """Log gradient norm before clipping.
 
         When using mixed precision, gradients are scaled at this point.
@@ -409,11 +409,12 @@ class GradCheck(pl.Callback):
         grad_norm = self._compute_grad_norm(trainer, unscale=True)
         trainer.lightning_module.log_dict({"train/grad_norm_before_clip": grad_norm})
 
-    def on_before_optimizer_step(self, trainer: Trainer, *args, **kwargs) -> None:
+    def on_after_optimizer_step(self, trainer: Trainer, optimizer: torch.optim.Optimizer) -> None:
         """Log gradient norm after clipping.
 
-        At this point, Lightning has already unscaled the gradients and applied
-        gradient clipping, so we compute the norm directly.
+        At this point, Lightning has applied gradient clipping and completed
+        the optimizer step. Gradients still exist (zero_grad is called at the
+        start of the next step).
         """
         grad_norm = self._compute_grad_norm(trainer, unscale=False)
         trainer.lightning_module.log_dict({"train/grad_norm_after_clip": grad_norm})

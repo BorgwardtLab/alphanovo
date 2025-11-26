@@ -343,7 +343,7 @@ class AlphaNovo(
             "train/train_teacher_forcing_loss",
             loss.detach(),
             on_step=True,
-            on_epoch=True,
+            on_epoch=False,
             sync_dist=True,
             prog_bar=True,
         )
@@ -390,7 +390,7 @@ class AlphaNovo(
         self.log(
             "val/valid_greedy_loss",
             valid_loss.detach(),
-            on_step=True,
+            on_step=False,
             on_epoch=True,
             sync_dist=True,
             prog_bar=True,
