@@ -16,7 +16,7 @@ import lightning.pytorch as pl
 import omegaconf
 import pandas as pd
 import torch
-from lightning.pytorch.callbacks import LearningRateMonitor, ModelCheckpoint, RichModelSummary
+from lightning.pytorch.callbacks import LearningRateMonitor, ModelCheckpoint, RichModelSummary, RichProgressBar
 from lightning.pytorch.loggers import CometLogger, CSVLogger, TensorBoardLogger, WandbLogger
 from lightning.pytorch.plugins.environments import SLURMEnvironment
 from lightning.pytorch.strategies import DDPStrategy
@@ -169,11 +169,6 @@ class ModelRunner:
             self.callbacks.append(SystemResourceLogger())
         if self.config.training.checkpoint.save_on_preemption:
             self.callbacks.append(SaveOnPreemption())
-
-        # if not config.debug.enable:
-        # * Note: RichProgressBar is not playing nice with ipython's embed function.
-        # self.callbacks.append(RichProgressBar())
-
         if self.config.logs.model_summary.enable:
             self.callbacks.append(RichModelSummary(max_depth=self.config.logs.model_summary.max_depth))
 
@@ -181,6 +176,8 @@ class ModelRunner:
             self.callbacks.append(self._create_checkpoint_callback())
         if self.config.logs.memory_usage.enable:
             self.callbacks.append(MemoryUsage())
+        if not self.config.debug.enable:
+            self.callbacks.append(RichProgressBar())
 
     def _create_checkpoint_callback(self) -> ModelCheckpoint:
         """Create and return a model checkpoint callback."""
