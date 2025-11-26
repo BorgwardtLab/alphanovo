@@ -58,10 +58,7 @@ def coerce_token_sequences(values: Iterable[Any], *, dtype: torch.dtype = torch.
         else:
             parsed = value
             if isinstance(value, str):
-                try:
-                    parsed = ast.literal_eval(value)
-                except (ValueError, SyntaxError) as exc:  # pragma: no cover - defensive path
-                    raise ValueError(f"Failed to parse token sequence literal: {value}") from exc
+                parsed = ast.literal_eval(value)
             tensor = torch.as_tensor(parsed, dtype=dtype)
 
         tensors.append(tensor.reshape(-1))
