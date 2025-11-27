@@ -416,9 +416,20 @@ class ModelRunner:
         """
         Compute warmup iterations and cosine half-period iterations.
 
+<<<<<<< HEAD
         Computes warmup iterations for both cosine and linear schedules.
         The cosine_half_period_iter is used by the cosine scheduler. Linear
         schedules use warmup_iters directly for total_iters in _compute_training_schedule.
+||||||| parent of 09499ab (update dostring, clarify var nams)
+        Computes warmup iterations for both cosine and linear schedules.
+        Only computes cosine_schedule_period_iters when schedule_type is "cosine".
+        For linear schedules, cosine_schedule_period_iters is set to 0.0 (unused).
+=======
+        Calculates the number of warmup iterations and the total non-warmup (main schedule) iterations for learning rat
+        scheduling. For "cosine" schedules, non-warmup iterations are determined by
+        `training.cosine.cosine_schedule_period_iters`. For "linear" schedules, non-warmup iterations are set to the
+        total number of iterations (i.e., schedule runs linearly for the whole training duration).
+>>>>>>> 09499ab (update dostring, clarify var nams)
 
         Returns
         -------
@@ -443,8 +454,25 @@ class ModelRunner:
                     f"Adjust warmup_iters in config or increase dataset size/max_epochs."
                 )
 
+<<<<<<< HEAD
         non_warmup_iters = total_iters - warmup_iters
         logger.info(f"Total iterations: {total_iters}, Warmup: {warmup_iters}, Decay: {non_warmup_iters}")
+||||||| parent of 09499ab (update dostring, clarify var nams)
+        if self.config.training.schedule_type == "cosine":
+            non_warmup_iters = self._compute_non_warmup_iters()
+            if non_warmup_iters <= 1.0:
+                non_warmup_iters = non_warmup_iters * total_iters
+            logger.info(f"Non-warmup iterations: {non_warmup_iters}")
+=======
+        if self.config.training.schedule_type == "cosine":
+            non_warmup_iters = self._compute_non_warmup_iters()
+            if non_warmup_iters <= 1.0:
+                non_warmup_iters = non_warmup_iters * total_iters
+            logger.info(f"Non-warmup iterations: {non_warmup_iters}")
+        else:
+            # For linear and other schedules, use total_iters
+            non_warmup_iters = total_iters
+>>>>>>> 09499ab (update dostring, clarify var nams)
         return warmup_iters, non_warmup_iters
 
     def _compute_training_schedule(self) -> Callable[[Optimizer], LRScheduler]:
@@ -469,6 +497,14 @@ class ModelRunner:
                 LinearWarmupScheduler,
                 warmup_iters=warmup_iters,
                 start_factor=self.config.training.linear.start_factor,
+<<<<<<< HEAD
+||||||| parent of 09499ab (update dostring, clarify var nams)
+                end_factor=self.config.training.linear.end_factor,
+                total_iters=cosine_schedule_period_iters,
+=======
+                end_factor=self.config.training.linear.end_factor,
+                total_iters=warmup_iters,
+>>>>>>> 09499ab (update dostring, clarify var nams)
             )
 
         logger.info(f"Schedule type: {self.config.training.schedule_type}")
