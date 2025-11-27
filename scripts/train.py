@@ -2,6 +2,7 @@ import sys
 import time
 from pathlib import Path
 
+import comet_ml  # noqa: F401
 import hydra
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
