@@ -288,6 +288,8 @@ class AlphaNovo(
         encoder_outputs: BaseModelOutput | None = None,
         encoder_attention_mask: torch.Tensor | None = None,
         precursors: torch.Tensor | None = None,  # shape (batch, 3) or (batch, 2) as you use it
+        context_features: torch.Tensor | None = None,
+        context_indices: torch.Tensor | None = None,
         # NOTE: beam_scorer is not used in forward(). It exists solely to satisfy
         # HuggingFace's generate() validation, which checks that all model_kwargs
         # are accepted by either prepare_inputs_for_generation() or forward().

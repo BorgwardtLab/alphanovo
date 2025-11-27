@@ -37,8 +37,9 @@ class CustomCollate:
     - 'intensities': Intensities of fragment ions (tensor of floats)
     """
 
-    def __init__(self, alphabet: Alphabet) -> None:
+    def __init__(self, alphabet: Alphabet, contexts: list[torch.Tensor] | None = None) -> None:
         self.alphabet = alphabet
+        self.contexts = contexts
 
     def __call__(self, batch: list[dict[str, Any]]) -> BatchDict:
         fixed_data = {k: [] for k in batch[0] if k not in ["mzs", "intensities"]}
@@ -78,6 +79,17 @@ class CustomCollate:
         batch_converter = BatchConverter(self.alphabet, truncation_seq_length=100)
         _sequences, tokenized_sequence = batch_converter.process_batch(fixed_data)
 
+        # Context processing
+        context_features = torch.empty(0)
+        context_indices = torch.empty(0)
+
+        if self.contexts is not None and "context_idx" in fixed_data:
+            ctx_indices_tensor = fixed_data["context_idx"].long()
+            unique_indices, inverse_indices = torch.unique(ctx_indices_tensor, return_inverse=True)
+            selected_contexts = [self.contexts[i] for i in unique_indices.tolist()]
+            context_features = torch.stack(selected_contexts)
+            context_indices = inverse_indices
+
         return cast(
             "BatchDict",
             {
@@ -85,5 +97,7 @@ class CustomCollate:
                 "precursors": precursors,
                 "gt_tokens": tokenized_sequence,
                 "spec_idx": torch.tensor(fixed_data["spec_idx"], dtype=torch.long),
+                "context_features": context_features,
+                "context_indices": context_indices,
             },
         )

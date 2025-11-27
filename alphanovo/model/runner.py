@@ -557,6 +557,8 @@ class ModelRunner:
             seed=self.config.training.seed.random_seed,
             fit_epoch_progress=self.fit_epoch_progress,
             fit_step_progress=self.fit_step_progress,
+            use_contexts=self.config.data.use_contexts,
+            context_paths=self.config.data.context_paths,
         )
 
     def _get_loader_state_from_ckpt(self) -> None:

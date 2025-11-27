@@ -24,6 +24,11 @@ class ColumnConfig:
     default_fragment: Sequence[str] = (
         "mz",
         "intensity",
+        "type",
+        "number",
+        "position",
+        "charge",
+        "loss_type",
     )
 
     mandatory_precursor: Sequence[str] = (

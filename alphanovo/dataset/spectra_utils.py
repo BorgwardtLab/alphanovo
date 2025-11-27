@@ -15,7 +15,17 @@ import h5py
 import numpy as np
 import pandas as pd
 import spectrum_utils.spectrum as sus
+import torch
 from loguru import logger
+from rich.progress import (
+    BarColumn,
+    MofNCompleteColumn,
+    Progress,
+    TaskProgressColumn,
+    TextColumn,
+    TimeElapsedColumn,
+    TimeRemainingColumn,
+)
 
 VALID_HDF_SUFFIXES = (".hdf", ".h5")
 
@@ -53,13 +63,16 @@ def preallocate_arrays(
     for col in precursor_columns:
         if col in {"sequence", "mods", "mod_sites", "raw_name", "activation"}:
             precursor_data[col] = np.zeros(total_precursor_rows, dtype=object)
-        elif col in {"flat_frag_start_idx", "flat_frag_stop_idx", "spec_idx", "nAA", "charge"}:
+        elif col in {"flat_frag_start_idx", "flat_frag_stop_idx", "spec_idx", "nAA", "charge", "context_idx"}:
             precursor_data[col] = np.zeros(total_precursor_rows, dtype=int)
         else:
             precursor_data[col] = np.zeros(total_precursor_rows, dtype=np.float64)
 
     for col in fragment_columns:
-        fragment_data[col] = np.zeros(total_fragment_rows, dtype=np.float32)
+        if col in {"mz", "intensity"}:
+            fragment_data[col] = np.zeros(total_fragment_rows, dtype=np.float32)
+        else:
+            fragment_data[col] = np.full(total_fragment_rows, np.nan, dtype=np.float32)
 
     return precursor_data, fragment_data
 
@@ -126,7 +139,7 @@ def load_fragments(
     fragment_idx: int,
     fragment_data: dict[str, np.ndarray],
     fragment_columns: Sequence[str],
-) -> int:
+) -> tuple[int, list[str]]:
     """Copy fragment df columns from *file_handler* into *fragment_data* buffer.
 
     Returns the updated `fragment_idx`. This logic was duplicated in LibLoader
@@ -134,11 +147,16 @@ def load_fragments(
     """
     fragment_df_current = file_handler["library"]["fragment_df"]
     n_fragments = fragment_df_current["mz"].shape[0]
+    missing_columns: list[str] = []
 
     for col in fragment_columns:
+        if col not in fragment_df_current:
+            missing_columns.append(col)
+            continue
+
         fragment_data[col][fragment_idx : fragment_idx + n_fragments] = fragment_df_current[col][:]
 
-    return fragment_idx + n_fragments
+    return fragment_idx + n_fragments, missing_columns
 
 
 def load_precursors(  # noqa: PLR0913
@@ -149,6 +167,8 @@ def load_precursors(  # noqa: PLR0913
     precursor_data: dict[str, np.ndarray],
     *,
     min_sequence_coverage: float = 0.0,
+    context_idx_val: int | None = None,
+    context_col: str = "context_idx",
 ) -> tuple[int, int, dict[str, list[str]]]:
     """Copy precursor rows into the pre-allocated *precursor_data* arrays.
 
@@ -164,6 +184,10 @@ def load_precursors(  # noqa: PLR0913
         Buffer returned by `preallocate_arrays` - modified **in-place**.
     min_sequence_coverage
         Optional filter. Rows with coverage < threshold are skipped.
+    context_idx_val
+        Optional context index to inject into the *context_col* column.
+    context_col
+        Name of the context index column.
 
     Returns
     -------
@@ -185,6 +209,10 @@ def load_precursors(  # noqa: PLR0913
     missing_columns: dict[str, list[str]] = {"missing_columns": []}
 
     for col in precursor_columns:
+        if col == context_col and context_idx_val is not None:
+            precursor_data[col][precursor_idx : precursor_idx + n_precursors] = context_idx_val
+            continue
+
         if col not in precursor_df_current:
             missing_columns["missing_columns"].append(col)
             continue
@@ -206,6 +234,8 @@ def load_speclibs(
     fragment_columns: Sequence[str],
     *,
     min_sequence_coverage: float = 0.0,
+    file_context_map: dict[str, int] | None = None,
+    context_col: str = "context_idx",
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Load and merge multiple flat spectral libraries.
 
@@ -221,6 +251,10 @@ def load_speclibs(
     min_sequence_coverage
         Optional filtering threshold - precursors with sequence coverage below
         the given value are skipped.
+    file_context_map
+        Optional dictionary mapping file paths (or filenames) to context indices.
+    context_col
+        Name of the context index column.
 
     Returns
     -------
@@ -235,20 +269,10 @@ def load_speclibs(
         precursor_columns,
         fragment_columns,
     )
-
-    from rich.progress import (
-        BarColumn,
-        MofNCompleteColumn,
-        Progress,
-        TaskProgressColumn,
-        TextColumn,
-        TimeElapsedColumn,
-        TimeRemainingColumn,
-    )
-
     precursor_idx = 0
     fragment_idx = 0
     missing_columns_all: dict[str, list[str]] = {"path": [], "missing_columns": []}
+    missing_fragment_columns_all: dict[str, list[str]] = {"path": [], "missing_columns": []}
 
     with Progress(
         TextColumn("[bold blue]{task.description}"),
@@ -261,6 +285,36 @@ def load_speclibs(
         task = progress.add_task("Loading spectral libraries", total=len(paths))
         for p in paths:
             progress.update(task, advance=1)
+
+            context_val = None
+            if file_context_map is not None:
+                p_str = str(p)
+                p_name = Path(p).name
+                # Try exact matches first
+                context_val = file_context_map.get(p_str)
+                if context_val is None:
+                    context_val = file_context_map.get(p_name)
+
+                # If context map uses integer keys (from _init_contexts), we need to ensure we are passing the integer index.
+                # The current logic in _init_contexts stores the INDEX in file_idx_to_context_idx,
+                # and also in file_path_to_context_idx.
+                # The context_val retrieved here IS the integer index.
+
+                # However, if the tensor was passed directly (e.g. in a simple test setup not using _init_contexts fully),
+                # we might have an issue. But _init_contexts converts everything to indices.
+
+                # Wait, look at _init_contexts in dataset.py:
+                # self.file_path_to_context_idx[fpath] = idx
+                # self.file_path_to_context_idx[fname] = idx
+                # So the values in the map are indeed integers.
+
+                # But let's check if `context_val` is actually a Tensor or an int.
+                if isinstance(context_val, torch.Tensor):
+                     # This shouldn't happen if using _init_contexts properly, but let's be safe
+                     # Actually, load_precursors expects `context_idx_val` to be written into an int array
+                     # So it must be an int.
+                     pass
+
             with h5py.File(p, "r") as f:
                 precursor_idx, fragment_idx, missing_columns = load_precursors(
                     f,
@@ -269,17 +323,22 @@ def load_speclibs(
                     precursor_columns,
                     precursor_data,
                     min_sequence_coverage=min_sequence_coverage,
+                    context_idx_val=context_val,
+                    context_col=context_col,
                 )
                 for col in missing_columns["missing_columns"]:
                     missing_columns_all["path"].append(Path(p).name)
                     missing_columns_all["missing_columns"].append(col)
 
-                fragment_idx = load_fragments(
+                fragment_idx, missing_fragment_columns = load_fragments(
                     f,
                     fragment_idx,
                     fragment_data,
                     fragment_columns,
                 )
+                for col in missing_fragment_columns:
+                    missing_fragment_columns_all["path"].append(Path(p).name)
+                    missing_fragment_columns_all["missing_columns"].append(col)
 
     if precursor_idx < total_precursor_rows:
         for col in precursor_columns:
@@ -292,6 +351,10 @@ def load_speclibs(
     if missing_columns_all["missing_columns"]:
         missing_df = pd.DataFrame(missing_columns_all)
         logger.warning(f"Missing columns across libraries:\n{missing_df}")
+
+    if missing_fragment_columns_all["missing_columns"]:
+        missing_frag_df = pd.DataFrame(missing_fragment_columns_all)
+        logger.warning(f"Missing fragment columns across libraries:\n{missing_frag_df}")
 
     return pd.DataFrame(precursor_data, copy=False), pd.DataFrame(fragment_data, copy=False)
 

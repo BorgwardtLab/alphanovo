@@ -2,6 +2,7 @@
 
 import functools
 import os
+from pathlib import Path
 
 import lightning.pytorch as pl
 import numpy as np
@@ -10,6 +11,7 @@ from loguru import logger
 from torch.utils.data import DataLoader
 
 from alphanovo.dataset.collate import CustomCollate
+from alphanovo.dataset.context_mapper import JsonContextMapper
 from alphanovo.dataset.dataset import (
     SpectraDataset,
     SpectraIterableDataset,
@@ -65,6 +67,10 @@ class DeNovoDataModule(pl.LightningDataModule):
         The epoch to resume from.
     fit_step_progress : int
         The step to resume from.
+    use_contexts : bool
+        Whether to use context vectors for the training and validation data.
+    context_paths : list[Path] | list[str] | None
+        The paths to the context files.
     """
 
     def __init__(  # noqa: PLR0913 # Too many arguments
@@ -92,6 +98,8 @@ class DeNovoDataModule(pl.LightningDataModule):
         shuffle_train: bool = True,
         shuffle_val: bool = False,
         is_preprocessed: bool = False,
+        use_contexts: bool = False,
+        context_paths: list[Path] | list[str] | None = None,
     ) -> None:
         super().__init__()
         self.train_paths = train_paths
@@ -115,12 +123,29 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.dataset_type = dataset_type
         if alphabet is None:
             raise ValueError("Alphabet is required")
-        self.collate_fn = CustomCollate(alphabet)
+        self.alphabet = alphabet
         self.is_preprocessed = is_preprocessed
         self.min_sequence_coverage = min_sequence_coverage
         self.seed = seed
         self.fit_epoch_progress = fit_epoch_progress
         self.fit_step_progress = fit_step_progress
+        self.use_contexts = use_contexts
+        self.context_paths = context_paths
+
+
+    def _load_context_map(self, context_paths: str | Path | list[Path] | list[str] | None) -> dict[str, torch.Tensor]:
+        """
+        Load context vectors from files in the context paths.
+
+        For now, this can only be a list of json files.
+
+        TODO: add support for memory-mapped files/compute a context dynamically from peptdeepptcm.
+        """
+        if context_paths is None:
+            raise ValueError("context_paths must be a list of existing paths when use_contexts is True")
+
+        mapper = JsonContextMapper(context_paths)
+        return mapper.load()
 
     def setup(self, stage: str | None = None, *, annotated: bool = True) -> None:
         """
@@ -146,6 +171,9 @@ class DeNovoDataModule(pl.LightningDataModule):
                 f"Unknown dataset type: {self.dataset_type}, must be one of ['uniform', 'spectra', 'spectra_iterable']"
             )
 
+        if self.use_contexts:
+            self._context_map = self._load_context_map(self.context_paths)
+
         make_dataset_fn = functools.partial(
             dataset_class,
             limit_loaded_files=self.limit_loaded_files,
@@ -156,6 +184,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             remove_precursor_tol=self.remove_precursor_tol,
             is_preprocessed=self.is_preprocessed,
             min_sequence_coverage=self.min_sequence_coverage,
+            context_map=self._context_map,
         )
 
         if (stage == "fit" or stage is None) and self.train_paths is not None and self.train_dataset is None:
@@ -182,6 +211,7 @@ class DeNovoDataModule(pl.LightningDataModule):
                 logger.info(f"Test/Predict dataset: {len(self.test_dataset)}")
             else:
                 logger.info("Test/Predict dataset (Iterable) created.")
+
 
     def _get_eval_sampler(self, dataset: torch.utils.data.Dataset) -> torch.utils.data.Sampler | None:
         if isinstance(dataset, torch.utils.data.IterableDataset):
@@ -235,11 +265,14 @@ class DeNovoDataModule(pl.LightningDataModule):
                 epoch_to_resume_from=self.fit_epoch_progress,
             )
 
+        contexts = getattr(self.train_dataset, "contexts", None)
+        collate_fn = CustomCollate(self.alphabet, contexts)
+
         return DataLoader(
             self.train_dataset,
             sampler=sampler,
             batch_size=self.train_batch_size,
-            collate_fn=self.collate_fn,
+            collate_fn=collate_fn,
             pin_memory=True,
             num_workers=self.n_workers,
             persistent_workers=self.n_workers > 0,
@@ -248,10 +281,13 @@ class DeNovoDataModule(pl.LightningDataModule):
     def val_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the validation DataLoader."""
         sampler = self._get_eval_sampler(self.valid_dataset)
+        contexts = getattr(self.valid_dataset, "contexts", None)
+        collate_fn = CustomCollate(self.alphabet, contexts)
+
         return DataLoader(
             self.valid_dataset,
             batch_size=self.eval_batch_size,
-            collate_fn=self.collate_fn,
+            collate_fn=collate_fn,
             pin_memory=True,
             num_workers=self.n_workers,
             persistent_workers=True,
@@ -262,10 +298,13 @@ class DeNovoDataModule(pl.LightningDataModule):
     def test_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the test DataLoader."""
         sampler = self._get_eval_sampler(self.test_dataset)
+        contexts = getattr(self.test_dataset, "contexts", None)
+        collate_fn = CustomCollate(self.alphabet, contexts)
+
         return DataLoader(
             self.test_dataset,
             batch_size=self.eval_batch_size,
-            collate_fn=self.collate_fn,
+            collate_fn=collate_fn,
             pin_memory=True,
             num_workers=self.n_workers,
             persistent_workers=True,
@@ -276,10 +315,13 @@ class DeNovoDataModule(pl.LightningDataModule):
     def predict_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the predict DataLoader."""
         sampler = self._get_eval_sampler(self.test_dataset)
+        contexts = getattr(self.test_dataset, "contexts", None)
+        collate_fn = CustomCollate(self.alphabet, contexts)
+
         return DataLoader(
             self.test_dataset,
             batch_size=self.eval_batch_size,
-            collate_fn=self.collate_fn,
+            collate_fn=collate_fn,
             pin_memory=True,
             num_workers=self.n_workers,
             persistent_workers=self.n_workers > 0,

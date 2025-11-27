@@ -2,6 +2,7 @@ import itertools
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import h5py
@@ -37,8 +38,52 @@ _COLUMN_CONFIG = ColumnConfig()
 class BaseSpectraDataset(Dataset):
     """Common behaviour for all spectra dataset variants."""
 
+    def _init_contexts(
+        self, context_map: dict[str, torch.Tensor] | None, files: list[str]
+    ) -> None:
+        self.contexts: list[torch.Tensor] = []
+        self.file_idx_to_context_idx: dict[int, int] = {}
+        self.file_path_to_context_idx: dict[str, int] = {}
+
+        if context_map is None:
+            return
+
+        # Helper to add context to registry
+        def get_ctx_idx(ctx_tensor: torch.Tensor) -> int:
+            for i, c in enumerate(self.contexts):
+                if torch.equal(c, ctx_tensor):
+                    return i
+            self.contexts.append(ctx_tensor)
+            return len(self.contexts) - 1
+
+        # Build a stem lookup for fallback
+        stem_map = {Path(k).stem: v for k, v in context_map.items()}
+
+        for i, f in enumerate(files):
+            fname = Path(f).name
+            fpath = str(Path(f))
+            fstem = Path(f).stem
+
+            # Try full path, then filename, then stem
+            ctx = context_map.get(fpath) or context_map.get(fname) or stem_map.get(fstem)
+
+            if ctx is not None:
+                idx = get_ctx_idx(ctx)
+                self.file_idx_to_context_idx[i] = idx
+                self.file_path_to_context_idx[fpath] = idx
+                self.file_path_to_context_idx[fname] = idx
+
+        if self.contexts:
+            logger.info(f"Loaded {len(self.contexts)} unique context vectors for {len(files)} files.")
+
     def _validate_columns(self, available_columns: list[str]) -> None:
-        missing_columns = set(self._columns) - set(available_columns)
+        # context_idx is a virtual column, not in HDF5
+        # We need to filter it out from self._columns before comparing with available_columns
+        # But self._columns might not have context_idx if it wasn't added yet.
+
+        # Safe removal:
+        required = [col for col in self._columns if col != "context_idx"]
+        missing_columns = set(required) - set(available_columns)
         if missing_columns:
             raise ValueError(f"Columns {missing_columns} not found in precursor data")
 
@@ -240,6 +285,7 @@ class UniformSpectraDataset(OOMSpectraDataset):
         random_state: np.random.Generator | None = None,
         *,
         is_preprocessed: bool = False,
+        context_map: dict[str, torch.Tensor] | None = None,
     ) -> None:
         super().__init__(
             root_dir=root_dir,
@@ -254,6 +300,7 @@ class UniformSpectraDataset(OOMSpectraDataset):
             random_state=random_state,
             is_preprocessed=is_preprocessed,
         )
+        self._init_contexts(context_map, self._files)
         # validate the columns for each file
         for handler in self._file_handlers:
             self._validate_columns(list(handler["library"]["precursor_df"].keys()))
@@ -319,6 +366,11 @@ class UniformSpectraDataset(OOMSpectraDataset):
         result["mzs"] = mzs
         result["intensities"] = intensities
         result["spec_idx"] = spec_idx
+
+        if hasattr(self, "file_idx_to_context_idx"):
+            ctx_idx = self.file_idx_to_context_idx.get(file_idx)
+            if ctx_idx is not None:
+                result["context_idx"] = ctx_idx
         return result
 
 
@@ -346,6 +398,7 @@ class LibLoader:
         precursor_columns: list[str] | None = None,
         fragment_columns: list[str] | None = None,
         min_sequence_coverage: float = 0.0,
+        file_context_map: dict[str, int] | None = None,
     ) -> None:
         self._files = resolve_hdf_paths(root, limit=limit_loaded_files)
 
@@ -356,12 +409,21 @@ class LibLoader:
         self._fragment_columns = _COLUMN_CONFIG.build_fragment_columns(fragment_columns)
         self._min_sequence_coverage = min_sequence_coverage
 
+        if file_context_map and "context_idx" not in self._columns:
+            self._columns.append("context_idx")
+
         self._accumulated_precursors, self._accumulated_fragments = load_speclibs(
             self._files,
             self._columns,
             self._fragment_columns,
             min_sequence_coverage=self._min_sequence_coverage,
+            file_context_map=file_context_map,
         )
+
+        if file_context_map and "context_idx" in self._accumulated_precursors:
+             self._columns.append("context_idx")
+             # Remove duplicate columns if any
+             self._columns = list(dict.fromkeys(self._columns))
 
         spec_col = self._accumulated_precursors["spec_idx"]
         if (spec_col == 0).all():  # if the data is missing
@@ -445,8 +507,11 @@ class SpectraDataset(BaseSpectraDataset):
         *,
         is_preprocessed: bool = False,
         min_sequence_coverage: float = 0.0,
+        context_map: dict[str, torch.Tensor] | None = None,
     ) -> None:
         self.root_dir = root_dir
+        files = resolve_hdf_paths(root_dir, limit=limit_loaded_files)
+        self._init_contexts(context_map, files)
 
         self._columns = columns or [
             "charge",
@@ -461,11 +526,23 @@ class SpectraDataset(BaseSpectraDataset):
             "sequence_coverage",
             "spec_idx",
         ]
+
+        # Add context_idx to columns if context map is provided.
+        # For SpectraDataset, LibLoader will inject this column into the dataframe
+        # so we should include it in self._columns so it gets extracted.
+        if context_map and "context_idx" not in self._columns:
+            self._columns.append("context_idx")
+
+        self._init_contexts(context_map, files)
+
+        file_context_map = self.file_path_to_context_idx if context_map else None
+
         lib_loader = LibLoader(
-            root_dir,
-            limit_loaded_files=limit_loaded_files,
+            files,
+            limit_loaded_files=None,
             precursor_columns=self._columns,
             min_sequence_coverage=min_sequence_coverage,
+            file_context_map=file_context_map,
         )
         self.speclib_flat = lib_loader.get_library()
         self._validate_columns(self.speclib_flat.precursor_df.columns)
@@ -570,14 +647,20 @@ class SpectraIterableDataset(IterableAdapter, BaseSpectraDataset, IterableDatase
         *,
         is_preprocessed: bool = False,
         min_sequence_coverage: float = 0.0,
+        context_map: dict[str, torch.Tensor] | None = None,
     ) -> None:
         super().__init__()
         self._files = resolve_hdf_paths(root_dir, limit=limit_loaded_files)
+        self._init_contexts(context_map, self._files)
+
         # Build precursor / fragment columns via shared config helper
         self._columns = _COLUMN_CONFIG.build_precursor_columns(
             precursor_columns,
             include_sequence_coverage=min_sequence_coverage > 0,
         )
+        if context_map and "context_idx" not in self._columns:
+            self._columns.append("context_idx")
+
         self._fragment_columns = _COLUMN_CONFIG.build_fragment_columns(fragment_columns)
         self._n_peaks = n_peaks
         self._min_mz = min_mz
@@ -594,12 +677,16 @@ class SpectraIterableDataset(IterableAdapter, BaseSpectraDataset, IterableDatase
         epoch_seed = self._epoch
         epoch_rng = np.random.RandomState(epoch_seed)
         file_list = epoch_rng.choice(self._files, len(self._files), replace=False)
+
+        file_context_map = getattr(self, "file_path_to_context_idx", None)
+
         for file_batch in batched(file_list, self._num_files_in_batch):
             precursor_df, fragment_df = load_speclibs(
                 file_batch,
                 self._columns,
                 self._fragment_columns,
                 min_sequence_coverage=self._min_sequence_coverage,
+                file_context_map=file_context_map,
             )
             precursor_df = self._select_precursors(precursor_df)
             precursor_df, fragment_df = remove_unused_fragments(

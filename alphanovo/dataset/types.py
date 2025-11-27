@@ -26,3 +26,5 @@ class BatchDict(TypedDict, total=False):
     precursors: Required[torch.Tensor]
     gt_tokens: Required[torch.Tensor]
     spec_idx: Required[torch.Tensor]
+    context_features: torch.Tensor
+    context_indices: torch.Tensor
