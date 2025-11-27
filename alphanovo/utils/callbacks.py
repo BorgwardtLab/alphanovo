@@ -416,12 +416,23 @@ class GradCheck(pl.Callback):
         grad_norm = self._compute_grad_norm(trainer, unscale=True)
         trainer.lightning_module.log_dict({"train/grad_norm_before_clip": grad_norm})
 
-    def on_after_optimizer_step(self, trainer: Trainer, optimizer: torch.optim.Optimizer) -> None:
+    def on_before_zero_grad(
+        self, trainer: Trainer, pl_module: LightningModule, optimizer: torch.optim.Optimizer
+    ) -> None:
         """Log gradient norm after clipping.
 
-        At this point, Lightning has applied gradient clipping and completed
-        the optimizer step. Gradients still exist (zero_grad is called at the
-        start of the next step).
+        This hook is called after gradient clipping and the optimizer step,
+        but before gradients are zeroed. This allows us to capture the
+        clipped gradient norms.
+
+        Parameters
+        ----------
+        trainer : Trainer
+            The PyTorch Lightning trainer instance.
+        pl_module : LightningModule
+            The Lightning module instance.
+        optimizer : torch.optim.Optimizer
+            The optimizer used for the step.
         """
         grad_norm = self._compute_grad_norm(trainer, unscale=False)
         trainer.lightning_module.log_dict({"train/grad_norm_after_clip": grad_norm})
