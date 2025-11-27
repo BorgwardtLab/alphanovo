@@ -5,6 +5,7 @@ Certain directories are intentionally excluded from symlinking to prevent Tensor
 inaccessible, irrelevant, or unnecessary for monitoring purposes.
 """
 
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -12,7 +13,11 @@ from zoneinfo import ZoneInfo
 
 from loguru import logger
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
-from watchdog.observers import Observer
+from watchdog.observers.polling import PollingObserver
+
+# Configure logging
+logger.remove()
+logger.add(sys.stderr, level="DEBUG")
 
 TIMEZONE = "Europe/Amsterdam"
 
@@ -85,15 +90,19 @@ def create_run_mirror(run_path: Path, target_path: Path) -> None:
 
 class RunWatcher(FileSystemEventHandler):
     def __init__(self, source_dirs: list[Path], target_dir: str | Path) -> None:
-        self.source_dirs = [Path(d) for d in source_dirs]
+        # Resolve all paths to ensure consistent comparison
+        self.source_dirs = {Path(d).resolve() for d in source_dirs}
         self.target_dir = Path(target_dir)
         self.target_dir.mkdir(exist_ok=True)
 
     def on_created(self, event: FileSystemEvent) -> None:
         if event.is_directory:
-            run_path = Path(event.src_path)
-            if run_path.parent in self.source_dirs:
+            run_path = Path(event.src_path).resolve()
+            parent_resolved = run_path.parent
+            if parent_resolved in self.source_dirs:
                 self.create_run_entry(run_path)
+            else:
+                logger.debug(f"Ignoring {run_path} - parent {parent_resolved} not in watched dirs")
 
     def create_run_entry(self, run_path: Path) -> None:
         if run_path.name in EXCLUDED_DIRS:
@@ -156,9 +165,13 @@ if __name__ == "__main__":
             create_run_mirror(run_path, entry_path)
             logger.info(f"Created initial run mirror: {entry_name}")
 
+    # Resolve all source_dirs for consistency with the handler
+    source_dirs = [d.resolve() for d in source_dirs]
+
     # Start watching all source directories
+    # Use PollingObserver for network filesystems (inotify doesn't work on NFS/GPFS/Lustre)
     event_handler = RunWatcher(source_dirs, target)
-    observer = Observer()
+    observer = PollingObserver(timeout=5)  # Poll every 5 seconds
     for source_dir in source_dirs:
         observer.schedule(event_handler, str(source_dir), recursive=False)
         logger.info(f"Watching: {source_dir}")
