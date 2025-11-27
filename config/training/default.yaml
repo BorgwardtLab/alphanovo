@@ -5,7 +5,7 @@ seed:
   random_seed: 3407
   workers: true
 deterministic: true
-max_epochs: 10
+max_epochs: 30
 num_sanity_val_steps: 0
 schedule_type: "linear"
 
@@ -21,7 +21,7 @@ weight_decay: 1e-5
 train_label_smoothing: 0.01
 gradient_clip_val: 1.0
 gradient_clip_algorithm: "norm"
-accumulate_grad_batches: 10
+accumulate_grad_batches: 8
 precision: 16-mixed
 val_check_interval:  0.25
 check_val_every_n_epoch: 1
