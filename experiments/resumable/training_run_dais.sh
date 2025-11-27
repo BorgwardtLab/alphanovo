@@ -30,8 +30,8 @@ USERS=("phih" "mleb")
 # =========================================================================
 
 # Source shared functions
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+# Use SLURM_SUBMIT_DIR since BASH_SOURCE points to SLURM's temp copy
+PROJECT_ROOT="${SLURM_SUBMIT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 source "${PROJECT_ROOT}/scripts/training_helpers.sh"
 
 # Initialize job

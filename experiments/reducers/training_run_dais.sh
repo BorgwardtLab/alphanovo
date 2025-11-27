@@ -30,8 +30,8 @@ USERS=("phih" "mleb")
 # =========================================================================
 
 # Source shared functions
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+# Use SLURM_SUBMIT_DIR since BASH_SOURCE points to SLURM's temp copy
+PROJECT_ROOT="${SLURM_SUBMIT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 source "${PROJECT_ROOT}/scripts/training_helpers.sh"
 
 # Initialize job
@@ -52,12 +52,36 @@ start_requeue_timer
 # Set ACL permissions
 set_run_permissions
 
+# Build extra args from environment variables
+EXTRA_ARGS=()
+
+# Gradient accumulation
+if [[ -n "${GRAD_ACC:-}" ]]; then
+    EXTRA_ARGS+=("training.accumulate_grad_batches=${GRAD_ACC}")
+fi
+
+# Gradient clipping
+if [[ -n "${CLIP_VAL:-}" ]]; then
+    EXTRA_ARGS+=("training.gradient_clip_val=${CLIP_VAL}")
+fi
+
+# Build run name for logging: experiment_name/config_name/job_id
+RUN_NAME="${SLURM_JOB_NAME}"
+if [[ -n "${EXPERIMENT_NAME:-}" ]]; then
+    RUN_NAME="${EXPERIMENT_NAME}/${RUN_NAME}"
+fi
+RUN_NAME="${RUN_NAME}/${SLURM_JOB_ID}"
+
+# WandB and Comet naming
+EXTRA_ARGS+=("logs.wandb.name=${RUN_NAME}")
+EXTRA_ARGS+=("logs.comet.name=${RUN_NAME}")
+
 # Run training with specific configuration
 run_training \
   data=dais_metaptcm \
   loaders=h200 \
   logs.path="${RUN_DIR}" \
   training.validate_before_training=false \
-  data.limit_loaded_files=30 \
   training.checkpoint.model_save_folder_path="${CKPT_DIR}" \
-  "${RESUME[@]}"
+  "${RESUME[@]}" \
+  "${EXTRA_ARGS[@]}"
