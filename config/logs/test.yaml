@@ -38,3 +38,6 @@ model_summary:
 
 memory_usage:
   enable: false
+
+grad_check:
+  enable: false

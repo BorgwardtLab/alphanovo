@@ -17,7 +17,6 @@ import torch
 from lightning import LightningModule, Trainer
 from lightning.pytorch.callbacks import ModelCheckpoint
 from lightning.pytorch.loggers import Logger
-from lightning.pytorch.utilities import grad_norm
 from lightning.pytorch.utilities.types import STEP_OUTPUT
 from loguru import logger
 
@@ -125,7 +124,7 @@ class SystemResourceLogger(pl.Callback):
                 "percent_vram": vram_usage,
                 "percent_vram_max": vram_max,
             },
-            on_epoch=True,
+            on_epoch=False,
             on_step=True,
             sync_dist=True,
             prog_bar=False,
@@ -343,40 +342,82 @@ class GradCheck(pl.Callback):
     intervals during training. It can help detect issues like vanishing or exploding
     gradients.
 
-    Parameters
-    ----------
-    check_frequency : int, default=1
-        How often to check gradients, in number of optimizer steps. Set to 0 to disable
-        gradient checking.
+    This callback is compatible with mixed precision (AMP) training. When AMP is enabled,
+    gradients are scaled after backward pass. This callback accounts for the scale factor
+    to report the true (unscaled) gradient norms.
     """
 
     def __init__(self) -> None:
         super().__init__()
 
-    def on_before_optimizer_step(self, trainer: pl.Trainer, pl_module: pl.LightningModule, optimizer: Any) -> None:
-        """Check the gradient norm of the model parameters.
+    def _get_grad_scale(self, trainer: Trainer) -> float:
+        """Get the current gradient scale factor from the precision plugin.
 
         Parameters
         ----------
-        trainer : pl.Trainer
-            The PyTorch Lightning trainer instance
-        pl_module : pl.LightningModule
-            The PyTorch Lightning module being trained
-        optimizer : torch.optim.Optimizer
-            The optimizer performing the parameter update
+        trainer : Trainer
+            The PyTorch Lightning trainer instance.
+
+        Returns
+        -------
+        float
+            The gradient scale factor. Returns 1.0 if not using mixed precision
+            or if scaler is not available.
         """
-        # Compute the 2-norm for each layer
-        # If using mixed precision, the gradients are already unscaled here
-        # Check  if self.log_every_n_steps is set
-        if trainer.log_every_n_steps is not None and (trainer.global_step + 1) % trainer.log_every_n_steps == 0:
-            encoder_norms = grad_norm(pl_module.encoder, norm_type=2)  # type: ignore[invalid-argument-type] TODO (types): pl_module.encoder could be Tensor|Module, but grad_norm expects Module
-            decoder_norms = grad_norm(pl_module.decoder, norm_type=2)  # type: ignore[invalid-argument-type] TODO (types): pl_module.decoder could be Tensor|Module, but grad_norm expects Module
-            norms = {
-                "grad_norm/encoder": encoder_norms,
-                "grad_norm/decoder": decoder_norms,
-            }
-            # logger.trace(f"Logged gradient norms")
-            trainer.logger.log_metrics(norms, step=trainer.global_step)  # type: ignore[attr-defined]
+        precision_plugin = trainer.precision_plugin
+        # Check if we have a scaler (mixed precision)
+        if hasattr(precision_plugin, "scaler") and precision_plugin.scaler is not None:
+            return precision_plugin.scaler.get_scale()
+        return 1.0
+
+    def _compute_grad_norm(self, trainer: Trainer, *, unscale: bool = False) -> float:
+        """Compute the total L2 norm of all gradients.
+
+        Parameters
+        ----------
+        trainer : Trainer
+            The PyTorch Lightning trainer instance.
+        unscale : bool, default=False
+            If True, divide the computed norm by the AMP scale factor to get
+            the true gradient norm. This is needed when computing norms before
+            the optimizer step unscales the gradients.
+
+        Returns
+        -------
+        float
+            The L2 norm of all gradients.
+        """
+        total_norm = 0.0
+        for param in trainer.lightning_module.parameters():
+            if param.grad is not None:
+                param_norm = param.grad.detach().data.norm(2)
+                total_norm += param_norm.item() ** 2
+        grad_norm = total_norm ** (1.0 / 2)
+
+        if unscale:
+            scale = self._get_grad_scale(trainer)
+            grad_norm = grad_norm / scale
+
+        return grad_norm
+
+    def on_after_backward(self, trainer: Trainer) -> None:
+        """Log gradient norm before clipping.
+
+        When using mixed precision, gradients are scaled at this point.
+        We unscale them to report the true gradient norm.
+        """
+        grad_norm = self._compute_grad_norm(trainer, unscale=True)
+        trainer.lightning_module.log_dict({"train/grad_norm_before_clip": grad_norm})
+
+    def on_after_optimizer_step(self, trainer: Trainer, optimizer: torch.optim.Optimizer) -> None:
+        """Log gradient norm after clipping.
+
+        At this point, Lightning has applied gradient clipping and completed
+        the optimizer step. Gradients still exist (zero_grad is called at the
+        start of the next step).
+        """
+        grad_norm = self._compute_grad_norm(trainer, unscale=False)
+        trainer.lightning_module.log_dict({"train/grad_norm_after_clip": grad_norm})
 
 
 class MemoryUsage(pl.Callback):

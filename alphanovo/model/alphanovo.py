@@ -340,10 +340,10 @@ class AlphaNovo(
         )
 
         self.log(
-            "train_teacher_forcing_loss",
+            "train/train_teacher_forcing_loss",
             loss.detach(),
             on_step=True,
-            on_epoch=True,
+            on_epoch=False,
             sync_dist=True,
             prog_bar=True,
         )
@@ -388,15 +388,16 @@ class AlphaNovo(
         )
 
         self.log(
-            "valid_greedy_loss",
+            "val/valid_greedy_loss",
             valid_loss.detach(),
-            on_step=True,
+            on_step=False,
             on_epoch=True,
             sync_dist=True,
             prog_bar=True,
         )
 
         self._log_metrics(
+            prefix="val",
             metrics=self.val_metrics,
             peptides_pred=outputs.prediction,
             peptide_truth=gt_tokens,
@@ -413,6 +414,7 @@ class AlphaNovo(
         gt_tokens = batch["gt_tokens"]  # Ground truth sequences
         outputs: InferenceOutput = self.inference_step(batch, prediction_method=self.prediction_method)
         self._log_metrics(
+            prefix="test",
             metrics=self.test_metrics,
             peptides_pred=outputs.prediction,
             peptide_truth=gt_tokens,
