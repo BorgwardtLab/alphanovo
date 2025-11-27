@@ -98,13 +98,13 @@ class TestGradCheck:
         logged_dict = mock_pl_module.log_dict.call_args[0][0]
         assert "train/grad_norm_before_clip" in logged_dict
 
-    def test_on_after_optimizer_step(self, mock_trainer, mock_pl_module):
-        """Test that on_after_optimizer_step correctly logs gradient norm after clipping."""
+    def test_on_before_zero_grad(self, mock_trainer, mock_pl_module):
+        """Test that on_before_zero_grad correctly logs gradient norm after clipping."""
         callback = GradCheck()
         mock_trainer.lightning_module = mock_pl_module
         mock_optimizer = MagicMock()
 
-        callback.on_after_optimizer_step(mock_trainer, mock_optimizer)
+        callback.on_before_zero_grad(mock_trainer, mock_pl_module, mock_optimizer)
 
         # Verify log_dict was called with the correct metric name
         mock_pl_module.log_dict.assert_called_once()
