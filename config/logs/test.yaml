@@ -30,6 +30,20 @@ csv:
   save_dir: ${logs.path}/csv
   name: test
 
+comet:
+  enable: false
+  save_dir: ${logs.path}/comet
+  project_name: alphapeptseq
+  workspace: BorgwardtLab
+  experiment_name: alphanovo
+  experiment_key: null
+  offline: false
+  prefix: ""
+  tags:
+    - alphanovo
+    - dev
+    - metaptcm_v07
+
 system_resource_logger: false
 
 model_summary:

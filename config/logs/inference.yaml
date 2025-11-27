@@ -20,7 +20,19 @@ wandb:
     limit_rows: 10
   resume: "never"
   id: null
-
+comet:
+  enable: false
+  save_dir: ${logs.path}/comet
+  project_name: alphapeptseq
+  workspace: BorgwardtLab
+  experiment_name: alphanovo
+  experiment_key: null
+  offline: false
+  prefix: ""
+  tags:
+    - alphanovo
+    - dev
+    - metaptcm_v07
 tb:
   enable: false
   save_dir: ${logs.path}/tensorboard
