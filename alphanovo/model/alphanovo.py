@@ -406,7 +406,7 @@ class AlphaNovo(
             conf=outputs.conf,
         )
 
-        return {"valid_greedy_loss": valid_loss.detach(), "pred": outputs.prediction}
+        return {"val/valid_greedy_loss": valid_loss, "pred": outputs.prediction}
 
     @torch.inference_mode()
     def test_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> InferenceOutput:
