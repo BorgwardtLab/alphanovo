@@ -673,6 +673,7 @@ def test_config(hydra_config):
         config.training.accumulate_grad_batches = 4
 
         config.logs.wandb.enable = False
+        config.logs.comet.enable = False
         config.logs.system_resource_logger = False
         config.logs.model_summary.enable = False
         config.logs.memory_usage.enable = False
