@@ -23,11 +23,12 @@ wandb:
 comet:
   enable: false
   save_dir: ${logs.path}/comet
-  project_name: alphapeptseq
+  offline_directory: ${logs.path}/comet
+  project: alphapeptseq
   workspace: BorgwardtLab
-  experiment_name: alphanovo
+  name: alphanovo
   experiment_key: null
-  offline: false
+  online: true
   prefix: ""
   tags:
     - alphanovo
@@ -37,6 +38,7 @@ tb:
   enable: false
   save_dir: ${logs.path}/tensorboard
   name: tb_logs
+  version: null
 csv:
   enable: true
   name: csv_logs
