@@ -94,6 +94,8 @@ class RunWatcher(FileSystemEventHandler):
         self.source_dirs = {Path(d).resolve() for d in source_dirs}
         self.target_dir = Path(target_dir)
         self.target_dir.mkdir(exist_ok=True)
+        # Track mapping from source run path to target mirror path
+        self.run_mappings: dict[Path, Path] = {}
 
     def on_created(self, event: FileSystemEvent) -> None:
         if event.is_directory:
@@ -120,7 +122,28 @@ class RunWatcher(FileSystemEventHandler):
         entry_path = self.target_dir / entry_name
         if not entry_path.exists():
             create_run_mirror(run_path, entry_path)
+            self.run_mappings[run_path] = entry_path
             logger.info(f"Created run mirror: {entry_name}")
+
+    def register_existing_mirror(self, run_path: Path, mirror_path: Path) -> None:
+        """Register an existing run-mirror mapping for periodic updates."""
+        self.run_mappings[run_path.resolve()] = mirror_path
+
+    def update_all_mirrors(self) -> None:
+        """Update all tracked mirrors with any new symlinks."""
+        for run_path, mirror_path in self.run_mappings.items():
+            if run_path.exists() and mirror_path.exists():
+                self._update_mirror(run_path, mirror_path)
+
+    def _update_mirror(self, run_path: Path, mirror_path: Path) -> None:
+        """Create symlinks for any new items in the run directory."""
+        for item in run_path.iterdir():
+            if item.is_dir() and item.name in EXCLUDED_DIRS:
+                continue
+            link_path = mirror_path / item.name
+            if not link_path.exists():
+                link_path.symlink_to(item.absolute())
+                logger.info(f"Added symlink: {item.name} in {mirror_path.name}")
 
 
 if __name__ == "__main__":
@@ -155,6 +178,13 @@ if __name__ == "__main__":
     # Sort all runs by creation time
     run_times.sort(key=lambda x: x[1])
 
+    # Resolve all source_dirs for consistency with the handler
+    source_dirs = [d.resolve() for d in source_dirs]
+
+    # Create handler first so we can register existing mirrors
+    event_handler = RunWatcher(source_dirs, target)
+
+    # Create initial mirrors and register them with the handler
     for idx, (run_path, ctime) in enumerate(run_times):
         timestamp = datetime.fromtimestamp(ctime, tz=ZoneInfo(TIMEZONE)).strftime("%y-%m-%d_%H-%M-%S")
         username = get_username_from_run_path(run_path)
@@ -164,13 +194,11 @@ if __name__ == "__main__":
         if not entry_path.exists():
             create_run_mirror(run_path, entry_path)
             logger.info(f"Created initial run mirror: {entry_name}")
-
-    # Resolve all source_dirs for consistency with the handler
-    source_dirs = [d.resolve() for d in source_dirs]
+        # Register all mirrors (existing and new) for periodic updates
+        event_handler.register_existing_mirror(run_path, entry_path)
 
     # Start watching all source directories
     # Use PollingObserver for network filesystems (inotify doesn't work on NFS/GPFS/Lustre)
-    event_handler = RunWatcher(source_dirs, target)
     observer = PollingObserver(timeout=5)  # Poll every 5 seconds
     for source_dir in source_dirs:
         observer.schedule(event_handler, str(source_dir), recursive=False)
@@ -178,11 +206,18 @@ if __name__ == "__main__":
     observer.start()
 
     logger.info(f"Run mirrors created in {target}")
+    logger.info("Watching for new runs and updating existing mirrors every 30 seconds")
     logger.info("Press Ctrl+C to stop")
 
     try:
+        last_update = time.time()
+        update_interval = 30  # seconds
         while True:
             time.sleep(1)
+            # Periodically update existing mirrors with new symlinks
+            if time.time() - last_update > update_interval:
+                event_handler.update_all_mirrors()
+                last_update = time.time()
     except KeyboardInterrupt:
         observer.stop()
     observer.join()
