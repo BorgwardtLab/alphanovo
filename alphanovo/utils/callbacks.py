@@ -400,11 +400,18 @@ class GradCheck(pl.Callback):
 
         return grad_norm
 
-    def on_after_backward(self, trainer: Trainer) -> None:
+    def on_after_backward(self, trainer: Trainer, pl_module: LightningModule) -> None:
         """Log gradient norm before clipping.
 
         When using mixed precision, gradients are scaled at this point.
         We unscale them to report the true gradient norm.
+
+        Parameters
+        ----------
+        trainer : Trainer
+            The PyTorch Lightning trainer instance.
+        pl_module : LightningModule
+            The Lightning module instance.
         """
         grad_norm = self._compute_grad_norm(trainer, unscale=True)
         trainer.lightning_module.log_dict({"train/grad_norm_before_clip": grad_norm})
