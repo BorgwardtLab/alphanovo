@@ -840,11 +840,12 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         prec_mz = precursors[:, 2]
         prec_charge = precursors[:, 1]
         self._log_metrics(
-            self.val_metrics,
-            peptides_pred,
-            truth,
-            prec_mz,
-            prec_charge,
+            prefix="val",
+            metrics=self.val_metrics,
+            peptides_pred=peptides_pred,
+            peptide_truth=truth,
+            prec_mz=prec_mz,
+            prec_charge=prec_charge,
             conf=conf,
         )
         valid_loss = self.valid_loss(
@@ -879,11 +880,12 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         prec_mz = precursors[:, 2]
         prec_charge = precursors[:, 1]
         self._log_metrics(
-            self.test_metrics,
-            peptides_pred,
-            truth,
-            prec_mz,
-            prec_charge,
+            prefix="test",
+            metrics=self.test_metrics,
+            peptides_pred=peptides_pred,
+            peptide_truth=truth,
+            prec_mz=prec_mz,
+            prec_charge=prec_charge,
             conf=conf,
         )
         loss = self.test_loss(
