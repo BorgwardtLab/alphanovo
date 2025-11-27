@@ -37,7 +37,7 @@ comet:
   offline_directory: ${logs.path}/comet
   project: alphanovo
   workspace: mann-borgwardt
-  name: test
+  name: null
   experiment_key: null
   online: true
   prefix: ""
