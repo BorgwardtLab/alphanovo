@@ -29,7 +29,7 @@ csv:
   name: csv_logs
   save_dir: ${logs.path}/csv
 comet:
-  enable: false
+  enable: true
   save_dir: ${logs.path}/comet
   project_name: alphapeptseq
   workspace: BorgwardtLab
