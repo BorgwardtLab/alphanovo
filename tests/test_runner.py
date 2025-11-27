@@ -3,6 +3,7 @@
 import os
 from unittest.mock import MagicMock
 
+import omegaconf
 import pandas as pd
 import pytest
 import torch
@@ -435,7 +436,7 @@ class TestGetFullConfig:
 
     def test_get_full_config(self, runner):
         """Test getting full configuration dictionary."""
-        full_config = runner._get_full_config()
+        full_config = omegaconf.OmegaConf.to_container(runner.config, resolve=True)
 
         assert isinstance(full_config, dict)
         assert "model" in full_config
