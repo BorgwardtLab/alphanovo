@@ -219,6 +219,8 @@ class TrainingMixin:
         """
         warmup_iters, non_warmup_iters = self._get_schedule_params()
 
+        logger.info(f"Schedule type: {self.config.training.schedule_type}")
+        logger.info(f"Warmup iterations: {warmup_iters}")
         if self.config.training.schedule_type == "cosine":
             return partial(
                 CosineWarmupScheduler,
@@ -232,8 +234,6 @@ class TrainingMixin:
                 start_factor=self.config.training.linear.start_factor,
             )
 
-        logger.info(f"Schedule type: {self.config.training.schedule_type}")
-        logger.info(f"Warmup iterations: {warmup_iters}")
 
         raise ValueError(f"Invalid schedule type: {self.config.training.schedule_type}")
 
