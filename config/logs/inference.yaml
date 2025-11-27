@@ -13,7 +13,7 @@ wandb:
     - metaptcm_v07
     - species_benchmark
   notes: Inference run
-  name: alphapeptseq_inference
+  name: alphanovo_inference
   log_model: false
   log_decoded_peptides:
     enable: true
@@ -24,8 +24,8 @@ comet:
   enable: false
   save_dir: ${logs.path}/comet
   offline_directory: ${logs.path}/comet
-  project: alphapeptseq
-  workspace: BorgwardtLab
+  project: alphanovo
+  workspace: mann-borgwardt
   name: alphanovo
   experiment_key: null
   online: true

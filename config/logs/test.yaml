@@ -35,14 +35,14 @@ comet:
   enable: false
   save_dir: ${logs.path}/comet
   offline_directory: ${logs.path}/comet
-  project: alphapeptseq
-  workspace: BorgwardtLab
-  name: alphanovo
+  project: alphanovo
+  workspace: mann-borgwardt
+  name: test
   experiment_key: null
   online: true
   prefix: ""
   tags:
-    - alphanovo
+    - test
     - dev
     - metaptcm_v07
 

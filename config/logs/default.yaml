@@ -32,8 +32,8 @@ comet:
   enable: true
   save_dir: ${logs.path}/comet
   offline_directory: ${logs.path}/comet
-  project: alphapeptseq
-  workspace: BorgwardtLab
+  project: alphanovo
+  workspace: mann-borgwardt
   name: alphanovo
   experiment_key: null
   online: true
