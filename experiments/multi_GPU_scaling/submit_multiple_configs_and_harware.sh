@@ -17,9 +17,11 @@ EXPERIMENT_NAME="$1"
 # Define configurations: "num_gpus:grad_acc:clip_val"
 # clip_val: 1.0 = enabled, null = disabled
 declare -A CONFIGS=(
-    ["8gpu_8acc_clip"]="8:8:3.0"
-    ["1gpu_8acc_clip"]="1:8:3.0"
-    # Gradient clipping enabled (1.0)
+    ["8gpu_2acc_clip"]="8:4:3.0"
+    ["8gpu_8acc_clip"]="8:2:3.0"
+    # ["8gpu_8acc_clip"]="8:8:3.0"
+    # ["1gpu_8acc_clip"]="1:8:3.0"
+    # # Gradient clipping enabled (1.0)
     # ["1gpu_1acc_clip"]="1:1:1.0"
     # ["8gpu_1acc_clip"]="8:1:1.0"
     # ["8gpu_8acc_clip"]="8:8:1.0"
