@@ -1,12 +1,10 @@
-from __future__ import annotations
-
 from typing import Any, cast
 
 import torch
 from alphabase.constants.atom import MASS_PROTON
 from torch.nn.utils.rnn import pad_sequence
 
-from alphanovo.dataset.batch_types import BatchDict
+from alphanovo.dataset.types import BatchDict
 from alphanovo.tokenizers import Alphabet, BatchConverter
 
 
@@ -32,8 +30,8 @@ def custom_collate(batch: list[dict[str, Any]], alphabet: Alphabet) -> BatchDict
         - 'mzs': Mass-to-charge ratios of fragment ions (tensor of floats)
         - 'intensities': Intensities of fragment ions (tensor of floats)
 
-    reverse : bool
-        Whether to reverse the peptide sequence.
+    alphabet : Alphabet
+        Alphabet to use for tokenization.
 
     Returns
     -------
@@ -82,7 +80,7 @@ def custom_collate(batch: list[dict[str, Any]], alphabet: Alphabet) -> BatchDict
         {
             "spectra": mzs_intensities,
             "precursors": precursors,
-            "seq_tokens": tokenized_sequence,
+            "gt_tokens": tokenized_sequence,
             "spec_idx": torch.tensor(fixed_data["spec_idx"], dtype=torch.long),
         },
     )

@@ -5,8 +5,6 @@ This module provides functionality to parse mzML files using pyteomics
 and convert them into HDF spectral library format. It tracks spectrum indices.
 """
 
-from __future__ import annotations
-
 import re
 import warnings
 from pathlib import Path

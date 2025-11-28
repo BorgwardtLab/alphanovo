@@ -12,10 +12,9 @@ from pyprojroot import here
 from tqdm import tqdm
 from upsetplot import from_contents, plot
 
-from alphanovo.constants import TOKENS
 from alphanovo.tokenizers import Alphabet
 
-alphabet = Alphabet(TOKENS)
+alphabet = Alphabet()
 
 
 def load_data() -> pd.DataFrame:

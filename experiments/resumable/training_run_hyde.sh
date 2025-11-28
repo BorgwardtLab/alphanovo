@@ -1,12 +1,23 @@
 #!/usr/bin/env bash
-#SBATCH --job-name=res
-#SBATCH --cpus-per-task=12
-#SBATCH --mem=243G
-#SBATCH --gres=gpu:h200:1
-#SBATCH --time=1-00:00:00
+#SBATCH --job-name=anovo
+#SBATCH --cpus-per-gpu=12
+#SBATCH --mem-per-gpu=243G
+#SBATCH --gres=gpu:h100:2
+#SBATCH --time=10-00:00:00
+#SBATCH --partition=p.hpcl94g,p.hpcl91
 #SBATCH --requeue
-#SBATCH --output=/dais/fs/scratch/%u/alphanovo/runs/%u/%x/%j/slurm-%j.out
-#SBATCH --error=/dais/fs/scratch/%u/alphanovo/runs/%u/%x/%j/slurm-%j.err
+#SBATCH --output=/fs/pool/pool-mann-borgwardt/alphanovo/logs/%u/%x/%j/slurm-%j.out
+#SBATCH --error=/fs/pool/pool-mann-borgwardt/alphanovo/logs/%u/%x/%j/slurm-%j.err
+
+# =========================================================================
+# CONFIGURATION: Change these paths to relocate your run
+# =========================================================================
+PROJECT_DIR="/fs/pool/pool-hartout/Documents/Git/alphanovo"
+LOG_BASE_DIR="/fs/pool/pool-mann-borgwardt/alphanovo/logs"
+# Define the list of users who should have access
+USERS=("hartout" "lebedev")
+GROUPS=("b_borgwardt" "b_mann")
+# =========================================================================
 
 echo "========================================="
 echo "Job started at: $(date)"
@@ -25,10 +36,10 @@ if [ "$CURRENT_RESTART" -ge "$MAX_REQUEUES" ]; then
 fi
 
 set -euo pipefail
-cd /u/phih/Documents/Git/alphanovo
+cd "${PROJECT_DIR}"
 source .venv/bin/activate
 
-RUN_DIR=/dais/fs/scratch/phih/alphanovo/runs/${USER}/${SLURM_JOB_NAME}/${SLURM_JOB_ID}
+RUN_DIR="${LOG_BASE_DIR}/${USER}/${SLURM_JOB_NAME}/${SLURM_JOB_ID}"
 CKPT_DIR="${RUN_DIR}/checkpoints"
 mkdir -p "${CKPT_DIR}"
 
@@ -84,17 +95,18 @@ echo "Starting background timer to requeue at ${WORK_TIME}s (23.5 hours)"
 ) &
 TIMER_PID=$!
 
-# Define the list of users who should have access
-USERS=("phih" "mleb")
-
 # Set ACL permissions for each user
 for user in "${USERS[@]}"; do
-    setfacl -R -m u:${user}:rwx /dais/fs/scratch/phih/alphanovo/runs/${USER}/${SLURM_JOB_NAME}/${SLURM_JOB_ID}
+    setfacl -R -m u:${user}:rwx "${RUN_DIR}"
+done
+for group in "${GROUPS[@]}"; do
+    setfacl -R -m g:${group}:rwx "${RUN_DIR}"
 done
 # Run training
 srun python scripts/train.py \
-  data=dais_metaptcm \
+  data=mpib_metaptcm \
   logs.path="${RUN_DIR}" \
+  training.validate_before_training=false \
   training.checkpoint.model_save_folder_path="${CKPT_DIR}" \
   logs.wandb.id="${SLURM_JOB_NAME}-${SLURM_JOB_ID}" \
   "${RESUME[@]}"

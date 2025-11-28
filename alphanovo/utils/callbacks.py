@@ -273,7 +273,7 @@ class LogDecodedPeptides(pl.Callback):
         if trainer.log_every_n_steps is not None:
             # Assuming outputs is logits from the model
             spectra = batch["spectra"]
-            truth = batch["seq_tokens"]
+            truth = batch["gt_tokens"]
 
             batch_size = spectra.shape[0]
             seq_len = truth.shape[1]

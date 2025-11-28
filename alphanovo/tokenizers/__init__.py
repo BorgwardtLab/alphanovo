@@ -1,7 +1,5 @@
 from alphanovo.tokenizers.converters import BatchConverter
-from alphanovo.tokenizers.tokenizers import (
-    Alphabet,
-)
+from alphanovo.tokenizers.tokenizers import Alphabet
 
 __all__ = [
     "Alphabet",

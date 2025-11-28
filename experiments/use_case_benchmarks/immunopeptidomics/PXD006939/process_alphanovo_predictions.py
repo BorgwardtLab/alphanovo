@@ -13,10 +13,9 @@ import pandas as pd
 from loguru import logger
 from tqdm import tqdm
 
-from alphanovo.constants import TOKENS
 from alphanovo.tokenizers import Alphabet
 
-alphabet = Alphabet(TOKENS)
+alphabet = Alphabet()
 
 
 def main() -> None:

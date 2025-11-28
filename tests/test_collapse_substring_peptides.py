@@ -17,16 +17,16 @@ sys.modules.pop("alphanovo.utils.collapse_substring_peptides", None)
 from alphanovo.utils.collapse_substring_peptides import collapse_peptides, map_substrings_to_superstrings
 
 
-def test_peptidic_superstring_absorbs_substrings():
-    peptides = ["PEPTIDEK", "EPTID", "TIDEK", "PEPTIDEK"]
+def test_peptidic_superstring_absorbs_substrings(test_peptide_with_k):
+    peptides = [test_peptide_with_k, "EPTID", "TIDEK", test_peptide_with_k]
 
     mapping = map_substrings_to_superstrings(peptides)
-    assert mapping["PEPTIDEK"] == "PEPTIDEK"
-    assert mapping["EPTID"] == "PEPTIDEK"
-    assert mapping["TIDEK"] == "PEPTIDEK"
+    assert mapping[test_peptide_with_k] == test_peptide_with_k
+    assert mapping["EPTID"] == test_peptide_with_k
+    assert mapping["TIDEK"] == test_peptide_with_k
 
     collapsed = collapse_peptides(peptides)
-    assert collapsed == ["PEPTIDEK"]
+    assert collapsed == [test_peptide_with_k]
 
 
 def test_sequences_without_overlap_remain_unchanged():
@@ -37,11 +37,11 @@ def test_sequences_without_overlap_remain_unchanged():
     assert collapse_peptides(peptides) == peptides
 
 
-def test_longest_superstring_preferred_and_ties_break_lexicographically():
-    peptides = ["ACDE", "XACDEY", "ZACDEX"]
+def test_longest_superstring_preferred_and_ties_break_lexicographically(test_peptide_acde):
+    peptides = [test_peptide_acde, "XACDEY", "ZACDEX"]
 
     mapping = map_substrings_to_superstrings(peptides)
-    assert mapping["ACDE"] == "XACDEY"
+    assert mapping[test_peptide_acde] == "XACDEY"
     assert mapping["XACDEY"] == "XACDEY"
     assert mapping["ZACDEX"] == "ZACDEX"
 
@@ -49,26 +49,26 @@ def test_longest_superstring_preferred_and_ties_break_lexicographically():
     assert collapsed == ["XACDEY", "ZACDEX"]
 
 
-def test_transitive_collapsing_through_multiple_lengths():
-    peptides = ["AC", "CACD", "ACD"]
+def test_transitive_collapsing_through_multiple_lengths(test_peptide_acd):
+    peptides = ["AC", "CACD", test_peptide_acd]
 
     mapping = map_substrings_to_superstrings(peptides)
-    assert mapping == {"AC": "CACD", "CACD": "CACD", "ACD": "CACD"}
+    assert mapping == {"AC": "CACD", "CACD": "CACD", test_peptide_acd: "CACD"}
     assert collapse_peptides(peptides) == ["CACD"]
 
 
-def test_isoleucine_leucine_agnostic_collapsing():
-    peptides = ["PEPTLDEK", "PEPTIDEK", "EPTIDE"]
+def test_isoleucine_leucine_agnostic_collapsing(test_peptide_with_k):
+    peptides = ["PEPTLDEK", test_peptide_with_k, "EPTIDE"]
 
     mapping = map_substrings_to_superstrings(peptides)
     assert mapping["PEPTLDEK"] == "PEPTLDEK"
-    assert mapping["PEPTIDEK"] == "PEPTLDEK"
+    assert mapping[test_peptide_with_k] == "PEPTLDEK"
     assert mapping["EPTIDE"] == "PEPTLDEK"
 
     collapsed = collapse_peptides(peptides)
     assert collapsed == ["PEPTLDEK"]
 
 
-def test_collapse_peptides_accepts_iterables():
-    collapsed = collapse_peptides(pep for pep in ["PEPTIDEK", "EPTID"])
-    assert collapsed == ["PEPTIDEK"]
+def test_collapse_peptides_accepts_iterables(test_peptide_with_k):
+    collapsed = collapse_peptides(pep for pep in [test_peptide_with_k, "EPTID"])
+    assert collapsed == [test_peptide_with_k]

@@ -7,10 +7,22 @@ Aho-Corasick automaton to efficiently
 search for all occurrences of *k*-mer peptide sequences across a set of protein
 sequences in a FASTA file.
 
-Typical usage example
----------------------
->>> peptides = {"ABCDEFGHI", "PQRSTUVWX"}
->>> not_found, pep_to_prot, prot_to_pep = peptide_search(peptides, "proteome.fasta")
+Example
+-------
+>>> import tempfile
+>>> from pathlib import Path
+>>> from alphanovo.utils.fasta_mapping import peptide_search
+>>> with tempfile.TemporaryDirectory() as tmpdir:
+...     fasta_path = Path(tmpdir) / "toy_proteome.fasta"
+...     _ = fasta_path.write_text(">P1\\nACDEFGHIK\\n", encoding="utf-8")
+...     peptides = ["ACD", "FGH", "XYZ"]
+...     not_found, pep_to_prot, prot_to_pep = peptide_search(peptides, fasta_path)
+...     sorted_not_found = sorted(not_found)
+...     sorted_peptides = sorted(prot_to_pep["P1"])
+>>> sorted_not_found
+['XYZ']
+>>> sorted_peptides
+['ACD', 'FGH']
 
 The function returns three collections:
 1. ``not_found`` - peptides that were **not** observed in any protein.

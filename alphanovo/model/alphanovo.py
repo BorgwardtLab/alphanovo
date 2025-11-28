@@ -1,0 +1,470 @@
+"""AlphaNovo model implementation."""
+
+from typing import Any, Literal
+
+import einops
+import lightning.pytorch as pl
+import torch
+from loguru import logger
+from transformers import GenerationConfig, GenerationMixin, PretrainedConfig
+from transformers.modeling_outputs import BaseModelOutput
+
+from alphanovo.dataset.types import BatchDict
+from alphanovo.model.decoder import PeptideDecoder
+from alphanovo.model.denovo import DeNovoModel
+from alphanovo.model.encoder import SpectrumEncoder
+from alphanovo.model.evaluate import get_batchable_metrics
+from alphanovo.model.mixins import EncoderDecoderGenerationMixin, InferenceHelpersMixin
+from alphanovo.model.outputs import ForwardOutput, InferenceOutput
+from alphanovo.model.schedulers import CosineWarmupScheduler
+from alphanovo.tokenizers import Alphabet
+
+
+class AlphaNovo(
+    pl.LightningModule,
+    DeNovoModel,
+    EncoderDecoderGenerationMixin,
+    InferenceHelpersMixin,
+    GenerationMixin,  # type: ignore[reportUnsupportedBase]
+):
+    """
+    A Transformer model for de novo peptide sequencing.
+
+    Use this model in conjunction with a pytorch-lightning Trainer.
+
+    Parameters
+    ----------
+    dim_model : int
+        The latent dimensionality used by the transformer model.
+    n_head : int
+        The number of attention heads in each layer. ``dim_model`` must be
+        divisible by ``n_head``.
+    dim_feedforward : int
+        The dimensionality of the fully connected layers in the transformer
+        model.
+    n_layers : int
+        The number of transformer layers.
+    activation : str, optional
+        The activation function to use in the Transformer layers.
+    norm_first : bool, optional
+        If True, normalization is applied before each sub-layer.
+    dropout : float
+        The dropout probability for all layers.
+    dim_intensity : Optional[int]
+        The number of features to use for encoding peak intensity. The remaining
+        (``dim_model - dim_intensity``) are reserved for encoding the m/z value.
+        If ``None``, the intensity will be projected up to ``dim_model`` using a
+        linear layer, then summed with the m/z encoding for each peak.
+    max_length : int
+        The maximum peptide length to decode.
+    max_charge : int
+        The maximum precursor charge to consider.
+    precursor_mass_tol : float, optional
+        The maximum allowable precursor mass tolerance (in ppm) for correct
+        predictions.
+    isotope_error_range : Tuple[int, int]
+        Take into account the error introduced by choosing a non-monoisotopic
+        peak for fragmentation by not penalizing predicted precursor m/z's that
+        fit the specified isotope error:
+        `abs(calc_mz - (precursor_mz - isotope * MASS_ISOTOPE / precursor_charge))
+        < precursor_mass_tol`
+    min_peptide_len : int
+        The minimum length of predicted peptides.
+    n_beams : int
+        Number of beams used during beam search decoding.
+    top_match : int
+        Number of PSMs to return for each spectrum.
+    train_label_smoothing : float
+        Smoothing factor when calculating the training loss.
+    warmup_iters : int
+        The number of iterations for the linear warm-up of the learning rate.
+    cosine_schedule_period_iters : int
+        The number of iterations for the cosine half period of the learning rate.
+    prediction_method : Literal["greedy", "constrained"], optional
+        Default decoding strategy for inference, testing, and prediction. Either ``"greedy"`` or ``"constrained"``.
+    log_train_metrics : bool
+        Whether to log training metrics.
+    log_val_metrics : bool
+        Whether to log validation metrics.
+    **kwargs : Dict
+        Additional keyword arguments.
+    """
+
+    def __init__(  # noqa: PLR0913 # Too many arguments
+        self,
+        activation: str = "gelu",
+        cosine_schedule_period_iters: int = 600_000,
+        dim_feedforward: int = 1024,
+        dim_intensity: int | None = None,
+        dim_model: int = 512,
+        dropout: float = 0.0,
+        isotope_error_range: tuple[int, int] = (0, 1),
+        max_charge: int = 5,
+        max_length: int = 100,
+        min_peptide_len: int = 6,
+        n_beams: int = 1,
+        n_head: int = 8,
+        n_layers: int = 9,
+        num_return_sequences: int = 1,
+        precursor_mass_tol: float = 50,
+        temperature: float = 1.0,
+        top_k: int = 50,
+        top_p: float | None = None,
+        train_label_smoothing: float = 0.01,
+        warmup_iters: int = 100_000,
+        *,
+        prediction_method: Literal["greedy", "constrained"] = "greedy",
+        alphabet: Alphabet | None = None,
+        amsgrad: bool = False,
+        betas: tuple[float, float] = (0.9, 0.999),
+        do_sample: bool = False,
+        eps: float = 1e-8,
+        lr: float = 5e-4,
+        norm_first: bool = True,
+        use_constraints: bool = True,
+        weight_decay: float = 1e-5,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__()
+        self.alphabet = alphabet
+        self.save_hyperparameters(ignore=["alphabet"])
+
+        # Model architecture hyperparameters.
+        self.dim_model = dim_model
+        self.n_head = n_head
+        self.dim_feedforward = dim_feedforward
+        self.n_layers = n_layers
+        self.activation = activation
+        self.dropout = dropout
+        self.dim_intensity = dim_intensity
+        self.max_charge = max_charge
+
+        # Generation/decoding hyperparameters.
+        self.max_length = max_length
+        self.min_peptide_len = min_peptide_len
+        self.top_p = top_p
+        self.top_k = top_k
+        self.temperature = temperature
+        self.num_return_sequences = num_return_sequences
+        self.use_constraints = use_constraints
+
+        # Optimizer hyperparameters.
+        self.warmup_iters = warmup_iters
+        self.cosine_schedule_period_iters = cosine_schedule_period_iters
+        self.lr = lr
+        self.betas = betas
+        self.eps = eps
+        self.weight_decay = weight_decay
+        self.amsgrad = amsgrad
+
+        # Peptide validation and mass calculation.
+        self.precursor_mass_tol = precursor_mass_tol
+        self.isotope_error_range = isotope_error_range
+        self.stop_token = self.alphabet.eos_idx
+        self.padding_idx = self.alphabet.padding_idx
+
+        if kwargs:
+            logger.warning(f"Unknown keyword arguments: {kwargs}")
+
+        self.prediction_method = prediction_method
+
+        # Model components (encoder, decoder, and loss functions).
+        self.encoder = SpectrumEncoder(
+            dim_model=self.dim_model,
+            n_head=self.n_head,
+            dim_feedforward=self.dim_feedforward,
+            n_layers=self.n_layers,
+            activation=self.activation,
+            norm_first=norm_first,
+            dropout=self.dropout,
+            dim_intensity=self.dim_intensity,
+        )
+        self.decoder = PeptideDecoder(
+            dim_model=self.dim_model,
+            n_head=self.n_head,
+            dim_feedforward=self.dim_feedforward,
+            n_layers=self.n_layers,
+            activation=self.activation,
+            norm_first=norm_first,
+            dropout=self.dropout,
+            max_charge=self.max_charge,
+            alphabet=self.alphabet,
+            reverse=self.alphabet.reverse,
+        )
+        self.softmax = torch.nn.Softmax(2)
+        self.train_teacher_forcing_loss = torch.nn.CrossEntropyLoss(
+            ignore_index=self.padding_idx,
+            label_smoothing=train_label_smoothing,
+            reduction="mean",
+        )
+        self.valid_greedy_loss = torch.nn.CrossEntropyLoss(ignore_index=self.padding_idx, reduction="mean")
+
+        # Evaluation metrics.
+        # Wrap in ModuleDict so metrics are properly moved to device with the model
+        self.val_metrics = torch.nn.ModuleDict(get_batchable_metrics("val", self.alphabet, self.max_length))
+        self.test_metrics = torch.nn.ModuleDict(get_batchable_metrics("test", self.alphabet, self.max_length))
+
+        # HuggingFace Transformers configuration.
+        self.config = PretrainedConfig(
+            is_encoder_decoder=True,
+            pad_token_id=self.alphabet.padding_idx,
+            bos_token_id=self.alphabet.cls_idx,
+            eos_token_id=self.alphabet.eos_idx,
+            vocab_size=self.alphabet.vocab_size,
+        )
+        self.generation_config = GenerationConfig(
+            is_encoder_decoder=True,
+            do_sample=do_sample,
+            max_length=max_length,
+            min_length=min_peptide_len,
+            num_beams=n_beams,
+            top_p=top_p,
+            top_k=top_k,
+            temperature=temperature,
+            num_return_sequences=num_return_sequences,
+            eos_token_id=self.alphabet.eos_idx,
+            pad_token_id=self.alphabet.padding_idx,
+            bos_token_id=self.alphabet.cls_idx,
+        )
+        self.generation_config.length_penalty = 1.0
+
+    def inference_step(
+        self,
+        batch: BatchDict,
+        *,
+        prediction_method: Literal["greedy", "constrained"] = "greedy",
+    ) -> InferenceOutput:
+        """
+        Perform inference on a batch of spectra.
+
+        This method processes a batch through the encoder and performs either:
+        1. Autoregressive greedy decoding to compute logits and confidence scores
+        2. Autoregressive generation using beam search with constraints
+
+        Parameters
+        ----------
+        batch : BatchDict
+            A dict containing the keys specified in BatchDict, including:
+            - spectra: Peak intensities and m/z values
+            - precursors: Precursor m/z, charge, and mass
+            - spec_idx: Spectrum indices
+            - gt_tokens: Ground truth sequence tokens
+        prediction_method : Literal["greedy", "constrained"]
+            The prediction method to use. Either ``"greedy"`` for autoregressive greedy
+            decoding or ``"constrained"`` for beam-search generation with constraints.
+            When omitted, the model falls back to the default configured at initialization.
+
+        Returns
+        -------
+        InferenceOutput
+            An object containing the inference results, including:
+            - spec_idx: Spectrum indices
+            - gt_tokens: Ground truth sequences
+            - precursors: Precursor information
+            - prediction: Predicted sequences (shape depends on prediction_method)
+            - logits: Autoregressive logits (only if prediction_method="greedy")
+            - conf: Confidence scores (only if prediction_method="greedy")
+            - generate_prediction: Generation configuration (only if prediction_method="constrained")
+        """
+        encoder_outputs, encoder_attention_mask = self.encode_inputs(batch["spectra"])
+        if prediction_method == "greedy":
+            return self._autoregressive_greedy_decode(
+                encoder_outputs=encoder_outputs,
+                encoder_attention_mask=encoder_attention_mask,
+                batch=batch,
+            )
+        if prediction_method == "constrained":
+            return self._constrained_generation(
+                encoder_outputs=encoder_outputs,
+                encoder_attention_mask=encoder_attention_mask,
+                batch=batch,
+            )
+        raise ValueError(f"prediction_method must be 'greedy' or 'constrained', got '{prediction_method}'")
+
+    def forward(
+        self,
+        input_ids: torch.Tensor,  # decoded token ids, shape (batch, current_len)
+        *,
+        encoder_outputs: BaseModelOutput | None = None,
+        encoder_attention_mask: torch.Tensor | None = None,
+        precursors: torch.Tensor | None = None,  # shape (batch, 3) or (batch, 2) as you use it
+        # NOTE: beam_scorer is not used in forward(). It exists solely to satisfy
+        # HuggingFace's generate() validation, which checks that all model_kwargs
+        # are accepted by either prepare_inputs_for_generation() or forward().
+        beam_scorer: Any | None = None,
+        **kwargs,
+    ) -> ForwardOutput:
+        """
+        Forward method for the model.
+
+        Note on beam_scorer parameter
+        ------------------------------
+        The `beam_scorer` parameter is not used in this method. It exists solely to satisfy
+        HuggingFace Transformers' validation in `generate()`, which checks that all model_kwargs
+        are accepted by either `prepare_inputs_for_generation()` or `forward()`.
+        """
+        self._validate_forward_inputs(encoder_outputs, precursors)
+
+        memory: torch.Tensor = encoder_outputs.last_hidden_state  # type: ignore[attr-defined]
+        memory_key_padding_mask = encoder_attention_mask
+
+        logits, _ = self.decoder(input_ids, precursors, memory, memory_key_padding_mask)
+        return ForwardOutput(logits=logits)
+
+    def training_step(
+        self,
+        batch: BatchDict,
+        *_args,  # TODO: (types) unused args for interface compatibility
+    ) -> torch.Tensor:
+        """
+        A single training step.
+
+        Parameters
+        ----------
+        batch : BatchDict
+            A dict containing the keys specified in BatchDict.
+
+        Returns
+        -------
+        torch.Tensor
+            The loss of the training step.
+        """
+        spectra = batch["spectra"]
+        precursors = batch["precursors"]
+        gt_tokens = batch["gt_tokens"]  # Ground truth sequences
+
+        memories, mem_masks = self.encoder(spectra)
+        logits, _ = self.decoder(gt_tokens, precursors, memories, mem_masks)
+
+        loss = self.train_teacher_forcing_loss(
+            einops.rearrange(logits[:, :-1, :], "b t v -> (b t) v"),
+            einops.rearrange(gt_tokens, "b t -> (b t)"),
+        )
+
+        self.log(
+            "train_teacher_forcing_loss",
+            loss.detach(),
+            on_step=True,
+            on_epoch=True,
+            sync_dist=True,
+            prog_bar=True,
+        )
+        return loss
+
+    """
+    Note: this decorator is only required when running model.validate()
+    _before_ model.fit() to get random weight performance as a sanity check
+    TODO: maybe at some point investigate why this is necessary?
+    Vague answer here https://github.com/Lightning-AI/torchmetrics/issues/1993
+    """
+
+    @torch.inference_mode()
+    def validation_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> dict[str, torch.Tensor]:
+        """
+        A single validation step.
+
+        Parameters
+        ----------
+        batch : BatchDict
+            A dict containing the keys specified in BatchDict.
+
+        Returns
+        -------
+        torch.Tensor
+            The loss of the validation step.
+        """
+        precursors = batch["precursors"]
+        gt_tokens = batch["gt_tokens"]  # Ground truth sequences
+
+        outputs = self.inference_step(batch, prediction_method="greedy")
+
+        if outputs.logits is None:
+            msg = "Greedy inference must return logits for validation loss computation."
+            raise RuntimeError(msg)
+
+        val_targets, val_logits = self._align_logits_with_targets(gt_tokens, outputs.logits)
+
+        valid_loss = self.valid_greedy_loss(
+            einops.rearrange(val_logits, "b t v -> (b t) v"),
+            einops.rearrange(val_targets, "b t -> (b t)"),
+        )
+
+        self.log(
+            "valid_greedy_loss",
+            valid_loss.detach(),
+            on_step=True,
+            on_epoch=True,
+            sync_dist=True,
+            prog_bar=True,
+        )
+
+        self._log_metrics(
+            metrics=self.val_metrics,
+            peptides_pred=outputs.prediction,
+            peptide_truth=gt_tokens,
+            prec_mz=precursors[:, 2],
+            prec_charge=precursors[:, 1],
+            conf=outputs.conf,
+        )
+
+        return {"valid_greedy_loss": valid_loss.detach(), "pred": outputs.prediction}
+
+    @torch.inference_mode()
+    def test_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> InferenceOutput:
+        precursors = batch["precursors"]
+        gt_tokens = batch["gt_tokens"]  # Ground truth sequences
+        outputs: InferenceOutput = self.inference_step(batch, prediction_method=self.prediction_method)
+        self._log_metrics(
+            metrics=self.test_metrics,
+            peptides_pred=outputs.prediction,
+            peptide_truth=gt_tokens,
+            prec_mz=precursors[:, 2],
+            prec_charge=precursors[:, 1],
+            conf=outputs.conf,
+        )
+        return outputs
+
+    def predict_step(
+        self,
+        batch: BatchDict,
+        *_args: Any,
+    ) -> InferenceOutput:
+        return self.inference_step(batch, prediction_method=self.prediction_method)
+
+    def on_train_epoch_end(self) -> None:
+        """Log the training loss at the end of each epoch."""
+
+    def on_validation_epoch_end(self) -> None:
+        """Log the validation metrics at the end of each epoch."""
+        for v in self.val_metrics.values():
+            v.reset()
+
+    def on_test_epoch_end(self) -> None:
+        """Log the test metrics at the end of each epoch."""
+        for v in self.test_metrics.values():
+            v.reset()
+
+    def configure_optimizers(
+        self,
+    ) -> tuple[list[torch.optim.Optimizer], dict[str, Any]]:
+        """
+        Initialize the optimizer.
+
+        This is used by pytorch-lightning when preparing the model for training.
+
+        Returns
+        -------
+        Tuple[torch.optim.Optimizer, Dict[str, Any]]
+            The initialized Adam optimizer and its learning rate scheduler.
+        """
+        optimizer = torch.optim.AdamW(
+            self.parameters(),
+            lr=self.lr,
+            betas=self.betas,
+            eps=self.eps,
+            weight_decay=self.weight_decay,
+            amsgrad=self.amsgrad,
+        )
+        # Apply learning rate scheduler per step.
+        lr_scheduler = CosineWarmupScheduler(optimizer, self.warmup_iters, self.cosine_schedule_period_iters)
+        return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}

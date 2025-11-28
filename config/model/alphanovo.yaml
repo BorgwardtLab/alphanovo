@@ -1,0 +1,33 @@
+name: alphanovo
+# Enable Casanovo-style constraints during generation
+use_constraints: true
+
+# Number of PSMs for each spectrum.
+top_match: 1
+
+# Number of beams used in beam search.
+n_beams: 1
+
+# Model architecture (matching Casanovo defaults)
+dim_model: 512
+n_head: 8
+dim_feedforward: 1024
+n_layers: 9
+dropout: 0.0
+activation: relu
+norm_first: false
+
+# Number of dimensions to use for encoding peak intensity.
+# Projected up to `dim_model` by default and summed with the peak m/z encoding.
+dim_intensity:
+
+max_length: 100
+max_charge: 10
+
+# Generation parameters
+prediction_method: greedy
+do_sample: false
+top_k: 50
+top_p:
+temperature: 1.0
+num_return_sequences: 1

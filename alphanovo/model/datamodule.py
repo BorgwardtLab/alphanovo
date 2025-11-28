@@ -1,10 +1,7 @@
 """Data loaders for the de novo sequencing task."""
 
-from __future__ import annotations
-
 import functools
 import os
-from collections.abc import Iterator
 
 import lightning.pytorch as pl
 import numpy as np
@@ -18,53 +15,8 @@ from alphanovo.dataset.dataset import (
     SpectraIterableDataset,
     UniformSpectraDataset,
 )
+from alphanovo.model.samplers import ResumableRandomSampler
 from alphanovo.tokenizers import Alphabet
-
-
-class ResumableRandomSampler(torch.utils.data.Sampler):
-    """A sampler that resumes from the last epoch. It skips the first
-    `initial_num_batches_to_skip` batches of the dataset and proceeds to create
-    indices for the rest of the dataset. For the subsequent epoch, all indices
-    are used.
-    """
-
-    def __init__(  # noqa: PLR0913 # Too many arguments
-        self,
-        data_source: torch.utils.data.Dataset,
-        trainer: pl.Trainer,
-        seed: int,
-        batch_size: int = 1,
-        skip_batches: int = 0,
-        epoch_to_resume_from: int = 0,
-    ) -> None:
-        self._data_source = data_source
-        self._num_samples = len(self._data_source)
-        self._trainer = trainer
-        self._seed = seed
-        self._batch_size = batch_size
-        self._skip_batches = skip_batches
-        self._epoch_to_resume_from = epoch_to_resume_from
-        self._indices = []
-        self._update_indices_for_epoch()
-
-    def _update_indices_for_epoch(self) -> None:
-        g = torch.Generator()
-        g.manual_seed(
-            self._seed + self._trainer.current_epoch
-        )  # We want to see the order of the samples differently for each epoch
-        all_indices = torch.randperm(self._num_samples, generator=g).tolist()
-
-        samples_to_skip_count = 0
-        if self._trainer.current_epoch == self._epoch_to_resume_from and self._skip_batches > 0:
-            samples_to_skip_count = self._skip_batches * self._batch_size
-            samples_to_skip_count = min(samples_to_skip_count, self._num_samples)
-        self._indices = all_indices[samples_to_skip_count:]
-
-    def __iter__(self) -> Iterator[int]:
-        return iter(self._indices)
-
-    def __len__(self) -> int:
-        return len(self._indices)
 
 
 class DeNovoDataModule(pl.LightningDataModule):
@@ -231,6 +183,32 @@ class DeNovoDataModule(pl.LightningDataModule):
             else:
                 logger.info("Test/Predict dataset (Iterable) created.")
 
+    def _get_eval_sampler(self, dataset: torch.utils.data.Dataset) -> torch.utils.data.Sampler | None:
+        if isinstance(dataset, torch.utils.data.IterableDataset):
+            return None
+
+        return ResumableRandomSampler(
+            data_source=dataset,
+            trainer=self.trainer,
+            seed=self.seed,
+            batch_size=self.eval_batch_size,
+            skip_batches=0,
+            epoch_to_resume_from=0,
+        )
+
+    def _get_train_sampler(self, dataset: torch.utils.data.Dataset) -> torch.utils.data.Sampler | None:
+        if isinstance(dataset, torch.utils.data.IterableDataset):
+            return None
+
+        return ResumableRandomSampler(
+            data_source=dataset,
+            trainer=self.trainer,
+            seed=self.seed,
+            batch_size=self.train_batch_size,
+            skip_batches=self.fit_step_progress,
+            epoch_to_resume_from=self.fit_epoch_progress,
+        )
+
     def train_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the training DataLoader."""
         sampler = None
@@ -247,7 +225,7 @@ class DeNovoDataModule(pl.LightningDataModule):
                     "Large number of workers degrades the performance of "
                     "IterableDatasets. Number of workers is set to 4. Consider reducing."
                 )
-        elif self.shuffle_train:
+        else:
             sampler = ResumableRandomSampler(
                 data_source=self.train_dataset,
                 trainer=self.trainer,
@@ -255,16 +233,6 @@ class DeNovoDataModule(pl.LightningDataModule):
                 batch_size=self.train_batch_size,
                 skip_batches=self.fit_step_progress,
                 epoch_to_resume_from=self.fit_epoch_progress,
-            )
-        else:
-            if self.fit_step_progress > 0 or self.fit_epoch_progress > 0:
-                raise ValueError(
-                    "Shuffling is not supported when resuming from a "
-                    "checkpoint. Please shuffle the dataset or implement a "
-                    "custom resumable sequential sampler."
-                )
-            sampler = torch.utils.data.SequentialSampler(
-                data_source=self.train_dataset,
             )
 
         return DataLoader(
@@ -279,6 +247,7 @@ class DeNovoDataModule(pl.LightningDataModule):
 
     def val_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the validation DataLoader."""
+        sampler = self._get_eval_sampler(self.valid_dataset)
         return DataLoader(
             self.valid_dataset,
             batch_size=self.eval_batch_size,
@@ -286,11 +255,13 @@ class DeNovoDataModule(pl.LightningDataModule):
             pin_memory=True,
             num_workers=self.n_workers,
             persistent_workers=True,
-            shuffle=False,
+            sampler=sampler,
+            shuffle=False if sampler is None else None,
         )
 
     def test_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the test DataLoader."""
+        sampler = self._get_eval_sampler(self.test_dataset)
         return DataLoader(
             self.test_dataset,
             batch_size=self.eval_batch_size,
@@ -298,11 +269,13 @@ class DeNovoDataModule(pl.LightningDataModule):
             pin_memory=True,
             num_workers=self.n_workers,
             persistent_workers=True,
-            shuffle=False,
+            sampler=sampler,
+            shuffle=False if sampler is None else None,
         )
 
     def predict_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the predict DataLoader."""
+        sampler = self._get_eval_sampler(self.test_dataset)
         return DataLoader(
             self.test_dataset,
             batch_size=self.eval_batch_size,
@@ -310,5 +283,6 @@ class DeNovoDataModule(pl.LightningDataModule):
             pin_memory=True,
             num_workers=self.n_workers,
             persistent_workers=self.n_workers > 0,
-            shuffle=False,
+            sampler=sampler,
+            shuffle=False if sampler is None else None,
         )

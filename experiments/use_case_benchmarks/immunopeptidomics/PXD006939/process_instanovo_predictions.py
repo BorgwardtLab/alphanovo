@@ -15,12 +15,11 @@ import pandas as pd
 from loguru import logger
 from tqdm import tqdm
 
-from alphanovo.constants import TOKENS
 from alphanovo.tokenizers import Alphabet
 from external_model_evals.eval_instanovo_predictions import _load_instanovo_predictions_helper
 from external_model_evals.external_model_helpers import tokenize_sequences
 
-alphabet = Alphabet(TOKENS)
+alphabet = Alphabet()
 
 
 def main() -> None:

@@ -2,9 +2,6 @@
 model.
 """
 
-from __future__ import annotations
-
-import glob
 import math
 import os
 import signal
@@ -25,14 +22,13 @@ from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
 from omegaconf import DictConfig
 
-from alphanovo.constants import MASS_EQUIVALENCES, SMILES_EQUIVALENCES, TOKENS
+from alphanovo.model.alphanovo import AlphaNovo, InferenceOutput
 from alphanovo.model.casanovo import Casanovo
 from alphanovo.model.datamodule import DeNovoDataModule
-from alphanovo.model.decoder import SpectrumDecoder
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import LogDecodedPeptides, MemoryUsage, SaveOnPreemption, SetEpoch, SystemResourceLogger
-from alphanovo.utils.data import Results, _tensor_to_list, flatten_lists
+from alphanovo.utils.data import Results, _tensor_to_list, coerce_token_sequences, flatten_lists
 from alphanovo.utils.progress import create_progress_bar
 
 
@@ -54,12 +50,7 @@ class ModelRunner:
             but not for training a model from scratch.
         """
         self.config = config
-        self.alphabet = Alphabet(
-            tokens=TOKENS,
-            reverse=self.config.preprocessing.reverse,
-            smiles_equivalences=SMILES_EQUIVALENCES,
-            mass_equivalences=MASS_EQUIVALENCES,
-        )
+        self.alphabet = Alphabet(reverse=self.config.preprocessing.reverse)
 
         # Initialized later:
         self.tmp_dir = None
@@ -130,10 +121,10 @@ class ModelRunner:
         if self.config.training.checkpoint.save_top_k is not None:
             checkpoint_callback = ModelCheckpoint(
                 dirpath=self.config.training.checkpoint.model_save_folder_path,
-                monitor="valid_loss",
-                mode="min",
+                monitor="pep_recall",
+                mode="max",
                 save_top_k=self.config.training.checkpoint.save_top_k,
-                filename="model-epoch{epoch:02d}-step{step:06d}-vloss{valid_loss:.4f}",
+                filename="model-epoch{epoch:02d}-step{step:06d}-pep_recall{pep_recall:.4f}",
                 save_last=True,
                 auto_insert_metric_name=False,
                 enable_version_counter=False,
@@ -149,11 +140,24 @@ class ModelRunner:
             device_properties = torch.cuda.get_device_properties(0)
             if (
                 hasattr(device_properties, "major")
-                and device_properties.major >= 7
-                and (self.config.training.precision in {"16-mixed", 32})
+                and device_properties.major >= 8
+                and (str(self.config.training.precision) in {"16-mixed", "32", "32-true"})
             ):
-                logger.info("Tensor cores detected, setting float32 precision to 'medium'")
+                logger.info("Ampere+ GPU detected, setting float32 matmul precision to 'medium' (TF32)")
                 torch.set_float32_matmul_precision("medium")
+
+    @property
+    def effective_batch_size(self) -> int:
+        """Calculate the effective batch size."""
+        if self.trainer is None:
+            raise RuntimeError("Trainer must be initialized to calculate effective batch size.")
+
+        return (
+            self.config.loaders.train.batch_size
+            * self.config.training.accumulate_grad_batches
+            * self.trainer.num_devices
+            * self.trainer.num_nodes
+        )
 
     def train(
         self,
@@ -165,6 +169,7 @@ class ModelRunner:
         self.initialize_trainer()
         self.initialize_data_module(train_peak_path, valid_peak_path)
         self.datamodule.setup()
+
         self.initialize_model(load_weights=False)
         if self.config.training.validate_before_training:
             logger.info("Running validation loop first to check the weight initialization performance.")
@@ -180,31 +185,37 @@ class ModelRunner:
         logger.info("Wrapped up training loop. Running validation loop again to check trained model performance.")
         self.trainer.validate(self.model, datamodule=self.datamodule)
 
-    def evaluate(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results:
-        """Evaluate peptide sequence predictions from a trained model.
+    def _process_predictions(self, predictions: list) -> pd.DataFrame:
+        """Process raw predictions into a DataFrame.
 
         Parameters
         ----------
-        peak_path : iterable of str
-            The path with MS data files for predicting peptide sequences.
+        predictions : list
+            Raw predictions from trainer.predict()
 
         Returns
         -------
-        Dict[str, float]
-            Dictionary containing the evaluation metrics
-
-        TODO: Make ground truth optional for evaluation to support unannotated data
+        pd.DataFrame
+            Processed predictions with predicted_mz and tensors converted to lists
         """
-        self.initialize_trainer()
-        self.initialize_model(load_weights=True)
-        self.initialize_data_module(test_paths=peak_path)
-        self.datamodule.setup(stage="test", annotated=True)
-        tic = time.time()
-        predictions = self.trainer.predict(self.model, self.datamodule)
-        toc = time.time()
-        predictions = flatten_lists(predictions)
+        if self.config.model.name == "alphanovo":
+            predictions = InferenceOutput.concat(predictions, self.model.alphabet)
+            if predictions.prediction.dim() == 2:
+                predictions.prediction = predictions.prediction.unsqueeze(1)
+            # Take the first sequence for each spectrum for now
+            # TODO: add a way to change this if needed.
+            predictions.prediction = predictions.prediction[:, 0, :]
+            if predictions.conf is not None and predictions.conf.dim() > 1:
+                predictions.conf = predictions.conf[:, 0]
 
-        predictions_df = pd.DataFrame(predictions)
+            predictions_df = InferenceOutput.to_df(predictions)
+            predictions_df.rename(columns={"conf": "score"}, inplace=True)
+        else:
+            predictions = flatten_lists(predictions)
+            predictions_df = pd.DataFrame(
+                predictions,
+                columns=["truth", "prec_charge", "prec_mz", "peptide_prediction", "score", "aa_scores", "spec_idx"],
+            )
 
         if "peptide_prediction" in predictions_df.columns and "prec_charge" in predictions_df.columns:
             predictions_df["predicted_mz"] = [
@@ -214,42 +225,93 @@ class ModelRunner:
                 )
             ]
 
-        predictions_df_export = predictions_df.applymap(_tensor_to_list)
+        return predictions_df.applymap(_tensor_to_list)
+
+    def evaluate(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results:
+        """Evaluate peptide sequence predictions from a trained model.
+
+        This method requires annotated data (ground truth peptide sequences) to compute
+        performance metrics. Use `predict()` instead for unannotated data where no
+        ground truth is available.
+
+        Parameters
+        ----------
+        peak_path : iterable of str
+            The path with MS data files for predicting peptide sequences.
+            The data must include ground truth peptide sequence annotations.
+        name : str, optional
+            Name for this evaluation run, used in the returned Results object.
+
+        Returns
+        -------
+        Results
+            Object containing:
+            - metrics: Dictionary of performance metrics (precision, recall, etc.)
+            - predictions: DataFrame with predicted sequences and ground truth
+            - name: The name provided or None
+            - runtime: Time taken for prediction
+
+        See Also
+        --------
+        predict : For making predictions on unannotated data without computing metrics.
+        """
+        self.initialize_trainer()
+        self.initialize_model(load_weights=True)
+        self.initialize_data_module(test_paths=peak_path)
+
+        self.datamodule.setup(stage="test", annotated=True)
+        tic = time.time()
+        predictions = self.trainer.predict(self.model, self.datamodule)
+        toc = time.time()
+
+        predictions_df = self._process_predictions(predictions)
 
         if "truth" in predictions_df.columns and self.config.inference.compute_metrics:
             metrics = self._compute_dataset_metrics(predictions_df)
             return Results(
                 metrics=metrics,
-                predictions=predictions_df_export,
+                predictions=predictions_df,
                 name=name,
                 runtime=timedelta(seconds=toc - tic),
             )
         return Results(
             metrics=None,
-            predictions=predictions_df_export,
+            predictions=predictions_df,
             name=name,
             runtime=timedelta(seconds=toc - tic),
         )
 
     def predict(self, peak_path: Iterable[str], output: str) -> None:
-        """Predict peptide sequences with a trained Casanovo model.
+        """Predict peptide sequences with a trained model.
+
+        This method works with unannotated data (no ground truth required) and does not
+        compute performance metrics. Use `evaluate()` instead if you have annotated data
+        and want to assess model performance.
 
         Parameters
         ----------
         peak_path : iterable of str
             The path with the MS data files for predicting peptide sequences.
+            Ground truth annotations are not required.
         output : str
-            Where should the output be saved?
+            Where the predictions should be saved.
 
         Returns
         -------
-        self
+        None
+
+        See Also
+        --------
+        evaluate : For evaluating model performance on annotated data with metrics.
         """
         self.initialize_trainer()
         self.initialize_model(load_weights=True)
         self.initialize_data_module(test_paths=peak_path)
         self.datamodule.setup(stage="test", annotated=False)
-        _ = self.trainer.predict(self.model, self.datamodule.test_dataloader())
+        predictions = self.trainer.predict(self.model, self.datamodule)
+
+        predictions_df = self._process_predictions(predictions)
+        predictions_df.to_csv(output, index=False)
 
     def initialize_trainer(self) -> None:
         """Initialize the lightning Trainer."""
@@ -293,23 +355,20 @@ class ModelRunner:
 
         logger.trace(f"Trainer configured with:\n{trainer_cfg}")
         self.trainer = pl.Trainer(**trainer_cfg)
+        self._log_hardware_configuration()
 
-    def initialize_model(self, *, load_weights: bool = False) -> None:
-        """Initialize the Casanovo model."""
-        pl.seed_everything(
-            self.config.training.seed.random_seed,
-            workers=self.config.training.seed.workers,
-        )
+    def _compute_training_schedule(self) -> tuple[float, float]:
+        """
+        Compute warmup iterations and cosine schedule period.
 
-        # If warmup_iters is set as a fraction of the total training iters,
-        # calculate the total number of training iters and update the warmup_iters
-        # parameter.
-        n_devices = self._get_n_devices()
+        Returns
+        -------
+        tuple[float, float]
+            (warmup_iters, cosine_schedule_period_iters)
+        """
         if self.datamodule is not None and self.datamodule.train_dataset is not None:
             total_iters = math.ceil(
-                len(self.datamodule.train_dataset)
-                * self.config.training.max_epochs
-                / ((self.config.loaders.train.batch_size * self.config.training.accumulate_grad_batches) // n_devices)
+                len(self.datamodule.train_dataset) * self.config.training.max_epochs / self.effective_batch_size
             )
         else:
             total_iters = 1.0
@@ -324,74 +383,133 @@ class ModelRunner:
         else:
             cosine_schedule_period_iters = self.config.training.cosine_schedule_period_iters
 
-        if self.config.model.name == "casanovo":
-            model_params = {
-                "dim_model": self.config.model.dim_model,
-                "n_head": self.config.model.n_head,
-                "dim_feedforward": self.config.model.dim_feedforward,
-                "n_layers": self.config.model.n_layers,
-                "activation": self.config.model.activation,
-                "norm_first": self.config.model.norm_first,
-                "dropout": self.config.model.dropout,
-                "dim_intensity": self.config.model.dim_intensity,
-                "max_length": self.config.model.max_length,
-                "max_charge": self.config.model.max_charge,
-                "precursor_mass_tol": self.config.inference.precursor_mass_tol,
-                "isotope_error_range": self.config.inference.isotope_error_range,
-                "min_peptide_len": self.config.inference.min_peptide_len,
-                "n_beams": self.config.model.n_beams,
-                "top_match": self.config.model.top_match,
-                "train_label_smoothing": self.config.training.train_label_smoothing,
-                "warmup_iters": warmup_iters,
-                "cosine_schedule_period_iters": cosine_schedule_period_iters,
-                "lr": self.config.training.learning_rate,
-                "weight_decay": self.config.training.weight_decay,
-                "alphabet": self.alphabet,
-            }
+        return warmup_iters, cosine_schedule_period_iters
 
-            # Reconfigurable non-architecture related parameters for a loaded model.
-            loaded_model_params = {
-                "max_length": self.config.model.max_length,
-                "precursor_mass_tol": self.config.inference.precursor_mass_tol,
-                "isotope_error_range": self.config.inference.isotope_error_range,
-                "n_beams": self.config.model.n_beams,
-                "min_peptide_len": self.config.inference.min_peptide_len,
-                "top_match": self.config.model.top_match,
-                "train_label_smoothing": self.config.training.train_label_smoothing,
-                "lr": self.config.training.learning_rate,
-                "weight_decay": self.config.training.weight_decay,
-                "alphabet": self.alphabet,
-            }
-            model_params.update(loaded_model_params)
-            model_class = Casanovo
+    def _initialize_casanovo_model(self, warmup_iters: float, cosine_schedule_period_iters: float) -> Casanovo:
+        """
+        Initialize Casanovo model with configuration.
+
+        Parameters
+        ----------
+        warmup_iters : float
+            Number of warmup iterations
+        cosine_schedule_period_iters : float
+            Period for cosine learning rate schedule
+
+        Returns
+        -------
+        Casanovo
+            Initialized Casanovo model
+        """
+        model_params = {
+            "dim_model": self.config.model.dim_model,
+            "n_head": self.config.model.n_head,
+            "dim_feedforward": self.config.model.dim_feedforward,
+            "n_layers": self.config.model.n_layers,
+            "activation": self.config.model.activation,
+            "norm_first": self.config.model.norm_first,
+            "dropout": self.config.model.dropout,
+            "dim_intensity": self.config.model.dim_intensity,
+            "max_length": self.config.model.max_length,
+            "max_charge": self.config.model.max_charge,
+            "precursor_mass_tol": self.config.inference.precursor_mass_tol,
+            "isotope_error_range": self.config.inference.isotope_error_range,
+            "min_peptide_len": self.config.inference.min_peptide_len,
+            "n_beams": self.config.model.n_beams,
+            "top_match": self.config.model.top_match,
+            "train_label_smoothing": self.config.training.train_label_smoothing,
+            "warmup_iters": warmup_iters,
+            "cosine_schedule_period_iters": cosine_schedule_period_iters,
+            "lr": self.config.training.learning_rate,
+            "weight_decay": self.config.training.weight_decay,
+            "alphabet": self.alphabet,
+        }
+        return Casanovo(**model_params)
+
+    def _initialize_alphanovo_model(self, warmup_iters: float, cosine_schedule_period_iters: float) -> AlphaNovo:
+        """
+        Initialize AlphaNovo model with configuration.
+
+        Parameters
+        ----------
+        warmup_iters : float
+            Number of warmup iterations
+        cosine_schedule_period_iters : float
+            Period for cosine learning rate schedule
+
+        Returns
+        -------
+        AlphaNovo
+            Initialized AlphaNovo model
+        """
+        model_params = {
+            "dim_model": self.config.model.dim_model,
+            "n_head": self.config.model.n_head,
+            "dim_feedforward": self.config.model.dim_feedforward,
+            "n_layers": self.config.model.n_layers,
+            "activation": self.config.model.activation,
+            "dropout": self.config.model.dropout,
+            "dim_intensity": self.config.model.dim_intensity,
+            "max_length": self.config.model.max_length,
+            "max_charge": self.config.model.max_charge,
+            "precursor_mass_tol": self.config.inference.precursor_mass_tol,
+            "isotope_error_range": self.config.inference.isotope_error_range,
+            "min_peptide_len": self.config.inference.min_peptide_len,
+            "train_label_smoothing": self.config.training.train_label_smoothing,
+            "warmup_iters": warmup_iters,
+            "cosine_schedule_period_iters": cosine_schedule_period_iters,
+            "lr": self.config.training.learning_rate,
+            "weight_decay": self.config.training.weight_decay,
+            "norm_first": self.config.model.norm_first,
+            "do_sample": self.config.model.do_sample,
+            "alphabet": self.alphabet,
+            "n_beams": self.config.model.n_beams,
+            "top_k": self.config.model.top_k,
+            "top_p": self.config.model.top_p,
+            "temperature": self.config.model.temperature,
+            "num_return_sequences": self.config.model.num_return_sequences,
+            "use_constraints": self.config.model.use_constraints,
+            "prediction_method": self.config.model.prediction_method,
+        }
+        return AlphaNovo(**model_params)
+
+    def _compile_model(self, model: pl.LightningModule) -> None:
+        """
+        Compile model components if enabled in configuration.
+
+        Parameters
+        ----------
+        model : pl.LightningModule
+            Model to compile
+        """
+        if not self.config.compute.compile:
+            return
+
+        if hasattr(model, "model"):
+            model.model = torch.compile(model.model)
+        elif hasattr(model, "encoder") and hasattr(model, "decoder"):
+            model.encoder = torch.compile(model.encoder)
+            model.decoder = torch.compile(model.decoder)
+
+    def initialize_model(self, *, load_weights: bool = False) -> None:
+        """Initialize the model based on configuration."""
+        pl.seed_everything(
+            self.config.training.seed.random_seed,
+            workers=self.config.training.seed.workers,
+        )
+
+        warmup_iters, cosine_schedule_period_iters = self._compute_training_schedule()
+
+        if self.config.model.name == "casanovo":
+            self.model = self._initialize_casanovo_model(warmup_iters, cosine_schedule_period_iters)
         elif self.config.model.name in ["llama", "gpt2"]:
-            # TODO: add llama logic here
-            model_class = SpectrumDecoder
-            model_params = {
-                "dim_intensity": self.config.model.dim_intensity,
-                "max_length": self.config.model.max_length,
-                "max_charge": self.config.model.max_charge,
-                "precursor_mass_tol": self.config.inference.precursor_mass_tol,
-                "isotope_error_range": self.config.inference.isotope_error_range,
-                "min_peptide_len": self.config.inference.min_peptide_len,
-                "model_size_params": self.config.model.model_size_params[self.config.model.size],
-                "model_params": self.config.model.model_params,
-                "model_name": self.config.model.name,
-                "n_peaks": self.config.preprocessing.n_peaks,
-                "full_validation_inference": self.config.training.full_validation_inference,
-                "alphabet": self.alphabet,
-            }
-            loaded_model_params = {}
-            model_params.update(loaded_model_params)
+            self.model = self._initialize_spectrum_decoder_model()
+        elif "alphanovo" in self.config.model.name:  # Can be different variants of the model, e.g. alphanovo_reducer
+            self.model = self._initialize_alphanovo_model(warmup_iters, cosine_schedule_period_iters)
         else:
             raise ValueError(f"Unknown model name: {self.config.model.name}")
 
-        self.model = model_class(**model_params)
-        if self.config.compute.compile and hasattr(self.model, "model"):
-            self.model.model = torch.compile(self.model.model)
-        elif self.config.compute.compile and hasattr(self.model, "encoder") and hasattr(self.model, "decoder"):
-            self.model.encoder = torch.compile(self.model.encoder)
-            self.model.decoder = torch.compile(self.model.decoder)
+        self._compile_model(self.model)
 
         if load_weights:
             self._load_model()
@@ -413,10 +531,6 @@ class ModelRunner:
         test_paths : AnnotatedSpectrumIndex or SpectrumIndex, optional
             A spectrum index for evaluation or inference.
         """
-        n_devices = self.trainer.num_devices
-        train_bs = self.config.loaders.train.batch_size // n_devices
-        eval_bs = self.config.loaders.val.batch_size // n_devices
-
         self._get_loader_state_from_ckpt()
 
         self.datamodule = DeNovoDataModule(
@@ -429,8 +543,8 @@ class ModelRunner:
             min_intensity=self.config.preprocessing.min_intensity,
             remove_precursor_tol=self.config.preprocessing.remove_precursor_tol,
             n_workers=self.config.compute.n_workers,
-            train_batch_size=train_bs,
-            eval_batch_size=eval_bs,
+            train_batch_size=self.config.loaders.train.batch_size,
+            eval_batch_size=self.config.loaders.val.batch_size,
             dataset_type=self.config.data.dataset_type,
             is_preprocessed=self.config.loaders.is_preprocessed,
             min_sequence_coverage=self.config.preprocessing.min_sequence_coverage,
@@ -481,20 +595,17 @@ class ModelRunner:
             return any("_orig_mod." in k for k in state_dict)
         return False
 
-    def _compile_model(self, model: pl.LightningModule) -> None:
-        if hasattr(self.model, "model"):
-            self.model.model = torch.compile(self.model.model)
-        elif hasattr(self.model, "encoder") and hasattr(self.model, "decoder"):
-            self.model.encoder = torch.compile(self.model.encoder)
-            self.model.decoder = torch.compile(self.model.decoder)
-        else:
-            raise ValueError("Model has no model or encoder/decoder attributes.")
-
     def _compute_dataset_metrics(self, predictions_df: pd.DataFrame) -> dict[str, float]:
         metric_values = {}
         logger.info(f"Computing metrics for {len(predictions_df)} predictions")
         batchable_metrics = get_batchable_metrics("test", self.alphabet)
         unbatchable_metrics = get_unbatchable_metrics("test", self.alphabet)
+
+        pred_sequences = coerce_token_sequences(predictions_df["peptide_prediction"].tolist())
+        target_sequences = coerce_token_sequences(predictions_df["truth"].tolist())
+        prec_mz = torch.tensor(predictions_df["prec_mz"].values)
+        prec_charge = torch.tensor(predictions_df["prec_charge"].values)
+        scores = torch.as_tensor(pd.to_numeric(predictions_df["score"], errors="coerce").to_numpy())
 
         with create_progress_bar(show_progress=True) as progress:
             task = progress.add_task(
@@ -504,11 +615,11 @@ class ModelRunner:
             for metric in batchable_metrics:
                 progress.update(task, advance=1, description=f"[cyan]Computing {metric}...")
                 batchable_metrics[metric].update(
-                    preds=predictions_df["peptide_prediction"].tolist(),
-                    targets=predictions_df["truth"].tolist(),
-                    prec_mz=torch.tensor(predictions_df["prec_mz"].values),
-                    prec_charge=torch.tensor(predictions_df["prec_charge"].values),
-                    conf=torch.tensor(predictions_df["score"].values),
+                    preds=pred_sequences,
+                    targets=target_sequences,
+                    prec_mz=prec_mz,
+                    prec_charge=prec_charge,
+                    conf=scores,
                 )
                 metric_values[metric] = batchable_metrics[metric].compute()
             for metric in unbatchable_metrics:
@@ -518,11 +629,11 @@ class ModelRunner:
                     description=f"[cyan]Computing {metric}...",
                 )
                 metric_values[metric] = unbatchable_metrics[metric].compute(
-                    preds=predictions_df["peptide_prediction"].tolist(),
-                    targets=predictions_df["truth"].tolist(),
-                    prec_mz=torch.tensor(predictions_df["prec_mz"].values),
-                    prec_charge=torch.tensor(predictions_df["prec_charge"].values),
-                    conf=torch.tensor(predictions_df["score"].values),
+                    preds=pred_sequences,
+                    targets=target_sequences,
+                    prec_mz=prec_mz,
+                    prec_charge=prec_charge,
+                    conf=scores,
                 )
         return metric_values
 
@@ -606,35 +717,34 @@ class ModelRunner:
         check_point_path = self._get_latest_checkpoint(self.config.inference.model.checkpoint)
         logger.info(f"Loading model from {check_point_path}")
         checkpoint = torch.load(check_point_path, weights_only=False)
-        self.model.load_state_dict(checkpoint["state_dict"])
 
+        # Handle compiled model/checkpoint mismatch
+        state_dict = checkpoint["state_dict"]
+        checkpoint_is_compiled = self._is_compiled_checkpoint(checkpoint)
+        model_is_compiled = any("_orig_mod." in k for k in self.model.state_dict())
 
-def _get_peak_filenames(paths: Iterable[str], supported_ext: Iterable[str]) -> list[str]:
-    """
-    Get all matching peak file names from the path pattern.
+        if checkpoint_is_compiled and not model_is_compiled:
+            # Checkpoint is compiled but model is not -> strip _orig_mod.
+            logger.info("Detected compiled checkpoint, stripping _orig_mod. prefix from keys")
+            state_dict = {k.replace("_orig_mod.", ""): v for k, v in state_dict.items()}
+        elif not checkpoint_is_compiled and model_is_compiled:
+            # Checkpoint is not compiled but model is -> add _orig_mod.
+            logger.info("Detected non-compiled checkpoint but compiled model, adding _orig_mod. prefix to keys")
+            state_dict = {
+                k.replace("encoder.", "encoder._orig_mod.").replace("decoder.", "decoder._orig_mod.")
+                if k.startswith(("encoder.", "decoder."))
+                else k: v
+                for k, v in state_dict.items()
+            }
 
-    Performs cross-platform path expansion akin to the Unix shell (glob, expand
-    user, expand vars).
+        result = self.model.load_state_dict(state_dict)
+        logger.info(f"Missing keys: {result.missing_keys}")
+        logger.info(f"Unexpected keys: {result.unexpected_keys}")
 
-    Parameters
-    ----------
-    paths : Iterable[str]
-        The path pattern(s).
-    supported_ext : Iterable[str]
-        Extensions of supported peak file formats.
-
-    Returns
-    -------
-    List[str]
-        The peak file names matching the path pattern.
-    """
-    found_files = set()
-    logger.info("paths", paths, supported_ext)
-    for path_ in paths:
-        path = os.path.expanduser(path_)
-        path = os.path.expandvars(path)
-        for fname in glob.glob(path, recursive=True):
-            if Path(fname).suffix.lower() in supported_ext:
-                found_files.add(fname)
-    logger.info("found_files", found_files)
-    return sorted(found_files)
+    def _log_hardware_configuration(self) -> None:
+        """Log the hardware configuration."""
+        logger.info("Training run configuration:")
+        logger.info(f"Effective batch size: {self.effective_batch_size}")
+        logger.info(f"Number of devices: {self.trainer.num_devices}")
+        logger.info(f"Number of nodes: {self.trainer.num_nodes}")
+        logger.info(f"Number of GPUs: {self.trainer.world_size}")

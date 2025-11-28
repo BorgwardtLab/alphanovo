@@ -1,0 +1,40 @@
+# Test logging configuration - minimal logging for tests
+prefix: ./logs/tests
+path: ${logs.prefix}/${now:%Y-%m-%d_%H-%M-%S}
+log_every_n_steps: 50
+level: WARNING
+
+# Disable all external logging services
+wandb:
+  enable: false
+  save_dir: ${logs.path}/wandb
+  project: test
+  entity: test
+  name: test
+  id: null
+  tags: []
+  notes: ""
+  log_model: false
+  log_decoded_peptides:
+    enable: false
+    limit_rows: 100
+  resume: allow
+
+tb:
+  enable: false
+  save_dir: ${logs.path}/tensorboard
+  name: test
+
+csv:
+  enable: false
+  save_dir: ${logs.path}/csv
+  name: test
+
+system_resource_logger: false
+
+model_summary:
+  enable: false
+  max_depth: 2
+
+memory_usage:
+  enable: false

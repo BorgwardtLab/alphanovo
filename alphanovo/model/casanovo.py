@@ -1,7 +1,5 @@
 """A de novo peptide sequencing model."""
 
-from __future__ import annotations
-
 import collections
 import heapq
 from collections.abc import Iterable
@@ -12,12 +10,14 @@ import lightning.pytorch as pl
 import numpy as np
 import torch
 import torch.nn.functional as F  # noqa: N812
+from alphabase.constants.atom import MASS_ISOTOPE
 
-from alphanovo.dataset.batch_types import BatchDict
+from alphanovo.dataset.types import BatchDict
+from alphanovo.model.decoder import PeptideDecoder
 from alphanovo.model.denovo import DeNovoModel
+from alphanovo.model.encoder import SpectrumEncoder
 from alphanovo.model.evaluate import get_batchable_metrics
 from alphanovo.model.schedulers import CosineWarmupScheduler
-from alphanovo.model.transformers import PeptideDecoder, SpectrumEncoder
 from alphanovo.tokenizers import Alphabet
 
 
@@ -61,7 +61,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         Take into account the error introduced by choosing a non-monoisotopic
         peak for fragmentation by not penalizing predicted precursor m/z's that
         fit the specified isotope error:
-        `abs(calc_mz - (precursor_mz - isotope * 1.00335 / precursor_charge))
+        `abs(calc_mz - (precursor_mz - isotope * MASS_ISOTOPE / precursor_charge))
         < precursor_mass_tol`
     min_peptide_len : int
         The minimum length of predicted peptides.
@@ -135,7 +135,9 @@ class Casanovo(pl.LightningModule, DeNovoModel):
             alphabet=self.alphabet,
         )
         self.softmax = torch.nn.Softmax(2)
-        self.train_loss = torch.nn.CrossEntropyLoss(ignore_index=0, label_smoothing=train_label_smoothing)
+        self.train_teacher_forcing_loss = torch.nn.CrossEntropyLoss(
+            ignore_index=0, label_smoothing=train_label_smoothing
+        )
         self.valid_loss = torch.nn.CrossEntropyLoss(ignore_index=0)
         self.test_loss = torch.nn.CrossEntropyLoss(ignore_index=0)
         # Optimizer settings.
@@ -150,20 +152,20 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         self.min_peptide_len = min_peptide_len
         self.n_beams = n_beams
         self.top_match = top_match
-        self.peptide_mass_calculator = self.decoder.alphabet
         self.stop_token = self.alphabet.eos_idx
         self.padding_idx = self.alphabet.padding_idx
 
-        self.aa_neg_mass = [None] + [aa for aa, mass in self.peptide_mass_calculator.masses.items() if mass < 0]
+        self.aa_neg_mass = [None] + [aa for aa, mass in self.alphabet.masses.items() if mass < 0]
 
         # Precompute N-terminal residue indices
-        self.n_term = torch.tensor(
-            [self.alphabet.tok_to_idx[aa] for aa in self.peptide_mass_calculator.masses if "@Any_N-term" in aa],
+        self.possible_n_term_mod_tokens = torch.tensor(
+            [self.alphabet.tok_to_idx[aa] for aa in self.alphabet.masses if "@Any_N-term" in aa],
             device=self.device,
             dtype=torch.long,
         )
-        self.val_metrics = get_batchable_metrics("val", self.alphabet, self.max_length)
-        self.test_metrics = get_batchable_metrics("test", self.alphabet, self.max_length)
+        # Wrap in ModuleDict so metrics are properly moved to device with the model
+        self.val_metrics = torch.nn.ModuleDict(get_batchable_metrics("val", self.alphabet, self.max_length))
+        self.test_metrics = torch.nn.ModuleDict(get_batchable_metrics("test", self.alphabet, self.max_length))
 
     def forward(
         self,
@@ -320,7 +322,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         device = tokens.device
         n_beams = tokens.shape[0]
-        self.n_term = self.n_term.to(device)
+        self.possible_n_term_mod_tokens = self.possible_n_term_mod_tokens.to(device)
 
         # Initialize status tensors
         finished_beams = torch.zeros(n_beams, dtype=torch.bool, device=device)
@@ -339,15 +341,15 @@ class Casanovo(pl.LightningModule, DeNovoModel):
             final_pos[ends_stop_token] = step - 1
 
             # Check for multiple N-terminal modifications
-            multiple_mods = torch.isin(tokens[torch.arange(n_beams), final_pos], self.n_term) & torch.isin(
-                tokens[torch.arange(n_beams), final_pos - 1], self.n_term
-            )
+            multiple_mods = torch.isin(
+                tokens[torch.arange(n_beams), final_pos], self.possible_n_term_mod_tokens
+            ) & torch.isin(tokens[torch.arange(n_beams), final_pos - 1], self.possible_n_term_mod_tokens)
 
             # Check for internal N-terminal modifications
             mask = (final_pos - 1).unsqueeze(1) >= torch.arange(tokens.shape[1], device=device)
             internal_mods = torch.isin(
                 torch.where(mask, tokens, torch.tensor(0, device=device)),
-                self.n_term,
+                self.possible_n_term_mod_tokens,
             ).any(dim=1)
 
             # Discard beams with invalid N-terminal modifications
@@ -373,13 +375,13 @@ class Casanovo(pl.LightningModule, DeNovoModel):
 
         for isotope in range(self.isotope_error_range[0], self.isotope_error_range[1] + 1):
             delta_mass_ppm = (
-                (calc_mzs - (precursor_mzs - isotope * 1.00335 / precursor_charges)) / precursor_mzs
+                (calc_mzs - (precursor_mzs - isotope * MASS_ISOTOPE / precursor_charges)) / precursor_mzs
             ) * 1e6
             matches_precursor_mz |= delta_mass_ppm.abs() < self.precursor_mass_tol
 
             min_calc_mzs = calc_mzs + min_mass_correction / precursor_charges
             delta_mass_ppm_min = (
-                (min_calc_mzs - (precursor_mzs - isotope * 1.00335 / precursor_charges)) / precursor_mzs
+                (min_calc_mzs - (precursor_mzs - isotope * MASS_ISOTOPE / precursor_charges)) / precursor_mzs
             ) * 1e6
             exceeds_precursor_mz |= ~finished_beams & (delta_mass_ppm_min > self.precursor_mass_tol)
 
@@ -787,14 +789,14 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         """
         spectra = batch["spectra"]
         precursors = batch["precursors"]
-        sequences = batch["seq_tokens"]
+        sequences = batch["gt_tokens"]
 
         pred, truth = self._forward_step(spectra, precursors, sequences)
 
         # TODO: this is not the best way to handle this, format pred as part of forward method.
-        loss = self.train_loss(pred, truth.flatten())
+        loss = self.train_teacher_forcing_loss(pred, truth.flatten())
         self.log(
-            "train_loss",
+            "train_teacher_forcing_loss",
             loss.detach(),
             on_step=True,
             on_epoch=True,
@@ -827,7 +829,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         """
         spectra = batch["spectra"]
         precursors = batch["precursors"]
-        truth = batch["seq_tokens"]
+        truth = batch["gt_tokens"]
         pred = self.inference_step(spectra, precursors, return_logits=True)
         pred_logits, truth = self._post_process_inference_predictions(pred, truth)
         peptides_probs = self.softmax(pred_logits)
@@ -862,10 +864,11 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         )
         return {"loss": valid_loss, "pred": peptides_pred}
 
+    @torch.inference_mode()
     def test_step(self, batch: BatchDict, *_args: Any) -> torch.Tensor:
         spectra = batch["spectra"]
         precursors = batch["precursors"]
-        truth = batch["seq_tokens"]
+        truth = batch["gt_tokens"]
         pred = self.inference_step(spectra, precursors, return_logits=True)
         pred_logits, truth = self._post_process_inference_predictions(pred, truth)
         peptides_probs = self.softmax(pred_logits)
@@ -931,7 +934,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         precursors = batch["precursors"]
         precursor_charges = precursors[:, 1].cpu().detach()
         precursor_mzs = precursors[:, 2].cpu().detach()
-        truths = batch["seq_tokens"].cpu().detach()
+        truths = batch["gt_tokens"].cpu().detach()
         spec_indices = batch["spec_idx"]
 
         model_outputs = self.forward(spectra, precursors, as_tokens=True)

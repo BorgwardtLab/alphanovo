@@ -1,270 +1,198 @@
-"""A de novo peptide sequencing model."""
+"""Decoder module."""
 
-from __future__ import annotations
-
-from typing import Any
-
-import lightning.pytorch as pl
-import numpy as np
 import torch
-import transformers
-from depthcharge.components.encoders import FloatEncoder, PeakEncoder
-from transformers.models.gpt2.modeling_gpt2 import GPT2LMHeadModel
-from transformers.models.llama.modeling_llama import LlamaForCausalLM, LlamaModel
+from depthcharge.components.encoders import FloatEncoder, PositionalEncoder
+from torch import nn
 
-from alphanovo.dataset.batch_types import BatchDict
-from alphanovo.model.denovo import DeNovoModel
-from alphanovo.model.evaluate import get_batchable_metrics
-from alphanovo.model.schedulers import CosineWarmupScheduler
-from alphanovo.tokenizers import Alphabet
+from alphanovo.tokenizers import BatchConverter
+from alphanovo.tokenizers.tokenizers import Alphabet
 
 
-class SpectrumDecoder(pl.LightningModule, DeNovoModel):
-    """Decoder only transformer based on Llama."""
+def generate_tgt_mask(sz: int) -> torch.Tensor:
+    """Generate a square mask for the sequence.
+
+    Parameters
+    ----------
+    sz : int
+        The length of the target sequence.
+    """
+    return ~torch.triu(torch.ones(sz, sz, dtype=torch.bool)).transpose(0, 1)
+
+
+class PeptideDecoder(nn.Module):
+    """A transformer decoder for peptide sequences.
+
+    Parameters
+    ----------
+    dim_model : int
+        The latent dimensionality to represent the amino acids in a peptide sequence.
+    n_head : int
+        The number of attention heads in each layer. `dim_model` must be divisible by `n_head`.
+    dim_feedforward : int
+        The dimensionality of the fully connected layers in the Transformer layers of the model.
+    n_layers : int
+        The number of Transformer layers.
+    activation : str, optional
+        The activation function to use in the Transformer layers.
+    norm_first : bool, optional
+        If True, normalization is applied before each sub-layer.
+    dropout : float
+        The dropout probability for all layers.
+    pos_encoder : bool
+        Use positional encodings for the amino acid sequence.
+    reverse : bool
+        Sequence peptides from c-terminus to n-terminus.
+    max_charge : int
+        The maximum charge to embed.
+    """
 
     def __init__(  # noqa: PLR0913 # Too many arguments
         self,
-        dim_intensity: int | None = None,
-        max_length: int = 100,
+        dim_model: int = 128,
+        n_head: int = 8,
+        dim_feedforward: int = 1024,
+        n_layers: int = 1,
+        activation: str = "gelu",
+        dropout: float = 0,
         max_charge: int = 5,
-        n_peaks: int = 150,
-        precursor_mass_tol: float = 50,
-        isotope_error_range: tuple[int, int] = (0, 1),
-        min_peptide_len: int = 6,
-        model_size_params: dict = {},
-        model_params: dict = {},
-        warmup_iters: int = 100_000,
-        cosine_schedule_period_iters: int = 600_000,
-        model_name: str = "llama",
         alphabet: Alphabet | None = None,
         *,
-        peak_encoder: bool = True,
-        full_validation_inference: bool = True,
-        **kwargs: dict,
-    ):
+        norm_first: bool = True,
+        pos_encoder: bool = True,
+        reverse: bool = False,
+        **kwargs,
+    ) -> None:
         super().__init__()
         self.alphabet = alphabet
-        self.save_hyperparameters(ignore=["alphabet"])
+        self.reverse = reverse
+        self.batch_converter = BatchConverter(self.alphabet, truncation_seq_length=100)
 
-        # Data properties.
-        self.max_length = max_length
-        self.precursor_mass_tol = precursor_mass_tol
-        self.isotope_error_range = isotope_error_range
-        self.min_peptide_len = min_peptide_len
-        self.stop_token = self.alphabet.eos_idx
-        self.padding_idx = self.alphabet.padding_idx
-        self.opt_kwargs = kwargs
-        self.warmup_iters = warmup_iters
-        self.cosine_schedule_period_iters = cosine_schedule_period_iters
-
-        if model_params["peak_encoder"]:
-            self.peak_encoder = PeakEncoder(
-                dim_model=model_size_params["hidden_size"],
-                dim_intensity=dim_intensity,
-                learned_intensity_encoding=model_params["learned_intensity_encoding"],
-            )
+        if pos_encoder:
+            self.pos_encoder = PositionalEncoder(dim_model)
         else:
-            self.peak_encoder = torch.nn.Linear(2, model_size_params["hidden_size"])
-        self.mass_encoder = FloatEncoder(
-            dim_model=model_size_params["hidden_size"],
+            self.pos_encoder = nn.Identity()
+
+        self.charge_encoder = nn.Embedding(max_charge, dim_model)
+        self.max_charge = max_charge
+        self.aa_encoder = nn.Embedding(
+            self.alphabet.vocab_size,
+            dim_model,
+            padding_idx=self.alphabet.padding_idx,
         )
-        self.charge_encoder = torch.nn.Embedding(max_charge, model_size_params["hidden_size"])
 
-        ### Model init
-        vocab_params = {
-            "vocab_size": self.alphabet.vocab_size,
-            "bos_token_id": self.alphabet.cls_idx,
-            "eos_token_id": self.alphabet.eos_idx,
-            "pad_token_id": self.alphabet.padding_idx,
-        }
-        if model_name == "llama":
-            config = transformers.LlamaConfig(
-                **vocab_params,
-                **model_size_params,
-                **model_params,
-                **kwargs,
-            )
-            llama_model = LlamaModel(config)
-            self.model = LlamaForCausalLM(
-                config=transformers.LlamaConfig(
-                    **vocab_params,
-                    **model_size_params,
-                    **model_params,
-                    **kwargs,
-                ),
-            )
-            self.model.model = llama_model
-
-        elif model_name == "gpt2":
-            self.model = GPT2LMHeadModel(
-                config=transformers.GPT2Config(
-                    **vocab_params,
-                    **model_size_params,
-                    **model_params,
-                    **kwargs,
-                ),
-            )
-        self.peptide_encoder = torch.nn.Embedding(self.alphabet.vocab_size, model_size_params["hidden_size"])
-        self.full_validation_inference = full_validation_inference
-        self.val_metrics = get_batchable_metrics("val", self.alphabet)
-        self.test_metrics = get_batchable_metrics("test", self.alphabet)
-
-    def embed_spectra(self, spectra: torch.Tensor, precursors: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        # Should we add this information to the decoded sequence?
-        zeros = ~spectra.sum(dim=2).bool()
-        spectra_embeds_mask = [
-            torch.zeros((spectra.shape[0], 1), dtype=torch.bool, device=zeros.device),
-            zeros,
-        ]
-        spectra_embeds_mask = (~torch.cat(spectra_embeds_mask, dim=1)).int()
-
-        peaks = self.peak_encoder(spectra)
-        masses = self.mass_encoder(precursors[:, None, 0])
-        charges = self.charge_encoder(precursors[:, 1].int() - 1)
-        precursors = masses + charges[:, None, :]
-
-        spectra_embeds = torch.cat(
-            [peaks, precursors],
-            dim=1,
+        # Additional model components
+        self.mass_encoder = FloatEncoder(dim_model)
+        layer = nn.TransformerDecoderLayer(
+            d_model=dim_model,
+            nhead=n_head,
+            dim_feedforward=dim_feedforward,
+            batch_first=True,
+            dropout=dropout,
+            activation=activation,
+            norm_first=norm_first,
         )
-        return spectra_embeds, spectra_embeds_mask
+
+        self.transformer_decoder = nn.TransformerDecoder(
+            layer,
+            num_layers=n_layers,
+        )
+
+        self.final = nn.Linear(dim_model, self.alphabet.vocab_size)
 
     def forward(
         self,
-        batch: BatchDict,
-        *,
-        compute_loss: bool = False,
-    ) -> tuple[Any, torch.Tensor]:
-        spectra = batch["spectra"]
-        precursors = batch["precursors"]
-        peptides = batch["seq_tokens"]
+        sequences: list[str] | torch.Tensor | None,
+        precursors: torch.Tensor,
+        memory: torch.Tensor,
+        memory_key_padding_mask: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """
+        Generate amino acid predictions for all positions in the sequences.
 
-        spectra_embeds, spectra_embeds_mask = self.embed_spectra(spectra, precursors)
-        peptides_embeds = self.peptide_encoder(peptides)
-        peptides_mask = (peptides != self.padding_idx).int()
+        For each position in the sequence, predicts probabilities for the next amino acid,
+        using only information from previous positions (via causal masking).
 
-        embeds = torch.cat(
-            [
-                spectra_embeds,
-                peptides_embeds,
-            ],
-            dim=1,
-        ).contiguous()
-        # As per HF docs:
-        # - 1 indicates the head is **not masked**,
-        # - 0 indicates the head is **masked**.
-        attention_mask = torch.cat(
-            [
-                spectra_embeds_mask,
-                peptides_mask,
-            ],
-            dim=1,
-        ).contiguous()
+        Parameters
+        ----------
+        sequences : list[str] | torch.Tensor | None
+            Input peptide sequences.
+            - If a torch.Tensor of shape (B, L): token indices for the sequences.
+            - If None: decoding is conditioned only on the precursor embedding (no sequence tokens).
+              This is used by Casanovo for the initial beam search step.
+            - Note: The list[str] case is not fully implemented in the current code.
+        precursors : torch.Tensor
+            Precursor features of shape (B, 2+) with columns [mass, charge, ...].
+            Only the first two columns (mass and charge) are used by the decoder.
+            Additional columns (e.g., precursor_mz) are ignored but allowed.
+        memory : torch.Tensor
+            Encoder outputs of shape (B, P+1, D), where:
+            - P+1 = n_peaks + 1 (the extra position is the learned latent spectrum token)
+            - D = dim_model
+        memory_key_padding_mask : torch.Tensor
+            Boolean mask of shape (B, P+1), dtype=bool.
+            True indicates positions in `memory` that should be masked (padding).
 
-        if compute_loss:
-            labels = torch.cat(
-                [
-                    torch.full(spectra_embeds.shape[:2], -100, device=self.device),
-                    torch.where(peptides == self.padding_idx, -100, peptides),
-                ],
-                dim=1,
-            )
-            outputs = self.model(
-                inputs_embeds=embeds,
-                attention_mask=attention_mask,
-                labels=labels,
-            )
-            return outputs, spectra_embeds_mask
-        outputs = self.model(
-            inputs_embeds=embeds,
-            attention_mask=attention_mask,
+        Returns
+        -------
+        scores : torch.Tensor
+            Raw logits before softmax over the vocabulary, shape (V,).
+            - If `sequences` is provided: (B, L+1, V) where:
+              - position 0: precursor embedding
+              - positions 1 to L: sequence positions
+            - If `sequences` is None: (B, 1, V) for the precursor step only.
+        tokens : torch.Tensor
+            The input token tensor used by the decoder:
+            - If `sequences` is provided: shape (B, L)
+            - If `sequences` is None: shape (1, 0) - empty batch with no sequence
+        """
+        if sequences is None:
+            tokens = torch.tensor([[]]).to(self.device)
+        elif isinstance(sequences[0], str):
+            _, tokens = self.batch_converter(sequences)
+        elif isinstance(sequences[0], torch.Tensor):
+            tokens = sequences
+        else:
+            raise ValueError("Invalid input type for sequences.")
+
+        if self.reverse:
+            tokens = tokens.flip(dims=[1])  # type: ignore[attr-defined]
+
+        # Prepare mass and charge (use only first 2 columns: mass and charge)
+        precursors = precursors[:, :2]
+        masses = self.mass_encoder(precursors[:, None, 0])
+        # all peptides have a charge of at least one, otherwise they are not observable with MS
+        charges_int = torch.clamp(precursors[:, 1].int(), 1, self.max_charge)
+        charges = self.charge_encoder(charges_int - 1)
+        precursors = masses + charges[:, None, :]  # Shape (batch_size, 1, dim_model)
+
+        # Feed through model:
+        tgt = precursors if sequences is None else torch.cat([precursors, self.aa_encoder(tokens)], dim=1)
+
+        tgt_key_padding_mask = tgt.sum(axis=2) == 0
+        tgt = self.pos_encoder(tgt)
+        tgt_mask = generate_tgt_mask(tgt.shape[1]).to(self.device)
+        preds = self.transformer_decoder(
+            tgt=tgt,
+            memory=memory,
+            tgt_mask=tgt_mask,
+            tgt_key_padding_mask=tgt_key_padding_mask,
+            memory_key_padding_mask=memory_key_padding_mask.to(self.device),
         )
-        return outputs, spectra_embeds_mask
+        return self.final(preds), tokens  # type: ignore[invalid-return-type] # TODO: fix
 
-    def training_step(
-        self,
-        batch: BatchDict,
-        batch_idx: int,
-    ) -> torch.Tensor:
-        outputs, spectra_embeds_mask = self(
-            batch,
-            compute_loss=True,
-        )
-        self.log(
-            "train_loss",
-            outputs.loss.detach(),
-            on_step=True,
-            on_epoch=True,
-            sync_dist=True,
-            prog_bar=True,
-        )
-        return outputs.loss
+    @property
+    def device(self) -> torch.device:
+        """The current device for the model."""
+        return next(self.parameters()).device
 
-    @torch.inference_mode
-    def validation_step(self, batch: BatchDict, *args: Any) -> dict[str, Any]:
-        outputs, spectra_embeds_mask = self(batch, compute_loss=True)
-        pred, truth, logits = self._post_process_predictions(batch, outputs, spectra_embeds_mask)
-        self.log(
-            "valid_loss",
-            outputs.loss.detach(),
-            on_step=True,
-            on_epoch=True,
-            sync_dist=True,
-            prog_bar=True,
-        )
-        self._log_metrics(self.val_metrics, pred, truth)
-        return {"loss": outputs.loss, "pred": pred}
+    def tokenize(self, sequence: str) -> torch.Tensor:
+        """Transform a peptide sequence into tokens."""
+        return self.alphabet.encode(sequence)
 
-    def test_step(self, batch: BatchDict, *args: Any) -> dict[str, Any]:
-        outputs, spectra_embeds_mask = self(batch, compute_loss=True)
-        pred, truth, logits = self._post_process_predictions(batch, outputs, spectra_embeds_mask)
-        truth = torch.where(
-            truth == self.alphabet.padding_idx,
-            -100,
-            truth,
-        )
-        self._log_metrics(self.test_metrics, pred, truth)
-        self.log(
-            "test_loss",
-            outputs.loss.detach(),
-            on_step=True,
-            on_epoch=True,
-            sync_dist=True,
-            prog_bar=True,
-        )
-        return {"loss": outputs.loss, "pred": pred}
-
-    def on_test_epoch_end(self) -> None:
-        for v in self.test_metrics.values():
-            v.reset()
-
-    def predict_step(
-        self, batch: BatchDict, *args: Any
-    ) -> list[tuple[np.ndarray, float, float, str, float, np.ndarray]] | None:
-        pass
-
-    def on_train_epoch_end(self) -> None:
-        pass
-
-    def on_validation_epoch_end(self) -> None:
-        for v in self.val_metrics.values():
-            v.reset()
-
-    def on_predict_batch_end(
-        self,
-        outputs: list[tuple[np.ndarray, list[str], torch.Tensor]],
-        *args,
-    ) -> None:
-        pass
-
-    def configure_optimizers(
-        self,
-    ) -> tuple[list[torch.optim.Optimizer], dict[str, Any]]:
-        optimizer = torch.optim.AdamW(self.parameters(), **self.opt_kwargs)
-        # Apply learning rate scheduler per step.
-        lr_scheduler = CosineWarmupScheduler(
-            optimizer,
-            self.warmup_iters,
-            self.cosine_schedule_period_iters,
-        )
-        return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
+    def detokenize(self, tokens: torch.Tensor) -> str:
+        """Transform tokens back into a peptide sequence."""
+        if self.reverse:
+            tokens = tokens.flip(dims=[0])
+        if tokens.dim() == 0:
+            tokens = tokens.unsqueeze(0)
+        return self.alphabet.decode(tokens)

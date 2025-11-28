@@ -15,7 +15,6 @@ from pyprojroot import here
 from scipy.stats import spearmanr
 from tqdm import tqdm
 
-from alphanovo.constants import TOKENS
 from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data import (
@@ -203,7 +202,7 @@ def main(cfg: DictConfig) -> None:
         Configuration object
     """
     # Initialize alphabet
-    alphabet = Alphabet(tokens=TOKENS)
+    alphabet = Alphabet()
 
     # Initialize data module
     datamodule = DeNovoDataModule(
@@ -235,7 +234,7 @@ def main(cfg: DictConfig) -> None:
     ):
         spectra = batch["spectra"]
         precursors = batch["precursors"]
-        peptides = batch["seq_tokens"]
+        peptides = batch["gt_tokens"]
         embedded_spectra, mask = embed_spectra(spectra, precursors)
         all_spectra.append(embedded_spectra)
         all_peptides.append(peptides)

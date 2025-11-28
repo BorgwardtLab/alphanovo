@@ -6,8 +6,6 @@ and convert them into HDF spectral library format. It handles peptide modificati
 spectrum parsing, and chunked processing of large files.
 """
 
-from __future__ import annotations
-
 import re
 import subprocess
 import warnings

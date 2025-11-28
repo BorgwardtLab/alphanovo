@@ -1,0 +1,20 @@
+# Test configuration - uses minimal settings for all components
+defaults:
+  - data: test
+  - model: test
+  - preprocessing: test
+  - training: test
+  - inference: test
+  - logs: test
+  - loaders: test
+  - compute: test
+  - debug: test
+  - _self_
+
+# Hydra configuration for tests
+hydra:
+  run:
+    dir: ${logs.path}
+  sweep:
+    dir: ${logs.path}/sweep
+    subdir: ${logs.path}/sweep/${now:%Y-%m-%d_%H-%M-%S}

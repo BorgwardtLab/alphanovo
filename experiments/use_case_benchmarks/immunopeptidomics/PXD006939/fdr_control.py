@@ -9,10 +9,9 @@ from alphabase.psm_reader.msfragger_reader import MSFraggerPepXMLReader
 from loguru import logger
 from tqdm import tqdm
 
-from alphanovo.constants import TOKENS
 from alphanovo.tokenizers import Alphabet
 
-alphabet = Alphabet(TOKENS)
+alphabet = Alphabet()
 
 
 def get_threshold_for_peptide_level_fdr(df: pd.DataFrame, search_peptide_list: set[str], fdr: float = 0.05) -> float:

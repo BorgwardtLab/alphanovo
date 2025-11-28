@@ -1,31 +1,45 @@
 """tokenizers.py.
 
-This module contains the Alphabet class, which is used to tokenize and encode
-peptide sequences.
+This module contains the Alphabet class and tokenization-related utilities.
+It transforms biochemical constants into a token-based representation suitable
+for neural network models.
 """
 
-from __future__ import annotations
-
-from typing import cast
+from typing import ClassVar, cast
 
 import torch
+from alphabase.constants.aa import AA_ASCII_MASS
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 
-from alphanovo.constants import MASS_EQUIVALENCES, MASSES, SMILES_EQUIVALENCES, TOKENS
+from alphanovo.constants import AMINO_ACIDS, MODIFICATIONS, SMILES_EQUIVALENCES
 
 
 class Alphabet:
     """A class for tokenizing and encoding peptide sequences."""
 
+    SPECIAL_TOKENS: ClassVar[tuple[str, ...]] = ("<pad>", "<unk>", "<cls>", "<sep>", "<eos>", "<mask>")
+
     def __init__(
         self,
-        tokens: list[str] = TOKENS,
-        smiles_equivalences: dict[str, str] = SMILES_EQUIVALENCES,
-        mass_equivalences: dict[str, str] = MASS_EQUIVALENCES,
-        masses: dict[str, float] = MASSES,
+        amino_acids: list[str] | None = None,
+        modifications: dict[str, float] | None = None,
+        smiles_equivalences: dict[str, str] | None = None,
         *,
         reverse: bool = False,
     ) -> None:
+        # Use defaults from constants module if not provided
+        if amino_acids is None:
+            amino_acids = AMINO_ACIDS
+        if modifications is None:
+            modifications = MODIFICATIONS
+        if smiles_equivalences is None:
+            smiles_equivalences = SMILES_EQUIVALENCES
+
+        # Generate tokens, masses, and mass_equivalences using static methods
+        tokens = self._generate_tokens(amino_acids, modifications)
+        masses = self._generate_masses(amino_acids, modifications)
+        mass_equivalences = self._generate_mass_equivalences(masses)
+
         self.tokens = tokens
         self.tok_to_idx = self._create_tok_to_idx(tokens, smiles_equivalences)
         self.padding_idx = self.tok_to_idx["<pad>"]
@@ -41,6 +55,17 @@ class Alphabet:
             self.mask_idx,
             self.unk_idx,
         }
+
+        # Vanilla (non-modified) amino acid indices
+        # These are tokens that are not special tokens and don't contain "@" (modifications)
+        self.vanilla_aa_indices = torch.tensor(
+            [
+                idx
+                for tok, idx in self.tok_to_idx.items()
+                if idx not in self.special_indices and "@" not in tok and len(tok) == 1
+            ],
+            dtype=torch.long,
+        )
 
         self.mass_equivalences = mass_equivalences
         self.mass_equivalences_idx = {
@@ -62,6 +87,173 @@ class Alphabet:
         self.token_masses = torch.zeros(self.vocab_size, dtype=torch.float32)
         for idx, aa in self.idx_to_tok.items():
             self.token_masses[idx] = self.masses.get(aa, 100)
+        self.aa_neg_mass = [aa for aa, mass in self.masses.items() if mass < 0]
+        self.possible_n_term_mod_tokens = torch.tensor(
+            [self.tok_to_idx[aa] for aa in self.masses if "@Any_N-term" in aa],
+            dtype=torch.long,
+        )
+
+    @staticmethod
+    def _generate_tokens(amino_acids: list[str], modifications: dict[str, float]) -> list[str]:
+        """Generate the complete list of tokens for tokenization.
+
+        This includes special tokens (for padding, masking, etc.), amino acids,
+        and post-translational modifications.
+
+        Parameters
+        ----------
+        amino_acids : list[str]
+            List of amino acid single-letter codes.
+        modifications : dict[str, float]
+            Dictionary of modifications.
+
+        Returns
+        -------
+        list[str]
+            Complete list of tokens including special tokens, amino acids, and modifications.
+        """
+        tokens = list(Alphabet.SPECIAL_TOKENS)
+        tokens.extend(amino_acids)
+        tokens.extend(modifications.keys())
+        return tokens
+
+    @staticmethod
+    def _update_masses_dict(
+        masses_dict: dict[str, float], modifications: dict[str, float], amino_acids: list[str]
+    ) -> dict[str, float]:
+        """Update masses dictionary with modification masses.
+
+        Parameters
+        ----------
+        masses_dict : dict[str, float]
+            Dictionary mapping amino acids to their masses.
+        modifications : dict[str, float]
+            Dictionary mapping modifications to their mass deltas.
+        amino_acids : list[str]
+            List of amino acid tokens.
+
+        Returns
+        -------
+        dict[str, float]
+            Updated masses dictionary with modification masses.
+
+        Raises
+        ------
+        ValueError
+            If amino_acids is empty or if a modification references an unknown amino acid.
+        """
+        if not amino_acids:
+            raise ValueError("amino_acids is empty or not properly initialized")
+
+        parsed_locations = [(mod, mass, mod[1:-1].split("@", 1)[1]) for mod, mass in modifications.items()]
+
+        residue_mods = [
+            (mod, mass, location.split("^", 1)[0] if "^" in location else location)
+            for mod, mass, location in parsed_locations
+            if location in amino_acids or ("^" in location and "Any_N-term" not in location)
+        ]
+
+        terminal_mods = [
+            (mod, mass)
+            for mod, mass, location in parsed_locations
+            if location not in amino_acids and ("^" not in location or "Any_N-term" in location)
+        ]
+
+        for mod, mass, base_aa in residue_mods:
+            if base_aa not in masses_dict:
+                raise ValueError(f"Modification {mod} references unknown amino acid {base_aa}")
+            masses_dict[mod] = mass + masses_dict[base_aa]
+
+        masses_dict |= {mod: float(mass) for mod, mass in terminal_mods}
+
+        return masses_dict
+
+    @staticmethod
+    def _round_masses(masses_dict: dict[str, float]) -> dict[str, float]:
+        """Round masses to 4 decimal places for consistency.
+
+        Parameters
+        ----------
+        masses_dict : dict[str, float]
+            Dictionary of token masses.
+
+        Returns
+        -------
+        dict[str, float]
+            Dictionary with rounded masses.
+        """
+        for mod, mass in masses_dict.items():
+            masses_dict[mod] = round(mass, 4)
+        return masses_dict
+
+    @staticmethod
+    def _generate_masses(amino_acids: list[str], modifications: dict[str, float]) -> dict[str, float]:
+        """Generate complete dictionary of token masses.
+
+        This includes amino acid masses, modification masses, and special tokens
+        (which have mass 0).
+
+        Parameters
+        ----------
+        amino_acids : list[str]
+            List of amino acid tokens.
+        modifications : dict[str, float]
+            Dictionary of modifications and their mass deltas.
+
+        Returns
+        -------
+        dict[str, float]
+            Complete dictionary mapping all tokens to their masses.
+        """
+        masses_dict = {aa: AA_ASCII_MASS[ord(aa)] for aa in amino_acids}
+        masses_dict = Alphabet._update_masses_dict(masses_dict, modifications, amino_acids)
+        # Add special tokens with mass 0
+        for token in Alphabet.SPECIAL_TOKENS:
+            masses_dict[token] = 0.0
+        return Alphabet._round_masses(masses_dict)
+
+    @staticmethod
+    def _generate_mass_equivalences(masses: dict[str, float]) -> dict[str, str]:
+        """Generate dictionary of mass-equivalent tokens.
+
+        This identifies tokens that have the same mass (after rounding to 4 decimal
+        places) and maps them to a representative token. This is used during decoding
+        to handle mass-based equivalences.
+
+        Note: Masses are already rounded to 4 decimal places by `_round_masses` before
+        being passed to this function, so exact equality comparison is sufficient.
+
+        Parameters
+        ----------
+        masses : dict[str, float]
+            Dictionary mapping tokens to their masses (already rounded to 4 decimal places).
+
+        Returns
+        -------
+        dict[str, str]
+            Dictionary mapping tokens to their mass-equivalent representatives.
+        """
+        mass_equivalences = {}
+
+        mass_groups = {}
+        for token, mass in masses.items():
+            # Skip special tokens
+            if token.startswith("<") and token.endswith(">"):
+                continue
+
+            # Since masses are already rounded to 4 decimal places, exact equality is sufficient
+            if mass in mass_groups:
+                mass_groups[mass].append(token)
+            else:
+                mass_groups[mass] = [token]
+
+        for group_tokens in mass_groups.values():
+            if len(group_tokens) > 1:
+                representative = group_tokens[0]
+                for token in group_tokens[1:]:
+                    mass_equivalences[token] = representative
+
+        return mass_equivalences
 
     @staticmethod
     def _create_tok_to_idx(tokens: list[str], smiles_equivalences: dict[str, str]) -> dict[str, int]:
@@ -206,20 +398,34 @@ class Alphabet:
             The modified peptide sequence with modifications in square brackets.
         """
         if not mods:
-            return list(sequence)
-        seq_list = list(sequence)
+            tokens = list(sequence)
+            return tokens[::-1] if self.reverse else tokens
+
+        residues: list[dict[str, str]] = [{"base": aa, "token": aa} for aa in sequence]
+        n_term_mods: list[str] = []
+        c_term_mods: list[str] = []
+
         for mod, position in zip(mods.split(";"), positions.split(";"), strict=False):
             index = int(position)
+            mod_token = f"[{mod}]"
+
             if index < 0:
-                seq_list.append(f"[{mod}]")
-            elif index == 0:
-                seq_list = [f"[{mod}]", *seq_list]
-            else:
-                index -= 1
-            seq_list[index] = f"[{mod}]"
+                c_term_mods.append(mod_token)
+                continue
+
+            if index == 0:
+                n_term_mods.append(mod_token)
+                continue
+
+            residue_idx = index - 1
+            residues[residue_idx]["token"] = mod_token
+
+        ordered_tokens = [entry["token"] for entry in residues]
+        final_tokens = [*n_term_mods, *ordered_tokens, *c_term_mods]
+
         if self.reverse:
-            seq_list = seq_list[::-1]
-        return seq_list
+            return final_tokens[::-1]
+        return final_tokens
 
     def tokenize(self, sequence: str, mods: str, positions: str) -> list[str]:
         """
@@ -289,7 +495,7 @@ class Alphabet:
             The decoded peptide sequence as a string.
         """
         if remove_special_tokens:
-            indices = self._remove_special_tokens(indices)
+            indices = self.remove_special_tokens(indices)
         if to_mass_equivalent:
             indices = self._decode_to_mass_equivalent(indices)
         if remove_modifications:
@@ -304,18 +510,52 @@ class Alphabet:
             return [_decode(seq) for seq in indices]  # type: ignore[invalid-argument-type] TODO (types): seq can be int when indices is list[int], but _decode expects Tensor
         return _decode(indices)  # type: ignore[invalid-argument-type] # TODO: stick to one method signature, e.g. by adding ,{"missing_columns": []}
 
-    def remove_special_tokens(self, indices: torch.Tensor) -> torch.Tensor:
+    def trim_after_eos(self, tokens: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """
-        Remove special tokens (CLS, PAD, EOS) from a tensor of token indices.
+        Replace positions following the first ``<eos>`` token with ``<pad>`` tokens.
 
-        Args:
-            indices: A tensor of token indices.
+        Parameters
+        ----------
+        tokens : torch.Tensor
+            Token tensor of shape ``(seq_len,)``, ``(batch, seq_len)``, or
+            ``(batch, beams, seq_len)``.
 
         Returns
         -------
-            A tensor with special tokens removed.
+        tuple[torch.Tensor, torch.Tensor]
+            Trimmed tokens (with post-EOS positions set to padding) and a boolean
+            mask indicating valid positions (up to and including the first EOS).
         """
-        return self._remove_special_tokens(indices)
+        if tokens.dim() == 1:
+            trimmed, mask = self.trim_after_eos(tokens.unsqueeze(0))
+            return trimmed.squeeze(0), mask.squeeze(0)
+        if tokens.dim() == 3:
+            batch, beams, seq_len = tokens.shape
+            reshaped = tokens.view(-1, seq_len)
+            trimmed, mask = self.trim_after_eos(reshaped)
+            return trimmed.view(batch, beams, seq_len), mask.view(batch, beams, seq_len)
+        if tokens.dim() != 2:
+            raise ValueError(f"Expected tensor with 1, 2, or 3 dims, got {tokens.dim()}D")
+
+        batch_size, seq_len = tokens.shape
+        if seq_len == 0:
+            empty_mask = torch.zeros_like(tokens, dtype=torch.bool)
+            return tokens.clone(), empty_mask
+
+        eos_mask = tokens == self.eos_idx
+        has_eos = eos_mask.any(dim=1)
+        first_eos_idx = torch.where(
+            has_eos,
+            eos_mask.float().argmax(dim=1).to(dtype=torch.long),
+            torch.full((batch_size,), seq_len - 1, device=tokens.device, dtype=torch.long),
+        )
+
+        positions = torch.arange(seq_len, device=tokens.device).unsqueeze(0).expand(batch_size, -1)
+        valid_mask = positions <= first_eos_idx.unsqueeze(1)
+
+        trimmed_tokens = tokens.clone()
+        trimmed_tokens = trimmed_tokens.masked_fill(~valid_mask, self.padding_idx)
+        return trimmed_tokens, valid_mask
 
     def _decode_to_mass_equivalent(self, indices: torch.Tensor) -> torch.Tensor:
         """
@@ -336,45 +576,37 @@ class Alphabet:
 
         return indices
 
-    def _remove_special_tokens(self, tokens: torch.Tensor) -> torch.Tensor | list[torch.Tensor]:
+    def remove_special_tokens(self, tokens: torch.Tensor) -> torch.Tensor | list[torch.Tensor]:
         """
-        Remove special tokens (CLS, PAD, EOS) from a tensor of token indices.
+        Remove special tokens (CLS, PAD, EOS) from token indices.
 
         Parameters
         ----------
-        tokens : torch.Tensor
-            A tensor of token indices.
+        indices : torch.Tensor
+            Token tensor of shape ``(seq_len,)`` or ``(batch, seq_len)``.
 
         Returns
         -------
-        torch.Tensor
-            The tensor with special tokens removed.
+        torch.Tensor | list[torch.Tensor]
+            The filtered tensor for 1D inputs, or a list of tensors (one per row)
+            for 2D inputs.
         """
         if tokens.dim() == 2:
-            mask = (tokens != self.cls_idx) & (tokens != self.padding_idx) & (tokens != self.eos_idx)
-            filtered_tokens = []
-            for i, seq in enumerate(tokens):
-                seq_mask = mask[i]
+            trimmed, mask = self.trim_after_eos(tokens)
+            filtered = []
+            for seq, seq_mask in zip(trimmed, mask, strict=False):
+                keep = seq_mask & (seq != self.cls_idx) & (seq != self.padding_idx) & (seq != self.eos_idx)
+                filtered.append(seq[keep])
+            return filtered
 
-                if self.eos_idx in seq:
-                    eos_positions = (seq == self.eos_idx).nonzero(as_tuple=True)[0]
-                    if len(eos_positions) > 0:
-                        first_eos_pos = eos_positions[0]
-                        before_eos_mask = torch.arange(len(seq), device=seq.device) < first_eos_pos
-                        seq_mask = seq_mask & before_eos_mask
+        if tokens.dim() != 1:
+            raise ValueError(f"Expected 1D or 2D tensor, got {tokens.dim()}D")
 
-                filtered_tokens.append(seq[seq_mask])
-            return filtered_tokens
-        mask = (tokens != self.cls_idx) & (tokens != self.padding_idx) & (tokens != self.eos_idx)
-
-        if self.eos_idx in tokens:
-            eos_positions = (tokens == self.eos_idx).nonzero(as_tuple=True)[0]
-            if len(eos_positions) > 0:
-                first_eos_pos = eos_positions[0]
-                before_eos_mask = torch.arange(len(tokens), device=tokens.device) < first_eos_pos
-                mask = mask & before_eos_mask
-
-        return tokens[mask]
+        trimmed, mask = self.trim_after_eos(tokens.unsqueeze(0))
+        seq = trimmed.squeeze(0)
+        seq_mask = mask.squeeze(0)
+        keep = seq_mask & (seq != self.cls_idx) & (seq != self.padding_idx) & (seq != self.eos_idx)
+        return seq[keep]
 
     def _remove_modified_residues(self, indices: torch.Tensor) -> torch.Tensor:
         """
@@ -393,46 +625,96 @@ class Alphabet:
         return stripped_indices[mask]
 
     def pad_to_length(
-        self, tokens: torch.Tensor | list[torch.Tensor], length: int
-    ) -> torch.Tensor | list[torch.Tensor] | None:
+        self,
+        tokens: torch.Tensor | list[torch.Tensor],
+        length: int,
+        *,
+        dim: int = -1,
+        return_mask: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         """
-        Pad a tensor of token indices to a specified length.
+        Pad or truncate token sequences to a specified length.
 
-        Args:
-            tokens (torch.Tensor): Input tensor of token indices. Can be 1D (sequence_length,)
-                                 or 2D (batch_size, sequence_length)
-            length (int): Target length to pad to
+        This function ensures that all token sequences have the same length by either:
+        - Padding shorter sequences with the padding token
+        - Truncating longer sequences to the specified length
+
+        Parameters
+        ----------
+        tokens : torch.Tensor | list[torch.Tensor]
+            Input token sequences. Can be:
+            - 1D tensor: single sequence of shape (sequence_length,)
+            - 2D tensor: batch of sequences of shape (batch_size, sequence_length)
+            - 3D tensor: beam search results of shape (batch_size, num_beams, sequence_length)
+            - list[torch.Tensor]: list of tensors (typically 1D) of varying lengths
+        length : int
+            Target length for all sequences. Sequences longer than this will be
+            truncated, shorter sequences will be padded.
+        dim : int, default = -1
+            Dimension along which padding/truncation is applied.
+        return_mask : bool, default = False
+            Whether to also return a boolean mask indicating padded positions.
 
         Returns
         -------
-            torch.Tensor: Padded tensor with shape (length,) for 1D input
-                         or (batch_size, length) for 2D input
+        torch.Tensor | tuple[torch.Tensor, torch.Tensor]
+            Padded/truncated sequences, optionally with a padding mask of the same shape
+            (True where padding was added).
+
+        Examples
+        --------
+        >>> alphabet = Alphabet()
+        >>> seq = torch.tensor([1, 2, 3])
+        >>> padded = alphabet.pad_to_length(seq, 5)
+        >>> padded.shape
+        torch.Size([5])
         """
+
+        def _pad_tensor(tensor: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+            ndim = tensor.dim()
+            axis = dim if dim >= 0 else ndim + dim
+            if axis < 0 or axis >= ndim:
+                raise ValueError(f"dim={dim} is out of bounds for tensor with {ndim} dimensions")
+
+            current_length = tensor.size(axis)
+            if current_length == length:
+                mask = torch.zeros_like(tensor, dtype=torch.bool)
+                return tensor, mask
+
+            if length < current_length:
+                slices = [slice(None)] * ndim
+                slices[axis] = slice(0, length)
+                trimmed = tensor[tuple(slices)]
+                mask = torch.zeros_like(trimmed, dtype=torch.bool)
+                return trimmed, mask
+
+            pad_shape = list(tensor.shape)
+            pad_shape[axis] = length - current_length
+            pad = torch.full(pad_shape, self.padding_idx, dtype=tensor.dtype, device=tensor.device)
+
+            mask = torch.zeros_like(tensor, dtype=torch.bool)
+            pad_mask = torch.ones(pad_shape, dtype=torch.bool, device=tensor.device)
+
+            padded_tensor = torch.cat([tensor, pad], dim=axis)
+            padded_mask = torch.cat([mask, pad_mask], dim=axis)
+            return padded_tensor, padded_mask
+
+        if isinstance(tokens, list):
+            padded_tensors: list[torch.Tensor] = []
+            padded_masks: list[torch.Tensor] = []
+            for tensor in tokens:
+                padded, mask = _pad_tensor(tensor)
+                padded_tensors.append(padded)
+                padded_masks.append(mask)
+            stacked = torch.stack(padded_tensors, dim=0)
+            stacked_mask = torch.stack(padded_masks, dim=0)
+            return (stacked, stacked_mask) if return_mask else stacked
+
         if isinstance(tokens, torch.Tensor):
-            if tokens.dim() == 1:
-                if tokens.size(0) >= length:
-                    return tokens[:length]
-                return None
-            padding = torch.full(
-                (length - tokens.size(0),),
-                self.padding_idx,
-                dtype=tokens.dtype,
-                device=tokens.device,
-            )
-            return torch.cat([tokens, padding])
-        result = []
-        for tensor in tokens:
-            if tensor.size(0) >= length:
-                result.append(tensor[:length])
-            else:
-                padding = torch.full(
-                    (length - tensor.size(0),),
-                    self.padding_idx,
-                    dtype=tensor.dtype,
-                    device=tensor.device,
-                )
-                result.append(torch.cat([tensor, padding]))
-        return result
+            padded, mask = _pad_tensor(tokens)
+            return (padded, mask) if return_mask else padded
+
+        raise TypeError("tokens must be a Tensor or list of Tensors")
 
     def calc_mass_batch_from_tokens(self, token_sequences: torch.Tensor, charges: torch.Tensor) -> torch.Tensor:
         """
@@ -500,4 +782,7 @@ class Alphabet:
 
     @property
     def vocab_size(self) -> int:
-        return len(self.tokens)
+        """
+        This is the size of the vocabulary accounting for smiles equivalences.
+        """
+        return len(self.idx_to_tok)

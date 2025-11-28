@@ -1,0 +1,8 @@
+# H100 batch size
+is_preprocessed: false
+train:
+  shuffle: true
+  batch_size: 192
+val:
+  shuffle: false
+  batch_size: 4_096

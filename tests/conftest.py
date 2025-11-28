@@ -1,6 +1,9 @@
 import os
+import random
 import sys
+from unittest.mock import MagicMock
 
+import lightning
 import numpy as np
 import pandas as pd
 import pytest
@@ -10,7 +13,11 @@ from loguru import logger
 from pyprojroot import here
 from torchmetrics.classification import MulticlassAccuracy, MulticlassF1Score, MulticlassPrecision, MulticlassRecall
 
-from alphanovo.constants import TOKENS
+from alphanovo.dataset.collate import custom_collate
+from alphanovo.dataset.dataset import UniformSpectraDataset
+from alphanovo.dataset.types import BatchDict
+from alphanovo.model.alphanovo import AlphaNovo
+from alphanovo.model.casanovo import Casanovo
 from alphanovo.tokenizers import Alphabet, BatchConverter
 from alphanovo.utils.metrics import (
     AminoAcidMetric,
@@ -22,6 +29,7 @@ from alphanovo.utils.metrics import (
 
 NO_SKIP_OPTION = "--no-skip"
 LOG_LEVEL_OPTION = "--test-log-level"
+SEED = 42
 
 
 def pytest_addoption(parser) -> None:
@@ -47,8 +55,33 @@ def pytest_collection_modifyitems(config, items) -> None:
 
 
 @pytest.fixture(scope="session", autouse=True)
+def set_random_seeds():
+    """
+    Set random seeds for reproducibility across all tests.
+
+    This fixture sets seeds for:
+    - Python's random module
+    - NumPy
+    - PyTorch (CPU and CUDA)
+
+    Notes
+    -----
+    This is a session-scoped fixture that runs once before all tests,
+    ensuring consistent behavior across test runs.
+    """
+    random.seed(SEED)
+    torch.manual_seed(SEED)
+    torch.cuda.manual_seed(SEED)
+    torch.cuda.manual_seed_all(SEED)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+    lightning.seed_everything(SEED, workers=True)
+    logger.info(f"Random seeds set to {SEED}")
+
+
+@pytest.fixture(scope="session", autouse=True)
 def setup_logging(request):
-    logger.remove()  # Remove existing handlers
+    logger.remove()
     log_level = request.config.getoption(LOG_LEVEL_OPTION)
     logger.add(
         sys.stderr,
@@ -70,7 +103,50 @@ def setup_logging(request):
 
 @pytest.fixture(scope="session")
 def alphabet():
-    return Alphabet(TOKENS)
+    return Alphabet()
+
+
+# Common test peptide sequences - reusable across tests
+@pytest.fixture
+def test_peptide_base():
+    """Base test peptide sequence used extensively across tests."""
+    return "PEPTIDE"
+
+
+@pytest.fixture
+def test_peptide_with_k():
+    """Test peptide sequence with K at the end, used in substring/collapse tests."""
+    return "PEPTIDEK"
+
+
+@pytest.fixture
+def test_peptide_acde():
+    """Test peptide sequence ACDE, used in fasta mapping tests."""
+    return "ACDE"
+
+
+@pytest.fixture
+def test_peptide_acdil():
+    """Test peptide sequence ACDIL, used in fasta mapping tests."""
+    return "ACDIL"
+
+
+@pytest.fixture
+def test_peptide_acd():
+    """Test peptide sequence ACD, used in fasta mapping tests."""
+    return "ACD"
+
+
+@pytest.fixture
+def test_peptide_different():
+    """Test peptide sequence that is completely different from base, used for negative tests."""
+    return "QWERTYU"
+
+
+@pytest.fixture
+def test_peptide_protein():
+    """Test peptide sequence PROTEIN, used in tokenizer decode tests."""
+    return "PROTEIN"
 
 
 @pytest.fixture(scope="session")
@@ -376,7 +452,7 @@ def load_test_predictions_torch():
 def test_data():
     """Set up test environment with paths to test data."""
     dataset_path = here() / "tests/test_data/"
-    alphabet = Alphabet(TOKENS)
+    alphabet = Alphabet()
     batch_converter = BatchConverter(alphabet, truncation_seq_length=100)
 
     # Setup VHKPHK example
@@ -504,7 +580,6 @@ def peptides_with_confidence_masses():
 @pytest.fixture(scope="session")
 def peptides_with_precursor_info():
     """Peptide pairs with precursor m/z and charge information."""
-    import numpy as np
 
     peptides = [
         ("PEPTIDE", "PEPTIDE"),
@@ -606,3 +681,103 @@ def test_config(hydra_config):
         return config
 
     return _get_test_config
+
+
+@pytest.fixture
+def create_test_batch(alphabet):
+    """Create a test batch for AlphaNovo models using real data from HDF files.
+
+    Loads actual spectra and sequences from tests/test_data/Homo_sapiens.hdf
+    instead of generating random data.
+
+    Parameters
+    ----------
+    alphabet : Alphabet
+        The alphabet instance for tokenization.
+
+    Returns
+    -------
+    callable
+        A function that creates a BatchDict with real data.
+
+    Notes
+    -----
+    This fixture uses a closure pattern: the outer fixture receives `alphabet` via
+    pytest's dependency injection, and the inner function captures it in its closure.
+    This allows:
+    1. The fixture to receive dependencies (alphabet) from pytest's fixture system
+    2. Tests to call the returned function with parameters (batch_size, n_peaks)
+    3. The inner function to access `alphabet` without it being passed as a parameter
+    Without this nesting, we couldn't both inject dependencies AND allow test
+    parameterization, since pytest fixtures can't accept parameters from test functions.
+    """
+
+    def _create_test_batch(batch_size=2, n_peaks=100, seq_len=None) -> BatchDict:
+        """Create a test batch using real data from HDF files.
+
+        Parameters
+        ----------
+        batch_size : int, optional
+            Number of samples in the batch (default: 2).
+        n_peaks : int, optional
+            Maximum number of peaks per spectrum (default: 100).
+        seq_len : int, optional
+            Not used; kept for backward compatibility. Sequence length is
+            determined by actual peptide sequences in the data.
+
+        Returns
+        -------
+        BatchDict
+            A dictionary containing spectra, precursors, gt_tokens, and spec_idx.
+        """
+        dataset_path = here() / "tests/test_data/Homo_sapiens.hdf"
+
+        # Load dataset with specified n_peaks
+        dataset = UniformSpectraDataset(
+            str(dataset_path),
+            n_peaks=n_peaks,
+            is_preprocessed=False,
+        )
+
+        # Get the first batch_size samples from the dataset
+        batch = [dataset[i] for i in range(min(batch_size, len(dataset)))]
+
+        # Use custom_collate to create a proper BatchDict
+        return custom_collate(batch, alphabet)
+
+    return _create_test_batch
+
+
+@pytest.fixture(name="alphanovo_model")
+def tiny_alphanovo_model(alphabet: Alphabet) -> AlphaNovo:
+    """Create a tiny AlphaNovo model for testing."""
+    model = AlphaNovo(
+        alphabet=alphabet,
+        dim_model=16,
+        n_head=2,
+        n_layers=1,
+        dim_feedforward=16,
+        num_return_sequences=2,
+        n_beams=2,
+        max_length=20,
+    )
+    # Attach a mock trainer to the model for testing
+    mock_trainer = MagicMock()
+    mock_trainer.precision = "32-true"  # Default to full precision
+    mock_trainer.world_size = 1  # Set world_size as integer for single GPU testing
+    model._trainer = mock_trainer
+    return model
+
+
+@pytest.fixture(name="casanovo_model")
+def tiny_casanovo_model(alphabet: Alphabet) -> Casanovo:
+    """Create a tiny Casanovo model for testing."""
+    model = Casanovo(
+        alphabet=alphabet, dim_model=16, n_head=2, n_layers=1, dim_feedforward=16, max_length=20, top_match=1
+    )
+    # Attach a mock trainer to the model for testing
+    mock_trainer = MagicMock()
+    mock_trainer.precision = "32-true"  # Default to full precision
+    mock_trainer.world_size = 1  # Set world_size as integer for single GPU testing
+    model._trainer = mock_trainer
+    return model
