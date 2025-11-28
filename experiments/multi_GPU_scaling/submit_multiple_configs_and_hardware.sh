@@ -19,18 +19,18 @@ EXPERIMENT_NAME="$1"
 declare -A CONFIGS=(
     ["8gpu_2acc_clip"]="8:4:3.0"
     ["8gpu_8acc_clip"]="8:2:3.0"
-    # ["8gpu_8acc_clip"]="8:8:3.0"
-    # ["1gpu_8acc_clip"]="1:8:3.0"
-    # # Gradient clipping enabled (1.0)
-    # ["1gpu_1acc_clip"]="1:1:1.0"
-    # ["8gpu_1acc_clip"]="8:1:1.0"
-    # ["8gpu_8acc_clip"]="8:8:1.0"
-    # ["1gpu_8acc_clip"]="1:8:1.0"
-    # # Gradient clipping disabled (null)
-    # ["1gpu_1acc_noclip"]="1:1:null"
-    # ["8gpu_1acc_noclip"]="8:1:null"
-    # ["8gpu_8acc_noclip"]="8:8:null"
-    # ["1gpu_8acc_noclip"]="1:8:null"
+    ["8gpu_8acc_clip"]="8:8:3.0"
+    ["1gpu_8acc_clip"]="1:8:3.0"
+    # Gradient clipping enabled (1.0)
+    ["1gpu_1acc_clip"]="1:1:1.0"
+    ["8gpu_1acc_clip"]="8:1:1.0"
+    ["8gpu_8acc_clip"]="8:8:1.0"
+    ["1gpu_8acc_clip"]="1:8:1.0"
+    # Gradient clipping disabled (null)
+    ["1gpu_1acc_noclip"]="1:1:null"
+    ["8gpu_1acc_noclip"]="8:1:null"
+    ["8gpu_8acc_noclip"]="8:8:null"
+    ["1gpu_8acc_noclip"]="1:8:null"
 )
 
 # Hardware settings
