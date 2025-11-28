@@ -465,7 +465,7 @@ class AlphaNovo(
             weight_decay=self.weight_decay,
             amsgrad=self.amsgrad,
         )
-        # Apply learning rate scheduler per step.
+        # Apply learning rate scheduler per optimizer step.
         lr_scheduler = self.configure_lr_scheduler(optimizer)
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
 

@@ -986,7 +986,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
             The initialized Adam optimizer and its learning rate scheduler.
         """
         optimizer = torch.optim.AdamW(self.parameters(), **self.opt_kwargs)
-        # Apply learning rate scheduler per step.
+        # Apply learning rate scheduler per optimizer step.
         if self.scheduler_factory is None:
             raise ValueError("Scheduler factory is not initialized.")
 
