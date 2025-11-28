@@ -11,6 +11,7 @@ peptides to an existing FASTA while printing a summary report.
 import argparse
 import sys
 from collections.abc import Iterable
+from dataclasses import dataclass
 from glob import glob
 from pathlib import Path
 
@@ -26,10 +27,85 @@ LOCAL_ALPHANOVO_PATH = PROJECT_ROOT / "alphanovo"
 if str(LOCAL_ALPHANOVO_PATH) not in alphanovo.__path__:
     alphanovo.__path__.insert(0, str(LOCAL_ALPHANOVO_PATH))
 
+from alphanovo.utils.anchor_bag import compute_anchor_bag_from_dense
+from alphanovo.utils.anchor_bag_matcher import anchor_bag_search
 from alphanovo.utils.collapse_substring_peptides import map_substrings_to_superstrings
 from alphanovo.utils.fasta_mapping import peptide_search
 
 PREDICTION_COLUMNS = ["peptide_prediction_detokenized_unmodified", "score"]
+PREDICTION_COLUMNS_WITH_BAGS = ["peptide_prediction_detokenized_unmodified", "score", "sequence_with_bags"]
+PREDICTION_COLUMNS_WITH_SPECIDX = ["peptide_prediction_detokenized_unmodified", "score", "spec_idx"]
+
+
+def _load_speclib_for_bags(speclib_path: Path) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
+    """
+    Load speclib and prepare for on-the-fly anchor-bag computation.
+
+    Returns
+    -------
+    tuple[pd.DataFrame, pd.DataFrame, dict]
+        * precursor_df with spec_idx, frag_start_idx, frag_stop_idx
+        * fragment_intensity_df (dense matrix)
+        * spec_idx -> (frag_start_idx, frag_stop_idx) mapping
+    """
+    from alphabase.spectral_library.flat import SpecLibFlat
+
+    speclib = SpecLibFlat()
+    speclib.load_hdf(str(speclib_path))
+
+    precursor_df = speclib.precursor_df
+    fragment_intensity_df = speclib._fragment_intensity_df
+
+    if fragment_intensity_df is None:
+        raise ValueError(
+            f"Speclib {speclib_path} has no dense fragment intensity matrix. "
+            "Re-export with add_dense_lib or use inference with save_speclib=true."
+        )
+
+    # Build spec_idx -> fragment indices mapping
+    spec_to_frag = {}
+    for _, row in precursor_df.iterrows():
+        spec_idx = int(row["spec_idx"])
+        frag_start = int(row["frag_start_idx"])
+        frag_stop = int(row["frag_stop_idx"])
+        spec_to_frag[spec_idx] = (frag_start, frag_stop)
+
+    return precursor_df, fragment_intensity_df, spec_to_frag
+
+
+def _compute_bags_from_speclib(
+    peptides: list[str],
+    spec_idxs: list[int],
+    fragment_intensity_df: pd.DataFrame,
+    spec_to_frag: dict,
+) -> list[str]:
+    """
+    Compute sequence_with_bags for each peptide using speclib fragment coverage.
+
+    Returns
+    -------
+    list[str]
+        List of sequence_with_bags strings, same length as peptides.
+    """
+    bags = []
+    for peptide, spec_idx in zip(peptides, spec_idxs, strict=False):
+        if spec_idx not in spec_to_frag:
+            bags.append(peptide)  # No fragment info, use raw sequence
+            continue
+
+        frag_start, frag_stop = spec_to_frag[spec_idx]
+        try:
+            ab = compute_anchor_bag_from_dense(
+                sequence=peptide,
+                fragment_intensity_df=fragment_intensity_df,
+                frag_start_idx=frag_start,
+                frag_stop_idx=frag_stop,
+            )
+            bags.append(ab.to_string())
+        except (ValueError, KeyError, IndexError):
+            bags.append(peptide)  # Fallback to raw sequence on error
+
+    return bags
 
 
 def normalize_il_agnostic(sequence: str) -> str:
@@ -86,7 +162,13 @@ def _resolve_prediction_paths(patterns: Iterable[str]) -> list[Path]:
     return paths
 
 
-def _load_filtered_peptides(path: Path, min_score: float) -> tuple[list[str], int, int]:
+def _load_filtered_peptides(
+    path: Path,
+    min_score: float,
+    *,
+    load_bags: bool = False,
+    load_spec_idx: bool = False,
+) -> tuple[list[str], list[str], list[int], int, int]:
     """
     Load a prediction CSV and return peptides passing the score cutoff.
 
@@ -96,15 +178,46 @@ def _load_filtered_peptides(path: Path, min_score: float) -> tuple[list[str], in
         File path to the predictions CSV.
     min_score : float
         Minimum score threshold that a prediction must meet to be retained.
+    load_bags : bool
+        If True, also load the sequence_with_bags column.
+    load_spec_idx : bool
+        If True, also load the spec_idx column for on-the-fly bag computation.
 
     Returns
     -------
-    tuple[list[str], int, int]
+    tuple[list[str], list[str], list[int], int, int]
         * List of normalized peptide strings that satisfy the score condition.
+        * List of sequence_with_bags strings (empty if load_bags=False or column missing).
+        * List of spec_idx values (empty if load_spec_idx=False).
         * Total number of rows loaded from the CSV.
         * Number of rows that passed the score filter.
     """
-    df = pd.read_csv(path, usecols=PREDICTION_COLUMNS)
+    # Determine columns to load
+    if load_bags:
+        columns = PREDICTION_COLUMNS_WITH_BAGS
+    elif load_spec_idx:
+        columns = PREDICTION_COLUMNS_WITH_SPECIDX
+    else:
+        columns = PREDICTION_COLUMNS
+
+    try:
+        df = pd.read_csv(path, usecols=columns)
+    except ValueError:
+        # Required column not present, fall back
+        if load_bags:
+            # Try with spec_idx instead
+            try:
+                df = pd.read_csv(path, usecols=PREDICTION_COLUMNS_WITH_SPECIDX)
+                load_bags = False
+                load_spec_idx = True
+            except ValueError:
+                df = pd.read_csv(path, usecols=PREDICTION_COLUMNS)
+                load_bags = False
+                load_spec_idx = False
+        else:
+            df = pd.read_csv(path, usecols=PREDICTION_COLUMNS)
+            load_spec_idx = False
+
     df = df.dropna(subset=PREDICTION_COLUMNS)
 
     total = len(df)
@@ -112,7 +225,18 @@ def _load_filtered_peptides(path: Path, min_score: float) -> tuple[list[str], in
     passed = len(df)
 
     peptides = df["peptide_prediction_detokenized_unmodified"].astype(str).str.strip().str.upper().tolist()
-    return peptides, total, passed
+
+    if load_bags and "sequence_with_bags" in df.columns:
+        bags = df["sequence_with_bags"].astype(str).str.strip().tolist()
+    else:
+        bags = []
+
+    if load_spec_idx and "spec_idx" in df.columns:
+        spec_idxs = df["spec_idx"].astype(int).tolist()
+    else:
+        spec_idxs = []
+
+    return peptides, bags, spec_idxs, total, passed
 
 
 def _append_to_fasta(input_fasta_path: Path, output_fasta_path: Path, peptides: list[str]) -> None:
@@ -161,21 +285,8 @@ def build_summary_line(label: str, total: int, passed: int) -> str:
     return f"- {label}: total={total:,} | score_pass={passed:,}"
 
 
-def main(argv: list[str] | None = None) -> int:
-    """
-    Entry point for filtering predictions and appending novel peptides to a FASTA.
-
-    Parameters
-    ----------
-    argv : list[str] | None, optional
-        Optional argument vector for testing; defaults to ``sys.argv[1:]`` when
-        ``None``.
-
-    Returns
-    -------
-    int
-        Exit status code; ``0`` on success, non-zero if errors were encountered.
-    """
+def _create_argument_parser() -> argparse.ArgumentParser:
+    """Create and configure the argument parser."""
     parser = argparse.ArgumentParser(
         description="Filter high-confidence peptides, collapse substrings, and append novel sequences to a FASTA."
     )
@@ -201,7 +312,221 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
         help="Minimum prediction score to consider.",
     )
+    parser.add_argument(
+        "--use-anchor-bags",
+        action="store_true",
+        default=False,
+        help="Use anchor-bag matching to find partial matches in FASTA. "
+        "Requires sequence_with_bags column in predictions CSV or --speclib.",
+    )
+    parser.add_argument(
+        "--speclib",
+        default=None,
+        help="Path to speclib HDF file to compute sequence_with_bags on the fly. "
+        "Use this if predictions CSV lacks sequence_with_bags column.",
+    )
+    parser.add_argument(
+        "--auto-speclib",
+        action="store_true",
+        default=False,
+        help="Auto-detect speclib HDF path from each prediction file. "
+        "Expects <dir>/<name>_predictions.csv with matching <dir>/<name>.hdf.",
+    )
+    return parser
 
+
+def _load_single_speclib(speclib_arg: str | None) -> tuple[pd.DataFrame, dict] | None:
+    """Load single speclib for on-the-fly bag computation if path is provided."""
+    if not speclib_arg:
+        return None
+    speclib_path = Path(speclib_arg).resolve()
+    if not speclib_path.is_file():
+        print(f"Speclib file not found: {speclib_path}", file=sys.stderr)
+        raise FileNotFoundError(speclib_path)
+    print(f"Loading speclib from {speclib_path}...")
+    _, fragment_intensity_df, spec_to_frag = _load_speclib_for_bags(speclib_path)
+    print(f"  Loaded {len(spec_to_frag):,} spectra with fragment data")
+    return (fragment_intensity_df, spec_to_frag)
+
+
+def _process_prediction_file(
+    path: Path,
+    min_score: float,
+    *,
+    load_bags: bool,
+    load_spec_idx: bool,
+    use_auto_speclib: bool,
+) -> tuple[list[str], list[str], list[int], int, int]:
+    """Process a single prediction file and return peptides, bags, spec_idxs, rows, passed."""
+    peptides, bags, spec_idxs, rows, passed = _load_filtered_peptides(
+        path, min_score, load_bags=load_bags, load_spec_idx=load_spec_idx
+    )
+
+    # Auto-speclib: load speclib per file and compute bags immediately
+    if use_auto_speclib and spec_idxs:
+        speclib_path = path.parent / path.name.replace("_predictions.csv", ".hdf")
+        if speclib_path.is_file():
+            _, frag_df, s2f = _load_speclib_for_bags(speclib_path)
+            bags = _compute_bags_from_speclib(peptides, spec_idxs, frag_df, s2f)
+        else:
+            print(f"  [warn] No speclib found for {path.name}, using raw sequences", file=sys.stderr)
+            bags = peptides
+
+    return peptides, bags, spec_idxs, rows, passed
+
+
+def _perform_anchor_bag_search(
+    not_found_exact: set[str],
+    peptide_to_bag: dict[str, str],
+    fasta_path: Path,
+) -> tuple[set[str], int]:
+    """Perform anchor-bag search for peptides not found by exact match."""
+    patterns_to_search: list[str] = []
+    pattern_to_peptide: dict[str, str] = {}
+    for peptide in not_found_exact:
+        bag = peptide_to_bag.get(peptide)
+        if bag and "[" in bag:
+            patterns_to_search.append(bag)
+            pattern_to_peptide[bag] = peptide
+
+    if not patterns_to_search:
+        return set(), 0
+
+    _, pattern_to_proteins, _ = anchor_bag_search(patterns_to_search, fasta_path)
+    found_by_bags = {pattern_to_peptide[pattern] for pattern in pattern_to_proteins if pattern in pattern_to_peptide}
+    return found_by_bags, len(patterns_to_search)
+
+
+@dataclass
+class _AggregatedData:
+    """Container for aggregated prediction data."""
+
+    peptides: list[str]
+    bags: list[str]
+    spec_idxs: list[int]
+    summary_entries: list[str]
+    total_rows: int
+    total_passed: int
+
+
+def _aggregate_predictions(
+    prediction_paths: list[Path],
+    min_score: float,
+    *,
+    load_bags: bool,
+    load_spec_idx: bool,
+    use_auto_speclib: bool,
+) -> _AggregatedData:
+    """Aggregate peptides from all prediction files."""
+    peptides: list[str] = []
+    bags: list[str] = []
+    spec_idxs: list[int] = []
+    summary_entries: list[str] = []
+    total_rows = 0
+    total_passed = 0
+
+    for path in prediction_paths:
+        file_peptides, file_bags, file_spec_idxs, rows, passed = _process_prediction_file(
+            path, min_score, load_bags=load_bags, load_spec_idx=load_spec_idx, use_auto_speclib=use_auto_speclib
+        )
+        peptides.extend(file_peptides)
+        bags.extend(file_bags)
+        spec_idxs.extend(file_spec_idxs)
+        summary_entries.append(build_summary_line(path.name, rows, passed))
+        total_rows += rows
+        total_passed += passed
+
+    return _AggregatedData(
+        peptides=[pep for pep in peptides if pep],
+        bags=bags,
+        spec_idxs=spec_idxs,
+        summary_entries=summary_entries,
+        total_rows=total_rows,
+        total_passed=total_passed,
+    )
+
+
+def _collapse_peptides(aggregated_peptides: list[str]) -> list[str]:
+    """Collapse peptides by mapping substrings to their representative superstrings."""
+    representative_map = map_substrings_to_superstrings(aggregated_peptides)
+    collapsed: list[str] = []
+    seen: set[str] = set()
+    for peptide in aggregated_peptides:
+        key = peptide.strip().upper()
+        representative = representative_map.get(key, key)
+        if representative not in seen:
+            collapsed.append(representative)
+            seen.add(representative)
+    return collapsed
+
+
+@dataclass
+class _SummaryStats:
+    """Container for summary statistics."""
+
+    total_rows: int
+    total_passed: int
+    unique_count: int
+    collapsed_count: int
+    exact_match: int
+    bag_match: int
+    bag_patterns_searched: int
+    appended: int
+
+
+def _print_final_summary(
+    summary_entries: list[str],
+    stats: _SummaryStats,
+    output_path: Path,
+    *,
+    use_anchor_bags: bool,
+) -> None:
+    """Print the final summary report."""
+    print("Summary:")
+    for line in summary_entries:
+        print(line)
+
+    if use_anchor_bags:
+        print(
+            f"Overall: total={stats.total_rows:,} | score_pass={stats.total_passed:,} | unique_after_score={stats.unique_count:,} | "
+            f"collapsed={stats.collapsed_count:,} | "
+            f"exact_match={stats.exact_match:,} | bag_match={stats.bag_match:,} (of {stats.bag_patterns_searched:,} searched) | "
+            f"appended={stats.appended:,}"
+        )
+    else:
+        print(
+            f"Overall: total={stats.total_rows:,} | score_pass={stats.total_passed:,} | unique_after_score={stats.unique_count:,} | "
+            f"collapsed={stats.collapsed_count:,} | "
+            f"existing_in_fasta={stats.exact_match:,} | appended={stats.appended:,}"
+        )
+    print(f"Wrote augmented FASTA to {output_path}")
+
+
+def _compute_bags_with_speclib(
+    data: _AggregatedData, speclib_data: tuple[pd.DataFrame, dict] | None, *, use_auto_speclib: bool
+) -> list[str]:
+    """Compute bags from speclib if needed, return updated bags list."""
+    if speclib_data and data.spec_idxs:
+        fragment_intensity_df, spec_to_frag = speclib_data
+        print(f"Computing sequence_with_bags for {len(data.peptides):,} peptides...")
+        bags = _compute_bags_from_speclib(data.peptides, data.spec_idxs, fragment_intensity_df, spec_to_frag)
+        print(f"  {sum(1 for b in bags if '[' in b):,} peptides have unresolved bags")
+        return bags
+    if use_auto_speclib and data.bags:
+        print(f"Auto-speclib: {sum(1 for b in data.bags if '[' in b):,} peptides have unresolved bags")
+    return data.bags
+
+
+def _build_peptide_bag_map(peptides: list[str], bags: list[str]) -> dict[str, str]:
+    """Build peptide -> bag mapping if bags are available."""
+    if not bags or len(bags) != len(peptides):
+        return {}
+    return {pep: bag for pep, bag in zip(peptides, bags, strict=False) if bag and bag != "nan"}
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Entry point for filtering predictions and appending novel peptides to a FASTA."""
+    parser = _create_argument_parser()
     args = parser.parse_args(argv)
 
     prediction_paths = _resolve_prediction_paths(args.predictions)
@@ -215,62 +540,63 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     output_fasta_path = Path(args.output_fasta).resolve()
+    use_single_speclib = args.speclib and not args.auto_speclib
+    use_auto_speclib = args.auto_speclib
 
-    aggregated_peptides: list[str] = []
-    summary_entries: list[str] = []
-    total_rows = 0
-    total_passed = 0
+    speclib_data = None
+    if use_single_speclib:
+        try:
+            speclib_data = _load_single_speclib(args.speclib)
+        except FileNotFoundError:
+            return 1
 
-    for path in prediction_paths:
-        peptides, rows, passed = _load_filtered_peptides(path, args.min_score)
-        aggregated_peptides.extend(peptides)
-        summary_entries.append(build_summary_line(path.name, rows, passed))
-        total_rows += rows
-        total_passed += passed
+    load_bags = args.use_anchor_bags and not use_single_speclib and not use_auto_speclib
+    load_spec_idx = args.use_anchor_bags and (use_single_speclib or use_auto_speclib)
+    data = _aggregate_predictions(
+        prediction_paths,
+        args.min_score,
+        load_bags=load_bags,
+        load_spec_idx=load_spec_idx,
+        use_auto_speclib=use_auto_speclib,
+    )
 
-    aggregated_peptides = [pep for pep in aggregated_peptides if pep]
+    bags = _compute_bags_with_speclib(data, speclib_data, use_auto_speclib=use_auto_speclib)
+    peptide_to_bag = _build_peptide_bag_map(data.peptides, bags)
 
-    if not aggregated_peptides:
+    if not data.peptides:
         print("No peptides passed the score filter; FASTA remains unchanged.", file=sys.stderr)
         _append_to_fasta(input_fasta_path, output_fasta_path, [])
         print("Summary:")
-        print("\n".join(summary_entries))
+        print("\n".join(data.summary_entries))
         print(
-            f"Overall: total={total_rows:,} | score_pass={total_passed:,} | unique_after_score=0 | "
-            "collapsed=0 | existing_in_fasta=0 | appended=0"
+            f"Overall: total={data.total_rows:,} | score_pass={data.total_passed:,} | unique_after_score=0 | collapsed=0 | existing_in_fasta=0 | appended=0"
         )
         return 0
 
-    representative_map = map_substrings_to_superstrings(aggregated_peptides)
-    collapsed_peptides: list[str] = []
-    seen_representatives: set[str] = set()
-    for peptide in aggregated_peptides:
-        key = peptide.strip().upper()
-        representative = representative_map.get(key, key)
-        if representative not in seen_representatives:
-            collapsed_peptides.append(representative)
-            seen_representatives.add(representative)
+    collapsed_peptides = _collapse_peptides(data.peptides)
+    not_found_exact, _, _ = peptide_search(collapsed_peptides, input_fasta_path, normalizer=normalize_il_agnostic)
+    found_exact = set(collapsed_peptides) - not_found_exact
 
-    not_found, _, _ = peptide_search(collapsed_peptides, input_fasta_path, normalizer=normalize_il_agnostic)
-    novel_peptides = [peptide for peptide in collapsed_peptides if peptide in not_found]
+    found_by_bags, bag_patterns_searched = (
+        _perform_anchor_bag_search(not_found_exact, peptide_to_bag, input_fasta_path)
+        if args.use_anchor_bags and peptide_to_bag
+        else (set(), 0)
+    )
 
+    novel_peptides = [p for p in collapsed_peptides if p not in found_exact and p not in found_by_bags]
     _append_to_fasta(input_fasta_path, output_fasta_path, novel_peptides)
 
-    collapsed_count = len(collapsed_peptides)
-    appended_count = len(novel_peptides)
-    existing_count = collapsed_count - appended_count
-    unique_input_peptides = len({normalize_il_agnostic(pep) for pep in aggregated_peptides})
-
-    print("Summary:")
-    for line in summary_entries:
-        print(line)
-    print(
-        f"Overall: total={total_rows:,} | score_pass={total_passed:,} | unique_after_score={unique_input_peptides:,} | "
-        f"collapsed={collapsed_count:,} | "
-        f"existing_in_fasta={existing_count:,} | appended={appended_count:,}"
+    stats = _SummaryStats(
+        total_rows=data.total_rows,
+        total_passed=data.total_passed,
+        unique_count=len({normalize_il_agnostic(pep) for pep in data.peptides}),
+        collapsed_count=len(collapsed_peptides),
+        exact_match=len(found_exact),
+        bag_match=len(found_by_bags),
+        bag_patterns_searched=bag_patterns_searched,
+        appended=len(novel_peptides),
     )
-    print(f"Wrote augmented FASTA to {output_fasta_path}")
-
+    _print_final_summary(data.summary_entries, stats, output_fasta_path, use_anchor_bags=args.use_anchor_bags)
     return 0
 
 

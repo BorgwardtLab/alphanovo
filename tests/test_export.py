@@ -1,0 +1,96 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pandas as pd
+import torch
+from alphabase.spectral_library.flat import SpecLibFlat
+
+from alphanovo.dataset.dataset import SpectraDataset
+from alphanovo.utils.data import Results
+from alphanovo.utils.prediction_speclib_writer import export_predictions_as_speclib
+
+
+def _encode_tokens(alphabet, sequence: str, mods: str = "", mod_sites: str = "") -> list[int]:
+    return alphabet.encode(sequence, mods, mod_sites)
+
+
+def test_tokens_to_mod_annotations_basic(alphabet):
+    sequence = "ACDM"
+    mods = "Oxidation@M"
+    mod_sites = "4"
+    tokens = torch.tensor([alphabet.cls_idx, *_encode_tokens(alphabet, sequence, mods, mod_sites), alphabet.eos_idx])
+    seq_out, mods_out, mod_sites_out = alphabet.tokens_to_mod_annotations(tokens)
+    assert seq_out == sequence
+    assert mods_out == mods
+    assert mod_sites_out == mod_sites
+
+
+def test_tokens_to_mod_annotations_terminal_mods(alphabet):
+    sequence = "PEPTIDE"
+    mods = "Acetyl@Protein_N-term;Amidated@Any_C-term"
+    mod_sites = "0;-1"
+    tokens = torch.tensor([alphabet.cls_idx, *_encode_tokens(alphabet, sequence, mods, mod_sites), alphabet.eos_idx])
+    seq_out, mods_out, mod_sites_out = alphabet.tokens_to_mod_annotations(tokens)
+    assert seq_out == sequence
+    assert mods_out.split(";") == ["Acetyl@Protein_N-term", "Amidated@Any_C-term"]
+    assert mod_sites_out.split(";") == ["0", "-1"]
+
+
+def test_tokens_to_mod_annotations_no_mods(alphabet):
+    sequence = "TEST"
+    tokens = torch.tensor([alphabet.cls_idx, *_encode_tokens(alphabet, sequence), alphabet.eos_idx])
+    seq_out, mods_out, mod_sites_out = alphabet.tokens_to_mod_annotations(tokens)
+    assert seq_out == sequence
+    assert mods_out == ""
+    assert mod_sites_out == ""
+
+
+def test_export_predictions_as_speclib(tmp_path, alphabet):
+    data_dir = Path(__file__).resolve().parent / "test_data"
+    dataset_path = data_dir / "Apis_mellifera.hdf"
+    dataset = SpectraDataset(str(dataset_path))
+
+    precursor = dataset.speclib_flat.precursor_df.iloc[0]
+    spec_idx = int(precursor["spec_idx"])
+    base_sequence = precursor["sequence"]
+    mods = precursor.get("mods", "")
+    mod_sites = precursor.get("mod_sites", "")
+
+    token_sequence = _encode_tokens(alphabet, base_sequence, mods, mod_sites)
+    scores = [0.9] * max(1, len(token_sequence))
+
+    predictions_df = pd.DataFrame(
+        {
+            "spec_idx": [spec_idx],
+            "peptide_prediction": [token_sequence],
+            "score": [0.95],
+            "aa_scores": [scores],
+            "prec_charge": [int(precursor["charge"])],
+            "prec_mz": [float(precursor["precursor_mz"])],
+            "predicted_mz": [float(precursor["precursor_mz"])],
+        }
+    )
+    results = Results(metrics=None, predictions=predictions_df, name="test_export")
+
+    output_path = tmp_path / "test_export.hdf"
+    export_predictions_as_speclib(
+        results=results,
+        alphabet=alphabet,
+        dataset=dataset,
+        output_path=output_path,
+    )
+
+    exported = SpecLibFlat()
+    exported.load_hdf(str(output_path), load_mod_seq=True)
+
+    prec_df = exported.precursor_df
+    assert len(prec_df) == 1
+    assert prec_df.iloc[0]["sequence"] == base_sequence
+    assert prec_df.iloc[0]["mods"] == (mods if mods else "")
+    assert prec_df.iloc[0]["mod_sites"] == (mod_sites if mod_sites else "")
+    assert prec_df.iloc[0]["source_spec_idx"] == spec_idx
+    assert "sequence_coverage" in prec_df.columns
+    assert "sequence_gini" in prec_df.columns
+    assert exported.fragment_df.shape[0] > 0
+    assert output_path.exists()
