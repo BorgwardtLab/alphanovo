@@ -15,6 +15,7 @@ from .anchor_bag_matcher import (
     build_protein_index,
     find_anchor_occurrences,
     match_pattern,
+    normalize_il,
     parse_pattern,
 )
 from .data import Results
@@ -35,6 +36,7 @@ __all__ = [
     "export_predictions_as_speclib",
     "find_anchor_occurrences",
     "match_pattern",
+    "normalize_il",
     "parse_pattern",
     "summarize_anchor_bag_stats",
 ]

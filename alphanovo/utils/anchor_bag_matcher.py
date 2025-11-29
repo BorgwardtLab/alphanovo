@@ -15,7 +15,7 @@ Example
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -24,20 +24,44 @@ import ahocorasick
 from alphanovo.utils.fasta_mapping import parse_fasta
 
 
-def _flush_anchor(current_anchor: list[str], elements: list[str | Counter]) -> None:
+def _identity(s: str) -> str:
+    """Identity function for normalization."""
+    return s
+
+
+def normalize_il(s: str) -> str:
+    """Normalize peptide by trimming, uppercasing, and collapsing I/L.
+
+    I/L are indistinguishable by mass spectrometry, so this enables
+    I/L-agnostic matching of peptide sequences.
+    """
+    return s.strip().upper().replace("L", "I")
+
+
+def _flush_anchor(
+    current_anchor: list[str],
+    elements: list[str | Counter],
+    normalizer: Callable[[str], str],
+) -> None:
     """Flush accumulated anchor characters to elements list."""
     if current_anchor:
-        elements.append("".join(current_anchor))
+        anchor = normalizer("".join(current_anchor))
+        elements.append(anchor)
         current_anchor.clear()
 
 
-def parse_pattern(pattern: str) -> list[str | Counter]:
+def parse_pattern(
+    pattern: str,
+    normalizer: Callable[[str], str] | None = None,
+) -> list[str | Counter]:
     """Parse an anchor-bag pattern string into elements.
 
     Args:
         pattern: String like "[FL]ELIQQ[AM]" where brackets denote bags
                  (unordered multisets) and other characters are anchors
                  (exact sequences).
+        normalizer: Optional function to normalize characters (e.g., I/L collapsing).
+                    Applied to both anchor strings and bag characters.
 
     Returns:
         List of str (anchors) or Counter (bags).
@@ -53,6 +77,9 @@ def parse_pattern(pattern: str) -> list[str | Counter]:
         >>> parse_pattern("[ABC]")
         [Counter({'A': 1, 'B': 1, 'C': 1})]
     """
+    if normalizer is None:
+        normalizer = _identity
+
     if not pattern:
         return []
 
@@ -65,13 +92,15 @@ def parse_pattern(pattern: str) -> list[str | Counter]:
         if char == "[":
             if in_bag:
                 raise ValueError("Nested brackets not allowed")
-            _flush_anchor(current_anchor, elements)
+            _flush_anchor(current_anchor, elements, normalizer)
             in_bag = True
             bag_chars = []
         elif char == "]":
             if not in_bag:
                 raise ValueError("Unmatched closing bracket")
-            elements.append(Counter(bag_chars))
+            # Normalize bag characters before creating Counter
+            normalized_bag_chars = [normalizer(c) for c in bag_chars]
+            elements.append(Counter(normalized_bag_chars))
             in_bag = False
         elif in_bag:
             bag_chars.append(char)
@@ -81,7 +110,7 @@ def parse_pattern(pattern: str) -> list[str | Counter]:
     if in_bag:
         raise ValueError("Unmatched opening bracket")
 
-    _flush_anchor(current_anchor, elements)
+    _flush_anchor(current_anchor, elements, normalizer)
     return elements
 
 
@@ -332,22 +361,29 @@ def match_pattern(
     return matches
 
 
-def build_fasta_index(fasta_path: str | Path) -> dict[str, ProteinIndex]:
+def build_fasta_index(
+    fasta_path: str | Path,
+    normalizer: Callable[[str], str] | None = None,
+) -> dict[str, ProteinIndex]:
     """Build prefix-sum indices for all proteins in a FASTA file.
 
     Args:
         fasta_path: Path to FASTA file
+        normalizer: Optional function to normalize sequences (e.g., I/L collapsing).
 
     Returns:
         Dict mapping protein_id -> ProteinIndex
     """
+    if normalizer is None:
+        normalizer = _identity
     fasta = parse_fasta(fasta_path)
-    return {prot_id: build_protein_index(prot_id, seq) for prot_id, seq in fasta.items()}
+    return {prot_id: build_protein_index(prot_id, normalizer(seq)) for prot_id, seq in fasta.items()}
 
 
 def anchor_bag_search(
     patterns: Iterable[str],
     fasta_path: str | Path,
+    normalizer: Callable[[str], str] | None = normalize_il,
 ) -> tuple[set[str], dict[str, set[str]], dict[str, set[str]]]:
     """Search anchor-bag patterns in a FASTA file.
 
@@ -356,6 +392,9 @@ def anchor_bag_search(
     Args:
         patterns: Iterable of pattern strings like "[FL]ELIQQ[AM]"
         fasta_path: Path to FASTA file
+        normalizer: Function to normalize sequences (default: I/L collapsing).
+                    Applied to both patterns and FASTA sequences.
+                    Pass None for no normalization.
 
     Returns:
         Tuple of:
@@ -363,15 +402,18 @@ def anchor_bag_search(
         - pattern_to_proteins: Dict[pattern_str, set[protein_id]]
         - protein_to_patterns: Dict[protein_id, set[pattern_str]]
     """
+    if normalizer is None:
+        normalizer = _identity
+
     patterns_list = list(patterns)
     if not patterns_list:
         return set(), {}, {}
 
-    # Build index
-    protein_indices = build_fasta_index(fasta_path)
+    # Build index with normalized sequences
+    protein_indices = build_fasta_index(fasta_path, normalizer)
 
-    # Parse all patterns
-    parsed = {p: parse_pattern(p) for p in patterns_list}
+    # Parse all patterns with normalization
+    parsed = {p: parse_pattern(p, normalizer) for p in patterns_list}
 
     # Collect all anchors >= MIN_ANCHOR_LENGTH for batch search
     all_anchors: set[str] = set()

@@ -86,6 +86,13 @@ def _prepare_predictions_table(results: Results, alphabet: Alphabet) -> pd.DataF
     predictions["mod_sites"] = predictions["mod_sites"].fillna("").astype(str)
     predictions["nAA"] = predictions["sequence"].apply(len).astype(int)
 
+    max_peptide_length = 50
+    long_mask = predictions["nAA"] > max_peptide_length
+    if long_mask.any():
+        dropped_long = predictions.loc[long_mask, "spec_idx"].nunique()
+        logger.warning(f"Dropping {dropped_long} predictions with nAA > {max_peptide_length} (alphabase limit).")
+        predictions = predictions.loc[~long_mask].copy()
+
     dropped_mask = predictions["nAA"] == 0
     if dropped_mask.any():
         dropped = predictions.loc[dropped_mask, "spec_idx"].nunique()

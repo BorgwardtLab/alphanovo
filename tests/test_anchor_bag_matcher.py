@@ -13,6 +13,7 @@ from alphanovo.utils.anchor_bag_matcher import (
     build_protein_index,
     find_anchor_occurrences,
     match_pattern,
+    normalize_il,
     parse_pattern,
 )
 
@@ -394,3 +395,75 @@ class TestHighLevelAPI:
         assert "P2" in indices
         assert indices["P1"].sequence == "ACDEF"
         assert indices["P2"].sequence == "GHIKL"
+
+
+class TestILNormalization:
+    """Test I/L agnostic matching behavior."""
+
+    def test_normalize_il_replaces_l_with_i(self):
+        """normalize_il replaces all L with I."""
+        assert normalize_il("PEPTIDE") == "PEPTIDE"
+        assert normalize_il("PEPTLDE") == "PEPTIDE"
+        assert normalize_il("LEPTIDE") == "IEPTIDE"
+        assert normalize_il("LLL") == "III"
+        assert normalize_il("") == ""
+
+    def test_parse_pattern_with_il_normalizer(self):
+        """parse_pattern normalizes I/L in anchors and bags."""
+        # Anchor normalization
+        result = parse_pattern("PEPTLDE", normalizer=normalize_il)
+        assert result == ["PEPTIDE"]
+
+        # Bag normalization - L becomes I
+        result = parse_pattern("[FL]ELIQQ", normalizer=normalize_il)
+        assert result == [Counter({"F": 1, "I": 1}), "EIIQQ"]
+
+    def test_build_fasta_index_with_normalizer(self, tmp_path):
+        """build_fasta_index normalizes sequences when normalizer provided."""
+        fasta_path = tmp_path / "test.fasta"
+        fasta_path.write_text(">P1\nPEPTLDE\n")
+
+        # Without normalizer - keeps L
+        indices = build_fasta_index(fasta_path, normalizer=None)
+        assert indices["P1"].sequence == "PEPTLDE"
+
+        # With I/L normalizer - L becomes I
+        indices = build_fasta_index(fasta_path, normalizer=normalize_il)
+        assert indices["P1"].sequence == "PEPTIDE"
+
+    def test_anchor_bag_search_il_agnostic_by_default(self, tmp_path):
+        """anchor_bag_search is I/L agnostic by default."""
+        fasta_path = tmp_path / "test.fasta"
+        # Protein has I, pattern has L - should still match
+        fasta_path.write_text(">P1\nXYZPEPTIDEXYZ\n")
+
+        patterns = ["PEPTLDE"]  # L instead of I
+        not_found, p2prot, _prot2p = anchor_bag_search(patterns, fasta_path)
+
+        assert len(not_found) == 0
+        assert "PEPTLDE" in p2prot
+        assert p2prot["PEPTLDE"] == {"P1"}
+
+    def test_anchor_bag_search_il_agnostic_bags(self, tmp_path):
+        """Bags are also I/L agnostic."""
+        fasta_path = tmp_path / "test.fasta"
+        # Protein has FLEIIQQ (with I), pattern has [FL]ELIQQ (with L in bag)
+        fasta_path.write_text(">P1\nXFIEIIQQAMX\n")
+
+        patterns = ["[FL]EIIQQ[AM]"]  # L in bag
+        not_found, p2prot, _prot2p = anchor_bag_search(patterns, fasta_path)
+
+        assert len(not_found) == 0
+        assert "[FL]EIIQQ[AM]" in p2prot
+
+    def test_anchor_bag_search_no_normalization(self, tmp_path):
+        """anchor_bag_search can disable I/L normalization."""
+        fasta_path = tmp_path / "test.fasta"
+        fasta_path.write_text(">P1\nXYZPEPTIDEXYZ\n")
+
+        patterns = ["PEPTLDE"]  # L instead of I
+        # Explicitly disable normalization
+        not_found, _p2prot, _prot2p = anchor_bag_search(patterns, fasta_path, normalizer=None)
+
+        # Should NOT match because L != I without normalization
+        assert "PEPTLDE" in not_found

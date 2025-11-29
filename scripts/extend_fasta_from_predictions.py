@@ -28,7 +28,7 @@ if str(LOCAL_ALPHANOVO_PATH) not in alphanovo.__path__:
     alphanovo.__path__.insert(0, str(LOCAL_ALPHANOVO_PATH))
 
 from alphanovo.utils.anchor_bag import compute_anchor_bag_from_dense
-from alphanovo.utils.anchor_bag_matcher import anchor_bag_search
+from alphanovo.utils.anchor_bag_matcher import anchor_bag_search, normalize_il
 from alphanovo.utils.collapse_substring_peptides import map_substrings_to_superstrings
 from alphanovo.utils.fasta_mapping import peptide_search
 
@@ -106,24 +106,6 @@ def _compute_bags_from_speclib(
             bags.append(peptide)  # Fallback to raw sequence on error
 
     return bags
-
-
-def normalize_il_agnostic(sequence: str) -> str:
-    """
-    Normalize peptide strings by trimming, uppercasing, and collapsing L/I.
-
-    Parameters
-    ----------
-    sequence : str
-        Raw peptide prediction string that may contain lowercase characters or
-        leading/trailing whitespace.
-
-    Returns
-    -------
-    str
-        Normalized peptide string suitable for I/L-insensitive comparisons.
-    """
-    return sequence.strip().upper().replace("L", "I")
 
 
 def _resolve_prediction_paths(patterns: Iterable[str]) -> list[Path]:
@@ -574,7 +556,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     collapsed_peptides = _collapse_peptides(data.peptides)
-    not_found_exact, _, _ = peptide_search(collapsed_peptides, input_fasta_path, normalizer=normalize_il_agnostic)
+    not_found_exact, _, _ = peptide_search(collapsed_peptides, input_fasta_path, normalizer=normalize_il)
     found_exact = set(collapsed_peptides) - not_found_exact
 
     found_by_bags, bag_patterns_searched = (
@@ -589,7 +571,7 @@ def main(argv: list[str] | None = None) -> int:
     stats = _SummaryStats(
         total_rows=data.total_rows,
         total_passed=data.total_passed,
-        unique_count=len({normalize_il_agnostic(pep) for pep in data.peptides}),
+        unique_count=len({normalize_il(pep) for pep in data.peptides}),
         collapsed_count=len(collapsed_peptides),
         exact_match=len(found_exact),
         bag_match=len(found_by_bags),
