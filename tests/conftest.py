@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import torch
-from hydra import compose, initialize
+from hydra import compose, initialize, initialize_config_dir
 from loguru import logger
 from pyprojroot import here
 from torchmetrics.classification import MulticlassAccuracy, MulticlassF1Score, MulticlassPrecision, MulticlassRecall
@@ -681,6 +681,32 @@ def test_config(hydra_config):
         return config
 
     return _get_test_config
+
+
+@pytest.fixture
+def minimal_config(tmp_path):
+    """Load test config from YAML files using Hydra.
+
+    This fixture uses the test.yaml config and its dependencies from the config/ folder,
+    which provides a cleaner and more maintainable way to manage test configurations.
+    """
+    # Get the absolute path to the config directory
+    config_dir = str(here() / "config")
+
+    # Initialize Hydra with the config directory
+    with initialize_config_dir(version_base="1.3", config_dir=config_dir):
+        # Load the test config
+        cfg = compose(config_name="test")
+
+        # Override paths to use tmp_path for test isolation
+        cfg.logs.path = str(tmp_path / "logs")
+        cfg.logs.csv.save_dir = str(tmp_path / "csv")
+        cfg.logs.tb.save_dir = str(tmp_path / "tensorboard")
+        cfg.logs.wandb.save_dir = str(tmp_path / "wandb")
+        cfg.training.checkpoint.model_save_folder_path = str(tmp_path / "checkpoints")
+        cfg.inference.model.checkpoint = str(tmp_path / "model.ckpt")
+
+        return cfg
 
 
 @pytest.fixture

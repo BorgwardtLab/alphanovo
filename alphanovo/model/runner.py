@@ -19,7 +19,6 @@ import torch
 from lightning.pytorch.callbacks import LearningRateMonitor, ModelCheckpoint, RichModelSummary, RichProgressBar
 from lightning.pytorch.loggers import CometLogger, CSVLogger, TensorBoardLogger, WandbLogger
 from lightning.pytorch.plugins.environments import SLURMEnvironment
-from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
 from omegaconf import DictConfig
 from torch.optim import Optimizer
@@ -30,6 +29,7 @@ from alphanovo.model.casanovo import Casanovo
 from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
 from alphanovo.model.schedulers import CosineWarmupScheduler, LinearWarmupScheduler
+from alphanovo.model.strategy import get_strategy
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import (
     GradCheck,
@@ -390,7 +390,7 @@ class ModelRunner:
             "enable_checkpointing": self.config.training.checkpoint.save_top_k is not None,
             "max_epochs": self.config.training.max_epochs,
             "num_sanity_val_steps": self.config.training.num_sanity_val_steps,
-            "strategy": self._get_strategy(),
+            "strategy": get_strategy(self.config),
             "val_check_interval": self.config.training.val_check_interval,
             "check_val_every_n_epoch": self.config.training.check_val_every_n_epoch,
             "deterministic": self.config.training.deterministic,
@@ -651,26 +651,6 @@ class ModelRunner:
             self.fit_step_progress = checkpoint["loops"]["fit_loop"]["epoch_loop.batch_progress"]["current"][
                 "processed"
             ]
-
-    def _get_strategy(self) -> str | DDPStrategy:
-        """Get the strategy for the Trainer.
-
-        The DDP strategy works best when multiple GPUs are used. It can work
-        for CPU-only, but definitely fails using MPS (the Apple Silicon chip)
-        due to Gloo.
-
-        Returns
-        -------
-        Union[str, DDPStrategy]
-            The strategy parameter for the Trainer.
-
-        """
-        if self.config.compute.accelerator in ("cpu", "mps") or self.config.compute.devices == 1:
-            return "auto"
-        if torch.cuda.device_count() > 1:
-            return "ddp"
-            # return DDPStrategy(find_unused_parameters=True, static_graph=True)
-        return "auto"
 
     @staticmethod
     def _is_compiled_checkpoint(weights: dict[str, Any]) -> bool:
