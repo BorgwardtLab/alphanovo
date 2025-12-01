@@ -7,38 +7,12 @@ import omegaconf
 import pandas as pd
 import pytest
 import torch
-from hydra import compose, initialize_config_dir
 from pyprojroot import here
 
 from alphanovo.model.alphanovo import InferenceOutput
 from alphanovo.model.runner import ModelRunner
+from alphanovo.model.strategy import get_strategy
 from alphanovo.tokenizers import Alphabet
-
-
-@pytest.fixture
-def minimal_config(tmp_path):
-    """Load test config from YAML files using Hydra.
-
-    This fixture uses the test.yaml config and its dependencies from the config/ folder,
-    which provides a cleaner and more maintainable way to manage test configurations.
-    """
-    # Get the absolute path to the config directory
-    config_dir = str(here() / "config")
-
-    # Initialize Hydra with the config directory
-    with initialize_config_dir(version_base="1.3", config_dir=config_dir):
-        # Load the test config
-        cfg = compose(config_name="test")
-
-        # Override paths to use tmp_path for test isolation
-        cfg.logs.path = str(tmp_path / "logs")
-        cfg.logs.csv.save_dir = str(tmp_path / "csv")
-        cfg.logs.tb.save_dir = str(tmp_path / "tensorboard")
-        cfg.logs.wandb.save_dir = str(tmp_path / "wandb")
-        cfg.training.checkpoint.model_save_folder_path = str(tmp_path / "checkpoints")
-        cfg.inference.model.checkpoint = str(tmp_path / "model.ckpt")
-
-        return cfg
 
 
 @pytest.fixture
@@ -254,19 +228,19 @@ class TestGetStrategy:
     def test_get_strategy_cpu(self, runner):
         """Test strategy for CPU."""
         runner.config.compute.accelerator = "cpu"
-        strategy = runner._get_strategy()
+        strategy = get_strategy(runner.config)
         assert strategy == "auto"
 
     def test_get_strategy_mps(self, runner):
         """Test strategy for MPS (Apple Silicon)."""
         runner.config.compute.accelerator = "mps"
-        strategy = runner._get_strategy()
+        strategy = get_strategy(runner.config)
         assert strategy == "auto"
 
     def test_get_strategy_single_device(self, runner):
         """Test strategy for single device."""
         runner.config.compute.devices = 1
-        strategy = runner._get_strategy()
+        strategy = get_strategy(runner.config)
         assert strategy == "auto"
 
     @pytest.mark.skipif(torch.cuda.device_count() <= 1, reason="Multiple GPUs not available")
@@ -274,7 +248,7 @@ class TestGetStrategy:
         """Test strategy for multiple GPUs."""
         runner.config.compute.accelerator = "gpu"
         runner.config.compute.devices = 2
-        strategy = runner._get_strategy()
+        strategy = get_strategy(runner.config)
         assert strategy == "ddp"
 
 
