@@ -2,8 +2,10 @@
 model.
 """
 
+import hashlib
 import math
 import os
+import re
 import signal
 import time
 from collections.abc import Callable, Iterable
@@ -145,15 +147,48 @@ class ModelRunner:
             resume=self.config.logs.wandb.resume,
         )
 
+    def _validate_comet_experiment_key(self, experiment_key: Any) -> str | None:
+        """Validate and normalize Comet experiment key.
+
+        Parameters
+        ----------
+        experiment_key : Any
+            The experiment key to validate. Must be 32-50 alphanumeric characters.
+
+        Returns
+        -------
+        str | None
+            Validated experiment key, or None if input was None.
+            Invalid keys are hashed to generate a valid key.
+        """
+        if experiment_key is None:
+            return None
+
+        experiment_key_str = str(experiment_key)
+        is_valid = 32 <= len(experiment_key_str) <= 50 and re.match(r"^[a-zA-Z0-9]+$", experiment_key_str) is not None
+
+        if is_valid:
+            return experiment_key_str
+
+        logger.warning(
+            f"Comet experiment_key '{experiment_key_str}' is invalid "
+            "(must be 32-50 alphanumeric characters). Generating a valid key from it."
+        )
+        # Generate a valid key by hashing the provided key
+        hash_obj = hashlib.sha256(experiment_key_str.encode())
+        return hash_obj.hexdigest()[:50]  # SHA256 hex is 64 chars, take first 50
+
     def _create_comet_logger(self) -> CometLogger:
         """Create and return a Comet ML logger."""
+        experiment_key = self._validate_comet_experiment_key(self.config.logs.comet.experiment_key)
+
         comet_logger = CometLogger(
             api_key=os.environ.get("COMET_API_KEY"),
             offline_directory=self.config.logs.comet.offline_directory,
             project=self.config.logs.comet.project,
             workspace=self.config.logs.comet.workspace,
             name=self.config.logs.comet.name,
-            experiment_key=self.config.logs.comet.experiment_key,
+            experiment_key=experiment_key,
             online=self.config.logs.comet.online,
             prefix=self.config.logs.comet.prefix,
         )
