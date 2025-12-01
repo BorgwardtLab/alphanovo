@@ -77,4 +77,5 @@ run_training \
   training.validate_before_training=false \
   training.checkpoint.model_save_folder_path="${CKPT_DIR}" \
   "${RESUME[@]}" \
-  "${EXTRA_ARGS[@]}"
+  "${EXTRA_ARGS[@]}" \
+  "$@"
