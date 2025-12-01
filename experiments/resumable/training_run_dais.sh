@@ -52,6 +52,23 @@ start_requeue_timer
 # Set ACL permissions
 set_run_permissions
 
+# Build extra args for logging
+EXTRA_ARGS=()
+
+# Build run name for logging: experiment_name/config_name/job_id
+RUN_NAME="${SLURM_JOB_NAME}"
+if [[ -n "${EXPERIMENT_NAME:-}" ]]; then
+    RUN_NAME="${EXPERIMENT_NAME}/${RUN_NAME}"
+fi
+RUN_NAME="${RUN_NAME}/${SLURM_JOB_ID}"
+
+# WandB and Comet naming
+EXTRA_ARGS+=("logs.wandb.name=${RUN_NAME}")
+EXTRA_ARGS+=("logs.comet.name=${RUN_NAME}")
+
+# Use SLURM_JOB_ID as Comet experiment key to resume same experiment on requeue
+EXTRA_ARGS+=("logs.comet.experiment_key=${SLURM_JOB_ID}")
+
 # Run training with specific configuration
 run_training \
   data=dais_metaptcm \
@@ -59,4 +76,5 @@ run_training \
   logs.path="${RUN_DIR}" \
   training.validate_before_training=false \
   training.checkpoint.model_save_folder_path="${CKPT_DIR}" \
-  "${RESUME[@]}"
+  "${RESUME[@]}" \
+  "${EXTRA_ARGS[@]}"
