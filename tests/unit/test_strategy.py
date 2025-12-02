@@ -1,6 +1,7 @@
 """Tests for strategy selection and gradient reduction hooks."""
 
 import os
+import socket
 
 import pytest
 import torch
@@ -84,7 +85,21 @@ class TestGradientReductionStrategy:
         assert strategy == "auto"
 
 
-def _run_gradient_reduction_test(rank, world_size, results_queue):
+def _find_free_port():
+    """Find a free port on localhost.
+
+    Returns
+    -------
+    int
+        An available port number.
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("", 0))
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        return s.getsockname()[1]
+
+
+def _run_gradient_reduction_test(rank, world_size, results_queue, port):
     """Worker function to test gradient reduction on a single GPU.
 
     This function must be at module level to be picklable by multiprocessing.
@@ -97,10 +112,12 @@ def _run_gradient_reduction_test(rank, world_size, results_queue):
         Total number of processes.
     results_queue : multiprocessing.Queue
         Queue to store results from rank 0.
+    port : int
+        Port number for distributed communication.
     """
 
     os.environ["MASTER_ADDR"] = "localhost"
-    os.environ["MASTER_PORT"] = "29500"
+    os.environ["MASTER_PORT"] = str(port)
     os.environ["WORLD_SIZE"] = str(world_size)
     os.environ["RANK"] = str(rank)
 
@@ -163,9 +180,10 @@ class TestGradientReductionMultiGPU:
         manager = ctx.Manager()
         world_size = 2
         results_queue = manager.Queue()
+        port = _find_free_port()
 
         try:
-            mp.spawn(_run_gradient_reduction_test, args=(world_size, results_queue), nprocs=world_size, join=True)
+            mp.spawn(_run_gradient_reduction_test, args=(world_size, results_queue, port), nprocs=world_size, join=True)
 
             # Get results and verify
             results = results_queue.get()
@@ -303,7 +321,7 @@ class TestActualGradients:
         manager = ctx.Manager()
         world_size = 2
         results_queue = manager.Queue()
-        port = 29501  # Use a unique port for this test
+        port = _find_free_port()
 
         try:
             mp.spawn(
@@ -352,7 +370,7 @@ class TestActualGradients:
         manager = ctx.Manager()
         world_size = 2
         results_queue = manager.Queue()
-        port = 29502  # Use a unique port for this test
+        port = _find_free_port()
 
         try:
             mp.spawn(
@@ -401,8 +419,8 @@ class TestActualGradients:
         world_size = 2
         results_queue_avg = manager.Queue()
         results_queue_sum = manager.Queue()
-        port_avg = 29503  # Use unique ports for each test run
-        port_sum = 29504
+        port_avg = _find_free_port()
+        port_sum = _find_free_port()
 
         try:
             # Test averaging
