@@ -2,9 +2,8 @@
 
 from .anchor_bag import (
     AnchorBagSequence,
+    compute_anchor_bag,
     compute_anchor_bag_for_library,
-    compute_anchor_bag_from_dense,
-    compute_anchor_bag_from_flat,
     summarize_anchor_bag_stats,
 )
 from .anchor_bag_matcher import (
@@ -30,9 +29,8 @@ __all__ = [
     "anchor_bag_search",
     "build_fasta_index",
     "build_protein_index",
+    "compute_anchor_bag",
     "compute_anchor_bag_for_library",
-    "compute_anchor_bag_from_dense",
-    "compute_anchor_bag_from_flat",
     "export_predictions_as_speclib",
     "find_anchor_occurrences",
     "match_pattern",

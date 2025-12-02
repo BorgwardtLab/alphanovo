@@ -9,9 +9,11 @@ peptides to an existing FASTA while printing a summary report.
 """
 
 import argparse
+import re
 import sys
+from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from glob import glob
 from pathlib import Path
 
@@ -27,7 +29,7 @@ LOCAL_ALPHANOVO_PATH = PROJECT_ROOT / "alphanovo"
 if str(LOCAL_ALPHANOVO_PATH) not in alphanovo.__path__:
     alphanovo.__path__.insert(0, str(LOCAL_ALPHANOVO_PATH))
 
-from alphanovo.utils.anchor_bag import compute_anchor_bag_from_dense
+from alphanovo.utils.anchor_bag import compute_anchor_bag
 from alphanovo.utils.anchor_bag_matcher import anchor_bag_search, normalize_il
 from alphanovo.utils.collapse_substring_peptides import map_substrings_to_superstrings
 from alphanovo.utils.fasta_mapping import peptide_search
@@ -35,6 +37,28 @@ from alphanovo.utils.fasta_mapping import peptide_search
 PREDICTION_COLUMNS = ["peptide_prediction_detokenized_unmodified", "score"]
 PREDICTION_COLUMNS_WITH_BAGS = ["peptide_prediction_detokenized_unmodified", "score", "sequence_with_bags"]
 PREDICTION_COLUMNS_WITH_SPECIDX = ["peptide_prediction_detokenized_unmodified", "score", "spec_idx"]
+
+# Pattern to extract well position (e.g., B3, C9) from directory names like HumanP1_B3
+WELL_POSITION_PATTERN = re.compile(r"_([A-H]\d{1,2})(?:_|$)")
+
+
+def _extract_sample_id(path: Path) -> str:
+    """Extract sample ID (well position) from prediction file path.
+
+    Looks for well position pattern (A1-H12) in the parent directory name.
+    Falls back to parent directory name if no well position found.
+
+    Examples:
+        .../HumanP1_B3/predictions.csv -> "B3"
+        .../20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_B3/... -> "B3"
+        .../sample_A12/... -> "A12"
+        .../unknown_dir/... -> "unknown_dir"
+    """
+    parent_name = path.parent.name
+    match = WELL_POSITION_PATTERN.search(parent_name)
+    if match:
+        return match.group(1)
+    return parent_name
 
 
 def _load_speclib_for_bags(speclib_path: Path) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
@@ -95,7 +119,7 @@ def _compute_bags_from_speclib(
 
         frag_start, frag_stop = spec_to_frag[spec_idx]
         try:
-            ab = compute_anchor_bag_from_dense(
+            ab = compute_anchor_bag(
                 sequence=peptide,
                 fragment_intensity_df=fragment_intensity_df,
                 frag_start_idx=frag_start,
@@ -221,7 +245,20 @@ def _load_filtered_peptides(
     return peptides, bags, spec_idxs, total, passed
 
 
-def _append_to_fasta(input_fasta_path: Path, output_fasta_path: Path, peptides: list[str]) -> None:
+def _format_samples(samples: set[str] | None) -> str:
+    """Format samples set as sorted comma-separated string for FASTA header."""
+    if not samples:
+        return ""
+    # Sort naturally: A1, A2, ..., A12, B1, B2, ..., H12
+    return ",".join(sorted(samples, key=lambda s: (s[0], int(s[1:]) if s[1:].isdigit() else 0)))
+
+
+def _append_to_fasta(
+    input_fasta_path: Path,
+    output_fasta_path: Path,
+    peptides: list[str],
+    peptide_to_samples: dict[str, set[str]] | None = None,
+) -> None:
     """
     Write an augmented FASTA containing the original records and new peptides.
 
@@ -234,7 +271,9 @@ def _append_to_fasta(input_fasta_path: Path, output_fasta_path: Path, peptides: 
         Destination FASTA file to (re)write.
     peptides : list[str]
         Normalized peptide sequences that should be appended with synthetic
-        headers of the form ``>alphanovo_peptide_{n}``.
+        headers of the form ``>alphanovo_peptide_{n} samples=A1,B3``.
+    peptide_to_samples : dict[str, set[str]] | None
+        Optional mapping of peptide -> set of sample IDs for header annotation.
     """
     input_text = input_fasta_path.read_text(encoding="utf-8")
     if peptides and not input_text.endswith("\n"):
@@ -243,7 +282,12 @@ def _append_to_fasta(input_fasta_path: Path, output_fasta_path: Path, peptides: 
     with output_fasta_path.open("w", encoding="utf-8") as handle:
         handle.write(input_text)
         for idx, peptide in enumerate(peptides, start=1):
-            handle.write(f">alphanovo_peptide_{idx}\n{peptide}\n")
+            samples = peptide_to_samples.get(peptide) if peptide_to_samples else None
+            samples_str = _format_samples(samples)
+            if samples_str:
+                handle.write(f">alphanovo_peptide_{idx} samples={samples_str}\n{peptide}\n")
+            else:
+                handle.write(f">alphanovo_peptide_{idx}\n{peptide}\n")
 
 
 def build_summary_line(label: str, total: int, passed: int) -> str:
@@ -389,6 +433,7 @@ class _AggregatedData:
     summary_entries: list[str]
     total_rows: int
     total_passed: int
+    peptide_to_samples: dict[str, set[str]] = field(default_factory=dict)
 
 
 def _aggregate_predictions(
@@ -404,13 +449,18 @@ def _aggregate_predictions(
     bags: list[str] = []
     spec_idxs: list[int] = []
     summary_entries: list[str] = []
+    peptide_to_samples: dict[str, set[str]] = defaultdict(set)
     total_rows = 0
     total_passed = 0
 
     for path in prediction_paths:
+        sample_id = _extract_sample_id(path)
         file_peptides, file_bags, file_spec_idxs, rows, passed = _process_prediction_file(
             path, min_score, load_bags=load_bags, load_spec_idx=load_spec_idx, use_auto_speclib=use_auto_speclib
         )
+        for pep in file_peptides:
+            if pep:
+                peptide_to_samples[pep.strip().upper()].add(sample_id)
         peptides.extend(file_peptides)
         bags.extend(file_bags)
         spec_idxs.extend(file_spec_idxs)
@@ -425,21 +475,38 @@ def _aggregate_predictions(
         summary_entries=summary_entries,
         total_rows=total_rows,
         total_passed=total_passed,
+        peptide_to_samples=dict(peptide_to_samples),
     )
 
 
-def _collapse_peptides(aggregated_peptides: list[str]) -> list[str]:
-    """Collapse peptides by mapping substrings to their representative superstrings."""
+def _collapse_peptides(
+    aggregated_peptides: list[str],
+    peptide_to_samples: dict[str, set[str]],
+) -> tuple[list[str], dict[str, set[str]]]:
+    """Collapse peptides by mapping substrings to their representative superstrings.
+
+    Merges sample sets when collapsing: if "PEPTIDE" from B3 is collapsed
+    into "APEPTIDEK" from A1, the representative gets samples={A1, B3}.
+
+    Returns:
+        Tuple of (collapsed_peptides, collapsed_peptide_to_samples).
+    """
     representative_map = map_substrings_to_superstrings(aggregated_peptides)
     collapsed: list[str] = []
+    collapsed_samples: dict[str, set[str]] = defaultdict(set)
     seen: set[str] = set()
+
     for peptide in aggregated_peptides:
         key = peptide.strip().upper()
         representative = representative_map.get(key, key)
+        # Merge samples from original peptide into the representative
+        if key in peptide_to_samples:
+            collapsed_samples[representative].update(peptide_to_samples[key])
         if representative not in seen:
             collapsed.append(representative)
             seen.add(representative)
-    return collapsed
+
+    return collapsed, dict(collapsed_samples)
 
 
 @dataclass
@@ -555,7 +622,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    collapsed_peptides = _collapse_peptides(data.peptides)
+    collapsed_peptides, collapsed_samples = _collapse_peptides(data.peptides, data.peptide_to_samples)
     not_found_exact, _, _ = peptide_search(collapsed_peptides, input_fasta_path, normalizer=normalize_il)
     found_exact = set(collapsed_peptides) - not_found_exact
 
@@ -566,7 +633,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     novel_peptides = [p for p in collapsed_peptides if p not in found_exact and p not in found_by_bags]
-    _append_to_fasta(input_fasta_path, output_fasta_path, novel_peptides)
+    _append_to_fasta(input_fasta_path, output_fasta_path, novel_peptides, collapsed_samples)
 
     stats = _SummaryStats(
         total_rows=data.total_rows,

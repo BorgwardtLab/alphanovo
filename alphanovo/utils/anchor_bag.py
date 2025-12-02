@@ -125,45 +125,6 @@ def bond_coverage_from_dense(
     return (frag_matrix > intensity_threshold).any(axis=1)
 
 
-def bond_coverage_from_flat(
-    fragment_df: pd.DataFrame,
-    flat_frag_start_idx: int,
-    flat_frag_stop_idx: int,
-    n_aa: int,
-) -> np.ndarray:
-    """Extract bond coverage from alphabase flat fragment DataFrame.
-
-    In the flat format:
-    - Each row is an annotated peak
-    - 'position' column gives the bond position (0-indexed)
-    - 'type' == 255 means unmatched peak
-
-    Args:
-        fragment_df: Flat fragment DataFrame with 'position' and 'type' columns
-        flat_frag_start_idx: Start index for this precursor's fragments
-        flat_frag_stop_idx: Stop index for this precursor's fragments
-        n_aa: Sequence length
-
-    Returns:
-        Boolean array of shape (n_aa-1,)
-    """
-    frags = fragment_df.iloc[flat_frag_start_idx:flat_frag_stop_idx]
-
-    # Filter to matched peaks only (type != 255 = UNANNOTATED)
-    matched = frags[frags["type"] != 255]
-
-    # Get unique observed positions
-    observed_positions = set(matched["position"].dropna().astype(int).values)
-
-    # Build coverage array
-    bond_coverage = np.zeros(n_aa - 1, dtype=bool)
-    for pos in observed_positions:
-        if 0 <= pos < n_aa - 1:
-            bond_coverage[pos] = True
-
-    return bond_coverage
-
-
 def resolved_mask_from_bonds(bond_coverage: np.ndarray) -> np.ndarray:
     """Compute which residues are resolved given bond coverage.
 
@@ -285,7 +246,7 @@ def compute_ranges(resolved_mask: np.ndarray) -> tuple[list[tuple[int, int]], li
     return anchor_ranges, bag_ranges
 
 
-def compute_anchor_bag_from_dense(
+def compute_anchor_bag(
     sequence: str,
     fragment_intensity_df: pd.DataFrame,
     frag_start_idx: int,
@@ -293,8 +254,6 @@ def compute_anchor_bag_from_dense(
     intensity_threshold: float = 0.0,
 ) -> AnchorBagSequence:
     """Compute anchor-bag representation using dense fragment matrix.
-
-    This is the recommended method when add_dense_lib has already been run.
 
     Args:
         sequence: Peptide sequence
@@ -339,102 +298,43 @@ def compute_anchor_bag_from_dense(
     )
 
 
-def compute_anchor_bag_from_flat(
-    sequence: str,
-    fragment_df: pd.DataFrame,
-    flat_frag_start_idx: int,
-    flat_frag_stop_idx: int,
-) -> AnchorBagSequence:
-    """Compute anchor-bag representation using flat fragment DataFrame.
-
-    Use this when you have annotated fragment_df but haven't run add_dense_lib.
-
-    Args:
-        sequence: Peptide sequence
-        fragment_df: Flat fragment DataFrame with 'position' and 'type' columns
-        flat_frag_start_idx: Start index for this precursor
-        flat_frag_stop_idx: Stop index for this precursor
-
-    Returns:
-        AnchorBagSequence with resolved/unresolved segments
-    """
-    n_aa = len(sequence)
-
-    if n_aa == 0:
-        return AnchorBagSequence(
-            elements=[],
-            original_sequence=sequence,
-            bond_coverage=np.array([], dtype=bool),
-            resolved_mask=np.array([], dtype=bool),
-        )
-
-    if n_aa == 1:
-        return AnchorBagSequence(
-            elements=[sequence],
-            original_sequence=sequence,
-            bond_coverage=np.array([], dtype=bool),
-            resolved_mask=np.array([True], dtype=bool),
-        )
-
-    bonds = bond_coverage_from_flat(fragment_df, flat_frag_start_idx, flat_frag_stop_idx, n_aa)
-    resolved_mask = resolved_mask_from_bonds(bonds)
-    elements = build_anchor_bag(sequence, resolved_mask, bonds)
-    anchor_ranges, bag_ranges = compute_ranges(resolved_mask)
-
-    return AnchorBagSequence(
-        elements=elements,
-        original_sequence=sequence,
-        bond_coverage=bonds,
-        resolved_mask=resolved_mask,
-        anchor_ranges=anchor_ranges,
-        bag_ranges=bag_ranges,
-    )
-
-
 def compute_anchor_bag_for_library(
     speclib: SpecLibFlat,
     *,
-    use_dense: bool = True,
     intensity_threshold: float = 0.0,
 ) -> list[AnchorBagSequence]:
     """Compute anchor-bag for all precursors in a spectral library.
 
     Args:
-        speclib: SpecLibFlat with fragment annotations
-        use_dense: If True, use dense matrices; if False, use flat fragment_df
-        intensity_threshold: Minimum intensity threshold (dense mode only)
+        speclib: SpecLibFlat with dense fragment annotations (after add_dense_lib)
+        intensity_threshold: Minimum intensity threshold
 
     Returns:
         List of AnchorBagSequence, one per precursor
     """
-    results = []
+    if not hasattr(speclib, "_fragment_intensity_df") or speclib._fragment_intensity_df is None:
+        raise ValueError("Dense matrices not available. Run add_dense_lib first.")
+
     precursor_df = speclib.precursor_df
+    fragment_intensity_df = speclib._fragment_intensity_df
 
-    for _, row in precursor_df.iterrows():
-        sequence = row["sequence"]
+    # Pre-extract arrays for efficient iteration
+    sequences = precursor_df["sequence"].tolist()
+    frag_starts = precursor_df["frag_start_idx"].to_numpy(dtype=int)
+    frag_stops = precursor_df["frag_stop_idx"].to_numpy(dtype=int)
+
+    results = []
+    for i, seq in enumerate(sequences):
         # Handle bytes (from HDF serialization)
-        if isinstance(sequence, bytes):
-            sequence = sequence.decode()
+        sequence = seq.decode() if isinstance(seq, bytes) else seq
 
-        if use_dense:
-            if not hasattr(speclib, "_fragment_intensity_df") or speclib._fragment_intensity_df is None:
-                raise ValueError("Dense matrices not available. Run add_dense_lib first or use use_dense=False")
-
-            result = compute_anchor_bag_from_dense(
-                sequence=sequence,
-                fragment_intensity_df=speclib._fragment_intensity_df,
-                frag_start_idx=int(row["frag_start_idx"]),
-                frag_stop_idx=int(row["frag_stop_idx"]),
-                intensity_threshold=intensity_threshold,
-            )
-        else:
-            result = compute_anchor_bag_from_flat(
-                sequence=sequence,
-                fragment_df=speclib.fragment_df,
-                flat_frag_start_idx=int(row["flat_frag_start_idx"]),
-                flat_frag_stop_idx=int(row["flat_frag_stop_idx"]),
-            )
-
+        result = compute_anchor_bag(
+            sequence=sequence,
+            fragment_intensity_df=fragment_intensity_df,
+            frag_start_idx=frag_starts[i],
+            frag_stop_idx=frag_stops[i],
+            intensity_threshold=intensity_threshold,
+        )
         results.append(result)
 
     return results

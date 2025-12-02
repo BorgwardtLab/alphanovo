@@ -535,8 +535,7 @@ class Alphabet:
         if isinstance(stripped, list):
             if not stripped:
                 return "", "", ""
-            # If remove_special_tokens returns list[Tensor], combine into 1D tensor.
-            stripped = torch.cat(stripped) if stripped else torch.tensor([], dtype=torch.long)
+            stripped = torch.cat(stripped)
 
         position = 0
         mods: list[str] = []

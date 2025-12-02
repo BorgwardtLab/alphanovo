@@ -430,7 +430,7 @@ def demo_monodelphis() -> None:
     # Find interesting examples
     from alphanovo.utils.anchor_bag import compute_anchor_bag_for_library
 
-    anchor_bags = compute_anchor_bag_for_library(speclib, use_dense=True)
+    anchor_bags = compute_anchor_bag_for_library(speclib)
 
     # Select diverse examples
     examples = []

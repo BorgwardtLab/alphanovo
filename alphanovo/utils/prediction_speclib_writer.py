@@ -252,7 +252,7 @@ def _build_enriched_library(
         enriched._protein_df = getattr(flatlib, "_protein_df", pd.DataFrame())
 
     # Compute anchor-bag representation from fragment coverage (after bytes conversion)
-    anchor_bags = compute_anchor_bag_for_library(enriched, use_dense=True)
+    anchor_bags = compute_anchor_bag_for_library(enriched)
     enriched._precursor_df["sequence_with_bags"] = [ab.to_string() for ab in anchor_bags]
 
     return enriched
