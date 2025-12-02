@@ -25,19 +25,19 @@ from alphanovo.utils.metrics import (
     PeptideLevenshtein,
     PeptideRecovery,
 )
-from tests.test_utils import encode_peptides
 
 alphabet = Alphabet()
 
 
 def prepare_peptides(peptides_fixture, request):
     peptide_pairs = request.getfixturevalue(peptides_fixture)
+    encode_peptides = request.getfixturevalue("encode_peptides")
     if isinstance(peptide_pairs[0][0], torch.Tensor):
         truth = torch.cat([p[0] for p in peptide_pairs])
         pred = torch.cat([p[1] for p in peptide_pairs])
     else:
-        truth = encode_peptides(alphabet, [p[0] for p in peptide_pairs])
-        pred = encode_peptides(alphabet, [p[1] for p in peptide_pairs])
+        truth = encode_peptides([p[0] for p in peptide_pairs])
+        pred = encode_peptides([p[1] for p in peptide_pairs])
 
     truth, pred = pad_sequences(truth, pred)
     return truth, pred, peptide_pairs
@@ -474,6 +474,7 @@ def pad_sequences(truth, pred):
 def prepare_mass_peptides(data_fixture, request):
     """Prepare peptides with additional mass-related data."""
     data = request.getfixturevalue(data_fixture)
+    encode_peptides = request.getfixturevalue("encode_peptides")
 
     if isinstance(data, list) and len(data) > 0:
         if isinstance(data[0], tuple) and len(data[0]) == 2:
@@ -482,8 +483,8 @@ def prepare_mass_peptides(data_fixture, request):
             truth_peptides = [p[0] for p in peptide_pairs]
             pred_peptides = [p[1] for p in peptide_pairs]
 
-            truth = encode_peptides(alphabet, truth_peptides)
-            pred = encode_peptides(alphabet, pred_peptides)
+            truth = encode_peptides(truth_peptides)
+            pred = encode_peptides(pred_peptides)
             truth, pred = pad_sequences(truth, pred)
 
             return truth, pred, torch.tensor(confidences), None, None, data
@@ -492,8 +493,8 @@ def prepare_mass_peptides(data_fixture, request):
             truth_peptides = [item["truth"] for item in data]
             pred_peptides = [item["pred"] for item in data]
 
-            truth = encode_peptides(alphabet, truth_peptides)
-            pred = encode_peptides(alphabet, pred_peptides)
+            truth = encode_peptides(truth_peptides)
+            pred = encode_peptides(pred_peptides)
             truth, pred = pad_sequences(truth, pred)
 
             confidences = torch.tensor([item.get("confidence", 0.5) for item in data])
@@ -821,12 +822,12 @@ class TestMassMetricsReset:
 class TestMassMetricsEdgeCases:
     """Test edge cases for mass metrics."""
 
-    def test_single_sequence_mass_er(self, test_peptide_base) -> None:
+    def test_single_sequence_mass_er(self, test_peptide_base, encode_peptides) -> None:
         """Test MassER with single identical sequence."""
         # Create single sequence
         peptide = test_peptide_base
-        truth = encode_peptides(alphabet, [peptide])
-        pred = encode_peptides(alphabet, [peptide])
+        truth = encode_peptides([peptide])
+        pred = encode_peptides([peptide])
 
         metric = MassER(alphabet=alphabet)
         metric.update(truth, pred)
@@ -836,10 +837,10 @@ class TestMassMetricsEdgeCases:
         assert result == 0.0
         logger.info(f"Single identical sequence ER: {result}")
 
-    def test_completely_different_mass_er(self, test_peptide_base, test_peptide_different) -> None:
+    def test_completely_different_mass_er(self, test_peptide_base, test_peptide_different, encode_peptides) -> None:
         """Test MassER with completely different sequences."""
-        truth = encode_peptides(alphabet, [test_peptide_base])
-        pred = encode_peptides(alphabet, [test_peptide_different])
+        truth = encode_peptides([test_peptide_base])
+        pred = encode_peptides([test_peptide_different])
 
         metric = MassER(alphabet=alphabet)
         metric.update(truth, pred)
@@ -850,16 +851,16 @@ class TestMassMetricsEdgeCases:
         logger.info(f"Completely different sequences ER: {result}")
 
 
-def test_peptide_jaccard_symmetric(test_peptide_base):
+def test_peptide_jaccard_symmetric(test_peptide_base, encode_peptides):
     """Test that Jaccard similarity is symmetric."""
     pep1 = test_peptide_base
     pep2 = "EDITPEP"
 
-    truth1 = encode_peptides(alphabet, [pep1])
-    pred1 = encode_peptides(alphabet, [pep2])
+    truth1 = encode_peptides([pep1])
+    pred1 = encode_peptides([pep2])
 
-    truth2 = encode_peptides(alphabet, [pep2])
-    pred2 = encode_peptides(alphabet, [pep1])
+    truth2 = encode_peptides([pep2])
+    pred2 = encode_peptides([pep1])
 
     metric1 = PeptideJaccard(alphabet=alphabet)
     metric1.update(truth1, pred1)
@@ -873,11 +874,11 @@ def test_peptide_jaccard_symmetric(test_peptide_base):
     logger.info(f"Jaccard symmetry test passed: {score1} == {score2}")
 
 
-def test_mass_matches_precursor_zero_charge(test_peptide_base):
+def test_mass_matches_precursor_zero_charge(test_peptide_base, encode_peptides):
     """Test that zero charge raises appropriate error."""
     peptide = test_peptide_base
-    truth = encode_peptides(alphabet, [peptide])
-    pred = encode_peptides(alphabet, [peptide])
+    truth = encode_peptides([peptide])
+    pred = encode_peptides([peptide])
 
     prec_mz = torch.tensor([500.0])
     prec_charge = torch.tensor([0])  # Invalid!
@@ -888,11 +889,11 @@ def test_mass_matches_precursor_zero_charge(test_peptide_base):
         metric.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge)
 
 
-def test_mass_matches_precursor_nan_mz(test_peptide_base):
+def test_mass_matches_precursor_nan_mz(test_peptide_base, encode_peptides):
     """Test that NaN m/z raises appropriate error."""
     peptide = test_peptide_base
-    truth = encode_peptides(alphabet, [peptide])
-    pred = encode_peptides(alphabet, [peptide])
+    truth = encode_peptides([peptide])
+    pred = encode_peptides([peptide])
 
     prec_mz = torch.tensor([float("nan")])
     prec_charge = torch.tensor([2])
@@ -903,11 +904,11 @@ def test_mass_matches_precursor_nan_mz(test_peptide_base):
         metric.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge)
 
 
-def test_mass_matches_precursor_inf_mz(test_peptide_base):
+def test_mass_matches_precursor_inf_mz(test_peptide_base, encode_peptides):
     """Test that Inf m/z raises appropriate error."""
     peptide = test_peptide_base
-    truth = encode_peptides(alphabet, [peptide])
-    pred = encode_peptides(alphabet, [peptide])
+    truth = encode_peptides([peptide])
+    pred = encode_peptides([peptide])
 
     prec_mz = torch.tensor([float("inf")])
     prec_charge = torch.tensor([2])
@@ -918,11 +919,11 @@ def test_mass_matches_precursor_inf_mz(test_peptide_base):
         metric.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge)
 
 
-def test_mass_matches_precursor_negative_charge(test_peptide_base):
+def test_mass_matches_precursor_negative_charge(test_peptide_base, encode_peptides):
     """Test that negative charge raises appropriate error."""
     peptide = test_peptide_base
-    truth = encode_peptides(alphabet, [peptide])
-    pred = encode_peptides(alphabet, [peptide])
+    truth = encode_peptides([peptide])
+    pred = encode_peptides([peptide])
 
     prec_mz = torch.tensor([500.0])
     prec_charge = torch.tensor([-2])  # Invalid!
@@ -933,13 +934,13 @@ def test_mass_matches_precursor_negative_charge(test_peptide_base):
         metric.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge)
 
 
-def test_all_metrics_device_consistency(test_peptide_base):
+def test_all_metrics_device_consistency(test_peptide_base, encode_peptides):
     """Test that all metrics preserve device placement."""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     peptide = test_peptide_base
-    truth = encode_peptides(alphabet, [peptide]).to(device)
-    pred = encode_peptides(alphabet, [peptide]).to(device)
+    truth = encode_peptides([peptide]).to(device)
+    pred = encode_peptides([peptide]).to(device)
 
     for metric_class in [PeptideRecovery, PeptideLevenshtein, PeptideJaccard, PeptideJaccardCount]:
         metric = metric_class(alphabet=alphabet).to(device)
@@ -951,14 +952,14 @@ def test_all_metrics_device_consistency(test_peptide_base):
             assert result.device.type in (device.type, "cpu")
 
 
-def test_mass_precision_recall_equivalence(test_peptide_base, test_peptide_different):
+def test_mass_precision_recall_equivalence(test_peptide_base, test_peptide_different, encode_peptides):
     """Test that MassPrecisionRecall and MassPrecisionRecallBatched return same results."""
     # Test cases with different confidence values
     peptides = [test_peptide_base, test_peptide_different, "MASSIVE"]
     confidences = [0.8, 0.3, 0.9]
 
-    truth = encode_peptides(alphabet, peptides)
-    pred = encode_peptides(alphabet, peptides)
+    truth = encode_peptides(peptides)
+    pred = encode_peptides(peptides)
     conf = torch.tensor(confidences)
 
     unbatched_precision_recall = MassPrecisionRecall(alphabet=alphabet)

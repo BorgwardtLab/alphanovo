@@ -1,23 +1,9 @@
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
-# ruff: noqa: E402
 import pytest
-
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
-import alphanovo
-
-LOCAL_ALPHANOVO_PATH = PROJECT_ROOT / "alphanovo"
-if str(LOCAL_ALPHANOVO_PATH) not in alphanovo.__path__:
-    alphanovo.__path__.insert(0, str(LOCAL_ALPHANOVO_PATH))
-
-sys.modules.pop("alphanovo.utils.collapse_substring_peptides", None)
-sys.modules.pop("alphanovo.utils.fasta_mapping", None)
+from pyprojroot import here
 
 from alphanovo.utils.collapse_substring_peptides import collapse_peptides
 from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search
@@ -31,7 +17,7 @@ def write_fasta(path: Path, entries: dict[str, str]) -> None:
 
 @pytest.fixture(scope="session")
 def toy_fasta_path() -> Path:
-    return PROJECT_ROOT / "tests" / "test_data" / "toy_proteome.fasta"
+    return here() / "tests" / "test_data" / "toy_proteome.fasta"
 
 
 @pytest.fixture(scope="session")

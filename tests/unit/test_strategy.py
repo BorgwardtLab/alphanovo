@@ -98,10 +98,6 @@ def _run_gradient_reduction_test(rank, world_size, results_queue):
     results_queue : multiprocessing.Queue
         Queue to store results from rank 0.
     """
-    import os
-
-    import torch
-    import torch.distributed as dist
 
     os.environ["MASTER_ADDR"] = "localhost"
     os.environ["MASTER_PORT"] = "29500"
