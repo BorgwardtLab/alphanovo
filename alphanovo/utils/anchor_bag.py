@@ -318,14 +318,12 @@ def compute_anchor_bag_for_library(
     precursor_df = speclib.precursor_df
     fragment_intensity_df = speclib._fragment_intensity_df
 
-    # Pre-extract arrays for efficient iteration
     sequences = precursor_df["sequence"].tolist()
     frag_starts = precursor_df["frag_start_idx"].to_numpy(dtype=int)
     frag_stops = precursor_df["frag_stop_idx"].to_numpy(dtype=int)
 
     results = []
     for i, seq in enumerate(sequences):
-        # Handle bytes (from HDF serialization)
         sequence = seq.decode() if isinstance(seq, bytes) else seq
 
         result = compute_anchor_bag(
@@ -338,9 +336,6 @@ def compute_anchor_bag_for_library(
         results.append(result)
 
     return results
-
-
-# Convenience functions for analysis
 
 
 def summarize_anchor_bag_stats(anchor_bags: list[AnchorBagSequence]) -> dict:
