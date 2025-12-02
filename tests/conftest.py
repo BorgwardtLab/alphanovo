@@ -709,6 +709,44 @@ def minimal_config(tmp_path):
         return cfg
 
 
+@pytest.fixture(scope="session")
+def encode_peptides(alphabet):
+    """Encode peptide sequences into batched tensors with special tokens.
+
+    This fixture provides a function that converts peptide strings into token
+    tensors suitable for model input, using the production BatchConverter.
+
+    Parameters
+    ----------
+    alphabet : Alphabet
+        The alphabet instance for tokenization (injected by pytest).
+
+    Returns
+    -------
+    callable
+        A function that takes a list of peptide strings and returns a tensor
+        of shape (batch_size, seq_len) with CLS, EOS tokens and padding.
+
+    Example
+    -------
+    >>> def test_something(encode_peptides):
+    ...     tokens = encode_peptides(["PEPTIDE", "ACDE"])
+    ...     assert tokens.shape[0] == 2
+    """
+
+    def _encode_peptides(peptides: list[str]) -> torch.Tensor:
+        batch_converter = BatchConverter(alphabet)
+        batch = {
+            "sequence": peptides,
+            "mods": [""] * len(peptides),
+            "mod_sites": [""] * len(peptides),
+        }
+        _, tokens = batch_converter(batch)
+        return tokens
+
+    return _encode_peptides
+
+
 @pytest.fixture
 def create_test_batch(alphabet):
     """Create a test batch for AlphaNovo models using real data from HDF files.
