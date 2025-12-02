@@ -1,6 +1,6 @@
 """Mixin classes for the de novo peptide sequencing model."""
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import einops
 import torch
@@ -8,6 +8,9 @@ from alphabase.constants.atom import MASS_ISOTOPE
 from torch.nn import functional
 from transformers.generation import LogitsProcessorList, StoppingCriteriaList  # type: ignore
 from transformers.modeling_outputs import BaseModelOutput
+
+if TYPE_CHECKING:
+    from lightning.pytorch import Trainer
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.constraints import (
@@ -615,3 +618,67 @@ class InferenceHelpersMixin:
             raise ValueError("encoder_outputs must be provided.")
         if precursors is None:
             raise ValueError("precursors must be provided to condition generation.")
+
+
+class TrainingStepLoggingMixin:
+    """
+    Mixin class providing custom step counter logging for training.
+
+    This mixin provides methods to log custom step counters that enable
+    consistent comparison across different training configurations (e.g.,
+    gradient accumulation vs. multi-GPU gradient summing).
+
+    The logged metrics can be used as custom X-axes in W&B/TensorBoard:
+    - backward_step: Increments every backward pass (useful for comparing
+      runs with different accumulate_grad_batches settings)
+    - optimizer_step: The global optimizer step count
+    - samples_seen: Total number of samples processed
+
+    This class assumes the inheriting class has the following attributes:
+    - trainer: PyTorch Lightning Trainer instance
+    - log: PyTorch Lightning's log method
+
+    Example
+    -------
+    In W&B, change the X-axis from "Step" to "backward_step" to compare
+    runs with different gradient accumulation settings on the same scale.
+    """
+
+    def _log_step_counters(self, batch_size: int) -> None:
+        """
+        Log custom step counters for training comparison.
+
+        This method logs three metrics that can be used as X-axes in
+        logging dashboards to compare runs with different training
+        configurations.
+
+        Parameters
+        ----------
+        batch_size : int
+            The batch size of the current training step (per GPU).
+
+        Notes
+        -----
+        - backward_step: Total number of backward passes across all
+          accumulation steps. This is the same across all GPUs in DDP.
+        - optimizer_step: The global optimizer step (increments after
+          accumulate_grad_batches backward passes).
+        - samples_seen: Total samples processed = backward_step * batch_size * world_size.
+          This accounts for all GPUs processing data in parallel.
+        """
+        trainer: Trainer = self.trainer  # type: ignore[attr-defined]
+
+        backward_step = trainer.fit_loop.total_batch_idx
+        optimizer_step = trainer.global_step
+        world_size = trainer.world_size
+        samples_seen = backward_step * batch_size * world_size
+
+        self.log_dict(  # type: ignore[attr-defined]
+            {
+                "train/backward_step": float(backward_step),
+                "train/optimizer_step": float(optimizer_step),
+                "train/samples_seen": float(samples_seen),
+            },
+            on_step=True,
+            on_epoch=False,
+        )
