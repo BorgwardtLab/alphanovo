@@ -11,4 +11,4 @@ echo $PWD
 hostname; date
 echo $CUDA_VISIBLE_DEVICES
 source .venv/bin/activate
-pytest -sv ./tests/
+srun pytest -sv ./tests/
