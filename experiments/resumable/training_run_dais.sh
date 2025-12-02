@@ -2,6 +2,7 @@
 #SBATCH --job-name=anovo
 #SBATCH --cpus-per-gpu=12
 #SBATCH --mem-per-gpu=243G
+#SBATCH --ntasks-per-node=8
 #SBATCH --gres=gpu:h200:8
 #SBATCH --nodes=1
 #SBATCH --time=1-00:00:00
