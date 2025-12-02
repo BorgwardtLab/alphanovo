@@ -107,7 +107,7 @@ class DeNovoModel:
             value = metric.compute()
             if isinstance(value, float) or (isinstance(value, torch.Tensor) and value.numel() == 1):
                 self.log(
-                    f"{prefix}/{name}",
+                    name,
                     value,
                     on_step=on_step,
                     on_epoch=on_epoch,
