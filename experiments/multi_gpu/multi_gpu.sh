@@ -16,19 +16,19 @@ SCRIPT_ARGS=("$@")
 DEFAULT_GPU_TYPE="h200"
 DEFAULT_CPUS_PER_GPU=12
 DEFAULT_MEM_PER_GPU="243G"
-DEFAULT_TIME="05:00:00"
+DEFAULT_TIME="1-00:00:00"
 
 # Base script template
-BASE_SCRIPT="experiments/resumable/training_run_dais.sh"
+BASE_SCRIPT="scripts/training_run_dais.sh"
 
 # =============================================================================
 # EXPERIMENT CONFIGURATIONS
 # Define each experiment as a function. All config_* functions are auto-discovered.
 # Each function sets:
-#   - NAME (required) - experiment name for job naming
-#   - NUM_GPUS (required)
-#   - HYDRA_OVERRIDES (array, optional)
-#   - GPU_TYPE, CPUS_PER_GPU, MEM_PER_GPU, TIME (optional, uses defaults)
+#     - NAME (required) - experiment name for job naming
+#     - NUM_GPUS (required)
+#     - HYDRA_OVERRIDES (array, optional)
+#     - GPU_TYPE, CPUS_PER_GPU, MEM_PER_GPU, TIME (optional, uses defaults)
 # =============================================================================
 
 # Experiment 1: 8 GPUs, 5e-4 LR, 1 grad acc, sum DDP, no avg grad acc
@@ -56,15 +56,31 @@ config_1g_lr5e4_ga8_avgddp() {
     )
 }
 
-# Experiment 5: 4 GPUs, 5e-4 LR, 2 grad acc (not averaged), sum DDP
-config_4g_lr5e4_ga2_sumddp() {
-    NAME="4g_lr5e4_ga2_sumddp"
-    NUM_GPUS=4
+# Experiment 6: 8 GPUs, no gradient clipping
+config_8g_noclip() {
+    NAME="8g_noclip"
+    NUM_GPUS=8
     HYDRA_OVERRIDES=(
-        "training.learning_rate=5e-4"
-        "training.accumulate_grad_batches=2"
-        "training.gradient_reduction=sum"
-        "training.average_accumulated_gradients=false"
+        "training.gradient_clip_val=null"
+    )
+}
+
+# Experiment 7: 8 GPUs, gradient clipping at 5
+config_8g_clip5() {
+    NAME="8g_clip5"
+    NUM_GPUS=8
+    HYDRA_OVERRIDES=(
+        "training.gradient_clip_val=5"
+    )
+}
+
+# Experiment 8: 8 GPUs, gradient clipping at 5
+config_8g_clip5() {
+    NAME="8g_clip5"
+    NUM_GPUS=8
+    HYDRA_OVERRIDES=(
+        "training.gradient_clip_val=5"
+        "training.gradient_reduction=average"
     )
 }
 
