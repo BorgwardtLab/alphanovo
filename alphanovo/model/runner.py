@@ -608,6 +608,7 @@ class ModelRunner:
             "num_return_sequences": self.config.model.num_return_sequences,
             "use_constraints": self.config.model.use_constraints,
             "prediction_method": self.config.model.prediction_method,
+            "average_accumulated_gradients": self.config.training.average_accumulated_gradients,
         }
         return AlphaNovo(**model_params)
 
