@@ -360,7 +360,7 @@ class AlphaNovo(
 
         # Optionally scale loss to average gradients during accumulation instead of summing
         if self.average_accumulated_gradients:
-            loss = loss / self.trainer.accumulate_grad_batches
+            loss = loss / torch.tensor(self.trainer.accumulate_grad_batches)
 
         return loss
 
