@@ -17,7 +17,7 @@ from alphanovo.model.decoder import PeptideDecoder
 from alphanovo.model.denovo import DeNovoModel
 from alphanovo.model.encoder import SpectrumEncoder
 from alphanovo.model.evaluate import get_batchable_metrics
-from alphanovo.model.mixins import EncoderDecoderGenerationMixin, InferenceHelpersMixin
+from alphanovo.model.mixins import EncoderDecoderGenerationMixin, InferenceHelpersMixin, TrainingStepLoggingMixin
 from alphanovo.model.outputs import ForwardOutput, InferenceOutput
 from alphanovo.tokenizers import Alphabet
 
@@ -27,6 +27,7 @@ class AlphaNovo(
     DeNovoModel,
     EncoderDecoderGenerationMixin,
     InferenceHelpersMixin,
+    TrainingStepLoggingMixin,
     GenerationMixin,  # type: ignore[reportUnsupportedBase]
 ):
     """
@@ -82,6 +83,9 @@ class AlphaNovo(
         Factory function to create the learning rate scheduler.
     prediction_method : Literal["greedy", "constrained"], optional
         Default decoding strategy for inference, testing, and prediction. Either ``"greedy"`` or ``"constrained"``.
+    average_accumulated_gradients : bool, optional
+        If True, divide the loss by ``accumulate_grad_batches`` to average gradients
+        during gradient accumulation instead of summing them. Default is True.
     log_train_metrics : bool
         Whether to log training metrics.
     log_val_metrics : bool
@@ -121,11 +125,13 @@ class AlphaNovo(
         norm_first: bool = True,
         use_constraints: bool = True,
         weight_decay: float = 1e-5,
+        average_accumulated_gradients: bool = True,
         scheduler_factory: Callable[[Optimizer], LRScheduler] | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__()
         self.alphabet = alphabet
+        self.average_accumulated_gradients = average_accumulated_gradients
         self.save_hyperparameters(ignore=["alphabet", "scheduler_factory"])
 
         # Model architecture hyperparameters.
@@ -347,6 +353,15 @@ class AlphaNovo(
             sync_dist=True,
             prog_bar=True,
         )
+
+        # Log custom step counters for comparing runs with different
+        # gradient accumulation / multi-GPU configurations
+        self._log_step_counters(batch_size=spectra.size(0))
+
+        # Optionally scale loss to average gradients during accumulation instead of summing
+        if self.average_accumulated_gradients:
+            loss = loss / self.trainer.accumulate_grad_batches
+
         return loss
 
     """
