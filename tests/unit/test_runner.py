@@ -10,8 +10,8 @@ import torch
 from pyprojroot import here
 
 from alphanovo.model.alphanovo import InferenceOutput
-from alphanovo.model.runner import ModelRunner
 from alphanovo.model.strategy import get_strategy
+from alphanovo.runner import ModelRunner
 from alphanovo.tokenizers import Alphabet
 
 

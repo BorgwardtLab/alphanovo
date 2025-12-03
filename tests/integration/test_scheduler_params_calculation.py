@@ -10,7 +10,8 @@ import pytest
 import torch
 
 from alphanovo.model.alphanovo import AlphaNovo
-from alphanovo.model.runner import ModelRunner
+from alphanovo.model.casanovo import Casanovo
+from alphanovo.runner import ModelRunner
 
 
 def test_model_runner_with_fractional_scheduler_params(test_config, alphabet):
