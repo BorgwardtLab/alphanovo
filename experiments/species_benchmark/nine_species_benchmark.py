@@ -11,7 +11,7 @@ from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 from tqdm import tqdm
 
-from alphanovo.model.runner import ModelRunner
+from alphanovo.runner import ModelRunner
 from alphanovo.utils.data import Results
 
 
