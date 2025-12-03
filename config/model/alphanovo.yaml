@@ -13,6 +13,10 @@ dim_model: 512
 n_head: 8
 dim_feedforward: 1024
 n_layers: 9
+# Asymmetric scaling: set these to override n_layers for encoder/decoder separately
+# If null, both encoder and decoder use n_layers
+n_encoder_layers: null
+n_decoder_layers: null
 dropout: 0.0
 activation: relu
 norm_first: false

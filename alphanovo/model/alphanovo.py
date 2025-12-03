@@ -108,6 +108,8 @@ class AlphaNovo(
         n_beams: int = 1,
         n_head: int = 8,
         n_layers: int = 9,
+        n_encoder_layers: int | None = None,
+        n_decoder_layers: int | None = None,
         num_return_sequences: int = 1,
         precursor_mass_tol: float = 50,
         temperature: float = 1.0,
@@ -139,6 +141,9 @@ class AlphaNovo(
         self.n_head = n_head
         self.dim_feedforward = dim_feedforward
         self.n_layers = n_layers
+        # Support asymmetric scaling: n_encoder_layers/n_decoder_layers override n_layers
+        self.n_encoder_layers = n_encoder_layers if n_encoder_layers is not None else n_layers
+        self.n_decoder_layers = n_decoder_layers if n_decoder_layers is not None else n_layers
         self.activation = activation
         self.dropout = dropout
         self.dim_intensity = dim_intensity
@@ -177,7 +182,7 @@ class AlphaNovo(
             dim_model=self.dim_model,
             n_head=self.n_head,
             dim_feedforward=self.dim_feedforward,
-            n_layers=self.n_layers,
+            n_layers=self.n_encoder_layers,
             activation=self.activation,
             norm_first=norm_first,
             dropout=self.dropout,
@@ -187,7 +192,7 @@ class AlphaNovo(
             dim_model=self.dim_model,
             n_head=self.n_head,
             dim_feedforward=self.dim_feedforward,
-            n_layers=self.n_layers,
+            n_layers=self.n_decoder_layers,
             activation=self.activation,
             norm_first=norm_first,
             dropout=self.dropout,
