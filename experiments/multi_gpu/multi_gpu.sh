@@ -54,6 +54,27 @@ config_8g_lr5e4_avgddp() {
     )
 }
 
+config_1g_lr5e4_sumddp() {
+    NAME="1g_lr5e4_sumddp"
+    NUM_GPUS=1
+    HYDRA_OVERRIDES=(
+        "training.learning_rate=5e-4"
+        "training.accumulate_grad_batches=1"
+        "training.gradient_reduction=sum"
+        "training.average_accumulated_gradients=false"
+    )
+}
+
+config_1g_lr5e4_avgddp() {
+    NAME="1g_lr5e4_avgddp"
+    NUM_GPUS=1
+    HYDRA_OVERRIDES=(
+        "training.learning_rate=5e-4"
+        "training.accumulate_grad_batches=1"
+        "training.gradient_reduction=average"
+        "training.average_accumulated_gradients=false"
+    )
+}
 # =============================================================================
 # Auto-discover all config_* functions
 # =============================================================================
