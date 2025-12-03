@@ -18,9 +18,7 @@ weight_decay: 1e-5
 train_label_smoothing: 0.01
 gradient_clip_val: 1.0
 gradient_clip_algorithm: "norm"
-gradient_reduction: "average"
 accumulate_grad_batches: 8
-average_accumulated_gradients: true
 precision: 16-mixed
 val_check_interval:  0.25
 check_val_every_n_epoch: 1

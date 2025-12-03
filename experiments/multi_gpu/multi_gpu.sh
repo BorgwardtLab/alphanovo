@@ -31,48 +31,21 @@ BASE_SCRIPT="scripts/training_run_dais.sh"
 #     - GPU_TYPE, CPUS_PER_GPU, MEM_PER_GPU, TIME (optional, uses defaults)
 # =============================================================================
 
-# Experiment 1: 8 GPUs, 5e-4 LR, 1 grad acc, sum DDP, no avg grad acc
-config_8g_lr5e4_sumddp() {
-    NAME="8g_lr5e4_sumddp"
+config_8g_lr5e4() {
+    NAME="8g_lr5e4"
     NUM_GPUS=8
     HYDRA_OVERRIDES=(
         "training.learning_rate=5e-4"
         "training.accumulate_grad_batches=1"
-        "training.gradient_reduction=sum"
-        "training.average_accumulated_gradients=false"
     )
 }
 
-config_8g_lr5e4_avgddp() {
-    NAME="8g_lr5e4_avgddp"
-    NUM_GPUS=8
-    HYDRA_OVERRIDES=(
-        "training.learning_rate=5e-4"
-        "training.accumulate_grad_batches=1"
-        "training.gradient_reduction=average"
-        "training.average_accumulated_gradients=false"
-    )
-}
-
-config_1g_lr5e4_sumddp() {
-    NAME="1g_lr5e4_sumddp"
+config_1g_lr5e4() {
+    NAME="1g_lr5e4"
     NUM_GPUS=1
     HYDRA_OVERRIDES=(
         "training.learning_rate=5e-4"
         "training.accumulate_grad_batches=1"
-        "training.gradient_reduction=sum"
-        "training.average_accumulated_gradients=false"
-    )
-}
-
-config_1g_lr5e4_avgddp() {
-    NAME="1g_lr5e4_avgddp"
-    NUM_GPUS=1
-    HYDRA_OVERRIDES=(
-        "training.learning_rate=5e-4"
-        "training.accumulate_grad_batches=1"
-        "training.gradient_reduction=average"
-        "training.average_accumulated_gradients=false"
     )
 }
 # =============================================================================

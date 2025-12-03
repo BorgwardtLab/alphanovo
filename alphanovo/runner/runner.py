@@ -14,7 +14,6 @@ from lightning.pytorch.plugins.environments import SLURMEnvironment
 from loguru import logger
 from omegaconf import DictConfig
 
-from alphanovo.model.strategy import get_strategy
 from alphanovo.runner.mixins import InferenceMixin, SetupMixin, TrainingMixin
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import SetEpoch
@@ -204,7 +203,7 @@ class ModelRunner(SetupMixin, TrainingMixin, InferenceMixin):
             "enable_checkpointing": self.config.training.checkpoint.save_top_k is not None,
             "max_epochs": self.config.training.max_epochs,
             "num_sanity_val_steps": self.config.training.num_sanity_val_steps,
-            "strategy": get_strategy(self.config),
+            "strategy": "auto",
             "val_check_interval": self.config.training.val_check_interval,
             "check_val_every_n_epoch": self.config.training.check_val_every_n_epoch,
             "deterministic": self.config.training.deterministic,

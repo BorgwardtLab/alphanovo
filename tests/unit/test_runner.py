@@ -10,7 +10,6 @@ import torch
 from pyprojroot import here
 
 from alphanovo.model.alphanovo import InferenceOutput
-from alphanovo.model.strategy import get_strategy
 from alphanovo.runner import ModelRunner
 from alphanovo.tokenizers import Alphabet
 
@@ -220,36 +219,6 @@ class TestDataModuleInitialization:
         runner.initialize_data_module(train_paths=test_files)
         assert runner.datamodule.train_batch_size == 64
         assert runner.datamodule.eval_batch_size == 32
-
-
-class TestGetStrategy:
-    """Test strategy selection."""
-
-    def test_get_strategy_cpu(self, runner):
-        """Test strategy for CPU."""
-        runner.config.compute.accelerator = "cpu"
-        strategy = get_strategy(runner.config)
-        assert strategy == "auto"
-
-    def test_get_strategy_mps(self, runner):
-        """Test strategy for MPS (Apple Silicon)."""
-        runner.config.compute.accelerator = "mps"
-        strategy = get_strategy(runner.config)
-        assert strategy == "auto"
-
-    def test_get_strategy_single_device(self, runner):
-        """Test strategy for single device."""
-        runner.config.compute.devices = 1
-        strategy = get_strategy(runner.config)
-        assert strategy == "auto"
-
-    @pytest.mark.skipif(torch.cuda.device_count() <= 1, reason="Multiple GPUs not available")
-    def test_get_strategy_multi_gpu(self, runner):
-        """Test strategy for multiple GPUs."""
-        runner.config.compute.accelerator = "gpu"
-        runner.config.compute.devices = 2
-        strategy = get_strategy(runner.config)
-        assert strategy == "ddp"
 
 
 class TestProcessPredictions:
