@@ -43,44 +43,14 @@ config_8g_lr5e4_sumddp() {
     )
 }
 
-
-# Experiment 3: 1 GPU, 5e-4 LR, 8 grad acc, avg DDP, no avg grad acc
-config_1g_lr5e4_ga8_avgddp() {
-    NAME="1g_lr5e4_ga8_avgddp"
-    NUM_GPUS=1
+config_8g_lr5e4_avgddp() {
+    NAME="8g_lr5e4_avgddp"
+    NUM_GPUS=8
     HYDRA_OVERRIDES=(
         "training.learning_rate=5e-4"
-        "training.accumulate_grad_batches=8"
+        "training.accumulate_grad_batches=1"
         "training.gradient_reduction=average"
         "training.average_accumulated_gradients=false"
-    )
-}
-
-# Experiment 6: 8 GPUs, no gradient clipping
-config_8g_noclip() {
-    NAME="8g_noclip"
-    NUM_GPUS=8
-    HYDRA_OVERRIDES=(
-        "training.gradient_clip_val=null"
-    )
-}
-
-# Experiment 7: 8 GPUs, gradient clipping at 5
-config_8g_clip5() {
-    NAME="8g_clip5"
-    NUM_GPUS=8
-    HYDRA_OVERRIDES=(
-        "training.gradient_clip_val=5"
-    )
-}
-
-# Experiment 8: 8 GPUs, gradient clipping at 5
-config_8g_clip5() {
-    NAME="8g_clip5"
-    NUM_GPUS=8
-    HYDRA_OVERRIDES=(
-        "training.gradient_clip_val=5"
-        "training.gradient_reduction=average"
     )
 }
 
