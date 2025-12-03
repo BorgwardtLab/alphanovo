@@ -1,16 +1,14 @@
 """Mixin classes for the de novo peptide sequencing model."""
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import einops
 import torch
 from alphabase.constants.atom import MASS_ISOTOPE
+from lightning.pytorch import Trainer
 from torch.nn import functional
 from transformers.generation import LogitsProcessorList, StoppingCriteriaList  # type: ignore
 from transformers.modeling_outputs import BaseModelOutput
-
-if TYPE_CHECKING:
-    from lightning.pytorch import Trainer
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.constraints import (
