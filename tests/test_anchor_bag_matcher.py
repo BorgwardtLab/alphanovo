@@ -8,9 +8,13 @@ from collections import Counter
 import pytest
 
 from alphanovo.utils.anchor_bag_matcher import (
+    BAG_TO_SINGLE,
+    SINGLE_TO_BAG,
+    ExpansionType,
     anchor_bag_search,
     build_fasta_index,
     build_protein_index,
+    expand_pattern_variants,
     find_anchor_occurrences,
     match_pattern,
     normalize_il,
@@ -467,3 +471,208 @@ class TestILNormalization:
 
         # Should NOT match because L != I without normalization
         assert "PEPTLDE" in not_found
+
+
+class TestMassEquivalenceExpansion:
+    """Test mass-equivalent pattern expansion (GG<->N, AG<->Q)."""
+
+    # --- Unit tests for constants ---
+
+    def test_mass_equivalence_constants(self):
+        """Verify mass equivalence lookup tables are correct."""
+        assert SINGLE_TO_BAG["N"] == Counter("GG")
+        assert SINGLE_TO_BAG["Q"] == Counter("AG")
+        assert BAG_TO_SINGLE[frozenset(Counter("GG").items())] == "N"
+        assert BAG_TO_SINGLE[frozenset(Counter("AG").items())] == "Q"
+
+    # --- Unit tests for expand_pattern_variants ---
+
+    def test_expand_original_always_included(self):
+        """Original pattern is always in variants."""
+        elements = parse_pattern("PEPTIDE")
+        variants = expand_pattern_variants("PEPTIDE", elements)
+
+        assert any(v.expansion_type == ExpansionType.ORIGINAL for v in variants)
+
+    def test_expand_no_expandable_positions(self):
+        """Pattern without N/Q/[GG]/[AG] returns only original."""
+        elements = parse_pattern("PEPTIDE")  # No N or Q
+        variants = expand_pattern_variants("PEPTIDE", elements)
+
+        assert len(variants) == 1
+
+    def test_expand_bag_collapse_gg_to_n(self):
+        """Bag [GG] collapses to anchor N."""
+        elements = parse_pattern("PE[GG]TIDE")
+        variants = expand_pattern_variants("PE[GG]TIDE", elements)
+
+        collapsed = [v for v in variants if v.expansion_type == ExpansionType.BAG_COLLAPSED]
+        assert len(collapsed) == 1
+        assert collapsed[0].elements == ("PENTIDE",)  # Merged anchor
+
+    def test_expand_bag_collapse_ag_to_q(self):
+        """Bag [AG] collapses to anchor Q."""
+        elements = parse_pattern("PE[AG]TIDE")
+        variants = expand_pattern_variants("PE[AG]TIDE", elements)
+
+        collapsed = [v for v in variants if v.expansion_type == ExpansionType.BAG_COLLAPSED]
+        assert len(collapsed) == 1
+        assert collapsed[0].elements == ("PEQTIDE",)
+
+    def test_expand_bag_ga_same_as_ag(self):
+        """[GA] is same as [AG] (bags are unordered)."""
+        elements = parse_pattern("[GA]TIDE")
+        variants = expand_pattern_variants("[GA]TIDE", elements)
+
+        collapsed = [v for v in variants if v.expansion_type == ExpansionType.BAG_COLLAPSED]
+        assert len(collapsed) == 1
+        assert collapsed[0].elements == ("QTIDE",)
+
+    def test_expand_anchor_n_to_bag_gg(self):
+        """Anchor N expands to bag [GG]."""
+        elements = parse_pattern("PENTIDE")
+        variants = expand_pattern_variants("PENTIDE", elements)
+
+        expanded = [v for v in variants if v.expansion_type == ExpansionType.ANCHOR_EXPANDED]
+        assert len(expanded) == 1
+        # PENTIDE -> PE + [GG] + TIDE
+        assert expanded[0].elements == ("PE", Counter("GG"), "TIDE")
+
+    def test_expand_anchor_q_to_bag_ag(self):
+        """Anchor Q expands to bag [AG]."""
+        elements = parse_pattern("PEQTIDE")
+        variants = expand_pattern_variants("PEQTIDE", elements)
+
+        expanded = [v for v in variants if v.expansion_type == ExpansionType.ANCHOR_EXPANDED]
+        assert len(expanded) == 1
+        assert expanded[0].elements == ("PE", Counter("AG"), "TIDE")
+
+    def test_expand_n_at_start_of_anchor(self):
+        """N at position 0 of anchor."""
+        elements = parse_pattern("NPTIDE")
+        variants = expand_pattern_variants("NPTIDE", elements)
+
+        expanded = [v for v in variants if v.expansion_type == ExpansionType.ANCHOR_EXPANDED]
+        assert len(expanded) == 1
+        # Should become [GG] + PTIDE
+        assert expanded[0].elements == (Counter("GG"), "PTIDE")
+
+    def test_expand_n_at_end_of_anchor(self):
+        """N at last position of anchor."""
+        elements = parse_pattern("PEPTIDEN")
+        variants = expand_pattern_variants("PEPTIDEN", elements)
+
+        expanded = [v for v in variants if v.expansion_type == ExpansionType.ANCHOR_EXPANDED]
+        assert len(expanded) == 1
+        # Should become PEPTIDE + [GG]
+        assert expanded[0].elements == ("PEPTIDE", Counter("GG"))
+
+    def test_expand_multiple_n_positions(self):
+        """Multiple N positions each generate a variant."""
+        elements = parse_pattern("NENTIDE")  # Two N's
+        variants = expand_pattern_variants("NENTIDE", elements)
+
+        expanded = [v for v in variants if v.expansion_type == ExpansionType.ANCHOR_EXPANDED]
+        assert len(expanded) == 2  # One variant per N position
+
+    def test_expand_bag_not_matching_equivalence(self):
+        """Bag that doesn't match any equivalence is not collapsed."""
+        elements = parse_pattern("[ABC]PEPTIDE")  # ABC != GG or AG
+        variants = expand_pattern_variants("[ABC]PEPTIDE", elements)
+
+        # Only original variant
+        assert len(variants) == 1
+
+    def test_expand_preserves_il_normalization(self):
+        """I/L normalization from parse_pattern is preserved through expansion."""
+        elements = parse_pattern("PENLTIDE", normalizer=normalize_il)  # L->I
+        variants = expand_pattern_variants("PENLTIDE", elements)
+
+        # All anchors should have L->I normalization (from parse_pattern)
+        for v in variants:
+            for elem in v.elements:
+                if isinstance(elem, str):
+                    assert "L" not in elem
+
+    # --- Integration tests with anchor_bag_search ---
+
+    def test_search_finds_gg_when_pattern_has_n(self, tmp_path):
+        """Pattern with N finds protein with GG."""
+        fasta_path = tmp_path / "test.fasta"
+        fasta_path.write_text(">P1\nXYZPEGGTIDEXYZ\n")
+
+        patterns = ["PENTIDE"]
+        not_found, p2prot, _ = anchor_bag_search(patterns, fasta_path, expand_mass_equivalents=True)
+
+        assert "PENTIDE" in p2prot
+        assert p2prot["PENTIDE"] == {"P1"}
+
+    def test_search_finds_n_when_pattern_has_gg_bag(self, tmp_path):
+        """Pattern with [GG] bag finds protein with N."""
+        fasta_path = tmp_path / "test.fasta"
+        fasta_path.write_text(">P1\nXYZPENTIDEXYZ\n")
+
+        patterns = ["PE[GG]TIDE"]
+        not_found, p2prot, _ = anchor_bag_search(patterns, fasta_path, expand_mass_equivalents=True)
+
+        assert "PE[GG]TIDE" in p2prot
+        assert p2prot["PE[GG]TIDE"] == {"P1"}
+
+    def test_search_finds_ag_when_pattern_has_q(self, tmp_path):
+        """Pattern with Q finds protein with AG."""
+        fasta_path = tmp_path / "test.fasta"
+        fasta_path.write_text(">P1\nXYZPEAGTIDEXYZ\n")
+
+        patterns = ["PEQTIDE"]
+        not_found, p2prot, _ = anchor_bag_search(patterns, fasta_path, expand_mass_equivalents=True)
+
+        assert "PEQTIDE" in p2prot
+
+    def test_search_finds_q_when_pattern_has_ag_bag(self, tmp_path):
+        """Pattern with [AG] bag finds protein with Q."""
+        fasta_path = tmp_path / "test.fasta"
+        fasta_path.write_text(">P1\nXYZPEQTIDEXYZ\n")
+
+        patterns = ["PE[AG]TIDE"]
+        not_found, p2prot, _ = anchor_bag_search(patterns, fasta_path, expand_mass_equivalents=True)
+
+        assert "PE[AG]TIDE" in p2prot
+
+    def test_search_expansion_disabled_by_default(self, tmp_path):
+        """Mass equivalence expansion is disabled by default."""
+        fasta_path = tmp_path / "test.fasta"
+        fasta_path.write_text(">P1\nXYZPEGGTIDEXYZ\n")
+
+        patterns = ["PENTIDE"]
+        not_found, p2prot, _ = anchor_bag_search(patterns, fasta_path)
+
+        # Should NOT find because expansion is disabled
+        assert "PENTIDE" in not_found
+
+    def test_search_finds_both_exact_and_equivalent(self, tmp_path):
+        """Pattern matches both exact and mass-equivalent proteins."""
+        fasta_path = tmp_path / "test.fasta"
+        fasta_path.write_text(">P1\nXYZPENTIDEXYZ\n>P2\nXYZPEGGTIDEXYZ\n")
+
+        patterns = ["PENTIDE"]
+        not_found, p2prot, _ = anchor_bag_search(patterns, fasta_path, expand_mass_equivalents=True)
+
+        assert "PENTIDE" in p2prot
+        assert p2prot["PENTIDE"] == {"P1", "P2"}
+
+    def test_search_expansion_with_il_normalization(self, tmp_path):
+        """Mass equivalence works together with I/L normalization."""
+        fasta_path = tmp_path / "test.fasta"
+        # Protein has I and GG
+        fasta_path.write_text(">P1\nXYZPEGGTIDEXYZ\n")
+
+        # Pattern has L and N (both should be normalized/expanded)
+        patterns = ["PENTLDE"]  # L->I, N->[GG]
+        not_found, p2prot, _ = anchor_bag_search(
+            patterns,
+            fasta_path,
+            normalizer=normalize_il,
+            expand_mass_equivalents=True,
+        )
+
+        assert "PENTLDE" in p2prot

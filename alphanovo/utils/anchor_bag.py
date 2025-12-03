@@ -16,10 +16,8 @@ Example: PEPTIDE with bonds 0,1,4,5 observed (b1,b2,y2,y1)
 Result: ['P', 'E', Counter({P:1,T:1,I:1}), 'D', 'E']
 """
 
-from __future__ import annotations
-
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -44,10 +42,6 @@ class AnchorBagSequence:
     original_sequence: str
     bond_coverage: np.ndarray  # shape (nAA-1,), True if bond i observed
     resolved_mask: np.ndarray  # shape (nAA,), True if residue i resolved
-
-    # Derived attributes
-    anchor_ranges: list[tuple[int, int]] = field(default_factory=list)
-    bag_ranges: list[tuple[int, int]] = field(default_factory=list)
 
     @property
     def n_resolved(self) -> int:
@@ -78,20 +72,14 @@ class AnchorBagSequence:
             return 0.0
         return float(self.bond_coverage.mean())
 
-    def to_string(self, bag_format: str = "brackets") -> str:
-        """Format as human-readable string.
-
-        Args:
-            bag_format: "brackets" for [IPT], "braces" for {IPT}, "parens" for (IPT)
-        """
-        left, right = {"brackets": "[]", "braces": "{}", "parens": "()"}[bag_format]
+    def to_string(self) -> str:
+        """Format as human-readable string with bags in brackets, e.g. 'PE[IPT]DE'."""
         parts = []
         for e in self.elements:
             if isinstance(e, str):
                 parts.append(e)
             else:
-                bag_str = "".join(sorted(e.elements()))
-                parts.append(f"{left}{bag_str}{right}")
+                parts.append(f"[{''.join(sorted(e.elements()))}]")
         return "".join(parts)
 
     def __repr__(self) -> str:
@@ -142,22 +130,13 @@ def resolved_mask_from_bonds(bond_coverage: np.ndarray) -> np.ndarray:
     n_bonds = len(bond_coverage)
     n_aa = n_bonds + 1
 
-    if n_aa == 0:
-        return np.array([], dtype=bool)
     if n_aa == 1:
         return np.array([True], dtype=bool)  # Single AA is always resolved
 
     resolved = np.zeros(n_aa, dtype=bool)
-
-    # N-terminus: only needs bond 0
-    resolved[0] = bond_coverage[0]
-
-    # C-terminus: only needs bond n-2
-    resolved[n_aa - 1] = bond_coverage[n_bonds - 1]
-
-    # Internal residues: need both adjacent bonds
-    for i in range(1, n_aa - 1):
-        resolved[i] = bond_coverage[i - 1] and bond_coverage[i]
+    resolved[0] = bond_coverage[0]  # N-terminus: only needs bond 0
+    resolved[-1] = bond_coverage[-1]  # C-terminus: only needs last bond
+    resolved[1:-1] = bond_coverage[:-1] & bond_coverage[1:]  # Internal: need both adjacent
 
     return resolved
 
@@ -214,38 +193,6 @@ def build_anchor_bag(
     return elements
 
 
-def compute_ranges(resolved_mask: np.ndarray) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
-    """Compute anchor and bag ranges from resolved mask.
-
-    Returns:
-        Tuple of (anchor_ranges, bag_ranges) where each is list of (start, end) tuples
-    """
-    anchor_ranges = []
-    bag_ranges = []
-
-    if len(resolved_mask) == 0:
-        return anchor_ranges, bag_ranges
-
-    i = 0
-    n_aa = len(resolved_mask)
-
-    while i < n_aa:
-        if resolved_mask[i]:
-            # Anchor segment
-            start = i
-            while i < n_aa and resolved_mask[i]:
-                i += 1
-            anchor_ranges.append((start, i))
-        else:
-            # Bag segment
-            start = i
-            while i < n_aa and not resolved_mask[i]:
-                i += 1
-            bag_ranges.append((start, i))
-
-    return anchor_ranges, bag_ranges
-
-
 def compute_anchor_bag(
     sequence: str,
     fragment_intensity_df: pd.DataFrame,
@@ -286,20 +233,17 @@ def compute_anchor_bag(
     bonds = bond_coverage_from_dense(fragment_intensity_df, frag_start_idx, frag_stop_idx, intensity_threshold)
     resolved_mask = resolved_mask_from_bonds(bonds)
     elements = build_anchor_bag(sequence, resolved_mask, bonds)
-    anchor_ranges, bag_ranges = compute_ranges(resolved_mask)
 
     return AnchorBagSequence(
         elements=elements,
         original_sequence=sequence,
         bond_coverage=bonds,
         resolved_mask=resolved_mask,
-        anchor_ranges=anchor_ranges,
-        bag_ranges=bag_ranges,
     )
 
 
 def compute_anchor_bag_for_library(
-    speclib: SpecLibFlat,
+    speclib: "SpecLibFlat",
     *,
     intensity_threshold: float = 0.0,
 ) -> list[AnchorBagSequence]:

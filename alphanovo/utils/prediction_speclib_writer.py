@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,7 +30,7 @@ def _ensure_tensor(tokens: Iterable[int] | torch.Tensor) -> torch.Tensor:
     return torch.tensor(list(tokens), dtype=torch.long)
 
 
-def _resolve_speclib(dataset: SpectraDataset) -> SpecLibFlat:
+def _resolve_speclib(dataset: "SpectraDataset") -> SpecLibFlat:
     from alphanovo.dataset.dataset import SpectraDataset
 
     if not isinstance(dataset, SpectraDataset):
@@ -65,7 +63,7 @@ def _prepare_source_tables(speclib_flat: SpecLibFlat) -> tuple[pd.DataFrame, pd.
     return source_precursor, source_fragment
 
 
-def _prepare_predictions_table(results: Results, alphabet: Alphabet) -> pd.DataFrame | None:
+def _prepare_predictions_table(results: Results, alphabet: "Alphabet") -> pd.DataFrame | None:
     predictions = results.predictions.copy()
     if "spec_idx" not in predictions.columns:
         raise KeyError("Predictions DataFrame is missing 'spec_idx'.")
@@ -261,8 +259,8 @@ def _build_enriched_library(
 def export_predictions_as_speclib(
     *,
     results: Results,
-    alphabet: Alphabet,
-    dataset: SpectraDataset,
+    alphabet: "Alphabet",
+    dataset: "SpectraDataset",
     output_path: Path,
     fragment_config: FragmentConfig | None = None,
 ) -> tuple[Path, SpecLibFlat | None]:

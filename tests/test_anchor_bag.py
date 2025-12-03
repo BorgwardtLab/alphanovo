@@ -144,18 +144,6 @@ class TestAnchorBagSequence:
         )
         assert ab.to_string() == "PE[IPT]DE"
 
-    def test_to_string_braces(self):
-        """Brace format for bags."""
-        from collections import Counter
-
-        ab = AnchorBagSequence(
-            elements=["A", Counter("BC"), "D"],
-            original_sequence="ABCD",
-            bond_coverage=np.array([True, False, True]),
-            resolved_mask=np.array([True, False, False, True]),
-        )
-        assert ab.to_string(bag_format="braces") == "A{BC}D"
-
     def test_n_resolved(self):
         """Count of resolved residues."""
         ab = AnchorBagSequence(

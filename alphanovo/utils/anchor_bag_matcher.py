@@ -12,16 +12,48 @@ Example
 >>> print(f"Found {len(p2prot)} patterns in proteins")
 """
 
-from __future__ import annotations
-
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 
 import ahocorasick
 
 from alphanovo.utils.fasta_mapping import parse_fasta
+
+MASS_EQUIVALENCES: list[tuple[str, str]] = [
+    ("N", "GG"),  # Asparagine <-> Gly-Gly (114.04 Da)
+    ("Q", "AG"),  # Glutamine <-> Ala-Gly (128.06 Da)
+]
+
+SINGLE_TO_BAG: dict[str, Counter] = {aa: Counter(bag) for aa, bag in MASS_EQUIVALENCES}
+BAG_TO_SINGLE: dict[frozenset[tuple[str, int]], str] = {
+    frozenset(Counter(bag).items()): aa for aa, bag in MASS_EQUIVALENCES
+}
+
+
+class ExpansionType(Enum):
+    """Type of mass-equivalence expansion applied to a pattern."""
+
+    ORIGINAL = "original"  # No expansion, original pattern
+    BAG_COLLAPSED = "bag_collapsed"  # Bag [GG] -> anchor N
+    ANCHOR_EXPANDED = "anchor_expanded"  # Anchor N -> bag [GG]
+
+
+@dataclass(frozen=True)
+class PatternVariant:
+    """A pattern variant with expansion tracking.
+
+    Attributes:
+        original_pattern: The original pattern string before expansion
+        elements: Parsed pattern elements (tuple of str | Counter)
+        expansion_type: Type of expansion applied
+    """
+
+    original_pattern: str
+    elements: tuple  # tuple[str | Counter, ...]
+    expansion_type: ExpansionType
 
 
 def _identity(s: str) -> str:
@@ -112,6 +144,131 @@ def parse_pattern(
 
     _flush_anchor(current_anchor, elements, normalizer)
     return elements
+
+
+def _merge_adjacent_anchors(elements: list) -> list:
+    """Merge adjacent string anchors into single anchors.
+
+    After bag collapse, we might have ['PE', 'N', 'TIDE'] which should
+    become ['PENTIDE'] for proper anchor-based matching.
+
+    Args:
+        elements: List of str (anchors) or Counter (bags)
+
+    Returns:
+        New list with adjacent strings merged
+    """
+    if not elements:
+        return elements
+
+    merged: list = []
+    current_anchor_parts: list[str] = []
+
+    for elem in elements:
+        if isinstance(elem, str):
+            current_anchor_parts.append(elem)
+        else:
+            if current_anchor_parts:
+                merged.append("".join(current_anchor_parts))
+                current_anchor_parts = []
+            merged.append(elem)
+
+    if current_anchor_parts:
+        merged.append("".join(current_anchor_parts))
+
+    return merged
+
+
+def expand_pattern_variants(
+    original_pattern: str,
+    elements: list,
+) -> list[PatternVariant]:
+    """Expand a parsed pattern into all mass-equivalent variants.
+
+    Generates variants by:
+    1. Collapsing bags that match mass equivalences: [GG] -> N, [AG] -> Q
+    2. Expanding anchor positions that match: N -> [GG], Q -> [AG]
+
+    Args:
+        original_pattern: Original pattern string
+        elements: Parsed elements from parse_pattern()
+
+    Returns:
+        List of PatternVariant objects, always including the original.
+
+    Examples:
+        >>> elems = parse_pattern("PE[GG]TIDE")
+        >>> variants = expand_pattern_variants("PE[GG]TIDE", elems)
+        >>> len(variants)  # Original + collapsed
+        2
+        >>> elems = parse_pattern("PENTIDE")
+        >>> variants = expand_pattern_variants("PENTIDE", elems)
+        >>> len(variants)  # Original + expanded
+        2
+    """
+    variants: list[PatternVariant] = []
+
+    # Always include original
+    variants.append(
+        PatternVariant(
+            original_pattern=original_pattern,
+            elements=tuple(elements),
+            expansion_type=ExpansionType.ORIGINAL,
+        )
+    )
+
+    # Generate single-substitution variants
+    for elem_idx, elem in enumerate(elements):
+        if isinstance(elem, Counter):
+            # Bag collapse: [GG] -> N, [AG] -> Q
+            bag_key = frozenset(elem.items())
+            if bag_key not in BAG_TO_SINGLE:
+                continue
+            single_aa = BAG_TO_SINGLE[bag_key]
+
+            # Build new elements with bag replaced by single AA
+            new_elements = [*elements[:elem_idx], single_aa, *elements[elem_idx + 1 :]]
+            # Merge adjacent anchors
+            new_elements = _merge_adjacent_anchors(new_elements)
+
+            variants.append(
+                PatternVariant(
+                    original_pattern=original_pattern,
+                    elements=tuple(new_elements),
+                    expansion_type=ExpansionType.BAG_COLLAPSED,
+                )
+            )
+        else:
+            # Anchor expansion: N -> [GG], Q -> [AG]
+            anchor = elem
+            for pos, char in enumerate(anchor):
+                if char not in SINGLE_TO_BAG:
+                    continue
+                bag = SINGLE_TO_BAG[char]
+
+                # Split anchor (already normalized from parse_pattern)
+                before = anchor[:pos] if pos > 0 else None
+                after = anchor[pos + 1 :] if pos + 1 < len(anchor) else None
+
+                # Build new elements fragment
+                new_elem_fragment: list = []
+                if before:
+                    new_elem_fragment.append(before)
+                new_elem_fragment.append(bag)
+                if after:
+                    new_elem_fragment.append(after)
+
+                new_elements = elements[:elem_idx] + new_elem_fragment + elements[elem_idx + 1 :]
+
+                variants.append(
+                    PatternVariant(
+                        original_pattern=original_pattern,
+                        elements=tuple(new_elements),
+                        expansion_type=ExpansionType.ANCHOR_EXPANDED,
+                    )
+                )
+
+    return variants
 
 
 @dataclass
@@ -380,10 +537,38 @@ def build_fasta_index(
     return {prot_id: build_protein_index(prot_id, normalizer(seq)) for prot_id, seq in fasta.items()}
 
 
+def _build_patterns_to_match(
+    parsed: dict[str, list],
+    *,
+    expand: bool,
+) -> list[tuple[str, list]]:
+    """Build list of (original_pattern, elements) tuples to match."""
+    if not expand:
+        return list(parsed.items())
+
+    patterns_to_match: list[tuple[str, list]] = []
+    for pattern_str, elements in parsed.items():
+        variants = expand_pattern_variants(pattern_str, elements)
+        patterns_to_match.extend((v.original_pattern, list(v.elements)) for v in variants)
+    return patterns_to_match
+
+
+def _collect_anchors(patterns_to_match: list[tuple[str, list]]) -> set[str]:
+    """Collect all anchors >= MIN_ANCHOR_LENGTH for batch search."""
+    return {
+        elem
+        for _, elements in patterns_to_match
+        for elem in elements
+        if isinstance(elem, str) and len(elem) >= MIN_ANCHOR_LENGTH
+    }
+
+
 def anchor_bag_search(
     patterns: Iterable[str],
     fasta_path: str | Path,
     normalizer: Callable[[str], str] | None = normalize_il,
+    *,
+    expand_mass_equivalents: bool = False,
 ) -> tuple[set[str], dict[str, set[str]], dict[str, set[str]]]:
     """Search anchor-bag patterns in a FASTA file.
 
@@ -395,6 +580,8 @@ def anchor_bag_search(
         normalizer: Function to normalize sequences (default: I/L collapsing).
                     Applied to both patterns and FASTA sequences.
                     Pass None for no normalization.
+        expand_mass_equivalents: If True, expand patterns to include mass-equivalent
+                    variants (GG<->N, AG<->Q). Default False.
 
     Returns:
         Tuple of:
@@ -409,35 +596,22 @@ def anchor_bag_search(
     if not patterns_list:
         return set(), {}, {}
 
-    # Build index with normalized sequences
     protein_indices = build_fasta_index(fasta_path, normalizer)
-
-    # Parse all patterns with normalization
     parsed = {p: parse_pattern(p, normalizer) for p in patterns_list}
-
-    # Collect all anchors >= MIN_ANCHOR_LENGTH for batch search
-    all_anchors: set[str] = set()
-    for elements in parsed.values():
-        for elem in elements:
-            if isinstance(elem, str) and len(elem) >= MIN_ANCHOR_LENGTH:
-                all_anchors.add(elem)
-
-    # Find all anchor occurrences once
+    patterns_to_match = _build_patterns_to_match(parsed, expand=expand_mass_equivalents)
+    all_anchors = _collect_anchors(patterns_to_match)
     anchor_occurrences = find_anchor_occurrences(list(all_anchors), protein_indices)
 
-    # Match each pattern
     pattern_to_proteins: dict[str, set[str]] = {}
     protein_to_patterns: dict[str, set[str]] = defaultdict(set)
 
-    for pattern_str, elements in parsed.items():
+    for original_pattern, elements in patterns_to_match:
         matches = match_pattern(elements, protein_indices, anchor_occurrences)
-
-        matched_proteins = {m.protein_id for m in matches}
-        if matched_proteins:
-            pattern_to_proteins[pattern_str] = matched_proteins
+        if matches:
+            matched_proteins = {m.protein_id for m in matches}
+            pattern_to_proteins.setdefault(original_pattern, set()).update(matched_proteins)
             for prot_id in matched_proteins:
-                protein_to_patterns[prot_id].add(pattern_str)
+                protein_to_patterns[prot_id].add(original_pattern)
 
-    not_found = set(patterns_list) - set(pattern_to_proteins.keys())
-
+    not_found = set(patterns_list) - set(pattern_to_proteins)
     return not_found, pattern_to_proteins, dict(protein_to_patterns)
