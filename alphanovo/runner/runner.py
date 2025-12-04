@@ -53,11 +53,12 @@ class ModelRunner(SetupMixin, TrainingMixin, InferenceMixin):
         self._setup_loggers()
 
         # Configure callbacks
-        self.callbacks = [
-            LearningRateMonitor(logging_interval="step"),
-            SetEpoch(),
-        ]
+        self.callbacks = [SetEpoch()]
         self._setup_callbacks()
+
+        # LearningRateMonitor requires at least one logger
+        if self.loggers:
+            self.callbacks.insert(0, LearningRateMonitor(logging_interval="step"))
 
         if torch.cuda.is_available():
             device_properties = torch.cuda.get_device_properties(0)
