@@ -240,6 +240,17 @@ class SlurmMonitor(App):
 
         total_jobs = len(jobs)
 
+        # Sort by JobID descending (most recent first)
+        # JobID may be "12345" or "12345_0" for array jobs; extract numeric prefix
+        def job_sort_key(job: tuple[str, ...]) -> int:
+            job_id = job[0].split("_")[0].strip()
+            try:
+                return int(job_id)
+            except ValueError:
+                return 0
+
+        jobs.sort(key=job_sort_key, reverse=True)
+
         return jobs, total_jobs, total_requeues, max_requeues
 
     def refresh_data(self) -> None:
