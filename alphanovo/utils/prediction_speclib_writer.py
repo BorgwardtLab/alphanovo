@@ -215,7 +215,7 @@ def _build_enriched_library(
     charged_frag_types = get_charged_frag_types(
         list(base_fragment_types)
         if base_fragment_types is not None
-        else ["b", "y", "b_NH3", "y_NH3", "b_H2O", "y_H2O"],
+        else ["a", "x", "b", "y", "c", "z", "b_NH3", "y_NH3", "b_H2O", "y_H2O", "c_lossH", "z_addH"],
         fragment_config.max_fragment_charge,
     )
     enriched = add_dense_lib(flatlib, charged_frag_types)
