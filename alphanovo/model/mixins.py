@@ -6,6 +6,7 @@ import einops
 import torch
 from alphabase.constants.atom import MASS_ISOTOPE
 from lightning.pytorch import Trainer
+from loguru import logger
 from torch.nn import functional
 from transformers.generation import LogitsProcessorList, StoppingCriteriaList  # type: ignore
 from transformers.modeling_outputs import BaseModelOutput
@@ -680,3 +681,166 @@ class TrainingStepLoggingMixin:
             on_step=True,
             on_epoch=False,
         )
+
+
+class DistributedEvalMixin:
+    """Mixin for handling distributed evaluation with deduplication.
+
+    When using drop_last=False in DDP, some samples may be duplicated across
+    ranks for padding. This mixin provides methods to:
+    1. Store evaluation outputs during steps
+    2. Determine sample ownership (first occurrence globally)
+    3. Compute metrics only on owned samples to avoid double-counting
+
+    Attributes (to be defined by the using class)
+    ----------------------------------------------
+    trainer : pl.Trainer
+        The PyTorch Lightning trainer.
+    device : torch.device
+        The device the model is on.
+
+    Notes
+    -----
+    The using class must initialize:
+    - self._val_outputs: list[dict[str, torch.Tensor]] = []
+    - self._test_outputs: list[dict[str, torch.Tensor]] = []
+    """
+
+    def _store_eval_outputs(
+        self,
+        outputs_list: list[dict[str, torch.Tensor]],
+        output: InferenceOutput,
+    ) -> None:
+        """Store evaluation outputs for epoch-end deduplication.
+
+        Parameters
+        ----------
+        outputs_list : list[dict[str, torch.Tensor]]
+            The list to append outputs to (_val_outputs or _test_outputs).
+        output : InferenceOutput
+            The inference output containing prediction, gt_tokens, precursors,
+            conf, and spec_idx.
+        """
+        outputs_list.append(
+            {
+                "spec_idx": output.spec_idx.detach().cpu(),
+                "prediction": output.prediction.detach().cpu(),
+                "gt_tokens": output.gt_tokens.detach().cpu(),
+                "prec_mz": output.precursors[:, 2].detach().cpu(),
+                "prec_charge": output.precursors[:, 1].detach().cpu(),
+                "conf": output.conf.detach().cpu()
+                if output.conf is not None
+                else torch.zeros(output.gt_tokens.shape[0]),
+            }
+        )
+
+    def _compute_ownership_mask(
+        self,
+        local_spec_idx: torch.Tensor,
+    ) -> torch.Tensor:
+        """Compute which samples this rank owns (first occurrence globally).
+
+        In DDP with drop_last=False, samples may be duplicated across ranks.
+        This method determines which samples this rank "owns" by finding
+        the first global occurrence of each spec_idx.
+
+        Parameters
+        ----------
+        local_spec_idx : torch.Tensor
+            Spectrum indices for this rank's samples.
+
+        Returns
+        -------
+        torch.Tensor
+            Boolean mask indicating which local samples this rank owns.
+        """
+        if self.trainer.world_size > 1:
+            # Gather spec_idx from all ranks
+            gathered_spec_idx = self.all_gather(local_spec_idx)
+            all_spec_idx = gathered_spec_idx.flatten()
+
+            # Find first occurrence of each spec_idx
+            seen = {}
+            for global_idx, spec_id in enumerate(all_spec_idx.tolist()):
+                if spec_id not in seen:
+                    seen[spec_id] = global_idx
+
+            # Determine which local samples this rank owns
+            rank = self.trainer.global_rank
+            n_local = len(local_spec_idx)
+            local_start = rank * n_local
+
+            owned_mask = torch.zeros(n_local, dtype=torch.bool)
+            for local_idx, spec_id in enumerate(local_spec_idx.tolist()):
+                global_idx = local_start + local_idx
+                if seen[spec_id] == global_idx:
+                    owned_mask[local_idx] = True
+        else:
+            # Single GPU: deduplicate locally
+            seen = set()
+            owned_mask = torch.zeros(len(local_spec_idx), dtype=torch.bool)
+            for i, spec_id in enumerate(local_spec_idx.tolist()):
+                if spec_id not in seen:
+                    seen.add(spec_id)
+                    owned_mask[i] = True
+
+        return owned_mask
+
+    def _process_epoch_end(
+        self,
+        outputs_list: list[dict[str, torch.Tensor]],
+        metrics: torch.nn.ModuleDict,
+        prefix: str,
+    ) -> None:
+        """Process epoch end: deduplicate and compute metrics.
+
+        Parameters
+        ----------
+        outputs_list : list[dict[str, torch.Tensor]]
+            Stored outputs from validation/test steps.
+        metrics : torch.nn.ModuleDict
+            The metrics to update and compute.
+        prefix : str
+            Metric name prefix ("val" or "test").
+        """
+        if not outputs_list:
+            for v in metrics.values():
+                v.reset()
+            return
+
+        # Concatenate local outputs
+        local_spec_idx = torch.cat([o["spec_idx"] for o in outputs_list])
+        local_predictions = torch.cat([o["prediction"] for o in outputs_list])
+        local_gt_tokens = torch.cat([o["gt_tokens"] for o in outputs_list])
+        local_prec_mz = torch.cat([o["prec_mz"] for o in outputs_list])
+        local_prec_charge = torch.cat([o["prec_charge"] for o in outputs_list])
+        local_conf = torch.cat([o["conf"] for o in outputs_list])
+
+        # Compute ownership mask
+        owned_mask = self._compute_ownership_mask(local_spec_idx)
+
+        n_owned = owned_mask.sum().item()
+        n_total = len(local_spec_idx)
+        if n_owned < n_total:
+            logger.debug(
+                f"Rank {self.trainer.global_rank}: Processing {n_owned}/{n_total} "
+                f"{prefix} samples (rest are padding duplicates)"
+            )
+
+        # Update metrics with owned samples only
+        if owned_mask.any():
+            self._log_metrics(
+                prefix=prefix,
+                metrics=metrics,
+                peptides_pred=local_predictions[owned_mask].to(self.device),
+                peptide_truth=local_gt_tokens[owned_mask].to(self.device),
+                prec_mz=local_prec_mz[owned_mask].to(self.device),
+                prec_charge=local_prec_charge[owned_mask].to(self.device),
+                conf=local_conf[owned_mask].to(self.device),
+                sync_dist=True,
+            )
+
+        # Reset for next epoch
+        for v in metrics.values():
+            v.reset()
+        outputs_list.clear()

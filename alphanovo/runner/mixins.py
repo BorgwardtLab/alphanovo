@@ -480,6 +480,9 @@ class InferenceMixin:
         """
         if self.config.model.name == "alphanovo":
             predictions = InferenceOutput.concat(predictions, self.model.alphabet)
+            # Deduplicate predictions to remove padding samples from DDP
+            if predictions.spec_idx is not None:
+                predictions = predictions.deduplicate()
             if predictions.prediction.dim() == 2:
                 predictions.prediction = predictions.prediction.unsqueeze(1)
             if predictions.prediction.dim() == 2:
