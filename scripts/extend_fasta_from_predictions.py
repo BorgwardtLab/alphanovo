@@ -30,7 +30,12 @@ if str(LOCAL_ALPHANOVO_PATH) not in alphanovo.__path__:
     alphanovo.__path__.insert(0, str(LOCAL_ALPHANOVO_PATH))
 
 from alphanovo.utils.anchor_bag import compute_anchor_bag
-from alphanovo.utils.anchor_bag_matcher import anchor_bag_search, normalize_il
+from alphanovo.utils.anchor_bag_matcher import (
+    MIN_ANCHOR_LENGTH,
+    anchor_bag_search,
+    normalize_il,
+    parse_pattern,
+)
 from alphanovo.utils.collapse_substring_peptides import map_substrings_to_superstrings
 from alphanovo.utils.fasta_mapping import peptide_search
 
@@ -401,26 +406,41 @@ def _process_prediction_file(
     return peptides, bags, spec_idxs, rows, passed
 
 
+def _has_searchable_anchor(pattern: str) -> bool:
+    """Check if pattern has at least one anchor >= MIN_ANCHOR_LENGTH."""
+    elements = parse_pattern(pattern, normalizer=normalize_il)
+    return any(isinstance(e, str) and len(e) >= MIN_ANCHOR_LENGTH for e in elements)
+
+
 def _perform_anchor_bag_search(
     not_found_exact: set[str],
     peptide_to_bag: dict[str, str],
     fasta_path: Path,
-) -> tuple[set[str], int]:
-    """Perform anchor-bag search for peptides not found by exact match."""
+) -> tuple[set[str], set[str], int]:
+    """Perform anchor-bag search for peptides not found by exact match.
+
+    Returns:
+        Tuple of (found_by_bags, unsearchable_peptides, patterns_searched_count)
+    """
     patterns_to_search: list[str] = []
     pattern_to_peptide: dict[str, str] = {}
+    unsearchable: set[str] = set()
+
     for peptide in not_found_exact:
         bag = peptide_to_bag.get(peptide)
         if bag and "[" in bag:
-            patterns_to_search.append(bag)
-            pattern_to_peptide[bag] = peptide
+            if _has_searchable_anchor(bag):
+                patterns_to_search.append(bag)
+                pattern_to_peptide[bag] = peptide
+            else:
+                unsearchable.add(peptide)
 
     if not patterns_to_search:
-        return set(), 0
+        return set(), unsearchable, 0
 
     _, pattern_to_proteins, _ = anchor_bag_search(patterns_to_search, fasta_path)
     found_by_bags = {pattern_to_peptide[pattern] for pattern in pattern_to_proteins if pattern in pattern_to_peptide}
-    return found_by_bags, len(patterns_to_search)
+    return found_by_bags, unsearchable, len(patterns_to_search)
 
 
 @dataclass
@@ -520,6 +540,7 @@ class _SummaryStats:
     exact_match: int
     bag_match: int
     bag_patterns_searched: int
+    unsearchable_skipped: int
     appended: int
 
 
@@ -540,7 +561,7 @@ def _print_final_summary(
             f"Overall: total={stats.total_rows:,} | score_pass={stats.total_passed:,} | unique_after_score={stats.unique_count:,} | "
             f"collapsed={stats.collapsed_count:,} | "
             f"exact_match={stats.exact_match:,} | bag_match={stats.bag_match:,} (of {stats.bag_patterns_searched:,} searched) | "
-            f"appended={stats.appended:,}"
+            f"unsearchable_skipped={stats.unsearchable_skipped:,} | appended={stats.appended:,}"
         )
     else:
         print(
@@ -626,13 +647,16 @@ def main(argv: list[str] | None = None) -> int:
     not_found_exact, _, _ = peptide_search(collapsed_peptides, input_fasta_path, normalizer=normalize_il)
     found_exact = set(collapsed_peptides) - not_found_exact
 
-    found_by_bags, bag_patterns_searched = (
+    found_by_bags, unsearchable, bag_patterns_searched = (
         _perform_anchor_bag_search(not_found_exact, peptide_to_bag, input_fasta_path)
         if args.use_anchor_bags and peptide_to_bag
-        else (set(), 0)
+        else (set(), set(), 0)
     )
 
-    novel_peptides = [p for p in collapsed_peptides if p not in found_exact and p not in found_by_bags]
+    # Exclude peptides that matched exactly, matched by bags, or couldn't be searched (no anchor >= 4)
+    novel_peptides = [
+        p for p in collapsed_peptides if p not in found_exact and p not in found_by_bags and p not in unsearchable
+    ]
     _append_to_fasta(input_fasta_path, output_fasta_path, novel_peptides, collapsed_samples)
 
     stats = _SummaryStats(
@@ -643,6 +667,7 @@ def main(argv: list[str] | None = None) -> int:
         exact_match=len(found_exact),
         bag_match=len(found_by_bags),
         bag_patterns_searched=bag_patterns_searched,
+        unsearchable_skipped=len(unsearchable),
         appended=len(novel_peptides),
     )
     _print_final_summary(data.summary_entries, stats, output_fasta_path, use_anchor_bags=args.use_anchor_bags)
