@@ -328,11 +328,17 @@ class LogDecodedPeptides(pl.Callback):
             logger.trace(df)
             wandb_logger = get_wandb_logger(trainer)
             if wandb_logger is not None:
-                wandb_logger.log_text(
-                    key="decoded validation peptides",
-                    dataframe=df[: self.limit_rows],
-                )
-                logger.trace("Logged decoded peptides to wandb")
+                try:
+                    wandb_logger.log_text(
+                        key="decoded validation peptides",
+                        dataframe=df[: self.limit_rows],
+                    )
+                    logger.trace("Logged decoded peptides to wandb")
+                except Exception as e:  # noqa: BLE001
+                    # Catch all errors from wandb (network timeouts, auth issues, API errors)
+                    # to prevent training crashes. This is non-critical logging that should not
+                    # interrupt long-running training jobs.
+                    logger.warning(f"Failed to log decoded peptides to wandb: {e}")
 
 
 class GradCheck(pl.Callback):
