@@ -4,7 +4,7 @@ import torch
 from depthcharge.components.encoders import FloatEncoder, PositionalEncoder
 from torch import nn
 
-from alphanovo.tokenizers import BatchConverter
+from alphanovo.tokenizers.converters import BatchConverter
 from alphanovo.tokenizers.tokenizers import Alphabet
 
 
