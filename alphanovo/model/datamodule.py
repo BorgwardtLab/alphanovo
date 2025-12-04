@@ -254,7 +254,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             collate_fn=self.collate_fn,
             pin_memory=True,
             num_workers=self.n_workers,
-            persistent_workers=True,
+            persistent_workers=self.n_workers > 0,
             sampler=sampler,
             shuffle=False if sampler is None else None,
         )
@@ -268,7 +268,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             collate_fn=self.collate_fn,
             pin_memory=True,
             num_workers=self.n_workers,
-            persistent_workers=True,
+            persistent_workers=self.n_workers > 0,
             sampler=sampler,
             shuffle=False if sampler is None else None,
         )
