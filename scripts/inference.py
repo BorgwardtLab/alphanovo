@@ -13,7 +13,7 @@ from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
 from alphanovo.runtime import ModelController
-from alphanovo.utils import export_predictions_as_speclib
+from alphanovo.utils.prediction_speclib_writer import export_predictions_as_speclib
 
 
 @hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="config")
