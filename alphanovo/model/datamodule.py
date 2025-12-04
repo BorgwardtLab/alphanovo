@@ -183,7 +183,25 @@ class DeNovoDataModule(pl.LightningDataModule):
             else:
                 logger.info("Test/Predict dataset (Iterable) created.")
 
-    def _get_eval_sampler(self, dataset: torch.utils.data.Dataset) -> torch.utils.data.Sampler | None:
+    def _get_eval_sampler(
+        self, dataset: torch.utils.data.Dataset, *, drop_last: bool = True
+    ) -> torch.utils.data.Sampler | None:
+        """Get sampler for evaluation (validation/test/predict).
+
+        Parameters
+        ----------
+        dataset : torch.utils.data.Dataset
+            The dataset to sample from.
+        drop_last : bool, default=True
+            If True, drop leftover samples that don't form a complete micro-batch.
+            Use True for validation (metrics need accurate counts).
+            Use False for prediction (want all samples, will deduplicate after).
+
+        Returns
+        -------
+        torch.utils.data.Sampler | None
+            Sampler instance, or None for IterableDatasets.
+        """
         if isinstance(dataset, torch.utils.data.IterableDataset):
             return None
 
@@ -194,6 +212,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             batch_size=self.eval_batch_size,
             skip_batches=0,
             epoch_to_resume_from=0,
+            drop_last=drop_last,
         )
 
     def _get_train_sampler(self, dataset: torch.utils.data.Dataset) -> torch.utils.data.Sampler | None:
@@ -246,8 +265,12 @@ class DeNovoDataModule(pl.LightningDataModule):
         )
 
     def val_dataloader(self) -> torch.utils.data.DataLoader:
-        """Get the validation DataLoader."""
-        sampler = self._get_eval_sampler(self.valid_dataset)
+        """Get the validation DataLoader.
+
+        Uses drop_last=False to ensure all samples are validated.
+        Metrics should be computed after deduplication at epoch end.
+        """
+        sampler = self._get_eval_sampler(self.valid_dataset, drop_last=False)
         return DataLoader(
             self.valid_dataset,
             batch_size=self.eval_batch_size,
@@ -260,8 +283,12 @@ class DeNovoDataModule(pl.LightningDataModule):
         )
 
     def test_dataloader(self) -> torch.utils.data.DataLoader:
-        """Get the test DataLoader."""
-        sampler = self._get_eval_sampler(self.test_dataset)
+        """Get the test DataLoader.
+
+        Uses drop_last=False to ensure all samples are tested.
+        Metrics should be computed after deduplication at epoch end.
+        """
+        sampler = self._get_eval_sampler(self.test_dataset, drop_last=False)
         return DataLoader(
             self.test_dataset,
             batch_size=self.eval_batch_size,
@@ -274,8 +301,13 @@ class DeNovoDataModule(pl.LightningDataModule):
         )
 
     def predict_dataloader(self) -> torch.utils.data.DataLoader:
-        """Get the predict DataLoader."""
-        sampler = self._get_eval_sampler(self.test_dataset)
+        """Get the predict DataLoader.
+
+        Uses drop_last=False to ensure all samples are predicted.
+        Call InferenceOutput.deduplicate() after gathering predictions
+        to remove padding duplicates.
+        """
+        sampler = self._get_eval_sampler(self.test_dataset, drop_last=False)
         return DataLoader(
             self.test_dataset,
             batch_size=self.eval_batch_size,
