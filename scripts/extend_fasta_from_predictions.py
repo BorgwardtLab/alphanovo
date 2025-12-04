@@ -18,16 +18,11 @@ from glob import glob
 from pathlib import Path
 
 import pandas as pd
+from pyprojroot import here
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = here()
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
-
-import alphanovo
-
-LOCAL_ALPHANOVO_PATH = PROJECT_ROOT / "alphanovo"
-if str(LOCAL_ALPHANOVO_PATH) not in alphanovo.__path__:
-    alphanovo.__path__.insert(0, str(LOCAL_ALPHANOVO_PATH))
 
 from alphanovo.utils.anchor_bag import compute_anchor_bag
 from alphanovo.utils.anchor_bag_matcher import (

@@ -32,6 +32,9 @@ BAG_TO_SINGLE: dict[frozenset[tuple[str, int]], str] = {
     frozenset(Counter(bag).items()): aa for aa, bag in MASS_EQUIVALENCES
 }
 
+MIN_ANCHOR_LENGTH = 4
+MIN_SPACED_ANCHOR_LENGTH = 3
+
 
 class ExpansionType(Enum):
     """Type of mass-equivalence expansion applied to a pattern."""
@@ -388,10 +391,6 @@ class PatternMatch:
     matched_substring: str = ""
 
 
-# Minimum anchor length to use as seed (skip patterns without longer anchors)
-MIN_ANCHOR_LENGTH = 4
-
-
 def _compute_element_lengths(elements: list[str | Counter]) -> list[int]:
     """Compute length of each element (anchor length or bag size)."""
     lengths = []
@@ -424,6 +423,51 @@ def _select_seed_anchor(elements: list[str | Counter]) -> tuple[int, str] | None
         return None
 
     return (best_idx, best_anchor)
+
+
+def _select_seed_anchors_spaced(
+    elements: list[str | Counter],
+    lengths: list[int],
+) -> list[tuple[int, str, int]] | None:
+    """Select anchors for spaced matching when no single anchor >= MIN_ANCHOR_LENGTH.
+
+    For patterns where total resolved positions >= MIN_ANCHOR_LENGTH but no single
+    anchor meets the threshold, this function extracts all anchors with their
+    offsets for multi-seed matching.
+
+    Args:
+        elements: Parsed pattern (list of str anchors or Counter bags)
+        lengths: Pre-computed lengths of each element
+
+    Returns:
+        List of (element_index, anchor_string, offset_from_start) sorted by
+        anchor length (longest first), or None if requirements not met.
+
+    Requirements:
+        - Total resolved positions >= MIN_ANCHOR_LENGTH (4)
+        - Primary (longest) anchor length >= MIN_SPACED_ANCHOR_LENGTH (3)
+    """
+    anchors: list[tuple[int, str, int]] = []
+    offset = 0
+
+    for i, elem in enumerate(elements):
+        if isinstance(elem, str):
+            anchors.append((i, elem, offset))
+        offset += lengths[i]
+
+    # Check total resolved positions
+    total_resolved = sum(len(a[1]) for a in anchors)
+    if total_resolved < MIN_ANCHOR_LENGTH:
+        return None
+
+    # Sort by length (longest first) for primary seed selection
+    anchors.sort(key=lambda x: -len(x[1]))
+
+    # Require primary anchor >= MIN_SPACED_ANCHOR_LENGTH
+    if len(anchors[0][1]) < MIN_SPACED_ANCHOR_LENGTH:
+        return None
+
+    return anchors
 
 
 def _verify_pattern_at_position(
@@ -459,43 +503,93 @@ def _verify_pattern_at_position(
     return pos
 
 
-def match_pattern(
+def _match_pattern_spaced(
     elements: list[str | Counter],
+    seed_anchors: list[tuple[int, str, int]],
     protein_indices: dict[str, ProteinIndex],
-    anchor_occurrences: dict[str, dict[str, list[int]]] | None = None,
+    anchor_occurrences: dict[str, dict[str, list[int]]],
 ) -> list[PatternMatch]:
-    """Match an anchor-bag pattern against proteins.
+    """Match pattern using spaced anchors (multi-seed approach).
+
+    Uses the longest anchor as primary seed and verifies secondary anchors
+    at their expected relative offsets before full pattern verification.
 
     Args:
         elements: Parsed pattern (list of str anchors or Counter bags)
+        seed_anchors: List of (element_index, anchor, offset) from _select_seed_anchors_spaced
         protein_indices: Dict of protein_id -> ProteinIndex
-        anchor_occurrences: Pre-computed anchor positions (optional)
+        anchor_occurrences: Pre-computed anchor positions
 
     Returns:
         List of PatternMatch objects
     """
-    if not elements:
-        return []
+    # Primary anchor is first (longest) in sorted list
+    _primary_idx, primary_anchor, primary_offset = seed_anchors[0]
+    secondary_anchors = seed_anchors[1:]
 
-    lengths = _compute_element_lengths(elements)
+    matches: list[PatternMatch] = []
 
-    seed_info = _select_seed_anchor(elements)
+    for prot_id, anchor_positions in anchor_occurrences.items():
+        if primary_anchor not in anchor_positions:
+            continue
 
-    if seed_info is None:
-        # No anchor >= MIN_ANCHOR_LENGTH, skip pattern
-        return []
+        protein_idx = protein_indices[prot_id]
 
+        # Build position sets for O(1) lookup of secondary anchors
+        secondary_position_sets: dict[str, set[int]] = {
+            anchor: set(anchor_positions.get(anchor, [])) for _idx, anchor, _offset in secondary_anchors
+        }
+
+        for primary_pos in anchor_positions[primary_anchor]:
+            # Compute pattern start position
+            pattern_start = primary_pos - primary_offset
+            if pattern_start < 0:
+                continue
+
+            # Quick filter: check if all secondary anchors exist at expected offsets
+            all_secondary_match = True
+            for _idx, sec_anchor, sec_offset in secondary_anchors:
+                expected_pos = pattern_start + sec_offset
+                if expected_pos not in secondary_position_sets[sec_anchor]:
+                    all_secondary_match = False
+                    break
+
+            if not all_secondary_match:
+                continue
+
+            # Full verification (including bags)
+            end_pos = _verify_pattern_at_position(elements, protein_idx, pattern_start)
+            if end_pos is not None:
+                matched_substring = protein_idx.sequence[pattern_start:end_pos]
+                matches.append(PatternMatch(prot_id, pattern_start, end_pos, matched_substring))
+
+    return matches
+
+
+def _match_pattern_standard(
+    elements: list[str | Counter],
+    seed_info: tuple[int, str],
+    lengths: list[int],
+    protein_indices: dict[str, ProteinIndex],
+    anchor_occurrences: dict[str, dict[str, list[int]]],
+) -> list[PatternMatch]:
+    """Match pattern using standard single-seed approach.
+
+    Args:
+        elements: Parsed pattern (list of str anchors or Counter bags)
+        seed_info: Tuple of (seed_index, seed_anchor) from _select_seed_anchor
+        lengths: Pre-computed lengths of each element
+        protein_indices: Dict of protein_id -> ProteinIndex
+        anchor_occurrences: Pre-computed anchor positions
+
+    Returns:
+        List of PatternMatch objects
+    """
     seed_idx, seed_anchor = seed_info
-
     # Compute offset from pattern start to seed anchor
     offset_to_seed = sum(lengths[:seed_idx])
 
-    # Get anchor occurrences if not provided
-    if anchor_occurrences is None:
-        anchors = [e for e in elements if isinstance(e, str)]
-        anchor_occurrences = find_anchor_occurrences(anchors, protein_indices)
-
-    matches = []
+    matches: list[PatternMatch] = []
 
     for prot_id, anchor_positions in anchor_occurrences.items():
         if seed_anchor not in anchor_positions:
@@ -504,18 +598,49 @@ def match_pattern(
         protein_idx = protein_indices[prot_id]
 
         for seed_pos in anchor_positions[seed_anchor]:
-            # Compute pattern start position
             pattern_start = seed_pos - offset_to_seed
             if pattern_start < 0:
                 continue
 
-            # Verify full pattern
             end_pos = _verify_pattern_at_position(elements, protein_idx, pattern_start)
             if end_pos is not None:
                 matched_substring = protein_idx.sequence[pattern_start:end_pos]
                 matches.append(PatternMatch(prot_id, pattern_start, end_pos, matched_substring))
 
     return matches
+
+
+def match_pattern(
+    elements: list[str | Counter],
+    protein_indices: dict[str, ProteinIndex],
+    anchor_occurrences: dict[str, dict[str, list[int]]],
+) -> list[PatternMatch]:
+    """Match an anchor-bag pattern against proteins.
+
+    Args:
+        elements: Parsed pattern (list of str anchors or Counter bags)
+        protein_indices: Dict of protein_id -> ProteinIndex
+        anchor_occurrences: Pre-computed anchor positions from find_anchor_occurrences
+
+    Returns:
+        List of PatternMatch objects
+    """
+    if not elements:
+        return []
+
+    lengths = _compute_element_lengths(elements)
+    seed_info = _select_seed_anchor(elements)
+
+    # Standard matching: use single seed anchor >= MIN_ANCHOR_LENGTH
+    if seed_info is not None:
+        return _match_pattern_standard(elements, seed_info, lengths, protein_indices, anchor_occurrences)
+
+    # Spaced matching: use multiple shorter anchors
+    seed_anchors = _select_seed_anchors_spaced(elements, lengths)
+    if seed_anchors is not None:
+        return _match_pattern_spaced(elements, seed_anchors, protein_indices, anchor_occurrences)
+
+    return []
 
 
 def build_fasta_index(
@@ -554,13 +679,22 @@ def _build_patterns_to_match(
 
 
 def _collect_anchors(patterns_to_match: list[tuple[str, list]]) -> set[str]:
-    """Collect all anchors >= MIN_ANCHOR_LENGTH for batch search."""
-    return {
-        elem
-        for _, elements in patterns_to_match
-        for elem in elements
-        if isinstance(elem, str) and len(elem) >= MIN_ANCHOR_LENGTH
-    }
+    """Collect anchors for batch search.
+
+    For standard patterns (anchor >= 4): collect only anchors >= 4
+    For spaced patterns (no anchor >= 4): collect ALL anchors (including secondary 1-2 char)
+    """
+    anchors: set[str] = set()
+
+    for _, elements in patterns_to_match:
+        if _select_seed_anchor(elements) is None:
+            # Spaced pattern: collect all anchors for secondary anchor verification
+            anchors.update(e for e in elements if isinstance(e, str))
+        else:
+            # Standard pattern: only need the seed anchor (>= 4)
+            anchors.update(e for e in elements if isinstance(e, str) and len(e) >= MIN_ANCHOR_LENGTH)
+
+    return anchors
 
 
 def anchor_bag_search(

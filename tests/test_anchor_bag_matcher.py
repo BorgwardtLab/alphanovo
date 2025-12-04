@@ -9,8 +9,12 @@ import pytest
 
 from alphanovo.utils.anchor_bag_matcher import (
     BAG_TO_SINGLE,
+    MIN_ANCHOR_LENGTH,
+    MIN_SPACED_ANCHOR_LENGTH,
     SINGLE_TO_BAG,
     ExpansionType,
+    _compute_element_lengths,
+    _select_seed_anchors_spaced,
     anchor_bag_search,
     build_fasta_index,
     build_protein_index,
@@ -20,6 +24,12 @@ from alphanovo.utils.anchor_bag_matcher import (
     normalize_il,
     parse_pattern,
 )
+
+
+def _get_anchor_occurrences(elements, protein_indices):
+    """Helper to compute anchor_occurrences for testing."""
+    anchors = [e for e in elements if isinstance(e, str)]
+    return find_anchor_occurrences(anchors, protein_indices)
 
 
 class TestParsePattern:
@@ -223,7 +233,7 @@ class TestPatternMatcher:
         """Pattern with only anchors (no bags)."""
         elements = ["PEPTIDE"]
         indices = {"P1": build_protein_index("P1", "XYZPEPTIDEXYZ")}
-        matches = match_pattern(elements, indices)
+        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
         assert len(matches) == 1
         assert matches[0].protein_id == "P1"
         assert matches[0].start == 3
@@ -234,7 +244,7 @@ class TestPatternMatcher:
         elements = [Counter("FL"), "ELIQQ", Counter("AM")]
         # XFLELIQQAMX: FL at 1-2, ELIQQ at 3-7, AM at 8-9
         indices = {"P1": build_protein_index("P1", "XFLELIQQAMX")}
-        matches = match_pattern(elements, indices)
+        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
         assert len(matches) == 1
         assert matches[0].start == 1
         assert matches[0].end == 10
@@ -243,7 +253,7 @@ class TestPatternMatcher:
         """Pattern PEPT[IPT]DEXYZ (anchors must be >= 4 chars)."""
         elements = ["PEPT", Counter("IPT"), "DEXY"]
         indices = {"P1": build_protein_index("P1", "XPEPTTIPDEXYZ")}
-        matches = match_pattern(elements, indices)
+        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
         assert len(matches) == 1
         assert matches[0].start == 1
         assert matches[0].end == 12
@@ -252,37 +262,37 @@ class TestPatternMatcher:
         """Bag has wrong composition."""
         elements = [Counter("AAA"), "PEPTIDE"]
         indices = {"P1": build_protein_index("P1", "AABPEPTIDE")}
-        matches = match_pattern(elements, indices)
+        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
         assert len(matches) == 0  # AAB != AAA
 
     def test_match_adjacent_bags(self):
         """Pattern [AB][CD] matches any permutation."""
         # We need an anchor > 3 chars, so this test should skip
         # Let's test with anchor instead
-        elements_with_anchor = [Counter("AB"), "XXXX", Counter("CD")]
+        elements = [Counter("AB"), "XXXX", Counter("CD")]
         indices = {"P1": build_protein_index("P1", "YBAXXXXDCY")}
-        matches = match_pattern(elements_with_anchor, indices)
+        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
         assert len(matches) == 1
 
     def test_no_match_anchor_not_found(self):
         """Pattern anchor not in protein."""
         elements = ["NOTFOUND"]
         indices = {"P1": build_protein_index("P1", "ABCDEF")}
-        matches = match_pattern(elements, indices)
+        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
         assert len(matches) == 0
 
     def test_empty_pattern(self):
         """Empty pattern returns no matches."""
         elements: list = []
         indices = {"P1": build_protein_index("P1", "ABCDEF")}
-        matches = match_pattern(elements, indices)
+        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
         assert len(matches) == 0
 
     def test_multiple_matches_same_protein(self):
         """Pattern matches multiple times in same protein."""
         elements = ["AAAA"]
         indices = {"P1": build_protein_index("P1", "XAAAAXAAAAX")}
-        matches = match_pattern(elements, indices)
+        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
         assert len(matches) == 2
 
     def test_skip_no_long_anchor(self):
@@ -290,15 +300,14 @@ class TestPatternMatcher:
         # Only bags and short anchors - should be skipped
         elements = [Counter("AB"), "XX", Counter("CD")]
         indices = {"P1": build_protein_index("P1", "ABXXCD")}
-        matches = match_pattern(elements, indices)
+        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
         assert len(matches) == 0  # Skipped due to no anchor > 3 chars
 
     def test_match_at_sequence_start(self):
         """Match at position 0."""
-
         elements = ["PEPTIDE"]
         indices = {"P1": build_protein_index("P1", "PEPTIDEXYZ")}
-        matches = match_pattern(elements, indices)
+        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
         assert len(matches) == 1
         assert matches[0].start == 0
 
@@ -306,7 +315,7 @@ class TestPatternMatcher:
         """Match at end of sequence."""
         elements = ["PEPTIDE"]
         indices = {"P1": build_protein_index("P1", "XYZPEPTIDE")}
-        matches = match_pattern(elements, indices)
+        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
         assert len(matches) == 1
         assert matches[0].end == 10  # len("XYZPEPTIDE")
 
@@ -314,7 +323,7 @@ class TestPatternMatcher:
         """Bag at N-terminus."""
         elements = [Counter("AB"), "PEPTIDE"]
         indices = {"P1": build_protein_index("P1", "BAPEPTIDEXYZ")}
-        matches = match_pattern(elements, indices)
+        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
         assert len(matches) == 1
         assert matches[0].start == 0
 
@@ -322,9 +331,170 @@ class TestPatternMatcher:
         """Bag at C-terminus."""
         elements = ["PEPTIDE", Counter("XY")]
         indices = {"P1": build_protein_index("P1", "ABCPEPTIDEYX")}
-        matches = match_pattern(elements, indices)
+        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
         assert len(matches) == 1
         assert matches[0].end == 12  # len("ABCPEPTIDEYX")
+
+
+class TestSpacedAnchorMatching:
+    """Test spaced anchor matching (patterns with max anchor 3, total resolved >= 4)."""
+
+    def test_constants_values(self):
+        """Verify constants have expected values."""
+        assert MIN_ANCHOR_LENGTH == 4
+        assert MIN_SPACED_ANCHOR_LENGTH == 3
+
+    def test_select_seed_anchors_spaced_basic(self):
+        """Basic spaced anchor selection with 3-char primary."""
+        # Pattern: A[BC]DEF -> anchors: A@0, DEF@3
+        elements = ["A", Counter("BC"), "DEF"]
+        lengths = _compute_element_lengths(elements)
+
+        result = _select_seed_anchors_spaced(elements, lengths)
+
+        assert result is not None
+        # Sorted by length: DEF first, then A
+        assert len(result) == 2
+        assert result[0][1] == "DEF"  # Primary anchor (longest)
+        assert result[0][2] == 3  # Offset from start
+        assert result[1][1] == "A"  # Secondary anchor
+        assert result[1][2] == 0  # Offset from start
+
+    def test_select_seed_anchors_spaced_insufficient_total(self):
+        """Reject pattern with total resolved < 4."""
+        # Pattern: A[BC]DE -> total resolved = 3 (A + DE)
+        elements = ["A", Counter("BC"), "DE"]
+        lengths = _compute_element_lengths(elements)
+
+        result = _select_seed_anchors_spaced(elements, lengths)
+
+        assert result is None
+
+    def test_select_seed_anchors_spaced_primary_too_short(self):
+        """Reject pattern with primary anchor < 3."""
+        # Pattern: A[BC]D[EF]GH -> max anchor = 2
+        elements = ["A", Counter("BC"), "D", Counter("EF"), "GH"]
+        lengths = _compute_element_lengths(elements)
+
+        result = _select_seed_anchors_spaced(elements, lengths)
+
+        assert result is None  # Max anchor is 2, need >= 3
+
+    def test_select_seed_anchors_spaced_multiple_anchors(self):
+        """Multiple anchors sorted by length."""
+        # Pattern: AB[C]DE[F]GHI -> anchors: AB@0, DE@3, GHI@6
+        elements = ["AB", Counter("C"), "DE", Counter("F"), "GHI"]
+        lengths = _compute_element_lengths(elements)
+
+        result = _select_seed_anchors_spaced(elements, lengths)
+
+        assert result is not None
+        assert len(result) == 3
+        # Sorted by length: GHI (3), then AB (2), then DE (2)
+        assert result[0][1] == "GHI"
+        assert result[0][2] == 6  # offset
+
+    def test_match_pattern_spaced_basic(self):
+        """Match pattern with 3-char anchor via spaced matching."""
+        # Pattern: A[BC]DEF (no anchor >= 4, but DEF is 3, total = 4)
+        elements = ["A", Counter("BC"), "DEF"]
+        indices = {"P1": build_protein_index("P1", "XYZACBDEFXYZ")}
+
+        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+
+        assert len(matches) == 1
+        assert matches[0].protein_id == "P1"
+        assert matches[0].start == 3  # "ACBDEF" starts at position 3
+        assert matches[0].end == 9
+
+    def test_match_pattern_spaced_primary_at_end(self):
+        """Primary anchor at pattern end."""
+        # Pattern: ABC[DE]F -> anchor ABC (3) at start, F (1) at end
+        elements = ["ABC", Counter("DE"), "F"]
+        indices = {"P1": build_protein_index("P1", "XYZABCEDFXYZ")}
+
+        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+
+        assert len(matches) == 1
+        assert matches[0].matched_substring == "ABCEDF"
+
+    def test_match_pattern_spaced_multiple_secondary(self):
+        """Multiple secondary anchors verified at expected offsets."""
+        # Pattern: AB[C]DE[F]GHI -> primary=GHI, secondary=AB,DE
+        elements = ["AB", Counter("C"), "DE", Counter("F"), "GHI"]
+        indices = {"P1": build_protein_index("P1", "XYZABCDEFGHIXYZ")}
+
+        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+
+        assert len(matches) == 1
+        assert matches[0].matched_substring == "ABCDEFGHI"
+
+    def test_match_pattern_spaced_no_match_secondary_mismatch(self):
+        """No match when secondary anchor at wrong position."""
+        # Pattern: AB[C]DEF -> expects AB at start, DEF 3 positions later
+        elements = ["AB", Counter("C"), "DEF"]
+        # Protein has AB...DEF but with wrong spacing
+        indices = {"P1": build_protein_index("P1", "XYZABXXDEFXYZ")}
+
+        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+
+        # No match: AB at 3, DEF at 7 (offset 4, not 3)
+        assert len(matches) == 0
+
+    def test_match_pattern_spaced_bag_mismatch(self):
+        """No match when bag composition doesn't match."""
+        # Pattern: A[BC]DEF -> expects bag with B,C
+        elements = ["A", Counter("BC"), "DEF"]
+        # Protein has A-XX-DEF where XX != BC
+        indices = {"P1": build_protein_index("P1", "XYZAXXDEFXYZ")}
+
+        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+
+        assert len(matches) == 0
+
+    def test_match_pattern_spaced_multiple_matches(self):
+        """Multiple matches in same protein."""
+        # Pattern: A[B]CDE -> primary=CDE (3), secondary=A
+        elements = ["A", Counter("B"), "CDE"]
+        indices = {"P1": build_protein_index("P1", "ABCDEXXABCDEXX")}
+
+        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+
+        assert len(matches) == 2
+
+    def test_match_pattern_still_skips_max_anchor_2(self):
+        """Pattern with max anchor 2 is still skipped."""
+        # Pattern: A[BC]D[EF]GH -> max anchor = 2, total = 4
+        elements = ["A", Counter("BC"), "D", Counter("EF"), "GH"]
+        indices = {"P1": build_protein_index("P1", "ACBDFEGH")}
+
+        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+
+        # Should be skipped - primary anchor < 3
+        assert len(matches) == 0
+
+    def test_anchor_bag_search_spaced(self, tmp_path):
+        """High-level API finds patterns via spaced matching."""
+        fasta_path = tmp_path / "test.fasta"
+        fasta_path.write_text(">P1\nXYZACBDEFXYZ\n")
+
+        # Pattern with 3-char max anchor
+        patterns = ["A[BC]DEF"]
+        not_found, p2prot, _ = anchor_bag_search(patterns, fasta_path)
+
+        assert "A[BC]DEF" in p2prot
+        assert p2prot["A[BC]DEF"] == {"P1"}
+
+    def test_anchor_bag_search_spaced_not_found(self, tmp_path):
+        """High-level API correctly reports not found for spaced patterns."""
+        fasta_path = tmp_path / "test.fasta"
+        fasta_path.write_text(">P1\nXYZABCDEFXYZ\n")
+
+        # Pattern doesn't match (wrong bag composition)
+        patterns = ["A[XY]DEF"]
+        not_found, _, _ = anchor_bag_search(patterns, fasta_path)
+
+        assert "A[XY]DEF" in not_found
 
 
 class TestHighLevelAPI:
