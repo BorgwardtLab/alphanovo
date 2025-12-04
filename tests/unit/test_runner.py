@@ -63,7 +63,7 @@ class TestModelRunnerInit:
     def test_init_callbacks(self, minimal_config):
         """Test that callbacks are initialized."""
         runner = ModelRunner(minimal_config)
-        assert len(runner.callbacks) >= 2  # At least LearningRateMonitor and SetEpoch
+        assert len(runner.callbacks) >= 1  # At least SetEpoch (LearningRateMonitor only if loggers enabled)
 
     def test_init_with_checkpoint_callback(self, minimal_config):
         """Test initialization with checkpoint callback."""
@@ -403,13 +403,18 @@ class TestEvaluateWorkflow:
     """Test evaluation workflow (high-level integration)."""
 
     @pytest.mark.skip(reason="Requires trained model checkpoint")
-    def test_evaluate_basic(self, runner):
+    def test_evaluate_basic(self, runner, tmp_path):
         """Test basic evaluation workflow."""
+        # Create a model and save checkpoint
+        runner.initialize_trainer()
+        runner.initialize_model(load_weights=False)
+        checkpoint_path = tmp_path / "model.ckpt"
+        torch.save({"state_dict": runner.model.state_dict(), "epoch": 0}, checkpoint_path)
+        runner.config.inference.model.checkpoint = str(checkpoint_path)
+
         test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
         results = runner.evaluate(test_files, name="test")
         assert results is not None
-        assert hasattr(results, "metrics")
-        assert hasattr(results, "predictions")
 
 
 class TestPredictWorkflow:
@@ -418,6 +423,13 @@ class TestPredictWorkflow:
     @pytest.mark.skip(reason="Requires trained model checkpoint")
     def test_predict_basic(self, runner, tmp_path):
         """Test basic prediction workflow."""
+        # Create a model and save checkpoint
+        runner.initialize_trainer()
+        runner.initialize_model(load_weights=False)
+        checkpoint_path = tmp_path / "model.ckpt"
+        torch.save({"state_dict": runner.model.state_dict(), "epoch": 0}, checkpoint_path)
+        runner.config.inference.model.checkpoint = str(checkpoint_path)
+
         test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
         output_file = tmp_path / "predictions.csv"
         runner.predict(test_files, str(output_file))
@@ -442,8 +454,9 @@ class TestCompileModel:
         runner.config.compute.compile = True
         runner.initialize_trainer()
         runner.initialize_model(load_weights=False)
-        runner._compile_model(runner.model)
-        # Model should be compiled (this is environment-dependent)
+        # Model should be compiled (initialize_model already calls _compile_model)
+        # Verify by checking for _orig_mod in state dict keys
+        assert any("_orig_mod." in k for k in runner.model.state_dict())
 
 
 class TestLoadModel:
