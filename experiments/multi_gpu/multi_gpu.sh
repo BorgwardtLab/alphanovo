@@ -14,6 +14,7 @@ SCRIPT_ARGS=("$@")
 # DEFAULTS (can be overridden per-experiment)
 # =============================================================================
 DEFAULT_GPU_TYPE="h200"
+DEFAULT_N_NODES=1
 DEFAULT_CPUS_PER_GPU=12
 DEFAULT_MEM_PER_GPU="243G"
 DEFAULT_TIME="1-00:00:00"
@@ -26,13 +27,13 @@ BASE_SCRIPT="scripts/training_run_dais.sh"
 # Define each experiment as a function. All config_* functions are auto-discovered.
 # Each function sets:
 #     - NAME (required) - experiment name for job naming
-#     - NUM_GPUS (required)
+#     - NUM_GPUS (required) - GPUs per node
 #     - HYDRA_OVERRIDES (array, optional)
-#     - GPU_TYPE, CPUS_PER_GPU, MEM_PER_GPU, TIME (optional, uses defaults)
+#     - N_NODES, GPU_TYPE, CPUS_PER_GPU, MEM_PER_GPU, TIME (optional, uses defaults)
 # =============================================================================
 
 config_8g_lr5e4() {
-    NAME="8g_lr5e4"
+    NAME="8g_baseline"
     NUM_GPUS=8
     HYDRA_OVERRIDES=(
         "training.learning_rate=5e-4"
@@ -40,14 +41,6 @@ config_8g_lr5e4() {
     )
 }
 
-config_1g_lr5e4() {
-    NAME="1g_lr5e4"
-    NUM_GPUS=1
-    HYDRA_OVERRIDES=(
-        "training.learning_rate=5e-4"
-        "training.accumulate_grad_batches=1"
-    )
-}
 # =============================================================================
 # Auto-discover all config_* functions
 # =============================================================================
@@ -62,6 +55,7 @@ for config_func in "${EXPERIMENT_LIST[@]}"; do
     NAME=""
     NUM_GPUS=""
     HYDRA_OVERRIDES=()
+    N_NODES="${DEFAULT_N_NODES}"
     GPU_TYPE="${DEFAULT_GPU_TYPE}"
     CPUS_PER_GPU="${DEFAULT_CPUS_PER_GPU}"
     MEM_PER_GPU="${DEFAULT_MEM_PER_GPU}"
@@ -81,12 +75,13 @@ for config_func in "${EXPERIMENT_LIST[@]}"; do
     fi
 
     echo "Submitting job: ${NAME}"
-    echo "  GPUs: ${NUM_GPUS} (${GPU_TYPE})"
+    echo "  Nodes: ${N_NODES}, GPUs/node: ${NUM_GPUS} (${GPU_TYPE})"
     echo "  Hydra: ${HYDRA_OVERRIDES[*]:-none}"
 
     # Build sbatch args - add --exclusive BEFORE --gres for >4 GPUs
     SBATCH_ARGS=(
         --job-name="anovo_${NAME}"
+        --nodes="${N_NODES}"
     )
     if [[ "${NUM_GPUS}" -gt 4 ]]; then
         SBATCH_ARGS+=(--exclusive)

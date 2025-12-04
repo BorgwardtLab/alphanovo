@@ -53,7 +53,10 @@ def compute_amino_acid_accuracy(df):
 
 
 def compute_amino_acid_accuracy_torch(preds, target, alphabet):
-    """Compute position-wise accuracy at amino acid level using torchmetrics."""
+    """Compute position-wise accuracy at amino acid level using torchmetrics.
+
+    Returns both the aggregate metric and per-sequence values for consistency testing.
+    """
     aa_acc = AminoAcidMetric(
         metric_class=MulticlassAccuracy,
         alphabet=alphabet,
@@ -62,8 +65,44 @@ def compute_amino_acid_accuracy_torch(preds, target, alphabet):
         average="micro",
     )
     aa_acc.update(preds, target)
-    aa_acc_values = aa_acc.sequence_metrics
+
+    # Compute per-sequence values separately for testing
+    # (the metric itself stores only sum/count for distributed training)
+    aa_acc_values = _compute_per_sequence_metrics(preds, target, alphabet, MulticlassAccuracy, aa_acc.metric)
+
     return aa_acc.compute(), aa_acc_values
+
+
+def _compute_per_sequence_metrics(preds, target, alphabet, metric_class, base_metric):
+    """Compute per-sequence metric values for consistency testing.
+
+    This is a helper that computes metric values for each sequence pair,
+    used only in tests to verify consistency with manual implementations.
+    """
+    clean_preds = alphabet.remove_special_tokens(preds)
+    clean_target = alphabet.remove_special_tokens(target)
+
+    metric_values = []
+    for pred, tgt in zip(clean_preds, clean_target, strict=False):
+        if pred.numel() == 0 or tgt.numel() == 0:
+            continue
+
+        pair_max_len = max(pred.shape[0], tgt.shape[0])
+        pred_padded = alphabet.pad_to_length([pred], pair_max_len)[0]
+        tgt_padded = alphabet.pad_to_length([tgt], pair_max_len)[0]
+
+        # Create a fresh metric instance for each pair
+        metric = type(base_metric)(
+            num_classes=len(alphabet.tokens),
+            ignore_index=alphabet.padding_idx,
+            average="micro",
+        )
+        metric = metric.to(pred_padded.device)
+        value = metric(pred_padded, tgt_padded)
+        if not torch.isnan(value) and not torch.isinf(value):
+            metric_values.append(value)
+
+    return torch.stack(metric_values) if metric_values else torch.tensor([])
 
 
 def compute_peptide_precision_torch(preds, target, alphabet):
@@ -76,7 +115,7 @@ def compute_peptide_precision_torch(preds, target, alphabet):
         average="micro",
     )
     precision.update(preds, target)
-    precision_values = precision.sequence_metrics
+    precision_values = _compute_per_sequence_metrics(preds, target, alphabet, MulticlassPrecision, precision.metric)
     return precision.compute(), precision_values
 
 
@@ -90,7 +129,7 @@ def compute_peptide_recall_torch(preds, target, alphabet):
         average="micro",
     )
     recall.update(preds, target)
-    recall_values = recall.sequence_metrics
+    recall_values = _compute_per_sequence_metrics(preds, target, alphabet, MulticlassRecall, recall.metric)
     return recall.compute(), recall_values
 
 
@@ -104,7 +143,7 @@ def compute_peptide_f1_score_torch(preds, target, alphabet):
         average="micro",
     )
     f1.update(preds, target)
-    f1_values = f1.sequence_metrics
+    f1_values = _compute_per_sequence_metrics(preds, target, alphabet, MulticlassF1Score, f1.metric)
     return f1.compute(), f1_values
 
 

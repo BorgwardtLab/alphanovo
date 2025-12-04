@@ -809,9 +809,35 @@ class DistributedEvalMixin:
             return
 
         # Concatenate local outputs
+        # For variable-length sequences (prediction, gt_tokens), we need to pad to max length
+        # before concatenation since different batches may have different sequence lengths
         local_spec_idx = torch.cat([o["spec_idx"] for o in outputs_list])
-        local_predictions = torch.cat([o["prediction"] for o in outputs_list])
-        local_gt_tokens = torch.cat([o["gt_tokens"] for o in outputs_list])
+
+        # Find max sequence length across all batches for predictions and gt_tokens
+        max_pred_len = max(o["prediction"].size(-1) for o in outputs_list)
+        max_gt_len = max(o["gt_tokens"].size(-1) for o in outputs_list)
+
+        # Pad predictions to max length before concatenating
+        padded_predictions = []
+        for o in outputs_list:
+            pred = o["prediction"]
+            if pred.size(-1) < max_pred_len:
+                pad_size = max_pred_len - pred.size(-1)
+                # Pad with zeros (padding_idx) along the last dimension
+                pred = functional.pad(pred, (0, pad_size), value=0)
+            padded_predictions.append(pred)
+        local_predictions = torch.cat(padded_predictions)
+
+        # Pad gt_tokens to max length before concatenating
+        padded_gt_tokens = []
+        for o in outputs_list:
+            gt = o["gt_tokens"]
+            if gt.size(-1) < max_gt_len:
+                pad_size = max_gt_len - gt.size(-1)
+                gt = functional.pad(gt, (0, pad_size), value=0)
+            padded_gt_tokens.append(gt)
+        local_gt_tokens = torch.cat(padded_gt_tokens)
+
         local_prec_mz = torch.cat([o["prec_mz"] for o in outputs_list])
         local_prec_charge = torch.cat([o["prec_charge"] for o in outputs_list])
         local_conf = torch.cat([o["conf"] for o in outputs_list])

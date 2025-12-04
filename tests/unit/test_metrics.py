@@ -1225,10 +1225,11 @@ class TestMultiGPUConsistency:
             pred_split = pred[split_idx].to(device)
             metric.update(truth_split, pred_split)
 
-        # Manually aggregate results (simulating what dist_reduce_fx does with 'cat')
+        # Manually aggregate results (simulating what dist_reduce_fx does with 'sum')
         # Move to CPU for aggregation since tensors are on different devices
-        all_metrics = torch.cat([m.sequence_metrics.cpu() for m in metrics_multi])
-        result_multi = all_metrics.mean()
+        total_sum = sum(m.metric_sum.cpu() for m in metrics_multi)
+        total_count = sum(m.metric_count.cpu() for m in metrics_multi)
+        result_multi = total_sum / total_count.float()
 
         assert torch.allclose(result_single.cpu(), result_multi, rtol=1e-5), (
             f"Multi-GPU result {result_multi} differs from single GPU {result_single}"

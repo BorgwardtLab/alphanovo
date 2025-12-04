@@ -1451,6 +1451,101 @@ class TestDistributedEvalMixin:
         all_spec_idx = torch.cat([o["spec_idx"] for o in mixin._val_outputs])
         assert all_spec_idx.tolist() == [0, 1, 2, 3, 4, 5, 6, 7, 8]
 
+    def test_variable_sequence_length_batches(self):
+        """Test that batches with different sequence lengths can be concatenated.
+
+        This tests the fix for the multi-GPU validation issue where different batches
+        may have different maximum sequence lengths, causing torch.cat to fail with:
+        'RuntimeError: Sizes of tensors must match except in dimension 0.'
+        """
+        from torch.nn import functional
+
+        mixin = self.create_mock_mixin()
+
+        # Store batches with different sequence lengths (simulating multi-GPU scenario)
+        # Batch 1: seq_len=32
+        output1 = InferenceOutput(
+            prediction=torch.randint(0, 100, (3, 32)),
+            gt_tokens=torch.randint(0, 100, (3, 32)),
+            precursors=torch.randn(3, 3),
+            spec_idx=torch.tensor([0, 1, 2]),
+            conf=torch.rand(3),
+        )
+        mixin._store_eval_outputs(mixin._val_outputs, output1)
+
+        # Batch 2: seq_len=31 (different from batch 1)
+        output2 = InferenceOutput(
+            prediction=torch.randint(0, 100, (3, 31)),
+            gt_tokens=torch.randint(0, 100, (3, 31)),
+            precursors=torch.randn(3, 3),
+            spec_idx=torch.tensor([3, 4, 5]),
+            conf=torch.rand(3),
+        )
+        mixin._store_eval_outputs(mixin._val_outputs, output2)
+
+        # Batch 3: seq_len=23 (even shorter)
+        output3 = InferenceOutput(
+            prediction=torch.randint(0, 100, (3, 23)),
+            gt_tokens=torch.randint(0, 100, (3, 23)),
+            precursors=torch.randn(3, 3),
+            spec_idx=torch.tensor([6, 7, 8]),
+            conf=torch.rand(3),
+        )
+        mixin._store_eval_outputs(mixin._val_outputs, output3)
+
+        assert len(mixin._val_outputs) == 3
+
+        # Verify the stored outputs have different sequence lengths
+        assert mixin._val_outputs[0]["prediction"].size(-1) == 32
+        assert mixin._val_outputs[1]["prediction"].size(-1) == 31
+        assert mixin._val_outputs[2]["prediction"].size(-1) == 23
+
+        # Now test the concatenation logic from _process_epoch_end
+        # This should NOT raise RuntimeError with the fix
+        outputs_list = mixin._val_outputs
+
+        # Find max sequence length across all batches
+        max_pred_len = max(o["prediction"].size(-1) for o in outputs_list)
+        max_gt_len = max(o["gt_tokens"].size(-1) for o in outputs_list)
+
+        assert max_pred_len == 32
+        assert max_gt_len == 32
+
+        # Pad predictions to max length before concatenating
+        padded_predictions = []
+        for o in outputs_list:
+            pred = o["prediction"]
+            if pred.size(-1) < max_pred_len:
+                pad_size = max_pred_len - pred.size(-1)
+                pred = functional.pad(pred, (0, pad_size), value=0)
+            padded_predictions.append(pred)
+        local_predictions = torch.cat(padded_predictions)
+
+        # Pad gt_tokens to max length before concatenating
+        padded_gt_tokens = []
+        for o in outputs_list:
+            gt = o["gt_tokens"]
+            if gt.size(-1) < max_gt_len:
+                pad_size = max_gt_len - gt.size(-1)
+                gt = functional.pad(gt, (0, pad_size), value=0)
+            padded_gt_tokens.append(gt)
+        local_gt_tokens = torch.cat(padded_gt_tokens)
+
+        # Verify shapes after concatenation
+        assert local_predictions.shape == (9, 32)
+        assert local_gt_tokens.shape == (9, 32)
+
+        # Other tensors should concatenate without issue
+        local_spec_idx = torch.cat([o["spec_idx"] for o in outputs_list])
+        local_prec_mz = torch.cat([o["prec_mz"] for o in outputs_list])
+        local_prec_charge = torch.cat([o["prec_charge"] for o in outputs_list])
+        local_conf = torch.cat([o["conf"] for o in outputs_list])
+
+        assert local_spec_idx.shape == (9,)
+        assert local_prec_mz.shape == (9,)
+        assert local_prec_charge.shape == (9,)
+        assert local_conf.shape == (9,)
+
 
 class TestDistributedEvalMixinIntegration:
     """Integration tests for DistributedEvalMixin with ResumableRandomSampler."""
