@@ -15,9 +15,6 @@ wandb:
   tags: []
   notes: ""
   log_model: false
-  log_decoded_peptides:
-    enable: false
-    limit_rows: 100
   resume: allow
 
 tb:

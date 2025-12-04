@@ -2,7 +2,7 @@
 is_preprocessed: false
 train:
   shuffle: true
-  batch_size: 192
+  batch_size: 128
 val:
   shuffle: false
-  batch_size: 192
+  batch_size: 128
