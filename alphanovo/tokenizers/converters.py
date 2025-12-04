@@ -1,6 +1,6 @@
 import torch
 
-from alphanovo.tokenizers import Alphabet
+from alphanovo.tokenizers.tokenizers import Alphabet
 
 
 class BatchConverter:
