@@ -17,6 +17,7 @@ from alphanovo.dataset.dataset import (
 )
 from alphanovo.model.samplers import ResumableRandomSampler
 from alphanovo.tokenizers import Alphabet
+from alphanovo.utils.io import seed_worker
 
 
 class DeNovoDataModule(pl.LightningDataModule):
@@ -121,6 +122,10 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.seed = seed
         self.fit_epoch_progress = fit_epoch_progress
         self.fit_step_progress = fit_step_progress
+
+        # Create a generator for reproducible DataLoader behavior
+        self._generator = torch.Generator()
+        self._generator.manual_seed(seed)
 
     def setup(self, stage: str | None = None, *, annotated: bool = True) -> None:
         """
@@ -262,6 +267,8 @@ class DeNovoDataModule(pl.LightningDataModule):
             pin_memory=True,
             num_workers=self.n_workers,
             persistent_workers=self.n_workers > 0,
+            worker_init_fn=seed_worker,
+            generator=self._generator,
         )
 
     def val_dataloader(self) -> torch.utils.data.DataLoader:
@@ -280,6 +287,8 @@ class DeNovoDataModule(pl.LightningDataModule):
             persistent_workers=self.n_workers > 0,
             sampler=sampler,
             shuffle=False if sampler is None else None,
+            worker_init_fn=seed_worker,
+            generator=self._generator,
         )
 
     def test_dataloader(self) -> torch.utils.data.DataLoader:
@@ -298,6 +307,8 @@ class DeNovoDataModule(pl.LightningDataModule):
             persistent_workers=self.n_workers > 0,
             sampler=sampler,
             shuffle=False if sampler is None else None,
+            worker_init_fn=seed_worker,
+            generator=self._generator,
         )
 
     def predict_dataloader(self) -> torch.utils.data.DataLoader:
@@ -317,4 +328,6 @@ class DeNovoDataModule(pl.LightningDataModule):
             persistent_workers=self.n_workers > 0,
             sampler=sampler,
             shuffle=False if sampler is None else None,
+            worker_init_fn=seed_worker,
+            generator=self._generator,
         )
