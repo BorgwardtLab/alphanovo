@@ -386,6 +386,12 @@ class TrainingMixin:
             self.config.training.seed.random_seed,
             workers=self.config.training.seed.workers,
         )
+        # cuDNN determinism settings for reproducibility (especially multi-GPU)
+        # Only enable when deterministic=True as there's a ~10-30% performance penalty
+        if self.config.training.deterministic:
+            torch.backends.cudnn.deterministic = True
+            torch.backends.cudnn.benchmark = False
+            logger.info("Deterministic mode enabled: cudnn.deterministic=True, cudnn.benchmark=False")
 
         scheduler_factory = self._compute_training_schedule()
 
