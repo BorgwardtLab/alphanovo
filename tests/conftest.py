@@ -68,6 +68,11 @@ def set_random_seeds():
     -----
     This is a session-scoped fixture that runs once before all tests,
     ensuring consistent behavior across test runs.
+
+    For full multi-GPU reproducibility, also set these environment variables
+    before running tests (done in tests/test.sh):
+    - CUBLAS_WORKSPACE_CONFIG=:4096:8
+    - PYTHONHASHSEED=42
     """
     random.seed(SEED)
     torch.manual_seed(SEED)
@@ -75,6 +80,8 @@ def set_random_seeds():
     torch.cuda.manual_seed_all(SEED)
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
+    # Use deterministic algorithms where available; warn (don't crash) if unavailable
+    torch.use_deterministic_algorithms(mode=True, warn_only=True)
     lightning.seed_everything(SEED, workers=True)
     logger.info(f"Random seeds set to {SEED}")
 
