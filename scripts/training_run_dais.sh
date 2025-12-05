@@ -203,7 +203,6 @@ EXTRA_ARGS+=("logs.comet.experiment_key=${SLURM_JOB_ID}")
 # Run training with specific configuration
 run_training \
   data=dais_metaptcm \
-  data.limit_loaded_files=10 \
   loaders=h200 \
   logs.path="${RUN_DIR}" \
   training.validate_before_training=false \
