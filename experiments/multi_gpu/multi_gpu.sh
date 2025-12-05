@@ -36,8 +36,15 @@ config_8g_lr5e4() {
     NAME="8g_baseline"
     NUM_GPUS=8
     HYDRA_OVERRIDES=(
-        "training.learning_rate=5e-4"
         "training.accumulate_grad_batches=1"
+    )
+}
+
+config_1g() {
+    NAME="1g_baseline"
+    NUM_GPUS=1
+    HYDRA_OVERRIDES=(
+        "training.accumulate_grad_batches=8"
     )
 }
 
