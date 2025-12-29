@@ -37,16 +37,20 @@ config_8g_lr5e4() {
     NUM_GPUS=8
     HYDRA_OVERRIDES=(
         "training.accumulate_grad_batches=1"
+        "loaders.train.batch_size=128"
+        "training.max_epochs=120"
     )
 }
 
-config_1g() {
-    NAME="1g_baseline"
-    NUM_GPUS=1
-    HYDRA_OVERRIDES=(
-        "training.accumulate_grad_batches=8"
-    )
-}
+# config_1g() {
+#     NAME="1g_baseline"
+#     NUM_GPUS=1
+#     HYDRA_OVERRIDES=(
+#         "loaders.train.batch_size=128"
+#         "training.accumulate_grad_batches=8"
+#         "training.max_epochs=120"
+#     )
+# }
 
 # =============================================================================
 # Auto-discover all config_* functions
