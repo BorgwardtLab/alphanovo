@@ -8,7 +8,7 @@ class CosineWarmupScheduler(torch.optim.lr_scheduler._LRScheduler):
 
     The warmup and cosine phases are sequential (not multiplicative), ensuring
     the peak learning rate equals the base learning rate regardless of the
-    ratio between warmup_iters and cosine_schedule_period_iters.
+    ratio between warmup_iters and decay_iters.
 
     Parameters
     ----------
@@ -16,19 +16,19 @@ class CosineWarmupScheduler(torch.optim.lr_scheduler._LRScheduler):
         Optimizer object.
     warmup_iters : int
         The number of iterations for the linear warm-up of the learning rate.
-    cosine_schedule_period_iters : int
+    decay_iters : int
         The total number of iterations for training. The cosine decay spans
-        from warmup_iters to cosine_schedule_period_iters.
+        from warmup_iters to decay_iters.
     """
 
     def __init__(
         self,
         optimizer: torch.optim.Optimizer,
         warmup_iters: int,
-        cosine_schedule_period_iters: int,
+        decay_iters: int,
     ):
         self.warmup_iters = warmup_iters
-        self.cosine_schedule_period_iters = cosine_schedule_period_iters
+        self.decay_iters = decay_iters
         super().__init__(optimizer)
 
     def get_lr(self) -> list[float]:
@@ -41,9 +41,5 @@ class CosineWarmupScheduler(torch.optim.lr_scheduler._LRScheduler):
             if self.warmup_iters == 0:
                 return 1.0
             return epoch / self.warmup_iters
-        # Cosine decay from 1 to 0 after warmup
-        decay_steps = self.cosine_schedule_period_iters - self.warmup_iters
-        if decay_steps <= 0:
-            return 1.0
-        progress = (epoch - self.warmup_iters) / decay_steps
+        progress = (epoch - self.warmup_iters) / self.decay_iters
         return 0.5 * (1 + np.cos(np.pi * progress))

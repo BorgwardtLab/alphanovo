@@ -16,7 +16,7 @@ def test_plot_cosine_warmup_scheduler() -> None:
     scheduler = CosineWarmupScheduler(
         optimizer,
         warmup_iters=warmup_iters,
-        cosine_schedule_period_iters=cosine_period,
+        decay_iters=cosine_period,
     )
 
     lrs = []

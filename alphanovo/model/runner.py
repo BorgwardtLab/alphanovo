@@ -417,22 +417,6 @@ class ModelRunner:
         self.trainer = pl.Trainer(**trainer_cfg)
         self._log_hardware_configuration()
 
-    def _compute_cosine_half_period_iter(self) -> float:
-        """Compute the number of non-warmup iterations."""
-        training_cfg = self.config.training
-
-        if "cosine" in training_cfg and "cosine_schedule_period_iters" in training_cfg.cosine:
-            return training_cfg.cosine.cosine_schedule_period_iters
-
-        if "cosine_schedule_period_iters" in training_cfg:
-            logger.warning(
-                "Found training.cosine_schedule_period_iters at the training root; prefer "
-                "training.cosine.cosine_schedule_period_iters for new configs."
-            )
-            return training_cfg.cosine_schedule_period_iters
-
-        raise ValueError("cosine_schedule_period_iters must be set under training.cosine")
-
     def _get_schedule_params(self) -> tuple[float, float]:
         """
         Compute warmup iterations and cosine half-period iterations.
@@ -446,6 +430,7 @@ class ModelRunner:
         tuple[float, float]
             (warmup_iters, cosine_half_period_iter)
         """
+
         if self.datamodule is not None and self.datamodule.train_dataset is not None:
             total_iters = math.ceil(
                 len(self.datamodule.train_dataset) * self.config.training.max_epochs / self.effective_batch_size
@@ -457,12 +442,17 @@ class ModelRunner:
             warmup_iters = self.config.training.warmup_iters * total_iters
         else:
             warmup_iters = self.config.training.warmup_iters
+            if warmup_iters > total_iters:
+                raise ValueError(
+                    f"Warmup iterations ({warmup_iters}) cannot exceed total iterations ({total_iters}). "
+                    f"Adjust warmup_iters in config or increase dataset size/max_epochs."
+                )
 
-        cosine_half_period_iter = self._compute_cosine_half_period_iter()
-        if cosine_half_period_iter <= 1.0:
-            cosine_half_period_iter = cosine_half_period_iter * total_iters
-        logger.info(f"Cosine half-period iterations: {cosine_half_period_iter}")
-        return warmup_iters, cosine_half_period_iter
+        non_warmup_iters = total_iters - warmup_iters
+        if non_warmup_iters <= 1.0:
+            non_warmup_iters = non_warmup_iters * total_iters
+        logger.info(f"Non-warmup iterations: {non_warmup_iters}")
+        return warmup_iters, non_warmup_iters
 
     def _compute_training_schedule(self) -> Callable[[Optimizer], LRScheduler]:
         """
@@ -479,7 +469,7 @@ class ModelRunner:
             return partial(
                 CosineWarmupScheduler,
                 warmup_iters=warmup_iters,
-                cosine_schedule_period_iters=non_warmup_iters,
+                decay_iters=non_warmup_iters,
             )
         if self.config.training.schedule_type == "linear":
             return partial(
