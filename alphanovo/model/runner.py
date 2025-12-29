@@ -258,17 +258,12 @@ class ModelRunner:
             predictions = InferenceOutput.concat(predictions, self.model.alphabet)
             if predictions.prediction.dim() == 2:
                 predictions.prediction = predictions.prediction.unsqueeze(1)
-            if predictions.prediction.dim() == 2:
-                predictions.prediction = predictions.prediction.unsqueeze(1)
             # Take the first sequence for each spectrum for now
             # TODO: add a way to change this if needed.
             predictions.prediction = predictions.prediction[:, 0, :]
             if predictions.conf is not None and predictions.conf.dim() > 1:
                 predictions.conf = predictions.conf[:, 0]
-            if predictions.conf is not None and predictions.conf.dim() > 1:
-                predictions.conf = predictions.conf[:, 0]
             predictions_df = InferenceOutput.to_df(predictions)
-            predictions_df.rename(columns={"conf": "score"}, inplace=True)
             predictions_df.rename(columns={"conf": "score"}, inplace=True)
         else:
             predictions = flatten_lists(predictions)
@@ -449,9 +444,7 @@ class ModelRunner:
                 )
 
         non_warmup_iters = total_iters - warmup_iters
-        if non_warmup_iters <= 1.0:
-            non_warmup_iters = non_warmup_iters * total_iters
-        logger.info(f"Non-warmup iterations: {non_warmup_iters}")
+        logger.info(f"Total iterations: {total_iters}, Warmup: {warmup_iters}, Decay: {non_warmup_iters}")
         return warmup_iters, non_warmup_iters
 
     def _compute_training_schedule(self) -> Callable[[Optimizer], LRScheduler]:
