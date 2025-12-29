@@ -12,9 +12,6 @@ schedule_type: "linear"
 warmup_iters: 1000
 linear:
   start_factor: 0.01
-  end_factor: 1
-cosine:
-  cosine_schedule_period_iters: 1.0
 
 learning_rate: 5e-4
 weight_decay: 1e-5
