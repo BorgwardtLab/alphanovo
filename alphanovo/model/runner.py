@@ -29,7 +29,7 @@ from alphanovo.model.alphanovo import AlphaNovo, InferenceOutput
 from alphanovo.model.casanovo import Casanovo
 from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
-from alphanovo.model.schedulers import CosineWarmupScheduler
+from alphanovo.model.schedulers import CosineWarmupScheduler, LinearWarmupScheduler
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import (
     GradCheck,
@@ -473,10 +473,9 @@ class ModelRunner:
             )
         if self.config.training.schedule_type == "linear":
             return partial(
-                torch.optim.lr_scheduler.LinearLR,
+                LinearWarmupScheduler,
+                warmup_iters=warmup_iters,
                 start_factor=self.config.training.linear.start_factor,
-                end_factor=self.config.training.linear.end_factor,
-                total_iters=max(1, math.ceil(warmup_iters)),
             )
 
         logger.info(f"Schedule type: {self.config.training.schedule_type}")
