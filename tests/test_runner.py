@@ -11,7 +11,7 @@ from hydra import compose, initialize_config_dir
 from pyprojroot import here
 
 from alphanovo.model.alphanovo import InferenceOutput
-from alphanovo.runner import ModelRunner
+from alphanovo.runtime import ModelRunner
 from alphanovo.tokenizers import Alphabet
 
 
