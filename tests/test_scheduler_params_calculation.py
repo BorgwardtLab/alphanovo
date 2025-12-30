@@ -13,9 +13,9 @@ from unittest.mock import MagicMock, patch
 import matplotlib.pyplot as plt
 import pytest
 import torch
+from alphanovo.model.runner import ModelRunner
 
 from alphanovo.model.alphanovo import AlphaNovo
-from alphanovo.model.runner import ModelRunner
 from alphanovo.model.schedulers import CosineWarmupScheduler, LinearWarmupScheduler
 
 
