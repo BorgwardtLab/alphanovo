@@ -443,25 +443,8 @@ class ModelRunner:
                     f"Adjust warmup_iters in config or increase dataset size/max_epochs."
                 )
 
-<<<<<<< HEAD
         non_warmup_iters = total_iters - warmup_iters
         logger.info(f"Total iterations: {total_iters}, Warmup: {warmup_iters}, Decay: {non_warmup_iters}")
-||||||| parent of 09499ab (update dostring, clarify var nams)
-        if self.config.training.schedule_type == "cosine":
-            non_warmup_iters = self._compute_non_warmup_iters()
-            if non_warmup_iters <= 1.0:
-                non_warmup_iters = non_warmup_iters * total_iters
-            logger.info(f"Non-warmup iterations: {non_warmup_iters}")
-=======
-        if self.config.training.schedule_type == "cosine":
-            non_warmup_iters = self._compute_non_warmup_iters()
-            if non_warmup_iters <= 1.0:
-                non_warmup_iters = non_warmup_iters * total_iters
-            logger.info(f"Non-warmup iterations: {non_warmup_iters}")
-        else:
-            # For linear and other schedules, use total_iters
-            non_warmup_iters = total_iters
->>>>>>> 09499ab (update dostring, clarify var nams)
         return warmup_iters, non_warmup_iters
 
     def _compute_training_schedule(self) -> Callable[[Optimizer], LRScheduler]:
