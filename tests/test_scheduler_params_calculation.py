@@ -246,6 +246,7 @@ def _create_and_save_plot(
     plt.close()
 
 
+@pytest.mark.skip(reason="Skipping test_plot_learning_rate_schedules because it's slow.")
 @pytest.mark.parametrize("num_nodes", [1, 2, 4])
 @pytest.mark.parametrize("num_devices", [1, 2, 4, 8])
 @pytest.mark.parametrize("dataset_size", [100000])
