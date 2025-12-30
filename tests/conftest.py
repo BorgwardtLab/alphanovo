@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import torch
-from hydra import compose, initialize
+from hydra import compose, initialize, initialize_config_dir
 from loguru import logger
 from pyprojroot import here
 from torchmetrics.classification import MulticlassAccuracy, MulticlassF1Score, MulticlassPrecision, MulticlassRecall
@@ -72,6 +72,11 @@ def set_random_seeds():
     -----
     This is a session-scoped fixture that runs once before all tests,
     ensuring consistent behavior across test runs.
+
+    For full multi-GPU reproducibility, also set these environment variables
+    before running tests (done in tests/test.sh):
+    - CUBLAS_WORKSPACE_CONFIG=:4096:8
+    - PYTHONHASHSEED=42
     """
     random.seed(SEED)
     torch.manual_seed(SEED)
@@ -79,6 +84,8 @@ def set_random_seeds():
     torch.cuda.manual_seed_all(SEED)
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
+    # Use deterministic algorithms where available; warn (don't crash) if unavailable
+    torch.use_deterministic_algorithms(mode=True, warn_only=True)
     lightning.seed_everything(SEED, workers=True)
     logger.info(f"Random seeds set to {SEED}")
 
@@ -685,6 +692,70 @@ def test_config(hydra_config):
         return config
 
     return _get_test_config
+
+
+@pytest.fixture
+def minimal_config(tmp_path):
+    """Load test config from YAML files using Hydra.
+
+    This fixture uses the test.yaml config and its dependencies from the config/ folder,
+    which provides a cleaner and more maintainable way to manage test configurations.
+    """
+    # Get the absolute path to the config directory
+    config_dir = str(here() / "config")
+
+    # Initialize Hydra with the config directory
+    with initialize_config_dir(version_base="1.3", config_dir=config_dir):
+        # Load the test config
+        cfg = compose(config_name="test")
+
+        # Override paths to use tmp_path for test isolation
+        cfg.logs.path = str(tmp_path / "logs")
+        cfg.logs.csv.save_dir = str(tmp_path / "csv")
+        cfg.logs.tb.save_dir = str(tmp_path / "tensorboard")
+        cfg.logs.wandb.save_dir = str(tmp_path / "wandb")
+        cfg.training.checkpoint.model_save_folder_path = str(tmp_path / "checkpoints")
+        cfg.inference.model.checkpoint = str(tmp_path / "model.ckpt")
+
+        return cfg
+
+
+@pytest.fixture(scope="session")
+def encode_peptides(alphabet):
+    """Encode peptide sequences into batched tensors with special tokens.
+
+    This fixture provides a function that converts peptide strings into token
+    tensors suitable for model input, using the production BatchConverter.
+
+    Parameters
+    ----------
+    alphabet : Alphabet
+        The alphabet instance for tokenization (injected by pytest).
+
+    Returns
+    -------
+    callable
+        A function that takes a list of peptide strings and returns a tensor
+        of shape (batch_size, seq_len) with CLS, EOS tokens and padding.
+
+    Example
+    -------
+    >>> def test_something(encode_peptides):
+    ...     tokens = encode_peptides(["PEPTIDE", "ACDE"])
+    ...     assert tokens.shape[0] == 2
+    """
+
+    def _encode_peptides(peptides: list[str]) -> torch.Tensor:
+        batch_converter = BatchConverter(alphabet)
+        batch = {
+            "sequence": peptides,
+            "mods": [""] * len(peptides),
+            "mod_sites": [""] * len(peptides),
+        }
+        _, tokens = batch_converter(batch)
+        return tokens
+
+    return _encode_peptides
 
 
 @pytest.fixture

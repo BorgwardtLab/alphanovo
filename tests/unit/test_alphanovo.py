@@ -13,7 +13,6 @@ from alphanovo.dataset.types import BatchDict
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.outputs import ForwardOutput, InferenceOutput
 from alphanovo.tokenizers import Alphabet
-from tests.test_utils import encode_peptides
 
 
 def test_encode_inputs(alphanovo_model: AlphaNovo):
@@ -125,7 +124,6 @@ def test_training_step(alphanovo_model: AlphaNovo, create_test_batch: Callable[[
     """Test training_step method."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
     loss = alphanovo_model.training_step(batch, 0)
-
     assert isinstance(loss, torch.Tensor)
     assert loss.requires_grad
 
@@ -168,6 +166,7 @@ def _create_random_logits(batch_size: int, target_len: int, vocab_size: int, dev
 
 def _create_disjoint_logits(
     alphabet: Alphabet,
+    encode_peptides,
     target_len: int,
     batch_size: int,
     vocab_size: int,
@@ -176,7 +175,7 @@ def _create_disjoint_logits(
 ) -> torch.Tensor:
     """Create logits for disjoint scenario (wrong but valid predictions)."""
     wrong_peptide = "ALANINE"
-    wrong_tokens = encode_peptides(alphabet, [wrong_peptide]).to(device)
+    wrong_tokens = encode_peptides([wrong_peptide]).to(device)
     wrong_targets = wrong_tokens[:, 1:]
 
     # Pad or truncate to match target_len
@@ -210,6 +209,7 @@ def _create_disjoint_logits(
 def test_validation_step_loss_scenarios(
     alphanovo_model: AlphaNovo,
     alphabet: Alphabet,
+    encode_peptides,
     scenario: str,
     expected_loss_max: float | None,
     expected_loss_min: float | None,
@@ -244,7 +244,7 @@ def test_validation_step_loss_scenarios(
 
     # Create a simple peptide and encode it
     peptide = "PEPTIDE"
-    gt_tokens = encode_peptides(alphabet, [peptide]).to(device)
+    gt_tokens = encode_peptides([peptide]).to(device)
 
     # After removing CLS token, targets are gt_tokens[:, 1:]
     val_targets = gt_tokens[:, 1:]
@@ -256,7 +256,9 @@ def test_validation_step_loss_scenarios(
             val_targets, batch_size, target_len, vocab_size, padding_idx, device
         ),
         "random": lambda: _create_random_logits(batch_size, target_len, vocab_size, device),
-        "disjoint": lambda: _create_disjoint_logits(alphabet, target_len, batch_size, vocab_size, padding_idx, device),
+        "disjoint": lambda: _create_disjoint_logits(
+            alphabet, encode_peptides, target_len, batch_size, vocab_size, padding_idx, device
+        ),
     }
 
     if scenario not in scenario_creators:
