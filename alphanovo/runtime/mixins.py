@@ -1,5 +1,6 @@
 """Mixin classes for the ModelRunner."""
 
+import math
 import os
 from collections.abc import Callable
 from functools import partial
@@ -139,10 +140,10 @@ class SetupMixin:
         """Create and return a model checkpoint callback."""
         return ModelCheckpoint(
             dirpath=self.config.training.checkpoint.model_save_folder_path,
-            monitor="val/pep_recall",
+            monitor="pep_recall",
             mode="max",
             save_top_k=self.config.training.checkpoint.save_top_k,
-            filename="model-epoch{epoch:02d}-step{step:06d}-val_pep_recall{val/pep_recall:.4f}",
+            filename="model-epoch{epoch:02d}-step{step:06d}-pep_recall{pep_recall:.4f}",
             save_last=True,
             auto_insert_metric_name=False,
             enable_version_counter=False,
@@ -260,17 +261,20 @@ class TrainingMixin:
             "n_beams": self.config.model.n_beams,
             "top_match": self.config.model.top_match,
             "train_label_smoothing": self.config.training.train_label_smoothing,
-            "schedule_type": self.config.training.schedule_type,
-            "warmup_iters": self.config.training.warmup_iters,
+            "scheduler_factory": scheduler_factory,
             "lr": self.config.training.learning_rate,
             "weight_decay": self.config.training.weight_decay,
             "alphabet": self.alphabet,
         }
         return Casanovo(**model_params)
 
-    def _initialize_alphanovo_model(self) -> AlphaNovo:
-        """
-        Initialize AlphaNovo model with configuration.
+    def _initialize_alphanovo_model(self, scheduler_factory: Callable[[Optimizer], LRScheduler]) -> AlphaNovo:
+        """Initialize AlphaNovo model with configuration.
+
+        Parameters
+        ----------
+        scheduler_factory : Callable[[Optimizer], LRScheduler]
+            Factory function to create the learning rate scheduler
 
         Returns
         -------
@@ -291,8 +295,7 @@ class TrainingMixin:
             "isotope_error_range": self.config.inference.isotope_error_range,
             "min_peptide_len": self.config.inference.min_peptide_len,
             "train_label_smoothing": self.config.training.train_label_smoothing,
-            "schedule_type": self.config.training.schedule_type,
-            "warmup_iters": self.config.training.warmup_iters,
+            "scheduler_factory": scheduler_factory,
             "lr": self.config.training.learning_rate,
             "weight_decay": self.config.training.weight_decay,
             "norm_first": self.config.model.norm_first,
@@ -331,6 +334,8 @@ class TrainingMixin:
             self.config.training.seed.random_seed,
             workers=self.config.training.seed.workers,
         )
+
+        scheduler_factory = self._compute_training_schedule()
 
         if self.config.model.name == "casanovo":
             self.model = self._initialize_casanovo_model()
