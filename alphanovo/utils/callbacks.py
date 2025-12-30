@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Any
 
 import lightning.pytorch as pl
-import pandas as pd
 import psutil
 import torch
 from lightning import LightningModule, Trainer
@@ -256,83 +255,6 @@ class CheckUnusedParameters(pl.Callback):
         for name, param in pl_module.named_parameters():
             if param.grad is None:
                 logger.info(f"Parameter {name} has no gradient")
-
-
-class LogDecodedPeptides(pl.Callback):
-    """Callback to log decoded peptide sequences during training at specified intervals."""
-
-    def __init__(self, limit_rows: int = 10) -> None:
-        super().__init__()
-        self.limit_rows = limit_rows
-
-    def on_validation_batch_end(
-        self, trainer: Trainer, pl_module: LightningModule, outputs: STEP_OUTPUT, batch: Any, batch_idx: int
-    ) -> None:
-        """Log the decoded peptides for debugging."""
-        if trainer.log_every_n_steps is not None:
-            # Assuming outputs is logits from the model
-            spectra = batch["spectra"]
-            truth = batch["gt_tokens"]
-
-            batch_size = spectra.shape[0]
-            seq_len = truth.shape[1]
-            pred = outputs["pred"]
-
-            eos_idx = pl_module.alphabet.eos_idx  # type: ignore[attr-defined]
-            seq_len = pred.shape[1]
-            batch_size = pred.shape[0]
-
-            device = pred.device
-
-            eos_mask = pred == eos_idx
-
-            positions = (
-                torch.arange(seq_len, device=device).unsqueeze(0).expand(batch_size, -1)
-            )  # [batch_size, seq_len]
-
-            seq_len_tensor = torch.tensor(seq_len, device=device)
-
-            eos_positions = torch.where(eos_mask, positions, seq_len_tensor)
-            first_eos_positions = eos_positions.min(dim=1)[0]
-
-            valid_mask = positions <= first_eos_positions.unsqueeze(1)
-
-            pred_masked = pred.masked_fill(~valid_mask, pl_module.alphabet.padding_idx)  # type: ignore[attr-defined]
-
-            predictions = []
-            for seq in pred_masked:
-                peptide = "".join(
-                    [
-                        pl_module.alphabet.idx_to_tok[idx.item()]  # type: ignore[attr-defined]
-                        for idx in seq
-                        if idx.item() != pl_module.alphabet.padding_idx  # type: ignore[attr-defined]
-                    ]
-                )
-                predictions.append(peptide)
-
-            truths = []
-            for seq in truth:
-                peptide = "".join(
-                    [
-                        pl_module.alphabet.idx_to_tok[idx.item()]  # type: ignore[attr-defined]
-                        for idx in seq
-                        if idx.item() != pl_module.alphabet.padding_idx  # type: ignore[attr-defined]
-                    ]
-                )
-                truths.append(peptide)
-
-            data = [[truths[i], predictions[i]] for i in range(len(predictions))]
-            df = pd.DataFrame(data, columns=["truth", "prediction"])
-
-            logger.trace("df")
-            logger.trace(df)
-            wandb_logger = get_wandb_logger(trainer)
-            if wandb_logger is not None:
-                wandb_logger.log_text(
-                    key="decoded validation peptides",
-                    dataframe=df[: self.limit_rows],
-                )
-                logger.trace("Logged decoded peptides to wandb")
 
 
 class GradCheck(pl.Callback):

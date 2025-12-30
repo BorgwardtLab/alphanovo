@@ -32,5 +32,3 @@ logs:
       - dim_feedforward_${model.dim_feedforward}
       - dim_model_${model.dim_model}
       - n_head_${model.n_head}
-    log_decoded_peptides:
-      enable: false
