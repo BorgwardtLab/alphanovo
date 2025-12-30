@@ -22,10 +22,14 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
     - If multiple GPUs are used (``world_size > 1``), indices are partitioned
       by full global micro-batches of size ``batch_size * world_size``. Each
       rank receives a contiguous slice of length ``batch_size`` from every
-      micro-batch. Any leftover samples that cannot form a full micro-batch
-      across ranks are dropped to keep all ranks in sync.
-    - For single-GPU runs (``world_size == 1``), no samples are dropped and the
-      behavior matches a standard random sampler with resume support.
+      micro-batch.
+    - When ``drop_last=True`` (default), leftover samples that cannot form a
+      full micro-batch across ranks are dropped to keep all ranks in sync.
+    - When ``drop_last=False``, leftover samples are distributed across ranks
+      and indices are padded (by wrapping) so that all ranks have equal length.
+      This is useful for validation/test where you want to process all samples.
+    - For single-GPU runs (``world_size == 1``), no samples are dropped regardless
+      of the ``drop_last`` setting.
 
     Parameters
     ----------
@@ -46,6 +50,10 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
     epoch_to_resume_from : int, default=0
         Epoch number to apply ``skip_batches``. In other epochs, no skipping is
         applied.
+    drop_last : bool, default=True
+        If True, drop leftover samples that don't form a complete micro-batch
+        across all ranks. If False, pad indices so all ranks have equal length.
+        Set to False for validation/test to process all samples.
 
     Example
     -------
@@ -78,6 +86,8 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         batch_size: int = 1,
         skip_batches: int = 0,
         epoch_to_resume_from: int = 0,
+        *,
+        drop_last: bool = True,
     ) -> None:
         self._data_source = data_source
         self._num_samples = len(self._data_source)
@@ -86,6 +96,7 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         self._batch_size = batch_size
         self._skip_batches = skip_batches
         self._epoch_to_resume_from = epoch_to_resume_from
+        self._drop_last = drop_last
         self._indices: list[int] = []
         self._epoch_override: int | None = None
         self._update_indices_for_epoch()
@@ -113,6 +124,70 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
     def _current_epoch(self) -> int:
         return int(self._trainer.current_epoch if self._epoch_override is None else self._epoch_override)
 
+    def _get_accumulate_grad_batches(self) -> int:
+        """Get gradient accumulation steps from trainer if drop_last is True."""
+        if not self._drop_last:
+            return 1
+        accum = getattr(self._trainer, "accumulate_grad_batches", 1)
+        return accum if isinstance(accum, int) else 1
+
+    def _compute_samples_to_skip(self, epoch: int, all_indices: list[int]) -> list[int]:
+        """Compute how many samples to skip when resuming from checkpoint."""
+        if epoch != self._epoch_to_resume_from or self._skip_batches <= 0:
+            return all_indices
+
+        world_size = self._get_world_size()
+        accumulate_grad_batches = self._get_accumulate_grad_batches()
+        global_microbatch = self._batch_size * max(1, world_size) * accumulate_grad_batches
+        samples_to_skip_count = self._skip_batches * global_microbatch
+        samples_to_skip_count = min(samples_to_skip_count, self._num_samples)
+        return all_indices[samples_to_skip_count:]
+
+    def _partition_indices_for_multi_rank(
+        self,
+        remaining: list[int],
+        world_size: int,
+        rank: int,
+        accumulate_grad_batches: int,
+    ) -> list[int]:
+        """Partition indices across multiple ranks with gradient accumulation."""
+        local_batch_size = self._batch_size
+        chunk = local_batch_size * world_size * accumulate_grad_batches
+
+        if chunk <= 0:
+            return remaining
+
+        num_full_chunks = len(remaining) // chunk
+        total_full = num_full_chunks * chunk
+        leftover_count = len(remaining) - total_full
+
+        if self._drop_last and leftover_count > 0:
+            logger.debug(
+                f"Dropping {leftover_count} leftover samples that do not form a full global micro-batch "
+                f"(chunk={chunk})",
+            )
+            padded = remaining[:total_full]
+        elif leftover_count > 0:
+            padding_needed = chunk - leftover_count
+            logger.debug(
+                f"Padding {padding_needed} samples to include all {leftover_count} leftover samples "
+                f"(chunk={chunk}, drop_last=False)",
+            )
+            padded = remaining + remaining[:padding_needed]
+        else:
+            padded = remaining
+
+        samples_per_rank = local_batch_size * accumulate_grad_batches
+        start_offset = rank * samples_per_rank
+
+        rank_indices: list[int] = []
+        for base in range(0, len(padded), chunk):
+            start = base + start_offset
+            end = start + samples_per_rank
+            rank_indices.extend(padded[start:end])
+
+        return rank_indices
+
     def _update_indices_for_epoch(self) -> None:
         epoch = self._current_epoch()
 
@@ -121,44 +196,22 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         g.manual_seed(self._seed + epoch)
         all_indices = torch.randperm(self._num_samples, generator=g).tolist()
 
-        # Compute how many samples to skip when resuming
-        samples_to_skip_count = 0
-        if epoch == self._epoch_to_resume_from and self._skip_batches > 0:
-            world_size, _rank = self._get_world_size(), self._get_rank()
-            global_microbatch = self._batch_size * max(1, world_size)
-            samples_to_skip_count = self._skip_batches * global_microbatch
-            samples_to_skip_count = min(samples_to_skip_count, self._num_samples)
-
-        remaining = all_indices[samples_to_skip_count:]
+        remaining = self._compute_samples_to_skip(epoch, all_indices)
 
         world_size, rank = self._get_world_size(), self._get_rank()
-        if world_size <= 1:
+        accumulate_grad_batches = self._get_accumulate_grad_batches()
+
+        # Optimization for single GPU without accumulation: use exact dataset
+        if world_size <= 1 and accumulate_grad_batches == 1:
             self._indices = remaining
             return
 
-        # Multi-rank behavior: partition by global micro-batches, drop tail to stay in sync
-        local_batch_size = self._batch_size
-        chunk = local_batch_size * world_size
-        if chunk <= 0:
-            self._indices = remaining
-            return
-        num_full_chunks = len(remaining) // chunk
-        total = num_full_chunks * chunk
-        if total < len(remaining):
-            logger.debug(
-                f"Dropping {len(remaining) - total} leftover samples that do not form a full global micro-batch "
-                f"(chunk={chunk})",
-            )
-        trimmed = remaining[:total]
-        # Select this rank's contiguous slice from each global micro-batch
-        start_offset = rank * local_batch_size
-        rank_indices: list[int] = []
-        for base in range(0, total, chunk):
-            start = base + start_offset
-            end = start + local_batch_size
-            rank_indices.extend(trimmed[start:end])
-
-        self._indices = rank_indices
+        self._indices = self._partition_indices_for_multi_rank(
+            remaining,
+            world_size,
+            rank,
+            accumulate_grad_batches,
+        )
 
     def __iter__(self) -> Iterator[int]:
         # Lightning may call set_epoch externally; ensure indices reflect latest epoch

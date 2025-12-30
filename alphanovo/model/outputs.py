@@ -188,6 +188,83 @@ class InferenceOutput(ModelOutput):
             precursors=InferenceOutput._gather_attribute(outputs_cpu, "precursors"),
         )
 
+    def deduplicate(self) -> InferenceOutput:
+        """Remove duplicate samples based on spec_idx.
+
+        When using DDP with ``drop_last=False``, samples may be duplicated
+        across ranks to ensure equal batch sizes. This method removes those
+        duplicates by keeping only the first occurrence of each unique spec_idx.
+
+        Returns
+        -------
+        InferenceOutput
+            A new InferenceOutput with duplicates removed, preserving the first
+            occurrence of each unique spectrum index.
+
+        Raises
+        ------
+        ValueError
+            If spec_idx is None (required for deduplication).
+
+        Notes
+        -----
+        - This method should be called after gathering predictions from all
+          ranks in distributed training.
+        - The deduplication preserves the order of first occurrences.
+        - All tensor attributes are filtered using the same unique indices.
+
+        Example
+        -------
+        >>> import torch
+        >>> # Simulated gathered predictions with duplicates (indices 0, 1 are repeated)
+        >>> output = InferenceOutput(
+        ...     prediction=torch.tensor([[1, 2], [3, 4], [5, 6], [1, 2], [3, 4]]),
+        ...     spec_idx=torch.tensor([0, 1, 2, 0, 1]),
+        ...     conf=torch.tensor([0.9, 0.8, 0.7, 0.85, 0.75]),
+        ... )
+        >>> deduped = output.deduplicate()
+        >>> deduped.spec_idx.tolist()
+        [0, 1, 2]
+        >>> deduped.prediction.shape[0]
+        3
+        """
+        if self.spec_idx is None:
+            raise ValueError("Cannot deduplicate: spec_idx is None. Ensure spec_idx is tracked during inference.")
+
+        # Find unique indices and their first occurrence positions
+        unique_spec_idx, inverse_indices = torch.unique(self.spec_idx, return_inverse=True)
+
+        # Get the first occurrence index for each unique spec_idx
+        # We want the FIRST occurrence, so we use a mask approach
+        n_samples = self.spec_idx.shape[0]
+        first_occurrence_mask = torch.zeros(n_samples, dtype=torch.bool, device=self.spec_idx.device)
+
+        # Mark first occurrence of each unique index
+        seen = set()
+        first_indices = []
+        for i, idx in enumerate(self.spec_idx.tolist()):
+            if idx not in seen:
+                seen.add(idx)
+                first_indices.append(i)
+                first_occurrence_mask[i] = True
+
+        first_indices_tensor = torch.tensor(first_indices, device=self.spec_idx.device)
+
+        def _filter_tensor(t: torch.Tensor | None) -> torch.Tensor | None:
+            if t is None:
+                return None
+            return t[first_indices_tensor]
+
+        return InferenceOutput(
+            logits=_filter_tensor(self.logits),
+            conf=_filter_tensor(self.conf),
+            prediction=_filter_tensor(self.prediction),
+            spec_idx=_filter_tensor(self.spec_idx),
+            gen_config=self.gen_config,
+            gt_tokens=_filter_tensor(self.gt_tokens),
+            precursors=_filter_tensor(self.precursors),
+        )
+
     def to_df(self) -> pd.DataFrame:
         """Convert inference outputs to a pandas DataFrame.
 

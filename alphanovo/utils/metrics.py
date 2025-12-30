@@ -480,9 +480,10 @@ class AminoAcidMetric(AbstractPeptideMetric):
 
     Notes
     -----
-    For distributed training, this metric uses 'cat' reduction to concatenate
-    results from all GPUs before computing the final mean. This ensures consistent
-    metrics regardless of batch distribution across devices.
+    For distributed training, this metric uses 'sum' reduction to aggregate
+    the sum and count of metric values from all GPUs. The final metric is
+    computed as total_sum / total_count, ensuring consistent results regardless
+    of how samples are distributed across devices.
     """
 
     def __init__(
@@ -500,11 +501,8 @@ class AminoAcidMetric(AbstractPeptideMetric):
         """
         super().__init__(alphabet=alphabet)
         self.metric = metric_class(**metric_kwargs)
-        self.add_state(
-            "sequence_metrics",
-            default=torch.tensor([]),
-            dist_reduce_fx="cat",
-        )
+        self.add_state("metric_sum", default=torch.tensor(0.0), dist_reduce_fx="sum")
+        self.add_state("metric_count", default=torch.tensor(0), dist_reduce_fx="sum")
 
     @property
     def conf_required(self) -> bool:
@@ -585,7 +583,6 @@ class AminoAcidMetric(AbstractPeptideMetric):
         # For distributed training consistency, we process each sequence pair
         # at its natural length. This ensures identical results regardless of
         # how sequences are grouped across GPUs.
-        metric_values = []
         for pred, tgt in zip(clean_preds, clean_target, strict=False):
             # Skip empty sequences (e.g., sequences with only special tokens)
             if pred.numel() == 0 or tgt.numel() == 0:
@@ -598,29 +595,21 @@ class AminoAcidMetric(AbstractPeptideMetric):
 
             metric_value = self._compute_sequence_metric(pred_padded, tgt_padded)
             if not torch.isnan(metric_value) and not torch.isinf(metric_value):
-                metric_values.append(metric_value)
-
-        # If no valid metric values were computed, still update the metric with an empty tensor
-        # This maintains consistency with distributed training where some GPUs might process only empty sequences
-        if not metric_values:
-            # Return early without updating - compute() will return mean of empty tensor which is NaN
-            # The calling code should handle this appropriately
-            return
-
-        metric_values_tensor = torch.stack(metric_values)
-        self.sequence_metrics = torch.cat([self.sequence_metrics, metric_values_tensor])
+                self.metric_sum += metric_value
+                self.metric_count += 1
 
     def compute(self) -> torch.Tensor:
         """Compute the wrapped metric."""
-        if self.sequence_metrics.numel() == 0:
+        if self.metric_count == 0:
             # Return 0.0 for empty metrics (e.g., all sequences were empty)
-            return torch.tensor(0.0, device=self.sequence_metrics.device)
-        return self.sequence_metrics.mean()
+            return torch.tensor(0.0, device=self.metric_sum.device)
+        return self.metric_sum / self.metric_count.float()
 
     def reset(self) -> None:
         """Reset the state of the metric."""
         super().reset()
-        self.sequence_metrics = torch.tensor([], device=self.sequence_metrics.device)
+        self.metric_sum = torch.tensor(0.0, device=self.metric_sum.device)
+        self.metric_count = torch.tensor(0, device=self.metric_count.device)
 
 
 class MassMetrics(AbstractPeptideMetric):

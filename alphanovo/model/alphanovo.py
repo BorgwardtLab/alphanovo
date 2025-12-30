@@ -15,7 +15,12 @@ from alphanovo.model.decoder import PeptideDecoder
 from alphanovo.model.denovo import DeNovoModel
 from alphanovo.model.encoder import SpectrumEncoder
 from alphanovo.model.evaluate import get_batchable_metrics
-from alphanovo.model.mixins import EncoderDecoderGenerationMixin, InferenceHelpersMixin
+from alphanovo.model.mixins import (
+    DistributedEvalMixin,
+    EncoderDecoderGenerationMixin,
+    InferenceHelpersMixin,
+    TrainingStepLoggingMixin,
+)
 from alphanovo.model.outputs import ForwardOutput, InferenceOutput
 from alphanovo.model.schedulers import create_lr_scheduler
 from alphanovo.tokenizers import Alphabet
@@ -24,8 +29,10 @@ from alphanovo.tokenizers import Alphabet
 class AlphaNovo(
     pl.LightningModule,
     DeNovoModel,
+    DistributedEvalMixin,
     EncoderDecoderGenerationMixin,
     InferenceHelpersMixin,
+    TrainingStepLoggingMixin,
     GenerationMixin,  # type: ignore[reportUnsupportedBase]
 ):
     """
@@ -229,6 +236,10 @@ class AlphaNovo(
         self.val_metrics = torch.nn.ModuleDict(get_batchable_metrics("val", self.alphabet, self.max_length))
         self.test_metrics = torch.nn.ModuleDict(get_batchable_metrics("test", self.alphabet, self.max_length))
 
+        # Storage for validation outputs to enable deduplication at epoch end
+        self._val_outputs: list[dict[str, torch.Tensor]] = []
+        self._test_outputs: list[dict[str, torch.Tensor]] = []
+
         # HuggingFace Transformers configuration.
         self.config = PretrainedConfig(
             is_encoder_decoder=True,
@@ -408,6 +419,11 @@ class AlphaNovo(
             sync_dist=True,
             prog_bar=True,
         )
+
+        # Log custom step counters for comparing runs with different
+        # gradient accumulation / multi-GPU configurations
+        self._log_step_counters(batch_size=spectra.size(0))
+
         return loss
 
     """
@@ -457,15 +473,11 @@ class AlphaNovo(
             prog_bar=True,
         )
 
-        self._log_metrics(
-            prefix="val",
-            metrics=self.val_metrics,
-            peptides_pred=outputs.prediction,
-            peptide_truth=gt_tokens,
-            prec_mz=precursors[:, 2],
-            prec_charge=precursors[:, 1],
-            conf=outputs.conf,
-        )
+        # Store outputs for deduplication at epoch end (needed for drop_last=False with DDP)
+        outputs.gt_tokens = gt_tokens
+        outputs.precursors = precursors
+        outputs.spec_idx = batch["spec_idx"]
+        self._store_eval_outputs(self._val_outputs, outputs)
 
         return {"val/valid_greedy_loss": valid_loss, "pred": outputs.prediction}
 
@@ -474,15 +486,13 @@ class AlphaNovo(
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]  # Ground truth sequences
         outputs: InferenceOutput = self.inference_step(batch, prediction_method=self.prediction_method)
-        self._log_metrics(
-            prefix="test",
-            metrics=self.test_metrics,
-            peptides_pred=outputs.prediction,
-            peptide_truth=gt_tokens,
-            prec_mz=precursors[:, 2],
-            prec_charge=precursors[:, 1],
-            conf=outputs.conf,
-        )
+
+        # Store outputs for deduplication at epoch end (needed for drop_last=False with DDP)
+        outputs.gt_tokens = gt_tokens
+        outputs.precursors = precursors
+        outputs.spec_idx = batch["spec_idx"]
+        self._store_eval_outputs(self._test_outputs, outputs)
+
         return outputs
 
     def predict_step(
@@ -496,14 +506,12 @@ class AlphaNovo(
         """Log the training loss at the end of each epoch."""
 
     def on_validation_epoch_end(self) -> None:
-        """Log the validation metrics at the end of each epoch."""
-        for v in self.val_metrics.values():
-            v.reset()
+        """Deduplicate validation outputs and compute metrics at epoch end."""
+        self._process_epoch_end(self._val_outputs, self.val_metrics, "val")
 
     def on_test_epoch_end(self) -> None:
-        """Log the test metrics at the end of each epoch."""
-        for v in self.test_metrics.values():
-            v.reset()
+        """Deduplicate test outputs and compute metrics at epoch end."""
+        self._process_epoch_end(self._test_outputs, self.test_metrics, "test")
 
     def configure_optimizers(
         self,
