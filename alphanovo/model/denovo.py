@@ -107,7 +107,7 @@ class DeNovoModel:
             value = metric.compute()
             if isinstance(value, float) or (isinstance(value, torch.Tensor) and value.numel() == 1):
                 self.log(
-                    f"{prefix}/{name}",
+                    name,
                     value,
                     on_step=on_step,
                     on_epoch=on_epoch,
@@ -115,8 +115,10 @@ class DeNovoModel:
                     prog_bar=prog_bar,
                 )
             elif isinstance(value, dict):
+                # Add prefix to all dictionary keys so they appear as val/key or test/key
+                prefixed_value = {f"{prefix}/{k}": v for k, v in value.items()}
                 self.log_dict(
-                    value,
+                    prefixed_value,
                     on_step=on_step,
                     on_epoch=on_epoch,
                     sync_dist=sync_dist,
