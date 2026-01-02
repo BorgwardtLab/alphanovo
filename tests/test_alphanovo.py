@@ -134,11 +134,14 @@ def test_validation_step(alphanovo_model: AlphaNovo, create_test_batch: Callable
     """Test validation_step method."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
     result = alphanovo_model.validation_step(batch, 0)
-
-    assert "valid_greedy_loss" in result
-    assert "pred" in result
-    assert isinstance(result["valid_greedy_loss"], torch.Tensor)
-    assert result["valid_greedy_loss"].requires_grad is False
+    assert "val/valid_greedy_loss" in result, f"Loss should be in result, got {result.keys()}"
+    assert "pred" in result, f"Prediction should be in result, got {result.keys()}"
+    assert isinstance(result["val/valid_greedy_loss"], torch.Tensor), (
+        f"Loss should be a tensor, got {type(result['val/valid_greedy_loss'])}"
+    )
+    assert result["val/valid_greedy_loss"].requires_grad is False, (
+        f"Loss should not require grad, got {result['val/valid_greedy_loss'].requires_grad}"
+    )
 
 
 def _create_identical_logits(
@@ -284,7 +287,7 @@ def test_validation_step_loss_scenarios(
     with patch.object(alphanovo_model, "inference_step", side_effect=mock_inference_step):
         result = alphanovo_model.validation_step(batch, 0)
 
-    loss = result["valid_greedy_loss"].item()
+    loss = result["val/valid_greedy_loss"].item()
 
     if expected_loss_max is not None:
         assert loss < expected_loss_max, (
@@ -374,12 +377,16 @@ def test_predict_step(alphanovo_model: AlphaNovo, create_test_batch: Callable[[i
 
 def test_configure_optimizers(alphanovo_model: AlphaNovo):
     """Test configure_optimizers method."""
+    # Set up mock trainer with estimated_stepping_batches for scheduler creation
+    alphanovo_model.trainer.estimated_stepping_batches = 1000
+
     optimizers, schedulers = alphanovo_model.configure_optimizers()
 
     assert len(optimizers) == 1
     assert isinstance(optimizers[0], torch.optim.Optimizer)
     assert "scheduler" in schedulers
     assert schedulers["interval"] == "step"
+    assert schedulers["scheduler"] is not None
 
 
 def test_on_validation_epoch_end(alphanovo_model: AlphaNovo):
@@ -442,7 +449,7 @@ def test_validation_step_logs_metrics(
 
     # Should log valid_loss
     log_names = [args[0] if args else kwargs.get("name") for args, kwargs in log_calls]
-    assert "valid_greedy_loss" in log_names
+    assert "val/valid_greedy_loss" in log_names
 
 
 def test_beam_search_confidence_scores_multiple_sequences(

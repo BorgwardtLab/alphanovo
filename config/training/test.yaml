@@ -9,8 +9,9 @@ seed:
 deterministic: false
 max_epochs: 2
 num_sanity_val_steps: 0
+schedule_type: "cosine"
 warmup_iters: 0.05  # Small fraction of total iterations
-cosine_schedule_period_iters: 1.0
+
 learning_rate: 1e-4
 weight_decay: 1e-5
 train_label_smoothing: 0.01

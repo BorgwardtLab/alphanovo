@@ -21,15 +21,32 @@ wandb:
   id: null
 tb:
   enable: true
-  save_dir: ${logs.path}/tensorboard
+  save_dir: ${logs.path}
   name: tb_logs
+  version: null
 csv:
   enable: true
   name: csv_logs
   save_dir: ${logs.path}/csv
+comet:
+  enable: true
+  save_dir: ${logs.path}/comet
+  offline_directory: ${logs.path}/comet
+  project: alphanovo
+  workspace: mann-borgwardt
+  name: null
+  experiment_key: null
+  online: true
+  prefix: ""
+  tags:
+    - alphanovo
+    - dev
+    - metaptcm_v07
 system_resource_logger: false
 model_summary:
   enable: true
   max_depth: 3
 memory_usage:
+  enable: true
+grad_check:
   enable: true

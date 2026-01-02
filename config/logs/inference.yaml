@@ -13,18 +13,32 @@ wandb:
     - metaptcm_v07
     - species_benchmark
   notes: Inference run
-  name: alphapeptseq_inference
+  name: alphanovo_inference
   log_model: false
   log_decoded_peptides:
     enable: true
     limit_rows: 10
   resume: "never"
   id: null
-
+comet:
+  enable: false
+  save_dir: ${logs.path}/comet
+  offline_directory: ${logs.path}/comet
+  project: alphanovo
+  workspace: mann-borgwardt
+  name: null
+  experiment_key: null
+  online: true
+  prefix: ""
+  tags:
+    - alphanovo
+    - dev
+    - metaptcm_v07
 tb:
   enable: false
   save_dir: ${logs.path}/tensorboard
   name: tb_logs
+  version: null
 csv:
   enable: true
   name: csv_logs
@@ -35,3 +49,5 @@ model_summary:
   max_depth: 3
 memory_usage:
   enable: true
+grad_check:
+  enable: false

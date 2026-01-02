@@ -24,11 +24,27 @@ tb:
   enable: false
   save_dir: ${logs.path}/tensorboard
   name: test
+  version: null
 
 csv:
   enable: false
   save_dir: ${logs.path}/csv
   name: test
+
+comet:
+  enable: false
+  save_dir: ${logs.path}/comet
+  offline_directory: ${logs.path}/comet
+  project: alphanovo
+  workspace: mann-borgwardt
+  name: null
+  experiment_key: null
+  online: true
+  prefix: ""
+  tags:
+    - test
+    - dev
+    - metaptcm_v07
 
 system_resource_logger: false
 
@@ -37,4 +53,7 @@ model_summary:
   max_depth: 2
 
 memory_usage:
+  enable: false
+
+grad_check:
   enable: false

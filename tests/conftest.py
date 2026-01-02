@@ -666,13 +666,13 @@ def test_config(hydra_config):
     def _get_test_config(config_name="config", overrides=None):
         config = hydra_config(config_name=config_name, overrides=overrides)
 
-        config.training.cosine_schedule_period_iters = 1.0
         config.training.warmup_iters = 0.05
         config.training.max_epochs = 2
         config.loaders.train.batch_size = 32
         config.training.accumulate_grad_batches = 4
 
         config.logs.wandb.enable = False
+        config.logs.comet.enable = False
         config.logs.system_resource_logger = False
         config.logs.model_summary.enable = False
         config.logs.memory_usage.enable = False

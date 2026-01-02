@@ -16,7 +16,7 @@ from alphanovo.model.encoder import SpectrumEncoder
 from alphanovo.model.evaluate import get_batchable_metrics
 from alphanovo.model.mixins import EncoderDecoderGenerationMixin, InferenceHelpersMixin
 from alphanovo.model.outputs import ForwardOutput, InferenceOutput
-from alphanovo.model.schedulers import CosineWarmupScheduler
+from alphanovo.model.schedulers import create_lr_scheduler
 from alphanovo.tokenizers import Alphabet
 
 
@@ -76,10 +76,11 @@ class AlphaNovo(
         Number of PSMs to return for each spectrum.
     train_label_smoothing : float
         Smoothing factor when calculating the training loss.
-    warmup_iters : int
-        The number of iterations for the linear warm-up of the learning rate.
-    cosine_schedule_period_iters : int
-        The number of iterations for the cosine half period of the learning rate.
+    schedule_type : {"cosine", "linear"}
+        Type of learning rate schedule.
+    warmup_iters : float
+        If < 1.0, fraction of total steps for warmup.
+        If >= 1.0, absolute number of warmup steps.
     prediction_method : Literal["greedy", "constrained"], optional
         Default decoding strategy for inference, testing, and prediction. Either ``"greedy"`` or ``"constrained"``.
     log_train_metrics : bool
@@ -93,7 +94,6 @@ class AlphaNovo(
     def __init__(  # noqa: PLR0913 # Too many arguments
         self,
         activation: str = "gelu",
-        cosine_schedule_period_iters: int = 600_000,
         dim_feedforward: int = 1024,
         dim_intensity: int | None = None,
         dim_model: int = 512,
@@ -111,7 +111,6 @@ class AlphaNovo(
         top_k: int = 50,
         top_p: float | None = None,
         train_label_smoothing: float = 0.01,
-        warmup_iters: int = 100_000,
         *,
         prediction_method: Literal["greedy", "constrained"] = "greedy",
         alphabet: Alphabet | None = None,
@@ -123,6 +122,8 @@ class AlphaNovo(
         norm_first: bool = True,
         use_constraints: bool = True,
         weight_decay: float = 1e-5,
+        schedule_type: Literal["cosine", "linear"] = "cosine",
+        warmup_iters: float = 0.1,
         **kwargs: Any,
     ) -> None:
         super().__init__()
@@ -149,8 +150,8 @@ class AlphaNovo(
         self.use_constraints = use_constraints
 
         # Optimizer hyperparameters.
+        self.schedule_type = schedule_type
         self.warmup_iters = warmup_iters
-        self.cosine_schedule_period_iters = cosine_schedule_period_iters
         self.lr = lr
         self.betas = betas
         self.eps = eps
@@ -342,10 +343,10 @@ class AlphaNovo(
         )
 
         self.log(
-            "train_teacher_forcing_loss",
+            "train/train_teacher_forcing_loss",
             loss.detach(),
             on_step=True,
-            on_epoch=True,
+            on_epoch=False,
             sync_dist=True,
             prog_bar=True,
         )
@@ -390,15 +391,16 @@ class AlphaNovo(
         )
 
         self.log(
-            "valid_greedy_loss",
+            "val/valid_greedy_loss",
             valid_loss.detach(),
-            on_step=True,
+            on_step=False,
             on_epoch=True,
             sync_dist=True,
             prog_bar=True,
         )
 
         self._log_metrics(
+            prefix="val",
             metrics=self.val_metrics,
             peptides_pred=outputs.prediction,
             peptide_truth=gt_tokens,
@@ -407,7 +409,7 @@ class AlphaNovo(
             conf=outputs.conf,
         )
 
-        return {"valid_greedy_loss": valid_loss.detach(), "pred": outputs.prediction}
+        return {"val/valid_greedy_loss": valid_loss, "pred": outputs.prediction}
 
     @torch.inference_mode()
     def test_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> InferenceOutput:
@@ -415,6 +417,7 @@ class AlphaNovo(
         gt_tokens = batch["gt_tokens"]  # Ground truth sequences
         outputs: InferenceOutput = self.inference_step(batch, prediction_method=self.prediction_method)
         self._log_metrics(
+            prefix="test",
             metrics=self.test_metrics,
             peptides_pred=outputs.prediction,
             peptide_truth=gt_tokens,
@@ -448,14 +451,16 @@ class AlphaNovo(
         self,
     ) -> tuple[list[torch.optim.Optimizer], dict[str, Any]]:
         """
-        Initialize the optimizer.
+        Initialize the optimizer and learning rate scheduler.
 
-        This is used by pytorch-lightning when preparing the model for training.
+        This is called by PyTorch Lightning when preparing the model for training.
+        The scheduler is configured here (not earlier) because trainer.estimated_stepping_batches
+        is only accurate after the trainer is fully set up with the datamodule.
 
         Returns
         -------
         Tuple[torch.optim.Optimizer, Dict[str, Any]]
-            The initialized Adam optimizer and its learning rate scheduler.
+            The initialized AdamW optimizer and its learning rate scheduler.
         """
         optimizer = torch.optim.AdamW(
             self.parameters(),
@@ -465,6 +470,11 @@ class AlphaNovo(
             weight_decay=self.weight_decay,
             amsgrad=self.amsgrad,
         )
-        # Apply learning rate scheduler per step.
-        lr_scheduler = CosineWarmupScheduler(optimizer, self.warmup_iters, self.cosine_schedule_period_iters)
+        # Create scheduler using trainer's accurate step count
+        lr_scheduler = create_lr_scheduler(
+            optimizer=optimizer,
+            trainer=self.trainer,
+            schedule_type=self.schedule_type,
+            warmup_iters=self.warmup_iters,
+        )
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}

@@ -2,7 +2,6 @@
 model.
 """
 
-import math
 import os
 import signal
 import time
@@ -15,8 +14,8 @@ import lightning.pytorch as pl
 import omegaconf
 import pandas as pd
 import torch
-from lightning.pytorch.callbacks import LearningRateMonitor, ModelCheckpoint, RichModelSummary
-from lightning.pytorch.loggers import CSVLogger, TensorBoardLogger, WandbLogger
+from lightning.pytorch.callbacks import LearningRateMonitor, ModelCheckpoint, RichModelSummary, RichProgressBar
+from lightning.pytorch.loggers import CometLogger, CSVLogger, TensorBoardLogger, WandbLogger
 from lightning.pytorch.plugins.environments import SLURMEnvironment
 from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
@@ -27,15 +26,22 @@ from alphanovo.model.casanovo import Casanovo
 from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.callbacks import LogDecodedPeptides, MemoryUsage, SaveOnPreemption, SetEpoch, SystemResourceLogger
+from alphanovo.utils.callbacks import (
+    GradCheck,
+    LogDecodedPeptides,
+    MemoryUsage,
+    SaveOnPreemption,
+    SetEpoch,
+    SystemResourceLogger,
+)
 from alphanovo.utils.data import Results, _tensor_to_list, coerce_token_sequences, flatten_lists
 from alphanovo.utils.progress import create_progress_bar
 
 
 class ModelRunner:
-    """A class to run Casanovo models with WandB integration."""
+    """A class to run models with logging integration."""
 
-    def __init__(  # noqa: C901  too complex
+    def __init__(
         self,
         config: DictConfig,
     ) -> None:
@@ -61,80 +67,15 @@ class ModelRunner:
 
         # Configure loggers
         self.loggers = []
-
-        # Create logs directory if it doesn't exist
         os.makedirs(config.logs.path, exist_ok=True)
-
-        if config.logs.csv.enable:
-            csv_logger = CSVLogger(
-                save_dir=config.logs.csv.save_dir,
-                name=config.logs.csv.name,
-            )
-            self.loggers.append(csv_logger)
-
-        if config.logs.tb.enable:
-            tb_logger = TensorBoardLogger(
-                save_dir=config.logs.tb.save_dir,
-                name=config.logs.tb.name,
-            )
-            self.loggers.append(tb_logger)
-
-        if self.config.logs.wandb.enable:
-            wandb_logger = WandbLogger(
-                project=config.logs.wandb.project,
-                entity=config.logs.wandb.entity,
-                name=config.logs.wandb.name,
-                id=config.logs.wandb.id,
-                tags=config.logs.wandb.tags,
-                notes=config.logs.wandb.notes,
-                config=omegaconf.OmegaConf.to_container(
-                    self.config,
-                    resolve=True,
-                    throw_on_missing=True,
-                ),
-                log_model=config.logs.wandb.log_model,
-                save_dir=config.logs.wandb.save_dir,
-                resume=config.logs.wandb.resume,
-            )
-            self.loggers.append(wandb_logger)
+        self._setup_loggers()
 
         # Configure callbacks
         self.callbacks = [
             LearningRateMonitor(logging_interval="step"),
             SetEpoch(),
         ]
-
-        if self.config.logs.wandb.log_decoded_peptides.enable:
-            self.callbacks.append(LogDecodedPeptides(limit_rows=self.config.logs.wandb.log_decoded_peptides.limit_rows))
-        if self.config.logs.system_resource_logger:
-            self.callbacks.append(SystemResourceLogger())
-        if self.config.training.checkpoint.save_on_preemption:
-            self.callbacks.append(SaveOnPreemption())
-
-        # if not config.debug.enable:
-        # * Note: RichProgressBar is not playing nice with ipython's embed function.
-        # self.callbacks.append(RichProgressBar())
-
-        if self.config.logs.model_summary.enable:
-            self.callbacks.append(RichModelSummary(max_depth=self.config.logs.model_summary.max_depth))
-
-        if self.config.training.checkpoint.save_top_k is not None:
-            checkpoint_callback = ModelCheckpoint(
-                dirpath=self.config.training.checkpoint.model_save_folder_path,
-                monitor="pep_recall",
-                mode="max",
-                save_top_k=self.config.training.checkpoint.save_top_k,
-                filename="model-epoch{epoch:02d}-step{step:06d}-pep_recall{pep_recall:.4f}",
-                save_last=True,
-                auto_insert_metric_name=False,
-                enable_version_counter=False,
-                every_n_train_steps=self.config.training.checkpoint.every_n_train_steps,
-                save_on_train_epoch_end=self.config.training.checkpoint.save_on_train_epoch_end,
-            )
-            self.callbacks.append(checkpoint_callback)
-
-        if self.config.logs.memory_usage.enable:
-            self.callbacks.append(MemoryUsage())
+        self._setup_callbacks()
 
         if torch.cuda.is_available():
             device_properties = torch.cuda.get_device_properties(0)
@@ -145,6 +86,116 @@ class ModelRunner:
             ):
                 logger.info("Ampere+ GPU detected, setting float32 matmul precision to 'medium' (TF32)")
                 torch.set_float32_matmul_precision("medium")
+
+    def _setup_loggers(self) -> None:
+        """Initialize all configured loggers."""
+        if self.config.logs.csv.enable:
+            self.loggers.append(self._create_csv_logger())
+        if self.config.logs.tb.enable:
+            self.loggers.append(self._create_tensorboard_logger())
+        if self.config.logs.wandb.enable:
+            self.loggers.append(self._create_wandb_logger())
+        if self.config.logs.comet.enable:
+            self.loggers.append(self._create_comet_logger())
+
+    def _create_csv_logger(self) -> CSVLogger:
+        """Create and return a CSV logger."""
+        return CSVLogger(
+            save_dir=self.config.logs.csv.save_dir,
+            name=self.config.logs.csv.name,
+        )
+
+    def _create_tensorboard_logger(self) -> TensorBoardLogger:
+        """Create and return a TensorBoard logger."""
+        tb_logger = TensorBoardLogger(
+            save_dir=self.config.logs.tb.save_dir,
+            name=self.config.logs.tb.name,
+            version=self.config.logs.tb.version,
+        )
+        tb_logger.log_hyperparams(
+            omegaconf.OmegaConf.to_container(
+                self.config,
+                resolve=True,
+                throw_on_missing=True,
+            )
+        )
+        return tb_logger
+
+    def _create_wandb_logger(self) -> WandbLogger:
+        """Create and return a Weights & Biases logger."""
+        return WandbLogger(
+            project=self.config.logs.wandb.project,
+            entity=self.config.logs.wandb.entity,
+            name=self.config.logs.wandb.name,
+            id=self.config.logs.wandb.id,
+            tags=self.config.logs.wandb.tags,
+            notes=self.config.logs.wandb.notes,
+            config=omegaconf.OmegaConf.to_container(
+                self.config,
+                resolve=True,
+                throw_on_missing=True,
+            ),
+            log_model=self.config.logs.wandb.log_model,
+            save_dir=self.config.logs.wandb.save_dir,
+            resume=self.config.logs.wandb.resume,
+        )
+
+    def _create_comet_logger(self) -> CometLogger:
+        """Create and return a Comet ML logger."""
+        comet_logger = CometLogger(
+            api_key=os.environ.get("COMET_API_KEY"),
+            offline_directory=self.config.logs.comet.offline_directory,
+            project=self.config.logs.comet.project,
+            workspace=self.config.logs.comet.workspace,
+            name=self.config.logs.comet.name,
+            experiment_key=self.config.logs.comet.experiment_key,
+            online=self.config.logs.comet.online,
+            prefix=self.config.logs.comet.prefix,
+        )
+        comet_logger.experiment.log_parameters(
+            omegaconf.OmegaConf.to_container(
+                self.config,
+                resolve=True,
+                throw_on_missing=True,
+            )
+        )
+        if self.config.logs.comet.tags:
+            comet_logger.experiment.add_tags(list(self.config.logs.comet.tags))
+        return comet_logger
+
+    def _setup_callbacks(self) -> None:
+        """Initialize all configured callbacks."""
+        if self.config.logs.wandb.log_decoded_peptides.enable:
+            self.callbacks.append(LogDecodedPeptides(limit_rows=self.config.logs.wandb.log_decoded_peptides.limit_rows))
+        if self.config.logs.system_resource_logger:
+            self.callbacks.append(SystemResourceLogger())
+        if self.config.training.checkpoint.save_on_preemption:
+            self.callbacks.append(SaveOnPreemption())
+        if self.config.logs.model_summary.enable:
+            self.callbacks.append(RichModelSummary(max_depth=self.config.logs.model_summary.max_depth))
+        if self.config.logs.grad_check.enable:
+            self.callbacks.append(GradCheck())
+        if self.config.training.checkpoint.save_top_k is not None:
+            self.callbacks.append(self._create_checkpoint_callback())
+        if self.config.logs.memory_usage.enable:
+            self.callbacks.append(MemoryUsage())
+        if not self.config.debug.enable:
+            self.callbacks.append(RichProgressBar())
+
+    def _create_checkpoint_callback(self) -> ModelCheckpoint:
+        """Create and return a model checkpoint callback."""
+        return ModelCheckpoint(
+            dirpath=self.config.training.checkpoint.model_save_folder_path,
+            monitor="val/pep_recall",
+            mode="max",
+            save_top_k=self.config.training.checkpoint.save_top_k,
+            filename="model-epoch{epoch:02d}-step{step:06d}-val_pep_recall{val/pep_recall:.4f}",
+            save_last=True,
+            auto_insert_metric_name=False,
+            enable_version_counter=False,
+            every_n_train_steps=self.config.training.checkpoint.every_n_train_steps,
+            save_on_train_epoch_end=self.config.training.checkpoint.save_on_train_epoch_end,
+        )
 
     @property
     def effective_batch_size(self) -> int:
@@ -207,7 +258,6 @@ class ModelRunner:
             predictions.prediction = predictions.prediction[:, 0, :]
             if predictions.conf is not None and predictions.conf.dim() > 1:
                 predictions.conf = predictions.conf[:, 0]
-
             predictions_df = InferenceOutput.to_df(predictions)
             predictions_df.rename(columns={"conf": "score"}, inplace=True)
         else:
@@ -357,44 +407,9 @@ class ModelRunner:
         self.trainer = pl.Trainer(**trainer_cfg)
         self._log_hardware_configuration()
 
-    def _compute_training_schedule(self) -> tuple[float, float]:
-        """
-        Compute warmup iterations and cosine schedule period.
-
-        Returns
-        -------
-        tuple[float, float]
-            (warmup_iters, cosine_schedule_period_iters)
-        """
-        if self.datamodule is not None and self.datamodule.train_dataset is not None:
-            total_iters = math.ceil(
-                len(self.datamodule.train_dataset) * self.config.training.max_epochs / self.effective_batch_size
-            )
-        else:
-            total_iters = 1.0
-
-        if self.config.training.warmup_iters < 1.0:
-            warmup_iters = self.config.training.warmup_iters * total_iters
-        else:
-            warmup_iters = self.config.training.warmup_iters
-
-        if self.config.training.cosine_schedule_period_iters <= 1.0:
-            cosine_schedule_period_iters = self.config.training.cosine_schedule_period_iters * total_iters
-        else:
-            cosine_schedule_period_iters = self.config.training.cosine_schedule_period_iters
-
-        return warmup_iters, cosine_schedule_period_iters
-
-    def _initialize_casanovo_model(self, warmup_iters: float, cosine_schedule_period_iters: float) -> Casanovo:
+    def _initialize_casanovo_model(self) -> Casanovo:
         """
         Initialize Casanovo model with configuration.
-
-        Parameters
-        ----------
-        warmup_iters : float
-            Number of warmup iterations
-        cosine_schedule_period_iters : float
-            Period for cosine learning rate schedule
 
         Returns
         -------
@@ -418,24 +433,17 @@ class ModelRunner:
             "n_beams": self.config.model.n_beams,
             "top_match": self.config.model.top_match,
             "train_label_smoothing": self.config.training.train_label_smoothing,
-            "warmup_iters": warmup_iters,
-            "cosine_schedule_period_iters": cosine_schedule_period_iters,
+            "schedule_type": self.config.training.schedule_type,
+            "warmup_iters": self.config.training.warmup_iters,
             "lr": self.config.training.learning_rate,
             "weight_decay": self.config.training.weight_decay,
             "alphabet": self.alphabet,
         }
         return Casanovo(**model_params)
 
-    def _initialize_alphanovo_model(self, warmup_iters: float, cosine_schedule_period_iters: float) -> AlphaNovo:
+    def _initialize_alphanovo_model(self) -> AlphaNovo:
         """
         Initialize AlphaNovo model with configuration.
-
-        Parameters
-        ----------
-        warmup_iters : float
-            Number of warmup iterations
-        cosine_schedule_period_iters : float
-            Period for cosine learning rate schedule
 
         Returns
         -------
@@ -456,8 +464,8 @@ class ModelRunner:
             "isotope_error_range": self.config.inference.isotope_error_range,
             "min_peptide_len": self.config.inference.min_peptide_len,
             "train_label_smoothing": self.config.training.train_label_smoothing,
-            "warmup_iters": warmup_iters,
-            "cosine_schedule_period_iters": cosine_schedule_period_iters,
+            "schedule_type": self.config.training.schedule_type,
+            "warmup_iters": self.config.training.warmup_iters,
             "lr": self.config.training.learning_rate,
             "weight_decay": self.config.training.weight_decay,
             "norm_first": self.config.model.norm_first,
@@ -498,14 +506,10 @@ class ModelRunner:
             workers=self.config.training.seed.workers,
         )
 
-        warmup_iters, cosine_schedule_period_iters = self._compute_training_schedule()
-
         if self.config.model.name == "casanovo":
-            self.model = self._initialize_casanovo_model(warmup_iters, cosine_schedule_period_iters)
-        elif self.config.model.name in ["llama", "gpt2"]:
-            self.model = self._initialize_spectrum_decoder_model()
+            self.model = self._initialize_casanovo_model()
         elif "alphanovo" in self.config.model.name:  # Can be different variants of the model, e.g. alphanovo_reducer
-            self.model = self._initialize_alphanovo_model(warmup_iters, cosine_schedule_period_iters)
+            self.model = self._initialize_alphanovo_model()
         else:
             raise ValueError(f"Unknown model name: {self.config.model.name}")
 
@@ -648,35 +652,6 @@ class ModelRunner:
             n_devices = self.config.compute.devices
 
         return n_devices
-
-    def _get_full_config(self) -> dict[str, Any]:
-        """Get full configuration for WandB logging."""
-        return {
-            "model": {
-                "dim_model": self.config.model.dim_model,
-                "n_head": self.config.model.n_head,
-                "dim_feedforward": self.config.model.dim_feedforward,
-                "n_layers": self.config.model.n_layers,
-                "dropout": self.config.model.dropout,
-                "max_length": self.config.model.max_length,
-                "max_charge": self.config.model.max_charge,
-            },
-            "training": {
-                "batch_size": self.config.loaders.train.batch_size,
-                "eval_batch_size": self.config.loaders.val.batch_size,
-                "max_epochs": self.config.training.max_epochs,
-                "learning_rate": self.config.training.learning_rate,
-                "weight_decay": self.config.training.weight_decay,
-                "warmup_steps": self.config.training.warmup_iters,
-                "cosine_period": self.config.training.cosine_schedule_period_iters,
-            },
-            "data": {
-                "min_mz": self.config.preprocessing.min_mz,
-                "max_mz": self.config.preprocessing.max_mz,
-                "min_intensity": self.config.preprocessing.min_intensity,
-                "remove_precursor_tol": self.config.preprocessing.remove_precursor_tol,
-            },
-        }
 
     @staticmethod
     def _get_latest_checkpoint(checkpoint_path: str | Path) -> str:

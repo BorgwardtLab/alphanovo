@@ -24,6 +24,23 @@ tb:
   enable: false
   save_dir: ${logs.path}/tensorboard
   name: tb_logs
+  version: null
+
+comet:
+  enable: false
+  save_dir: ${logs.path}/comet
+  offline_directory: ${logs.path}/comet
+  project: alphanovo
+  workspace: mann-borgwardt
+  name: null
+  experiment_key: null
+  online: true
+  prefix: ""
+  tags:
+    - alphanovo
+    - dev
+    - metaptcm_v07
+
 csv:
   enable: true
   name: csv_logs
@@ -33,4 +50,6 @@ model_summary:
   enable: false
   max_depth: 3
 memory_usage:
+  enable: false
+grad_check:
   enable: false
