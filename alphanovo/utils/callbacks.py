@@ -413,8 +413,10 @@ class GradCheck(pl.Callback):
         pl_module : LightningModule
             The Lightning module instance.
         """
-        grad_norm = self._compute_grad_norm(trainer, unscale=True)
-        trainer.lightning_module.log_dict({"train/grad_norm_before_clip": grad_norm})
+        # Only log if we should log at this step (respects log_every_n_steps)
+        if trainer.log_every_n_steps is None or trainer.global_step % trainer.log_every_n_steps == 0:
+            grad_norm = self._compute_grad_norm(trainer, unscale=True)
+            trainer.lightning_module.log_dict({"train/grad_norm_before_clip": grad_norm}, on_step=True, on_epoch=False)
 
     def on_before_zero_grad(
         self, trainer: Trainer, pl_module: LightningModule, optimizer: torch.optim.Optimizer
@@ -434,8 +436,10 @@ class GradCheck(pl.Callback):
         optimizer : torch.optim.Optimizer
             The optimizer used for the step.
         """
-        grad_norm = self._compute_grad_norm(trainer, unscale=False)
-        trainer.lightning_module.log_dict({"train/grad_norm_after_clip": grad_norm})
+        # Only log if we should log at this step (respects log_every_n_steps)
+        if trainer.log_every_n_steps is None or trainer.global_step % trainer.log_every_n_steps == 0:
+            grad_norm = self._compute_grad_norm(trainer, unscale=False)
+            trainer.lightning_module.log_dict({"train/grad_norm_after_clip": grad_norm}, on_step=True, on_epoch=False)
 
 
 class MemoryUsage(pl.Callback):
