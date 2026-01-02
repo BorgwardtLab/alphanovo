@@ -33,6 +33,7 @@ from alphanovo.model.schedulers import CosineWarmupScheduler, LinearWarmupSchedu
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import (
     GradCheck,
+    LogDecodedPeptides,
     MemoryUsage,
     SaveOnPreemption,
     SetEpoch,
@@ -169,6 +170,8 @@ class ModelRunner:
 
     def _setup_callbacks(self) -> None:
         """Initialize all configured callbacks."""
+        if self.config.logs.wandb.log_decoded_peptides.enable:
+            self.callbacks.append(LogDecodedPeptides(limit_rows=self.config.logs.wandb.log_decoded_peptides.limit_rows))
         if self.config.logs.system_resource_logger:
             self.callbacks.append(SystemResourceLogger())
         if self.config.training.checkpoint.save_on_preemption:

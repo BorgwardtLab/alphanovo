@@ -14,6 +14,9 @@ wandb:
   notes: Initial training run
   name: alphanovo
   log_model: false
+  log_decoded_peptides:
+    enable: false
+    limit_rows: 10
   resume: allow
   id: null
 tb:
