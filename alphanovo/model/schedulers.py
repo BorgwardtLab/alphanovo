@@ -26,7 +26,7 @@ def compute_schedule_params(
     Returns
     -------
     tuple[int, int]
-        (warmup_iters, decay_iters)
+        (warmup_iters, post_warmup_iters)
 
     Example
     -------
@@ -45,13 +45,13 @@ def compute_schedule_params(
                 f"Adjust warmup_iters in config or increase dataset size/max_epochs."
             )
 
-    decay = int(total_iters - warmup)
+    post_warmup_iters = int(total_iters - warmup)
 
     logger.info(
         f"Schedule params (from trainer): total_iters={total_iters}, "
-        f"warmup={warmup}, decay={decay}, world_size={trainer.world_size}"
+        f"warmup={warmup}, decay={post_warmup_iters}, world_size={trainer.world_size}"
     )
-    return warmup, decay
+    return warmup, post_warmup_iters
 
 
 def create_lr_scheduler(
@@ -82,10 +82,10 @@ def create_lr_scheduler(
     torch.optim.lr_scheduler.LRScheduler
         The configured learning rate scheduler.
     """
-    warmup, decay = compute_schedule_params(trainer, warmup_iters)
+    warmup, post_warmup_iters = compute_schedule_params(trainer, warmup_iters)
 
     if schedule_type == "cosine":
-        return CosineWarmupScheduler(optimizer, warmup_iters=warmup, decay_iters=decay)
+        return CosineWarmupScheduler(optimizer, warmup_iters=warmup, decay_iters=post_warmup_iters)
     if schedule_type == "linear":
         return LinearWarmupScheduler(optimizer, warmup_iters=warmup)
     raise ValueError(f"Unknown schedule_type: {schedule_type}")
