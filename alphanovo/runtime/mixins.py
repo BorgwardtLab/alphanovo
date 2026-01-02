@@ -234,7 +234,6 @@ class TrainingMixin:
                 start_factor=self.config.training.linear.start_factor,
             )
 
-
         raise ValueError(f"Invalid schedule type: {self.config.training.schedule_type}")
 
     def _initialize_casanovo_model(self) -> Casanovo:
