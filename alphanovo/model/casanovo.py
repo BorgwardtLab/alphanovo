@@ -2,8 +2,8 @@
 
 import collections
 import heapq
-from collections.abc import Callable, Iterable
-from typing import Any
+from collections.abc import Iterable
+from typing import Any, Literal
 
 import einops
 import lightning.pytorch as pl
@@ -11,14 +11,13 @@ import numpy as np
 import torch
 import torch.nn.functional as F  # noqa: N812
 from alphabase.constants.atom import MASS_ISOTOPE
-from torch.optim import Optimizer
-from torch.optim.lr_scheduler import LRScheduler
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.decoder import PeptideDecoder
 from alphanovo.model.denovo import DeNovoModel
 from alphanovo.model.encoder import SpectrumEncoder
 from alphanovo.model.evaluate import get_batchable_metrics
+from alphanovo.model.schedulers import create_lr_scheduler
 from alphanovo.tokenizers import Alphabet
 
 
@@ -72,8 +71,13 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         Number of PSMs to return for each spectrum.
     train_label_smoothing : float
         Smoothing factor when calculating the training loss.
-    scheduler_factory : Callable[[torch.optim.Optimizer], torch.optim.lr_scheduler.LRScheduler], optional
-        Factory function to create the learning rate scheduler.
+    schedule_type : {"cosine", "linear"}
+        Type of learning rate schedule.
+    warmup_iters : float
+        If < 1.0, fraction of total steps for warmup.
+        If >= 1.0, absolute number of warmup steps.
+    linear_start_factor : float
+        Starting factor for linear warmup (only used with linear schedule).
     log_train_metrics : bool
         Whether to log training metrics.
     log_val_metrics : bool
@@ -103,12 +107,14 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         norm_first: bool = True,
         reverse: bool = False,
         alphabet: Alphabet | None = None,
-        scheduler_factory: Callable[[Optimizer], LRScheduler] | None = None,
+        schedule_type: Literal["cosine", "linear"] = "cosine",
+        warmup_iters: float = 0.1,
+        linear_start_factor: float = 0.01,
         **kwargs: dict,
     ) -> None:
         super().__init__()
         self.alphabet = alphabet
-        self.save_hyperparameters(ignore=["alphabet", "scheduler_factory"])
+        self.save_hyperparameters(ignore=["alphabet"])
         # Build the model.
         self.encoder = SpectrumEncoder(
             dim_model=dim_model,
@@ -139,7 +145,9 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         self.valid_loss = torch.nn.CrossEntropyLoss(ignore_index=0)
         self.test_loss = torch.nn.CrossEntropyLoss(ignore_index=0)
         # Optimizer settings.
-        self.scheduler_factory = scheduler_factory
+        self.schedule_type = schedule_type
+        self.warmup_iters = warmup_iters
+        self.linear_start_factor = linear_start_factor
         self.opt_kwargs = kwargs
 
         # Data properties.
@@ -976,21 +984,26 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         self,
     ) -> tuple[list[torch.optim.Optimizer], dict[str, Any]]:
         """
-        Initialize the optimizer.
+        Initialize the optimizer and learning rate scheduler.
 
-        This is used by pytorch-lightning when preparing the model for training.
+        This is called by PyTorch Lightning when preparing the model for training.
+        The scheduler is configured here (not earlier) because trainer.estimated_stepping_batches
+        is only accurate after the trainer is fully set up with the datamodule.
 
         Returns
         -------
         Tuple[torch.optim.Optimizer, Dict[str, Any]]
-            The initialized Adam optimizer and its learning rate scheduler.
+            The initialized AdamW optimizer and its learning rate scheduler.
         """
         optimizer = torch.optim.AdamW(self.parameters(), **self.opt_kwargs)
-        # Apply learning rate scheduler per optimizer step.
-        if self.scheduler_factory is None:
-            raise ValueError("Scheduler factory is not initialized.")
-
-        lr_scheduler = self.scheduler_factory(optimizer)
+        # Create scheduler using trainer's accurate step count
+        lr_scheduler = create_lr_scheduler(
+            optimizer=optimizer,
+            trainer=self.trainer,
+            schedule_type=self.schedule_type,
+            warmup_iters=self.warmup_iters,
+            linear_start_factor=self.linear_start_factor,
+        )
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
 
 
