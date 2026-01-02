@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 
 @dataclass
-class AnchorBagSequence:
+class PartiallyResolvedSequence:
     """Hybrid representation of a peptide with partial order.
 
     Attributes:
@@ -83,7 +83,7 @@ class AnchorBagSequence:
         return "".join(parts)
 
     def __repr__(self) -> str:
-        return f"AnchorBagSequence({self.to_string()}, resolution={self.resolution_ratio:.1%})"
+        return f"PartiallyResolvedSequence({self.to_string()}, resolution={self.resolution_ratio:.1%})"
 
 
 def bond_coverage_from_dense(
@@ -199,7 +199,7 @@ def compute_anchor_bag(
     frag_start_idx: int,
     frag_stop_idx: int,
     intensity_threshold: float = 0.0,
-) -> AnchorBagSequence:
+) -> PartiallyResolvedSequence:
     """Compute anchor-bag representation using dense fragment matrix.
 
     Args:
@@ -210,12 +210,12 @@ def compute_anchor_bag(
         intensity_threshold: Minimum intensity to count as observed
 
     Returns:
-        AnchorBagSequence with resolved/unresolved segments
+        PartiallyResolvedSequence with resolved/unresolved segments
     """
     n_aa = len(sequence)
 
     if n_aa == 0:
-        return AnchorBagSequence(
+        return PartiallyResolvedSequence(
             elements=[],
             original_sequence=sequence,
             bond_coverage=np.array([], dtype=bool),
@@ -223,7 +223,7 @@ def compute_anchor_bag(
         )
 
     if n_aa == 1:
-        return AnchorBagSequence(
+        return PartiallyResolvedSequence(
             elements=[sequence],
             original_sequence=sequence,
             bond_coverage=np.array([], dtype=bool),
@@ -234,7 +234,7 @@ def compute_anchor_bag(
     resolved_mask = resolved_mask_from_bonds(bonds)
     elements = build_anchor_bag(sequence, resolved_mask, bonds)
 
-    return AnchorBagSequence(
+    return PartiallyResolvedSequence(
         elements=elements,
         original_sequence=sequence,
         bond_coverage=bonds,
@@ -246,7 +246,7 @@ def compute_anchor_bag_for_library(
     speclib: "SpecLibFlat",
     *,
     intensity_threshold: float = 0.0,
-) -> list[AnchorBagSequence]:
+) -> list[PartiallyResolvedSequence]:
     """Compute anchor-bag for all precursors in a spectral library.
 
     Args:
@@ -254,7 +254,7 @@ def compute_anchor_bag_for_library(
         intensity_threshold: Minimum intensity threshold
 
     Returns:
-        List of AnchorBagSequence, one per precursor
+        List of PartiallyResolvedSequence, one per precursor
     """
     if not hasattr(speclib, "_fragment_intensity_df") or speclib._fragment_intensity_df is None:
         raise ValueError("Dense matrices not available. Run add_dense_lib first.")
@@ -280,33 +280,3 @@ def compute_anchor_bag_for_library(
         results.append(result)
 
     return results
-
-
-def summarize_anchor_bag_stats(anchor_bags: list[AnchorBagSequence]) -> dict:
-    """Compute summary statistics for a list of anchor-bag sequences.
-
-    Returns:
-        Dict with mean/median/std for resolution ratio, bag count, etc.
-    """
-    if not anchor_bags:
-        return {}
-
-    resolution_ratios = [ab.resolution_ratio for ab in anchor_bags]
-    n_bags = [ab.n_bags for ab in anchor_bags]
-    n_resolved = [ab.n_resolved for ab in anchor_bags]
-    n_unresolved = [ab.n_unresolved for ab in anchor_bags]
-    bond_coverage_ratios = [ab.bond_coverage_ratio for ab in anchor_bags]
-
-    return {
-        "n_sequences": len(anchor_bags),
-        "resolution_ratio_mean": np.mean(resolution_ratios),
-        "resolution_ratio_median": np.median(resolution_ratios),
-        "resolution_ratio_std": np.std(resolution_ratios),
-        "bond_coverage_mean": np.mean(bond_coverage_ratios),
-        "n_bags_mean": np.mean(n_bags),
-        "n_bags_max": max(n_bags),
-        "fully_resolved_count": sum(1 for r in resolution_ratios if r == 1.0),
-        "fully_unresolved_count": sum(1 for r in resolution_ratios if r == 0.0),
-        "total_resolved_residues": sum(n_resolved),
-        "total_unresolved_residues": sum(n_unresolved),
-    }

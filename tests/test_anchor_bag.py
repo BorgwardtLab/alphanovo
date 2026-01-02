@@ -1,7 +1,7 @@
 """Tests for anchor-bag representation.
 
 Tests the core anchor-bag computation: resolved_mask_from_bonds, build_anchor_bag,
-and AnchorBagSequence dataclass.
+and PartiallyResolvedSequence dataclass.
 """
 
 from collections import Counter
@@ -9,11 +9,7 @@ from collections import Counter
 import numpy as np
 import pytest
 
-from alphanovo.utils.anchor_bag import (
-    AnchorBagSequence,
-    build_anchor_bag,
-    resolved_mask_from_bonds,
-)
+from alphanovo.utils.anchor_bag import PartiallyResolvedSequence, build_anchor_bag, resolved_mask_from_bonds
 
 
 class TestResolvedMaskFromBonds:
@@ -131,12 +127,12 @@ class TestBuildAnchorBag:
         assert result == []
 
 
-class TestAnchorBagSequence:
-    """Test AnchorBagSequence dataclass."""
+class TestPartiallyResolvedSequence:
+    """Test PartiallyResolvedSequence dataclass."""
 
     def test_to_string_brackets(self):
         """Default bracket format for bags."""
-        ab = AnchorBagSequence(
+        ab = PartiallyResolvedSequence(
             elements=["P", "E", Counter("IPT"), "D", "E"],
             original_sequence="PEPTIDE",
             bond_coverage=np.array([True, True, False, False, True, True]),
@@ -146,7 +142,7 @@ class TestAnchorBagSequence:
 
     def test_n_resolved(self):
         """Count of resolved residues."""
-        ab = AnchorBagSequence(
+        ab = PartiallyResolvedSequence(
             elements=[],
             original_sequence="PEPTIDE",
             bond_coverage=np.array([True, True, False, False, True, True]),
@@ -156,7 +152,7 @@ class TestAnchorBagSequence:
 
     def test_n_unresolved(self):
         """Count of unresolved residues."""
-        ab = AnchorBagSequence(
+        ab = PartiallyResolvedSequence(
             elements=[],
             original_sequence="PEPTIDE",
             bond_coverage=np.array([True, True, False, False, True, True]),
@@ -166,9 +162,7 @@ class TestAnchorBagSequence:
 
     def test_n_bags(self):
         """Count of bag segments."""
-        from collections import Counter
-
-        ab = AnchorBagSequence(
+        ab = PartiallyResolvedSequence(
             elements=["A", Counter("BCD"), "E", Counter("FG"), "H"],
             original_sequence="ABCDEFGH",
             bond_coverage=np.array([]),
@@ -178,7 +172,7 @@ class TestAnchorBagSequence:
 
     def test_resolution_ratio(self):
         """Fraction of resolved residues."""
-        ab = AnchorBagSequence(
+        ab = PartiallyResolvedSequence(
             elements=[],
             original_sequence="PEPTIDE",
             bond_coverage=np.array([True, True, False, False, True, True]),
@@ -188,7 +182,7 @@ class TestAnchorBagSequence:
 
     def test_resolution_ratio_empty(self):
         """Empty sequence has 0 resolution ratio."""
-        ab = AnchorBagSequence(
+        ab = PartiallyResolvedSequence(
             elements=[],
             original_sequence="",
             bond_coverage=np.array([], dtype=bool),
@@ -198,7 +192,7 @@ class TestAnchorBagSequence:
 
     def test_bond_coverage_ratio(self):
         """Fraction of observed bonds."""
-        ab = AnchorBagSequence(
+        ab = PartiallyResolvedSequence(
             elements=[],
             original_sequence="PEPTIDE",
             bond_coverage=np.array([True, True, False, False, True, True]),
@@ -248,7 +242,7 @@ class TestIntegration:
         assert resolved.tolist() == expected_arr.tolist()
 
         elements = build_anchor_bag(sequence, resolved, bond_arr)
-        ab = AnchorBagSequence(
+        ab = PartiallyResolvedSequence(
             elements=elements,
             original_sequence=sequence,
             bond_coverage=bond_arr,
@@ -263,7 +257,7 @@ class TestIntegration:
         assert resolved.tolist() == [True]
 
         elements = build_anchor_bag("A", resolved, bond_arr)
-        ab = AnchorBagSequence(
+        ab = PartiallyResolvedSequence(
             elements=elements,
             original_sequence="A",
             bond_coverage=bond_arr,
