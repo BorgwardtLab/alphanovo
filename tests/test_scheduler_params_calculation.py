@@ -1,9 +1,9 @@
 """Tests for scheduler configuration passed from ModelRunner to models.
 
-These tests verify that scheduler configuration parameters (schedule_type, warmup_iters,
-linear_start_factor) are correctly passed from the runner to the model. The actual
-schedule computation now happens in the model's configure_optimizers() using
-Lightning's trainer.estimated_stepping_batches for accurate step counts.
+These tests verify that scheduler configuration parameters (schedule_type, warmup_iters)
+are correctly passed from the runner to the model. The actual schedule computation now
+happens in the model's configure_optimizers() using Lightning's trainer.estimated_stepping_batches
+for accurate step counts.
 """
 
 import inspect
@@ -29,7 +29,6 @@ def test_model_runner_passes_scheduler_config(test_config, alphabet):
     config = test_config()
     config.training.schedule_type = "cosine"
     config.training.warmup_iters = 0.05
-    config.training.linear.start_factor = 0.01
     config.model.name = "alphanovo"
 
     mock_datamodule = MagicMock()
@@ -53,11 +52,9 @@ def test_model_runner_passes_scheduler_config(test_config, alphabet):
     call_kwargs = mock_alphanovo_init.call_args[1]
     assert "schedule_type" in call_kwargs, "schedule_type should be passed to model"
     assert "warmup_iters" in call_kwargs, "warmup_iters should be passed to model"
-    assert "linear_start_factor" in call_kwargs, "linear_start_factor should be passed to model"
 
     assert call_kwargs["schedule_type"] == "cosine"
     assert call_kwargs["warmup_iters"] == 0.05
-    assert call_kwargs["linear_start_factor"] == 0.01
 
 
 def test_linear_scheduler_config_passed(test_config, alphabet):
@@ -67,7 +64,6 @@ def test_linear_scheduler_config_passed(test_config, alphabet):
     config = test_config()
     config.training.schedule_type = "linear"
     config.training.warmup_iters = 100
-    config.training.linear.start_factor = 0.1
     config.model.name = "alphanovo"
 
     mock_datamodule = MagicMock()
@@ -90,7 +86,6 @@ def test_linear_scheduler_config_passed(test_config, alphabet):
     call_kwargs = mock_alphanovo_init.call_args[1]
     assert call_kwargs["schedule_type"] == "linear"
     assert call_kwargs["warmup_iters"] == 100
-    assert call_kwargs["linear_start_factor"] == 0.1
 
 
 def test_model_init_params_structure_compliance():
@@ -103,7 +98,6 @@ def test_model_init_params_structure_compliance():
         source = inspect.getsource(method)
         assert "schedule_type" in source, f"{method_name} should pass schedule_type"
         assert "warmup_iters" in source, f"{method_name} should pass warmup_iters"
-        assert "linear_start_factor" in source, f"{method_name} should pass linear_start_factor"
 
 
 def _collect_learning_rates(scheduler, total_iters):
@@ -180,7 +174,7 @@ def test_plot_learning_rate_schedules(schedule_type, warmup_iters, total_iters):
     if schedule_type == "cosine":
         scheduler = CosineWarmupScheduler(optimizer, warmup_iters=warmup_iters, decay_iters=decay_iters)
     else:
-        scheduler = LinearWarmupScheduler(optimizer, warmup_iters=warmup_iters, start_factor=0.01)
+        scheduler = LinearWarmupScheduler(optimizer, warmup_iters=warmup_iters)
 
     lrs = _collect_learning_rates(scheduler, total_iters)
 

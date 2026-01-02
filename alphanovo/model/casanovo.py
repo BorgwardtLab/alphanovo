@@ -76,8 +76,6 @@ class Casanovo(pl.LightningModule, DeNovoModel):
     warmup_iters : float
         If < 1.0, fraction of total steps for warmup.
         If >= 1.0, absolute number of warmup steps.
-    linear_start_factor : float
-        Starting factor for linear warmup (only used with linear schedule).
     log_train_metrics : bool
         Whether to log training metrics.
     log_val_metrics : bool
@@ -109,7 +107,6 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         alphabet: Alphabet | None = None,
         schedule_type: Literal["cosine", "linear"] = "cosine",
         warmup_iters: float = 0.1,
-        linear_start_factor: float = 0.01,
         **kwargs: dict,
     ) -> None:
         super().__init__()
@@ -147,7 +144,6 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         # Optimizer settings.
         self.schedule_type = schedule_type
         self.warmup_iters = warmup_iters
-        self.linear_start_factor = linear_start_factor
         self.opt_kwargs = kwargs
 
         # Data properties.
@@ -1002,7 +998,6 @@ class Casanovo(pl.LightningModule, DeNovoModel):
             trainer=self.trainer,
             schedule_type=self.schedule_type,
             warmup_iters=self.warmup_iters,
-            linear_start_factor=self.linear_start_factor,
         )
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
 

@@ -10,8 +10,6 @@ num_sanity_val_steps: 0
 schedule_type: "linear"
 
 warmup_iters: 1000
-linear:
-  start_factor: 0.01
 
 learning_rate: 5e-4
 weight_decay: 1e-5

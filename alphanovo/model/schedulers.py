@@ -59,7 +59,6 @@ def create_lr_scheduler(
     trainer: pl.Trainer,
     schedule_type: Literal["cosine", "linear"],
     warmup_iters: float,
-    linear_start_factor: float = 0.01,
 ) -> torch.optim.lr_scheduler.LRScheduler:
     """Create a learning rate scheduler using trainer's estimated stepping batches.
 
@@ -77,8 +76,6 @@ def create_lr_scheduler(
     warmup_iters : float
         If < 1.0, fraction of total steps for warmup.
         If >= 1.0, absolute number of warmup steps.
-    linear_start_factor : float
-        Starting factor for linear warmup (only used with linear schedule).
 
     Returns
     -------
@@ -90,7 +87,7 @@ def create_lr_scheduler(
     if schedule_type == "cosine":
         return CosineWarmupScheduler(optimizer, warmup_iters=warmup, decay_iters=decay)
     if schedule_type == "linear":
-        return LinearWarmupScheduler(optimizer, warmup_iters=warmup, start_factor=linear_start_factor)
+        return LinearWarmupScheduler(optimizer, warmup_iters=warmup)
     raise ValueError(f"Unknown schedule_type: {schedule_type}")
 
 
@@ -116,7 +113,7 @@ class LinearWarmupScheduler(torch.optim.lr_scheduler._LRScheduler):
         self,
         optimizer: torch.optim.Optimizer,
         warmup_iters: int,
-        start_factor: float = 0.01,
+        start_factor: float = 0.33,
     ):
         self.warmup_iters = warmup_iters
         self.start_factor = start_factor

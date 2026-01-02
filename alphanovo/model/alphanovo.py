@@ -81,8 +81,6 @@ class AlphaNovo(
     warmup_iters : float
         If < 1.0, fraction of total steps for warmup.
         If >= 1.0, absolute number of warmup steps.
-    linear_start_factor : float
-        Starting factor for linear warmup (only used with linear schedule).
     prediction_method : Literal["greedy", "constrained"], optional
         Default decoding strategy for inference, testing, and prediction. Either ``"greedy"`` or ``"constrained"``.
     log_train_metrics : bool
@@ -126,7 +124,6 @@ class AlphaNovo(
         weight_decay: float = 1e-5,
         schedule_type: Literal["cosine", "linear"] = "cosine",
         warmup_iters: float = 0.1,
-        linear_start_factor: float = 0.01,
         **kwargs: Any,
     ) -> None:
         super().__init__()
@@ -155,7 +152,6 @@ class AlphaNovo(
         # Optimizer hyperparameters.
         self.schedule_type = schedule_type
         self.warmup_iters = warmup_iters
-        self.linear_start_factor = linear_start_factor
         self.lr = lr
         self.betas = betas
         self.eps = eps
@@ -480,6 +476,5 @@ class AlphaNovo(
             trainer=self.trainer,
             schedule_type=self.schedule_type,
             warmup_iters=self.warmup_iters,
-            linear_start_factor=self.linear_start_factor,
         )
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}

@@ -202,7 +202,6 @@ class TestModelInitialization:
         runner.config.model.name = "alphanovo"
         runner.config.training.schedule_type = "cosine"
         runner.config.training.warmup_iters = 0.1
-        runner.config.training.linear.start_factor = 0.01
 
         with patch("alphanovo.model.runner.AlphaNovo") as mock_alphanovo:
             mock_alphanovo.return_value = MagicMock()
@@ -212,7 +211,6 @@ class TestModelInitialization:
         call_kwargs = mock_alphanovo.call_args[1]
         assert call_kwargs["schedule_type"] == "cosine"
         assert call_kwargs["warmup_iters"] == 0.1
-        assert call_kwargs["linear_start_factor"] == 0.01
 
 
 class TestDataModuleInitialization:
