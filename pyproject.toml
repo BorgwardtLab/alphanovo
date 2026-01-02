@@ -30,8 +30,10 @@ dependencies = [
     "jiwer",
     "pyteomics>=4.7.5",
     "psutil",
+
     "comet-ml>=3.54.2",
     "watchdog>=6.0.0",
+    "pyahocorasick",
 ]
 readme = "README.md"
 license = {file = "LICENSE"}
