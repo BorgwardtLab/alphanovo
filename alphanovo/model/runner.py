@@ -508,8 +508,6 @@ class ModelRunner:
 
         if self.config.model.name == "casanovo":
             self.model = self._initialize_casanovo_model()
-        elif self.config.model.name in ["llama", "gpt2"]:
-            self.model = self._initialize_spectrum_decoder_model()
         elif "alphanovo" in self.config.model.name:  # Can be different variants of the model, e.g. alphanovo_reducer
             self.model = self._initialize_alphanovo_model()
         else:
