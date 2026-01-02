@@ -126,12 +126,8 @@ def test_predict_step(casanovo_model: Casanovo, create_test_batch: Callable[[int
 
 def test_configure_optimizers(casanovo_model: Casanovo):
     """Test configure_optimizers method."""
-
-    # Mock scheduler factory
-    def mock_scheduler_factory(optimizer):
-        return torch.optim.lr_scheduler.StepLR(optimizer, step_size=10)
-
-    casanovo_model.scheduler_factory = mock_scheduler_factory
+    # Set up mock trainer with estimated_stepping_batches for scheduler creation
+    casanovo_model.trainer.estimated_stepping_batches = 1000
 
     optimizers, schedulers = casanovo_model.configure_optimizers()
 
@@ -139,6 +135,7 @@ def test_configure_optimizers(casanovo_model: Casanovo):
     assert isinstance(optimizers[0], torch.optim.Optimizer)
     assert "scheduler" in schedulers
     assert schedulers["interval"] == "step"
+    assert schedulers["scheduler"] is not None
 
 
 def test_on_validation_epoch_end(casanovo_model: Casanovo):

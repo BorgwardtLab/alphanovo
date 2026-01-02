@@ -377,12 +377,8 @@ def test_predict_step(alphanovo_model: AlphaNovo, create_test_batch: Callable[[i
 
 def test_configure_optimizers(alphanovo_model: AlphaNovo):
     """Test configure_optimizers method."""
-
-    # Mock scheduler factory
-    def mock_scheduler_factory(optimizer):
-        return torch.optim.lr_scheduler.StepLR(optimizer, step_size=10)
-
-    alphanovo_model.scheduler_factory = mock_scheduler_factory
+    # Set up mock trainer with estimated_stepping_batches for scheduler creation
+    alphanovo_model.trainer.estimated_stepping_batches = 1000
 
     optimizers, schedulers = alphanovo_model.configure_optimizers()
 
@@ -390,6 +386,7 @@ def test_configure_optimizers(alphanovo_model: AlphaNovo):
     assert isinstance(optimizers[0], torch.optim.Optimizer)
     assert "scheduler" in schedulers
     assert schedulers["interval"] == "step"
+    assert schedulers["scheduler"] is not None
 
 
 def test_on_validation_epoch_end(alphanovo_model: AlphaNovo):
