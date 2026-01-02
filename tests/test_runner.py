@@ -1,7 +1,7 @@
 """Comprehensive tests for the ModelRunner class."""
 
 import os
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import omegaconf
 import pandas as pd
@@ -196,24 +196,23 @@ class TestModelInitialization:
         with pytest.raises(ValueError, match="Unknown model name"):
             runner.initialize_model(load_weights=False)
 
-    def test_compute_training_schedule(self, runner):
-        """Test training schedule computation."""
+    def test_model_receives_scheduler_config(self, runner):
+        """Test that model initialization passes scheduler config parameters."""
         runner.initialize_trainer()
-        # Create a mock datamodule
-        runner.datamodule = MagicMock()
-        runner.datamodule.train_dataset = [1] * 1000  # 1000 samples
+        runner.config.model.name = "alphanovo"
+        runner.config.training.schedule_type = "cosine"
+        runner.config.training.warmup_iters = 0.1
+        runner.config.training.linear.start_factor = 0.01
 
-        warmup_iters, cosine_iters = runner._get_schedule_params()
+        with patch("alphanovo.model.runner.AlphaNovo") as mock_alphanovo:
+            mock_alphanovo.return_value = MagicMock()
+            runner.initialize_model(load_weights=False)
 
-        assert warmup_iters >= 0
-        assert cosine_iters > 0
-
-    def test_compute_training_schedule_no_datamodule(self, runner):
-        """Test training schedule computation without datamodule."""
-        warmup_iters, cosine_iters = runner._get_schedule_params()
-        # Should return default values
-        assert warmup_iters >= 0
-        assert cosine_iters > 0
+        # Verify scheduler config params are passed
+        call_kwargs = mock_alphanovo.call_args[1]
+        assert call_kwargs["schedule_type"] == "cosine"
+        assert call_kwargs["warmup_iters"] == 0.1
+        assert call_kwargs["linear_start_factor"] == 0.01
 
 
 class TestDataModuleInitialization:
