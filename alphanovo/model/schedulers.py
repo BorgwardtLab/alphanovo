@@ -1,5 +1,97 @@
+from typing import Literal
+
+import lightning.pytorch as pl
 import numpy as np
 import torch
+from loguru import logger
+
+
+def compute_schedule_params(
+    trainer: pl.Trainer,
+    warmup_iters: float,
+) -> tuple[int, int]:
+    """Compute warmup and decay iterations from trainer state.
+
+    This function should be called from configure_optimizers() where
+    trainer.estimated_stepping_batches is accurate.
+
+    Parameters
+    ----------
+    trainer : pl.Trainer
+        The Lightning trainer (must be during/after fit setup).
+    warmup_iters : float
+        If < 1.0, interpreted as fraction of total steps.
+        If >= 1.0, interpreted as absolute number of warmup steps.
+
+    Returns
+    -------
+    tuple[int, int]
+        (warmup_iters, decay_iters)
+
+    Example
+    -------
+    >>> # Inside configure_optimizers():
+    >>> warmup, decay = compute_schedule_params(self.trainer, warmup_iters=0.1)
+    """
+    total_iters = trainer.estimated_stepping_batches
+
+    if warmup_iters < 1.0:
+        warmup = int(warmup_iters * total_iters)
+    else:
+        warmup = int(warmup_iters)
+        if warmup > total_iters:
+            raise ValueError(
+                f"Warmup iterations ({warmup}) cannot exceed total iterations ({total_iters}). "
+                f"Adjust warmup_iters in config or increase dataset size/max_epochs."
+            )
+
+    decay = int(total_iters - warmup)
+
+    logger.info(
+        f"Schedule params (from trainer): total_iters={total_iters}, "
+        f"warmup={warmup}, decay={decay}, world_size={trainer.world_size}"
+    )
+    return warmup, decay
+
+
+def create_lr_scheduler(
+    optimizer: torch.optim.Optimizer,
+    trainer: pl.Trainer,
+    schedule_type: Literal["cosine", "linear"],
+    warmup_iters: float,
+    linear_start_factor: float = 0.01,
+) -> torch.optim.lr_scheduler.LRScheduler:
+    """Create a learning rate scheduler using trainer's estimated stepping batches.
+
+    This function should be called from configure_optimizers() where
+    trainer state is fully initialized.
+
+    Parameters
+    ----------
+    optimizer : torch.optim.Optimizer
+        The optimizer to schedule.
+    trainer : pl.Trainer
+        The Lightning trainer.
+    schedule_type : {"cosine", "linear"}
+        Type of learning rate schedule.
+    warmup_iters : float
+        If < 1.0, fraction of total steps for warmup.
+        If >= 1.0, absolute number of warmup steps.
+    linear_start_factor : float
+        Starting factor for linear warmup (only used with linear schedule).
+
+    Returns
+    -------
+    torch.optim.lr_scheduler.LRScheduler
+        The configured learning rate scheduler.
+    """
+    warmup, decay = compute_schedule_params(trainer, warmup_iters)
+
+    if schedule_type == "cosine":
+        return CosineWarmupScheduler(optimizer, warmup_iters=warmup, decay_iters=decay)
+    if schedule_type == "linear":
+        return LinearWarmupScheduler(optimizer, warmup_iters=warmup, start_factor=linear_start_factor)
+    raise ValueError(f"Unknown schedule_type: {schedule_type}")
 
 
 class LinearWarmupScheduler(torch.optim.lr_scheduler._LRScheduler):
