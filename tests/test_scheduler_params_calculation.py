@@ -13,11 +13,10 @@ from unittest.mock import MagicMock, patch
 import matplotlib.pyplot as plt
 import pytest
 import torch
-from alphanovo.runner import ModelRunner
 
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.schedulers import CosineWarmupScheduler, LinearWarmupScheduler
-from alphanovo.runtime import ModelRunner
+from alphanovo.runtime.controller import ModelRunner
 
 
 def test_model_runner_passes_scheduler_config(test_config, alphabet):

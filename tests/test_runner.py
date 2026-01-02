@@ -11,7 +11,7 @@ from hydra import compose, initialize_config_dir
 from pyprojroot import here
 
 from alphanovo.model.alphanovo import InferenceOutput
-from alphanovo.runtime import ModelRunner
+from alphanovo.runtime.controller import ModelRunner
 from alphanovo.tokenizers import Alphabet
 
 
@@ -203,12 +203,13 @@ class TestModelInitialization:
         runner.config.training.schedule_type = "cosine"
         runner.config.training.warmup_iters = 0.1
 
-        with patch("alphanovo.model.runner.AlphaNovo") as mock_alphanovo:
+        with patch("alphanovo.runtime.mixins.AlphaNovo") as mock_alphanovo:
             mock_alphanovo.return_value = MagicMock()
             runner.initialize_model(load_weights=False)
 
         # Verify scheduler config params are passed
-        call_kwargs = mock_alphanovo.call_args[1]
+        assert mock_alphanovo.called, "AlphaNovo should have been called"
+        call_kwargs = mock_alphanovo.call_args.kwargs
         assert call_kwargs["schedule_type"] == "cosine"
         assert call_kwargs["warmup_iters"] == 0.1
 
