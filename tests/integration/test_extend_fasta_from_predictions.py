@@ -5,8 +5,8 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern
 from scripts.extend_fasta_from_predictions import (
-    _has_searchable_anchor,
     _perform_anchor_bag_search,
     main as extend_main,
 )
@@ -114,36 +114,36 @@ def test_extend_fasta_no_peptides_pass_filter(
     assert entries == {"prot1": test_peptide_with_k}
 
     captured = capsys.readouterr()
-    assert "unique_after_score=0" in captured.out
+    assert "unique_after_filters=0" in captured.out
     assert "appended=0" in captured.out
 
 
 class TestHasSearchableAnchor:
-    """Tests for _has_searchable_anchor function."""
+    """Tests for is_searchable_pattern function."""
 
     def test_anchor_longer_than_min_length(self):
         """Pattern with anchor >= 4 should be searchable."""
-        assert _has_searchable_anchor("[AB]CDEFGH[IJ]") is True  # "CDEFGH" is 6
-        assert _has_searchable_anchor("ABCDEFGH") is True  # Single anchor of 8
+        assert is_searchable_pattern("[AB]CDEFGH[IJ]") is True  # "CDEFGH" is 6
+        assert is_searchable_pattern("ABCDEFGH") is True  # Single anchor of 8
 
     def test_anchor_exactly_min_length(self):
         """Pattern with anchor == 4 should be searchable."""
-        assert _has_searchable_anchor("[AB]CDEF[GH]") is True  # "CDEF" is 4
-        assert _has_searchable_anchor("ABCD") is True  # Single anchor of 4
+        assert is_searchable_pattern("[AB]CDEF[GH]") is True  # "CDEF" is 4
+        assert is_searchable_pattern("ABCD") is True  # Single anchor of 4
 
     def test_no_anchor_long_enough(self):
         """Pattern with all anchors < 4 should not be searchable."""
-        assert _has_searchable_anchor("[ABC]DE[FGH]") is False  # "DE" is only 2
-        assert _has_searchable_anchor("[ABCDEFGH]") is False  # No anchors at all
-        assert _has_searchable_anchor("PE[IPT]DE") is False  # "PE" is 2, "DE" is 2
+        assert is_searchable_pattern("[ABC]DE[FGH]") is False  # "DE" is only 2
+        assert is_searchable_pattern("[ABCDEFGH]") is False  # No anchors at all
+        assert is_searchable_pattern("PE[IPT]DE") is False  # "PE" is 2, "DE" is 2
 
     def test_all_bag_pattern(self):
         """Pattern that is entirely a bag should not be searchable."""
-        assert _has_searchable_anchor("[PEPTIDE]") is False
+        assert is_searchable_pattern("[PEPTIDE]") is False
 
     def test_short_anchors_only(self):
         """Multiple short anchors should not be searchable."""
-        assert _has_searchable_anchor("AB[C]DE[F]GH") is False  # All anchors are 2
+        assert is_searchable_pattern("AB[C]DE[F]GH") is False  # All anchors are 2
 
 
 class TestPerformAnchorBagSearch:
@@ -160,7 +160,7 @@ class TestPerformAnchorBagSearch:
             "SHORT": "[SHORT]",  # All bag, no anchors
         }
 
-        found, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta_path)
+        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta_path)
 
         assert "PEPTIDE" in unsearchable  # No anchor >= 4
         assert "SHORT" in unsearchable  # No anchors at all
@@ -176,7 +176,7 @@ class TestPerformAnchorBagSearch:
             "TESTPEPTIDE": "[AB]LONGANCHOR[CD]",  # "LONGANCHOR" is 10 chars
         }
 
-        found, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta_path)
+        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta_path)
 
         assert "TESTPEPTIDE" not in unsearchable
         assert searched == 1
@@ -192,7 +192,7 @@ class TestPerformAnchorBagSearch:
             "UNSEARCHABLE": "[ABC]DE[FGH]",  # No anchor >= 4
         }
 
-        found, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta_path)
+        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta_path)
 
         assert "UNSEARCHABLE" in unsearchable
         assert "SEARCHABLE" not in unsearchable

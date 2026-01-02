@@ -470,6 +470,38 @@ def _select_seed_anchors_spaced(
     return anchors
 
 
+def is_searchable_pattern(
+    pattern: str,
+    normalizer: Callable[[str], str] | None = normalize_il,
+) -> bool:
+    """Check if a pattern has sufficient anchor length to be searchable.
+
+    A pattern is searchable if it has either:
+    - A single anchor >= MIN_ANCHOR_LENGTH (4), or
+    - Total resolved >= MIN_ANCHOR_LENGTH (4) AND longest anchor >= MIN_SPACED_ANCHOR_LENGTH (3)
+
+    Args:
+        pattern: Anchor-bag pattern string like "PE[IPT]DE"
+        normalizer: Function to normalize characters (default: I/L collapsing)
+
+    Returns:
+        True if pattern can be searched, False otherwise
+    """
+    if normalizer is None:
+        normalizer = _identity
+    elements = parse_pattern(pattern, normalizer)
+    if not elements:
+        return False
+
+    # Check for standard matching (single anchor >= 4)
+    if _select_seed_anchor(elements) is not None:
+        return True
+
+    # Check for spaced matching (multiple anchors with longest >= 3)
+    lengths = _compute_element_lengths(elements)
+    return _select_seed_anchors_spaced(elements, lengths) is not None
+
+
 def _verify_pattern_at_position(
     elements: list[str | Counter],
     protein_idx: ProteinIndex,
