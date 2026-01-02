@@ -2,13 +2,11 @@
 model.
 """
 
-import math
 import os
 import signal
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from datetime import timedelta
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -22,14 +20,11 @@ from lightning.pytorch.plugins.environments import SLURMEnvironment
 from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
 from omegaconf import DictConfig
-from torch.optim import Optimizer
-from torch.optim.lr_scheduler import LRScheduler
 
 from alphanovo.model.alphanovo import AlphaNovo, InferenceOutput
 from alphanovo.model.casanovo import Casanovo
 from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
-from alphanovo.model.schedulers import CosineWarmupScheduler, LinearWarmupScheduler
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import (
     GradCheck,
@@ -412,78 +407,9 @@ class ModelRunner:
         self.trainer = pl.Trainer(**trainer_cfg)
         self._log_hardware_configuration()
 
-    def _get_schedule_params(self) -> tuple[float, float]:
-        """
-        Compute warmup iterations and cosine half-period iterations.
-
-        Computes warmup iterations for both cosine and linear schedules.
-        The cosine_half_period_iter is used by the cosine scheduler. Linear
-        schedules use warmup_iters directly for total_iters in _compute_training_schedule.
-
-        Returns
-        -------
-        tuple[float, float]
-            (warmup_iters, cosine_half_period_iter)
-        """
-
-        if self.datamodule is not None and self.datamodule.train_dataset is not None:
-            total_iters = math.ceil(
-                len(self.datamodule.train_dataset) * self.config.training.max_epochs / self.effective_batch_size
-            )
-        else:
-            total_iters = 1.0
-
-        if self.config.training.warmup_iters < 1.0:
-            warmup_iters = self.config.training.warmup_iters * total_iters
-        else:
-            warmup_iters = self.config.training.warmup_iters
-            if warmup_iters > total_iters:
-                raise ValueError(
-                    f"Warmup iterations ({warmup_iters}) cannot exceed total iterations ({total_iters}). "
-                    f"Adjust warmup_iters in config or increase dataset size/max_epochs."
-                )
-
-        non_warmup_iters = total_iters - warmup_iters
-        logger.info(f"Total iterations: {total_iters}, Warmup: {warmup_iters}, Decay: {non_warmup_iters}")
-        return warmup_iters, non_warmup_iters
-
-    def _compute_training_schedule(self) -> Callable[[Optimizer], LRScheduler]:
-        """
-        Compute the learning rate scheduler factory.
-
-        Returns
-        -------
-        Callable[[Optimizer], LRScheduler]
-            scheduler_factory
-        """
-        warmup_iters, non_warmup_iters = self._get_schedule_params()
-
-        if self.config.training.schedule_type == "cosine":
-            return partial(
-                CosineWarmupScheduler,
-                warmup_iters=warmup_iters,
-                decay_iters=non_warmup_iters,
-            )
-        if self.config.training.schedule_type == "linear":
-            return partial(
-                LinearWarmupScheduler,
-                warmup_iters=warmup_iters,
-                start_factor=self.config.training.linear.start_factor,
-            )
-
-        logger.info(f"Schedule type: {self.config.training.schedule_type}")
-        logger.info(f"Warmup iterations: {warmup_iters}")
-
-        raise ValueError(f"Invalid schedule type: {self.config.training.schedule_type}")
-
-    def _initialize_casanovo_model(self, scheduler_factory: Callable[[Optimizer], LRScheduler]) -> Casanovo:
+    def _initialize_casanovo_model(self) -> Casanovo:
         """
         Initialize Casanovo model with configuration.
-
-        Parameters
-        ----------
-        scheduler_factory : Callable[[Optimizer], LRScheduler]
-            Factory function to create the learning rate scheduler
 
         Returns
         -------
@@ -507,21 +433,18 @@ class ModelRunner:
             "n_beams": self.config.model.n_beams,
             "top_match": self.config.model.top_match,
             "train_label_smoothing": self.config.training.train_label_smoothing,
-            "scheduler_factory": scheduler_factory,
+            "schedule_type": self.config.training.schedule_type,
+            "warmup_iters": self.config.training.warmup_iters,
+            "linear_start_factor": self.config.training.linear.start_factor,
             "lr": self.config.training.learning_rate,
             "weight_decay": self.config.training.weight_decay,
             "alphabet": self.alphabet,
         }
         return Casanovo(**model_params)
 
-    def _initialize_alphanovo_model(self, scheduler_factory: Callable[[Optimizer], LRScheduler]) -> AlphaNovo:
+    def _initialize_alphanovo_model(self) -> AlphaNovo:
         """
         Initialize AlphaNovo model with configuration.
-
-        Parameters
-        ----------
-        scheduler_factory : Callable[[Optimizer], LRScheduler]
-            Factory function to create the learning rate scheduler
 
         Returns
         -------
@@ -542,7 +465,9 @@ class ModelRunner:
             "isotope_error_range": self.config.inference.isotope_error_range,
             "min_peptide_len": self.config.inference.min_peptide_len,
             "train_label_smoothing": self.config.training.train_label_smoothing,
-            "scheduler_factory": scheduler_factory,
+            "schedule_type": self.config.training.schedule_type,
+            "warmup_iters": self.config.training.warmup_iters,
+            "linear_start_factor": self.config.training.linear.start_factor,
             "lr": self.config.training.learning_rate,
             "weight_decay": self.config.training.weight_decay,
             "norm_first": self.config.model.norm_first,
@@ -583,14 +508,12 @@ class ModelRunner:
             workers=self.config.training.seed.workers,
         )
 
-        scheduler_factory = self._compute_training_schedule()
-
         if self.config.model.name == "casanovo":
-            self.model = self._initialize_casanovo_model(scheduler_factory)
+            self.model = self._initialize_casanovo_model()
         elif self.config.model.name in ["llama", "gpt2"]:
             self.model = self._initialize_spectrum_decoder_model()
         elif "alphanovo" in self.config.model.name:  # Can be different variants of the model, e.g. alphanovo_reducer
-            self.model = self._initialize_alphanovo_model(scheduler_factory)
+            self.model = self._initialize_alphanovo_model()
         else:
             raise ValueError(f"Unknown model name: {self.config.model.name}")
 
