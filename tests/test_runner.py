@@ -11,7 +11,7 @@ from hydra import compose, initialize_config_dir
 from pyprojroot import here
 
 from alphanovo.model.alphanovo import InferenceOutput
-from alphanovo.runtime.controller import ModelRunner
+from alphanovo.runtime.controller import ModelController
 from alphanovo.tokenizers import Alphabet
 
 
@@ -44,7 +44,7 @@ def minimal_config(tmp_path):
 @pytest.fixture
 def runner(minimal_config):
     """Create a ModelRunner instance for testing."""
-    return ModelRunner(minimal_config)
+    return ModelController(minimal_config)
 
 
 @pytest.fixture
@@ -68,7 +68,7 @@ class TestModelRunnerInit:
 
     def test_init_basic(self, minimal_config):
         """Test basic initialization."""
-        runner = ModelRunner(minimal_config)
+        runner = ModelController(minimal_config)
         assert runner.config == minimal_config
         assert isinstance(runner.alphabet, Alphabet)
         assert runner.trainer is None
@@ -77,25 +77,25 @@ class TestModelRunnerInit:
 
     def test_init_creates_logs_directory(self, minimal_config, tmp_path):
         """Test that initialization creates logs directory."""
-        _ = ModelRunner(minimal_config)
+        _ = ModelController(minimal_config)
         assert os.path.exists(minimal_config.logs.path)
 
     def test_init_with_multiple_loggers(self, minimal_config):
         """Test initialization with multiple loggers."""
         minimal_config.logs.csv.enable = True
         minimal_config.logs.tb.enable = True
-        runner = ModelRunner(minimal_config)
+        runner = ModelController(minimal_config)
         assert len(runner.loggers) == 2
 
     def test_init_callbacks(self, minimal_config):
         """Test that callbacks are initialized."""
-        runner = ModelRunner(minimal_config)
+        runner = ModelController(minimal_config)
         assert len(runner.callbacks) >= 2  # At least LearningRateMonitor and SetEpoch
 
     def test_init_with_checkpoint_callback(self, minimal_config):
         """Test initialization with checkpoint callback."""
         minimal_config.training.checkpoint.save_top_k = 3
-        runner = ModelRunner(minimal_config)
+        runner = ModelController(minimal_config)
         # Should have checkpoint callback added
         callback_types = [type(cb).__name__ for cb in runner.callbacks]
         assert "ModelCheckpoint" in callback_types
@@ -103,7 +103,7 @@ class TestModelRunnerInit:
     def test_init_with_memory_usage_callback(self, minimal_config):
         """Test initialization with memory usage callback."""
         minimal_config.logs.memory_usage.enable = True
-        runner = ModelRunner(minimal_config)
+        runner = ModelController(minimal_config)
         callback_types = [type(cb).__name__ for cb in runner.callbacks]
         assert "MemoryUsage" in callback_types
 
@@ -117,7 +117,7 @@ class TestModelRunnerInit:
         device_properties = torch.cuda.get_device_properties(0)
         has_tf32_support = hasattr(device_properties, "major") and device_properties.major >= 8
 
-        _ = ModelRunner(minimal_config)
+        _ = ModelController(minimal_config)
 
         if has_tf32_support:
             # Should set float32 matmul precision to medium if Ampere+ GPU detected
@@ -325,7 +325,7 @@ class TestGetLatestCheckpoint:
         checkpoint = tmp_path / "last.ckpt"
         checkpoint.touch()
 
-        result = ModelRunner._get_latest_checkpoint(checkpoint)
+        result = ModelController._get_latest_checkpoint(checkpoint)
         assert result == str(checkpoint)
 
     def test_get_latest_checkpoint_multiple_versions(self, tmp_path):
@@ -335,14 +335,14 @@ class TestGetLatestCheckpoint:
         (tmp_path / "last-v1.ckpt").touch()
         (tmp_path / "last-v2.ckpt").touch()
 
-        result = ModelRunner._get_latest_checkpoint(tmp_path / "last.ckpt")
+        result = ModelController._get_latest_checkpoint(tmp_path / "last.ckpt")
         # Should return the second-to-last in sorted order (last-v2.ckpt)
         assert "last-v2.ckpt" in result
 
     def test_get_latest_checkpoint_not_found(self, tmp_path):
         """Test that FileNotFoundError is raised when checkpoint doesn't exist."""
         with pytest.raises(FileNotFoundError):
-            ModelRunner._get_latest_checkpoint(tmp_path / "nonexistent.ckpt")
+            ModelController._get_latest_checkpoint(tmp_path / "nonexistent.ckpt")
 
 
 class TestIsCompiledCheckpoint:
@@ -356,7 +356,7 @@ class TestIsCompiledCheckpoint:
                 "decoder._orig_mod.layer1.weight": torch.randn(10, 10),
             }
         }
-        assert ModelRunner._is_compiled_checkpoint(weights)
+        assert ModelController._is_compiled_checkpoint(weights)
 
     def test_is_compiled_checkpoint_false(self):
         """Test detection of non-compiled checkpoint."""
@@ -366,12 +366,12 @@ class TestIsCompiledCheckpoint:
                 "decoder.layer1.weight": torch.randn(10, 10),
             }
         }
-        assert not ModelRunner._is_compiled_checkpoint(weights)
+        assert not ModelController._is_compiled_checkpoint(weights)
 
     def test_is_compiled_checkpoint_no_state_dict(self):
         """Test when checkpoint has no state_dict."""
         weights = {"optimizer_states": {}}
-        assert not ModelRunner._is_compiled_checkpoint(weights)
+        assert not ModelController._is_compiled_checkpoint(weights)
 
 
 class TestGetNDevices:

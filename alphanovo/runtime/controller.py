@@ -20,7 +20,7 @@ from alphanovo.utils.callbacks import SetEpoch
 from alphanovo.utils.data import Results
 
 
-class ModelRunner(SetupMixin, TrainingMixin, InferenceMixin):
+class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
     """A class to run models with logging integration."""
 
     def __init__(
