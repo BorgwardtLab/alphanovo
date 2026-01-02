@@ -18,7 +18,7 @@ def mock_trainer():
     trainer.precision_plugin = MagicMock()
     trainer.precision_plugin.scaler = None
     trainer.log_every_n_steps = 2
-    trainer.global_step = 0
+    trainer.global_step = 2
     return trainer
 
 
