@@ -186,10 +186,10 @@ class ModelRunner:
         """Create and return a model checkpoint callback."""
         return ModelCheckpoint(
             dirpath=self.config.training.checkpoint.model_save_folder_path,
-            monitor="pep_recall",
+            monitor="val/pep_recall",
             mode="max",
             save_top_k=self.config.training.checkpoint.save_top_k,
-            filename="model-epoch{epoch:02d}-step{step:06d}-pep_recall{pep_recall:.4f}",
+            filename="model-epoch{epoch:02d}-step{step:06d}-val_pep_recall{val/pep_recall:.4f}",
             save_last=True,
             auto_insert_metric_name=False,
             enable_version_counter=False,
