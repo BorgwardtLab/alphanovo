@@ -24,6 +24,11 @@ dim_intensity:
 max_length: 100
 max_charge: 10
 
+# Precursor encoding configuration
+precursor_encoding:
+  include_rt: false      # Include retention time feature (requires rt_norm in data)
+  mode: additive         # "additive" (sum embeddings) or "concatenative" (concat + project)
+
 # Generation parameters
 prediction_method: greedy
 do_sample: false

@@ -15,6 +15,7 @@ class ColumnConfig:
         "charge",
         "precursor_mz",
         "rt",
+        "rt_norm",
         "mods",
         "mod_sites",
         "sequence",

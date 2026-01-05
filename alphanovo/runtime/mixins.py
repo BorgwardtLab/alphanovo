@@ -351,6 +351,8 @@ class TrainingMixin:
             "num_return_sequences": self.config.model.num_return_sequences,
             "use_constraints": self.config.model.use_constraints,
             "prediction_method": self.config.model.prediction_method,
+            "precursor_encoding_mode": self.config.model.precursor_encoding.mode,
+            "include_rt": self.config.model.precursor_encoding.include_rt,
         }
         return AlphaNovo(**model_params)
 
@@ -448,6 +450,7 @@ class TrainingMixin:
             seed=self.config.training.seed.random_seed,
             fit_epoch_progress=self.fit_epoch_progress,
             fit_step_progress=self.fit_step_progress,
+            include_rt=self.config.model.precursor_encoding.include_rt,
         )
 
     def _get_loader_state_from_ckpt(self) -> None:
@@ -525,11 +528,52 @@ class TrainingMixin:
             return str(other_lasts[0])
         return str(other_lasts[1])
 
+    def _check_precursor_encoding_compatibility(self, checkpoint: dict) -> None:
+        """Check if checkpoint precursor encoding settings are compatible with current config.
+
+        Parameters
+        ----------
+        checkpoint : dict
+            The loaded checkpoint dictionary.
+        """
+        checkpoint_hparams = checkpoint.get("hyper_parameters", {})
+
+        # Get checkpoint settings (defaults match original behavior)
+        ckpt_mode = checkpoint_hparams.get("precursor_encoding_mode", "additive")
+        ckpt_include_rt = checkpoint_hparams.get("include_rt", False)
+
+        # Get current config settings
+        config_mode = self.config.model.precursor_encoding.mode
+        config_include_rt = self.config.model.precursor_encoding.include_rt
+
+        # Check for mismatches
+        if ckpt_mode != config_mode:
+            logger.warning(
+                f"Checkpoint precursor encoding mode ({ckpt_mode}) differs from "
+                f"config ({config_mode}). Model was trained with '{ckpt_mode}'."
+            )
+        if ckpt_include_rt != config_include_rt:
+            logger.warning(
+                f"Checkpoint include_rt ({ckpt_include_rt}) differs from "
+                f"config ({config_include_rt}). Model was trained with include_rt={ckpt_include_rt}."
+            )
+
+        # If there's a mismatch that would cause architecture incompatibility, raise error
+        if ckpt_mode != config_mode or ckpt_include_rt != config_include_rt:
+            raise ValueError(
+                f"Checkpoint precursor encoding settings (mode={ckpt_mode}, include_rt={ckpt_include_rt}) "
+                f"don't match config (mode={config_mode}, include_rt={config_include_rt}). "
+                f"Please update your config to match the checkpoint settings, or use a compatible checkpoint."
+            )
+
     def _load_model(self) -> None:
         """Load the model from the checkpoint."""
         check_point_path = self._get_latest_checkpoint(self.config.inference.model.checkpoint)
         logger.info(f"Loading model from {check_point_path}")
         checkpoint = torch.load(check_point_path, weights_only=False)
+
+        # Check precursor encoding compatibility
+        self._check_precursor_encoding_compatibility(checkpoint)
 
         state_dict = checkpoint["state_dict"]
         checkpoint_is_compiled = self._is_compiled_checkpoint(checkpoint)

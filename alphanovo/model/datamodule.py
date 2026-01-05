@@ -92,6 +92,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         shuffle_train: bool = True,
         shuffle_val: bool = False,
         is_preprocessed: bool = False,
+        include_rt: bool = False,
     ) -> None:
         super().__init__()
         self.train_paths = train_paths
@@ -115,12 +116,13 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.dataset_type = dataset_type
         if alphabet is None:
             raise ValueError("Alphabet is required")
-        self.collate_fn = functools.partial(custom_collate, alphabet=alphabet)
+        self.collate_fn = functools.partial(custom_collate, alphabet=alphabet, include_rt=include_rt)
         self.is_preprocessed = is_preprocessed
         self.min_sequence_coverage = min_sequence_coverage
         self.seed = seed
         self.fit_epoch_progress = fit_epoch_progress
         self.fit_step_progress = fit_step_progress
+        self.include_rt = include_rt
 
     def setup(self, stage: str | None = None, *, annotated: bool = True) -> None:
         """
