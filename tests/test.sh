@@ -3,7 +3,7 @@
 #SBATCH --nodes=1
 #SBATCH --cpus-per-task=12
 #SBATCH --ntasks-per-node=2
-#SBATCH --gres=gpu:h200:2
+#SBATCH --gres=gpu:2
 #SBATCH --time=01:00:00
 #SBATCH --mem-per-gpu=243G
 #SBATCH --output logs/slurm_logs/%x_%j.log
