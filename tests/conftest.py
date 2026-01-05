@@ -599,7 +599,6 @@ def peptides_with_precursor_info():
         ("AAAA", "BBBB"),
     ]
 
-    # Create realistic precursor data
     precursor_info = []
     for i, (truth, pred) in enumerate(peptides):
         charge = 2
@@ -698,18 +697,13 @@ def test_config(hydra_config):
 def minimal_config(tmp_path):
     """Load test config from YAML files using Hydra.
 
-    This fixture uses the test.yaml config and its dependencies from the config/ folder,
-    which provides a cleaner and more maintainable way to manage test configurations.
+    This fixture uses the test.yaml config and its dependencies from the config/ folder.
     """
-    # Get the absolute path to the config directory
     config_dir = str(here() / "config")
 
-    # Initialize Hydra with the config directory
     with initialize_config_dir(version_base="1.3", config_dir=config_dir):
-        # Load the test config
         cfg = compose(config_name="test")
 
-        # Override paths to use tmp_path for test isolation
         cfg.logs.path = str(tmp_path / "logs")
         cfg.logs.csv.save_dir = str(tmp_path / "csv")
         cfg.logs.tb.save_dir = str(tmp_path / "tensorboard")
@@ -807,17 +801,14 @@ def create_test_batch(alphabet):
         """
         dataset_path = here() / "tests/test_data/Homo_sapiens.hdf"
 
-        # Load dataset with specified n_peaks
         dataset = UniformSpectraDataset(
             str(dataset_path),
             n_peaks=n_peaks,
             is_preprocessed=False,
         )
 
-        # Get the first batch_size samples from the dataset
         batch = [dataset[i] for i in range(min(batch_size, len(dataset)))]
 
-        # Use custom_collate to create a proper BatchDict
         return custom_collate(batch, alphabet)
 
     return _create_test_batch
@@ -836,10 +827,9 @@ def tiny_alphanovo_model(alphabet: Alphabet) -> AlphaNovo:
         n_beams=2,
         max_length=20,
     )
-    # Attach a mock trainer to the model for testing
     mock_trainer = MagicMock()
-    mock_trainer.precision = "32-true"  # Default to full precision
-    mock_trainer.world_size = 1  # Set world_size as integer for single GPU testing
+    mock_trainer.precision = "32-true"
+    mock_trainer.world_size = 1
     model._trainer = mock_trainer
     return model
 
@@ -850,9 +840,8 @@ def tiny_casanovo_model(alphabet: Alphabet) -> Casanovo:
     model = Casanovo(
         alphabet=alphabet, dim_model=16, n_head=2, n_layers=1, dim_feedforward=16, max_length=20, top_match=1
     )
-    # Attach a mock trainer to the model for testing
     mock_trainer = MagicMock()
-    mock_trainer.precision = "32-true"  # Default to full precision
-    mock_trainer.world_size = 1  # Set world_size as integer for single GPU testing
+    mock_trainer.precision = "32-true"
+    mock_trainer.world_size = 1
     model._trainer = mock_trainer
     return model
