@@ -54,9 +54,10 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
 
         # Configure callbacks
         self.callbacks = [
-            LearningRateMonitor(logging_interval="step"),
             SetEpoch(),
         ]
+        if self.loggers:
+            self.callbacks.append(LearningRateMonitor(logging_interval="step"))
         self._setup_callbacks()
 
         if torch.cuda.is_available():
