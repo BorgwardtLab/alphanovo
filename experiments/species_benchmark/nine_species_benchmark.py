@@ -11,7 +11,7 @@ from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 from tqdm import tqdm
 
-from alphanovo.runtime import ModelRunner
+from alphanovo.runtime import ModelController
 from alphanovo.utils.data import Results
 
 
@@ -31,7 +31,7 @@ def setup_executor(config: DictConfig) -> submitit.AutoExecutor:
 
 
 def evaluate_species(
-    species_name: str, config: DictConfig, model_runner: ModelRunner, results_by_species: list[Results]
+    species_name: str, config: DictConfig, model_runner: ModelController, results_by_species: list[Results]
 ) -> Results | dict[str, Any]:
     logger.info(f"Evaluating species: {species_name}")
     species_data_path = Path(config.inference.species_data_root) / (species_name.replace("_", "-") + ".hdf")
@@ -78,7 +78,7 @@ def main(config: DictConfig) -> None:
     if not checkpoint_path or not Path(checkpoint_path).exists():
         raise ValueError(f"Invalid model checkpoint path: {checkpoint_path}")
 
-    model_runner = ModelRunner(config)
+    model_runner = ModelController(config)
     executor = setup_executor(config)
     results_by_species = {}
 

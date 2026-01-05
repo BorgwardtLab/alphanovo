@@ -1,4 +1,4 @@
-"""Tests for scheduler configuration passed from ModelRunner to models.
+"""Tests for scheduler configuration passed from ModelController to models.
 
 These tests verify that scheduler configuration parameters (schedule_type, warmup_iters)
 are correctly passed from the runner to the model. The actual schedule computation now
@@ -19,9 +19,9 @@ from alphanovo.model.schedulers import CosineWarmupScheduler, LinearWarmupSchedu
 from alphanovo.runtime.controller import ModelController
 
 
-def test_model_runner_passes_scheduler_config(test_config, alphabet):
+def test_model_controller_passes_scheduler_config(test_config, alphabet):
     """
-    Tests that ModelRunner passes scheduler configuration params to AlphaNovo.
+    Tests that ModelController passes scheduler configuration params to AlphaNovo.
 
     The scheduler is now configured in the model's configure_optimizers() method
     using trainer.estimated_stepping_batches, not pre-computed in the runner.

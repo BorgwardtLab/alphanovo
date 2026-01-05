@@ -27,7 +27,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         self,
         config: DictConfig,
     ) -> None:
-        """Initialize a ModelRunner with WandB support.
+        """Initialize a ModelController with WandB support.
 
         Parameters
         ----------

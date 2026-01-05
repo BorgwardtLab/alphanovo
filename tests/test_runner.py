@@ -1,4 +1,4 @@
-"""Comprehensive tests for the ModelRunner class."""
+"""Comprehensive tests for the ModelController class."""
 
 import os
 from unittest.mock import MagicMock, patch
@@ -43,7 +43,7 @@ def minimal_config(tmp_path):
 
 @pytest.fixture
 def runner(minimal_config):
-    """Create a ModelRunner instance for testing."""
+    """Create a ModelController instance for testing."""
     return ModelController(minimal_config)
 
 
@@ -63,8 +63,8 @@ def mock_checkpoint(tmp_path):
     return str(checkpoint_path)
 
 
-class TestModelRunnerInit:
-    """Test ModelRunner initialization."""
+class TestModelControllerInit:
+    """Test ModelController initialization."""
 
     def test_init_basic(self, minimal_config):
         """Test basic initialization."""

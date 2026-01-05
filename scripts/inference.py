@@ -12,7 +12,7 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
-from alphanovo.runtime import ModelRunner
+from alphanovo.runtime import ModelController
 
 
 @hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="config")
@@ -34,7 +34,7 @@ def main(config: DictConfig) -> None:
             "Output path is required for inference, add it with python inference.py inference.output_path=..."
         )
 
-    model_runner = ModelRunner(config)
+    model_runner = ModelController(config)
     if Path(config.inference.peak_path).is_dir():
         hdf_files = list(Path(config.inference.peak_path).glob("*.hdf"))
     else:

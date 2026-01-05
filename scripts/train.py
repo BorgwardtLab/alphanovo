@@ -8,7 +8,7 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
-from alphanovo.runtime import ModelRunner
+from alphanovo.runtime import ModelController
 
 
 @hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="config")
@@ -41,7 +41,7 @@ def main(config: DictConfig) -> None:
 
     logger.info(f"Running with the following config:\n {OmegaConf.to_yaml(config)}")
     tic = time.time()
-    model_runner = ModelRunner(config)
+    model_runner = ModelController(config)
     model_runner.train(
         config.data.training_data_path,
         config.data.validation_data_path,
