@@ -77,18 +77,7 @@ def custom_collate(batch: list[dict[str, Any]], alphabet: Alphabet, *, include_r
     ]
 
     if include_rt:
-        # Use rt_norm if available, otherwise fall back to rt and normalize
-        if "rt_norm" in fixed_data:
-            rt_values = fixed_data["rt_norm"].float()
-        elif "rt" in fixed_data:
-            rt_values = fixed_data["rt"].float()
-            # Normalize to [0, 1] range within batch
-            rt_max = rt_values.max()
-            rt_values = rt_values / rt_max if rt_max > 0 else rt_values * 0 + 1.0
-        else:
-            # No RT data available - use zeros
-            rt_values = torch.zeros_like(neutral_mass)
-        precursor_features.append(rt_values)
+        precursor_features.append(fixed_data["rt_norm"].float())
 
     precursors = torch.stack(precursor_features, dim=-1)
     batch_converter = BatchConverter(alphabet, truncation_seq_length=100)

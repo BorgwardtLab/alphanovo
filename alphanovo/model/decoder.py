@@ -60,7 +60,7 @@ class PeptideDecoder(nn.Module):
         norm_first: bool = True,
         pos_encoder: bool = True,
         reverse: bool = False,
-        precursor_encoding_mode: str = "additive",
+        precursor_encoding_mode: str = "sum",
         include_rt: bool = False,
         **kwargs,
     ) -> None:
@@ -77,15 +77,20 @@ class PeptideDecoder(nn.Module):
         # Precursor encoding configuration
         self.precursor_encoding_mode = precursor_encoding_mode
         self.include_rt = include_rt
+        valid_modes = {"sum", "concat"}
+        if self.precursor_encoding_mode not in valid_modes:
+            raise ValueError(
+                f"precursor_encoding_mode must be one of {sorted(valid_modes)}, got '{self.precursor_encoding_mode}'"
+            )
 
         # Calculate feature dimensions based on encoding mode
         n_precursor_features = 2 + (1 if include_rt else 0)  # mass + charge + (optional rt)
 
-        if precursor_encoding_mode == "concatenative":
+        if precursor_encoding_mode == "concat":
             if dim_model % n_precursor_features != 0:
                 raise ValueError(
                     f"dim_model ({dim_model}) must be divisible by number of "
-                    f"precursor features ({n_precursor_features}) in concatenative mode"
+                    f"precursor features ({n_precursor_features}) in concat mode"
                 )
             feature_dim = dim_model // n_precursor_features
         else:
@@ -100,6 +105,11 @@ class PeptideDecoder(nn.Module):
         self.max_charge = max_charge
         self.mass_encoder = FloatEncoder(feature_dim)
         self.rt_encoder = FloatEncoder(feature_dim) if include_rt else None
+
+        if precursor_encoding_mode == "concat":
+            self.precursor_projection = nn.Linear(dim_model, dim_model)
+        else:
+            self.precursor_projection = None
 
         # Amino acid encoder (always uses full dim_model)
         self.aa_encoder = nn.Embedding(
@@ -148,19 +158,16 @@ class PeptideDecoder(nn.Module):
         charges_int = torch.clamp(precursors[:, 1].int(), 1, self.max_charge)
         charges = self.charge_encoder(charges_int - 1)[:, None, :]  # (batch, 1, feature_dim)
 
-        if self.precursor_encoding_mode == "additive":
-            # Sum embeddings
+        if self.precursor_encoding_mode == "sum":
             encoded = masses + charges
-            if self.include_rt and self.rt_encoder is not None:
-                rt = self.rt_encoder(precursors[:, None, 3])
-                encoded = encoded + rt
-        else:  # concatenative
-            # Concatenate embeddings along feature dimension
+            if self.include_rt:
+                encoded = encoded + self.rt_encoder(precursors[:, None, 3])
+        else:  # concat
             embeddings = [masses, charges]
-            if self.include_rt and self.rt_encoder is not None:
-                rt = self.rt_encoder(precursors[:, None, 3])
-                embeddings.append(rt)
-            encoded = torch.cat(embeddings, dim=-1)  # (batch, 1, dim_model)
+            if self.include_rt:
+                embeddings.append(self.rt_encoder(precursors[:, None, 3]))
+            encoded = torch.cat(embeddings, dim=-1)
+            encoded = self.precursor_projection(encoded)
 
         return encoded
 
