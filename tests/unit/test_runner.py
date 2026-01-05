@@ -1,6 +1,8 @@
 """Comprehensive tests for the ModelController class."""
 
 import os
+import warnings
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import omegaconf
@@ -457,9 +459,22 @@ class TestTrainWorkflow:
 class TestEvaluateWorkflow:
     """Test evaluation workflow (high-level integration)."""
 
+    # TODO: This test requires a trained model checkpoint. Consider creating a mock checkpoint
+    # or using a fixture that generates a minimal checkpoint for testing purposes.
     @pytest.mark.skip(reason="Requires trained model checkpoint")
     def test_evaluate_basic(self, runner):
         """Test basic evaluation workflow."""
+
+        # Check if checkpoint exists before attempting evaluation
+        checkpoint_path = Path(runner.config.inference.model.checkpoint)
+        if not checkpoint_path.exists():
+            warnings.warn(
+                f"Checkpoint file not found: {checkpoint_path}. "
+                "Skipping test. This test requires a trained model checkpoint.",
+                UserWarning,
+            )
+            pytest.skip(f"Checkpoint file not found: {checkpoint_path}")
+
         test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
         results = runner.evaluate(test_files, name="test")
         assert results is not None
@@ -470,9 +485,22 @@ class TestEvaluateWorkflow:
 class TestPredictWorkflow:
     """Test prediction workflow (high-level integration)."""
 
+    # TODO: This test requires a trained model checkpoint. Consider creating a mock checkpoint
+    # or using a fixture that generates a minimal checkpoint for testing purposes.
     @pytest.mark.skip(reason="Requires trained model checkpoint")
     def test_predict_basic(self, runner, tmp_path):
         """Test basic prediction workflow."""
+
+        # Check if checkpoint exists before attempting prediction
+        checkpoint_path = Path(runner.config.inference.model.checkpoint)
+        if not checkpoint_path.exists():
+            warnings.warn(
+                f"Checkpoint file not found: {checkpoint_path}. "
+                "Skipping test. This test requires a trained model checkpoint.",
+                UserWarning,
+            )
+            pytest.skip(f"Checkpoint file not found: {checkpoint_path}")
+
         test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
         output_file = tmp_path / "predictions.csv"
         runner.predict(test_files, str(output_file))

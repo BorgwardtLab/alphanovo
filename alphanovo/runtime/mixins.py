@@ -311,19 +311,48 @@ class TrainingMixin:
     def _compile_model(self, model: pl.LightningModule) -> None:
         """Compile model components if enabled in configuration.
 
+        This method is idempotent - safe to call multiple times. It checks if
+        modules are already compiled before attempting to compile them again.
+
         Parameters
         ----------
         model : pl.LightningModule
             Model to compile
+
+        Notes
+        -----
+        Compiled modules in PyTorch have an `_orig_mod` attribute. This method
+        checks for this attribute to determine if a module is already compiled,
+        preventing errors from attempting to compile an already-compiled module.
         """
         if not self.config.compute.compile:
             return
 
+        def _is_compiled(module: torch.nn.Module) -> bool:
+            """Check if a module is already compiled.
+
+            Parameters
+            ----------
+            module : torch.nn.Module
+                Module to check
+
+            Returns
+            -------
+            bool
+                True if the module is already compiled, False otherwise
+            """
+            if not isinstance(module, torch.nn.Module):
+                return False
+            return hasattr(module, "_orig_mod") or any("_orig_mod." in k for k in module.state_dict())
+
         if hasattr(model, "model"):
-            model.model = torch.compile(model.model)
+            if isinstance(model.model, torch.nn.Module) and not _is_compiled(model.model):
+                model.model = torch.compile(model.model)
         elif hasattr(model, "encoder") and hasattr(model, "decoder"):
-            model.encoder = torch.compile(model.encoder)
-            model.decoder = torch.compile(model.decoder)
+            if isinstance(model.encoder, torch.nn.Module) and not _is_compiled(model.encoder):
+                model.encoder = torch.compile(model.encoder)
+            if isinstance(model.decoder, torch.nn.Module) and not _is_compiled(model.decoder):
+                model.decoder = torch.compile(model.decoder)
 
     def initialize_model(self, *, load_weights: bool = False) -> None:
         """Initialize the model based on configuration."""
