@@ -15,7 +15,7 @@ wandb:
   name: alphanovo
   log_model: false
   log_decoded_peptides:
-    enable: true
+    enable: false
     limit_rows: 10
   resume: allow
   id: null

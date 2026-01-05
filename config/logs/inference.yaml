@@ -16,7 +16,7 @@ wandb:
   name: alphanovo_inference
   log_model: false
   log_decoded_peptides:
-    enable: true
+    enable: false
     limit_rows: 10
   resume: "never"
   id: null
