@@ -5,7 +5,7 @@
 #SBATCH --ntasks-per-node=2
 #SBATCH --gres=gpu:2
 #SBATCH --time=01:00:00
-#SBATCH --mem-per-gpu=243G
+#SBATCH --mem-per-gpu=10G
 #SBATCH --output logs/slurm_logs/%x_%j.log
 
 # Reproducibility settings for multi-GPU determinism
