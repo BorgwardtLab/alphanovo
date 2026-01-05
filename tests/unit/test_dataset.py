@@ -7,7 +7,7 @@ from alphanovo.dataset.collate import custom_collate
 from alphanovo.dataset.dataset import SpectraDataset, SpectraIterableDataset, UniformSpectraDataset
 
 
-def _create_dataloader(dataset, batch_size=32, *, shuffle=True, alphabet=None):
+def _create_dataloader(dataset, batch_size=32, *, shuffle=True, alphabet=None, include_rt=False):
     """Helper method to create a dataloader with standard parameters."""
     if alphabet is None:
         raise ValueError("Alphabet is required for creating dataloader")
@@ -16,7 +16,7 @@ def _create_dataloader(dataset, batch_size=32, *, shuffle=True, alphabet=None):
         dataset,
         batch_size=batch_size,
         shuffle=shuffle,
-        collate_fn=functools.partial(custom_collate, alphabet=alphabet),
+        collate_fn=functools.partial(custom_collate, alphabet=alphabet, include_rt=include_rt),
     )
 
 
@@ -99,7 +99,6 @@ def test_data_loader_and_collate(test_data) -> None:
     """Test that DataLoader with custom_collate works correctly with the dataset."""
     dataset = SpectraDataset(test_data["dataset_path"], n_peaks=50)
     dataloader = _create_dataloader(dataset, batch_size=8, alphabet=test_data["alphabet"])
-
     batch = next(iter(dataloader))
 
     expected_keys = {"spectra", "precursors", "gt_tokens"}
@@ -119,6 +118,21 @@ def test_data_loader_and_collate(test_data) -> None:
     # Check padding
     max_padded_length = tokenized_sequence.shape[1]
     assert max_padded_length >= torch.count_nonzero(tokenized_sequence[0] != test_data["alphabet"].padding_idx)
+
+
+def test_data_loader_and_collate_with_rt(test_data) -> None:
+    """Test that DataLoader includes rt_norm when include_rt=True."""
+    dataset = SpectraDataset(test_data["dataset_path"], n_peaks=50)
+    dataloader = _create_dataloader(dataset, batch_size=8, alphabet=test_data["alphabet"], include_rt=True)
+    batch = next(iter(dataloader))
+
+    precursors = batch["precursors"]
+    assert precursors.shape[0] == 8  # Batch size
+    assert precursors.shape[1] == 4  # (neutral mass, charge, precursor m/z, rt_norm)
+
+    rt_norm_values = precursors[:, 3]
+    assert (rt_norm_values >= 0).all()
+    assert (rt_norm_values <= 1).all()
 
 
 def test_spectra_dataset(test_data) -> None:

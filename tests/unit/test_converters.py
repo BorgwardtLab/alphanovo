@@ -10,6 +10,7 @@ This module contains comprehensive tests for all converter functionality includi
 - Integration tests with real data files
 """
 
+import logging
 import re
 import shutil
 import subprocess
@@ -147,6 +148,124 @@ class TestBaseSpectrumConverter:
             speclib.load_hdf(str(output_path))
             assert len(speclib.precursor_df) == 1
             assert len(speclib._fragment_df) == 2
+
+            # Verify rt_norm was calculated
+            assert "rt_norm" in speclib.precursor_df.columns
+            assert speclib.precursor_df["rt_norm"].iloc[0] == 1.0  # 100/100 = 1.0
+
+    def test_save_results_rt_norm_calculation(self, test_peptide_base):
+        """Test that rt_norm is correctly calculated from rt values."""
+        precursor_list = [
+            {
+                "charge": 2,
+                "precursor_mz": 500.0,
+                "rt": 50.0,
+                "sequence": test_peptide_base,
+                "nAA": 7,
+                "flat_frag_start_idx": 0,
+                "flat_frag_stop_idx": 1,
+            },
+            {
+                "charge": 3,
+                "precursor_mz": 600.0,
+                "rt": 100.0,
+                "sequence": test_peptide_base,
+                "nAA": 7,
+                "flat_frag_start_idx": 1,
+                "flat_frag_stop_idx": 2,
+            },
+        ]
+        fragment_list = [
+            {"mz": 100.0, "intensity": 10.0},
+            {"mz": 200.0, "intensity": 20.0},
+        ]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_folder = Path(temp_dir)
+            output_filename = "test_rt_norm.hdf"
+
+            BaseSpectrumConverter.save_results(precursor_list, fragment_list, output_folder, output_filename)
+
+            speclib = SpecLibFlat()
+            speclib.load_hdf(str(output_folder / output_filename))
+
+            # rt_norm should be rt / max(rt) = [50/100, 100/100] = [0.5, 1.0]
+            assert "rt_norm" in speclib.precursor_df.columns
+            np.testing.assert_allclose(speclib.precursor_df["rt_norm"].values, [0.5, 1.0])
+
+    def test_save_results_rt_norm_zero_rt(self, test_peptide_base, caplog):
+        """Test that rt_norm is set to 0 when all RT values are zero."""
+        from loguru import logger
+
+        # Propagate loguru to standard logging so caplog can capture it
+        handler_id = logger.add(
+            lambda msg: caplog.handler.emit(logging.LogRecord("loguru", logging.WARNING, "", 0, msg, (), None)),
+            level="WARNING",
+        )
+
+        precursor_list = [
+            {
+                "charge": 2,
+                "precursor_mz": 500.0,
+                "rt": 0.0,
+                "sequence": test_peptide_base,
+                "nAA": 7,
+                "flat_frag_start_idx": 0,
+                "flat_frag_stop_idx": 1,
+            },
+        ]
+        fragment_list = [{"mz": 100.0, "intensity": 10.0}]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_folder = Path(temp_dir)
+            output_filename = "test_rt_zero.hdf"
+
+            BaseSpectrumConverter.save_results(precursor_list, fragment_list, output_folder, output_filename)
+
+            speclib = SpecLibFlat()
+            speclib.load_hdf(str(output_folder / output_filename))
+
+            assert "rt_norm" in speclib.precursor_df.columns
+            assert speclib.precursor_df["rt_norm"].iloc[0] == 0.0
+            assert "All RT values are zero" in caplog.text
+
+        logger.remove(handler_id)
+
+    def test_save_results_rt_norm_missing_rt(self, test_peptide_base, caplog):
+        """Test that rt_norm is set to 0 when RT column is missing."""
+        from loguru import logger
+
+        handler_id = logger.add(
+            lambda msg: caplog.handler.emit(logging.LogRecord("loguru", logging.WARNING, "", 0, msg, (), None)),
+            level="WARNING",
+        )
+
+        precursor_list = [
+            {
+                "charge": 2,
+                "precursor_mz": 500.0,
+                "sequence": test_peptide_base,
+                "nAA": 7,
+                "flat_frag_start_idx": 0,
+                "flat_frag_stop_idx": 1,
+            },
+        ]
+        fragment_list = [{"mz": 100.0, "intensity": 10.0}]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_folder = Path(temp_dir)
+            output_filename = "test_rt_missing.hdf"
+
+            BaseSpectrumConverter.save_results(precursor_list, fragment_list, output_folder, output_filename)
+
+            speclib = SpecLibFlat()
+            speclib.load_hdf(str(output_folder / output_filename))
+
+            assert "rt_norm" in speclib.precursor_df.columns
+            assert speclib.precursor_df["rt_norm"].iloc[0] == 0.0
+            assert "RT column not found" in caplog.text
+
+        logger.remove(handler_id)
 
     def test_validate_precursor_data_missing_field(self):
         """Test validation fails when required fields are missing."""
