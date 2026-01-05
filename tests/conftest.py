@@ -3,6 +3,10 @@ import random
 import sys
 from unittest.mock import MagicMock
 
+# Set OpenMP environment variable to avoid conflicts on macOS
+# This is needed when multiple libraries link against OpenMP
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+
 import lightning
 import numpy as np
 import pandas as pd

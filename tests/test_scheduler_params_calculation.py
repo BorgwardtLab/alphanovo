@@ -1,4 +1,4 @@
-"""Tests for scheduler configuration passed from ModelRunner to models.
+"""Tests for scheduler configuration passed from ModelController to models.
 
 These tests verify that scheduler configuration parameters (schedule_type, warmup_iters)
 are correctly passed from the runner to the model. The actual schedule computation now
@@ -15,13 +15,13 @@ import pytest
 import torch
 
 from alphanovo.model.alphanovo import AlphaNovo
-from alphanovo.model.runner import ModelRunner
 from alphanovo.model.schedulers import CosineWarmupScheduler, LinearWarmupScheduler
+from alphanovo.runtime.controller import ModelController
 
 
-def test_model_runner_passes_scheduler_config(test_config, alphabet):
+def test_model_controller_passes_scheduler_config(test_config, alphabet):
     """
-    Tests that ModelRunner passes scheduler configuration params to AlphaNovo.
+    Tests that ModelController passes scheduler configuration params to AlphaNovo.
 
     The scheduler is now configured in the model's configure_optimizers() method
     using trainer.estimated_stepping_batches, not pre-computed in the runner.
@@ -40,7 +40,7 @@ def test_model_runner_passes_scheduler_config(test_config, alphabet):
     mock_trainer.num_devices = 1
     mock_trainer.num_nodes = 1
 
-    runner = ModelRunner(config)
+    runner = ModelController(config)
     runner.datamodule = mock_datamodule
     runner.trainer = mock_trainer
     runner.alphabet = alphabet
@@ -75,7 +75,7 @@ def test_linear_scheduler_config_passed(test_config, alphabet):
     mock_trainer.num_devices = 1
     mock_trainer.num_nodes = 1
 
-    runner = ModelRunner(config)
+    runner = ModelController(config)
     runner.datamodule = mock_datamodule
     runner.trainer = mock_trainer
     runner.alphabet = alphabet
@@ -94,7 +94,7 @@ def test_model_init_params_structure_compliance():
     """
     # Check that initialization methods pass scheduler config parameters
     for method_name in ["_initialize_casanovo_model", "_initialize_alphanovo_model"]:
-        method = getattr(ModelRunner, method_name)
+        method = getattr(ModelController, method_name)
         source = inspect.getsource(method)
         assert "schedule_type" in source, f"{method_name} should pass schedule_type"
         assert "warmup_iters" in source, f"{method_name} should pass warmup_iters"

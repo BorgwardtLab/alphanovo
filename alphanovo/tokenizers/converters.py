@@ -1,9 +1,6 @@
-from typing import TYPE_CHECKING
-
 import torch
 
-if TYPE_CHECKING:
-    from alphanovo.tokenizers import Alphabet
+from alphanovo.tokenizers.tokenizers import Alphabet
 
 
 class BatchConverter:
