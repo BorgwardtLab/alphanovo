@@ -27,13 +27,13 @@ def test_runner_import_chain():
     """Test the full import chain used by scripts/train.py.
 
     This replicates the import that scripts/train.py does:
-        from alphanovo.model.runner import ModelRunner
+        from alphanovo.runtime import ModelController
 
     Which triggers a long import chain that can fail with circular imports.
     """
-    from alphanovo.model.runner import ModelRunner
+    from alphanovo.runtime import ModelController
 
-    assert ModelRunner is not None
+    assert ModelController is not None
 
 
 def test_model_import_chain():
@@ -55,7 +55,7 @@ def test_import_in_fresh_subprocess():
     """
     code = """
 import sys
-sys.exit(0 if __import__('alphanovo.model.runner', fromlist=['ModelRunner']) else 1)
+sys.exit(0 if __import__('alphanovo.runtime', fromlist=['ModelController']) else 1)
 """
     result = subprocess.run(  # noqa: S603
         [sys.executable, "-c", code],
