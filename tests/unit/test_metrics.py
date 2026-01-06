@@ -25,19 +25,19 @@ from alphanovo.utils.metrics import (
     PeptideLevenshtein,
     PeptideRecovery,
 )
-from tests.test_utils import encode_peptides
 
 alphabet = Alphabet()
 
 
 def prepare_peptides(peptides_fixture, request):
     peptide_pairs = request.getfixturevalue(peptides_fixture)
+    encode_peptides = request.getfixturevalue("encode_peptides")
     if isinstance(peptide_pairs[0][0], torch.Tensor):
         truth = torch.cat([p[0] for p in peptide_pairs])
         pred = torch.cat([p[1] for p in peptide_pairs])
     else:
-        truth = encode_peptides(alphabet, [p[0] for p in peptide_pairs])
-        pred = encode_peptides(alphabet, [p[1] for p in peptide_pairs])
+        truth = encode_peptides([p[0] for p in peptide_pairs])
+        pred = encode_peptides([p[1] for p in peptide_pairs])
 
     truth, pred = pad_sequences(truth, pred)
     return truth, pred, peptide_pairs
@@ -474,6 +474,7 @@ def pad_sequences(truth, pred):
 def prepare_mass_peptides(data_fixture, request):
     """Prepare peptides with additional mass-related data."""
     data = request.getfixturevalue(data_fixture)
+    encode_peptides = request.getfixturevalue("encode_peptides")
 
     if isinstance(data, list) and len(data) > 0:
         if isinstance(data[0], tuple) and len(data[0]) == 2:
@@ -482,8 +483,8 @@ def prepare_mass_peptides(data_fixture, request):
             truth_peptides = [p[0] for p in peptide_pairs]
             pred_peptides = [p[1] for p in peptide_pairs]
 
-            truth = encode_peptides(alphabet, truth_peptides)
-            pred = encode_peptides(alphabet, pred_peptides)
+            truth = encode_peptides(truth_peptides)
+            pred = encode_peptides(pred_peptides)
             truth, pred = pad_sequences(truth, pred)
 
             return truth, pred, torch.tensor(confidences), None, None, data
@@ -492,8 +493,8 @@ def prepare_mass_peptides(data_fixture, request):
             truth_peptides = [item["truth"] for item in data]
             pred_peptides = [item["pred"] for item in data]
 
-            truth = encode_peptides(alphabet, truth_peptides)
-            pred = encode_peptides(alphabet, pred_peptides)
+            truth = encode_peptides(truth_peptides)
+            pred = encode_peptides(pred_peptides)
             truth, pred = pad_sequences(truth, pred)
 
             confidences = torch.tensor([item.get("confidence", 0.5) for item in data])
@@ -606,7 +607,6 @@ def test_mass_er_reset(request) -> None:
     logger.info(f"Reset test - Result 1: {result1}, Result 2: {result2}, Result 3: {result3}")
 
 
-@pytest.mark.skipif(condition=True, reason="Need sufficient data points for AUC calculation")
 class TestMassAUC:
     """Tests for MassAUC metric (area under precision-recall curve)."""
 
@@ -663,7 +663,6 @@ class TestMassPrecisionRecall:
             assert 0.0 <= value <= 1.0, f"{key} value {value} not in [0,1]"
 
 
-@pytest.mark.skipif(condition=True, reason="Need sufficient data points for FDR calculation")
 class TestMassRecallAtFDR:
     """Tests for MassRecallAtFDR metric."""
 
@@ -821,12 +820,12 @@ class TestMassMetricsReset:
 class TestMassMetricsEdgeCases:
     """Test edge cases for mass metrics."""
 
-    def test_single_sequence_mass_er(self, test_peptide_base) -> None:
+    def test_single_sequence_mass_er(self, test_peptide_base, encode_peptides) -> None:
         """Test MassER with single identical sequence."""
         # Create single sequence
         peptide = test_peptide_base
-        truth = encode_peptides(alphabet, [peptide])
-        pred = encode_peptides(alphabet, [peptide])
+        truth = encode_peptides([peptide])
+        pred = encode_peptides([peptide])
 
         metric = MassER(alphabet=alphabet)
         metric.update(truth, pred)
@@ -836,10 +835,10 @@ class TestMassMetricsEdgeCases:
         assert result == 0.0
         logger.info(f"Single identical sequence ER: {result}")
 
-    def test_completely_different_mass_er(self, test_peptide_base, test_peptide_different) -> None:
+    def test_completely_different_mass_er(self, test_peptide_base, test_peptide_different, encode_peptides) -> None:
         """Test MassER with completely different sequences."""
-        truth = encode_peptides(alphabet, [test_peptide_base])
-        pred = encode_peptides(alphabet, [test_peptide_different])
+        truth = encode_peptides([test_peptide_base])
+        pred = encode_peptides([test_peptide_different])
 
         metric = MassER(alphabet=alphabet)
         metric.update(truth, pred)
@@ -850,16 +849,16 @@ class TestMassMetricsEdgeCases:
         logger.info(f"Completely different sequences ER: {result}")
 
 
-def test_peptide_jaccard_symmetric(test_peptide_base):
+def test_peptide_jaccard_symmetric(test_peptide_base, encode_peptides):
     """Test that Jaccard similarity is symmetric."""
     pep1 = test_peptide_base
     pep2 = "EDITPEP"
 
-    truth1 = encode_peptides(alphabet, [pep1])
-    pred1 = encode_peptides(alphabet, [pep2])
+    truth1 = encode_peptides([pep1])
+    pred1 = encode_peptides([pep2])
 
-    truth2 = encode_peptides(alphabet, [pep2])
-    pred2 = encode_peptides(alphabet, [pep1])
+    truth2 = encode_peptides([pep2])
+    pred2 = encode_peptides([pep1])
 
     metric1 = PeptideJaccard(alphabet=alphabet)
     metric1.update(truth1, pred1)
@@ -873,11 +872,11 @@ def test_peptide_jaccard_symmetric(test_peptide_base):
     logger.info(f"Jaccard symmetry test passed: {score1} == {score2}")
 
 
-def test_mass_matches_precursor_zero_charge(test_peptide_base):
+def test_mass_matches_precursor_zero_charge(test_peptide_base, encode_peptides):
     """Test that zero charge raises appropriate error."""
     peptide = test_peptide_base
-    truth = encode_peptides(alphabet, [peptide])
-    pred = encode_peptides(alphabet, [peptide])
+    truth = encode_peptides([peptide])
+    pred = encode_peptides([peptide])
 
     prec_mz = torch.tensor([500.0])
     prec_charge = torch.tensor([0])  # Invalid!
@@ -888,11 +887,11 @@ def test_mass_matches_precursor_zero_charge(test_peptide_base):
         metric.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge)
 
 
-def test_mass_matches_precursor_nan_mz(test_peptide_base):
+def test_mass_matches_precursor_nan_mz(test_peptide_base, encode_peptides):
     """Test that NaN m/z raises appropriate error."""
     peptide = test_peptide_base
-    truth = encode_peptides(alphabet, [peptide])
-    pred = encode_peptides(alphabet, [peptide])
+    truth = encode_peptides([peptide])
+    pred = encode_peptides([peptide])
 
     prec_mz = torch.tensor([float("nan")])
     prec_charge = torch.tensor([2])
@@ -903,11 +902,11 @@ def test_mass_matches_precursor_nan_mz(test_peptide_base):
         metric.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge)
 
 
-def test_mass_matches_precursor_inf_mz(test_peptide_base):
+def test_mass_matches_precursor_inf_mz(test_peptide_base, encode_peptides):
     """Test that Inf m/z raises appropriate error."""
     peptide = test_peptide_base
-    truth = encode_peptides(alphabet, [peptide])
-    pred = encode_peptides(alphabet, [peptide])
+    truth = encode_peptides([peptide])
+    pred = encode_peptides([peptide])
 
     prec_mz = torch.tensor([float("inf")])
     prec_charge = torch.tensor([2])
@@ -918,11 +917,11 @@ def test_mass_matches_precursor_inf_mz(test_peptide_base):
         metric.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge)
 
 
-def test_mass_matches_precursor_negative_charge(test_peptide_base):
+def test_mass_matches_precursor_negative_charge(test_peptide_base, encode_peptides):
     """Test that negative charge raises appropriate error."""
     peptide = test_peptide_base
-    truth = encode_peptides(alphabet, [peptide])
-    pred = encode_peptides(alphabet, [peptide])
+    truth = encode_peptides([peptide])
+    pred = encode_peptides([peptide])
 
     prec_mz = torch.tensor([500.0])
     prec_charge = torch.tensor([-2])  # Invalid!
@@ -933,13 +932,13 @@ def test_mass_matches_precursor_negative_charge(test_peptide_base):
         metric.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge)
 
 
-def test_all_metrics_device_consistency(test_peptide_base):
+def test_all_metrics_device_consistency(test_peptide_base, encode_peptides):
     """Test that all metrics preserve device placement."""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     peptide = test_peptide_base
-    truth = encode_peptides(alphabet, [peptide]).to(device)
-    pred = encode_peptides(alphabet, [peptide]).to(device)
+    truth = encode_peptides([peptide]).to(device)
+    pred = encode_peptides([peptide]).to(device)
 
     for metric_class in [PeptideRecovery, PeptideLevenshtein, PeptideJaccard, PeptideJaccardCount]:
         metric = metric_class(alphabet=alphabet).to(device)
@@ -951,14 +950,14 @@ def test_all_metrics_device_consistency(test_peptide_base):
             assert result.device.type in (device.type, "cpu")
 
 
-def test_mass_precision_recall_equivalence(test_peptide_base, test_peptide_different):
+def test_mass_precision_recall_equivalence(test_peptide_base, test_peptide_different, encode_peptides):
     """Test that MassPrecisionRecall and MassPrecisionRecallBatched return same results."""
     # Test cases with different confidence values
     peptides = [test_peptide_base, test_peptide_different, "MASSIVE"]
     confidences = [0.8, 0.3, 0.9]
 
-    truth = encode_peptides(alphabet, peptides)
-    pred = encode_peptides(alphabet, peptides)
+    truth = encode_peptides(peptides)
+    pred = encode_peptides(peptides)
     conf = torch.tensor(confidences)
 
     unbatched_precision_recall = MassPrecisionRecall(alphabet=alphabet)
@@ -1015,7 +1014,16 @@ class TestMultiGPUConsistency:
     These tests verify that distributed training works correctly by:
     1. Running metrics on a single device
     2. Splitting the batch across multiple devices and running metrics
-    3. Comparing the results to ensure they match
+    3. Manually aggregating results from each device (simulating what
+       ``dist_reduce_fx`` does in PyTorch Lightning's distributed training)
+    4. Comparing the aggregated multi-GPU results with the single-GPU results
+       to ensure they match
+
+    The manual aggregation step is crucial because it tests that the metric's
+    ``dist_reduce_fx`` parameter (set to "sum" or "cat" depending on the metric)
+    correctly aggregates state variables across devices. Each test manually
+    performs the same aggregation that would happen automatically during
+    distributed training.
 
     Notes
     -----
@@ -1049,8 +1057,6 @@ class TestMultiGPUConsistency:
             pred_split = pred[split_idx].to(device)
             metric.update(truth_split, pred_split)
 
-        # Manually aggregate results (simulating what dist_reduce_fx does)
-        # Move to CPU for aggregation since tensors are on different devices
         total_matches = sum(m.matches.cpu() for m in metrics_multi)
         total_count = sum(m.count.cpu() for m in metrics_multi)
         result_multi = total_matches.float() / total_count.float()
@@ -1087,9 +1093,6 @@ class TestMultiGPUConsistency:
             pred_split = pred[split_idx].to(device)
             metric.update(truth_split, pred_split)
 
-        # Manually aggregate results (simulating what dist_reduce_fx does)
-        # For Levenshtein, we need to aggregate by computing each GPU's result
-        # and then combining them weighted by batch size
         total_distance = 0.0
         total_count = 0
         for metric, split_idx in zip(metrics_multi, splits, strict=False):
@@ -1133,8 +1136,6 @@ class TestMultiGPUConsistency:
             pred_split = pred[split_idx].to(device)
             metric.update(truth_split, pred_split)
 
-        # Manually aggregate results (simulating what dist_reduce_fx does)
-        # Move to CPU for aggregation since tensors are on different devices
         total_jaccard = sum(m.jaccard.cpu() for m in metrics_multi)
         total_count = sum(m.total.cpu() for m in metrics_multi)
         result_multi = total_jaccard / total_count
@@ -1171,8 +1172,6 @@ class TestMultiGPUConsistency:
             pred_split = pred[split_idx].to(device)
             metric.update(truth_split, pred_split)
 
-        # Manually aggregate results (simulating what dist_reduce_fx does)
-        # Move to CPU for aggregation since tensors are on different devices
         total_matches = sum(m.value_count_matches.cpu() for m in metrics_multi)
         total_counts = sum(m.total_target_counts.cpu() for m in metrics_multi)
         result_multi = total_matches / total_counts
@@ -1224,10 +1223,8 @@ class TestMultiGPUConsistency:
             pred_split = pred[split_idx].to(device)
             metric.update(truth_split, pred_split)
 
-        # Manually aggregate results (simulating what dist_reduce_fx does with 'cat')
-        # Move to CPU for aggregation since tensors are on different devices
-        all_metrics = torch.cat([m.sequence_metrics.cpu() for m in metrics_multi])
-        result_multi = all_metrics.mean()
+        all_sequence_metrics = torch.cat([m.sequence_metrics.cpu() for m in metrics_multi])
+        result_multi = all_sequence_metrics.mean()
 
         assert torch.allclose(result_single.cpu(), result_multi, rtol=1e-5), (
             f"Multi-GPU result {result_multi} differs from single GPU {result_single}"
@@ -1261,8 +1258,6 @@ class TestMultiGPUConsistency:
             pred_split = pred[split_idx].to(device)
             metric.update(truth_split, pred_split)
 
-        # Manually aggregate results (simulating what dist_reduce_fx does)
-        # Move to CPU for aggregation since tensors are on different devices
         total_er = sum(m.aa_er.cpu() for m in metrics_multi)
         total_count = sum(m.count.cpu() for m in metrics_multi)
         result_multi = total_er.float() / total_count.float()
@@ -1308,8 +1303,6 @@ class TestMultiGPUConsistency:
             prec_charge_split = precursor_charges[split_idx].to(device)
             metric.update(truth_split, pred_split, prec_mz=prec_mz_split, prec_charge=prec_charge_split)
 
-        # Manually aggregate results (simulating what dist_reduce_fx does)
-        # Move to CPU for aggregation since tensors are on different devices
         total_count = sum(m.count.cpu() for m in metrics_multi)
         result_multi = {
             "matches_truth": sum(m.matches_truth.cpu() for m in metrics_multi).float() / total_count.float(),
@@ -1376,8 +1369,6 @@ class TestMultiGPUConsistency:
                 conf=conf_split,
             )
 
-        # Manually aggregate results (simulating what dist_reduce_fx does)
-        # Move to CPU for aggregation since tensors are on different devices
         n_targ_pep = sum(m.n_targ_pep.cpu() for m in metrics_multi)
         n_targ_aa = sum(m.n_targ_aa.cpu() for m in metrics_multi)
         n_pred_aa = sum(m.n_pred_aa.cpu() for m in metrics_multi)

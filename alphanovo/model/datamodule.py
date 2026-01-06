@@ -146,17 +146,23 @@ class DeNovoDataModule(pl.LightningDataModule):
                 f"Unknown dataset type: {self.dataset_type}, must be one of ['uniform', 'spectra', 'spectra_iterable']"
             )
 
-        make_dataset_fn = functools.partial(
-            dataset_class,
-            limit_loaded_files=self.limit_loaded_files,
-            n_peaks=self.n_peaks,
-            min_mz=self.min_mz,
-            max_mz=self.max_mz,
-            min_intensity=self.min_intensity,
-            remove_precursor_tol=self.remove_precursor_tol,
-            is_preprocessed=self.is_preprocessed,
-            min_sequence_coverage=self.min_sequence_coverage,
-        )
+        # Build common arguments for all dataset types
+        dataset_kwargs = {
+            "limit_loaded_files": self.limit_loaded_files,
+            "n_peaks": self.n_peaks,
+            "min_mz": self.min_mz,
+            "max_mz": self.max_mz,
+            "min_intensity": self.min_intensity,
+            "remove_precursor_tol": self.remove_precursor_tol,
+            "is_preprocessed": self.is_preprocessed,
+        }
+
+        # Only pass min_sequence_coverage to datasets that support it
+        # UniformSpectraDataset doesn't support this parameter
+        if self.dataset_type in ("spectra", "spectra_iterable"):
+            dataset_kwargs["min_sequence_coverage"] = self.min_sequence_coverage
+
+        make_dataset_fn = functools.partial(dataset_class, **dataset_kwargs)
 
         if (stage == "fit" or stage is None) and self.train_paths is not None and self.train_dataset is None:
             logger.trace("Creating training dataset")
@@ -254,7 +260,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             collate_fn=self.collate_fn,
             pin_memory=True,
             num_workers=self.n_workers,
-            persistent_workers=True,
+            persistent_workers=self.n_workers > 0,
             sampler=sampler,
             shuffle=False if sampler is None else None,
         )
@@ -268,7 +274,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             collate_fn=self.collate_fn,
             pin_memory=True,
             num_workers=self.n_workers,
-            persistent_workers=True,
+            persistent_workers=self.n_workers > 0,
             sampler=sampler,
             shuffle=False if sampler is None else None,
         )

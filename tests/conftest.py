@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import torch
-from hydra import compose, initialize
+from hydra import compose, initialize, initialize_config_dir
 from loguru import logger
 from pyprojroot import here
 from torchmetrics.classification import MulticlassAccuracy, MulticlassF1Score, MulticlassPrecision, MulticlassRecall
@@ -72,6 +72,11 @@ def set_random_seeds():
     -----
     This is a session-scoped fixture that runs once before all tests,
     ensuring consistent behavior across test runs.
+
+    For full multi-GPU reproducibility, also set these environment variables
+    before running tests (done in tests/test.sh):
+    - CUBLAS_WORKSPACE_CONFIG=:4096:8
+    - PYTHONHASHSEED=42
     """
     random.seed(SEED)
     torch.manual_seed(SEED)
@@ -79,6 +84,8 @@ def set_random_seeds():
     torch.cuda.manual_seed_all(SEED)
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
+    # Use deterministic algorithms where available; warn (don't crash) if unavailable
+    torch.use_deterministic_algorithms(mode=True, warn_only=True)
     lightning.seed_everything(SEED, workers=True)
     logger.info(f"Random seeds set to {SEED}")
 
@@ -592,7 +599,6 @@ def peptides_with_precursor_info():
         ("AAAA", "BBBB"),
     ]
 
-    # Create realistic precursor data
     precursor_info = []
     for i, (truth, pred) in enumerate(peptides):
         charge = 2
@@ -688,6 +694,65 @@ def test_config(hydra_config):
 
 
 @pytest.fixture
+def minimal_config(tmp_path):
+    """Load test config from YAML files using Hydra.
+
+    This fixture uses the test.yaml config and its dependencies from the config/ folder.
+    """
+    config_dir = str(here() / "config")
+
+    with initialize_config_dir(version_base="1.3", config_dir=config_dir):
+        cfg = compose(config_name="test")
+
+        cfg.logs.path = str(tmp_path / "logs")
+        cfg.logs.csv.save_dir = str(tmp_path / "csv")
+        cfg.logs.tb.save_dir = str(tmp_path / "tensorboard")
+        cfg.logs.wandb.save_dir = str(tmp_path / "wandb")
+        cfg.training.checkpoint.model_save_folder_path = str(tmp_path / "checkpoints")
+        cfg.inference.model.checkpoint = str(tmp_path / "model.ckpt")
+
+        return cfg
+
+
+@pytest.fixture(scope="session")
+def encode_peptides(alphabet):
+    """Encode peptide sequences into batched tensors with special tokens.
+
+    This fixture provides a function that converts peptide strings into token
+    tensors suitable for model input, using the production BatchConverter.
+
+    Parameters
+    ----------
+    alphabet : Alphabet
+        The alphabet instance for tokenization (injected by pytest).
+
+    Returns
+    -------
+    callable
+        A function that takes a list of peptide strings and returns a tensor
+        of shape (batch_size, seq_len) with CLS, EOS tokens and padding.
+
+    Example
+    -------
+    >>> def test_something(encode_peptides):
+    ...     tokens = encode_peptides(["PEPTIDE", "ACDE"])
+    ...     assert tokens.shape[0] == 2
+    """
+
+    def _encode_peptides(peptides: list[str]) -> torch.Tensor:
+        batch_converter = BatchConverter(alphabet)
+        batch = {
+            "sequence": peptides,
+            "mods": [""] * len(peptides),
+            "mod_sites": [""] * len(peptides),
+        }
+        _, tokens = batch_converter(batch)
+        return tokens
+
+    return _encode_peptides
+
+
+@pytest.fixture
 def create_test_batch(alphabet):
     """Create a test batch for AlphaNovo models using real data from HDF files.
 
@@ -736,17 +801,14 @@ def create_test_batch(alphabet):
         """
         dataset_path = here() / "tests/test_data/Homo_sapiens.hdf"
 
-        # Load dataset with specified n_peaks
         dataset = UniformSpectraDataset(
             str(dataset_path),
             n_peaks=n_peaks,
             is_preprocessed=False,
         )
 
-        # Get the first batch_size samples from the dataset
         batch = [dataset[i] for i in range(min(batch_size, len(dataset)))]
 
-        # Use custom_collate to create a proper BatchDict
         return custom_collate(batch, alphabet)
 
     return _create_test_batch
@@ -765,10 +827,9 @@ def tiny_alphanovo_model(alphabet: Alphabet) -> AlphaNovo:
         n_beams=2,
         max_length=20,
     )
-    # Attach a mock trainer to the model for testing
     mock_trainer = MagicMock()
-    mock_trainer.precision = "32-true"  # Default to full precision
-    mock_trainer.world_size = 1  # Set world_size as integer for single GPU testing
+    mock_trainer.precision = "32-true"
+    mock_trainer.world_size = 1
     model._trainer = mock_trainer
     return model
 
@@ -779,9 +840,8 @@ def tiny_casanovo_model(alphabet: Alphabet) -> Casanovo:
     model = Casanovo(
         alphabet=alphabet, dim_model=16, n_head=2, n_layers=1, dim_feedforward=16, max_length=20, top_match=1
     )
-    # Attach a mock trainer to the model for testing
     mock_trainer = MagicMock()
-    mock_trainer.precision = "32-true"  # Default to full precision
-    mock_trainer.world_size = 1  # Set world_size as integer for single GPU testing
+    mock_trainer.precision = "32-true"
+    mock_trainer.world_size = 1
     model._trainer = mock_trainer
     return model

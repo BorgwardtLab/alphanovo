@@ -1,6 +1,7 @@
 """Comprehensive tests for the ModelController class."""
 
 import os
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import omegaconf
@@ -12,6 +13,7 @@ from pyprojroot import here
 
 from alphanovo.model.alphanovo import InferenceOutput
 from alphanovo.runtime.controller import ModelController
+from alphanovo.runtime.mixins import is_compiled, supports_compilation
 from alphanovo.tokenizers import Alphabet
 
 
@@ -44,6 +46,8 @@ def minimal_config(tmp_path):
 @pytest.fixture
 def runner(minimal_config):
     """Create a ModelController instance for testing."""
+    checkpoint_path = here() / "tests/test_data/tiny_alphanovo.ckpt"
+    minimal_config.inference.model.checkpoint = str(checkpoint_path)
     return ModelController(minimal_config)
 
 
@@ -300,22 +304,6 @@ class TestProcessPredictions:
         assert "peptide_prediction" in predictions_df.columns
         assert "predicted_mz" in predictions_df.columns
 
-    @pytest.mark.skip(reason="Casanovo prediction format needs proper mock structure")
-    def test_process_predictions_casanovo(self, runner):
-        """Test processing Casanovo predictions."""
-        # Create mock predictions - this would need proper format from actual model
-        # Skip this test for now as it requires complex model output structure
-
-
-class TestComputeDatasetMetrics:
-    """Test dataset metrics computation."""
-
-    @pytest.mark.skip(reason="Requires proper tokenized predictions format")
-    def test_compute_dataset_metrics(self, runner):
-        """Test metrics computation on predictions."""
-        # This test requires proper tokenized format which is complex to mock
-        # Skip for now as it depends on actual model predictions
-
 
 class TestGetLatestCheckpoint:
     """Test latest checkpoint retrieval."""
@@ -374,6 +362,9 @@ class TestIsCompiledCheckpoint:
         assert not ModelController._is_compiled_checkpoint(weights)
 
 
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.cuda.device_count() < 2, reason="Multi-GPU required for this test"
+)
 class TestGetNDevices:
     """Test device count calculation."""
 
@@ -442,10 +433,10 @@ class TestGetFullConfig:
         assert "data" in full_config
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
 class TestTrainWorkflow:
     """Test training workflow (high-level integration)."""
 
-    @pytest.mark.skip(reason="Requires full dataset and is time-consuming")
     def test_train_basic(self, runner):
         """Test basic training workflow."""
         test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
@@ -454,12 +445,20 @@ class TestTrainWorkflow:
         assert runner.trainer is not None
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
 class TestEvaluateWorkflow:
     """Test evaluation workflow (high-level integration)."""
 
-    @pytest.mark.skip(reason="Requires trained model checkpoint")
     def test_evaluate_basic(self, runner):
         """Test basic evaluation workflow."""
+        checkpoint_path = Path(runner.config.inference.model.checkpoint)
+
+        # Check if checkpoint exists before attempting evaluation
+        if not checkpoint_path.exists():
+            raise FileNotFoundError(
+                f"Checkpoint file not found: {checkpoint_path}. This test requires a trained model checkpoint."
+            )
+
         test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
         results = runner.evaluate(test_files, name="test")
         assert results is not None
@@ -467,18 +466,29 @@ class TestEvaluateWorkflow:
         assert hasattr(results, "predictions")
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
 class TestPredictWorkflow:
     """Test prediction workflow (high-level integration)."""
 
-    @pytest.mark.skip(reason="Requires trained model checkpoint")
     def test_predict_basic(self, runner, tmp_path):
         """Test basic prediction workflow."""
+
+        # Check if checkpoint exists before attempting prediction
+        checkpoint_path = Path(runner.config.inference.model.checkpoint)
+        if not checkpoint_path.exists():
+            raise FileNotFoundError(
+                f"Checkpoint file not found: {checkpoint_path}. This test requires a trained model checkpoint."
+            )
+
         test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
         output_file = tmp_path / "predictions.csv"
         runner.predict(test_files, str(output_file))
         assert output_file.exists()
 
 
+@pytest.mark.skipif(
+    not supports_compilation(), reason="Hardware does not support compilation (requires CUDA compute capability >= 7.0)"
+)
 class TestCompileModel:
     """Test model compilation."""
 
@@ -489,9 +499,8 @@ class TestCompileModel:
         runner.initialize_model(load_weights=False)
         runner._compile_model(runner.model)
         # Model should not be compiled
-        assert not any("_orig_mod." in k for k in runner.model.state_dict())
+        assert not is_compiled(runner.model)
 
-    @pytest.mark.skip(reason="torch.compile requires specific environment")
     def test_compile_model_enabled(self, runner):
         """Test model compilation when enabled."""
         runner.config.compute.compile = True
