@@ -362,6 +362,9 @@ class TestIsCompiledCheckpoint:
         assert not ModelController._is_compiled_checkpoint(weights)
 
 
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.cuda.device_count() < 2, reason="Multi-GPU required for this test"
+)
 class TestGetNDevices:
     """Test device count calculation."""
 
@@ -430,10 +433,10 @@ class TestGetFullConfig:
         assert "data" in full_config
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
 class TestTrainWorkflow:
     """Test training workflow (high-level integration)."""
 
-    @pytest.mark.skip(reason="Requires full dataset and is time-consuming")
     def test_train_basic(self, runner):
         """Test basic training workflow."""
         test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
@@ -442,7 +445,7 @@ class TestTrainWorkflow:
         assert runner.trainer is not None
 
 
-@pytest.mark.skip(reason="Time consuming test")
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
 class TestEvaluateWorkflow:
     """Test evaluation workflow (high-level integration)."""
 
@@ -463,7 +466,7 @@ class TestEvaluateWorkflow:
         assert hasattr(results, "predictions")
 
 
-@pytest.mark.skip(reason="Time consuming test")
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
 class TestPredictWorkflow:
     """Test prediction workflow (high-level integration)."""
 
