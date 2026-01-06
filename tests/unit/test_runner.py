@@ -13,7 +13,7 @@ from pyprojroot import here
 
 from alphanovo.model.alphanovo import InferenceOutput
 from alphanovo.runtime.controller import ModelController
-from alphanovo.runtime.mixins import supports_compilation
+from alphanovo.runtime.mixins import is_compiled, supports_compilation
 from alphanovo.tokenizers import Alphabet
 
 
@@ -499,7 +499,7 @@ class TestCompileModel:
         runner.initialize_model(load_weights=False)
         runner._compile_model(runner.model)
         # Model should not be compiled
-        assert not any("_orig_mod." in k for k in runner.model.state_dict())
+        assert not is_compiled(runner.model)
 
     def test_compile_model_enabled(self, runner):
         """Test model compilation when enabled."""

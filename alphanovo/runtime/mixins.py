@@ -59,6 +59,28 @@ def supports_compilation() -> bool:
         return False
 
 
+def is_compiled(module: torch.nn.Module) -> bool:
+    """Check if a module is already compiled.
+
+    Compiled modules in PyTorch have an `_orig_mod` attribute or state dict
+    keys prefixed with `_orig_mod.`. This function checks both to determine
+    if a module is already compiled.
+
+    Parameters
+    ----------
+    module : torch.nn.Module
+        Module to check
+
+    Returns
+    -------
+    bool
+        True if the module is already compiled, False otherwise
+    """
+    if not isinstance(module, torch.nn.Module):
+        return False
+    return hasattr(module, "_orig_mod") or any("_orig_mod." in k for k in module.state_dict())
+
+
 class SetupMixin:
     """Mixin class for logger and callback setup methods."""
 
@@ -359,30 +381,13 @@ class TrainingMixin:
             )
             return
 
-        def _is_compiled(module: torch.nn.Module) -> bool:
-            """Check if a module is already compiled.
-
-            Parameters
-            ----------
-            module : torch.nn.Module
-                Module to check
-
-            Returns
-            -------
-            bool
-                True if the module is already compiled, False otherwise
-            """
-            if not isinstance(module, torch.nn.Module):
-                return False
-            return hasattr(module, "_orig_mod") or any("_orig_mod." in k for k in module.state_dict())
-
         if hasattr(model, "model"):
-            if isinstance(model.model, torch.nn.Module) and not _is_compiled(model.model):
+            if isinstance(model.model, torch.nn.Module) and not is_compiled(model.model):
                 model.model = torch.compile(model.model)
         elif hasattr(model, "encoder") and hasattr(model, "decoder"):
-            if isinstance(model.encoder, torch.nn.Module) and not _is_compiled(model.encoder):
+            if isinstance(model.encoder, torch.nn.Module) and not is_compiled(model.encoder):
                 model.encoder = torch.compile(model.encoder)
-            if isinstance(model.decoder, torch.nn.Module) and not _is_compiled(model.decoder):
+            if isinstance(model.decoder, torch.nn.Module) and not is_compiled(model.decoder):
                 model.decoder = torch.compile(model.decoder)
 
     def initialize_model(self, *, load_weights: bool = False) -> None:
@@ -528,7 +533,7 @@ class TrainingMixin:
 
         state_dict = checkpoint["state_dict"]
         checkpoint_is_compiled = self._is_compiled_checkpoint(checkpoint)
-        model_is_compiled = any("_orig_mod." in k for k in self.model.state_dict())
+        model_is_compiled = is_compiled(self.model)
 
         if checkpoint_is_compiled and not model_is_compiled:
             logger.info("Detected compiled checkpoint, stripping _orig_mod. prefix from keys")
