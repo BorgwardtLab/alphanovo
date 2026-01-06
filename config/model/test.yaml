@@ -8,17 +8,18 @@ top_match: 1
 n_beams: 2
 
 # Minimal model architecture for testing
-dim_model: 128
-n_head: 4
-dim_feedforward: 512
-n_layers: 2
-dropout: 0.1
-activation: gelu
-norm_first: true
+# These values must match the tiny_alphanovo.ckpt checkpoint
+dim_model: 32
+n_head: 2
+dim_feedforward: 64
+n_layers: 1
+dropout: 0.0
+activation: relu
+norm_first: false
 
 dim_intensity: null
 
-max_length: 100
+max_length: 50
 max_charge: 10
 
 # Generation parameters
