@@ -1,7 +1,6 @@
 """Comprehensive tests for the ModelController class."""
 
 import os
-import warnings
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -14,6 +13,7 @@ from pyprojroot import here
 
 from alphanovo.model.alphanovo import InferenceOutput
 from alphanovo.runtime.controller import ModelController
+from alphanovo.runtime.mixins import supports_compilation
 from alphanovo.tokenizers import Alphabet
 
 
@@ -46,6 +46,8 @@ def minimal_config(tmp_path):
 @pytest.fixture
 def runner(minimal_config):
     """Create a ModelController instance for testing."""
+    checkpoint_path = here() / "tests/test_data/tiny_alphanovo.ckpt"
+    minimal_config.inference.model.checkpoint = str(checkpoint_path)
     return ModelController(minimal_config)
 
 
@@ -302,22 +304,6 @@ class TestProcessPredictions:
         assert "peptide_prediction" in predictions_df.columns
         assert "predicted_mz" in predictions_df.columns
 
-    @pytest.mark.skip(reason="Casanovo prediction format needs proper mock structure")
-    def test_process_predictions_casanovo(self, runner):
-        """Test processing Casanovo predictions."""
-        # Create mock predictions - this would need proper format from actual model
-        # Skip this test for now as it requires complex model output structure
-
-
-class TestComputeDatasetMetrics:
-    """Test dataset metrics computation."""
-
-    @pytest.mark.skip(reason="Requires proper tokenized predictions format")
-    def test_compute_dataset_metrics(self, runner):
-        """Test metrics computation on predictions."""
-        # This test requires proper tokenized format which is complex to mock
-        # Skip for now as it depends on actual model predictions
-
 
 class TestGetLatestCheckpoint:
     """Test latest checkpoint retrieval."""
@@ -456,24 +442,19 @@ class TestTrainWorkflow:
         assert runner.trainer is not None
 
 
+@pytest.mark.skip(reason="Time consuming test")
 class TestEvaluateWorkflow:
     """Test evaluation workflow (high-level integration)."""
 
-    # TODO: This test requires a trained model checkpoint. Consider creating a mock checkpoint
-    # or using a fixture that generates a minimal checkpoint for testing purposes.
-    @pytest.mark.skip(reason="Requires trained model checkpoint")
     def test_evaluate_basic(self, runner):
         """Test basic evaluation workflow."""
+        checkpoint_path = Path(runner.config.inference.model.checkpoint)
 
         # Check if checkpoint exists before attempting evaluation
-        checkpoint_path = Path(runner.config.inference.model.checkpoint)
         if not checkpoint_path.exists():
-            warnings.warn(
-                f"Checkpoint file not found: {checkpoint_path}. "
-                "Skipping test. This test requires a trained model checkpoint.",
-                UserWarning,
+            raise FileNotFoundError(
+                f"Checkpoint file not found: {checkpoint_path}. This test requires a trained model checkpoint."
             )
-            pytest.skip(f"Checkpoint file not found: {checkpoint_path}")
 
         test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
         results = runner.evaluate(test_files, name="test")
@@ -482,24 +463,19 @@ class TestEvaluateWorkflow:
         assert hasattr(results, "predictions")
 
 
+@pytest.mark.skip(reason="Time consuming test")
 class TestPredictWorkflow:
     """Test prediction workflow (high-level integration)."""
 
-    # TODO: This test requires a trained model checkpoint. Consider creating a mock checkpoint
-    # or using a fixture that generates a minimal checkpoint for testing purposes.
-    @pytest.mark.skip(reason="Requires trained model checkpoint")
     def test_predict_basic(self, runner, tmp_path):
         """Test basic prediction workflow."""
 
         # Check if checkpoint exists before attempting prediction
         checkpoint_path = Path(runner.config.inference.model.checkpoint)
         if not checkpoint_path.exists():
-            warnings.warn(
-                f"Checkpoint file not found: {checkpoint_path}. "
-                "Skipping test. This test requires a trained model checkpoint.",
-                UserWarning,
+            raise FileNotFoundError(
+                f"Checkpoint file not found: {checkpoint_path}. This test requires a trained model checkpoint."
             )
-            pytest.skip(f"Checkpoint file not found: {checkpoint_path}")
 
         test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
         output_file = tmp_path / "predictions.csv"
@@ -507,6 +483,9 @@ class TestPredictWorkflow:
         assert output_file.exists()
 
 
+@pytest.mark.skipif(
+    not supports_compilation(), reason="Hardware does not support compilation (requires CUDA compute capability >= 7.0)"
+)
 class TestCompileModel:
     """Test model compilation."""
 
@@ -519,7 +498,6 @@ class TestCompileModel:
         # Model should not be compiled
         assert not any("_orig_mod." in k for k in runner.model.state_dict())
 
-    @pytest.mark.skip(reason="torch.compile requires specific environment")
     def test_compile_model_enabled(self, runner):
         """Test model compilation when enabled."""
         runner.config.compute.compile = True

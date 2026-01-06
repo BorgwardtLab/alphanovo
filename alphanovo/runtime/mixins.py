@@ -35,6 +35,30 @@ from alphanovo.utils.data import _tensor_to_list, coerce_token_sequences, flatte
 from alphanovo.utils.progress import create_progress_bar
 
 
+def supports_compilation() -> bool:
+    """Check if the hardware supports PyTorch compilation.
+
+    PyTorch's torch.compile requires CUDA compute capability 7.0 or higher
+    (Volta architecture and newer).
+
+    Returns
+    -------
+    bool
+        True if compilation is supported, False otherwise.
+    """
+    if not torch.cuda.is_available():
+        return False
+    try:
+        # Get compute capability of the first available GPU
+        capability = torch.cuda.get_device_capability(0)
+        # Check if compute capability is >= 7.0 (Volta and newer)
+        return capability[0] >= 7
+    except (RuntimeError, IndexError):
+        # RuntimeError: device not available or other CUDA errors
+        # IndexError: device index out of range
+        return False
+
+
 class SetupMixin:
     """Mixin class for logger and callback setup methods."""
 
@@ -326,6 +350,13 @@ class TrainingMixin:
         preventing errors from attempting to compile an already-compiled module.
         """
         if not self.config.compute.compile:
+            return
+
+        if not supports_compilation():
+            logger.warning(
+                "Model compilation requested but hardware does not support it "
+                "(requires CUDA compute capability >= 7.0). Skipping compilation."
+            )
             return
 
         def _is_compiled(module: torch.nn.Module) -> bool:
