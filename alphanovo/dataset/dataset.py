@@ -31,9 +31,6 @@ from alphanovo.utils.data import batched
 warnings.filterwarnings("ignore")
 
 
-_COLUMN_CONFIG = ColumnConfig()
-
-
 class BaseSpectraDataset(Dataset):
     """Common behaviour for all spectra dataset variants."""
 
@@ -145,7 +142,7 @@ class OOMSpectraDataset(BaseSpectraDataset, ABC):
         self._file_handlers = [h5py.File(f, "r") for f in self._files]
         self._create_index(self._file_handlers)
 
-        self._columns = _COLUMN_CONFIG.build_precursor_columns(columns)
+        self._columns = ColumnConfig.build_precursor_columns(columns)
         self._n_peaks = n_peaks
         self._min_mz = min_mz
         self._max_mz = max_mz
@@ -337,11 +334,11 @@ class LibLoader:
     ) -> None:
         self._files = resolve_hdf_paths(root, limit=limit_loaded_files)
 
-        self._columns = _COLUMN_CONFIG.build_precursor_columns(
+        self._columns = ColumnConfig.build_precursor_columns(
             precursor_columns,
             include_sequence_coverage=min_sequence_coverage > 0,
         )
-        self._fragment_columns = _COLUMN_CONFIG.build_fragment_columns(fragment_columns)
+        self._fragment_columns = ColumnConfig.build_fragment_columns(fragment_columns)
         self._min_sequence_coverage = min_sequence_coverage
 
         self._accumulated_precursors, self._accumulated_fragments = load_speclibs(
@@ -436,7 +433,7 @@ class SpectraDataset(BaseSpectraDataset):
     ) -> None:
         self.root_dir = root_dir
 
-        self._columns = _COLUMN_CONFIG.build_precursor_columns(
+        self._columns = ColumnConfig.build_precursor_columns(
             columns,
             include_sequence_coverage=min_sequence_coverage > 0,
         )
@@ -553,11 +550,11 @@ class SpectraIterableDataset(IterableAdapter, BaseSpectraDataset, IterableDatase
         super().__init__()
         self._files = resolve_hdf_paths(root_dir, limit=limit_loaded_files)
         # Build precursor / fragment columns via shared config helper
-        self._columns = _COLUMN_CONFIG.build_precursor_columns(
+        self._columns = ColumnConfig.build_precursor_columns(
             precursor_columns,
             include_sequence_coverage=min_sequence_coverage > 0,
         )
-        self._fragment_columns = _COLUMN_CONFIG.build_fragment_columns(fragment_columns)
+        self._fragment_columns = ColumnConfig.build_fragment_columns(fragment_columns)
         self._n_peaks = n_peaks
         self._min_mz = min_mz
         self._max_mz = max_mz
