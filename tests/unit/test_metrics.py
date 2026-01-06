@@ -1014,7 +1014,16 @@ class TestMultiGPUConsistency:
     These tests verify that distributed training works correctly by:
     1. Running metrics on a single device
     2. Splitting the batch across multiple devices and running metrics
-    3. Comparing the results to ensure they match
+    3. Manually aggregating results from each device (simulating what
+       ``dist_reduce_fx`` does in PyTorch Lightning's distributed training)
+    4. Comparing the aggregated multi-GPU results with the single-GPU results
+       to ensure they match
+
+    The manual aggregation step is crucial because it tests that the metric's
+    ``dist_reduce_fx`` parameter (set to "sum" or "cat" depending on the metric)
+    correctly aggregates state variables across devices. Each test manually
+    performs the same aggregation that would happen automatically during
+    distributed training.
 
     Notes
     -----
@@ -1048,8 +1057,6 @@ class TestMultiGPUConsistency:
             pred_split = pred[split_idx].to(device)
             metric.update(truth_split, pred_split)
 
-        # Manually aggregate results (simulating what dist_reduce_fx does)
-        # Move to CPU for aggregation since tensors are on different devices
         total_matches = sum(m.matches.cpu() for m in metrics_multi)
         total_count = sum(m.count.cpu() for m in metrics_multi)
         result_multi = total_matches.float() / total_count.float()
@@ -1086,9 +1093,6 @@ class TestMultiGPUConsistency:
             pred_split = pred[split_idx].to(device)
             metric.update(truth_split, pred_split)
 
-        # Manually aggregate results (simulating what dist_reduce_fx does)
-        # For Levenshtein, we need to aggregate by computing each GPU's result
-        # and then combining them weighted by batch size
         total_distance = 0.0
         total_count = 0
         for metric, split_idx in zip(metrics_multi, splits, strict=False):
@@ -1132,8 +1136,6 @@ class TestMultiGPUConsistency:
             pred_split = pred[split_idx].to(device)
             metric.update(truth_split, pred_split)
 
-        # Manually aggregate results (simulating what dist_reduce_fx does)
-        # Move to CPU for aggregation since tensors are on different devices
         total_jaccard = sum(m.jaccard.cpu() for m in metrics_multi)
         total_count = sum(m.total.cpu() for m in metrics_multi)
         result_multi = total_jaccard / total_count
@@ -1170,8 +1172,6 @@ class TestMultiGPUConsistency:
             pred_split = pred[split_idx].to(device)
             metric.update(truth_split, pred_split)
 
-        # Manually aggregate results (simulating what dist_reduce_fx does)
-        # Move to CPU for aggregation since tensors are on different devices
         total_matches = sum(m.value_count_matches.cpu() for m in metrics_multi)
         total_counts = sum(m.total_target_counts.cpu() for m in metrics_multi)
         result_multi = total_matches / total_counts
@@ -1223,9 +1223,6 @@ class TestMultiGPUConsistency:
             pred_split = pred[split_idx].to(device)
             metric.update(truth_split, pred_split)
 
-        # Manually aggregate results (simulating what dist_reduce_fx does with 'cat')
-        # AminoAcidMetric uses 'cat' reduction to concatenate sequence_metrics from all GPUs
-        # Move to CPU for aggregation since tensors are on different devices
         all_sequence_metrics = torch.cat([m.sequence_metrics.cpu() for m in metrics_multi])
         result_multi = all_sequence_metrics.mean()
 
@@ -1261,8 +1258,6 @@ class TestMultiGPUConsistency:
             pred_split = pred[split_idx].to(device)
             metric.update(truth_split, pred_split)
 
-        # Manually aggregate results (simulating what dist_reduce_fx does)
-        # Move to CPU for aggregation since tensors are on different devices
         total_er = sum(m.aa_er.cpu() for m in metrics_multi)
         total_count = sum(m.count.cpu() for m in metrics_multi)
         result_multi = total_er.float() / total_count.float()
@@ -1308,8 +1303,6 @@ class TestMultiGPUConsistency:
             prec_charge_split = precursor_charges[split_idx].to(device)
             metric.update(truth_split, pred_split, prec_mz=prec_mz_split, prec_charge=prec_charge_split)
 
-        # Manually aggregate results (simulating what dist_reduce_fx does)
-        # Move to CPU for aggregation since tensors are on different devices
         total_count = sum(m.count.cpu() for m in metrics_multi)
         result_multi = {
             "matches_truth": sum(m.matches_truth.cpu() for m in metrics_multi).float() / total_count.float(),
@@ -1376,8 +1369,6 @@ class TestMultiGPUConsistency:
                 conf=conf_split,
             )
 
-        # Manually aggregate results (simulating what dist_reduce_fx does)
-        # Move to CPU for aggregation since tensors are on different devices
         n_targ_pep = sum(m.n_targ_pep.cpu() for m in metrics_multi)
         n_targ_aa = sum(m.n_targ_aa.cpu() for m in metrics_multi)
         n_pred_aa = sum(m.n_pred_aa.cpu() for m in metrics_multi)
