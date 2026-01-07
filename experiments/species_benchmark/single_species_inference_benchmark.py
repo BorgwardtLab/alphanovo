@@ -31,7 +31,7 @@ def main(config: DictConfig) -> None:
     if not checkpoint_path or not Path(checkpoint_path).exists():
         raise ValueError(f"Invalid model checkpoint path: {checkpoint_path}")
 
-    model_runner = setup_model(config, checkpoint_path)
+    model_controller = setup_model(config, checkpoint_path)
 
     species_name = next(iter(species_config.species))
     logger.info(f"Benchmarking on species: {species_name}")
@@ -43,7 +43,7 @@ def main(config: DictConfig) -> None:
         return None
 
     logger.info(f"Evaluating species: {species_name}")
-    metrics = model_runner.evaluate(species_data_path)
+    metrics = model_controller.evaluate(species_data_path)
 
     metrics["species"] = species_name
     metrics["timestamp"] = time.strftime("%Y-%m-%d %H:%M:%S")

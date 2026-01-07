@@ -44,7 +44,7 @@ def minimal_config(tmp_path):
 
 
 @pytest.fixture
-def runner(minimal_config):
+def controller(minimal_config):
     """Create a ModelController instance for testing."""
     checkpoint_path = here() / "tests/test_data/tiny_alphanovo.ckpt"
     minimal_config.inference.model.checkpoint = str(checkpoint_path)
@@ -72,12 +72,12 @@ class TestModelControllerInit:
 
     def test_init_basic(self, minimal_config):
         """Test basic initialization."""
-        runner = ModelController(minimal_config)
-        assert runner.config == minimal_config
-        assert isinstance(runner.alphabet, Alphabet)
-        assert runner.trainer is None
-        assert runner.model is None
-        assert runner.datamodule is None
+        controller = ModelController(minimal_config)
+        assert controller.config == minimal_config
+        assert isinstance(controller.alphabet, Alphabet)
+        assert controller.trainer is None
+        assert controller.model is None
+        assert controller.datamodule is None
 
     def test_init_creates_logs_directory(self, minimal_config, tmp_path):
         """Test that initialization creates logs directory."""
@@ -88,27 +88,27 @@ class TestModelControllerInit:
         """Test initialization with multiple loggers."""
         minimal_config.logs.csv.enable = True
         minimal_config.logs.tb.enable = True
-        runner = ModelController(minimal_config)
-        assert len(runner.loggers) == 2
+        controller = ModelController(minimal_config)
+        assert len(controller.loggers) == 2
 
     def test_init_callbacks(self, minimal_config):
         """Test that callbacks are initialized."""
-        runner = ModelController(minimal_config)
-        assert len(runner.callbacks) >= 2  # At least LearningRateMonitor and SetEpoch
+        controller = ModelController(minimal_config)
+        assert len(controller.callbacks) >= 2  # At least LearningRateMonitor and SetEpoch
 
     def test_init_with_checkpoint_callback(self, minimal_config):
         """Test initialization with checkpoint callback."""
         minimal_config.training.checkpoint.save_top_k = 3
-        runner = ModelController(minimal_config)
+        controller = ModelController(minimal_config)
         # Should have checkpoint callback added
-        callback_types = [type(cb).__name__ for cb in runner.callbacks]
+        callback_types = [type(cb).__name__ for cb in controller.callbacks]
         assert "ModelCheckpoint" in callback_types
 
     def test_init_with_memory_usage_callback(self, minimal_config):
         """Test initialization with memory usage callback."""
         minimal_config.logs.memory_usage.enable = True
-        runner = ModelController(minimal_config)
-        callback_types = [type(cb).__name__ for cb in runner.callbacks]
+        controller = ModelController(minimal_config)
+        callback_types = [type(cb).__name__ for cb in controller.callbacks]
         assert "MemoryUsage" in callback_types
 
     @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
@@ -135,81 +135,81 @@ class TestModelControllerInit:
 class TestTrainerInitialization:
     """Test trainer initialization."""
 
-    def test_initialize_trainer_basic(self, runner):
+    def test_initialize_trainer_basic(self, controller):
         """Test basic trainer initialization."""
-        runner.initialize_trainer()
-        assert runner.trainer is not None
+        controller.initialize_trainer()
+        assert controller.trainer is not None
         # Verify accelerator type (it's an object, not a string)
-        assert hasattr(runner.trainer, "accelerator")
+        assert hasattr(controller.trainer, "accelerator")
 
-    def test_initialize_trainer_with_devices(self, runner):
+    def test_initialize_trainer_with_devices(self, controller):
         """Test trainer initialization with device configuration."""
-        runner.config.compute.devices = 1
-        runner.initialize_trainer()
-        assert runner.trainer.num_devices == 1
+        controller.config.compute.devices = 1
+        controller.initialize_trainer()
+        assert controller.trainer.num_devices == 1
 
-    def test_initialize_trainer_debug_mode(self, runner):
+    def test_initialize_trainer_debug_mode(self, controller):
         """Test trainer initialization with debug mode enabled."""
-        runner.config.debug.enable = True
-        runner.config.debug.limit_train_batches = 10
-        runner.config.debug.limit_val_batches = 5
-        runner.initialize_trainer()
-        assert runner.trainer.limit_train_batches == 10
-        assert runner.trainer.limit_val_batches == 5
+        controller.config.debug.enable = True
+        controller.config.debug.limit_train_batches = 10
+        controller.config.debug.limit_val_batches = 5
+        controller.initialize_trainer()
+        assert controller.trainer.limit_train_batches == 10
+        assert controller.trainer.limit_val_batches == 5
 
-    def test_initialize_trainer_precision(self, runner):
+    def test_initialize_trainer_precision(self, controller):
         """Test trainer initialization with different precisions."""
-        runner.config.training.precision = "32-true"
-        runner.initialize_trainer()
-        assert runner.trainer.precision == "32-true"
+        controller.config.training.precision = "32-true"
+        controller.initialize_trainer()
+        assert controller.trainer.precision == "32-true"
 
-    def test_initialize_trainer_gradient_clipping(self, runner):
+    def test_initialize_trainer_gradient_clipping(self, controller):
         """Test trainer initialization with gradient clipping."""
-        runner.config.training.gradient_clip_val = 1.0
-        runner.config.training.gradient_clip_algorithm = "norm"
-        runner.initialize_trainer()
-        assert runner.trainer.gradient_clip_val == 1.0
-        assert runner.trainer.gradient_clip_algorithm == "norm"
+        controller.config.training.gradient_clip_val = 1.0
+        controller.config.training.gradient_clip_algorithm = "norm"
+        controller.initialize_trainer()
+        assert controller.trainer.gradient_clip_val == 1.0
+        assert controller.trainer.gradient_clip_algorithm == "norm"
 
 
 class TestModelInitialization:
     """Test model initialization."""
 
-    def test_initialize_alphanovo_model(self, runner):
+    def test_initialize_alphanovo_model(self, controller):
         """Test AlphaNovo model initialization."""
-        runner.config.model.name = "alphanovo"
-        runner.initialize_trainer()
-        runner.initialize_model(load_weights=False)
-        assert runner.model is not None
-        assert hasattr(runner.model, "encoder")
-        assert hasattr(runner.model, "decoder")
+        controller.config.model.name = "alphanovo"
+        controller.initialize_trainer()
+        controller.initialize_model(load_weights=False)
+        assert controller.model is not None
+        assert hasattr(controller.model, "encoder")
+        assert hasattr(controller.model, "decoder")
 
-    def test_initialize_casanovo_model(self, runner):
+    def test_initialize_casanovo_model(self, controller):
         """Test Casanovo model initialization."""
-        runner.config.model.name = "casanovo"
-        runner.initialize_trainer()
-        runner.initialize_model(load_weights=False)
-        assert runner.model is not None
-        assert hasattr(runner.model, "encoder")
-        assert hasattr(runner.model, "decoder")
+        controller.config.model.name = "casanovo"
+        controller.initialize_trainer()
+        controller.initialize_model(load_weights=False)
+        assert controller.model is not None
+        assert hasattr(controller.model, "encoder")
+        assert hasattr(controller.model, "decoder")
 
-    def test_initialize_model_unknown_name(self, runner):
+    def test_initialize_model_unknown_name(self, controller):
         """Test that initializing with unknown model name raises error."""
-        runner.config.model.name = "unknown_model"
-        runner.initialize_trainer()
+        controller.config.model.name = "unknown_model"
+        controller.initialize_trainer()
         with pytest.raises(ValueError, match="Unknown model name"):
-            runner.initialize_model(load_weights=False)
+            controller.initialize_model(load_weights=False)
 
-    def test_model_receives_scheduler_config(self, runner):
+    def test_model_receives_scheduler_config(self, controller):
         """Test that model initialization passes scheduler config parameters."""
-        runner.initialize_trainer()
-        runner.config.model.name = "alphanovo"
-        runner.config.training.schedule_type = "cosine"
-        runner.config.training.warmup_iters = 0.1
+        controller.initialize_trainer()
+        controller.config.model.name = "alphanovo"
+        controller.config.training.schedule_type = "cosine"
+        controller.config.training.warmup_iters = 0.1
 
         with patch("alphanovo.runtime.mixins.AlphaNovo") as mock_alphanovo:
             mock_alphanovo.return_value = MagicMock()
-            runner.initialize_model(load_weights=False)
+            controller.initialize_model(load_weights=False)
 
         # Verify scheduler config params are passed
         assert mock_alphanovo.called, "AlphaNovo should have been called"
@@ -221,73 +221,73 @@ class TestModelInitialization:
 class TestDataModuleInitialization:
     """Test data module initialization."""
 
-    def test_initialize_data_module_train(self, runner):
+    def test_initialize_data_module_train(self, controller):
         """Test data module initialization for training."""
-        runner.initialize_trainer()
+        controller.initialize_trainer()
         test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
-        runner.initialize_data_module(train_paths=test_files, valid_paths=test_files)
-        assert runner.datamodule is not None
-        assert runner.datamodule.train_paths == test_files
-        assert runner.datamodule.valid_paths == test_files
+        controller.initialize_data_module(train_paths=test_files, valid_paths=test_files)
+        assert controller.datamodule is not None
+        assert controller.datamodule.train_paths == test_files
+        assert controller.datamodule.valid_paths == test_files
 
-    def test_initialize_data_module_test(self, runner):
+    def test_initialize_data_module_test(self, controller):
         """Test data module initialization for testing."""
-        runner.initialize_trainer()
+        controller.initialize_trainer()
         test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
-        runner.initialize_data_module(test_paths=test_files)
-        assert runner.datamodule is not None
-        assert runner.datamodule.test_paths == test_files
+        controller.initialize_data_module(test_paths=test_files)
+        assert controller.datamodule is not None
+        assert controller.datamodule.test_paths == test_files
 
-    def test_initialize_data_module_batch_size(self, runner):
+    def test_initialize_data_module_batch_size(self, controller):
         """Test data module batch size calculation."""
-        runner.config.loaders.train.batch_size = 64
-        runner.config.loaders.val.batch_size = 32
-        runner.config.compute.devices = 2
-        runner.initialize_trainer()
+        controller.config.loaders.train.batch_size = 64
+        controller.config.loaders.val.batch_size = 32
+        controller.config.compute.devices = 2
+        controller.initialize_trainer()
         test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
-        runner.initialize_data_module(train_paths=test_files)
-        assert runner.datamodule.train_batch_size == 64
-        assert runner.datamodule.eval_batch_size == 32
+        controller.initialize_data_module(train_paths=test_files)
+        assert controller.datamodule.train_batch_size == 64
+        assert controller.datamodule.eval_batch_size == 32
 
 
 class TestGetStrategy:
     """Test strategy selection."""
 
-    def test_get_strategy_cpu(self, runner):
+    def test_get_strategy_cpu(self, controller):
         """Test strategy for CPU."""
-        runner.config.compute.accelerator = "cpu"
-        strategy = runner._get_strategy()
+        controller.config.compute.accelerator = "cpu"
+        strategy = controller._get_strategy()
         assert strategy == "auto"
 
-    def test_get_strategy_mps(self, runner):
+    def test_get_strategy_mps(self, controller):
         """Test strategy for MPS (Apple Silicon)."""
-        runner.config.compute.accelerator = "mps"
-        strategy = runner._get_strategy()
+        controller.config.compute.accelerator = "mps"
+        strategy = controller._get_strategy()
         assert strategy == "auto"
 
-    def test_get_strategy_single_device(self, runner):
+    def test_get_strategy_single_device(self, controller):
         """Test strategy for single device."""
-        runner.config.compute.devices = 1
-        strategy = runner._get_strategy()
+        controller.config.compute.devices = 1
+        strategy = controller._get_strategy()
         assert strategy == "auto"
 
     @pytest.mark.skipif(torch.cuda.device_count() <= 1, reason="Multiple GPUs not available")
-    def test_get_strategy_multi_gpu(self, runner):
+    def test_get_strategy_multi_gpu(self, controller):
         """Test strategy for multiple GPUs."""
-        runner.config.compute.accelerator = "gpu"
-        runner.config.compute.devices = 2
-        strategy = runner._get_strategy()
+        controller.config.compute.accelerator = "gpu"
+        controller.config.compute.devices = 2
+        strategy = controller._get_strategy()
         assert strategy == "ddp"
 
 
 class TestProcessPredictions:
     """Test prediction processing."""
 
-    def test_process_predictions_alphanovo(self, runner):
+    def test_process_predictions_alphanovo(self, controller):
         """Test processing AlphaNovo predictions."""
-        runner.config.model.name = "alphanovo"
-        runner.initialize_trainer()
-        runner.initialize_model(load_weights=False)
+        controller.config.model.name = "alphanovo"
+        controller.initialize_trainer()
+        controller.initialize_model(load_weights=False)
 
         # Create mock predictions
         mock_output = InferenceOutput(
@@ -298,7 +298,7 @@ class TestProcessPredictions:
             spec_idx=torch.tensor([0]),
         )
 
-        predictions_df = runner._process_predictions([mock_output])
+        predictions_df = controller._process_predictions([mock_output])
 
         assert isinstance(predictions_df, pd.DataFrame)
         assert "peptide_prediction" in predictions_df.columns
@@ -368,41 +368,41 @@ class TestIsCompiledCheckpoint:
 class TestGetNDevices:
     """Test device count calculation."""
 
-    def test_get_n_devices_auto(self, runner):
+    def test_get_n_devices_auto(self, controller):
         """Test device count with auto setting."""
-        runner.config.compute.devices = "auto"
-        n_devices = runner._get_n_devices()
+        controller.config.compute.devices = "auto"
+        n_devices = controller._get_n_devices()
         assert n_devices >= 1
 
-    def test_get_n_devices_explicit(self, runner):
+    def test_get_n_devices_explicit(self, controller):
         """Test device count with explicit number."""
-        runner.config.compute.devices = 2
-        n_devices = runner._get_n_devices()
+        controller.config.compute.devices = 2
+        n_devices = controller._get_n_devices()
         assert n_devices == 2
 
-    def test_get_n_devices_cpu(self, runner):
+    def test_get_n_devices_cpu(self, controller):
         """Test device count for CPU."""
-        runner.config.compute.devices = "cpus"
-        n_devices = runner._get_n_devices()
+        controller.config.compute.devices = "cpus"
+        n_devices = controller._get_n_devices()
         assert n_devices == 1
 
-    def test_get_n_devices_mps(self, runner):
+    def test_get_n_devices_mps(self, controller):
         """Test device count for MPS."""
-        runner.config.compute.devices = "mps"
-        n_devices = runner._get_n_devices()
+        controller.config.compute.devices = "mps"
+        n_devices = controller._get_n_devices()
         assert n_devices == 1
 
 
 class TestGetLoaderStateFromCkpt:
     """Test loader state retrieval from checkpoint."""
 
-    def test_get_loader_state_no_checkpoint(self, runner):
+    def test_get_loader_state_no_checkpoint(self, controller):
         """Test when no checkpoint is provided."""
-        runner._get_loader_state_from_ckpt()
-        assert runner.fit_epoch_progress == 0
-        assert runner.fit_step_progress == 0
+        controller._get_loader_state_from_ckpt()
+        assert controller.fit_epoch_progress == 0
+        assert controller.fit_step_progress == 0
 
-    def test_get_loader_state_with_checkpoint(self, runner, tmp_path):
+    def test_get_loader_state_with_checkpoint(self, controller, tmp_path):
         """Test loading state from checkpoint."""
         # Create a checkpoint with state
         checkpoint_path = tmp_path / "checkpoint.ckpt"
@@ -413,19 +413,19 @@ class TestGetLoaderStateFromCkpt:
         }
         torch.save(checkpoint, checkpoint_path)
 
-        runner.config.training.resume_from_checkpoint = str(checkpoint_path)
-        runner._get_loader_state_from_ckpt()
+        controller.config.training.resume_from_checkpoint = str(checkpoint_path)
+        controller._get_loader_state_from_ckpt()
 
-        assert runner.fit_epoch_progress == 5
-        assert runner.fit_step_progress == 100
+        assert controller.fit_epoch_progress == 5
+        assert controller.fit_step_progress == 100
 
 
 class TestGetFullConfig:
     """Test full configuration retrieval."""
 
-    def test_get_full_config(self, runner):
+    def test_get_full_config(self, controller):
         """Test getting full configuration dictionary."""
-        full_config = omegaconf.OmegaConf.to_container(runner.config, resolve=True)
+        full_config = omegaconf.OmegaConf.to_container(controller.config, resolve=True)
 
         assert isinstance(full_config, dict)
         assert "model" in full_config
@@ -437,21 +437,21 @@ class TestGetFullConfig:
 class TestTrainWorkflow:
     """Test training workflow (high-level integration)."""
 
-    def test_train_basic(self, runner):
+    def test_train_basic(self, controller):
         """Test basic training workflow."""
         test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
-        runner.train(test_files, test_files)
-        assert runner.model is not None
-        assert runner.trainer is not None
+        controller.train(test_files, test_files)
+        assert controller.model is not None
+        assert controller.trainer is not None
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
 class TestEvaluateWorkflow:
     """Test evaluation workflow (high-level integration)."""
 
-    def test_evaluate_basic(self, runner):
+    def test_evaluate_basic(self, controller):
         """Test basic evaluation workflow."""
-        checkpoint_path = Path(runner.config.inference.model.checkpoint)
+        checkpoint_path = Path(controller.config.inference.model.checkpoint)
 
         # Check if checkpoint exists before attempting evaluation
         if not checkpoint_path.exists():
@@ -460,7 +460,7 @@ class TestEvaluateWorkflow:
             )
 
         test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
-        results = runner.evaluate(test_files, name="test")
+        results = controller.evaluate(test_files, name="test")
         assert results is not None
         assert hasattr(results, "metrics")
         assert hasattr(results, "predictions")
@@ -470,11 +470,11 @@ class TestEvaluateWorkflow:
 class TestPredictWorkflow:
     """Test prediction workflow (high-level integration)."""
 
-    def test_predict_basic(self, runner, tmp_path):
+    def test_predict_basic(self, controller, tmp_path):
         """Test basic prediction workflow."""
 
         # Check if checkpoint exists before attempting prediction
-        checkpoint_path = Path(runner.config.inference.model.checkpoint)
+        checkpoint_path = Path(controller.config.inference.model.checkpoint)
         if not checkpoint_path.exists():
             raise FileNotFoundError(
                 f"Checkpoint file not found: {checkpoint_path}. This test requires a trained model checkpoint."
@@ -482,7 +482,7 @@ class TestPredictWorkflow:
 
         test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
         output_file = tmp_path / "predictions.csv"
-        runner.predict(test_files, str(output_file))
+        controller.predict(test_files, str(output_file))
         assert output_file.exists()
 
 
@@ -492,63 +492,63 @@ class TestPredictWorkflow:
 class TestCompileModel:
     """Test model compilation."""
 
-    def test_compile_model_disabled(self, runner):
+    def test_compile_model_disabled(self, controller):
         """Test that compilation is skipped when disabled."""
-        runner.config.compute.compile = False
-        runner.initialize_trainer()
-        runner.initialize_model(load_weights=False)
-        runner._compile_model(runner.model)
+        controller.config.compute.compile = False
+        controller.initialize_trainer()
+        controller.initialize_model(load_weights=False)
+        controller._compile_model(controller.model)
         # Model should not be compiled
-        assert not is_compiled(runner.model)
+        assert not is_compiled(controller.model)
 
-    def test_compile_model_enabled(self, runner):
+    def test_compile_model_enabled(self, controller):
         """Test model compilation when enabled."""
-        runner.config.compute.compile = True
-        runner.initialize_trainer()
-        runner.initialize_model(load_weights=False)
-        runner._compile_model(runner.model)
+        controller.config.compute.compile = True
+        controller.initialize_trainer()
+        controller.initialize_model(load_weights=False)
+        controller._compile_model(controller.model)
         # Model should be compiled (this is environment-dependent)
 
 
 class TestLoadModel:
     """Test model loading from checkpoint."""
 
-    def test_load_model_basic(self, runner, tmp_path):
+    def test_load_model_basic(self, controller, tmp_path):
         """Test loading model from checkpoint."""
         # Initialize model first
-        runner.initialize_trainer()
-        runner.initialize_model(load_weights=False)
+        controller.initialize_trainer()
+        controller.initialize_model(load_weights=False)
 
         # Save a checkpoint
         checkpoint_path = tmp_path / "model.ckpt"
         torch.save(
             {
-                "state_dict": runner.model.state_dict(),
+                "state_dict": controller.model.state_dict(),
                 "epoch": 0,
             },
             checkpoint_path,
         )
 
-        runner.config.inference.model.checkpoint = str(checkpoint_path)
+        controller.config.inference.model.checkpoint = str(checkpoint_path)
 
         # Load the checkpoint
-        runner._load_model()
+        controller._load_model()
         # Should not raise any errors
 
-    def test_load_model_compiled_checkpoint_to_uncompiled_model(self, runner, tmp_path):
+    def test_load_model_compiled_checkpoint_to_uncompiled_model(self, controller, tmp_path):
         """Test loading compiled checkpoint to uncompiled model."""
-        runner.initialize_trainer()
-        runner.initialize_model(load_weights=False)
+        controller.initialize_trainer()
+        controller.initialize_model(load_weights=False)
 
         # Create a compiled checkpoint
         state_dict = {"encoder._orig_mod.weight": torch.randn(10, 10)}
         checkpoint_path = tmp_path / "compiled_model.ckpt"
         torch.save({"state_dict": state_dict, "epoch": 0}, checkpoint_path)
 
-        runner.config.inference.model.checkpoint = str(checkpoint_path)
-        runner.config.compute.compile = False
+        controller.config.inference.model.checkpoint = str(checkpoint_path)
+        controller.config.compute.compile = False
 
         # Should handle the mismatch gracefully
         with pytest.raises(RuntimeError):
             # Will fail to load due to key mismatch, but should detect compiled state
-            runner._load_model()
+            controller._load_model()

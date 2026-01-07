@@ -1,7 +1,7 @@
 """Tests for scheduler configuration passed from ModelController to models.
 
 These tests verify that scheduler configuration parameters (schedule_type, warmup_iters)
-are correctly passed from the runner to the model. The actual schedule computation now
+are correctly passed from the controller to the model. The actual schedule computation now
 happens in the model's configure_optimizers() using Lightning's trainer.estimated_stepping_batches
 for accurate step counts.
 """
@@ -24,7 +24,7 @@ def test_model_controller_passes_scheduler_config(test_config, alphabet):
     Tests that ModelController passes scheduler configuration params to AlphaNovo.
 
     The scheduler is now configured in the model's configure_optimizers() method
-    using trainer.estimated_stepping_batches, not pre-computed in the runner.
+    using trainer.estimated_stepping_batches, not pre-computed in the controller.
     """
     config = test_config()
     config.training.schedule_type = "cosine"
@@ -40,13 +40,13 @@ def test_model_controller_passes_scheduler_config(test_config, alphabet):
     mock_trainer.num_devices = 1
     mock_trainer.num_nodes = 1
 
-    runner = ModelController(config)
-    runner.datamodule = mock_datamodule
-    runner.trainer = mock_trainer
-    runner.alphabet = alphabet
+    controller = ModelController(config)
+    controller.datamodule = mock_datamodule
+    controller.trainer = mock_trainer
+    controller.alphabet = alphabet
 
     with patch.object(AlphaNovo, "__init__", return_value=None) as mock_alphanovo_init:
-        runner.initialize_model()
+        controller.initialize_model()
 
     # Verify scheduler config params are passed (not scheduler_factory)
     call_kwargs = mock_alphanovo_init.call_args[1]
@@ -75,13 +75,13 @@ def test_linear_scheduler_config_passed(test_config, alphabet):
     mock_trainer.num_devices = 1
     mock_trainer.num_nodes = 1
 
-    runner = ModelController(config)
-    runner.datamodule = mock_datamodule
-    runner.trainer = mock_trainer
-    runner.alphabet = alphabet
+    controller = ModelController(config)
+    controller.datamodule = mock_datamodule
+    controller.trainer = mock_trainer
+    controller.alphabet = alphabet
 
     with patch.object(AlphaNovo, "__init__", return_value=None) as mock_alphanovo_init:
-        runner.initialize_model()
+        controller.initialize_model()
 
     call_kwargs = mock_alphanovo_init.call_args[1]
     assert call_kwargs["schedule_type"] == "linear"

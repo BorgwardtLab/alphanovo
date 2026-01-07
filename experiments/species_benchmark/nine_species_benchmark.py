@@ -31,7 +31,7 @@ def setup_executor(config: DictConfig) -> submitit.AutoExecutor:
 
 
 def evaluate_species(
-    species_name: str, config: DictConfig, model_runner: ModelController, results_by_species: list[Results]
+    species_name: str, config: DictConfig, model_controller: ModelController, results_by_species: list[Results]
 ) -> Results | dict[str, Any]:
     logger.info(f"Evaluating species: {species_name}")
     species_data_path = Path(config.inference.species_data_root) / (species_name.replace("_", "-") + ".hdf")
@@ -40,7 +40,7 @@ def evaluate_species(
         logger.warning(f"Data path not found for {species_name}: {species_data_path}")
         return {"path_not_found": species_data_path}
 
-    results = model_runner.evaluate(species_data_path, name=species_name)
+    results = model_controller.evaluate(species_data_path, name=species_name)
     results.log_results()
 
     results.save(Path(config.inference.results.path) / species_name)
@@ -78,7 +78,7 @@ def main(config: DictConfig) -> None:
     if not checkpoint_path or not Path(checkpoint_path).exists():
         raise ValueError(f"Invalid model checkpoint path: {checkpoint_path}")
 
-    model_runner = ModelController(config)
+    model_controller = ModelController(config)
     executor = setup_executor(config)
     results_by_species = {}
 
@@ -89,7 +89,7 @@ def main(config: DictConfig) -> None:
                 evaluate_species,
                 species_name,
                 config,
-                model_runner,
+                model_controller,
                 results_by_species,
             )
             jobs.append(job)
