@@ -3,6 +3,8 @@ import random
 import sys
 from unittest.mock import MagicMock
 
+from _pytest.logging import LogCaptureFixture
+
 # Set OpenMP environment variable to avoid conflicts on macOS
 # This is needed when multiple libraries link against OpenMP
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
@@ -110,6 +112,26 @@ def setup_logging(request):
     logger.info(f"Logging level set to {log_level}")
     logger.info(f"Skipping tests operator set to {request.config.getoption(NO_SKIP_OPTION)}")
     return logger
+
+
+@pytest.fixture
+def caplog(caplog: LogCaptureFixture):
+    """Override caplog to capture loguru logs.
+
+    This fixture propagates loguru logs to pytest's caplog fixture,
+    allowing tests to use caplog.text, caplog.records, etc. with loguru.
+
+    See: https://loguru.readthedocs.io/en/stable/resources/migration.html
+    """
+    handler_id = logger.add(
+        caplog.handler,
+        format="{message}",
+        level=0,
+        filter=lambda record: record["level"].no >= caplog.handler.level,
+        enqueue=False,
+    )
+    yield caplog
+    logger.remove(handler_id)
 
 
 @pytest.fixture(scope="session")

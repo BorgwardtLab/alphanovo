@@ -124,7 +124,7 @@ class AlphaNovo(
         weight_decay: float = 1e-5,
         schedule_type: Literal["cosine", "linear"] = "cosine",
         warmup_iters: float = 0.1,
-        precursor_encoding_mode: str = "sum",
+        precursor_encoding_mode: Literal["sum", "concat"] = "sum",
         include_rt: bool = False,
         **kwargs: Any,
     ) -> None:

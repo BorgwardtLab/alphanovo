@@ -1,5 +1,7 @@
 """Decoder module."""
 
+from typing import Literal
+
 import torch
 from depthcharge.components.encoders import FloatEncoder, PositionalEncoder
 from torch import nn
@@ -60,7 +62,7 @@ class PeptideDecoder(nn.Module):
         norm_first: bool = True,
         pos_encoder: bool = True,
         reverse: bool = False,
-        precursor_encoding_mode: str = "sum",
+        precursor_encoding_mode: Literal["sum", "concat"] = "sum",
         include_rt: bool = False,
         **kwargs,
     ) -> None:
@@ -162,12 +164,14 @@ class PeptideDecoder(nn.Module):
             encoded = masses + charges
             if self.include_rt:
                 encoded = encoded + self.rt_encoder(precursors[:, None, 3])
-        else:  # concat
+        elif self.precursor_encoding_mode == "concat":
             embeddings = [masses, charges]
             if self.include_rt:
                 embeddings.append(self.rt_encoder(precursors[:, None, 3]))
             encoded = torch.cat(embeddings, dim=-1)
             encoded = self.precursor_projection(encoded)
+        else:
+            raise ValueError(f"Unknown precursor_encoding_mode: {self.precursor_encoding_mode}")
 
         return encoded
 

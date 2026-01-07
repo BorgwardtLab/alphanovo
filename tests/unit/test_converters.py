@@ -10,7 +10,6 @@ This module contains comprehensive tests for all converter functionality includi
 - Integration tests with real data files
 """
 
-import logging
 import re
 import shutil
 import subprocess
@@ -195,14 +194,6 @@ class TestBaseSpectrumConverter:
 
     def test_save_results_rt_norm_zero_rt(self, test_peptide_base, caplog):
         """Test that rt_norm is set to 0 when all RT values are zero."""
-        from loguru import logger
-
-        # Propagate loguru to standard logging so caplog can capture it
-        handler_id = logger.add(
-            lambda msg: caplog.handler.emit(logging.LogRecord("loguru", logging.WARNING, "", 0, msg, (), None)),
-            level="WARNING",
-        )
-
         precursor_list = [
             {
                 "charge": 2,
@@ -229,17 +220,8 @@ class TestBaseSpectrumConverter:
             assert speclib.precursor_df["rt_norm"].iloc[0] == 0.0
             assert "All RT values are zero" in caplog.text
 
-        logger.remove(handler_id)
-
     def test_save_results_rt_norm_missing_rt(self, test_peptide_base, caplog):
         """Test that rt_norm is set to 0 when RT column is missing."""
-        from loguru import logger
-
-        handler_id = logger.add(
-            lambda msg: caplog.handler.emit(logging.LogRecord("loguru", logging.WARNING, "", 0, msg, (), None)),
-            level="WARNING",
-        )
-
         precursor_list = [
             {
                 "charge": 2,
@@ -264,8 +246,6 @@ class TestBaseSpectrumConverter:
             assert "rt_norm" in speclib.precursor_df.columns
             assert speclib.precursor_df["rt_norm"].iloc[0] == 0.0
             assert "RT column not found" in caplog.text
-
-        logger.remove(handler_id)
 
     def test_validate_precursor_data_missing_field(self):
         """Test validation fails when required fields are missing."""
