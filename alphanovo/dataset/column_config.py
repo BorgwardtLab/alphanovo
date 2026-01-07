@@ -13,6 +13,7 @@ class ColumnConfig:
     default_precursor: Sequence[str] = (
         "charge",
         "precursor_mz",
+        "rt",
         "rt_norm",
         "mods",
         "mod_sites",

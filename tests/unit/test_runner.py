@@ -413,8 +413,7 @@ class TestGetLoaderStateFromCkpt:
         }
         torch.save(checkpoint, checkpoint_path)
 
-        controller.config.training.resume_from_checkpoint = str(checkpoint_path)
-        controller._get_loader_state_from_ckpt()
+        controller._get_loader_state_from_ckpt(str(checkpoint_path))
 
         assert controller.fit_epoch_progress == 5
         assert controller.fit_step_progress == 100
