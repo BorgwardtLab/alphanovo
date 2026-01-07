@@ -351,6 +351,8 @@ class TrainingMixin:
             "num_return_sequences": self.config.model.num_return_sequences,
             "use_constraints": self.config.model.use_constraints,
             "prediction_method": self.config.model.prediction_method,
+            "precursor_encoding_mode": self.config.model.precursor_encoding.mode,
+            "include_rt": self.config.model.precursor_encoding.include_rt,
         }
         return AlphaNovo(**model_params)
 
@@ -448,6 +450,7 @@ class TrainingMixin:
             seed=self.config.training.seed.random_seed,
             fit_epoch_progress=self.fit_epoch_progress,
             fit_step_progress=self.fit_step_progress,
+            include_rt=self.config.model.precursor_encoding.include_rt,
         )
 
     def _get_loader_state_from_ckpt(self) -> None:

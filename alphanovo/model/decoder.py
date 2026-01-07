@@ -1,5 +1,7 @@
 """Decoder module."""
 
+from typing import Literal
+
 import torch
 from depthcharge.components.encoders import FloatEncoder, PositionalEncoder
 from torch import nn
@@ -60,6 +62,8 @@ class PeptideDecoder(nn.Module):
         norm_first: bool = True,
         pos_encoder: bool = True,
         reverse: bool = False,
+        precursor_encoding_mode: Literal["sum", "concat"] = "sum",
+        include_rt: bool = False,
         **kwargs,
     ) -> None:
         super().__init__()
@@ -72,16 +76,49 @@ class PeptideDecoder(nn.Module):
         else:
             self.pos_encoder = nn.Identity()
 
-        self.charge_encoder = nn.Embedding(max_charge, dim_model)
+        # Precursor encoding configuration
+        self.precursor_encoding_mode = precursor_encoding_mode
+        self.include_rt = include_rt
+        valid_modes = {"sum", "concat"}
+        if self.precursor_encoding_mode not in valid_modes:
+            raise ValueError(
+                f"precursor_encoding_mode must be one of {sorted(valid_modes)}, got '{self.precursor_encoding_mode}'"
+            )
+
+        # Calculate feature dimensions based on encoding mode
+        n_precursor_features = 2 + (1 if include_rt else 0)  # mass + charge + (optional rt)
+
+        if precursor_encoding_mode == "concat":
+            if dim_model % n_precursor_features != 0:
+                raise ValueError(
+                    f"dim_model ({dim_model}) must be divisible by number of "
+                    f"precursor features ({n_precursor_features}) in concat mode"
+                )
+            feature_dim = dim_model // n_precursor_features
+        else:
+            # Additive mode: each feature encodes to full dim_model
+            feature_dim = dim_model
+
+        self._feature_dim = feature_dim
+        self._n_precursor_features = n_precursor_features
+
+        # Precursor encoders
+        self.charge_encoder = nn.Embedding(max_charge, feature_dim)
         self.max_charge = max_charge
+        self.mass_encoder = FloatEncoder(feature_dim)
+        self.rt_encoder = FloatEncoder(feature_dim) if include_rt else None
+
+        if precursor_encoding_mode == "concat":
+            self.precursor_projection = nn.Linear(dim_model, dim_model)
+        else:
+            self.precursor_projection = None
+
+        # Amino acid encoder (always uses full dim_model)
         self.aa_encoder = nn.Embedding(
             self.alphabet.vocab_size,
             dim_model,
             padding_idx=self.alphabet.padding_idx,
         )
-
-        # Additional model components
-        self.mass_encoder = FloatEncoder(dim_model)
         layer = nn.TransformerDecoderLayer(
             d_model=dim_model,
             nhead=n_head,
@@ -98,6 +135,45 @@ class PeptideDecoder(nn.Module):
         )
 
         self.final = nn.Linear(dim_model, self.alphabet.vocab_size)
+
+    def _encode_precursors(self, precursors: torch.Tensor) -> torch.Tensor:
+        """Encode precursor features into embeddings.
+
+        Parameters
+        ----------
+        precursors : torch.Tensor
+            Precursor tensor with columns:
+            - [:, 0]: neutral_mass
+            - [:, 1]: charge
+            - [:, 2]: precursor_mz (ignored)
+            - [:, 3]: rt_norm (optional, only used if include_rt=True)
+
+        Returns
+        -------
+        torch.Tensor
+            Encoded precursor embedding of shape (batch, 1, dim_model)
+        """
+        # Encode mass
+        masses = self.mass_encoder(precursors[:, None, 0])  # (batch, 1, feature_dim)
+
+        # Encode charge
+        charges_int = torch.clamp(precursors[:, 1].int(), 1, self.max_charge)
+        charges = self.charge_encoder(charges_int - 1)[:, None, :]  # (batch, 1, feature_dim)
+
+        if self.precursor_encoding_mode == "sum":
+            encoded = masses + charges
+            if self.include_rt:
+                encoded = encoded + self.rt_encoder(precursors[:, None, 3])
+        elif self.precursor_encoding_mode == "concat":
+            embeddings = [masses, charges]
+            if self.include_rt:
+                embeddings.append(self.rt_encoder(precursors[:, None, 3]))
+            encoded = torch.cat(embeddings, dim=-1)
+            encoded = self.precursor_projection(encoded)
+        else:
+            raise ValueError(f"Unknown precursor_encoding_mode: {self.precursor_encoding_mode}")
+
+        return encoded
 
     def forward(
         self,
@@ -121,9 +197,11 @@ class PeptideDecoder(nn.Module):
               This is used by Casanovo for the initial beam search step.
             - Note: The list[str] case is not fully implemented in the current code.
         precursors : torch.Tensor
-            Precursor features of shape (B, 2+) with columns [mass, charge, ...].
-            Only the first two columns (mass and charge) are used by the decoder.
-            Additional columns (e.g., precursor_mz) are ignored but allowed.
+            Precursor features of shape (B, 3) or (B, 4) with columns:
+            - [:, 0]: neutral_mass
+            - [:, 1]: charge
+            - [:, 2]: precursor_mz (ignored)
+            - [:, 3]: rt_norm (optional, only used if include_rt=True)
         memory : torch.Tensor
             Encoder outputs of shape (B, P+1, D), where:
             - P+1 = n_peaks + 1 (the extra position is the learned latent spectrum token)
@@ -157,16 +235,15 @@ class PeptideDecoder(nn.Module):
         if self.reverse:
             tokens = tokens.flip(dims=[1])  # type: ignore[attr-defined]
 
-        # Prepare mass and charge (use only first 2 columns: mass and charge)
-        precursors = precursors[:, :2]
-        masses = self.mass_encoder(precursors[:, None, 0])
-        # all peptides have a charge of at least one, otherwise they are not observable with MS
-        charges_int = torch.clamp(precursors[:, 1].int(), 1, self.max_charge)
-        charges = self.charge_encoder(charges_int - 1)
-        precursors = masses + charges[:, None, :]  # Shape (batch_size, 1, dim_model)
+        # Encode precursor features
+        precursor_embedding = self._encode_precursors(precursors)  # (batch, 1, dim_model)
 
         # Feed through model:
-        tgt = precursors if sequences is None else torch.cat([precursors, self.aa_encoder(tokens)], dim=1)
+        tgt = (
+            precursor_embedding
+            if sequences is None
+            else torch.cat([precursor_embedding, self.aa_encoder(tokens)], dim=1)
+        )
 
         tgt_key_padding_mask = tgt.sum(axis=2) == 0
         tgt = self.pos_encoder(tgt)

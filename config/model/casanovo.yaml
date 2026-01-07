@@ -13,5 +13,6 @@ dropout: 0.0
 dim_intensity:
 max_length: 100
 max_charge: 10
+
 activation: relu
 norm_first: false

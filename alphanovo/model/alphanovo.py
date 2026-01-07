@@ -124,6 +124,8 @@ class AlphaNovo(
         weight_decay: float = 1e-5,
         schedule_type: Literal["cosine", "linear"] = "cosine",
         warmup_iters: float = 0.1,
+        precursor_encoding_mode: Literal["sum", "concat"] = "sum",
+        include_rt: bool = False,
         **kwargs: Any,
     ) -> None:
         super().__init__()
@@ -139,6 +141,8 @@ class AlphaNovo(
         self.dropout = dropout
         self.dim_intensity = dim_intensity
         self.max_charge = max_charge
+        self.precursor_encoding_mode = precursor_encoding_mode
+        self.include_rt = include_rt
 
         # Generation/decoding hyperparameters.
         self.max_length = max_length
@@ -191,6 +195,8 @@ class AlphaNovo(
             max_charge=self.max_charge,
             alphabet=self.alphabet,
             reverse=self.alphabet.reverse,
+            precursor_encoding_mode=self.precursor_encoding_mode,
+            include_rt=self.include_rt,
         )
         self.softmax = torch.nn.Softmax(2)
         self.train_teacher_forcing_loss = torch.nn.CrossEntropyLoss(

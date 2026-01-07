@@ -31,9 +31,6 @@ from alphanovo.utils.data import batched
 warnings.filterwarnings("ignore")
 
 
-_COLUMN_CONFIG = ColumnConfig()
-
-
 class BaseSpectraDataset(Dataset):
     """Common behaviour for all spectra dataset variants."""
 
@@ -145,19 +142,7 @@ class OOMSpectraDataset(BaseSpectraDataset, ABC):
         self._file_handlers = [h5py.File(f, "r") for f in self._files]
         self._create_index(self._file_handlers)
 
-        self._columns = columns or [
-            "charge",
-            "precursor_mz",
-            "rt",
-            # "nce",
-            # "ms_level",
-            "mods",
-            "mod_sites",
-            "sequence",
-            "nAA",
-            "flat_frag_start_idx",
-            "flat_frag_stop_idx",
-        ]
+        self._columns = ColumnConfig.build_precursor_columns(columns)
         self._n_peaks = n_peaks
         self._min_mz = min_mz
         self._max_mz = max_mz
@@ -349,11 +334,11 @@ class LibLoader:
     ) -> None:
         self._files = resolve_hdf_paths(root, limit=limit_loaded_files)
 
-        self._columns = _COLUMN_CONFIG.build_precursor_columns(
+        self._columns = ColumnConfig.build_precursor_columns(
             precursor_columns,
             include_sequence_coverage=min_sequence_coverage > 0,
         )
-        self._fragment_columns = _COLUMN_CONFIG.build_fragment_columns(fragment_columns)
+        self._fragment_columns = ColumnConfig.build_fragment_columns(fragment_columns)
         self._min_sequence_coverage = min_sequence_coverage
 
         self._accumulated_precursors, self._accumulated_fragments = load_speclibs(
@@ -448,19 +433,10 @@ class SpectraDataset(BaseSpectraDataset):
     ) -> None:
         self.root_dir = root_dir
 
-        self._columns = columns or [
-            "charge",
-            "precursor_mz",
-            "rt",
-            # "nce",
-            # "ms_level",
-            "mods",
-            "mod_sites",
-            "sequence",
-            "nAA",
-            "sequence_coverage",
-            "spec_idx",
-        ]
+        self._columns = ColumnConfig.build_precursor_columns(
+            columns,
+            include_sequence_coverage=min_sequence_coverage > 0,
+        )
         lib_loader = LibLoader(
             root_dir,
             limit_loaded_files=limit_loaded_files,
@@ -574,11 +550,11 @@ class SpectraIterableDataset(IterableAdapter, BaseSpectraDataset, IterableDatase
         super().__init__()
         self._files = resolve_hdf_paths(root_dir, limit=limit_loaded_files)
         # Build precursor / fragment columns via shared config helper
-        self._columns = _COLUMN_CONFIG.build_precursor_columns(
+        self._columns = ColumnConfig.build_precursor_columns(
             precursor_columns,
             include_sequence_coverage=min_sequence_coverage > 0,
         )
-        self._fragment_columns = _COLUMN_CONFIG.build_fragment_columns(fragment_columns)
+        self._fragment_columns = ColumnConfig.build_fragment_columns(fragment_columns)
         self._n_peaks = n_peaks
         self._min_mz = min_mz
         self._max_mz = max_mz

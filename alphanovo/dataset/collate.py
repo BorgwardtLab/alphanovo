@@ -8,7 +8,7 @@ from alphanovo.dataset.types import BatchDict
 from alphanovo.tokenizers import Alphabet, BatchConverter
 
 
-def custom_collate(batch: list[dict[str, Any]], alphabet: Alphabet) -> BatchDict:
+def custom_collate(batch: list[dict[str, Any]], alphabet: Alphabet, *, include_rt: bool = False) -> BatchDict:
     """
     Custom collate function for batching data in a PyTorch DataLoader.
 
@@ -23,6 +23,7 @@ def custom_collate(batch: list[dict[str, Any]], alphabet: Alphabet) -> BatchDict
         - 'charge': Peptide charge state (tensor of integers)
         - 'precursor_mz': Precursor mass-to-charge ratio (tensor of floats)
         - 'rt': Retention time (tensor of floats)
+        - 'rt_norm': Normalized retention time (tensor of floats, optional)
         - 'mods': Peptide modifications (list of strings)
         - 'mod_sites': Modification sites (list of strings)
         - 'sequence': Peptide sequence (list of strings)
@@ -32,6 +33,10 @@ def custom_collate(batch: list[dict[str, Any]], alphabet: Alphabet) -> BatchDict
 
     alphabet : Alphabet
         Alphabet to use for tokenization.
+
+    include_rt : bool, optional
+        Whether to include normalized retention time in precursors tensor.
+        Default is False.
 
     Returns
     -------
@@ -64,14 +69,17 @@ def custom_collate(batch: list[dict[str, Any]], alphabet: Alphabet) -> BatchDict
 
     neutral_mass = (fixed_data["precursor_mz"] - MASS_PROTON) * fixed_data["charge"]
 
-    precursors = torch.stack(
-        [
-            neutral_mass.float(),
-            fixed_data["charge"].float(),
-            fixed_data["precursor_mz"].float(),
-        ],
-        dim=-1,
-    )
+    # Build precursors tensor with optional RT
+    precursor_features = [
+        neutral_mass.float(),
+        fixed_data["charge"].float(),
+        fixed_data["precursor_mz"].float(),
+    ]
+
+    if include_rt:
+        precursor_features.append(fixed_data["rt_norm"].float())
+
+    precursors = torch.stack(precursor_features, dim=-1)
     batch_converter = BatchConverter(alphabet, truncation_seq_length=100)
     _sequences, tokenized_sequence = batch_converter.process_batch(fixed_data)
 
