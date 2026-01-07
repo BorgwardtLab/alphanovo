@@ -218,7 +218,7 @@ class TestBaseSpectrumConverter:
 
             assert "rt_norm" in speclib.precursor_df.columns
             assert speclib.precursor_df["rt_norm"].iloc[0] == 0.0
-            assert "All RT values are zero" in caplog.text
+            assert "RT max is 0.0 (expected > 0)" in caplog.text
 
     def test_save_results_rt_norm_missing_rt(self, test_peptide_base, caplog):
         """Test that rt_norm is set to 0 when RT column is missing."""

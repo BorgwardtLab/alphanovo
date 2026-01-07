@@ -123,7 +123,7 @@ class BaseSpectrumConverter(ABC):
             if "rt" not in precursor_df.columns:
                 logger.warning("RT column not found in precursor data. Setting rt_norm to 0.")
             else:
-                logger.warning("All RT values are zero (likely missing from source). Setting rt_norm to 0.")
+                logger.warning(f"RT max is {rt_max} (expected > 0). Likely missing in the file. Setting rt_norm to 0.")
             precursor_df["rt_norm"] = 0.0
 
         speclib = SpecLibFlat()
