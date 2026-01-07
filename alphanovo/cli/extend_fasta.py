@@ -1,6 +1,3 @@
-#!/usr/bin/env python
-# ruff: noqa: E402
-
 """CLI to extend a FASTA file with high-confidence peptide predictions.
 
 The script aggregates peptide prediction CSV files, filters entries by a minimum
@@ -18,11 +15,6 @@ from glob import glob
 from pathlib import Path
 
 import pandas as pd
-from pyprojroot import here
-
-PROJECT_ROOT = here()
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
 
 from alphanovo.utils.anchor_bag_matcher import (
     anchor_bag_search,
@@ -30,7 +22,7 @@ from alphanovo.utils.anchor_bag_matcher import (
     normalize_il,
 )
 from alphanovo.utils.collapse_substring_peptides import map_substrings_to_superstrings
-from alphanovo.utils.fasta_mapping import peptide_search
+from alphanovo.utils.fasta_mapping import peptide_search, validate_fasta_format
 
 PREDICTION_COLUMNS = ["peptide_prediction_detokenized_unmodified", "score"]
 PREDICTION_COLUMNS_WITH_BAGS = ["peptide_prediction_detokenized_unmodified", "score", "sequence_with_bags"]
@@ -236,7 +228,8 @@ def _create_argument_parser() -> argparse.ArgumentParser:
         "--require-full-coverage",
         action="store_true",
         default=False,
-        help="Only include peptides with full sequence coverage (no brackets in sequence_with_bags).",
+        help="Only include peptides with full sequence coverage (no brackets in sequence_with_bags). "
+        "Implies loading the sequence_with_bags column.",
     )
     return parser
 
@@ -441,10 +434,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"FASTA file not found: {input_fasta_path}", file=sys.stderr)
         return 1
 
+    is_valid, validation_msg = validate_fasta_format(input_fasta_path)
+    if not is_valid:
+        print(f"FASTA validation failed: {validation_msg}", file=sys.stderr)
+        return 1
+
     output_fasta_path = Path(args.output_fasta).resolve()
 
     options = LoadOptions(
-        load_bags=args.use_anchor_bags,
+        load_bags=args.use_anchor_bags or args.require_full_coverage,
         require_full_coverage=args.require_full_coverage,
     )
     data = _aggregate_predictions(prediction_paths, args.min_score, options)

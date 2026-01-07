@@ -77,8 +77,10 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         resume_from_checkpoint: str | None = None,
     ) -> None:
         """Train the model with WandB logging enabled."""
+        ckpt_path = resume_from_checkpoint or self.config.training.resume_from_checkpoint
+
         self.initialize_trainer()
-        self.initialize_data_module(train_peak_path, valid_peak_path)
+        self.initialize_data_module(train_peak_path, valid_peak_path, resume_from_checkpoint=ckpt_path)
         self.datamodule.setup()
 
         self.initialize_model(load_weights=False)
@@ -91,7 +93,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         self.trainer.fit(
             self.model,
             datamodule=self.datamodule,
-            ckpt_path=resume_from_checkpoint,
+            ckpt_path=ckpt_path,
         )
         logger.info("Wrapped up training loop. Running validation loop again to check trained model performance.")
         self.trainer.validate(self.model, datamodule=self.datamodule)

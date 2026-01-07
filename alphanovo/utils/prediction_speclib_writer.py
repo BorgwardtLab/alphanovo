@@ -1,3 +1,21 @@
+"""Export de novo predictions as spectral libraries with fragment coverage analysis.
+
+Dense vs Flat Spectral Libraries
+--------------------------------
+This module works with two spectral library representations from alphabase:
+
+- **Flat (SpecLibFlat)**: Sparse storage where each observed fragment is a separate row
+  with columns (precursor_idx, fragment_type, mz, intensity). Memory-efficient for
+  sparse spectra, used for I/O and storage.
+
+- **Dense**: Matrix representation of shape (nAA-1, n_fragment_types) per precursor.
+  Created by `add_dense_lib()`, enables vectorized fragment coverage analysis.
+  Used internally for computing anchor-bag representations.
+
+The `export_predictions_as_speclib()` function converts flat to dense via `add_dense_lib()`
+to compute fragment coverage, then exports results back to flat format for storage.
+"""
+
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,16 +28,24 @@ from alphabase.spectral_library.annotate import add_dense_lib
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
+from alphanovo.dataset.dataset import SpectraDataset
 from alphanovo.utils.anchor_bag import compute_anchor_bag_for_library
 from alphanovo.utils.data import Results
 
 if TYPE_CHECKING:
-    from alphanovo.dataset.dataset import SpectraDataset
     from alphanovo.tokenizers import Alphabet
 
 
 @dataclass(slots=True)
 class FragmentConfig:
+    """Configuration for fragment ion types in spectral library export.
+
+    Attributes:
+        base_fragment_types: Fragment ion types to include (e.g., ['b', 'y']).
+                            If None, defaults to alphabase standard types.
+        max_fragment_charge: Maximum charge state for fragment ions (default: 2).
+    """
+
     base_fragment_types: Sequence[str] | None = None
     max_fragment_charge: int = 2
 
@@ -30,9 +56,7 @@ def _ensure_tensor(tokens: Iterable[int] | torch.Tensor) -> torch.Tensor:
     return torch.tensor(list(tokens), dtype=torch.long)
 
 
-def _resolve_speclib(dataset: "SpectraDataset") -> SpecLibFlat:
-    from alphanovo.dataset.dataset import SpectraDataset
-
+def _resolve_speclib(dataset: SpectraDataset) -> SpecLibFlat:
     if not isinstance(dataset, SpectraDataset):
         raise TypeError("SpecLib export currently supports SpectraDataset instances only.")
 

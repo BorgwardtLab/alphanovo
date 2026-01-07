@@ -1,11 +1,14 @@
 """Anchor-bag representation for de novo peptide sequences with partial fragment coverage.
 
+Note: "bond" and "cleavage site" are used synonymously throughout this module,
+referring to the peptide bond position between adjacent amino acids.
+
 A residue is "resolved" (order known) only if BOTH adjacent bonds are observed:
 - Observing bond i gives mass(0..i) and mass(i+1..n-1), but NOT order within
 - Residue[i] resolved iff bond[i-1] AND bond[i] both observed
 - Edge: Residue[0] needs only bond[0]; Residue[n-1] needs only bond[n-2]
 
-Example: PEPTIDE with bonds 0,1,4,5 observed (b1,b2,y2,y1)
+Example: PEPTIDE with bonds 0,1,4,5 observed (via b1,b2,y2,y1 ions)
 - P (pos 0): bond 0 ✓ → resolved
 - E (pos 1): bonds 0,1 ✓ → resolved
 - P (pos 2): bonds 1,2 → bond 2 missing → unresolved
@@ -34,13 +37,13 @@ class PartiallyResolvedSequence:
     Attributes:
         elements: List of resolved single AAs (str) or unresolved bags (Counter)
         original_sequence: The predicted/ground-truth sequence string
-        bond_coverage: Boolean array of length nAA-1, True if bond observed
+        bond_coverage: Boolean array of length nAA-1, True if cleavage site observed
         resolved_mask: Boolean array of length nAA, True if residue resolved
     """
 
     elements: list[str | Counter]
     original_sequence: str
-    bond_coverage: np.ndarray  # shape (nAA-1,), True if bond i observed
+    bond_coverage: np.ndarray  # shape (nAA-1,), True if cleavage site i observed
     resolved_mask: np.ndarray  # shape (nAA,), True if residue i resolved
 
     @property
@@ -67,7 +70,7 @@ class PartiallyResolvedSequence:
 
     @property
     def bond_coverage_ratio(self) -> float:
-        """Fraction of bonds that are observed."""
+        """Fraction of cleavage sites that are observed."""
         if len(self.bond_coverage) == 0:
             return 0.0
         return float(self.bond_coverage.mean())
@@ -92,12 +95,12 @@ def bond_coverage_from_dense(
     frag_stop_idx: int,
     intensity_threshold: float = 0.0,
 ) -> np.ndarray:
-    """Extract bond coverage from alphabase dense fragment intensity matrix.
+    """Extract cleavage site coverage from alphabase dense fragment intensity matrix.
 
     In the dense matrix:
-    - Each row corresponds to a cleavage position (bond)
+    - Each row corresponds to a cleavage site (position between adjacent residues)
     - Columns are fragment types (b_z1, b_z2, y_z1, y_z2, etc.)
-    - Non-zero intensity means that bond was observed
+    - Non-zero intensity means that cleavage site was observed
 
     Args:
         fragment_intensity_df: Dense intensity matrix from add_dense_lib
@@ -106,36 +109,36 @@ def bond_coverage_from_dense(
         intensity_threshold: Minimum intensity to consider as "observed"
 
     Returns:
-        Boolean array of shape (n_bonds,) where n_bonds = nAA - 1
+        Boolean array of shape (n_sites,) where n_sites = nAA - 1
     """
     frag_matrix = fragment_intensity_df.iloc[frag_start_idx:frag_stop_idx].to_numpy()
-    # A bond is observed if ANY fragment type has intensity > threshold
+    # A cleavage site is observed if ANY fragment type has intensity > threshold
     return (frag_matrix > intensity_threshold).any(axis=1)
 
 
 def resolved_mask_from_bonds(bond_coverage: np.ndarray) -> np.ndarray:
-    """Compute which residues are resolved given bond coverage.
+    """Compute which residues are resolved given cleavage site coverage.
 
-    A residue at position i is resolved only if BOTH adjacent bonds are observed:
-    - Residue[0]: needs bond[0] only (N-terminus)
-    - Residue[n-1]: needs bond[n-2] only (C-terminus)
-    - Residue[i] (0 < i < n-1): needs bond[i-1] AND bond[i]
+    A residue at position i is resolved only if BOTH adjacent cleavage sites are observed:
+    - Residue[0]: needs site[0] only (N-terminus)
+    - Residue[n-1]: needs site[n-2] only (C-terminus)
+    - Residue[i] (0 < i < n-1): needs site[i-1] AND site[i]
 
     Args:
-        bond_coverage: Boolean array of shape (nAA-1,)
+        bond_coverage: Boolean array of shape (nAA-1,), True if cleavage site observed
 
     Returns:
         Boolean array of shape (nAA,) where True = resolved
     """
-    n_bonds = len(bond_coverage)
-    n_aa = n_bonds + 1
+    n_sites = len(bond_coverage)
+    n_aa = n_sites + 1
 
     if n_aa == 1:
         return np.array([True], dtype=bool)  # Single AA is always resolved
 
     resolved = np.zeros(n_aa, dtype=bool)
-    resolved[0] = bond_coverage[0]  # N-terminus: only needs bond 0
-    resolved[-1] = bond_coverage[-1]  # C-terminus: only needs last bond
+    resolved[0] = bond_coverage[0]  # N-terminus: only needs site 0
+    resolved[-1] = bond_coverage[-1]  # C-terminus: only needs last site
     resolved[1:-1] = bond_coverage[:-1] & bond_coverage[1:]  # Internal: need both adjacent
 
     return resolved
@@ -144,17 +147,17 @@ def resolved_mask_from_bonds(bond_coverage: np.ndarray) -> np.ndarray:
 def build_anchor_bag(
     sequence: str, resolved_mask: np.ndarray, bond_coverage: np.ndarray | None = None
 ) -> list[str | Counter]:
-    """Build anchor-bag representation from sequence, resolved mask, and bond coverage.
+    """Build anchor-bag representation from sequence, resolved mask, and cleavage coverage.
 
     Groups resolved residues as individual chars (anchors).
-    Unresolved residues become Counter objects (bags), but observed bonds
+    Unresolved residues become Counter objects (bags), but observed cleavage sites
     within unresolved regions act as bag boundaries.
 
     Args:
         sequence: Peptide sequence string
         resolved_mask: Boolean array of shape (nAA,)
         bond_coverage: Boolean array of shape (nAA-1,), optional.
-                      If provided, observed bonds split unresolved regions into separate bags.
+                      If provided, observed cleavage sites split unresolved regions into separate bags.
 
     Returns:
         List of str (resolved) or Counter (unresolved bags)
@@ -176,13 +179,13 @@ def build_anchor_bag(
             i += 1
         else:
             # Start of unresolved region
-            # Collect residues until we hit a resolved residue OR an observed bond
+            # Collect residues until we hit a resolved residue OR an observed cleavage site
             bag_start = i
             while i < n_aa and not resolved_mask[i]:
-                # Check if there's an observed bond AFTER this residue that should split the bag
-                # Bond i is between residue i and i+1
+                # Check if there's an observed cleavage site AFTER this residue that should split the bag
+                # Site i is between residue i and i+1
                 if bond_coverage is not None and i < n_aa - 1 and bond_coverage[i]:
-                    # Observed bond after residue i - end this bag here (include residue i)
+                    # Observed cleavage after residue i - end this bag here (include residue i)
                     i += 1
                     break
                 i += 1

@@ -5,11 +5,9 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from alphanovo.cli.extend_fasta import _perform_anchor_bag_search
+from alphanovo.cli.extend_fasta import main as extend_main
 from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern
-from scripts.extend_fasta_from_predictions import (
-    _perform_anchor_bag_search,
-    main as extend_main,
-)
 
 
 def write_fasta(path: Path, entries: dict[str, str]) -> None:

@@ -63,8 +63,9 @@ dev = [
     "xdoctest>=1.1.0",
 ]
 
-[tool.setuptools]
-packages = ["alphanovo"]
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["alphanovo*"]
 
 [tool.ruff]
 line-length = 120

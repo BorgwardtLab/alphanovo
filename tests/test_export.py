@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pandas as pd
+import pytest
 import torch
 from alphabase.spectral_library.flat import SpecLibFlat
 
@@ -9,107 +10,113 @@ from alphanovo.utils.data import Results
 from alphanovo.utils.prediction_speclib_writer import export_predictions_as_speclib
 
 
-def _encode_tokens(alphabet, sequence: str, mods: str = "", mod_sites: str = "") -> list[int]:
-    return alphabet.encode(sequence, mods, mod_sites)
+@pytest.fixture
+def encode_tokens(alphabet):
+    """Fixture that provides a token encoder bound to the alphabet fixture."""
+
+    def _encode(sequence: str, mods: str = "", mod_sites: str = "") -> list[int]:
+        return alphabet.encode(sequence, mods, mod_sites)
+
+    return _encode
 
 
-def test_tokens_to_mod_annotations_basic(alphabet):
+def test_tokens_to_mod_annotations_basic(alphabet, encode_tokens):
     sequence = "ACDM"
     mods = "Oxidation@M"
     mod_sites = "4"
-    tokens = torch.tensor([alphabet.cls_idx, *_encode_tokens(alphabet, sequence, mods, mod_sites), alphabet.eos_idx])
+    tokens = torch.tensor([alphabet.cls_idx, *encode_tokens(sequence, mods, mod_sites), alphabet.eos_idx])
     seq_out, mods_out, mod_sites_out = alphabet.tokens_to_mod_annotations(tokens)
     assert seq_out == sequence
     assert mods_out == mods
     assert mod_sites_out == mod_sites
 
 
-def test_tokens_to_mod_annotations_terminal_mods(alphabet):
+def test_tokens_to_mod_annotations_terminal_mods(alphabet, encode_tokens):
     sequence = "PEPTIDE"
     mods = "Acetyl@Protein_N-term;Amidated@Any_C-term"
     mod_sites = "0;-1"
-    tokens = torch.tensor([alphabet.cls_idx, *_encode_tokens(alphabet, sequence, mods, mod_sites), alphabet.eos_idx])
+    tokens = torch.tensor([alphabet.cls_idx, *encode_tokens(sequence, mods, mod_sites), alphabet.eos_idx])
     seq_out, mods_out, mod_sites_out = alphabet.tokens_to_mod_annotations(tokens)
     assert seq_out == sequence
     assert mods_out.split(";") == ["Acetyl@Protein_N-term", "Amidated@Any_C-term"]
     assert mod_sites_out.split(";") == ["0", "-1"]
 
 
-def test_tokens_to_mod_annotations_no_mods(alphabet):
+def test_tokens_to_mod_annotations_no_mods(alphabet, encode_tokens):
     sequence = "TEST"
-    tokens = torch.tensor([alphabet.cls_idx, *_encode_tokens(alphabet, sequence), alphabet.eos_idx])
+    tokens = torch.tensor([alphabet.cls_idx, *encode_tokens(sequence), alphabet.eos_idx])
     seq_out, mods_out, mod_sites_out = alphabet.tokens_to_mod_annotations(tokens)
     assert seq_out == sequence
     assert mods_out == ""
     assert mod_sites_out == ""
 
 
-def test_tokens_to_mod_annotations_multiple_internal_mods(alphabet):
+def test_tokens_to_mod_annotations_multiple_internal_mods(alphabet, encode_tokens):
     """Multiple internal modifications maintain correct 1-based positions without offset drift."""
     sequence = "ACMSDK"  # M at pos 3, S at pos 4 (1-based)
     mods = "Oxidation@M;Phospho@S"
     mod_sites = "3;4"
-    tokens = torch.tensor([alphabet.cls_idx, *_encode_tokens(alphabet, sequence, mods, mod_sites), alphabet.eos_idx])
+    tokens = torch.tensor([alphabet.cls_idx, *encode_tokens(sequence, mods, mod_sites), alphabet.eos_idx])
     seq_out, mods_out, mod_sites_out = alphabet.tokens_to_mod_annotations(tokens)
     assert seq_out == sequence
     assert mods_out == mods
     assert mod_sites_out == mod_sites
 
 
-def test_tokens_to_mod_annotations_non_adjacent_mods(alphabet):
+def test_tokens_to_mod_annotations_non_adjacent_mods(alphabet, encode_tokens):
     """Non-adjacent modifications at different positions."""
     sequence = "PEPTMIDEK"  # M at pos 5, K at pos 9 (1-based)
     mods = "Oxidation@M;Acetyl@K"
     mod_sites = "5;9"
-    tokens = torch.tensor([alphabet.cls_idx, *_encode_tokens(alphabet, sequence, mods, mod_sites), alphabet.eos_idx])
+    tokens = torch.tensor([alphabet.cls_idx, *encode_tokens(sequence, mods, mod_sites), alphabet.eos_idx])
     seq_out, mods_out, mod_sites_out = alphabet.tokens_to_mod_annotations(tokens)
     assert seq_out == sequence
     assert mods_out == mods
     assert mod_sites_out == mod_sites
 
 
-def test_tokens_to_mod_annotations_nterm_plus_internal(alphabet):
+def test_tokens_to_mod_annotations_nterm_plus_internal(alphabet, encode_tokens):
     """N-terminal modification combined with internal modification."""
     sequence = "PEPTMIDE"  # M at pos 5 (1-based)
     mods = "Acetyl@Protein_N-term;Oxidation@M"
     mod_sites = "0;5"
-    tokens = torch.tensor([alphabet.cls_idx, *_encode_tokens(alphabet, sequence, mods, mod_sites), alphabet.eos_idx])
+    tokens = torch.tensor([alphabet.cls_idx, *encode_tokens(sequence, mods, mod_sites), alphabet.eos_idx])
     seq_out, mods_out, mod_sites_out = alphabet.tokens_to_mod_annotations(tokens)
     assert seq_out == sequence
     assert set(mods_out.split(";")) == {"Acetyl@Protein_N-term", "Oxidation@M"}
     assert set(mod_sites_out.split(";")) == {"0", "5"}
 
 
-def test_tokens_to_mod_annotations_internal_plus_cterm(alphabet):
+def test_tokens_to_mod_annotations_internal_plus_cterm(alphabet, encode_tokens):
     """Internal modification combined with C-terminal modification."""
     sequence = "PEPTMIDE"  # M at pos 5 (1-based)
     mods = "Oxidation@M;Amidated@Any_C-term"
     mod_sites = "5;-1"
-    tokens = torch.tensor([alphabet.cls_idx, *_encode_tokens(alphabet, sequence, mods, mod_sites), alphabet.eos_idx])
+    tokens = torch.tensor([alphabet.cls_idx, *encode_tokens(sequence, mods, mod_sites), alphabet.eos_idx])
     seq_out, mods_out, mod_sites_out = alphabet.tokens_to_mod_annotations(tokens)
     assert seq_out == sequence
     assert set(mods_out.split(";")) == {"Oxidation@M", "Amidated@Any_C-term"}
     assert set(mod_sites_out.split(";")) == {"5", "-1"}
 
 
-def test_tokens_to_mod_annotations_all_three_positions(alphabet):
+def test_tokens_to_mod_annotations_all_three_positions(alphabet, encode_tokens):
     """N-terminal, internal, and C-terminal modifications together."""
     sequence = "PEPTMIDE"  # M at pos 5 (1-based)
     mods = "Acetyl@Protein_N-term;Oxidation@M;Amidated@Any_C-term"
     mod_sites = "0;5;-1"
-    tokens = torch.tensor([alphabet.cls_idx, *_encode_tokens(alphabet, sequence, mods, mod_sites), alphabet.eos_idx])
+    tokens = torch.tensor([alphabet.cls_idx, *encode_tokens(sequence, mods, mod_sites), alphabet.eos_idx])
     seq_out, mods_out, mod_sites_out = alphabet.tokens_to_mod_annotations(tokens)
     assert seq_out == sequence
     assert set(mods_out.split(";")) == {"Acetyl@Protein_N-term", "Oxidation@M", "Amidated@Any_C-term"}
     assert set(mod_sites_out.split(";")) == {"0", "5", "-1"}
 
 
-def test_tokens_to_mod_annotations_three_internal_mods(alphabet):
+def test_tokens_to_mod_annotations_three_internal_mods(alphabet, encode_tokens):
     """Three internal modifications to verify no cumulative position drift."""
     sequence = "ACMSDMKM"  # M at pos 3, M at pos 6, M at pos 8 (1-based)
     mods = "Oxidation@M;Oxidation@M;Oxidation@M"
     mod_sites = "3;6;8"
-    tokens = torch.tensor([alphabet.cls_idx, *_encode_tokens(alphabet, sequence, mods, mod_sites), alphabet.eos_idx])
+    tokens = torch.tensor([alphabet.cls_idx, *encode_tokens(sequence, mods, mod_sites), alphabet.eos_idx])
     seq_out, mods_out, mod_sites_out = alphabet.tokens_to_mod_annotations(tokens)
     assert seq_out == sequence
     # All three oxidations should be present
@@ -118,7 +125,7 @@ def test_tokens_to_mod_annotations_three_internal_mods(alphabet):
     assert mod_sites_out.split(";") == ["3", "6", "8"]
 
 
-def test_export_predictions_as_speclib(tmp_path, alphabet):
+def test_export_predictions_as_speclib(tmp_path, alphabet, encode_tokens):
     data_dir = Path(__file__).resolve().parent / "test_data"
     dataset_path = data_dir / "Apis_mellifera.hdf"
     dataset = SpectraDataset(str(dataset_path))
@@ -129,7 +136,7 @@ def test_export_predictions_as_speclib(tmp_path, alphabet):
     mods = precursor.get("mods", "")
     mod_sites = precursor.get("mod_sites", "")
 
-    token_sequence = _encode_tokens(alphabet, base_sequence, mods, mod_sites)
+    token_sequence = encode_tokens(base_sequence, mods, mod_sites)
     scores = [0.9] * max(1, len(token_sequence))
 
     predictions_df = pd.DataFrame(

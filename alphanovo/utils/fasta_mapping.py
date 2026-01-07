@@ -30,6 +30,7 @@ The function returns three collections:
 3. ``prot_to_pep`` - reverse mapping [protein identifier -> set of peptides].
 """
 
+import gzip
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -40,11 +41,88 @@ from loguru import logger
 __all__ = [
     "parse_fasta",
     "peptide_search",
+    "validate_fasta_format",
 ]
 
 
 def _identity(value: str) -> str:
     return value
+
+
+def _open_fasta(fasta_path: Path):  # noqa: ANN202
+    """Return appropriate open function for fasta file (handles .gz)."""
+    if str(fasta_path).lower().endswith(".gz"):
+        return gzip.open(fasta_path, "rt", encoding="utf-8")
+    return open(fasta_path, encoding="utf-8")
+
+
+def _validate_fasta_lines(handle) -> tuple[bool, str]:  # noqa: ANN001
+    """Validate FASTA content from file handle."""
+    first_content_line = None
+    sequence_count = 0
+    current_has_sequence = False
+
+    for line in handle:
+        stripped = line.strip()
+        if not stripped:
+            continue
+
+        if first_content_line is None:
+            first_content_line = stripped
+            if not stripped.startswith(">"):
+                return False, f"Invalid FASTA: first non-empty line must start with '>', got: {stripped[:50]}"
+            sequence_count = 1
+        elif stripped.startswith(">"):
+            if not current_has_sequence:
+                return False, "Invalid FASTA: header found with no sequence"
+            sequence_count += 1
+            current_has_sequence = False
+        else:
+            current_has_sequence = True
+
+    if first_content_line is None:
+        return False, "Invalid FASTA: file is empty or contains only whitespace"
+    if not current_has_sequence:
+        return False, "Invalid FASTA: file ends with header but no sequence"
+
+    return True, f"Valid FASTA with {sequence_count} sequence(s)"
+
+
+def validate_fasta_format(fasta_path: str | Path) -> tuple[bool, str]:
+    """Validate that a file is in valid FASTA format.
+
+    Performs basic validation to ensure the file can be parsed as FASTA:
+    - File must not be empty
+    - First non-empty line must be a header (start with '>')
+    - At least one sequence entry must be present
+
+    Parameters
+    ----------
+    fasta_path : str | pathlib.Path
+        Path to the FASTA file to validate.
+
+    Returns
+    -------
+    tuple[bool, str]
+        (is_valid, message) - True with success message if valid,
+        False with error description if invalid.
+
+    Examples
+    --------
+    >>> import tempfile
+    >>> from pathlib import Path
+    >>> with tempfile.TemporaryDirectory() as tmpdir:
+    ...     # Valid FASTA
+    ...     valid_path = Path(tmpdir) / "valid.fasta"
+    ...     _ = valid_path.write_text(">P1\\nACDEF\\n", encoding="utf-8")
+    ...     is_valid, msg = validate_fasta_format(valid_path)
+    >>> is_valid
+    True
+    >>> "1 sequence" in msg
+    True
+    """
+    with _open_fasta(Path(fasta_path)) as handle:
+        return _validate_fasta_lines(handle)
 
 
 def parse_fasta(fasta_path: str | Path) -> dict[str, str]:
@@ -68,8 +146,6 @@ def parse_fasta(fasta_path: str | Path) -> dict[str, str]:
     current_seq: list[str] = []
 
     if str(fasta_path).lower().endswith(".gz"):
-        import gzip
-
         open_fn = gzip.open
     else:
         open_fn = open

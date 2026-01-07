@@ -6,10 +6,14 @@ sequences and bags are unordered multisets of amino acids.
 
 Example
 -------
+>>> from pyprojroot import here
 >>> from alphanovo.utils.anchor_bag_matcher import anchor_bag_search
->>> patterns = ["[FL]ELIQQ[AM]", "PEPTIDE"]
->>> not_found, p2prot, prot2p = anchor_bag_search(patterns, "proteome.fasta")
->>> print(f"Found {len(p2prot)} patterns in proteins")
+>>> fasta = here() / "tests/test_data/toy_proteome.fasta"
+>>> not_found, p2prot, _ = anchor_bag_search(["PEPTIDE", "NOTFOUND"], fasta)
+>>> sorted(not_found)
+['NOTFOUND']
+>>> sorted(p2prot.keys())
+['PEPTIDE']
 """
 
 from collections import Counter, defaultdict
@@ -78,7 +82,17 @@ def _flush_anchor(
     elements: list[str | Counter],
     normalizer: Callable[[str], str],
 ) -> None:
-    """Flush accumulated anchor characters to elements list."""
+    """Flush accumulated anchor characters to elements list.
+
+    Example:
+        >>> anchor = ['P', 'E', 'P']
+        >>> elements = []
+        >>> _flush_anchor(anchor, elements, str.upper)
+        >>> elements
+        ['PEP']
+        >>> anchor  # cleared after flush
+        []
+    """
     if current_anchor:
         anchor = normalizer("".join(current_anchor))
         elements.append(anchor)
@@ -160,6 +174,14 @@ def _merge_adjacent_anchors(elements: list) -> list:
 
     Returns:
         New list with adjacent strings merged
+
+    Examples:
+        >>> _merge_adjacent_anchors(['PE', 'N', 'TIDE'])
+        ['PENTIDE']
+        >>> _merge_adjacent_anchors(['AB', Counter({'X': 1}), 'CD', 'EF'])
+        ['AB', Counter({'X': 1}), 'CDEF']
+        >>> _merge_adjacent_anchors([Counter({'A': 1}), Counter({'B': 1})])
+        [Counter({'A': 1}), Counter({'B': 1})]
     """
     if not elements:
         return elements
@@ -278,11 +300,21 @@ def expand_pattern_variants(
 class ProteinIndex:
     """Prefix-sum amino acid counts for O(1) window composition queries.
 
+    Enables efficient bag matching by pre-computing cumulative AA counts,
+    allowing O(1) composition queries for any sequence window.
+
     Attributes:
         protein_id: Identifier from FASTA
         sequence: Protein sequence string
         prefix_sums: Dict mapping AA -> list of cumulative counts.
                      prefix_sums[aa][i] = count of aa in sequence[:i]
+
+    Example:
+        >>> idx = build_protein_index("P001", "PEPTIDE")
+        >>> idx.window_counts(0, 3) == Counter({'P': 2, 'E': 1})  # "PEP"
+        True
+        >>> idx.window_counts(3, 7) == Counter({'T': 1, 'I': 1, 'D': 1, 'E': 1})  # "TIDE"
+        True
     """
 
     protein_id: str

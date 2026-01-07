@@ -497,8 +497,8 @@ class TestSpacedAnchorMatching:
         assert "A[XY]DEF" in not_found
 
 
-class TestHighLevelAPI:
-    """Test high-level search API."""
+class TestAnchorBagSearch:
+    """Test anchor_bag_search() high-level API."""
 
     def test_anchor_bag_search_basic(self, tmp_path):
         """Basic search with mixed patterns."""

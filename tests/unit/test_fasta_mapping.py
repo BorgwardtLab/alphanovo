@@ -6,7 +6,7 @@ import pytest
 from pyprojroot import here
 
 from alphanovo.utils.collapse_substring_peptides import collapse_peptides
-from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search
+from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search, validate_fasta_format
 
 
 def write_fasta(path: Path, entries: dict[str, str]) -> None:
@@ -105,3 +105,69 @@ def test_peptide_search_with_packaged_fixture(toy_fasta_path: Path) -> None:
     assert prot_to_pep["TOY_PROT_BETA"] == {"ACDIL"}
     assert prot_to_pep["TOY_PROT_GAMMA"] == {"PEPTIDE"}
     assert prot_to_pep["TOY_PROT_ALPHA"] == {"GHIK"}
+
+
+class TestValidateFastaFormat:
+    """Tests for validate_fasta_format function."""
+
+    def test_valid_single_sequence(self, tmp_path: Path) -> None:
+        fasta_path = tmp_path / "valid.fasta"
+        fasta_path.write_text(">P1\nACDEF\n", encoding="utf-8")
+
+        is_valid, msg = validate_fasta_format(fasta_path)
+        assert is_valid is True
+        assert "1 sequence" in msg
+
+    def test_valid_multiple_sequences(self, tmp_path: Path) -> None:
+        fasta_path = tmp_path / "valid.fasta"
+        fasta_path.write_text(">P1\nACDEF\n>P2\nGHIKL\n>P3\nMNPQR\n", encoding="utf-8")
+
+        is_valid, msg = validate_fasta_format(fasta_path)
+        assert is_valid is True
+        assert "3 sequence" in msg
+
+    def test_valid_with_blank_lines(self, tmp_path: Path) -> None:
+        fasta_path = tmp_path / "valid.fasta"
+        fasta_path.write_text("\n\n>P1\n\nACDEF\n\n", encoding="utf-8")
+
+        is_valid, msg = validate_fasta_format(fasta_path)
+        assert is_valid is True
+
+    def test_invalid_empty_file(self, tmp_path: Path) -> None:
+        fasta_path = tmp_path / "empty.fasta"
+        fasta_path.write_text("", encoding="utf-8")
+
+        is_valid, msg = validate_fasta_format(fasta_path)
+        assert is_valid is False
+        assert "empty" in msg.lower()
+
+    def test_invalid_whitespace_only(self, tmp_path: Path) -> None:
+        fasta_path = tmp_path / "whitespace.fasta"
+        fasta_path.write_text("   \n\n   \n", encoding="utf-8")
+
+        is_valid, msg = validate_fasta_format(fasta_path)
+        assert is_valid is False
+        assert "empty" in msg.lower()
+
+    def test_invalid_no_header(self, tmp_path: Path) -> None:
+        fasta_path = tmp_path / "no_header.fasta"
+        fasta_path.write_text("ACDEFGHIK\n", encoding="utf-8")
+
+        is_valid, msg = validate_fasta_format(fasta_path)
+        assert is_valid is False
+        assert "must start with '>'" in msg
+
+    def test_invalid_header_only(self, tmp_path: Path) -> None:
+        fasta_path = tmp_path / "header_only.fasta"
+        fasta_path.write_text(">P1\n", encoding="utf-8")
+
+        is_valid, msg = validate_fasta_format(fasta_path)
+        assert is_valid is False
+
+    def test_invalid_consecutive_headers(self, tmp_path: Path) -> None:
+        fasta_path = tmp_path / "consecutive.fasta"
+        fasta_path.write_text(">P1\n>P2\nACDEF\n", encoding="utf-8")
+
+        is_valid, msg = validate_fasta_format(fasta_path)
+        assert is_valid is False
+        assert "no sequence" in msg.lower()
