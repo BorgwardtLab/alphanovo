@@ -23,7 +23,7 @@ def test_tokenizers_import_no_circular_dependency():
     assert BatchConverter is not None
 
 
-def test_runner_import_chain():
+def test_model_controller_import_chain():
     """Test the full import chain used by scripts/train.py.
 
     This replicates the import that scripts/train.py does:

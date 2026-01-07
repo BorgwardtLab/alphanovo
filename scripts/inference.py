@@ -34,14 +34,14 @@ def main(config: DictConfig) -> None:
             "Output path is required for inference, add it with python inference.py inference.output_path=..."
         )
 
-    model_runner = ModelController(config)
+    model_controller = ModelController(config)
     if Path(config.inference.peak_path).is_dir():
         hdf_files = list(Path(config.inference.peak_path).glob("*.hdf"))
     else:
         hdf_files = [config.inference.peak_path]
 
-    results = model_runner.evaluate(hdf_files, name=Path(config.inference.peak_path).stem)
-    alphabet = model_runner.model.alphabet
+    results = model_controller.evaluate(hdf_files, name=Path(config.inference.peak_path).stem)
+    alphabet = model_controller.model.alphabet
 
     results.predictions["peptide_prediction_detokenized"] = results.predictions["peptide_prediction"].apply(
         lambda x: alphabet.decode(torch.tensor(x), remove_special_tokens=True)

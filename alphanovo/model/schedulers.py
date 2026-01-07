@@ -30,8 +30,14 @@ def compute_schedule_params(
 
     Example
     -------
-    >>> # Inside configure_optimizers():
-    >>> warmup, decay = compute_schedule_params(self.trainer, warmup_iters=0.1)
+    >>> from unittest.mock import MagicMock
+    >>> trainer = MagicMock()
+    >>> trainer.estimated_stepping_batches = 1000
+    >>> warmup, decay = compute_schedule_params(trainer, warmup_iters=0.1)
+    >>> warmup
+    100
+    >>> decay
+    900
     """
     total_iters = trainer.estimated_stepping_batches
 

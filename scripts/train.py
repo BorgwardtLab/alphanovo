@@ -15,7 +15,7 @@ from alphanovo.runtime import ModelController
 def main(config: DictConfig) -> None:
     """Main training function for the model.
 
-    This function sets up logging, initializes the model runner with the provided config,
+    This function sets up logging, initializes the model controller with the provided config,
     and trains the model using the specified training and validation data paths.
     The logging level is set based on whether debug mode is enabled.
 
@@ -41,8 +41,8 @@ def main(config: DictConfig) -> None:
 
     logger.info(f"Running with the following config:\n {OmegaConf.to_yaml(config)}")
     tic = time.time()
-    model_runner = ModelController(config)
-    model_runner.train(
+    model_controller = ModelController(config)
+    model_controller.train(
         config.data.training_data_path,
         config.data.validation_data_path,
         resume_from_checkpoint=config.training.resume_from_checkpoint,
