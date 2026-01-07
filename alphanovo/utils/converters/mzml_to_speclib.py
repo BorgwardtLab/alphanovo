@@ -33,7 +33,6 @@ class MzMLParser(BaseSpectrumConverter):
         "rt",
         "spec_idx",
         "ms_level",
-        "spec_idx",
     )
 
     @staticmethod

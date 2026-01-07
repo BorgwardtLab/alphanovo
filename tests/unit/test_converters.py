@@ -471,10 +471,10 @@ class TestMGFParser:
         assert rt == 120.5
 
     def test_extract_retention_time_minutes(self):
-        """Test extracting retention time in minutes."""
+        """Test extracting retention time in minutes (converts to seconds)."""
         params = {"rtinminutes": "2.5"}
         rt = MGFParser._extract_retention_time(params)
-        assert rt == 2.5
+        assert rt == 150.0
 
     def test_extract_retention_time_default(self):
         """Test default retention time when missing."""

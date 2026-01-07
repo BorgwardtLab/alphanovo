@@ -71,9 +71,13 @@ class MGFParser(BaseSpectrumConverter):
         Returns
         -------
         float
-            The retention time
+            The retention time in seconds
         """
-        return float(params.get("rtinseconds", params.get("rtinminutes", "0")))
+        if "rtinseconds" in params:
+            return float(params["rtinseconds"])
+        if "rtinminutes" in params:
+            return float(params["rtinminutes"]) * 60
+        return 0.0
 
     @staticmethod
     def count_spectra(mgf_file_path: str) -> int:
