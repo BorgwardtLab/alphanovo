@@ -678,16 +678,20 @@ class TrainingStepLoggingMixin:
         """
         trainer: Trainer = self.trainer  # type: ignore[attr-defined]
 
-        backward_step = trainer.fit_loop.total_batch_idx
+        forward_step = trainer.fit_loop.total_batch_idx
+        backward_step = forward_step * trainer.accumulate_grad_batches
         optimizer_step = trainer.global_step
         world_size = trainer.world_size
-        samples_seen = backward_step * batch_size * world_size
+        samples_seen = forward_step * batch_size * world_size
 
         self.log_dict(  # type: ignore[attr-defined]
             {
+                "train/forward_step": float(forward_step),
                 "train/backward_step": float(backward_step),
                 "train/optimizer_step": float(optimizer_step),
                 "train/samples_seen": float(samples_seen),
+                "train/batch_size": float(batch_size),
+                "train/world_size": float(world_size),
             },
             on_step=True,
             on_epoch=False,
