@@ -13,14 +13,35 @@ SCRIPT_ARGS=("$@")
 # =============================================================================
 # DEFAULTS (can be overridden per-experiment)
 # =============================================================================
+# Detect cluster and set defaults accordingly
+
+HOSTNAME=$(hostname)
+if [[ "$HOSTNAME" == hpcl* ]]; then
+    # Biochemistry cluster
+    DEFAULT_GPU_TYPE="h100"
+    DEFAULT_PARTITION="p.hpcl94g"
+elif [[ "$HOSTNAME" == *dais* ]] || [[ "$HOSTNAME" == dnode* ]]; then
+    # DAIS cluster
 DEFAULT_GPU_TYPE="h200"
+    DEFAULT_PARTITION=""
+elif [[ "$HOSTNAME" == *raven* ]] || [[ "$HOSTNAME" == r* ]]; then
+    # Raven cluster
+    DEFAULT_GPU_TYPE="a100"
+    DEFAULT_PARTITION=""
+else
+    # Unknown cluster - use safe defaults
+    DEFAULT_GPU_TYPE=""
+    DEFAULT_PARTITION=""
+fi
+
 DEFAULT_N_NODES=1
 DEFAULT_CPUS_PER_GPU=12
-DEFAULT_MEM_PER_GPU="243G"
+DEFAULT_MEM_PER_GPU="200G"
 DEFAULT_TIME="1-00:00:00"
 
 # Base script template
 BASE_SCRIPT="scripts/training_run_dais.sh"
+PROJECT_DIR="$(pwd)"
 
 # =============================================================================
 # EXPERIMENT CONFIGURATIONS
@@ -31,7 +52,7 @@ BASE_SCRIPT="scripts/training_run_dais.sh"
 #     - NUM_TASKS (optional) - Slurm tasks, defaults to NUM_GPUS
 #     - DEVICES_PER_TASK (optional) - Lightning devices per task, defaults to 1
 #     - HYDRA_OVERRIDES (array, optional)
-#     - N_NODES, GPU_TYPE, CPUS_PER_GPU, MEM_PER_GPU, TIME (optional, uses defaults)
+#     - PARTITION, N_NODES, GPU_TYPE, CPUS_PER_GPU, MEM_PER_GPU, TIME (optional, uses defaults)
 #
 # world_size = NUM_TASKS * DEVICES_PER_TASK
 # =============================================================================
@@ -106,6 +127,7 @@ for config_func in "${EXPERIMENT_LIST[@]}"; do
     NUM_TASKS=""
     DEVICES_PER_TASK=""
     HYDRA_OVERRIDES=()
+    PARTITION="${DEFAULT_PARTITION}"
     N_NODES="${DEFAULT_N_NODES}"
     GPU_TYPE="${DEFAULT_GPU_TYPE}"
     CPUS_PER_GPU="${DEFAULT_CPUS_PER_GPU}"
