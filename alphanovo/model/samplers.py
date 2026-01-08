@@ -147,9 +147,17 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         rank: int,
         accumulate_grad_batches: int,
     ) -> list[int]:
-        """Partition indices across multiple ranks with gradient accumulation."""
+        """Partition indices across multiple ranks.
+
+        Note: accumulate_grad_batches is kept for API compatibility but does NOT
+        affect how samples are divided across ranks. Each rank should see
+        dataset_size/world_size samples per epoch regardless of gradient
+        accumulation settings. Gradient accumulation only affects when
+        optimizer steps happen, not how many samples each rank processes.
+        """
         local_batch_size = self._batch_size
-        chunk = local_batch_size * world_size * accumulate_grad_batches
+        # Chunk size is just batch_size * world_size (one batch per rank)
+        chunk = local_batch_size * world_size
 
         if chunk <= 0:
             return remaining
@@ -160,8 +168,7 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
 
         if self._drop_last and leftover_count > 0:
             logger.debug(
-                f"Dropping {leftover_count} leftover samples that do not form a full global micro-batch "
-                f"(chunk={chunk})",
+                f"Dropping {leftover_count} leftover samples that do not form a full global batch (chunk={chunk})",
             )
             padded = remaining[:total_full]
         elif leftover_count > 0:
@@ -174,7 +181,8 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         else:
             padded = remaining
 
-        samples_per_rank = local_batch_size * accumulate_grad_batches
+        # Each rank gets batch_size samples per chunk
+        samples_per_rank = local_batch_size
         start_offset = rank * samples_per_rank
 
         rank_indices: list[int] = []
@@ -196,23 +204,22 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         remaining = self._compute_samples_to_skip(epoch, all_indices)
 
         world_size, rank = get_world_size_and_rank(self._trainer)
-        accumulate_grad_batches = self._get_accumulate_grad_batches()
 
         logger.debug(
-            f"Sampler update: world_size={world_size}, rank={rank}, "
-            f"accumulate={accumulate_grad_batches}, dist.is_initialized={dist.is_initialized()}"
+            f"Sampler update: world_size={world_size}, rank={rank}, dist.is_initialized={dist.is_initialized()}"
         )
 
-        # Optimization for single GPU without accumulation: use exact dataset
-        if world_size <= 1 and accumulate_grad_batches == 1:
+        # Optimization for single GPU: use exact dataset
+        if world_size <= 1:
             self._indices = remaining
             return
 
+        # Note: accumulate_grad_batches doesn't affect sharding, only resumption
         self._indices = self._partition_indices_for_multi_rank(
             remaining,
             world_size,
             rank,
-            accumulate_grad_batches,
+            accumulate_grad_batches=1,  # Not used for sharding
         )
 
     def _ensure_indices_computed(self) -> None:
@@ -233,15 +240,15 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         """
         if self._indices is None:
             world_size, _ = get_world_size_and_rank(self._trainer)
-            accumulate_grad_batches = self._get_accumulate_grad_batches()
 
-            if world_size <= 1 and accumulate_grad_batches == 1:
+            if world_size <= 1:
                 return self._num_samples
 
-            # Compute expected length after sharding
-            chunk = self._batch_size * world_size * accumulate_grad_batches
+            # Compute expected length after sharding across ranks
+            # Each rank sees dataset_size / world_size samples per epoch
+            chunk = self._batch_size * world_size
             num_full_chunks = self._num_samples // chunk
-            samples_per_rank = self._batch_size * accumulate_grad_batches
+            samples_per_rank = self._batch_size
 
             if self._drop_last:
                 return num_full_chunks * samples_per_rank
