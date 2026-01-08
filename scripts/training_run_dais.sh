@@ -152,9 +152,45 @@ check_max_requeues() {
 #   All remaining arguments are passed to the training script
 run_training() {
     # Run training with all provided arguments
-    srun python scripts/train.py "$@"
+    # Use --mem=0 to tell srun not to allocate memory (already allocated by sbatch)
+    # This prevents conflicts with SLURM_MEM_PER_GPU, SLURM_MEM_PER_CPU, etc.
+    srun --mem=0 python scripts/train.py "$@"
 
     # If training completes naturally, kill the timer
     stop_requeue_timer
     echo "Training completed successfully at $(date)"
 }
+
+# =========================================================================
+# Main execution block
+# Only execute if script is run directly (not sourced)
+# =========================================================================
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    set -euo pipefail
+
+    # Get project directory from environment or use current directory
+    PROJECT_DIR="${ALPHANOVO_PROJECT_DIR:-$(pwd)}"
+    LOG_BASE_DIR="${PROJECT_DIR}/logs"
+
+    # Setup training run
+    setup_training_run "${PROJECT_DIR}" "${LOG_BASE_DIR}"
+
+    # Log job start
+    log_job_start
+
+    # Check maximum requeues
+    check_max_requeues
+
+    # Set up error handler
+    trap error_handler ERR
+
+    # Start requeue timer (optional, for long jobs - uncomment if needed)
+    # start_requeue_timer
+
+    # Set permissions if USERS or GROUPS are defined
+    set_run_permissions
+
+    # Combine RESUME array with passed arguments and run training
+    run_training "${RESUME[@]}" "$@"
+fi
