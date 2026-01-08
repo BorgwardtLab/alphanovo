@@ -39,8 +39,8 @@ SBATCH_ARGS=(
 # Hydra overrides
 HYDRA_ARGS=(
     "data=mpib_metaptcm_v07"
-    "loaders.train.batch_size=80"
-    "training.accumulate_grad_batches=6"
+    "loaders.train.batch_size=120"
+    "training.accumulate_grad_batches=4"
     "training.schedule_type=cosine"
     "training.validate_before_training=false"
     "training.max_epochs=10"
