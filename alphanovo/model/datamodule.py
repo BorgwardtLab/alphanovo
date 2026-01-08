@@ -66,6 +66,9 @@ class DeNovoDataModule(pl.LightningDataModule):
         The epoch to resume from.
     fit_step_progress : int
         The step to resume from.
+    accumulate_grad_batches : int, default=1
+        Number of gradient accumulation steps. Used by the sampler to compute
+        global micro-batch size for proper sharding across ranks.
     context_path : str | None
         Path to JSON file containing instrument context vectors. If provided,
         context vectors will be looked up and included in each batch.
@@ -94,6 +97,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         seed: int = 42,
         fit_epoch_progress: int = 0,
         fit_step_progress: int = 0,
+        accumulate_grad_batches: int = 1,
         context_path: str | None = None,
         context_dim: int = 16,
         *,
@@ -141,6 +145,10 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.fit_epoch_progress = fit_epoch_progress
         self.fit_step_progress = fit_step_progress
         self.include_rt = include_rt
+        self.accumulate_grad_batches = accumulate_grad_batches
+
+        # Samplers are created in setup() where trainer.world_size is available
+        self._train_sampler: torch.utils.data.Sampler | None = None
 
         # Create a generator for reproducible DataLoader behavior
         self._generator = torch.Generator()
@@ -200,6 +208,19 @@ class DeNovoDataModule(pl.LightningDataModule):
             )
             logger.info(f"Training dataset: {len(self.train_dataset)}")
 
+            # Create train sampler here where trainer.world_size is available
+            # (Lightning guarantees trainer attributes are set in setup())
+            if not isinstance(self.train_dataset, torch.utils.data.IterableDataset):
+                self._train_sampler = ResumableRandomSampler(
+                    data_source=self.train_dataset,
+                    trainer=self.trainer,
+                    seed=self.seed,
+                    batch_size=self.train_batch_size,
+                    accumulate_grad_batches=self.accumulate_grad_batches,
+                    skip_batches=self.fit_step_progress,
+                    epoch_to_resume_from=self.fit_epoch_progress,
+                )
+
         if (stage in ("fit", "validate") or stage is None) and (
             self.valid_paths is not None and self.valid_dataset is None
         ):
@@ -244,27 +265,18 @@ class DeNovoDataModule(pl.LightningDataModule):
             trainer=self.trainer,
             seed=self.seed,
             batch_size=self.eval_batch_size,
+            accumulate_grad_batches=1,  # Evaluation doesn't use gradient accumulation
             skip_batches=0,
             epoch_to_resume_from=0,
             drop_last=drop_last,
         )
 
-    def _get_train_sampler(self, dataset: torch.utils.data.Dataset) -> torch.utils.data.Sampler | None:
-        if isinstance(dataset, torch.utils.data.IterableDataset):
-            return None
-
-        return ResumableRandomSampler(
-            data_source=dataset,
-            trainer=self.trainer,
-            seed=self.seed,
-            batch_size=self.train_batch_size,
-            skip_batches=self.fit_step_progress,
-            epoch_to_resume_from=self.fit_epoch_progress,
-        )
-
     def train_dataloader(self) -> torch.utils.data.DataLoader:
-        """Get the training DataLoader."""
-        sampler = None
+        """Get the training DataLoader.
+
+        The sampler is created in setup() where trainer.world_size is available,
+        following Lightning's recommended pattern for distributed training.
+        """
         if isinstance(self.train_dataset, torch.utils.data.IterableDataset):
             if self.shuffle_train:
                 logger.warning(
@@ -278,19 +290,10 @@ class DeNovoDataModule(pl.LightningDataModule):
                     "Large number of workers degrades the performance of "
                     "IterableDatasets. Number of workers is set to 4. Consider reducing."
                 )
-        else:
-            sampler = ResumableRandomSampler(
-                data_source=self.train_dataset,
-                trainer=self.trainer,
-                seed=self.seed,
-                batch_size=self.train_batch_size,
-                skip_batches=self.fit_step_progress,
-                epoch_to_resume_from=self.fit_epoch_progress,
-            )
 
         return DataLoader(
             self.train_dataset,
-            sampler=sampler,
+            sampler=self._train_sampler,
             batch_size=self.train_batch_size,
             collate_fn=self.collate_fn,
             pin_memory=True,

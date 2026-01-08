@@ -1,0 +1,102 @@
+"""Utilities for distributed training."""
+
+import os
+from typing import TYPE_CHECKING
+
+import torch.distributed as dist
+from loguru import logger
+
+if TYPE_CHECKING:
+    import lightning.pytorch as pl
+
+
+def get_world_size_and_rank(trainer: "pl.Trainer | None" = None) -> tuple[int, int]:
+    """Get world_size and rank for distributed training.
+
+    This function provides a reliable way to get distributed training information
+    that works both before and after DDP initialization.
+
+    Priority order:
+    1. torch.distributed (most reliable when initialized)
+    2. SLURM environment variables (available before DDP init in SLURM jobs)
+    3. Trainer configuration (if provided, for non-SLURM environments)
+    4. Single-process fallback (world_size=1, rank=0)
+
+    Parameters
+    ----------
+    trainer : pl.Trainer, optional
+        Lightning trainer instance. If provided and running in a non-SLURM
+        environment, uses trainer.num_devices * trainer.num_nodes as fallback.
+
+    Returns
+    -------
+    tuple[int, int]
+        (world_size, rank) tuple.
+
+    Notes
+    -----
+    Why not use Lightning's built-in methods?
+
+    - ``trainer.world_size`` delegates to ``strategy.world_size``, which in DDP
+      calls ``torch.distributed.get_world_size()``. Before the process group is
+      initialized (i.e., before ``trainer.fit()`` setup completes), this returns
+      1 regardless of the actual distributed configuration.
+
+    - ``trainer.global_rank`` similarly returns 0 before DDP initialization,
+      making it unreliable for samplers/datasets that need rank information
+      during ``__init__`` or before training starts.
+
+    - ``trainer.num_devices`` only reflects devices configured for *this process*,
+      not the total across SLURM tasks. In a SLURM job with 2 tasks x 2 GPUs
+      each, ``num_devices=2`` but actual ``world_size=4``.
+
+    - SLURM environment variables (``SLURM_NTASKS``, ``SLURM_PROCID``) are set
+      by the scheduler before the Python process starts, making them the most
+      reliable source for distributed info before ``torch.distributed`` init.
+
+    Example
+    -------
+    >>> # In a sampler or dataset before DDP init:
+    >>> world_size, rank = get_world_size_and_rank(self.trainer)
+    >>> # In a dataset during iteration (DDP initialized):
+    >>> world_size, rank = get_world_size_and_rank()
+    """
+    if dist.is_initialized():
+        world_size = dist.get_world_size()
+        rank = dist.get_rank()
+        logger.debug("Using torch.distributed: world_size={}, rank={}", world_size, rank)
+        return world_size, rank
+
+    # SLURM environment variables are set before process starts
+    slurm_ntasks = os.environ.get("SLURM_NTASKS")
+    if slurm_ntasks is not None:
+        num_devices = trainer.num_devices if trainer is not None else 1
+        world_size = int(slurm_ntasks) * num_devices
+        slurm_procid = os.environ.get("SLURM_PROCID", "0")
+        rank = int(slurm_procid) * num_devices
+        logger.debug(
+            "Using SLURM env vars: SLURM_NTASKS={}, SLURM_PROCID={}, num_devices={}, world_size={}, rank={}",
+            slurm_ntasks,
+            slurm_procid,
+            num_devices,
+            max(1, world_size),
+            rank,
+        )
+        return max(1, world_size), rank
+
+    # Fallback for non-SLURM environments (e.g., local multi-GPU)
+    if trainer is not None:
+        world_size = trainer.num_devices * trainer.num_nodes
+        rank = trainer.global_rank
+        logger.debug(
+            "Using trainer config: num_devices={}, num_nodes={}, world_size={}, rank={}",
+            trainer.num_devices,
+            trainer.num_nodes,
+            world_size,
+            rank,
+        )
+        return max(1, world_size), rank
+
+    # Single-process fallback
+    logger.debug("Single-process fallback: world_size=1, rank=0")
+    return 1, 0

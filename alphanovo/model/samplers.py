@@ -4,7 +4,10 @@ from collections.abc import Iterator
 
 import lightning.pytorch as pl
 import torch
+import torch.distributed as dist
 from loguru import logger
+
+from alphanovo.model.distributed import get_world_size_and_rank
 
 
 class ResumableRandomSampler(torch.utils.data.Sampler):
@@ -30,6 +33,8 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
       This is useful for validation/test where you want to process all samples.
     - For single-GPU runs (``world_size == 1``), no samples are dropped regardless
       of the ``drop_last`` setting.
+    - Index computation is deferred until first iteration to ensure correct
+      world_size from torch.distributed when used with Lightning's DDP.
 
     Parameters
     ----------
@@ -43,6 +48,9 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         Base seed for deterministic shuffling per epoch.
     batch_size : int, default=1
         Per-rank batch size (local batch size).
+    accumulate_grad_batches : int, default=1
+        Number of gradient accumulation steps. Used to compute global micro-batch
+        size for proper sharding across ranks.
     skip_batches : int, default=0
         Number of optimizer steps already completed at ``epoch_to_resume_from``.
         The sampler uses this along with the world size to
@@ -67,10 +75,9 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
     ...         self.strategy = SimpleNamespace(world_size=world_size, global_rank=rank)
     ...         self.num_devices = world_size
     ...         self.num_nodes = 1
-    ...         self.accumulate_grad_batches = 1
     >>> ds = torch.utils.data.TensorDataset(torch.arange(10))
-    >>> s0 = ResumableRandomSampler(ds, DummyTrainer(0), seed=123, batch_size=2)
-    >>> s1 = ResumableRandomSampler(ds, DummyTrainer(1), seed=123, batch_size=2)
+    >>> s0 = ResumableRandomSampler(ds, DummyTrainer(0), seed=123, batch_size=2, accumulate_grad_batches=1)
+    >>> s1 = ResumableRandomSampler(ds, DummyTrainer(1), seed=123, batch_size=2, accumulate_grad_batches=1)
     >>> idx0, idx1 = list(iter(s0)), list(iter(s1))
     >>> len(idx0) == len(idx1)
     True
@@ -84,6 +91,7 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         trainer: pl.Trainer,
         seed: int,
         batch_size: int = 1,
+        accumulate_grad_batches: int = 1,
         skip_batches: int = 0,
         epoch_to_resume_from: int = 0,
         *,
@@ -94,49 +102,38 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         self._trainer = trainer
         self._seed = seed
         self._batch_size = batch_size
+        self._accumulate_grad_batches = accumulate_grad_batches
         self._skip_batches = skip_batches
         self._epoch_to_resume_from = epoch_to_resume_from
         self._drop_last = drop_last
-        self._indices: list[int] = []
+        self._indices: list[int] | None = None  # Lazy initialization
         self._epoch_override: int | None = None
-        self._update_indices_for_epoch()
-
-    def _get_world_size(self) -> int:
-        """Infer world_size from Trainer/strategy or torch.distributed."""
-        world_size = getattr(self._trainer, "world_size", None)
-        if world_size is not None:
-            return int(world_size)
-
-        if torch.distributed.is_available() and torch.distributed.is_initialized():
-            return int(torch.distributed.get_world_size())
-        return 1
-
-    def _get_rank(self) -> int:
-        """Infer rank from Trainer/strategy or torch.distributed."""
-        rank = getattr(self._trainer, "global_rank", None)
-        if rank is not None:
-            return int(rank)
-
-        if torch.distributed.is_available() and torch.distributed.is_initialized():
-            return int(torch.distributed.get_rank())
-        return 0
 
     def _current_epoch(self) -> int:
-        return int(self._trainer.current_epoch if self._epoch_override is None else self._epoch_override)
+        """Get the current epoch for index computation.
+
+        Returns the epoch override if set, otherwise queries the trainer.
+        When trainer is None (e.g., during Lightning's estimated_stepping_batches
+        calculation before training starts), defaults to epoch 0.
+        """
+        if self._epoch_override is not None:
+            return int(self._epoch_override)
+        if self._trainer is None:
+            return 0
+        return int(self._trainer.current_epoch)
 
     def _get_accumulate_grad_batches(self) -> int:
-        """Get gradient accumulation steps from trainer if drop_last is True."""
+        """Get gradient accumulation steps."""
         if not self._drop_last:
             return 1
-        accum = getattr(self._trainer, "accumulate_grad_batches", 1)
-        return accum if isinstance(accum, int) else 1
+        return self._accumulate_grad_batches
 
     def _compute_samples_to_skip(self, epoch: int, all_indices: list[int]) -> list[int]:
         """Compute how many samples to skip when resuming from checkpoint."""
         if epoch != self._epoch_to_resume_from or self._skip_batches <= 0:
             return all_indices
 
-        world_size = self._get_world_size()
+        world_size, _ = get_world_size_and_rank(self._trainer)
         accumulate_grad_batches = self._get_accumulate_grad_batches()
         global_microbatch = self._batch_size * max(1, world_size) * accumulate_grad_batches
         samples_to_skip_count = self._skip_batches * global_microbatch
@@ -198,8 +195,13 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
 
         remaining = self._compute_samples_to_skip(epoch, all_indices)
 
-        world_size, rank = self._get_world_size(), self._get_rank()
+        world_size, rank = get_world_size_and_rank(self._trainer)
         accumulate_grad_batches = self._get_accumulate_grad_batches()
+
+        logger.debug(
+            f"Sampler update: world_size={world_size}, rank={rank}, "
+            f"accumulate={accumulate_grad_batches}, dist.is_initialized={dist.is_initialized()}"
+        )
 
         # Optimization for single GPU without accumulation: use exact dataset
         if world_size <= 1 and accumulate_grad_batches == 1:
@@ -213,14 +215,42 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
             accumulate_grad_batches,
         )
 
+    def _ensure_indices_computed(self) -> None:
+        """Compute indices if not already done (lazy initialization)."""
+        if self._indices is None:
+            self._update_indices_for_epoch()
+
     def __iter__(self) -> Iterator[int]:
-        # Lightning may call set_epoch externally; ensure indices reflect latest epoch
+        self._ensure_indices_computed()
         return iter(self._indices)
 
     def __len__(self) -> int:
+        """Return the number of samples this rank will iterate over.
+
+        This is called by Lightning for estimated_stepping_batches before
+        __iter__, so we compute the expected length without materializing
+        full indices, using torch.distributed for accurate world_size.
+        """
+        if self._indices is None:
+            world_size, _ = get_world_size_and_rank(self._trainer)
+            accumulate_grad_batches = self._get_accumulate_grad_batches()
+
+            if world_size <= 1 and accumulate_grad_batches == 1:
+                return self._num_samples
+
+            # Compute expected length after sharding
+            chunk = self._batch_size * world_size * accumulate_grad_batches
+            num_full_chunks = self._num_samples // chunk
+            samples_per_rank = self._batch_size * accumulate_grad_batches
+
+            if self._drop_last:
+                return num_full_chunks * samples_per_rank
+            # With padding, all samples are included (rounded up to full chunk)
+            total_padded = ((self._num_samples + chunk - 1) // chunk) * chunk
+            return (total_padded // chunk) * samples_per_rank
+
         return len(self._indices)
 
-    # Ensure Lightning refreshes shuffling each epoch if it calls set_epoch
     def set_epoch(self, epoch: int) -> None:
         """Update internal state for a new epoch and reshuffle indices."""
         self._epoch_override = int(epoch)

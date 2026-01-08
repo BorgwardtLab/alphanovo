@@ -457,6 +457,7 @@ class TrainingMixin:
             seed=self.config.training.seed.random_seed,
             fit_epoch_progress=self.fit_epoch_progress,
             fit_step_progress=self.fit_step_progress,
+            accumulate_grad_batches=self.config.training.accumulate_grad_batches,
             include_rt=self.config.model.precursor_encoding.include_rt,
             context_path=(self.config.data.context_path if self.config.model.context_conditioning.enabled else None),
             context_dim=self.config.model.context_conditioning.dim,
@@ -564,6 +565,10 @@ class TrainingMixin:
                 else k: v
                 for k, v in state_dict.items()
             }
+
+        # Move state dict to CPU to avoid device mismatch in DDP setup
+        # This ensures PyTorch Lightning can properly place tensors on correct devices
+        state_dict = {k: v.cpu() for k, v in state_dict.items()}
 
         result = self.model.load_state_dict(state_dict)
         logger.info(f"Missing keys: {result.missing_keys}")
