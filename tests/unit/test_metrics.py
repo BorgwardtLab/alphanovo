@@ -1223,8 +1223,10 @@ class TestMultiGPUConsistency:
             pred_split = pred[split_idx].to(device)
             metric.update(truth_split, pred_split)
 
-        all_sequence_metrics = torch.cat([m.sequence_metrics.cpu() for m in metrics_multi])
-        result_multi = all_sequence_metrics.mean()
+        # Aggregate metric_sum and metric_count from all GPUs
+        total_sum = sum(m.metric_sum.cpu() for m in metrics_multi)
+        total_count = sum(m.metric_count.cpu() for m in metrics_multi)
+        result_multi = total_sum / total_count.float() if total_count > 0 else torch.tensor(0.0)
 
         assert torch.allclose(result_single.cpu(), result_multi, rtol=1e-5), (
             f"Multi-GPU result {result_multi} differs from single GPU {result_single}"

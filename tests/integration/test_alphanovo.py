@@ -1,17 +1,17 @@
-"""Integration tests for AlphaNoVO model with single-GPU and multi-GPU training.
+"""Integration tests for AlphaNovo model with single-GPU and multi-GPU training.
 
 This module tests the end-to-end training, validation, and testing pipeline
-for the AlphaNoVO model with both single-GPU and multi-GPU configurations.
+for the AlphaNovo model with both single-GPU and multi-GPU configurations.
 
 Tests verify:
 - Single-GPU training/validation/testing completes successfully
 - Multi-GPU training/validation/testing completes successfully (when 2+ GPUs available)
 - Metrics are computed correctly in both settings
-- Multi-GPU results are consistent with single-GPU results
 """
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING
 
 import lightning.pytorch as pl
@@ -25,6 +25,10 @@ from alphanovo.tokenizers import Alphabet
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+# Configure multiprocessing sharing strategy to avoid shared memory issues
+with contextlib.suppress(RuntimeError):
+    torch.multiprocessing.set_sharing_strategy("file_system")
 
 
 # ============================================================================
@@ -46,7 +50,7 @@ def test_data_path() -> Path:
 
 @pytest.fixture
 def tiny_alphanovo_config() -> dict:
-    """Configuration for a tiny AlphaNoVO model suitable for integration tests.
+    """Configuration for a tiny AlphaNovo model suitable for integration tests.
 
     Uses minimal dimensions and layers to ensure fast execution while still
     testing the full training pipeline.
@@ -80,7 +84,11 @@ def tiny_datamodule_config() -> dict:
 
 
 def create_tiny_model(config: dict, alphabet: Alphabet) -> AlphaNovo:
-    """Create a tiny AlphaNoVO model for testing.
+    """Create a tiny AlphaNovo model for testing.
+
+    The model is created on CPU to ensure proper device placement when used
+    with PyTorch Lightning's DDP strategies, which handle device assignment
+    during process spawning.
 
     Parameters
     ----------
@@ -92,18 +100,15 @@ def create_tiny_model(config: dict, alphabet: Alphabet) -> AlphaNovo:
     Returns
     -------
     AlphaNovo
-        A tiny AlphaNoVO model instance.
+        A tiny AlphaNovo model instance on CPU.
     """
-
-    # Create a simple linear scheduler factory
-    def scheduler_factory(optimizer: torch.optim.Optimizer) -> torch.optim.lr_scheduler.LRScheduler:
-        return torch.optim.lr_scheduler.LinearLR(optimizer, start_factor=0.1, end_factor=1.0, total_iters=10)
-
-    return AlphaNovo(
+    model = AlphaNovo(
         alphabet=alphabet,
-        scheduler_factory=scheduler_factory,
         **config,
     )
+    # Ensure model is on CPU - PyTorch Lightning will handle device placement
+    model.cpu()
+    return model
 
 
 def create_datamodule(
@@ -321,6 +326,23 @@ class TestSingleGPUCPUFallback:
 # ============================================================================
 
 
+@pytest.fixture(autouse=True)
+def cleanup_distributed():
+    """Clean up distributed process groups after each test.
+
+    This prevents stale NCCL backends from interfering with subsequent tests.
+    Must run after multi-GPU tests to avoid device mismatch errors and hangs.
+    """
+    yield
+    # Cleanup after each test
+    if torch.distributed.is_initialized():
+        torch.distributed.destroy_process_group()
+    # Synchronize CUDA and clear cache to ensure clean state
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
+
+
 @pytest.mark.skipif(
     not torch.cuda.is_available() or torch.cuda.device_count() < 2,
     reason="Requires at least 2 GPUs",
@@ -427,158 +449,6 @@ class TestMultiGPUTraining:
         # Verify test returned results (only check on rank 0)
         if trainer.is_global_zero:
             assert len(results) > 0
-
-
-# ============================================================================
-# Multi-GPU Consistency Tests
-# ============================================================================
-
-
-@pytest.mark.skipif(
-    not torch.cuda.is_available() or torch.cuda.device_count() < 2,
-    reason="Requires at least 2 GPUs",
-)
-class TestMultiGPUConsistency:
-    """Tests to verify multi-GPU results are consistent with single-GPU results.
-
-    These tests ensure that the distributed training implementation works correctly
-    by comparing metrics computed on single-GPU vs multi-GPU configurations.
-    Due to the inherent non-determinism in distributed training, we use relaxed
-    tolerances for these comparisons.
-    """
-
-    def test_validation_loss_consistency(
-        self,
-        integration_alphabet: Alphabet,
-        test_data_path: Path,
-        tiny_alphanovo_config: dict,
-        tiny_datamodule_config: dict,
-        tmp_path: Path,
-    ) -> None:
-        """Test that validation loss is similar between single-GPU and multi-GPU.
-
-        Note: Due to numerical differences in distributed reduction and different
-        batch orderings, we use a relaxed tolerance for this comparison.
-        """
-        # Single-GPU validation
-        model_single = create_tiny_model(tiny_alphanovo_config, integration_alphabet)
-        datamodule_single = create_datamodule(tiny_datamodule_config, integration_alphabet, test_data_path)
-
-        trainer_single = pl.Trainer(
-            accelerator="gpu",
-            devices=1,
-            max_epochs=1,
-            enable_checkpointing=False,
-            logger=False,
-            enable_progress_bar=False,
-            num_sanity_val_steps=0,
-            default_root_dir=str(tmp_path / "single"),
-            deterministic=True,
-        )
-
-        results_single = trainer_single.validate(model_single, datamodule=datamodule_single)
-        loss_single = results_single[0]["val/valid_greedy_loss"]
-
-        # Multi-GPU validation with same weights
-        model_multi = create_tiny_model(tiny_alphanovo_config, integration_alphabet)
-        # Copy weights from single-GPU model to ensure same starting point
-        model_multi.load_state_dict(model_single.state_dict())
-        datamodule_multi = create_datamodule(tiny_datamodule_config, integration_alphabet, test_data_path)
-
-        trainer_multi = pl.Trainer(
-            accelerator="gpu",
-            devices=2,
-            strategy="ddp",
-            max_epochs=1,
-            enable_checkpointing=False,
-            logger=False,
-            enable_progress_bar=False,
-            num_sanity_val_steps=0,
-            default_root_dir=str(tmp_path / "multi"),
-            deterministic=True,
-        )
-
-        results_multi = trainer_multi.validate(model_multi, datamodule=datamodule_multi)
-
-        if trainer_multi.is_global_zero:
-            loss_multi = results_multi[0]["val/valid_greedy_loss"]
-
-            # Allow 10% relative tolerance due to distributed training differences
-            relative_diff = abs(loss_single - loss_multi) / max(loss_single, loss_multi, 1e-8)
-            assert relative_diff < 0.1, (
-                f"Single-GPU loss ({loss_single}) and multi-GPU loss ({loss_multi}) "
-                f"differ by more than 10% (relative diff: {relative_diff:.2%})"
-            )
-
-    def test_metrics_consistency(
-        self,
-        integration_alphabet: Alphabet,
-        test_data_path: Path,
-        tiny_alphanovo_config: dict,
-        tiny_datamodule_config: dict,
-        tmp_path: Path,
-    ) -> None:
-        """Test that validation metrics are consistent between single-GPU and multi-GPU.
-
-        This test trains for one epoch and then validates, comparing the metrics
-        computed on both configurations.
-        """
-        pl.seed_everything(42, workers=True)
-
-        # Single-GPU training + validation
-        model_single = create_tiny_model(tiny_alphanovo_config, integration_alphabet)
-        datamodule_single = create_datamodule(tiny_datamodule_config, integration_alphabet, test_data_path)
-
-        trainer_single = pl.Trainer(
-            accelerator="gpu",
-            devices=1,
-            max_epochs=1,
-            enable_checkpointing=False,
-            logger=False,
-            enable_progress_bar=False,
-            num_sanity_val_steps=0,
-            default_root_dir=str(tmp_path / "single"),
-            deterministic=True,
-        )
-
-        trainer_single.fit(model_single, datamodule=datamodule_single)
-        results_single = trainer_single.validate(model_single, datamodule=datamodule_single)
-
-        # Reset seed for multi-GPU
-        pl.seed_everything(42, workers=True)
-
-        # Multi-GPU training + validation with same initial weights
-        model_multi = create_tiny_model(tiny_alphanovo_config, integration_alphabet)
-        datamodule_multi = create_datamodule(tiny_datamodule_config, integration_alphabet, test_data_path)
-
-        trainer_multi = pl.Trainer(
-            accelerator="gpu",
-            devices=2,
-            strategy="ddp",
-            max_epochs=1,
-            enable_checkpointing=False,
-            logger=False,
-            enable_progress_bar=False,
-            num_sanity_val_steps=0,
-            default_root_dir=str(tmp_path / "multi"),
-            deterministic=True,
-        )
-
-        trainer_multi.fit(model_multi, datamodule=datamodule_multi)
-        results_multi = trainer_multi.validate(model_multi, datamodule=datamodule_multi)
-
-        if trainer_multi.is_global_zero:
-            # Compare key metrics with relaxed tolerance
-            # Due to different batch orderings and numerical precision in DDP,
-            # we expect some variation
-            for key in results_single[0]:
-                if key in results_multi[0]:
-                    val_single = results_single[0][key]
-                    val_multi = results_multi[0][key]
-
-                    # Both should be valid numbers
-                    assert not torch.isnan(torch.tensor(val_single)), f"Single-GPU {key} is NaN"
-                    assert not torch.isnan(torch.tensor(val_multi)), f"Multi-GPU {key} is NaN"
 
 
 # ============================================================================

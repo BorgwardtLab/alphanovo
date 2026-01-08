@@ -54,13 +54,13 @@ class TestResumableRandomSamplerDropLast:
         # 10 // 6 = 1 full chunk (6 samples), 4 leftover samples dropped
         dataset = torch.utils.data.TensorDataset(torch.arange(10))
         trainer = DummyTrainer(rank=0, world_size=1)
-        trainer.accumulate_grad_batches = 2
 
         sampler = ResumableRandomSampler(
             data_source=dataset,
             trainer=trainer,
             seed=42,
             batch_size=3,
+            accumulate_grad_batches=2,
             drop_last=True,
         )
 
