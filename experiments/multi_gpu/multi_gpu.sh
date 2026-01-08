@@ -58,56 +58,25 @@ PROJECT_DIR="$(pwd)"
 # =============================================================================
 
 # -----------------------------------------------------------------------------
-# 1 GPU: 1 task, 1 device
-# world_size=1, effective_batch=1024 (128*8*1)
-# -----------------------------------------------------------------------------
-config_1g_1t1d() {
-    NAME="1g_1task_1dev"
-    NUM_GPUS=1
-    NUM_TASKS=1
-    DEVICES_PER_TASK=1
-    TIME="0-01:00:00"
-    HYDRA_OVERRIDES=(
-        "data=dais_metaptcm"
-        "data.limit_loaded_files=3"
-        "model=test"
-        "loaders.train.batch_size=128"
-        "training.accumulate_grad_batches=8"
-        "training.schedule_type=cosine"
-        "training.validate_before_training=false"
-        "training.max_epochs=2"
-        "compute.devices=${DEVICES_PER_TASK}"
-        "debug.enable=true"
-        "+debug.limit_val_batches=0"
-        "logs.wandb.name=gpu_scaling_1g_1t1d"
-        "training.warmup_iters=500"
-    )
-}
-
-# -----------------------------------------------------------------------------
-# 2 GPU: 2 tasks, 1 device each (RECOMMENDED for srun)
+# 4 GPU: 4 tasks, 1 device each (RECOMMENDED for srun)
 # world_size=2, effective_batch=1024 (128*4*2)
 # -----------------------------------------------------------------------------
-config_2g_2t1d() {
-    NAME="2g_2task_1dev"
-    NUM_GPUS=2
-    NUM_TASKS=2
+config_4g_4t1d() {
+    NAME="4g_4task"
+    NUM_GPUS=4
+    NUM_TASKS=4
     DEVICES_PER_TASK=1
-    TIME="0-01:00:00"
+    TIME="10-00:00:00"
     HYDRA_OVERRIDES=(
-        "data=dais_metaptcm"
-        "data.limit_loaded_files=3"
-        "model=test"
+        "data=mpib_metaptcm_v07"
         "loaders.train.batch_size=128"
         "training.accumulate_grad_batches=4"
         "training.schedule_type=cosine"
         "training.validate_before_training=false"
-        "training.max_epochs=2"
+        "training.max_epochs=10"
         "compute.devices=${DEVICES_PER_TASK}"
-        "debug.enable=true"
-        "+debug.limit_val_batches=0"
-        "logs.wandb.name=gpu_scaling_2g_2t1d"
-        "training.warmup_iters=500"
+        "logs.wandb.name=gpu_4g_4t1d"
+        "logs.comet.name=gpu_4g_4t1d"
     )
 }
 
