@@ -215,6 +215,8 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             "gradient_clip_algorithm": self.config.training.gradient_clip_algorithm,
             "accumulate_grad_batches": self.config.training.accumulate_grad_batches,
             "reload_dataloaders_every_n_epochs": self.config.training.reload_dataloaders_every_n_epochs,
+            # Disable Lightning's auto DistributedSampler - we use ResumableRandomSampler
+            "use_distributed_sampler": False,
         }
         trainer_cfg.update(additional_cfg)
         plugins = []

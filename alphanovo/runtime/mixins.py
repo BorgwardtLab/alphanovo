@@ -13,7 +13,6 @@ import pandas as pd
 import torch
 from lightning.pytorch.callbacks import ModelCheckpoint, RichModelSummary, RichProgressBar
 from lightning.pytorch.loggers import CometLogger, CSVLogger, TensorBoardLogger, WandbLogger
-from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
 from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LRScheduler
@@ -481,22 +480,36 @@ class TrainingMixin:
                 "processed"
             ]
 
-    def _get_strategy(self) -> str | DDPStrategy:
+    def _get_strategy(self) -> str:
         """Get the strategy for the Trainer.
 
         The DDP strategy works best when multiple GPUs are used. It can work
         for CPU-only, but definitely fails using MPS (the Apple Silicon chip)
         due to Gloo.
 
+        For SLURM jobs with multiple tasks (srun), each task sees only 1 GPU
+        via CUDA_VISIBLE_DEVICES, but we still need DDP for cross-task
+        communication.
+
         Returns
         -------
-        Union[str, DDPStrategy]
+        str
             The strategy parameter for the Trainer.
         """
-        if self.config.compute.accelerator in ("cpu", "mps") or self.config.compute.devices == 1:
+        # CPU/MPS never use DDP
+        if self.config.compute.accelerator in ("cpu", "mps"):
             return "auto"
-        if torch.cuda.device_count() > 1:
+
+        # Check for SLURM multi-task jobs (srun with multiple tasks)
+        # Each task may only see 1 GPU, but we still need DDP for coordination
+        slurm_ntasks = os.environ.get("SLURM_NTASKS")
+        if slurm_ntasks is not None and int(slurm_ntasks) > 1:
             return "ddp"
+
+        # Local multi-GPU: use DDP if multiple devices configured or visible
+        if self.config.compute.devices != 1 and torch.cuda.device_count() > 1:
+            return "ddp"
+
         return "auto"
 
     @staticmethod
