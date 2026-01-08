@@ -22,7 +22,7 @@ if [[ "$HOSTNAME" == hpcl* ]]; then
     DEFAULT_PARTITION="p.hpcl94g"
 elif [[ "$HOSTNAME" == *dais* ]] || [[ "$HOSTNAME" == dnode* ]]; then
     # DAIS cluster
-DEFAULT_GPU_TYPE="h200"
+    DEFAULT_GPU_TYPE="h200"
     DEFAULT_PARTITION=""
 elif [[ "$HOSTNAME" == *raven* ]] || [[ "$HOSTNAME" == r* ]]; then
     # Raven cluster
@@ -69,8 +69,8 @@ config_4g_4t1d() {
     TIME="10-00:00:00"
     HYDRA_OVERRIDES=(
         "data=mpib_metaptcm_v07"
-        "loaders.train.batch_size=128"
-        "training.accumulate_grad_batches=4"
+        "loaders.train.batch_size=80"
+        "training.accumulate_grad_batches=6"
         "training.schedule_type=cosine"
         "training.validate_before_training=false"
         "training.max_epochs=10"
@@ -137,6 +137,10 @@ for config_func in "${EXPERIMENT_LIST[@]}"; do
         --output="${PROJECT_DIR}/logs/slurm_logs/%j_%x.out"
         --error="${PROJECT_DIR}/logs/slurm_logs/%j_%x.err"
     )
+    # Add partition if specified
+    if [[ -n "${PARTITION}" ]]; then
+        SBATCH_ARGS+=(--partition="${PARTITION}")
+    fi
     if [[ "${NUM_GPUS}" -gt 4 ]]; then
         SBATCH_ARGS+=(--exclusive)
     fi
