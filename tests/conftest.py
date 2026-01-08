@@ -101,6 +101,7 @@ def setup_logging(request):
         sys.stderr,
         format="<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <level>{message}</level>",
         level=log_level,
+        enqueue=False,  # Disable async logging to ensure immediate writes
     )
 
     logger.add(
@@ -109,6 +110,8 @@ def setup_logging(request):
         retention="1 week",
         level=log_level,
         encoding="utf-8",
+        enqueue=False,  # Disable async logging to ensure immediate writes
+        backtrace=False,  # Disable backtrace to reduce overhead
     )
     logger.info(f"Logging level set to {log_level}")
     logger.info(f"Skipping tests operator set to {request.config.getoption(NO_SKIP_OPTION)}")
