@@ -115,6 +115,7 @@ def _load_filtered_peptides(
     passed_coverage = len(df)
 
     peptides = df["peptide_prediction_detokenized_unmodified"].astype(str).str.strip().str.upper().tolist()
+    peptides = [normalize_il(p) for p in peptides]
     bags = df["sequence_with_bags"].astype(str).str.strip().tolist() if options.load_bags else []
 
     return peptides, bags, total, passed_score, passed_coverage
@@ -269,7 +270,7 @@ def _perform_anchor_bag_search(
     if not patterns_to_search:
         return set(), unsearchable, 0
 
-    _, pattern_to_proteins, _ = anchor_bag_search(patterns_to_search, fasta_path)
+    _, pattern_to_proteins, _ = anchor_bag_search(patterns_to_search, fasta_path, find_any=True)
     found_by_bags = {pattern_to_peptide[pattern] for pattern in pattern_to_proteins if pattern in pattern_to_peptide}
     return found_by_bags, unsearchable, len(patterns_to_search)
 
@@ -308,7 +309,7 @@ def _aggregate_predictions(
         )
         for pep in file_peptides:
             if pep:
-                peptide_to_samples[pep.strip().upper()].add(sample_id)
+                peptide_to_samples[pep].add(sample_id)
         peptides.extend(file_peptides)
         bags.extend(file_bags)
         summary_entries.append(
@@ -329,36 +330,6 @@ def _aggregate_predictions(
         total_passed_coverage=total_passed_coverage,
         peptide_to_samples=dict(peptide_to_samples),
     )
-
-
-def _collapse_peptides(
-    aggregated_peptides: list[str],
-    peptide_to_samples: dict[str, set[str]],
-) -> tuple[list[str], dict[str, set[str]]]:
-    """Collapse peptides by mapping substrings to their representative superstrings.
-
-    Merges sample sets when collapsing: if "PEPTIDE" from B3 is collapsed
-    into "APEPTIDEK" from A1, the representative gets samples={A1, B3}.
-
-    Returns:
-        Tuple of (collapsed_peptides, collapsed_peptide_to_samples).
-    """
-    representative_map = map_substrings_to_superstrings(aggregated_peptides)
-    collapsed: list[str] = []
-    collapsed_samples: dict[str, set[str]] = defaultdict(set)
-    seen: set[str] = set()
-
-    for peptide in aggregated_peptides:
-        key = peptide.strip().upper()
-        representative = representative_map.get(key, key)
-        # Merge samples from original peptide into the representative
-        if key in peptide_to_samples:
-            collapsed_samples[representative].update(peptide_to_samples[key])
-        if representative not in seen:
-            collapsed.append(representative)
-            seen.add(representative)
-
-    return collapsed, dict(collapsed_samples)
 
 
 @dataclass
@@ -419,6 +390,18 @@ def _build_peptide_bag_map(peptides: list[str], bags: list[str]) -> dict[str, st
     return {pep: bag for pep, bag in zip(peptides, bags, strict=False) if bag and bag != "nan"}
 
 
+def _build_representative_to_originals(
+    unique_peptides: list[str],
+    representative_map: dict[str, str],
+) -> dict[str, set[str]]:
+    """Build mapping from representative -> set of original peptides that collapse to it."""
+    rep_to_originals: dict[str, set[str]] = defaultdict(set)
+    for peptide in unique_peptides:
+        representative = representative_map.get(peptide, peptide)
+        rep_to_originals[representative].add(peptide)
+    return dict(rep_to_originals)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point for filtering predictions and appending novel peptides to a FASTA."""
     parser = _create_argument_parser()
@@ -463,28 +446,51 @@ def main(argv: list[str] | None = None) -> int:
             )
         return 0
 
-    collapsed_peptides, collapsed_samples = _collapse_peptides(data.peptides, data.peptide_to_samples)
-    not_found_exact, _, _ = peptide_search(collapsed_peptides, input_fasta_path, normalizer=normalize_il)
-    found_exact = set(collapsed_peptides) - not_found_exact
+    # Step 1: Get unique peptides (order-preserving) and compute representative mapping
+    unique_peptides = [p for p in dict.fromkeys(data.peptides) if p]
+    representative_map = map_substrings_to_superstrings(unique_peptides)
+    rep_to_originals = _build_representative_to_originals(unique_peptides, representative_map)
 
+    # Step 2: Search ORIGINAL peptides first (before collapsing)
+    not_found_exact, _, _ = peptide_search(unique_peptides, input_fasta_path, normalizer=normalize_il)
+    found_exact = set(unique_peptides) - not_found_exact
+
+    # Step 3: Bag search on originals not found exactly
     found_by_bags, unsearchable, bag_patterns_searched = (
         _perform_anchor_bag_search(not_found_exact, peptide_to_bag, input_fasta_path)
         if args.use_anchor_bags and peptide_to_bag
         else (set(), set(), 0)
     )
 
-    # Exclude peptides that matched exactly, matched by bags, or couldn't be searched (no anchor >= 4)
+    # Step 4: A representative is "covered" if ANY of its originals was found or unsearchable
+    all_found = found_exact | found_by_bags
+    representatives = list(rep_to_originals.keys())
+    covered_representatives = {rep for rep, originals in rep_to_originals.items() if originals & all_found}
+    # Also exclude representatives where ANY original was unsearchable (can't verify in FASTA)
+    unsearchable_representatives = {rep for rep, originals in rep_to_originals.items() if originals & unsearchable}
+
+    # Step 5: Only append representatives that are NOT covered and NOT unsearchable
     novel_peptides = [
-        p for p in collapsed_peptides if p not in found_exact and p not in found_by_bags and p not in unsearchable
+        rep for rep in representatives if rep not in covered_representatives and rep not in unsearchable_representatives
     ]
+
+    # Build sample mapping for novel peptides (merge samples from all originals)
+    collapsed_samples: dict[str, set[str]] = {}
+    for rep in novel_peptides:
+        samples: set[str] = set()
+        for orig in rep_to_originals.get(rep, set()):
+            samples.update(data.peptide_to_samples.get(orig, set()))
+        if samples:
+            collapsed_samples[rep] = samples
+
     _append_to_fasta(input_fasta_path, output_fasta_path, novel_peptides, collapsed_samples)
 
     stats = _SummaryStats(
         total_rows=data.total_rows,
         total_passed_score=data.total_passed_score,
         total_passed_coverage=data.total_passed_coverage,
-        unique_count=len({normalize_il(pep) for pep in data.peptides}),
-        collapsed_count=len(collapsed_peptides),
+        unique_count=len(unique_peptides),
+        collapsed_count=len(representatives),
         exact_match=len(found_exact),
         bag_match=len(found_by_bags),
         bag_patterns_searched=bag_patterns_searched,

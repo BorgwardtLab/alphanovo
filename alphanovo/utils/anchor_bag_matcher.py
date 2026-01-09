@@ -572,22 +572,21 @@ def _match_pattern_spaced(
     seed_anchors: list[tuple[int, str, int]],
     protein_indices: dict[str, ProteinIndex],
     anchor_occurrences: dict[str, dict[str, list[int]]],
+    *,
+    find_any: bool = False,
 ) -> list[PatternMatch]:
     """Match pattern using spaced anchors (multi-seed approach).
-
-    Uses the longest anchor as primary seed and verifies secondary anchors
-    at their expected relative offsets before full pattern verification.
 
     Args:
         elements: Parsed pattern (list of str anchors or Counter bags)
         seed_anchors: List of (element_index, anchor, offset) from _select_seed_anchors_spaced
         protein_indices: Dict of protein_id -> ProteinIndex
         anchor_occurrences: Pre-computed anchor positions
+        find_any: If True, return after first match
 
     Returns:
         List of PatternMatch objects
     """
-    # Primary anchor is first (longest) in sorted list
     _primary_idx, primary_anchor, primary_offset = seed_anchors[0]
     secondary_anchors = seed_anchors[1:]
 
@@ -599,18 +598,15 @@ def _match_pattern_spaced(
 
         protein_idx = protein_indices[prot_id]
 
-        # Build position sets for O(1) lookup of secondary anchors
         secondary_position_sets: dict[str, set[int]] = {
             anchor: set(anchor_positions.get(anchor, [])) for _idx, anchor, _offset in secondary_anchors
         }
 
         for primary_pos in anchor_positions[primary_anchor]:
-            # Compute pattern start position
             pattern_start = primary_pos - primary_offset
             if pattern_start < 0:
                 continue
 
-            # Quick filter: check if all secondary anchors exist at expected offsets
             all_secondary_match = True
             for _idx, sec_anchor, sec_offset in secondary_anchors:
                 expected_pos = pattern_start + sec_offset
@@ -621,36 +617,34 @@ def _match_pattern_spaced(
             if not all_secondary_match:
                 continue
 
-            # Full verification (including bags)
             end_pos = _verify_pattern_at_position(elements, protein_idx, pattern_start)
             if end_pos is not None:
                 matched_substring = protein_idx.sequence[pattern_start:end_pos]
                 matches.append(PatternMatch(prot_id, pattern_start, end_pos, matched_substring))
+                if find_any:
+                    return matches
 
     return matches
 
 
-def _match_pattern_standard(
+def _match_pattern_standard(  # noqa: PLR0913
     elements: list[str | Counter],
     seed_info: tuple[int, str],
     lengths: list[int],
     protein_indices: dict[str, ProteinIndex],
     anchor_occurrences: dict[str, dict[str, list[int]]],
+    *,
+    find_any: bool = False,
 ) -> list[PatternMatch]:
     """Match pattern using standard single-seed approach.
 
     Args:
-        elements: Parsed pattern (list of str anchors or Counter bags)
-        seed_info: Tuple of (seed_index, seed_anchor) from _select_seed_anchor
-        lengths: Pre-computed lengths of each element
-        protein_indices: Dict of protein_id -> ProteinIndex
-        anchor_occurrences: Pre-computed anchor positions
+        find_any: If True, return after first match.
 
     Returns:
         List of PatternMatch objects
     """
     seed_idx, seed_anchor = seed_info
-    # Compute offset from pattern start to seed anchor
     offset_to_seed = sum(lengths[:seed_idx])
 
     matches: list[PatternMatch] = []
@@ -670,6 +664,8 @@ def _match_pattern_standard(
             if end_pos is not None:
                 matched_substring = protein_idx.sequence[pattern_start:end_pos]
                 matches.append(PatternMatch(prot_id, pattern_start, end_pos, matched_substring))
+                if find_any:
+                    return matches
 
     return matches
 
@@ -678,6 +674,8 @@ def match_pattern(
     elements: list[str | Counter],
     protein_indices: dict[str, ProteinIndex],
     anchor_occurrences: dict[str, dict[str, list[int]]],
+    *,
+    find_any: bool = False,
 ) -> list[PatternMatch]:
     """Match an anchor-bag pattern against proteins.
 
@@ -685,6 +683,7 @@ def match_pattern(
         elements: Parsed pattern (list of str anchors or Counter bags)
         protein_indices: Dict of protein_id -> ProteinIndex
         anchor_occurrences: Pre-computed anchor positions from find_anchor_occurrences
+        find_any: If True, return after first match
 
     Returns:
         List of PatternMatch objects
@@ -695,14 +694,14 @@ def match_pattern(
     lengths = _compute_element_lengths(elements)
     seed_info = _select_seed_anchor(elements)
 
-    # Standard matching: use single seed anchor >= MIN_ANCHOR_LENGTH
     if seed_info is not None:
-        return _match_pattern_standard(elements, seed_info, lengths, protein_indices, anchor_occurrences)
+        return _match_pattern_standard(
+            elements, seed_info, lengths, protein_indices, anchor_occurrences, find_any=find_any
+        )
 
-    # Spaced matching: use multiple shorter anchors
     seed_anchors = _select_seed_anchors_spaced(elements, lengths)
     if seed_anchors is not None:
-        return _match_pattern_spaced(elements, seed_anchors, protein_indices, anchor_occurrences)
+        return _match_pattern_spaced(elements, seed_anchors, protein_indices, anchor_occurrences, find_any=find_any)
 
     return []
 
@@ -767,6 +766,7 @@ def anchor_bag_search(
     normalizer: Callable[[str], str] | None = normalize_il,
     *,
     expand_mass_equivalents: bool = False,
+    find_any: bool = False,
 ) -> tuple[set[str], dict[str, set[str]], dict[str, set[str]]]:
     """Search anchor-bag patterns in a FASTA file.
 
@@ -780,6 +780,7 @@ def anchor_bag_search(
                     Pass None for no normalization.
         expand_mass_equivalents: If True, expand patterns to include mass-equivalent
                     variants (GG<->N, AG<->Q). Default False.
+        find_any: If True, stop after first match per pattern (faster for presence check).
 
     Returns:
         Tuple of:
@@ -804,7 +805,7 @@ def anchor_bag_search(
     protein_to_patterns: dict[str, set[str]] = defaultdict(set)
 
     for original_pattern, elements in patterns_to_match:
-        matches = match_pattern(elements, protein_indices, anchor_occurrences)
+        matches = match_pattern(elements, protein_indices, anchor_occurrences, find_any=find_any)
         if matches:
             matched_proteins = {m.protein_id for m in matches}
             pattern_to_proteins.setdefault(original_pattern, set()).update(matched_proteins)

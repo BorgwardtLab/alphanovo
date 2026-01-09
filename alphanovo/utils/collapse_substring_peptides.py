@@ -1,5 +1,7 @@
 from collections.abc import Callable, Iterable
 
+import ahocorasick
+
 __all__ = ["collapse_peptides", "map_substrings_to_superstrings"]
 
 
@@ -41,21 +43,20 @@ def map_substrings_to_superstrings(peptides: Iterable[str]) -> dict[str, str]:
     canonical_map: dict[str, str] = {_normalize_isoleucine_leucine(pep): _clean_peptide(pep) for pep in canonical_order}
     canonical_keys = list(canonical_map.keys())
 
-    sorted_candidates = sorted(canonical_keys, key=lambda key: (-len(key), key))
-    canonical_mapping: dict[str, str] = {}
+    automaton = ahocorasick.Automaton()
+    for key in canonical_keys:
+        automaton.add_word(key, key)
+    automaton.make_automaton()
 
+    canonical_mapping: dict[str, str] = {key: key for key in canonical_keys}
     for canonical_key in canonical_keys:
-        best_match = canonical_key
-        for candidate in sorted_candidates:
-            if len(candidate) < len(canonical_key):
-                break
-            if (
-                canonical_key != candidate
-                and canonical_key in candidate
-                and (len(candidate) > len(best_match) or (len(candidate) == len(best_match) and candidate < best_match))
-            ):
-                best_match = candidate
-        canonical_mapping[canonical_key] = best_match
+        for _, matched in automaton.iter(canonical_key):
+            if matched != canonical_key:
+                current = canonical_mapping[matched]
+                if len(canonical_key) > len(current) or (
+                    len(canonical_key) == len(current) and canonical_key < current
+                ):
+                    canonical_mapping[matched] = canonical_key
 
     mapping: dict[str, str] = {}
     for peptide in peptides_list:
