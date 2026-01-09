@@ -806,6 +806,87 @@ class DistributedEvalMixin:
 
         return owned_mask
 
+    def _concatenate_outputs(
+        self, outputs_list: list[dict[str, torch.Tensor]]
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Concatenate outputs from multiple batches, padding sequences to max length.
+
+        Parameters
+        ----------
+        outputs_list : list[dict[str, torch.Tensor]]
+            List of output dictionaries from validation/test steps.
+
+        Returns
+        -------
+        tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
+            Tuple of (spec_idx, predictions, gt_tokens, prec_mz, prec_charge, conf).
+        """
+        local_spec_idx = torch.cat([o["spec_idx"] for o in outputs_list])
+
+        # Find max sequence length across all batches for predictions and gt_tokens
+        max_pred_len = max(o["prediction"].size(-1) for o in outputs_list)
+        max_gt_len = max(o["gt_tokens"].size(-1) for o in outputs_list)
+
+        # Pad predictions to max length before concatenating
+        padded_predictions = []
+        for o in outputs_list:
+            pred = o["prediction"]
+            if pred.size(-1) < max_pred_len:
+                pad_size = max_pred_len - pred.size(-1)
+                pred = functional.pad(pred, (0, pad_size), value=0)
+            padded_predictions.append(pred)
+        local_predictions = torch.cat(padded_predictions)
+
+        # Pad gt_tokens to max length before concatenating
+        padded_gt_tokens = []
+        for o in outputs_list:
+            gt = o["gt_tokens"]
+            if gt.size(-1) < max_gt_len:
+                pad_size = max_gt_len - gt.size(-1)
+                gt = functional.pad(gt, (0, pad_size), value=0)
+            padded_gt_tokens.append(gt)
+        local_gt_tokens = torch.cat(padded_gt_tokens)
+
+        local_prec_mz = torch.cat([o["prec_mz"] for o in outputs_list])
+        local_prec_charge = torch.cat([o["prec_charge"] for o in outputs_list])
+        local_conf = torch.cat([o["conf"] for o in outputs_list])
+
+        return local_spec_idx, local_predictions, local_gt_tokens, local_prec_mz, local_prec_charge, local_conf
+
+    def _log_metric_value(self, name: str, value: float | torch.Tensor | dict, prefix: str) -> None:
+        """Log a metric value, handling different value types.
+
+        Parameters
+        ----------
+        name : str
+            Metric name.
+        value : float | torch.Tensor | dict
+            Metric value to log.
+        prefix : str
+            Metric name prefix ("val" or "test").
+        """
+        if isinstance(value, float) or (isinstance(value, torch.Tensor) and value.numel() == 1):
+            self.log(  # type: ignore[attr-defined]
+                name,
+                value,
+                on_step=False,
+                on_epoch=True,
+                sync_dist=True,
+                prog_bar=False,
+            )
+        elif isinstance(value, dict):
+            prefixed_value = {f"{prefix}/{k}": v for k, v in value.items()}
+            self.log_dict(  # type: ignore[attr-defined]
+                prefixed_value,
+                on_step=False,
+                on_epoch=True,
+                sync_dist=True,
+                prog_bar=False,
+            )
+        else:
+            msg = f"Unknown metric value type: {type(value)} for metric {name}"
+            raise ValueError(msg)
+
     def _process_epoch_end(
         self,
         outputs_list: list[dict[str, torch.Tensor]],
@@ -829,38 +910,9 @@ class DistributedEvalMixin:
             return
 
         # Concatenate local outputs
-        # For variable-length sequences (prediction, gt_tokens), we need to pad to max length
-        # before concatenation since different batches may have different sequence lengths
-        local_spec_idx = torch.cat([o["spec_idx"] for o in outputs_list])
-
-        # Find max sequence length across all batches for predictions and gt_tokens
-        max_pred_len = max(o["prediction"].size(-1) for o in outputs_list)
-        max_gt_len = max(o["gt_tokens"].size(-1) for o in outputs_list)
-
-        # Pad predictions to max length before concatenating
-        padded_predictions = []
-        for o in outputs_list:
-            pred = o["prediction"]
-            if pred.size(-1) < max_pred_len:
-                pad_size = max_pred_len - pred.size(-1)
-                # Pad with zeros (padding_idx) along the last dimension
-                pred = functional.pad(pred, (0, pad_size), value=0)
-            padded_predictions.append(pred)
-        local_predictions = torch.cat(padded_predictions)
-
-        # Pad gt_tokens to max length before concatenating
-        padded_gt_tokens = []
-        for o in outputs_list:
-            gt = o["gt_tokens"]
-            if gt.size(-1) < max_gt_len:
-                pad_size = max_gt_len - gt.size(-1)
-                gt = functional.pad(gt, (0, pad_size), value=0)
-            padded_gt_tokens.append(gt)
-        local_gt_tokens = torch.cat(padded_gt_tokens)
-
-        local_prec_mz = torch.cat([o["prec_mz"] for o in outputs_list])
-        local_prec_charge = torch.cat([o["prec_charge"] for o in outputs_list])
-        local_conf = torch.cat([o["conf"] for o in outputs_list])
+        local_spec_idx, local_predictions, local_gt_tokens, local_prec_mz, local_prec_charge, local_conf = (
+            self._concatenate_outputs(outputs_list)
+        )
 
         # Compute ownership mask
         owned_mask = self._compute_ownership_mask(local_spec_idx)
@@ -873,18 +925,33 @@ class DistributedEvalMixin:
                 f"{prefix} samples (rest are padding duplicates)"
             )
 
-        # Update metrics with owned samples only
-        if owned_mask.any():
-            self._log_metrics(
-                prefix=prefix,
-                metrics=metrics,
-                peptides_pred=local_predictions[owned_mask].to(self.device),
-                peptide_truth=local_gt_tokens[owned_mask].to(self.device),
-                prec_mz=local_prec_mz[owned_mask].to(self.device),
-                prec_charge=local_prec_charge[owned_mask].to(self.device),
-                conf=local_conf[owned_mask].to(self.device),
-                sync_dist=True,
-            )
+        # IMPORTANT (DDP): All ranks must call metric.compute() and self.log(..., sync_dist=True)
+        # in the same order. If some ranks skip logging (e.g. because they own zero samples),
+        # NCCL collectives can deadlock and eventually time out.
+        #
+        # We therefore:
+        # - update metrics only on ranks that own samples
+        # - but compute+log on *all* ranks
+        owned_any = bool(owned_mask.any().item())
+        if owned_any:
+            peptides_pred = local_predictions[owned_mask].to(self.device)
+            peptide_truth = local_gt_tokens[owned_mask].to(self.device)
+            prec_mz = local_prec_mz[owned_mask].to(self.device)
+            prec_charge = local_prec_charge[owned_mask].to(self.device)
+            conf = local_conf[owned_mask].to(self.device)
+
+        for name, metric in metrics.items():
+            if owned_any:
+                metric.update(
+                    peptides_pred,
+                    peptide_truth,
+                    prec_mz if metric.prec_mz_required else None,
+                    prec_charge if metric.prec_charge_required else None,
+                    conf if metric.conf_required else None,
+                )
+
+            value = metric.compute()
+            self._log_metric_value(name, value, prefix)
 
         # Reset for next epoch
         for v in metrics.values():
