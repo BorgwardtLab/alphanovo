@@ -9,19 +9,13 @@ sequences in a FASTA file.
 
 Example
 -------
->>> import tempfile
->>> from pathlib import Path
->>> from alphanovo.utils.fasta_mapping import peptide_search
->>> with tempfile.TemporaryDirectory() as tmpdir:
-...     fasta_path = Path(tmpdir) / "toy_proteome.fasta"
-...     _ = fasta_path.write_text(">P1\\nACDEFGHIK\\n", encoding="utf-8")
-...     peptides = ["ACD", "FGH", "XYZ"]
-...     not_found, pep_to_prot, prot_to_pep = peptide_search(peptides, fasta_path)
-...     sorted_not_found = sorted(not_found)
-...     sorted_peptides = sorted(prot_to_pep["P1"])
->>> sorted_not_found
+>>> from pyprojroot import here
+>>> from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search
+>>> fasta = parse_fasta(here() / "tests/test_data/toy_proteome.fasta")
+>>> not_found, pep_to_prot, prot_to_pep = peptide_search(["ACD", "FGH", "XYZ"], fasta)
+>>> sorted(not_found)
 ['XYZ']
->>> sorted_peptides
+>>> sorted(prot_to_pep["TOY_PROT_ALPHA"])
 ['ACD', 'FGH']
 
 The function returns three collections:
@@ -109,16 +103,11 @@ def validate_fasta_format(fasta_path: str | Path) -> tuple[bool, str]:
 
     Examples
     --------
-    >>> import tempfile
-    >>> from pathlib import Path
-    >>> with tempfile.TemporaryDirectory() as tmpdir:
-    ...     # Valid FASTA
-    ...     valid_path = Path(tmpdir) / "valid.fasta"
-    ...     _ = valid_path.write_text(">P1\\nACDEF\\n", encoding="utf-8")
-    ...     is_valid, msg = validate_fasta_format(valid_path)
+    >>> from pyprojroot import here
+    >>> is_valid, msg = validate_fasta_format(here() / "tests/test_data/toy_proteome.fasta")
     >>> is_valid
     True
-    >>> "1 sequence" in msg
+    >>> "3 sequence" in msg
     True
     """
     with _open_fasta(Path(fasta_path)) as handle:

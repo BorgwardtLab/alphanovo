@@ -246,7 +246,7 @@ def _perform_anchor_bag_search(
         Tuple of (found_by_bags, unsearchable_peptides, patterns_searched_count)
     """
     patterns_to_search: list[str] = []
-    pattern_to_peptide: dict[str, str] = {}
+    pattern_to_peptides: dict[str, set[str]] = defaultdict(set)
     unsearchable: set[str] = set()
 
     for peptide in not_found_exact:
@@ -254,7 +254,7 @@ def _perform_anchor_bag_search(
         if bag and "[" in bag:
             if is_searchable_pattern(bag):
                 patterns_to_search.append(bag)
-                pattern_to_peptide[bag] = peptide
+                pattern_to_peptides[bag].add(peptide)
             else:
                 unsearchable.add(peptide)
 
@@ -262,7 +262,9 @@ def _perform_anchor_bag_search(
         return set(), unsearchable, 0
 
     _, pattern_to_proteins, _ = anchor_bag_search(patterns_to_search, fasta, find_any=True)
-    found_by_bags = {pattern_to_peptide[pattern] for pattern in pattern_to_proteins if pattern in pattern_to_peptide}
+    found_by_bags: set[str] = set()
+    for pattern in pattern_to_proteins:
+        found_by_bags.update(pattern_to_peptides.get(pattern, set()))
     return found_by_bags, unsearchable, len(patterns_to_search)
 
 
