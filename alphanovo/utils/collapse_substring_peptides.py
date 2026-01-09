@@ -4,8 +4,6 @@ import ahocorasick
 
 from alphanovo.utils.anchor_bag_matcher import normalize_il
 
-__all__ = ["collapse_peptides", "map_substrings_to_superstrings"]
-
 
 def _unique_preserve_order(items: Iterable[str], key: Callable[[str], str]) -> list[str]:
     """Return unique strings from ``items`` while preserving order, deduping via ``key``."""
