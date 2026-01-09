@@ -65,7 +65,8 @@ setup_experiment() {
         echo "Starting new experiment: ${EXPERIMENT_ID}"
         # Generate persistent IDs for experiment tracking
         WANDB_RUN_ID="$(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid)"
-        COMET_EXPERIMENT_KEY="$(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid)"
+        # Comet requires alphanumeric keys, 32-50 chars (no hyphens like UUID)
+        COMET_EXPERIMENT_KEY="$(python3 -c 'import secrets; print(secrets.token_hex(16))' 2>/dev/null || head -c 16 /dev/urandom | xxd -p | tr -d '\n')"
         # Save state for future restarts
         cat > "${state_file}" << EOF
 WANDB_RUN_ID="${WANDB_RUN_ID}"
