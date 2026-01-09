@@ -3,6 +3,7 @@
 import os
 from typing import TYPE_CHECKING
 
+import torch
 import torch.distributed as dist
 from loguru import logger
 
@@ -100,3 +101,45 @@ def get_world_size_and_rank(trainer: "pl.Trainer | None" = None) -> tuple[int, i
     # Single-process fallback
     logger.debug("Single-process fallback: world_size=1, rank=0")
     return 1, 0
+
+
+def all_gather_variable_tensor(
+    tensor: torch.Tensor, world_size: int, device: torch.device
+) -> tuple[torch.Tensor, list[int]]:
+    """
+    Gather a tensor that might have different sizes across ranks.
+
+    Returns a single concatenated tensor of shape (total_size,) and a list of
+    sizes from each rank.
+
+    Parameters
+    ----------
+    tensor : torch.Tensor
+        Local tensor to gather.
+    world_size : int
+        Number of processes.
+    device : torch.device
+        Device where the tensor is.
+
+    Returns
+    -------
+    torch.Tensor
+        Concatenated tensor containing data from all ranks.
+    list[int]
+        List of sizes from each rank.
+    """
+    if world_size <= 1:
+        return tensor.flatten(), [tensor.numel()]
+
+    # 1. Gather sizes
+    local_size = torch.tensor([tensor.numel()], device=device, dtype=torch.long)
+    size_list = [torch.zeros(1, device=device, dtype=torch.long) for _ in range(world_size)]
+    dist.all_gather(size_list, local_size)
+    sizes = [int(s.item()) for s in size_list]
+
+    # 2. Gather tensors
+    local_tensor = tensor.flatten().to(device)
+    gathered_tensors = [torch.zeros(size, device=device, dtype=local_tensor.dtype) for size in sizes]
+    dist.all_gather(gathered_tensors, local_tensor)
+
+    return torch.cat(gathered_tensors), sizes
