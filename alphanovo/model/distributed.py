@@ -55,6 +55,18 @@ def get_world_size_and_rank(trainer: "pl.Trainer | None" = None) -> tuple[int, i
       by the scheduler before the Python process starts, making them the most
       reliable source for distributed info before ``torch.distributed`` init.
 
+    SLURM handling details:
+
+    - ``SLURM_NTASKS``/``SLURM_PROCID`` already describe process-level parallelism
+      when SLURM launches one task per process (common for DDP). Multiplying by
+      ``trainer.num_devices`` is incorrect in that setup and can lead to
+      inconsistent sharding across ranks and eventual collective hangs.
+
+    - In the "single SLURM task + Lightning spawns per device" setup,
+      ``SLURM_NTASKS`` is 1 while the effective world size is the number of
+      spawned processes. In that case, use trainer config and a local-rank
+      env var as best-effort before ``torch.distributed`` init.
+
     Example
     -------
     >>> # In a sampler or dataset before DDP init:
@@ -71,19 +83,25 @@ def get_world_size_and_rank(trainer: "pl.Trainer | None" = None) -> tuple[int, i
     # SLURM environment variables are set before process starts
     slurm_ntasks = os.environ.get("SLURM_NTASKS")
     if slurm_ntasks is not None:
-        num_devices = trainer.num_devices if trainer is not None else 1
-        world_size = int(slurm_ntasks) * num_devices
+        slurm_ntasks_i = int(slurm_ntasks)
         slurm_procid = os.environ.get("SLURM_PROCID", "0")
-        rank = int(slurm_procid) * num_devices
+        slurm_procid_i = int(slurm_procid)
+
+        if trainer is not None and slurm_ntasks_i == 1:
+            world_size = max(1, trainer.num_devices * trainer.num_nodes)
+            local_rank_env = os.environ.get("LOCAL_RANK") or os.environ.get("SLURM_LOCALID")
+            rank = int(local_rank_env) if local_rank_env is not None else 0
+        else:
+            world_size = max(1, slurm_ntasks_i)
+            rank = slurm_procid_i
         logger.debug(
-            "Using SLURM env vars: SLURM_NTASKS={}, SLURM_PROCID={}, num_devices={}, world_size={}, rank={}",
+            "Using SLURM env vars: SLURM_NTASKS={}, SLURM_PROCID={}, world_size={}, rank={}",
             slurm_ntasks,
             slurm_procid,
-            num_devices,
-            max(1, world_size),
+            world_size,
             rank,
         )
-        return max(1, world_size), rank
+        return world_size, rank
 
     # Fallback for non-SLURM environments (e.g., local multi-GPU)
     if trainer is not None:
