@@ -14,6 +14,7 @@ from lightning.pytorch.plugins.environments import SLURMEnvironment
 from loguru import logger
 from omegaconf import DictConfig
 
+from alphanovo.model.distributed import get_world_size_and_rank
 from alphanovo.runtime.mixins import InferenceMixin, SetupMixin, TrainingMixin
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import SetEpoch
@@ -84,18 +85,23 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         self.datamodule.setup()
 
         self.initialize_model(load_weights=False)
+        _, rank = get_world_size_and_rank(self.trainer)
+
         if self.config.training.validate_before_training:
-            logger.info("Running validation loop first to check the weight initialization performance.")
+            if rank == 0:
+                logger.info("Running validation loop first to check the weight initialization performance.")
             self.trainer.validate(self.model, datamodule=self.datamodule)
 
-        logger.info("Starting training loop.")
+        if rank == 0:
+            logger.info("Starting training loop.")
 
         self.trainer.fit(
             self.model,
             datamodule=self.datamodule,
             ckpt_path=ckpt_path,
         )
-        logger.info("Wrapped up training loop. Running validation loop again to check trained model performance.")
+        if rank == 0:
+            logger.info("Wrapped up training loop. Running validation loop again to check trained model performance.")
         self.trainer.validate(self.model, datamodule=self.datamodule)
 
     def evaluate(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results:
