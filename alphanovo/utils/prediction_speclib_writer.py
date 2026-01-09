@@ -148,16 +148,10 @@ def _attach_source_metadata(predictions: pd.DataFrame, source_precursor: pd.Data
         ].unique()
         raise ValueError(f"Missing fragment indices for spec_idx values: {missing}")
 
-    if "charge" in joined.columns:
-        joined["charge"] = joined["charge"].fillna(joined.get("prec_charge"))
-    else:
-        joined["charge"] = joined["prec_charge"]
+    joined["charge"] = joined.get("charge", joined["prec_charge"]).fillna(joined["prec_charge"])
     joined["charge"] = pd.to_numeric(joined["charge"], errors="raise").astype(int)
 
-    if "precursor_mz" in joined.columns:
-        joined["precursor_mz"] = joined["precursor_mz"].fillna(joined.get("prec_mz"))
-    else:
-        joined["precursor_mz"] = joined["prec_mz"]
+    joined["precursor_mz"] = joined.get("precursor_mz", joined["prec_mz"]).fillna(joined["prec_mz"])
     joined["precursor_mz"] = pd.to_numeric(joined["precursor_mz"], errors="raise")
     return joined
 
@@ -181,10 +175,11 @@ def _reindex_fragment_data(
         fragment_blocks.append(fragment_slice.reset_index(drop=True))
         current_idx += slice_len
 
-    if fragment_blocks:
-        fragment_df = pd.concat(fragment_blocks, ignore_index=True)
-    else:
-        fragment_df = pd.DataFrame(columns=source_fragment.columns)
+    fragment_df = (
+        pd.concat(fragment_blocks, ignore_index=True)
+        if fragment_blocks
+        else pd.DataFrame(columns=source_fragment.columns)
+    )
 
     joined = joined.copy()
     joined["flat_frag_start_idx"] = joined["spec_idx"].map(lambda idx: index_map[int(idx)][0]).astype(int)

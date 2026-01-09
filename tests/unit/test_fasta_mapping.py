@@ -40,9 +40,10 @@ def test_parse_fasta_reads_sequences(tmp_path: Path, test_peptide_acde) -> None:
 def test_peptide_search_basic_matching(tmp_path: Path, test_peptide_acd) -> None:
     fasta_path = tmp_path / "proteome.fasta"
     write_fasta(fasta_path, {"P1": "ACDEFGHIK"})
+    fasta = parse_fasta(fasta_path)
 
     peptides = [test_peptide_acd, "FGH", "XYZ"]
-    not_found, pep_to_prot, prot_to_pep = peptide_search(peptides, fasta_path)
+    not_found, pep_to_prot, prot_to_pep = peptide_search(peptides, fasta)
 
     assert not_found == {"XYZ"}
     assert pep_to_prot == {test_peptide_acd: {"P1"}, "FGH": {"P1"}}
@@ -52,13 +53,14 @@ def test_peptide_search_basic_matching(tmp_path: Path, test_peptide_acd) -> None
 def test_peptide_search_with_normalizer_collapse(tmp_path: Path, test_peptide_acdil) -> None:
     fasta_path = tmp_path / "proteome.fasta"
     write_fasta(fasta_path, {"P1": test_peptide_acdil})
+    fasta = parse_fasta(fasta_path)
 
     peptides = [test_peptide_acdil, "ACDII"]
 
     def collapse_il(seq: str) -> str:
         return seq.replace("L", "I")
 
-    not_found, pep_to_prot, prot_to_pep = peptide_search(peptides, fasta_path, normalizer=collapse_il)
+    not_found, pep_to_prot, prot_to_pep = peptide_search(peptides, fasta, normalizer=collapse_il)
 
     assert not_found == set()
     assert pep_to_prot[test_peptide_acdil] == {"P1"}
@@ -69,13 +71,14 @@ def test_peptide_search_with_normalizer_collapse(tmp_path: Path, test_peptide_ac
 def test_collapse_peptides_and_search_interplay(tmp_path: Path, test_peptide_with_k) -> None:
     fasta_path = tmp_path / "proteome.fasta"
     write_fasta(fasta_path, {"P1": test_peptide_with_k})
+    fasta = parse_fasta(fasta_path)
 
     raw_peptides = [test_peptide_with_k, "EPTID", "TIDEK"]
     collapsed = collapse_peptides(raw_peptides)
 
     assert collapsed == [test_peptide_with_k]
 
-    not_found, pep_to_prot, prot_to_pep = peptide_search(collapsed, fasta_path)
+    not_found, pep_to_prot, prot_to_pep = peptide_search(collapsed, fasta)
     assert not_found == set()
     assert pep_to_prot == {test_peptide_with_k: {"P1"}}
     assert prot_to_pep == {"P1": {test_peptide_with_k}}
@@ -84,9 +87,10 @@ def test_collapse_peptides_and_search_interplay(tmp_path: Path, test_peptide_wit
 def test_peptide_search_rejects_non_string_input(tmp_path: Path, test_peptide_acde) -> None:
     fasta_path = tmp_path / "proteome.fasta"
     write_fasta(fasta_path, {"P1": test_peptide_acde})
+    fasta = parse_fasta(fasta_path)
 
     with pytest.raises(TypeError):
-        peptide_search([test_peptide_acde, None], fasta_path)
+        peptide_search([test_peptide_acde, None], fasta)
 
 
 def test_parse_fasta_reads_packaged_fixture(toy_fasta_path: Path, toy_fasta_sequences: dict[str, str]) -> None:
@@ -95,8 +99,9 @@ def test_parse_fasta_reads_packaged_fixture(toy_fasta_path: Path, toy_fasta_sequ
 
 
 def test_peptide_search_with_packaged_fixture(toy_fasta_path: Path) -> None:
+    fasta = parse_fasta(toy_fasta_path)
     peptides = ["ACDIL", "PEPTIDE", "GHIK", "XYZ"]
-    not_found, pep_to_prot, prot_to_pep = peptide_search(peptides, toy_fasta_path)
+    not_found, pep_to_prot, prot_to_pep = peptide_search(peptides, fasta)
 
     assert not_found == {"XYZ"}
     assert pep_to_prot["ACDIL"] == {"TOY_PROT_BETA"}

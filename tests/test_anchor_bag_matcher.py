@@ -24,6 +24,7 @@ from alphanovo.utils.anchor_bag_matcher import (
     normalize_il,
     parse_pattern,
 )
+from alphanovo.utils.fasta_mapping import parse_fasta
 
 
 def _get_anchor_occurrences(elements, protein_indices):
@@ -56,7 +57,7 @@ class TestParsePattern:
     def test_parse_bag_anchor_bag(self):
         """Pattern [FL]ELIQQ[AM]."""
 
-        result = parse_pattern("[FL]ELIQQ[AM]")
+        result = parse_pattern("[FL]ELIQQ[AM]", normalizer=str)
         assert result == [Counter("FL"), "ELIQQ", Counter("AM")]
 
     def test_parse_empty_string(self):
@@ -477,10 +478,11 @@ class TestSpacedAnchorMatching:
         """High-level API finds patterns via spaced matching."""
         fasta_path = tmp_path / "test.fasta"
         fasta_path.write_text(">P1\nXYZACBDEFXYZ\n")
+        fasta = parse_fasta(fasta_path)
 
         # Pattern with 3-char max anchor
         patterns = ["A[BC]DEF"]
-        not_found, p2prot, _ = anchor_bag_search(patterns, fasta_path)
+        not_found, p2prot, _ = anchor_bag_search(patterns, fasta)
 
         assert "A[BC]DEF" in p2prot
         assert p2prot["A[BC]DEF"] == {"P1"}
@@ -489,10 +491,11 @@ class TestSpacedAnchorMatching:
         """High-level API correctly reports not found for spaced patterns."""
         fasta_path = tmp_path / "test.fasta"
         fasta_path.write_text(">P1\nXYZABCDEFXYZ\n")
+        fasta = parse_fasta(fasta_path)
 
         # Pattern doesn't match (wrong bag composition)
         patterns = ["A[XY]DEF"]
-        not_found, _, _ = anchor_bag_search(patterns, fasta_path)
+        not_found, _, _ = anchor_bag_search(patterns, fasta)
 
         assert "A[XY]DEF" in not_found
 
@@ -504,9 +507,10 @@ class TestAnchorBagSearch:
         """Basic search with mixed patterns."""
         fasta_path = tmp_path / "test.fasta"
         fasta_path.write_text(">P1\nXYZPEPTIDEXYZ\n>P2\nABCDEF\n")
+        fasta = parse_fasta(fasta_path)
 
         patterns = ["PEPTIDE", "NOTFOUND"]
-        not_found, p2prot, prot2p = anchor_bag_search(patterns, fasta_path)
+        not_found, p2prot, prot2p = anchor_bag_search(patterns, fasta)
 
         assert "NOTFOUND" in not_found
         assert p2prot["PEPTIDE"] == {"P1"}
@@ -517,9 +521,10 @@ class TestAnchorBagSearch:
         """Search with anchor-bag pattern."""
         fasta_path = tmp_path / "test.fasta"
         fasta_path.write_text(">P1\nXFLELIQQAMX\n")
+        fasta = parse_fasta(fasta_path)
 
         patterns = ["[FL]ELIQQ[AM]"]
-        not_found, p2prot, _prot2p = anchor_bag_search(patterns, fasta_path)
+        not_found, p2prot, _prot2p = anchor_bag_search(patterns, fasta)
 
         assert len(not_found) == 0
         assert "[FL]ELIQQ[AM]" in p2prot
@@ -529,8 +534,9 @@ class TestAnchorBagSearch:
         """Empty pattern list."""
         fasta_path = tmp_path / "test.fasta"
         fasta_path.write_text(">P1\nABCDEF\n")
+        fasta = parse_fasta(fasta_path)
 
-        not_found, p2prot, prot2p = anchor_bag_search([], fasta_path)
+        not_found, p2prot, prot2p = anchor_bag_search([], fasta)
 
         assert not_found == set()
         assert p2prot == {}
@@ -540,9 +546,10 @@ class TestAnchorBagSearch:
         """Search across multiple proteins."""
         fasta_path = tmp_path / "test.fasta"
         fasta_path.write_text(">P1\nXPEPTIDEX\n>P2\nYPEPTIDEY\n>P3\nABCDEF\n")
+        fasta = parse_fasta(fasta_path)
 
         patterns = ["PEPTIDE"]
-        not_found, p2prot, _prot2p = anchor_bag_search(patterns, fasta_path)
+        not_found, p2prot, _prot2p = anchor_bag_search(patterns, fasta)
 
         assert len(not_found) == 0
         assert p2prot["PEPTIDE"] == {"P1", "P2"}
@@ -551,9 +558,10 @@ class TestAnchorBagSearch:
         """Patterns with only short anchors are skipped."""
         fasta_path = tmp_path / "test.fasta"
         fasta_path.write_text(">P1\nABCD\n")
+        fasta = parse_fasta(fasta_path)
 
         patterns = ["[AB][CD]"]  # All bags, no long anchors
-        not_found, _p2prot, _prot2p = anchor_bag_search(patterns, fasta_path)
+        not_found, _p2prot, _prot2p = anchor_bag_search(patterns, fasta)
 
         assert "[AB][CD]" in not_found  # Skipped due to no anchor >= 4
 
@@ -561,8 +569,9 @@ class TestAnchorBagSearch:
         """Test building FASTA index."""
         fasta_path = tmp_path / "test.fasta"
         fasta_path.write_text(">P1\nACDEF\n>P2\nGHIKL\n")
+        fasta = parse_fasta(fasta_path)
 
-        indices = build_fasta_index(fasta_path)
+        indices = build_fasta_index(fasta, normalizer=str)
 
         assert len(indices) == 2
         assert "P1" in indices
@@ -596,13 +605,14 @@ class TestILNormalization:
         """build_fasta_index normalizes sequences when normalizer provided."""
         fasta_path = tmp_path / "test.fasta"
         fasta_path.write_text(">P1\nPEPTLDE\n")
+        fasta = parse_fasta(fasta_path)
 
-        # Without normalizer - keeps L
-        indices = build_fasta_index(fasta_path, normalizer=None)
+        # No normalization (str identity) - keeps L
+        indices = build_fasta_index(fasta, normalizer=str)
         assert indices["P1"].sequence == "PEPTLDE"
 
-        # With I/L normalizer - L becomes I
-        indices = build_fasta_index(fasta_path, normalizer=normalize_il)
+        # With I/L normalizer - L becomes I (this is the default)
+        indices = build_fasta_index(fasta, normalizer=normalize_il)
         assert indices["P1"].sequence == "PEPTIDE"
 
     def test_anchor_bag_search_il_agnostic_by_default(self, tmp_path):
@@ -610,9 +620,10 @@ class TestILNormalization:
         fasta_path = tmp_path / "test.fasta"
         # Protein has I, pattern has L - should still match
         fasta_path.write_text(">P1\nXYZPEPTIDEXYZ\n")
+        fasta = parse_fasta(fasta_path)
 
         patterns = ["PEPTLDE"]  # L instead of I
-        not_found, p2prot, _prot2p = anchor_bag_search(patterns, fasta_path)
+        not_found, p2prot, _prot2p = anchor_bag_search(patterns, fasta)
 
         assert len(not_found) == 0
         assert "PEPTLDE" in p2prot
@@ -623,9 +634,10 @@ class TestILNormalization:
         fasta_path = tmp_path / "test.fasta"
         # Protein has FLEIIQQ (with I), pattern has [FL]ELIQQ (with L in bag)
         fasta_path.write_text(">P1\nXFIEIIQQAMX\n")
+        fasta = parse_fasta(fasta_path)
 
         patterns = ["[FL]EIIQQ[AM]"]  # L in bag
-        not_found, p2prot, _prot2p = anchor_bag_search(patterns, fasta_path)
+        not_found, p2prot, _prot2p = anchor_bag_search(patterns, fasta)
 
         assert len(not_found) == 0
         assert "[FL]EIIQQ[AM]" in p2prot
@@ -634,10 +646,11 @@ class TestILNormalization:
         """anchor_bag_search can disable I/L normalization."""
         fasta_path = tmp_path / "test.fasta"
         fasta_path.write_text(">P1\nXYZPEPTIDEXYZ\n")
+        fasta = parse_fasta(fasta_path)
 
         patterns = ["PEPTLDE"]  # L instead of I
-        # Explicitly disable normalization
-        not_found, _p2prot, _prot2p = anchor_bag_search(patterns, fasta_path, normalizer=None)
+        # Use str identity to disable I/L normalization
+        not_found, _p2prot, _prot2p = anchor_bag_search(patterns, fasta, normalizer=str)
 
         # Should NOT match because L != I without normalization
         assert "PEPTLDE" in not_found
@@ -770,9 +783,10 @@ class TestMassEquivalenceExpansion:
         """Pattern with N finds protein with GG."""
         fasta_path = tmp_path / "test.fasta"
         fasta_path.write_text(">P1\nXYZPEGGTIDEXYZ\n")
+        fasta = parse_fasta(fasta_path)
 
         patterns = ["PENTIDE"]
-        not_found, p2prot, _ = anchor_bag_search(patterns, fasta_path, expand_mass_equivalents=True)
+        not_found, p2prot, _ = anchor_bag_search(patterns, fasta, expand_mass_equivalents=True)
 
         assert "PENTIDE" in p2prot
         assert p2prot["PENTIDE"] == {"P1"}
@@ -781,9 +795,10 @@ class TestMassEquivalenceExpansion:
         """Pattern with [GG] bag finds protein with N."""
         fasta_path = tmp_path / "test.fasta"
         fasta_path.write_text(">P1\nXYZPENTIDEXYZ\n")
+        fasta = parse_fasta(fasta_path)
 
         patterns = ["PE[GG]TIDE"]
-        not_found, p2prot, _ = anchor_bag_search(patterns, fasta_path, expand_mass_equivalents=True)
+        not_found, p2prot, _ = anchor_bag_search(patterns, fasta, expand_mass_equivalents=True)
 
         assert "PE[GG]TIDE" in p2prot
         assert p2prot["PE[GG]TIDE"] == {"P1"}
@@ -792,9 +807,10 @@ class TestMassEquivalenceExpansion:
         """Pattern with Q finds protein with AG."""
         fasta_path = tmp_path / "test.fasta"
         fasta_path.write_text(">P1\nXYZPEAGTIDEXYZ\n")
+        fasta = parse_fasta(fasta_path)
 
         patterns = ["PEQTIDE"]
-        not_found, p2prot, _ = anchor_bag_search(patterns, fasta_path, expand_mass_equivalents=True)
+        not_found, p2prot, _ = anchor_bag_search(patterns, fasta, expand_mass_equivalents=True)
 
         assert "PEQTIDE" in p2prot
 
@@ -802,9 +818,10 @@ class TestMassEquivalenceExpansion:
         """Pattern with [AG] bag finds protein with Q."""
         fasta_path = tmp_path / "test.fasta"
         fasta_path.write_text(">P1\nXYZPEQTIDEXYZ\n")
+        fasta = parse_fasta(fasta_path)
 
         patterns = ["PE[AG]TIDE"]
-        not_found, p2prot, _ = anchor_bag_search(patterns, fasta_path, expand_mass_equivalents=True)
+        not_found, p2prot, _ = anchor_bag_search(patterns, fasta, expand_mass_equivalents=True)
 
         assert "PE[AG]TIDE" in p2prot
 
@@ -812,9 +829,10 @@ class TestMassEquivalenceExpansion:
         """Mass equivalence expansion is disabled by default."""
         fasta_path = tmp_path / "test.fasta"
         fasta_path.write_text(">P1\nXYZPEGGTIDEXYZ\n")
+        fasta = parse_fasta(fasta_path)
 
         patterns = ["PENTIDE"]
-        not_found, p2prot, _ = anchor_bag_search(patterns, fasta_path)
+        not_found, p2prot, _ = anchor_bag_search(patterns, fasta)
 
         # Should NOT find because expansion is disabled
         assert "PENTIDE" in not_found
@@ -823,9 +841,10 @@ class TestMassEquivalenceExpansion:
         """Pattern matches both exact and mass-equivalent proteins."""
         fasta_path = tmp_path / "test.fasta"
         fasta_path.write_text(">P1\nXYZPENTIDEXYZ\n>P2\nXYZPEGGTIDEXYZ\n")
+        fasta = parse_fasta(fasta_path)
 
         patterns = ["PENTIDE"]
-        not_found, p2prot, _ = anchor_bag_search(patterns, fasta_path, expand_mass_equivalents=True)
+        not_found, p2prot, _ = anchor_bag_search(patterns, fasta, expand_mass_equivalents=True)
 
         assert "PENTIDE" in p2prot
         assert p2prot["PENTIDE"] == {"P1", "P2"}
@@ -835,12 +854,13 @@ class TestMassEquivalenceExpansion:
         fasta_path = tmp_path / "test.fasta"
         # Protein has I and GG
         fasta_path.write_text(">P1\nXYZPEGGTIDEXYZ\n")
+        fasta = parse_fasta(fasta_path)
 
         # Pattern has L and N (both should be normalized/expanded)
         patterns = ["PENTLDE"]  # L->I, N->[GG]
         not_found, p2prot, _ = anchor_bag_search(
             patterns,
-            fasta_path,
+            fasta,
             normalizer=normalize_il,
             expand_mass_equivalents=True,
         )

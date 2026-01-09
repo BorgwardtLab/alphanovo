@@ -24,7 +24,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
-import pandas as pd
 
 if TYPE_CHECKING:
     from alphabase.spectral_library.flat import SpecLibFlat
@@ -90,7 +89,7 @@ class PartiallyResolvedSequence:
 
 
 def bond_coverage_from_dense(
-    fragment_intensity_df: pd.DataFrame,
+    fragment_matrix: np.ndarray,
     frag_start_idx: int,
     frag_stop_idx: int,
     intensity_threshold: float = 0.0,
@@ -103,7 +102,7 @@ def bond_coverage_from_dense(
     - Non-zero intensity means that cleavage site was observed
 
     Args:
-        fragment_intensity_df: Dense intensity matrix from add_dense_lib
+        fragment_matrix: Dense intensity matrix as numpy array (pre-converted from DataFrame)
         frag_start_idx: Start index in dense matrix for this precursor
         frag_stop_idx: Stop index in dense matrix for this precursor
         intensity_threshold: Minimum intensity to consider as "observed"
@@ -111,9 +110,9 @@ def bond_coverage_from_dense(
     Returns:
         Boolean array of shape (n_sites,) where n_sites = nAA - 1
     """
-    frag_matrix = fragment_intensity_df.iloc[frag_start_idx:frag_stop_idx].to_numpy()
+    frag_slice = fragment_matrix[frag_start_idx:frag_stop_idx]
     # A cleavage site is observed if ANY fragment type has intensity > threshold
-    return (frag_matrix > intensity_threshold).any(axis=1)
+    return (frag_slice > intensity_threshold).any(axis=1)
 
 
 def resolved_mask_from_bonds(bond_coverage: np.ndarray) -> np.ndarray:
@@ -198,7 +197,7 @@ def build_anchor_bag(
 
 def compute_anchor_bag(
     sequence: str,
-    fragment_intensity_df: pd.DataFrame,
+    fragment_matrix: np.ndarray,
     frag_start_idx: int,
     frag_stop_idx: int,
     intensity_threshold: float = 0.0,
@@ -207,7 +206,7 @@ def compute_anchor_bag(
 
     Args:
         sequence: Peptide sequence
-        fragment_intensity_df: Dense intensity matrix from SpecLibFlat
+        fragment_matrix: Dense intensity matrix as numpy array (pre-converted from DataFrame)
         frag_start_idx: Start index in dense matrix
         frag_stop_idx: Stop index in dense matrix
         intensity_threshold: Minimum intensity to count as observed
@@ -233,7 +232,7 @@ def compute_anchor_bag(
             resolved_mask=np.array([True], dtype=bool),
         )
 
-    bonds = bond_coverage_from_dense(fragment_intensity_df, frag_start_idx, frag_stop_idx, intensity_threshold)
+    bonds = bond_coverage_from_dense(fragment_matrix, frag_start_idx, frag_stop_idx, intensity_threshold)
     resolved_mask = resolved_mask_from_bonds(bonds)
     elements = build_anchor_bag(sequence, resolved_mask, bonds)
 
@@ -263,23 +262,19 @@ def compute_anchor_bag_for_library(
         raise ValueError("Dense matrices not available. Run add_dense_lib first.")
 
     precursor_df = speclib.precursor_df
-    fragment_intensity_df = speclib._fragment_intensity_df
+    fragment_matrix = speclib._fragment_intensity_df.to_numpy()
 
     sequences = precursor_df["sequence"].tolist()
     frag_starts = precursor_df["frag_start_idx"].to_numpy(dtype=int)
     frag_stops = precursor_df["frag_stop_idx"].to_numpy(dtype=int)
 
-    results = []
-    for i, seq in enumerate(sequences):
-        sequence = seq.decode() if isinstance(seq, bytes) else seq
-
-        result = compute_anchor_bag(
-            sequence=sequence,
-            fragment_intensity_df=fragment_intensity_df,
+    return [
+        compute_anchor_bag(
+            sequence=seq.decode() if isinstance(seq, bytes) else seq,
+            fragment_matrix=fragment_matrix,
             frag_start_idx=frag_starts[i],
             frag_stop_idx=frag_stops[i],
             intensity_threshold=intensity_threshold,
         )
-        results.append(result)
-
-    return results
+        for i, seq in enumerate(sequences)
+    ]

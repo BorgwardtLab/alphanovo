@@ -8,6 +8,7 @@ import pytest
 from alphanovo.cli.extend_fasta import _perform_anchor_bag_search
 from alphanovo.cli.extend_fasta import main as extend_main
 from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern
+from alphanovo.utils.fasta_mapping import parse_fasta
 
 
 def write_fasta(path: Path, entries: dict[str, str]) -> None:
@@ -322,6 +323,7 @@ class TestPerformAnchorBagSearch:
         """Peptides with no anchor >= 4 should be marked as unsearchable."""
         fasta_path = tmp_path / "test.fasta"
         write_fasta(fasta_path, {"prot1": "XYZPEPTIDEXYZ"})
+        fasta = parse_fasta(fasta_path)
 
         not_found_exact = {"PEPTIDE", "SHORT"}
         peptide_to_bag = {
@@ -329,7 +331,7 @@ class TestPerformAnchorBagSearch:
             "SHORT": "[SHORT]",  # All bag, no anchors
         }
 
-        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta_path)
+        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta)
 
         assert "PEPTIDE" in unsearchable  # No anchor >= 4
         assert "SHORT" in unsearchable  # No anchors at all
@@ -339,13 +341,14 @@ class TestPerformAnchorBagSearch:
         """Peptides with anchor >= 4 should be searched, not marked unsearchable."""
         fasta_path = tmp_path / "test.fasta"
         write_fasta(fasta_path, {"prot1": "XYZLONGANCHORXYZ"})
+        fasta = parse_fasta(fasta_path)
 
         not_found_exact = {"TESTPEPTIDE"}
         peptide_to_bag = {
             "TESTPEPTIDE": "[AB]LONGANCHOR[CD]",  # "LONGANCHOR" is 10 chars
         }
 
-        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta_path)
+        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta)
 
         assert "TESTPEPTIDE" not in unsearchable
         assert searched == 1
@@ -354,6 +357,7 @@ class TestPerformAnchorBagSearch:
         """Mix of searchable and unsearchable patterns."""
         fasta_path = tmp_path / "test.fasta"
         write_fasta(fasta_path, {"prot1": "XYZLONGANCHORXYZ"})
+        fasta = parse_fasta(fasta_path)
 
         not_found_exact = {"SEARCHABLE", "UNSEARCHABLE"}
         peptide_to_bag = {
@@ -361,7 +365,7 @@ class TestPerformAnchorBagSearch:
             "UNSEARCHABLE": "[ABC]DE[FGH]",  # No anchor >= 4
         }
 
-        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta_path)
+        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta)
 
         assert "UNSEARCHABLE" in unsearchable
         assert "SEARCHABLE" not in unsearchable

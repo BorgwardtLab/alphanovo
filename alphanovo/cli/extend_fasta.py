@@ -7,7 +7,6 @@ peptides to an existing FASTA while printing a summary report.
 
 import argparse
 import re
-import sys
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -15,6 +14,7 @@ from glob import glob
 from pathlib import Path
 
 import pandas as pd
+from loguru import logger
 
 from alphanovo.utils.anchor_bag_matcher import (
     anchor_bag_search,
@@ -22,7 +22,7 @@ from alphanovo.utils.anchor_bag_matcher import (
     normalize_il,
 )
 from alphanovo.utils.collapse_substring_peptides import map_substrings_to_superstrings
-from alphanovo.utils.fasta_mapping import peptide_search, validate_fasta_format
+from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search, validate_fasta_format
 
 PREDICTION_COLUMNS = ["peptide_prediction_detokenized_unmodified", "score"]
 PREDICTION_COLUMNS_WITH_BAGS = ["peptide_prediction_detokenized_unmodified", "score", "sequence_with_bags"]
@@ -74,7 +74,7 @@ def _resolve_prediction_paths(patterns: Iterable[str]) -> list[Path]:
             expanded_iter = [pattern]
         expanded = [Path(p) for p in expanded_iter]
         if not expanded:
-            print(f"[warn] Pattern produced no files: {pattern}", file=sys.stderr)
+            logger.warning(f"Pattern produced no files: {pattern}")
         for path in expanded:
             if path.is_file():
                 resolved = path.resolve()
@@ -82,7 +82,7 @@ def _resolve_prediction_paths(patterns: Iterable[str]) -> list[Path]:
                     paths.append(resolved)
                     seen.add(resolved)
             else:
-                print(f"[warn] Ignoring non-file path: {path}", file=sys.stderr)
+                logger.warning(f"Ignoring non-file path: {path}")
     return paths
 
 
@@ -235,19 +235,10 @@ def _create_argument_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _process_prediction_file(
-    path: Path,
-    min_score: float,
-    options: LoadOptions,
-) -> tuple[list[str], list[str], int, int, int]:
-    """Process a single prediction file and return peptides, bags, rows, passed_score, passed_coverage."""
-    return _load_filtered_peptides(path, min_score, options)
-
-
 def _perform_anchor_bag_search(
     not_found_exact: set[str],
     peptide_to_bag: dict[str, str],
-    fasta_path: Path,
+    fasta: dict[str, str],
 ) -> tuple[set[str], set[str], int]:
     """Perform anchor-bag search for peptides not found by exact match.
 
@@ -270,7 +261,7 @@ def _perform_anchor_bag_search(
     if not patterns_to_search:
         return set(), unsearchable, 0
 
-    _, pattern_to_proteins, _ = anchor_bag_search(patterns_to_search, fasta_path, find_any=True)
+    _, pattern_to_proteins, _ = anchor_bag_search(patterns_to_search, fasta, find_any=True)
     found_by_bags = {pattern_to_peptide[pattern] for pattern in pattern_to_proteins if pattern in pattern_to_peptide}
     return found_by_bags, unsearchable, len(patterns_to_search)
 
@@ -304,7 +295,7 @@ def _aggregate_predictions(
 
     for path in prediction_paths:
         sample_id = _extract_sample_id(path)
-        file_peptides, file_bags, rows, passed_score, passed_coverage = _process_prediction_file(
+        file_peptides, file_bags, rows, passed_score, passed_coverage = _load_filtered_peptides(
             path, min_score, options
         )
         for pep in file_peptides:
@@ -409,19 +400,20 @@ def main(argv: list[str] | None = None) -> int:
 
     prediction_paths = _resolve_prediction_paths(args.predictions)
     if not prediction_paths:
-        print("No prediction files found. Aborting.", file=sys.stderr)
+        logger.error("No prediction files found. Aborting.")
         return 1
 
     input_fasta_path = Path(args.fasta).resolve()
     if not input_fasta_path.is_file():
-        print(f"FASTA file not found: {input_fasta_path}", file=sys.stderr)
+        logger.error(f"FASTA file not found: {input_fasta_path}")
         return 1
 
     is_valid, validation_msg = validate_fasta_format(input_fasta_path)
     if not is_valid:
-        print(f"FASTA validation failed: {validation_msg}", file=sys.stderr)
+        logger.error(f"FASTA validation failed: {validation_msg}")
         return 1
 
+    fasta = parse_fasta(input_fasta_path)
     output_fasta_path = Path(args.output_fasta).resolve()
 
     options = LoadOptions(
@@ -432,18 +424,21 @@ def main(argv: list[str] | None = None) -> int:
     peptide_to_bag = _build_peptide_bag_map(data.peptides, data.bags)
 
     if not data.peptides:
-        print("No peptides passed the filters; FASTA remains unchanged.", file=sys.stderr)
+        logger.warning("No peptides passed the filters; FASTA remains unchanged.")
         _append_to_fasta(input_fasta_path, output_fasta_path, [])
-        print("Summary:")
-        print("\n".join(data.summary_entries))
-        if options.require_full_coverage:
-            print(
-                f"Overall: total={data.total_rows:,} | score_pass={data.total_passed_score:,} | coverage_pass={data.total_passed_coverage:,} | unique_after_filters=0 | collapsed=0 | existing_in_fasta=0 | appended=0"
-            )
-        else:
-            print(
-                f"Overall: total={data.total_rows:,} | score_pass={data.total_passed_score:,} | unique_after_filters=0 | collapsed=0 | existing_in_fasta=0 | appended=0"
-            )
+        empty_stats = _SummaryStats(
+            total_rows=data.total_rows,
+            total_passed_score=data.total_passed_score,
+            total_passed_coverage=data.total_passed_coverage,
+            unique_count=0,
+            collapsed_count=0,
+            exact_match=0,
+            bag_match=0,
+            bag_patterns_searched=0,
+            unsearchable_skipped=0,
+            appended=0,
+        )
+        _print_final_summary(data.summary_entries, empty_stats, output_fasta_path, options, use_anchor_bags=False)
         return 0
 
     # Step 1: Get unique peptides (order-preserving) and compute representative mapping
@@ -452,12 +447,12 @@ def main(argv: list[str] | None = None) -> int:
     rep_to_originals = _build_representative_to_originals(unique_peptides, representative_map)
 
     # Step 2: Search ORIGINAL peptides first (before collapsing)
-    not_found_exact, _, _ = peptide_search(unique_peptides, input_fasta_path, normalizer=normalize_il)
+    not_found_exact, _, _ = peptide_search(unique_peptides, fasta, normalizer=normalize_il)
     found_exact = set(unique_peptides) - not_found_exact
 
     # Step 3: Bag search on originals not found exactly
     found_by_bags, unsearchable, bag_patterns_searched = (
-        _perform_anchor_bag_search(not_found_exact, peptide_to_bag, input_fasta_path)
+        _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta)
         if args.use_anchor_bags and peptide_to_bag
         else (set(), set(), 0)
     )

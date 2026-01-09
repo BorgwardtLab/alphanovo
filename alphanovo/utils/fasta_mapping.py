@@ -172,10 +172,10 @@ def parse_fasta(fasta_path: str | Path) -> dict[str, str]:
 
 def peptide_search(
     peptide_list: Iterable[str],
-    fasta_path: str | Path,
+    fasta: dict[str, str],
     normalizer: Callable[[str], str] | None = None,
 ) -> tuple[set[str], dict[str, set[str]], dict[str, set[str]]]:
-    """Search *k*-mer peptides in a FASTA file and build mapping tables.
+    """Search *k*-mer peptides in a FASTA and build mapping tables.
 
     The search is performed with an Aho-Corasick automaton, which allows for
     simultaneous matching of many peptide patterns in linear time with respect
@@ -185,8 +185,8 @@ def peptide_search(
     ----------
     peptide_list : Iterable[str]
         Collection (any iterable) of peptide strings to be searched for.
-    fasta_path : str | pathlib.Path
-        Path to the FASTA file containing protein sequences.
+    fasta : dict[str, str]
+        Dict mapping protein IDs to sequences (from parse_fasta).
     normalizer : Callable[[str], str] | None, optional
         Function applied to both peptide strings and protein sequences prior to
         matching (e.g., to perform case folding or I/L collapsing). When ``None``,
@@ -202,8 +202,6 @@ def peptide_search(
 
     if normalizer is None:
         normalizer = _identity
-
-    fasta = parse_fasta(fasta_path)
 
     normalized_to_original: dict[str, set[str]] = defaultdict(set)
     original_peptides: set[str] = set()

@@ -2,17 +2,9 @@ from collections.abc import Callable, Iterable
 
 import ahocorasick
 
+from alphanovo.utils.anchor_bag_matcher import normalize_il
+
 __all__ = ["collapse_peptides", "map_substrings_to_superstrings"]
-
-
-def _clean_peptide(sequence: str) -> str:
-    """Trim whitespace and uppercase peptide strings."""
-    return sequence.strip().upper()
-
-
-def _normalize_isoleucine_leucine(sequence: str) -> str:
-    """Normalize a peptide string by uppercasing and collapsing I/L differences."""
-    return _clean_peptide(sequence).replace("L", "I")
 
 
 def _unique_preserve_order(items: Iterable[str], key: Callable[[str], str]) -> list[str]:
@@ -39,8 +31,8 @@ def map_substrings_to_superstrings(peptides: Iterable[str]) -> dict[str, str]:
     if not peptides_list:
         return {}
 
-    canonical_order = _unique_preserve_order(peptides_list, key=_normalize_isoleucine_leucine)
-    canonical_map: dict[str, str] = {_normalize_isoleucine_leucine(pep): _clean_peptide(pep) for pep in canonical_order}
+    canonical_order = _unique_preserve_order(peptides_list, key=normalize_il)
+    canonical_map: dict[str, str] = {normalize_il(pep): pep.strip().upper() for pep in canonical_order}
     canonical_keys = list(canonical_map.keys())
 
     automaton = ahocorasick.Automaton()
@@ -60,9 +52,9 @@ def map_substrings_to_superstrings(peptides: Iterable[str]) -> dict[str, str]:
 
     mapping: dict[str, str] = {}
     for peptide in peptides_list:
-        normalized = _normalize_isoleucine_leucine(peptide)
+        normalized = normalize_il(peptide)
         representative_canonical = canonical_mapping.get(normalized, normalized)
-        cleaned_peptide = _clean_peptide(peptide)
+        cleaned_peptide = peptide.strip().upper()
         representative = canonical_map.get(representative_canonical, cleaned_peptide)
         mapping[cleaned_peptide] = representative
 
@@ -71,15 +63,14 @@ def map_substrings_to_superstrings(peptides: Iterable[str]) -> dict[str, str]:
 
 def collapse_peptides(peptides: Iterable[str]) -> list[str]:
     """Collapse peptides by replacing substrings with their selected superstrings (I/L agnostic)."""
-    peptides_iterable = list(peptides)
-    mapping = map_substrings_to_superstrings(peptides_iterable)
+    peptides_list = list(peptides)
+    mapping = map_substrings_to_superstrings(peptides_list)
+
     collapsed: list[str] = []
     seen: set[str] = set()
 
-    for peptide in peptides_iterable:
-        if not isinstance(peptide, str):
-            continue
-        cleaned = _clean_peptide(peptide)
+    for peptide in peptides_list:
+        cleaned = peptide.strip().upper() if isinstance(peptide, str) else ""
         if not cleaned:
             continue
         representative = mapping.get(cleaned, cleaned)
