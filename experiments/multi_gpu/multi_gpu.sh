@@ -28,37 +28,37 @@ esac
 # EXPERIMENT CONFIGURATIONS
 # =============================================================================
 
-# config_4gpu_train_hpcl94g() {
-#     NAME="4gpu_train_hpcl94g"
-#     NUM_GPUS=4
-#     TIME="10-00:00:00"
-#     HYDRA_OVERRIDES=(
-#         "data=mpib_metaptcm_v07"
-#         "loaders.train.batch_size=120"
-#         "training.accumulate_grad_batches=4"
-#         "training.schedule_type=cosine"
-#         "training.validate_before_training=false"
-#         "training.max_epochs=10"
-#     )
-# }
+config_4gpu_train_hpcl94g() {
+    NAME="4gpu_train_hpcl94g"
+    NUM_GPUS=4
+    TIME="10-00:00:00"
+    HYDRA_OVERRIDES=(
+        "data=mpib_metaptcm_v07"
+        "loaders.train.batch_size=120"
+        "training.accumulate_grad_batches=4"
+        "training.schedule_type=cosine"
+        "training.validate_before_training=false"
+        "training.max_epochs=10"
+    )
+}
 
 
-# config_2gpu_train_hpcl93() {
-#     NAME="2gpu_train_hpcl93"
-#     NUM_GPUS=2
-#     GPU_TYPE="l40s"
-#     PARTITION="p.hpcl93"
-#     TIME="10-00:00:00"
-#     HYDRA_OVERRIDES=(
-#         "data=mpib_metaptcm_v07"
-#         "loaders=l40"
-#         "training.accumulate_grad_batches=8"
-#         "training.schedule_type=cosine"
-#         "training.validate_before_training=true"
-#         "training.max_epochs=10"
-#         "training.val_check_interval=0.01"
-#     )
-# }
+config_2gpu_train_hpcl93() {
+    NAME="2gpu_train_hpcl93"
+    NUM_GPUS=2
+    GPU_TYPE="l40s"
+    PARTITION="p.hpcl93"
+    TIME="10-00:00:00"
+    HYDRA_OVERRIDES=(
+        "data=mpib_metaptcm_v07"
+        "loaders=l40"
+        "training.accumulate_grad_batches=8"
+        "training.schedule_type=cosine"
+        "training.validate_before_training=true"
+        "training.max_epochs=10"
+        "training.val_check_interval=0.01"
+    )
+}
 
 
 config_4gpu_train_hpcl93() {
