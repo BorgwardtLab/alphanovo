@@ -1,11 +1,118 @@
 #!/usr/bin/env bash
-# DEPRECATED: Use scripts/train_slurm.sh instead
-# This file is kept for backward compatibility
+# Reusable functions for training scripts with requeueing support
+#
+# Usage: source this file in your training scripts
+#   source "$(dirname "$0")/../scripts/training_functions.sh"
+#
+# Functions provided:
+#   find_latest_checkpoint <dir>  - Find the latest checkpoint file
+#   setup_experiment <name>       - Setup experiment directory and state
+#   get_resume_hydra_args         - Get hydra args for checkpoint resumption
 
-echo "WARNING: training_functions.sh is deprecated. Use train_slurm.sh directly."
+set -euo pipefail
 
-# Resolve the script directory properly for SLURM jobs
-# ALPHANOVO_PROJECT_DIR is exported by scheduler_tests.sh
-# SLURM_SUBMIT_DIR is set by SLURM itself
-PROJECT_DIR="${ALPHANOVO_PROJECT_DIR:-${SLURM_SUBMIT_DIR:-$(cd "$(dirname "$0")/.." && pwd)}}"
-exec "${PROJECT_DIR}/scripts/train_slurm.sh" "$@"
+# Project directory (can be overridden before sourcing)
+: "${PROJECT_DIR:=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+
+# Find latest checkpoint for resumption
+# Usage: CKPT=$(find_latest_checkpoint "/path/to/checkpoints")
+find_latest_checkpoint() {
+    local ckpt_dir="$1"
+
+    # Prefer last.ckpt (saved by SaveOnPreemption or ModelCheckpoint)
+    if [[ -f "${ckpt_dir}/last.ckpt" ]]; then
+        echo "${ckpt_dir}/last.ckpt"
+        return
+    fi
+
+    # Fall back to most recent preemption checkpoint
+    local latest
+    latest=$(find "${ckpt_dir}" -name "preempt-*.ckpt" -type f 2>/dev/null | sort -r | head -n1)
+    if [[ -n "${latest}" ]]; then
+        echo "${latest}"
+        return
+    fi
+
+    # Fall back to most recent model checkpoint
+    latest=$(find "${ckpt_dir}" -name "model-*.ckpt" -type f 2>/dev/null | sort -r | head -n1)
+    if [[ -n "${latest}" ]]; then
+        echo "${latest}"
+    fi
+}
+
+# Setup experiment directory and persistent state
+# Sets: EXPERIMENT_ID, EXPERIMENT_DIR, CHECKPOINT_DIR, WANDB_RUN_ID, COMET_EXPERIMENT_KEY, RESUME_CKPT
+# Usage: setup_experiment "my_experiment_name"
+setup_experiment() {
+    local name="${1:-experiment}"
+
+    # Use existing EXPERIMENT_ID if resuming, otherwise generate new one
+    EXPERIMENT_ID="${EXPERIMENT_ID:-$(date +%Y%m%d_%H%M%S)_${name}}"
+    EXPERIMENT_DIR="${PROJECT_DIR}/logs/experiments/${EXPERIMENT_ID}"
+    CHECKPOINT_DIR="${EXPERIMENT_DIR}/checkpoints"
+    local state_file="${EXPERIMENT_DIR}/.experiment_state"
+
+    # Create directories
+    mkdir -p "${CHECKPOINT_DIR}"
+    mkdir -p "${PROJECT_DIR}/logs/slurm_logs"
+
+    # Load or create experiment state
+    if [[ -f "${state_file}" ]]; then
+        echo "Resuming experiment: ${EXPERIMENT_ID}"
+        # shellcheck source=/dev/null
+        source "${state_file}"
+    else
+        echo "Starting new experiment: ${EXPERIMENT_ID}"
+        # Generate persistent IDs for experiment tracking
+        WANDB_RUN_ID="$(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid)"
+        COMET_EXPERIMENT_KEY="$(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid)"
+        # Save state for future restarts
+        cat > "${state_file}" << EOF
+WANDB_RUN_ID="${WANDB_RUN_ID}"
+COMET_EXPERIMENT_KEY="${COMET_EXPERIMENT_KEY}"
+EOF
+    fi
+
+    # Find latest checkpoint
+    RESUME_CKPT=$(find_latest_checkpoint "${CHECKPOINT_DIR}")
+    if [[ -n "${RESUME_CKPT}" ]]; then
+        echo "Will resume from checkpoint: ${RESUME_CKPT}"
+    fi
+
+    # Export for use in child processes
+    export EXPERIMENT_ID EXPERIMENT_DIR CHECKPOINT_DIR WANDB_RUN_ID COMET_EXPERIMENT_KEY RESUME_CKPT
+}
+
+# Get common SLURM args for requeueing support
+# Usage: SBATCH_ARGS+=($(get_requeue_sbatch_args))
+get_requeue_sbatch_args() {
+    echo "--requeue"
+    echo "--signal=SIGUSR1@120"
+    echo "--open-mode=append"
+}
+
+# Get hydra args for experiment tracking and checkpoint resumption
+# Usage: HYDRA_ARGS+=($(get_experiment_hydra_args "run_name"))
+get_experiment_hydra_args() {
+    local name="${1:-experiment}"
+
+    echo "logs.path=${EXPERIMENT_DIR}"
+    echo "logs.prefix=${EXPERIMENT_DIR}"
+    echo "logs.wandb.name=${name}"
+    echo "logs.wandb.id=${WANDB_RUN_ID}"
+    echo "logs.wandb.resume=allow"
+    echo "logs.comet.name=${name}"
+    echo "logs.comet.experiment_key=${COMET_EXPERIMENT_KEY}"
+
+    if [[ -n "${RESUME_CKPT:-}" ]]; then
+        echo "training.resume_from_checkpoint=${RESUME_CKPT}"
+    fi
+}
+
+# Print resume instructions
+print_resume_instructions() {
+    local script="${1:-$0}"
+    echo ""
+    echo "To manually resume this experiment later:"
+    echo "  EXPERIMENT_ID=${EXPERIMENT_ID} ${script}"
+}
