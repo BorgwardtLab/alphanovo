@@ -18,6 +18,7 @@ from alphanovo.model.constraints import (
     PadTokenLogitsProcessor,
     PrecursorMassLogitsProcessor,
 )
+from alphanovo.model.distributed import all_gather_variable_tensor
 from alphanovo.model.outputs import InferenceOutput
 
 
@@ -771,8 +772,13 @@ class DistributedEvalMixin:
         """
         if self.trainer.world_size > 1:
             # Gather spec_idx from all ranks
-            gathered_spec_idx = self.all_gather(local_spec_idx)
-            all_spec_idx = gathered_spec_idx.flatten()
+            # Ensure local_spec_idx is on the correct device for all_gather
+            local_spec_idx = local_spec_idx.to(self.device)
+            all_spec_idx, sizes = all_gather_variable_tensor(
+                local_spec_idx,
+                self.trainer.world_size,
+                self.device,
+            )
 
             # Find first occurrence of each spec_idx
             seen = {}
@@ -782,10 +788,9 @@ class DistributedEvalMixin:
 
             # Determine which local samples this rank owns
             rank = self.trainer.global_rank
-            n_local = len(local_spec_idx)
-            local_start = rank * n_local
+            local_start = sum(sizes[:rank])
 
-            owned_mask = torch.zeros(n_local, dtype=torch.bool)
+            owned_mask = torch.zeros(len(local_spec_idx), dtype=torch.bool)
             for local_idx, spec_id in enumerate(local_spec_idx.tolist()):
                 global_idx = local_start + local_idx
                 if seen[spec_id] == global_idx:
