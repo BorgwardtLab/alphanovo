@@ -21,6 +21,7 @@ def test_plot_cosine_warmup_scheduler() -> None:
 
     lrs = []
     for _ in range(cosine_period):
+        optimizer.step()
         lrs.append(scheduler.get_lr()[0])
         scheduler.step()
 

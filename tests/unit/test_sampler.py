@@ -49,9 +49,12 @@ class TestResumableRandomSamplerDropLast:
         assert set(indices) == set(range(10)), "All indices should be present"
 
     def test_accumulation_single_gpu_drops_samples(self):
-        """With single GPU and accumulation, leftover samples are dropped."""
-        # 10 samples, 1 GPU, batch_size=3, accum=2 -> chunk=6
-        # 10 // 6 = 1 full chunk (6 samples), 4 leftover samples dropped
+        """With single GPU and accumulation, drop_last has no effect on the sampler itself.
+
+        The sampler returns all indices. Dropping of incomplete batches is handled
+        by the DataLoader, not the sampler, in single-GPU mode.
+        """
+        # 10 samples, 1 GPU, batch_size=3, accum=2
         dataset = torch.utils.data.TensorDataset(torch.arange(10))
         trainer = DummyTrainer(rank=0, world_size=1)
 
@@ -65,8 +68,8 @@ class TestResumableRandomSamplerDropLast:
         )
 
         indices = list(iter(sampler))
-        # Should have 6 samples
-        assert len(indices) == 6, f"Should have 6 samples, got {len(indices)}"
+        # Should have 10 samples (sampler doesn't drop in single GPU)
+        assert len(indices) == 10, f"Should have 10 samples, got {len(indices)}"
 
     def test_drop_last_false_single_gpu(self):
         """With single GPU, drop_last=False also uses all samples."""
