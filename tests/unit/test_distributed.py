@@ -1,5 +1,7 @@
+import os
 import socket
 import time
+from datetime import timedelta
 from multiprocessing import get_context
 from types import SimpleNamespace
 
@@ -29,7 +31,14 @@ def _dist_worker(rank: int, world_size: int, init_method: str, queue) -> None:
     torch.cuda.set_device(rank)
     device = torch.device(f"cuda:{rank}")
 
-    dist.init_process_group(backend=backend, init_method=init_method, rank=rank, world_size=world_size)
+    timeout_s = int(os.environ.get("ALPHANOVO_DDP_TIMEOUT_SECONDS", "300"))
+    dist.init_process_group(
+        backend=backend,
+        init_method=init_method,
+        rank=rank,
+        world_size=world_size,
+        timeout=timedelta(seconds=timeout_s),
+    )
     try:
         world_size_out, rank_out = get_world_size_and_rank()
         assert world_size_out == world_size
@@ -48,6 +57,92 @@ def _dist_worker(rank: int, world_size: int, init_method: str, queue) -> None:
         assert torch.equal(gathered, torch.tensor([1.0, 2.0, 3.0, 4.0, 5.0], device=device))
 
         queue.put(("ok", rank))
+    finally:
+        dist.destroy_process_group()
+
+
+def _dist_worker_with_empty(rank: int, world_size: int, init_method: str, queue) -> None:
+    """Worker for testing that a rank can contribute an empty tensor safely."""
+    backend = "nccl"
+    torch.cuda.set_device(rank)
+    device = torch.device(f"cuda:{rank}")
+
+    timeout_s = int(os.environ.get("ALPHANOVO_DDP_TIMEOUT_SECONDS", "300"))
+    dist.init_process_group(
+        backend=backend,
+        init_method=init_method,
+        rank=rank,
+        world_size=world_size,
+        timeout=timedelta(seconds=timeout_s),
+    )
+    try:
+        # Rank 0 contributes an empty tensor; rank 1 contributes data.
+        if rank == 0:
+            local = torch.empty(0, device=device, dtype=torch.float32)
+        else:
+            local = torch.tensor([4.0, 5.0], device=device)
+
+        gathered, sizes = all_gather_variable_tensor(local, world_size=world_size, device=device)
+        assert sizes == [0, 2]
+        assert gathered.device == device
+        assert torch.equal(gathered, torch.tensor([4.0, 5.0], device=device))
+
+        queue.put(("ok_empty", rank))
+    finally:
+        dist.destroy_process_group()
+
+
+def _dist_worker_collective_ordering(rank: int, world_size: int, init_method: str, queue) -> None:
+    """Worker to test that all ranks execute the same collective sequence.
+
+    This simulates the _process_epoch_end scenario where some ranks may have
+    empty outputs. The fix ensures all ranks participate in the ALLGATHER
+    (from _compute_ownership_mask) before the ALLREDUCE (from logging).
+
+    Without the fix, ranks with empty outputs would skip ALLGATHER and go
+    directly to ALLREDUCE, causing a collective order mismatch and NCCL timeout.
+    """
+    backend = "nccl"
+    torch.cuda.set_device(rank)
+    device = torch.device(f"cuda:{rank}")
+
+    timeout_s = int(os.environ.get("ALPHANOVO_DDP_TIMEOUT_SECONDS", "300"))
+    dist.init_process_group(
+        backend=backend,
+        init_method=init_method,
+        rank=rank,
+        world_size=world_size,
+        timeout=timedelta(seconds=timeout_s),
+    )
+    try:
+        # Simulate _process_epoch_end: rank 0 has empty outputs, rank 1 has data.
+        has_local_outputs = rank == 1
+        if has_local_outputs:
+            local_spec_idx = torch.tensor([100, 101, 102], device=device, dtype=torch.long)
+        else:
+            # Ranks with empty outputs must still participate in ALLGATHER
+            local_spec_idx = torch.empty(0, device=device, dtype=torch.long)
+
+        # CRITICAL: ALL ranks must call all_gather_variable_tensor (ALLGATHER)
+        # This is what _compute_ownership_mask does internally
+        gathered, sizes = all_gather_variable_tensor(local_spec_idx, world_size=world_size, device=device)
+
+        # Verify the gather worked correctly
+        assert sizes == [0, 3], f"Expected sizes [0, 3], got {sizes}"
+        expected = torch.tensor([100, 101, 102], device=device, dtype=torch.long)
+        assert torch.equal(gathered, expected), f"Gathered mismatch: {gathered} vs {expected}"
+
+        # Now ALL ranks do ALLREDUCE (simulating sync_dist=True logging)
+        metric_value = torch.tensor([1.0], device=device)
+        dist.all_reduce(metric_value)
+        assert metric_value.item() == float(world_size)
+
+        # Second metric log (multiple metrics in _process_epoch_end)
+        metric_value2 = torch.tensor([2.0], device=device)
+        dist.all_reduce(metric_value2)
+        assert metric_value2.item() == float(world_size * 2)
+
+        queue.put(("ok_ordering", rank))
     finally:
         dist.destroy_process_group()
 
@@ -157,3 +252,105 @@ class TestAllGatherVariableTensor:
 
         results = [queue.get_nowait() for _ in range(world_size)]
         assert sorted(results) == [("ok", 0), ("ok", 1)]
+
+    @pytest.mark.skipif(
+        not torch.cuda.is_available() or torch.cuda.device_count() < 2,
+        reason="Requires 2 CUDA devices (skips on machines without 2 GPUs).",
+    )
+    def test_multi_gpu_rank_can_have_empty_tensor(self):
+        """Regression test: variable-sized all_gather should not deadlock if a rank is empty."""
+        if not dist.is_available() or not dist.is_nccl_available():
+            pytest.skip("torch.distributed NCCL backend not available")
+        if dist.is_initialized():
+            pytest.skip("torch.distributed already initialized in this process")
+
+        world_size = 2
+        init_method = f"tcp://127.0.0.1:{_find_free_port()}"
+
+        ctx = get_context("spawn")
+        queue = ctx.Queue()
+        procs = [
+            ctx.Process(target=_dist_worker_with_empty, args=(rank, world_size, init_method, queue))
+            for rank in range(world_size)
+        ]
+        for p in procs:
+            p.start()
+
+        timeout_s = 30.0
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline and any(p.is_alive() for p in procs):
+            time.sleep(0.1)
+
+        still_alive = [p for p in procs if p.is_alive()]
+        if still_alive:
+            for p in still_alive:
+                p.terminate()
+            for p in procs:
+                p.join(timeout=5)
+            pytest.fail(f"Distributed all_gather appears to have hung (timeout={timeout_s}s).")
+
+        exit_codes = [p.exitcode for p in procs]
+        if any(code != 0 for code in exit_codes):
+            pytest.fail(f"One or more distributed workers failed: exit_codes={exit_codes}")
+
+        results = [queue.get_nowait() for _ in range(world_size)]
+        assert sorted(results) == [("ok_empty", 0), ("ok_empty", 1)]
+
+    @pytest.mark.skipif(
+        not torch.cuda.is_available() or torch.cuda.device_count() < 2,
+        reason="Requires 2 CUDA devices (skips on machines without 2 GPUs).",
+    )
+    def test_multi_gpu_collective_ordering_with_empty_outputs(self):
+        """Regression test for NCCL collective ordering bug in _process_epoch_end.
+
+        This test simulates the scenario that caused NCCL timeouts on hpcl94 hardware:
+        - Some ranks have empty validation outputs (outputs_list = [])
+        - Other ranks have non-empty outputs
+
+        The bug was that ranks with empty outputs would skip the ALLGATHER operations
+        (from _compute_ownership_mask) and go directly to ALLREDUCE (from logging),
+        while ranks with outputs would do ALLGATHER first. This collective order
+        mismatch caused NCCL to hang.
+
+        The fix ensures ALL ranks participate in ALLGATHER even when they have no
+        local outputs, by passing an empty tensor to _compute_ownership_mask.
+        """
+        if not dist.is_available() or not dist.is_nccl_available():
+            pytest.skip("torch.distributed NCCL backend not available")
+        if dist.is_initialized():
+            pytest.skip("torch.distributed already initialized in this process")
+
+        world_size = 2
+        init_method = f"tcp://127.0.0.1:{_find_free_port()}"
+
+        ctx = get_context("spawn")
+        queue = ctx.Queue()
+        procs = [
+            ctx.Process(target=_dist_worker_collective_ordering, args=(rank, world_size, init_method, queue))
+            for rank in range(world_size)
+        ]
+        for p in procs:
+            p.start()
+
+        timeout_s = 30.0
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline and any(p.is_alive() for p in procs):
+            time.sleep(0.1)
+
+        still_alive = [p for p in procs if p.is_alive()]
+        if still_alive:
+            for p in still_alive:
+                p.terminate()
+            for p in procs:
+                p.join(timeout=5)
+            pytest.fail(
+                f"Collective ordering test hung (timeout={timeout_s}s). "
+                "This indicates a collective order mismatch between ranks."
+            )
+
+        exit_codes = [p.exitcode for p in procs]
+        if any(code != 0 for code in exit_codes):
+            pytest.fail(f"One or more distributed workers failed: exit_codes={exit_codes}")
+
+        results = [queue.get_nowait() for _ in range(world_size)]
+        assert sorted(results) == [("ok_ordering", 0), ("ok_ordering", 1)]
