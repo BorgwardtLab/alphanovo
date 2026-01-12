@@ -204,6 +204,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
 
         additional_cfg = {
             "devices": devices,
+            "num_nodes": self.config.compute.num_nodes,
             "callbacks": self.callbacks,
             "limit_train_batches": self.config.debug.limit_train_batches if self.config.debug.enable else None,
             "limit_val_batches": self.config.debug.limit_val_batches if self.config.debug.enable else None,
