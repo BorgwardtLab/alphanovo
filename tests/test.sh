@@ -13,6 +13,10 @@
 export CUBLAS_WORKSPACE_CONFIG=:4096:8
 export PYTHONHASHSEED=42
 
+# Fail faster on distributed deadlocks/timeouts (seconds). The training code and
+# some distributed tests read this env var and set the process-group timeout.
+export ALPHANOVO_DDP_TIMEOUT_SECONDS=30
+
 unset SLURM_NTASKS
 unset SLURM_PROCID
 unset SLURM_LOCALID
