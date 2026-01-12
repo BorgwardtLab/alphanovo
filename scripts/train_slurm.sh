@@ -10,6 +10,7 @@ set -euo pipefail
 # Users to share run directory with
 SHARE_WITH_USERS="phih mleb"
 MAX_REQUEUES="${MAX_REQUEUES:-3}"
+DISABLE_REQUEUE="${DISABLE_REQUEUE:-0}"
 
 PROJECT_DIR="${SLURM_SUBMIT_DIR:-$(pwd)}"
 cd "${PROJECT_DIR}"
@@ -26,6 +27,17 @@ RUN_DIR="${PROJECT_DIR}/logs/${USER}/${SLURM_JOB_NAME:-train}/${SLURM_JOB_ID}"
 CKPT_DIR="${RUN_DIR}/checkpoints"
 mkdir -p "${CKPT_DIR}"
 REQUEUE_COUNT_FILE="${RUN_DIR}/.requeue_count"
+
+ATTEMPT=0
+if [[ -f "${REQUEUE_COUNT_FILE}" ]]; then
+    ATTEMPT="$(cat "${REQUEUE_COUNT_FILE}" 2>/dev/null || echo 0)"
+    ATTEMPT="${ATTEMPT:-0}"
+fi
+LOG_DIR="${RUN_DIR}/slurm_logs"
+mkdir -p "${LOG_DIR}"
+STDOUT_LOG="${LOG_DIR}/slurm.${SLURM_JOB_ID}.attempt${ATTEMPT}.out"
+STDERR_LOG="${LOG_DIR}/slurm.${SLURM_JOB_ID}.attempt${ATTEMPT}.err"
+exec > >(tee -a "${STDOUT_LOG}") 2> >(tee -a "${STDERR_LOG}" >&2)
 
 # Set ACL permissions (best-effort, don't fail if ACLs unsupported or user doesn't exist)
 for user in ${SHARE_WITH_USERS}; do
@@ -47,6 +59,10 @@ RC=$?
 set -e
 
 if [[ "${RC}" -ne 0 ]]; then
+    if [[ "${DISABLE_REQUEUE}" -eq 1 ]]; then
+        echo "Training failed with exit code ${RC}. Requeueing disabled."
+        exit "${RC}"
+    fi
     # "Requeue" is not automatic on crashes (e.g. NCCL timeouts). To make restarts robust,
     # we explicitly requeue the job a limited number of times. Experiment state and
     # checkpoints are already persisted under RUN_DIR.
