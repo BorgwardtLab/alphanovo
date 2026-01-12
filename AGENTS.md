@@ -86,6 +86,22 @@ Use `loguru` for logging. I want the logs in the standard output and a file.
 
 The pipeline is designed to run on multiple GPUs using PyTorch Lightning's distributed training capabilities.
 
+### Real-hardware distributed testing (preferred)
+
+When adding or debugging distributed logic (DDP, NCCL collectives, `sync_dist=True` logging), prefer tests that run
+on **real GPUs** and **skip automatically** when the required hardware/backends are not available.
+
+- **How to run on the cluster**: submit `tests/test.sh` (it requests 2 GPUs and runs `pytest` there).
+- **How tests should behave on non-GPU machines/CI**: use `pytest.mark.skipif(...)` to skip when:
+  - `torch.cuda.is_available()` is false, or `torch.cuda.device_count() < 2`
+  - `torch.distributed` is unavailable, or `torch.distributed.is_nccl_available()` is false
+- **Why**: Many distributed deadlocks only reproduce under NCCL on real hardware; skipping keeps local runs fast.
+
+Note
+----
+`tests/test.sh` exports `ALPHANOVO_DDP_TIMEOUT_SECONDS=300` to fail fast on distributed deadlocks/timeouts during
+hardware runs.
+
 ### Metrics
 
 All metrics inherit from `torchmetrics.Metric` and are designed to work correctly in distributed training environments:
