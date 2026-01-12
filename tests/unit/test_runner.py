@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 import torch
 from hydra import compose, initialize_config_dir
+from lightning.pytorch.strategies import DDPStrategy
 from pyprojroot import here
 
 from alphanovo.model.alphanovo import InferenceOutput
@@ -277,7 +278,7 @@ class TestGetStrategy:
         controller.config.compute.accelerator = "gpu"
         controller.config.compute.devices = 2
         strategy = controller._get_strategy()
-        assert strategy == "ddp"
+        assert isinstance(strategy, DDPStrategy)
 
 
 class TestProcessPredictions:
