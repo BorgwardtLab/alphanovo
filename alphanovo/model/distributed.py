@@ -149,15 +149,31 @@ def all_gather_variable_tensor(
     if world_size <= 1:
         return tensor.flatten(), [tensor.numel()]
 
-    # 1. Gather sizes
+    # 1. Gather sizes (fixed-size tensor across ranks)
     local_size = torch.tensor([tensor.numel()], device=device, dtype=torch.long)
     size_list = [torch.zeros(1, device=device, dtype=torch.long) for _ in range(world_size)]
     dist.all_gather(size_list, local_size)
     sizes = [int(s.item()) for s in size_list]
 
-    # 2. Gather tensors
+    # 2. Gather data with padding to a common max size.
+    #
+    # torch.distributed.all_gather requires the *same* input tensor shape on all ranks.
+    # If some ranks have fewer elements (or even zero), calling all_gather directly can
+    # deadlock or time out. We therefore pad to max_size and trim after gathering.
     local_tensor = tensor.flatten().to(device)
-    gathered_tensors = [torch.zeros(size, device=device, dtype=local_tensor.dtype) for size in sizes]
-    dist.all_gather(gathered_tensors, local_tensor)
+    max_size = max(sizes) if sizes else 0
+    # NCCL can be finicky with empty tensors; ensure at least 1 element participates.
+    padded_size = max(1, max_size)
 
-    return torch.cat(gathered_tensors), sizes
+    if local_tensor.numel() < padded_size:
+        pad = torch.zeros(padded_size - local_tensor.numel(), device=device, dtype=local_tensor.dtype)
+        local_tensor = torch.cat([local_tensor, pad], dim=0)
+    elif local_tensor.numel() > padded_size:
+        # Should not happen (padded_size is derived from gathered sizes), but keep it safe.
+        local_tensor = local_tensor[:padded_size]
+
+    gathered_padded = [torch.empty(padded_size, device=device, dtype=local_tensor.dtype) for _ in range(world_size)]
+    dist.all_gather(gathered_padded, local_tensor)
+
+    gathered = [t[:size] for t, size in zip(gathered_padded, sizes, strict=False)]
+    return torch.cat(gathered, dim=0), sizes
