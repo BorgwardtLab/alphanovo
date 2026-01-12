@@ -3,6 +3,7 @@
 import math
 import os
 from collections.abc import Callable
+from datetime import timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,7 @@ import pandas as pd
 import torch
 from lightning.pytorch.callbacks import ModelCheckpoint, RichModelSummary, RichProgressBar
 from lightning.pytorch.loggers import CometLogger, CSVLogger, TensorBoardLogger, WandbLogger
+from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
 from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LRScheduler
@@ -181,7 +183,7 @@ class SetupMixin:
         """Create and return a model checkpoint callback."""
         return ModelCheckpoint(
             dirpath=self.config.training.checkpoint.model_save_folder_path,
-            monitor="pep_recall",
+            monitor="val/pep_recall",
             mode="max",
             save_top_k=self.config.training.checkpoint.save_top_k,
             filename="model-epoch{epoch:02d}-step{step:06d}-pep_recall{pep_recall:.4f}",
@@ -480,7 +482,7 @@ class TrainingMixin:
                 "processed"
             ]
 
-    def _get_strategy(self) -> str:
+    def _get_strategy(self) -> str | DDPStrategy:
         """Get the strategy for the Trainer.
 
         The DDP strategy works best when multiple GPUs are used. It can work
@@ -493,9 +495,12 @@ class TrainingMixin:
 
         Returns
         -------
-        str
+        str | lightning.pytorch.strategies.DDPStrategy
             The strategy parameter for the Trainer.
         """
+        timeout_s = int(os.environ.get("ALPHANOVO_DDP_TIMEOUT_SECONDS", "1800"))
+        ddp = DDPStrategy(timeout=timedelta(seconds=timeout_s))
+
         # CPU/MPS never use DDP
         if self.config.compute.accelerator in ("cpu", "mps"):
             return "auto"
@@ -504,11 +509,11 @@ class TrainingMixin:
         # Each task may only see 1 GPU, but we still need DDP for coordination
         slurm_ntasks = os.environ.get("SLURM_NTASKS")
         if slurm_ntasks is not None and int(slurm_ntasks) > 1:
-            return "ddp"
+            return ddp
 
         # Local multi-GPU: use DDP if multiple devices configured or visible
         if self.config.compute.devices != 1 and torch.cuda.device_count() > 1:
-            return "ddp"
+            return ddp
 
         return "auto"
 
