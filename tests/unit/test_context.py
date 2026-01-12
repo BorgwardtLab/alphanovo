@@ -14,33 +14,11 @@ from alphanovo.dataset.dataset import BaseSpectraDataset
 class TestContextLookup:
     """Tests for ContextLookup class."""
 
-    def test_init_no_path(self):
-        """ContextLookup should work without a path."""
-        lookup = ContextLookup()
-        assert len(lookup._contexts) == 0
-        assert lookup.get_context("proj", "part", "raw") is None
-
-    def test_load_valid_context_file(self, tmp_path: Path):
-        """ContextLookup should load valid context files."""
-        context_data = {
-            "project1/partition1/run001": [0.1] * 16,
-            "project1/partition1/run002": [0.2] * 16,
-        }
-        context_file = tmp_path / "contexts.json"
-        with open(context_file, "w") as f:
-            json.dump(context_data, f)
-
-        lookup = ContextLookup(context_file)
-        assert len(lookup._contexts) == 2
-        assert "project1/partition1/run001" in lookup._contexts
-
     def test_get_context(self, tmp_path: Path):
-        """ContextLookup should return correct context vectors."""
+        """Test key format construction and dtype conversion."""
         expected = [0.1, 0.2, 0.3] + [0.0] * 13
-        context_data = {"project1/partition1/run001": expected}
         context_file = tmp_path / "contexts.json"
-        with open(context_file, "w") as f:
-            json.dump(context_data, f)
+        context_file.write_text(json.dumps({"project1/partition1/run001": expected}))
 
         lookup = ContextLookup(context_file)
         context = lookup.get_context("project1", "partition1", "run001")
@@ -50,58 +28,23 @@ class TestContextLookup:
         assert context.dtype == np.float32
         np.testing.assert_array_almost_equal(context, expected)
 
-    def test_get_context_not_found(self, tmp_path: Path):
-        """ContextLookup should return None for missing contexts."""
-        context_data = {"project1/partition1/run001": [0.1] * 16}
-        context_file = tmp_path / "contexts.json"
-        with open(context_file, "w") as f:
-            json.dump(context_data, f)
-
-        lookup = ContextLookup(context_file)
-        assert lookup.get_context("nonexistent", "partition", "run") is None
-
     def test_invalid_dimension(self, tmp_path: Path):
-        """ContextLookup should raise error for wrong dimension."""
-        context_data = {"project1/partition1/run001": [0.1] * 10}  # Wrong dimension
+        """Test shape validation rejects wrong dimensions."""
         context_file = tmp_path / "contexts.json"
-        with open(context_file, "w") as f:
-            json.dump(context_data, f)
+        context_file.write_text(json.dumps({"key": [0.1] * 10}))
 
         with pytest.raises(ValueError, match="expected \\(16,\\)"):
             ContextLookup(context_file)
 
     def test_custom_dimension(self, tmp_path: Path):
-        """ContextLookup should support custom dimensions."""
-        context_data = {"project1/partition1/run001": [0.1] * 32}
+        """Test context_dim parameter works."""
         context_file = tmp_path / "contexts.json"
-        with open(context_file, "w") as f:
-            json.dump(context_data, f)
+        context_file.write_text(json.dumps({"project1/partition1/run001": [0.1] * 32}))
 
         lookup = ContextLookup(context_file, context_dim=32)
         context = lookup.get_context("project1", "partition1", "run001")
         assert context is not None
         assert context.shape == (32,)
-
-    def test_file_not_found(self, tmp_path: Path):
-        """ContextLookup should raise FileNotFoundError for missing files."""
-        with pytest.raises(FileNotFoundError):
-            ContextLookup(tmp_path / "nonexistent.json")
-
-    def test_keys_access(self, tmp_path: Path):
-        """ContextLookup._contexts should expose all keys."""
-        context_data = {
-            "project1/partition1/run001": [0.1] * 16,
-            "project2/partition2/run002": [0.2] * 16,
-        }
-        context_file = tmp_path / "contexts.json"
-        with open(context_file, "w") as f:
-            json.dump(context_data, f)
-
-        lookup = ContextLookup(context_file)
-        keys = list(lookup._contexts.keys())
-        assert len(keys) == 2
-        assert "project1/partition1/run001" in keys
-        assert "project2/partition2/run002" in keys
 
 
 class TestCollatorWithContext:

@@ -29,47 +29,20 @@ class ContextLookup:
     """
 
     def __init__(self, context_path: str | Path | None = None, context_dim: int = 16) -> None:
-        self.context_dim = context_dim
         self._contexts: dict[str, np.ndarray] = {}
+        if context_path is None:
+            return
 
-        if context_path is not None:
-            self._load_contexts(context_path)
-
-    def _load_contexts(self, path: str | Path) -> None:
-        """Load context vectors from JSON file.
-
-        Parameters
-        ----------
-        path : str | Path
-            Path to JSON file. Expected format is a dict mapping
-            "project/partition/raw_name" keys to lists of floats.
-
-        Raises
-        ------
-        FileNotFoundError
-            If the context file does not exist.
-        ValueError
-            If any context vector has wrong dimensionality.
-        """
-        path = Path(path)
-        if not path.exists():
-            raise FileNotFoundError(f"Context file not found: {path}")
-
-        with open(path) as f:
+        with open(context_path) as f:
             raw = json.load(f)
 
         for key, values in raw.items():
             arr = np.array(values, dtype=np.float32)
-            if arr.shape != (self.context_dim,):
-                raise ValueError(f"Context vector for '{key}' has shape {arr.shape}, expected ({self.context_dim},)")
+            if arr.shape != (context_dim,):
+                raise ValueError(f"Context '{key}' has shape {arr.shape}, expected ({context_dim},)")
             self._contexts[key] = arr
 
-    def get_context(
-        self,
-        project: str,
-        partition: str,
-        raw_name: str,
-    ) -> np.ndarray | None:
+    def get_context(self, project: str, partition: str, raw_name: str) -> np.ndarray | None:
         """Look up context vector by metadata fields.
 
         Parameters
@@ -86,5 +59,4 @@ class ContextLookup:
         np.ndarray | None
             Context vector of shape (context_dim,), or None if not found.
         """
-        key = f"{project}/{partition}/{raw_name}"
-        return self._contexts.get(key)
+        return self._contexts.get(f"{project}/{partition}/{raw_name}")
