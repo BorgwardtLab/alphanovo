@@ -46,6 +46,8 @@ class PeptideDecoder(nn.Module):
         Sequence peptides from c-terminus to n-terminus.
     max_charge : int
         The maximum charge to embed.
+    use_context : bool
+        If True, accept optional context vectors for conditioning.
     """
 
     def __init__(  # noqa: PLR0913 # Too many arguments
@@ -64,11 +66,13 @@ class PeptideDecoder(nn.Module):
         reverse: bool = False,
         precursor_encoding_mode: Literal["sum", "concat"] = "sum",
         include_rt: bool = False,
+        use_context: bool = False,
         **kwargs,
     ) -> None:
         super().__init__()
         self.alphabet = alphabet
         self.reverse = reverse
+        self.use_context = use_context
         self.batch_converter = BatchConverter(self.alphabet, truncation_seq_length=100)
 
         if pos_encoder:
@@ -181,6 +185,7 @@ class PeptideDecoder(nn.Module):
         precursors: torch.Tensor,
         memory: torch.Tensor,
         memory_key_padding_mask: torch.Tensor,
+        context: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """
         Generate amino acid predictions for all positions in the sequences.
@@ -209,6 +214,9 @@ class PeptideDecoder(nn.Module):
         memory_key_padding_mask : torch.Tensor
             Boolean mask of shape (B, P+1), dtype=bool.
             True indicates positions in `memory` that should be masked (padding).
+        context : torch.Tensor, optional
+            Projected context vectors of shape (B, D) to add to precursor embedding.
+            Only used if use_context=True was set during initialization.
 
         Returns
         -------
@@ -237,6 +245,11 @@ class PeptideDecoder(nn.Module):
 
         # Encode precursor features
         precursor_embedding = self._encode_precursors(precursors)  # (batch, 1, dim_model)
+
+        # Add context to precursor embedding if provided and enabled
+        if self.use_context and context is not None:
+            # context: (B, D) -> (B, 1, D)
+            precursor_embedding = precursor_embedding + context.unsqueeze(1)
 
         # Feed through model:
         tgt = (

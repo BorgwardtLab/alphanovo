@@ -39,6 +39,8 @@ class SpectrumEncoder(torch.nn.Module):
         When using `PeakEncoder`, number of channels reserved for intensity
         features; the remainder of `dim_model` is used for m/z encoding. If None,
         intensity is projected to `dim_model` and combined with m/z internally.
+    use_context : bool, optional
+        If True, accept optional context vectors for conditioning. Default: False.
 
     Attributes
     ----------
@@ -56,6 +58,9 @@ class SpectrumEncoder(torch.nn.Module):
     spectra : torch.Tensor
         Shape (B, P, 2). Padded peaks per spectrum. Padding
         positions must be all-zeros across both channels (m/z and intensity).
+    context : torch.Tensor, optional
+        Shape (B, D). Projected context vectors to add to the spectrum token.
+        Only used if use_context=True.
 
     Output
     ------
@@ -98,10 +103,12 @@ class SpectrumEncoder(torch.nn.Module):
         *,
         norm_first: bool = True,
         peak_encoder: bool = True,
+        use_context: bool = False,
     ) -> None:
         """Initialize a SpectrumEncoder."""
         super().__init__()
 
+        self.use_context = use_context
         self.latent_spectrum = torch.nn.Parameter(torch.randn(1, 1, dim_model))
 
         if peak_encoder:
@@ -128,7 +135,7 @@ class SpectrumEncoder(torch.nn.Module):
             num_layers=n_layers,
         )
 
-    def forward(self, spectra: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def forward(self, spectra: torch.Tensor, context: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
         """The forward pass.
 
         Parameters
@@ -139,6 +146,9 @@ class SpectrumEncoder(torch.nn.Module):
             a 2-tuple specifying the m/z-intensity pair for each peak. These
             should be zero-padded, such that all of the spectra in the batch
             are the same length.
+        context : torch.Tensor of shape (n_spectra, dim_model), optional
+            Projected context vectors to add to the spectrum token. Only used
+            if use_context=True was set during initialization.
 
         Returns
         -------
@@ -158,6 +168,11 @@ class SpectrumEncoder(torch.nn.Module):
 
         # Add the spectrum representation to each input:
         latent_spectra = self.latent_spectrum.expand(peaks.shape[0], -1, -1)
+
+        # Add context to the spectrum token if provided and enabled
+        if self.use_context and context is not None:
+            # context: (B, D) -> (B, 1, D)
+            latent_spectra = latent_spectra + context.unsqueeze(1)
 
         peaks = torch.cat([latent_spectra, peaks], dim=1)
         return self.transformer_encoder(peaks, src_key_padding_mask=mask), mask

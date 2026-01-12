@@ -19,6 +19,7 @@ from torch.distributed import (
 from torch.utils.data import Dataset, IterableDataset, get_worker_info
 
 from alphanovo.dataset.column_config import ColumnConfig
+from alphanovo.dataset.context import ContextLookup
 from alphanovo.dataset.spectra_utils import (
     calculate_total_rows,
     get_spectrum_data,
@@ -34,10 +35,43 @@ warnings.filterwarnings("ignore")
 class BaseSpectraDataset(Dataset):
     """Common behaviour for all spectra dataset variants."""
 
+    _context_lookup: ContextLookup | None = None
+
     def _validate_columns(self, available_columns: list[str]) -> None:
         missing_columns = set(self._columns) - set(available_columns)
         if missing_columns:
             raise ValueError(f"Columns {missing_columns} not found in precursor data")
+
+    def _lookup_context(self, item: dict[str, Any]) -> np.ndarray | None:
+        """Look up context vector for an item using metadata columns.
+
+        Parameters
+        ----------
+        item : dict
+            Item dictionary containing metadata columns.
+
+        Returns
+        -------
+        np.ndarray | None
+            Context vector or None if no context lookup is configured.
+
+        Raises
+        ------
+        KeyError
+            If context lookup is configured but context not found for the item.
+        """
+        if self._context_lookup is None:
+            return None
+
+        project = item.get("metadata_project_name", "")
+        partition = item.get("metadata_partition_name", "")
+        raw_name = item.get("metadata_raw_name", "")
+
+        context = self._context_lookup.get_context(project, partition, raw_name)
+        if context is None:
+            key = f"{project}/{partition}/{raw_name}"
+            raise KeyError(f"Context not found for: {key}")
+        return context
 
     def _get_single_item(
         self,
@@ -76,6 +110,12 @@ class BaseSpectraDataset(Dataset):
         item = {col: precursor[col] for col in columns}
         item["mzs"] = mzs
         item["intensities"] = intensities
+
+        # Add context if lookup is configured
+        context = self._lookup_context(item)
+        if context is not None:
+            item["context"] = context
+
         return item
 
 
@@ -403,6 +443,9 @@ class SpectraDataset(BaseSpectraDataset):
         List of column names to include in the dataset. If None, default columns are used.
     transform : Callable, optional
         A function/transform to apply to the data (not currently used).
+    context_path : str | None, optional
+        Path to JSON file containing instrument context vectors. If provided,
+        context vectors will be looked up and included in each item.
 
     Attributes
     ----------
@@ -427,15 +470,20 @@ class SpectraDataset(BaseSpectraDataset):
         min_intensity: float = 0.01,
         remove_precursor_tol: float = 2.0,
         random_state: int | None = None,
+        context_path: str | None = None,
         *,
         is_preprocessed: bool = False,
         min_sequence_coverage: float = 0.0,
     ) -> None:
         self.root_dir = root_dir
 
+        # Initialize context lookup if path provided
+        self._context_lookup = ContextLookup(context_path) if context_path else None
+
         self._columns = ColumnConfig.build_precursor_columns(
             columns,
             include_sequence_coverage=min_sequence_coverage > 0,
+            include_context_metadata=context_path is not None,
         )
         lib_loader = LibLoader(
             root_dir,
