@@ -25,7 +25,7 @@ from pyprojroot import here
 # Add project root to path
 sys.path.insert(0, str(here()))
 
-from alphanovo.dataset.collate import custom_collate
+from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import UniformSpectraDataset
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.tokenizers import Alphabet
@@ -120,14 +120,11 @@ def create_dataloader(
         is_preprocessed=False,
     )
 
-    def collate_fn(batch):
-        return custom_collate(batch, alphabet)
-
     return torch.utils.data.DataLoader(
         dataset,
         batch_size=batch_size,
         shuffle=True,
-        collate_fn=collate_fn,
+        collate_fn=Collator(alphabet),
         num_workers=0,
     )
 

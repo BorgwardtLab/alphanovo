@@ -120,6 +120,10 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.dataset_type = dataset_type
         if alphabet is None:
             raise ValueError("Alphabet is required")
+        if context_path is not None and dataset_type != "spectra":
+            raise ValueError(
+                f"Context conditioning is only supported with dataset_type='spectra', got '{dataset_type}'"
+            )
         self.context_path = context_path
         self.collate_fn = Collator(
             alphabet=alphabet,

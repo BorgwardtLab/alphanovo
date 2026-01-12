@@ -194,11 +194,9 @@ class AlphaNovo(
         if self.use_context:
             self.context_projection = torch.nn.Linear(context_dim, dim_model)
             self.default_context = torch.nn.Parameter(torch.zeros(dim_model))
-            self.context_dropout_layer = torch.nn.Dropout(context_dropout)
         else:
             self.context_projection = None
             self.default_context = None
-            self.context_dropout_layer = None
 
         # Determine which components get context based on context_location
         use_context_encoder = self.use_context and context_location in ("encoder", "both")
@@ -299,7 +297,7 @@ class AlphaNovo(
         projected = self.context_projection(raw_context.to(self.device))
 
         # Apply context dropout during training
-        if training and self.training and self.context_dropout_layer is not None:
+        if training and self.training and self.context_dropout > 0:
             # Create dropout mask and replace dropped contexts with default
             dropout_mask = torch.rand(batch_size, device=self.device) < self.context_dropout
             projected = torch.where(

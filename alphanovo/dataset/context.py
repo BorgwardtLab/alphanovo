@@ -88,16 +88,3 @@ class ContextLookup:
         """
         key = f"{project}/{partition}/{raw_name}"
         return self._contexts.get(key)
-
-    def __len__(self) -> int:
-        """Return number of loaded context vectors."""
-        return len(self._contexts)
-
-    def __contains__(self, key: str) -> bool:
-        """Check if a context key exists."""
-        return key in self._contexts
-
-    @property
-    def keys(self) -> list[str]:
-        """Return all context keys."""
-        return list(self._contexts.keys())

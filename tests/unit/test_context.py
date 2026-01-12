@@ -8,6 +8,7 @@ import pytest
 import torch
 
 from alphanovo.dataset.context import ContextLookup
+from alphanovo.dataset.dataset import BaseSpectraDataset
 
 
 class TestContextLookup:
@@ -16,7 +17,7 @@ class TestContextLookup:
     def test_init_no_path(self):
         """ContextLookup should work without a path."""
         lookup = ContextLookup()
-        assert len(lookup) == 0
+        assert len(lookup._contexts) == 0
         assert lookup.get_context("proj", "part", "raw") is None
 
     def test_load_valid_context_file(self, tmp_path: Path):
@@ -30,8 +31,8 @@ class TestContextLookup:
             json.dump(context_data, f)
 
         lookup = ContextLookup(context_file)
-        assert len(lookup) == 2
-        assert "project1/partition1/run001" in lookup
+        assert len(lookup._contexts) == 2
+        assert "project1/partition1/run001" in lookup._contexts
 
     def test_get_context(self, tmp_path: Path):
         """ContextLookup should return correct context vectors."""
@@ -86,8 +87,8 @@ class TestContextLookup:
         with pytest.raises(FileNotFoundError):
             ContextLookup(tmp_path / "nonexistent.json")
 
-    def test_keys_property(self, tmp_path: Path):
-        """ContextLookup should expose all keys."""
+    def test_keys_access(self, tmp_path: Path):
+        """ContextLookup._contexts should expose all keys."""
         context_data = {
             "project1/partition1/run001": [0.1] * 16,
             "project2/partition2/run002": [0.2] * 16,
@@ -97,7 +98,7 @@ class TestContextLookup:
             json.dump(context_data, f)
 
         lookup = ContextLookup(context_file)
-        keys = lookup.keys
+        keys = list(lookup._contexts.keys())
         assert len(keys) == 2
         assert "project1/partition1/run001" in keys
         assert "project2/partition2/run002" in keys
@@ -394,3 +395,128 @@ class TestAlphaNovoWithContext:
 
         assert model.encoder.use_context is True
         assert model.decoder.use_context is True
+
+    def test_prepare_context_dropout(self, alphabet):
+        """Context dropout should replace all contexts with default when dropout=1.0."""
+        from alphanovo.model.alphanovo import AlphaNovo
+
+        model = AlphaNovo(
+            dim_model=64,
+            n_layers=1,
+            alphabet=alphabet,
+            context_dim=16,
+            context_dropout=1.0,  # 100% dropout for deterministic test
+        )
+        model.train()  # Enable training mode
+
+        batch = {
+            "spectra": torch.randn(4, 10, 2),
+            "context": torch.ones(4, 16),  # All ones, distinct from default
+        }
+
+        context = model._prepare_context(batch, training=True)
+
+        # With 100% dropout, all contexts should be replaced with default_context
+        # default_context is initialized to zeros, so projected default should be predictable
+        assert context is not None
+        assert context.shape == (4, 64)
+        # All samples should have the same context (the default)
+        torch.testing.assert_close(context[0], context[1])
+        torch.testing.assert_close(context[0], context[2])
+        torch.testing.assert_close(context[0], context[3])
+
+    def test_prepare_context_no_dropout_when_zero(self, alphabet):
+        """Context dropout should not apply when dropout=0.0."""
+        from alphanovo.model.alphanovo import AlphaNovo
+
+        model = AlphaNovo(
+            dim_model=64,
+            n_layers=1,
+            alphabet=alphabet,
+            context_dim=16,
+            context_dropout=0.0,  # No dropout
+        )
+        model.train()
+
+        # Use distinct context vectors for each sample
+        context_input = torch.zeros(4, 16)
+        context_input[0, 0] = 1.0
+        context_input[1, 1] = 1.0
+        context_input[2, 2] = 1.0
+        context_input[3, 3] = 1.0
+
+        batch = {
+            "spectra": torch.randn(4, 10, 2),
+            "context": context_input,
+        }
+
+        context = model._prepare_context(batch, training=True)
+
+        # With 0% dropout, contexts should remain distinct after projection
+        assert context is not None
+        assert context.shape == (4, 64)
+        # Samples should have different contexts (not all replaced with default)
+        assert not torch.allclose(context[0], context[1])
+
+
+class TestBaseSpectraDatasetLookupContext:
+    """Tests for BaseSpectraDataset._lookup_context method."""
+
+    def test_lookup_context_returns_none_when_no_lookup_configured(self):
+        """_lookup_context should return None when no ContextLookup is configured."""
+
+        class MockDataset(BaseSpectraDataset):
+            pass
+
+        dataset = MockDataset()
+        item = {
+            "metadata_project_name": "project",
+            "metadata_partition_name": "partition",
+            "metadata_raw_name": "run",
+        }
+        result = dataset._lookup_context(item)
+        assert result is None
+
+    def test_lookup_context_returns_context_when_found(self, tmp_path: Path):
+        """_lookup_context should return context vector when found."""
+        context_data = {"project1/partition1/run001": [0.1] * 16}
+        context_file = tmp_path / "contexts.json"
+        with open(context_file, "w") as f:
+            json.dump(context_data, f)
+
+        class MockDataset(BaseSpectraDataset):
+            pass
+
+        dataset = MockDataset()
+        dataset._context_lookup = ContextLookup(context_file)
+
+        item = {
+            "metadata_project_name": "project1",
+            "metadata_partition_name": "partition1",
+            "metadata_raw_name": "run001",
+        }
+        result = dataset._lookup_context(item)
+        assert result is not None
+        assert result.shape == (16,)
+        np.testing.assert_array_almost_equal(result, [0.1] * 16)
+
+    def test_lookup_context_raises_keyerror_when_not_found(self, tmp_path: Path):
+        """_lookup_context should raise KeyError for missing context."""
+        context_data = {"project1/partition1/run001": [0.1] * 16}
+        context_file = tmp_path / "contexts.json"
+        with open(context_file, "w") as f:
+            json.dump(context_data, f)
+
+        class MockDataset(BaseSpectraDataset):
+            pass
+
+        dataset = MockDataset()
+        dataset._context_lookup = ContextLookup(context_file)
+
+        item = {
+            "metadata_project_name": "nonexistent",
+            "metadata_partition_name": "partition",
+            "metadata_raw_name": "run",
+        }
+        with pytest.raises(KeyError, match="Context not found for: nonexistent/partition/run"):
+            dataset._lookup_context(item)

@@ -114,31 +114,3 @@ class Collator:
             result["context"] = torch.from_numpy(np.stack([item["context"] for item in batch]))
 
         return cast("BatchDict", result)
-
-
-def custom_collate(batch: list[dict[str, Any]], alphabet: Alphabet, *, include_rt: bool = False) -> BatchDict:
-    """Custom collate function for batching data in a PyTorch DataLoader.
-
-    This function handles variable-length data by padding sequences and
-    organizing the batch into a dictionary of tensors.
-
-    .. deprecated::
-        Use :class:`Collator` instead. This function is kept for backward compatibility.
-
-    Parameters
-    ----------
-    batch : list
-        List of dictionaries, each containing data for a single peptide spectrum.
-    alphabet : Alphabet
-        Alphabet to use for tokenization.
-    include_rt : bool, optional
-        Whether to include normalized retention time in precursors tensor.
-        Default is False.
-
-    Returns
-    -------
-    dict
-        Dictionary with the keys from the BatchDict type.
-    """
-    collator = Collator(alphabet, include_rt=include_rt, include_context=False)
-    return collator(batch)
