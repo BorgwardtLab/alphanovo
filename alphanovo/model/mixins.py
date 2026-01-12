@@ -903,23 +903,48 @@ class DistributedEvalMixin:
             The metrics to update and compute.
         prefix : str
             Metric name prefix ("val" or "test").
+
+        Notes
+        -----
+        IMPORTANT (DDP): All ranks must execute the same collective operations in the
+        same order. The key collectives here are:
+
+        1. ``_compute_ownership_mask()`` calls ``all_gather_variable_tensor()`` which
+           performs ALLGATHER operations
+        2. ``self.log(..., sync_dist=True)`` triggers ALLREDUCE operations
+
+        If some ranks have empty ``outputs_list`` and skip the ALLGATHER while others
+        don't, NCCL will deadlock because ranks are waiting on different collective
+        operations.
+
+        The fix ensures ALL ranks participate in ``_compute_ownership_mask()`` even
+        when they have no local outputs (passing an empty tensor). The
+        ``all_gather_variable_tensor`` function handles empty tensors correctly.
         """
-        if not outputs_list:
-            for v in metrics.values():
-                v.reset()
-            return
+        has_local_outputs = bool(outputs_list)
 
-        # Concatenate local outputs
-        local_spec_idx, local_predictions, local_gt_tokens, local_prec_mz, local_prec_charge, local_conf = (
-            self._concatenate_outputs(outputs_list)
-        )
+        # Concatenate local outputs if we have any
+        if has_local_outputs:
+            local_spec_idx, local_predictions, local_gt_tokens, local_prec_mz, local_prec_charge, local_conf = (
+                self._concatenate_outputs(outputs_list)
+            )
+        else:
+            # Create empty tensor for ranks with no outputs - they still need to
+            # participate in the ALLGATHER collective in _compute_ownership_mask()
+            local_spec_idx = torch.empty(0, dtype=torch.long)
+            local_predictions = None
+            local_gt_tokens = None
+            local_prec_mz = None
+            local_prec_charge = None
+            local_conf = None
 
-        # Compute ownership mask
+        # CRITICAL (DDP): ALL ranks must call _compute_ownership_mask() to participate
+        # in the ALLGATHER collectives. Ranks with empty outputs pass an empty tensor.
         owned_mask = self._compute_ownership_mask(local_spec_idx)
 
-        n_owned = owned_mask.sum().item()
+        n_owned = int(owned_mask.sum().item()) if len(owned_mask) > 0 else 0
         n_total = len(local_spec_idx)
-        if n_owned < n_total:
+        if n_owned < n_total and n_total > 0:
             logger.debug(
                 f"Rank {self.trainer.global_rank}: Processing {n_owned}/{n_total} "
                 f"{prefix} samples (rest are padding duplicates)"
@@ -932,7 +957,7 @@ class DistributedEvalMixin:
         # We therefore:
         # - update metrics only on ranks that own samples
         # - but compute+log on *all* ranks
-        owned_any = bool(owned_mask.any().item())
+        owned_any = n_owned > 0 and has_local_outputs
         if owned_any:
             peptides_pred = local_predictions[owned_mask].to(self.device)
             peptide_truth = local_gt_tokens[owned_mask].to(self.device)
