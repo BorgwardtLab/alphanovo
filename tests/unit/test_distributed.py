@@ -8,8 +8,10 @@ from types import SimpleNamespace
 import pytest
 import torch
 import torch.distributed as dist
+import torchmetrics
 
 from alphanovo.model.distributed import all_gather_variable_tensor, get_world_size_and_rank
+from alphanovo.model.mixins import DistributedEvalMixin
 
 
 def _find_free_port() -> int:
@@ -143,6 +145,76 @@ def _dist_worker_collective_ordering(rank: int, world_size: int, init_method: st
         assert metric_value2.item() == float(world_size * 2)
 
         queue.put(("ok_ordering", rank))
+    finally:
+        dist.destroy_process_group()
+
+
+class _DummyDistributedEval(DistributedEvalMixin):
+    """Minimal concrete class to access DistributedEvalMixin helpers in tests."""
+
+
+class _ToySumMetric(torchmetrics.Metric):
+    """Tiny metric whose state can be safely ALLREDUCE'd.
+
+    This is used to test our manual metric state aggregation logic where some
+    ranks may skip update().
+    """
+
+    def __init__(self) -> None:
+        super().__init__(sync_on_compute=False)
+        self.add_state("total", default=torch.tensor(0.0), dist_reduce_fx="sum")
+        self.add_state("count", default=torch.tensor(0), dist_reduce_fx="sum")
+
+    def update(self, x: torch.Tensor) -> None:  # type: ignore[override]
+        self.total += x.float().sum()
+        self.count += x.numel()
+
+    def compute(self) -> torch.Tensor:  # type: ignore[override]
+        if self.count == 0:
+            return torch.tensor(0.0, device=self.total.device)
+        return self.total / self.count.float()
+
+
+def _dist_worker_manual_metric_state_allreduce(rank: int, world_size: int, init_method: str, queue) -> None:
+    """Worker to test manual ALLREDUCE aggregation of TorchMetrics state.
+
+    This matches the current production strategy:
+    - some ranks can skip update() because they own 0 deduplicated samples
+    - we still manually all-reduce metric state so all ranks compute the same value
+    """
+    backend = "nccl"
+    torch.cuda.set_device(rank)
+    device = torch.device(f"cuda:{rank}")
+
+    timeout_s = int(os.environ.get("ALPHANOVO_DDP_TIMEOUT_SECONDS", "300"))
+    dist.init_process_group(
+        backend=backend,
+        init_method=init_method,
+        rank=rank,
+        world_size=world_size,
+        timeout=timedelta(seconds=timeout_s),
+    )
+    try:
+        dummy = _DummyDistributedEval()
+        dummy.trainer = SimpleNamespace(world_size=world_size, global_rank=rank)
+        dummy.device = device
+
+        # Case 1: Only rank 0 updates; rank 1 skips update()
+        metric = _ToySumMetric().to(device)
+        if rank == 0:
+            metric.update(torch.tensor([1.0, 2.0], device=device))
+
+        dummy._sync_metric_states(metric)
+        out = metric.compute()
+        assert torch.allclose(out, torch.tensor(1.5, device=device)), f"Unexpected aggregated value: {out}"
+
+        # Case 2: Globally empty (no rank updates) => should be 0.0, not NaN
+        metric_empty = _ToySumMetric().to(device)
+        dummy._sync_metric_states(metric_empty)
+        out_empty = metric_empty.compute()
+        assert torch.allclose(out_empty, torch.tensor(0.0, device=device)), f"Unexpected empty value: {out_empty}"
+
+        queue.put(("ok_manual_metric_allreduce", rank))
     finally:
         dist.destroy_process_group()
 
@@ -354,3 +426,50 @@ class TestAllGatherVariableTensor:
 
         results = [queue.get_nowait() for _ in range(world_size)]
         assert sorted(results) == [("ok_ordering", 0), ("ok_ordering", 1)]
+
+    @pytest.mark.skipif(
+        not torch.cuda.is_available() or torch.cuda.device_count() < 2,
+        reason="Requires 2 CUDA devices (skips on machines without 2 GPUs).",
+    )
+    def test_multi_gpu_manual_metric_state_allreduce(self):
+        """Regression test: manual metric state aggregation does not hang and is correct.
+
+        This specifically covers the new `_sync_metric_states()` path in
+        `DistributedEvalMixin`, including the "some ranks skip update()" case.
+        """
+        if not dist.is_available() or not dist.is_nccl_available():
+            pytest.skip("torch.distributed NCCL backend not available")
+        if dist.is_initialized():
+            pytest.skip("torch.distributed already initialized in this process")
+
+        world_size = 2
+        init_method = f"tcp://127.0.0.1:{_find_free_port()}"
+
+        ctx = get_context("spawn")
+        queue = ctx.Queue()
+        procs = [
+            ctx.Process(target=_dist_worker_manual_metric_state_allreduce, args=(rank, world_size, init_method, queue))
+            for rank in range(world_size)
+        ]
+        for p in procs:
+            p.start()
+
+        timeout_s = 30.0
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline and any(p.is_alive() for p in procs):
+            time.sleep(0.1)
+
+        still_alive = [p for p in procs if p.is_alive()]
+        if still_alive:
+            for p in still_alive:
+                p.terminate()
+            for p in procs:
+                p.join(timeout=5)
+            pytest.fail(f"Manual metric state ALLREDUCE appears to have hung (timeout={timeout_s}s).")
+
+        exit_codes = [p.exitcode for p in procs]
+        if any(code != 0 for code in exit_codes):
+            pytest.fail(f"One or more distributed workers failed: exit_codes={exit_codes}")
+
+        results = [queue.get_nowait() for _ in range(world_size)]
+        assert sorted(results) == [("ok_manual_metric_allreduce", 0), ("ok_manual_metric_allreduce", 1)]

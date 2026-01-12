@@ -1008,29 +1008,32 @@ class TestOwnershipLogic:
         list[torch.Tensor]
             List of boolean ownership masks, one per rank.
         """
-        # Simulate all_gather: flatten all spec_idx
-        all_spec_idx = torch.cat(local_spec_idx_per_rank)
+        # Simulate distributed all_gather, but compute "first occurrence" in an
+        # interleaved global ordering (pos0 rank0..rankN, pos1 rank0..rankN, ...),
+        # matching `DistributedEvalMixin._compute_ownership_mask`.
+        sizes = [len(t) for t in local_spec_idx_per_rank]
+        max_len = max(sizes) if sizes else 0
 
-        # Find first occurrence of each spec_idx
-        seen = {}
-        for global_idx, spec_id in enumerate(all_spec_idx.tolist()):
-            if spec_id not in seen:
-                seen[spec_id] = global_idx
+        interleaved_pos: list[list[int]] = [[-1] * sz for sz in sizes]
+        seen: dict[int, int] = {}
+        global_pos = 0
+        for i in range(max_len):
+            for r, local in enumerate(local_spec_idx_per_rank):
+                if i >= sizes[r]:
+                    continue
+                spec_id = int(local[i].item())
+                interleaved_pos[r][i] = global_pos
+                if spec_id not in seen:
+                    seen[spec_id] = global_pos
+                global_pos += 1
 
-        # Compute ownership mask for each rank
-        ownership_masks = []
-        global_offset = 0
-        for _rank, local_spec_idx in enumerate(local_spec_idx_per_rank):
-            n_local = len(local_spec_idx)
-            owned_mask = torch.zeros(n_local, dtype=torch.bool)
-
-            for local_idx, spec_id in enumerate(local_spec_idx.tolist()):
-                global_idx = global_offset + local_idx
-                if seen[spec_id] == global_idx:
-                    owned_mask[local_idx] = True
-
+        ownership_masks: list[torch.Tensor] = []
+        for r, local in enumerate(local_spec_idx_per_rank):
+            owned_mask = torch.zeros(len(local), dtype=torch.bool)
+            for i, spec_id in enumerate(local.tolist()):
+                if seen[int(spec_id)] == interleaved_pos[r][i]:
+                    owned_mask[i] = True
             ownership_masks.append(owned_mask)
-            global_offset += n_local
 
         return ownership_masks
 
@@ -1057,10 +1060,10 @@ class TestOwnershipLogic:
 
         masks = self.compute_ownership(local_spec_idx)
 
-        # Rank 0 owns 0, 1, 2 (first occurrence)
-        assert masks[0].tolist() == [True, True, True]
-        # Rank 1 owns only 3 (2 and 0 are duplicates)
-        assert masks[1].tolist() == [False, True, False]
+        # Interleaved global order: [0(r0), 2(r1), 1(r0), 3(r1), 2(r0), 0(r1)]
+        # => rank1 owns the first 2, and rank0 does not own its later 2.
+        assert masks[0].tolist() == [True, True, False]
+        assert masks[1].tolist() == [True, True, False]
 
     def test_all_duplicates_on_one_rank(self):
         """When one rank has all duplicates, it owns nothing."""

@@ -181,15 +181,26 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         else:
             padded = remaining
 
-        # Each rank gets batch_size samples per chunk
-        samples_per_rank = local_batch_size
-        start_offset = rank * samples_per_rank
-
+        # Each rank gets `local_batch_size` samples per chunk.
+        #
+        # IMPORTANT (DDP): Do NOT assign contiguous blocks per rank within a chunk.
+        # When we pad the tail (drop_last=False), contiguous assignment can lead to
+        # later ranks receiving *only* padding duplicates (see validation hang repro:
+        # ranks 2/3 owned 0 deduplicated samples and raced ahead into collectives).
+        #
+        # Instead, interleave indices within each chunk so every rank receives a
+        # mix of real samples and padding, keeping work balanced.
         rank_indices: list[int] = []
         for base in range(0, len(padded), chunk):
-            start = base + start_offset
-            end = start + samples_per_rank
-            rank_indices.extend(padded[start:end])
+            chunk_indices = padded[base : base + chunk]
+            rank_indices.extend(chunk_indices[rank::world_size])
+
+        # Defensive: ensure we always return exactly the expected number of indices
+        # (helps catch bugs early if chunk math changes).
+        expected = len(padded) // world_size
+        if len(rank_indices) != expected:
+            msg = f"Rank {rank}: expected {expected} indices, got {len(rank_indices)}"
+            raise RuntimeError(msg)
 
         return rank_indices
 

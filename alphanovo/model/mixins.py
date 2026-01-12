@@ -4,6 +4,7 @@ from typing import Any
 
 import einops
 import torch
+import torch.distributed as dist
 from alphabase.constants.atom import MASS_ISOTOPE
 from lightning.pytorch import Trainer
 from loguru import logger
@@ -750,10 +751,7 @@ class DistributedEvalMixin:
             }
         )
 
-    def _compute_ownership_mask(
-        self,
-        local_spec_idx: torch.Tensor,
-    ) -> torch.Tensor:
+    def _compute_ownership_mask(self, local_spec_idx: torch.Tensor) -> torch.Tensor:
         """Compute which samples this rank owns (first occurrence globally).
 
         In DDP with drop_last=False, samples may be duplicated across ranks.
@@ -769,8 +767,23 @@ class DistributedEvalMixin:
         -------
         torch.Tensor
             Boolean mask indicating which local samples this rank owns.
+
+        Notes
+        -----
+        A barrier is used before the ALLGATHER to synchronize all ranks. This is
+        necessary because ranks may finish their validation batches at different
+        times (e.g., due to different batch sizes from padding). Without this
+        barrier, faster ranks would start the ALLGATHER while slower ranks are
+        still processing, causing NCCL timeouts.
         """
         if self.trainer.world_size > 1:
+            # Synchronize all ranks before the ALLGATHER to prevent timeout.
+            # Ranks may finish validation at different times due to:
+            # - Different batch sizes (last rank may have fewer samples from padding)
+            # - GPU processing speed variations
+            # Without this barrier, the ALLGATHER can timeout waiting for stragglers.
+            dist.barrier()
+
             # Gather spec_idx from all ranks
             # Ensure local_spec_idx is on the correct device for all_gather
             local_spec_idx = local_spec_idx.to(self.device)
@@ -780,20 +793,33 @@ class DistributedEvalMixin:
                 self.device,
             )
 
-            # Find first occurrence of each spec_idx
-            seen = {}
-            for global_idx, spec_id in enumerate(all_spec_idx.tolist()):
-                if spec_id not in seen:
-                    seen[spec_id] = global_idx
+            # Find first occurrence of each spec_idx in an *interleaved* global order.
+            #
+            # IMPORTANT: If we use the simple rank-concatenated order (rank0 then rank1
+            # then rank2...), padding duplicates at the end of an epoch are almost
+            # always "owned" by lower ranks. That creates severe load imbalance where
+            # some ranks own 0 samples and race ahead into epoch-end collectives,
+            # causing NCCL timeouts.
+            #
+            # Instead, we construct a global ordering that matches how batches are
+            # effectively consumed across ranks: position 0 from rank0..rankN, then
+            # position 1 from rank0..rankN, etc. This spreads ownership more evenly.
+            world_size = self.trainer.world_size
+            seen, interleaved_pos = self._build_interleaved_positions(
+                all_spec_idx=all_spec_idx,
+                sizes=sizes,
+                world_size=world_size,
+            )
 
-            # Determine which local samples this rank owns
+            # Determine which local samples this rank owns.
+            #
+            # NOTE: `outputs_list` is stored on CPU (`detach().cpu()`), so downstream
+            # indexing uses CPU tensors. Keep `owned_mask` on CPU to avoid
+            # "indices should be either on cpu or on the same device" errors.
             rank = self.trainer.global_rank
-            local_start = sum(sizes[:rank])
-
             owned_mask = torch.zeros(len(local_spec_idx), dtype=torch.bool)
             for local_idx, spec_id in enumerate(local_spec_idx.tolist()):
-                global_idx = local_start + local_idx
-                if seen[spec_id] == global_idx:
+                if seen[int(spec_id)] == interleaved_pos[rank][local_idx]:
                     owned_mask[local_idx] = True
         else:
             # Single GPU: deduplicate locally
@@ -805,6 +831,33 @@ class DistributedEvalMixin:
                     owned_mask[i] = True
 
         return owned_mask
+
+    def _build_interleaved_positions(
+        self, all_spec_idx: torch.Tensor, sizes: list[int], world_size: int
+    ) -> tuple[dict[int, int], list[list[int]]]:
+        """Create interleaved global positions and first-seen map."""
+        per_rank: list[list[int]] = []
+        offset = 0
+        for sz in sizes:
+            per_rank.append([int(x) for x in all_spec_idx[offset : offset + sz].tolist()])
+            offset += sz
+
+        max_len = max(sizes) if sizes else 0
+        interleaved_pos: list[list[int]] = [[-1] * sz for sz in sizes]
+
+        seen: dict[int, int] = {}
+        global_pos = 0
+        for i in range(max_len):
+            for r in range(world_size):
+                if i >= sizes[r]:
+                    continue
+                spec_id = per_rank[r][i]
+                interleaved_pos[r][i] = global_pos
+                if spec_id not in seen:
+                    seen[spec_id] = global_pos
+                global_pos += 1
+
+        return seen, interleaved_pos
 
     def _concatenate_outputs(
         self, outputs_list: list[dict[str, torch.Tensor]]
@@ -887,6 +940,42 @@ class DistributedEvalMixin:
             msg = f"Unknown metric value type: {type(value)} for metric {name}"
             raise ValueError(msg)
 
+    def _sync_metric_states(self, metric: torch.nn.Module) -> None:
+        """Manually sync all metric state tensors across ranks using ALLREDUCE.
+
+        Since we use sync_on_compute=False in metrics, we need to manually
+        aggregate state across ranks before computing the final value. All
+        metrics use dist_reduce_fx="sum", so we use ALLREDUCE with SUM op.
+
+        Parameters
+        ----------
+        metric : torch.nn.Module
+            A TorchMetrics metric with state tensors to sync.
+        """
+        if self.trainer.world_size <= 1:
+            return
+
+        # Get all state keys from the metric (set by add_state)
+        # TorchMetrics stores state names in _defaults dict
+        if not hasattr(metric, "_defaults"):
+            msg = f"Metric {type(metric).__name__} missing _defaults attribute"
+            raise AttributeError(msg)
+        state_names = list(metric._defaults.keys())
+
+        for state_name in state_names:
+            if not hasattr(metric, state_name):
+                msg = f"Metric {type(metric).__name__} missing state '{state_name}'"
+                raise AttributeError(msg)
+            state = metric.__getattribute__(state_name)
+            if not isinstance(state, torch.Tensor):
+                continue
+            # Ensure tensor is on GPU for NCCL
+            if not state.is_cuda:
+                state = state.to(self.device)
+                setattr(metric, state_name, state)
+            # ALLREDUCE with SUM - aggregates across all ranks
+            dist.all_reduce(state, op=dist.ReduceOp.SUM)
+
     def _process_epoch_end(
         self,
         outputs_list: list[dict[str, torch.Tensor]],
@@ -943,13 +1032,14 @@ class DistributedEvalMixin:
                 f"{prefix} samples (rest are padding duplicates)"
             )
 
-        # IMPORTANT (DDP): All ranks must call metric.compute() and log in the same
-        # order. TorchMetrics performs its own sync in compute(); we therefore log
-        # without sync_dist to avoid extra collectives.
+        # IMPORTANT (DDP): With manual aggregation, we:
+        # 1. Each rank updates metrics with only its owned (deduplicated) samples
+        # 2. Manually ALLREDUCE all metric state to get global aggregates
+        # 3. All ranks compute the same global value
+        # 4. Only rank 0 logs (to avoid duplicate logging)
         #
-        # We therefore:
-        # - update metrics only on ranks that own samples
-        # - but compute+log on *all* ranks
+        # This ensures accurate global metrics while avoiding TorchMetrics' internal
+        # sync which can hang when some ranks skip update().
         owned_any = n_owned > 0 and has_local_outputs
         if owned_any:
             peptides_pred = local_predictions[owned_mask].to(self.device)
@@ -958,7 +1048,8 @@ class DistributedEvalMixin:
             prec_charge = local_prec_charge[owned_mask].to(self.device)
             conf = local_conf[owned_mask].to(self.device)
 
-        for name, metric in metrics.items():
+        # Phase 1: Update metrics with local owned samples
+        for metric in metrics.values():
             if owned_any:
                 metric.update(
                     peptides_pred,
@@ -968,8 +1059,18 @@ class DistributedEvalMixin:
                     conf if metric.conf_required else None,
                 )
 
+        # Phase 2: Sync all metric states across ranks (ALLREDUCE)
+        # This must happen AFTER all updates and BEFORE any compute()
+        # All ranks participate, ensuring consistent collective ordering
+        for metric in metrics.values():
+            self._sync_metric_states(metric)
+
+        # Phase 3: Compute and log (all ranks compute same value, only rank 0 logs)
+        is_main_rank = self.trainer.global_rank == 0
+        for name, metric in metrics.items():
             value = metric.compute()
-            self._log_metric_value(name, value, prefix)
+            if is_main_rank:
+                self._log_metric_value(name, value, prefix)
 
         # Reset for next epoch
         for v in metrics.values():
