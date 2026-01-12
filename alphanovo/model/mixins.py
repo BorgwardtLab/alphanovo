@@ -871,7 +871,7 @@ class DistributedEvalMixin:
                 value,
                 on_step=False,
                 on_epoch=True,
-                sync_dist=True,
+                sync_dist=False,
                 prog_bar=False,
             )
         elif isinstance(value, dict):
@@ -880,7 +880,7 @@ class DistributedEvalMixin:
                 prefixed_value,
                 on_step=False,
                 on_epoch=True,
-                sync_dist=True,
+                sync_dist=False,
                 prog_bar=False,
             )
         else:
@@ -907,19 +907,12 @@ class DistributedEvalMixin:
         Notes
         -----
         IMPORTANT (DDP): All ranks must execute the same collective operations in the
-        same order. The key collectives here are:
+        same order. The key collective here is ``_compute_ownership_mask()``, which
+        calls ``all_gather_variable_tensor()`` and performs ALLGATHER operations.
 
-        1. ``_compute_ownership_mask()`` calls ``all_gather_variable_tensor()`` which
-           performs ALLGATHER operations
-        2. ``self.log(..., sync_dist=True)`` triggers ALLREDUCE operations
-
-        If some ranks have empty ``outputs_list`` and skip the ALLGATHER while others
-        don't, NCCL will deadlock because ranks are waiting on different collective
-        operations.
-
-        The fix ensures ALL ranks participate in ``_compute_ownership_mask()`` even
-        when they have no local outputs (passing an empty tensor). The
-        ``all_gather_variable_tensor`` function handles empty tensors correctly.
+        We avoid triggering Lightning's ``sync_dist`` reductions during logging here.
+        Instead, metrics are synchronized inside ``metric.compute()`` (TorchMetrics),
+        and we log without ``sync_dist`` to keep the collective order consistent.
         """
         has_local_outputs = bool(outputs_list)
 
@@ -950,9 +943,9 @@ class DistributedEvalMixin:
                 f"{prefix} samples (rest are padding duplicates)"
             )
 
-        # IMPORTANT (DDP): All ranks must call metric.compute() and self.log(..., sync_dist=True)
-        # in the same order. If some ranks skip logging (e.g. because they own zero samples),
-        # NCCL collectives can deadlock and eventually time out.
+        # IMPORTANT (DDP): All ranks must call metric.compute() and log in the same
+        # order. TorchMetrics performs its own sync in compute(); we therefore log
+        # without sync_dist to avoid extra collectives.
         #
         # We therefore:
         # - update metrics only on ranks that own samples
