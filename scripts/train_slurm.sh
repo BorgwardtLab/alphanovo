@@ -9,6 +9,7 @@ set -euo pipefail
 
 # Users to share run directory with
 SHARE_WITH_USERS="phih mleb"
+MAX_REQUEUES="${MAX_REQUEUES:-3}"
 
 PROJECT_DIR="${SLURM_SUBMIT_DIR:-$(pwd)}"
 cd "${PROJECT_DIR}"
@@ -24,6 +25,7 @@ echo "========================================="
 RUN_DIR="${PROJECT_DIR}/logs/${USER}/${SLURM_JOB_NAME:-train}/${SLURM_JOB_ID}"
 CKPT_DIR="${RUN_DIR}/checkpoints"
 mkdir -p "${CKPT_DIR}"
+REQUEUE_COUNT_FILE="${RUN_DIR}/.requeue_count"
 
 # Set ACL permissions (best-effort, don't fail if ACLs unsupported or user doesn't exist)
 for user in ${SHARE_WITH_USERS}; do
@@ -39,6 +41,40 @@ if [[ -n "${CKPT}" ]]; then
 fi
 
 # Run training
+set +e
 srun --mem=0 python scripts/train.py ${RESUME_ARG} "$@"
+RC=$?
+set -e
+
+if [[ "${RC}" -ne 0 ]]; then
+    # "Requeue" is not automatic on crashes (e.g. NCCL timeouts). To make restarts robust,
+    # we explicitly requeue the job a limited number of times. Experiment state and
+    # checkpoints are already persisted under RUN_DIR.
+    #
+    # Note: We only run this once from the batch script (not per-rank). This is safe
+    # even though `srun` ran multiple tasks.
+    COUNT=0
+    if [[ -f "${REQUEUE_COUNT_FILE}" ]]; then
+        COUNT="$(cat "${REQUEUE_COUNT_FILE}" 2>/dev/null || echo 0)"
+    fi
+    COUNT="${COUNT:-0}"
+
+    if [[ "${COUNT}" -lt "${MAX_REQUEUES}" ]]; then
+        NEXT_COUNT=$((COUNT + 1))
+        echo "${NEXT_COUNT}" > "${REQUEUE_COUNT_FILE}"
+        echo "Training failed with exit code ${RC}. Requeueing job ${SLURM_JOB_ID} (${NEXT_COUNT}/${MAX_REQUEUES})..."
+        if command -v scontrol >/dev/null 2>&1; then
+            scontrol requeue "${SLURM_JOB_ID}" || true
+            # Exit cleanly: job has been requeued, and we don't want a FAILED state.
+            exit 0
+        else
+            echo "Warning: scontrol not found; cannot requeue automatically."
+        fi
+    else
+        echo "Training failed with exit code ${RC}. Max requeues reached (${MAX_REQUEUES}); not requeueing."
+    fi
+
+    exit "${RC}"
+fi
 
 echo "Completed: $(date)"
