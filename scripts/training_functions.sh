@@ -87,6 +87,11 @@ EOF
 # Get common SLURM args for requeueing support
 # Usage: SBATCH_ARGS+=($(get_requeue_sbatch_args))
 get_requeue_sbatch_args() {
+    if [[ "${DISABLE_REQUEUE:-0}" -eq 1 ]]; then
+        echo "--no-requeue"
+        echo "--open-mode=append"
+        return
+    fi
     echo "--requeue"
     echo "--signal=SIGUSR1@120"
     echo "--open-mode=append"
