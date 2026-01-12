@@ -5,6 +5,7 @@ from typing import Any
 import einops
 import torch
 import torch.distributed as dist
+import torchmetrics
 from alphabase.constants.atom import MASS_ISOTOPE
 from lightning.pytorch import Trainer
 from loguru import logger
@@ -953,6 +954,8 @@ class DistributedEvalMixin:
             A TorchMetrics metric with state tensors to sync.
         """
         if self.trainer.world_size <= 1:
+            return
+        if not isinstance(metric, torchmetrics.Metric):
             return
 
         # Get all state keys from the metric (set by add_state)

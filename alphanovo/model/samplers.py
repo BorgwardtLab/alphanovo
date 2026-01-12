@@ -177,7 +177,11 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
                 f"Padding {padding_needed} samples to include all {leftover_count} leftover samples "
                 f"(chunk={chunk}, drop_last=False)",
             )
-            padded = remaining + remaining[:padding_needed]
+            padded = list(remaining)
+            while padding_needed > 0:
+                take = min(padding_needed, len(remaining))
+                padded.extend(remaining[:take])
+                padding_needed -= take
         else:
             padded = remaining
 
