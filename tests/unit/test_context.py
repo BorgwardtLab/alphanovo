@@ -9,6 +9,7 @@ import torch
 
 from alphanovo.dataset.context import ContextLookup
 from alphanovo.dataset.dataset import BaseSpectraDataset
+from alphanovo.model.alphanovo import AlphaNovo
 
 
 class TestContextLookup:
@@ -350,14 +351,14 @@ class TestAlphaNovoWithContext:
             context_dim=16,
             context_dropout=1.0,  # 100% dropout for deterministic test
         )
-        model.train()  # Enable training mode
+        model.train()  # Enable training mode - dropout only applies in train mode
 
         batch = {
             "spectra": torch.randn(4, 10, 2),
             "context": torch.ones(4, 16),  # All ones, distinct from default
         }
 
-        context = model._prepare_context(batch, training=True)
+        context = model._prepare_context(batch)
 
         # With 100% dropout, all contexts should be replaced with default_context
         # default_context is initialized to zeros, so projected default should be predictable
@@ -393,12 +394,44 @@ class TestAlphaNovoWithContext:
             "context": context_input,
         }
 
-        context = model._prepare_context(batch, training=True)
+        context = model._prepare_context(batch)
 
         # With 0% dropout, contexts should remain distinct after projection
         assert context is not None
         assert context.shape == (4, 64)
         # Samples should have different contexts (not all replaced with default)
+        assert not torch.allclose(context[0], context[1])
+
+    def test_prepare_context_no_dropout_in_eval_mode(self, alphabet):
+        """Context dropout should not apply in eval mode, even with dropout > 0."""
+
+        model = AlphaNovo(
+            dim_model=64,
+            n_layers=1,
+            alphabet=alphabet,
+            context_dim=16,
+            context_dropout=1.0,  # 100% dropout, but should be ignored in eval
+        )
+        model.eval()  # Eval mode - no dropout should occur
+
+        # Use distinct context vectors for each sample
+        context_input = torch.zeros(4, 16)
+        context_input[0, 0] = 1.0
+        context_input[1, 1] = 1.0
+        context_input[2, 2] = 1.0
+        context_input[3, 3] = 1.0
+
+        batch = {
+            "spectra": torch.randn(4, 10, 2),
+            "context": context_input,
+        }
+
+        context = model._prepare_context(batch)
+
+        # In eval mode, dropout should NOT apply - contexts should remain distinct
+        assert context is not None
+        assert context.shape == (4, 64)
+        # Samples should have different contexts (dropout disabled in eval)
         assert not torch.allclose(context[0], context[1])
 
 

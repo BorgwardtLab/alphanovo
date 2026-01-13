@@ -266,15 +266,13 @@ class AlphaNovo(
         )
         self.generation_config.length_penalty = 1.0
 
-    def _prepare_context(self, batch: BatchDict, *, training: bool = False) -> torch.Tensor | None:
+    def _prepare_context(self, batch: BatchDict) -> torch.Tensor | None:
         """Prepare projected context vectors from batch.
 
         Parameters
         ----------
         batch : BatchDict
             The batch containing optional 'context' field with raw context vectors.
-        training : bool
-            If True, apply context dropout during training.
 
         Returns
         -------
@@ -296,8 +294,7 @@ class AlphaNovo(
         # Project raw context to model dimension
         projected = self.context_projection(raw_context.to(self.device))
 
-        # Apply context dropout during training
-        if training and self.training and self.context_dropout > 0:
+        if self.training and self.context_dropout > 0:
             # Create dropout mask and replace dropped contexts with default
             dropout_mask = torch.rand(batch_size, device=self.device) < self.context_dropout
             projected = torch.where(
@@ -347,7 +344,7 @@ class AlphaNovo(
             - generate_prediction: Generation configuration (only if prediction_method="constrained")
         """
         # Prepare context if enabled
-        context = self._prepare_context(batch, training=False)
+        context = self._prepare_context(batch)
 
         encoder_outputs, encoder_attention_mask = self.encode_inputs(batch["spectra"], context=context)
         if prediction_method == "greedy":
@@ -424,8 +421,7 @@ class AlphaNovo(
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]  # Ground truth sequences
 
-        # Prepare context if enabled
-        context = self._prepare_context(batch, training=True)
+        context = self._prepare_context(batch)
 
         memories, mem_masks = self.encoder(spectra, context=context)
         logits, _ = self.decoder(gt_tokens, precursors, memories, mem_masks, context=context)
