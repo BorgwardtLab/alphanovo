@@ -5,9 +5,11 @@
 #   source "$(dirname "$0")/../scripts/training_functions.sh"
 #
 # Functions provided:
-#   find_latest_checkpoint <dir>  - Find the latest checkpoint file
-#   setup_experiment <name>       - Setup experiment directory and state
-#   get_resume_hydra_args         - Get hydra args for checkpoint resumption
+#   find_latest_checkpoint <dir>      - Find the latest checkpoint file
+#   setup_experiment <name>           - Setup experiment directory and state
+#   get_requeue_sbatch_args           - Get SLURM args for requeueing support
+#   get_experiment_hydra_args <name>  - Get hydra args for tracking and resumption
+#   print_resume_instructions         - Print how to manually resume the experiment
 
 set -euo pipefail
 
