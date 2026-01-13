@@ -170,6 +170,12 @@ def all_gather_variable_tensor(
         local_tensor = torch.cat([local_tensor, pad], dim=0)
     elif local_tensor.numel() > padded_size:
         # Should not happen (padded_size is derived from gathered sizes), but keep it safe.
+        logger.warning(
+            "Local tensor size ({}) is greater than padded size ({}), trimming to {} elements",
+            local_tensor.numel(),
+            padded_size,
+            padded_size,
+        )
         local_tensor = local_tensor[:padded_size]
 
     gathered_padded = [torch.empty(padded_size, device=device, dtype=local_tensor.dtype) for _ in range(world_size)]
