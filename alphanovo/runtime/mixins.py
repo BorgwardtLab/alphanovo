@@ -185,9 +185,9 @@ class SetupMixin:
         return ModelCheckpoint(
             dirpath=self.config.training.checkpoint.model_save_folder_path,
             monitor="val/valid_greedy_loss",
-            mode="max",
+            mode="min",
             save_top_k=self.config.training.checkpoint.save_top_k,
-            filename="model-epoch{epoch:02d}-step{step:06d}-pep_recall{pep_recall:.4f}",
+            filename="model-epoch{epoch:02d}-step{step:06d}-vloss{val/valid_greedy_loss:.4f}",
             save_last=True,
             auto_insert_metric_name=False,
             enable_version_counter=False,
