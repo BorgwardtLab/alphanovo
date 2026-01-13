@@ -14,7 +14,7 @@ from lightning.pytorch.plugins.environments import SLURMEnvironment
 from loguru import logger
 from omegaconf import DictConfig
 
-from alphanovo.model.distributed import get_world_size_and_rank
+from alphanovo.model.distributed import log_rank_zero
 from alphanovo.runtime.mixins import InferenceMixin, SetupMixin, TrainingMixin
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import SetEpoch
@@ -85,23 +85,21 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         self.datamodule.setup()
 
         self.initialize_model(load_weights=False)
-        _, rank = get_world_size_and_rank(self.trainer)
 
         if self.config.training.validate_before_training:
-            if rank == 0:
-                logger.info("Running validation loop first to check the weight initialization performance.")
+            log_rank_zero("info", "Running validation loop first to check the weight initialization performance.")
             self.trainer.validate(self.model, datamodule=self.datamodule)
 
-        if rank == 0:
-            logger.info("Starting training loop.")
+        log_rank_zero("info", "Starting training loop.")
 
         self.trainer.fit(
             self.model,
             datamodule=self.datamodule,
             ckpt_path=ckpt_path,
         )
-        if rank == 0:
-            logger.info("Wrapped up training loop. Running validation loop again to check trained model performance.")
+        log_rank_zero(
+            "info", "Wrapped up training loop. Running validation loop again to check trained model performance."
+        )
         self.trainer.validate(self.model, datamodule=self.datamodule)
 
     def evaluate(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results:
@@ -222,7 +220,6 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             "gradient_clip_algorithm": self.config.training.gradient_clip_algorithm,
             "accumulate_grad_batches": self.config.training.accumulate_grad_batches,
             "reload_dataloaders_every_n_epochs": self.config.training.reload_dataloaders_every_n_epochs,
-            # Disable Lightning's auto DistributedSampler - we use ResumableRandomSampler
             "use_distributed_sampler": False,
         }
         trainer_cfg.update(additional_cfg)

@@ -1,7 +1,8 @@
 """Utilities for distributed training."""
 
 import os
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 import torch
 import torch.distributed as dist
@@ -183,3 +184,62 @@ def all_gather_variable_tensor(
 
     gathered = [t[:size] for t, size in zip(gathered_padded, sizes, strict=False)]
     return torch.cat(gathered, dim=0), sizes
+
+
+def rank_zero_only(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Decorator that executes a function only on rank 0.
+
+    This is useful for logging, printing, or any operation that should
+    only happen once in a distributed setting.
+
+    Parameters
+    ----------
+    fn : Callable
+        The function to wrap.
+
+    Returns
+    -------
+    Callable
+        Wrapped function that only executes on rank 0.
+
+    Example
+    -------
+    >>> @rank_zero_only
+    ... def log_message(msg):
+    ...     print(msg)
+    >>> log_message('Only printed on rank 0')
+    """
+
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        _, rank = get_world_size_and_rank()
+        if rank == 0:
+            return fn(*args, **kwargs)
+        return None
+
+    return wrapper
+
+
+def log_rank_zero(level: str, message: str, *args: Any, **kwargs: Any) -> None:
+    """Log a message only on rank 0.
+
+    This is a convenience function for logging in distributed settings
+    without needing to check rank manually.
+
+    Parameters
+    ----------
+    level : str
+        The log level ('debug', 'info', 'warning', 'error', 'critical').
+    message : str
+        The message to log (supports loguru formatting).
+    *args : Any
+        Positional arguments passed to loguru.
+    **kwargs : Any
+        Keyword arguments passed to loguru.
+
+    Example
+    -------
+    >>> log_rank_zero('info', 'Training started with {} GPUs', 4)
+    """
+    _, rank = get_world_size_and_rank()
+    if rank == 0:
+        getattr(logger, level)(message, *args, **kwargs)
