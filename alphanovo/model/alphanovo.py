@@ -420,8 +420,6 @@ class AlphaNovo(
             prog_bar=True,
         )
 
-        # Log custom step counters for comparing runs with different
-        # gradient accumulation / multi-GPU configurations
         self._log_step_counters(batch_size=spectra.size(0))
 
         return loss
