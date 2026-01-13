@@ -29,14 +29,42 @@ def ensure_mandatory_columns(columns: Sequence[str], mandatory: Sequence[str]) -
     return result
 
 
-def calculate_total_rows(paths: Sequence[str | Path]) -> tuple[int, int]:
-    """Return *(precursor_rows, fragment_rows)* over all given HDF paths."""
+def scan_hdf_files(
+    paths: Sequence[str | Path],
+    required_columns: set[str],
+) -> tuple[int, int]:
+    """Scan HDF files: count rows and validate required columns exist.
+
+    Parameters
+    ----------
+    paths
+        HDF5 library paths to scan.
+    required_columns
+        Precursor columns that must exist in each file.
+
+    Returns
+    -------
+    tuple[int, int]
+        (precursor_rows, fragment_rows) totals.
+
+    Raises
+    ------
+    ValueError
+        If required_columns missing from any file.
+    """
     total_precursor_rows = 0
     total_fragment_rows = 0
     for p in paths:
         with h5py.File(p, "r") as f:
-            total_precursor_rows += f["library"]["precursor_df"]["charge"].shape[0]
+            precursor_df = f["library"]["precursor_df"]
+            total_precursor_rows += precursor_df["charge"].shape[0]
             total_fragment_rows += f["library"]["fragment_df"]["mz"].shape[0]
+
+            hdf_cols = set(precursor_df.keys())
+            missing = required_columns - hdf_cols
+            if missing:
+                raise ValueError(f"Columns {missing} not found in {p}")
+
     return total_precursor_rows, total_fragment_rows
 
 
@@ -50,10 +78,29 @@ def preallocate_arrays(
     precursor_data: dict[str, np.ndarray] = {}
     fragment_data: dict[str, np.ndarray] = {}
 
+    string_columns = {
+        "sequence",
+        "mods",
+        "mod_sites",
+        "raw_name",
+        "activation",
+        "metadata_project_name",
+        "metadata_partition_name",
+        "metadata_raw_name",
+        "proteins",
+    }
+    integer_columns = {
+        "flat_frag_start_idx",
+        "flat_frag_stop_idx",
+        "spec_idx",
+        "nAA",
+        "charge",
+    }
+
     for col in precursor_columns:
-        if col in {"sequence", "mods", "mod_sites", "raw_name", "activation"}:
+        if col in string_columns:
             precursor_data[col] = np.zeros(total_precursor_rows, dtype=object)
-        elif col in {"flat_frag_start_idx", "flat_frag_stop_idx", "spec_idx", "nAA", "charge"}:
+        elif col in integer_columns:
             precursor_data[col] = np.zeros(total_precursor_rows, dtype=int)
         else:
             precursor_data[col] = np.zeros(total_precursor_rows, dtype=np.float64)
@@ -227,7 +274,7 @@ def load_speclibs(
     tuple[pd.DataFrame, pd.DataFrame]
         The merged precursor and fragment DataFrames.
     """
-    total_precursor_rows, total_fragment_rows = calculate_total_rows(paths)
+    total_precursor_rows, total_fragment_rows = scan_hdf_files(paths, set(precursor_columns))
 
     precursor_data, fragment_data = preallocate_arrays(
         total_precursor_rows,

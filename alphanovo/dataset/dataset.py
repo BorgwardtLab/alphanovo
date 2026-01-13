@@ -21,11 +21,11 @@ from torch.utils.data import Dataset, IterableDataset, get_worker_info
 from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.context import ContextLookup
 from alphanovo.dataset.spectra_utils import (
-    calculate_total_rows,
     get_spectrum_data,
     load_speclibs,
     preprocess_spectrum,
     resolve_hdf_paths,
+    scan_hdf_files,
 )
 from alphanovo.utils.data import batched
 
@@ -54,11 +54,7 @@ class BaseSpectraDataset(Dataset):
         -------
         np.ndarray | None
             Context vector or None if no context lookup is configured.
-
-        Raises
-        ------
-        KeyError
-            If context lookup is configured but context not found for the item.
+            Returns zeros if context key is not found (rare, ~3% of data).
         """
         if self._context_lookup is None:
             return None
@@ -69,8 +65,9 @@ class BaseSpectraDataset(Dataset):
 
         context = self._context_lookup.get_context(project, partition, raw_name)
         if context is None:
-            key = f"{project}/{partition}/{raw_name}"
-            raise KeyError(f"Context not found for: {key}")
+            # TODO: add data
+            logger.warning(f"Context not found for: {project}/{partition}/{raw_name}")
+            return np.zeros(16, dtype=np.float32)
         return context
 
     def _get_single_item(
@@ -107,7 +104,7 @@ class BaseSpectraDataset(Dataset):
                 n_peaks=self._n_peaks,
             )
 
-        item = {col: precursor[col] for col in columns}
+        item = {col: v.decode() if isinstance(v := precursor[col], bytes) else v for col in columns}
         item["mzs"] = mzs
         item["intensities"] = intensities
 
@@ -660,6 +657,6 @@ class SpectraIterableDataset(IterableAdapter, BaseSpectraDataset, IterableDatase
         return precursor_df
 
     def __len__(self) -> int:
-        total_precursor_rows, _total_fragment_rows = calculate_total_rows(self._files)
+        total_precursor_rows, _total_fragment_rows = scan_hdf_files(self._files, set(self._columns))
         world_size = get_world_size() if is_initialized() else 1
         return total_precursor_rows // world_size

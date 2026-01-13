@@ -24,13 +24,7 @@ from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
 from alphanovo.model.schedulers import CosineWarmupScheduler, LinearWarmupScheduler
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.callbacks import (
-    GradCheck,
-    LogDecodedPeptides,
-    MemoryUsage,
-    SaveOnPreemption,
-    SystemResourceLogger,
-)
+from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SaveOnPreemption, SystemResourceLogger
 from alphanovo.utils.data import _tensor_to_list, coerce_token_sequences, flatten_lists
 from alphanovo.utils.progress import create_progress_bar
 
@@ -323,6 +317,9 @@ class TrainingMixin:
         AlphaNovo
             Initialized AlphaNovo model
         """
+        context_enabled = self.config.model.context_conditioning.enabled
+        context_dim = 16 if context_enabled else 0
+
         model_params = {
             "dim_model": self.config.model.dim_model,
             "n_head": self.config.model.n_head,
@@ -353,6 +350,9 @@ class TrainingMixin:
             "prediction_method": self.config.model.prediction_method,
             "precursor_encoding_mode": self.config.model.precursor_encoding.mode,
             "include_rt": self.config.model.precursor_encoding.include_rt,
+            "context_dim": context_dim,
+            "context_location": self.config.model.context_conditioning.location,
+            "context_dropout": self.config.model.context_conditioning.dropout,
         }
         return AlphaNovo(**model_params)
 
@@ -430,6 +430,8 @@ class TrainingMixin:
         """
         self._get_loader_state_from_ckpt()
 
+        context_path = self.config.data.context_path if self.config.model.context_conditioning.enabled else None
+
         self.datamodule = DeNovoDataModule(
             train_paths=train_paths,
             valid_paths=valid_paths,
@@ -451,6 +453,7 @@ class TrainingMixin:
             fit_epoch_progress=self.fit_epoch_progress,
             fit_step_progress=self.fit_step_progress,
             include_rt=self.config.model.precursor_encoding.include_rt,
+            context_path=context_path,
         )
 
     def _get_loader_state_from_ckpt(self) -> None:

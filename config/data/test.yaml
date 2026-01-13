@@ -4,3 +4,4 @@ training_data_path: tests/test_data/
 validation_data_path: tests/test_data/
 limit_loaded_files: null
 dataset_type: uniform
+context_path: null

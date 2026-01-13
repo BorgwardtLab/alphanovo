@@ -478,8 +478,8 @@ class TestBaseSpectraDatasetLookupContext:
         # ContextLookup applies * 6 scaling
         np.testing.assert_array_almost_equal(result, [0.6] * 16)
 
-    def test_lookup_context_raises_keyerror_when_not_found(self, tmp_path: Path):
-        """_lookup_context should raise KeyError for missing context."""
+    def test_lookup_context_returns_zeros_when_not_found(self, tmp_path: Path):
+        """_lookup_context should return zeros for missing context."""
         context_data = {"project1/partition1/run001": [0.1] * 16}
         context_file = tmp_path / "contexts.json"
         with open(context_file, "w") as f:
@@ -496,5 +496,7 @@ class TestBaseSpectraDatasetLookupContext:
             "metadata_partition_name": "partition",
             "metadata_raw_name": "run",
         }
-        with pytest.raises(KeyError, match="Context not found for: nonexistent/partition/run"):
-            dataset._lookup_context(item)
+        result = dataset._lookup_context(item)
+        assert result is not None
+        assert result.shape == (16,)
+        np.testing.assert_array_equal(result, np.zeros(16, dtype=np.float32))
