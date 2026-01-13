@@ -534,7 +534,6 @@ class AlphaNovo(
             weight_decay=self.weight_decay,
             amsgrad=self.amsgrad,
         )
-        # Create scheduler using trainer's accurate step count
         lr_scheduler = create_lr_scheduler(
             optimizer=optimizer,
             trainer=self.trainer,
