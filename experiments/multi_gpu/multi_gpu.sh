@@ -29,12 +29,12 @@ esac
 # =============================================================================
 
 config_4gpu_train_hpcl94g() {
-    NAME="4gpu_train_hpcl94g"
-    NUM_GPUS=4
-    NUM_NODES=2
-    TIME="10-00:00:00"
+    NAME="8gpu_train_dais_metaptcm"
+    NUM_GPUS=8
+    NUM_NODES=1
+    TIME="23:30:00"
     HYDRA_OVERRIDES=(
-        "data=mpib_metaptcm_v07"
+        "data=dais_metaptcm"
         "loaders.train.batch_size=120"
         "training.accumulate_grad_batches=2"
         "training.schedule_type=cosine"
@@ -59,9 +59,9 @@ for config_func in "${EXPERIMENT_LIST[@]}"; do
     (
         # Reset defaults
         NAME=""
-        NUM_GPUS=4
+        NUM_GPUS=8
         NUM_NODES=1
-        TIME="10-00:00:00"
+        TIME="23:30:00"
         HYDRA_OVERRIDES=()
         GPU_TYPE="${DEFAULT_GPU_TYPE}"
         PARTITION="${DEFAULT_PARTITION}"
@@ -89,7 +89,7 @@ for config_func in "${EXPERIMENT_LIST[@]}"; do
             --nodes="${NUM_NODES}"
             --ntasks-per-node="${NUM_GPUS}"
             --cpus-per-gpu=12
-            --mem-per-gpu=180G
+            --mem-per-gpu=125G
             --time="${TIME}"
             --output="logs/slurm_logs/%j_%x.out"
             --error="logs/slurm_logs/%j_%x.err"
