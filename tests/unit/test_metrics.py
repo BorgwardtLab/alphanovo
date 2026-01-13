@@ -1181,14 +1181,37 @@ class TestMultiGPUConsistency:
         )
         logger.info(f"PeptideJaccardCount multi-GPU test passed: {result_single} == {result_multi}")
 
-    def test_amino_acid_metric_multigpu(self, request) -> None:
+    @pytest.mark.parametrize(
+        "metric_class",
+        [
+            MulticlassF1Score,
+            MulticlassAccuracy,
+            MulticlassPrecision,
+            MulticlassRecall,
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("peptides_fixture", "expected"),
+        [
+            ("exact_match_peptides", 1.0),
+            ("different_order_peptides", 0.1667),
+            ("substring_peptides", 0.7679),
+            ("similar_peptides", 0.6190),
+            ("different_counts_peptides", 0.6161),
+            ("completely_different_peptides", 0.0),
+            ("exact_match_peptides_single_sequence", 1.0),
+            ("similar_peptides_single_sequence", 0.8571),
+            ("completely_different_peptides_single_sequence", 0.0),
+        ],
+    )
+    def test_amino_acid_metric_multigpu(self, request, metric_class, peptides_fixture, expected) -> None:
         """Test AminoAcidMetric returns same values on single GPU vs multiple GPUs."""
-        truth, pred, peptide_pairs = prepare_peptides("similar_peptides", request)
+        truth, pred, peptide_pairs = prepare_peptides(peptides_fixture, request)
 
         # Single GPU test
         device = torch.device("cuda:0")
         metric_single = AminoAcidMetric(
-            metric_class=MulticlassF1Score,
+            metric_class=metric_class,
             alphabet=alphabet,
             num_classes=len(alphabet.tokens),
             ignore_index=alphabet.padding_idx,
@@ -1208,7 +1231,7 @@ class TestMultiGPUConsistency:
 
         metrics_multi = [
             AminoAcidMetric(
-                metric_class=MulticlassF1Score,
+                metric_class=metric_class,
                 alphabet=alphabet,
                 num_classes=len(alphabet.tokens),
                 ignore_index=alphabet.padding_idx,
@@ -1228,10 +1251,24 @@ class TestMultiGPUConsistency:
         total_count = sum(m.metric_count.cpu() for m in metrics_multi)
         result_multi = total_sum / total_count.float() if total_count > 0 else torch.tensor(0.0)
 
+        # Check single GPU matches expected value
+        assert result_single.cpu().item() == pytest.approx(expected, abs=1e-4), (
+            f"Single GPU result {result_single} differs from expected {expected}"
+        )
+
+        # Check multi-GPU matches expected value
+        assert result_multi.item() == pytest.approx(expected, abs=1e-4), (
+            f"Multi-GPU result {result_multi} differs from expected {expected}"
+        )
+
+        # Check single-GPU and multi-GPU are equivalent
         assert torch.allclose(result_single.cpu(), result_multi, rtol=1e-5), (
             f"Multi-GPU result {result_multi} differs from single GPU {result_single}"
         )
-        logger.info(f"AminoAcidMetric multi-GPU test passed: {result_single} == {result_multi}")
+        logger.info(
+            f"AminoAcidMetric[{metric_class.__name__}][{peptides_fixture}] multi-GPU test passed: "
+            f"single={result_single.item():.4f}, multi={result_multi.item():.4f}, expected={expected}"
+        )
 
     def test_mass_er_multigpu(self, request) -> None:
         """Test MassER returns same values on single GPU vs multiple GPUs."""
