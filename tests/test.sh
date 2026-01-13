@@ -42,4 +42,5 @@ else
     echo "Checkpoint file already exists. Skipping download."
 fi
 verbose
+
 PYTHONUNBUFFERED=1 pytest -sv --capture=no ./tests/
