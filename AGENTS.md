@@ -99,7 +99,7 @@ on **real GPUs** and **skip automatically** when the required hardware/backends 
 
 Note
 ----
-`tests/test.sh` exports `ALPHANOVO_DDP_TIMEOUT_SECONDS=300` to fail fast on distributed deadlocks/timeouts during
+`tests/test.sh` exports `DDP_TIMEOUT_SECONDS=300` to fail fast on distributed deadlocks/timeouts during
 hardware runs.
 
 ### Metrics

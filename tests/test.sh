@@ -15,7 +15,7 @@ export PYTHONHASHSEED=42
 
 # Fail faster on distributed deadlocks/timeouts (seconds). The training code and
 # some distributed tests read this env var and set the process-group timeout.
-export ALPHANOVO_DDP_TIMEOUT_SECONDS=30
+export DDP_TIMEOUT_SECONDS=30
 
 unset SLURM_NTASKS
 unset SLURM_PROCID

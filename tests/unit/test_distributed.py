@@ -15,25 +15,41 @@ from alphanovo.model.mixins import DistributedEvalMixin
 
 
 def _find_free_port() -> int:
-    """Find an available TCP port on localhost."""
+    """Find an available TCP port on localhost to facilitate parallel distributed tests.
+
+    Returns
+    -------
+    int
+        A free TCP port number.
+    """
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
 
 
 def _dist_worker(rank: int, world_size: int, init_method: str, queue) -> None:
-    """Worker for distributed tests.
+    """Worker function for basic distributed tests.
 
-    Notes
-    -----
-    This function runs in a separate process. Any exception will cause the child
-    process to exit non-zero, which the parent test treats as a failure.
+    This function initializes a distributed process group, creates local tensors
+    of different sizes based on rank, and verifies that `all_gather_variable_tensor`
+    correctly gathers them across all ranks.
+
+    Parameters
+    ----------
+    rank : int
+        The rank of the current process.
+    world_size : int
+        The total number of processes.
+    init_method : str
+        URL specifying how to initialize the process group.
+    queue : multiprocessing.Queue
+        Queue to communicate results back to the main process.
     """
     backend = "nccl"
     torch.cuda.set_device(rank)
     device = torch.device(f"cuda:{rank}")
 
-    timeout_s = int(os.environ.get("ALPHANOVO_DDP_TIMEOUT_SECONDS", "300"))
+    timeout_s = int(os.environ.get("DDP_TIMEOUT_SECONDS", "300"))
     dist.init_process_group(
         backend=backend,
         init_method=init_method,
@@ -64,12 +80,27 @@ def _dist_worker(rank: int, world_size: int, init_method: str, queue) -> None:
 
 
 def _dist_worker_with_empty(rank: int, world_size: int, init_method: str, queue) -> None:
-    """Worker for testing that a rank can contribute an empty tensor safely."""
+    """Worker function for testing distributed gather with empty tensors.
+
+    Verifies that `all_gather_variable_tensor` handles cases where some ranks
+    contribute empty tensors (size 0) without hanging or crashing.
+
+    Parameters
+    ----------
+    rank : int
+        The rank of the current process.
+    world_size : int
+        The total number of processes.
+    init_method : str
+        URL specifying how to initialize the process group.
+    queue : multiprocessing.Queue
+        Queue to communicate results back to the main process.
+    """
     backend = "nccl"
     torch.cuda.set_device(rank)
     device = torch.device(f"cuda:{rank}")
 
-    timeout_s = int(os.environ.get("ALPHANOVO_DDP_TIMEOUT_SECONDS", "300"))
+    timeout_s = int(os.environ.get("DDP_TIMEOUT_SECONDS", "300"))
     dist.init_process_group(
         backend=backend,
         init_method=init_method,
@@ -97,18 +128,27 @@ def _dist_worker_with_empty(rank: int, world_size: int, init_method: str, queue)
 def _dist_worker_collective_ordering(rank: int, world_size: int, init_method: str, queue) -> None:
     """Worker to test that all ranks execute the same collective sequence.
 
-    This simulates the _process_epoch_end scenario where some ranks may have
-    empty outputs. The fix ensures all ranks participate in the ALLGATHER
-    (from _compute_ownership_mask) before the ALLREDUCE (from logging).
+    This simulates the ``_process_epoch_end`` scenario where some ranks may have
+    empty outputs. The test ensures that all ranks participate in the ALLGATHER
+    (via ``_compute_ownership_mask`` logic) before the ALLREDUCE (via logging),
+    preventing NCCL timeouts due to mismatched collective calls.
 
-    Without the fix, ranks with empty outputs would skip ALLGATHER and go
-    directly to ALLREDUCE, causing a collective order mismatch and NCCL timeout.
+    Parameters
+    ----------
+    rank : int
+        The rank of the current process.
+    world_size : int
+        The total number of processes.
+    init_method : str
+        URL specifying how to initialize the process group.
+    queue : multiprocessing.Queue
+        Queue to communicate results back to the main process.
     """
     backend = "nccl"
     torch.cuda.set_device(rank)
     device = torch.device(f"cuda:{rank}")
 
-    timeout_s = int(os.environ.get("ALPHANOVO_DDP_TIMEOUT_SECONDS", "300"))
+    timeout_s = int(os.environ.get("DDP_TIMEOUT_SECONDS", "300"))
     dist.init_process_group(
         backend=backend,
         init_method=init_method,
@@ -150,14 +190,18 @@ def _dist_worker_collective_ordering(rank: int, world_size: int, init_method: st
 
 
 class _DummyDistributedEval(DistributedEvalMixin):
-    """Minimal concrete class to access DistributedEvalMixin helpers in tests."""
+    """Minimal concrete class to access DistributedEvalMixin helpers in tests.
+
+    This class is used to expose protected methods of `DistributedEvalMixin`
+    for unit testing without instantiating a full LightningModule.
+    """
 
 
 class _ToySumMetric(torchmetrics.Metric):
     """Tiny metric whose state can be safely ALLREDUCE'd.
 
-    This is used to test our manual metric state aggregation logic where some
-    ranks may skip update().
+    This metric is used to test manual metric state aggregation logic where some
+    ranks may skip `update()`. It maintains a running sum and count.
     """
 
     def __init__(self) -> None:
@@ -178,15 +222,27 @@ class _ToySumMetric(torchmetrics.Metric):
 def _dist_worker_manual_metric_state_allreduce(rank: int, world_size: int, init_method: str, queue) -> None:
     """Worker to test manual ALLREDUCE aggregation of TorchMetrics state.
 
-    This matches the current production strategy:
-    - some ranks can skip update() because they own 0 deduplicated samples
-    - we still manually all-reduce metric state so all ranks compute the same value
+    This tests the `_sync_metric_states` logic in `DistributedEvalMixin`.
+    It simulates a scenario where some ranks (e.g., rank 1) do not have any
+    data to update the metric with, but must still participate in state
+    synchronization to ensure correct global results.
+
+    Parameters
+    ----------
+    rank : int
+        The rank of the current process.
+    world_size : int
+        The total number of processes.
+    init_method : str
+        URL specifying how to initialize the process group.
+    queue : multiprocessing.Queue
+        Queue to communicate results back to the main process.
     """
     backend = "nccl"
     torch.cuda.set_device(rank)
     device = torch.device(f"cuda:{rank}")
 
-    timeout_s = int(os.environ.get("ALPHANOVO_DDP_TIMEOUT_SECONDS", "300"))
+    timeout_s = int(os.environ.get("DDP_TIMEOUT_SECONDS", "300"))
     dist.init_process_group(
         backend=backend,
         init_method=init_method,
@@ -220,8 +276,14 @@ def _dist_worker_manual_metric_state_allreduce(rank: int, world_size: int, init_
 
 
 class TestDistributedUtils:
+    """Tests for distributed utility functions."""
+
     def test_get_world_size_and_rank_slurm(self, monkeypatch):
-        """Test getting world size and rank from SLURM env vars."""
+        """Test getting world size and rank from SLURM environment variables.
+
+        Verifies that `get_world_size_and_rank` correctly parses `SLURM_NTASKS`
+        and `SLURM_PROCID`.
+        """
         if dist.is_initialized():
             pytest.skip("torch.distributed already initialized in this process")
         monkeypatch.setenv("SLURM_NTASKS", "4")
@@ -232,7 +294,12 @@ class TestDistributedUtils:
         assert rank == 1
 
     def test_get_world_size_and_rank_slurm_with_trainer_no_device_multiply(self, monkeypatch):
-        """SLURM already describes process-level parallelism; do not multiply by trainer.num_devices."""
+        """Test that SLURM tasks are not multiplied by trainer devices.
+
+        When running under SLURM, the environment variables describe process-level
+        parallelism. We should not multiply `SLURM_NTASKS` by `trainer.num_devices`,
+        as that would incorrectly double-count the total world size.
+        """
         if dist.is_initialized():
             pytest.skip("torch.distributed already initialized in this process")
         monkeypatch.setenv("SLURM_NTASKS", "4")
@@ -244,7 +311,12 @@ class TestDistributedUtils:
         assert rank == 1
 
     def test_get_world_size_and_rank_slurm_single_task_uses_local_rank(self, monkeypatch):
-        """If SLURM launches a single task, Lightning may spawn one process per device."""
+        """Test handling of single SLURM task launching multiple processes.
+
+        If SLURM launches a single task (ntasks=1) but the trainer manages
+        multiple devices (e.g., using `spawn`), we should respect `LOCAL_RANK`
+        or fallback logic to determine the correct rank.
+        """
         if dist.is_initialized():
             pytest.skip("torch.distributed already initialized in this process")
         monkeypatch.setenv("SLURM_NTASKS", "1")
@@ -257,7 +329,11 @@ class TestDistributedUtils:
         assert rank == 2
 
     def test_get_world_size_and_rank_fallback(self, monkeypatch):
-        """Test fallback to single process when no distributed info available."""
+        """Test fallback to single process defaults when no distributed info is available.
+
+        If neither SLURM variables nor `trainer` are provided, it should default
+        to a world size of 1 and rank 0.
+        """
         if dist.is_initialized():
             pytest.skip("torch.distributed already initialized in this process")
         monkeypatch.delenv("SLURM_NTASKS", raising=False)
@@ -268,10 +344,22 @@ class TestDistributedUtils:
 
 
 class TestAllGatherVariableTensor:
-    """Test all_gather_variable_tensor logic."""
+    """Tests for the `all_gather_variable_tensor` utility and related distributed flows.
+
+    These tests cover:
+    1. Basic functionality on single GPU.
+    2. Correctness with variable-sized tensors across ranks.
+    3. Handling of empty tensors.
+    4. Regression tests for specific deadlocks (collective ordering).
+    5. Manual metric state synchronization.
+    """
 
     def test_single_gpu(self):
-        """Test single-process behavior (passthrough)."""
+        """Test single-process behavior (passthrough).
+
+        On a single device, `all_gather_variable_tensor` should simply return
+        the input tensor and its size.
+        """
         tensor = torch.randn(5)
         gathered, sizes = all_gather_variable_tensor(tensor, world_size=1, device=tensor.device)
         assert torch.equal(gathered, tensor.flatten())
@@ -282,7 +370,11 @@ class TestAllGatherVariableTensor:
         reason="Requires 2 CUDA devices (skips on machines without 2 GPUs).",
     )
     def test_multi_gpu_variable_sizes_does_not_hang(self):
-        """End-to-end NCCL all_gather on real GPUs (hang regression test).
+        """End-to-end NCCL `all_gather` on real GPUs (hang regression test).
+
+        Verifies that `all_gather_variable_tensor` works correctly when different
+        ranks provide tensors of different sizes. This ensures that the padding
+        and gathering logic correctly handles non-uniform data.
 
         Notes
         -----
@@ -330,7 +422,12 @@ class TestAllGatherVariableTensor:
         reason="Requires 2 CUDA devices (skips on machines without 2 GPUs).",
     )
     def test_multi_gpu_rank_can_have_empty_tensor(self):
-        """Regression test: variable-sized all_gather should not deadlock if a rank is empty."""
+        """Regression test: variable-sized `all_gather` should not deadlock if a rank is empty.
+
+        This test ensures that if one rank has no data (empty tensor), it can
+        still participate in the collective operation without causing a deadlock
+        or error on other ranks.
+        """
         if not dist.is_available() or not dist.is_nccl_available():
             pytest.skip("torch.distributed NCCL backend not available")
         if dist.is_initialized():
@@ -373,19 +470,19 @@ class TestAllGatherVariableTensor:
         reason="Requires 2 CUDA devices (skips on machines without 2 GPUs).",
     )
     def test_multi_gpu_collective_ordering_with_empty_outputs(self):
-        """Regression test for NCCL collective ordering bug in _process_epoch_end.
+        """Regression test for NCCL collective ordering bug in `_process_epoch_end`.
 
-        This test simulates the scenario that caused NCCL timeouts on hpcl94 hardware:
-        - Some ranks have empty validation outputs (outputs_list = [])
-        - Other ranks have non-empty outputs
+        This test simulates the scenario that caused NCCL timeouts on multi-GPU hardware:
+        1. Some ranks have empty validation outputs (outputs_list = []).
+        2. Other ranks have non-empty outputs.
 
         The bug was that ranks with empty outputs would skip the ALLGATHER operations
-        (from _compute_ownership_mask) and go directly to ALLREDUCE (from logging),
+        (from `_compute_ownership_mask`) and go directly to ALLREDUCE (from logging),
         while ranks with outputs would do ALLGATHER first. This collective order
         mismatch caused NCCL to hang.
 
         The fix ensures ALL ranks participate in ALLGATHER even when they have no
-        local outputs, by passing an empty tensor to _compute_ownership_mask.
+        local outputs, by passing an empty tensor to `_compute_ownership_mask`.
         """
         if not dist.is_available() or not dist.is_nccl_available():
             pytest.skip("torch.distributed NCCL backend not available")
@@ -436,6 +533,8 @@ class TestAllGatherVariableTensor:
 
         This specifically covers the new `_sync_metric_states()` path in
         `DistributedEvalMixin`, including the "some ranks skip update()" case.
+        It verifies that even if a rank performs no updates, it still participates
+        in the state synchronization so that the global metric value is correct.
         """
         if not dist.is_available() or not dist.is_nccl_available():
             pytest.skip("torch.distributed NCCL backend not available")

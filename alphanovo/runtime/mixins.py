@@ -499,7 +499,7 @@ class TrainingMixin:
         str | lightning.pytorch.strategies.DDPStrategy
             The strategy parameter for the Trainer.
         """
-        timeout_s = int(os.environ.get("ALPHANOVO_DDP_TIMEOUT_SECONDS", "1800"))
+        timeout_s = int(os.environ.get("DDP_TIMEOUT_SECONDS", "1800"))
         ddp = DDPStrategy(timeout=timedelta(seconds=timeout_s))
 
         # CPU/MPS never use DDP
