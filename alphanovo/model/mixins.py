@@ -651,6 +651,16 @@ class TrainingStepLoggingMixin:
     - trainer: PyTorch Lightning Trainer instance
     - log: PyTorch Lightning's log method
 
+    Why not a callback?
+    -------------------
+    This logic is implemented as a mixin rather than a Lightning Callback because
+    it requires access to the effective ``batch_size`` of the current step to
+    compute ``samples_seen``. While callbacks have access to the raw ``batch``
+    object, extracting the batch size requires knowledge of the specific data
+    structure (e.g., ``BatchDict``, tuple, or custom object), which couples the
+    callback to the data implementation. By keeping this in the model's
+    ``training_step``, we can pass the known batch size directly.
+
     Example
     -------
     In W&B, change the X-axis from "Step" to "backward_step" to compare
