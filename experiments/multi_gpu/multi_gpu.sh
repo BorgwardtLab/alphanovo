@@ -31,12 +31,12 @@ esac
 config_4gpu_train_hpcl94g() {
     NAME="8gpu_train_dais_metaptcm"
     NUM_GPUS=8
-    NUM_NODES=1
+    NUM_NODES=2
     TIME="23:30:00"
     HYDRA_OVERRIDES=(
         "data=dais_metaptcm"
         "loaders.train.batch_size=120"
-        "training.accumulate_grad_batches=2"
+        "training.accumulate_grad_batches=1"
         "training.schedule_type=cosine"
         "training.validate_before_training=false"
         "training.max_epochs=10"
