@@ -17,9 +17,9 @@ class TestContextLookup:
 
     def test_get_context(self, tmp_path: Path):
         """Test key format construction and dtype conversion."""
-        expected = [0.1, 0.2, 0.3] + [0.0] * 13
+        raw_values = [0.1, 0.2, 0.3] + [0.0] * 13
         context_file = tmp_path / "contexts.json"
-        context_file.write_text(json.dumps({"project1/partition1/run001": expected}))
+        context_file.write_text(json.dumps({"project1/partition1/run001": raw_values}))
 
         lookup = ContextLookup(context_file)
         context = lookup.get_context("project1", "partition1", "run001")
@@ -27,7 +27,8 @@ class TestContextLookup:
         assert context is not None
         assert context.shape == (16,)
         assert context.dtype == np.float32
-        np.testing.assert_array_almost_equal(context, expected)
+        # ContextLookup applies * 6 scaling
+        np.testing.assert_array_almost_equal(context, [v * 6 for v in raw_values])
 
     def test_invalid_dimension(self, tmp_path: Path):
         """Test shape validation rejects wrong dimensions."""
@@ -474,7 +475,8 @@ class TestBaseSpectraDatasetLookupContext:
         result = dataset._lookup_context(item)
         assert result is not None
         assert result.shape == (16,)
-        np.testing.assert_array_almost_equal(result, [0.1] * 16)
+        # ContextLookup applies * 6 scaling
+        np.testing.assert_array_almost_equal(result, [0.6] * 16)
 
     def test_lookup_context_raises_keyerror_when_not_found(self, tmp_path: Path):
         """_lookup_context should raise KeyError for missing context."""

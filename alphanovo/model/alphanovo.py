@@ -284,24 +284,17 @@ class AlphaNovo(
             return None
 
         batch_size = batch["spectra"].shape[0]
+        default_expanded = self.default_context.expand(batch_size, -1)
 
-        # Get raw context from batch, or use zeros if not present
         raw_context = batch.get("context")
         if raw_context is None:
-            # Use default context for all samples
-            return self.default_context.unsqueeze(0).expand(batch_size, -1)
+            return default_expanded
 
-        # Project raw context to model dimension
         projected = self.context_projection(raw_context.to(self.device))
 
         if self.training and self.context_dropout > 0:
-            # Create dropout mask and replace dropped contexts with default
             dropout_mask = torch.rand(batch_size, device=self.device) < self.context_dropout
-            projected = torch.where(
-                dropout_mask.unsqueeze(-1),
-                self.default_context.unsqueeze(0).expand(batch_size, -1),
-                projected,
-            )
+            projected = torch.where(dropout_mask.unsqueeze(-1), default_expanded, projected)
 
         return projected
 

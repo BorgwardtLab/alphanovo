@@ -40,7 +40,7 @@ class ContextLookup:
             arr = np.array(values, dtype=np.float32)
             if arr.shape != (context_dim,):
                 raise ValueError(f"Context '{key}' has shape {arr.shape}, expected ({context_dim},)")
-            self._contexts[key] = arr
+            self._contexts[key] = arr * 6
 
     def get_context(self, project: str, partition: str, raw_name: str) -> np.ndarray | None:
         """Look up context vector by metadata fields.
