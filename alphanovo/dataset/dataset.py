@@ -251,7 +251,7 @@ class UniformSpectraDataset(OOMSpectraDataset):
         random_state: np.random.Generator | None = None,
         *,
         is_preprocessed: bool = False,
-        min_sequence_coverage: float = 0.0,  # Unused but kept for API consistency
+        min_sequence_coverage: float = 0.0,
     ) -> None:
         super().__init__(
             root_dir=root_dir,
