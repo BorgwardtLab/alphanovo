@@ -49,8 +49,7 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
     batch_size : int, default=1
         Per-rank batch size (local batch size).
     accumulate_grad_batches : int, default=1
-        Number of gradient accumulation steps. Used to compute global micro-batch
-        size for proper sharding across ranks.
+        Number of gradient accumulation steps, only used for resuming from checkpoint.
     skip_batches : int, default=0
         Number of optimizer steps already completed at ``epoch_to_resume_from``.
         The sampler uses this along with the world size to
@@ -110,11 +109,20 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         self._epoch_override: int | None = None
 
     def _current_epoch(self) -> int:
-        """Get the current epoch for index computation.
+        """Get the current epoch number for shuffling and skip logic.
 
-        Returns the epoch override if set, otherwise queries the trainer.
-        When trainer is None (e.g., during Lightning's estimated_stepping_batches
-        calculation before training starts), defaults to epoch 0.
+        The epoch number determines the random seed used for shuffling
+        (seed + epoch), ensuring reproducible but different orderings each epoch.
+
+        Priority order:
+        1. ``_epoch_override`` if set via ``set_epoch()``
+        2. ``trainer.current_epoch`` if trainer is available
+        3. Default to 0 (e.g., during Lightning's pre-training calculations)
+
+        Returns
+        -------
+        int
+            Current epoch number (0-indexed).
         """
         if self._epoch_override is not None:
             return int(self._epoch_override)
@@ -123,13 +131,47 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         return int(self._trainer.current_epoch)
 
     def _get_accumulate_grad_batches(self) -> int:
-        """Get gradient accumulation steps."""
+        """Get the gradient accumulation factor for skip calculations.
+
+        Gradient accumulation affects how many samples correspond to one
+        "optimizer step" when resuming. One optimizer step processes::
+
+            batch_size x world_size x accumulate_grad_batches
+
+        samples before updating weights.
+
+        Returns
+        -------
+        int
+            Accumulation factor. Returns 1 when ``drop_last=False``
+            (validation/test mode) since we don't skip samples there.
+        """
         if not self._drop_last:
             return 1
         return self._accumulate_grad_batches
 
     def _compute_samples_to_skip(self, epoch: int, all_indices: list[int]) -> list[int]:
-        """Compute how many samples to skip when resuming from checkpoint."""
+        """Slice off already-processed samples when resuming mid-epoch.
+
+        When resuming from a checkpoint, we need to skip the samples that were
+        already seen. The number of samples to skip is computed from the number
+        of completed optimizer steps (``skip_batches``)::
+
+            samples_to_skip = skip_batches x batch_size x world_size x accumulate_grad_batches
+
+        Parameters
+        ----------
+        epoch : int
+            Current epoch number.
+        all_indices : list[int]
+            Full shuffled index list for this epoch.
+
+        Returns
+        -------
+        list[int]
+            Remaining indices after skipping. Returns ``all_indices`` unchanged
+            if not resuming (epoch != epoch_to_resume_from) or skip_batches <= 0.
+        """
         if epoch != self._epoch_to_resume_from or self._skip_batches <= 0:
             return all_indices
 
@@ -145,15 +187,51 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         remaining: list[int],
         world_size: int,
         rank: int,
-        accumulate_grad_batches: int,
     ) -> list[int]:
-        """Partition indices across multiple ranks.
+        """Divide indices across GPUs so each rank gets disjoint samples.
 
-        Note: accumulate_grad_batches is kept for API compatibility but does NOT
-        affect how samples are divided across ranks. Each rank should see
-        dataset_size/world_size samples per epoch regardless of gradient
-        accumulation settings. Gradient accumulation only affects when
-        optimizer steps happen, not how many samples each rank processes.
+        In distributed training, we need each GPU (rank) to process different
+        samples. This method partitions the global index list into equal chunks,
+        one per rank.
+
+        Partitioning strategy (interleaved, not contiguous)
+        ---------------------------------------------------
+        Given indices [0,1,2,3,4,5,6,7] with world_size=2 and batch_size=2:
+
+        - Chunk size = batch_size x world_size = 4
+        - Chunk 0: [0,1,2,3] → rank 0 gets [0,2], rank 1 gets [1,3]
+        - Chunk 1: [4,5,6,7] → rank 0 gets [4,6], rank 1 gets [5,7]
+
+        We use interleaved (not contiguous) assignment within each chunk. This
+        ensures that when padding is added (drop_last=False), the padding samples
+        are spread across all ranks rather than concentrated on later ranks.
+        This prevents DDP hangs where some ranks finish early.
+
+        Handling leftovers
+        ------------------
+        - ``drop_last=True``: Discard samples that don't fill a complete chunk.
+        - ``drop_last=False``: Pad with wrapped indices so all ranks have equal
+          work. Essential for validation/test to process every sample.
+
+        Parameters
+        ----------
+        remaining : list[int]
+            Global indices to partition (already shuffled and resume-skipped).
+        world_size : int
+            Number of distributed processes (GPUs).
+        rank : int
+            This process's rank (0-indexed).
+
+        Returns
+        -------
+        list[int]
+            Indices assigned to this rank.
+
+        Raises
+        ------
+        RuntimeError
+            If the computed indices don't match the expected count (indicates
+            a bug in the chunking logic).
         """
         local_batch_size = self._batch_size
         # Chunk size is just batch_size * world_size (one batch per rank)
@@ -209,6 +287,22 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         return rank_indices
 
     def _update_indices_for_epoch(self) -> None:
+        """Recompute shuffled indices for the current epoch.
+
+        This is the main index computation method. It:
+
+        1. Creates a deterministic random permutation using ``seed + epoch``
+        2. Skips already-processed samples if resuming mid-epoch
+        3. Partitions indices across ranks for distributed training
+
+        The resulting indices are stored in ``self._indices`` and will be
+        iterated over by the DataLoader.
+
+        Notes
+        -----
+        Called automatically on first iteration (lazy init) and explicitly
+        by ``set_epoch()`` when transitioning between epochs.
+        """
         epoch = self._current_epoch()
 
         # Deterministic shuffle per epoch
@@ -229,29 +323,58 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
             self._indices = remaining
             return
 
-        # Note: accumulate_grad_batches doesn't affect sharding, only resumption
         self._indices = self._partition_indices_for_multi_rank(
             remaining,
             world_size,
             rank,
-            accumulate_grad_batches=1,  # Not used for sharding
         )
 
     def _ensure_indices_computed(self) -> None:
-        """Compute indices if not already done (lazy initialization)."""
+        """Lazily compute indices on first access.
+
+        Index computation is deferred until iteration starts because
+        ``torch.distributed`` may not be initialized when the sampler is
+        created. By waiting until ``__iter__`` is called, we ensure accurate
+        ``world_size`` and ``rank`` values from the distributed backend.
+        """
         if self._indices is None:
             self._update_indices_for_epoch()
 
     def __iter__(self) -> Iterator[int]:
+        """Iterate over dataset indices assigned to this rank.
+
+        Yields
+        ------
+        int
+            Dataset index for each sample this rank should process.
+
+        Notes
+        -----
+        Indices are computed lazily on first call to ensure ``torch.distributed``
+        is initialized. Subsequent calls within the same epoch reuse cached indices.
+        Call ``set_epoch()`` between epochs to reshuffle.
+        """
         self._ensure_indices_computed()
         return iter(self._indices)
 
     def __len__(self) -> int:
-        """Return the number of samples this rank will iterate over.
+        """Return number of samples this rank will process.
 
-        This is called by Lightning for estimated_stepping_batches before
-        __iter__, so we compute the expected length without materializing
-        full indices, using torch.distributed for accurate world_size.
+        Returns
+        -------
+        int
+            Number of indices this rank will iterate over.
+
+        Notes
+        -----
+        Lightning calls this before ``__iter__`` for progress bar estimation
+        (``estimated_stepping_batches``). We compute the expected length
+        without fully materializing indices to avoid premature initialization.
+
+        Length calculation:
+        - Single GPU: returns full dataset size
+        - Multi-GPU with ``drop_last=True``: drops incomplete chunks
+        - Multi-GPU with ``drop_last=False``: pads to include all samples
         """
         if self._indices is None:
             world_size, _ = get_world_size_and_rank(self._trainer)
@@ -274,6 +397,25 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         return len(self._indices)
 
     def set_epoch(self, epoch: int) -> None:
-        """Update internal state for a new epoch and reshuffle indices."""
+        """Advance to a new epoch and reshuffle indices.
+
+        Must be called at the start of each epoch in distributed training to
+        ensure all ranks use the same shuffled order. The new shuffle is
+        deterministic: ``seed + epoch`` produces the same permutation across
+        all ranks.
+
+        Parameters
+        ----------
+        epoch : int
+            Epoch number to set (0-indexed).
+
+        Example
+        -------
+        >>> # In your training loop:
+        >>> for epoch in range(num_epochs):
+        ...     sampler.set_epoch(epoch)
+        ...     for batch in dataloader:
+        ...         ...  # train
+        """
         self._epoch_override = int(epoch)
         self._update_indices_for_epoch()
