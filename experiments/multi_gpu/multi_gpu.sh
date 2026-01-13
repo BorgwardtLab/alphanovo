@@ -31,11 +31,12 @@ esac
 config_4gpu_train_hpcl94g() {
     NAME="4gpu_train_hpcl94g"
     NUM_GPUS=4
+    NUM_NODES=2
     TIME="10-00:00:00"
     HYDRA_OVERRIDES=(
         "data=mpib_metaptcm_v07"
         "loaders.train.batch_size=120"
-        "training.accumulate_grad_batches=4"
+        "training.accumulate_grad_batches=2"
         "training.schedule_type=cosine"
         "training.validate_before_training=false"
         "training.max_epochs=10"
@@ -43,40 +44,6 @@ config_4gpu_train_hpcl94g() {
 }
 
 
-config_2gpu_train_hpcl93() {
-    NAME="2gpu_train_hpcl93"
-    NUM_GPUS=2
-    GPU_TYPE="l40s"
-    PARTITION="p.hpcl93"
-    TIME="10-00:00:00"
-    HYDRA_OVERRIDES=(
-        "data=mpib_metaptcm_v07"
-        "loaders=l40"
-        "training.accumulate_grad_batches=8"
-        "training.schedule_type=cosine"
-        "training.validate_before_training=true"
-        "training.max_epochs=10"
-        "training.val_check_interval=0.01"
-    )
-}
-
-
-config_4gpu_train_hpcl93() {
-    NAME="4gpu_train_hpcl93"
-    NUM_GPUS=4
-    GPU_TYPE="l40s"
-    PARTITION="p.hpcl93"
-    TIME="10-00:00:00"
-    HYDRA_OVERRIDES=(
-        "data=mpib_metaptcm_v07"
-        "loaders=l40"
-        "training.accumulate_grad_batches=8"
-        "training.schedule_type=cosine"
-        "training.validate_before_training=true"
-        "training.max_epochs=10"
-        "training.val_check_interval=0.01"
-    )
-}
 
 # =============================================================================
 # MAIN LOOP
@@ -93,6 +60,7 @@ for config_func in "${EXPERIMENT_LIST[@]}"; do
         # Reset defaults
         NAME=""
         NUM_GPUS=4
+        NUM_NODES=1
         TIME="10-00:00:00"
         HYDRA_OVERRIDES=()
         GPU_TYPE="${DEFAULT_GPU_TYPE}"
@@ -118,7 +86,7 @@ for config_func in "${EXPERIMENT_LIST[@]}"; do
         # Build sbatch command
         SBATCH_ARGS=(
             --job-name="anovo_${NAME}"
-            --nodes=1
+            --nodes="${NUM_NODES}"
             --ntasks-per-node="${NUM_GPUS}"
             --cpus-per-gpu=12
             --mem-per-gpu=180G
@@ -136,6 +104,7 @@ for config_func in "${EXPERIMENT_LIST[@]}"; do
         HYDRA_ARGS=(
             "${HYDRA_OVERRIDES[@]}"
             "compute.devices=${NUM_GPUS}"
+            "compute.num_nodes=${NUM_NODES}"
             # Experiment tracking and checkpoint resumption
             $(get_experiment_hydra_args "${NAME}")
         )
