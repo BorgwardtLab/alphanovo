@@ -1,9 +1,30 @@
 #!/usr/bin/env bash
-# Simple SLURM training script
-# Usage: sbatch [sbatch-options] scripts/train_slurm.sh [hydra-overrides...]
+# SLURM training wrapper with auto-resume and crash recovery.
 #
-# Example:
-#   sbatch --gres=gpu:h100:4 --ntasks=4 scripts/train_slurm.sh data=mydata training.max_epochs=10
+# Usage:
+#   sbatch [sbatch-options] scripts/train_slurm.sh [hydra-overrides...]
+#
+# Examples:
+#   # 4-GPU training on H100s
+#   sbatch --gres=gpu:h100:4 --ntasks=4 scripts/train_slurm.sh data=mydata
+#
+#   # Override training params
+#   sbatch --gres=gpu:2 --ntasks=2 scripts/train_slurm.sh training.max_epochs=50 loaders=l40
+#
+# Environment Variables:
+#   MAX_REQUEUES      Max automatic requeue attempts on failure (default: 3)
+#   DISABLE_REQUEUE   Set to 1 to disable automatic requeueing
+#
+# Features:
+#   - Auto-resumes from latest checkpoint in ${RUN_DIR}/checkpoints/
+#   - Requeues job on crash (NCCL timeouts, OOM, etc.) up to MAX_REQUEUES times
+#   - Logs saved to logs/${USER}/${SLURM_JOB_NAME}/${SLURM_JOB_ID}/
+#
+# Hydra config groups (see config/ for options):
+#   data=<name>       Dataset config (e.g., raven_metaptcm, mpib_massivekb_full)
+#   model=<name>      Model architecture (alphanovo, casanovo, llama, gpt2)
+#   loaders=<name>    DataLoader settings per GPU type (h100, h200, l40)
+#   compute=<name>    Compute backend settings
 
 set -euo pipefail
 
