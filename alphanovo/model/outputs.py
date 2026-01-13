@@ -231,8 +231,7 @@ class InferenceOutput(ModelOutput):
         if self.spec_idx is None:
             raise ValueError("Cannot deduplicate: spec_idx is None. Ensure spec_idx is tracked during inference.")
 
-        # Get the first occurrence index for each unique spec_idx
-        # We want the FIRST occurrence, so we use a mask approach
+        # Get the first occurrence index for each unique spec_idx using a mask approach
         n_samples = self.spec_idx.shape[0]
         first_occurrence_mask = torch.zeros(n_samples, dtype=torch.bool, device=self.spec_idx.device)
 
