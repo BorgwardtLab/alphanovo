@@ -18,13 +18,68 @@ import torch
 from loguru import logger
 from rich.progress import Progress, track
 
-_NUMPY_GENERATORS: dict[int, np.random.Generator] = {}
+_numpy_generators: dict[int, np.random.Generator] = {}
 
 
 def seed_worker(worker_id: int) -> None:
+    """Initialize random number generators for a DataLoader worker.
+
+    This function is intended to be used as the ``worker_init_fn`` argument
+    to a PyTorch DataLoader. It seeds both a numpy Generator (stored in a
+    module-level dict for later retrieval) and Python's ``random`` module.
+
+    Parameters
+    ----------
+    worker_id : int
+        The worker ID assigned by PyTorch's DataLoader.
+
+    See Also
+    --------
+    get_worker_rng : Retrieve the seeded numpy Generator for the current worker.
+
+    Example
+    -------
+    >>> from torch.utils.data import DataLoader
+    >>> from alphanovo.utils.io import seed_worker
+    >>> loader = DataLoader(dataset, worker_init_fn=seed_worker, num_workers=4)
+    """
     worker_seed = torch.initial_seed() % 2**32
-    _NUMPY_GENERATORS[worker_id] = np.random.default_rng(worker_seed)
+    _numpy_generators[worker_id] = np.random.default_rng(worker_seed)
     random.seed(worker_seed)
+
+
+def get_worker_rng() -> np.random.Generator:
+    """Retrieve the seeded numpy Generator for the current DataLoader worker.
+
+    This function returns the numpy random Generator that was initialized
+    by :func:`seed_worker` for the current worker process. If called from
+    the main process (i.e., outside a DataLoader worker), it returns the
+    generator for worker ID 0.
+
+    Returns
+    -------
+    np.random.Generator
+        The seeded numpy random Generator for the current worker.
+
+    Raises
+    ------
+    KeyError
+        If ``seed_worker`` was not called for this worker (i.e., the DataLoader
+        was not configured with ``worker_init_fn=seed_worker``).
+
+    See Also
+    --------
+    seed_worker : Initialize the random generators for a worker.
+
+    Example
+    -------
+    >>> from alphanovo.utils.io import get_worker_rng
+    >>> rng = get_worker_rng()  # Inside a DataLoader worker
+    >>> random_values = rng.random(10)
+    """
+    worker_info = torch.utils.data.get_worker_info()
+    worker_id = worker_info.id if worker_info is not None else 0
+    return _numpy_generators[worker_id]
 
 
 def retrieve_first_n_files(directory: str, n: int) -> list[str]:
