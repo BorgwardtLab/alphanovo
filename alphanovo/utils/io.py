@@ -18,10 +18,12 @@ import torch
 from loguru import logger
 from rich.progress import Progress, track
 
+_NUMPY_GENERATORS: dict[int, np.random.Generator] = {}
+
 
 def seed_worker(worker_id: int) -> None:
     worker_seed = torch.initial_seed() % 2**32
-    np.random.seed(worker_seed)  # noqa: NPY002
+    _NUMPY_GENERATORS[worker_id] = np.random.default_rng(worker_seed)
     random.seed(worker_seed)
 
 
