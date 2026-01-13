@@ -183,7 +183,7 @@ class SetupMixin:
         """Create and return a model checkpoint callback."""
         return ModelCheckpoint(
             dirpath=self.config.training.checkpoint.model_save_folder_path,
-            monitor="val/pep_recall",
+            monitor="val/valid_greedy_loss",
             mode="max",
             save_top_k=self.config.training.checkpoint.save_top_k,
             filename="model-epoch{epoch:02d}-step{step:06d}-pep_recall{pep_recall:.4f}",
