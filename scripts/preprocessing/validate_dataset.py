@@ -25,8 +25,9 @@ import typer
 from loguru import logger
 from tqdm import tqdm
 
-from alphanovo.dataset.collate import custom_collate
+from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import SpectraDataset
+from alphanovo.tokenizers import Alphabet
 
 app = typer.Typer()
 
@@ -85,12 +86,16 @@ def main(  # noqa: PLR0913 # Too many arguments
             logger.warning("Dataset is empty!")
             sys.exit(1)
 
+        # Create alphabet and collator
+        alphabet = Alphabet()
+        collator = Collator(alphabet)
+
         # Create dataloader
         dataloader = torch.utils.data.DataLoader(
             dataset,
             batch_size=batch_size,
             shuffle=False,
-            collate_fn=custom_collate,
+            collate_fn=collator,
             num_workers=num_workers,
             pin_memory=pin_memory,
         )
@@ -100,9 +105,9 @@ def main(  # noqa: PLR0913 # Too many arguments
         batch_count = 0
 
         for batch in tqdm(dataloader, desc="Validating dataset"):
-            mzs_intensities, precursors, tokenized_sequence = batch
-            batch_size = len(precursors)
-            total_samples += batch_size
+            spectra = batch["spectra"]
+            current_batch_size = spectra.shape[0]
+            total_samples += current_batch_size
             batch_count += 1
 
         logger.success(f"Dataset validation complete! Processed {total_samples} samples in {batch_count} batches")

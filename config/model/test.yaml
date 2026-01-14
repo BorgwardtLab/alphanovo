@@ -27,6 +27,13 @@ precursor_encoding:
   include_rt: false      # Include retention time feature (requires rt_norm in data)
   mode: sum              # "sum" (sum embeddings) or "concat" (concat + project)
 
+# Context conditioning configuration
+context_conditioning:
+  enabled: false         # Toggle to enable/disable context conditioning
+  dim: 16
+  location: decoder      # "encoder", "decoder", or "both"
+  dropout: 0.1           # Context dropout rate during training
+
 # Generation parameters
 prediction_method: greedy
 do_sample: false

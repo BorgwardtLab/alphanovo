@@ -12,3 +12,6 @@ min_peptide_len: 6
 compute_metrics: false
 
 output_path: null
+
+# Context path for inference (overrides data config context_path when set)
+context_path: null

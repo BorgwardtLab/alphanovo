@@ -2,11 +2,33 @@ import glob
 import sys
 from pathlib import Path
 
+import h5py
 import pandas as pd
 import typer
 from loguru import logger
 
 from alphanovo.dataset.dataset import LibLoader
+
+
+def discover_all_precursor_columns(hdf_files: list[str]) -> list[str]:
+    """Discover all unique precursor columns across all HDF files.
+
+    Parameters
+    ----------
+    hdf_files : list[str]
+        List of HDF file paths to scan.
+
+    Returns
+    -------
+    list[str]
+        List of all unique column names found.
+    """
+    all_columns: set[str] = set()
+    for file_path in hdf_files:
+        with h5py.File(file_path, "r") as f:
+            all_columns.update(f["library"]["precursor_df"].keys())
+    return list(all_columns)
+
 
 app = typer.Typer(help="Merge multiple HDF spectral library files into a single HDF file.")
 
@@ -61,8 +83,16 @@ def main(
 
     output_p.parent.mkdir(parents=True, exist_ok=True)
 
+    logger.info("Discovering all precursor columns...")
+    all_columns = discover_all_precursor_columns(actual_hdf_files)
+    logger.info(f"Found {len(all_columns)} columns: {sorted(all_columns)}")
+
     logger.info("Starting library merging process...")
-    loader = LibLoader(root=actual_hdf_files, min_sequence_coverage=min_sequence_coverage)
+    loader = LibLoader(
+        root=actual_hdf_files,
+        precursor_columns=all_columns,
+        min_sequence_coverage=min_sequence_coverage,
+    )
     merged_library = loader.get_library()
     merged_library._protein_df = pd.DataFrame()
 
