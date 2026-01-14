@@ -22,7 +22,7 @@ class ContextLookup:
 
     Examples
     --------
-    >>> lookup = ContextLookup("contexts.json")
+    >>> lookup = ContextLookup("tests/test_data/contexts.json")
     >>> context = lookup.get_context("project1", "partition1", "run001")
     >>> context.shape
     (16,)

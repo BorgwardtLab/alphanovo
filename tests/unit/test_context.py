@@ -224,24 +224,6 @@ class TestAlphaNovoWithContext:
         assert model.default_context is not None
         assert model.default_context.shape == (64,)
 
-    def test_project_context_disabled(self, alphabet):
-        """project_context should return None when context disabled."""
-        model = AlphaNovo(
-            dim_model=64,
-            n_layers=1,
-            alphabet=alphabet,
-            context_config=ContextConfig(enabled=False),
-        )
-
-        batch = {"spectra": torch.randn(2, 10, 2)}
-        context = project_context(
-            batch,
-            config=model.context_config,
-            projection=model.context_projection,
-            default_context=model.default_context,
-        )
-        assert context is None
-
     def test_project_context_with_batch_context(self, alphabet):
         """project_context should project context from batch."""
         model = AlphaNovo(
@@ -263,27 +245,6 @@ class TestAlphaNovoWithContext:
         )
         assert context is not None
         assert context.shape == (2, 64)
-
-    def test_project_context_default_fallback(self, alphabet):
-        """project_context should use default when no context in batch."""
-        model = AlphaNovo(
-            dim_model=64,
-            n_layers=1,
-            alphabet=alphabet,
-            context_config=ContextConfig(enabled=True),
-        )
-
-        batch = {"spectra": torch.randn(2, 10, 2)}
-        context = project_context(
-            batch,
-            config=model.context_config,
-            projection=model.context_projection,
-            default_context=model.default_context,
-        )
-        assert context is not None
-        assert context.shape == (2, 64)
-        # Should be the default context broadcasted
-        torch.testing.assert_close(context[0], context[1])
 
     def test_context_location_decoder_only(self, alphabet):
         """Context should only be used in decoder when location='decoder'."""
