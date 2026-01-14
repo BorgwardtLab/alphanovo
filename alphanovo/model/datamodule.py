@@ -9,7 +9,7 @@ import torch
 from loguru import logger
 from torch.utils.data import DataLoader
 
-from alphanovo.dataset.collate import custom_collate
+from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import (
     SpectraDataset,
     SpectraIterableDataset,
@@ -65,6 +65,11 @@ class DeNovoDataModule(pl.LightningDataModule):
         The epoch to resume from.
     fit_step_progress : int
         The step to resume from.
+    context_path : str | None
+        Path to JSON file containing instrument context vectors. If provided,
+        context vectors will be looked up and included in each batch.
+    context_dim : int
+        Dimension of the context vectors stored in the JSON file.
     """
 
     def __init__(  # noqa: PLR0913 # Too many arguments
@@ -88,6 +93,8 @@ class DeNovoDataModule(pl.LightningDataModule):
         seed: int = 42,
         fit_epoch_progress: int = 0,
         fit_step_progress: int = 0,
+        context_path: str | None = None,
+        context_dim: int = 16,
         *,
         shuffle_train: bool = True,
         shuffle_val: bool = False,
@@ -116,7 +123,17 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.dataset_type = dataset_type
         if alphabet is None:
             raise ValueError("Alphabet is required")
-        self.collate_fn = functools.partial(custom_collate, alphabet=alphabet, include_rt=include_rt)
+        if context_path is not None and dataset_type != "spectra":
+            raise ValueError(
+                f"Context conditioning is only supported with dataset_type='spectra', got '{dataset_type}'"
+            )
+        self.context_path = context_path
+        self.context_dim = context_dim
+        self.collate_fn = Collator(
+            alphabet=alphabet,
+            include_rt=include_rt,
+            include_context=context_path is not None,
+        )
         self.is_preprocessed = is_preprocessed
         self.min_sequence_coverage = min_sequence_coverage
         self.seed = seed
@@ -159,9 +176,13 @@ class DeNovoDataModule(pl.LightningDataModule):
             "is_preprocessed": self.is_preprocessed,
         }
 
-        # Only pass min_sequence_coverage to datasets that support it
-        # UniformSpectraDataset doesn't support this parameter
-        if self.dataset_type in ("spectra", "spectra_iterable"):
+        # Only pass min_sequence_coverage and context_path to datasets that support it
+        # UniformSpectraDataset doesn't support these parameters
+        if self.dataset_type == "spectra":
+            dataset_kwargs["min_sequence_coverage"] = self.min_sequence_coverage
+            dataset_kwargs["context_path"] = self.context_path
+            dataset_kwargs["context_dim"] = self.context_dim
+        elif self.dataset_type == "spectra_iterable":
             dataset_kwargs["min_sequence_coverage"] = self.min_sequence_coverage
 
         make_dataset_fn = functools.partial(dataset_class, **dataset_kwargs)

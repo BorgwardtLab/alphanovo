@@ -19,12 +19,13 @@ from torch.distributed import (
 from torch.utils.data import Dataset, IterableDataset, get_worker_info
 
 from alphanovo.dataset.column_config import ColumnConfig
+from alphanovo.dataset.context_lookup import ContextLookup
 from alphanovo.dataset.spectra_utils import (
-    calculate_total_rows,
     get_spectrum_data,
     load_speclibs,
     preprocess_spectrum,
     resolve_hdf_paths,
+    scan_hdf_files,
 )
 from alphanovo.utils.data import batched
 
@@ -34,10 +35,40 @@ warnings.filterwarnings("ignore")
 class BaseSpectraDataset(Dataset):
     """Common behaviour for all spectra dataset variants."""
 
+    _context_lookup: ContextLookup | None = None
+
     def _validate_columns(self, available_columns: list[str]) -> None:
         missing_columns = set(self._columns) - set(available_columns)
         if missing_columns:
             raise ValueError(f"Columns {missing_columns} not found in precursor data")
+
+    def _lookup_context(self, item: dict[str, Any]) -> np.ndarray | None:
+        """Look up context vector for an item using metadata columns.
+
+        Parameters
+        ----------
+        item : dict
+            Item dictionary containing metadata columns.
+
+        Returns
+        -------
+        np.ndarray | None
+            Context vector or None if no context lookup is configured.
+            Returns zeros if context key is not found (rare, ~3% of data).
+        """
+        if self._context_lookup is None:
+            return None
+
+        project = item.get("metadata_project_name", "")
+        partition = item.get("metadata_partition_name", "")
+        raw_name = item.get("metadata_raw_name", "")
+
+        context = self._context_lookup.get_context(project, partition, raw_name)
+        if context is None:
+            # TODO: add data
+            logger.warning(f"Context not found for: {project}/{partition}/{raw_name}")
+            return np.zeros(self._context_lookup.context_dim, dtype=np.float32)
+        return context
 
     def _get_single_item(
         self,
@@ -73,9 +104,12 @@ class BaseSpectraDataset(Dataset):
                 n_peaks=self._n_peaks,
             )
 
-        item = {col: precursor[col] for col in columns}
+        item = {col: v.decode() if isinstance(v := precursor[col], bytes) else v for col in columns}
         item["mzs"] = mzs
         item["intensities"] = intensities
+
+        item["context"] = self._lookup_context(item)
+
         return item
 
 
@@ -403,6 +437,11 @@ class SpectraDataset(BaseSpectraDataset):
         List of column names to include in the dataset. If None, default columns are used.
     transform : Callable, optional
         A function/transform to apply to the data (not currently used).
+    context_path : str | None, optional
+        Path to JSON file containing instrument context vectors. If provided,
+        context vectors will be looked up and included in each item.
+    context_dim : int, optional
+        Dimension of the context vectors stored in the JSON file.
 
     Attributes
     ----------
@@ -427,15 +466,21 @@ class SpectraDataset(BaseSpectraDataset):
         min_intensity: float = 0.01,
         remove_precursor_tol: float = 2.0,
         random_state: int | None = None,
+        context_path: str | None = None,
+        context_dim: int = 16,
         *,
         is_preprocessed: bool = False,
         min_sequence_coverage: float = 0.0,
     ) -> None:
         self.root_dir = root_dir
 
+        # Initialize context lookup if path provided
+        self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
+
         self._columns = ColumnConfig.build_precursor_columns(
             columns,
             include_sequence_coverage=min_sequence_coverage > 0,
+            include_context_metadata=context_path is not None,
         )
         lib_loader = LibLoader(
             root_dir,
@@ -612,6 +657,6 @@ class SpectraIterableDataset(IterableAdapter, BaseSpectraDataset, IterableDatase
         return precursor_df
 
     def __len__(self) -> int:
-        total_precursor_rows, _total_fragment_rows = calculate_total_rows(self._files)
+        total_precursor_rows, _total_fragment_rows = scan_hdf_files(self._files, set(self._columns))
         world_size = get_world_size() if is_initialized() else 1
         return total_precursor_rows // world_size

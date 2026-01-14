@@ -10,6 +10,7 @@ from transformers import GenerationConfig, GenerationMixin, PretrainedConfig
 from transformers.modeling_outputs import BaseModelOutput
 
 from alphanovo.dataset.types import BatchDict
+from alphanovo.model.context import ContextConfig, build_context_components, project_context
 from alphanovo.model.decoder import PeptideDecoder
 from alphanovo.model.denovo import DeNovoModel
 from alphanovo.model.encoder import SpectrumEncoder
@@ -87,11 +88,13 @@ class AlphaNovo(
         Whether to log training metrics.
     log_val_metrics : bool
         Whether to log validation metrics.
+    context_config : ContextConfig
+        Context conditioning configuration.
     **kwargs : Dict
         Additional keyword arguments.
     """
 
-    def __init__(  # noqa: PLR0913 # Too many arguments
+    def __init__(  # noqa: PLR0913, PLR0915 # Too many arguments, too many statements
         self,
         activation: str = "gelu",
         dim_feedforward: int = 1024,
@@ -111,6 +114,7 @@ class AlphaNovo(
         top_k: int = 50,
         top_p: float | None = None,
         train_label_smoothing: float = 0.01,
+        context_config: ContextConfig = ContextConfig(),
         *,
         prediction_method: Literal["greedy", "constrained"] = "greedy",
         alphabet: Alphabet | None = None,
@@ -144,6 +148,13 @@ class AlphaNovo(
         self.precursor_encoding_mode = precursor_encoding_mode
         self.include_rt = include_rt
 
+        # Context conditioning hyperparameters.
+        self.context_config = context_config
+        self.context_dim = context_config.dim
+        self.context_location = context_config.location
+        self.context_dropout = context_config.dropout
+        self.use_context = context_config.enabled
+
         # Generation/decoding hyperparameters.
         self.max_length = max_length
         self.min_peptide_len = min_peptide_len
@@ -173,6 +184,11 @@ class AlphaNovo(
 
         self.prediction_method = prediction_method
 
+        self.context_projection, self.default_context = build_context_components(context_config, dim_model)
+
+        use_context_encoder = self.use_context and self.context_location in ("encoder", "both")
+        use_context_decoder = self.use_context and self.context_location in ("decoder", "both")
+
         # Model components (encoder, decoder, and loss functions).
         self.encoder = SpectrumEncoder(
             dim_model=self.dim_model,
@@ -183,6 +199,7 @@ class AlphaNovo(
             norm_first=norm_first,
             dropout=self.dropout,
             dim_intensity=self.dim_intensity,
+            use_context=use_context_encoder,
         )
         self.decoder = PeptideDecoder(
             dim_model=self.dim_model,
@@ -197,6 +214,7 @@ class AlphaNovo(
             reverse=self.alphabet.reverse,
             precursor_encoding_mode=self.precursor_encoding_mode,
             include_rt=self.include_rt,
+            use_context=use_context_decoder,
         )
         self.softmax = torch.nn.Softmax(2)
         self.train_teacher_forcing_loss = torch.nn.CrossEntropyLoss(
@@ -234,6 +252,28 @@ class AlphaNovo(
             bos_token_id=self.alphabet.cls_idx,
         )
         self.generation_config.length_penalty = 1.0
+
+    def _get_context(self, batch: BatchDict) -> torch.Tensor | None:
+        """Return projected context vectors for a batch when enabled.
+
+        Parameters
+        ----------
+        batch : BatchDict
+            Batch containing optional context vectors.
+
+        Returns
+        -------
+        torch.Tensor | None
+            Projected context vectors of shape (batch, dim_model), or None when disabled.
+        """
+        if not self.use_context:
+            return None
+        return project_context(
+            batch,
+            config=self.context_config,
+            projection=self.context_projection,
+            default_context=self.default_context,
+        )
 
     def inference_step(
         self,
@@ -273,28 +313,33 @@ class AlphaNovo(
             - conf: Confidence scores (only if prediction_method="greedy")
             - generate_prediction: Generation configuration (only if prediction_method="constrained")
         """
-        encoder_outputs, encoder_attention_mask = self.encode_inputs(batch["spectra"])
+        context = self._get_context(batch)
+
+        encoder_outputs, encoder_attention_mask = self.encode_inputs(batch["spectra"], context=context)
         if prediction_method == "greedy":
             return self._autoregressive_greedy_decode(
                 encoder_outputs=encoder_outputs,
                 encoder_attention_mask=encoder_attention_mask,
                 batch=batch,
+                context=context,
             )
         if prediction_method == "constrained":
             return self._constrained_generation(
                 encoder_outputs=encoder_outputs,
                 encoder_attention_mask=encoder_attention_mask,
                 batch=batch,
+                context=context,
             )
         raise ValueError(f"prediction_method must be 'greedy' or 'constrained', got '{prediction_method}'")
 
-    def forward(
+    def forward(  # noqa: PLR0913
         self,
         input_ids: torch.Tensor,  # decoded token ids, shape (batch, current_len)
         *,
         encoder_outputs: BaseModelOutput | None = None,
         encoder_attention_mask: torch.Tensor | None = None,
         precursors: torch.Tensor | None = None,  # shape (batch, 3) or (batch, 2) as you use it
+        context: torch.Tensor | None = None,  # projected context vectors, shape (batch, dim_model)
         # NOTE: beam_scorer is not used in forward(). It exists solely to satisfy
         # HuggingFace's generate() validation, which checks that all model_kwargs
         # are accepted by either prepare_inputs_for_generation() or forward().
@@ -309,13 +354,18 @@ class AlphaNovo(
         The `beam_scorer` parameter is not used in this method. It exists solely to satisfy
         HuggingFace Transformers' validation in `generate()`, which checks that all model_kwargs
         are accepted by either `prepare_inputs_for_generation()` or `forward()`.
+
+        Note on context parameter
+        -------------------------
+        The `context` parameter is the projected context vector, already transformed from
+        raw context_dim to dim_model. It is prepared via `_get_context()`.
         """
         self._validate_forward_inputs(encoder_outputs, precursors)
 
         memory: torch.Tensor = encoder_outputs.last_hidden_state  # type: ignore[attr-defined]
         memory_key_padding_mask = encoder_attention_mask
 
-        logits, _ = self.decoder(input_ids, precursors, memory, memory_key_padding_mask)
+        logits, _ = self.decoder(input_ids, precursors, memory, memory_key_padding_mask, context=context)
         return ForwardOutput(logits=logits)
 
     def training_step(
@@ -340,8 +390,10 @@ class AlphaNovo(
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]  # Ground truth sequences
 
-        memories, mem_masks = self.encoder(spectra)
-        logits, _ = self.decoder(gt_tokens, precursors, memories, mem_masks)
+        context = self._get_context(batch)
+
+        memories, mem_masks = self.encoder(spectra, context=context)
+        logits, _ = self.decoder(gt_tokens, precursors, memories, mem_masks, context=context)
 
         loss = self.train_teacher_forcing_loss(
             einops.rearrange(logits[:, :-1, :], "b t v -> (b t) v"),

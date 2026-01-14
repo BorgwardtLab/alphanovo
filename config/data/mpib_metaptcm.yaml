@@ -4,3 +4,4 @@ training_data_path: ${data.mpib_prefix}metaptcm/${data.version}/training
 validation_data_path: ${data.mpib_prefix}metaptcm/${data.version}/filtered_validation/Monodelphis_domestica.hdf
 limit_loaded_files: null
 dataset_type: spectra
+context_path: ${data.mpib_prefix}metaptcm/${data.version}/context/contexts_PTCM598.json

@@ -75,7 +75,9 @@ class EncoderDecoderGenerationMixin:
         """
         return self.decoder  # type: ignore[attr-defined]
 
-    def encode_inputs(self, spectra: torch.Tensor) -> tuple[BaseModelOutput, torch.Tensor]:
+    def encode_inputs(
+        self, spectra: torch.Tensor, context: torch.Tensor | None = None
+    ) -> tuple[BaseModelOutput, torch.Tensor]:
         """
         Encode the input spectra.
 
@@ -83,6 +85,8 @@ class EncoderDecoderGenerationMixin:
         ----------
         spectra : torch.Tensor
             The input spectra to encode.
+        context : torch.Tensor, optional
+            Projected context vectors for conditioning.
 
         Returns
         -------
@@ -91,7 +95,7 @@ class EncoderDecoderGenerationMixin:
             - BaseModelOutput with the encoded representations
             - Attention mask tensor
         """
-        memories, mem_masks = self.encoder(spectra)  # type: ignore[attr-defined]
+        memories, mem_masks = self.encoder(spectra, context=context)  # type: ignore[attr-defined]
         return BaseModelOutput(last_hidden_state=memories), mem_masks
 
     def prepare_inputs_for_generation(self, input_ids: torch.Tensor, **model_kwargs: Any) -> dict[str, Any]:
@@ -115,6 +119,7 @@ class EncoderDecoderGenerationMixin:
             "encoder_outputs": model_kwargs.get("encoder_outputs"),
             "encoder_attention_mask": model_kwargs.get("encoder_attention_mask"),
             "precursors": model_kwargs.get("precursors"),
+            "context": model_kwargs.get("context"),
             # NOTE: beam_scorer is passed through but not actually used by forward().
             # It's included here to satisfy HuggingFace's validation.
             "beam_scorer": model_kwargs.get("beam_scorer"),
@@ -183,6 +188,9 @@ class EncoderDecoderGenerationMixin:
         if model_kwargs.get("precursors") is not None:
             model_kwargs["precursors"] = model_kwargs["precursors"].repeat_interleave(expand_size, dim=0)
 
+        if model_kwargs.get("context") is not None:
+            model_kwargs["context"] = model_kwargs["context"].repeat_interleave(expand_size, dim=0)
+
         input_ids = input_ids.repeat_interleave(expand_size, dim=0)
 
         return input_ids, model_kwargs
@@ -210,6 +218,7 @@ class InferenceHelpersMixin:
         encoder_outputs: BaseModelOutput,
         encoder_attention_mask: torch.Tensor,
         batch: BatchDict,
+        context: torch.Tensor | None = None,
     ) -> InferenceOutput:
         """
         Perform autoregressive greedy decoding.
@@ -220,10 +229,10 @@ class InferenceHelpersMixin:
             Encoder outputs containing hidden states.
         encoder_attention_mask : torch.Tensor
             Attention mask for encoder outputs.
-        precursors : torch.Tensor
-            Precursor information (m/z, charge, mass).
         batch : BatchDict
             Batch dictionary containing the keys specified in BatchDict.
+        context : torch.Tensor, optional
+            Projected context vectors for conditioning.
 
         Returns
         -------
@@ -248,7 +257,7 @@ class InferenceHelpersMixin:
         for _ in range(self.max_length):
             # Get logits for current sequence
             logits, _ = self.decoder(
-                decoder_input, precursors, encoder_outputs.last_hidden_state, encoder_attention_mask
+                decoder_input, precursors, encoder_outputs.last_hidden_state, encoder_attention_mask, context=context
             )
 
             # Get logits and probs for the last position only
@@ -500,6 +509,7 @@ class InferenceHelpersMixin:
         encoder_outputs: BaseModelOutput,
         encoder_attention_mask: torch.Tensor,
         batch: BatchDict,
+        context: torch.Tensor | None = None,
     ) -> InferenceOutput:
         """
         Perform constrained generation using beam search with optional constraints.
@@ -512,6 +522,8 @@ class InferenceHelpersMixin:
             Attention mask for encoder outputs.
         batch : BatchDict
             Batch dictionary containing the keys specified in BatchDict.
+        context : torch.Tensor, optional
+            Projected context vectors for conditioning.
 
         Returns
         -------
@@ -532,6 +544,7 @@ class InferenceHelpersMixin:
             "encoder_outputs": encoder_outputs,
             "encoder_attention_mask": encoder_attention_mask,
             "precursors": precursors,
+            "context": context,
             "generation_config": self.generation_config,
         }
 

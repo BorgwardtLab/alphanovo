@@ -13,12 +13,13 @@ from pyprojroot import here
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from alphanovo.dataset.collate import custom_collate
+from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import (
     SpectraDataset,
     SpectraIterableDataset,
     UniformSpectraDataset,
 )
+from alphanovo.tokenizers import Alphabet
 
 
 def cleanup_memory() -> None:
@@ -148,6 +149,10 @@ def benchmark_datasets(  # noqa: PLR0913 # Too many arguments
     """
     results = []
 
+    # Create alphabet and collator for benchmarking
+    alphabet = Alphabet()
+    collator = Collator(alphabet)
+
     def _make_loader(
         dataset: torch.utils.data.Dataset, batch_size: int, *, shuffle: bool = False
     ) -> tuple[DataLoader, float]:
@@ -155,7 +160,7 @@ def benchmark_datasets(  # noqa: PLR0913 # Too many arguments
         loader = DataLoader(
             dataset,
             batch_size=batch_size,
-            collate_fn=custom_collate,
+            collate_fn=collator,
             pin_memory=True,
             num_workers=n_workers,
             shuffle=shuffle,

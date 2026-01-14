@@ -33,12 +33,19 @@ class ColumnConfig:
 
     sequence_coverage_col: str = "sequence_coverage"
 
+    context_metadata_columns: Sequence[str] = (
+        "metadata_project_name",
+        "metadata_partition_name",
+        "metadata_raw_name",
+    )
+
     @classmethod
     def build_precursor_columns(
         cls,
         custom: list[str] | None = None,
         *,
         include_sequence_coverage: bool = False,
+        include_context_metadata: bool = False,
     ) -> list[str]:
         """Return a new list of precursor columns.
 
@@ -59,6 +66,11 @@ class ColumnConfig:
 
         if include_sequence_coverage and cls.sequence_coverage_col not in cols:
             cols.append(cls.sequence_coverage_col)
+
+        if include_context_metadata:
+            for col in cls.context_metadata_columns:
+                if col not in cols:
+                    cols.append(col)
 
         return cols
 
