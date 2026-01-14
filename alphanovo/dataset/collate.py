@@ -63,53 +63,49 @@ class Collator:
         BatchDict
             Dictionary with batched tensors.
         """
-        fixed_data: dict[str, list] = {k: [] for k in batch[0] if k not in ["mzs", "intensities", "context"]}
+        precursor_fields: dict[str, list] = {k: [] for k in batch[0] if k not in ["mzs", "intensities", "context"]}
         mzs = []
         intensities = []
 
         for item in batch:
-            for k in fixed_data:  # noqa: PLC0206
-                fixed_data[k].append(item[k])
+            for key, values in precursor_fields.items():
+                values.append(item[key])
             mzs.append(torch.tensor(item["mzs"], dtype=torch.float32))
             intensities.append(torch.tensor(item["intensities"], dtype=torch.float32))
 
-        for k in fixed_data:  # noqa: PLC0206
-            if isinstance(fixed_data[k][0], (int, float)):
-                fixed_data[k] = torch.tensor(fixed_data[k])
-            elif isinstance(fixed_data[k][0], str):
-                pass
+        for key, values in list(precursor_fields.items()):
+            if isinstance(values[0], (int, float)):
+                precursor_fields[key] = torch.tensor(values)
+            elif isinstance(values[0], str):
+                continue
             else:
-                fixed_data[k] = torch.tensor(fixed_data[k])
+                precursor_fields[key] = torch.tensor(values)
 
-        # Pad variable-length data
         mzs_padded = pad_sequence(mzs, batch_first=True)
         intensities_padded = pad_sequence(intensities, batch_first=True)
 
         mzs_intensities = torch.stack([mzs_padded, intensities_padded], dim=-1)
 
-        neutral_mass = (fixed_data["precursor_mz"] - MASS_PROTON) * fixed_data["charge"]
+        neutral_mass = (precursor_fields["precursor_mz"] - MASS_PROTON) * precursor_fields["charge"]
 
-        # Build precursors tensor with optional RT
         precursor_features = [
             neutral_mass.float(),
-            fixed_data["charge"].float(),
-            fixed_data["precursor_mz"].float(),
+            precursor_fields["charge"].float(),
+            precursor_fields["precursor_mz"].float(),
         ]
-
         if self.include_rt:
-            precursor_features.append(fixed_data["rt_norm"].float())
+            precursor_features.append(precursor_fields["rt_norm"].float())
 
         precursors = torch.stack(precursor_features, dim=-1)
-        _sequences, tokenized_sequence = self.batch_converter.process_batch(fixed_data)
+        _sequences, tokenized_sequence = self.batch_converter.process_batch(precursor_fields)
 
         result = {
             "spectra": mzs_intensities,
             "precursors": precursors,
             "gt_tokens": tokenized_sequence,
-            "spec_idx": torch.tensor(fixed_data["spec_idx"], dtype=torch.long),
+            "spec_idx": torch.tensor(precursor_fields["spec_idx"], dtype=torch.long),
         }
 
-        # Stack context tensors if present (lookup happens in dataset)
         if self.include_context:
             result["context"] = torch.from_numpy(np.stack([item["context"] for item in batch]))
 
