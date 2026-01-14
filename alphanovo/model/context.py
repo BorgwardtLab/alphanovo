@@ -10,7 +10,7 @@ from alphanovo.dataset.types import BatchDict
 ContextLocation = Literal["encoder", "decoder", "both"]
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class ContextConfig:
     """Configuration for context conditioning.
 
@@ -63,24 +63,28 @@ def project_context(
     config: ContextConfig,
     projection: torch.nn.Linear | None,
     default_context: torch.nn.Parameter | None,
-) -> torch.Tensor | None:
-    """Project context vectors to model dimension with default fallback and dropout.
+) -> torch.Tensor:
+    """Project context vectors to model dimension with dropout.
+
+    Only call this function when context conditioning is enabled. The caller
+    should gate invocation via ``_get_context()`` or check ``config.enabled``.
 
     Parameters
     ----------
     batch : BatchDict
-        Batch containing optional ``context`` vectors of shape (batch, context_dim).
+        Batch containing ``context`` vectors of shape (batch, context_dim).
+        Must be present; raises KeyError if missing.
     config : ContextConfig
         Context conditioning configuration.
-    projection : torch.nn.Linear | None
+    projection : torch.nn.Linear
         Projection layer from ``context_dim`` to ``dim_model``.
-    default_context : torch.nn.Parameter | None
-        Default context vector of shape (dim_model,) used when context is missing.
+    default_context : torch.nn.Parameter
+        Default context vector of shape (dim_model,) used for dropout replacement.
 
     Returns
     -------
-    torch.Tensor | None
-        Projected context vectors of shape (batch, dim_model), or None when disabled.
+    torch.Tensor
+        Projected context vectors of shape (batch, dim_model).
     """
     raw_context = batch["context"]
     projected = projection(raw_context.to(projection.weight.device))

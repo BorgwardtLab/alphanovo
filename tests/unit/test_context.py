@@ -8,7 +8,7 @@ import pytest
 import torch
 
 from alphanovo.dataset.collate import Collator
-from alphanovo.dataset.context import ContextLookup
+from alphanovo.dataset.context_lookup import ContextLookup
 from alphanovo.dataset.dataset import BaseSpectraDataset
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.context import ContextConfig, project_context

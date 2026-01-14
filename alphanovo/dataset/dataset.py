@@ -19,7 +19,7 @@ from torch.distributed import (
 from torch.utils.data import Dataset, IterableDataset, get_worker_info
 
 from alphanovo.dataset.column_config import ColumnConfig
-from alphanovo.dataset.context import ContextLookup
+from alphanovo.dataset.context_lookup import ContextLookup
 from alphanovo.dataset.spectra_utils import (
     get_spectrum_data,
     load_speclibs,
