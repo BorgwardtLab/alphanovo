@@ -67,7 +67,7 @@ class BaseSpectraDataset(Dataset):
         if context is None:
             # TODO: add data
             logger.warning(f"Context not found for: {project}/{partition}/{raw_name}")
-            return np.zeros(16, dtype=np.float32)
+            return np.zeros(self._context_lookup.context_dim, dtype=np.float32)
         return context
 
     def _get_single_item(
@@ -108,10 +108,7 @@ class BaseSpectraDataset(Dataset):
         item["mzs"] = mzs
         item["intensities"] = intensities
 
-        # Add context if lookup is configured
-        context = self._lookup_context(item)
-        if context is not None:
-            item["context"] = context
+        item["context"] = self._lookup_context(item)
 
         return item
 
@@ -443,6 +440,8 @@ class SpectraDataset(BaseSpectraDataset):
     context_path : str | None, optional
         Path to JSON file containing instrument context vectors. If provided,
         context vectors will be looked up and included in each item.
+    context_dim : int, optional
+        Dimension of the context vectors stored in the JSON file.
 
     Attributes
     ----------
@@ -468,6 +467,7 @@ class SpectraDataset(BaseSpectraDataset):
         remove_precursor_tol: float = 2.0,
         random_state: int | None = None,
         context_path: str | None = None,
+        context_dim: int = 16,
         *,
         is_preprocessed: bool = False,
         min_sequence_coverage: float = 0.0,
@@ -475,7 +475,7 @@ class SpectraDataset(BaseSpectraDataset):
         self.root_dir = root_dir
 
         # Initialize context lookup if path provided
-        self._context_lookup = ContextLookup(context_path) if context_path else None
+        self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
 
         self._columns = ColumnConfig.build_precursor_columns(
             columns,

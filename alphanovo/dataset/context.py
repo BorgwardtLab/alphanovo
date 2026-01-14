@@ -29,6 +29,7 @@ class ContextLookup:
     """
 
     def __init__(self, context_path: str | Path | None = None, context_dim: int = 16) -> None:
+        self.context_dim = context_dim
         self._contexts: dict[str, np.ndarray] = {}
         if context_path is None:
             return

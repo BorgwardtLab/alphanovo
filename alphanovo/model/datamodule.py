@@ -68,6 +68,8 @@ class DeNovoDataModule(pl.LightningDataModule):
     context_path : str | None
         Path to JSON file containing instrument context vectors. If provided,
         context vectors will be looked up and included in each batch.
+    context_dim : int
+        Dimension of the context vectors stored in the JSON file.
     """
 
     def __init__(  # noqa: PLR0913 # Too many arguments
@@ -92,6 +94,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         fit_epoch_progress: int = 0,
         fit_step_progress: int = 0,
         context_path: str | None = None,
+        context_dim: int = 16,
         *,
         shuffle_train: bool = True,
         shuffle_val: bool = False,
@@ -125,6 +128,7 @@ class DeNovoDataModule(pl.LightningDataModule):
                 f"Context conditioning is only supported with dataset_type='spectra', got '{dataset_type}'"
             )
         self.context_path = context_path
+        self.context_dim = context_dim
         self.collate_fn = Collator(
             alphabet=alphabet,
             include_rt=include_rt,
@@ -177,6 +181,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         if self.dataset_type == "spectra":
             dataset_kwargs["min_sequence_coverage"] = self.min_sequence_coverage
             dataset_kwargs["context_path"] = self.context_path
+            dataset_kwargs["context_dim"] = self.context_dim
         elif self.dataset_type == "spectra_iterable":
             dataset_kwargs["min_sequence_coverage"] = self.min_sequence_coverage
 

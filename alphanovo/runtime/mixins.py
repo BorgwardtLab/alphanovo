@@ -431,8 +431,6 @@ class TrainingMixin:
         """
         self._get_loader_state_from_ckpt()
 
-        context_path = self.config.data.context_path if self.config.model.context_conditioning.enabled else None
-
         self.datamodule = DeNovoDataModule(
             train_paths=train_paths,
             valid_paths=valid_paths,
@@ -454,7 +452,8 @@ class TrainingMixin:
             fit_epoch_progress=self.fit_epoch_progress,
             fit_step_progress=self.fit_step_progress,
             include_rt=self.config.model.precursor_encoding.include_rt,
-            context_path=context_path,
+            context_path=(self.config.data.context_path if self.config.model.context_conditioning.enabled else None),
+            context_dim=self.config.model.context_conditioning.dim,
         )
 
     def _get_loader_state_from_ckpt(self) -> None:
