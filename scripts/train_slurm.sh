@@ -66,16 +66,16 @@ for user in ${SHARE_WITH_USERS}; do
 done
 
 # Find latest checkpoint for auto-resume
-RESUME_ARG=""
+RESUME_ARGS=()
 CKPT=$(ls -1t "${CKPT_DIR}"/last*.ckpt 2>/dev/null | head -n1 || true)
 if [[ -n "${CKPT}" ]]; then
     echo "Resuming from: ${CKPT}"
-    RESUME_ARG="training.resume_from_checkpoint=${CKPT}"
+    RESUME_ARGS+=("training.resume_from_checkpoint=${CKPT}")
 fi
 
 # Run training
 set +e
-srun --mem=0 python scripts/train.py ${RESUME_ARG} "$@"
+srun --mem=0 python scripts/train.py "${RESUME_ARGS[@]}" "$@"
 RC=$?
 set -e
 
