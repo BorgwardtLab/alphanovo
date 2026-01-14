@@ -7,7 +7,6 @@ for accurate step counts.
 """
 
 import inspect
-import math
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -83,23 +82,6 @@ def test_linear_scheduler_uses_warmup_iters(test_config, alphabet):
     mock_trainer = MagicMock()
     mock_trainer.num_devices = 1
     mock_trainer.num_nodes = 1
-
-    expected_total_iters = math.ceil(
-        dataset_size
-        * config.training.max_epochs
-        / (
-            config.loaders.train.batch_size
-            * config.training.accumulate_grad_batches
-            * mock_trainer.num_devices
-            * mock_trainer.num_nodes
-        )
-    )
-    expected_warmup_iters = (
-        config.training.warmup_iters * expected_total_iters
-        if config.training.warmup_iters < 1.0
-        else config.training.warmup_iters
-    )
-    expected_warmup_iters = int(expected_warmup_iters)
 
     controller = ModelController(config)
     controller.datamodule = mock_datamodule
