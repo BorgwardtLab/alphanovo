@@ -7,9 +7,13 @@ import numpy as np
 import pytest
 import torch
 
+from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.context import ContextLookup
 from alphanovo.dataset.dataset import BaseSpectraDataset
 from alphanovo.model.alphanovo import AlphaNovo
+from alphanovo.model.decoder import PeptideDecoder
+from alphanovo.model.encoder import SpectrumEncoder
+from alphanovo.tokenizers import Alphabet
 
 
 class TestContextLookup:
@@ -55,14 +59,10 @@ class TestCollatorWithContext:
     @pytest.fixture
     def alphabet(self):
         """Fixture for alphabet."""
-        from alphanovo.tokenizers import Alphabet
-
         return Alphabet()
 
     def test_collator_without_context(self, alphabet):
         """Collator should work without context enabled."""
-        from alphanovo.dataset.collate import Collator
-
         collator = Collator(alphabet, include_context=False)
         batch = [
             {
@@ -84,8 +84,6 @@ class TestCollatorWithContext:
 
     def test_collator_with_context(self, alphabet):
         """Collator should include context when enabled."""
-        from alphanovo.dataset.collate import Collator
-
         collator = Collator(alphabet, include_context=True)
         rng = np.random.default_rng(42)
         context_vec = rng.standard_normal(16).astype(np.float32)
@@ -116,8 +114,6 @@ class TestEncoderWithContext:
 
     def test_encoder_without_context(self):
         """Encoder should work without context."""
-        from alphanovo.model.encoder import SpectrumEncoder
-
         encoder = SpectrumEncoder(dim_model=64, n_layers=1, use_context=False)
         spectra = torch.randn(2, 10, 2)
         latent, mask = encoder(spectra)
@@ -127,8 +123,6 @@ class TestEncoderWithContext:
 
     def test_encoder_with_context(self):
         """Encoder should incorporate context when provided."""
-        from alphanovo.model.encoder import SpectrumEncoder
-
         encoder = SpectrumEncoder(dim_model=64, n_layers=1, use_context=True)
         spectra = torch.randn(2, 10, 2)
         context = torch.randn(2, 64)
@@ -138,8 +132,6 @@ class TestEncoderWithContext:
 
     def test_encoder_context_ignored_when_disabled(self):
         """Encoder should ignore context when use_context=False."""
-        from alphanovo.model.encoder import SpectrumEncoder
-
         encoder = SpectrumEncoder(dim_model=64, n_layers=1, use_context=False)
         spectra = torch.randn(2, 10, 2)
         context = torch.randn(2, 64)
@@ -158,14 +150,10 @@ class TestDecoderWithContext:
     @pytest.fixture
     def alphabet(self):
         """Fixture for alphabet."""
-        from alphanovo.tokenizers import Alphabet
-
         return Alphabet()
 
     def test_decoder_without_context(self, alphabet):
         """Decoder should work without context."""
-        from alphanovo.model.decoder import PeptideDecoder
-
         decoder = PeptideDecoder(
             dim_model=64,
             n_layers=1,
@@ -184,8 +172,6 @@ class TestDecoderWithContext:
 
     def test_decoder_with_context(self, alphabet):
         """Decoder should incorporate context when provided."""
-        from alphanovo.model.decoder import PeptideDecoder
-
         decoder = PeptideDecoder(
             dim_model=64,
             n_layers=1,
@@ -209,14 +195,10 @@ class TestAlphaNovoWithContext:
     @pytest.fixture
     def alphabet(self):
         """Fixture for alphabet."""
-        from alphanovo.tokenizers import Alphabet
-
         return Alphabet()
 
     def test_model_without_context(self, alphabet):
         """AlphaNovo should work without context."""
-        from alphanovo.model.alphanovo import AlphaNovo
-
         model = AlphaNovo(
             dim_model=64,
             n_layers=1,
@@ -230,8 +212,6 @@ class TestAlphaNovoWithContext:
 
     def test_model_with_context(self, alphabet):
         """AlphaNovo should configure context components when enabled."""
-        from alphanovo.model.alphanovo import AlphaNovo
-
         model = AlphaNovo(
             dim_model=64,
             n_layers=1,
@@ -248,8 +228,6 @@ class TestAlphaNovoWithContext:
 
     def test_prepare_context_disabled(self, alphabet):
         """_prepare_context should return None when context disabled."""
-        from alphanovo.model.alphanovo import AlphaNovo
-
         model = AlphaNovo(
             dim_model=64,
             n_layers=1,
@@ -264,8 +242,6 @@ class TestAlphaNovoWithContext:
 
     def test_prepare_context_with_batch_context(self, alphabet):
         """_prepare_context should project context from batch."""
-        from alphanovo.model.alphanovo import AlphaNovo
-
         model = AlphaNovo(
             dim_model=64,
             n_layers=1,
@@ -284,8 +260,6 @@ class TestAlphaNovoWithContext:
 
     def test_prepare_context_default_fallback(self, alphabet):
         """_prepare_context should use default when no context in batch."""
-        from alphanovo.model.alphanovo import AlphaNovo
-
         model = AlphaNovo(
             dim_model=64,
             n_layers=1,
@@ -303,8 +277,6 @@ class TestAlphaNovoWithContext:
 
     def test_context_location_decoder_only(self, alphabet):
         """Context should only be used in decoder when location='decoder'."""
-        from alphanovo.model.alphanovo import AlphaNovo
-
         model = AlphaNovo(
             dim_model=64,
             n_layers=1,
@@ -319,8 +291,6 @@ class TestAlphaNovoWithContext:
 
     def test_context_location_encoder_only(self, alphabet):
         """Context should only be used in encoder when location='encoder'."""
-        from alphanovo.model.alphanovo import AlphaNovo
-
         model = AlphaNovo(
             dim_model=64,
             n_layers=1,
@@ -335,8 +305,6 @@ class TestAlphaNovoWithContext:
 
     def test_context_location_both(self, alphabet):
         """Context should be used in both when location='both'."""
-        from alphanovo.model.alphanovo import AlphaNovo
-
         model = AlphaNovo(
             dim_model=64,
             n_layers=1,
@@ -351,8 +319,6 @@ class TestAlphaNovoWithContext:
 
     def test_prepare_context_dropout(self, alphabet):
         """Context dropout should replace all contexts with default when dropout=1.0."""
-        from alphanovo.model.alphanovo import AlphaNovo
-
         model = AlphaNovo(
             dim_model=64,
             n_layers=1,
@@ -381,8 +347,6 @@ class TestAlphaNovoWithContext:
 
     def test_prepare_context_no_dropout_when_zero(self, alphabet):
         """Context dropout should not apply when dropout=0.0."""
-        from alphanovo.model.alphanovo import AlphaNovo
-
         model = AlphaNovo(
             dim_model=64,
             n_layers=1,
