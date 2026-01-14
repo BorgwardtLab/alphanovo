@@ -10,6 +10,7 @@ from transformers import GenerationConfig, GenerationMixin, PretrainedConfig
 from transformers.modeling_outputs import BaseModelOutput
 
 from alphanovo.dataset.types import BatchDict
+from alphanovo.model.context import ContextConfig, build_context_components, project_context
 from alphanovo.model.decoder import PeptideDecoder
 from alphanovo.model.denovo import DeNovoModel
 from alphanovo.model.encoder import SpectrumEncoder
@@ -87,15 +88,8 @@ class AlphaNovo(
         Whether to log training metrics.
     log_val_metrics : bool
         Whether to log validation metrics.
-    context_dim : int, optional
-        Dimension of input context vectors from PeptDeep. Default: 16.
-    include_context : bool
-        Whether to enable context conditioning.
-    context_location : Literal["encoder", "decoder", "both"], optional
-        Where to inject context conditioning. Default: "decoder".
-    context_dropout : float, optional
-        Dropout probability for context during training. When dropped, the learned
-        default_context is used instead. Default: 0.1.
+    context_config : ContextConfig
+        Context conditioning configuration.
     **kwargs : Dict
         Additional keyword arguments.
     """
@@ -120,8 +114,7 @@ class AlphaNovo(
         top_k: int = 50,
         top_p: float | None = None,
         train_label_smoothing: float = 0.01,
-        context_dim: int = 16,
-        context_dropout: float = 0.1,
+        context_config: ContextConfig = ContextConfig(),
         *,
         prediction_method: Literal["greedy", "constrained"] = "greedy",
         alphabet: Alphabet | None = None,
@@ -137,8 +130,6 @@ class AlphaNovo(
         warmup_iters: float = 0.1,
         precursor_encoding_mode: Literal["sum", "concat"] = "sum",
         include_rt: bool = False,
-        include_context: bool,
-        context_location: Literal["encoder", "decoder", "both"] = "decoder",
         **kwargs: Any,
     ) -> None:
         super().__init__()
@@ -158,12 +149,11 @@ class AlphaNovo(
         self.include_rt = include_rt
 
         # Context conditioning hyperparameters.
-        if context_dim <= 0:
-            raise ValueError("context_dim must be > 0")
-        self.context_dim = context_dim
-        self.context_location = context_location
-        self.context_dropout = context_dropout
-        self.use_context = include_context
+        self.context_config = context_config
+        self.context_dim = context_config.dim
+        self.context_location = context_config.location
+        self.context_dropout = context_config.dropout
+        self.use_context = context_config.enabled
 
         # Generation/decoding hyperparameters.
         self.max_length = max_length
@@ -194,17 +184,10 @@ class AlphaNovo(
 
         self.prediction_method = prediction_method
 
-        # Context conditioning components (if enabled).
-        if self.use_context:
-            self.context_projection = torch.nn.Linear(context_dim, dim_model)
-            self.default_context = torch.nn.Parameter(torch.zeros(dim_model))
-        else:
-            self.context_projection = None
-            self.default_context = None
+        self.context_projection, self.default_context = build_context_components(context_config, dim_model)
 
-        # Determine which components get context based on context_location
-        use_context_encoder = self.use_context and context_location in ("encoder", "both")
-        use_context_decoder = self.use_context and context_location in ("decoder", "both")
+        use_context_encoder = self.use_context and self.context_location in ("encoder", "both")
+        use_context_decoder = self.use_context and self.context_location in ("decoder", "both")
 
         # Model components (encoder, decoder, and loss functions).
         self.encoder = SpectrumEncoder(
@@ -270,37 +253,27 @@ class AlphaNovo(
         )
         self.generation_config.length_penalty = 1.0
 
-    def _prepare_context(self, batch: BatchDict) -> torch.Tensor | None:
-        """Prepare projected context vectors from batch.
+    def _get_context(self, batch: BatchDict) -> torch.Tensor | None:
+        """Return projected context vectors for a batch when enabled.
 
         Parameters
         ----------
         batch : BatchDict
-            The batch containing optional 'context' field with raw context vectors.
+            Batch containing optional context vectors.
 
         Returns
         -------
         torch.Tensor | None
-            Projected context vectors of shape (batch_size, dim_model), or None
-            if context is not enabled.
+            Projected context vectors of shape (batch, dim_model), or None when disabled.
         """
         if not self.use_context:
             return None
-
-        batch_size = batch["spectra"].shape[0]
-        default_expanded = self.default_context.expand(batch_size, -1)
-
-        raw_context = batch.get("context")
-        if raw_context is None:
-            return default_expanded
-
-        projected = self.context_projection(raw_context.to(self.device))
-
-        if self.training and self.context_dropout > 0:
-            dropout_mask = torch.rand(batch_size, device=self.device) < self.context_dropout
-            projected = torch.where(dropout_mask.unsqueeze(-1), default_expanded, projected)
-
-        return projected
+        return project_context(
+            batch,
+            config=self.context_config,
+            projection=self.context_projection,
+            default_context=self.default_context,
+        )
 
     def inference_step(
         self,
@@ -340,8 +313,7 @@ class AlphaNovo(
             - conf: Confidence scores (only if prediction_method="greedy")
             - generate_prediction: Generation configuration (only if prediction_method="constrained")
         """
-        # Prepare context if enabled
-        context = self._prepare_context(batch)
+        context = self._get_context(batch)
 
         encoder_outputs, encoder_attention_mask = self.encode_inputs(batch["spectra"], context=context)
         if prediction_method == "greedy":
@@ -386,7 +358,7 @@ class AlphaNovo(
         Note on context parameter
         -------------------------
         The `context` parameter is the projected context vector, already transformed from
-        raw context_dim to dim_model. It is passed through from _prepare_context().
+        raw context_dim to dim_model. It is prepared via `_get_context()`.
         """
         self._validate_forward_inputs(encoder_outputs, precursors)
 
@@ -418,7 +390,7 @@ class AlphaNovo(
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]  # Ground truth sequences
 
-        context = self._prepare_context(batch)
+        context = self._get_context(batch)
 
         memories, mem_masks = self.encoder(spectra, context=context)
         logits, _ = self.decoder(gt_tokens, precursors, memories, mem_masks, context=context)

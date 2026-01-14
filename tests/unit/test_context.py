@@ -11,6 +11,7 @@ from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.context import ContextLookup
 from alphanovo.dataset.dataset import BaseSpectraDataset
 from alphanovo.model.alphanovo import AlphaNovo
+from alphanovo.model.context import ContextConfig, project_context
 from alphanovo.model.decoder import PeptideDecoder
 from alphanovo.model.encoder import SpectrumEncoder
 from alphanovo.tokenizers import Alphabet
@@ -203,8 +204,7 @@ class TestAlphaNovoWithContext:
             dim_model=64,
             n_layers=1,
             alphabet=alphabet,
-            context_dim=16,
-            include_context=False,
+            context_config=ContextConfig(enabled=False),
         )
 
         assert model.use_context is False
@@ -216,9 +216,7 @@ class TestAlphaNovoWithContext:
             dim_model=64,
             n_layers=1,
             alphabet=alphabet,
-            context_dim=16,
-            context_location="decoder",
-            include_context=True,
+            context_config=ContextConfig(enabled=True, location="decoder"),
         )
 
         assert model.use_context is True
@@ -226,50 +224,62 @@ class TestAlphaNovoWithContext:
         assert model.default_context is not None
         assert model.default_context.shape == (64,)
 
-    def test_prepare_context_disabled(self, alphabet):
-        """_prepare_context should return None when context disabled."""
+    def test_project_context_disabled(self, alphabet):
+        """project_context should return None when context disabled."""
         model = AlphaNovo(
             dim_model=64,
             n_layers=1,
             alphabet=alphabet,
-            context_dim=16,
-            include_context=False,
+            context_config=ContextConfig(enabled=False),
         )
 
         batch = {"spectra": torch.randn(2, 10, 2)}
-        context = model._prepare_context(batch)
+        context = project_context(
+            batch,
+            config=model.context_config,
+            projection=model.context_projection,
+            default_context=model.default_context,
+        )
         assert context is None
 
-    def test_prepare_context_with_batch_context(self, alphabet):
-        """_prepare_context should project context from batch."""
+    def test_project_context_with_batch_context(self, alphabet):
+        """project_context should project context from batch."""
         model = AlphaNovo(
             dim_model=64,
             n_layers=1,
             alphabet=alphabet,
-            context_dim=16,
-            include_context=True,
+            context_config=ContextConfig(enabled=True),
         )
 
         batch = {
             "spectra": torch.randn(2, 10, 2),
             "context": torch.randn(2, 16),
         }
-        context = model._prepare_context(batch)
+        context = project_context(
+            batch,
+            config=model.context_config,
+            projection=model.context_projection,
+            default_context=model.default_context,
+        )
         assert context is not None
         assert context.shape == (2, 64)
 
-    def test_prepare_context_default_fallback(self, alphabet):
-        """_prepare_context should use default when no context in batch."""
+    def test_project_context_default_fallback(self, alphabet):
+        """project_context should use default when no context in batch."""
         model = AlphaNovo(
             dim_model=64,
             n_layers=1,
             alphabet=alphabet,
-            context_dim=16,
-            include_context=True,
+            context_config=ContextConfig(enabled=True),
         )
 
         batch = {"spectra": torch.randn(2, 10, 2)}
-        context = model._prepare_context(batch)
+        context = project_context(
+            batch,
+            config=model.context_config,
+            projection=model.context_projection,
+            default_context=model.default_context,
+        )
         assert context is not None
         assert context.shape == (2, 64)
         # Should be the default context broadcasted
@@ -281,9 +291,7 @@ class TestAlphaNovoWithContext:
             dim_model=64,
             n_layers=1,
             alphabet=alphabet,
-            context_dim=16,
-            context_location="decoder",
-            include_context=True,
+            context_config=ContextConfig(enabled=True, location="decoder"),
         )
 
         assert model.encoder.use_context is False
@@ -295,9 +303,7 @@ class TestAlphaNovoWithContext:
             dim_model=64,
             n_layers=1,
             alphabet=alphabet,
-            context_dim=16,
-            context_location="encoder",
-            include_context=True,
+            context_config=ContextConfig(enabled=True, location="encoder"),
         )
 
         assert model.encoder.use_context is True
@@ -309,23 +315,19 @@ class TestAlphaNovoWithContext:
             dim_model=64,
             n_layers=1,
             alphabet=alphabet,
-            context_dim=16,
-            context_location="both",
-            include_context=True,
+            context_config=ContextConfig(enabled=True, location="both"),
         )
 
         assert model.encoder.use_context is True
         assert model.decoder.use_context is True
 
-    def test_prepare_context_dropout(self, alphabet):
+    def test_project_context_dropout(self, alphabet):
         """Context dropout should replace all contexts with default when dropout=1.0."""
         model = AlphaNovo(
             dim_model=64,
             n_layers=1,
             alphabet=alphabet,
-            context_dim=16,
-            context_dropout=1.0,  # 100% dropout for deterministic test
-            include_context=True,
+            context_config=ContextConfig(enabled=True, dropout=1.0),
         )
         model.train()  # Enable training mode - dropout only applies in train mode
 
@@ -334,7 +336,12 @@ class TestAlphaNovoWithContext:
             "context": torch.ones(4, 16),  # All ones, distinct from default
         }
 
-        context = model._prepare_context(batch)
+        context = project_context(
+            batch,
+            config=model.context_config,
+            projection=model.context_projection,
+            default_context=model.default_context,
+        )
 
         # With 100% dropout, all contexts should be replaced with default_context
         # default_context is initialized to zeros, so projected default should be predictable
@@ -345,15 +352,13 @@ class TestAlphaNovoWithContext:
         torch.testing.assert_close(context[0], context[2])
         torch.testing.assert_close(context[0], context[3])
 
-    def test_prepare_context_no_dropout_when_zero(self, alphabet):
+    def test_project_context_no_dropout_when_zero(self, alphabet):
         """Context dropout should not apply when dropout=0.0."""
         model = AlphaNovo(
             dim_model=64,
             n_layers=1,
             alphabet=alphabet,
-            context_dim=16,
-            context_dropout=0.0,  # No dropout
-            include_context=True,
+            context_config=ContextConfig(enabled=True, dropout=0.0),
         )
         model.train()
 
@@ -369,7 +374,12 @@ class TestAlphaNovoWithContext:
             "context": context_input,
         }
 
-        context = model._prepare_context(batch)
+        context = project_context(
+            batch,
+            config=model.context_config,
+            projection=model.context_projection,
+            default_context=model.default_context,
+        )
 
         # With 0% dropout, contexts should remain distinct after projection
         assert context is not None
@@ -377,16 +387,14 @@ class TestAlphaNovoWithContext:
         # Samples should have different contexts (not all replaced with default)
         assert not torch.allclose(context[0], context[1])
 
-    def test_prepare_context_no_dropout_in_eval_mode(self, alphabet):
+    def test_project_context_no_dropout_in_eval_mode(self, alphabet):
         """Context dropout should not apply in eval mode, even with dropout > 0."""
 
         model = AlphaNovo(
             dim_model=64,
             n_layers=1,
             alphabet=alphabet,
-            context_dim=16,
-            context_dropout=1.0,  # 100% dropout, but should be ignored in eval
-            include_context=True,
+            context_config=ContextConfig(enabled=True, dropout=1.0),
         )
         model.eval()  # Eval mode - no dropout should occur
 
@@ -402,7 +410,12 @@ class TestAlphaNovoWithContext:
             "context": context_input,
         }
 
-        context = model._prepare_context(batch)
+        context = project_context(
+            batch,
+            config=model.context_config,
+            projection=model.context_projection,
+            default_context=model.default_context,
+        )
 
         # In eval mode, dropout should NOT apply - contexts should remain distinct
         assert context is not None

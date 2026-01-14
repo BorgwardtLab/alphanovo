@@ -20,6 +20,7 @@ from torch.optim.lr_scheduler import LRScheduler
 
 from alphanovo.model.alphanovo import AlphaNovo, InferenceOutput
 from alphanovo.model.casanovo import Casanovo
+from alphanovo.model.context import ContextConfig
 from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
 from alphanovo.model.schedulers import CosineWarmupScheduler, LinearWarmupScheduler
@@ -317,8 +318,12 @@ class TrainingMixin:
         AlphaNovo
             Initialized AlphaNovo model
         """
-        context_enabled = self.config.model.context_conditioning.enabled
-        context_dim = self.config.model.context_conditioning.dim
+        context_config = ContextConfig(
+            enabled=self.config.model.context_conditioning.enabled,
+            dim=self.config.model.context_conditioning.dim,
+            location=self.config.model.context_conditioning.location,
+            dropout=self.config.model.context_conditioning.dropout,
+        )
 
         model_params = {
             "dim_model": self.config.model.dim_model,
@@ -350,10 +355,7 @@ class TrainingMixin:
             "prediction_method": self.config.model.prediction_method,
             "precursor_encoding_mode": self.config.model.precursor_encoding.mode,
             "include_rt": self.config.model.precursor_encoding.include_rt,
-            "context_dim": context_dim,
-            "include_context": context_enabled,
-            "context_location": self.config.model.context_conditioning.location,
-            "context_dropout": self.config.model.context_conditioning.dropout,
+            "context_config": context_config,
         }
         return AlphaNovo(**model_params)
 

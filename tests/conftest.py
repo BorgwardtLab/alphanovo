@@ -24,6 +24,7 @@ from alphanovo.dataset.dataset import UniformSpectraDataset
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.casanovo import Casanovo
+from alphanovo.model.context import ContextConfig
 from alphanovo.tokenizers import Alphabet, BatchConverter
 from alphanovo.utils.metrics import (
     AminoAcidMetric,
@@ -848,7 +849,7 @@ def tiny_alphanovo_model(alphabet: Alphabet) -> AlphaNovo:
         num_return_sequences=2,
         n_beams=2,
         max_length=20,
-        include_context=False,
+        context_config=ContextConfig(enabled=False),
     )
     mock_trainer = MagicMock()
     mock_trainer.precision = "32-true"

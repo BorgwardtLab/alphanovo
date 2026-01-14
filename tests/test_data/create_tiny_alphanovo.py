@@ -28,6 +28,7 @@ sys.path.insert(0, str(here()))
 from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import UniformSpectraDataset
 from alphanovo.model.alphanovo import AlphaNovo
+from alphanovo.model.context import ContextConfig
 from alphanovo.tokenizers import Alphabet
 
 
@@ -87,7 +88,7 @@ def create_tiny_alphanovo(
         norm_first=False,
         activation="relu",
         max_charge=10,
-        include_context=False,
+        context_config=ContextConfig(enabled=False),
     )
 
 
