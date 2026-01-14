@@ -1,19 +1,3 @@
-# ruff: noqa: E402
-import sys
-from pathlib import Path
-
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
-import alphanovo
-
-LOCAL_ALPHANOVO_PATH = PROJECT_ROOT / "alphanovo"
-if str(LOCAL_ALPHANOVO_PATH) not in alphanovo.__path__:
-    alphanovo.__path__.insert(0, str(LOCAL_ALPHANOVO_PATH))
-
-sys.modules.pop("alphanovo.utils.collapse_substring_peptides", None)
-
 from alphanovo.utils.collapse_substring_peptides import collapse_peptides, map_substrings_to_superstrings
 
 

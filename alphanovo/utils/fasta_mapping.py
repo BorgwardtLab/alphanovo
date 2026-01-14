@@ -9,19 +9,13 @@ sequences in a FASTA file.
 
 Example
 -------
->>> import tempfile
->>> from pathlib import Path
->>> from alphanovo.utils.fasta_mapping import peptide_search
->>> with tempfile.TemporaryDirectory() as tmpdir:
-...     fasta_path = Path(tmpdir) / "toy_proteome.fasta"
-...     _ = fasta_path.write_text(">P1\\nACDEFGHIK\\n", encoding="utf-8")
-...     peptides = ["ACD", "FGH", "XYZ"]
-...     not_found, pep_to_prot, prot_to_pep = peptide_search(peptides, fasta_path)
-...     sorted_not_found = sorted(not_found)
-...     sorted_peptides = sorted(prot_to_pep["P1"])
->>> sorted_not_found
+>>> from pyprojroot import here
+>>> from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search
+>>> fasta = parse_fasta(here() / "tests/test_data/toy_proteome.fasta")
+>>> not_found, pep_to_prot, prot_to_pep = peptide_search(["ACD", "FGH", "XYZ"], fasta)
+>>> sorted(not_found)
 ['XYZ']
->>> sorted_peptides
+>>> sorted(prot_to_pep["TOY_PROT_ALPHA"])
 ['ACD', 'FGH']
 
 The function returns three collections:
@@ -30,6 +24,7 @@ The function returns three collections:
 3. ``prot_to_pep`` - reverse mapping [protein identifier -> set of peptides].
 """
 
+import gzip
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -40,11 +35,83 @@ from loguru import logger
 __all__ = [
     "parse_fasta",
     "peptide_search",
+    "validate_fasta_format",
 ]
 
 
 def _identity(value: str) -> str:
     return value
+
+
+def _open_fasta(fasta_path: Path):  # noqa: ANN202
+    """Return appropriate open function for fasta file (handles .gz)."""
+    if str(fasta_path).lower().endswith(".gz"):
+        return gzip.open(fasta_path, "rt", encoding="utf-8")
+    return open(fasta_path, encoding="utf-8")
+
+
+def _validate_fasta_lines(handle) -> tuple[bool, str]:  # noqa: ANN001
+    """Validate FASTA content from file handle."""
+    first_content_line = None
+    sequence_count = 0
+    current_has_sequence = False
+
+    for line in handle:
+        stripped = line.strip()
+        if not stripped:
+            continue
+
+        if first_content_line is None:
+            first_content_line = stripped
+            if not stripped.startswith(">"):
+                return False, f"Invalid FASTA: first non-empty line must start with '>', got: {stripped[:50]}"
+            sequence_count = 1
+        elif stripped.startswith(">"):
+            if not current_has_sequence:
+                return False, "Invalid FASTA: header found with no sequence"
+            sequence_count += 1
+            current_has_sequence = False
+        else:
+            current_has_sequence = True
+
+    if first_content_line is None:
+        return False, "Invalid FASTA: file is empty or contains only whitespace"
+    if not current_has_sequence:
+        return False, "Invalid FASTA: file ends with header but no sequence"
+
+    return True, f"Valid FASTA with {sequence_count} sequence(s)"
+
+
+def validate_fasta_format(fasta_path: str | Path) -> tuple[bool, str]:
+    """Validate that a file is in valid FASTA format.
+
+    Performs basic validation to ensure the file can be parsed as FASTA:
+    - File must not be empty
+    - First non-empty line must be a header (start with '>')
+    - At least one sequence entry must be present
+
+    Parameters
+    ----------
+    fasta_path : str | pathlib.Path
+        Path to the FASTA file to validate.
+
+    Returns
+    -------
+    tuple[bool, str]
+        (is_valid, message) - True with success message if valid,
+        False with error description if invalid.
+
+    Examples
+    --------
+    >>> from pyprojroot import here
+    >>> is_valid, msg = validate_fasta_format(here() / "tests/test_data/toy_proteome.fasta")
+    >>> is_valid
+    True
+    >>> "3 sequence" in msg
+    True
+    """
+    with _open_fasta(Path(fasta_path)) as handle:
+        return _validate_fasta_lines(handle)
 
 
 def parse_fasta(fasta_path: str | Path) -> dict[str, str]:
@@ -68,8 +135,6 @@ def parse_fasta(fasta_path: str | Path) -> dict[str, str]:
     current_seq: list[str] = []
 
     if str(fasta_path).lower().endswith(".gz"):
-        import gzip
-
         open_fn = gzip.open
     else:
         open_fn = open
@@ -96,10 +161,10 @@ def parse_fasta(fasta_path: str | Path) -> dict[str, str]:
 
 def peptide_search(
     peptide_list: Iterable[str],
-    fasta_path: str | Path,
+    fasta: dict[str, str],
     normalizer: Callable[[str], str] | None = None,
 ) -> tuple[set[str], dict[str, set[str]], dict[str, set[str]]]:
-    """Search *k*-mer peptides in a FASTA file and build mapping tables.
+    """Search *k*-mer peptides in a FASTA and build mapping tables.
 
     The search is performed with an Aho-Corasick automaton, which allows for
     simultaneous matching of many peptide patterns in linear time with respect
@@ -109,8 +174,8 @@ def peptide_search(
     ----------
     peptide_list : Iterable[str]
         Collection (any iterable) of peptide strings to be searched for.
-    fasta_path : str | pathlib.Path
-        Path to the FASTA file containing protein sequences.
+    fasta : dict[str, str]
+        Dict mapping protein IDs to sequences (from parse_fasta).
     normalizer : Callable[[str], str] | None, optional
         Function applied to both peptide strings and protein sequences prior to
         matching (e.g., to perform case folding or I/L collapsing). When ``None``,
@@ -126,8 +191,6 @@ def peptide_search(
 
     if normalizer is None:
         normalizer = _identity
-
-    fasta = parse_fasta(fasta_path)
 
     normalized_to_original: dict[str, set[str]] = defaultdict(set)
     original_peptides: set[str] = set()

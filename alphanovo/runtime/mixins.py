@@ -419,6 +419,7 @@ class TrainingMixin:
         train_paths: str | None = None,
         valid_paths: str | None = None,
         test_paths: str | None = None,
+        resume_from_checkpoint: str | None = None,
     ) -> None:
         """Initialize the data module.
 
@@ -430,8 +431,11 @@ class TrainingMixin:
             A spectrum index for validation.
         test_paths : AnnotatedSpectrumIndex or SpectrumIndex, optional
             A spectrum index for evaluation or inference.
+        resume_from_checkpoint : str | None, optional
+            Path to checkpoint to resume from. If provided, dataloader state
+            will be restored from the checkpoint.
         """
-        self._get_loader_state_from_ckpt()
+        self._get_loader_state_from_ckpt(resume_from_checkpoint)
 
         self.datamodule = DeNovoDataModule(
             train_paths=train_paths,
@@ -458,13 +462,19 @@ class TrainingMixin:
             context_dim=self.config.model.context_conditioning.dim,
         )
 
-    def _get_loader_state_from_ckpt(self) -> None:
-        """Get the state of the dataloader."""
-        if self.config.training.resume_from_checkpoint is None:
+    def _get_loader_state_from_ckpt(self, resume_from_checkpoint: str | None = None) -> None:
+        """Get the state of the dataloader.
+
+        Parameters
+        ----------
+        resume_from_checkpoint : str | None, optional
+            Path to checkpoint to resume from. If None, starts from scratch.
+        """
+        if resume_from_checkpoint is None:
             self.fit_epoch_progress = 0
             self.fit_step_progress = 0
         else:
-            checkpoint = torch.load(self.config.training.resume_from_checkpoint, weights_only=False)
+            checkpoint = torch.load(resume_from_checkpoint, weights_only=False)
             self.fit_epoch_progress = checkpoint["epoch"]
             self.fit_step_progress = checkpoint["loops"]["fit_loop"]["epoch_loop.batch_progress"]["current"][
                 "processed"

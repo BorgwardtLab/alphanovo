@@ -5,7 +5,10 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from scripts.extend_fasta_from_predictions import main as extend_main
+from alphanovo.cli.extend_fasta import _perform_anchor_bag_search
+from alphanovo.cli.extend_fasta import main as extend_main
+from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern
+from alphanovo.utils.fasta_mapping import parse_fasta
 
 
 def write_fasta(path: Path, entries: dict[str, str]) -> None:
@@ -69,7 +72,10 @@ def test_extend_fasta_appends_only_novel_peptides(
     entries = read_fasta_entries(output_path)
     assert entries["prot1"] == test_peptide_with_k
     assert entries["prot2"] == test_peptide_acdil
-    assert entries["alphanovo_peptide_1"] == "NEWPEP"
+    # Header includes samples info, so check by prefix
+    novel_entries = {k: v for k, v in entries.items() if k.startswith("alphanovo_peptide_")}
+    assert len(novel_entries) == 1
+    assert next(iter(novel_entries.values())) == "NEWPEP"
     assert len(entries) == 3
 
 
@@ -107,5 +113,260 @@ def test_extend_fasta_no_peptides_pass_filter(
     assert entries == {"prot1": test_peptide_with_k}
 
     captured = capsys.readouterr()
-    assert "unique_after_score=0" in captured.out
+    assert "unique_after_filters=0" in captured.out
     assert "appended=0" in captured.out
+
+
+class TestHasSearchableAnchor:
+    """Tests for is_searchable_pattern function."""
+
+    def test_anchor_longer_than_min_length(self):
+        """Pattern with anchor >= 4 should be searchable."""
+        assert is_searchable_pattern("[AB]CDEFGH[IJ]") is True  # "CDEFGH" is 6
+        assert is_searchable_pattern("ABCDEFGH") is True  # Single anchor of 8
+
+    def test_anchor_exactly_min_length(self):
+        """Pattern with anchor == 4 should be searchable."""
+        assert is_searchable_pattern("[AB]CDEF[GH]") is True  # "CDEF" is 4
+        assert is_searchable_pattern("ABCD") is True  # Single anchor of 4
+
+    def test_no_anchor_long_enough(self):
+        """Pattern with all anchors < 4 should not be searchable."""
+        assert is_searchable_pattern("[ABC]DE[FGH]") is False  # "DE" is only 2
+        assert is_searchable_pattern("[ABCDEFGH]") is False  # No anchors at all
+        assert is_searchable_pattern("PE[IPT]DE") is False  # "PE" is 2, "DE" is 2
+
+    def test_all_bag_pattern(self):
+        """Pattern that is entirely a bag should not be searchable."""
+        assert is_searchable_pattern("[PEPTIDE]") is False
+
+    def test_short_anchors_only(self):
+        """Multiple short anchors should not be searchable."""
+        assert is_searchable_pattern("AB[C]DE[F]GH") is False  # All anchors are 2
+
+
+class TestSearchBeforeCollapse:
+    """Tests for the 'search first, collapse after' behavior.
+
+    These tests verify that bag patterns from original peptides are searched
+    BEFORE collapsing, so that a substring's bag match correctly covers its
+    superstring representative.
+    """
+
+    def test_substring_bag_match_covers_superstring(self, tmp_path):
+        """When a substring matches via bag, its superstring should NOT be added.
+
+        This is the key bug fix: previously, if ABCDEFGHIJ collapsed into
+        XXABCDEFGHIJXX, only the superstring's bag was searched. Now we search
+        the original's bag first.
+        """
+        fasta_path = tmp_path / "reference.fasta"
+        # FASTA contains ABCDHGFEIJ - matches bag "ABCD[EFGH]IJ" but not exact "ABCDEFGHIJ"
+        write_fasta(fasta_path, {"prot1": "XYZABCDHGFEIJXYZ"})
+
+        predictions_path = tmp_path / "predictions.csv"
+        pd.DataFrame(
+            {
+                "peptide_prediction_detokenized_unmodified": ["ABCDEFGHIJ", "XXABCDEFGHIJXX"],
+                "score": [0.95, 0.95],
+                # Bags: substring has partial coverage, superstring has full coverage
+                "sequence_with_bags": ["ABCD[EFGH]IJ", "XXABCDEFGHIJXX"],
+            }
+        ).to_csv(predictions_path, index=False)
+
+        output_path = tmp_path / "extended.fasta"
+
+        exit_code = extend_main(
+            [
+                "--predictions",
+                str(predictions_path),
+                "--fasta",
+                str(fasta_path),
+                "--output-fasta",
+                str(output_path),
+                "--min-score",
+                "0.9",
+                "--use-anchor-bags",
+            ]
+        )
+        assert exit_code == 0
+
+        entries = read_fasta_entries(output_path)
+        novel_entries = {k: v for k, v in entries.items() if k.startswith("alphanovo_peptide_")}
+
+        # Key assertion: superstring should NOT be added because its substring matched via bag
+        assert len(novel_entries) == 0, (
+            f"Superstring should not be added when substring matches via bag. Got: {novel_entries}"
+        )
+
+    def test_neither_found_collapses_to_superstring(self, tmp_path):
+        """When neither peptide is found, collapse to superstring and add it."""
+        fasta_path = tmp_path / "reference.fasta"
+        # FASTA contains something unrelated
+        write_fasta(fasta_path, {"prot1": "XYZUNRELATEDXYZ"})
+
+        predictions_path = tmp_path / "predictions.csv"
+        pd.DataFrame(
+            {
+                "peptide_prediction_detokenized_unmodified": ["ABCDEFGHIJ", "XXABCDEFGHIJXX"],
+                "score": [0.95, 0.95],
+                "sequence_with_bags": ["ABCD[EFGH]IJ", "XXABCDEFGHIJXX"],
+            }
+        ).to_csv(predictions_path, index=False)
+
+        output_path = tmp_path / "extended.fasta"
+
+        exit_code = extend_main(
+            [
+                "--predictions",
+                str(predictions_path),
+                "--fasta",
+                str(fasta_path),
+                "--output-fasta",
+                str(output_path),
+                "--min-score",
+                "0.9",
+                "--use-anchor-bags",
+            ]
+        )
+        assert exit_code == 0
+
+        entries = read_fasta_entries(output_path)
+        novel_entries = {k: v for k, v in entries.items() if k.startswith("alphanovo_peptide_")}
+
+        # Should add the superstring (collapsed)
+        assert len(novel_entries) == 1
+        assert next(iter(novel_entries.values())) == "XXABCDEFGHIJXX"
+
+    def test_exact_match_of_substring_covers_superstring(self, tmp_path):
+        """When a substring is found exactly, its superstring should NOT be added."""
+        fasta_path = tmp_path / "reference.fasta"
+        # FASTA contains exact substring
+        write_fasta(fasta_path, {"prot1": "XYZABCDEFGHIJXYZ"})
+
+        predictions_path = tmp_path / "predictions.csv"
+        pd.DataFrame(
+            {
+                "peptide_prediction_detokenized_unmodified": ["ABCDEFGHIJ", "XXABCDEFGHIJXX"],
+                "score": [0.95, 0.95],
+            }
+        ).to_csv(predictions_path, index=False)
+
+        output_path = tmp_path / "extended.fasta"
+
+        exit_code = extend_main(
+            [
+                "--predictions",
+                str(predictions_path),
+                "--fasta",
+                str(fasta_path),
+                "--output-fasta",
+                str(output_path),
+                "--min-score",
+                "0.9",
+            ]
+        )
+        assert exit_code == 0
+
+        entries = read_fasta_entries(output_path)
+        novel_entries = {k: v for k, v in entries.items() if k.startswith("alphanovo_peptide_")}
+
+        # Superstring should NOT be added because substring was found exactly
+        assert len(novel_entries) == 0
+
+    def test_superstring_found_does_not_cover_unrelated_peptide(self, tmp_path):
+        """Finding a superstring does NOT cover unrelated peptides."""
+        fasta_path = tmp_path / "reference.fasta"
+        # FASTA contains superstring exactly
+        write_fasta(fasta_path, {"prot1": "XXABCDEFGHIJXX"})
+
+        predictions_path = tmp_path / "predictions.csv"
+        pd.DataFrame(
+            {
+                "peptide_prediction_detokenized_unmodified": [
+                    "ABCDEFGHIJ",  # substring - will be found (it's in XXABCDEFGHIJXX)
+                    "XXABCDEFGHIJXX",  # superstring - will be found
+                    "TOTALLYNOVEL",  # unrelated - not found (normalized to TOTAIIYNOVEI)
+                ],
+                "score": [0.95, 0.95, 0.95],
+            }
+        ).to_csv(predictions_path, index=False)
+
+        output_path = tmp_path / "extended.fasta"
+
+        exit_code = extend_main(
+            [
+                "--predictions",
+                str(predictions_path),
+                "--fasta",
+                str(fasta_path),
+                "--output-fasta",
+                str(output_path),
+                "--min-score",
+                "0.9",
+            ]
+        )
+        assert exit_code == 0
+
+        entries = read_fasta_entries(output_path)
+        novel_entries = {k: v for k, v in entries.items() if k.startswith("alphanovo_peptide_")}
+
+        # Only the unrelated peptide should be added (I/L normalized)
+        assert len(novel_entries) == 1
+        assert next(iter(novel_entries.values())) == "TOTAIIYNOVEI"
+
+
+class TestPerformAnchorBagSearch:
+    """Tests for _perform_anchor_bag_search with unsearchable tracking."""
+
+    def test_returns_unsearchable_peptides(self, tmp_path):
+        """Peptides with no anchor >= 4 should be marked as unsearchable."""
+        fasta_path = tmp_path / "test.fasta"
+        write_fasta(fasta_path, {"prot1": "XYZPEPTIDEXYZ"})
+        fasta = parse_fasta(fasta_path)
+
+        not_found_exact = {"PEPTIDE", "SHORT"}
+        peptide_to_bag = {
+            "PEPTIDE": "PE[IPT]DE",  # Has no anchor >= 4
+            "SHORT": "[SHORT]",  # All bag, no anchors
+        }
+
+        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta)
+
+        assert "PEPTIDE" in unsearchable  # No anchor >= 4
+        assert "SHORT" in unsearchable  # No anchors at all
+        assert searched == 0  # Nothing was actually searched
+
+    def test_searchable_pattern_not_in_unsearchable(self, tmp_path):
+        """Peptides with anchor >= 4 should be searched, not marked unsearchable."""
+        fasta_path = tmp_path / "test.fasta"
+        write_fasta(fasta_path, {"prot1": "XYZLONGANCHORXYZ"})
+        fasta = parse_fasta(fasta_path)
+
+        not_found_exact = {"TESTPEPTIDE"}
+        peptide_to_bag = {
+            "TESTPEPTIDE": "[AB]LONGANCHOR[CD]",  # "LONGANCHOR" is 10 chars
+        }
+
+        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta)
+
+        assert "TESTPEPTIDE" not in unsearchable
+        assert searched == 1
+
+    def test_mixed_searchable_and_unsearchable(self, tmp_path):
+        """Mix of searchable and unsearchable patterns."""
+        fasta_path = tmp_path / "test.fasta"
+        write_fasta(fasta_path, {"prot1": "XYZLONGANCHORXYZ"})
+        fasta = parse_fasta(fasta_path)
+
+        not_found_exact = {"SEARCHABLE", "UNSEARCHABLE"}
+        peptide_to_bag = {
+            "SEARCHABLE": "[AB]LONGANCHOR[CD]",  # Anchor >= 4
+            "UNSEARCHABLE": "[ABC]DE[FGH]",  # No anchor >= 4
+        }
+
+        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta)
+
+        assert "UNSEARCHABLE" in unsearchable
+        assert "SEARCHABLE" not in unsearchable
+        assert searched == 1

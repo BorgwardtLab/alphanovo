@@ -6,7 +6,7 @@ import pytest
 from pyprojroot import here
 
 from alphanovo.utils.collapse_substring_peptides import collapse_peptides
-from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search
+from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search, validate_fasta_format
 
 
 def write_fasta(path: Path, entries: dict[str, str]) -> None:
@@ -40,9 +40,10 @@ def test_parse_fasta_reads_sequences(tmp_path: Path, test_peptide_acde) -> None:
 def test_peptide_search_basic_matching(tmp_path: Path, test_peptide_acd) -> None:
     fasta_path = tmp_path / "proteome.fasta"
     write_fasta(fasta_path, {"P1": "ACDEFGHIK"})
+    fasta = parse_fasta(fasta_path)
 
     peptides = [test_peptide_acd, "FGH", "XYZ"]
-    not_found, pep_to_prot, prot_to_pep = peptide_search(peptides, fasta_path)
+    not_found, pep_to_prot, prot_to_pep = peptide_search(peptides, fasta)
 
     assert not_found == {"XYZ"}
     assert pep_to_prot == {test_peptide_acd: {"P1"}, "FGH": {"P1"}}
@@ -52,13 +53,14 @@ def test_peptide_search_basic_matching(tmp_path: Path, test_peptide_acd) -> None
 def test_peptide_search_with_normalizer_collapse(tmp_path: Path, test_peptide_acdil) -> None:
     fasta_path = tmp_path / "proteome.fasta"
     write_fasta(fasta_path, {"P1": test_peptide_acdil})
+    fasta = parse_fasta(fasta_path)
 
     peptides = [test_peptide_acdil, "ACDII"]
 
     def collapse_il(seq: str) -> str:
         return seq.replace("L", "I")
 
-    not_found, pep_to_prot, prot_to_pep = peptide_search(peptides, fasta_path, normalizer=collapse_il)
+    not_found, pep_to_prot, prot_to_pep = peptide_search(peptides, fasta, normalizer=collapse_il)
 
     assert not_found == set()
     assert pep_to_prot[test_peptide_acdil] == {"P1"}
@@ -69,13 +71,14 @@ def test_peptide_search_with_normalizer_collapse(tmp_path: Path, test_peptide_ac
 def test_collapse_peptides_and_search_interplay(tmp_path: Path, test_peptide_with_k) -> None:
     fasta_path = tmp_path / "proteome.fasta"
     write_fasta(fasta_path, {"P1": test_peptide_with_k})
+    fasta = parse_fasta(fasta_path)
 
     raw_peptides = [test_peptide_with_k, "EPTID", "TIDEK"]
     collapsed = collapse_peptides(raw_peptides)
 
     assert collapsed == [test_peptide_with_k]
 
-    not_found, pep_to_prot, prot_to_pep = peptide_search(collapsed, fasta_path)
+    not_found, pep_to_prot, prot_to_pep = peptide_search(collapsed, fasta)
     assert not_found == set()
     assert pep_to_prot == {test_peptide_with_k: {"P1"}}
     assert prot_to_pep == {"P1": {test_peptide_with_k}}
@@ -84,9 +87,10 @@ def test_collapse_peptides_and_search_interplay(tmp_path: Path, test_peptide_wit
 def test_peptide_search_rejects_non_string_input(tmp_path: Path, test_peptide_acde) -> None:
     fasta_path = tmp_path / "proteome.fasta"
     write_fasta(fasta_path, {"P1": test_peptide_acde})
+    fasta = parse_fasta(fasta_path)
 
     with pytest.raises(TypeError):
-        peptide_search([test_peptide_acde, None], fasta_path)
+        peptide_search([test_peptide_acde, None], fasta)
 
 
 def test_parse_fasta_reads_packaged_fixture(toy_fasta_path: Path, toy_fasta_sequences: dict[str, str]) -> None:
@@ -95,8 +99,9 @@ def test_parse_fasta_reads_packaged_fixture(toy_fasta_path: Path, toy_fasta_sequ
 
 
 def test_peptide_search_with_packaged_fixture(toy_fasta_path: Path) -> None:
+    fasta = parse_fasta(toy_fasta_path)
     peptides = ["ACDIL", "PEPTIDE", "GHIK", "XYZ"]
-    not_found, pep_to_prot, prot_to_pep = peptide_search(peptides, toy_fasta_path)
+    not_found, pep_to_prot, prot_to_pep = peptide_search(peptides, fasta)
 
     assert not_found == {"XYZ"}
     assert pep_to_prot["ACDIL"] == {"TOY_PROT_BETA"}
@@ -105,3 +110,69 @@ def test_peptide_search_with_packaged_fixture(toy_fasta_path: Path) -> None:
     assert prot_to_pep["TOY_PROT_BETA"] == {"ACDIL"}
     assert prot_to_pep["TOY_PROT_GAMMA"] == {"PEPTIDE"}
     assert prot_to_pep["TOY_PROT_ALPHA"] == {"GHIK"}
+
+
+class TestValidateFastaFormat:
+    """Tests for validate_fasta_format function."""
+
+    def test_valid_single_sequence(self, tmp_path: Path) -> None:
+        fasta_path = tmp_path / "valid.fasta"
+        fasta_path.write_text(">P1\nACDEF\n", encoding="utf-8")
+
+        is_valid, msg = validate_fasta_format(fasta_path)
+        assert is_valid is True
+        assert "1 sequence" in msg
+
+    def test_valid_multiple_sequences(self, tmp_path: Path) -> None:
+        fasta_path = tmp_path / "valid.fasta"
+        fasta_path.write_text(">P1\nACDEF\n>P2\nGHIKL\n>P3\nMNPQR\n", encoding="utf-8")
+
+        is_valid, msg = validate_fasta_format(fasta_path)
+        assert is_valid is True
+        assert "3 sequence" in msg
+
+    def test_valid_with_blank_lines(self, tmp_path: Path) -> None:
+        fasta_path = tmp_path / "valid.fasta"
+        fasta_path.write_text("\n\n>P1\n\nACDEF\n\n", encoding="utf-8")
+
+        is_valid, msg = validate_fasta_format(fasta_path)
+        assert is_valid is True
+
+    def test_invalid_empty_file(self, tmp_path: Path) -> None:
+        fasta_path = tmp_path / "empty.fasta"
+        fasta_path.write_text("", encoding="utf-8")
+
+        is_valid, msg = validate_fasta_format(fasta_path)
+        assert is_valid is False
+        assert "empty" in msg.lower()
+
+    def test_invalid_whitespace_only(self, tmp_path: Path) -> None:
+        fasta_path = tmp_path / "whitespace.fasta"
+        fasta_path.write_text("   \n\n   \n", encoding="utf-8")
+
+        is_valid, msg = validate_fasta_format(fasta_path)
+        assert is_valid is False
+        assert "empty" in msg.lower()
+
+    def test_invalid_no_header(self, tmp_path: Path) -> None:
+        fasta_path = tmp_path / "no_header.fasta"
+        fasta_path.write_text("ACDEFGHIK\n", encoding="utf-8")
+
+        is_valid, msg = validate_fasta_format(fasta_path)
+        assert is_valid is False
+        assert "must start with '>'" in msg
+
+    def test_invalid_header_only(self, tmp_path: Path) -> None:
+        fasta_path = tmp_path / "header_only.fasta"
+        fasta_path.write_text(">P1\n", encoding="utf-8")
+
+        is_valid, msg = validate_fasta_format(fasta_path)
+        assert is_valid is False
+
+    def test_invalid_consecutive_headers(self, tmp_path: Path) -> None:
+        fasta_path = tmp_path / "consecutive.fasta"
+        fasta_path.write_text(">P1\n>P2\nACDEF\n", encoding="utf-8")
+
+        is_valid, msg = validate_fasta_format(fasta_path)
+        assert is_valid is False
+        assert "no sequence" in msg.lower()

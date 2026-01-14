@@ -12,7 +12,7 @@ dependencies = [
     "tqdm",
     "pyyaml",
     "colorama",
-    "alphabase",
+    "alphabase @ git+https://github.com/MannLabs/alphabase.git@main",
     "spectrum_utils",
     "lightning",
     "depthcharge-ms==0.2.3",
@@ -30,8 +30,10 @@ dependencies = [
     "jiwer",
     "pyteomics>=4.7.5",
     "psutil",
+
     "comet-ml>=3.54.2",
     "watchdog>=6.0.0",
+    "pyahocorasick",
 ]
 readme = "README.md"
 license = {file = "LICENSE"}
@@ -61,8 +63,9 @@ dev = [
     "xdoctest>=1.1.0",
 ]
 
-[tool.setuptools]
-packages = ["alphanovo"]
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["alphanovo*"]
 
 [tool.ruff]
 line-length = 120

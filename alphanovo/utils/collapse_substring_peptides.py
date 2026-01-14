@@ -1,16 +1,8 @@
 from collections.abc import Callable, Iterable
 
-__all__ = ["collapse_peptides", "map_substrings_to_superstrings"]
+import ahocorasick
 
-
-def _clean_peptide(sequence: str) -> str:
-    """Trim whitespace and uppercase peptide strings."""
-    return sequence.strip().upper()
-
-
-def _normalize_isoleucine_leucine(sequence: str) -> str:
-    """Normalize a peptide string by uppercasing and collapsing I/L differences."""
-    return _clean_peptide(sequence).replace("L", "I")
+from alphanovo.utils.anchor_bag_matcher import normalize_il
 
 
 def _unique_preserve_order(items: Iterable[str], key: Callable[[str], str]) -> list[str]:
@@ -37,31 +29,30 @@ def map_substrings_to_superstrings(peptides: Iterable[str]) -> dict[str, str]:
     if not peptides_list:
         return {}
 
-    canonical_order = _unique_preserve_order(peptides_list, key=_normalize_isoleucine_leucine)
-    canonical_map: dict[str, str] = {_normalize_isoleucine_leucine(pep): _clean_peptide(pep) for pep in canonical_order}
+    canonical_order = _unique_preserve_order(peptides_list, key=normalize_il)
+    canonical_map: dict[str, str] = {normalize_il(pep): pep.strip().upper() for pep in canonical_order}
     canonical_keys = list(canonical_map.keys())
 
-    sorted_candidates = sorted(canonical_keys, key=lambda key: (-len(key), key))
-    canonical_mapping: dict[str, str] = {}
+    automaton = ahocorasick.Automaton()
+    for key in canonical_keys:
+        automaton.add_word(key, key)
+    automaton.make_automaton()
 
+    canonical_mapping: dict[str, str] = {key: key for key in canonical_keys}
     for canonical_key in canonical_keys:
-        best_match = canonical_key
-        for candidate in sorted_candidates:
-            if len(candidate) < len(canonical_key):
-                break
-            if (
-                canonical_key != candidate
-                and canonical_key in candidate
-                and (len(candidate) > len(best_match) or (len(candidate) == len(best_match) and candidate < best_match))
-            ):
-                best_match = candidate
-        canonical_mapping[canonical_key] = best_match
+        for _, matched in automaton.iter(canonical_key):
+            if matched != canonical_key:
+                current = canonical_mapping[matched]
+                if len(canonical_key) > len(current) or (
+                    len(canonical_key) == len(current) and canonical_key < current
+                ):
+                    canonical_mapping[matched] = canonical_key
 
     mapping: dict[str, str] = {}
     for peptide in peptides_list:
-        normalized = _normalize_isoleucine_leucine(peptide)
+        normalized = normalize_il(peptide)
         representative_canonical = canonical_mapping.get(normalized, normalized)
-        cleaned_peptide = _clean_peptide(peptide)
+        cleaned_peptide = peptide.strip().upper()
         representative = canonical_map.get(representative_canonical, cleaned_peptide)
         mapping[cleaned_peptide] = representative
 
@@ -70,15 +61,14 @@ def map_substrings_to_superstrings(peptides: Iterable[str]) -> dict[str, str]:
 
 def collapse_peptides(peptides: Iterable[str]) -> list[str]:
     """Collapse peptides by replacing substrings with their selected superstrings (I/L agnostic)."""
-    peptides_iterable = list(peptides)
-    mapping = map_substrings_to_superstrings(peptides_iterable)
+    peptides_list = list(peptides)
+    mapping = map_substrings_to_superstrings(peptides_list)
+
     collapsed: list[str] = []
     seen: set[str] = set()
 
-    for peptide in peptides_iterable:
-        if not isinstance(peptide, str):
-            continue
-        cleaned = _clean_peptide(peptide)
+    for peptide in peptides_list:
+        cleaned = peptide.strip().upper() if isinstance(peptide, str) else ""
         if not cleaned:
             continue
         representative = mapping.get(cleaned, cleaned)
