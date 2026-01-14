@@ -18,7 +18,7 @@ class ContextLookup:
         Path to JSON file containing context vectors. If None, lookup will
         always return None.
     context_dim : int
-        Expected dimensionality of context vectors. Used for validation.
+        Expected dimensionality of context vectors. Used for runtime dim validation.
 
     Examples
     --------
