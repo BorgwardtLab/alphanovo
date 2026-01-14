@@ -318,7 +318,7 @@ class TrainingMixin:
             Initialized AlphaNovo model
         """
         context_enabled = self.config.model.context_conditioning.enabled
-        context_dim = 16 if context_enabled else 0
+        context_dim = self.config.model.context_conditioning.dim
 
         model_params = {
             "dim_model": self.config.model.dim_model,
@@ -351,6 +351,7 @@ class TrainingMixin:
             "precursor_encoding_mode": self.config.model.precursor_encoding.mode,
             "include_rt": self.config.model.precursor_encoding.include_rt,
             "context_dim": context_dim,
+            "include_context": context_enabled,
             "context_location": self.config.model.context_conditioning.location,
             "context_dropout": self.config.model.context_conditioning.dropout,
         }

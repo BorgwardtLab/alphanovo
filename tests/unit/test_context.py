@@ -221,7 +221,8 @@ class TestAlphaNovoWithContext:
             dim_model=64,
             n_layers=1,
             alphabet=alphabet,
-            context_dim=0,  # Disabled
+            context_dim=16,
+            include_context=False,
         )
 
         assert model.use_context is False
@@ -237,6 +238,7 @@ class TestAlphaNovoWithContext:
             alphabet=alphabet,
             context_dim=16,
             context_location="decoder",
+            include_context=True,
         )
 
         assert model.use_context is True
@@ -252,7 +254,8 @@ class TestAlphaNovoWithContext:
             dim_model=64,
             n_layers=1,
             alphabet=alphabet,
-            context_dim=0,
+            context_dim=16,
+            include_context=False,
         )
 
         batch = {"spectra": torch.randn(2, 10, 2)}
@@ -268,6 +271,7 @@ class TestAlphaNovoWithContext:
             n_layers=1,
             alphabet=alphabet,
             context_dim=16,
+            include_context=True,
         )
 
         batch = {
@@ -287,6 +291,7 @@ class TestAlphaNovoWithContext:
             n_layers=1,
             alphabet=alphabet,
             context_dim=16,
+            include_context=True,
         )
 
         batch = {"spectra": torch.randn(2, 10, 2)}
@@ -306,6 +311,7 @@ class TestAlphaNovoWithContext:
             alphabet=alphabet,
             context_dim=16,
             context_location="decoder",
+            include_context=True,
         )
 
         assert model.encoder.use_context is False
@@ -321,6 +327,7 @@ class TestAlphaNovoWithContext:
             alphabet=alphabet,
             context_dim=16,
             context_location="encoder",
+            include_context=True,
         )
 
         assert model.encoder.use_context is True
@@ -336,6 +343,7 @@ class TestAlphaNovoWithContext:
             alphabet=alphabet,
             context_dim=16,
             context_location="both",
+            include_context=True,
         )
 
         assert model.encoder.use_context is True
@@ -351,6 +359,7 @@ class TestAlphaNovoWithContext:
             alphabet=alphabet,
             context_dim=16,
             context_dropout=1.0,  # 100% dropout for deterministic test
+            include_context=True,
         )
         model.train()  # Enable training mode - dropout only applies in train mode
 
@@ -380,6 +389,7 @@ class TestAlphaNovoWithContext:
             alphabet=alphabet,
             context_dim=16,
             context_dropout=0.0,  # No dropout
+            include_context=True,
         )
         model.train()
 
@@ -412,6 +422,7 @@ class TestAlphaNovoWithContext:
             alphabet=alphabet,
             context_dim=16,
             context_dropout=1.0,  # 100% dropout, but should be ignored in eval
+            include_context=True,
         )
         model.eval()  # Eval mode - no dropout should occur
 

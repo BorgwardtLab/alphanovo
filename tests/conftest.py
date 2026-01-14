@@ -848,6 +848,7 @@ def tiny_alphanovo_model(alphabet: Alphabet) -> AlphaNovo:
         num_return_sequences=2,
         n_beams=2,
         max_length=20,
+        include_context=False,
     )
     mock_trainer = MagicMock()
     mock_trainer.precision = "32-true"

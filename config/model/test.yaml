@@ -30,6 +30,7 @@ precursor_encoding:
 # Context conditioning configuration
 context_conditioning:
   enabled: false         # Toggle to enable/disable context conditioning
+  dim: 16
   location: decoder      # "encoder", "decoder", or "both"
   dropout: 0.1           # Context dropout rate during training
 

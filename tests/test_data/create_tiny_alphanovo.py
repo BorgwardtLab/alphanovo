@@ -87,6 +87,7 @@ def create_tiny_alphanovo(
         norm_first=False,
         activation="relu",
         max_charge=10,
+        include_context=False,
     )
 
 

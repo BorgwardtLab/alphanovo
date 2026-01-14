@@ -88,8 +88,9 @@ class AlphaNovo(
     log_val_metrics : bool
         Whether to log validation metrics.
     context_dim : int, optional
-        Dimension of input context vectors from PeptDeep. If 0, context conditioning
-        is disabled. Default: 0.
+        Dimension of input context vectors from PeptDeep. Default: 16.
+    include_context : bool
+        Whether to enable context conditioning.
     context_location : Literal["encoder", "decoder", "both"], optional
         Where to inject context conditioning. Default: "decoder".
     context_dropout : float, optional
@@ -119,7 +120,7 @@ class AlphaNovo(
         top_k: int = 50,
         top_p: float | None = None,
         train_label_smoothing: float = 0.01,
-        context_dim: int = 0,
+        context_dim: int = 16,
         context_dropout: float = 0.1,
         *,
         prediction_method: Literal["greedy", "constrained"] = "greedy",
@@ -136,6 +137,7 @@ class AlphaNovo(
         warmup_iters: float = 0.1,
         precursor_encoding_mode: Literal["sum", "concat"] = "sum",
         include_rt: bool = False,
+        include_context: bool,
         context_location: Literal["encoder", "decoder", "both"] = "decoder",
         **kwargs: Any,
     ) -> None:
@@ -156,10 +158,12 @@ class AlphaNovo(
         self.include_rt = include_rt
 
         # Context conditioning hyperparameters.
+        if context_dim <= 0:
+            raise ValueError("context_dim must be > 0")
         self.context_dim = context_dim
         self.context_location = context_location
         self.context_dropout = context_dropout
-        self.use_context = context_dim > 0
+        self.use_context = include_context
 
         # Generation/decoding hyperparameters.
         self.max_length = max_length
