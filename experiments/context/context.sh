@@ -28,13 +28,22 @@ esac
 # EXPERIMENT CONFIGURATIONS
 # =============================================================================
 
-config_16gpu_context() {
-    NAME="16gpu_context"
+### ================================================
+### Context conditioning with RT concat encoding
+### ================================================
+
+
+config_16gpu_context_decoder_rt_concat() {
+    NAME="16gpu_context_decoder_rt_concat"
     NUM_GPUS=8
     NUM_NODES=2
     TIME="23:30:00"
     HYDRA_OVERRIDES=(
         "data=dais_metaptcm"
+        "model.context_conditioning.enabled=true"
+        "model.context_conditioning.location=decoder"
+        "model.precursor_encoding.include_rt=true"
+        "model.precursor_encoding.mode=concat"
         "loaders.train.batch_size=120"
         "training.accumulate_grad_batches=1"
         "training.schedule_type=cosine"
@@ -43,14 +52,216 @@ config_16gpu_context() {
     )
 }
 
-config_16gpu_no_context() {
-    NAME="16gpu_no_context"
+config_16gpu_context_encoder_rt_concat() {
+    NAME="16gpu_context_encoder_rt_concat"
     NUM_GPUS=8
     NUM_NODES=2
     TIME="23:30:00"
     HYDRA_OVERRIDES=(
         "data=dais_metaptcm"
-        "data.context_path=null"
+        "model.context_conditioning.enabled=true"
+        "model.context_conditioning.location=encoder"
+        "model.precursor_encoding.include_rt=true"
+        "model.precursor_encoding.mode=concat"
+        "loaders.train.batch_size=120"
+        "training.accumulate_grad_batches=1"
+        "training.schedule_type=cosine"
+        "training.validate_before_training=false"
+        "training.max_epochs=10"
+    )
+}
+
+config_16gpu_context_encoder_decoder_rt_concat() {
+    NAME="16gpu_context_encoder_decoder_rt_concat"
+    NUM_GPUS=8
+    NUM_NODES=2
+    TIME="23:30:00"
+    HYDRA_OVERRIDES=(
+        "data=dais_metaptcm"
+        "model.context_conditioning.enabled=true"
+        "model.context_conditioning.location=encoder_decoder"
+        "model.precursor_encoding.include_rt=true"
+        "model.precursor_encoding.mode=concat"
+        "loaders.train.batch_size=120"
+        "training.accumulate_grad_batches=1"
+        "training.schedule_type=cosine"
+        "training.validate_before_training=false"
+        "training.max_epochs=10"
+    )
+}
+
+
+### ================================================
+### Context conditioning with RT sum encoding
+### ================================================
+
+
+config_16gpu_context_decoder_rt_sum() {
+    NAME="16gpu_context_decoder_rt_sum"
+    NUM_GPUS=8
+    NUM_NODES=2
+    TIME="23:30:00"
+    HYDRA_OVERRIDES=(
+        "data=dais_metaptcm"
+        "model.context_conditioning.enabled=true"
+        "model.context_conditioning.location=decoder"
+        "model.precursor_encoding.include_rt=true"
+        "model.precursor_encoding.mode=sum"
+        "loaders.train.batch_size=120"
+        "training.accumulate_grad_batches=1"
+        "training.schedule_type=cosine"
+        "training.validate_before_training=false"
+        "training.max_epochs=10"
+    )
+}
+
+config_16gpu_context_encoder_rt_sum() {
+    NAME="16gpu_context_encoder_rt_sum"
+    NUM_GPUS=8
+    NUM_NODES=2
+    TIME="23:30:00"
+    HYDRA_OVERRIDES=(
+        "data=dais_metaptcm"
+        "model.context_conditioning.enabled=true"
+        "model.context_conditioning.location=encoder"
+        "model.precursor_encoding.include_rt=true"
+        "model.precursor_encoding.mode=sum"
+        "loaders.train.batch_size=120"
+        "training.accumulate_grad_batches=1"
+        "training.schedule_type=cosine"
+        "training.validate_before_training=false"
+        "training.max_epochs=10"
+    )
+}
+
+config_16gpu_context_encoder_decoder_rt_sum() {
+    NAME="16gpu_context_encoder_decoder_rt_sum"
+    NUM_GPUS=8
+    NUM_NODES=2
+    TIME="23:30:00"
+    HYDRA_OVERRIDES=(
+        "data=dais_metaptcm"
+        "model.context_conditioning.enabled=true"
+        "model.context_conditioning.location=encoder_decoder"
+        "model.precursor_encoding.include_rt=true"
+        "model.precursor_encoding.mode=sum"
+        "loaders.train.batch_size=120"
+        "training.accumulate_grad_batches=1"
+        "training.schedule_type=cosine"
+        "training.validate_before_training=false"
+        "training.max_epochs=10"
+    )
+}
+
+
+### ================================================
+### Context conditioning with no RT
+### ================================================
+config_16gpu_context_decoder_no_rt() {
+    NAME="16gpu_context_decoder_no_rt"
+    NUM_GPUS=8
+    NUM_NODES=2
+    TIME="23:30:00"
+    HYDRA_OVERRIDES=(
+        "data=dais_metaptcm"
+        "model.context_conditioning.enabled=true"
+        "model.context_conditioning.location=decoder"
+        "model.precursor_encoding.include_rt=false"
+        "loaders.train.batch_size=120"
+        "training.accumulate_grad_batches=1"
+        "training.schedule_type=cosine"
+        "training.validate_before_training=false"
+        "training.max_epochs=10"
+    )
+}
+
+config_16gpu_context_encoder_no_rt() {
+    NAME="16gpu_context_encoder_no_rt"
+    NUM_GPUS=8
+    NUM_NODES=2
+    TIME="23:30:00"
+    HYDRA_OVERRIDES=(
+        "data=dais_metaptcm"
+        "model.context_conditioning.enabled=true"
+        "model.context_conditioning.location=encoder"
+        "model.precursor_encoding.include_rt=false"
+        "loaders.train.batch_size=120"
+        "training.accumulate_grad_batches=1"
+        "training.schedule_type=cosine"
+        "training.validate_before_training=false"
+        "training.max_epochs=10"
+    )
+}
+
+config_16gpu_context_encoder_decoder_no_rt() {
+    NAME="16gpu_context_encoder_decoder_no_rt"
+    NUM_GPUS=8
+    NUM_NODES=2
+    TIME="23:30:00"
+    HYDRA_OVERRIDES=(
+        "data=dais_metaptcm"
+        "model.context_conditioning.enabled=true"
+        "model.context_conditioning.location=encoder_decoder"
+        "model.precursor_encoding.include_rt=false"
+=        "loaders.train.batch_size=120"
+        "training.accumulate_grad_batches=1"
+        "training.schedule_type=cosine"
+        "training.validate_before_training=false"
+        "training.max_epochs=10"
+    )
+}
+
+### ================================================
+### No context conditioning
+### ================================================
+
+config_16gpu_no_context_no_rt() {
+    NAME="16gpu_no_context_no_rt"
+    NUM_GPUS=8
+    NUM_NODES=2
+    TIME="23:30:00"
+    HYDRA_OVERRIDES=(
+        "data=dais_metaptcm"
+        "model.context_conditioning.enabled=false"
+        "model.precursor_encoding.include_rt=false"
+        "loaders.train.batch_size=120"
+        "training.accumulate_grad_batches=1"
+        "training.schedule_type=cosine"
+        "training.validate_before_training=false"
+        "training.max_epochs=10"
+    )
+}
+
+
+config_16gpu_no_context_rt_sum() {
+    NAME="16gpu_no_context_rt_sum"
+    NUM_GPUS=8
+    NUM_NODES=2
+    TIME="23:30:00"
+    HYDRA_OVERRIDES=(
+        "data=dais_metaptcm"
+        "model.context_conditioning.enabled=false"
+        "model.precursor_encoding.include_rt=true"
+        "model.precursor_encoding.mode=sum"
+        "loaders.train.batch_size=120"
+        "training.accumulate_grad_batches=1"
+        "training.schedule_type=cosine"
+        "training.validate_before_training=false"
+        "training.max_epochs=10"
+    )
+}
+
+
+config_16gpu_no_context_rt_concat() {
+    NAME="16gpu_no_context_rt_concat"
+    NUM_GPUS=8
+    NUM_NODES=2
+    TIME="23:30:00"
+    HYDRA_OVERRIDES=(
+        "data=dais_metaptcm"
+        "model.context_conditioning.enabled=false"
+        "model.precursor_encoding.include_rt=true"
+        "model.precursor_encoding.mode=concat"
         "loaders.train.batch_size=120"
         "training.accumulate_grad_batches=1"
         "training.schedule_type=cosine"
