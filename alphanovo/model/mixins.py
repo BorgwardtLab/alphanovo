@@ -749,6 +749,7 @@ class DistributedEvalMixin:
             The inference output containing prediction, gt_tokens, precursors,
             conf, and spec_idx.
         """
+        assert output.precursors is not None, "precursors required for validation/test outputs"
         outputs_list.append(
             {
                 "spec_idx": output.spec_idx.detach().cpu(),
@@ -1055,6 +1056,13 @@ class DistributedEvalMixin:
         # sync which can hang when some ranks skip update().
         owned_any = n_owned > 0 and has_local_outputs
         if owned_any:
+            # These assertions help the type checker understand that has_local_outputs=True
+            # guarantees these variables are not None (they're set in the if-branch above)
+            assert local_predictions is not None
+            assert local_gt_tokens is not None
+            assert local_prec_mz is not None
+            assert local_prec_charge is not None
+            assert local_conf is not None
             peptides_pred = local_predictions[owned_mask].to(self.device)
             peptide_truth = local_gt_tokens[owned_mask].to(self.device)
             prec_mz = local_prec_mz[owned_mask].to(self.device)
