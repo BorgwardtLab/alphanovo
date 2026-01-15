@@ -297,6 +297,58 @@ class TestResumableRandomSamplerDropLast:
             assert len(sampler) == 3
             assert len(list(iter(sampler))) == 3
 
+    def test_resume_with_none_trainer(self):
+        """Resume should work correctly even when trainer is None.
+
+        This tests the scenario where datamodule.setup() is called before
+        trainer.fit(), meaning the sampler receives trainer=None. The sampler
+        should use epoch_to_resume_from to determine the correct epoch.
+        """
+        dataset = torch.utils.data.TensorDataset(torch.arange(10))
+
+        # Simulate resuming from epoch 1 with no trainer attached
+        sampler = ResumableRandomSampler(
+            data_source=dataset,
+            trainer=None,  # Trainer not yet attached
+            seed=123,
+            batch_size=3,
+            accumulate_grad_batches=2,
+            skip_batches=1,
+            epoch_to_resume_from=1,
+            drop_last=True,
+        )
+
+        # Should use epoch_to_resume_from (1) for calculations
+        # Skip: 3 * 1 * 2 = 6 samples, remaining: 10 - 6 = 4
+        expected_len = 4
+        assert len(sampler) == expected_len, (
+            f"Expected {expected_len} samples when resuming with None trainer, got {len(sampler)}"
+        )
+        assert len(list(iter(sampler))) == expected_len
+
+    def test_fresh_start_with_none_trainer(self):
+        """Fresh start should work correctly even when trainer is None.
+
+        When not resuming (epoch_to_resume_from=0, skip_batches=0), the sampler
+        should behave normally even without a trainer attached.
+        """
+        dataset = torch.utils.data.TensorDataset(torch.arange(10))
+
+        sampler = ResumableRandomSampler(
+            data_source=dataset,
+            trainer=None,  # Trainer not yet attached
+            seed=123,
+            batch_size=3,
+            accumulate_grad_batches=1,
+            skip_batches=0,
+            epoch_to_resume_from=0,
+            drop_last=True,
+        )
+
+        # No skipping, single GPU, all 10 samples should be available
+        assert len(sampler) == 10
+        assert len(list(iter(sampler))) == 10
+
     def test_reproducibility_same_seed(self):
         """Same seed should produce same indices."""
         dataset = torch.utils.data.TensorDataset(torch.arange(15))
