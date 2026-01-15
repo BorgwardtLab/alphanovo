@@ -16,7 +16,9 @@ Outputs (main command)
 ----------------------
 - Aggregate log: ``<output-dir>/ms2_no_ms1_peak_aggregate.log``
 - Per-file summary CSV: ``<output-dir>/ms2_no_ms1_peak_summary.csv``
-- Aggregate RT histogram: ``<output-dir>/ms2_no_ms1_peak_aggregate_rt_hist.png``
+- Per-file RT histograms: ``<output-dir>/<mzml-stem>_ms2_no_ms1_peak_rt_hist.png``
+- Per-file index CSVs:
+  ``<output-dir>/<mzml-stem>_ms2_no_ms1_peak_ms1_no_ms2_indices.csv``
 
 Outputs (list-ids command)
 --------------------------
@@ -26,16 +28,16 @@ Outputs (list-ids command)
 Usage
 -----
 Single file (aggregate stats):
-    uv run python experiments/ms1_analysis/find_ms2_no_ms1_peak.py \\
+    uv run python experiments/amess_analysis/amess.py main \\
         /path/to/file.mzML
 
 Directory (all *.mzML):
-    uv run python experiments/ms1_analysis/find_ms2_no_ms1_peak.py \\
+    uv run python experiments/amess_analysis/amess.py main \\
         /path/to/mzML_dir \\
         --output-dir logs
 
 List individual scan IDs:
-    uv run python experiments/ms1_analysis/find_ms2_no_ms1_peak.py list-ids \\
+    uv run python experiments/amess_analysis/amess.py list-ids \\
         /path/to/mzML_dir \\
         --workers 8
 """
@@ -57,6 +59,11 @@ from pyteomics import mzml
 from tqdm import tqdm
 
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
+
+try:
+    import matplotlib.pyplot as plt
+except ImportError:  # pragma: no cover - optional dependency
+    plt = None
 
 app = typer.Typer(
     name="find-ms2-no-ms1-peak",
@@ -136,6 +143,53 @@ class MS2Info:
 
 
 @dataclass
+class ScanState:
+    """Track MS1 context while scanning spectra.
+
+    Attributes
+    ----------
+    last_ms1 : MS1State | None
+        The most recent MS1 spectrum state.
+    saw_ms2_since_last_ms1 : bool
+        Whether any MS2 scans were seen since the last MS1.
+    """
+
+    last_ms1: MS1State | None = None
+    saw_ms2_since_last_ms1: bool = False
+
+
+@dataclass
+class Ms2ProcessingContext:
+    """Context for processing MS2 spectra.
+
+    Attributes
+    ----------
+    state : ScanState
+        Stateful tracker for MS1/MS2 relationships.
+    tolerance_ppm : float
+        PPM tolerance when matching precursor m/z in MS1.
+    tolerance_mz : float | None
+        Absolute tolerance when matching precursor m/z in MS1.
+    min_intensity : float
+        Minimum MS1 intensity to count as an observed peak.
+    missing_ms2_indices : list[int]
+        Accumulator for MS2 scans missing precursor peaks.
+    missing_rt : list[float]
+        Accumulator for RT values of missing MS2 peaks.
+    reason_counts : dict[str, int]
+        Counter for missing-peak reasons.
+    """
+
+    state: ScanState
+    tolerance_ppm: float
+    tolerance_mz: float | None
+    min_intensity: float
+    missing_ms2_indices: list[int]
+    missing_rt: list[float]
+    reason_counts: dict[str, int]
+
+
+@dataclass
 class FileSummary:
     """Summary statistics for a single mzML file.
 
@@ -167,6 +221,28 @@ class FileSummary:
     missing_rt_median: float | None
     missing_rt_mean: float | None
     missing_rt_max: float | None
+
+
+@dataclass
+class FileAnalysisResult:
+    """Analysis outputs for a single mzML file.
+
+    Attributes
+    ----------
+    summary : FileSummary
+        Summary statistics for the file.
+    missing_rt : list[float]
+        Retention times for MS2 scans missing a precursor peak.
+    missing_ms2_indices : list[int]
+        Scan indices for MS2 scans missing a precursor peak.
+    ms1_empty_indices : list[int]
+        Scan indices for MS1 scans that yield no MS2 scans.
+    """
+
+    summary: FileSummary
+    missing_rt: list[float]
+    missing_ms2_indices: list[int]
+    ms1_empty_indices: list[int]
 
 
 @dataclass
@@ -359,6 +435,58 @@ def compute_rt_stats(
     )
 
 
+def build_plot_path(file_path: Path, output_dir: Path, plot_path: Path | None) -> Path:
+    """Build the output path for a per-file RT histogram plot.
+
+    Parameters
+    ----------
+    file_path : Path
+        Path to the mzML file being plotted.
+    output_dir : Path
+        Default directory for plot outputs.
+    plot_path : Path | None
+        Optional directory or filename prefix for plots. If a file path is
+        provided, its stem is used as a prefix for per-file plots.
+
+    Returns
+    -------
+    Path
+        Full output path for the plot image.
+    """
+    if plot_path is None:
+        return output_dir / f"{file_path.stem}_ms2_no_ms1_peak_rt_hist.png"
+    if plot_path.suffix:
+        return plot_path.with_name(f"{plot_path.stem}_{file_path.stem}.png")
+    return plot_path / f"{file_path.stem}_ms2_no_ms1_peak_rt_hist.png"
+
+
+def write_index_summary(
+    output_path: Path,
+    missing_ms2_indices: Iterable[int],
+    ms1_empty_indices: Iterable[int],
+) -> None:
+    """Write per-file index summary for missing MS2 and empty MS1 scans.
+
+    Parameters
+    ----------
+    output_path : Path
+        Destination CSV path.
+    missing_ms2_indices : Iterable[int]
+        Scan indices for MS2 scans missing a precursor peak.
+    ms1_empty_indices : Iterable[int]
+        Scan indices for MS1 scans with no MS2 scans.
+    """
+    rows = [(index, "ms2_no_ms1_peak") for index in missing_ms2_indices]
+    rows.extend((index, "ms1_no_ms2") for index in ms1_empty_indices)
+    rows.sort(key=lambda item: item[0])
+
+    with output_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["scan_index", "scan_type"])
+        for scan_index, scan_type in rows:
+            writer.writerow([scan_index, scan_type])
+
+
 # =============================================================================
 # Core Analysis Functions
 # =============================================================================
@@ -412,6 +540,108 @@ def find_peak_in_ms1(
 
     nearest_diff = min(candidates) if candidates else None
     return False, nearest_diff
+
+
+def update_ms1_state(
+    spectrum: dict[str, Any],
+    spectrum_index: int,
+    state: ScanState,
+    ms1_empty_indices: list[int],
+) -> None:
+    """Update the MS1 tracking state when a new MS1 spectrum is seen.
+
+    Parameters
+    ----------
+    spectrum : dict[str, Any]
+        Spectrum dictionary from pyteomics.
+    spectrum_index : int
+        Index of the spectrum in the file.
+    state : ScanState
+        Stateful tracker for MS1/MS2 relationships.
+    ms1_empty_indices : list[int]
+        Accumulator for MS1 scan indices with no MS2 scans.
+    """
+    if state.last_ms1 is not None and not state.saw_ms2_since_last_ms1:
+        ms1_empty_indices.append(state.last_ms1.scan_index)
+
+    mz_array = np.asarray(spectrum.get("m/z array", []), dtype=float)
+    intensity_array = np.asarray(spectrum.get("intensity array", []), dtype=float)
+    scan_id = MzMLParser._parse_scan_number(
+        spectrum.get("id", f"scan_{spectrum_index}"),
+        spectrum_index,
+    )
+    state.last_ms1 = MS1State(
+        mz_array=mz_array,
+        intensity_array=intensity_array,
+        scan_id=str(scan_id),
+        scan_index=spectrum_index,
+        rt=extract_scan_start_time(spectrum),
+    )
+    state.saw_ms2_since_last_ms1 = False
+
+
+def process_ms2_spectrum(
+    spectrum: dict[str, Any],
+    spectrum_index: int,
+    context: Ms2ProcessingContext,
+) -> int:
+    """Process an MS2 spectrum and update missing-peak counts.
+
+    Parameters
+    ----------
+    spectrum : dict[str, Any]
+        Spectrum dictionary from pyteomics.
+    spectrum_index : int
+        Index of the spectrum in the file.
+    context : Ms2ProcessingContext
+        Context containing state, thresholds, and accumulators.
+
+    Returns
+    -------
+    int
+        Increment (0 or 1) for total MS2 count.
+    """
+    context.state.saw_ms2_since_last_ms1 = True
+
+    try:
+        precursor_info = MzMLParser._extract_precursor_info(spectrum, spectrum_index)
+    except ValueError as exc:
+        logger.warning(
+            "Skipping MS2 at index {} due to missing precursor info: {}",
+            spectrum_index,
+            exc,
+        )
+        return 0
+
+    precursor_mz = float(precursor_info["precursor_mz"])
+    ms2_rt = precursor_info.get("rt")
+    tolerance_mz_value = compute_tolerance_mz(
+        precursor_mz,
+        context.tolerance_ppm,
+        context.tolerance_mz,
+    )
+
+    if context.state.last_ms1 is None:
+        context.reason_counts["no_ms1_before"] += 1
+        context.missing_ms2_indices.append(spectrum_index)
+        if ms2_rt is not None:
+            context.missing_rt.append(float(ms2_rt))
+        return 1
+
+    found, _ = find_peak_in_ms1(
+        context.state.last_ms1.mz_array,
+        context.state.last_ms1.intensity_array,
+        precursor_mz,
+        tolerance_mz_value,
+        float(context.min_intensity),
+    )
+    if not found:
+        context.reason_counts["no_peak_in_ms1"] += 1
+        context.missing_ms2_indices.append(spectrum_index)
+        if ms2_rt is not None:
+            context.missing_rt.append(float(ms2_rt))
+
+    return 1
 
 
 def iter_ms2_with_precursor_check(
@@ -535,7 +765,7 @@ def analyze_file(
     min_intensity: float,
     *,
     show_progress: bool = True,
-) -> tuple[FileSummary, list[float]]:
+) -> FileAnalysisResult:
     """Analyze one mzML file and return summary + missing RTs.
 
     Parameters
@@ -553,23 +783,55 @@ def analyze_file(
 
     Returns
     -------
-    tuple[FileSummary, list[float]]
-        Summary statistics and the RTs for missing MS1 peaks.
+    FileAnalysisResult
+        Summary statistics and RTs for missing MS1 peaks, plus scan indices
+        for missing MS2 peaks and MS1 scans that yield no MS2 scans.
     """
     missing_rt: list[float] = []
+    missing_ms2_indices: list[int] = []
+    ms1_empty_indices: list[int] = []
     reason_counts = {"no_ms1_before": 0, "no_peak_in_ms1": 0}
     total_ms2 = 0
 
-    for info in iter_ms2_with_precursor_check(
-        input_path, tolerance_ppm, tolerance_mz, min_intensity, show_progress=show_progress
-    ):
-        total_ms2 += 1
-        if not info.peak_found:
-            reason = info.reason
-            if reason is not None:
-                reason_counts[reason] += 1
-            if info.rt is not None:
-                missing_rt.append(info.rt)
+    state = ScanState()
+    context = Ms2ProcessingContext(
+        state=state,
+        tolerance_ppm=tolerance_ppm,
+        tolerance_mz=tolerance_mz,
+        min_intensity=min_intensity,
+        missing_ms2_indices=missing_ms2_indices,
+        missing_rt=missing_rt,
+        reason_counts=reason_counts,
+    )
+
+    with mzml.MzML(str(input_path)) as mzml_reader:
+        iterator: Any = mzml_reader
+        if show_progress:
+            iterator = tqdm(
+                mzml_reader,
+                desc=f"Scanning {input_path.name}",
+                unit="spectrum",
+                leave=False,
+            )
+
+        for spectrum_index, spectrum in enumerate(iterator):
+            ms_level = spectrum.get("ms level")
+
+            if ms_level == 1:
+                update_ms1_state(spectrum, spectrum_index, state, ms1_empty_indices)
+                continue
+
+            if ms_level != 2:
+                continue
+
+            total_ms2 += process_ms2_spectrum(
+                spectrum,
+                spectrum_index,
+                context,
+            )
+
+    if state.last_ms1 is not None and not state.saw_ms2_since_last_ms1:
+        ms1_empty_indices.append(state.last_ms1.scan_index)
 
     missing_count = reason_counts["no_ms1_before"] + reason_counts["no_peak_in_ms1"]
     missing_pct = (missing_count / total_ms2 * 100.0) if total_ms2 else 0.0
@@ -586,7 +848,12 @@ def analyze_file(
         missing_rt_max=rt_max,
     )
 
-    return summary, missing_rt
+    return FileAnalysisResult(
+        summary=summary,
+        missing_rt=missing_rt,
+        missing_ms2_indices=missing_ms2_indices,
+        ms1_empty_indices=ms1_empty_indices,
+    )
 
 
 def analyze_file_detailed(
@@ -645,11 +912,69 @@ class AnalysisParams:
         Absolute m/z tolerance.
     min_intensity : float
         Minimum MS1 intensity threshold.
+    show_progress : bool
+        Whether to show a progress bar while scanning spectra.
     """
 
     tolerance_ppm: float
     tolerance_mz: float | None
     min_intensity: float
+    show_progress: bool
+
+
+def analyze_file_with_params(
+    input_path: Path,
+    params: AnalysisParams,
+) -> FileAnalysisResult:
+    """Analyze one mzML file using shared analysis parameters.
+
+    Parameters
+    ----------
+    input_path : Path
+        Path to the mzML file.
+    params : AnalysisParams
+        Analysis parameters including the progress setting.
+
+    Returns
+    -------
+    FileAnalysisResult
+        Summary statistics and RTs for missing MS1 peaks, plus scan indices
+        for missing MS2 peaks and MS1 scans that yield no MS2 scans.
+    """
+    return analyze_file(
+        input_path,
+        params.tolerance_ppm,
+        params.tolerance_mz,
+        params.min_intensity,
+        show_progress=params.show_progress,
+    )
+
+
+def analyze_file_detailed_with_params(
+    input_path: Path,
+    params: AnalysisParams,
+) -> list[MissingPeakRecord]:
+    """Analyze one mzML file and return detailed missing precursor records.
+
+    Parameters
+    ----------
+    input_path : Path
+        Path to the mzML file.
+    params : AnalysisParams
+        Analysis parameters including the progress setting.
+
+    Returns
+    -------
+    list[MissingPeakRecord]
+        Records for each MS2 scan missing its precursor in MS1.
+    """
+    return analyze_file_detailed(
+        input_path,
+        params.tolerance_ppm,
+        params.tolerance_mz,
+        params.min_intensity,
+        show_progress=params.show_progress,
+    )
 
 
 def process_files_parallel(  # noqa: PLR0913
@@ -686,15 +1011,8 @@ def process_files_parallel(  # noqa: PLR0913
             except (OSError, ValueError, RuntimeError) as exc:
                 on_error(file_path, exc)
     else:
-        # Create wrapper for multiprocessing
-        def wrapper(args: tuple[Path, AnalysisParams]) -> T:
-            path, p = args
-            return analyze_func(path, p)
-
-        task_args = [(fp, params) for fp in input_files]
-
         with ProcessPoolExecutor(max_workers=workers) as executor:
-            futures = {executor.submit(wrapper, args): args[0] for args in task_args}
+            futures = {executor.submit(analyze_func, file_path, params): file_path for file_path in input_files}
 
             with tqdm(total=len(futures), desc="Processing files", unit="file") as pbar:
                 for future in as_completed(futures):
@@ -754,8 +1072,8 @@ def main(  # noqa: PLR0913, C901, PLR0915
         typer.Option(
             "--plot-path",
             help=(
-                "Path to save the aggregate RT histogram plot (PNG). "
-                "Defaults to <output-dir>/ms2_no_ms1_peak_aggregate_rt_hist.png."
+                "Directory or filename prefix for per-file RT histogram plots. "
+                "Defaults to <output-dir>/<mzml-stem>_ms2_no_ms1_peak_rt_hist.png."
             ),
         ),
     ] = None,
@@ -794,33 +1112,63 @@ def main(  # noqa: PLR0913, C901, PLR0915
 
     all_missing_rt: list[float] = []
     summaries: list[FileSummary] = []
+    plot_base_path = plot_path
+    plot_warning_logged = False
 
-    def on_result(file_path: Path, result: tuple[FileSummary, list[float]]) -> None:
-        summary, missing_rt = result
+    def on_result(file_path: Path, result: FileAnalysisResult) -> None:
+        nonlocal plot_warning_logged
+        summary = result.summary
         summaries.append(summary)
-        all_missing_rt.extend(missing_rt)
+        all_missing_rt.extend(result.missing_rt)
         logger.info(
-            "Completed {}: {} MS2, {} missing ({:.2f}%)",
+            "Completed {}: {} MS2, {} missing ({:.2f}%), {} MS1 with no MS2",
             file_path.name,
             summary.total_ms2,
             summary.missing_count,
             summary.missing_pct,
+            len(result.ms1_empty_indices),
         )
+
+        index_output = output_dir / f"{file_path.stem}_ms2_no_ms1_peak_ms1_no_ms2_indices.csv"
+        write_index_summary(index_output, result.missing_ms2_indices, result.ms1_empty_indices)
+        logger.info("Wrote index summary to {}", index_output)
+
+        if result.missing_rt:
+            if plt is None:
+                if not plot_warning_logged:
+                    logger.warning("Matplotlib not available, skipping plots.")
+                    plot_warning_logged = True
+                return
+
+            plot_output_path = build_plot_path(file_path, output_dir, plot_base_path)
+            plot_output_path.parent.mkdir(parents=True, exist_ok=True)
+            fig, ax = plt.subplots(figsize=(10, 6))
+            ax.hist(
+                np.asarray(result.missing_rt, dtype=float),
+                bins=bins,
+                color="#336699",
+                edgecolor="white",
+            )
+            ax.set_title(f"RT Distribution for {file_path.name}")
+            ax.set_xlabel("Retention Time")
+            ax.set_ylabel("Count")
+            fig.tight_layout()
+            fig.savefig(plot_output_path, dpi=150)
+            plt.close(fig)
+            logger.info("Saved RT histogram to {}", plot_output_path)
 
     def on_error(file_path: Path, exc: Exception) -> None:
         logger.error("Failed to process {}: {}", file_path, exc)
 
-    def analyze_wrapper(p: Path, params: AnalysisParams) -> tuple[FileSummary, list[float]]:
-        # Show progress only in sequential mode (workers=1)
-        show_progress = workers == 1
-        return analyze_file(
-            p, params.tolerance_ppm, params.tolerance_mz, params.min_intensity, show_progress=show_progress
-        )
-
-    params = AnalysisParams(tolerance_ppm, tolerance_mz, min_intensity)
+    params = AnalysisParams(
+        tolerance_ppm=tolerance_ppm,
+        tolerance_mz=tolerance_mz,
+        min_intensity=min_intensity,
+        show_progress=workers == 1,
+    )
     process_files_parallel(
         input_files,
-        analyze_wrapper,
+        analyze_file_with_params,
         params,
         workers,
         on_result,
@@ -858,30 +1206,6 @@ def main(  # noqa: PLR0913, C901, PLR0915
             rt_mean,
             rt_max,
         )
-
-        actual_plot_path = plot_path
-        if actual_plot_path is None:
-            actual_plot_path = output_dir / "ms2_no_ms1_peak_aggregate_rt_hist.png"
-
-        try:
-            import matplotlib.pyplot as plt
-        except ImportError as exc:
-            logger.warning("Matplotlib not available, skipping plot: {}", exc)
-        else:
-            fig, ax = plt.subplots(figsize=(10, 6))
-            ax.hist(
-                np.asarray(all_missing_rt, dtype=float),
-                bins=bins,
-                color="#336699",
-                edgecolor="white",
-            )
-            ax.set_title("Aggregate RT Distribution for MS2 with No MS1 Peak")
-            ax.set_xlabel("Retention Time")
-            ax.set_ylabel("Count")
-            fig.tight_layout()
-            fig.savefig(actual_plot_path, dpi=150)
-            plt.close(fig)
-            logger.info("Saved aggregate RT histogram to {}", actual_plot_path)
 
     # Write summary CSV
     summary_csv = output_dir / "ms2_no_ms1_peak_summary.csv"
@@ -993,17 +1317,15 @@ def list_missing_ids(  # noqa: PLR0913
     def on_error(file_path: Path, exc: Exception) -> None:
         logger.error("Failed to process {}: {}", file_path, exc)
 
-    def analyze_wrapper(p: Path, params: AnalysisParams) -> list[MissingPeakRecord]:
-        # Show progress only in sequential mode (workers=1)
-        show_progress = workers == 1
-        return analyze_file_detailed(
-            p, params.tolerance_ppm, params.tolerance_mz, params.min_intensity, show_progress=show_progress
-        )
-
-    params = AnalysisParams(tolerance_ppm, tolerance_mz, min_intensity)
+    params = AnalysisParams(
+        tolerance_ppm=tolerance_ppm,
+        tolerance_mz=tolerance_mz,
+        min_intensity=min_intensity,
+        show_progress=workers == 1,
+    )
     process_files_parallel(
         input_files,
-        analyze_wrapper,
+        analyze_file_detailed_with_params,
         params,
         workers,
         on_result,
