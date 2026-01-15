@@ -20,6 +20,7 @@ from alphanovo.dataset.spectra_utils import (
     load_speclibs,
     preprocess_spectrum,
     resolve_hdf_paths,
+    scan_hdf_files,
 )
 from alphanovo.model.distributed import get_world_size_and_rank
 from alphanovo.utils.data import batched
