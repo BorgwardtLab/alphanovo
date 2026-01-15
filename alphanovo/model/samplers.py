@@ -147,6 +147,16 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
             return 1
         return self._accumulate_grad_batches
 
+    def _samples_to_skip(self, epoch: int) -> int:
+        """Return the number of samples to skip for resume logic."""
+        if epoch != self._epoch_to_resume_from or self._skip_batches <= 0:
+            return 0
+        world_size, _ = get_world_size_and_rank(self._trainer)
+        accumulate_grad_batches = self._get_accumulate_grad_batches()
+        global_microbatch = self._batch_size * max(1, world_size) * accumulate_grad_batches
+        samples_to_skip = self._skip_batches * global_microbatch
+        return min(samples_to_skip, self._num_samples)
+
     def _compute_samples_to_skip(self, epoch: int, all_indices: list[int]) -> list[int]:
         """Slice off already-processed samples when resuming mid-epoch.
 
@@ -169,14 +179,9 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
             Remaining indices after skipping. Returns ``all_indices`` unchanged
             if not resuming (epoch != epoch_to_resume_from) or skip_batches <= 0.
         """
-        if epoch != self._epoch_to_resume_from or self._skip_batches <= 0:
+        samples_to_skip_count = self._samples_to_skip(epoch)
+        if samples_to_skip_count == 0:
             return all_indices
-
-        world_size, _ = get_world_size_and_rank(self._trainer)
-        accumulate_grad_batches = self._get_accumulate_grad_batches()
-        global_microbatch = self._batch_size * max(1, world_size) * accumulate_grad_batches
-        samples_to_skip_count = self._skip_batches * global_microbatch
-        samples_to_skip_count = min(samples_to_skip_count, self._num_samples)
         return all_indices[samples_to_skip_count:]
 
     def _partition_indices_for_multi_rank(
@@ -375,20 +380,22 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         """
         if self._indices is None:
             world_size, _ = get_world_size_and_rank(self._trainer)
+            epoch = self._current_epoch()
+            remaining_samples = self._num_samples - self._samples_to_skip(epoch)
 
             if world_size <= 1:
-                return self._num_samples
+                return remaining_samples
 
             # Compute expected length after sharding across ranks
             # Each rank sees dataset_size / world_size samples per epoch
             chunk = self._batch_size * world_size
-            num_full_chunks = self._num_samples // chunk
+            num_full_chunks = remaining_samples // chunk
             samples_per_rank = self._batch_size
 
             if self._drop_last:
                 return num_full_chunks * samples_per_rank
             # With padding, all samples are included (rounded up to full chunk)
-            total_padded = ((self._num_samples + chunk - 1) // chunk) * chunk
+            total_padded = ((remaining_samples + chunk - 1) // chunk) * chunk
             return (total_padded // chunk) * samples_per_rank
 
         return len(self._indices)

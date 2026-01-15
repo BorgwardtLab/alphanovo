@@ -252,6 +252,51 @@ class TestResumableRandomSamplerDropLast:
         assert indices_epoch0 != indices_epoch1, "Different epochs should have different shuffles"
         logger.info(f"Epoch 0: {indices_epoch0[:5]}..., Epoch 1: {indices_epoch1[:5]}...")
 
+    def test_len_respects_resume_skip_single_gpu(self):
+        """__len__ should reflect skipped samples when resuming mid-epoch."""
+        dataset = torch.utils.data.TensorDataset(torch.arange(10))
+        trainer = DummyTrainer(rank=0, world_size=1, current_epoch=1)
+
+        sampler = ResumableRandomSampler(
+            data_source=dataset,
+            trainer=trainer,
+            seed=123,
+            batch_size=3,
+            accumulate_grad_batches=2,
+            skip_batches=1,
+            epoch_to_resume_from=1,
+            drop_last=True,
+        )
+
+        expected_len = 4  # 10 - (3 * 1 * 2) = 4
+        assert len(sampler) == expected_len
+        assert len(list(iter(sampler))) == expected_len
+
+    def test_len_respects_resume_skip_multi_gpu(self):
+        """__len__ should reflect skipped samples when resuming in DDP."""
+        dataset = torch.utils.data.TensorDataset(torch.arange(20))
+
+        trainers = [DummyTrainer(rank=i, world_size=2, current_epoch=0) for i in range(2)]
+        samplers = [
+            ResumableRandomSampler(
+                data_source=dataset,
+                trainer=trainer,
+                seed=123,
+                batch_size=3,
+                accumulate_grad_batches=2,
+                skip_batches=1,
+                epoch_to_resume_from=0,
+                drop_last=True,
+            )
+            for trainer in trainers
+        ]
+
+        # Remaining samples after skip: 20 - (3 * 2 * 2) = 8
+        # With drop_last=True and chunk=6, each rank gets 3 samples.
+        for sampler in samplers:
+            assert len(sampler) == 3
+            assert len(list(iter(sampler))) == 3
+
     def test_reproducibility_same_seed(self):
         """Same seed should produce same indices."""
         dataset = torch.utils.data.TensorDataset(torch.arange(15))
