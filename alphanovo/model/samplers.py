@@ -116,8 +116,7 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
 
         Priority order:
         1. ``_epoch_override`` if set via ``set_epoch()``
-        2. ``trainer.current_epoch`` if trainer is available
-        3. Default to 0 (e.g., during Lightning's pre-training calculations)
+        2. ``trainer.current_epoch`` otherwise
 
         Returns
         -------
@@ -126,8 +125,6 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         """
         if self._epoch_override is not None:
             return int(self._epoch_override)
-        if self._trainer is None:
-            return 0
         return int(self._trainer.current_epoch)
 
     def _get_accumulate_grad_batches(self) -> int:
