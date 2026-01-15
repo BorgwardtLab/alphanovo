@@ -906,21 +906,47 @@ class TestEdgeCases:
         assert len(indices) == 0, "Empty dataset should produce empty indices"
 
     def test_single_sample_dataset(self):
-        """Sampler should handle single sample dataset."""
-        dataset = torch.utils.data.TensorDataset(torch.tensor([0]))
-        trainer = DummyTrainer(rank=0, world_size=2)
+        """Sampler should handle single sample dataset correctly.
 
-        sampler = ResumableRandomSampler(
+        Single-GPU: Sample should be present exactly once.
+        Multi-GPU with drop_last=False: Sample should be present on all ranks (padded),
+        and after deduplication across ranks, total should be exactly 1.
+        """
+        dataset = torch.utils.data.TensorDataset(torch.tensor([0]))
+
+        # Test 1: Single GPU - should have the sample exactly once
+        trainer_single = DummyTrainer(rank=0, world_size=1)
+        sampler_single = ResumableRandomSampler(
             data_source=dataset,
-            trainer=trainer,
+            trainer=trainer_single,
             seed=42,
             batch_size=3,
             drop_last=False,
         )
+        indices_single = list(iter(sampler_single))
+        assert indices_single == [0], "Single GPU: single sample should be present exactly once"
 
-        indices = list(iter(sampler))
-        # With padding, rank 0 might get the sample, or it might be distributed
-        assert 0 in indices or len(indices) == 0, "Single sample should be handled"
+        # Test 2: Multi-GPU with drop_last=False
+        # Each rank should get the sample (due to padding), and deduplication should yield 1
+        world_size = 2
+        all_indices = []
+        for rank in range(world_size):
+            trainer = DummyTrainer(rank=rank, world_size=world_size)
+            sampler = ResumableRandomSampler(
+                data_source=dataset,
+                trainer=trainer,
+                seed=42,
+                batch_size=3,
+                drop_last=False,
+            )
+            indices = list(iter(sampler))
+            assert 0 in indices, f"Multi-GPU rank {rank}: single sample should be present"
+            all_indices.extend(indices)
+
+        # After deduplication across ranks, total unique should be exactly 1
+        unique_indices = set(all_indices)
+        assert unique_indices == {0}, "Multi-GPU: after deduplication, only sample 0 should exist"
+        logger.info(f"Single sample test: all_indices={all_indices}, unique={unique_indices}")
 
     def test_batch_size_larger_than_dataset(self):
         """Sampler should handle batch_size > dataset size."""
