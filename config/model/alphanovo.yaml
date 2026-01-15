@@ -33,7 +33,7 @@ precursor_encoding:
 context_conditioning:
   enabled: false         # Toggle to enable/disable context conditioning
   dim: 16
-  location: decoder      # "encoder", "decoder", or "both"
+  location: decoder      # "encoder", "decoder", or "encoder_decoder"
   dropout: 0.1           # Context dropout rate during training
 
 # Generation parameters

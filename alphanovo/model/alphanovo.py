@@ -193,8 +193,8 @@ class AlphaNovo(
 
         self.context_projection, self.default_context = build_context_components(context_config, dim_model)
 
-        use_context_encoder = self.use_context and self.context_location in ("encoder", "both")
-        use_context_decoder = self.use_context and self.context_location in ("decoder", "both")
+        use_context_encoder = self.use_context and self.context_location in ("encoder", "encoder_decoder")
+        use_context_decoder = self.use_context and self.context_location in ("decoder", "encoder_decoder")
 
         # Model components (encoder, decoder, and loss functions).
         self.encoder = SpectrumEncoder(
