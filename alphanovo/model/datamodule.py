@@ -2,6 +2,7 @@
 
 import functools
 import os
+from collections.abc import Callable
 
 import lightning.pytorch as pl
 import numpy as np
@@ -167,19 +168,33 @@ class DeNovoDataModule(pl.LightningDataModule):
             True if peptide sequence annotations are available for the test
             data.
         """
-        if self.dataset_type == "uniform":
-            dataset_class = UniformSpectraDataset
-        elif self.dataset_type == "spectra":
-            dataset_class = SpectraDataset
-        elif self.dataset_type == "spectra_iterable":
-            dataset_class = SpectraIterableDataset
-        else:
+        dataset_class = self._resolve_dataset_class()
+        dataset_kwargs = self._build_dataset_kwargs()
+        make_dataset_fn = functools.partial(dataset_class, **dataset_kwargs)
+
+        if self._needs_setup(stage, {"fit"}, self.train_paths, self.train_dataset):
+            self._setup_train_dataset(make_dataset_fn)
+
+        if self._needs_setup(stage, {"fit", "validate"}, self.valid_paths, self.valid_dataset):
+            self._setup_valid_dataset(make_dataset_fn)
+
+        if self._needs_setup(stage, {"test", "predict"}, self.test_paths, self.test_dataset):
+            self._setup_test_dataset(make_dataset_fn)
+
+    def _resolve_dataset_class(self) -> type[torch.utils.data.Dataset]:
+        dataset_map: dict[str, type[torch.utils.data.Dataset]] = {
+            "uniform": UniformSpectraDataset,
+            "spectra": SpectraDataset,
+            "spectra_iterable": SpectraIterableDataset,
+        }
+        if self.dataset_type not in dataset_map:
             raise ValueError(
                 f"Unknown dataset type: {self.dataset_type}, must be one of ['uniform', 'spectra', 'spectra_iterable']"
             )
+        return dataset_map[self.dataset_type]
 
-        # Build common arguments for all dataset types
-        dataset_kwargs = {
+    def _build_dataset_kwargs(self) -> dict[str, object]:
+        dataset_kwargs: dict[str, object] = {
             "limit_loaded_files": self.limit_loaded_files,
             "n_peaks": self.n_peaks,
             "min_mz": self.min_mz,
@@ -189,54 +204,64 @@ class DeNovoDataModule(pl.LightningDataModule):
             "is_preprocessed": self.is_preprocessed,
         }
 
-        # Only pass min_sequence_coverage and context_path to datasets that support it
-        # UniformSpectraDataset doesn't support these parameters
-        if self.dataset_type == "spectra":
+        if self.dataset_type in {"spectra", "spectra_iterable"}:
             dataset_kwargs["min_sequence_coverage"] = self.min_sequence_coverage
+        if self.dataset_type == "spectra":
             dataset_kwargs["context_path"] = self.context_path
             dataset_kwargs["context_dim"] = self.context_dim
-        elif self.dataset_type == "spectra_iterable":
-            dataset_kwargs["min_sequence_coverage"] = self.min_sequence_coverage
+        return dataset_kwargs
 
-        make_dataset_fn = functools.partial(dataset_class, **dataset_kwargs)
+    def _needs_setup(
+        self,
+        stage: str | None,
+        allowed_stages: set[str],
+        paths: str | None,
+        dataset: torch.utils.data.Dataset | None,
+    ) -> bool:
+        return (stage is None or stage in allowed_stages) and paths is not None and dataset is None
 
-        if (stage == "fit" or stage is None) and self.train_paths is not None and self.train_dataset is None:
-            logger.trace("Creating training dataset")
-            self.train_dataset = make_dataset_fn(
-                self.train_paths,
-                random_state=self.rng,
+    def _setup_train_dataset(
+        self,
+        make_dataset_fn: Callable[[str], torch.utils.data.Dataset],
+    ) -> None:
+        logger.trace("Creating training dataset")
+        self.train_dataset = make_dataset_fn(
+            self.train_paths,
+            random_state=self.rng,
+        )
+        logger.info(f"Training dataset: {len(self.train_dataset)}")
+
+        # Create train sampler here where trainer.world_size is available
+        # (Lightning guarantees trainer attributes are set in setup())
+        if not isinstance(self.train_dataset, torch.utils.data.IterableDataset):
+            self._train_sampler = ResumableRandomSampler(
+                data_source=self.train_dataset,
+                trainer=self.trainer,
+                seed=self.seed,
+                batch_size=self.train_batch_size,
+                accumulate_grad_batches=self.accumulate_grad_batches,
+                skip_batches=self.fit_step_progress,
+                epoch_to_resume_from=self.fit_epoch_progress,
             )
-            logger.info(f"Training dataset: {len(self.train_dataset)}")
 
-            # Create train sampler here where trainer.world_size is available
-            # (Lightning guarantees trainer attributes are set in setup())
-            if not isinstance(self.train_dataset, torch.utils.data.IterableDataset):
-                self._train_sampler = ResumableRandomSampler(
-                    data_source=self.train_dataset,
-                    trainer=self.trainer,
-                    seed=self.seed,
-                    batch_size=self.train_batch_size,
-                    accumulate_grad_batches=self.accumulate_grad_batches,
-                    skip_batches=self.fit_step_progress,
-                    epoch_to_resume_from=self.fit_epoch_progress,
-                )
+    def _setup_valid_dataset(
+        self,
+        make_dataset_fn: Callable[[str], torch.utils.data.Dataset],
+    ) -> None:
+        logger.trace("Creating validation dataset")
+        self.valid_dataset = make_dataset_fn(self.valid_paths)
+        logger.info(f"Validation dataset: {len(self.valid_dataset)}")
 
-        if (stage in ("fit", "validate") or stage is None) and (
-            self.valid_paths is not None and self.valid_dataset is None
-        ):
-            logger.trace("Creating validation dataset")
-            self.valid_dataset = make_dataset_fn(self.valid_paths)
-            logger.info(f"Validation dataset: {len(self.valid_dataset)}")
-
-        if (stage in ("test", "predict") or stage is None) and (
-            self.test_paths is not None and self.test_dataset is None
-        ):
-            logger.trace("Creating test/predict dataset")
-            self.test_dataset = make_dataset_fn(self.test_paths)
-            if hasattr(self.test_dataset, "__len__"):  # Iterable datasets might not have len immediately
-                logger.info(f"Test/Predict dataset: {len(self.test_dataset)}")
-            else:
-                logger.info("Test/Predict dataset (Iterable) created.")
+    def _setup_test_dataset(
+        self,
+        make_dataset_fn: Callable[[str], torch.utils.data.Dataset],
+    ) -> None:
+        logger.trace("Creating test/predict dataset")
+        self.test_dataset = make_dataset_fn(self.test_paths)
+        if hasattr(self.test_dataset, "__len__"):  # Iterable datasets might not have len immediately
+            logger.info(f"Test/Predict dataset: {len(self.test_dataset)}")
+        else:
+            logger.info("Test/Predict dataset (Iterable) created.")
 
     def _get_eval_sampler(
         self, dataset: torch.utils.data.Dataset, *, drop_last: bool = True
