@@ -1241,14 +1241,17 @@ class TestMultiGPUConsistency:
         ]
 
         for i, (metric, split_idx) in enumerate(zip(metrics_multi, splits, strict=False)):
+            if len(split_idx) == 0:
+                # Skip empty splits (can happen when batch_size < n_gpus)
+                continue
             device = torch.device(f"cuda:{i}")
             truth_split = truth[split_idx].to(device)
             pred_split = pred[split_idx].to(device)
             metric.update(truth_split, pred_split)
 
-        # Aggregate metric_sum and metric_count from all GPUs
-        total_sum = sum(m.metric_sum.cpu() for m in metrics_multi)
-        total_count = sum(m.metric_count.cpu() for m in metrics_multi)
+        # Aggregate metric_sum and metric_count from all GPUs (only non-zero counts)
+        total_sum = sum(m.metric_sum.cpu() for m in metrics_multi if m.metric_count > 0)
+        total_count = sum(m.metric_count.cpu() for m in metrics_multi if m.metric_count > 0)
         result_multi = total_sum / total_count.float() if total_count > 0 else torch.tensor(0.0)
 
         # Check single GPU matches expected value
