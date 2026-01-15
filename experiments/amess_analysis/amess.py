@@ -9,14 +9,17 @@ statistics for missing peaks and can plot RT distributions.
 
 Commands
 --------
-- ``main`` (default): Aggregate statistics and RT histogram
+- ``main`` (default): Aggregate statistics and RT histograms
+- ``all``: Run aggregate statistics and detailed scan IDs
 - ``list-ids``: Detailed CSV with individual scan IDs
 
 Outputs (main command)
 ----------------------
 - Aggregate log: ``<output-dir>/ms2_no_ms1_peak_aggregate.log``
 - Per-file summary CSV: ``<output-dir>/ms2_no_ms1_peak_summary.csv``
-- Per-file RT histograms: ``<output-dir>/<mzml-stem>_ms2_no_ms1_peak_rt_hist.png``
+- Per-file RT histograms:
+  - ``<output-dir>/<mzml-stem>_ms2_no_ms1_peak_rt_hist.png``
+  - ``<output-dir>/<mzml-stem>_ms1_no_ms2_rt_hist.png``
 - Per-file index CSVs:
   ``<output-dir>/<mzml-stem>_ms2_no_ms1_peak_ms1_no_ms2_indices.csv``
 
@@ -40,6 +43,11 @@ List individual scan IDs:
     uv run python experiments/amess_analysis/amess.py list-ids \\
         /path/to/mzML_dir \\
         --workers 8
+
+Run aggregate stats + list-ids:
+    uv run python experiments/amess_analysis/amess.py all \\
+        /path/to/mzML_dir \\
+        --output-dir logs
 """
 
 from __future__ import annotations
@@ -175,7 +183,7 @@ class Ms2ProcessingContext:
     missing_ms2_indices : list[int]
         Accumulator for MS2 scans missing precursor peaks.
     missing_rt : list[float]
-        Accumulator for RT values of missing MS2 peaks.
+        Accumulator for RT values of MS2 scans missing MS1 precursor peaks.
     reason_counts : dict[str, int]
         Counter for missing-peak reasons.
     """
@@ -204,13 +212,21 @@ class FileSummary:
     missing_pct : float
         Percentage of MS2 spectra without an observed MS1 peak.
     missing_rt_min : float | None
-        Minimum RT among missing MS1 peaks.
+        Minimum RT among MS2 scans missing MS1 precursor peaks.
     missing_rt_median : float | None
-        Median RT among missing MS1 peaks.
+        Median RT among MS2 scans missing MS1 precursor peaks.
     missing_rt_mean : float | None
-        Mean RT among missing MS1 peaks.
+        Mean RT among MS2 scans missing MS1 precursor peaks.
     missing_rt_max : float | None
-        Maximum RT among missing MS1 peaks.
+        Maximum RT among MS2 scans missing MS1 precursor peaks.
+    ms1_no_ms2_rt_min : float | None
+        Minimum RT among MS1 scans with no MS2 scans.
+    ms1_no_ms2_rt_median : float | None
+        Median RT among MS1 scans with no MS2 scans.
+    ms1_no_ms2_rt_mean : float | None
+        Mean RT among MS1 scans with no MS2 scans.
+    ms1_no_ms2_rt_max : float | None
+        Maximum RT among MS1 scans with no MS2 scans.
     """
 
     file_path: Path
@@ -221,6 +237,10 @@ class FileSummary:
     missing_rt_median: float | None
     missing_rt_mean: float | None
     missing_rt_max: float | None
+    ms1_no_ms2_rt_min: float | None
+    ms1_no_ms2_rt_median: float | None
+    ms1_no_ms2_rt_mean: float | None
+    ms1_no_ms2_rt_max: float | None
 
 
 @dataclass
@@ -232,17 +252,20 @@ class FileAnalysisResult:
     summary : FileSummary
         Summary statistics for the file.
     missing_rt : list[float]
-        Retention times for MS2 scans missing a precursor peak.
+        Retention times for MS2 scans missing a precursor peak in MS1.
     missing_ms2_indices : list[int]
         Scan indices for MS2 scans missing a precursor peak.
     ms1_empty_indices : list[int]
         Scan indices for MS1 scans that yield no MS2 scans.
+    ms1_no_ms2_rt : list[float]
+        Retention times for MS1 scans that yield no MS2 scans.
     """
 
     summary: FileSummary
     missing_rt: list[float]
     missing_ms2_indices: list[int]
     ms1_empty_indices: list[int]
+    ms1_no_ms2_rt: list[float]
 
 
 @dataclass
@@ -435,7 +458,12 @@ def compute_rt_stats(
     )
 
 
-def build_plot_path(file_path: Path, output_dir: Path, plot_path: Path | None) -> Path:
+def build_plot_path(
+    file_path: Path,
+    output_dir: Path,
+    plot_path: Path | None,
+    plot_label: str,
+) -> Path:
     """Build the output path for a per-file RT histogram plot.
 
     Parameters
@@ -447,17 +475,20 @@ def build_plot_path(file_path: Path, output_dir: Path, plot_path: Path | None) -
     plot_path : Path | None
         Optional directory or filename prefix for plots. If a file path is
         provided, its stem is used as a prefix for per-file plots.
+    plot_label : str
+        Label inserted into the output filename (e.g., "ms2_no_ms1_peak").
 
     Returns
     -------
     Path
         Full output path for the plot image.
     """
+    suffix = f"{plot_label}_rt_hist.png"
     if plot_path is None:
-        return output_dir / f"{file_path.stem}_ms2_no_ms1_peak_rt_hist.png"
+        return output_dir / f"{file_path.stem}_{suffix}"
     if plot_path.suffix:
-        return plot_path.with_name(f"{plot_path.stem}_{file_path.stem}.png")
-    return plot_path / f"{file_path.stem}_ms2_no_ms1_peak_rt_hist.png"
+        return plot_path.with_name(f"{plot_path.stem}_{file_path.stem}_{suffix}")
+    return plot_path / f"{file_path.stem}_{suffix}"
 
 
 def write_index_summary(
@@ -547,6 +578,7 @@ def update_ms1_state(
     spectrum_index: int,
     state: ScanState,
     ms1_empty_indices: list[int],
+    ms1_no_ms2_rt: list[float],
 ) -> None:
     """Update the MS1 tracking state when a new MS1 spectrum is seen.
 
@@ -560,9 +592,13 @@ def update_ms1_state(
         Stateful tracker for MS1/MS2 relationships.
     ms1_empty_indices : list[int]
         Accumulator for MS1 scan indices with no MS2 scans.
+    ms1_no_ms2_rt : list[float]
+        Accumulator for RT values of MS1 scans with no MS2 scans.
     """
     if state.last_ms1 is not None and not state.saw_ms2_since_last_ms1:
         ms1_empty_indices.append(state.last_ms1.scan_index)
+        if state.last_ms1.rt is not None:
+            ms1_no_ms2_rt.append(float(state.last_ms1.rt))
 
     mz_array = np.asarray(spectrum.get("m/z array", []), dtype=float)
     intensity_array = np.asarray(spectrum.get("intensity array", []), dtype=float)
@@ -784,12 +820,13 @@ def analyze_file(
     Returns
     -------
     FileAnalysisResult
-        Summary statistics and RTs for missing MS1 peaks, plus scan indices
-        for missing MS2 peaks and MS1 scans that yield no MS2 scans.
+        Summary statistics and RTs for MS2 scans missing MS1 peaks, plus scan
+        indices and RTs for MS1 scans that yield no MS2 scans.
     """
     missing_rt: list[float] = []
     missing_ms2_indices: list[int] = []
     ms1_empty_indices: list[int] = []
+    ms1_no_ms2_rt: list[float] = []
     reason_counts = {"no_ms1_before": 0, "no_peak_in_ms1": 0}
     total_ms2 = 0
 
@@ -818,7 +855,7 @@ def analyze_file(
             ms_level = spectrum.get("ms level")
 
             if ms_level == 1:
-                update_ms1_state(spectrum, spectrum_index, state, ms1_empty_indices)
+                update_ms1_state(spectrum, spectrum_index, state, ms1_empty_indices, ms1_no_ms2_rt)
                 continue
 
             if ms_level != 2:
@@ -832,10 +869,13 @@ def analyze_file(
 
     if state.last_ms1 is not None and not state.saw_ms2_since_last_ms1:
         ms1_empty_indices.append(state.last_ms1.scan_index)
+        if state.last_ms1.rt is not None:
+            ms1_no_ms2_rt.append(float(state.last_ms1.rt))
 
     missing_count = reason_counts["no_ms1_before"] + reason_counts["no_peak_in_ms1"]
     missing_pct = (missing_count / total_ms2 * 100.0) if total_ms2 else 0.0
     rt_min, rt_median, rt_mean, rt_max = compute_rt_stats(missing_rt)
+    ms1_rt_min, ms1_rt_median, ms1_rt_mean, ms1_rt_max = compute_rt_stats(ms1_no_ms2_rt)
 
     summary = FileSummary(
         file_path=input_path,
@@ -846,6 +886,10 @@ def analyze_file(
         missing_rt_median=rt_median,
         missing_rt_mean=rt_mean,
         missing_rt_max=rt_max,
+        ms1_no_ms2_rt_min=ms1_rt_min,
+        ms1_no_ms2_rt_median=ms1_rt_median,
+        ms1_no_ms2_rt_mean=ms1_rt_mean,
+        ms1_no_ms2_rt_max=ms1_rt_max,
     )
 
     return FileAnalysisResult(
@@ -853,6 +897,7 @@ def analyze_file(
         missing_rt=missing_rt,
         missing_ms2_indices=missing_ms2_indices,
         ms1_empty_indices=ms1_empty_indices,
+        ms1_no_ms2_rt=ms1_no_ms2_rt,
     )
 
 
@@ -1073,7 +1118,8 @@ def main(  # noqa: PLR0913, C901, PLR0915
             "--plot-path",
             help=(
                 "Directory or filename prefix for per-file RT histogram plots. "
-                "Defaults to <output-dir>/<mzml-stem>_ms2_no_ms1_peak_rt_hist.png."
+                "Defaults to <output-dir>/<mzml-stem>_<label>_rt_hist.png "
+                "(labels: ms2_no_ms1_peak, ms1_no_ms2)."
             ),
         ),
     ] = None,
@@ -1110,7 +1156,8 @@ def main(  # noqa: PLR0913, C901, PLR0915
     logger.info("Minimum MS1 intensity: {}", min_intensity)
     logger.info("Workers: {}", workers)
 
-    all_missing_rt: list[float] = []
+    all_missing_ms2_rt: list[float] = []
+    all_ms1_no_ms2_rt: list[float] = []
     summaries: list[FileSummary] = []
     plot_base_path = plot_path
     plot_warning_logged = False
@@ -1119,7 +1166,8 @@ def main(  # noqa: PLR0913, C901, PLR0915
         nonlocal plot_warning_logged
         summary = result.summary
         summaries.append(summary)
-        all_missing_rt.extend(result.missing_rt)
+        all_missing_ms2_rt.extend(result.missing_rt)
+        all_ms1_no_ms2_rt.extend(result.ms1_no_ms2_rt)
         logger.info(
             "Completed {}: {} MS2, {} missing ({:.2f}%), {} MS1 with no MS2",
             file_path.name,
@@ -1133,29 +1181,45 @@ def main(  # noqa: PLR0913, C901, PLR0915
         write_index_summary(index_output, result.missing_ms2_indices, result.ms1_empty_indices)
         logger.info("Wrote index summary to {}", index_output)
 
-        if result.missing_rt:
+        def plot_rt_hist(rt_values: list[float], plot_label: str, title: str, color: str) -> None:
+            nonlocal plot_warning_logged
+            if not rt_values:
+                return
             if plt is None:
                 if not plot_warning_logged:
                     logger.warning("Matplotlib not available, skipping plots.")
                     plot_warning_logged = True
                 return
 
-            plot_output_path = build_plot_path(file_path, output_dir, plot_base_path)
+            plot_output_path = build_plot_path(file_path, output_dir, plot_base_path, plot_label)
             plot_output_path.parent.mkdir(parents=True, exist_ok=True)
             fig, ax = plt.subplots(figsize=(10, 6))
             ax.hist(
-                np.asarray(result.missing_rt, dtype=float),
+                np.asarray(rt_values, dtype=float),
                 bins=bins,
-                color="#336699",
+                color=color,
                 edgecolor="white",
             )
-            ax.set_title(f"RT Distribution for {file_path.name}")
+            ax.set_title(title)
             ax.set_xlabel("Retention Time")
             ax.set_ylabel("Count")
             fig.tight_layout()
             fig.savefig(plot_output_path, dpi=150)
             plt.close(fig)
-            logger.info("Saved RT histogram to {}", plot_output_path)
+            logger.info("Saved {} RT histogram to {}", plot_label, plot_output_path)
+
+        plot_rt_hist(
+            result.missing_rt,
+            "ms2_no_ms1_peak",
+            f"RT Distribution (MS2 missing MS1 peak) for {file_path.name}",
+            "#336699",
+        )
+        plot_rt_hist(
+            result.ms1_no_ms2_rt,
+            "ms1_no_ms2",
+            f"RT Distribution (MS1 with no MS2) for {file_path.name}",
+            "#993366",
+        )
 
     def on_error(file_path: Path, exc: Exception) -> None:
         logger.error("Failed to process {}: {}", file_path, exc)
@@ -1189,18 +1253,36 @@ def main(  # noqa: PLR0913, C901, PLR0915
         )
         if summary.missing_rt_min is not None:
             logger.info(
-                "Missing RT stats for {} (min/median/mean/max): {:.4f}/{:.4f}/{:.4f}/{:.4f}",
+                "MS2 missing MS1 RT stats for {} (min/median/mean/max): {:.4f}/{:.4f}/{:.4f}/{:.4f}",
                 summary.file_path.name,
                 summary.missing_rt_min,
                 summary.missing_rt_median,
                 summary.missing_rt_mean,
                 summary.missing_rt_max,
             )
+        if summary.ms1_no_ms2_rt_min is not None:
+            logger.info(
+                "MS1 with no MS2 RT stats for {} (min/median/mean/max): {:.4f}/{:.4f}/{:.4f}/{:.4f}",
+                summary.file_path.name,
+                summary.ms1_no_ms2_rt_min,
+                summary.ms1_no_ms2_rt_median,
+                summary.ms1_no_ms2_rt_mean,
+                summary.ms1_no_ms2_rt_max,
+            )
 
-    if all_missing_rt:
-        rt_min, rt_median, rt_mean, rt_max = compute_rt_stats(all_missing_rt)
+    if all_missing_ms2_rt:
+        rt_min, rt_median, rt_mean, rt_max = compute_rt_stats(all_missing_ms2_rt)
         logger.info(
-            "Aggregate missing RT stats (min/median/mean/max): {:.4f}/{:.4f}/{:.4f}/{:.4f}",
+            "Aggregate MS2 missing MS1 RT stats (min/median/mean/max): {:.4f}/{:.4f}/{:.4f}/{:.4f}",
+            rt_min,
+            rt_median,
+            rt_mean,
+            rt_max,
+        )
+    if all_ms1_no_ms2_rt:
+        rt_min, rt_median, rt_mean, rt_max = compute_rt_stats(all_ms1_no_ms2_rt)
+        logger.info(
+            "Aggregate MS1 with no MS2 RT stats (min/median/mean/max): {:.4f}/{:.4f}/{:.4f}/{:.4f}",
             rt_min,
             rt_median,
             rt_mean,
@@ -1221,6 +1303,10 @@ def main(  # noqa: PLR0913, C901, PLR0915
                 "missing_rt_median",
                 "missing_rt_mean",
                 "missing_rt_max",
+                "ms1_no_ms2_rt_min",
+                "ms1_no_ms2_rt_median",
+                "ms1_no_ms2_rt_mean",
+                "ms1_no_ms2_rt_max",
             ]
         )
         for summary in summaries:
@@ -1234,10 +1320,119 @@ def main(  # noqa: PLR0913, C901, PLR0915
                     summary.missing_rt_median,
                     summary.missing_rt_mean,
                     summary.missing_rt_max,
+                    summary.ms1_no_ms2_rt_min,
+                    summary.ms1_no_ms2_rt_median,
+                    summary.ms1_no_ms2_rt_mean,
+                    summary.ms1_no_ms2_rt_max,
                 ]
             )
     logger.info("Wrote summary CSV to {}", summary_csv)
     logger.info("Log written to {}", log_path)
+
+
+@app.command(name="all")
+def run_all(  # noqa: PLR0913
+    input_path: Annotated[
+        Path,
+        typer.Argument(
+            help="Path to an mzML file or a directory containing mzML files.",
+            exists=True,
+        ),
+    ],
+    tolerance_ppm: Annotated[
+        float,
+        typer.Option(
+            "--tolerance-ppm",
+            help="PPM tolerance for matching precursor m/z in MS1.",
+        ),
+    ] = 10.0,
+    tolerance_mz: Annotated[
+        float | None,
+        typer.Option(
+            "--tolerance-mz",
+            help="Absolute m/z tolerance (overrides --tolerance-ppm).",
+        ),
+    ] = None,
+    min_intensity: Annotated[
+        float,
+        typer.Option(
+            "--min-intensity",
+            help="Minimum MS1 intensity to count as an observed peak.",
+        ),
+    ] = 0.0,
+    bins: Annotated[
+        int,
+        typer.Option(
+            "--bins",
+            help="Number of bins for the RT histogram plot.",
+        ),
+    ] = 60,
+    plot_path: Annotated[
+        Path | None,
+        typer.Option(
+            "--plot-path",
+            help=(
+                "Directory or filename prefix for per-file RT histogram plots. "
+                "Defaults to <output-dir>/<mzml-stem>_<label>_rt_hist.png "
+                "(labels: ms2_no_ms1_peak, ms1_no_ms2)."
+            ),
+        ),
+    ] = None,
+    output_dir: Annotated[
+        Path,
+        typer.Option(
+            "--output-dir",
+            help="Directory for logs, plots, and summary tables.",
+        ),
+    ] = Path("logs"),
+    workers: Annotated[
+        int,
+        typer.Option(
+            "--workers",
+            "-w",
+            help="Number of parallel workers. Use 1 for sequential processing.",
+        ),
+    ] = 1,
+) -> None:
+    """Run aggregate stats and detailed scan ID outputs.
+
+    Parameters
+    ----------
+    input_path : Path
+        Path to an mzML file or a directory containing mzML files.
+    tolerance_ppm : float
+        PPM tolerance for matching precursor m/z in MS1.
+    tolerance_mz : float | None
+        Absolute m/z tolerance (overrides ppm if provided).
+    min_intensity : float
+        Minimum MS1 intensity to count as an observed peak.
+    bins : int
+        Number of bins for the RT histogram plot.
+    plot_path : Path | None
+        Directory or filename prefix for per-file RT histogram plots.
+    output_dir : Path
+        Directory for logs, plots, and summary tables.
+    workers : int
+        Number of parallel workers. Use 1 for sequential processing.
+    """
+    main(
+        input_path=input_path,
+        tolerance_ppm=tolerance_ppm,
+        tolerance_mz=tolerance_mz,
+        min_intensity=min_intensity,
+        bins=bins,
+        plot_path=plot_path,
+        output_dir=output_dir,
+        workers=workers,
+    )
+    list_missing_ids(
+        input_path=input_path,
+        tolerance_ppm=tolerance_ppm,
+        tolerance_mz=tolerance_mz,
+        min_intensity=min_intensity,
+        output_dir=output_dir,
+        workers=workers,
+    )
 
 
 @app.command(name="list-ids")
