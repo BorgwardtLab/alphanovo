@@ -8,6 +8,7 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
+from alphanovo.model.distributed import get_world_size_and_rank
 from alphanovo.runtime import ModelController
 
 
@@ -24,6 +25,8 @@ def main(config: DictConfig) -> None:
     """
     logger.remove()
 
+    _, rank = get_world_size_and_rank()
+
     Path(config.logs.path).mkdir(parents=True, exist_ok=True)
 
     logger.add(
@@ -32,12 +35,15 @@ def main(config: DictConfig) -> None:
         level=config.logs.level,
     )
 
-    logger.add(
-        Path(config.logs.path) / "logs.log",
-        rotation="10 MB",
-        compression="zip",
-        level=config.logs.level,
-    )
+    # Only add file sink on rank 0 to avoid race conditions in multi-GPU training
+    # when log rotation triggers (multiple processes would try to rename the same file)
+    if rank == 0:
+        logger.add(
+            Path(config.logs.path) / "logs.log",
+            rotation="10 MB",
+            compression="zip",
+            level=config.logs.level,
+        )
 
     logger.info(f"Running with the following config:\n {OmegaConf.to_yaml(config)}")
     tic = time.time()
