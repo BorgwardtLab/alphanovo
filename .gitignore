@@ -12,6 +12,7 @@ multirun/
 .submitit/
 casanovo/
 tests/test_data/alphanovo_checkpoint.ckpt
+worktrees/
 
 ### UV ###
 uv.lock
