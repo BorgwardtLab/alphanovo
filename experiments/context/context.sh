@@ -328,7 +328,7 @@ for config_func in "${EXPERIMENT_LIST[@]}"; do
             --nodes="${NUM_NODES}"
             --ntasks-per-node="${NUM_GPUS}"
             --cpus-per-gpu=12
-            --mem-per-gpu=125G
+            --mem-per-gpu=243G
             --time="${TIME}"
             --output="logs/slurm_logs/%j_%x.out"
             --error="logs/slurm_logs/%j_%x.err"
