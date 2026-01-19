@@ -10,15 +10,17 @@ from alphanovo.tokenizers.converters import BatchConverter
 from alphanovo.tokenizers.tokenizers import Alphabet
 
 
-def generate_tgt_mask(sz: int) -> torch.Tensor:
+def generate_tgt_mask(sz: int, device: torch.device | None = None) -> torch.Tensor:
     """Generate a square mask for the sequence.
 
     Parameters
     ----------
     sz : int
         The length of the target sequence.
+    device : torch.device, optional
+        Device to create the mask on. If None, creates on CPU.
     """
-    return ~torch.triu(torch.ones(sz, sz, dtype=torch.bool)).transpose(0, 1)
+    return ~torch.triu(torch.ones(sz, sz, dtype=torch.bool, device=device)).transpose(0, 1)
 
 
 class PeptideDecoder(nn.Module):
@@ -260,13 +262,14 @@ class PeptideDecoder(nn.Module):
 
         tgt_key_padding_mask = tgt.sum(axis=2) == 0
         tgt = self.pos_encoder(tgt)
-        tgt_mask = generate_tgt_mask(tgt.shape[1]).to(self.device)
+        # Create mask directly on device to avoid CPU->GPU transfer issues with torch.compile
+        tgt_mask = generate_tgt_mask(tgt.shape[1], device=self.device)
         preds = self.transformer_decoder(
             tgt=tgt,
             memory=memory,
             tgt_mask=tgt_mask,
             tgt_key_padding_mask=tgt_key_padding_mask,
-            memory_key_padding_mask=memory_key_padding_mask.to(self.device),
+            memory_key_padding_mask=memory_key_padding_mask,
         )
         return self.final(preds), tokens  # type: ignore[invalid-return-type] # TODO: fix
 
