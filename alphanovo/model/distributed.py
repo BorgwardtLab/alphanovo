@@ -194,6 +194,14 @@ def rank_zero_only(fn: Callable[..., Any]) -> Callable[..., Any]:
     This is useful for logging, printing, or any operation that should
     only happen once in a distributed setting.
 
+    Why not use Lightning's ``rank_zero_only``?
+    -------------------------------------------
+    Lightning's ``lightning.pytorch.utilities.rank_zero_only`` relies on
+    ``torch.distributed.get_rank()`` which requires the process group to be
+    initialized. Our implementation uses ``get_world_size_and_rank()`` which
+    works before DDP initialization via SLURM environment variables, making
+    it suitable for logging during setup phases before ``trainer.fit()`` starts.
+
     Parameters
     ----------
     fn : Callable
@@ -226,6 +234,12 @@ def log_rank_zero(level: str, message: str, *args: Any, **kwargs: Any) -> None:
 
     This is a convenience function for logging in distributed settings
     without needing to check rank manually.
+
+    Why not use Lightning's ``rank_zero_info``/``rank_zero_warn``?
+    --------------------------------------------------------------
+    Similar to ``rank_zero_only``, Lightning's logging utilities require
+    ``torch.distributed`` to be initialized. Our implementation works during
+    setup phases before DDP initialization via SLURM environment variables.
 
     Parameters
     ----------
