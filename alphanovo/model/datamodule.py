@@ -372,8 +372,6 @@ class DeNovoDataModule(pl.LightningDataModule):
         """Get the predict DataLoader.
 
         Uses drop_last=False to ensure all samples are predicted.
-        Call InferenceOutput.deduplicate() after gathering predictions
-        to remove padding duplicates.
         """
         sampler = self._get_eval_sampler(self.test_dataset, drop_last=False)
         return DataLoader(
