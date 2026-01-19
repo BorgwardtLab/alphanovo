@@ -952,17 +952,64 @@ class DistributedEvalMixin:
             msg = f"Unknown metric value type: {type(value)} for metric {name}"
             raise ValueError(msg)
 
+    def _validate_metric_reductions(self, metric: torchmetrics.Metric, state_names: list[str]) -> None:
+        """Validate that all metric states use sum reduction.
+
+        Parameters
+        ----------
+        metric : torchmetrics.Metric
+            The metric to validate.
+        state_names : list[str]
+            Names of the metric's state variables.
+
+        Raises
+        ------
+        ValueError
+            If any state uses a reduction function other than "sum".
+        """
+        if not hasattr(metric, "_reductions"):
+            return
+        for state_name in state_names:
+            reduction_fx = metric._reductions.get(state_name, "sum")
+            if reduction_fx != "sum" and reduction_fx is not None:
+                raise ValueError(
+                    f"Metric {type(metric).__name__} state '{state_name}' "
+                    f"uses '{reduction_fx}' reduction, but manual sync only supports 'sum'. "
+                    f"Either change the metric's dist_reduce_fx to 'sum' or use sync_on_compute=True (but might cause "
+                    f"innacurate results)."
+                )
+
     def _sync_metric_states(self, metric: torch.nn.Module) -> None:
         """Manually sync all metric state tensors across ranks using ALLREDUCE.
 
-        Since we use sync_on_compute=False in metrics, we need to manually
-        aggregate state across ranks before computing the final value. All
-        metrics use dist_reduce_fx="sum", so we use ALLREDUCE with SUM op.
+        Why ``sync_on_compute=False``?
+        -------------------------------
+        We use manual synchronization instead of TorchMetrics' automatic sync
+        (``sync_on_compute=True``) for several reasons:
+
+        1. **Deduplication timing**: We need to deduplicate samples (remove
+           padding duplicates) before metric updates, but after gathering
+           across ranks. With automatic sync, TorchMetrics would sync during
+           ``compute()`` before we can filter out duplicates.
+
+        2. **Collective ordering**: TorchMetrics' automatic sync can cause
+           NCCL hangs when some ranks skip ``update()`` calls (e.g., ranks
+           with 0 owned samples after deduplication). Manual sync ensures all
+           ranks participate in the same collectives.
+
+        3. **Sum reduction only**: This manual sync assumes all metric states
+           use ``dist_reduce_fx="sum"``. We validate this assumption below
+           to catch any mismatched metrics early.
 
         Parameters
         ----------
         metric : torch.nn.Module
             A TorchMetrics metric with state tensors to sync.
+
+        Raises
+        ------
+        ValueError
+            If any metric state uses a reduction function other than "sum".
         """
         if self.trainer.world_size <= 1:
             return
@@ -975,6 +1022,8 @@ class DistributedEvalMixin:
             msg = f"Metric {type(metric).__name__} missing _defaults attribute"
             raise AttributeError(msg)
         state_names = list(metric._defaults.keys())
+
+        self._validate_metric_reductions(metric, state_names)
 
         for state_name in state_names:
             if not hasattr(metric, state_name):
