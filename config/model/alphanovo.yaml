@@ -9,7 +9,7 @@ top_match: 1
 n_beams: 1
 
 # Model architecture (matching Casanovo defaults)
-dim_model: 512
+dim_model: 768
 n_head: 8
 dim_feedforward: 1024
 n_layers: 9
