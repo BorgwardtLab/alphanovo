@@ -14,9 +14,10 @@
 # Environment Variables:
 #   MAX_REQUEUES      Max automatic requeue attempts on failure (default: 3)
 #   DISABLE_REQUEUE   Set to 1 to disable automatic requeueing
+#   CHECKPOINT_DIR    Override checkpoint directory (for persistent experiments across requeues)
 #
 # Features:
-#   - Auto-resumes from latest checkpoint in ${RUN_DIR}/checkpoints/
+#   - Auto-resumes from latest checkpoint in CHECKPOINT_DIR (if set) or ${RUN_DIR}/checkpoints/
 #   - Requeues job on crash (NCCL timeouts, OOM, etc.) up to MAX_REQUEUES times
 #   - Logs saved to logs/${USER}/${SLURM_JOB_NAME}/${SLURM_JOB_ID}/
 #
@@ -37,6 +38,9 @@ PROJECT_DIR="${SLURM_SUBMIT_DIR:-$(pwd)}"
 cd "${PROJECT_DIR}"
 source .venv/bin/activate
 
+# Source training functions for find_latest_checkpoint
+source "${PROJECT_DIR}/scripts/training_functions.sh"
+
 echo "========================================="
 echo "Job: ${SLURM_JOB_NAME:-train} (ID: ${SLURM_JOB_ID})"
 echo "Node: ${SLURMD_NODENAME:-local}, GPUs: ${SLURM_GPUS_ON_NODE:-1}"
@@ -44,8 +48,15 @@ echo "Started: $(date)"
 echo "========================================="
 
 # Setup run directory and checkpoint path
+# CHECKPOINT_DIR can be passed from experiment scripts for
+# persistent checkpoint location across job requeues. Falls back to job-specific dir.
 RUN_DIR="${PROJECT_DIR}/logs/${USER}/${SLURM_JOB_NAME:-train}/${SLURM_JOB_ID}"
-CKPT_DIR="${RUN_DIR}/checkpoints"
+if [[ -n "${CHECKPOINT_DIR:-}" ]]; then
+    CKPT_DIR="${CHECKPOINT_DIR}"
+    echo "Using experiment checkpoint directory: ${CKPT_DIR}"
+else
+    CKPT_DIR="${RUN_DIR}/checkpoints"
+fi
 mkdir -p "${CKPT_DIR}"
 REQUEUE_COUNT_FILE="${RUN_DIR}/.requeue_count"
 
@@ -66,11 +77,17 @@ for user in ${SHARE_WITH_USERS}; do
 done
 
 # Find latest checkpoint for auto-resume
+# Uses find_latest_checkpoint from training_functions.sh which checks:
+# 1. last.ckpt (preferred - saved by SaveOnPreemption or ModelCheckpoint)
+# 2. preempt-*.ckpt (preemption checkpoints)
+# 3. model-*.ckpt (regular model checkpoints)
 RESUME_ARGS=()
-CKPT=$(ls -1t "${CKPT_DIR}"/last*.ckpt 2>/dev/null | head -n1 || true)
+CKPT=$(find_latest_checkpoint "${CKPT_DIR}")
 if [[ -n "${CKPT}" ]]; then
     echo "Resuming from: ${CKPT}"
     RESUME_ARGS+=("training.resume_from_checkpoint=${CKPT}")
+else
+    echo "No checkpoint found in ${CKPT_DIR}, starting fresh"
 fi
 
 # Run training

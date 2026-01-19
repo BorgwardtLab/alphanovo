@@ -99,7 +99,8 @@ get_requeue_sbatch_args() {
     echo "--open-mode=append"
 }
 
-# Get hydra args for experiment tracking and checkpoint resumption
+# Get hydra args for experiment tracking
+# Note: Checkpoint resumption is handled at runtime by train_slurm.sh using CHECKPOINT_DIR
 # Usage: HYDRA_ARGS+=($(get_experiment_hydra_args "run_name"))
 get_experiment_hydra_args() {
     local name="${1:-experiment}"
@@ -111,10 +112,10 @@ get_experiment_hydra_args() {
     echo "logs.wandb.resume=allow"
     echo "logs.comet.name=${name}"
     echo "logs.comet.experiment_key=${COMET_EXPERIMENT_KEY}"
-
-    if [[ -n "${RESUME_CKPT:-}" ]]; then
-        echo "training.resume_from_checkpoint=${RESUME_CKPT}"
-    fi
+    # Note: training.resume_from_checkpoint is NOT set here.
+    # It is determined at job runtime by train_slurm.sh, which checks
+    # CHECKPOINT_DIR for the latest checkpoint. This ensures correct
+    # resumption after job requeueing/crashes.
 }
 
 # Print resume instructions
