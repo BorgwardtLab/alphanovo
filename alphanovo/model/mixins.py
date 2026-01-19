@@ -898,7 +898,7 @@ class DistributedEvalMixin:
             pred = o["prediction"]
             if pred.size(-1) < max_pred_len:
                 pad_size = max_pred_len - pred.size(-1)
-                pred = functional.pad(pred, (0, pad_size), value=0)
+                pred = functional.pad(pred, (0, pad_size), value=self.alphabet.padding_idx)
             padded_predictions.append(pred)
         local_predictions = torch.cat(padded_predictions)
 
@@ -908,7 +908,7 @@ class DistributedEvalMixin:
             gt = o["gt_tokens"]
             if gt.size(-1) < max_gt_len:
                 pad_size = max_gt_len - gt.size(-1)
-                gt = functional.pad(gt, (0, pad_size), value=0)
+                gt = functional.pad(gt, (0, pad_size), value=self.alphabet.padding_idx)
             padded_gt_tokens.append(gt)
         local_gt_tokens = torch.cat(padded_gt_tokens)
 
