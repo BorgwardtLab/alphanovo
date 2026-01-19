@@ -70,10 +70,12 @@ def get_world_size_and_rank(trainer: "pl.Trainer | None" = None) -> tuple[int, i
 
     Example
     -------
-    >>> # In a sampler or dataset before DDP init:
-    >>> world_size, rank = get_world_size_and_rank(self.trainer)
-    >>> # In a dataset during iteration (DDP initialized):
+    >>> from alphanovo.model.distributed import get_world_size_and_rank
     >>> world_size, rank = get_world_size_and_rank()
+    >>> world_size >= 1
+    True
+    >>> rank >= 0
+    True
     """
     if dist.is_initialized():
         world_size = dist.get_world_size()
