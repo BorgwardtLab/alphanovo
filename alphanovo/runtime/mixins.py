@@ -512,8 +512,24 @@ class TrainingMixin:
         if slurm_ntasks is not None and int(slurm_ntasks) > 1:
             return ddp
 
-        # Local multi-GPU: use DDP if multiple devices configured or visible
-        if self.config.compute.devices != 1 and torch.cuda.device_count() > 1:
+        # Local multi-GPU: use DDP if multiple devices configured
+        # Handle different device config formats:
+        # - int (e.g., 2, -1 for all GPUs)
+        # - list (e.g., [0], [0, 1])
+        # - "auto" string
+        devices = self.config.compute.devices
+        n_configured_devices = 1
+        if isinstance(devices, int):
+            if devices == -1:
+                n_configured_devices = torch.cuda.device_count()
+            else:
+                n_configured_devices = devices
+        elif isinstance(devices, (list, tuple)):
+            n_configured_devices = len(devices)
+        elif devices == "auto":
+            n_configured_devices = torch.cuda.device_count() if torch.cuda.is_available() else 1
+
+        if n_configured_devices > 1 and torch.cuda.device_count() > 1:
             return ddp
 
         return "auto"
