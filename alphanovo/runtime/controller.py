@@ -97,10 +97,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             datamodule=self.datamodule,
             ckpt_path=ckpt_path,
         )
-        log_rank_zero(
-            "info", "Wrapped up training loop. Running validation loop again to check trained model performance."
-        )
-        self.trainer.validate(self.model, datamodule=self.datamodule)
+        log_rank_zero("info", "Wrapped up training loop.")
 
     def evaluate(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results:
         """Evaluate peptide sequence predictions from a trained model.
