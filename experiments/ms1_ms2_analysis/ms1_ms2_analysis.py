@@ -37,7 +37,6 @@ from __future__ import annotations
 import argparse
 import csv
 import multiprocessing
-import sys
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from functools import partial
 from pathlib import Path
@@ -47,14 +46,18 @@ import numpy as np
 from loguru import logger
 from pyteomics import mzml
 from tqdm import tqdm
+from utils import (
+    build_plot_path,
+    compute_rank_stats,
+    compute_rt_stats,
+    extract_scan_start_time,
+    plot_rt_histogram,
+    resolve_input_files,
+    setup_logging,
+    write_index_summary,
+)
 
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
-
-try:
-    import matplotlib.pyplot as plt
-except ImportError:  # pragma: no cover - optional dependency
-    plt = None
-
 
 # =============================================================================
 # Type Definitions
@@ -109,6 +112,7 @@ class UnfragmentedPrecursorRecord(TypedDict):
     ms2_rt: float | None
     unfrag_intensity: float
     unfrag_relative_intensity: float
+    unfrag_rank: int
     base_peak_mz: float
     base_peak_intensity: float
 
@@ -137,6 +141,10 @@ class FileResult(TypedDict):
     unfrag_relative_intensity_median: float | None
     unfrag_relative_intensity_mean: float | None
     unfrag_relative_intensity_max: float | None
+    unfrag_rank_min: int | None
+    unfrag_rank_median: float | None
+    unfrag_rank_mean: float | None
+    unfrag_rank_max: int | None
     unfrag_rt_min: float | None
     unfrag_rt_median: float | None
     unfrag_rt_mean: float | None
@@ -147,6 +155,7 @@ class FileResult(TypedDict):
     ms1_no_ms2_rt: list[float]
     unfrag_rt: list[float]
     unfrag_relative_intensities: list[float]
+    unfrag_ranks: list[int]
     detailed_records: list[MissingPeakRecord]
     unfrag_records: list[UnfragmentedPrecursorRecord]
 
@@ -179,6 +188,7 @@ class MS2AnalysisResult(TypedDict):
     unfrag_found: bool
     unfrag_intensity: float | None
     unfrag_relative_intensity: float | None
+    unfrag_rank: int | None
     base_peak_mz: float | None
     base_peak_intensity: float | None
 
@@ -193,6 +203,7 @@ class AccumulatorState(TypedDict):
     all_unfrag_records: list[UnfragmentedPrecursorRecord]
     all_unfrag_rt: list[float]
     all_unfrag_relative_intensities: list[float]
+    all_unfrag_ranks: list[int]
     total_precursor_found: int
     total_precursor_most_intense: int
     total_unfrag_count: int
@@ -206,6 +217,7 @@ class PeakSearchResult(TypedDict):
     nearest_diff: float | None
     is_most_intense: bool
     found_intensity: float | None
+    found_rank: int | None
     base_peak_mz: float | None
     base_peak_intensity: float | None
 
@@ -247,6 +259,7 @@ def find_peak_in_spectrum(
         - nearest_diff: Distance to nearest m/z (None if not found and no peaks)
         - is_most_intense: Whether the found peak is the most intense in spectrum
         - found_intensity: Intensity of the found peak (max in tolerance window)
+        - found_rank: Rank of the found peak by intensity (1 = most intense)
         - base_peak_mz: m/z of the base peak in the spectrum
         - base_peak_intensity: Intensity of the base peak
     """
@@ -256,6 +269,7 @@ def find_peak_in_spectrum(
             "nearest_diff": None,
             "is_most_intense": False,
             "found_intensity": None,
+            "found_rank": None,
             "base_peak_mz": None,
             "base_peak_intensity": None,
         }
@@ -273,11 +287,14 @@ def find_peak_in_spectrum(
         if np.any(intensities_in_window >= min_intensity):
             max_intensity_in_window = float(np.max(intensities_in_window))
             is_most_intense = max_intensity_in_window >= base_peak_intensity
+            # Calculate rank: count how many peaks have higher intensity + 1
+            found_rank = int(np.sum(intensity_array > max_intensity_in_window)) + 1
             return {
                 "found": True,
                 "nearest_diff": 0.0,
                 "is_most_intense": is_most_intense,
                 "found_intensity": max_intensity_in_window,
+                "found_rank": found_rank,
                 "base_peak_mz": base_peak_mz,
                 "base_peak_intensity": base_peak_intensity,
             }
@@ -294,6 +311,7 @@ def find_peak_in_spectrum(
         "nearest_diff": min(candidates) if candidates else None,
         "is_most_intense": False,
         "found_intensity": None,
+        "found_rank": None,
         "base_peak_mz": base_peak_mz,
         "base_peak_intensity": base_peak_intensity,
     }
@@ -366,83 +384,10 @@ def analyze_single_ms2(
         "unfrag_found": unfrag_result["found"],
         "unfrag_intensity": unfrag_result["found_intensity"],
         "unfrag_relative_intensity": unfrag_relative_intensity,
+        "unfrag_rank": unfrag_result["found_rank"],
         "base_peak_mz": unfrag_result["base_peak_mz"],
         "base_peak_intensity": unfrag_result["base_peak_intensity"],
     }
-
-
-# =============================================================================
-# Pure Functions - Utilities
-# =============================================================================
-
-
-def setup_logging(log_path: Path) -> None:
-    """Configure loguru to log to stdout and a file."""
-    logger.remove()
-    logger.add(sys.stdout, level="INFO")
-    logger.add(log_path, level="INFO")
-
-
-def extract_scan_start_time(spectrum: dict[str, Any]) -> float | None:
-    """Extract scan start time from a spectrum dict."""
-    try:
-        return float(spectrum["scan start time"])
-    except KeyError:
-        try:
-            return float(spectrum["scanList"]["scan"][0]["scan start time"])
-        except (KeyError, IndexError, TypeError, ValueError):
-            return None
-
-
-def resolve_input_files(input_path: Path) -> list[Path]:
-    """Resolve a single file or directory into a list of mzML files."""
-    if input_path.is_file():
-        return [input_path]
-    if input_path.is_dir():
-        return sorted(input_path.glob("*.mzML"))
-    raise FileNotFoundError(f"Input path not found: {input_path}")
-
-
-def compute_rt_stats(rt_values: list[float]) -> tuple[float | None, float | None, float | None, float | None]:
-    """Compute min/median/mean/max for retention times."""
-    if not rt_values:
-        return None, None, None, None
-    arr = np.asarray(rt_values, dtype=float)
-    return float(np.min(arr)), float(np.median(arr)), float(np.mean(arr)), float(np.max(arr))
-
-
-def build_plot_path(file_path: Path, output_dir: Path, plot_label: str) -> Path:
-    """Build the output path for a per-file RT histogram plot."""
-    return output_dir / f"{file_path.stem}_{plot_label}_rt_hist.png"
-
-
-def write_index_summary(output_path: Path, missing_ms2_indices: list[int], ms1_empty_indices: list[int]) -> None:
-    """Write per-file index summary for missing MS2 and empty MS1 scans."""
-    rows = [(idx, "ms2_no_ms1_peak") for idx in missing_ms2_indices]
-    rows.extend((idx, "ms1_no_ms2") for idx in ms1_empty_indices)
-    rows.sort(key=lambda x: x[0])
-
-    with output_path.open("w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f)
-        writer.writerow(["scan_index", "scan_type"])
-        writer.writerows(rows)
-
-
-def plot_rt_histogram(rt_values: list[float], output_path: Path, title: str, color: str, bins: int) -> bool:
-    """Plot RT histogram and save to file. Returns True if plotted."""
-    if not rt_values or plt is None:
-        return False
-
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig, ax = plt.subplots(figsize=(10, 6))
-    ax.hist(np.asarray(rt_values, dtype=float), bins=bins, color=color, edgecolor="white")
-    ax.set_title(title)
-    ax.set_xlabel("Retention Time")
-    ax.set_ylabel("Count")
-    fig.tight_layout()
-    fig.savefig(output_path, dpi=150)
-    plt.close(fig)
-    return True
 
 
 # =============================================================================
@@ -495,11 +440,12 @@ def build_missing_records(
 
 def build_unfrag_records(
     file_path: Path, ms2_results: list[MS2AnalysisResult]
-) -> tuple[list[UnfragmentedPrecursorRecord], list[float], list[float]]:
+) -> tuple[list[UnfragmentedPrecursorRecord], list[float], list[float], list[int]]:
     """Build records for MS2 scans with unfragmented precursor peaks."""
     unfrag_records: list[UnfragmentedPrecursorRecord] = []
     unfrag_rt: list[float] = []
     unfrag_relative_intensities: list[float] = []
+    unfrag_ranks: list[int] = []
 
     for r in ms2_results:
         if r["unfrag_found"] and r["unfrag_intensity"] is not None:
@@ -507,6 +453,8 @@ def build_unfrag_records(
                 unfrag_rt.append(r["ms2_rt"])
             if r["unfrag_relative_intensity"] is not None:
                 unfrag_relative_intensities.append(r["unfrag_relative_intensity"])
+            if r["unfrag_rank"] is not None:
+                unfrag_ranks.append(r["unfrag_rank"])
             unfrag_records.append(
                 {
                     "file_path": file_path,
@@ -516,12 +464,13 @@ def build_unfrag_records(
                     "ms2_rt": r["ms2_rt"],
                     "unfrag_intensity": r["unfrag_intensity"],
                     "unfrag_relative_intensity": r["unfrag_relative_intensity"] or 0.0,
+                    "unfrag_rank": r["unfrag_rank"] or 0,
                     "base_peak_mz": r["base_peak_mz"] or 0.0,
                     "base_peak_intensity": r["base_peak_intensity"] or 0.0,
                 }
             )
 
-    return unfrag_records, unfrag_rt, unfrag_relative_intensities
+    return unfrag_records, unfrag_rt, unfrag_relative_intensities, unfrag_ranks
 
 
 def parse_spectra(input_path: Path, *, show_progress: bool) -> tuple[dict[str, MS1Data], list[MS2Data]]:
@@ -592,7 +541,7 @@ def aggregate_results(
     # Collect data using helper functions
     ms1_empty_indices, ms1_no_ms2_rt = collect_ms1_without_ms2(ms1_by_id, ms1_with_ms2)
     missing_records, missing_rt, missing_ms2_indices = build_missing_records(file_path, ms2_results)
-    unfrag_records, unfrag_rt, unfrag_relative_intensities = build_unfrag_records(file_path, ms2_results)
+    unfrag_records, unfrag_rt, unfrag_relative_intensities, unfrag_ranks = build_unfrag_records(file_path, ms2_results)
 
     # Aggregate MS1 precursor stats
     precursor_found_count = sum(1 for r in ms2_results if r["precursor_in_ms1"])
@@ -611,6 +560,7 @@ def aggregate_results(
     ms1_rt_min, ms1_rt_median, ms1_rt_mean, ms1_rt_max = compute_rt_stats(ms1_no_ms2_rt)
     unfrag_rt_min, unfrag_rt_median, unfrag_rt_mean, unfrag_rt_max = compute_rt_stats(unfrag_rt)
     unfrag_rel_min, unfrag_rel_median, unfrag_rel_mean, unfrag_rel_max = compute_rt_stats(unfrag_relative_intensities)
+    unfrag_rank_min, unfrag_rank_median, unfrag_rank_mean, unfrag_rank_max = compute_rank_stats(unfrag_ranks)
 
     return {
         "file_path": file_path,
@@ -634,6 +584,10 @@ def aggregate_results(
         "unfrag_relative_intensity_median": unfrag_rel_median,
         "unfrag_relative_intensity_mean": unfrag_rel_mean,
         "unfrag_relative_intensity_max": unfrag_rel_max,
+        "unfrag_rank_min": unfrag_rank_min,
+        "unfrag_rank_median": unfrag_rank_median,
+        "unfrag_rank_mean": unfrag_rank_mean,
+        "unfrag_rank_max": unfrag_rank_max,
         "unfrag_rt_min": unfrag_rt_min,
         "unfrag_rt_median": unfrag_rt_median,
         "unfrag_rt_mean": unfrag_rt_mean,
@@ -644,6 +598,7 @@ def aggregate_results(
         "ms1_no_ms2_rt": ms1_no_ms2_rt,
         "unfrag_rt": unfrag_rt,
         "unfrag_relative_intensities": unfrag_relative_intensities,
+        "unfrag_ranks": unfrag_ranks,
         "detailed_records": missing_records,
         "unfrag_records": unfrag_records,
     }
@@ -680,6 +635,10 @@ def analyze_file(input_path: Path, params: AnalysisParams) -> FileResult:
             "unfrag_relative_intensity_median": None,
             "unfrag_relative_intensity_mean": None,
             "unfrag_relative_intensity_max": None,
+            "unfrag_rank_min": None,
+            "unfrag_rank_median": None,
+            "unfrag_rank_mean": None,
+            "unfrag_rank_max": None,
             "unfrag_rt_min": None,
             "unfrag_rt_median": None,
             "unfrag_rt_mean": None,
@@ -690,6 +649,7 @@ def analyze_file(input_path: Path, params: AnalysisParams) -> FileResult:
             "ms1_no_ms2_rt": [],
             "unfrag_rt": [],
             "unfrag_relative_intensities": [],
+            "unfrag_ranks": [],
             "detailed_records": [],
             "unfrag_records": [],
         }
@@ -746,6 +706,7 @@ def empty_accumulator() -> AccumulatorState:
         "all_unfrag_records": [],
         "all_unfrag_rt": [],
         "all_unfrag_relative_intensities": [],
+        "all_unfrag_ranks": [],
         "total_precursor_found": 0,
         "total_precursor_most_intense": 0,
         "total_unfrag_count": 0,
@@ -764,6 +725,7 @@ def accumulate_result(acc: AccumulatorState, result: FileResult) -> AccumulatorS
         "all_unfrag_rt": acc["all_unfrag_rt"] + result["unfrag_rt"],
         "all_unfrag_relative_intensities": acc["all_unfrag_relative_intensities"]
         + result["unfrag_relative_intensities"],
+        "all_unfrag_ranks": acc["all_unfrag_ranks"] + result["unfrag_ranks"],
         "total_precursor_found": acc["total_precursor_found"] + result["precursor_found_count"],
         "total_precursor_most_intense": acc["total_precursor_most_intense"] + result["precursor_most_intense_count"],
         "total_unfrag_count": acc["total_unfrag_count"] + result["unfrag_precursor_count"],
@@ -806,14 +768,12 @@ def handle_file_result(
     ]:
         if not rt_vals:
             continue
-        if plt is None:
-            if not warning_logged:
-                logger.warning("Matplotlib not available, skipping plots.")
-                warning_logged = True
-            continue
         plot_out = build_plot_path(file_path, output_dir, label)
         if plot_rt_histogram(rt_vals, plot_out, f"RT Distribution ({title_part}) for {file_path.name}", color, bins):
             logger.info("Saved {} RT histogram to {}", label, plot_out)
+        elif not warning_logged:
+            logger.warning("Matplotlib not available, skipping plots.")
+            warning_logged = True
 
     return warning_logged
 
@@ -926,6 +886,10 @@ def write_summary_csv(output_path: Path, results: list[FileResult]) -> None:
                 "unfrag_relative_intensity_median",
                 "unfrag_relative_intensity_mean",
                 "unfrag_relative_intensity_max",
+                "unfrag_rank_min",
+                "unfrag_rank_median",
+                "unfrag_rank_mean",
+                "unfrag_rank_max",
                 "unfrag_rt_min",
                 "unfrag_rt_median",
                 "unfrag_rt_mean",
@@ -956,6 +920,10 @@ def write_summary_csv(output_path: Path, results: list[FileResult]) -> None:
                     r["unfrag_relative_intensity_median"],
                     r["unfrag_relative_intensity_mean"],
                     r["unfrag_relative_intensity_max"],
+                    r["unfrag_rank_min"],
+                    r["unfrag_rank_median"],
+                    r["unfrag_rank_mean"],
+                    r["unfrag_rank_max"],
                     r["unfrag_rt_min"],
                     r["unfrag_rt_median"],
                     r["unfrag_rt_mean"],
@@ -1012,6 +980,7 @@ def write_unfrag_csv(output_path: Path, records: list[UnfragmentedPrecursorRecor
                 "ms2_rt",
                 "unfrag_intensity",
                 "unfrag_relative_intensity",
+                "unfrag_rank",
                 "base_peak_mz",
                 "base_peak_intensity",
             ]
@@ -1026,6 +995,7 @@ def write_unfrag_csv(output_path: Path, records: list[UnfragmentedPrecursorRecor
                     r["ms2_rt"],
                     f"{r['unfrag_intensity']:.2f}",
                     f"{r['unfrag_relative_intensity']:.6f}",
+                    r["unfrag_rank"],
                     f"{r['base_peak_mz']:.6f}",
                     f"{r['base_peak_intensity']:.2f}",
                 ]
@@ -1082,6 +1052,14 @@ def _log_file_result(r: FileResult) -> None:
             r["unfrag_relative_intensity_mean"],
             r["unfrag_relative_intensity_max"],
         )
+    if r["unfrag_rank_min"] is not None:
+        logger.info(
+            "  Unfrag rank (min/median/mean/max): {}/{:.1f}/{:.1f}/{}",
+            r["unfrag_rank_min"],
+            r["unfrag_rank_median"],
+            r["unfrag_rank_mean"],
+            r["unfrag_rank_max"],
+        )
 
 
 def _log_aggregate_summaries(acc: AccumulatorState) -> None:
@@ -1130,6 +1108,15 @@ def _log_aggregate_summaries(acc: AccumulatorState) -> None:
             rel_median,
             rel_mean,
             rel_max,
+        )
+    if acc["all_unfrag_ranks"]:
+        rank_min, rank_median, rank_mean, rank_max = compute_rank_stats(acc["all_unfrag_ranks"])
+        logger.info(
+            "Aggregate unfrag rank (min/median/mean/max): {}/{:.1f}/{:.1f}/{}",
+            rank_min,
+            rank_median,
+            rank_mean,
+            rank_max,
         )
 
 
