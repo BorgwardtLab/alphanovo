@@ -136,11 +136,6 @@ def tqdm_joblib(tqdm_object: tqdm) -> Generator[tqdm, None, None]:
     ------
     tqdm
         The same tqdm object, after joblib has been patched.
-
-    Examples
-    --------
-    >>> with tqdm_joblib(tqdm(total=10)) as progress_bar:
-    ...     # joblib code here
     """
 
     class TqdmBatchCompletionCallback(joblib.parallel.BatchCompletionCallBack):
