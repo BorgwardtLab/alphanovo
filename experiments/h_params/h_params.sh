@@ -52,52 +52,52 @@ RANDOM_SEED=3407
 # Note: Uses same step count as literature experiments for fair comparison.
 #       Original AlphaNovo used epoch-based training; converted to steps here.
 # -----------------------------------------------------------------------------
-config_baseline() {
-    NAME="hparams_baseline"
-    NUM_GPUS=8
-    NUM_NODES=1
-    TIME="23:50:00"
+# config_baseline() {
+#     NAME="hparams_baseline"
+#     NUM_GPUS=8
+#     NUM_NODES=1
+#     TIME="23:50:00"
 
-    # Match step count with literature experiments for fair comparison
-    local MAX_STEPS=500000
-    local WARMUP_STEPS=1000  # Original AlphaNovo warmup
+#     # Match step count with literature experiments for fair comparison
+#     local MAX_STEPS=500000
+#     local WARMUP_STEPS=1000  # Original AlphaNovo warmup
 
-    HYDRA_OVERRIDES=(
-        "data=dais_metaptcm"
-        "loaders.train.batch_size=120"
-        "training.accumulate_grad_batches=2"  # 2x to compensate for 1 node instead of 2
-        "training.validate_before_training=false"
-        "training.max_steps=${MAX_STEPS}"
-        "training.max_epochs=-1"
-        "training.seed.random_seed=${RANDOM_SEED}"
+#     HYDRA_OVERRIDES=(
+#         "data=dais_metaptcm"
+#         "loaders.train.batch_size=120"
+#         "training.accumulate_grad_batches=2"  # 2x to compensate for 1 node instead of 2
+#         "training.validate_before_training=false"
+#         "training.max_steps=${MAX_STEPS}"
+#         "training.max_epochs=-1"
+#         "training.seed.random_seed=${RANDOM_SEED}"
 
-        # Architecture: Current AlphaNovo defaults
-        "model.dim_model=768"
-        "model.dim_feedforward=1024"  # Note: 1.3x ratio (atypical)
-        "model.n_layers=9"
-        "model.n_head=8"
-        "model.dropout=0.0"
-        "model.norm_first=false"      # Post-LN
-        "model.activation=relu"
+#         # Architecture: Current AlphaNovo defaults
+#         "model.dim_model=768"
+#         "model.dim_feedforward=1024"  # Note: 1.3x ratio (atypical)
+#         "model.n_layers=9"
+#         "model.n_head=8"
+#         "model.dropout=0.0"
+#         "model.norm_first=false"      # Post-LN
+#         "model.activation=relu"
 
-        # Optimizer: Current defaults
-        "training.learning_rate=5e-4"
-        "training.weight_decay=1e-5"
-        "training.betas=[0.9,0.999]"
-        "training.eps=1e-8"
+#         # Optimizer: Current defaults
+#         "training.learning_rate=5e-4"
+#         "training.weight_decay=1e-5"
+#         "training.betas=[0.9,0.999]"
+#         "training.eps=1e-8"
 
-        # Schedule: Cosine with warmup
-        "training.schedule_type=cosine"
-        "training.warmup_iters=${WARMUP_STEPS}"
+#         # Schedule: Cosine with warmup
+#         "training.schedule_type=cosine"
+#         "training.warmup_iters=${WARMUP_STEPS}"
 
-        # Regularization
-        "training.train_label_smoothing=0.01"
-        "training.gradient_clip_val=1.0"
+#         # Regularization
+#         "training.train_label_smoothing=0.01"
+#         "training.gradient_clip_val=1.0"
 
-        # Initialization: PyTorch default (xavier_uniform)
-        "training.init_std=null"
-    )
-}
+#         # Initialization: PyTorch default (xavier_uniform)
+#         "training.init_std=null"
+#     )
+# }
 
 # -----------------------------------------------------------------------------
 # 2. BART/mBART Training Settings (current architecture)
@@ -136,22 +136,28 @@ config_bart_training() {
     # 128 * 8 * 8 GPUs * 1 node = 8192
     HYDRA_OVERRIDES=(
         "data=dais_metaptcm"
-        "loaders.train.batch_size=128"
-        "training.accumulate_grad_batches=8"
+        "loaders.train.batch_size=64"
+        "training.accumulate_grad_batches=16"
         "training.validate_before_training=false"
         "training.max_steps=${MAX_STEPS}"
         "training.max_epochs=-1"
         "training.seed.random_seed=${RANDOM_SEED}"
 
-        # Architecture: Keep current AlphaNovo architecture
-        # (Only changing training hyperparameters in this ablation)
-        "model.dim_model=768"
-        "model.dim_feedforward=1024"
-        "model.n_layers=9"
-        "model.n_head=8"
-        "model.dropout=0.1"           # BART: 0.1, mBART fine-tune: 0.3
-        "model.norm_first=true"       # Pre-LN for stability
-        "model.activation=relu"
+        # Architecture: BART-base
+        # Source: https://huggingface.co/facebook/bart-base/config.json
+        "model.dim_model=768"         # BART-base: 768
+        "model.dim_feedforward=3072"  # BART-base: 3072 (4x ratio)
+        "model.n_layers=6"            # BART-base: 6 encoder + 6 decoder
+        "model.n_head=12"             # BART-base: 12 heads (768/12 = 64 per head)
+        "model.dropout=0.1"           # BART: 0.1
+        "model.norm_first=false"      # BART uses Post-LN
+        "model.activation=gelu"       # BART uses GELU
+
+        # BART-specific architectural features
+        # Source: fairseq BART implementation
+        "model.final_layer_norm=true"   # BART has final LayerNorm after all layers
+        "model.scale_embeddings=true"   # BART scales embeddings by sqrt(dim_model)
+        "model.tie_embeddings=true"     # BART ties decoder input/output embeddings
 
         # Optimizer: BART/mBART settings
         # Source: https://github.com/pytorch/fairseq/blob/master/examples/mbart/README.md
@@ -211,8 +217,8 @@ config_t5_architecture() {
     # 128 * 8 * 8 GPUs * 1 node = 8192
     HYDRA_OVERRIDES=(
         "data=dais_metaptcm"
-        "loaders.train.batch_size=128"
-        "training.accumulate_grad_batches=8"
+        "loaders.train.batch_size=64"
+        "training.accumulate_grad_batches=16"
         "training.validate_before_training=false"
         "training.max_steps=${MAX_STEPS}"
         "training.max_epochs=-1"
@@ -225,8 +231,14 @@ config_t5_architecture() {
         "model.n_layers=6"            # T5-Small: 6 layers each
         "model.n_head=8"              # T5-Small: 8 heads
         "model.dropout=0.1"           # T5: 0.1
-        "model.norm_first=true"       # T5 uses Pre-LN
-        "model.activation=relu"       # T5 uses relu variants
+        "model.norm_first=true"       # T5 uses Pre-LN (RMSNorm, approximated with LayerNorm)
+        "model.activation=relu"       # T5 uses relu variants (gelu_new in some versions)
+
+        # T5-specific architectural features
+        # Source: https://arxiv.org/abs/1910.10683
+        "model.final_layer_norm=true"   # T5 has final LayerNorm after all layers
+        "model.scale_embeddings=false"  # T5 does NOT scale embeddings (unlike BART)
+        "model.tie_embeddings=true"     # T5 ties decoder input/output embeddings
 
         # Optimizer: BART-style (more stable than Adafactor for our setup)
         "training.learning_rate=3e-4"
@@ -247,6 +259,80 @@ config_t5_architecture() {
 
         # Initialization: BART-style N(0, 0.02)
         "training.init_std=0.02"
+    )
+}
+
+# -----------------------------------------------------------------------------
+# 4. T5-Small with Original Adafactor Optimizer
+# -----------------------------------------------------------------------------
+# Sources:
+#   - T5 paper: https://arxiv.org/abs/1910.10683 (Raffel et al., 2020)
+#     "We use the Adafactor optimizer" (Section 3.1.4)
+#   - Adafactor paper: https://arxiv.org/abs/1804.04235 (Shazeer & Stern, 2018)
+#
+# T5 Training Settings:
+#   - Optimizer: Adafactor with relative_step=True
+#   - Learning rate: Automatically determined by Adafactor (inverse sqrt decay)
+#   - Warmup: 10,000 steps
+#   - Total steps: 2^19 = 524,288 (we use 500K for consistency)
+#   - Batch size: 128 sequences of 512 tokens
+#
+# Adafactor key features (from paper):
+#   - "Adafactor is an Adam-like optimizer with sub-linear memory costs"
+#   - "We do not store a first moment estimate"
+#   - "We factor the second moment estimate... reducing memory by a factor of O(n)"
+#   - Uses inverse square root LR decay when relative_step=True
+# -----------------------------------------------------------------------------
+config_t5_adafactor() {
+    NAME="hparams_t5_adafactor"
+    NUM_GPUS=8
+    NUM_NODES=1
+    TIME="23:50:00"
+
+    # T5: 2^19 = 524,288 steps, we use 500K for consistency
+    local MAX_STEPS=500000
+    # T5 uses 10,000 warmup steps (Section 3.1.4)
+    local WARMUP_STEPS=10000
+
+    HYDRA_OVERRIDES=(
+        "data=dais_metaptcm"
+        "loaders.train.batch_size=64"
+        "training.accumulate_grad_batches=16"
+        "training.validate_before_training=false"
+        "training.max_steps=${MAX_STEPS}"
+        "training.max_epochs=-1"
+        "training.seed.random_seed=${RANDOM_SEED}"
+
+        # Architecture: T5-Small (same as config_t5_architecture)
+        # Source: https://huggingface.co/google-t5/t5-small/blob/main/config.json
+        "model.dim_model=512"         # T5-Small: d_model=512
+        "model.dim_feedforward=2048"  # T5-Small: d_ff=2048 (4x ratio)
+        "model.n_layers=6"            # T5-Small: num_layers=6
+        "model.n_head=8"              # T5-Small: num_heads=8
+        "model.dropout=0.1"           # T5: dropout_rate=0.1
+        "model.norm_first=true"       # T5 uses Pre-LN
+        "model.activation=relu"       # T5 uses relu variants
+
+        # T5-specific architectural features
+        "model.final_layer_norm=true"
+        "model.scale_embeddings=false"
+        "model.tie_embeddings=true"
+
+        # Optimizer: Original T5 Adafactor settings
+        # Source: T5 paper Section 3.1.4, Adafactor paper
+        "training.optimizer_type=adafactor"
+        "training.schedule_type=inverse_sqrt"  # Adafactor uses inverse sqrt LR decay
+        "training.warmup_iters=${WARMUP_STEPS}"
+        # Note: learning_rate is ignored when Adafactor uses relative_step=True
+        # Adafactor automatically computes LR based on parameter scale
+
+        # Regularization (T5 defaults)
+        "training.train_label_smoothing=0.0"  # T5 doesn't use label smoothing by default
+        "training.gradient_clip_val=1.0"      # Adafactor uses clip_threshold=1.0
+
+        # Initialization: T5 uses different initialization
+        # T5 uses initializer_factor=1.0 which scales Xavier init
+        "training.init_std=null"  # Use PyTorch default (Xavier uniform)
     )
 }
 
@@ -311,44 +397,3 @@ for config_func in "${EXPERIMENT_LIST[@]}"; do
         echo ""
     )
 done
-
-echo "============================================================================="
-echo "All hyperparameter experiments submitted."
-echo "============================================================================="
-echo ""
-echo "Experiments (500K steps each, matching BART pretraining):"
-echo ""
-echo "  1. baseline         - Current AlphaNovo settings (control)"
-echo "                        cosine schedule, no dropout, xavier init"
-echo ""
-echo "  2. bart_training    - BART/mBART training hyperparameters"
-echo "                        polynomial decay, dropout=0.1, init_std=0.02"
-echo "                        Sources: arxiv.org/abs/1910.13461"
-echo "                                 github.com/pytorch/fairseq/issues/1525"
-echo ""
-echo "  3. t5_architecture  - T5-Small architecture + BART training"
-echo "                        dim=512, ff=2048, layers=6 (4x ff ratio)"
-echo "                        Sources: arxiv.org/abs/1910.10683"
-echo "                                 huggingface.co/docs/transformers/model_doc/t5"
-echo ""
-echo "Key differences from baseline:"
-echo "  ┌─────────────────────┬────────────┬────────────────┬────────────────┐"
-echo "  │ Parameter           │ Baseline   │ BART Training  │ T5 Arch        │"
-echo "  ├─────────────────────┼────────────┼────────────────┼────────────────┤"
-echo "  │ dim_model           │ 768        │ 768            │ 512            │"
-echo "  │ dim_feedforward     │ 1024 (1.3x)│ 1024 (1.3x)    │ 2048 (4x)      │"
-echo "  │ n_layers            │ 9          │ 9              │ 6              │"
-echo "  │ dropout             │ 0.0        │ 0.1            │ 0.1            │"
-echo "  │ norm_first          │ false      │ true           │ true           │"
-echo "  │ schedule            │ cosine     │ polynomial     │ polynomial     │"
-echo "  │ init_std            │ null       │ 0.02           │ 0.02           │"
-echo "  │ betas               │ 0.9,0.999  │ 0.9,0.98       │ 0.9,0.98       │"
-echo "  │ eps                 │ 1e-8       │ 1e-6           │ 1e-6           │"
-echo "  │ label_smoothing     │ 0.01       │ 0.1            │ 0.1            │"
-echo "  │ gradient_clip       │ 1.0        │ 0.1            │ 0.1            │"
-echo "  └─────────────────────┴────────────┴────────────────┴────────────────┘"
-echo ""
-echo "Compare results to determine:"
-echo "  - Exp 2 vs 1: Do BART training hyperparameters help stability?"
-echo "  - Exp 3 vs 2: Does T5-Small architecture (4x ff ratio) add value?"
-echo ""
