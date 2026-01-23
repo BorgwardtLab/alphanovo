@@ -5,16 +5,15 @@ This script contains utility functions for parallel processing.
 
 import ast
 import contextlib
+import datetime
 from collections.abc import Callable, Generator, Iterable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
 from itertools import islice
 from pathlib import Path
 from typing import Any
 
 import joblib
 import pandas as pd
-import pytz
 import torch
 from joblib import Parallel, delayed
 from loguru import logger
@@ -216,9 +215,9 @@ class Results:
 
     metrics: dict[str, float] | None
     predictions: pd.DataFrame = field(default_factory=pd.DataFrame)
-    timestamp: str = datetime.now(tz=pytz.utc).strftime("%Y-%m-%d_%H-%M-%S")
+    timestamp: str = datetime.datetime.now(tz=datetime.UTC).strftime("%Y-%m-%d_%H-%M-%S")
     name: str | None = None
-    runtime: timedelta | None = None
+    runtime: datetime.timedelta | None = None
 
     def __post_init__(self) -> None:
         if self.metrics is not None:
