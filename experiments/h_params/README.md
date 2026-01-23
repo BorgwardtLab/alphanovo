@@ -125,8 +125,22 @@ T5-Small architecture with BART-style training (AdamW instead of Adafactor).
 | Parameter | Value | Original T5 Source |
 |-----------|-------|-------------------|
 | `schedule_type` | polynomial | inverse_sqrt (T5 original) |
+| `polynomial_power` | 1.0 | Linear decay (matching BART) |
 | `warmup_iters` | 2500 | 10,000 steps ([T5 paper](https://arxiv.org/abs/1910.10683)) |
 | `max_steps` | 500,000 | 2^19 = 524,288 steps ([T5 paper](https://arxiv.org/abs/1910.10683)) |
+
+#### Regularization Parameters
+
+| Parameter | Value | Source |
+|-----------|-------|--------|
+| `label_smoothing` | 0.1 | BART-style (T5 original uses 0.0) |
+| `gradient_clip_val` | 0.1 | BART-style |
+
+#### Initialization
+
+| Parameter | Value | Source |
+|-----------|-------|--------|
+| `init_std` | 0.02 | BART-style N(0, 0.02) |
 
 ---
 
