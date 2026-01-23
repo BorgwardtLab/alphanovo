@@ -7,6 +7,7 @@ and convert them into HDF spectral library format. It tracks spectrum indices.
 
 import re
 import warnings
+from array import array
 from pathlib import Path
 
 from loguru import logger
@@ -119,11 +120,12 @@ class MzMLParser(BaseSpectrumConverter):
             Number of processed spectra
         """
         precursor_list = []
-        fragment_list = []
+        fragment_mz = array("d")
+        fragment_intensity = array("d")
 
         logger.info(f"Processing {mzml_file.name}...")
 
-        with mzml.MzML(str(mzml_file)) as mzml_reader:
+        with mzml.MzML(str(mzml_file), use_index=False, iterative=True) as mzml_reader:
             for spectrum_index, spectrum in enumerate(tqdm(mzml_reader, desc=f"Processing {mzml_file.name}")):
                 try:
                     if spectrum.get("ms level", None) != 2:
@@ -148,7 +150,7 @@ class MzMLParser(BaseSpectrumConverter):
                     cls.validate_spectrum_arrays(mz_array, intensity_array)
 
                     fragment_start_idx, fragment_stop_idx = cls.create_fragment_data(
-                        mz_array, intensity_array, fragment_list
+                        mz_array, intensity_array, fragment_mz, fragment_intensity
                     )
 
                     precursor_data.update(
@@ -174,11 +176,11 @@ class MzMLParser(BaseSpectrumConverter):
                     logger.warning(f"Error processing spectrum {spectrum_index} in {mzml_file.name}: {e}")
                     continue
 
-        # Save the processed file
         output_filename = mzml_file.stem + ".hdf"
         cls.save_results(
             precursor_list,
-            fragment_list,
+            fragment_mz,
+            fragment_intensity,
             output_folder,
             output_filename,
         )

@@ -9,6 +9,7 @@ spectrum parsing, and chunked processing of large files.
 import re
 import subprocess
 import warnings
+from array import array
 from pathlib import Path
 
 from pyteomics import mgf
@@ -129,7 +130,8 @@ class MGFParser(BaseSpectrumConverter):
             Number of processed spectra
         """
         precursor_list = []
-        fragment_list = []
+        fragment_mz = array("d")
+        fragment_intensity = array("d")
 
         total_spectra = cls.count_spectra(str(mgf_file))
         spectra_iterator = mgf.read(str(mgf_file), use_index=False)
@@ -160,7 +162,7 @@ class MGFParser(BaseSpectrumConverter):
                 cls.validate_spectrum_arrays(mz_array, intensity_array)
 
                 fragment_start_idx, fragment_stop_idx = cls.create_fragment_data(
-                    mz_array, intensity_array, fragment_list
+                    mz_array, intensity_array, fragment_mz, fragment_intensity
                 )
 
                 precursor_data = {
@@ -188,7 +190,8 @@ class MGFParser(BaseSpectrumConverter):
         output_filename = mgf_file.stem + ".hdf"
         cls.save_results(
             precursor_list,
-            fragment_list,
+            fragment_mz,
+            fragment_intensity,
             output_folder,
             output_filename,
         )

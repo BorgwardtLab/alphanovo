@@ -8,9 +8,11 @@ This module provides common functionality for converting various spectrum file f
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from array import array
 from pathlib import Path
 from typing import Annotated
 
+import numpy as np
 import pandas as pd
 import typer
 from alphabase.spectral_library.flat import SpecLibFlat
@@ -58,10 +60,11 @@ class BaseSpectrumConverter(ABC):
     def create_fragment_data(
         mz_array: list[float],
         intensity_array: list[float],
-        fragment_list: list[dict],
+        fragment_mz: array,
+        fragment_intensity: array,
     ) -> tuple[int, int]:
         """
-        Create fragment data entries and return start/stop indices.
+        Append fragment m/z and intensity arrays to compact buffers.
 
         Parameters
         ----------
@@ -69,25 +72,27 @@ class BaseSpectrumConverter(ABC):
             List of m/z values
         intensity_array : list of float
             List of intensity values
-        fragment_list : list of dict
-            List to append fragment data to
+        fragment_mz : array
+            Buffer for m/z values
+        fragment_intensity : array
+            Buffer for intensity values
 
         Returns
         -------
         tuple[int, int]
             Start and stop indices for the fragment data
         """
-        fragment_start_idx = len(fragment_list)
-        fragment_list.extend(
-            [{"mz": mz, "intensity": intensity} for mz, intensity in zip(mz_array, intensity_array, strict=False)]
-        )
-        fragment_stop_idx = len(fragment_list)
+        fragment_start_idx = len(fragment_mz)
+        fragment_mz.extend(mz_array)
+        fragment_intensity.extend(intensity_array)
+        fragment_stop_idx = len(fragment_mz)
         return fragment_start_idx, fragment_stop_idx
 
     @staticmethod
     def save_results(
         precursor_list: list[dict],
-        fragment_list: list[dict],
+        fragment_mz: array,
+        fragment_intensity: array,
         output_folder: Path,
         output_filename: str,
     ) -> None:
@@ -98,18 +103,27 @@ class BaseSpectrumConverter(ABC):
         ----------
         precursor_list : list of dict
             List of precursor data dictionaries
-        fragment_list : list of dict
-            List of fragment data dictionaries
+        fragment_mz : array
+            Flattened fragment m/z values
+        fragment_intensity : array
+            Flattened fragment intensity values
         output_folder : Path
             Output directory path
         output_filename : str
             Name for output file
         """
-        if len(precursor_list) == 0 or len(fragment_list) == 0:
+        if len(precursor_list) == 0 or len(fragment_mz) == 0:
             raise ValueError("No precursor or fragment data to save.")
+        if len(fragment_mz) != len(fragment_intensity):
+            raise ValueError("Fragment m/z and intensity buffers have mismatched lengths.")
 
         precursor_df = pd.DataFrame(precursor_list)
-        fragment_df = pd.DataFrame(fragment_list)
+        fragment_df = pd.DataFrame(
+            {
+                "mz": np.frombuffer(fragment_mz, dtype=np.float64),
+                "intensity": np.frombuffer(fragment_intensity, dtype=np.float64),
+            }
+        )
 
         if "mods" not in precursor_df.columns:
             precursor_df["mods"] = ""
