@@ -8,7 +8,7 @@ description = "alphanovo: A deep learning model for de novo peptide sequencing"
 dynamic = ["version"]
 requires-python = ">=3.12"
 dependencies = [
-    "pandas",
+    "pandas<3.0.0",
     "tqdm",
     "pyyaml",
     "colorama",
