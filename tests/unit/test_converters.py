@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import tempfile
 import warnings
+from array import array
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -70,28 +71,35 @@ class TestBaseSpectrumConverter:
         """Test creation of fragment data."""
         mz_array = [100.0, 200.0, 300.0]
         intensity_array = [10.0, 20.0, 30.0]
-        fragment_list = []
+        fragment_mz = array("d")
+        fragment_intensity = array("d")
 
-        start_idx, stop_idx = BaseSpectrumConverter.create_fragment_data(mz_array, intensity_array, fragment_list)
+        start_idx, stop_idx = BaseSpectrumConverter.create_fragment_data(
+            mz_array, intensity_array, fragment_mz, fragment_intensity
+        )
 
         assert start_idx == 0
         assert stop_idx == 3
-        assert len(fragment_list) == 3
-        assert fragment_list[0] == {"mz": 100.0, "intensity": 10.0}
-        assert fragment_list[1] == {"mz": 200.0, "intensity": 20.0}
-        assert fragment_list[2] == {"mz": 300.0, "intensity": 30.0}
+        assert len(fragment_mz) == 3
+        assert len(fragment_intensity) == 3
+        assert list(fragment_mz) == [100.0, 200.0, 300.0]
+        assert list(fragment_intensity) == [10.0, 20.0, 30.0]
 
     def test_create_fragment_data_with_existing_data(self):
         """Test fragment data creation with existing data in list."""
         mz_array = [400.0, 500.0]
         intensity_array = [40.0, 50.0]
-        fragment_list = [{"mz": 100.0, "intensity": 10.0}]  # Pre-existing data
+        fragment_mz = array("d", [100.0])
+        fragment_intensity = array("d", [10.0])
 
-        start_idx, stop_idx = BaseSpectrumConverter.create_fragment_data(mz_array, intensity_array, fragment_list)
+        start_idx, stop_idx = BaseSpectrumConverter.create_fragment_data(
+            mz_array, intensity_array, fragment_mz, fragment_intensity
+        )
 
         assert start_idx == 1
         assert stop_idx == 3
-        assert len(fragment_list) == 3
+        assert len(fragment_mz) == 3
+        assert len(fragment_intensity) == 3
 
     def test_resolve_file_patterns_direct_file(self):
         """Test resolving direct file paths."""
@@ -127,16 +135,20 @@ class TestBaseSpectrumConverter:
                 "flat_frag_stop_idx": 2,
             }
         ]
-        fragment_list = [
-            {"mz": 100.0, "intensity": 10.0},
-            {"mz": 200.0, "intensity": 20.0},
-        ]
+        fragment_mz = array("d", [100.0, 200.0])
+        fragment_intensity = array("d", [10.0, 20.0])
 
         with tempfile.TemporaryDirectory() as temp_dir:
             output_folder = Path(temp_dir)
             output_filename = "test.hdf"
 
-            BaseSpectrumConverter.save_results(precursor_list, fragment_list, output_folder, output_filename)
+            BaseSpectrumConverter.save_results(
+                precursor_list,
+                fragment_mz,
+                fragment_intensity,
+                output_folder,
+                output_filename,
+            )
 
             # Verify file was created
             output_path = output_folder / output_filename
@@ -174,16 +186,20 @@ class TestBaseSpectrumConverter:
                 "flat_frag_stop_idx": 2,
             },
         ]
-        fragment_list = [
-            {"mz": 100.0, "intensity": 10.0},
-            {"mz": 200.0, "intensity": 20.0},
-        ]
+        fragment_mz = array("d", [100.0, 200.0])
+        fragment_intensity = array("d", [10.0, 20.0])
 
         with tempfile.TemporaryDirectory() as temp_dir:
             output_folder = Path(temp_dir)
             output_filename = "test_rt_norm.hdf"
 
-            BaseSpectrumConverter.save_results(precursor_list, fragment_list, output_folder, output_filename)
+            BaseSpectrumConverter.save_results(
+                precursor_list,
+                fragment_mz,
+                fragment_intensity,
+                output_folder,
+                output_filename,
+            )
 
             speclib = SpecLibFlat()
             speclib.load_hdf(str(output_folder / output_filename))
@@ -205,13 +221,20 @@ class TestBaseSpectrumConverter:
                 "flat_frag_stop_idx": 1,
             },
         ]
-        fragment_list = [{"mz": 100.0, "intensity": 10.0}]
+        fragment_mz = array("d", [100.0])
+        fragment_intensity = array("d", [10.0])
 
         with tempfile.TemporaryDirectory() as temp_dir:
             output_folder = Path(temp_dir)
             output_filename = "test_rt_zero.hdf"
 
-            BaseSpectrumConverter.save_results(precursor_list, fragment_list, output_folder, output_filename)
+            BaseSpectrumConverter.save_results(
+                precursor_list,
+                fragment_mz,
+                fragment_intensity,
+                output_folder,
+                output_filename,
+            )
 
             speclib = SpecLibFlat()
             speclib.load_hdf(str(output_folder / output_filename))
@@ -232,13 +255,20 @@ class TestBaseSpectrumConverter:
                 "flat_frag_stop_idx": 1,
             },
         ]
-        fragment_list = [{"mz": 100.0, "intensity": 10.0}]
+        fragment_mz = array("d", [100.0])
+        fragment_intensity = array("d", [10.0])
 
         with tempfile.TemporaryDirectory() as temp_dir:
             output_folder = Path(temp_dir)
             output_filename = "test_rt_missing.hdf"
 
-            BaseSpectrumConverter.save_results(precursor_list, fragment_list, output_folder, output_filename)
+            BaseSpectrumConverter.save_results(
+                precursor_list,
+                fragment_mz,
+                fragment_intensity,
+                output_folder,
+                output_filename,
+            )
 
             speclib = SpecLibFlat()
             speclib.load_hdf(str(output_folder / output_filename))
