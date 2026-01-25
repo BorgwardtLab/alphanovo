@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
-# Multi-GPU training experiments with automatic requeueing
-# Usage: ./multi_experiments.sh [additional_args...]
+# Context Conditioning Experiments
+# =============================================================================
+#
+# Ablation study for context conditioning with different RT encoding modes.
+#
+# Usage: ./context.sh [additional_args...]
+#        EXPERIMENT=16gpu_context_decoder_rt_concat ./context.sh  # Run single experiment
+#
+# Environment Variables:
+#   EXPERIMENT=name   Run only the specified experiment
+#   EXPERIMENT_ID=x   Resume a specific experiment by ID
 #
 # Features:
 #   - Automatic requeueing on preemption/timeout
@@ -288,71 +297,6 @@ config_16gpu_no_context_rt_concat() {
 # MAIN LOOP
 # =============================================================================
 
-# Auto-discover config functions
-EXPERIMENT_LIST=($(declare -F | awk '/config_/ {print $3}'))
-
-# Pass additional args to all experiments
-SCRIPT_ARGS=("$@")
-
-for config_func in "${EXPERIMENT_LIST[@]}"; do
-    (
-        # Reset defaults
-        NAME=""
-        NUM_GPUS=8
-        NUM_NODES=1
-        TIME="23:30:00"
-        HYDRA_OVERRIDES=()
-        GPU_TYPE="${DEFAULT_GPU_TYPE}"
-        PARTITION="${DEFAULT_PARTITION}"
-
-        # Load config
-        "${config_func}"
-
-        if [[ -z "${NAME}" ]]; then
-            echo "Error: NAME not set in ${config_func}"
-            exit 1
-        fi
-
-        # Setup experiment state (ID, directories, etc.)
-        setup_experiment "${NAME}"
-
-        echo "----------------------------------------------------------------"
-        echo "Submitting: ${NAME}"
-        echo "  GPUs: ${NUM_GPUS} (${GPU_TYPE})"
-        echo "  Experiment ID: ${EXPERIMENT_ID}"
-        echo "----------------------------------------------------------------"
-
-        # Build sbatch command
-        SBATCH_ARGS=(
-            --job-name="anovo_${NAME}"
-            --nodes="${NUM_NODES}"
-            --ntasks-per-node="${NUM_GPUS}"
-            --cpus-per-gpu=12
-            --mem-per-gpu=243G
-            --time="${TIME}"
-            --output="logs/slurm_logs/%j_%x.out"
-            --error="logs/slurm_logs/%j_%x.err"
-            # Requeueing support
-            $(get_requeue_sbatch_args)
-        )
-        [[ -n "${GPU_TYPE}" ]] && SBATCH_ARGS+=(--gres="gpu:${GPU_TYPE}:${NUM_GPUS}")
-        [[ -n "${PARTITION}" ]] && SBATCH_ARGS+=(--partition="${PARTITION}")
-        [[ "${NUM_GPUS}" -gt 4 ]] && SBATCH_ARGS+=(--exclusive)
-
-        # Build Hydra
-        HYDRA_ARGS=(
-            "${HYDRA_OVERRIDES[@]}"
-            "compute.devices=${NUM_GPUS}"
-            "compute.num_nodes=${NUM_NODES}"
-            # Experiment tracking and checkpoint resumption
-            $(get_experiment_hydra_args "${NAME}")
-        )
-
-        sbatch "${SBATCH_ARGS[@]}" scripts/train_slurm.sh "${HYDRA_ARGS[@]}" "${SCRIPT_ARGS[@]}"
-
-        print_resume_instructions "$0"
-        echo ""
-    )
-done
-
-echo "All experiments submitted."
+# Submit all experiments using the common function
+# Supports: EXPERIMENT=name, EXPERIMENT_ID=x
+submit_experiments "$@"
