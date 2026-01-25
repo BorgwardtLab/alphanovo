@@ -8,6 +8,14 @@
 # proper citations and step counts.
 #
 # Usage: ./h_params.sh [additional_args...]
+#        DEBUG=1 ./h_params.sh                    # Run ALL experiments in debug mode
+#        DEBUG=1 EXPERIMENT=baseline ./h_params.sh  # Run single experiment in debug mode
+#
+# Environment Variables:
+#   DEBUG=1           Enable debug mode (tiny model, limited data, short runs)
+#   EXPERIMENT=name   Run only the specified experiment (e.g., baseline, bart_training)
+#   EXPERIMENT_ID=x   Resume a specific experiment by ID
+#   TIME_OVERRIDE=t   Override time limit in debug mode (e.g., 00:05:00 for 5 min)
 #
 # Features:
 #   - Automatic requeueing on preemption/timeout
@@ -15,6 +23,13 @@
 #   - Persistent wandb/comet experiment IDs across restarts
 #   - max_steps based training (instead of max_epochs)
 #   - BART-style weight initialization and LR schedules
+#
+# Debug Mode (DEBUG=1):
+#   - Tiny model (dim_model=32, n_layers=1, n_head=2)
+#   - Limited files (limit_loaded_files=2)
+#   - Short training (100 steps, 10 warmup)
+#   - Short time limit (15 min)
+#   - Single GPU, reduced memory (32G)
 #
 # =============================================================================
 
@@ -35,9 +50,95 @@ case "$HOSTNAME" in
 esac
 
 # =============================================================================
+# DEBUG MODE CONFIGURATION
+# =============================================================================
+# Set DEBUG=1 to run fast experiments for testing requeueing logic
+DEBUG="${DEBUG:-0}"
+
+if [[ "${DEBUG}" -eq 1 ]]; then
+    echo "========================================"
+    echo "DEBUG MODE ENABLED"
+    echo "  - Tiny model architecture"
+    echo "  - Limited files (2)"
+    echo "  - Short training (100 steps)"
+    echo "  - 15 minute time limit"
+    echo "  - Single GPU, reduced memory"
+    echo ""
+    echo "Quick requeue test (force timeout after 5 min):"
+    echo "  DEBUG=1 EXPERIMENT=baseline TIME_OVERRIDE=00:05:00 ./h_params.sh"
+    echo "========================================"
+fi
+
+# =============================================================================
 # SHARED CONFIGURATION
 # =============================================================================
 RANDOM_SEED=3407
+
+# =============================================================================
+# DEBUG OVERRIDES
+# =============================================================================
+# Apply debug settings to make experiments run quickly for testing
+# Called after each config_* function when DEBUG=1
+apply_debug_overrides() {
+    # Tiny model architecture (matching test.yaml)
+    DEBUG_MODEL_OVERRIDES=(
+        "model.dim_model=32"
+        "model.dim_feedforward=64"
+        "model.n_layers=1"
+        "model.n_head=2"
+        "model.dropout=0.0"
+    )
+
+    # Short training for quick iteration
+    DEBUG_TRAINING_OVERRIDES=(
+        "training.max_steps=100"
+        "training.warmup_iters=10"
+        "training.validate_before_training=false"
+        "training.val_check_interval=50"
+        "training.checkpoint.every_n_train_steps=25"
+        "debug.limit_train_batches=50"   # Limit to 200 batches per epoch (much faster)
+        "debug.limit_val_batches=10"      # Limit validation batches too
+    )
+
+    # Limited data loading
+    DEBUG_DATA_OVERRIDES=(
+        "data.limit_loaded_files=2"
+        "loaders.train.batch_size=16"
+        "training.accumulate_grad_batches=1"
+    )
+
+    # Replace model overrides (filter out model.* and training.* we're overriding)
+    local filtered_overrides=()
+    for override in "${HYDRA_OVERRIDES[@]}"; do
+        case "${override}" in
+            model.dim_model=*|model.dim_feedforward=*|model.n_layers=*|model.n_head=*|model.dropout=*)
+                ;; # Skip - replaced by debug
+            training.max_steps=*|training.warmup_iters=*|training.validate_before_training=*|training.val_check_interval=*|training.checkpoint.every_n_train_steps=*)
+                ;; # Skip - replaced by debug
+            loaders.train.batch_size=*|training.accumulate_grad_batches=*|data.limit_loaded_files=*)
+                ;; # Skip - replaced by debug
+            *)
+                filtered_overrides+=("${override}")
+                ;;
+        esac
+    done
+
+    HYDRA_OVERRIDES=(
+        "${filtered_overrides[@]}"
+        "${DEBUG_MODEL_OVERRIDES[@]}"
+        "${DEBUG_TRAINING_OVERRIDES[@]}"
+        "${DEBUG_DATA_OVERRIDES[@]}"
+    )
+
+    # Reduce resources
+    NUM_GPUS=1
+    NUM_NODES=1
+    # Allow TIME_OVERRIDE for even shorter tests (e.g., 5 min to test requeueing)
+    TIME="${TIME_OVERRIDE:-00:15:00}"
+
+    # Add debug suffix to name
+    NAME="${NAME}_debug"
+}
 
 # =============================================================================
 # EXPERIMENT CONFIGURATIONS
@@ -64,8 +165,8 @@ config_baseline() {
 
     HYDRA_OVERRIDES=(
         "data=dais_metaptcm"
-        "loaders.train.batch_size=120"
-        "training.accumulate_grad_batches=2"  # 2x to compensate for 1 node instead of 2
+        "loaders.train.batch_size=256"
+        "training.accumulate_grad_batches=1"
         "training.validate_before_training=false"
         "training.max_steps=${MAX_STEPS}"
         "training.max_epochs=-1"
@@ -133,11 +234,11 @@ config_bart_training() {
     local WARMUP_STEPS=2500
 
     # BART effective batch size: 8192 (from fairseq issue #1525)
-    # 128 * 8 * 8 GPUs * 1 node = 8192
+    # 64 * 16 * 8 GPUs * 1 node = 8192
     HYDRA_OVERRIDES=(
         "data=dais_metaptcm"
-        "loaders.train.batch_size=64"
-        "training.accumulate_grad_batches=16"
+        "loaders.train.batch_size=256"
+        "training.accumulate_grad_batches=4"
         "training.validate_before_training=false"
         "training.max_steps=${MAX_STEPS}"
         "training.max_epochs=-1"
@@ -214,11 +315,11 @@ config_t5_architecture() {
     local WARMUP_STEPS=2500
 
     # BART effective batch size: 8192 (matching bart_training experiment)
-    # 128 * 8 * 8 GPUs * 1 node = 8192
+    # 64 batch size * 16 accumulate grad batches * 8 GPUs * 1 node = 8192
     HYDRA_OVERRIDES=(
         "data=dais_metaptcm"
-        "loaders.train.batch_size=64"
-        "training.accumulate_grad_batches=16"
+        "loaders.train.batch_size=256"
+        "training.accumulate_grad_batches=4"
         "training.validate_before_training=false"
         "training.max_steps=${MAX_STEPS}"
         "training.max_epochs=-1"
@@ -296,8 +397,8 @@ config_t5_adafactor() {
 
     HYDRA_OVERRIDES=(
         "data=dais_metaptcm"
-        "loaders.train.batch_size=64"
-        "training.accumulate_grad_batches=16"
+        "loaders.train.batch_size=256"
+        "training.accumulate_grad_batches=4"
         "training.validate_before_training=false"
         "training.max_steps=${MAX_STEPS}"
         "training.max_epochs=-1"
@@ -340,60 +441,6 @@ config_t5_adafactor() {
 # MAIN LOOP
 # =============================================================================
 
-EXPERIMENT_LIST=($(declare -F | awk '/config_/ {print $3}'))
-SCRIPT_ARGS=("$@")
-
-for config_func in "${EXPERIMENT_LIST[@]}"; do
-    (
-        NAME=""
-        NUM_GPUS=8
-        NUM_NODES=1
-        TIME="23:50:00"
-        HYDRA_OVERRIDES=()
-        GPU_TYPE="${DEFAULT_GPU_TYPE}"
-        PARTITION="${DEFAULT_PARTITION}"
-
-        "${config_func}"
-
-        if [[ -z "${NAME}" ]]; then
-            echo "Error: NAME not set in ${config_func}"
-            exit 1
-        fi
-
-        setup_experiment "${NAME}"
-
-        echo "----------------------------------------------------------------"
-        echo "Submitting: ${NAME}"
-        echo "  GPUs: ${NUM_GPUS} per node, Nodes: ${NUM_NODES}"
-        echo "  GPU type: ${GPU_TYPE}"
-        echo "  Experiment ID: ${EXPERIMENT_ID}"
-        echo "----------------------------------------------------------------"
-
-        SBATCH_ARGS=(
-            --job-name="anovo_${NAME}"
-            --nodes="${NUM_NODES}"
-            --ntasks-per-node="${NUM_GPUS}"
-            --cpus-per-gpu=12
-            --mem-per-gpu=243G
-            --time="${TIME}"
-            --output="logs/slurm_logs/%j_%x.out"
-            --error="logs/slurm_logs/%j_%x.err"
-            $(get_requeue_sbatch_args)
-        )
-        [[ -n "${GPU_TYPE}" ]] && SBATCH_ARGS+=(--gres="gpu:${GPU_TYPE}:${NUM_GPUS}")
-        [[ -n "${PARTITION}" ]] && SBATCH_ARGS+=(--partition="${PARTITION}")
-        [[ "${NUM_GPUS}" -gt 4 ]] && SBATCH_ARGS+=(--exclusive)
-
-        HYDRA_ARGS=(
-            "${HYDRA_OVERRIDES[@]}"
-            "compute.devices=${NUM_GPUS}"
-            "compute.num_nodes=${NUM_NODES}"
-            $(get_experiment_hydra_args "${NAME}")
-        )
-
-        sbatch "${SBATCH_ARGS[@]}" scripts/train_slurm.sh "${HYDRA_ARGS[@]}" "${SCRIPT_ARGS[@]}"
-
-        print_resume_instructions "$0"
-        echo ""
-    )
-done
+# Submit all experiments using the common function
+# Supports: DEBUG=1, EXPERIMENT=name, EXPERIMENT_ID=x
+submit_experiments "$@"
