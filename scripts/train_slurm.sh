@@ -34,6 +34,10 @@ SHARE_WITH_USERS="phih mleb"
 MAX_REQUEUES="${MAX_REQUEUES:-3}"
 DISABLE_REQUEUE="${DISABLE_REQUEUE:-0}"
 
+# Handle SIGUSR1 sent by SLURM before time limit (--signal=SIGUSR1@120)
+# Must call scontrol requeue while job is still running, before timeout kills it.
+trap '[[ "${DISABLE_REQUEUE}" -ne 1 ]] && scontrol requeue "${SLURM_JOB_ID}" 2>/dev/null; wait; exit 0' SIGUSR1
+
 PROJECT_DIR="${SLURM_SUBMIT_DIR:-$(pwd)}"
 cd "${PROJECT_DIR}"
 source .venv/bin/activate
@@ -90,9 +94,10 @@ else
     echo "No checkpoint found in ${CKPT_DIR}, starting fresh"
 fi
 
-# Run training
+# Run training in background so trap can handle SIGUSR1
 set +e
-srun --mem=0 python scripts/train.py "${RESUME_ARGS[@]}" "$@"
+srun --mem=0 python scripts/train.py "${RESUME_ARGS[@]}" "$@" &
+wait $!
 RC=$?
 set -e
 
