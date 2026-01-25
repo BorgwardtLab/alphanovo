@@ -52,52 +52,52 @@ RANDOM_SEED=3407
 # Note: Uses same step count as literature experiments for fair comparison.
 #       Original AlphaNovo used epoch-based training; converted to steps here.
 # -----------------------------------------------------------------------------
-# config_baseline() {
-#     NAME="hparams_baseline"
-#     NUM_GPUS=8
-#     NUM_NODES=1
-#     TIME="23:50:00"
+config_baseline() {
+    NAME="hparams_baseline"
+    NUM_GPUS=8
+    NUM_NODES=1
+    TIME="23:50:00"
 
-#     # Match step count with literature experiments for fair comparison
-#     local MAX_STEPS=500000
-#     local WARMUP_STEPS=1000  # Original AlphaNovo warmup
+    # Match step count with literature experiments for fair comparison
+    local MAX_STEPS=500000
+    local WARMUP_STEPS=1000  # Original AlphaNovo warmup
 
-#     HYDRA_OVERRIDES=(
-#         "data=dais_metaptcm"
-#         "loaders.train.batch_size=120"
-#         "training.accumulate_grad_batches=2"  # 2x to compensate for 1 node instead of 2
-#         "training.validate_before_training=false"
-#         "training.max_steps=${MAX_STEPS}"
-#         "training.max_epochs=-1"
-#         "training.seed.random_seed=${RANDOM_SEED}"
+    HYDRA_OVERRIDES=(
+        "data=dais_metaptcm"
+        "loaders.train.batch_size=120"
+        "training.accumulate_grad_batches=2"  # 2x to compensate for 1 node instead of 2
+        "training.validate_before_training=false"
+        "training.max_steps=${MAX_STEPS}"
+        "training.max_epochs=-1"
+        "training.seed.random_seed=${RANDOM_SEED}"
 
-#         # Architecture: Current AlphaNovo defaults
-#         "model.dim_model=768"
-#         "model.dim_feedforward=1024"  # Note: 1.3x ratio (atypical)
-#         "model.n_layers=9"
-#         "model.n_head=8"
-#         "model.dropout=0.0"
-#         "model.norm_first=false"      # Post-LN
-#         "model.activation=relu"
+        # Architecture: Current AlphaNovo defaults
+        "model.dim_model=768"
+        "model.dim_feedforward=1024"  # Note: 1.3x ratio (atypical)
+        "model.n_layers=9"
+        "model.n_head=8"
+        "model.dropout=0.0"
+        "model.norm_first=false"      # Post-LN
+        "model.activation=relu"
 
-#         # Optimizer: Current defaults
-#         "training.learning_rate=5e-4"
-#         "training.weight_decay=1e-5"
-#         "training.betas=[0.9,0.999]"
-#         "training.eps=1e-8"
+        # Optimizer: Current defaults
+        "training.learning_rate=5e-4"
+        "training.weight_decay=1e-5"
+        "training.betas=[0.9,0.999]"
+        "training.eps=1e-8"
 
-#         # Schedule: Cosine with warmup
-#         "training.schedule_type=cosine"
-#         "training.warmup_iters=${WARMUP_STEPS}"
+        # Schedule: Cosine with warmup
+        "training.schedule_type=cosine"
+        "training.warmup_iters=${WARMUP_STEPS}"
 
-#         # Regularization
-#         "training.train_label_smoothing=0.01"
-#         "training.gradient_clip_val=1.0"
+        # Regularization
+        "training.train_label_smoothing=0.01"
+        "training.gradient_clip_val=1.0"
 
-#         # Initialization: PyTorch default (xavier_uniform)
-#         "training.init_std=null"
-#     )
-# }
+        # Initialization: PyTorch default (xavier_uniform)
+        "training.init_std=null"
+    )
+}
 
 # -----------------------------------------------------------------------------
 # 2. BART/mBART Training Settings (current architecture)
