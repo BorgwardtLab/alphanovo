@@ -578,7 +578,7 @@ def print_summary_table(all_results: dict[float, dict[str, dict]], method: str =
 
 def main() -> None:
     """Run the benchmark on generated data."""
-    data_path = Path("experiments/new_benchmark/benchmark_results.csv")
+    data_path = Path("experiments/new_benchmark/data/benchmark_results.csv")
 
     if not data_path.exists():
         console.print(f"[red]Error:[/red] {data_path} not found. Run generate_benchmark_data.py first.")

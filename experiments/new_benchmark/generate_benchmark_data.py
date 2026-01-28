@@ -236,7 +236,7 @@ def generate_coverage(avg: float, std: float = 0.1) -> float:
 
 def main() -> None:
     """Generate benchmark data with ground truth peptides and approach predictions."""
-    output_path = "experiments/new_benchmark/benchmark_results.csv"
+    output_path = "experiments/new_benchmark/data/benchmark_results.csv"
     approaches = list(APPROACH_CONFIG.keys())
 
     # Generate pool of ground truth peptides
