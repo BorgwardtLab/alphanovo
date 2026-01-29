@@ -52,7 +52,7 @@ dev = [
     "pytest",
     "pytest-xdist",
     "ruff",
-    "pre-commit",
+    "pre-commit>=3.2.0",
     "ipython",
     "commitizen",
     "scalene",

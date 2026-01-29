@@ -51,6 +51,15 @@ console = Console()
 # Decoy generation settings
 DECOY_METHOD: str = "reverse"
 
+# Fragmentation simulation parameters (must match generate_benchmark_data.py)
+FRAGMENTATION_EFFICIENCY: float = 0.95  # Fraction of theoretical fragments observed
+FRAGMENTATION_NOISE_STD: float = 0.05  # Noise in coverage measurement
+
+# Scoring function power (0.0 = simple coverage, 1.0 = perfect discrimination)
+# Models ML-based rescoring tools like Winnow/Percolator that learn additional
+# discriminative features beyond simple coverage
+SCORING_DISCRIMINATION_POWER: float = 0.7  # Based on Winnow-like rescoring performance
+
 
 def generate_decoy(
     peptide: str,
@@ -128,8 +137,8 @@ class Prediction:
 
     @property
     def score(self) -> float:
-        """Scoring function for ranking predictions. Uses confidence score."""
-        return self.confidence_score
+        """Scoring function for ranking predictions. Uses sequence coverage."""
+        return self.sequence_coverage
 
 
 def compute_lcs_coverage(true_seq: str, pred_seq: str) -> float:
@@ -153,55 +162,132 @@ def compute_lcs_coverage(true_seq: str, pred_seq: str) -> float:
     return lcs_table[true_len][pred_len] / true_len
 
 
+def compute_positional_accuracy(true_seq: str, pred_seq: str) -> float:
+    """Compute fraction of amino acids in exactly correct positions.
+
+    This is a stricter metric than LCS coverage - it requires exact position matching.
+    Correct predictions score ~1.0, random/reversed sequences score ~0.05 (1/20 AA).
+    """
+    if not true_seq or not pred_seq:
+        return 0.0
+    min_len = min(len(true_seq), len(pred_seq))
+    matches = sum(1 for i in range(min_len) if true_seq[i] == pred_seq[i])
+    return matches / len(true_seq)
+
+
+def compute_coverage_score(
+    true_seq: str,
+    pred_seq: str,
+    fragmentation_efficiency: float = FRAGMENTATION_EFFICIENCY,
+    noise_std: float = FRAGMENTATION_NOISE_STD,
+    discrimination_power: float = SCORING_DISCRIMINATION_POWER,
+) -> float:
+    """Compute coverage score with optional discriminative power.
+
+    This is the scoring function used for both targets and decoys.
+
+    With discrimination_power=0: simple LCS coverage (baseline)
+    With discrimination_power=1: combines coverage with positional accuracy,
+        simulating ML-based rescoring (Winnow/Percolator) that learns
+        additional discriminative features.
+
+    Parameters
+    ----------
+    true_seq : str
+        The ground truth peptide sequence.
+    pred_seq : str
+        The predicted (or decoy) peptide sequence.
+    fragmentation_efficiency : float
+        Fraction of theoretical fragments observed.
+    noise_std : float
+        Standard deviation of Gaussian noise.
+    discrimination_power : float
+        Blend between simple coverage (0) and discriminative scoring (1).
+
+    Returns
+    -------
+    float
+        Score between 0 and 1.
+    """
+    # Base coverage (LCS-based)
+    base_coverage = compute_lcs_coverage(true_seq, pred_seq)
+
+    # Positional accuracy (stricter - requires exact position match)
+    positional_acc = compute_positional_accuracy(true_seq, pred_seq)
+
+    # Blend based on discrimination power
+    # Higher power = more weight on positional accuracy = better separation
+    blended = (1 - discrimination_power) * base_coverage + discrimination_power * positional_acc
+
+    # Apply fragmentation and noise
+    score = blended * fragmentation_efficiency
+    if noise_std > 0:
+        score += random.gauss(0, noise_std)
+
+    return round(max(0.0, min(1.0, score)), 2)
+
+
 def load_benchmark_data(path: str | Path) -> list[Prediction]:
     """Load benchmark results from CSV file and generate decoys.
 
     For each target prediction, a corresponding decoy is generated using
-    the configured DECOY_METHOD. Decoy scores are computed based on how well
-    the decoy sequence matches the true sequence (should be low for reversed sequences).
+    the configured DECOY_METHOD. Both target and decoy scores are computed
+    using the same scoring function with configurable discrimination power.
     """
     predictions = []
 
     with open(path) as f:
         reader = csv.DictReader(f)
         for row in reader:
-            # Skip if this row is already a decoy (backwards compatibility)
             if row.get("is_decoy", "False") == "True":
                 continue
 
             true_sequence = row["true_sequence"]
+            approach = row["approach"]
+            predicted_sequence = row["predicted_sequence"]
 
-            # Create target prediction
+            # Compute target score using the scoring function
+            # (recompute instead of using CSV to apply discrimination_power)
+            target_score = compute_coverage_score(
+                true_sequence,
+                predicted_sequence,
+                fragmentation_efficiency=FRAGMENTATION_EFFICIENCY,
+                noise_std=FRAGMENTATION_NOISE_STD,
+                discrimination_power=SCORING_DISCRIMINATION_POWER,
+            )
+
             target = Prediction(
                 spec_id=row["spec_id"],
                 true_sequence=true_sequence,
                 in_target_library=row["in_target_library"] == "True",
-                approach=row["approach"],
-                predicted_sequence=row["predicted_sequence"],
-                sequence_coverage=float(row["sequence_coverage"]),
+                approach=approach,
+                predicted_sequence=predicted_sequence,
+                sequence_coverage=target_score,
                 confidence_score=float(row["confidence_score"]),
                 is_decoy=False,
             )
             predictions.append(target)
 
             # Generate corresponding decoy
-            decoy_sequence = generate_decoy(target.predicted_sequence, method=DECOY_METHOD)
+            decoy_sequence = generate_decoy(predicted_sequence, method=DECOY_METHOD)
 
-            # Compute decoy score based on how well it matches the true sequence
-            # This simulates the spectral match score a decoy would get
-            decoy_coverage = compute_lcs_coverage(true_sequence, decoy_sequence)
-            # Add noise to make scores more realistic
-            decoy_score = decoy_coverage + random.gauss(0, 0.05)
-            decoy_score = max(0.0, min(1.0, decoy_score))
+            # Decoy score computed using the SAME scoring function as targets
+            decoy_score = compute_coverage_score(
+                true_sequence,
+                decoy_sequence,
+                fragmentation_efficiency=FRAGMENTATION_EFFICIENCY,
+                noise_std=FRAGMENTATION_NOISE_STD,
+                discrimination_power=SCORING_DISCRIMINATION_POWER,
+            )
 
             decoy = Prediction(
                 spec_id=row["spec_id"],
                 true_sequence=true_sequence,
                 in_target_library=row["in_target_library"] == "True",
-                approach=row["approach"],
+                approach=approach,
                 predicted_sequence=decoy_sequence,
-                sequence_coverage=decoy_coverage,
-                confidence_score=round(decoy_score, 2),
+                sequence_coverage=decoy_score,
+                confidence_score=0.0,
                 is_decoy=True,
             )
             predictions.append(decoy)
@@ -396,7 +482,7 @@ def count_ids_by_qvalue(
     return count
 
 
-def run_benchmark_qvalue(
+def run_benchmark_qvalue(  # noqa: C901, PLR0912
     predictions: list[Prediction],
     target_fdr: float = 0.01,
 ) -> dict[str, dict]:
@@ -445,8 +531,39 @@ def run_benchmark_qvalue(
         else:
             achieved_fdr = None
 
+        # Compute true FDR using ground truth for all accepted targets
+        # Get all accepted target predictions (not just library)
+        accepted_targets = []
+        for pred in approach_preds:
+            if pred.is_decoy:
+                continue
+            key = f"{pred.spec_id}_{pred.score}"
+            if key in q_value_map:
+                if q_value_map[key] <= target_fdr:
+                    accepted_targets.append(pred)
+            else:
+                # Estimate q-value from library predictions
+                estimated_qval = 1.0
+                library_targets_sorted = sorted(
+                    [(p.score, f"{p.spec_id}_{p.score}") for p in library_preds if not p.is_decoy],
+                    reverse=True,
+                )
+                for lib_score, lib_key in library_targets_sorted:
+                    if lib_score <= pred.score:
+                        estimated_qval = q_value_map[lib_key]
+                        break
+                if estimated_qval <= target_fdr:
+                    accepted_targets.append(pred)
+
+        if accepted_targets:
+            false_positives = sum(1 for p in accepted_targets if not p.is_correct)
+            true_fdr = false_positives / len(accepted_targets)
+        else:
+            true_fdr = None
+
         results[approach] = {
             "achieved_fdr": achieved_fdr,
+            "true_fdr": true_fdr,
             "confident_ids": confident_ids,
             "total_predictions": len(target_preds),
         }
@@ -486,6 +603,7 @@ def run_benchmark(
             results[approach] = {
                 "threshold": None,
                 "achieved_fdr": None,
+                "true_fdr": None,
                 "confident_ids": 0,
                 "total_predictions": len(target_preds),
             }
@@ -493,9 +611,18 @@ def run_benchmark(
             achieved_fdr = compute_fdr_at_threshold(library_preds, threshold)
             confident_ids = count_confident_ids(approach_preds, threshold)
 
+            # Compute true FDR using ground truth
+            accepted_targets = [p for p in approach_preds if p.score >= threshold and not p.is_decoy]
+            if accepted_targets:
+                false_positives = sum(1 for p in accepted_targets if not p.is_correct)
+                true_fdr = false_positives / len(accepted_targets)
+            else:
+                true_fdr = None
+
             results[approach] = {
                 "threshold": threshold,
                 "achieved_fdr": achieved_fdr,
+                "true_fdr": true_fdr,
                 "confident_ids": confident_ids,
                 "total_predictions": len(target_preds),
             }
@@ -509,18 +636,21 @@ def print_results(results: dict[str, dict], target_fdr: float) -> None:
 
     table.add_column("Approach", style="cyan", no_wrap=True)
     table.add_column("Threshold", justify="right", style="magenta")
-    table.add_column("FDR", justify="right", style="yellow")
+    table.add_column("Est. FDR", justify="right", style="yellow")
+    table.add_column("True FDR", justify="right", style="red")
     table.add_column("Confident IDs", justify="right", style="green")
     table.add_column("Total", justify="right", style="dim")
 
     for approach, data in sorted(results.items()):
         threshold_str = f"{data['threshold']:.2f}" if data["threshold"] else "[red]N/A[/red]"
-        fdr_str = f"{data['achieved_fdr']:.2%}" if data["achieved_fdr"] is not None else "[red]N/A[/red]"
+        est_fdr_str = f"{data['achieved_fdr']:.2%}" if data["achieved_fdr"] is not None else "[red]N/A[/red]"
+        true_fdr_str = f"{data['true_fdr']:.2%}" if data.get("true_fdr") is not None else "[red]N/A[/red]"
 
         table.add_row(
             approach,
             threshold_str,
-            fdr_str,
+            est_fdr_str,
+            true_fdr_str,
             str(data["confident_ids"]),
             str(data["total_predictions"]),
         )
@@ -534,16 +664,19 @@ def print_qvalue_results(results: dict[str, dict], target_fdr: float) -> None:
     table = Table(title=f"Q-value Filtered Results (q <= {target_fdr:.1%})")
 
     table.add_column("Approach", style="cyan", no_wrap=True)
-    table.add_column("FDR", justify="right", style="yellow")
+    table.add_column("Est. FDR", justify="right", style="yellow")
+    table.add_column("True FDR", justify="right", style="red")
     table.add_column("Confident IDs", justify="right", style="green")
     table.add_column("Total", justify="right", style="dim")
 
     for approach, data in sorted(results.items()):
-        fdr_str = f"{data['achieved_fdr']:.2%}" if data.get("achieved_fdr") is not None else "[dim]N/A[/dim]"
+        est_fdr_str = f"{data['achieved_fdr']:.2%}" if data.get("achieved_fdr") is not None else "[dim]N/A[/dim]"
+        true_fdr_str = f"{data['true_fdr']:.2%}" if data.get("true_fdr") is not None else "[dim]N/A[/dim]"
 
         table.add_row(
             approach,
-            fdr_str,
+            est_fdr_str,
+            true_fdr_str,
             str(data["confident_ids"]),
             str(data["total_predictions"]),
         )

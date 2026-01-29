@@ -43,6 +43,7 @@ class ApproachConfig(TypedDict):
 
     annotation_rate: float  # Probability of producing a prediction
     correct_rate: float  # Probability of predicting the exact correct sequence
+    random_error_rate: float  # Probability that incorrect prediction is completely random (not mutation)
     swap_prob: float  # Per-position probability of swapping an amino acid (when incorrect)
     insert_prob: float  # Per-position probability of inserting an amino acid (when incorrect)
     delete_prob: float  # Per-position probability of deleting an amino acid (when incorrect)
@@ -57,9 +58,11 @@ APPROACH_CONFIG: dict[str, ApproachConfig] = {
     "denovo1": {
         "annotation_rate": 0.30,
         "correct_rate": 0.40,
-        "swap_prob": 0.15,
-        "insert_prob": 0.05,
-        "delete_prob": 0.05,
+        # Poor model: almost all errors are completely random
+        "random_error_rate": 0.95,
+        "swap_prob": 0.60,
+        "insert_prob": 0.15,
+        "delete_prob": 0.15,
         "avg_score_correct": 0.85,
         "score_std_correct": 0.10,
         "avg_score_incorrect": 0.55,
@@ -69,9 +72,11 @@ APPROACH_CONFIG: dict[str, ApproachConfig] = {
     "denovo2": {
         "annotation_rate": 0.50,
         "correct_rate": 0.55,
-        "swap_prob": 0.10,
-        "insert_prob": 0.03,
-        "delete_prob": 0.03,
+        # Medium model: most errors are random
+        "random_error_rate": 0.80,
+        "swap_prob": 0.45,
+        "insert_prob": 0.10,
+        "delete_prob": 0.10,
         "avg_score_correct": 0.88,
         "score_std_correct": 0.08,
         "avg_score_incorrect": 0.60,
@@ -81,9 +86,11 @@ APPROACH_CONFIG: dict[str, ApproachConfig] = {
     "denovo3": {
         "annotation_rate": 0.70,
         "correct_rate": 0.70,
-        "swap_prob": 0.05,
-        "insert_prob": 0.01,
-        "delete_prob": 0.01,
+        # Better model: many errors are random, some partial
+        "random_error_rate": 0.60,
+        "swap_prob": 0.35,
+        "insert_prob": 0.08,
+        "delete_prob": 0.08,
         "avg_score_correct": 0.92,
         "score_std_correct": 0.06,
         "avg_score_incorrect": 0.65,
@@ -93,9 +100,11 @@ APPROACH_CONFIG: dict[str, ApproachConfig] = {
     "search": {
         "annotation_rate": 0.95,  # High annotation rate when in library
         "correct_rate": 0.98,  # Very high accuracy when it predicts
-        "swap_prob": 0.02,
-        "insert_prob": 0.01,
-        "delete_prob": 0.01,
+        # Search engine: errors are typically from database (low random rate)
+        "random_error_rate": 0.10,
+        "swap_prob": 0.30,
+        "insert_prob": 0.05,
+        "delete_prob": 0.05,
         "avg_score_correct": 0.95,
         "score_std_correct": 0.04,
         "avg_score_incorrect": 0.70,
@@ -295,13 +304,21 @@ def main() -> None:
                             config["score_std_correct"],
                         )
                     else:
-                        # Incorrect prediction: mutate the true sequence
-                        predicted_sequence = mutate_sequence(
-                            true_sequence,
-                            swap_prob=config["swap_prob"],
-                            insert_prob=config["insert_prob"],
-                            delete_prob=config["delete_prob"],
-                        )
+                        # Incorrect prediction: either random or mutated
+                        if random.random() < config["random_error_rate"]:  # noqa: S311
+                            # Completely random sequence (model failed entirely)
+                            predicted_sequence = generate_random_sequence(
+                                min_len=max(7, len(true_sequence) - 5),
+                                max_len=len(true_sequence) + 5,
+                            )
+                        else:
+                            # Mutated sequence (model was partially right)
+                            predicted_sequence = mutate_sequence(
+                                true_sequence,
+                                swap_prob=config["swap_prob"],
+                                insert_prob=config["insert_prob"],
+                                delete_prob=config["delete_prob"],
+                            )
                         confidence_score = generate_coverage(
                             config["avg_score_incorrect"],
                             config["score_std_incorrect"],
