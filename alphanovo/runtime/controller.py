@@ -193,6 +193,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             "logger": self.loggers,
             "callbacks": self.callbacks,
             "log_every_n_steps": self.config.logs.log_every_n_steps,
+            "default_root_dir": self.config.logs.path,
         }
 
         devices = "auto" if self.config.compute.devices is None else self.config.compute.devices
