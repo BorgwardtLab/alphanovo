@@ -121,17 +121,18 @@ apply_debug_overrides() {
 
 config_baseline() {
     NAME="hparams_baseline"
-    NUM_GPUS=8
+    NUM_GPUS=4
     NUM_NODES=1
     TIME="23:50:00"
 
     local MAX_STEPS=500000
     local WARMUP_STEPS=1000
 
+    # Effective batch size: 256 * 2 * 4 GPUs = 2048 (same as 8 GPU with accum=1)
     HYDRA_OVERRIDES=(
         "data=mpib_metaptcm_v07"
         "loaders.train.batch_size=256"
-        "training.accumulate_grad_batches=1"
+        "training.accumulate_grad_batches=2"
         "training.validate_before_training=false"
         "training.max_steps=${MAX_STEPS}"
         "training.max_epochs=-1"
@@ -157,17 +158,18 @@ config_baseline() {
 
 config_bart_training() {
     NAME="hparams_bart_training"
-    NUM_GPUS=8
+    NUM_GPUS=4
     NUM_NODES=1
     TIME="23:50:00"
 
     local MAX_STEPS=500000
     local WARMUP_STEPS=2500
 
+    # Effective batch size: 256 * 8 * 4 GPUs = 8192 (same as 8 GPU with accum=4)
     HYDRA_OVERRIDES=(
         "data=mpib_metaptcm_v07"
         "loaders.train.batch_size=256"
-        "training.accumulate_grad_batches=4"
+        "training.accumulate_grad_batches=8"
         "training.validate_before_training=false"
         "training.max_steps=${MAX_STEPS}"
         "training.max_epochs=-1"
@@ -197,17 +199,18 @@ config_bart_training() {
 
 config_t5_architecture() {
     NAME="hparams_t5_architecture"
-    NUM_GPUS=8
+    NUM_GPUS=4
     NUM_NODES=1
     TIME="23:50:00"
 
     local MAX_STEPS=500000
     local WARMUP_STEPS=2500
 
+    # Effective batch size: 256 * 8 * 4 GPUs = 8192 (same as 8 GPU with accum=4)
     HYDRA_OVERRIDES=(
         "data=mpib_metaptcm_v07"
         "loaders.train.batch_size=256"
-        "training.accumulate_grad_batches=4"
+        "training.accumulate_grad_batches=8"
         "training.validate_before_training=false"
         "training.max_steps=${MAX_STEPS}"
         "training.max_epochs=-1"
@@ -237,17 +240,18 @@ config_t5_architecture() {
 
 config_t5_adafactor() {
     NAME="hparams_t5_adafactor"
-    NUM_GPUS=8
+    NUM_GPUS=4
     NUM_NODES=1
     TIME="23:50:00"
 
     local MAX_STEPS=500000
     local WARMUP_STEPS=10000
 
+    # Effective batch size: 256 * 8 * 4 GPUs = 8192 (same as 8 GPU with accum=4)
     HYDRA_OVERRIDES=(
         "data=mpib_metaptcm_v07"
         "loaders.train.batch_size=256"
-        "training.accumulate_grad_batches=4"
+        "training.accumulate_grad_batches=8"
         "training.validate_before_training=false"
         "training.max_steps=${MAX_STEPS}"
         "training.max_epochs=-1"
@@ -315,7 +319,7 @@ submit_experiments_sequential() {
     for config_func in "${experiment_list[@]}"; do
         # Reset defaults
         NAME=""
-        NUM_GPUS=8
+        NUM_GPUS=4
         NUM_NODES=1
         TIME="23:50:00"
         HYDRA_OVERRIDES=()
