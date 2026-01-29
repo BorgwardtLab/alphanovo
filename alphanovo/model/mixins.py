@@ -394,12 +394,10 @@ class InferenceHelpersMixin:
         else:
             scores = scores_1d[:batch_size].unsqueeze(1)
 
+        conf = torch.exp(scores)
         matches_precursor = self._compute_precursor_match_mask(predictions, precursors)
-        penalty = (~matches_precursor).to(dtype=scores.dtype)
-        if torch.any(penalty):
-            scores = scores - penalty
-
-        return torch.exp(scores)
+        penalty = (~matches_precursor).to(dtype=conf.dtype)
+        return conf - penalty
 
     def _compute_sequence_scores_from_token_scores(
         self,
