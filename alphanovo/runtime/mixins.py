@@ -177,7 +177,7 @@ class SetupMixin:
             self.callbacks.append(self._create_checkpoint_callback())
         if self.config.logs.memory_usage.enable:
             self.callbacks.append(MemoryUsage())
-        if not self.config.debug.enable:
+        if self.config.logs.rich_progress_bar:
             self.callbacks.append(RichProgressBar())
 
     def _create_checkpoint_callback(self) -> ModelCheckpoint:
