@@ -69,54 +69,59 @@ class TestSignalHandlerPreservation:
 class TestHPCCheckpointDiscovery:
     """Test that resume logic correctly finds Lightning's HPC checkpoints."""
 
-    def test_bash_finds_hpc_checkpoint(self, tmp_path):
-        """Bash function should find hpc_ckpt_*.ckpt files."""
+    def test_python_finds_hpc_checkpoint(self, tmp_path):
+        """Python function should find hpc_ckpt_*.ckpt files."""
+        from alphanovo.runtime.controller import find_latest_checkpoint
+
         # Create test checkpoint
         hpc_ckpt = tmp_path / "hpc_ckpt_1_0.ckpt"
         hpc_ckpt.touch()
 
-        # Run the bash function
-        result = subprocess.run(  # noqa: S603
-            ["bash", "-c", f'source scripts/training_functions.sh && find_latest_checkpoint "{tmp_path}"'],  # noqa: S607
-            capture_output=True,
-            text=True,
-            cwd=Path(__file__).parent.parent,
-            check=False,
-        )
+        result = find_latest_checkpoint(tmp_path)
 
-        assert result.returncode == 0
-        assert "hpc_ckpt" in result.stdout
+        assert result is not None
+        assert "hpc_ckpt" in result
 
-    def test_bash_prefers_last_ckpt_over_hpc(self, tmp_path):
-        """Bash function should prefer last.ckpt over hpc_ckpt."""
+    def test_python_prefers_last_ckpt_over_hpc(self, tmp_path):
+        """Python function should prefer last.ckpt over hpc_ckpt."""
+        from alphanovo.runtime.controller import find_latest_checkpoint
+
         # Create both checkpoint types
         (tmp_path / "hpc_ckpt_1_0.ckpt").touch()
-        time.sleep(0.1)
         (tmp_path / "last.ckpt").touch()
 
-        result = subprocess.run(  # noqa: S603
-            ["bash", "-c", f'source scripts/training_functions.sh && find_latest_checkpoint "{tmp_path}"'],  # noqa: S607
-            capture_output=True,
-            text=True,
-            cwd=Path(__file__).parent.parent,
-            check=False,
-        )
+        result = find_latest_checkpoint(tmp_path)
 
-        assert result.returncode == 0
-        assert "last.ckpt" in result.stdout
+        assert result is not None
+        assert "last.ckpt" in result
 
-    def test_bash_handles_no_checkpoints(self, tmp_path):
-        """Bash function should return empty when no checkpoints exist."""
-        result = subprocess.run(  # noqa: S603
-            ["bash", "-c", f'source scripts/training_functions.sh && find_latest_checkpoint "{tmp_path}"'],  # noqa: S607
-            capture_output=True,
-            text=True,
-            cwd=Path(__file__).parent.parent,
-            check=False,
-        )
+    def test_python_handles_no_checkpoints(self, tmp_path):
+        """Python function should return None when no checkpoints exist."""
+        from alphanovo.runtime.controller import find_latest_checkpoint
 
-        assert result.returncode == 0
-        assert result.stdout.strip() == ""
+        result = find_latest_checkpoint(tmp_path)
+
+        assert result is None
+
+    def test_python_finds_model_checkpoint(self, tmp_path):
+        """Python function should find model-*.ckpt as fallback."""
+        from alphanovo.runtime.controller import find_latest_checkpoint
+
+        # Create model checkpoint
+        (tmp_path / "model-epoch01-step1000.ckpt").touch()
+
+        result = find_latest_checkpoint(tmp_path)
+
+        assert result is not None
+        assert "model-" in result
+
+    def test_python_handles_nonexistent_directory(self):
+        """Python function should return None for nonexistent directory."""
+        from alphanovo.runtime.controller import find_latest_checkpoint
+
+        result = find_latest_checkpoint("/nonexistent/path")
+
+        assert result is None
 
 
 # =============================================================================
@@ -440,8 +445,10 @@ class TestResumeFromHPCCheckpoint:
         assert loaded["epoch"] == 5
         assert loaded["global_step"] == 100
 
-    def test_bash_finds_hpc_for_resume(self, tmp_path):
-        """Bash checkpoint finder should return HPC checkpoint for resume."""
+    def test_python_finds_hpc_for_resume(self, tmp_path):
+        """Python checkpoint finder should return HPC checkpoint for resume."""
+        from alphanovo.runtime.controller import find_latest_checkpoint
+
         checkpoint_dir = tmp_path / "checkpoints"
         checkpoint_dir.mkdir()
 
@@ -449,14 +456,6 @@ class TestResumeFromHPCCheckpoint:
         hpc_ckpt = checkpoint_dir / "hpc_ckpt_1_0.ckpt"
         torch.save({"epoch": 5}, hpc_ckpt)
 
-        result = subprocess.run(  # noqa: S603
-            ["bash", "-c", f'source scripts/training_functions.sh && find_latest_checkpoint "{checkpoint_dir}"'],  # noqa: S607
-            capture_output=True,
-            text=True,
-            cwd=Path(__file__).parent.parent,
-            check=False,
-        )
+        found_path = find_latest_checkpoint(checkpoint_dir)
 
-        assert result.returncode == 0
-        found_path = result.stdout.strip()
         assert found_path == str(hpc_ckpt)

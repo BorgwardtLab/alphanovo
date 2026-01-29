@@ -394,32 +394,6 @@ class TestGetNDevices:
         assert n_devices == 1
 
 
-class TestGetLoaderStateFromCkpt:
-    """Test loader state retrieval from checkpoint."""
-
-    def test_get_loader_state_no_checkpoint(self, controller):
-        """Test when no checkpoint is provided."""
-        controller._get_loader_state_from_ckpt()
-        assert controller.fit_epoch_progress == 0
-        assert controller.fit_step_progress == 0
-
-    def test_get_loader_state_with_checkpoint(self, controller, tmp_path):
-        """Test loading state from checkpoint."""
-        # Create a checkpoint with state
-        checkpoint_path = tmp_path / "checkpoint.ckpt"
-        checkpoint = {
-            "epoch": 5,
-            "loops": {"fit_loop": {"epoch_loop.batch_progress": {"current": {"processed": 100}}}},
-            "state_dict": {},
-        }
-        torch.save(checkpoint, checkpoint_path)
-
-        controller._get_loader_state_from_ckpt(str(checkpoint_path))
-
-        assert controller.fit_epoch_progress == 5
-        assert controller.fit_step_progress == 100
-
-
 class TestGetFullConfig:
     """Test full configuration retrieval."""
 

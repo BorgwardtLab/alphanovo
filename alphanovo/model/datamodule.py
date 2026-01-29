@@ -63,10 +63,6 @@ class DeNovoDataModule(pl.LightningDataModule):
         The minimum sequence coverage to include, ranges from 0 to 1.
     seed : int
         The seed to use for the random number generator.
-    fit_epoch_progress : int
-        The epoch to resume from.
-    fit_step_progress : int
-        The step to resume from.
     accumulate_grad_batches : int, default=1
         Number of gradient accumulation steps. Used by the sampler to compute
         global micro-batch size for proper sharding across ranks.
@@ -96,8 +92,6 @@ class DeNovoDataModule(pl.LightningDataModule):
         min_sequence_coverage: float = 0.0,
         alphabet: Alphabet | None = None,
         seed: int = 42,
-        fit_epoch_progress: int = 0,
-        fit_step_progress: int = 0,
         accumulate_grad_batches: int = 1,
         context_path: str | None = None,
         context_dim: int = 16,
@@ -143,13 +137,8 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.is_preprocessed = is_preprocessed
         self.min_sequence_coverage = min_sequence_coverage
         self.seed = seed
-        self.fit_epoch_progress = fit_epoch_progress
-        self.fit_step_progress = fit_step_progress
         self.include_rt = include_rt
         self.accumulate_grad_batches = accumulate_grad_batches
-
-        # Samplers are created in setup() where trainer.world_size is available
-        self._train_sampler: torch.utils.data.Sampler | None = None
 
         # Create a generator for reproducible DataLoader behavior
         self._generator = torch.Generator()
@@ -231,19 +220,6 @@ class DeNovoDataModule(pl.LightningDataModule):
         )
         logger.info(f"Training dataset: {len(self.train_dataset)}")
 
-        # Create train sampler here where trainer.world_size is available
-        # (Lightning guarantees trainer attributes are set in setup())
-        if not isinstance(self.train_dataset, torch.utils.data.IterableDataset):
-            self._train_sampler = ResumableRandomSampler(
-                data_source=self.train_dataset,
-                trainer=self.trainer,
-                seed=self.seed,
-                batch_size=self.train_batch_size,
-                accumulate_grad_batches=self.accumulate_grad_batches,
-                skip_batches=self.fit_step_progress,
-                epoch_to_resume_from=self.fit_epoch_progress,
-            )
-
     def _setup_valid_dataset(
         self,
         make_dataset_fn: Callable[[str], torch.utils.data.Dataset],
@@ -291,16 +267,40 @@ class DeNovoDataModule(pl.LightningDataModule):
             seed=self.seed,
             batch_size=self.eval_batch_size,
             accumulate_grad_batches=1,  # Evaluation doesn't use gradient accumulation
-            skip_batches=0,
-            epoch_to_resume_from=0,
             drop_last=drop_last,
+        )
+
+    def _get_train_sampler(self) -> torch.utils.data.Sampler | None:
+        """Get sampler for training.
+
+        The sampler is created here (in train_dataloader) rather than in setup()
+        because Lightning restores checkpoint state after setup() but before
+        train_dataloader() is called. This allows the sampler to read the
+        restored epoch/step from the trainer for proper mid-epoch resumption.
+
+        Returns
+        -------
+        torch.utils.data.Sampler | None
+            Sampler instance, or None for IterableDatasets.
+        """
+        if isinstance(self.train_dataset, torch.utils.data.IterableDataset):
+            return None
+
+        return ResumableRandomSampler(
+            data_source=self.train_dataset,
+            trainer=self.trainer,
+            seed=self.seed,
+            batch_size=self.train_batch_size,
+            accumulate_grad_batches=self.accumulate_grad_batches,
+            drop_last=True,
         )
 
     def train_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the training DataLoader.
 
-        The sampler is created in setup() where trainer.world_size is available,
-        following Lightning's recommended pattern for distributed training.
+        The sampler is created here rather than in setup() because Lightning
+        restores checkpoint state after setup(). Creating the sampler here
+        allows it to read the restored epoch/step from the trainer.
         """
         if isinstance(self.train_dataset, torch.utils.data.IterableDataset):
             if self.shuffle_train:
@@ -318,7 +318,7 @@ class DeNovoDataModule(pl.LightningDataModule):
 
         return DataLoader(
             self.train_dataset,
-            sampler=self._train_sampler,
+            sampler=self._get_train_sampler(),
             batch_size=self.train_batch_size,
             collate_fn=self.collate_fn,
             pin_memory=True,

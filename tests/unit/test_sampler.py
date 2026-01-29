@@ -18,7 +18,7 @@ from alphanovo.model.samplers import ResumableRandomSampler
 class DummyTrainer:
     """Mock trainer for testing sampler behavior."""
 
-    def __init__(self, rank: int = 0, world_size: int = 1, current_epoch: int = 0):
+    def __init__(self, rank: int = 0, world_size: int = 1, current_epoch: int = 0, batches_processed: int = 0):
         self.current_epoch = current_epoch
         self.world_size = world_size
         self.global_rank = rank
@@ -26,6 +26,12 @@ class DummyTrainer:
         self.num_devices = world_size
         self.num_nodes = 1
         self.accumulate_grad_batches = 1
+        # Mock the fit_loop structure for resumption state
+        self.fit_loop = SimpleNamespace(
+            epoch_loop=SimpleNamespace(
+                batch_progress=SimpleNamespace(current=SimpleNamespace(processed=batches_processed))
+            )
+        )
 
 
 class TestResumableRandomSamplerDropLast:
@@ -255,7 +261,8 @@ class TestResumableRandomSamplerDropLast:
     def test_len_respects_resume_skip_single_gpu(self):
         """__len__ should reflect skipped samples when resuming mid-epoch."""
         dataset = torch.utils.data.TensorDataset(torch.arange(10))
-        trainer = DummyTrainer(rank=0, world_size=1, current_epoch=1)
+        # Trainer with 1 batch already processed (batches_processed=1)
+        trainer = DummyTrainer(rank=0, world_size=1, current_epoch=1, batches_processed=1)
 
         sampler = ResumableRandomSampler(
             data_source=dataset,
@@ -263,12 +270,11 @@ class TestResumableRandomSamplerDropLast:
             seed=123,
             batch_size=3,
             accumulate_grad_batches=2,
-            skip_batches=1,
-            epoch_to_resume_from=1,
             drop_last=True,
         )
 
-        expected_len = 4  # 10 - (3 * 1 * 2) = 4
+        # skip = batches_processed * batch_size * world_size * accumulate = 1 * 3 * 1 * 2 = 6
+        expected_len = 4  # 10 - 6 = 4
         assert len(sampler) == expected_len
         assert len(list(iter(sampler))) == expected_len
 
@@ -276,7 +282,8 @@ class TestResumableRandomSamplerDropLast:
         """__len__ should reflect skipped samples when resuming in DDP."""
         dataset = torch.utils.data.TensorDataset(torch.arange(20))
 
-        trainers = [DummyTrainer(rank=i, world_size=2, current_epoch=0) for i in range(2)]
+        # Both trainers have 1 batch processed
+        trainers = [DummyTrainer(rank=i, world_size=2, current_epoch=0, batches_processed=1) for i in range(2)]
         samplers = [
             ResumableRandomSampler(
                 data_source=dataset,
@@ -284,53 +291,23 @@ class TestResumableRandomSamplerDropLast:
                 seed=123,
                 batch_size=3,
                 accumulate_grad_batches=2,
-                skip_batches=1,
-                epoch_to_resume_from=0,
                 drop_last=True,
             )
             for trainer in trainers
         ]
 
-        # Remaining samples after skip: 20 - (3 * 2 * 2) = 8
+        # skip = 1 * 3 * 2 * 2 = 12 samples
+        # Remaining: 20 - 12 = 8
         # With drop_last=True and chunk=6, each rank gets 3 samples.
         for sampler in samplers:
             assert len(sampler) == 3
             assert len(list(iter(sampler))) == 3
 
-    def test_resume_with_none_trainer(self):
-        """Resume should work correctly even when trainer is None.
-
-        This tests the scenario where datamodule.setup() is called before
-        trainer.fit(), meaning the sampler receives trainer=None. The sampler
-        should use epoch_to_resume_from to determine the correct epoch.
-        """
-        dataset = torch.utils.data.TensorDataset(torch.arange(10))
-
-        # Simulate resuming from epoch 1 with no trainer attached
-        sampler = ResumableRandomSampler(
-            data_source=dataset,
-            trainer=None,  # Trainer not yet attached
-            seed=123,
-            batch_size=3,
-            accumulate_grad_batches=2,
-            skip_batches=1,
-            epoch_to_resume_from=1,
-            drop_last=True,
-        )
-
-        # Should use epoch_to_resume_from (1) for calculations
-        # Skip: 3 * 1 * 2 = 6 samples, remaining: 10 - 6 = 4
-        expected_len = 4
-        assert len(sampler) == expected_len, (
-            f"Expected {expected_len} samples when resuming with None trainer, got {len(sampler)}"
-        )
-        assert len(list(iter(sampler))) == expected_len
-
     def test_fresh_start_with_none_trainer(self):
         """Fresh start should work correctly even when trainer is None.
 
-        When not resuming (epoch_to_resume_from=0, skip_batches=0), the sampler
-        should behave normally even without a trainer attached.
+        When trainer is None (e.g., before trainer.fit() attaches it), the sampler
+        should behave normally with no skipping.
         """
         dataset = torch.utils.data.TensorDataset(torch.arange(10))
 
@@ -340,12 +317,10 @@ class TestResumableRandomSamplerDropLast:
             seed=123,
             batch_size=3,
             accumulate_grad_batches=1,
-            skip_batches=0,
-            epoch_to_resume_from=0,
             drop_last=True,
         )
 
-        # No skipping, single GPU, all 10 samples should be available
+        # No skipping when trainer is None, all 10 samples should be available
         assert len(sampler) == 10
         assert len(list(iter(sampler))) == 10
 

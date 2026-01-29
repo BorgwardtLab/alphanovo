@@ -48,10 +48,11 @@ def main(config: DictConfig) -> None:
     logger.info(f"Running with the following config:\n {OmegaConf.to_yaml(config)}")
     tic = time.time()
     model_controller = ModelController(config)
+    # Checkpoint discovery is handled automatically by the controller
+    # based on config.training.resume_from_checkpoint (None/auto = auto-discover)
     model_controller.train(
         config.data.training_data_path,
         config.data.validation_data_path,
-        resume_from_checkpoint=config.training.resume_from_checkpoint,
     )
     logger.info(f"Training completed in {time.time() - tic:.2f} seconds")
 

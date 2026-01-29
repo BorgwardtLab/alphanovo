@@ -15,8 +15,8 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
 
     This sampler creates a deterministic random permutation of dataset indices
     per epoch using a base ``seed`` offset by the current epoch. When resuming
-    from a checkpoint, it skips the number of global samples corresponding to
-    the provided ``skip_batches`` and ``epoch_to_resume_from``. In distributed
+    from a checkpoint, it automatically reads the batch progress from the
+    trainer's fit loop and skips already-processed samples. In distributed
     settings, it shards indices across ranks so that each rank sees disjoint
     local batches.
 
@@ -35,28 +35,24 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
       of the ``drop_last`` setting.
     - Index computation is deferred until first iteration to ensure correct
       world_size from torch.distributed when used with Lightning's DDP.
+    - Resumption state is read directly from the trainer after Lightning
+      restores the checkpoint, so no manual state passing is needed.
 
     Parameters
     ----------
     data_source : torch.utils.data.Dataset
         Dataset to sample from.
     trainer : pl.Trainer
-        Lightning trainer used to query epoch, rank and world size. Only the
-        relevant attributes are accessed; a lightweight stub with the same
-        attributes also works for testing.
+        Lightning trainer used to query epoch, rank, world size, and batch
+        progress for resumption. Only the relevant attributes are accessed;
+        a lightweight stub with the same attributes also works for testing.
     seed : int
         Base seed for deterministic shuffling per epoch.
     batch_size : int, default=1
         Per-rank batch size (local batch size).
     accumulate_grad_batches : int, default=1
-        Number of gradient accumulation steps, only used for resuming from checkpoint.
-    skip_batches : int, default=0
-        Number of optimizer steps already completed at ``epoch_to_resume_from``.
-        The sampler uses this along with the world size to
-        compute how many global samples to skip when resuming.
-    epoch_to_resume_from : int, default=0
-        Epoch number to apply ``skip_batches``. In other epochs, no skipping is
-        applied.
+        Number of gradient accumulation steps, used for computing samples
+        to skip when resuming from checkpoint.
     drop_last : bool, default=True
         If True, drop leftover samples that don't form a complete micro-batch
         across all ranks. If False, pad indices so all ranks have equal length.
@@ -75,8 +71,8 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
     ...         self.num_devices = world_size
     ...         self.num_nodes = 1
     >>> ds = torch.utils.data.TensorDataset(torch.arange(10))
-    >>> s0 = ResumableRandomSampler(ds, DummyTrainer(0), seed=123, batch_size=2, accumulate_grad_batches=1)
-    >>> s1 = ResumableRandomSampler(ds, DummyTrainer(1), seed=123, batch_size=2, accumulate_grad_batches=1)
+    >>> s0 = ResumableRandomSampler(ds, DummyTrainer(0), seed=123, batch_size=2)
+    >>> s1 = ResumableRandomSampler(ds, DummyTrainer(1), seed=123, batch_size=2)
     >>> idx0, idx1 = list(iter(s0)), list(iter(s1))
     >>> len(idx0) == len(idx1)
     True
@@ -84,15 +80,13 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
     True
     """
 
-    def __init__(  # noqa: PLR0913 # Too many arguments
+    def __init__(  # noqa: PLR0913
         self,
         data_source: torch.utils.data.Dataset,
         trainer: pl.Trainer,
         seed: int,
         batch_size: int = 1,
         accumulate_grad_batches: int = 1,
-        skip_batches: int = 0,
-        epoch_to_resume_from: int = 0,
         *,
         drop_last: bool = True,
     ) -> None:
@@ -102,8 +96,6 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         self._seed = seed
         self._batch_size = batch_size
         self._accumulate_grad_batches = accumulate_grad_batches
-        self._skip_batches = skip_batches
-        self._epoch_to_resume_from = epoch_to_resume_from
         self._drop_last = drop_last
         self._indices: list[int] | None = None  # Lazy initialization
         self._epoch_override: int | None = None
@@ -117,25 +109,17 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         Priority order:
         1. ``_epoch_override`` if set via ``set_epoch()``
         2. ``trainer.current_epoch`` if trainer is available
-        3. ``epoch_to_resume_from`` if trainer is not yet attached
+        3. 0 if trainer is not yet attached
 
         Returns
         -------
         int
             Current epoch number (0-indexed).
-
-        Notes
-        -----
-        The trainer may be ``None`` when ``__len__`` is called before Lightning
-        attaches the trainer to the datamodule (e.g., when ``datamodule.setup()``
-        is called manually before ``trainer.fit()``). In this case, we return
-        ``epoch_to_resume_from`` which correctly handles both fresh starts (0)
-        and checkpoint resumption (the resume epoch).
         """
         if self._epoch_override is not None:
             return int(self._epoch_override)
         if self._trainer is None:
-            return self._epoch_to_resume_from
+            return 0
         return int(self._trainer.current_epoch)
 
     def _get_accumulate_grad_batches(self) -> int:
@@ -158,29 +142,53 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
             return 1
         return self._accumulate_grad_batches
 
+    def _get_batches_completed_in_epoch(self) -> int:
+        """Get the number of batches already completed in the current epoch.
+
+        When resuming from a checkpoint, Lightning restores the batch progress.
+        This method reads that progress from the trainer's fit loop state.
+
+        Returns
+        -------
+        int
+            Number of batches (optimizer steps) completed in current epoch.
+            Returns 0 if trainer is not available or not resuming.
+        """
+        if self._trainer is None:
+            return 0
+        try:
+            return self._trainer.fit_loop.epoch_loop.batch_progress.current.processed
+        except AttributeError:
+            return 0
+
     def _samples_to_skip(self, epoch: int) -> int:
-        """Return the number of samples to skip for resume logic."""
-        if epoch != self._epoch_to_resume_from or self._skip_batches <= 0:
+        """Return the number of samples to skip for resume logic.
+
+        Only skips samples when resuming mid-epoch. After the first epoch
+        completes, no more skipping is needed.
+        """
+        skip_batches = self._get_batches_completed_in_epoch()
+        if skip_batches <= 0:
             return 0
         world_size, _ = get_world_size_and_rank(self._trainer)
         accumulate_grad_batches = self._get_accumulate_grad_batches()
         global_microbatch = self._batch_size * max(1, world_size) * accumulate_grad_batches
-        samples_to_skip = self._skip_batches * global_microbatch
+        samples_to_skip = skip_batches * global_microbatch
         return min(samples_to_skip, self._num_samples)
 
     def _compute_samples_to_skip(self, epoch: int, all_indices: list[int]) -> list[int]:
         """Slice off already-processed samples when resuming mid-epoch.
 
         When resuming from a checkpoint, we need to skip the samples that were
-        already seen. The number of samples to skip is computed from the number
-        of completed optimizer steps (``skip_batches``)::
+        already seen. The number of samples to skip is computed from the
+        trainer's batch progress::
 
-            samples_to_skip = skip_batches x batch_size x world_size x accumulate_grad_batches
+            samples_to_skip = batches_completed x batch_size x world_size x accumulate_grad_batches
 
         Parameters
         ----------
         epoch : int
-            Current epoch number.
+            Current epoch number (unused, kept for API compatibility).
         all_indices : list[int]
             Full shuffled index list for this epoch.
 
@@ -188,7 +196,7 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         -------
         list[int]
             Remaining indices after skipping. Returns ``all_indices`` unchanged
-            if not resuming (epoch != epoch_to_resume_from) or skip_batches <= 0.
+            if not resuming or no batches have been processed.
         """
         samples_to_skip_count = self._samples_to_skip(epoch)
         if samples_to_skip_count == 0:

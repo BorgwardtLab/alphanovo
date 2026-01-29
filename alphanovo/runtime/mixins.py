@@ -204,8 +204,6 @@ class TrainingMixin:
     model: Any
     datamodule: Any
     alphabet: "Alphabet"
-    fit_epoch_progress: int
-    fit_step_progress: int
 
     @property
     def effective_batch_size(self) -> int:
@@ -421,7 +419,6 @@ class TrainingMixin:
         train_paths: str | None = None,
         valid_paths: str | None = None,
         test_paths: str | None = None,
-        resume_from_checkpoint: str | None = None,
     ) -> None:
         """Initialize the data module.
 
@@ -433,12 +430,7 @@ class TrainingMixin:
             A spectrum index for validation.
         test_paths : AnnotatedSpectrumIndex or SpectrumIndex, optional
             A spectrum index for evaluation or inference.
-        resume_from_checkpoint : str | None, optional
-            Path to checkpoint to resume from. If provided, dataloader state
-            will be restored from the checkpoint.
         """
-        self._get_loader_state_from_ckpt(resume_from_checkpoint)
-
         self.datamodule = DeNovoDataModule(
             train_paths=train_paths,
             valid_paths=valid_paths,
@@ -457,31 +449,11 @@ class TrainingMixin:
             alphabet=self.alphabet,
             n_peaks=self.config.preprocessing.n_peaks,
             seed=self.config.training.seed.random_seed,
-            fit_epoch_progress=self.fit_epoch_progress,
-            fit_step_progress=self.fit_step_progress,
             accumulate_grad_batches=self.config.training.accumulate_grad_batches,
             include_rt=self.config.model.precursor_encoding.include_rt,
             context_path=(self.config.data.context_path if self.config.model.context_conditioning.enabled else None),
             context_dim=self.config.model.context_conditioning.dim,
         )
-
-    def _get_loader_state_from_ckpt(self, resume_from_checkpoint: str | None = None) -> None:
-        """Get the state of the dataloader.
-
-        Parameters
-        ----------
-        resume_from_checkpoint : str | None, optional
-            Path to checkpoint to resume from. If None, starts from scratch.
-        """
-        if resume_from_checkpoint is None:
-            self.fit_epoch_progress = 0
-            self.fit_step_progress = 0
-        else:
-            checkpoint = torch.load(resume_from_checkpoint, weights_only=False)
-            self.fit_epoch_progress = checkpoint["epoch"]
-            self.fit_step_progress = checkpoint["loops"]["fit_loop"]["epoch_loop.batch_progress"]["current"][
-                "processed"
-            ]
 
     def _get_strategy(self) -> str | DDPStrategy:
         """Get the strategy for the Trainer.

@@ -5,10 +5,9 @@
 #   source "$(dirname "$0")/../scripts/training_functions.sh"
 #
 # Functions provided:
-#   find_latest_checkpoint <dir>      - Find the latest checkpoint file
 #   setup_experiment <name>           - Setup experiment directory and state
 #   get_requeue_sbatch_args           - Get SLURM args for requeueing support
-#   get_experiment_hydra_args <name>  - Get hydra args for tracking and resumption
+#   get_experiment_hydra_args <name>  - Get hydra args for tracking
 #   print_resume_instructions         - Print how to manually resume the experiment
 #   submit_experiments [args...]      - Main loop for submitting SLURM experiments
 
@@ -17,41 +16,8 @@ set -euo pipefail
 # Project directory (can be overridden before sourcing)
 : "${PROJECT_DIR:=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 
-# Find latest checkpoint for resumption
-# Usage: CKPT=$(find_latest_checkpoint "/path/to/checkpoints")
-find_latest_checkpoint() {
-    local ckpt_dir="$1"
-
-    # Prefer last.ckpt (saved by ModelCheckpoint)
-    if [[ -f "${ckpt_dir}/last.ckpt" ]]; then
-        echo "${ckpt_dir}/last.ckpt"
-        return
-    fi
-
-    # Check for Lightning's HPC checkpoint (saved by SLURMEnvironment on preemption)
-    local latest
-    latest=$(find "${ckpt_dir}" -name "hpc_ckpt_*.ckpt" -type f 2>/dev/null | sort -r | head -n1)
-    if [[ -n "${latest}" ]]; then
-        echo "${latest}"
-        return
-    fi
-
-    # Fall back to legacy preemption checkpoint
-    latest=$(find "${ckpt_dir}" -name "preempt-*.ckpt" -type f 2>/dev/null | sort -r | head -n1)
-    if [[ -n "${latest}" ]]; then
-        echo "${latest}"
-        return
-    fi
-
-    # Fall back to most recent model checkpoint
-    latest=$(find "${ckpt_dir}" -name "model-*.ckpt" -type f 2>/dev/null | sort -r | head -n1)
-    if [[ -n "${latest}" ]]; then
-        echo "${latest}"
-    fi
-}
-
 # Setup experiment directory and persistent state
-# Sets: EXPERIMENT_ID, EXPERIMENT_DIR, CHECKPOINT_DIR, WANDB_RUN_ID, COMET_EXPERIMENT_KEY, RESUME_CKPT
+# Sets: EXPERIMENT_ID, EXPERIMENT_DIR, CHECKPOINT_DIR, WANDB_RUN_ID, COMET_EXPERIMENT_KEY
 # Usage: setup_experiment "my_experiment_name"
 setup_experiment() {
     local name="${1:-experiment}"
@@ -84,14 +50,8 @@ COMET_EXPERIMENT_KEY="${COMET_EXPERIMENT_KEY}"
 EOF
     fi
 
-    # Find latest checkpoint
-    RESUME_CKPT=$(find_latest_checkpoint "${CHECKPOINT_DIR}")
-    if [[ -n "${RESUME_CKPT}" ]]; then
-        echo "Will resume from checkpoint: ${RESUME_CKPT}"
-    fi
-
     # Export for use in child processes
-    export EXPERIMENT_ID EXPERIMENT_DIR CHECKPOINT_DIR WANDB_RUN_ID COMET_EXPERIMENT_KEY RESUME_CKPT
+    export EXPERIMENT_ID EXPERIMENT_DIR CHECKPOINT_DIR WANDB_RUN_ID COMET_EXPERIMENT_KEY
 }
 
 # Get common SLURM args for requeueing support
@@ -108,7 +68,8 @@ get_requeue_sbatch_args() {
 }
 
 # Get hydra args for experiment tracking
-# Note: Checkpoint resumption is handled at runtime by train_slurm.sh using CHECKPOINT_DIR
+# Note: Checkpoint resumption is handled automatically by Python (controller.py)
+# which auto-discovers checkpoints in ${logs.path}/checkpoints/
 # Usage: HYDRA_ARGS+=($(get_experiment_hydra_args "run_name"))
 get_experiment_hydra_args() {
     local name="${1:-experiment}"
@@ -120,10 +81,6 @@ get_experiment_hydra_args() {
     echo "logs.wandb.resume=allow"
     echo "logs.comet.name=${name}"
     echo "logs.comet.experiment_key=${COMET_EXPERIMENT_KEY}"
-    # Note: training.resume_from_checkpoint is NOT set here.
-    # It is determined at job runtime by train_slurm.sh, which checks
-    # CHECKPOINT_DIR for the latest checkpoint. This ensures correct
-    # resumption after job requeueing/crashes.
 }
 
 # Print resume instructions
@@ -231,7 +188,7 @@ submit_experiments() {
             echo "  GPU type: ${GPU_TYPE}"
             echo "  Experiment ID: ${EXPERIMENT_ID}"
             echo "  Checkpoint dir: ${CHECKPOINT_DIR}"
-            [[ -n "${RESUME_CKPT}" ]] && echo "  Resume from: ${RESUME_CKPT}"
+            echo "  (Checkpoint auto-discovery handled by Python)"
             echo "----------------------------------------------------------------"
 
             # Set resource limits (can be overridden by caller or debug mode)
@@ -254,7 +211,6 @@ submit_experiments() {
                 --time="${TIME}"
                 --output="logs/slurm_logs/%j_%x.out"
                 --error="logs/slurm_logs/%j_%x.err"
-                --export="ALL,CHECKPOINT_DIR=${CHECKPOINT_DIR}"
                 $(get_requeue_sbatch_args)
             )
             [[ -n "${GPU_TYPE}" ]] && SBATCH_ARGS+=(--gres="gpu:${GPU_TYPE}:${NUM_GPUS}")
