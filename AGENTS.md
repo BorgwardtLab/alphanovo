@@ -5,6 +5,14 @@ This a file intended for AI coding agents to instruct them how to interact with 
 ## Project management
 We are using `uv` for managing dependencies.
 
+## Worktrees
+
+All git worktrees should be created in the `worktrees/` directory:
+
+```bash
+git worktree add worktrees/<branch-name> <branch>
+```
+
 ## Docstrings
 
 I want to use `numpy`-style docstrings.
@@ -79,8 +87,6 @@ pytest alphanovo/tokenizers/tokenizers.py --xdoctest-modules -v
 ## Logging
 
 Use `loguru` for logging. I want the logs in the standard output and a file.
-
-
 
 ## Multi-GPU Support
 
