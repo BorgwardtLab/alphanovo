@@ -27,7 +27,7 @@ from alphanovo.model.distributed import rank_zero_only
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
 from alphanovo.model.schedulers import CosineWarmupScheduler, LinearWarmupScheduler
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SaveOnPreemption, SystemResourceLogger
+from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SystemResourceLogger
 from alphanovo.utils.data import _tensor_to_list, coerce_token_sequences, flatten_lists
 from alphanovo.utils.progress import create_progress_bar
 
@@ -167,8 +167,8 @@ class SetupMixin:
             self.callbacks.append(LogDecodedPeptides(limit_rows=self.config.logs.wandb.log_decoded_peptides.limit_rows))
         if self.config.logs.system_resource_logger:
             self.callbacks.append(SystemResourceLogger())
-        if self.config.training.checkpoint.save_on_preemption:
-            self.callbacks.append(SaveOnPreemption())
+        # Note: Preemption checkpoint saving is handled by Lightning's SLURMEnvironment(auto_requeue=True)
+        # which saves hpc_ckpt_*.ckpt files and calls scontrol requeue automatically.
         if self.config.logs.model_summary.enable:
             self.callbacks.append(RichModelSummary(max_depth=self.config.logs.model_summary.max_depth))
         if self.config.logs.grad_check.enable:

@@ -34,9 +34,8 @@ SHARE_WITH_USERS="phih mleb"
 MAX_REQUEUES="${MAX_REQUEUES:-3}"
 DISABLE_REQUEUE="${DISABLE_REQUEUE:-0}"
 
-# Handle SIGUSR1 sent by SLURM before time limit (--signal=SIGUSR1@120)
-# Must call scontrol requeue while job is still running, before timeout kills it.
-trap '[[ "${DISABLE_REQUEUE}" -ne 1 ]] && scontrol requeue "${SLURM_JOB_ID}" 2>/dev/null; wait; exit 0' SIGUSR1
+# Note: SIGUSR1 handling for preemption is done by Lightning's SLURMEnvironment(auto_requeue=True)
+# which saves hpc_ckpt_*.ckpt and calls scontrol requeue automatically. No bash trap needed.
 
 PROJECT_DIR="${SLURM_SUBMIT_DIR:-$(pwd)}"
 cd "${PROJECT_DIR}"
@@ -82,9 +81,10 @@ done
 
 # Find latest checkpoint for auto-resume
 # Uses find_latest_checkpoint from training_functions.sh which checks:
-# 1. last.ckpt (preferred - saved by SaveOnPreemption or ModelCheckpoint)
-# 2. preempt-*.ckpt (preemption checkpoints)
-# 3. model-*.ckpt (regular model checkpoints)
+# 1. last.ckpt (preferred - saved by ModelCheckpoint)
+# 2. hpc_ckpt_*.ckpt (Lightning's preemption checkpoints from SLURMEnvironment)
+# 3. preempt-*.ckpt (legacy preemption checkpoints)
+# 4. model-*.ckpt (regular model checkpoints)
 RESUME_ARGS=()
 CKPT=$(find_latest_checkpoint "${CKPT_DIR}")
 if [[ -n "${CKPT}" ]]; then

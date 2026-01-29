@@ -36,6 +36,7 @@ from alphanovo.utils.metrics import (
 
 NO_SKIP_OPTION = "--no-skip"
 LOG_LEVEL_OPTION = "--test-log-level"
+RUN_INTEGRATION_OPTION = "--run-integration"
 SEED = 42
 
 
@@ -53,12 +54,33 @@ def pytest_addoption(parser) -> None:
         choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
         help="set the logging level",
     )
+    parser.addoption(
+        RUN_INTEGRATION_OPTION,
+        action="store_true",
+        default=False,
+        help="run slow integration tests (signal handling, subprocess tests)",
+    )
+
+
+def pytest_configure(config) -> None:
+    """Register custom markers."""
+    config.addinivalue_line(
+        "markers",
+        "integration: mark test as integration test (skipped unless --run-integration is passed)",
+    )
 
 
 def pytest_collection_modifyitems(config, items) -> None:
     if config.getoption(NO_SKIP_OPTION):
         for test in items:
             test.own_markers = [marker for marker in test.own_markers if marker.name not in ("skip", "skipif")]
+
+    # Skip integration tests unless --run-integration is passed
+    if not config.getoption(RUN_INTEGRATION_OPTION):
+        skip_integration = pytest.mark.skip(reason="need --run-integration option to run")
+        for item in items:
+            if "integration" in item.keywords:
+                item.add_marker(skip_integration)
 
 
 @pytest.fixture(scope="session", autouse=True)

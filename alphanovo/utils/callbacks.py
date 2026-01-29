@@ -3,11 +3,7 @@
 This is a collection of custom callbacks for lightning.
 """
 
-import shutil
-import signal
 import tracemalloc
-from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 import lightning.pytorch as pl
@@ -15,7 +11,6 @@ import pandas as pd
 import psutil
 import torch
 from lightning import LightningModule, Trainer
-from lightning.pytorch.callbacks import ModelCheckpoint
 from lightning.pytorch.loggers import Logger
 from lightning.pytorch.utilities.types import STEP_OUTPUT
 from loguru import logger
@@ -481,95 +476,3 @@ class MemoryUsage(pl.Callback):
     def on_validation_epoch_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
         """Stop memory tracing at the end of each validation epoch."""
         tracemalloc.stop()
-
-
-class SaveOnPreemption(pl.Callback):
-    """Save a checkpoint when the job receives a preemption/termination signal or crashes.
-
-    - Handles common Slurm signals: SIGTERM and SIGUSR1.
-    - Writes to the same checkpoints directory configured for ModelCheckpoint.
-    - Saves 'last.ckpt' so existing resume logic keeps working, and also a timestamped copy.
-
-    We don't want to save checkpoints on SIGINT - this is only used for local runs (Ctrl+C should not save a checkpoint,
-    it should just stop the training).
-    """
-
-    def __init__(self, filename: str = "last.ckpt") -> None:
-        super().__init__()
-        self.filename = filename
-        self._trainer: Trainer | None = None
-        self._old_handlers: dict[int, Any] = {}
-        self._signals: list[int] = []
-        # Resolve available signals
-        for name in ("SIGTERM", "SIGUSR1"):
-            sig = getattr(signal, name)
-            if sig is not None:
-                self._signals.append(sig)
-            else:
-                logger.warning(f"Signal {name} is not available")
-
-    def on_fit_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
-        self._trainer = trainer
-        self._register_handlers()
-
-    def on_fit_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
-        self._restore_handlers()
-
-    def on_exception(self, trainer: Trainer, pl_module: LightningModule, exception: BaseException) -> None:
-        # Save on unexpected exceptions as well
-        if getattr(trainer, "is_global_zero", True):
-            self._save_checkpoint(tag="exception")
-
-    def _register_handlers(self) -> None:
-        for sig in self._signals:
-            try:
-                self._old_handlers[sig] = signal.getsignal(sig)
-                signal.signal(sig, self._signal_handler)
-            except (ValueError, OSError, RuntimeError) as e:
-                logger.debug(f"Skipping signal {sig}: {e}")
-
-    def _restore_handlers(self) -> None:
-        for sig, handler in self._old_handlers.items():
-            try:
-                signal.signal(sig, handler)
-            except (ValueError, OSError, RuntimeError) as e:
-                logger.debug(f"Failed to restore handler for {sig}: {e}")
-        self._old_handlers.clear()
-
-    def _signal_handler(self, signum: int, _frame: Any) -> None:
-        trainer = self._trainer
-        if trainer is None:
-            return
-        if getattr(trainer, "is_global_zero", True):
-            self._save_checkpoint(tag=f"sig{signum}")
-
-    def _save_checkpoint(self, tag: str) -> None:
-        trainer = self._trainer
-        if trainer is None:
-            return
-
-        ckpt_dir = self._get_checkpoint_dir(trainer)
-        ckpt_dir.mkdir(parents=True, exist_ok=True)
-
-        primary = ckpt_dir / self.filename
-        timestamped = ckpt_dir / f"preempt-{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}.ckpt"
-        logger.warning(f"Saving preemption checkpoint to: {primary} and {timestamped} due to {tag}")
-        try:
-            trainer.save_checkpoint(str(primary))
-            # Keep a timestamped copy to see when it was created.
-            shutil.copyfile(primary, timestamped)
-            logger.warning(f"Saved preemption checkpoint to: {primary} and {timestamped}")
-
-        # Some defensive programming in case the checkpoint saving fails
-        except (ValueError, OSError, RuntimeError) as e:
-            logger.error(f"Failed to save preemption checkpoint: {e}")
-
-    @staticmethod
-    def _get_checkpoint_dir(trainer: Trainer) -> "Path":
-        # Prefer the configured ModelCheckpoint directory
-        for cb in getattr(trainer, "callbacks", []):
-            if isinstance(cb, ModelCheckpoint) and getattr(cb, "dirpath", None):
-                return Path(cb.dirpath)
-        # Fallback to default_root_dir/checkpoints
-        root = Path(getattr(trainer, "default_root_dir", "."))
-        return root / "checkpoints"

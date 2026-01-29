@@ -22,14 +22,21 @@ set -euo pipefail
 find_latest_checkpoint() {
     local ckpt_dir="$1"
 
-    # Prefer last.ckpt (saved by SaveOnPreemption or ModelCheckpoint)
+    # Prefer last.ckpt (saved by ModelCheckpoint)
     if [[ -f "${ckpt_dir}/last.ckpt" ]]; then
         echo "${ckpt_dir}/last.ckpt"
         return
     fi
 
-    # Fall back to most recent preemption checkpoint
+    # Check for Lightning's HPC checkpoint (saved by SLURMEnvironment on preemption)
     local latest
+    latest=$(find "${ckpt_dir}" -name "hpc_ckpt_*.ckpt" -type f 2>/dev/null | sort -r | head -n1)
+    if [[ -n "${latest}" ]]; then
+        echo "${latest}"
+        return
+    fi
+
+    # Fall back to legacy preemption checkpoint
     latest=$(find "${ckpt_dir}" -name "preempt-*.ckpt" -type f 2>/dev/null | sort -r | head -n1)
     if [[ -n "${latest}" ]]; then
         echo "${latest}"
