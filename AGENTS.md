@@ -2,6 +2,11 @@
 
 This a file intended for AI coding agents to instruct them how to interact with this codebase.
 
+## Git Commits and Pull Requests
+
+- **No co-authorship**: Do not add yourself as a co-author on commits or PR descriptions.
+- **PR descriptions**: Keep them minimal—include only a summary of the changes and the motivation for the PR. Nothing else.
+
 ## Project management
 We are using `uv` for managing dependencies.
 
