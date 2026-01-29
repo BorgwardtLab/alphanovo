@@ -9,14 +9,14 @@
 # Usage: ./h_params_hyde.sh [additional_args...]
 #        DEBUG=1 ./h_params_hyde.sh                       # Run ALL experiments in debug mode
 #        DEBUG=1 EXPERIMENT=baseline ./h_params_hyde.sh   # Run single experiment in debug mode
-#        PARTITION=p.hpcl91 ./h_params_hyde.sh            # Use alternative partition
+#        PARTITION=p.hpcl94g ./h_params_hyde.sh           # Use only p.hpcl94g partition
 #
 # Environment Variables:
 #   DEBUG=1           Enable debug mode (tiny model, limited data, short runs)
 #   EXPERIMENT=name   Run only the specified experiment (e.g., baseline, bart_training)
 #   EXPERIMENT_ID=x   Resume a specific experiment by ID
 #   TIME_OVERRIDE=t   Override time limit in debug mode (e.g., 00:05:00 for 5 min)
-#   PARTITION=...     Override partition (default: p.hpcl94g, alternative: p.hpcl91)
+#   PARTITION=...     Override partition (default: p.hpcl94g,p.hpcl91 for H100 fallback)
 #
 # =============================================================================
 
@@ -29,7 +29,7 @@ source "${PROJECT_DIR}/scripts/training_functions.sh"
 
 # Force Hyde cluster settings (H100)
 DEFAULT_GPU_TYPE="h100"
-DEFAULT_PARTITION="${PARTITION:-p.hpcl94g}"
+DEFAULT_PARTITION="${PARTITION:-p.hpcl94g,p.hpcl91}"
 
 # =============================================================================
 # DEBUG MODE CONFIGURATION
@@ -276,16 +276,19 @@ config_t5_adafactor() {
 }
 
 # =============================================================================
-# SEQUENTIAL SUBMISSION (overrides default parallel submission)
+# PARALLEL SUBMISSION
 # =============================================================================
-# Submit experiments one at a time using SLURM dependencies
-submit_experiments_sequential() {
+# Submit all experiments at once - they run whenever resources are available
+submit_experiments_parallel() {
     local script_args=("$@")
-    local previous_job_id=""
 
-    # Auto-discover config functions
-    local all_experiments
-    all_experiments=($(declare -F | awk '/config_/ {print $3}'))
+    # Explicit experiment order (baseline last for comparison)
+    local all_experiments=(
+        config_bart_training
+        config_t5_architecture
+        config_t5_adafactor
+        config_baseline
+    )
 
     # Handle single experiment selection
     local experiment_list=()
@@ -311,7 +314,7 @@ submit_experiments_sequential() {
         echo "Running single experiment: ${matched}"
     else
         experiment_list=("${all_experiments[@]}")
-        echo "Running experiments SEQUENTIALLY (one job at a time)"
+        echo "Running all experiments in PARALLEL"
     fi
 
     local calling_script="${BASH_SOURCE[0]:-$0}"
@@ -348,9 +351,6 @@ submit_experiments_sequential() {
         echo "  GPUs: ${NUM_GPUS} x ${GPU_TYPE}"
         echo "  Nodes: ${NUM_NODES}"
         echo "  Experiment ID: ${EXPERIMENT_ID}"
-        if [[ -n "${previous_job_id}" ]]; then
-            echo "  Depends on: ${previous_job_id}"
-        fi
         echo "----------------------------------------------------------------"
 
         # Set resource limits
@@ -367,7 +367,7 @@ submit_experiments_sequential() {
             --job-name="anovo_${NAME}"
             --nodes="${NUM_NODES}"
             --ntasks-per-node="${NUM_GPUS}"
-            --cpus-per-gpu="${cpus_per_gpu}"
+            --cpus-per-task="${cpus_per_gpu}"
             --mem-per-gpu="${mem_per_gpu}"
             --time="${TIME}"
             --output="logs/slurm_logs/%j_%x.out"
@@ -377,10 +377,7 @@ submit_experiments_sequential() {
             $(get_requeue_sbatch_args)
         )
 
-        # Add dependency if there's a previous job
-        if [[ -n "${previous_job_id}" ]]; then
-            SBATCH_ARGS+=(--dependency="afterany:${previous_job_id}")
-        fi
+        # No dependencies - all jobs run in parallel
 
         [[ "${NUM_GPUS}" -gt 4 && "${DEBUG:-0}" -ne 1 ]] && SBATCH_ARGS+=(--exclusive)
 
@@ -392,20 +389,16 @@ submit_experiments_sequential() {
             $(get_experiment_hydra_args "${NAME}")
         )
 
-        # Submit and capture job ID
-        local submit_output
-        submit_output=$(sbatch "${SBATCH_ARGS[@]}" scripts/train_slurm.sh "${HYDRA_ARGS[@]}" "${script_args[@]}")
-        previous_job_id=$(echo "${submit_output}" | grep -oP '\d+$')
-
-        echo "${submit_output}"
+        # Submit job
+        sbatch "${SBATCH_ARGS[@]}" scripts/train_slurm.sh "${HYDRA_ARGS[@]}" "${script_args[@]}"
         print_resume_instructions "${calling_script}"
         echo ""
     done
 
-    echo "All experiments submitted (running sequentially)."
+    echo "All experiments submitted (running in parallel)."
 }
 
 # =============================================================================
 # MAIN
 # =============================================================================
-submit_experiments_sequential "$@"
+submit_experiments_parallel "$@"
