@@ -96,6 +96,43 @@ def test_linear_scheduler_uses_warmup_iters(test_config, alphabet):
     assert call_kwargs["warmup_iters"] == 100
 
 
+def test_polynomial_scheduler_config_passing(test_config, alphabet):
+    """
+    Tests ModelController with polynomial schedule (BART-style).
+
+    Verifies that polynomial schedule type and polynomial_power are correctly
+    passed from the controller to the model for configure_optimizers().
+    """
+    config = test_config()
+    config.training.schedule_type = "polynomial"
+    config.training.warmup_iters = 2500
+    config.training.polynomial_power = 1.0  # Linear decay (BART default)
+    config.model.name = "alphanovo"
+
+    dataset_size = 1000
+    mock_datamodule = MagicMock()
+    mock_train_dataset = MagicMock()
+    mock_train_dataset.__len__.return_value = dataset_size
+    mock_datamodule.train_dataset = mock_train_dataset
+
+    mock_trainer = MagicMock()
+    mock_trainer.num_devices = 1
+    mock_trainer.num_nodes = 1
+
+    controller = ModelController(config)
+    controller.datamodule = mock_datamodule
+    controller.trainer = mock_trainer
+    controller.alphabet = alphabet
+
+    with patch.object(AlphaNovo, "__init__", return_value=None) as mock_alphanovo_init:
+        controller.initialize_model()
+
+    call_kwargs = mock_alphanovo_init.call_args[1]
+    assert call_kwargs["schedule_type"] == "polynomial", "schedule_type should be polynomial"
+    assert call_kwargs["warmup_iters"] == 2500, "warmup_iters should be 2500"
+    assert call_kwargs["polynomial_power"] == 1.0, "polynomial_power should be 1.0"
+
+
 def test_model_init_params_structure_compliance():
     """
     Tests the model initialization methods to ensure scheduler factory

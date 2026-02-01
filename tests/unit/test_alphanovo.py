@@ -564,3 +564,114 @@ def test_weight_initialization_default_none(alphabet: Alphabet) -> None:
     model._trainer = mock_trainer
 
     # Just verify model is created without error - PyTorch defaults vary by layer type
+    assert model is not None
+    assert model.init_std is None
+
+
+def test_configure_optimizers_with_polynomial_schedule(alphabet: Alphabet) -> None:
+    """Test configure_optimizers with polynomial schedule (BART-style)."""
+    from unittest.mock import MagicMock
+
+    from alphanovo.model.context import ContextConfig
+    from alphanovo.model.schedulers import PolynomialWarmupScheduler
+
+    model = AlphaNovo(
+        alphabet=alphabet,
+        dim_model=16,
+        n_head=2,
+        n_layers=1,
+        dim_feedforward=32,
+        num_return_sequences=1,
+        n_beams=1,
+        max_length=20,
+        schedule_type="polynomial",
+        polynomial_power=1.0,
+        warmup_iters=100,
+        context_config=ContextConfig(enabled=False),
+    )
+
+    mock_trainer = MagicMock()
+    mock_trainer.precision = "32-true"
+    mock_trainer.world_size = 1
+    mock_trainer.estimated_stepping_batches = 1000
+    model._trainer = mock_trainer
+
+    optimizers, schedulers = model.configure_optimizers()
+
+    assert len(optimizers) == 1
+    assert isinstance(schedulers["scheduler"], PolynomialWarmupScheduler)
+    assert schedulers["scheduler"].power == 1.0
+
+
+def test_configure_optimizers_with_lr_scaling(alphabet: Alphabet) -> None:
+    """Test configure_optimizers with LR scaling based on effective batch size.
+
+    Note: The scheduler sets initial LR to 0 at step 0 (warmup phase). We check
+    the scheduler's base_lrs which stores the computed scaled LR.
+    """
+    from unittest.mock import MagicMock, PropertyMock
+
+    from alphanovo.model.context import ContextConfig
+
+    base_lr = 1e-4
+    reference_batch_size = 256
+    batch_size = 64
+    accumulate_grad_batches = 1
+    num_devices = 2
+    num_nodes = 2  # world_size = num_devices * num_nodes = 4
+
+    model = AlphaNovo(
+        alphabet=alphabet,
+        dim_model=16,
+        n_head=2,
+        n_layers=1,
+        dim_feedforward=32,
+        num_return_sequences=1,
+        n_beams=1,
+        max_length=20,
+        lr=base_lr,
+        lr_scaling=True,
+        reference_batch_size=reference_batch_size,
+        context_config=ContextConfig(enabled=False),
+    )
+
+    # Set up mock trainer with proper datamodule structure
+    mock_trainer = MagicMock()
+    mock_trainer.precision = "32-true"
+    type(mock_trainer).world_size = PropertyMock(return_value=num_devices * num_nodes)
+    mock_trainer.estimated_stepping_batches = 1000
+    mock_trainer.accumulate_grad_batches = accumulate_grad_batches
+    mock_trainer.num_devices = num_devices
+    mock_trainer.num_nodes = num_nodes
+
+    # Mock the dataloader to return batch_size
+    mock_dataloader = MagicMock()
+    mock_dataloader.batch_size = batch_size
+    mock_datamodule = MagicMock()
+    mock_datamodule.train_dataloader.return_value = mock_dataloader
+    mock_trainer.datamodule = mock_datamodule
+
+    model._trainer = mock_trainer
+
+    optimizers, schedulers = model.configure_optimizers()
+
+    assert len(optimizers) == 1
+
+    # The scheduler base_lrs contains the scaled LR (before warmup adjustment)
+    # effective_batch_size = batch_size * accumulate * devices * nodes = 64 * 1 * 2 * 2 = 256
+    # scale_factor = 256 / 256 = 1.0
+    # scaled_lr = 1e-4 * 1.0 = 1e-4
+    world_size = num_devices * num_nodes
+    expected_lr = base_lr * (batch_size * accumulate_grad_batches * world_size) / reference_batch_size
+
+    # Check scheduler's base_lrs (the configured peak LR before warmup/decay adjustments)
+    scheduler = schedulers["scheduler"]
+    actual_base_lr = scheduler.base_lrs[0]
+    assert abs(actual_base_lr - expected_lr) < 1e-10, f"Expected base_lr {expected_lr}, got {actual_base_lr}"
+
+    # Also verify the LR at peak warmup (after warmup_iters steps)
+    # Step the scheduler to warmup_iters to verify peak LR
+    for _ in range(scheduler.warmup_iters):
+        scheduler.step()
+    peak_lr = scheduler.get_lr()[0]
+    assert abs(peak_lr - expected_lr) < 1e-10, f"Expected peak_lr {expected_lr}, got {peak_lr}"

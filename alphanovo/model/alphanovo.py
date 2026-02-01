@@ -131,10 +131,13 @@ class AlphaNovo(
         eps: float = 1e-8,
         init_std: float | None = None,
         lr: float = 5e-4,
+        lr_scaling: bool = False,
         norm_first: bool = True,
+        polynomial_power: float = 1.0,
+        reference_batch_size: int = 256,
         use_constraints: bool = True,
         weight_decay: float = 1e-5,
-        schedule_type: Literal["cosine", "linear"] = "cosine",
+        schedule_type: Literal["cosine", "linear", "polynomial"] = "cosine",
         warmup_iters: float = 0.1,
         precursor_encoding_mode: Literal["sum", "concat"] = "sum",
         include_rt: bool = False,
@@ -176,6 +179,9 @@ class AlphaNovo(
         self.schedule_type = schedule_type
         self.warmup_iters = warmup_iters
         self.lr = lr
+        self.lr_scaling = lr_scaling
+        self.reference_batch_size = reference_batch_size
+        self.polynomial_power = polynomial_power
         self.betas = betas
         self.eps = eps
         self.weight_decay = weight_decay
@@ -559,14 +565,30 @@ class AlphaNovo(
         The scheduler is configured here (not earlier) because trainer.estimated_stepping_batches
         is only accurate after the trainer is fully set up with the datamodule.
 
+        If lr_scaling is enabled, the learning rate is scaled linearly based on the
+        effective batch size relative to the reference batch size:
+            scaled_lr = base_lr * (effective_batch_size / reference_batch_size)
+
         Returns
         -------
         Tuple[torch.optim.Optimizer, Dict[str, Any]]
             The initialized AdamW optimizer and its learning rate scheduler.
         """
+        # Compute effective learning rate with optional linear scaling
+        effective_lr = self.lr
+        if self.lr_scaling:
+            effective_batch_size = self._compute_effective_batch_size()
+            lr_scale = effective_batch_size / self.reference_batch_size
+            effective_lr = self.lr * lr_scale
+            logger.info(
+                f"LR scaling: base_lr={self.lr}, effective_batch_size={effective_batch_size}, "
+                f"reference_batch_size={self.reference_batch_size}, scale={lr_scale:.4f}, "
+                f"effective_lr={effective_lr:.6f}"
+            )
+
         optimizer = torch.optim.AdamW(
             self.parameters(),
-            lr=self.lr,
+            lr=effective_lr,
             betas=self.betas,
             eps=self.eps,
             weight_decay=self.weight_decay,
@@ -577,5 +599,28 @@ class AlphaNovo(
             trainer=self.trainer,
             schedule_type=self.schedule_type,
             warmup_iters=self.warmup_iters,
+            polynomial_power=self.polynomial_power,
         )
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
+
+    def _compute_effective_batch_size(self) -> int:
+        """Compute the effective batch size from trainer configuration.
+
+        Returns
+        -------
+        int
+            The effective batch size (batch_size * accumulate * devices * nodes).
+        """
+        # Get batch size from datamodule if available
+        if hasattr(self.trainer, "datamodule") and self.trainer.datamodule is not None:
+            batch_size = self.trainer.datamodule.train_dataloader().batch_size
+        else:
+            # Fallback: try to get from trainer's train_dataloader
+            batch_size = 1
+            logger.warning("Could not determine batch size for LR scaling, using 1")
+
+        accumulate = self.trainer.accumulate_grad_batches
+        devices = self.trainer.num_devices
+        nodes = self.trainer.num_nodes
+
+        return batch_size * accumulate * devices * nodes
