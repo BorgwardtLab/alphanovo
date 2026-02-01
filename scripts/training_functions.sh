@@ -206,7 +206,7 @@ submit_experiments() {
                 --job-name="anovo_${NAME}"
                 --nodes="${NUM_NODES}"
                 --ntasks-per-node="${NUM_GPUS}"
-                --cpus-per-gpu="${cpus_per_gpu}"
+                --cpus-per-task="${cpus_per_gpu}"
                 --mem-per-gpu="${mem_per_gpu}"
                 --time="${TIME}"
                 --output="logs/slurm_logs/%j_%x.out"
