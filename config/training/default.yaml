@@ -12,6 +12,8 @@ max_epochs: 30
 num_sanity_val_steps: 0
 schedule_type: "cosine"
 polynomial_power: 1.0  # Power for polynomial decay schedule (1.0 = linear, BART default)
+# Optimizer type: "adamw" (default) or "adafactor" (T5-style, memory efficient)
+optimizer_type: "adamw"
 
 warmup_iters: 1000
 

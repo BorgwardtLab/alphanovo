@@ -17,6 +17,14 @@ dropout: 0.0
 activation: relu
 norm_first: false
 
+# Transformer architecture options (BART/T5 style)
+# final_layer_norm: Apply LayerNorm after all encoder/decoder layers (BART, T5)
+# scale_embeddings: Scale embeddings by sqrt(dim_model) (BART only, not T5)
+# tie_embeddings: Share decoder input/output embedding weights (BART, T5)
+final_layer_norm: false
+scale_embeddings: false
+tie_embeddings: false
+
 # Number of dimensions to use for encoding peak intensity.
 # Projected up to `dim_model` by default and summed with the peak m/z encoding.
 dim_intensity:
