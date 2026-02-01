@@ -675,3 +675,315 @@ def test_configure_optimizers_with_lr_scaling(alphabet: Alphabet) -> None:
         scheduler.step()
     peak_lr = scheduler.get_lr()[0]
     assert abs(peak_lr - expected_lr) < 1e-10, f"Expected peak_lr {expected_lr}, got {peak_lr}"
+
+
+def test_configure_optimizers_with_adafactor(alphabet: Alphabet) -> None:
+    """Test configure_optimizers with Adafactor optimizer (T5-style)."""
+    from unittest.mock import MagicMock
+
+    from transformers.optimization import Adafactor, AdafactorSchedule
+
+    from alphanovo.model.context import ContextConfig
+
+    model = AlphaNovo(
+        alphabet=alphabet,
+        dim_model=16,
+        n_head=2,
+        n_layers=1,
+        dim_feedforward=32,
+        num_return_sequences=1,
+        n_beams=1,
+        max_length=20,
+        optimizer_type="adafactor",
+        schedule_type="inverse_sqrt",
+        warmup_iters=100,
+        context_config=ContextConfig(enabled=False),
+    )
+
+    mock_trainer = MagicMock()
+    mock_trainer.precision = "32-true"
+    mock_trainer.world_size = 1
+    mock_trainer.estimated_stepping_batches = 1000
+    model._trainer = mock_trainer
+
+    optimizers, schedulers = model.configure_optimizers()
+
+    assert len(optimizers) == 1
+    assert isinstance(optimizers[0], Adafactor), f"Expected Adafactor, got {type(optimizers[0])}"
+    assert schedulers["interval"] == "step"
+    # When using inverse_sqrt schedule, AdafactorSchedule is used
+    assert isinstance(schedulers["scheduler"], AdafactorSchedule), (
+        f"Expected AdafactorSchedule, got {type(schedulers['scheduler'])}"
+    )
+
+
+def test_configure_optimizers_adafactor_with_relative_step(alphabet: Alphabet) -> None:
+    """Test that Adafactor uses relative_step=True with inverse_sqrt schedule."""
+    from unittest.mock import MagicMock
+
+    from transformers.optimization import Adafactor, AdafactorSchedule
+
+    from alphanovo.model.context import ContextConfig
+
+    model = AlphaNovo(
+        alphabet=alphabet,
+        dim_model=16,
+        n_head=2,
+        n_layers=1,
+        dim_feedforward=32,
+        num_return_sequences=1,
+        n_beams=1,
+        max_length=20,
+        optimizer_type="adafactor",
+        schedule_type="inverse_sqrt",
+        warmup_iters=100,
+        context_config=ContextConfig(enabled=False),
+    )
+
+    mock_trainer = MagicMock()
+    mock_trainer.precision = "32-true"
+    mock_trainer.world_size = 1
+    mock_trainer.estimated_stepping_batches = 1000
+    model._trainer = mock_trainer
+
+    optimizers, schedulers = model.configure_optimizers()
+
+    optimizer = optimizers[0]
+    assert isinstance(optimizer, Adafactor)
+    # Check that AdafactorSchedule is used (which handles relative_step internally)
+    assert isinstance(schedulers["scheduler"], AdafactorSchedule), (
+        "Adafactor with inverse_sqrt should use AdafactorSchedule"
+    )
+    # The optimizer should have relative_step enabled in its defaults
+    assert optimizer.defaults.get("relative_step", False), "Adafactor should have relative_step=True in defaults"
+
+
+def test_final_layer_norm_encoder(alphabet: Alphabet) -> None:
+    """Test that final_layer_norm adds LayerNorm to encoder output."""
+
+    from alphanovo.model.context import ContextConfig
+
+    # Create model WITH final_layer_norm
+    model_with_norm = AlphaNovo(
+        alphabet=alphabet,
+        dim_model=16,
+        n_head=2,
+        n_layers=1,
+        dim_feedforward=32,
+        num_return_sequences=1,
+        n_beams=1,
+        max_length=20,
+        final_layer_norm=True,
+        context_config=ContextConfig(enabled=False),
+    )
+
+    # Create model WITHOUT final_layer_norm
+    model_without_norm = AlphaNovo(
+        alphabet=alphabet,
+        dim_model=16,
+        n_head=2,
+        n_layers=1,
+        dim_feedforward=32,
+        num_return_sequences=1,
+        n_beams=1,
+        max_length=20,
+        final_layer_norm=False,
+        context_config=ContextConfig(enabled=False),
+    )
+
+    # Check encoder norm is set correctly
+    assert model_with_norm.encoder.transformer_encoder.norm is not None, (
+        "Encoder should have final LayerNorm when final_layer_norm=True"
+    )
+    assert model_without_norm.encoder.transformer_encoder.norm is None, (
+        "Encoder should NOT have final LayerNorm when final_layer_norm=False"
+    )
+
+
+def test_final_layer_norm_decoder(alphabet: Alphabet) -> None:
+    """Test that final_layer_norm adds LayerNorm to decoder output."""
+    from alphanovo.model.context import ContextConfig
+
+    # Create model WITH final_layer_norm
+    model_with_norm = AlphaNovo(
+        alphabet=alphabet,
+        dim_model=16,
+        n_head=2,
+        n_layers=1,
+        dim_feedforward=32,
+        num_return_sequences=1,
+        n_beams=1,
+        max_length=20,
+        final_layer_norm=True,
+        context_config=ContextConfig(enabled=False),
+    )
+
+    # Create model WITHOUT final_layer_norm
+    model_without_norm = AlphaNovo(
+        alphabet=alphabet,
+        dim_model=16,
+        n_head=2,
+        n_layers=1,
+        dim_feedforward=32,
+        num_return_sequences=1,
+        n_beams=1,
+        max_length=20,
+        final_layer_norm=False,
+        context_config=ContextConfig(enabled=False),
+    )
+
+    # Check decoder norm is set correctly
+    assert model_with_norm.decoder.transformer_decoder.norm is not None, (
+        "Decoder should have final LayerNorm when final_layer_norm=True"
+    )
+    assert model_without_norm.decoder.transformer_decoder.norm is None, (
+        "Decoder should NOT have final LayerNorm when final_layer_norm=False"
+    )
+
+
+def test_scale_embeddings(alphabet: Alphabet) -> None:
+    """Test that scale_embeddings scales decoder embeddings by sqrt(dim_model)."""
+    from alphanovo.model.context import ContextConfig
+
+    dim_model = 64
+
+    # Create model WITH scale_embeddings
+    model_with_scale = AlphaNovo(
+        alphabet=alphabet,
+        dim_model=dim_model,
+        n_head=2,
+        n_layers=1,
+        dim_feedforward=128,
+        num_return_sequences=1,
+        n_beams=1,
+        max_length=20,
+        scale_embeddings=True,
+        context_config=ContextConfig(enabled=False),
+    )
+
+    # Create model WITHOUT scale_embeddings
+    model_without_scale = AlphaNovo(
+        alphabet=alphabet,
+        dim_model=dim_model,
+        n_head=2,
+        n_layers=1,
+        dim_feedforward=128,
+        num_return_sequences=1,
+        n_beams=1,
+        max_length=20,
+        scale_embeddings=False,
+        context_config=ContextConfig(enabled=False),
+    )
+
+    # Check embed_scale is set correctly
+    expected_scale = math.sqrt(dim_model)
+    assert abs(model_with_scale.decoder.embed_scale - expected_scale) < 1e-6, (
+        f"Decoder should have embed_scale={expected_scale} when scale_embeddings=True"
+    )
+    assert model_without_scale.decoder.embed_scale == 1.0, (
+        "Decoder should have embed_scale=1.0 when scale_embeddings=False"
+    )
+
+
+def test_tie_embeddings(alphabet: Alphabet) -> None:
+    """Test that tie_embeddings ties decoder input/output embeddings."""
+    from alphanovo.model.context import ContextConfig
+
+    # Create model WITH tie_embeddings
+    model_with_tie = AlphaNovo(
+        alphabet=alphabet,
+        dim_model=16,
+        n_head=2,
+        n_layers=1,
+        dim_feedforward=32,
+        num_return_sequences=1,
+        n_beams=1,
+        max_length=20,
+        tie_embeddings=True,
+        context_config=ContextConfig(enabled=False),
+    )
+
+    # Create model WITHOUT tie_embeddings
+    model_without_tie = AlphaNovo(
+        alphabet=alphabet,
+        dim_model=16,
+        n_head=2,
+        n_layers=1,
+        dim_feedforward=32,
+        num_return_sequences=1,
+        n_beams=1,
+        max_length=20,
+        tie_embeddings=False,
+        context_config=ContextConfig(enabled=False),
+    )
+
+    # Check that weights are tied (same object) when tie_embeddings=True
+    assert model_with_tie.decoder.final.weight is model_with_tie.decoder.aa_encoder.weight, (
+        "Decoder final.weight should be same object as aa_encoder.weight when tie_embeddings=True"
+    )
+
+    # Check that weights are NOT tied when tie_embeddings=False
+    assert model_without_tie.decoder.final.weight is not model_without_tie.decoder.aa_encoder.weight, (
+        "Decoder final.weight should NOT be same object as aa_encoder.weight when tie_embeddings=False"
+    )
+
+
+def test_bart_style_config(alphabet: Alphabet) -> None:
+    """Test BART-style configuration with all features enabled."""
+    from alphanovo.model.context import ContextConfig
+
+    model = AlphaNovo(
+        alphabet=alphabet,
+        dim_model=768,
+        n_head=12,
+        n_layers=6,
+        dim_feedforward=3072,
+        dropout=0.1,
+        activation="gelu",
+        norm_first=False,  # Post-LN
+        final_layer_norm=True,
+        scale_embeddings=True,
+        tie_embeddings=True,
+        num_return_sequences=1,
+        n_beams=1,
+        max_length=20,
+        optimizer_type="adamw",
+        schedule_type="polynomial",
+        polynomial_power=1.0,
+        context_config=ContextConfig(enabled=False),
+    )
+
+    # Verify BART-style settings
+    assert model.decoder.embed_scale == math.sqrt(768), "BART scales embeddings"
+    assert model.decoder.final.weight is model.decoder.aa_encoder.weight, "BART ties embeddings"
+    assert model.encoder.transformer_encoder.norm is not None, "BART has final LN"
+    assert model.decoder.transformer_decoder.norm is not None, "BART has final LN"
+
+
+def test_t5_style_config(alphabet: Alphabet) -> None:
+    """Test T5-style configuration."""
+    from alphanovo.model.context import ContextConfig
+
+    model = AlphaNovo(
+        alphabet=alphabet,
+        dim_model=512,
+        n_head=8,
+        n_layers=6,
+        dim_feedforward=2048,
+        dropout=0.1,
+        activation="relu",
+        norm_first=True,  # Pre-LN
+        final_layer_norm=True,
+        scale_embeddings=False,  # T5 doesn't scale embeddings
+        tie_embeddings=True,
+        num_return_sequences=1,
+        n_beams=1,
+        max_length=20,
+        context_config=ContextConfig(enabled=False),
+    )
+
+    # Verify T5-style settings
+    assert model.decoder.embed_scale == 1.0, "T5 does NOT scale embeddings"
+    assert model.decoder.final.weight is model.decoder.aa_encoder.weight, "T5 ties embeddings"
+    assert model.encoder.transformer_encoder.norm is not None, "T5 has final LN"
+    assert model.decoder.transformer_decoder.norm is not None, "T5 has final LN"

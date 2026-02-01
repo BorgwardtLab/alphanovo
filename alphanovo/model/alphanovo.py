@@ -129,15 +129,19 @@ class AlphaNovo(
         betas: tuple[float, float] = (0.9, 0.999),
         do_sample: bool = False,
         eps: float = 1e-8,
+        final_layer_norm: bool = False,
         init_std: float | None = None,
         lr: float = 5e-4,
         lr_scaling: bool = False,
         norm_first: bool = True,
+        optimizer_type: Literal["adamw", "adafactor"] = "adamw",
         polynomial_power: float = 1.0,
         reference_batch_size: int = 256,
+        scale_embeddings: bool = False,
+        tie_embeddings: bool = False,
         use_constraints: bool = True,
         weight_decay: float = 1e-5,
-        schedule_type: Literal["cosine", "linear", "polynomial"] = "cosine",
+        schedule_type: Literal["cosine", "linear", "polynomial", "inverse_sqrt"] = "cosine",
         warmup_iters: float = 0.1,
         precursor_encoding_mode: Literal["sum", "concat"] = "sum",
         include_rt: bool = False,
@@ -176,6 +180,7 @@ class AlphaNovo(
         self.use_constraints = use_constraints
 
         # Optimizer hyperparameters.
+        self.optimizer_type = optimizer_type
         self.schedule_type = schedule_type
         self.warmup_iters = warmup_iters
         self.lr = lr
@@ -214,6 +219,7 @@ class AlphaNovo(
             dropout=self.dropout,
             dim_intensity=self.dim_intensity,
             use_context=use_context_encoder,
+            final_layer_norm=final_layer_norm,
         )
         self.decoder = PeptideDecoder(
             dim_model=self.dim_model,
@@ -229,6 +235,9 @@ class AlphaNovo(
             precursor_encoding_mode=self.precursor_encoding_mode,
             include_rt=self.include_rt,
             use_context=use_context_decoder,
+            final_layer_norm=final_layer_norm,
+            scale_embeddings=scale_embeddings,
+            tie_embeddings=tie_embeddings,
         )
         self.softmax = torch.nn.Softmax(2)
         self.train_teacher_forcing_loss = torch.nn.CrossEntropyLoss(
@@ -565,15 +574,25 @@ class AlphaNovo(
         The scheduler is configured here (not earlier) because trainer.estimated_stepping_batches
         is only accurate after the trainer is fully set up with the datamodule.
 
-        If lr_scaling is enabled, the learning rate is scaled linearly based on the
+        Supports two optimizers:
+        - AdamW: Standard optimizer with optional LR scaling
+        - Adafactor: Memory-efficient optimizer used by T5 (uses relative_step for LR)
+
+        If lr_scaling is enabled (AdamW only), the learning rate is scaled linearly based on the
         effective batch size relative to the reference batch size:
             scaled_lr = base_lr * (effective_batch_size / reference_batch_size)
 
         Returns
         -------
         Tuple[torch.optim.Optimizer, Dict[str, Any]]
-            The initialized AdamW optimizer and its learning rate scheduler.
+            The initialized optimizer and its learning rate scheduler.
         """
+        if self.optimizer_type == "adafactor":
+            return self._configure_adafactor()
+        return self._configure_adamw()
+
+    def _configure_adamw(self) -> tuple[list[torch.optim.Optimizer], dict[str, Any]]:
+        """Configure AdamW optimizer with external LR scheduler."""
         # Compute effective learning rate with optional linear scaling
         effective_lr = self.lr
         if self.lr_scaling:
@@ -601,6 +620,63 @@ class AlphaNovo(
             warmup_iters=self.warmup_iters,
             polynomial_power=self.polynomial_power,
         )
+        return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
+
+    def _configure_adafactor(self) -> tuple[list[torch.optim.Optimizer], dict[str, Any]]:
+        """Configure Adafactor optimizer with built-in LR scheduling.
+
+        Adafactor is the optimizer used by T5. It has several key features:
+        - Memory-efficient: stores only row/column sums of second moment
+        - Built-in LR scaling based on parameter RMS
+        - Optional relative_step mode with inverse sqrt decay
+
+        References
+        ----------
+        - Adafactor paper: https://arxiv.org/abs/1804.04235
+        - T5 paper: https://arxiv.org/abs/1910.10683
+        """
+        try:
+            from transformers.optimization import Adafactor
+        except ImportError as e:
+            msg = "Adafactor requires transformers package. Install with: pip install transformers"
+            raise ImportError(msg) from e
+
+        # For T5-style training, use relative_step=True with warmup_init=True
+        # This implements inverse sqrt LR decay after warmup
+        use_relative_step = self.schedule_type == "inverse_sqrt"
+
+        optimizer = Adafactor(
+            self.parameters(),
+            lr=None if use_relative_step else self.lr,  # None enables relative_step LR
+            eps=(1e-30, 1e-3),  # Adafactor default
+            clip_threshold=1.0,  # Adafactor default
+            decay_rate=-0.8,  # Adafactor default
+            beta1=None,  # Adafactor doesn't use first moment by default
+            weight_decay=0.0,  # Adafactor handles weight decay differently
+            scale_parameter=True,  # Scale LR by parameter RMS
+            relative_step=use_relative_step,  # Use inverse sqrt decay
+            warmup_init=use_relative_step,  # Warmup from 0 when using relative_step
+        )
+        logger.info(
+            f"Adafactor optimizer: relative_step={use_relative_step}, lr={'auto' if use_relative_step else self.lr}"
+        )
+
+        if use_relative_step:
+            # Adafactor handles its own LR scheduling when relative_step=True
+            # Use AdafactorSchedule from transformers which is designed for this
+            from transformers.optimization import AdafactorSchedule
+
+            lr_scheduler = AdafactorSchedule(optimizer)
+        else:
+            # Use external scheduler
+            lr_scheduler = create_lr_scheduler(
+                optimizer=optimizer,
+                trainer=self.trainer,
+                schedule_type=self.schedule_type,
+                warmup_iters=self.warmup_iters,
+                polynomial_power=self.polynomial_power,
+            )
+
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
 
     def _compute_effective_batch_size(self) -> int:
