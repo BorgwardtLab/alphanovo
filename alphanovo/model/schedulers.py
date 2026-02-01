@@ -63,7 +63,7 @@ def compute_schedule_params(
 def create_lr_scheduler(
     optimizer: torch.optim.Optimizer,
     trainer: pl.Trainer,
-    schedule_type: Literal["cosine", "linear", "polynomial"],
+    schedule_type: Literal["cosine", "linear", "polynomial", "inverse_sqrt"],
     warmup_iters: float,
     polynomial_power: float = 1.0,
 ) -> torch.optim.lr_scheduler.LRScheduler:
@@ -102,6 +102,8 @@ def create_lr_scheduler(
         return PolynomialWarmupScheduler(
             optimizer, warmup_iters=warmup, decay_iters=post_warmup_iters, power=polynomial_power
         )
+    if schedule_type == "inverse_sqrt":
+        return InverseSqrtWarmupScheduler(optimizer, warmup_iters=warmup)
     raise ValueError(f"Unknown schedule_type: {schedule_type}")
 
 
@@ -251,3 +253,53 @@ class PolynomialWarmupScheduler(torch.optim.lr_scheduler._LRScheduler):
         # Polynomial decay from 1.0 to end_lr_factor
         progress = min((epoch - self.warmup_iters) / self.decay_iters, 1.0)
         return (1.0 - self.end_lr_factor) * ((1.0 - progress) ** self.power) + self.end_lr_factor
+
+
+class InverseSqrtWarmupScheduler(torch.optim.lr_scheduler._LRScheduler):
+    """
+    Learning rate scheduler with linear warm-up followed by inverse square root decay.
+
+    This schedule is used by T5 and other models from Google Research. After warmup,
+    the learning rate decays according to: lr = base_lr / sqrt(step)
+
+    Parameters
+    ----------
+    optimizer : torch.optim.Optimizer
+        Optimizer object.
+    warmup_iters : int
+        The number of iterations for the linear warm-up of the learning rate.
+    timescale : float
+        Timescale for the inverse sqrt decay. Default 1.0 means decay starts
+        immediately after warmup. Larger values slow the decay.
+
+    References
+    ----------
+    - T5: https://arxiv.org/abs/1910.10683
+    - Attention Is All You Need: https://arxiv.org/abs/1706.03762
+    """
+
+    def __init__(
+        self,
+        optimizer: torch.optim.Optimizer,
+        warmup_iters: int,
+        timescale: float = 1.0,
+    ):
+        self.warmup_iters = warmup_iters
+        self.timescale = timescale
+        super().__init__(optimizer)
+
+    def get_lr(self) -> list[float]:
+        lr_factor = self.get_lr_factor(epoch=self.last_epoch)
+        return [base_lr * lr_factor for base_lr in self.base_lrs]
+
+    def get_lr_factor(self, epoch: int) -> float:
+        if epoch <= self.warmup_iters:
+            # Linear warmup from 0 to 1
+            if self.warmup_iters == 0:
+                return 1.0
+            return epoch / self.warmup_iters
+
+        # Inverse square root decay after warmup
+        # lr = 1 / sqrt((step - warmup) / timescale + 1)
+        decay_step = (epoch - self.warmup_iters) / self.timescale + 1
+        return 1.0 / np.sqrt(decay_step)
