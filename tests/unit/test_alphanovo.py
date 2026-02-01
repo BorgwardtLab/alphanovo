@@ -486,3 +486,81 @@ def test_beam_search_confidence_scores_single_sequence(
     assert output.conf.dim() == 2
     assert output.conf.shape == (2, 1)  # (batch_size, 1)
     assert output.prediction.shape[:2] == output.conf.shape
+
+
+def test_weight_initialization_with_init_std(alphabet: Alphabet) -> None:
+    """Test that BART-style weight initialization (N(0, init_std)) is applied correctly.
+
+    When init_std is provided, all Linear weights should be initialized from N(0, init_std),
+    biases should be zero, LayerNorm weights should be 1, and LayerNorm biases should be 0.
+    """
+    from unittest.mock import MagicMock
+
+    from alphanovo.model.context import ContextConfig
+
+    init_std = 0.02  # BART default
+
+    model = AlphaNovo(
+        alphabet=alphabet,
+        dim_model=16,
+        n_head=2,
+        n_layers=1,
+        dim_feedforward=32,
+        num_return_sequences=1,
+        n_beams=1,
+        max_length=20,
+        init_std=init_std,
+        context_config=ContextConfig(enabled=False),
+    )
+
+    mock_trainer = MagicMock()
+    mock_trainer.precision = "32-true"
+    mock_trainer.world_size = 1
+    model._trainer = mock_trainer
+
+    # Check that Linear layers have weights with reasonable std (close to init_std)
+    for name, module in model.named_modules():
+        if isinstance(module, torch.nn.Linear):
+            weight_std = module.weight.data.std().item()
+            # Allow some tolerance since random initialization has variance
+            assert 0.5 * init_std < weight_std < 2.0 * init_std, (
+                f"Linear {name} weight std {weight_std} not close to init_std {init_std}"
+            )
+            if module.bias is not None:
+                assert torch.allclose(module.bias.data, torch.zeros_like(module.bias.data)), (
+                    f"Linear {name} bias should be zero"
+                )
+        elif isinstance(module, torch.nn.LayerNorm):
+            assert torch.allclose(module.weight.data, torch.ones_like(module.weight.data)), (
+                f"LayerNorm {name} weight should be ones"
+            )
+            assert torch.allclose(module.bias.data, torch.zeros_like(module.bias.data)), (
+                f"LayerNorm {name} bias should be zeros"
+            )
+
+
+def test_weight_initialization_default_none(alphabet: Alphabet) -> None:
+    """Test that when init_std=None, PyTorch default initialization is used."""
+    from unittest.mock import MagicMock
+
+    from alphanovo.model.context import ContextConfig
+
+    model = AlphaNovo(
+        alphabet=alphabet,
+        dim_model=16,
+        n_head=2,
+        n_layers=1,
+        dim_feedforward=32,
+        num_return_sequences=1,
+        n_beams=1,
+        max_length=20,
+        init_std=None,  # PyTorch default (xavier_uniform)
+        context_config=ContextConfig(enabled=False),
+    )
+
+    mock_trainer = MagicMock()
+    mock_trainer.precision = "32-true"
+    mock_trainer.world_size = 1
+    model._trainer = mock_trainer
+
+    # Just verify model is created without error - PyTorch defaults vary by layer type

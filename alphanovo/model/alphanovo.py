@@ -129,6 +129,7 @@ class AlphaNovo(
         betas: tuple[float, float] = (0.9, 0.999),
         do_sample: bool = False,
         eps: float = 1e-8,
+        init_std: float | None = None,
         lr: float = 5e-4,
         norm_first: bool = True,
         use_constraints: bool = True,
@@ -263,6 +264,43 @@ class AlphaNovo(
             bos_token_id=self.alphabet.cls_idx,
         )
         self.generation_config.length_penalty = 1.0
+
+        # Apply custom weight initialization if specified (BART-style: N(0, init_std))
+        self.init_std = init_std
+        if init_std is not None:
+            self.apply(self._init_weights)
+            logger.info(f"Applied custom weight initialization with std={init_std}")
+
+    def _init_weights(self, module: torch.nn.Module) -> None:
+        """Initialize weights using BART-style initialization.
+
+        BART uses N(0, 0.02) for all weights. This method applies that initialization
+        to Linear layers, Embedding layers, and LayerNorm layers.
+
+        References
+        ----------
+        - BART: https://arxiv.org/abs/1910.13461
+        - fairseq BART implementation
+
+        Parameters
+        ----------
+        module : torch.nn.Module
+            The module to initialize.
+        """
+        if self.init_std is None:
+            return
+
+        if isinstance(module, torch.nn.Linear):
+            module.weight.data.normal_(mean=0.0, std=self.init_std)
+            if module.bias is not None:
+                module.bias.data.zero_()
+        elif isinstance(module, torch.nn.Embedding):
+            module.weight.data.normal_(mean=0.0, std=self.init_std)
+            if module.padding_idx is not None:
+                module.weight.data[module.padding_idx].zero_()
+        elif isinstance(module, torch.nn.LayerNorm):
+            module.bias.data.zero_()
+            module.weight.data.fill_(1.0)
 
     def _get_context(self, batch: BatchDict) -> torch.Tensor | None:
         """Return projected context vectors for a batch when enabled.

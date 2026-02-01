@@ -350,6 +350,7 @@ class TrainingMixin:
             "schedule_type": self.config.training.schedule_type,
             "warmup_iters": self.config.training.warmup_iters,
             "lr": self.config.training.learning_rate,
+            "init_std": self.config.training.init_std,
             "weight_decay": self.config.training.weight_decay,
             "norm_first": self.config.model.norm_first,
             "do_sample": self.config.model.do_sample,
