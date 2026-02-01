@@ -270,7 +270,14 @@ class DistributedEvalMixin:
             return
         for state_name in state_names:
             reduction_fx = metric._reductions.get(state_name, "sum")
-            if reduction_fx != "sum" and reduction_fx is not None:
+            # torchmetrics converts "sum" string to dim_zero_sum function
+            # Check for both the string and function forms
+            is_sum_reduction = (
+                reduction_fx is None
+                or reduction_fx == "sum"
+                or (callable(reduction_fx) and "sum" in getattr(reduction_fx, "__name__", ""))
+            )
+            if not is_sum_reduction:
                 raise ValueError(
                     f"Metric {type(metric).__name__} state '{state_name}' "
                     f"uses '{reduction_fx}' reduction, but manual sync only supports 'sum'. "
@@ -337,6 +344,29 @@ class DistributedEvalMixin:
                 setattr(metric, state_name, state)
             # ALLREDUCE with SUM - aggregates across all ranks
             dist.all_reduce(state, op=dist.ReduceOp.SUM)
+
+    def _sync_all_metrics(self, metrics: torch.nn.ModuleDict) -> None:
+        """Synchronize all metric states across ranks.
+
+        Parameters
+        ----------
+        metrics : torch.nn.ModuleDict
+            The metrics to sync.
+
+        Notes
+        -----
+        In multi-GPU settings, adds a barrier before ALLREDUCE operations to ensure
+        all ranks have completed their metric updates before synchronization begins.
+        """
+        if self.trainer.world_size > 1 and dist.is_initialized():
+            # Synchronize all ranks before the ALLREDUCE operations.
+            # Phase 1 metric updates may take different times on different ranks
+            # (depending on n_owned samples). Without this barrier, faster ranks
+            # would start all_reduce while slower ranks are still updating metrics.
+            dist.barrier()
+
+        for metric in metrics.values():
+            self._sync_metric_states(metric)
 
     def _process_epoch_end(
         self,
@@ -431,8 +461,7 @@ class DistributedEvalMixin:
         # Phase 2: Sync all metric states across ranks (ALLREDUCE)
         # This must happen AFTER all updates and BEFORE any compute()
         # All ranks participate, ensuring consistent collective ordering
-        for metric in metrics.values():
-            self._sync_metric_states(metric)
+        self._sync_all_metrics(metrics)
 
         # Phase 3: Compute and log (all ranks compute same value, only rank 0 logs)
         is_main_rank = self.trainer.global_rank == 0
