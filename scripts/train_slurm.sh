@@ -32,7 +32,7 @@ echo "========================================="
 
 # Run training
 set +e
-srun --mem=0 python scripts/train.py "$@" &
+srun --mem=0 --cpu-bind=none python scripts/train.py "$@" &
 SRUN_PID=$!
 
 # Translate SIGTERM (hardware failure) to SIGUSR1 for Lightning's graceful shutdown
