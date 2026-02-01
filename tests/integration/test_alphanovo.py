@@ -502,8 +502,19 @@ class TestEndToEndTraining:
         )
         trainer.fit(model, datamodule=datamodule)
 
-        # Get final loss after training
-        results_final = trainer.validate(model, datamodule=datamodule)
+        # Get final loss after training using a fresh trainer
+        # (reusing the same trainer after fit() can cause validation to return empty results)
+        trainer_final = pl.Trainer(
+            accelerator="gpu",
+            devices=1,
+            max_epochs=1,
+            enable_checkpointing=False,
+            logger=False,
+            enable_progress_bar=False,
+            num_sanity_val_steps=0,
+            default_root_dir=str(tmp_path),
+        )
+        results_final = trainer_final.validate(model, datamodule=datamodule)
         final_loss = results_final[0]["val/valid_greedy_loss"]
 
         # Loss should decrease (or at least not increase significantly)
