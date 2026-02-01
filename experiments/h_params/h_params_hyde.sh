@@ -123,7 +123,7 @@ config_baseline() {
     NAME="hparams_baseline"
     NUM_GPUS=4
     NUM_NODES=1
-    TIME="23:50:00"
+    TIME="7-00:00:00"
 
     local MAX_STEPS=500000
     local WARMUP_STEPS=1000
@@ -161,7 +161,7 @@ config_bart_training() {
     NAME="hparams_bart_training"
     NUM_GPUS=4
     NUM_NODES=1
-    TIME="23:50:00"
+    TIME="7-00:00:00"
 
     local MAX_STEPS=500000
     local WARMUP_STEPS=2500
@@ -203,7 +203,7 @@ config_t5_architecture() {
     NAME="hparams_t5_architecture"
     NUM_GPUS=4
     NUM_NODES=1
-    TIME="23:50:00"
+    TIME="7-00:00:00"
 
     local MAX_STEPS=500000
     local WARMUP_STEPS=2500
@@ -245,7 +245,7 @@ config_t5_adafactor() {
     NAME="hparams_t5_adafactor"
     NUM_GPUS=4
     NUM_NODES=1
-    TIME="23:50:00"
+    TIME="7-00:00:00"
 
     local MAX_STEPS=500000
     local WARMUP_STEPS=10000
