@@ -15,7 +15,7 @@ import pytest
 import torch
 
 from alphanovo.model.alphanovo import AlphaNovo
-from alphanovo.model.schedulers import CosineWarmupScheduler, LinearWarmupScheduler
+from alphanovo.model.schedulers import CosineWarmupScheduler, LinearWarmupScheduler, PolynomialWarmupScheduler
 from alphanovo.runtime.controller import ModelController
 
 
@@ -169,7 +169,7 @@ def _create_and_save_plot(
 @pytest.mark.parametrize("num_nodes", [1, 2, 4])
 @pytest.mark.parametrize("num_devices", [1, 2, 4, 8])
 @pytest.mark.parametrize("dataset_size", [100000])
-@pytest.mark.parametrize("schedule_type", ["cosine", "linear"])
+@pytest.mark.parametrize("schedule_type", ["cosine", "linear", "polynomial"])
 @pytest.mark.parametrize("warmup_iters", [10, 50, 100])
 @pytest.mark.parametrize("total_iters", [200, 500, 1000])
 def test_plot_learning_rate_schedules(num_nodes, num_devices, dataset_size, schedule_type, warmup_iters, total_iters):
@@ -213,6 +213,8 @@ def test_plot_learning_rate_schedules(num_nodes, num_devices, dataset_size, sche
 
     if schedule_type == "cosine":
         scheduler = CosineWarmupScheduler(optimizer, warmup_iters=warmup_iters, decay_iters=decay_iters)
+    elif schedule_type == "polynomial":
+        scheduler = PolynomialWarmupScheduler(optimizer, warmup_iters=warmup_iters, decay_iters=decay_iters, power=1.0)
     else:
         scheduler = LinearWarmupScheduler(optimizer, warmup_iters=warmup_iters)
 

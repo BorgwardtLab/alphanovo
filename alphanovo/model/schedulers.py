@@ -63,8 +63,9 @@ def compute_schedule_params(
 def create_lr_scheduler(
     optimizer: torch.optim.Optimizer,
     trainer: pl.Trainer,
-    schedule_type: Literal["cosine", "linear"],
+    schedule_type: Literal["cosine", "linear", "polynomial"],
     warmup_iters: float,
+    polynomial_power: float = 1.0,
 ) -> torch.optim.lr_scheduler.LRScheduler:
     """Create a learning rate scheduler using trainer's estimated stepping batches.
 
@@ -77,11 +78,14 @@ def create_lr_scheduler(
         The optimizer to schedule.
     trainer : pl.Trainer
         The Lightning trainer.
-    schedule_type : {"cosine", "linear"}
+    schedule_type : {"cosine", "linear", "polynomial"}
         Type of learning rate schedule.
     warmup_iters : float
         If < 1.0, fraction of total steps for warmup.
         If >= 1.0, absolute number of warmup steps.
+    polynomial_power : float
+        Power for polynomial decay schedule. Default 1.0 (linear decay).
+        BART uses power=1.0 (linear). Higher values decay faster initially.
 
     Returns
     -------
@@ -94,6 +98,10 @@ def create_lr_scheduler(
         return CosineWarmupScheduler(optimizer, warmup_iters=warmup, decay_iters=post_warmup_iters)
     if schedule_type == "linear":
         return LinearWarmupScheduler(optimizer, warmup_iters=warmup)
+    if schedule_type == "polynomial":
+        return PolynomialWarmupScheduler(
+            optimizer, warmup_iters=warmup, decay_iters=post_warmup_iters, power=polynomial_power
+        )
     raise ValueError(f"Unknown schedule_type: {schedule_type}")
 
 
@@ -181,3 +189,65 @@ class CosineWarmupScheduler(torch.optim.lr_scheduler._LRScheduler):
             return epoch / self.warmup_iters
         progress = (epoch - self.warmup_iters) / self.decay_iters
         return 0.5 * (1 + np.cos(np.pi * progress))
+
+
+class PolynomialWarmupScheduler(torch.optim.lr_scheduler._LRScheduler):
+    """
+    Learning rate scheduler with linear warm-up followed by polynomial decay.
+
+    This schedule is used by BART and many fairseq models. After warmup, the
+    learning rate decays according to: lr = base_lr * (1 - progress)^power
+
+    With power=1.0, this is linear decay (BART default).
+    With power>1.0, the decay is faster initially and slower near the end.
+
+    Parameters
+    ----------
+    optimizer : torch.optim.Optimizer
+        Optimizer object.
+    warmup_iters : int
+        The number of iterations for the linear warm-up of the learning rate.
+    decay_iters : int
+        The number of iterations for the polynomial decay phase.
+    power : float
+        The power of the polynomial. Default 1.0 (linear decay, BART-style).
+    end_lr_factor : float
+        The final learning rate as a fraction of peak. Default 0.0.
+
+    References
+    ----------
+    - BART: https://arxiv.org/abs/1910.13461
+    - fairseq polynomial_decay_schedule
+    """
+
+    def __init__(
+        self,
+        optimizer: torch.optim.Optimizer,
+        warmup_iters: int,
+        decay_iters: int,
+        power: float = 1.0,
+        end_lr_factor: float = 0.0,
+    ):
+        self.warmup_iters = warmup_iters
+        self.decay_iters = decay_iters
+        self.power = power
+        self.end_lr_factor = end_lr_factor
+        super().__init__(optimizer)
+
+    def get_lr(self) -> list[float]:
+        lr_factor = self.get_lr_factor(epoch=self.last_epoch)
+        return [base_lr * lr_factor for base_lr in self.base_lrs]
+
+    def get_lr_factor(self, epoch: int) -> float:
+        if epoch <= self.warmup_iters:
+            # Linear warmup from 0 to 1
+            if self.warmup_iters == 0:
+                return 1.0
+            return epoch / self.warmup_iters
+
+        if self.decay_iters == 0:
+            return self.end_lr_factor
+
+        # Polynomial decay from 1.0 to end_lr_factor
+        progress = min((epoch - self.warmup_iters) / self.decay_iters, 1.0)
+        return (1.0 - self.end_lr_factor) * ((1.0 - progress) ** self.power) + self.end_lr_factor
