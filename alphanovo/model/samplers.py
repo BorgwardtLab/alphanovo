@@ -99,6 +99,8 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         self._drop_last = drop_last
         self._indices: list[int] | None = None  # Lazy initialization
         self._epoch_override: int | None = None
+        # Track global_step at creation to detect fresh sampler vs mid-epoch resume
+        self._created_at_global_step: int = self._get_trainer_global_step()
 
     def _current_epoch(self) -> int:
         """Get the current epoch number for shuffling and skip logic.
@@ -121,6 +123,21 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         if self._trainer is None:
             return 0
         return int(self._trainer.current_epoch)
+
+    def _get_trainer_global_step(self) -> int:
+        """Get the trainer's current global step.
+
+        Returns
+        -------
+        int
+            Current global step, or 0 if trainer is not available.
+        """
+        if self._trainer is None:
+            return 0
+        try:
+            return int(self._trainer.global_step)
+        except AttributeError:
+            return 0
 
     def _get_accumulate_grad_batches(self) -> int:
         """Get the gradient accumulation factor for skip calculations.
@@ -156,8 +173,9 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
            be reset yet, containing values from the previous epoch. In this case,
            we should NOT skip samples.
 
-        We detect case (2) by checking if started==0: if we haven't started processing
-        any batches in this epoch yet, then any processed count must be stale.
+        We detect case (2) by comparing the trainer's current global_step to the
+        global_step when this sampler was created. If they're equal, no batches
+        have been processed with this sampler instance yet.
 
         Returns
         -------
@@ -167,15 +185,20 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         """
         if self._trainer is None:
             return 0
+
+        # If global_step hasn't changed since this sampler was created,
+        # we haven't processed any batches with this sampler instance yet.
+        # Any batch_progress values are stale from a previous sampler/epoch.
+        current_global_step = self._get_trainer_global_step()
+        if current_global_step == self._created_at_global_step:
+            return 0
+
         try:
             batch_progress = self._trainer.fit_loop.epoch_loop.batch_progress
         except AttributeError:
             return 0
         else:
-            # If started==0, we haven't begun this epoch yet.
-            # Any processed count is stale from the previous epoch.
-            # This handles the case where reload_dataloaders_every_n_epochs=1
-            # creates a new sampler before batch_progress is reset.
+            # Additional check: if started==0, we haven't begun this epoch yet.
             if batch_progress.current.started == 0:
                 return 0
             return batch_progress.current.processed

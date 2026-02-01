@@ -571,3 +571,57 @@ class TestEndToEndTraining:
         max_token_idx = integration_alphabet.vocab_size - 1
         assert (first_batch.prediction >= 0).all()
         assert (first_batch.prediction <= max_token_idx).all()
+
+    def test_multi_epoch_training_with_dataloader_reload(
+        self,
+        integration_alphabet: Alphabet,
+        test_data_path: Path,
+        tiny_alphanovo_config: dict,
+        tiny_datamodule_config: dict,
+        tmp_path: Path,
+    ) -> None:
+        """Test that training runs for multiple epochs with reload_dataloaders_every_n_epochs=1.
+
+        This is a regression test for a bug where training would stop after 1 epoch
+        because the sampler incorrectly detected stale batch_progress values at
+        epoch boundaries, causing it to skip all samples and exit with "No training batches".
+
+        The fix tracks global_step at sampler creation to distinguish between:
+        1. Fresh sampler at epoch boundary (should NOT skip samples)
+        2. Mid-epoch resume after checkpoint restore (should skip processed samples)
+        """
+        model = create_tiny_model(tiny_alphanovo_config, integration_alphabet)
+        datamodule = create_datamodule(tiny_datamodule_config, integration_alphabet, test_data_path)
+
+        accelerator = "gpu" if torch.cuda.is_available() else "cpu"
+        trainer = pl.Trainer(
+            accelerator=accelerator,
+            devices=1,
+            max_epochs=3,  # Train for 3 epochs
+            enable_checkpointing=False,
+            logger=False,
+            enable_progress_bar=False,
+            num_sanity_val_steps=0,
+            default_root_dir=str(tmp_path),
+            limit_train_batches=5,  # Limit batches for speed
+            limit_val_batches=2,
+            reload_dataloaders_every_n_epochs=1,  # Key: triggers sampler recreation
+        )
+
+        # This should NOT fail with "No training batches" at epoch 1
+        trainer.fit(model, datamodule=datamodule)
+
+        # Verify all 3 epochs completed
+        assert trainer.current_epoch == 3, (
+            f"Expected to complete 3 epochs, but only reached epoch {trainer.current_epoch}. "
+            "This may indicate the sampler epoch boundary bug has regressed."
+        )
+
+        # Verify samples were processed in each epoch (global_step should increase)
+        # The exact count depends on dataset size vs limit_train_batches.
+        # With 3 epochs completed, we should have processed at least some batches per epoch.
+        # The key validation is that all 3 epochs completed (assertion above).
+        assert trainer.global_step >= 3, (
+            f"Expected at least 3 global steps (at least 1 batch per epoch), "
+            f"but got {trainer.global_step}. Training may have stopped early."
+        )

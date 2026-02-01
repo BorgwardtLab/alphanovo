@@ -95,7 +95,10 @@ class TestModelControllerInit:
     def test_init_callbacks(self, minimal_config):
         """Test that callbacks are initialized."""
         controller = ModelController(minimal_config)
-        assert len(controller.callbacks) >= 2  # At least LearningRateMonitor and SetEpoch
+        # SetEpoch is always added; LearningRateMonitor is added when loggers are enabled
+        assert len(controller.callbacks) >= 1  # At least SetEpoch
+        callback_types = [type(cb).__name__ for cb in controller.callbacks]
+        assert "SetEpoch" in callback_types
 
     def test_init_with_checkpoint_callback(self, minimal_config):
         """Test initialization with checkpoint callback."""
