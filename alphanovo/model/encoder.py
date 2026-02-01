@@ -104,6 +104,7 @@ class SpectrumEncoder(torch.nn.Module):
         norm_first: bool = True,
         peak_encoder: bool = True,
         use_context: bool = False,
+        final_layer_norm: bool = False,
     ) -> None:
         """Initialize a SpectrumEncoder."""
         super().__init__()
@@ -130,9 +131,14 @@ class SpectrumEncoder(torch.nn.Module):
             norm_first=norm_first,
         )
 
+        # Final layer norm (used by BART and T5)
+        # Reference: https://docs.pytorch.org/docs/stable/generated/torch.nn.TransformerEncoder.html
+        encoder_norm = torch.nn.LayerNorm(dim_model) if final_layer_norm else None
+
         self.transformer_encoder = torch.nn.TransformerEncoder(
             layer,
             num_layers=n_layers,
+            norm=encoder_norm,
         )
 
     def forward(self, spectra: torch.Tensor, context: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
