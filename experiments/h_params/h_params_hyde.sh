@@ -81,7 +81,7 @@ apply_debug_overrides() {
         "data.limit_loaded_files=2"
         "loaders.train.batch_size=16"
         "training.accumulate_grad_batches=1"
-        "compute.compile=false"
+        "compute.compile=true"
         # Disable RichProgressBar to avoid Lightning resume bug
         # (assertion error when progress_bar_id is None on resume)
         "logs.rich_progress_bar=false"
@@ -131,6 +131,7 @@ config_baseline() {
     # Effective batch size: 256 * 2 * 4 GPUs = 2048 (same as 8 GPU with accum=1)
     HYDRA_OVERRIDES=(
         "data=mpib_metaptcm_v07"
+        "compute.compile=true"
         "loaders.train.batch_size=256"
         "training.accumulate_grad_batches=2"
         "training.validate_before_training=false"
@@ -168,6 +169,7 @@ config_bart_training() {
     # Effective batch size: 256 * 8 * 4 GPUs = 8192 (same as 8 GPU with accum=4)
     HYDRA_OVERRIDES=(
         "data=mpib_metaptcm_v07"
+        "compute.compile=true"
         "loaders.train.batch_size=256"
         "training.accumulate_grad_batches=8"
         "training.validate_before_training=false"
@@ -209,6 +211,7 @@ config_t5_architecture() {
     # Effective batch size: 256 * 8 * 4 GPUs = 8192 (same as 8 GPU with accum=4)
     HYDRA_OVERRIDES=(
         "data=mpib_metaptcm_v07"
+        "compute.compile=true"
         "loaders.train.batch_size=256"
         "training.accumulate_grad_batches=8"
         "training.validate_before_training=false"
@@ -250,6 +253,7 @@ config_t5_adafactor() {
     # Effective batch size: 256 * 8 * 4 GPUs = 8192 (same as 8 GPU with accum=4)
     HYDRA_OVERRIDES=(
         "data=mpib_metaptcm_v07"
+        "compute.compile=true"
         "loaders.train.batch_size=256"
         "training.accumulate_grad_batches=8"
         "training.validate_before_training=false"
@@ -328,6 +332,7 @@ submit_experiments_parallel() {
         HYDRA_OVERRIDES=()
         GPU_TYPE="${DEFAULT_GPU_TYPE}"
         PARTITION="${DEFAULT_PARTITION}"
+        unset EXPERIMENT_ID  # Generate fresh ID for each experiment
 
         # Load config
         "${config_func}"
