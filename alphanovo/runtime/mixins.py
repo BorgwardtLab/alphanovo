@@ -224,12 +224,20 @@ class TrainingMixin:
         Computes warmup iterations and decay (non-warmup) iterations for both
         cosine and linear schedules.
 
+        If max_steps > 0, it takes precedence over max_epochs for determining
+        total training iterations.
+
         Returns
         -------
         tuple[float, float]
             (warmup_iters, non_warmup_iters)
         """
-        if self.datamodule is not None and self.datamodule.train_dataset is not None:
+        # Determine total iterations: max_steps takes precedence if positive
+        max_steps = getattr(self.config.training, "max_steps", -1)
+        if max_steps > 0:
+            total_iters = max_steps
+            logger.info(f"Using max_steps={max_steps} to determine total iterations")
+        elif self.datamodule is not None and self.datamodule.train_dataset is not None:
             total_iters = math.ceil(
                 len(self.datamodule.train_dataset) * self.config.training.max_epochs / self.effective_batch_size
             )
@@ -243,7 +251,7 @@ class TrainingMixin:
             if warmup_iters > total_iters:
                 raise ValueError(
                     f"Warmup iterations ({warmup_iters}) cannot exceed total iterations ({total_iters}). "
-                    f"Adjust warmup_iters in config or increase dataset size/max_epochs."
+                    f"Adjust warmup_iters in config or increase dataset size/max_steps."
                 )
 
         non_warmup_iters = total_iters - warmup_iters
