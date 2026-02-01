@@ -16,9 +16,32 @@ from alphanovo.model.samplers import ResumableRandomSampler
 
 
 class DummyTrainer:
-    """Mock trainer for testing sampler behavior."""
+    """Mock trainer for testing sampler behavior.
 
-    def __init__(self, rank: int = 0, world_size: int = 1, current_epoch: int = 0, batches_processed: int = 0):
+    Parameters
+    ----------
+    rank : int
+        Global rank of this process.
+    world_size : int
+        Total number of processes.
+    current_epoch : int
+        Current training epoch (0-indexed).
+    batches_processed : int
+        Number of batches processed in current epoch.
+    batches_started : int, optional
+        Number of batches started in current epoch. If None, defaults to
+        batches_processed (simulating mid-epoch resume). Set to 0 to simulate
+        a fresh epoch start where batch_progress is stale.
+    """
+
+    def __init__(
+        self,
+        rank: int = 0,
+        world_size: int = 1,
+        current_epoch: int = 0,
+        batches_processed: int = 0,
+        batches_started: int | None = None,
+    ):
         self.current_epoch = current_epoch
         self.world_size = world_size
         self.global_rank = rank
@@ -27,9 +50,18 @@ class DummyTrainer:
         self.num_nodes = 1
         self.accumulate_grad_batches = 1
         # Mock the fit_loop structure for resumption state
+        # started=0 indicates we haven't begun this epoch (fresh start)
+        # started>0 indicates we're mid-epoch (genuine resume)
+        if batches_started is None:
+            batches_started = batches_processed
         self.fit_loop = SimpleNamespace(
             epoch_loop=SimpleNamespace(
-                batch_progress=SimpleNamespace(current=SimpleNamespace(processed=batches_processed))
+                batch_progress=SimpleNamespace(
+                    current=SimpleNamespace(
+                        started=batches_started,
+                        processed=batches_processed,
+                    )
+                )
             )
         )
 
@@ -505,6 +537,179 @@ class TestMultiGPUSamplerConsistency:
         assert lengths[0] % batch_size == 0, f"Length {lengths[0]} not divisible by batch_size {batch_size}"
 
         logger.info(f"All {n_gpus} ranks have {lengths[0]} samples, batch_size={batch_size}")
+
+
+class TestEpochTransition:
+    """Test sampler behavior during epoch transitions.
+
+    These tests verify that the sampler correctly handles the transition between
+    epochs, particularly when reload_dataloaders_every_n_epochs=1 causes a new
+    sampler to be created at each epoch boundary.
+
+    The key issue is that batch_progress.current.processed may not be reset
+    when the new sampler is created, causing it to incorrectly skip samples.
+    """
+
+    def test_new_sampler_at_epoch_boundary_should_not_skip(self):
+        """New sampler created at epoch boundary should not skip samples.
+
+        This reproduces the bug where training stops after 1 epoch because:
+        1. Epoch 0 completes (e.g., 100 batches processed)
+        2. reload_dataloaders_every_n_epochs=1 creates a NEW sampler for epoch 1
+        3. batch_progress.current.processed still shows 100 (not yet reset)
+        4. The new sampler incorrectly skips 100 batches worth of samples
+        5. With a small dataset, this results in 0 samples and training exits
+
+        The fix: A fresh sampler should not skip samples based on batch progress
+        from a previous epoch. We detect this by checking started==0.
+        """
+        dataset = torch.utils.data.TensorDataset(torch.arange(1000))
+
+        # Simulate state AFTER epoch 0 completes but BEFORE batch_progress is reset:
+        # - current_epoch has advanced to 1
+        # - batch_progress.current.processed still shows epoch 0's count (stale)
+        # - batch_progress.current.started is 0 (we haven't started epoch 1 yet)
+        trainer = DummyTrainer(
+            rank=0,
+            world_size=4,
+            current_epoch=1,  # We're starting epoch 1
+            batches_processed=100,  # Stale value from epoch 0
+            batches_started=0,  # Key: we haven't started epoch 1 yet
+        )
+
+        sampler = ResumableRandomSampler(
+            data_source=dataset,
+            trainer=trainer,
+            seed=42,
+            batch_size=8,
+            accumulate_grad_batches=2,
+            drop_last=True,
+        )
+
+        # The sampler should NOT skip any samples - it's a fresh sampler for epoch 1
+        # With 1000 samples, batch_size=8, world_size=4, we expect:
+        # chunk = 8 * 4 = 32, num_chunks = 1000 // 32 = 31
+        # samples per rank = 31 * 8 = 248
+        indices = list(iter(sampler))
+
+        # The bug would cause skip = 100 * 8 * 4 * 2 = 6400 samples
+        # which exceeds the dataset, resulting in 0 samples
+        assert len(indices) > 0, (
+            "Fresh sampler at epoch boundary should have samples. "
+            "Got 0 samples, indicating batch_progress from previous epoch "
+            "is incorrectly causing sample skipping."
+        )
+
+        # Verify we get the expected number for a fresh start
+        expected_samples_per_rank = (1000 // 32) * 8  # 31 * 8 = 248
+        assert len(indices) == expected_samples_per_rank, (
+            f"Expected {expected_samples_per_rank} samples for fresh epoch, "
+            f"got {len(indices)}. This suggests stale batch_progress is "
+            "being used to skip samples incorrectly."
+        )
+
+    def test_genuine_mid_epoch_resume_should_skip(self):
+        """When genuinely resuming mid-epoch, samples SHOULD be skipped.
+
+        This tests the legitimate use case: a job was preempted mid-epoch,
+        checkpointed, and resumed. The sampler should skip already-processed
+        samples to avoid reprocessing.
+        """
+        dataset = torch.utils.data.TensorDataset(torch.arange(1000))
+
+        # Simulate genuine mid-epoch resume:
+        # - current_epoch=0 (we're resuming IN epoch 0)
+        # - batches_processed=10 (we completed 10 batches before preemption)
+        # - batches_started=10 (we started 10 batches - indicates genuine resume)
+        trainer = DummyTrainer(
+            rank=0,
+            world_size=4,
+            current_epoch=0,  # Same epoch - genuine resume
+            batches_processed=10,  # Batches completed before preemption
+            batches_started=10,  # Key: started>0 indicates genuine resume
+        )
+
+        sampler = ResumableRandomSampler(
+            data_source=dataset,
+            trainer=trainer,
+            seed=42,
+            batch_size=8,
+            accumulate_grad_batches=2,
+            drop_last=True,
+        )
+
+        indices = list(iter(sampler))
+
+        # Should skip 10 * 8 * 4 * 2 = 640 samples
+        # Remaining: 1000 - 640 = 360
+        # With chunk=32, num_chunks = 360 // 32 = 11
+        # samples per rank = 11 * 8 = 88
+        expected_samples_per_rank = ((1000 - 640) // 32) * 8
+        assert len(indices) == expected_samples_per_rank, (
+            f"Mid-epoch resume should skip processed samples. Expected {expected_samples_per_rank}, got {len(indices)}"
+        )
+
+    def test_epoch_transition_multi_gpu_all_ranks_have_samples(self):
+        """All ranks should have samples after epoch transition.
+
+        This tests that the epoch transition bug doesn't cause some ranks
+        to have 0 samples while others have data, which would cause a
+        DDP hang.
+        """
+        dataset = torch.utils.data.TensorDataset(torch.arange(1000))
+
+        for rank in range(4):
+            trainer = DummyTrainer(
+                rank=rank,
+                world_size=4,
+                current_epoch=1,  # Starting epoch 1
+                batches_processed=100,  # Stale from epoch 0
+                batches_started=0,  # Fresh epoch start
+            )
+
+            sampler = ResumableRandomSampler(
+                data_source=dataset,
+                trainer=trainer,
+                seed=42,
+                batch_size=8,
+                accumulate_grad_batches=2,
+                drop_last=True,
+            )
+
+            indices = list(iter(sampler))
+            assert len(indices) > 0, f"Rank {rank} has 0 samples after epoch transition. This would cause a DDP hang."
+
+    def test_len_matches_iter_after_epoch_transition(self):
+        """__len__ and __iter__ should return consistent counts after epoch transition."""
+        dataset = torch.utils.data.TensorDataset(torch.arange(1000))
+
+        trainer = DummyTrainer(
+            rank=0,
+            world_size=4,
+            current_epoch=1,
+            batches_processed=100,  # Stale from epoch 0
+            batches_started=0,  # Fresh epoch start
+        )
+
+        sampler = ResumableRandomSampler(
+            data_source=dataset,
+            trainer=trainer,
+            seed=42,
+            batch_size=8,
+            accumulate_grad_batches=2,
+            drop_last=True,
+        )
+
+        len_before_iter = len(sampler)
+        indices = list(iter(sampler))
+        len_after_iter = len(sampler)
+
+        assert len_before_iter == len(indices), (
+            f"__len__ before iter ({len_before_iter}) != actual indices ({len(indices)})"
+        )
+        assert len_after_iter == len(indices), (
+            f"__len__ after iter ({len_after_iter}) != actual indices ({len(indices)})"
+        )
 
 
 class TestEdgeCases:

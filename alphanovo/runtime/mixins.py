@@ -1,5 +1,7 @@
 """Mixin classes for the ModelController."""
 
+# Allow numpy scalar types for checkpoint loading (PyTorch 2.x security feature)
+import contextlib
 import math
 import os
 from collections.abc import Callable
@@ -9,10 +11,14 @@ from pathlib import Path
 from typing import Any
 
 import lightning.pytorch as pl
+import numpy as np
 import omegaconf
 import pandas as pd
 import torch
 from lightning.pytorch.callbacks import ModelCheckpoint, RichModelSummary, RichProgressBar
+
+with contextlib.suppress(AttributeError, TypeError):
+    torch.serialization.add_safe_globals([np._core.multiarray.scalar])
 from lightning.pytorch.loggers import CometLogger, CSVLogger, TensorBoardLogger, WandbLogger
 from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
@@ -174,26 +180,51 @@ class SetupMixin:
         if self.config.logs.grad_check.enable:
             self.callbacks.append(GradCheck())
         if self.config.training.checkpoint.save_top_k is not None:
-            self.callbacks.append(self._create_checkpoint_callback())
+            self.callbacks.extend(self._create_checkpoint_callback())
         if self.config.logs.memory_usage.enable:
             self.callbacks.append(MemoryUsage())
         if self.config.logs.rich_progress_bar:
             self.callbacks.append(RichProgressBar())
 
-    def _create_checkpoint_callback(self) -> ModelCheckpoint:
-        """Create and return a model checkpoint callback."""
-        return ModelCheckpoint(
+    def _create_checkpoint_callback(self) -> list[ModelCheckpoint]:
+        """Create and return model checkpoint callbacks.
+
+        Returns two callbacks:
+        1. A monitored callback that saves the best models based on validation loss
+        2. A periodic callback that saves every N steps regardless of validation
+           (ensures checkpoints exist before first validation runs)
+        """
+        callbacks = []
+
+        # Periodic checkpoint callback - saves every N steps WITHOUT monitoring
+        # This ensures we have checkpoints even before validation runs
+        if self.config.training.checkpoint.every_n_train_steps:
+            periodic_callback = ModelCheckpoint(
+                dirpath=self.config.training.checkpoint.model_save_folder_path,
+                monitor=None,  # No monitoring - save unconditionally
+                save_top_k=-1,  # Keep all periodic checkpoints
+                filename="periodic-epoch{epoch:02d}-step{step:06d}",
+                save_last=True,
+                auto_insert_metric_name=False,
+                enable_version_counter=False,
+                every_n_train_steps=self.config.training.checkpoint.every_n_train_steps,
+            )
+            callbacks.append(periodic_callback)
+
+        # Best model callback - saves top K based on validation loss
+        best_callback = ModelCheckpoint(
             dirpath=self.config.training.checkpoint.model_save_folder_path,
             monitor="val/valid_greedy_loss",
             mode="min",
             save_top_k=self.config.training.checkpoint.save_top_k,
             filename="model-epoch{epoch:02d}-step{step:06d}-vloss{val/valid_greedy_loss:.4f}",
-            save_last=True,
             auto_insert_metric_name=False,
             enable_version_counter=False,
-            every_n_train_steps=self.config.training.checkpoint.every_n_train_steps,
             save_on_train_epoch_end=self.config.training.checkpoint.save_on_train_epoch_end,
         )
+        callbacks.append(best_callback)
+
+        return callbacks
 
 
 class TrainingMixin:
@@ -400,14 +431,18 @@ class TrainingMixin:
             )
             return
 
+        # Note: mode="reduce-overhead" uses CUDAGraphs which can cause
+        # "tensor output overwritten" errors when the same model is called
+        # multiple times per step (batches, autoregressive decoding, etc.)
+        # Using dynamic=True only (default mode) avoids CUDAGraph issues.
         if hasattr(model, "model"):
             if isinstance(model.model, torch.nn.Module) and not is_compiled(model.model):
-                model.model = torch.compile(model.model)
+                model.model = torch.compile(model.model, dynamic=True)
         elif hasattr(model, "encoder") and hasattr(model, "decoder"):
             if isinstance(model.encoder, torch.nn.Module) and not is_compiled(model.encoder):
-                model.encoder = torch.compile(model.encoder)
+                model.encoder = torch.compile(model.encoder, dynamic=True)
             if isinstance(model.decoder, torch.nn.Module) and not is_compiled(model.decoder):
-                model.decoder = torch.compile(model.decoder)
+                model.decoder = torch.compile(model.decoder, dynamic=True)
 
     def initialize_model(self, *, load_weights: bool = False) -> None:
         """Initialize the model based on configuration."""

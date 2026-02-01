@@ -148,18 +148,37 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         When resuming from a checkpoint, Lightning restores the batch progress.
         This method reads that progress from the trainer's fit loop state.
 
+        Important: This method must distinguish between:
+        1. Genuine mid-epoch resume: We're resuming from a checkpoint that was
+           saved mid-epoch. In this case, we should skip already-processed samples.
+        2. Fresh epoch start with stale batch_progress: When reload_dataloaders_every_n_epochs=1,
+           a new sampler is created at each epoch boundary. The batch_progress may not
+           be reset yet, containing values from the previous epoch. In this case,
+           we should NOT skip samples.
+
+        We detect case (2) by checking if started==0: if we haven't started processing
+        any batches in this epoch yet, then any processed count must be stale.
+
         Returns
         -------
         int
             Number of batches (optimizer steps) completed in current epoch.
-            Returns 0 if trainer is not available or not resuming.
+            Returns 0 if trainer is not available, not resuming, or batch_progress is stale.
         """
         if self._trainer is None:
             return 0
         try:
-            return self._trainer.fit_loop.epoch_loop.batch_progress.current.processed
+            batch_progress = self._trainer.fit_loop.epoch_loop.batch_progress
         except AttributeError:
             return 0
+        else:
+            # If started==0, we haven't begun this epoch yet.
+            # Any processed count is stale from the previous epoch.
+            # This handles the case where reload_dataloaders_every_n_epochs=1
+            # creates a new sampler before batch_progress is reset.
+            if batch_progress.current.started == 0:
+                return 0
+            return batch_progress.current.processed
 
     def _samples_to_skip(self, epoch: int) -> int:
         """Return the number of samples to skip for resume logic.
