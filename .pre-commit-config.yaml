@@ -6,6 +6,7 @@ repos:
     - id: end-of-file-fixer
     - id: check-yaml
     - id: check-added-large-files
+      exclude: ^uv\.lock$
     - id: debug-statements
       name: Check for IPython embed
       entry: from IPython import embed; embed()
