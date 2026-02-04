@@ -486,6 +486,37 @@ class TestCompileModel:
         controller._compile_model(controller.model)
         # Model should be compiled (this is environment-dependent)
 
+    def test_compiled_model_forward_pass(self, controller):
+        """Test that compiled model can run forward pass without errors.
+
+        This test catches torch.compile compatibility issues that only manifest
+        during actual inference, such as missing internal modules or graph
+        compilation failures.
+        """
+        controller.config.compute.compile = True
+        controller.initialize_trainer()
+        controller.initialize_model(load_weights=False)
+        controller._compile_model(controller.model)
+
+        # Create a minimal batch for inference
+        batch_size = 2
+        n_peaks = 50
+        device = next(controller.model.parameters()).device
+
+        batch = {
+            "spectra": torch.randn(batch_size, n_peaks, 2, device=device),
+            "precursors": torch.tensor([[500.0, 2.0, 250.0]] * batch_size, dtype=torch.float32, device=device),
+        }
+
+        # Run forward pass through encoder - this triggers torch.compile graph compilation
+        controller.model.eval()
+        with torch.no_grad():
+            encoder_output, attention_mask = controller.model.encode_inputs(batch["spectra"])
+
+        # Verify output shapes
+        assert encoder_output.last_hidden_state.shape[0] == batch_size
+        assert attention_mask.shape[0] == batch_size
+
 
 class TestLoadModel:
     """Test model loading from checkpoint."""
