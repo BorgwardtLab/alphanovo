@@ -429,3 +429,6 @@ pyrightconfig.json
 # Ignore only PDF and PNG files in the figures folder
 figures/*.pdf
 figures/*.png
+
+# Experiment-specific lock files (too large for git)
+experiments/**/uv.lock

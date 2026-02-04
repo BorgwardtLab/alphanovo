@@ -149,6 +149,10 @@ ignore = [
     "ANN",
     "ARG"
 ]
+# Experiment scripts have relaxed linting - they are not part of the main library
+"experiments/**.py" = [
+    "ALL"
+]
 
 
 [tool.ty.src]

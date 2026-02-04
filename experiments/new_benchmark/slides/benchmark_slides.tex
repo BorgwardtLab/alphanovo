@@ -1,0 +1,395 @@
+\documentclass[aspectratio=169]{beamer}
+\usetheme{default}
+\usecolortheme{default}
+
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{shapes,arrows,positioning,fit,backgrounds}
+\usepackage{xcolor}
+\usepackage{graphicx}
+
+% Define colors
+\definecolor{alphanovo}{RGB}{52,152,219}   % Blue - AlphaNovo
+\definecolor{instanovo}{RGB}{155,89,182}   % Purple - InstaNovo
+\definecolor{match}{RGB}{46,204,113}       % Green - FASTA match
+\definecolor{nomatch}{RGB}{231,76,60}      % Red - No match
+\definecolor{accent}{RGB}{255,152,0}       % Orange - Highlight
+
+\title{De Novo Peptide Sequencing Benchmark}
+\subtitle{AlphaNovo vs InstaNovo: FDR Analysis with FASTA Proteome Matching}
+\author{New Benchmark Experiment}
+\date{February 2026}
+
+\begin{document}
+
+\begin{frame}
+\titlepage
+\end{frame}
+
+%-----------------------------------------------------------
+\begin{frame}{Benchmark Overview}
+\begin{columns}
+\begin{column}{0.55\textwidth}
+\textbf{Goal:} Compare de novo sequencing models using FDR-calibrated evaluation
+
+\vspace{1em}
+\textbf{Ground Truth:}
+\begin{itemize}
+    \item FASTA proteome matching (Monodelphis domestica)
+    \item Aho-Corasick substring search
+    \item Peptides in proteome = likely correct
+\end{itemize}
+
+\vspace{1em}
+\textbf{Models Compared:}
+\begin{itemize}
+    \item \textcolor{alphanovo}{AlphaNovo} - with beam search features
+    \item \textcolor{instanovo}{InstaNovo} - with beam search features
+\end{itemize}
+\end{column}
+
+\begin{column}{0.45\textwidth}
+\textbf{Dataset Statistics:}
+\begin{center}
+\begin{tabular}{l r}
+\toprule
+\textbf{Metric} & \textbf{Value} \\
+\midrule
+Total spectra & 571,078 \\
+HDF files & 23 \\
+Enzymes & 3 (Chymo, Elas, ProtK) \\
+Species & \textit{M. domestica} \\
+\midrule
+AlphaNovo matches & 30.2\% \\
+InstaNovo matches & 33.5\% \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{column}
+\end{columns}
+\end{frame}
+
+%-----------------------------------------------------------
+\begin{frame}{Scoring Features Analyzed}
+\begin{columns}
+\begin{column}{0.5\textwidth}
+\textbf{Raw Model Scores:}
+\begin{itemize}
+    \item Model output confidence (0-1)
+    \item Direct from sequence prediction
+\end{itemize}
+
+\vspace{1em}
+\textbf{Beam Search Features:}
+\begin{itemize}
+    \item \textbf{Beam Margin}: $\log P(\text{top-1}) - \log P(\text{top-2})$
+    \item Higher margin = more confident
+    \item Best discriminator!
+\end{itemize}
+
+\vspace{1em}
+\textbf{Spectral Features (AlphaPeptDeep):}
+\begin{itemize}
+    \item Spectral angle (0-1)
+    \item Ion match rate
+    \item Winnow-calibrated confidence
+\end{itemize}
+\end{column}
+
+\begin{column}{0.5\textwidth}
+\begin{center}
+\textbf{Feature Discrimination Power}\\
+\small (Match/Non-Match Ratio)
+\vspace{0.5em}
+
+\begin{tabular}{l c c}
+\toprule
+\textbf{Feature} & \textcolor{alphanovo}{AlphaNovo} & \textcolor{instanovo}{InstaNovo} \\
+\midrule
+\textbf{Beam Margin} & \textbf{5.71x} & \textbf{3.47x} \\
+Calibrated & 2.14x & 1.78x \\
+Raw Score & 2.03x & 1.69x \\
+Spectral Angle & 1.41x & 1.37x \\
+\bottomrule
+\end{tabular}
+
+\vspace{1em}
+\small
+\textit{Beam margin has highest discrimination for both models}
+\end{center}
+\end{column}
+\end{columns}
+\end{frame}
+
+%-----------------------------------------------------------
+\begin{frame}{Key Finding: Beam Margin is the Best Discriminator}
+\begin{columns}
+\begin{column}{0.55\textwidth}
+\textbf{Why Beam Margin Works:}
+\begin{itemize}
+    \item Captures model \textit{certainty} vs \textit{uncertainty}
+    \item High margin: model strongly prefers top-1
+    \item Low margin: model uncertain between alternatives
+\end{itemize}
+
+\vspace{1em}
+\textbf{Bimodal Distribution (AlphaNovo):}
+\begin{itemize}
+    \item \textbf{Left peak} ($\sim$0): Uncertain predictions
+    \item \textbf{Right peak} ($\sim$0.3-0.5): Confident predictions
+    \item Matched peptides dominate right peak
+\end{itemize}
+
+\vspace{1em}
+\textbf{Implications:}
+\begin{itemize}
+    \item Use beam margin for filtering
+    \item More discriminative than spectral angle
+    \item No additional computation needed
+\end{itemize}
+\end{column}
+
+\begin{column}{0.45\textwidth}
+\begin{center}
+\textbf{Discrimination Comparison}
+\vspace{0.5em}
+
+\begin{tikzpicture}[scale=0.7]
+    % Bars for AlphaNovo
+    \fill[alphanovo] (0,0) rectangle (1,5.71);
+    \fill[alphanovo!70] (1.2,0) rectangle (2.2,2.14);
+    \fill[alphanovo!50] (2.4,0) rectangle (3.4,2.03);
+    \fill[alphanovo!30] (3.6,0) rectangle (4.6,1.41);
+
+    % Labels
+    \node[below, font=\tiny] at (0.5,0) {Beam};
+    \node[below, font=\tiny] at (1.7,0) {Calib};
+    \node[below, font=\tiny] at (2.9,0) {Raw};
+    \node[below, font=\tiny] at (4.1,0) {Spec};
+
+    % Y-axis
+    \draw[->] (0,0) -- (0,6.5) node[above] {\small Ratio};
+    \foreach \y in {1,2,3,4,5,6} {
+        \draw (-0.1,\y) -- (0.1,\y);
+        \node[left, font=\tiny] at (-0.1,\y) {\y x};
+    }
+
+    % Reference line
+    \draw[dashed, gray] (0,1) -- (5,1);
+
+    % Value labels
+    \node[above, font=\tiny] at (0.5,5.71) {5.7x};
+    \node[above, font=\tiny] at (1.7,2.14) {2.1x};
+    \node[above, font=\tiny] at (2.9,2.03) {2.0x};
+    \node[above, font=\tiny] at (4.1,1.41) {1.4x};
+
+    \node[below] at (2.3,-0.8) {\small AlphaNovo};
+\end{tikzpicture}
+\end{center}
+\end{column}
+\end{columns}
+\end{frame}
+
+%-----------------------------------------------------------
+\begin{frame}{Results: Unique Peptides at Score Thresholds}
+\begin{center}
+\begin{tabular}{l c c c c c c}
+\toprule
+& \multicolumn{3}{c}{\textcolor{alphanovo}{\textbf{AlphaNovo}}} & \multicolumn{3}{c}{\textcolor{instanovo}{\textbf{InstaNovo}}} \\
+\cmidrule{2-4} \cmidrule{5-7}
+\textbf{Threshold} & All & Matched & Match\% & All & Matched & Match\% \\
+\midrule
+$\geq$ 0.5 & 316K & 62K & 20\% & 355K & 70K & 20\% \\
+$\geq$ 0.7 & 198K & 60K & 30\% & 289K & 66K & 23\% \\
+$\geq$ 0.9 & 150K & 55K & 37\% & 234K & 59K & 25\% \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\vspace{1em}
+\textbf{Observations:}
+\begin{itemize}
+    \item Higher thresholds increase match rate but reduce total peptides
+    \item AlphaNovo: Better match rate at high thresholds
+    \item InstaNovo: More total peptides at all thresholds
+    \item Trade-off between coverage and accuracy
+\end{itemize}
+\end{frame}
+
+%-----------------------------------------------------------
+\begin{frame}{Filtering Recommendations}
+\begin{columns}
+\begin{column}{0.5\textwidth}
+\textbf{High Confidence Filter:}
+\begin{itemize}
+    \item Raw score $\geq$ 0.7 AND
+    \item Beam margin $\geq$ 0.3
+    \item Result: 77.7\% match rate
+\end{itemize}
+
+\vspace{1em}
+\textbf{Very High Confidence:}
+\begin{itemize}
+    \item Raw score $\geq$ 0.9
+    \item Result: 74.1\% match rate
+\end{itemize}
+
+\vspace{1em}
+\textbf{Spectral Validated:}
+\begin{itemize}
+    \item Raw score $\geq$ 0.7 AND
+    \item Spectral angle $\geq$ 0.3
+    \item Result: 63.7\% match rate
+\end{itemize}
+\end{column}
+
+\begin{column}{0.5\textwidth}
+\begin{center}
+\textbf{Filter Performance (AlphaNovo)}
+\vspace{0.5em}
+
+\begin{tabular}{l r r}
+\toprule
+\textbf{Filter} & \textbf{N} & \textbf{Match\%} \\
+\midrule
+Score + Margin & 116,935 & 77.7\% \\
+Score $\geq$ 0.9 & 197,846 & 74.1\% \\
+Score + Spectral & 112,844 & 63.7\% \\
+\bottomrule
+\end{tabular}
+
+\vspace{1em}
+\small
+\textit{Beam margin filtering outperforms spectral angle validation}
+\end{center}
+\end{column}
+\end{columns}
+\end{frame}
+
+%-----------------------------------------------------------
+\begin{frame}{Score Distribution Analysis}
+\begin{columns}
+\begin{column}{0.5\textwidth}
+\textbf{Raw Score:}
+\begin{itemize}
+    \item Good separation between matched/unmatched
+    \item Matched peptides cluster at high scores
+    \item Both models show similar pattern
+\end{itemize}
+
+\vspace{1em}
+\textbf{Calibrated Score:}
+\begin{itemize}
+    \item Winnow compresses overconfident predictions
+    \item Creates ``funky'' distribution shape
+    \item Better probability calibration
+\end{itemize}
+
+\vspace{1em}
+\textbf{Spectral Angle:}
+\begin{itemize}
+    \item Similar distributions for match/non-match
+    \item Weak discriminator (1.4x ratio)
+    \item Partial correctness explains overlap
+\end{itemize}
+\end{column}
+
+\begin{column}{0.5\textwidth}
+\begin{center}
+\textbf{Output Plots}
+\vspace{0.5em}
+
+\small
+\texttt{fasta\_mapping\_score\_distributions.pdf}
+\begin{itemize}
+    \item 2x4 grid: AlphaNovo / InstaNovo
+    \item Raw, Calibrated, Spectral, Beam Margin
+    \item Dual y-axes for counts
+\end{itemize}
+
+\vspace{1em}
+\texttt{final\_fdr\_analysis.pdf}
+\begin{itemize}
+    \item 4x4 comprehensive comparison
+    \item FDR curves, peptide counts
+    \item Feature discrimination
+    \item Model overlap analysis
+\end{itemize}
+\end{center}
+\end{column}
+\end{columns}
+\end{frame}
+
+%-----------------------------------------------------------
+\begin{frame}{Conclusions}
+\begin{columns}
+\begin{column}{0.6\textwidth}
+\textbf{Key Takeaways:}
+\begin{enumerate}
+    \item \textbf{Beam margin} is the best discriminator for both models
+    \begin{itemize}
+        \item AlphaNovo: 5.71x ratio
+        \item InstaNovo: 3.47x ratio
+    \end{itemize}
+    \item Spectral angle provides weak additional signal (1.4x)
+    \item Calibrated scores improve upon raw scores
+    \item Combined filtering (score + beam margin) achieves 78\% match rate
+\end{enumerate}
+
+\vspace{1em}
+\textbf{Recommendations:}
+\begin{itemize}
+    \item Prioritize beam margin for confidence filtering
+    \item Use raw score $\geq$ 0.7 + beam margin $\geq$ 0.3
+    \item Spectral validation less important than beam features
+\end{itemize}
+\end{column}
+
+\begin{column}{0.4\textwidth}
+\begin{center}
+\textbf{Summary Statistics}
+\vspace{0.5em}
+
+\begin{tabular}{l r}
+\toprule
+\textbf{Metric} & \textbf{Value} \\
+\midrule
+Total spectra & 571K \\
+\midrule
+\multicolumn{2}{c}{\textit{At score $\geq$ 0.7}} \\
+\midrule
+AlphaNovo peps & 198K \\
+InstaNovo peps & 289K \\
+Shared peptides & $\sim$150K \\
+\midrule
+Best feature & Beam Margin \\
+Best ratio & 5.71x \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{column}
+\end{columns}
+\end{frame}
+
+%-----------------------------------------------------------
+\begin{frame}{Future Work}
+\begin{itemize}
+    \item \textbf{Validation:} Confirm novel peptides through orthogonal methods (synthetic peptides, targeted MS)
+    \item \textbf{Feature engineering:} Explore additional beam search features (entropy, z-score)
+    \item \textbf{Model comparison:} Extend benchmark to other de novo models (Casanovo, etc.)
+    \item \textbf{Application:} Apply calibration framework to clinical samples
+\end{itemize}
+
+\vspace{2em}
+\begin{center}
+\Large
+\textbf{Questions?}
+
+\vspace{1em}
+\small
+Code: \texttt{experiments/new\_benchmark/}\\
+Plots: \texttt{data/monodelphis/plots/}
+\end{center}
+\end{frame}
+
+\end{document}
