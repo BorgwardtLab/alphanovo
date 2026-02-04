@@ -264,7 +264,7 @@ class TrainingMixin:
             (warmup_iters, non_warmup_iters)
         """
         # Determine total iterations: max_steps takes precedence if positive
-        max_steps = getattr(self.config.training, "max_steps", -1)
+        max_steps = self.config.training.max_steps if "max_steps" in self.config.training else -1
         if max_steps > 0:
             total_iters = max_steps
             logger.info(f"Using max_steps={max_steps} to determine total iterations")

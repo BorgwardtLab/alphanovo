@@ -1,5 +1,6 @@
 """Utilities for distributed training."""
 
+import functools
 import os
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -220,6 +221,7 @@ def rank_zero_only(fn: Callable[..., Any]) -> Callable[..., Any]:
     >>> log_message('Only printed on rank 0')
     """
 
+    @functools.wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         _, rank = get_world_size_and_rank()
         if rank == 0:
@@ -252,10 +254,24 @@ def log_rank_zero(level: str, message: str, *args: Any, **kwargs: Any) -> None:
     **kwargs : Any
         Keyword arguments passed to loguru.
 
+    Raises
+    ------
+    ValueError
+        If the log level is not one of 'debug', 'info', 'warning', 'error', 'critical'.
+
     Example
     -------
     >>> log_rank_zero('info', 'Training started with {} GPUs', 4)
     """
     _, rank = get_world_size_and_rank()
     if rank == 0:
-        getattr(logger, level)(message, *args, **kwargs)
+        level_funcs = {
+            "debug": logger.debug,
+            "info": logger.info,
+            "warning": logger.warning,
+            "error": logger.error,
+            "critical": logger.critical,
+        }
+        if level not in level_funcs:
+            raise ValueError(f"Unknown log level: {level}. Must be one of {list(level_funcs.keys())}")
+        level_funcs[level](message, *args, **kwargs)

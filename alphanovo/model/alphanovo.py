@@ -554,7 +554,11 @@ class AlphaNovo(
         return self.inference_step(batch, prediction_method=self.prediction_method)
 
     def on_train_epoch_end(self) -> None:
-        """Log the training loss at the end of each epoch."""
+        """Hook called at the end of each training epoch.
+
+        This method is intentionally empty. Training loss is logged per-step
+        in training_step() rather than at epoch end.
+        """
 
     def on_validation_epoch_end(self) -> None:
         """Deduplicate validation outputs and compute metrics at epoch end."""
@@ -688,10 +692,11 @@ class AlphaNovo(
             The effective batch size (batch_size * accumulate * devices * nodes).
         """
         # Get batch size from datamodule if available
-        if hasattr(self.trainer, "datamodule") and self.trainer.datamodule is not None:
-            batch_size = self.trainer.datamodule.train_dataloader().batch_size
+        datamodule = self.trainer.datamodule
+        if datamodule is not None:
+            batch_size = datamodule.train_batch_size
         else:
-            # Fallback: try to get from trainer's train_dataloader
+            # Fallback when datamodule is not available
             batch_size = 1
             logger.warning("Could not determine batch size for LR scaling, using 1")
 

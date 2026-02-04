@@ -265,24 +265,28 @@ class DistributedEvalMixin:
         ------
         ValueError
             If any state uses a reduction function other than "sum".
+        AttributeError
+            If the metric does not have the expected _reductions attribute.
         """
-        if not hasattr(metric, "_reductions"):
+        # TorchMetrics stores reduction functions in _reductions dict
+        # This attribute is set by add_state() and should always exist
+        if not isinstance(metric, torchmetrics.Metric):
             return
+        reductions = metric._reductions
         for state_name in state_names:
-            reduction_fx = metric._reductions.get(state_name, "sum")
+            reduction_fx = reductions.get(state_name, "sum")
             # torchmetrics converts "sum" string to dim_zero_sum function
             # Check for both the string and function forms
+            fx_name = str(getattr(reduction_fx, "__name__", "")) if callable(reduction_fx) else ""
             is_sum_reduction = (
-                reduction_fx is None
-                or reduction_fx == "sum"
-                or (callable(reduction_fx) and "sum" in getattr(reduction_fx, "__name__", ""))
+                reduction_fx is None or reduction_fx == "sum" or (callable(reduction_fx) and "sum" in fx_name)
             )
             if not is_sum_reduction:
                 raise ValueError(
                     f"Metric {type(metric).__name__} state '{state_name}' "
                     f"uses '{reduction_fx}' reduction, but manual sync only supports 'sum'. "
                     f"Either change the metric's dist_reduce_fx to 'sum' or use sync_on_compute=True (but might cause "
-                    f"innacurate results)."
+                    f"inaccurate results)."
                 )
 
     def _sync_metric_states(self, metric: torch.nn.Module) -> None:
