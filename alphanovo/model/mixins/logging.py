@@ -4,8 +4,7 @@ from lightning.pytorch import Trainer
 
 
 class TrainingStepLoggingMixin:
-    """
-    Mixin class providing custom step counter logging for training.
+    """Mixin class providing custom step counter logging for training.
 
     This mixin provides methods to log custom step counters that enable
     consistent comparison across different training configurations (e.g.,
@@ -38,8 +37,7 @@ class TrainingStepLoggingMixin:
     """
 
     def _log_step_counters(self, batch_size: int) -> None:
-        """
-        Log custom step counters for training comparison.
+        """Log custom step counters for training comparison.
 
         This method logs three metrics that can be used as X-axes in
         logging dashboards to compare runs with different training
@@ -52,17 +50,19 @@ class TrainingStepLoggingMixin:
 
         Notes
         -----
-        - backward_step: Total number of backward passes across all
-          accumulation steps. This is the same across all GPUs in DDP.
+        - forward_step: Total number of forward passes (same as total_batch_idx).
+        - backward_step: Total number of backward passes. In gradient accumulation,
+          each forward pass has one backward pass, so backward_step equals forward_step.
+          This is useful for comparing runs with different accumulate_grad_batches.
         - optimizer_step: The global optimizer step (increments after
           accumulate_grad_batches backward passes).
-        - samples_seen: Total samples processed = backward_step * batch_size * world_size.
+        - samples_seen: Total samples processed = forward_step * batch_size * world_size.
           This accounts for all GPUs processing data in parallel.
         """
         trainer: Trainer = self.trainer  # type: ignore[attr-defined]
 
         forward_step = trainer.fit_loop.total_batch_idx
-        backward_step = forward_step * trainer.accumulate_grad_batches
+        backward_step = forward_step  # One backward pass per forward pass
         optimizer_step = trainer.global_step
         world_size = trainer.world_size
         samples_seen = forward_step * batch_size * world_size
