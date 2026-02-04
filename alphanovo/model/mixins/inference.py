@@ -20,20 +20,32 @@ from alphanovo.model.outputs import InferenceOutput
 
 
 class InferenceHelpersMixin:
-    """
-    Mixin class providing helper methods for inference and generation.
+    """Mixin class providing helper methods for inference and generation.
 
     This class contains private helper methods used during inference and generation.
-    It assumes the inheriting class has the following attributes:
-    - alphabet: An Alphabet object with padding_idx, eos_idx, cls_idx
-    - decoder: The decoder model component
-    - device: The device the model is on
-    - max_length: Maximum sequence length
-    - min_peptide_len: Minimum peptide length
-    - precursor_mass_tol: Precursor mass tolerance
-    - isotope_error_range: Isotope error range tuple
-    - generation_config: GenerationConfig object
-    - softmax: Softmax layer
+
+    Notes
+    -----
+    The inheriting class must provide the following attributes:
+
+    - alphabet : Alphabet
+        Alphabet object with padding_idx, eos_idx, cls_idx.
+    - decoder : torch.nn.Module
+        The decoder model component.
+    - device : torch.device
+        The device the model is on.
+    - max_length : int
+        Maximum sequence length.
+    - min_peptide_len : int
+        Minimum peptide length.
+    - precursor_mass_tol : float
+        Precursor mass tolerance in ppm.
+    - isotope_error_range : tuple[int, int]
+        Isotope error range tuple.
+    - generation_config : GenerationConfig
+        HuggingFace generation configuration object.
+    - softmax : torch.nn.Module
+        Softmax layer.
     """
 
     def _autoregressive_greedy_decode(
@@ -43,8 +55,7 @@ class InferenceHelpersMixin:
         batch: BatchDict,
         context: torch.Tensor | None = None,
     ) -> InferenceOutput:
-        """
-        Perform autoregressive greedy decoding.
+        """Perform autoregressive greedy decoding.
 
         Parameters
         ----------
@@ -53,14 +64,14 @@ class InferenceHelpersMixin:
         encoder_attention_mask : torch.Tensor
             Attention mask for encoder outputs.
         batch : BatchDict
-            Batch dictionary containing the keys specified in BatchDict.
+            Batch dictionary containing spectra, precursors, gt_tokens, spec_idx.
         context : torch.Tensor, optional
             Projected context vectors for conditioning.
 
         Returns
         -------
         InferenceOutput
-            Output container with logits, predictions, confidences, and other metadata.
+            Output container with logits, predictions, confidences, and metadata.
         """
         batch_size = batch["spectra"].size(0)
         precursors = batch["precursors"]
@@ -139,20 +150,19 @@ class InferenceHelpersMixin:
         predictions: torch.Tensor,
         precursors: torch.Tensor,
     ) -> torch.Tensor:
-        """
-        Determine whether each predicted peptide fits the precursor m/z tolerance.
+        """Determine whether predicted peptides fit the precursor m/z tolerance.
 
         Parameters
         ----------
         predictions : torch.Tensor
-            Generated token IDs of shape (batch_size, num_return_sequences, seq_len).
+            Generated token IDs, shape (batch_size, num_return_sequences, seq_len).
         precursors : torch.Tensor
-            Precursor information tensor of shape (batch_size, 3).
+            Precursor information tensor, shape (batch_size, 3).
 
         Returns
         -------
         torch.Tensor
-            Boolean mask of shape (batch_size, num_return_sequences) indicating
+            Boolean mask, shape (batch_size, num_return_sequences), indicating
             whether each peptide matches the precursor tolerance.
         """
         batch_size, num_return_sequences, _ = predictions.shape
@@ -184,8 +194,7 @@ class InferenceHelpersMixin:
         precursors: torch.Tensor,
         predictions: torch.Tensor,
     ) -> torch.Tensor:
-        """
-        Compute final beam confidence from HuggingFace sequence scores.
+        """Compute final beam confidence from HuggingFace sequence scores.
 
         Parameters
         ----------
@@ -201,7 +210,7 @@ class InferenceHelpersMixin:
         Returns
         -------
         torch.Tensor
-            Confidence scores of shape (batch_size, num_return_sequences).
+            Confidence scores, shape (batch_size, num_return_sequences).
         """
         num_return_sequences = self.generation_config.num_return_sequences  # type: ignore[attr-defined]
         scores_1d = gen_output.get("sequences_scores", None)
@@ -272,25 +281,23 @@ class InferenceHelpersMixin:
         self,
         precursors: torch.Tensor,
     ) -> tuple[LogitsProcessorList, StoppingCriteriaList]:
-        """
-        Create Casanovo-style generation constraints.
+        """Create Casanovo-style generation constraints.
 
         All constraints are enforced through LogitsProcessors which mask invalid
-        tokens by setting their scores to -inf. This approach is more efficient
-        than using StoppingCriteria as it prevents invalid sequences from being
-        explored in the first place.
+        tokens by setting their scores to -inf. This is more efficient than
+        StoppingCriteria as it prevents invalid sequences from being explored.
 
         Parameters
         ----------
-        precursors : torch.Tensor of shape (batch_size, 3)
-            Precursor information for each spectrum.
+        precursors : torch.Tensor
+            Precursor information, shape (batch_size, 3).
 
         Returns
         -------
         logits_processor : LogitsProcessorList
             List of logits processors for constraint enforcement.
         stopping_criteria : StoppingCriteriaList
-            Empty list - all constraints are enforced via LogitsProcessors.
+            Empty list since constraints are enforced via LogitsProcessors.
         """
         processors = [
             # Prevent generation of the padding token which leads to empty sequences in greedy decoding.
@@ -332,8 +339,7 @@ class InferenceHelpersMixin:
         batch: BatchDict,
         context: torch.Tensor | None = None,
     ) -> InferenceOutput:
-        """
-        Perform constrained generation using beam search with optional constraints.
+        """Perform constrained generation using beam search with optional constraints.
 
         Parameters
         ----------
@@ -342,7 +348,7 @@ class InferenceHelpersMixin:
         encoder_attention_mask : torch.Tensor
             Attention mask for encoder outputs.
         batch : BatchDict
-            Batch dictionary containing the keys specified in BatchDict.
+            Batch dictionary containing spectra, precursors, gt_tokens, spec_idx.
         context : torch.Tensor, optional
             Projected context vectors for conditioning.
 
@@ -413,27 +419,21 @@ class InferenceHelpersMixin:
     def _align_logits_with_targets(
         self, gt_tokens: torch.Tensor, logits: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """
-        Align logits with ground truth targets by dropping the leading CLS token.
-
-        Drops the leading CLS token from the ground truth tokens so that logits
-        line up with predicted tokens for loss computation.
+        """Align logits with ground truth by dropping the leading CLS token.
 
         Parameters
         ----------
         gt_tokens : torch.Tensor
-            Ground truth token IDs of shape (batch_size, seq_len) including CLS token.
+            Ground truth token IDs, shape (batch_size, seq_len), including CLS token.
         logits : torch.Tensor
-            Model logits of shape (batch_size, seq_len, vocab_size).
+            Model logits, shape (batch_size, seq_len, vocab_size).
 
         Returns
         -------
-        tuple[torch.Tensor, torch.Tensor]
-            A tuple containing:
-            - val_targets: Ground truth tokens without the leading CLS token,
-              shape (batch_size, seq_len - 1)
-            - val_logits: Logits aligned to the target length,
-              shape (batch_size, target_len, vocab_size)
+        val_targets : torch.Tensor
+            Ground truth without leading CLS, shape (batch_size, seq_len - 1).
+        val_logits : torch.Tensor
+            Logits aligned to target length, shape (batch_size, target_len, vocab_size).
         """
         # Drop the leading CLS token from the targets so logits line up with predicted tokens.
         val_targets = gt_tokens[:, 1:]

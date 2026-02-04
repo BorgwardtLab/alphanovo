@@ -7,27 +7,34 @@ from transformers.modeling_outputs import BaseModelOutput
 
 
 class EncoderDecoderGenerationMixin:
-    """
-    Mixin class that provides GenerationMixin compatibility for encoder-decoder models.
+    """Mixin class for HuggingFace GenerationMixin compatibility.
 
-    This class contains all the methods required to make a model compatible with
-    HuggingFace's GenerationMixin. It assumes the inheriting class has the following
-    attributes:
-    - encoder: The encoder model component
-    - decoder: The decoder model component
-    - config: A PretrainedConfig object
-    - alphabet: An Alphabet object with padding_idx, eos_idx, cls_idx
+    This class provides methods required to make an encoder-decoder model
+    compatible with HuggingFace's GenerationMixin.
 
-    Class Properties Required for GenerationMixin
-    ----------------------------------------------
+    Attributes
+    ----------
     base_model_prefix : str
-        Prefix for the base model (default: "alphanovo")
+        Prefix for the base model (default: "alphanovo").
     main_input_name : str
-        Name of the main input (default: "spectra")
+        Name of the main input (default: "spectra").
     _is_stateful : bool
-        Whether the model is stateful (default: True)
+        Whether the model is stateful (default: True).
     _supports_cache_class : bool
-        Whether the model supports cache class (default: False)
+        Whether the model supports cache class (default: False).
+
+    Notes
+    -----
+    The inheriting class must provide the following attributes:
+
+    - encoder : torch.nn.Module
+        The encoder model component.
+    - decoder : torch.nn.Module
+        The decoder model component.
+    - config : PretrainedConfig
+        HuggingFace pretrained configuration object.
+    - alphabet : Alphabet
+        Alphabet object with padding_idx, eos_idx, cls_idx.
     """
 
     # Properties required for GenerationMixin
@@ -37,10 +44,9 @@ class EncoderDecoderGenerationMixin:
     _supports_cache_class: bool = False
 
     def get_encoder(self) -> Any:
-        """
-        Get the encoder component.
+        """Get the encoder component.
 
-        This method is required for the GenerationMixin to work.
+        Required by HuggingFace GenerationMixin.
 
         Returns
         -------
@@ -50,10 +56,9 @@ class EncoderDecoderGenerationMixin:
         return self.encoder  # type: ignore[attr-defined]
 
     def get_decoder(self) -> Any:
-        """
-        Get the decoder component.
+        """Get the decoder component.
 
-        This method is required for the GenerationMixin to work.
+        Required by HuggingFace GenerationMixin.
 
         Returns
         -------
@@ -65,8 +70,7 @@ class EncoderDecoderGenerationMixin:
     def encode_inputs(
         self, spectra: torch.Tensor, context: torch.Tensor | None = None
     ) -> tuple[BaseModelOutput, torch.Tensor]:
-        """
-        Encode the input spectra.
+        """Encode the input spectra.
 
         Parameters
         ----------
@@ -77,17 +81,16 @@ class EncoderDecoderGenerationMixin:
 
         Returns
         -------
-        tuple[BaseModelOutput, torch.Tensor]
-            A tuple containing:
-            - BaseModelOutput with the encoded representations
-            - Attention mask tensor
+        encoder_outputs : BaseModelOutput
+            BaseModelOutput with the encoded representations.
+        attention_mask : torch.Tensor
+            Attention mask tensor.
         """
         memories, mem_masks = self.encoder(spectra, context=context)  # type: ignore[attr-defined]
         return BaseModelOutput(last_hidden_state=memories), mem_masks
 
     def prepare_inputs_for_generation(self, input_ids: torch.Tensor, **model_kwargs: Any) -> dict[str, Any]:
-        """
-        Prepare the inputs for generation.
+        """Prepare inputs for generation.
 
         Parameters
         ----------
@@ -113,10 +116,9 @@ class EncoderDecoderGenerationMixin:
         }
 
     def prepare_logits_for_generation(self, logits: torch.Tensor, cur_len: int, **kwargs: dict) -> torch.Tensor:
-        """
-        Prepare the logits for generation.
+        """Prepare logits for generation.
 
-        This method can be used to modify logits before generation, e.g., to disallow
+        This method can modify logits before generation, e.g., to disallow
         special tokens by setting their logits to -inf.
 
         Parameters
@@ -138,27 +140,23 @@ class EncoderDecoderGenerationMixin:
     def _expand_inputs_for_generation(
         self, input_ids: torch.Tensor, expand_size: int = 1, **model_kwargs: Any
     ) -> tuple[torch.Tensor, dict[str, Any]]:
-        """
-        Expand the inputs for generation.
-
-        This method is required for beam search and other generation strategies that
-        require duplicating inputs.
+        """Expand inputs for beam search and other generation strategies.
 
         Parameters
         ----------
         input_ids : torch.Tensor
             The input token IDs.
-        expand_size : int, optional
-            The expansion factor (default: 1).
+        expand_size : int, default=1
+            The expansion factor.
         **model_kwargs : Any
             Additional model keyword arguments.
 
         Returns
         -------
-        tuple[torch.Tensor, dict[str, Any]]
-            A tuple containing:
-            - Expanded input_ids
-            - Dictionary with expanded model kwargs
+        expanded_input_ids : torch.Tensor
+            Expanded input_ids.
+        expanded_model_kwargs : dict[str, Any]
+            Dictionary with expanded model kwargs.
         """
         config = self.config  # type: ignore[attr-defined]
         if config.is_encoder_decoder:

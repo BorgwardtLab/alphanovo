@@ -22,55 +22,47 @@ from alphanovo.utils.io import seed_worker
 
 
 class DeNovoDataModule(pl.LightningDataModule):
-    """
-    Data loader to prepare MS/MS spectra for a Casanovo predictor.
+    """Data module for preparing MS/MS spectra for de novo peptide sequencing.
 
     Parameters
     ----------
-    train_paths : Optional[str]
-        Path to the directory containing spectral library files corresponding to the training data.
-    valid_paths : Optional[str]
-        Path to the directory containing spectral library files corresponding to the validation data.
-    test_paths : Optional[str]
-        Path to the directory containing spectral library files corresponding to the testing data.
-    train_batch_size : int
+    train_paths : str, optional
+        Path to the directory containing spectral library files for training.
+    valid_paths : str, optional
+        Path to the directory containing spectral library files for validation.
+    test_paths : str, optional
+        Path to the directory containing spectral library files for testing.
+    train_batch_size : int, default=128
         The batch size to use for training.
-    eval_batch_size : int
-        The batch size to use for inference.
-    n_peaks : Optional[int]
-        The number of top-n most intense peaks to keep in each spectrum. `None`
-        retains all peaks.
-    min_mz : float
-        The minimum m/z to include. The default is 140 m/z, in order to exclude
-        TMT and iTRAQ reporter ions.
-    max_mz : float
+    eval_batch_size : int, default=1028
+        The batch size to use for validation/testing.
+    n_peaks : int, optional
+        The number of top-n most intense peaks to keep in each spectrum.
+        None retains all peaks.
+    min_mz : float, default=50.0
+        The minimum m/z to include.
+    max_mz : float, default=2500.0
         The maximum m/z to include.
-    min_intensity : float
-        Remove peaks whose intensity is below `min_intensity` percentage of the
-        base peak intensity.
-    remove_precursor_tol : float
-        Remove peaks within the given mass tolerance in Dalton around the
-        precursor mass.
+    min_intensity : float, default=0.01
+        Remove peaks whose intensity is below this percentage of base peak.
+    remove_precursor_tol : float, default=2.0
+        Remove peaks within this mass tolerance (Da) around the precursor mass.
     n_workers : int, optional
-        The number of workers to use for data loading. By default, the number of
-        available CPU cores on the current machine is used.
-    random_state : Optional[int]
-        The NumPy random state. ``None`` leaves mass spectra in the order they
-        were parsed.
-    is_preprocessed : bool
-        Whether the data is preprocessed.
-    min_sequence_coverage : float
-        The minimum sequence coverage to include, ranges from 0 to 1.
-    seed : int
-        The seed to use for the random number generator.
+        The number of workers for data loading. Defaults to CPU count.
+    random_state : int, optional
+        NumPy random state for reproducibility. None preserves file order.
+    is_preprocessed : bool, default=False
+        Whether the data has been preprocessed.
+    min_sequence_coverage : float, default=0.0
+        Minimum sequence coverage to include (0 to 1).
+    seed : int, default=42
+        Seed for random number generation.
     accumulate_grad_batches : int, default=1
-        Number of gradient accumulation steps. Used by the sampler to compute
-        global micro-batch size for proper sharding across ranks.
-    context_path : str | None
-        Path to JSON file containing instrument context vectors. If provided,
-        context vectors will be looked up and included in each batch.
-    context_dim : int
-        Dimension of the context vectors stored in the JSON file.
+        Gradient accumulation steps for computing global micro-batch size.
+    context_path : str, optional
+        Path to JSON file with instrument context vectors.
+    context_dim : int, default=16
+        Dimension of context vectors in the JSON file.
     """
 
     def __init__(  # noqa: PLR0913 # Too many arguments
@@ -113,7 +105,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.max_mz = max_mz
         self.min_intensity = min_intensity
         self.remove_precursor_tol = remove_precursor_tol
-        self.n_workers = n_workers if n_workers is not None else os.cpu_count()
+        self.n_workers = n_workers if n_workers is not None else (os.cpu_count() or 1)
         self.rng = np.random.default_rng(random_state)
         self.train_dataset = None
         self.valid_dataset = None
@@ -145,17 +137,15 @@ class DeNovoDataModule(pl.LightningDataModule):
         self._generator.manual_seed(seed)
 
     def setup(self, stage: str | None = None, *, annotated: bool = True) -> None:
-        """
-        Set up the PyTorch Datasets.
+        """Set up the PyTorch Datasets.
 
         Parameters
         ----------
-        stage : str {"fit", "validate", "test", "predict"}
-            The stage indicating which Datasets to prepare. All are prepared by
-            default if stage is None (manual call).
-        annotated: bool
-            True if peptide sequence annotations are available for the test
-            data.
+        stage : str, optional
+            The stage indicating which Datasets to prepare. One of "fit",
+            "validate", "test", or "predict". All are prepared if None.
+        annotated : bool, default=True
+            Whether peptide sequence annotations are available for test data.
         """
         dataset_class = self._resolve_dataset_class()
         dataset_kwargs = self._build_dataset_kwargs()
