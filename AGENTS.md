@@ -173,3 +173,13 @@ When implementing new metrics:
 4. Document the distributed training behavior in the metric's docstring
 5. Avoid using `getattr` to access attributes. We want things to fail if they are not accessible, we don't want it to go on without knowing something is misconfigured.
 6. No silent fallbacks or defensive defaults. If a config value is required, access it directly (`self.config.model.x`) rather than `.get("x", default)`. Misconfiguration should crash, not silently degrade.
+
+## Experiments Directory (`experiments/new_benchmark/`)
+
+This directory contains benchmark experiment code that is **not part of the main AlphaNovo library**.
+
+### Design Principles
+
+- **No backwards compatibility**: This is experimental code. Feel free to refactor, rename, or delete files as needed without worrying about breaking existing workflows.
+- **Isolated environments**: Different parts of the pipeline may use separate virtual environments. Each environment should be documented in the README.
+- **Self-contained**: Scripts should be runnable independently with clear CLI interfaces.
