@@ -203,8 +203,8 @@ class InferenceHelpersMixin:
         batch_size: int,
         precursors: torch.Tensor,
         predictions: torch.Tensor,
-    ) -> torch.Tensor:
-        """Compute final beam confidence from HuggingFace sequence scores.
+    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+        """Compute final beam confidence and beam features from HuggingFace sequence scores.
 
         Parameters
         ----------
@@ -219,8 +219,11 @@ class InferenceHelpersMixin:
 
         Returns
         -------
-        torch.Tensor
-            Confidence scores, shape (batch_size, num_return_sequences).
+        tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]
+            A tuple containing:
+            - Confidence scores of shape (batch_size, num_return_sequences)
+            - Beam margin of shape (batch_size,) or None if num_return_sequences < 2
+            - Beam entropy of shape (batch_size,) or None if num_return_sequences < 2
         """
         num_return_sequences = self.generation_config.num_return_sequences  # type: ignore[attr-defined]
         scores_1d = self._compute_sequence_scores_from_token_scores(
@@ -234,10 +237,29 @@ class InferenceHelpersMixin:
         else:
             scores = scores_1d[:batch_size].unsqueeze(1)
 
-        conf = torch.exp(scores)
         matches_precursor = self._compute_precursor_match_mask(predictions, precursors)
-        penalty = (~matches_precursor).to(dtype=conf.dtype)
-        return conf - penalty
+        penalty = (~matches_precursor).to(dtype=scores.dtype)
+        if torch.any(penalty):
+            scores = scores - penalty
+
+        confidence = torch.exp(scores)
+
+        # Compute beam features if we have multiple sequences
+        beam_margin = None
+        beam_entropy = None
+        if num_return_sequences >= 2:
+            # Margin: log_prob(top1) - log_prob(top2)
+            # scores are already log-probabilities, sorted by score descending
+            beam_margin = scores[:, 0] - scores[:, 1]
+
+            # Entropy: -sum(p * log(p)) over beam candidates
+            # Convert log-probs to normalized probabilities for entropy calculation
+            log_probs = scores - torch.logsumexp(scores, dim=1, keepdim=True)
+            probs = torch.exp(log_probs)
+            # Entropy = -sum(p * log(p)), using log_probs to avoid log(0)
+            beam_entropy = -torch.sum(probs * log_probs, dim=1)
+
+        return confidence, beam_margin, beam_entropy
 
     def _compute_sequence_scores_from_token_scores(
         self,
@@ -431,8 +453,8 @@ class InferenceHelpersMixin:
 
         gen_ids, _ = self.alphabet.trim_after_eos(gen_ids)
 
-        # Extract final sequence scores for confidence
-        beam_conf = self._compute_beam_confidence(
+        # Extract final sequence scores for confidence and beam features
+        beam_conf, beam_margin, beam_entropy = self._compute_beam_confidence(
             gen_output=gen_output,
             batch_size=batch_size,
             precursors=precursors,
@@ -446,6 +468,8 @@ class InferenceHelpersMixin:
             gt_tokens=gt_tokens,
             precursors=precursors,
             gen_config=self.generation_config.to_dict(),
+            beam_margin=beam_margin,
+            beam_entropy=beam_entropy,
         )
 
     def _align_logits_with_targets(

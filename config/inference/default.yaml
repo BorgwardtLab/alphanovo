@@ -14,5 +14,8 @@ compute_metrics: false
 output_path: null
 save_speclib: true
 
+# Export predictions in Winnow-compatible format (with beam search columns)
+save_winnow: false
+
 # Context path for inference (overrides data config context_path when set)
 context_path: null
