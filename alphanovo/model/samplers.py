@@ -301,7 +301,10 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         chunk = local_batch_size * world_size
 
         if chunk <= 0:
-            return remaining
+            raise ValueError(
+                f"Invalid chunk size: {chunk}. batch_size ({self._batch_size}) and world_size ({world_size}) "
+                f"must be positive integers."
+            )
 
         num_full_chunks = len(remaining) // chunk
         total_full = num_full_chunks * chunk
