@@ -644,11 +644,9 @@ def test_configure_optimizers_with_lr_scaling(alphabet: Alphabet) -> None:
     mock_trainer.num_devices = num_devices
     mock_trainer.num_nodes = num_nodes
 
-    # Mock the dataloader to return batch_size
-    mock_dataloader = MagicMock()
-    mock_dataloader.batch_size = batch_size
+    # Mock the datamodule to return train_batch_size
     mock_datamodule = MagicMock()
-    mock_datamodule.train_dataloader.return_value = mock_dataloader
+    mock_datamodule.train_batch_size = batch_size
     mock_trainer.datamodule = mock_datamodule
 
     model._trainer = mock_trainer
