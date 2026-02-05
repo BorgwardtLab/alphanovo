@@ -34,6 +34,7 @@ dependencies = [
     "comet-ml>=3.54.2",
     "watchdog>=6.0.0",
     "pyahocorasick",
+    "hydra-submitit-launcher",
 ]
 readme = "README.md"
 license = {file = "LICENSE"}
@@ -48,7 +49,6 @@ dev = [
     "ruff",
     "pre-commit",
     "ipython",
-    "hydra-submitit-launcher",
     "commitizen",
     "scalene",
     "uv",

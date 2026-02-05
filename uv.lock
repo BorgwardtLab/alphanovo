@@ -119,6 +119,7 @@ dependencies = [
     { name = "depthcharge-ms" },
     { name = "gputil" },
     { name = "hydra-core" },
+    { name = "hydra-submitit-launcher" },
     { name = "jiwer" },
     { name = "joblib" },
     { name = "lightning" },
@@ -144,7 +145,6 @@ dependencies = [
 [package.optional-dependencies]
 dev = [
     { name = "commitizen" },
-    { name = "hydra-submitit-launcher" },
     { name = "ipykernel" },
     { name = "ipython" },
     { name = "matplotlib" },
@@ -172,7 +172,7 @@ requires-dist = [
     { name = "depthcharge-ms", specifier = "==0.2.3" },
     { name = "gputil" },
     { name = "hydra-core" },
-    { name = "hydra-submitit-launcher", marker = "extra == 'dev'" },
+    { name = "hydra-submitit-launcher" },
     { name = "ipykernel", marker = "extra == 'dev'", specifier = ">=6.29.5" },
     { name = "ipython", marker = "extra == 'dev'" },
     { name = "jiwer" },

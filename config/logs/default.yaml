@@ -18,7 +18,7 @@ wandb:
     enable: false
     limit_rows: 10
   resume: allow
-  id: null
+  id: ${wandb_id:}
 tb:
   enable: true
   save_dir: ${logs.path}
@@ -35,7 +35,7 @@ comet:
   project: alphanovo
   workspace: mann-borgwardt
   name: null
-  experiment_key: null
+  experiment_key: ${comet_key:}
   online: true
   prefix: ""
   tags:
