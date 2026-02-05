@@ -50,4 +50,4 @@ memory_usage:
   enable: true
 grad_check:
   enable: true
-rich_progress_bar: true
+rich_progress_bar: false
