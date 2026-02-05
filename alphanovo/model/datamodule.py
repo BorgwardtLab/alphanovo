@@ -12,14 +12,16 @@ from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
 
 from alphanovo.dataset.collate import Collator
-from alphanovo.dataset.dataset import (
-    SpectraDataset,
-    SpectraIterableDataset,
-    UniformSpectraDataset,
-)
+from alphanovo.dataset.dataset import SpectraDataset
+from alphanovo.dataset.hf_streaming import HFSpectraStreamingDataset
 from alphanovo.model.distributed import get_world_size_and_rank
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.io import seed_worker
+
+DATASET_CLASSES = {
+    "spectra": SpectraDataset,
+    "spectra_hf_streaming": HFSpectraStreamingDataset,
+}
 
 
 class DeNovoDataModule(pl.LightningDataModule):
@@ -77,7 +79,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         max_mz: float = 2500.0,
         min_intensity: float = 0.01,
         remove_precursor_tol: float = 2.0,
-        dataset_type: str = "uniform",
+        dataset_type: str = "spectra",
         n_workers: int | None = None,
         random_state: int | None = None,
         min_sequence_coverage: float = 0.0,
@@ -111,12 +113,10 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.shuffle_train = shuffle_train
         self.shuffle_val = shuffle_val
         self.dataset_type = dataset_type
+        if self.dataset_type not in DATASET_CLASSES:
+            raise ValueError(f"Unsupported dataset type: {self.dataset_type}, must be one of {sorted(DATASET_CLASSES)}")
         if alphabet is None:
             raise ValueError("Alphabet is required")
-        if context_path is not None and dataset_type != "spectra":
-            raise ValueError(
-                f"Context conditioning is only supported with dataset_type='spectra', got '{dataset_type}'"
-            )
         self.context_path = context_path
         self.context_dim = context_dim
         self.collate_fn = Collator(
@@ -158,16 +158,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             self._setup_test_dataset(make_dataset_fn)
 
     def _resolve_dataset_class(self) -> type[torch.utils.data.Dataset]:
-        dataset_map: dict[str, type[torch.utils.data.Dataset]] = {
-            "uniform": UniformSpectraDataset,
-            "spectra": SpectraDataset,
-            "spectra_iterable": SpectraIterableDataset,
-        }
-        if self.dataset_type not in dataset_map:
-            raise ValueError(
-                f"Unknown dataset type: {self.dataset_type}, must be one of ['uniform', 'spectra', 'spectra_iterable']"
-            )
-        return dataset_map[self.dataset_type]
+        return DATASET_CLASSES[self.dataset_type]
 
     def _build_dataset_kwargs(self) -> dict[str, object]:
         dataset_kwargs: dict[str, object] = {
@@ -178,13 +169,10 @@ class DeNovoDataModule(pl.LightningDataModule):
             "min_intensity": self.min_intensity,
             "remove_precursor_tol": self.remove_precursor_tol,
             "is_preprocessed": self.is_preprocessed,
+            "min_sequence_coverage": self.min_sequence_coverage,
+            "context_path": self.context_path,
+            "context_dim": self.context_dim,
         }
-
-        if self.dataset_type in {"spectra", "spectra_iterable"}:
-            dataset_kwargs["min_sequence_coverage"] = self.min_sequence_coverage
-        if self.dataset_type == "spectra":
-            dataset_kwargs["context_path"] = self.context_path
-            dataset_kwargs["context_dim"] = self.context_dim
         return dataset_kwargs
 
     def _needs_setup(
