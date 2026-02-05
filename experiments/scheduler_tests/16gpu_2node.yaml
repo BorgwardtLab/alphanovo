@@ -5,7 +5,8 @@
 # world_size=16, effective_batch=2048 (128*1*16)
 #
 # Usage:
-#   python scripts/train.py +scheduler_test=16gpu_2node hydra/launcher=slurm_h100 -m
+#   python experiments/scheduler_tests/run_scheduler_tests.py \\
+#       +scheduler_test=16gpu_2node hydra/launcher=slurm_h100 -m
 
 defaults:
   - override /data: mpib_metaptcm_v07
