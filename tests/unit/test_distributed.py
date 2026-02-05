@@ -343,16 +343,8 @@ class TestDistributedUtils:
         assert rank == 0
 
 
-class TestAllGatherVariableTensor:
-    """Tests for the `all_gather_variable_tensor` utility and related distributed flows.
-
-    These tests cover:
-    1. Basic functionality on single GPU.
-    2. Correctness with variable-sized tensors across ranks.
-    3. Handling of empty tensors.
-    4. Regression tests for specific deadlocks (collective ordering).
-    5. Manual metric state synchronization.
-    """
+class TestAllGatherVariableTensorSingleProcess:
+    """Tests for `all_gather_variable_tensor` in single-process mode."""
 
     def test_single_gpu(self):
         """Test single-process behavior (passthrough).
@@ -365,10 +357,21 @@ class TestAllGatherVariableTensor:
         assert torch.equal(gathered, tensor.flatten())
         assert sizes == [5]
 
-    @pytest.mark.skipif(
-        not torch.cuda.is_available() or torch.cuda.device_count() < 2,
-        reason="Requires 2 CUDA devices (skips on machines without 2 GPUs).",
-    )
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.cuda.device_count() < 2,
+    reason="Requires 2 CUDA devices (skips on machines without 2 GPUs).",
+)
+class TestAllGatherVariableTensorMultiGPU:
+    """Tests for `all_gather_variable_tensor` and related distributed flows on multi-GPU.
+
+    These tests cover:
+    1. Correctness with variable-sized tensors across ranks.
+    2. Handling of empty tensors.
+    3. Regression tests for specific deadlocks (collective ordering).
+    4. Manual metric state synchronization.
+    """
+
     def test_multi_gpu_variable_sizes_does_not_hang(self):
         """End-to-end NCCL `all_gather` on real GPUs (hang regression test).
 
@@ -417,10 +420,6 @@ class TestAllGatherVariableTensor:
         results = [queue.get_nowait() for _ in range(world_size)]
         assert sorted(results) == [("ok", 0), ("ok", 1)]
 
-    @pytest.mark.skipif(
-        not torch.cuda.is_available() or torch.cuda.device_count() < 2,
-        reason="Requires 2 CUDA devices (skips on machines without 2 GPUs).",
-    )
     def test_multi_gpu_rank_can_have_empty_tensor(self):
         """Regression test: variable-sized `all_gather` should not deadlock if a rank is empty.
 
@@ -465,10 +464,6 @@ class TestAllGatherVariableTensor:
         results = [queue.get_nowait() for _ in range(world_size)]
         assert sorted(results) == [("ok_empty", 0), ("ok_empty", 1)]
 
-    @pytest.mark.skipif(
-        not torch.cuda.is_available() or torch.cuda.device_count() < 2,
-        reason="Requires 2 CUDA devices (skips on machines without 2 GPUs).",
-    )
     def test_multi_gpu_collective_ordering_with_empty_outputs(self):
         """Regression test for NCCL collective ordering bug in `_process_epoch_end`.
 
@@ -524,10 +519,6 @@ class TestAllGatherVariableTensor:
         results = [queue.get_nowait() for _ in range(world_size)]
         assert sorted(results) == [("ok_ordering", 0), ("ok_ordering", 1)]
 
-    @pytest.mark.skipif(
-        not torch.cuda.is_available() or torch.cuda.device_count() < 2,
-        reason="Requires 2 CUDA devices (skips on machines without 2 GPUs).",
-    )
     def test_multi_gpu_manual_metric_state_allreduce(self):
         """Regression test: manual metric state aggregation does not hang and is correct.
 

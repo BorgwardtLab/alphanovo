@@ -156,10 +156,10 @@ def create_datamodule(
 # ============================================================================
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required for GPU tests")
 class TestSingleGPUTraining:
     """Tests for single-GPU training pipeline."""
 
-    @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required for GPU tests")
     def test_single_gpu_training_one_epoch(
         self,
         integration_alphabet: Alphabet,
@@ -189,7 +189,6 @@ class TestSingleGPUTraining:
         assert trainer.current_epoch == 1
         assert trainer.global_step > 0
 
-    @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required for GPU tests")
     def test_single_gpu_validation(
         self,
         integration_alphabet: Alphabet,
@@ -220,7 +219,6 @@ class TestSingleGPUTraining:
         assert len(results) > 0
         assert "val/valid_greedy_loss" in results[0]
 
-    @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required for GPU tests")
     def test_single_gpu_testing(
         self,
         integration_alphabet: Alphabet,
