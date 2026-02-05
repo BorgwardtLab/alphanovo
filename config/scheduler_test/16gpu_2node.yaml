@@ -1,0 +1,49 @@
+# @package _global_
+#
+# Scheduler Test: 16 GPUs across 2 nodes
+# Tests full multi-node scaling with all GPUs
+# world_size=16, effective_batch=2048 (128*1*16)
+#
+# Usage:
+#   python scripts/train.py +scheduler_test=16gpu_2node hydra/launcher=slurm_h100 -m
+
+defaults:
+  - override /data: mpib_metaptcm_v07
+  - override /model: test
+  - override /compute: default
+  - override /logs: default
+  - override /debug: debug
+
+data:
+  limit_loaded_files: 3
+
+compute:
+  devices: 8
+  num_nodes: 2
+
+loaders:
+  train:
+    batch_size: 128
+
+training:
+  accumulate_grad_batches: 1
+  schedule_type: cosine
+  validate_before_training: false
+  max_epochs: 2
+  warmup_iters: 500
+  seed:
+    random_seed: 3407
+
+debug:
+  enable: true
+  limit_val_batches: 0
+
+logs:
+  wandb:
+    name: scheduler_16gpu_2node
+    tags:
+      - scheduler-test
+      - 16gpu
+      - multi-node
+  comet:
+    name: scheduler_16gpu_2node
