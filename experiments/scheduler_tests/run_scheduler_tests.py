@@ -7,26 +7,25 @@ All single-node configurations maintain effective_batch_size = 1024.
 Usage
 -----
 Run a single test with SLURM (H100 cluster):
-    python scripts/train.py +scheduler_test=1gpu_baseline hydra/launcher=slurm_h100 -m
+    python experiments/scheduler_tests/run_scheduler_tests.py \\
+        +scheduler_test=1gpu_baseline hydra/launcher=slurm_h100 -m
 
 Run all scheduler tests via Hydra multirun:
-    python scripts/train.py \\
+    python experiments/scheduler_tests/run_scheduler_tests.py \\
         '+scheduler_test=1gpu_baseline,2gpu_1node,4gpu_1node,8gpu_1node,16gpu_2node' \\
         hydra/launcher=slurm_h100 -m
 
 Different clusters (use appropriate launcher):
     # H200 cluster
-    python scripts/train.py +scheduler_test=8gpu_1node hydra/launcher=slurm_h200 -m
+    python experiments/scheduler_tests/run_scheduler_tests.py \\
+        +scheduler_test=8gpu_1node hydra/launcher=slurm_h200 -m
 
     # A100 cluster (Raven)
-    python scripts/train.py +scheduler_test=8gpu_1node hydra/launcher=slurm_a100 -m
+    python experiments/scheduler_tests/run_scheduler_tests.py \\
+        +scheduler_test=8gpu_1node hydra/launcher=slurm_a100 -m
 
 Local execution (no SLURM, for debugging):
-    python scripts/train.py +scheduler_test=1gpu_baseline
-
-Or use this script directly (equivalent to scripts/train.py):
-    python experiments/scheduler_tests/run_scheduler_tests.py \\
-        +scheduler_test=1gpu_baseline hydra/launcher=slurm_h100 -m
+    python experiments/scheduler_tests/run_scheduler_tests.py +scheduler_test=1gpu_baseline
 
 Test configurations
 -------------------
@@ -53,12 +52,31 @@ from pathlib import Path
 
 import comet_ml  # noqa: F401
 import hydra
+from hydra.core.config_search_path import ConfigSearchPath
+from hydra.core.plugins import Plugins
+from hydra.plugins.search_path_plugin import SearchPathPlugin
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
 from alphanovo.model.distributed import get_world_size_and_rank
 from alphanovo.runtime import ModelController
+
+# Directory containing this script and the scheduler_test configs
+SCRIPT_DIR = Path(__file__).parent.absolute()
+
+
+class SchedulerTestSearchPath(SearchPathPlugin):
+    """Add scheduler_test configs to Hydra's search path."""
+
+    def manipulate_search_path(self, search_path: ConfigSearchPath) -> None:
+        """Add the local directory to Hydra's config search path."""
+
+        search_path.append(
+            provider="scheduler-tests",
+            path=f"file://{SCRIPT_DIR}",
+        )
+
 
 # Register custom resolvers for experiment IDs
 if not OmegaConf.has_resolver("wandb_id"):
@@ -134,4 +152,6 @@ def main(config: DictConfig) -> None:
 
 
 if __name__ == "__main__":
+    # Register the search path plugin before Hydra initializes
+    Plugins.instance().register(SchedulerTestSearchPath)
     main()
