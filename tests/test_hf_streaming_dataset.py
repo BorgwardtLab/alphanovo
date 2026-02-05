@@ -7,7 +7,7 @@ import pyarrow as pa
 import pytest
 from pyarrow import ipc
 
-from alphanovo.dataset.hf_streaming import HFSpectraStreamingDataset
+from alphanovo.dataset.arrow_dataset import HFSpectraStreamingDataset
 
 
 def _write_stream(path: Path, data: dict[str, list]) -> None:

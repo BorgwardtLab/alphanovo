@@ -11,9 +11,9 @@ from loguru import logger
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
 
+from alphanovo.dataset.arrow_dataset import HFSpectraStreamingDataset
 from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import SpectraDataset
-from alphanovo.dataset.hf_streaming import HFSpectraStreamingDataset
 from alphanovo.model.distributed import get_world_size_and_rank
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.io import seed_worker

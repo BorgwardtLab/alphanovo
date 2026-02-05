@@ -176,8 +176,7 @@ def load_fragments(
 ) -> int:
     """Copy fragment df columns from *file_handler* into *fragment_data* buffer.
 
-    Returns the updated `fragment_idx`. This logic was duplicated in LibLoader
-    and SpectraIterableDataset; now centralised.
+    Returns the updated `fragment_idx`.
     """
     fragment_df_current = file_handler["library"]["fragment_df"]
     n_fragments = fragment_df_current["mz"].shape[0]
@@ -255,9 +254,6 @@ def load_speclibs(
     min_sequence_coverage: float = 0.0,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Load and merge multiple flat spectral libraries.
-
-    This replaces the previously duplicated ``_load_speclibs`` methods in
-    ``LibLoader`` and ``SpectraIterableDataset``.
 
     Parameters
     ----------

@@ -11,11 +11,16 @@ import numpy as np
 import pyarrow as pa
 from loguru import logger
 from pyarrow import ipc
-from torch.utils.data import IterableDataset
+from torch.distributed import (
+    get_rank,  # type: ignore[attr-defined]
+    get_world_size,  # type: ignore[attr-defined]
+    is_initialized,  # type: ignore[attr-defined]
+)
+from torch.utils.data import IterableDataset, get_worker_info
 
 from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.context_lookup import ContextLookup
-from alphanovo.dataset.dataset import BaseSpectraDataset, IterableAdapter
+from alphanovo.dataset.dataset import BaseSpectraDataset
 from alphanovo.dataset.spectra_utils import preprocess_spectrum
 
 
@@ -161,7 +166,7 @@ class _ArrowStreamCursor:
         }
 
 
-class HFSpectraStreamingDataset(IterableAdapter, BaseSpectraDataset, IterableDataset):
+class HFSpectraStreamingDataset(BaseSpectraDataset, IterableDataset):
     """Stream spectra from a HF Arrow dataset with the SpectraDataset API.
 
     Parameters
@@ -229,6 +234,8 @@ class HFSpectraStreamingDataset(IterableAdapter, BaseSpectraDataset, IterableDat
         self._remove_precursor_tol = remove_precursor_tol
         self._is_preprocessed = is_preprocessed
 
+        self._epoch = 0
+
         self._precursor_paths = _list_arrow_shards(self.root_dir, "precursor")
         self._fragment_paths = _list_arrow_shards(self.root_dir, "fragment")
         if limit_loaded_files is not None:
@@ -249,6 +256,28 @@ class HFSpectraStreamingDataset(IterableAdapter, BaseSpectraDataset, IterableDat
             )
             self._num_rows = _count_rows_in_stream(self._precursor_paths)
 
+    def set_epoch(self, epoch: int) -> None:
+        """Called by the training loop at the start of every epoch."""
+        self._epoch = epoch
+
+    @staticmethod
+    def get_worker_info_and_rank() -> tuple[int, int]:
+        """Get the overall worker count and worker ID for distributed training."""
+        worker_info = get_worker_info()
+        if worker_info is not None:
+            num_workers, worker_id = worker_info.num_workers, worker_info.id
+        else:
+            num_workers, worker_id = 1, 0
+
+        if is_initialized():
+            world_size, rank_id = get_world_size(), get_rank()
+        else:
+            world_size, rank_id = 1, 0
+
+        overall_workers = num_workers * world_size
+        overall_worker_id = rank_id * num_workers + worker_id
+        return overall_workers, overall_worker_id
+
     def __len__(self) -> int:
         if self._num_rows is None:
             raise TypeError(
@@ -256,9 +285,9 @@ class HFSpectraStreamingDataset(IterableAdapter, BaseSpectraDataset, IterableDat
             )
         return self._num_rows
 
-    def _iter_precursor_rows(self) -> Iterator[tuple[int, dict[str, Any]]]:
+    def _iter_precursor_rows(self, precursor_paths: list[Path]) -> Iterator[tuple[int, dict[str, Any]]]:
         global_idx = 0
-        for path in self._precursor_paths:
+        for path in precursor_paths:
             with path.open("rb") as handle:
                 reader = ipc.open_stream(handle)
                 for batch in reader:
@@ -275,9 +304,19 @@ class HFSpectraStreamingDataset(IterableAdapter, BaseSpectraDataset, IterableDat
 
     def __iter__(self) -> Iterator[dict[str, np.ndarray]]:
         overall_workers, overall_worker_id = self.get_worker_info_and_rank()
-        fragment_cursor = _ArrowStreamCursor(self._fragment_paths, self._fragment_columns)
 
-        for global_idx, precursor in self._iter_precursor_rows():
+        # Shuffle shard order per epoch for randomization
+        precursor_paths = list(self._precursor_paths)
+        fragment_paths = list(self._fragment_paths)
+        if len(precursor_paths) > 1:
+            rng = np.random.default_rng(self._epoch)
+            perm = rng.permutation(len(precursor_paths))
+            precursor_paths = [precursor_paths[i] for i in perm]
+            fragment_paths = [fragment_paths[i] for i in perm]
+
+        fragment_cursor = _ArrowStreamCursor(fragment_paths, self._fragment_columns)
+
+        for global_idx, precursor in self._iter_precursor_rows(precursor_paths):
             start = int(precursor["flat_frag_start_idx"])
             stop = int(precursor["flat_frag_stop_idx"])
             if start < fragment_cursor.position:

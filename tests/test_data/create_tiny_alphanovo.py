@@ -26,7 +26,7 @@ from pyprojroot import here
 sys.path.insert(0, str(here()))
 
 from alphanovo.dataset.collate import Collator
-from alphanovo.dataset.dataset import UniformSpectraDataset
+from alphanovo.dataset.dataset import SpectraDataset
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.context import ContextConfig
 from alphanovo.tokenizers import Alphabet
@@ -116,7 +116,7 @@ def create_dataloader(
     DataLoader
         PyTorch DataLoader for training.
     """
-    dataset = UniformSpectraDataset(
+    dataset = SpectraDataset(
         data_path,
         n_peaks=n_peaks,
         is_preprocessed=False,
