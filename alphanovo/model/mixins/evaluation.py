@@ -4,7 +4,6 @@ import torch
 import torch.distributed as dist
 import torchmetrics
 from loguru import logger
-from torch.nn import functional
 
 from alphanovo.model.distributed import all_gather_variable_tensor
 from alphanovo.model.outputs import InferenceOutput
@@ -18,15 +17,6 @@ class DistributedEvalMixin:
     1. Store evaluation outputs during steps
     2. Determine sample ownership (first occurrence globally)
     3. Compute metrics only on owned samples to avoid double-counting
-
-    Attributes (to be defined by the using class)
-    ----------------------------------------------
-    trainer : pl.Trainer
-        The PyTorch Lightning trainer.
-    device : torch.device
-        The device the model is on.
-    alphabet : Alphabet
-        The alphabet used for tokenization (provides ``padding_idx``).
     """
 
     def __init__(self, *args, **kwargs) -> None:
@@ -107,63 +97,78 @@ class DistributedEvalMixin:
                 self.device,
             )
 
-            # Find first occurrence of each spec_idx in an *interleaved* global order.
-            #
-            # IMPORTANT: If we use the simple rank-concatenated order (rank0 then rank1
-            # then rank2...), padding duplicates at the end of an epoch are almost
-            # always "owned" by lower ranks. That creates severe load imbalance where
-            # some ranks own 0 samples and race ahead into epoch-end collectives,
-            # causing NCCL timeouts.
-            #
-            # Instead, we construct a global ordering that matches how batches are
-            # effectively consumed across ranks: position 0 from rank0..rankN, then
-            # position 1 from rank0..rankN, etc. This spreads ownership more evenly.
-            world_size = self.trainer.world_size
-            seen, interleaved_pos = self._build_interleaved_positions(
+            owned_mask = self._build_ownership_mask(
                 all_spec_idx=all_spec_idx,
                 sizes=sizes,
-                world_size=world_size,
+                world_size=self.trainer.world_size,
+                rank=self.trainer.global_rank,
             )
-
-            # Determine which local samples this rank owns.
-            #
-            # NOTE: `outputs_list` is stored on CPU (`detach().cpu()`), so downstream
-            # indexing uses CPU tensors. Keep `owned_mask` on CPU to avoid
-            # "indices should be either on cpu or on the same device" errors.
-            rank = self.trainer.global_rank
-            owned_mask = torch.zeros(len(local_spec_idx), dtype=torch.bool)
-            for local_idx, spec_id in enumerate(local_spec_idx.tolist()):
-                if seen[int(spec_id)] == interleaved_pos[rank][local_idx]:
-                    owned_mask[local_idx] = True
 
         return owned_mask
 
-    def _build_interleaved_positions(
-        self, all_spec_idx: torch.Tensor, sizes: list[int], world_size: int
-    ) -> tuple[dict[int, int], list[list[int]]]:
-        """Create interleaved global positions and first-seen map."""
-        per_rank: list[list[int]] = []
+    @staticmethod
+    def _build_ownership_mask(
+        all_spec_idx: torch.Tensor,
+        sizes: list[int],
+        world_size: int,
+        rank: int,
+    ) -> torch.Tensor:
+        """Compute ownership mask via interleaved-order first-occurrence.
+
+        Constructs a global ordering that interleaves positions across ranks
+        (position 0 from rank 0..N, then position 1 from rank 0..N, etc.)
+        and marks each sample as owned if it is the first occurrence of its
+        ``spec_idx`` in that interleaved order. This spreads ownership evenly
+        across ranks, avoiding load imbalance from rank-concatenated ordering.
+
+        Parameters
+        ----------
+        all_spec_idx : torch.Tensor
+            Concatenated spec indices from all ranks (from ALLGATHER).
+        sizes : list[int]
+            Number of samples per rank.
+        world_size : int
+            Number of ranks.
+        rank : int
+            The rank to compute the mask for.
+
+        Returns
+        -------
+        torch.Tensor
+            Boolean CPU mask of length ``sizes[rank]``.
+        """
+        max_len = max(sizes) if sizes else 0
+        local_size = sizes[rank]
+        if max_len == 0 or local_size == 0:
+            return torch.ones(local_size, dtype=torch.bool)
+
+        # Build (max_len, world_size) grid; -1 = padding for unequal sizes.
+        padded = torch.full((max_len, world_size), -1, dtype=all_spec_idx.dtype)
         offset = 0
-        for sz in sizes:
-            per_rank.append([int(x) for x in all_spec_idx[offset : offset + sz].tolist()])
+        for r, sz in enumerate(sizes):
+            padded[:sz, r] = all_spec_idx[offset : offset + sz]
             offset += sz
 
-        max_len = max(sizes) if sizes else 0
-        interleaved_pos: list[list[int]] = [[-1] * sz for sz in sizes]
+        # Row-major flatten = interleaved order (pos0_r0, pos0_r1, ..., pos1_r0, ...)
+        flat_spec = padded.reshape(-1)
+        valid = flat_spec >= 0
 
-        seen: dict[int, int] = {}
-        global_pos = 0
-        for i in range(max_len):
-            for r in range(world_size):
-                if i >= sizes[r]:
-                    continue
-                spec_id = per_rank[r][i]
-                interleaved_pos[r][i] = global_pos
-                if spec_id not in seen:
-                    seen[spec_id] = global_pos
-                global_pos += 1
+        valid_indices = valid.nonzero(as_tuple=True)[0]
+        valid_spec = flat_spec[valid_indices]
+        valid_global_pos = torch.arange(len(valid_indices), dtype=torch.long)
 
-        return seen, interleaved_pos
+        # First occurrence per spec_id via scatter-min.
+        _, inverse = torch.unique(valid_spec, return_inverse=True)
+        first_pos = torch.full((int(inverse.max().item()) + 1,), len(valid_indices), dtype=torch.long)
+        first_pos.scatter_reduce_(0, inverse, valid_global_pos, reduce="amin")
+
+        is_first = valid_global_pos == first_pos[inverse]
+
+        # Map back to (max_len, world_size) grid and extract this rank's column.
+        is_first_grid = torch.zeros(max_len * world_size, dtype=torch.bool)
+        is_first_grid[valid_indices] = is_first
+
+        return is_first_grid.reshape(max_len, world_size)[:local_size, rank]
 
     def _concatenate_outputs(
         self, outputs_list: list[dict[str, torch.Tensor]]
@@ -182,29 +187,12 @@ class DistributedEvalMixin:
         """
         local_spec_idx = torch.cat([o["spec_idx"] for o in outputs_list])
 
-        # Find max sequence length across all batches for predictions and gt_tokens
         max_pred_len = max(o["prediction"].size(-1) for o in outputs_list)
         max_gt_len = max(o["gt_tokens"].size(-1) for o in outputs_list)
-
-        # Pad predictions to max length before concatenating
-        padded_predictions = []
-        for o in outputs_list:
-            pred = o["prediction"]
-            if pred.size(-1) < max_pred_len:
-                pad_size = max_pred_len - pred.size(-1)
-                pred = functional.pad(pred, (0, pad_size), value=self.alphabet.padding_idx)
-            padded_predictions.append(pred)
-        local_predictions = torch.cat(padded_predictions)
-
-        # Pad gt_tokens to max length before concatenating
-        padded_gt_tokens = []
-        for o in outputs_list:
-            gt = o["gt_tokens"]
-            if gt.size(-1) < max_gt_len:
-                pad_size = max_gt_len - gt.size(-1)
-                gt = functional.pad(gt, (0, pad_size), value=self.alphabet.padding_idx)
-            padded_gt_tokens.append(gt)
-        local_gt_tokens = torch.cat(padded_gt_tokens)
+        local_predictions = torch.cat(
+            [self.alphabet.pad_to_length(o["prediction"], max_pred_len) for o in outputs_list]
+        )
+        local_gt_tokens = torch.cat([self.alphabet.pad_to_length(o["gt_tokens"], max_gt_len) for o in outputs_list])
 
         local_prec_mz = torch.cat([o["prec_mz"] for o in outputs_list])
         local_prec_charge = torch.cat([o["prec_charge"] for o in outputs_list])

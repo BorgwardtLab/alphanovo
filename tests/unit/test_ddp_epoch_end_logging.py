@@ -1,6 +1,7 @@
 import torch
 
 from alphanovo.model.mixins import DistributedEvalMixin
+from alphanovo.tokenizers import Alphabet
 
 
 class _DummyTrainer:
@@ -44,6 +45,7 @@ class _DummyEvalModule(torch.nn.Module, DistributedEvalMixin):
         super().__init__()
         self.device = torch.device("cpu")
         self.trainer = _DummyTrainer(world_size=4, global_rank=0)
+        self.alphabet = Alphabet()
         self._owned_any = owned_any
         self.logged: dict[str, list[torch.Tensor]] = {}
 

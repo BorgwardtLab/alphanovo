@@ -101,6 +101,8 @@ class AlphaNovo(
         Additional keyword arguments.
     """
 
+    call_super_init = True
+
     def __init__(  # noqa: PLR0913, PLR0915 # Too many arguments, too many statements
         self,
         activation: str = "gelu",
