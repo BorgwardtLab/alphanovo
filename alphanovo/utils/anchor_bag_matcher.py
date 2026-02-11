@@ -113,7 +113,7 @@ def parse_pattern(
 
     Examples:
         >>> parse_pattern("[FL]ELIQQ[AM]")
-        [Counter({'F': 1, 'L': 1}), 'ELIQQ', Counter({'A': 1, 'M': 1})]
+        [Counter({'F': 1, 'I': 1}), 'EIIQQ', Counter({'A': 1, 'M': 1})]
         >>> parse_pattern("PEPTIDE")
         ['PEPTIDE']
         >>> parse_pattern("[ABC]")

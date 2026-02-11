@@ -309,7 +309,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             "gradient_clip_algorithm": self.config.training.gradient_clip_algorithm,
             "accumulate_grad_batches": self.config.training.accumulate_grad_batches,
             "reload_dataloaders_every_n_epochs": self.config.training.reload_dataloaders_every_n_epochs,
-            "use_distributed_sampler": False,
+            "use_distributed_sampler": True,
         }
         trainer_cfg.update(additional_cfg)
         plugins = []

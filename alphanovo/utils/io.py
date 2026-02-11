@@ -39,9 +39,13 @@ def seed_worker(worker_id: int) -> None:
 
     Example
     -------
-    >>> from torch.utils.data import DataLoader
+    >>> import torch
+    >>> from torch.utils.data import DataLoader, TensorDataset
     >>> from alphanovo.utils.io import seed_worker
-    >>> loader = DataLoader(dataset, worker_init_fn=seed_worker, num_workers=4)
+    >>> dataset = TensorDataset(torch.arange(8))
+    >>> loader = DataLoader(dataset, worker_init_fn=seed_worker, num_workers=0)
+    >>> isinstance(loader, DataLoader)
+    True
     """
     worker_seed = torch.initial_seed() % 2**32
     _numpy_generators[worker_id] = np.random.default_rng(worker_seed)
@@ -73,9 +77,14 @@ def get_worker_rng() -> np.random.Generator:
 
     Example
     -------
-    >>> from alphanovo.utils.io import get_worker_rng
-    >>> rng = get_worker_rng()  # Inside a DataLoader worker
-    >>> random_values = rng.random(10)
+    >>> import numpy as np
+    >>> from alphanovo.utils.io import get_worker_rng, seed_worker
+    >>> seed_worker(0)
+    >>> rng = get_worker_rng()
+    >>> isinstance(rng, np.random.Generator)
+    True
+    >>> rng.random(3).shape
+    (3,)
     """
     worker_info = torch.utils.data.get_worker_info()
     worker_id = worker_info.id if worker_info is not None else 0
