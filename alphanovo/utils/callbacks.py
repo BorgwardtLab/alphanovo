@@ -63,8 +63,8 @@ class ResetEpochProgressOnLoad(pl.Callback):
     Notes
     -----
     The trade-off is that a preemption restart will redo up to one epoch of
-    work instead of fast-forwarding.  This is acceptable because the
-    sampler generates a fresh, deterministic permutation for each epoch, so
+    work instead of fast-forwarding. This is acceptable because map-style
+    training uses a deterministic distributed sampler each epoch, so
     re-processing samples is safe for training.
     """
 

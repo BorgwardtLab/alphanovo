@@ -498,7 +498,6 @@ class TrainingMixin:
             alphabet=self.alphabet,
             n_peaks=self.config.preprocessing.n_peaks,
             seed=self.config.training.seed.random_seed,
-            accumulate_grad_batches=self.config.training.accumulate_grad_batches,
             include_rt=self.config.model.precursor_encoding.include_rt,
             context_path=(self.config.data.context_path if self.config.model.context_conditioning.enabled else None),
             context_dim=self.config.model.context_conditioning.dim,

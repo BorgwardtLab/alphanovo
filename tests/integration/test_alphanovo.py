@@ -580,13 +580,8 @@ class TestEndToEndTraining:
     ) -> None:
         """Test that training runs for multiple epochs with reload_dataloaders_every_n_epochs=1.
 
-        This is a regression test for a bug where training would stop after 1 epoch
-        because the sampler incorrectly detected stale batch_progress values at
-        epoch boundaries, causing it to skip all samples and exit with "No training batches".
-
-        The fix tracks global_step at sampler creation to distinguish between:
-        1. Fresh sampler at epoch boundary (should NOT skip samples)
-        2. Mid-epoch resume after checkpoint restore (should skip processed samples)
+        This protects the native sampling contract: dataloader reloads must not
+        cause empty epochs or early exits when training spans multiple epochs.
         """
         model = create_tiny_model(tiny_alphanovo_config, integration_alphabet)
         datamodule = create_datamodule(tiny_datamodule_config, integration_alphabet, test_data_path)
@@ -612,7 +607,7 @@ class TestEndToEndTraining:
         # Verify all 3 epochs completed
         assert trainer.current_epoch == 3, (
             f"Expected to complete 3 epochs, but only reached epoch {trainer.current_epoch}. "
-            "This may indicate the sampler epoch boundary bug has regressed."
+            "This may indicate dataloader reload handling has regressed."
         )
 
         # Verify samples were processed in each epoch (global_step should increase)

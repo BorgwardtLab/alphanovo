@@ -9,6 +9,7 @@ import numpy as np
 import torch
 from loguru import logger
 from torch.utils.data import DataLoader
+from torch.utils.data.distributed import DistributedSampler
 
 from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import (
@@ -16,7 +17,7 @@ from alphanovo.dataset.dataset import (
     SpectraIterableDataset,
     UniformSpectraDataset,
 )
-from alphanovo.model.samplers import ResumableRandomSampler
+from alphanovo.model.distributed import get_world_size_and_rank
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.io import seed_worker
 
@@ -57,8 +58,6 @@ class DeNovoDataModule(pl.LightningDataModule):
         Minimum sequence coverage to include (0 to 1).
     seed : int, default=42
         Seed for random number generation.
-    accumulate_grad_batches : int, default=1
-        Gradient accumulation steps for computing global micro-batch size.
     context_path : str, optional
         Path to JSON file with instrument context vectors.
     context_dim : int, default=16
@@ -84,7 +83,6 @@ class DeNovoDataModule(pl.LightningDataModule):
         min_sequence_coverage: float = 0.0,
         alphabet: Alphabet | None = None,
         seed: int = 42,
-        accumulate_grad_batches: int = 1,
         context_path: str | None = None,
         context_dim: int = 16,
         *,
@@ -130,7 +128,6 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.min_sequence_coverage = min_sequence_coverage
         self.seed = seed
         self.include_rt = include_rt
-        self.accumulate_grad_batches = accumulate_grad_batches
 
         # Create a generator for reproducible DataLoader behavior
         self._generator = torch.Generator()
@@ -229,69 +226,84 @@ class DeNovoDataModule(pl.LightningDataModule):
         else:
             logger.info("Test/Predict dataset (Iterable) created.")
 
-    def _get_eval_sampler(
-        self, dataset: torch.utils.data.Dataset, *, drop_last: bool = True
-    ) -> torch.utils.data.Sampler | None:
-        """Get sampler for evaluation (validation/test/predict).
+    def _build_dataloader(
+        self,
+        dataset: torch.utils.data.Dataset,
+        *,
+        batch_size: int,
+        shuffle: bool,
+        drop_last: bool,
+        sampler: torch.utils.data.Sampler | None = None,
+    ) -> DataLoader:
+        """Build a DataLoader with phase-specific shuffle/drop policies.
 
-        Parameters
-        ----------
-        dataset : torch.utils.data.Dataset
-            The dataset to sample from.
-        drop_last : bool, default=True
-            If True, drop leftover samples that don't form a complete micro-batch.
-            Use True for validation (metrics need accurate counts).
-            Use False for prediction (want all samples, will deduplicate after).
+        For map-style datasets, shuffling is handled by the DataLoader.
+        Depending on stage and provided sampler, Lightning may inject a
+        distributed sampler.
+        For iterable datasets, shuffle is ignored by DataLoader and expected to
+        be handled inside the dataset iterator.
+        """
+        dataloader_kwargs: dict[str, object] = {
+            "batch_size": batch_size,
+            "collate_fn": self.collate_fn,
+            "pin_memory": True,
+            "num_workers": self.n_workers,
+            "persistent_workers": self.n_workers > 0,
+            "worker_init_fn": seed_worker,
+            "generator": self._generator,
+            "drop_last": drop_last,
+            "sampler": sampler,
+        }
 
-        Returns
-        -------
-        torch.utils.data.Sampler | None
-            Sampler instance, or None for IterableDatasets.
+        if sampler is None and not isinstance(dataset, torch.utils.data.IterableDataset):
+            dataloader_kwargs["shuffle"] = shuffle
+
+        return DataLoader(
+            dataset,
+            **dataloader_kwargs,
+        )
+
+    def _distributed_sampler(
+        self,
+        dataset: torch.utils.data.Dataset,
+        *,
+        shuffle: bool,
+        drop_last: bool,
+    ) -> DistributedSampler | None:
+        """Create a native ``DistributedSampler`` for map-style datasets.
+
+        This keeps the sampling policy explicit and phase-dependent:
+        - training: ``drop_last=True`` to avoid padded duplicates
+        - evaluation: ``drop_last=False`` to cover all samples
         """
         if isinstance(dataset, torch.utils.data.IterableDataset):
             return None
 
-        return ResumableRandomSampler(
-            data_source=dataset,
-            trainer=self.trainer,
-            seed=self.seed,
-            batch_size=self.eval_batch_size,
-            accumulate_grad_batches=1,  # Evaluation doesn't use gradient accumulation
-            drop_last=drop_last,
-        )
-
-    def _get_train_sampler(self) -> torch.utils.data.Sampler | None:
-        """Get sampler for training.
-
-        The sampler is created here (in train_dataloader) rather than in setup()
-        because Lightning restores checkpoint state after setup() but before
-        train_dataloader() is called. This allows the sampler to read the
-        restored epoch/step from the trainer for proper mid-epoch resumption.
-
-        Returns
-        -------
-        torch.utils.data.Sampler | None
-            Sampler instance, or None for IterableDatasets.
-        """
-        if isinstance(self.train_dataset, torch.utils.data.IterableDataset):
+        world_size, rank = get_world_size_and_rank(self.trainer)
+        if world_size <= 1:
             return None
 
-        return ResumableRandomSampler(
-            data_source=self.train_dataset,
-            trainer=self.trainer,
+        return DistributedSampler(
+            dataset,
+            num_replicas=world_size,
+            rank=rank,
+            shuffle=shuffle,
             seed=self.seed,
-            batch_size=self.train_batch_size,
-            accumulate_grad_batches=self.accumulate_grad_batches,
-            drop_last=True,
+            drop_last=drop_last,
         )
 
     def train_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the training DataLoader.
 
-        The sampler is created here rather than in setup() because Lightning
-        restores checkpoint state after setup(). Creating the sampler here
-        allows it to read the restored epoch/step from the trainer.
+        Uses ``shuffle=True`` and ``drop_last=True`` for stable training steps.
+        In distributed runs, this method explicitly uses
+        ``torch.utils.data.distributed.DistributedSampler``.
         """
+        if self.train_dataset is None:
+            raise RuntimeError(
+                "Training dataset is not initialized. Call setup(stage='fit') before train_dataloader()."
+            )
+
         if isinstance(self.train_dataset, torch.utils.data.IterableDataset):
             if self.shuffle_train:
                 logger.warning(
@@ -306,73 +318,78 @@ class DeNovoDataModule(pl.LightningDataModule):
                     "IterableDatasets. Number of workers is set to 4. Consider reducing."
                 )
 
-        return DataLoader(
+        train_sampler = self._distributed_sampler(
             self.train_dataset,
-            sampler=self._get_train_sampler(),
+            shuffle=self.shuffle_train,
+            drop_last=True,
+        )
+        return self._build_dataloader(
+            self.train_dataset,
             batch_size=self.train_batch_size,
-            collate_fn=self.collate_fn,
-            pin_memory=True,
-            num_workers=self.n_workers,
-            persistent_workers=self.n_workers > 0,
-            worker_init_fn=seed_worker,
-            generator=self._generator,
+            shuffle=self.shuffle_train,
+            drop_last=True,
+            sampler=train_sampler,
         )
 
     def val_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the validation DataLoader.
 
-        Uses drop_last=False to ensure all samples are validated.
-        Metrics should be computed after deduplication at epoch end.
+        Uses ``drop_last=False`` so the full validation split is evaluated.
+        Metrics are deduplicated at epoch end in distributed runs.
         """
-        sampler = self._get_eval_sampler(self.valid_dataset, drop_last=False)
-        return DataLoader(
+        if self.valid_dataset is None:
+            raise RuntimeError("Validation dataset is not initialized. Call setup(stage='fit'|'validate') first.")
+
+        val_sampler = self._distributed_sampler(
+            self.valid_dataset,
+            shuffle=self.shuffle_val,
+            drop_last=False,
+        )
+        return self._build_dataloader(
             self.valid_dataset,
             batch_size=self.eval_batch_size,
-            collate_fn=self.collate_fn,
-            pin_memory=True,
-            num_workers=self.n_workers,
-            persistent_workers=self.n_workers > 0,
-            sampler=sampler,
-            shuffle=False if sampler is None else None,
-            worker_init_fn=seed_worker,
-            generator=self._generator,
+            shuffle=self.shuffle_val,
+            drop_last=False,
+            sampler=val_sampler,
         )
 
     def test_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the test DataLoader.
 
-        Uses drop_last=False to ensure all samples are tested.
-        Metrics should be computed after deduplication at epoch end.
+        Uses ``drop_last=False`` so the full test split is evaluated.
+        Metrics are deduplicated at epoch end in distributed runs.
         """
-        sampler = self._get_eval_sampler(self.test_dataset, drop_last=False)
-        return DataLoader(
+        if self.test_dataset is None:
+            raise RuntimeError("Test dataset is not initialized. Call setup(stage='test') before test_dataloader().")
+
+        test_sampler = self._distributed_sampler(
+            self.test_dataset,
+            shuffle=False,
+            drop_last=False,
+        )
+        return self._build_dataloader(
             self.test_dataset,
             batch_size=self.eval_batch_size,
-            collate_fn=self.collate_fn,
-            pin_memory=True,
-            num_workers=self.n_workers,
-            persistent_workers=self.n_workers > 0,
-            sampler=sampler,
-            shuffle=False if sampler is None else None,
-            worker_init_fn=seed_worker,
-            generator=self._generator,
+            shuffle=False,
+            drop_last=False,
+            sampler=test_sampler,
         )
 
     def predict_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the predict DataLoader.
 
-        Uses drop_last=False to ensure all samples are predicted.
+        Uses ``drop_last=False`` to process every sample at inference time.
+        We intentionally do not set an explicit distributed sampler here so
+        Lightning can inject ``UnrepeatedDistributedSamplerWrapper`` in
+        multi-device prediction.
         """
-        sampler = self._get_eval_sampler(self.test_dataset, drop_last=False)
-        return DataLoader(
+        if self.test_dataset is None:
+            raise RuntimeError("Predict dataset is not initialized. Call setup(stage='predict') first.")
+
+        return self._build_dataloader(
             self.test_dataset,
             batch_size=self.eval_batch_size,
-            collate_fn=self.collate_fn,
-            pin_memory=True,
-            num_workers=self.n_workers,
-            persistent_workers=self.n_workers > 0,
-            sampler=sampler,
-            shuffle=False if sampler is None else None,
-            worker_init_fn=seed_worker,
-            generator=self._generator,
+            shuffle=False,
+            drop_last=False,
+            sampler=None,
         )
