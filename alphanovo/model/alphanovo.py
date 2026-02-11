@@ -688,15 +688,16 @@ class AlphaNovo(
         -------
         int
             The effective batch size (batch_size * accumulate * devices * nodes).
+
+        Raises
+        ------
+        RuntimeError
+            If the trainer datamodule is missing.
         """
-        # Get batch size from datamodule if available
         datamodule = self.trainer.datamodule
-        if datamodule is not None:
-            batch_size = datamodule.train_batch_size
-        else:
-            # Fallback when datamodule is not available
-            batch_size = 1
-            logger.warning("Could not determine batch size for LR scaling, using 1")
+        if datamodule is None:
+            raise RuntimeError("Trainer datamodule is required to compute effective batch size for LR scaling.")
+        batch_size = datamodule.train_batch_size
 
         accumulate = self.trainer.accumulate_grad_batches
         devices = self.trainer.num_devices
