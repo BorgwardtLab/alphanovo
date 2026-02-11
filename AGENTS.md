@@ -89,6 +89,13 @@ pytest
 pytest alphanovo/tokenizers/tokenizers.py --xdoctest-modules -v
 ```
 
+## Hydra Configuration
+
+The `experiments/` directory is added to Hydra's config search path via the
+`searchpath` directive in `config/config.yaml` (not a Python plugin). This
+requires that all Hydra commands are run from the **project root** so the
+relative path `file://experiments` resolves correctly.
+
 ## Logging
 
 Use `loguru` for logging. I want the logs in the standard output and a file.
