@@ -25,13 +25,14 @@ class DistributedEvalMixin:
         The PyTorch Lightning trainer.
     device : torch.device
         The device the model is on.
-
-    Notes
-    -----
-    The using class must initialize:
-    - self._val_outputs: list[dict[str, torch.Tensor]] = []
-    - self._test_outputs: list[dict[str, torch.Tensor]] = []
+    alphabet : Alphabet
+        The alphabet used for tokenization (provides ``padding_idx``).
     """
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._val_outputs: list[dict[str, torch.Tensor]] = []
+        self._test_outputs: list[dict[str, torch.Tensor]] = []
 
     def _store_eval_outputs(
         self,
@@ -87,6 +88,8 @@ class DistributedEvalMixin:
         barrier, faster ranks would start the ALLGATHER while slower ranks are
         still processing, causing NCCL timeouts.
         """
+        owned_mask = torch.ones(len(local_spec_idx), dtype=torch.bool)
+
         if self.trainer.world_size > 1:
             # Synchronize all ranks before the ALLGATHER to prevent timeout.
             # Ranks may finish validation at different times due to:
@@ -132,14 +135,6 @@ class DistributedEvalMixin:
             for local_idx, spec_id in enumerate(local_spec_idx.tolist()):
                 if seen[int(spec_id)] == interleaved_pos[rank][local_idx]:
                     owned_mask[local_idx] = True
-        else:
-            # Single GPU: deduplicate locally
-            seen = set()
-            owned_mask = torch.zeros(len(local_spec_idx), dtype=torch.bool)
-            for i, spec_id in enumerate(local_spec_idx.tolist()):
-                if spec_id not in seen:
-                    seen.add(spec_id)
-                    owned_mask[i] = True
 
         return owned_mask
 
