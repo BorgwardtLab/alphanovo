@@ -26,6 +26,176 @@ def get_wandb_logger(trainer: Trainer) -> Logger | None:
     return None
 
 
+class ResetEpochProgressOnLoad(pl.Callback):
+    """Reset loop progress when loading a checkpoint to start a fresh epoch.
+
+    When resuming training with a different ``world_size`` (e.g. scaling
+    from 4 GPUs to 8 GPUs), the loop progress stored in the checkpoint
+    becomes stale and causes Lightning 2.x to skip training entirely.
+
+    Lightning's restart state machine uses ``batch_progress.total`` to
+    detect which ``RestartStage`` applies, and ``batch_progress.current``
+    counters are added to ``data_fetcher.fetched`` for fast-forwarding.
+    Both mechanisms break when the GPU count changes mid-training:
+
+    * **Counter-based fast-forward** — ``data_fetcher.fetched`` is
+      initialised to ``batch_progress.current.ready``.  If the saved
+      count exceeds the new (shorter) epoch length the epoch is marked
+      done immediately.
+    * **Restart-stage detection** — relationships between
+      ``batch_progress.total.{ready,started,processed,completed}``
+      determine whether Lightning enters
+      ``RESTARTED_ON_TRAIN_BATCH_END``, ``RESTARTED_ON_LAST``, or
+      ``RESTARTED_MID_EPOCH`` handling.  The wrong stage causes the
+      ``advance()`` method to return without processing any batch.
+
+    This callback reconstructs the checkpoint's loop state so that:
+
+    * ``global_step`` (from ``optim_progress``) is preserved.
+    * ``epoch_progress.total`` has all four counters equal → no
+      ``FitLoop`` restart stage is triggered.
+    * ``batch_progress.total`` has ``started < ready`` → no
+      ``_TrainingEpochLoop`` restart stage is triggered.
+    * All ``.current`` counters are zeroed so the epoch starts fresh.
+    * Model weights, optimizer state, and LR-scheduler state (stored
+      outside the ``loops`` key) are unaffected.
+
+    Notes
+    -----
+    The trade-off is that a preemption restart will redo up to one epoch of
+    work instead of fast-forwarding.  This is acceptable because the
+    sampler generates a fresh, deterministic permutation for each epoch, so
+    re-processing samples is safe for training.
+    """
+
+    def on_load_checkpoint(
+        self,
+        trainer: "Trainer",
+        pl_module: "LightningModule",
+        checkpoint: dict,
+    ) -> None:
+        loops = checkpoint.get("loops")
+        if loops is None:
+            return
+        fit_loop = loops.get("fit_loop")
+        if fit_loop is None:
+            return
+
+        # ── Extract values that must be preserved ────────────────────────
+        optim_data = fit_loop.get("epoch_loop.automatic_optimization.optim_progress", {})
+        step_total = optim_data.get("optimizer", {}).get("step", {}).get("total", {})
+        global_step = step_total.get("completed", 0)
+
+        zg_total = optim_data.get("optimizer", {}).get("zero_grad", {}).get("total", {})
+
+        sched_total = fit_loop.get("epoch_loop.scheduler_progress", {}).get("total", {})
+
+        state_dict = fit_loop.get("state_dict", {})
+        batches_stepped = state_dict.get("_batches_that_stepped", 0)
+
+        epoch_completed = fit_loop.get("epoch_progress", {}).get("total", {}).get("completed", 0)
+
+        old_bp_current = fit_loop.get("epoch_loop.batch_progress", {}).get("current", {}).copy()
+        old_ep_total = fit_loop.get("epoch_progress", {}).get("total", {}).copy()
+
+        # ── Reconstruct epoch_progress ───────────────────────────────────
+        # All four values equal → FitLoop.update_restart_stage() returns
+        # RestartStage.NONE (none of the RESTARTED_* conditions match).
+        fit_loop["epoch_progress"] = {
+            "total": {
+                "ready": epoch_completed,
+                "completed": epoch_completed,
+                "started": epoch_completed,
+                "processed": epoch_completed,
+            },
+            "current": {
+                "ready": epoch_completed,
+                "completed": epoch_completed,
+                "started": epoch_completed,
+                "processed": epoch_completed,
+            },
+        }
+
+        # ── Reconstruct batch_progress ───────────────────────────────────
+        # started != ready avoids both RESTARTED_ON_TRAIN_BATCH_END
+        # (requires started==ready) and RESTARTED_ON_LAST (also requires
+        # started==ready).  Result: RestartStage.NONE for the epoch loop.
+        fit_loop["epoch_loop.batch_progress"] = {
+            "total": {
+                "ready": 1,
+                "completed": 0,
+                "started": 0,
+                "processed": 0,
+            },
+            "current": {
+                "ready": 0,
+                "completed": 0,
+                "started": 0,
+                "processed": 0,
+            },
+            "is_last_batch": False,
+        }
+
+        # ── Reconstruct optim_progress ───────────────────────────────────
+        # Preserve .total (determines global_step); zero .current.
+        fit_loop["epoch_loop.automatic_optimization.optim_progress"] = {
+            "optimizer": {
+                "step": {
+                    "total": {
+                        "ready": step_total.get("ready", global_step),
+                        "completed": global_step,
+                    },
+                    "current": {"ready": 0, "completed": 0},
+                },
+                "zero_grad": {
+                    "total": {
+                        "ready": zg_total.get("ready", global_step),
+                        "completed": zg_total.get("completed", global_step),
+                        "started": zg_total.get("started", global_step),
+                    },
+                    "current": {"ready": 0, "completed": 0, "started": 0},
+                },
+            }
+        }
+
+        # ── Reconstruct scheduler_progress ───────────────────────────────
+        fit_loop["epoch_loop.scheduler_progress"] = {
+            "total": {
+                "ready": sched_total.get("ready", global_step),
+                "completed": sched_total.get("completed", global_step),
+            },
+            "current": {"ready": 0, "completed": 0},
+        }
+
+        # ── Reconstruct val_loop batch_progress ──────────────────────────
+        fit_loop["epoch_loop.val_loop.batch_progress"] = {
+            "total": {
+                "ready": 0,
+                "completed": 0,
+                "started": 0,
+                "processed": 0,
+            },
+            "current": {
+                "ready": 0,
+                "completed": 0,
+                "started": 0,
+                "processed": 0,
+            },
+            "is_last_batch": False,
+        }
+
+        # ── Preserve _batches_that_stepped ───────────────────────────────
+        fit_loop["state_dict"] = {"_batches_that_stepped": batches_stepped}
+
+        logger.info(
+            f"ResetEpochProgressOnLoad: rewrote loop state for fresh epoch. "
+            f"global_step={global_step}, epoch_completed={epoch_completed}, "
+            f"batches_stepped={batches_stepped}. "
+            f"Old batch_progress.current={old_bp_current}, "
+            f"old epoch_progress.total={old_ep_total}."
+        )
+
+
 class SetEpoch(pl.Callback):
     """A callback to set the epoch number for the dataset."""
 

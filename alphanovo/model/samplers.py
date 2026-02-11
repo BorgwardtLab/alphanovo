@@ -139,58 +139,60 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         except AttributeError:
             return 0
 
-    def _get_accumulate_grad_batches(self) -> int:
-        """Get the gradient accumulation factor for skip calculations.
-
-        Gradient accumulation affects how many samples correspond to one
-        "optimizer step" when resuming. One optimizer step processes::
-
-            batch_size x world_size x accumulate_grad_batches
-
-        samples before updating weights.
-
-        Returns
-        -------
-        int
-            Accumulation factor. Returns 1 when ``drop_last=False``
-            (validation/test mode) since we don't skip samples there.
-        """
-        if not self._drop_last:
-            return 1
-        return self._accumulate_grad_batches
-
     def _get_batches_completed_in_epoch(self) -> int:
-        """Get the number of batches already completed in the current epoch.
+        """Get the number of micro-batches already completed in the current epoch.
 
         When resuming from a checkpoint, Lightning restores the batch progress.
         This method reads that progress from the trainer's fit loop state.
 
         Important: This method must distinguish between:
-        1. Genuine mid-epoch resume: We're resuming from a checkpoint that was
-           saved mid-epoch. In this case, we should skip already-processed samples.
-        2. Fresh epoch start with stale batch_progress: When reload_dataloaders_every_n_epochs=1,
-           a new sampler is created at each epoch boundary. The batch_progress may not
-           be reset yet, containing values from the previous epoch. In this case,
-           we should NOT skip samples.
+        1. Genuine mid-epoch resume where some batches were processed with THIS
+           sampler instance (global_step advanced after creation, NOT from 0).
+        2. Fresh epoch start with stale batch_progress: When
+           ``reload_dataloaders_every_n_epochs=1``, a new sampler is created at
+           each epoch boundary.  The batch_progress may not be reset yet,
+           containing values from the previous epoch.
+        3. Checkpoint loaded AFTER sampler creation: The sampler was created at
+           ``global_step=0`` (before ``trainer.fit`` loads the checkpoint), then
+           the step jumped to the checkpoint value.  The batch_progress is stale
+           from the checkpoint, not from this sampler.
 
-        We detect case (2) by comparing the trainer's current global_step to the
-        global_step when this sampler was created. If they're equal, no batches
-        have been processed with this sampler instance yet.
+        Cases 2 and 3 should return 0 (no skip).
+
+        We detect case (2)/(3) by comparing the trainer's current global_step to
+        the global_step when this sampler was created:
+        - If they're equal → case 2 (epoch boundary, no change) → return 0
+        - If ``_created_at_global_step == 0`` and ``current > 0`` → case 3
+          (checkpoint loaded after sampler creation) → return 0.  The sampler
+          was created before any checkpoint was loaded, so the jump in
+          global_step is from checkpoint restoration, not actual training with
+          this sampler instance.  On a genuine mid-epoch preemption restart the
+          epoch will simply restart from the beginning, which is safe.
 
         Returns
         -------
         int
-            Number of batches (optimizer steps) completed in current epoch.
-            Returns 0 if trainer is not available, not resuming, or batch_progress is stale.
+            Number of micro-batches (forward passes) completed in current epoch.
+            This counts individual DataLoader iterations, NOT optimizer steps.
+            With ``accumulate_grad_batches=K``, there are K micro-batches per
+            optimizer step.
+            Returns 0 if trainer is not available, not resuming, or
+            batch_progress is stale.
         """
         if self._trainer is None:
             return 0
 
-        # If global_step hasn't changed since this sampler was created,
-        # we haven't processed any batches with this sampler instance yet.
-        # Any batch_progress values are stale from a previous sampler/epoch.
         current_global_step = self._get_trainer_global_step()
+
+        # Case 2: global_step hasn't changed → epoch boundary, no batches
+        # processed with this sampler yet.
         if current_global_step == self._created_at_global_step:
+            return 0
+
+        # Case 3: sampler was created at global_step=0 (before checkpoint
+        # load) and the step jumped due to checkpoint restoration.  The
+        # batch_progress is from the checkpoint, not from this sampler.
+        if self._created_at_global_step == 0 and current_global_step > 0:
             return 0
 
         try:
@@ -208,14 +210,27 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
 
         Only skips samples when resuming mid-epoch. After the first epoch
         completes, no more skipping is needed.
+
+        Notes
+        -----
+        ``_get_batches_completed_in_epoch()`` returns the number of
+        micro-batches (individual forward passes), not optimizer steps.
+        Each micro-batch processes ``batch_size`` samples per rank, so
+        the global samples processed per micro-batch is
+        ``batch_size * world_size``.  The ``accumulate_grad_batches``
+        factor must NOT be included here because the batch progress
+        counter already counts every forward pass, not every optimizer
+        step.
         """
         skip_batches = self._get_batches_completed_in_epoch()
         if skip_batches <= 0:
             return 0
         world_size, _ = get_world_size_and_rank(self._trainer)
-        accumulate_grad_batches = self._get_accumulate_grad_batches()
-        global_microbatch = self._batch_size * max(1, world_size) * accumulate_grad_batches
-        samples_to_skip = skip_batches * global_microbatch
+        # Each micro-batch processes batch_size samples per rank.
+        # skip_batches counts individual forward passes (micro-batches),
+        # NOT optimizer steps, so do NOT multiply by accumulate_grad_batches.
+        samples_per_microbatch = self._batch_size * max(1, world_size)
+        samples_to_skip = skip_batches * samples_per_microbatch
         return min(samples_to_skip, self._num_samples)
 
     def _compute_samples_to_skip(self, epoch: int, all_indices: list[int]) -> list[int]:
