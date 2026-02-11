@@ -52,6 +52,132 @@ def compute_metrics(truth, pred, metric_class, metric_kwargs=None):
     return metric_class_instance.compute()
 
 
+def compute_amino_acid_metric_reference_sum_count(
+    preds: torch.Tensor,
+    targets: torch.Tensor,
+    metric_class,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Compute reference sum/count by averaging per-sequence metrics."""
+    clean_preds = alphabet.remove_special_tokens(preds)
+    clean_targets = alphabet.remove_special_tokens(targets)
+
+    metric_values = []
+    for pred, tgt in zip(clean_preds, clean_targets, strict=False):
+        if pred.numel() == 0 or tgt.numel() == 0:
+            continue
+
+        pair_max_len = max(pred.shape[0], tgt.shape[0])
+        pred_padded = alphabet.pad_to_length([pred], pair_max_len)[0]
+        tgt_padded = alphabet.pad_to_length([tgt], pair_max_len)[0]
+
+        metric = metric_class(
+            num_classes=len(alphabet.tokens),
+            ignore_index=alphabet.padding_idx,
+            average="micro",
+        ).to(pred_padded.device)
+        metric_value = metric(pred_padded, tgt_padded)
+        if torch.isfinite(metric_value):
+            metric_values.append(metric_value)
+
+    if len(metric_values) == 0:
+        return torch.tensor(0.0), torch.tensor(0, dtype=torch.long)
+
+    stacked_values = torch.stack(metric_values)
+    return stacked_values.sum(), torch.tensor(stacked_values.numel(), dtype=torch.long)
+
+
+def _sample_non_special_token(generator: torch.Generator) -> int:
+    num_classes = len(alphabet.tokens)
+    token = int(torch.randint(0, num_classes, (1,), generator=generator).item())
+    while token in {alphabet.cls_idx, alphabet.eos_idx, alphabet.padding_idx}:
+        token = int(torch.randint(0, num_classes, (1,), generator=generator).item())
+    return token
+
+
+def _apply_tricky_pattern_to_row(
+    target_row: torch.Tensor,
+    pred_row: torch.Tensor,
+    pattern: int,
+    generator: torch.Generator,
+) -> None:
+    seq_len = target_row.shape[0]
+
+    if pattern == 0:
+        # Empty after stripping special tokens.
+        target_row.fill_(alphabet.padding_idx)
+        pred_row.fill_(alphabet.padding_idx)
+        target_row[0] = alphabet.cls_idx
+        pred_row[0] = alphabet.cls_idx
+        target_row[1] = alphabet.eos_idx
+        pred_row[1] = alphabet.eos_idx
+        return
+
+    if pattern == 1:
+        # One side empty, should be skipped by legacy aggregation.
+        target_row.fill_(alphabet.padding_idx)
+        target_row[0] = alphabet.cls_idx
+        target_row[1] = alphabet.eos_idx
+        pred_row[1] = _sample_non_special_token(generator)
+        pred_row[2] = alphabet.eos_idx
+        return
+
+    if pattern == 2:
+        # Early EOS with garbage tail that must be ignored.
+        eos_pos = int(torch.randint(1, seq_len - 1, (1,), generator=generator).item())
+        target_row[eos_pos] = alphabet.eos_idx
+        pred_row[eos_pos] = alphabet.eos_idx
+        for tail_idx in range(eos_pos + 1, seq_len):
+            target_row[tail_idx] = _sample_non_special_token(generator)
+            pred_row[tail_idx] = _sample_non_special_token(generator)
+        return
+
+    if pattern == 3:
+        # Missing EOS entirely; trim logic should keep tokens until sequence end.
+        target_row[target_row == alphabet.eos_idx] = _sample_non_special_token(generator)
+        pred_row[pred_row == alphabet.eos_idx] = _sample_non_special_token(generator)
+        return
+
+    if pattern == 4:
+        # Heavy padding / unequal effective lengths.
+        target_cut = int(torch.randint(2, seq_len - 1, (1,), generator=generator).item())
+        pred_cut = int(torch.randint(2, seq_len - 1, (1,), generator=generator).item())
+        target_row[target_cut:] = alphabet.padding_idx
+        pred_row[pred_cut:] = alphabet.padding_idx
+        target_row[target_cut - 1] = alphabet.eos_idx
+        pred_row[pred_cut - 1] = alphabet.eos_idx
+        return
+
+    # Exact match row mixed into each batch.
+    pred_row.copy_(target_row)
+
+
+def generate_tricky_amino_acid_batches(
+    num_cases: int,
+    seed: int = 42,
+) -> list[tuple[torch.Tensor, torch.Tensor]]:
+    """Generate tricky token batches for AminoAcidMetric regression tests."""
+    generator = torch.Generator().manual_seed(seed)
+    num_classes = len(alphabet.tokens)
+    cases: list[tuple[torch.Tensor, torch.Tensor]] = []
+
+    for case_idx in range(num_cases):
+        batch_size = int(torch.randint(2, 7, (1,), generator=generator).item())
+        seq_len = int(torch.randint(6, 18, (1,), generator=generator).item())
+        targets = torch.randint(0, num_classes, (batch_size, seq_len), generator=generator)
+        preds = torch.randint(0, num_classes, (batch_size, seq_len), generator=generator)
+
+        targets[:, 0] = alphabet.cls_idx
+        preds[:, 0] = alphabet.cls_idx
+
+        for row_idx in range(batch_size):
+            pattern = (case_idx + row_idx) % 6
+            _apply_tricky_pattern_to_row(targets[row_idx], preds[row_idx], pattern, generator)
+
+        cases.append((targets, preds))
+
+    return cases
+
+
 @pytest.mark.parametrize(
     ("peptides_fixture", "result"),
     [
@@ -390,6 +516,110 @@ def test_peptide_recall_score(request, peptides_fixture, result) -> None:
     logger.info(f"Pred: {[p[1] for p in peptide_pairs]}")
     logger.info(f"Recall score: {recall_score}")
     assert recall_score == pytest.approx(result, abs=1e-4)
+
+
+@pytest.mark.parametrize(
+    "metric_class",
+    [
+        MulticlassF1Score,
+        MulticlassAccuracy,
+        MulticlassPrecision,
+        MulticlassRecall,
+    ],
+)
+@pytest.mark.parametrize(
+    "peptides_fixture", ["different_counts_peptides", "equivalent_peptides_masses", "empty_peptides"]
+)
+def test_amino_acid_metric_aggregation_matches_reference(request, metric_class, peptides_fixture) -> None:
+    """AminoAcidMetric sum/count should match manual per-sequence aggregation."""
+    truth, pred, _ = prepare_peptides(peptides_fixture, request)
+    metric = AminoAcidMetric(
+        metric_class,
+        alphabet=alphabet,
+        num_classes=len(alphabet.tokens),
+        ignore_index=alphabet.padding_idx,
+        average="micro",
+    )
+    metric.update(truth, pred)
+
+    expected_sum, expected_count = compute_amino_acid_metric_reference_sum_count(truth, pred, metric_class)
+    expected_value = expected_sum / expected_count.float() if expected_count > 0 else torch.tensor(0.0)
+
+    assert metric.metric_sum.item() == pytest.approx(expected_sum.item(), abs=1e-6)
+    assert metric.metric_count.item() == expected_count.item()
+    assert metric.compute().item() == pytest.approx(expected_value.item(), abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    "metric_class",
+    [
+        MulticlassF1Score,
+        MulticlassAccuracy,
+        MulticlassPrecision,
+        MulticlassRecall,
+    ],
+)
+def test_amino_acid_metric_aggregation_across_multiple_updates_matches_single_update(request, metric_class) -> None:
+    """Splitting updates across batches should preserve aggregate sum/count."""
+    truth, pred, _ = prepare_peptides("equivalent_peptides_masses", request)
+
+    metric_single_update = AminoAcidMetric(
+        metric_class,
+        alphabet=alphabet,
+        num_classes=len(alphabet.tokens),
+        ignore_index=alphabet.padding_idx,
+        average="micro",
+    )
+    metric_single_update.update(truth, pred)
+
+    metric_split_update = AminoAcidMetric(
+        metric_class,
+        alphabet=alphabet,
+        num_classes=len(alphabet.tokens),
+        ignore_index=alphabet.padding_idx,
+        average="micro",
+    )
+    split_idx = truth.shape[0] // 2
+    metric_split_update.update(truth[:split_idx], pred[:split_idx])
+    metric_split_update.update(truth[split_idx:], pred[split_idx:])
+
+    assert metric_split_update.metric_sum.item() == pytest.approx(metric_single_update.metric_sum.item(), abs=1e-6)
+    assert metric_split_update.metric_count.item() == metric_single_update.metric_count.item()
+    assert metric_split_update.compute().item() == pytest.approx(metric_single_update.compute().item(), abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    "metric_class",
+    [
+        MulticlassF1Score,
+        MulticlassAccuracy,
+        MulticlassPrecision,
+        MulticlassRecall,
+    ],
+)
+def test_amino_acid_metric_aggregation_matches_legacy_on_generated_tricky_batches(metric_class) -> None:
+    """Use legacy aggregation as oracle on randomly-generated tricky edge cases."""
+    metric = AminoAcidMetric(
+        metric_class,
+        alphabet=alphabet,
+        num_classes=len(alphabet.tokens),
+        ignore_index=alphabet.padding_idx,
+        average="micro",
+    )
+
+    expected_sum = torch.tensor(0.0)
+    expected_count = torch.tensor(0, dtype=torch.long)
+
+    for targets, preds in generate_tricky_amino_acid_batches(num_cases=32):
+        metric.update(targets, preds)
+        case_sum, case_count = compute_amino_acid_metric_reference_sum_count(targets, preds, metric_class)
+        expected_sum += case_sum
+        expected_count += case_count
+
+    expected_value = expected_sum / expected_count.float() if expected_count > 0 else torch.tensor(0.0)
+    assert metric.metric_sum.item() == pytest.approx(expected_sum.item(), abs=1e-6)
+    assert metric.metric_count.item() == expected_count.item()
+    assert metric.compute().item() == pytest.approx(expected_value.item(), abs=1e-6)
 
 
 @pytest.mark.parametrize(

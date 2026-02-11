@@ -501,8 +501,24 @@ class AminoAcidMetric(AbstractPeptideMetric):
         """
         super().__init__(alphabet=alphabet)
         self.metric = metric_class(**metric_kwargs)
+        self.samplewise_metric = self._build_samplewise_metric(metric_class, metric_kwargs)
         self.add_state("metric_sum", default=torch.tensor(0.0), dist_reduce_fx="sum")
         self.add_state("metric_count", default=torch.tensor(0), dist_reduce_fx="sum")
+
+    def _build_samplewise_metric(self, metric_class: type, metric_kwargs: dict[str, Any]) -> Any | None:
+        """Build a samplewise variant of the wrapped metric when supported."""
+        samplewise_kwargs = dict(metric_kwargs)
+        samplewise_kwargs["multidim_average"] = "samplewise"
+        try:
+            return metric_class(**samplewise_kwargs)
+        except TypeError:
+            warnings.warn(
+                "Falling back to per-sequence AminoAcidMetric updates because the metric "
+                "does not support multidim_average='samplewise'.",
+                UserWarning,
+                stacklevel=2,
+            )
+            return None
 
     @property
     def conf_required(self) -> bool:
@@ -579,24 +595,45 @@ class AminoAcidMetric(AbstractPeptideMetric):
         clean_preds = self.alphabet.remove_special_tokens(preds)
         clean_target = self.alphabet.remove_special_tokens(targets)
 
-        # Calculate metric for each pair WITHOUT re-padding
-        # For distributed training consistency, we process each sequence pair
-        # at its natural length. This ensures identical results regardless of
-        # how sequences are grouped across GPUs.
+        valid_preds: list[torch.Tensor] = []
+        valid_targets: list[torch.Tensor] = []
         for pred, tgt in zip(clean_preds, clean_target, strict=False):
-            # Skip empty sequences (e.g., sequences with only special tokens)
             if pred.numel() == 0 or tgt.numel() == 0:
                 continue
+            valid_preds.append(pred)
+            valid_targets.append(tgt)
 
-            # Pad this specific pair to their common max length
-            pair_max_len = max(pred.shape[0], tgt.shape[0])
-            pred_padded = self.alphabet.pad_to_length([pred], pair_max_len)[0]
-            tgt_padded = self.alphabet.pad_to_length([tgt], pair_max_len)[0]
+        if len(valid_preds) == 0:
+            return
 
-            metric_value = self._compute_sequence_metric(pred_padded, tgt_padded)
-            if not torch.isnan(metric_value) and not torch.isinf(metric_value):
-                self.metric_sum += metric_value
-                self.metric_count += 1
+        batch_max_len = max(
+            max(pred.shape[0], tgt.shape[0]) for pred, tgt in zip(valid_preds, valid_targets, strict=False)
+        )
+        pred_padded = self.alphabet.pad_to_length(valid_preds, batch_max_len)
+        tgt_padded = self.alphabet.pad_to_length(valid_targets, batch_max_len)
+
+        if self.samplewise_metric is not None:
+            # Keep metric on the same device as input tensors for distributed training
+            self.samplewise_metric = self.samplewise_metric.to(pred_padded.device)
+            self.samplewise_metric.reset()
+            metric_values = self.samplewise_metric(pred_padded, tgt_padded)
+            if metric_values.dim() == 0:
+                metric_values = metric_values.unsqueeze(0)
+        else:
+            metric_values = torch.stack(
+                [self._compute_sequence_metric(pred, tgt) for pred, tgt in zip(pred_padded, tgt_padded, strict=False)]
+            )
+
+        if metric_values.dim() != 1:
+            raise ValueError(
+                "AminoAcidMetric expects scalar per-sequence metric values. "
+                f"Received tensor with shape {tuple(metric_values.shape)}."
+            )
+
+        finite_mask = torch.isfinite(metric_values)
+        if finite_mask.any():
+            self.metric_sum += metric_values[finite_mask].sum()
+            self.metric_count += finite_mask.sum()
 
     def compute(self) -> torch.Tensor:
         """Compute the wrapped metric."""
