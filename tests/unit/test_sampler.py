@@ -300,26 +300,24 @@ class TestResumableRandomSamplerDropLast:
     def test_len_respects_resume_skip_single_gpu(self):
         """__len__ should reflect skipped samples when resuming mid-epoch.
 
-        To test genuine mid-epoch resume, we need to simulate that global_step
-        has advanced after the sampler was created. This is what happens when:
-        1. Sampler is created (stores _created_at_global_step = 0)
-        2. Training runs, global_step advances
-        3. Checkpoint is saved
-        4. Job is preempted, then resumes
-        5. New sampler is created with current global_step, training continues
+        To test genuine mid-epoch resume within ongoing training, the sampler
+        must be created at a non-zero global_step (meaning training was already
+        in progress), and then global_step advances further as more batches
+        are processed with this sampler instance.
 
-        The key is that global_step must change AFTER sampler creation for the
-        sampler to detect that batches have been processed.
+        Note: when _created_at_global_step == 0 (e.g., sampler created before
+        checkpoint load), skip is always 0 because the step jump is from
+        checkpoint restoration, not from actual training with this sampler.
         """
         dataset = torch.utils.data.TensorDataset(torch.arange(10))
-        # Create trainer with global_step=0 initially (before any batches processed)
+        # Sampler created at global_step=5 (mid-training, not from step 0)
         trainer = DummyTrainer(
             rank=0,
             world_size=1,
             current_epoch=1,
             batches_processed=1,
             batches_started=1,
-            global_step=0,  # Sampler created at global_step=0
+            global_step=5,  # Non-zero: training already in progress
         )
 
         sampler = ResumableRandomSampler(
@@ -331,26 +329,25 @@ class TestResumableRandomSamplerDropLast:
             drop_last=True,
         )
 
-        # Simulate that training has progressed (global_step increased)
-        # This is what happens during actual mid-epoch resume
-        trainer.global_step = 1
+        # Simulate that more batches were processed with this sampler
+        trainer.global_step = 6
 
-        # skip = batches_processed * batch_size * world_size * accumulate = 1 * 3 * 1 * 2 = 6
-        expected_len = 4  # 10 - 6 = 4
+        # skip = batches_processed * batch_size * world_size = 1 * 3 * 1 = 3
+        expected_len = 7  # 10 - 3 = 7
         assert len(sampler) == expected_len
         assert len(list(iter(sampler))) == expected_len
 
     def test_len_respects_resume_skip_multi_gpu(self):
         """__len__ should reflect skipped samples when resuming in DDP.
 
-        Like the single GPU test, we simulate mid-epoch resume by having
-        global_step change after sampler creation.
+        Like the single GPU test, the sampler must be created at a non-zero
+        global_step to simulate genuine mid-training resume.
         """
         dataset = torch.utils.data.TensorDataset(torch.arange(20))
 
-        # Both trainers have 1 batch processed, but global_step=0 initially
+        # Samplers created at global_step=5 (mid-training)
         trainers = [
-            DummyTrainer(rank=i, world_size=2, current_epoch=0, batches_processed=1, batches_started=1, global_step=0)
+            DummyTrainer(rank=i, world_size=2, current_epoch=0, batches_processed=1, batches_started=1, global_step=5)
             for i in range(2)
         ]
         samplers = [
@@ -365,16 +362,68 @@ class TestResumableRandomSamplerDropLast:
             for trainer in trainers
         ]
 
-        # Simulate training progress after sampler creation
+        # Simulate more batches processed with this sampler
         for trainer in trainers:
-            trainer.global_step = 1
+            trainer.global_step = 6
 
-        # skip = 1 * 3 * 2 * 2 = 12 samples
-        # Remaining: 20 - 12 = 8
-        # With drop_last=True and chunk=6, each rank gets 3 samples.
+        # skip = 1 * 3 * 2 = 6 samples (no accumulate factor: batch_progress
+        # counts micro-batches, not optimizer steps)
+        # Remaining: 20 - 6 = 14
+        # With drop_last=True and chunk=6, num_full_chunks = 14 // 6 = 2
+        # Each rank gets 2 * 3 = 6 samples.
         for sampler in samplers:
-            assert len(sampler) == 3
-            assert len(list(iter(sampler))) == 3
+            assert len(sampler) == 6
+            assert len(list(iter(sampler))) == 6
+
+    def test_checkpoint_load_after_sampler_creation_should_not_skip(self):
+        """Sampler created at global_step=0, then checkpoint loaded (step jumps).
+
+        This is the most common resume scenario:
+        1. Sampler created before trainer.fit() → _created_at_global_step=0
+        2. trainer.fit(ckpt_path=...) loads checkpoint → global_step jumps to N
+        3. batch_progress is restored from checkpoint (stale for this sampler)
+
+        The sampler must NOT skip samples because no batches were processed
+        with this sampler instance. The epoch should restart from the beginning.
+        This is especially important when world_size changes between runs.
+        """
+        dataset = torch.utils.data.TensorDataset(torch.arange(10000))
+
+        # Sampler created at global_step=0 (before checkpoint load)
+        trainer = DummyTrainer(
+            rank=0,
+            world_size=8,  # Different world_size than original training
+            current_epoch=16,
+            batches_processed=35807,  # Stale from checkpoint
+            batches_started=35808,
+            global_step=0,  # Before checkpoint load
+        )
+
+        sampler = ResumableRandomSampler(
+            data_source=dataset,
+            trainer=trainer,
+            seed=42,
+            batch_size=8,
+            accumulate_grad_batches=4,
+            drop_last=True,
+        )
+
+        # Simulate checkpoint load: global_step jumps from 0 to 82300
+        trainer.global_step = 82300
+
+        # Should NOT skip any samples despite batch_progress showing 35807
+        # because the sampler was created at global_step=0 (checkpoint case)
+        indices = list(iter(sampler))
+
+        # Verify we get the full epoch's worth (no skip)
+        # chunk = 8 * 8 = 64, num_full_chunks = 10000 // 64 = 156
+        # samples per rank = 156 * 8 = 1248
+        chunk = 8 * 8
+        expected_per_rank = (10000 // chunk) * 8
+        assert len(indices) == expected_per_rank, (
+            f"Sampler created before checkpoint load should NOT skip samples. "
+            f"Expected {expected_per_rank}, got {len(indices)}"
+        )
 
     def test_fresh_start_with_none_trainer(self):
         """Fresh start should work correctly even when trainer is None.
@@ -658,68 +707,27 @@ class TestEpochTransition:
         )
 
     def test_genuine_mid_epoch_resume_should_skip(self):
-        """When genuinely resuming mid-epoch, samples SHOULD be skipped.
+        """When genuinely resuming mid-epoch during training, samples SHOULD be skipped.
 
-        This tests the legitimate use case: a job was preempted mid-epoch,
-        checkpointed, and resumed. The sampler should skip already-processed
-        samples to avoid reprocessing.
+        This tests the case where the sampler was created at a non-zero
+        global_step (during ongoing training) and then global_step advances
+        further as more batches are processed with this sampler instance.
 
-        The key difference from epoch boundary: when resuming mid-epoch, the
-        global_step will have ADVANCED since the sampler was created (during
-        checkpoint restore, Lightning advances the step). So the sampler
-        correctly detects that batches have been processed.
+        Note: when a checkpoint is loaded after sampler creation (sampler
+        created at global_step=0), skip is always 0 — the epoch restarts
+        from the beginning, which is safe and avoids issues with world_size
+        changes.
         """
         dataset = torch.utils.data.TensorDataset(torch.arange(1000))
 
-        # Simulate genuine mid-epoch resume:
-        # - current_epoch=0 (we're resuming IN epoch 0)
-        # - batches_processed=10 (we completed 10 batches before preemption)
-        # - global_step=10 (Lightning restores this from checkpoint)
-        #
-        # When we create the sampler NOW (after checkpoint restore), the
-        # global_step is 10, and then training continues. But we need to
-        # simulate the scenario where the sampler is created AFTER Lightning
-        # has already restored state, meaning global_step > created_at_step.
-        #
-        # Actually, the sampler is created during train_dataloader() AFTER
-        # checkpoint restore, so it will see global_step=10. The sampler will
-        # store _created_at_global_step=10. Then batches are processed.
-        #
-        # To properly test this, we need to simulate that the sampler was
-        # created at global_step=0 (before any training), but now global_step=10.
-        # This is tricky because the sampler reads global_step at creation time.
-        #
-        # The real scenario is: sampler created, some batches run, checkpoint saved,
-        # job killed, job restarted, checkpoint restored (sampler recreated),
-        # training continues. In this case, a NEW sampler is created after
-        # checkpoint restore, so global_step matches _created_at_global_step.
-        #
-        # HOWEVER: the batch_progress will show processed=10, and started=10.
-        # With global_step matching, the sampler won't skip. This is actually
-        # the SAME as epoch boundary - the sampler can't distinguish between
-        # "fresh start after checkpoint restore" and "fresh start at epoch boundary".
-        #
-        # The key insight: the sampler relies on batch_progress.current.started==0
-        # as a secondary check. At epoch boundary, started=0. At mid-epoch resume
-        # after checkpoint restore, started should also be reset (or be consistent).
-        #
-        # For this test, let's verify the behavior when started>0 AND global_step
-        # hasn't changed (which happens at epoch boundary with stale started).
-        #
-        # Actually, the real mid-epoch resume case works because Lightning
-        # restores the dataloader state too, so the SAME sampler instance
-        # continues. But with reload_dataloaders_every_n_epochs=1, a NEW
-        # sampler is created.
-        #
-        # Let me just test the case where global_step HAS changed (simulating
-        # that some batches were processed with this sampler instance).
+        # Sampler created at global_step=10 (non-zero, training in progress)
         trainer = DummyTrainer(
             rank=0,
             world_size=4,
             current_epoch=0,
             batches_processed=10,
             batches_started=10,
-            global_step=10,  # Current global step
+            global_step=10,
         )
 
         sampler = ResumableRandomSampler(
@@ -739,11 +747,12 @@ class TestEpochTransition:
 
         # Now global_step (20) != _created_at_global_step (10), so the sampler
         # knows batches were processed and should skip based on batch_progress.
-        # Should skip 10 * 8 * 4 * 2 = 640 samples
-        # Remaining: 1000 - 640 = 360
-        # With chunk=32, num_chunks = 360 // 32 = 11
-        # samples per rank = 11 * 8 = 88
-        expected_samples_per_rank = ((1000 - 640) // 32) * 8
+        # Should skip 10 * 8 * 4 = 320 samples (no accumulate factor: batch_progress
+        # counts micro-batches, not optimizer steps)
+        # Remaining: 1000 - 320 = 680
+        # With chunk=32, num_chunks = 680 // 32 = 21
+        # samples per rank = 21 * 8 = 168
+        expected_samples_per_rank = ((1000 - 320) // 32) * 8
         assert len(indices) == expected_samples_per_rank, (
             f"Mid-epoch resume should skip processed samples. Expected {expected_samples_per_rank}, got {len(indices)}"
         )
