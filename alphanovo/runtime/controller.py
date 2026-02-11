@@ -17,7 +17,7 @@ from omegaconf import DictConfig
 from alphanovo.model.distributed import log_rank_zero
 from alphanovo.runtime.mixins import InferenceMixin, SetupMixin, TrainingMixin
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.callbacks import ResetEpochProgressOnLoad, SetEpoch
+from alphanovo.utils.callbacks import SetEpoch
 from alphanovo.utils.data import Results
 
 
@@ -95,7 +95,6 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
 
         # Configure callbacks
         self.callbacks = [
-            ResetEpochProgressOnLoad(),
             SetEpoch(),
         ]
         if self.loggers:
