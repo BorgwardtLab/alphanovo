@@ -65,7 +65,7 @@ dev = [
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["alphanovo*", "hydra_plugins*"]
+include = ["alphanovo*"]
 
 [tool.ruff]
 line-length = 120
