@@ -151,11 +151,32 @@ def _apply_tricky_pattern_to_row(
     pred_row.copy_(target_row)
 
 
-def generate_tricky_amino_acid_batches(
+def generate_amino_acid_metric_edge_case_batches(
     num_cases: int,
     seed: int = 42,
 ) -> list[tuple[torch.Tensor, torch.Tensor]]:
-    """Generate tricky token batches for AminoAcidMetric regression tests."""
+    """Generate randomized edge-case batches for AminoAcidMetric regression tests.
+
+    Parameters
+    ----------
+    num_cases : int
+        Number of random batches to generate.
+    seed : int, default=42
+        Seed for deterministic batch generation.
+
+    Returns
+    -------
+    list[tuple[torch.Tensor, torch.Tensor]]
+        List of ``(targets, preds)`` batches. Each batch mixes row-level patterns
+        that stress token cleanup and sequence alignment logic:
+
+        - row becomes empty after removing special tokens
+        - one side empty while the other has content
+        - early ``EOS`` with garbage tail
+        - missing ``EOS`` entirely
+        - uneven effective lengths with heavy padding
+        - exact match rows
+    """
     generator = torch.Generator().manual_seed(seed)
     num_classes = len(alphabet.tokens)
     cases: list[tuple[torch.Tensor, torch.Tensor]] = []
@@ -597,7 +618,7 @@ def test_amino_acid_metric_aggregation_across_multiple_updates_matches_single_up
         MulticlassRecall,
     ],
 )
-def test_amino_acid_metric_aggregation_matches_legacy_on_generated_tricky_batches(metric_class) -> None:
+def test_amino_acid_metric_aggregation_matches_legacy_on_generated_edge_case_batches(metric_class) -> None:
     """Use legacy aggregation as oracle on randomly-generated tricky edge cases."""
     metric = AminoAcidMetric(
         metric_class,
@@ -610,7 +631,7 @@ def test_amino_acid_metric_aggregation_matches_legacy_on_generated_tricky_batche
     expected_sum = torch.tensor(0.0)
     expected_count = torch.tensor(0, dtype=torch.long)
 
-    for targets, preds in generate_tricky_amino_acid_batches(num_cases=32):
+    for targets, preds in generate_amino_acid_metric_edge_case_batches(num_cases=32):
         metric.update(targets, preds)
         case_sum, case_count = compute_amino_acid_metric_reference_sum_count(targets, preds, metric_class)
         expected_sum += case_sum

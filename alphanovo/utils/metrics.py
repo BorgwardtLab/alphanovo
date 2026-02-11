@@ -43,6 +43,7 @@ import numpy as np
 import torch
 import torchmetrics
 from alphabase.constants.atom import MASS_ISOTOPE
+from torch._tensor import Tensor
 
 from alphanovo.tokenizers import Alphabet
 
@@ -500,15 +501,17 @@ class AminoAcidMetric(AbstractPeptideMetric):
             **metric_kwargs: Additional arguments passed to the metric class
         """
         super().__init__(alphabet=alphabet)
+        self.metric_class = metric_class
+        self.metric_kwargs = dict(metric_kwargs)
         self.metric = metric_class(**metric_kwargs)
-        self.samplewise_metric = self._build_samplewise_metric(metric_class, metric_kwargs)
+        self.samplewise_metric_kwargs = dict(metric_kwargs)
+        self.samplewise_metric_kwargs["multidim_average"] = "samplewise"
+        self.samplewise_metric = self._build_samplewise_metric(metric_class, self.samplewise_metric_kwargs)
         self.add_state("metric_sum", default=torch.tensor(0.0), dist_reduce_fx="sum")
         self.add_state("metric_count", default=torch.tensor(0), dist_reduce_fx="sum")
 
-    def _build_samplewise_metric(self, metric_class: type, metric_kwargs: dict[str, Any]) -> Any | None:
+    def _build_samplewise_metric(self, metric_class: type, samplewise_kwargs: dict[str, Any]) -> Any | None:
         """Build a samplewise variant of the wrapped metric when supported."""
-        samplewise_kwargs = dict(metric_kwargs)
-        samplewise_kwargs["multidim_average"] = "samplewise"
         try:
             return metric_class(**samplewise_kwargs)
         except TypeError:
@@ -559,11 +562,8 @@ class AminoAcidMetric(AbstractPeptideMetric):
         if pred.numel() == 0 or tgt.numel() == 0:
             raise ValueError("Empty sequences")
 
-        # Keep metric on the same device as input tensors for distributed training
-        self.metric = self.metric.to(pred.device)
-        # Reset metric state before each computation to avoid accumulation across sequence pairs
-        self.metric.reset()
-        return self.metric(pred, tgt)
+        metric = self.metric_class(**self.metric_kwargs).to(pred.device)
+        return metric(pred, tgt)
 
     def update(
         self,
@@ -595,28 +595,27 @@ class AminoAcidMetric(AbstractPeptideMetric):
         clean_preds = self.alphabet.remove_special_tokens(preds)
         clean_target = self.alphabet.remove_special_tokens(targets)
 
-        valid_preds: list[torch.Tensor] = []
-        valid_targets: list[torch.Tensor] = []
-        for pred, tgt in zip(clean_preds, clean_target, strict=False):
+        # Skip sequence pairs that become empty after removing special tokens.
+        non_empty_preds: list[torch.Tensor] = []
+        non_empty_targets: list[torch.Tensor] = []
+        for pred, tgt in zip[tuple[Tensor, Tensor]](clean_preds, clean_target, strict=False):
             if pred.numel() == 0 or tgt.numel() == 0:
                 continue
-            valid_preds.append(pred)
-            valid_targets.append(tgt)
+            non_empty_preds.append(pred)
+            non_empty_targets.append(tgt)
 
-        if len(valid_preds) == 0:
+        if len(non_empty_preds) == 0:
             return
 
         batch_max_len = max(
-            max(pred.shape[0], tgt.shape[0]) for pred, tgt in zip(valid_preds, valid_targets, strict=False)
+            max(pred.shape[0], tgt.shape[0]) for pred, tgt in zip(non_empty_preds, non_empty_targets, strict=False)
         )
-        pred_padded = self.alphabet.pad_to_length(valid_preds, batch_max_len)
-        tgt_padded = self.alphabet.pad_to_length(valid_targets, batch_max_len)
+        pred_padded = self.alphabet.pad_to_length(non_empty_preds, batch_max_len)
+        tgt_padded = self.alphabet.pad_to_length(non_empty_targets, batch_max_len)
 
         if self.samplewise_metric is not None:
-            # Keep metric on the same device as input tensors for distributed training
-            self.samplewise_metric = self.samplewise_metric.to(pred_padded.device)
-            self.samplewise_metric.reset()
-            metric_values = self.samplewise_metric(pred_padded, tgt_padded)
+            samplewise_metric = self.metric_class(**self.samplewise_metric_kwargs).to(pred_padded.device)
+            metric_values = samplewise_metric(pred_padded, tgt_padded)
             if metric_values.dim() == 0:
                 metric_values = metric_values.unsqueeze(0)
         else:
