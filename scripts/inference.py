@@ -37,11 +37,22 @@ def main(config: DictConfig) -> None:
 
     model_controller = ModelController(config)
     if Path(config.inference.peak_path).is_dir():
-        hdf_files = list(Path(config.inference.peak_path).glob("*.hdf"))
+        hdf_files = sorted(Path(config.inference.peak_path).glob("*.hdf"))
     else:
-        hdf_files = [config.inference.peak_path]
+        hdf_files = [Path(config.inference.peak_path)]
 
-    results = model_controller.evaluate(hdf_files, name=Path(config.inference.peak_path).stem)
+    if config.inference.file_index is not None:
+        idx = int(config.inference.file_index)
+        if idx < 0 or idx >= len(hdf_files):
+            raise IndexError(f"file_index={idx} out of range for {len(hdf_files)} files")
+        selected = hdf_files[idx]
+        logger.info(f"file_index={idx}: selected {selected.name} out of {len(hdf_files)} files")
+        hdf_files = [selected]
+        name = selected.stem
+    else:
+        name = Path(config.inference.peak_path).stem
+
+    results = model_controller.evaluate(hdf_files, name=name)
     alphabet = model_controller.model.alphabet
 
     results.predictions["peptide_prediction_detokenized"] = results.predictions["peptide_prediction"].apply(
