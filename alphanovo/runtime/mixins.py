@@ -685,7 +685,7 @@ class InferenceMixin:
                 )
             ]
 
-        return predictions_df.applymap(_tensor_to_list)
+        return predictions_df.map(_tensor_to_list)
 
     def _compute_dataset_metrics(self, predictions_df: pd.DataFrame) -> dict[str, float]:
         """Compute metrics for the dataset predictions."""
