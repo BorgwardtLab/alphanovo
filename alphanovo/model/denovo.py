@@ -9,8 +9,8 @@ from alphanovo.dataset.types import BatchDict
 
 
 class DeNovoModel:
-    def __init__(self) -> None:
-        pass
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
 
     def _log_metrics(  # noqa: PLR0913 # Too many arguments
         self,

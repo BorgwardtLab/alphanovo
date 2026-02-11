@@ -252,10 +252,6 @@ class AlphaNovo(
         self.val_metrics = torch.nn.ModuleDict(get_batchable_metrics("val", self.alphabet, self.max_length))
         self.test_metrics = torch.nn.ModuleDict(get_batchable_metrics("test", self.alphabet, self.max_length))
 
-        # Storage for validation outputs to enable deduplication at epoch end
-        self._val_outputs: list[dict[str, torch.Tensor]] = []
-        self._test_outputs: list[dict[str, torch.Tensor]] = []
-
         # HuggingFace Transformers configuration.
         self.config = PretrainedConfig(
             is_encoder_decoder=True,
