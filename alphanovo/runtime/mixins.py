@@ -189,7 +189,7 @@ class SetupMixin:
         """Create and return model checkpoint callbacks.
 
         Returns two callbacks:
-        1. A monitored callback that saves the best models based on validation loss
+        1. A monitored callback that saves the best models based on peptide recall
         2. A periodic callback that saves every N steps regardless of validation
            (ensures checkpoints exist before first validation runs)
         """
@@ -210,13 +210,13 @@ class SetupMixin:
             )
             callbacks.append(periodic_callback)
 
-        # Best model callback - saves top K based on validation loss
+        # Best model callback - saves top K based on validation peptide recall
         best_callback = ModelCheckpoint(
             dirpath=self.config.training.checkpoint.model_save_folder_path,
-            monitor="val/valid_greedy_loss",
-            mode="min",
+            monitor="val/pep_recall",
+            mode="max",
             save_top_k=self.config.training.checkpoint.save_top_k,
-            filename="model-epoch{epoch:02d}-step{step:06d}-vloss{val/valid_greedy_loss:.4f}",
+            filename="model-epoch{epoch:02d}-step{step:06d}-peprecall{val/pep_recall:.4f}",
             auto_insert_metric_name=False,
             enable_version_counter=False,
             save_on_train_epoch_end=self.config.training.checkpoint.save_on_train_epoch_end,

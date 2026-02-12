@@ -108,6 +108,18 @@ class TestModelControllerInit:
         callback_types = [type(cb).__name__ for cb in controller.callbacks]
         assert "ModelCheckpoint" in callback_types
 
+    def test_checkpoint_monitor_uses_val_pep_recall(self, minimal_config):
+        """Test best checkpoint callback monitors validation peptide recall."""
+        minimal_config.training.checkpoint.save_top_k = 3
+        controller = ModelController(minimal_config)
+
+        checkpoint_callbacks = [cb for cb in controller.callbacks if type(cb).__name__ == "ModelCheckpoint"]
+        monitored_callbacks = [cb for cb in checkpoint_callbacks if cb.monitor is not None]
+
+        assert len(monitored_callbacks) == 1
+        assert monitored_callbacks[0].monitor == "val/pep_recall"
+        assert monitored_callbacks[0].mode == "max"
+
     def test_init_with_memory_usage_callback(self, minimal_config):
         """Test initialization with memory usage callback."""
         minimal_config.logs.memory_usage.enable = True
