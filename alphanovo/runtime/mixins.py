@@ -430,18 +430,14 @@ class TrainingMixin:
             )
             return
 
-        # Note: mode="reduce-overhead" uses CUDAGraphs which can cause
-        # "tensor output overwritten" errors when the same model is called
-        # multiple times per step (batches, autoregressive decoding, etc.)
-        # Using dynamic=True only (default mode) avoids CUDAGraph issues.
         if hasattr(model, "model"):
             if isinstance(model.model, torch.nn.Module) and not is_compiled(model.model):
-                model.model = torch.compile(model.model, dynamic=True)
+                model.model = torch.compile(model.model)
         elif hasattr(model, "encoder") and hasattr(model, "decoder"):
             if isinstance(model.encoder, torch.nn.Module) and not is_compiled(model.encoder):
-                model.encoder = torch.compile(model.encoder, dynamic=True)
+                model.encoder = torch.compile(model.encoder)
             if isinstance(model.decoder, torch.nn.Module) and not is_compiled(model.decoder):
-                model.decoder = torch.compile(model.decoder, dynamic=True)
+                model.decoder = torch.compile(model.decoder)
 
     def initialize_model(self, *, load_weights: bool = False) -> None:
         """Initialize the model based on configuration."""
