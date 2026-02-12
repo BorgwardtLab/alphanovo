@@ -675,13 +675,12 @@ def test_configure_optimizers_with_lr_scaling(alphabet: Alphabet) -> None:
     assert abs(peak_lr - expected_lr) < 1e-10, f"Expected peak_lr {expected_lr}, got {peak_lr}"
 
 
-def test_configure_optimizers_with_adafactor(alphabet: Alphabet) -> None:
-    """Test configure_optimizers with Adafactor optimizer (T5-style)."""
+def test_configure_optimizers_with_inverse_sqrt_schedule(alphabet: Alphabet) -> None:
+    """Test configure_optimizers with inverse-sqrt schedule and AdamW."""
     from unittest.mock import MagicMock
 
-    from transformers.optimization import Adafactor, AdafactorSchedule
-
     from alphanovo.model.context import ContextConfig
+    from alphanovo.model.schedulers import InverseSqrtWarmupScheduler
 
     model = AlphaNovo(
         alphabet=alphabet,
@@ -692,7 +691,6 @@ def test_configure_optimizers_with_adafactor(alphabet: Alphabet) -> None:
         num_return_sequences=1,
         n_beams=1,
         max_length=20,
-        optimizer_type="adafactor",
         schedule_type="inverse_sqrt",
         warmup_iters=100,
         context_config=ContextConfig(enabled=False),
@@ -707,22 +705,20 @@ def test_configure_optimizers_with_adafactor(alphabet: Alphabet) -> None:
     optimizers, schedulers = model.configure_optimizers()
 
     assert len(optimizers) == 1
-    assert isinstance(optimizers[0], Adafactor), f"Expected Adafactor, got {type(optimizers[0])}"
+    assert isinstance(optimizers[0], torch.optim.AdamW), f"Expected AdamW, got {type(optimizers[0])}"
     assert schedulers["interval"] == "step"
-    # When using inverse_sqrt schedule, AdafactorSchedule is used
-    assert isinstance(schedulers["scheduler"], AdafactorSchedule), (
-        f"Expected AdafactorSchedule, got {type(schedulers['scheduler'])}"
+    assert isinstance(schedulers["scheduler"], InverseSqrtWarmupScheduler), (
+        f"Expected InverseSqrtWarmupScheduler, got {type(schedulers['scheduler'])}"
     )
 
 
-def test_configure_optimizers_adafactor_with_relative_step(alphabet: Alphabet) -> None:
-    """Test that Adafactor uses relative_step=True with inverse_sqrt schedule."""
+def test_configure_optimizers_inverse_sqrt_uses_configured_lr(alphabet: Alphabet) -> None:
+    """Test that inverse-sqrt schedule uses AdamW with configured learning rate."""
     from unittest.mock import MagicMock
-
-    from transformers.optimization import Adafactor, AdafactorSchedule
 
     from alphanovo.model.context import ContextConfig
 
+    base_lr = 2e-4
     model = AlphaNovo(
         alphabet=alphabet,
         dim_model=16,
@@ -732,7 +728,7 @@ def test_configure_optimizers_adafactor_with_relative_step(alphabet: Alphabet) -
         num_return_sequences=1,
         n_beams=1,
         max_length=20,
-        optimizer_type="adafactor",
+        lr=base_lr,
         schedule_type="inverse_sqrt",
         warmup_iters=100,
         context_config=ContextConfig(enabled=False),
@@ -747,13 +743,9 @@ def test_configure_optimizers_adafactor_with_relative_step(alphabet: Alphabet) -
     optimizers, schedulers = model.configure_optimizers()
 
     optimizer = optimizers[0]
-    assert isinstance(optimizer, Adafactor)
-    # Check that AdafactorSchedule is used (which handles relative_step internally)
-    assert isinstance(schedulers["scheduler"], AdafactorSchedule), (
-        "Adafactor with inverse_sqrt should use AdafactorSchedule"
-    )
-    # The optimizer should have relative_step enabled in its defaults
-    assert optimizer.defaults.get("relative_step", False), "Adafactor should have relative_step=True in defaults"
+    scheduler = schedulers["scheduler"]
+    assert isinstance(optimizer, torch.optim.AdamW)
+    assert scheduler.base_lrs[0] == pytest.approx(base_lr)
 
 
 def test_final_layer_norm_encoder(alphabet: Alphabet) -> None:
@@ -945,7 +937,6 @@ def test_bart_style_config(alphabet: Alphabet) -> None:
         num_return_sequences=1,
         n_beams=1,
         max_length=20,
-        optimizer_type="adamw",
         schedule_type="polynomial",
         polynomial_power=1.0,
         context_config=ContextConfig(enabled=False),
