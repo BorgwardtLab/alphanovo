@@ -602,7 +602,7 @@ class AlphaNovo(
             lr_scale = effective_batch_size / self.reference_batch_size
             effective_lr = self.lr * lr_scale
             logger.info(
-                f"LR scaling: base_lr={self.lr}, effective_batch_size={effective_batch_size}, "
+                f"LR scaling: base_lr={self.lr}, "
                 f"reference_batch_size={self.reference_batch_size}, scale={lr_scale:.4f}, "
                 f"effective_lr={effective_lr:.6f}"
             )

@@ -29,7 +29,6 @@ from alphanovo.model.alphanovo import AlphaNovo, InferenceOutput
 from alphanovo.model.casanovo import Casanovo
 from alphanovo.model.context import ContextConfig
 from alphanovo.model.datamodule import DeNovoDataModule
-from alphanovo.model.distributed import rank_zero_only
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
 from alphanovo.model.schedulers import CosineWarmupScheduler, LinearWarmupScheduler
 from alphanovo.tokenizers import Alphabet
@@ -628,15 +627,6 @@ class TrainingMixin:
         result = self.model.load_state_dict(state_dict)
         logger.info(f"Missing keys: {result.missing_keys}")
         logger.info(f"Unexpected keys: {result.unexpected_keys}")
-
-    @rank_zero_only
-    def _log_hardware_configuration(self) -> None:
-        """Log the hardware configuration."""
-        logger.info("Training run configuration:")
-        logger.info(f"Effective batch size: {self.effective_batch_size}")
-        logger.info(f"Number of devices: {self.trainer.num_devices}")
-        logger.info(f"Number of nodes: {self.trainer.num_nodes}")
-        logger.info(f"Number of GPUs: {self.trainer.world_size}")
 
 
 class InferenceMixin:
