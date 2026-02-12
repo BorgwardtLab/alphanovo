@@ -54,8 +54,7 @@ def compute_schedule_params(
     post_warmup_iters = int(total_iters - warmup)
 
     logger.info(
-        f"Schedule params (from trainer): total_iters={total_iters}, "
-        f"warmup={warmup}, decay={post_warmup_iters}, world_size={trainer.world_size}"
+        f"Schedule params (from trainer): total_iters={total_iters}, warmup={warmup}, decay={post_warmup_iters}"
     )
     return warmup, post_warmup_iters
 

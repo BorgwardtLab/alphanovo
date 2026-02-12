@@ -320,4 +320,3 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
 
         logger.trace(f"Trainer configured with:\n{trainer_cfg}")
         self.trainer = pl.Trainer(**trainer_cfg)
-        self._log_hardware_configuration()
