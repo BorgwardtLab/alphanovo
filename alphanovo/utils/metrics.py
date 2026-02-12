@@ -43,7 +43,6 @@ import numpy as np
 import torch
 import torchmetrics
 from alphabase.constants.atom import MASS_ISOTOPE
-from torch._tensor import Tensor
 
 from alphanovo.tokenizers import Alphabet
 
@@ -598,7 +597,7 @@ class AminoAcidMetric(AbstractPeptideMetric):
         # Skip sequence pairs that become empty after removing special tokens.
         non_empty_preds: list[torch.Tensor] = []
         non_empty_targets: list[torch.Tensor] = []
-        for pred, tgt in zip[tuple[Tensor, Tensor]](clean_preds, clean_target, strict=False):
+        for pred, tgt in zip(clean_preds, clean_target, strict=False):
             if pred.numel() == 0 or tgt.numel() == 0:
                 continue
             non_empty_preds.append(pred)
