@@ -33,6 +33,7 @@ in batches and require calling compute() directly with full dataset.
 """
 
 import bisect
+import inspect
 import warnings
 from abc import ABC, abstractmethod
 from collections import Counter
@@ -488,16 +489,20 @@ class AminoAcidMetric(AbstractPeptideMetric):
 
     def __init__(
         self,
-        metric_class: type,  # TODO: (types) clarify type
+        metric_class: type[torchmetrics.Metric],
         alphabet: Alphabet,
         **metric_kwargs,
     ) -> None:
         """Initialize the wrapper metric.
 
-        Args:
-            metric_class: The torchmetrics class to wrap
-            alphabet: The peptide alphabet
-            **metric_kwargs: Additional arguments passed to the metric class
+        Parameters
+        ----------
+        metric_class : type[torchmetrics.Metric]
+            The torchmetrics class to wrap.
+        alphabet : Alphabet
+            The peptide alphabet.
+        **metric_kwargs : Any
+            Additional arguments passed to the metric class.
         """
         super().__init__(alphabet=alphabet)
         self.metric_class = metric_class
@@ -509,18 +514,34 @@ class AminoAcidMetric(AbstractPeptideMetric):
         self.add_state("metric_sum", default=torch.tensor(0.0), dist_reduce_fx="sum")
         self.add_state("metric_count", default=torch.tensor(0), dist_reduce_fx="sum")
 
-    def _build_samplewise_metric(self, metric_class: type, samplewise_kwargs: dict[str, Any]) -> Any | None:
-        """Build a samplewise variant of the wrapped metric when supported."""
-        try:
-            return metric_class(**samplewise_kwargs)
-        except TypeError:
+    def _build_samplewise_metric(
+        self, metric_class: type[torchmetrics.Metric], samplewise_kwargs: dict[str, Any]
+    ) -> torchmetrics.Metric | None:
+        """Build a samplewise variant of the wrapped metric when supported.
+
+        Parameters
+        ----------
+        metric_class : type[torchmetrics.Metric]
+            The torchmetrics class to wrap.
+        samplewise_kwargs : dict[str, Any]
+            Keyword arguments including multidim_average='samplewise'.
+
+        Returns
+        -------
+        torchmetrics.Metric | None
+            The samplewise metric instance, or None if not supported.
+        """
+        sig = inspect.signature(metric_class)
+        if "multidim_average" not in sig.parameters:
             warnings.warn(
-                "Falling back to per-sequence AminoAcidMetric updates because the metric "
-                "does not support multidim_average='samplewise'.",
+                f"{metric_class.__name__} does not support multidim_average parameter. "
+                "Falling back to per-sequence AminoAcidMetric updates.",
                 UserWarning,
                 stacklevel=2,
             )
             return None
+
+        return metric_class(**samplewise_kwargs)
 
     @property
     def conf_required(self) -> bool:
@@ -541,17 +562,22 @@ class AminoAcidMetric(AbstractPeptideMetric):
     def _compute_sequence_metric(self, pred: torch.Tensor, tgt: torch.Tensor) -> torch.Tensor:
         """Compute metric for a single sequence pair after masking padding tokens.
 
-        Args:
-            pred: Predicted sequence tensor
-            tgt: Target sequence tensor
+        Parameters
+        ----------
+        pred : torch.Tensor
+            Predicted sequence tensor.
+        tgt : torch.Tensor
+            Target sequence tensor.
 
         Returns
         -------
-            torch.Tensor: Computed metric value, or 0.0 if either sequence is empty
+        torch.Tensor
+            Computed metric value.
 
         Raises
         ------
-            ValueError: If either sequence is empty
+        ValueError
+            If either sequence is empty.
 
         Notes
         -----
@@ -574,17 +600,23 @@ class AminoAcidMetric(AbstractPeptideMetric):
     ) -> None:
         """Update state after removing special tokens.
 
-        Args:
-            preds: Predicted sequence tensor
-            target: Target sequence tensor
-
-        Returns
-        -------
-            None
+        Parameters
+        ----------
+        preds : torch.Tensor | list[torch.Tensor]
+            Predicted sequence tensor or list of tensors.
+        targets : torch.Tensor | list[torch.Tensor]
+            Target sequence tensor or list of tensors.
+        prec_mz : torch.Tensor | None, optional
+            Precursor m/z values (not used by this metric).
+        prec_charge : torch.Tensor | None, optional
+            Precursor charge values (not used by this metric).
+        conf : torch.Tensor | None, optional
+            Confidence scores (not used by this metric).
 
         Raises
         ------
-            ValueError: If input tensors are empty or invalid
+        ValueError
+            If input tensors are empty or invalid.
         """
         preds, targets = self.pad_and_stack_sequences(preds, targets)
 
