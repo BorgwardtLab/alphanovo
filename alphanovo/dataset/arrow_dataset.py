@@ -17,6 +17,7 @@ from torch.utils.data import IterableDataset
 from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.context_lookup import ContextLookup
 from alphanovo.dataset.dataset import BaseSpectraDataset
+from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.spectra_utils import preprocess_spectrum
 
 DEFAULT_SHUFFLE_BUFFER_SIZE = 100_000
@@ -111,16 +112,8 @@ class HFSpectraStreamingDataset(BaseSpectraDataset, IterableDataset):
         ``data-*-of-*.arrow``.
     columns : list[str] | None
         Precursor columns to include. Uses ``ColumnConfig`` defaults when None.
-    n_peaks : int
-        Number of peaks to retain after preprocessing.
-    min_mz : float
-        Minimum m/z to keep.
-    max_mz : float
-        Maximum m/z to keep.
-    min_intensity : float
-        Minimum relative intensity threshold.
-    remove_precursor_tol : float
-        Precursor peak removal tolerance in Da.
+    preprocessing : PreprocessingConfig
+        Shared preprocessing parameters used before collation.
     random_state : int | np.random.Generator | None
         Optional random state kept for constructor parity.
     context_path : str | None
@@ -148,11 +141,7 @@ class HFSpectraStreamingDataset(BaseSpectraDataset, IterableDataset):
         root_dir: str | Path,
         *,
         columns: list[str] | None = None,
-        n_peaks: int = 150,
-        min_mz: float = 140.0,
-        max_mz: float = 2500.0,
-        min_intensity: float = 0.01,
-        remove_precursor_tol: float = 2.0,
+        preprocessing: PreprocessingConfig = PreprocessingConfig(),
         random_state: int | np.random.Generator | None = None,
         context_path: str | None = None,
         context_dim: int = 16,
@@ -179,11 +168,7 @@ class HFSpectraStreamingDataset(BaseSpectraDataset, IterableDataset):
             include_fragment_indices=False,
         )
 
-        self._n_peaks = n_peaks
-        self._min_mz = min_mz
-        self._max_mz = max_mz
-        self._min_intensity = min_intensity
-        self._remove_precursor_tol = remove_precursor_tol
+        self._preprocessing = preprocessing
         self._is_preprocessed = is_preprocessed
         self._min_sequence_coverage = min_sequence_coverage
         self._shuffle = shuffle
@@ -264,11 +249,7 @@ class HFSpectraStreamingDataset(BaseSpectraDataset, IterableDataset):
                 intensities,
                 float(row["precursor_mz"]),
                 int(row["charge"]),
-                min_mz=self._min_mz,
-                max_mz=self._max_mz,
-                min_intensity=self._min_intensity,
-                remove_precursor_tol=self._remove_precursor_tol,
-                n_peaks=self._n_peaks,
+                preprocessing=self._preprocessing,
             )
 
         item: dict[str, Any] = {}

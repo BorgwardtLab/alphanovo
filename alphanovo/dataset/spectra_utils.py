@@ -17,6 +17,8 @@ import pandas as pd
 import spectrum_utils.spectrum as sus
 from loguru import logger
 
+from alphanovo.dataset.preprocessing import PreprocessingConfig
+
 VALID_HDF_SUFFIXES = (".hdf", ".h5")
 
 
@@ -134,31 +136,26 @@ def get_spectrum_data(
     raise TypeError(f"Unsupported container type: {type(container)}")
 
 
-def preprocess_spectrum(  # noqa: PLR0913
+def preprocess_spectrum(
     mzs: np.ndarray,
     intensities: np.ndarray,
     precursor_mz: float,
     precursor_charge: int,
-    *,
-    min_mz: float = 140.0,
-    max_mz: float = 2500.0,
-    min_intensity: float = 0.01,
-    remove_precursor_tol: float = 2.0,
-    n_peaks: int = 150,
+    preprocessing: PreprocessingConfig,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Remove noise peaks and intensities, normalise and return (mzs, intensities)."""
     spectrum = sus.MsmsSpectrum("", precursor_mz, precursor_charge, mzs, intensities)
-    spectrum.set_mz_range(min_mz, max_mz)
+    spectrum.set_mz_range(preprocessing.min_mz, preprocessing.max_mz)
     if len(spectrum.mz) == 0:
         logger.warning("No peaks remain after setting m/z range.")
         return np.array([0]), np.array([0])
 
-    spectrum.remove_precursor_peak(remove_precursor_tol, "Da")
+    spectrum.remove_precursor_peak(preprocessing.remove_precursor_tol, "Da")
     if len(spectrum.mz) == 0:
         logger.warning("No peaks remain after removing precursor peak.")
         return np.array([0]), np.array([0])
 
-    spectrum.filter_intensity(min_intensity, n_peaks)
+    spectrum.filter_intensity(preprocessing.min_intensity, preprocessing.n_peaks)
     if len(spectrum.mz) == 0:
         logger.warning("No peaks remain after intensity filtering.")
         return np.array([0]), np.array([0])

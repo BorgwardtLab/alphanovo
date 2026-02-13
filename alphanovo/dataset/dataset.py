@@ -9,6 +9,7 @@ from torch.utils.data import Dataset
 
 from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.context_lookup import ContextLookup
+from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.spectra_utils import (
     get_spectrum_data,
     load_speclibs,
@@ -73,6 +74,8 @@ class SpectraDataset(BaseSpectraDataset):
         List of column names to include in the dataset. If None, default columns are used.
     transform : Callable, optional
         A function/transform to apply to the data (not currently used).
+    preprocessing : PreprocessingConfig, optional
+        Shared preprocessing parameters used before collation.
     context_path : str | None, optional
         Path to JSON file containing instrument context vectors. If provided,
         context vectors will be looked up and included in each item.
@@ -96,11 +99,7 @@ class SpectraDataset(BaseSpectraDataset):
         limit_loaded_files: int | None = None,
         columns: list[str] | None = None,
         transform: Callable | None = None,
-        n_peaks: int = 150,
-        min_mz: float = 140.0,
-        max_mz: float = 2500.0,
-        min_intensity: float = 0.01,
-        remove_precursor_tol: float = 2.0,
+        preprocessing: PreprocessingConfig = PreprocessingConfig(),
         random_state: int | None = None,
         context_path: str | None = None,
         context_dim: int = 16,
@@ -135,11 +134,7 @@ class SpectraDataset(BaseSpectraDataset):
         self.speclib_flat._fragment_df = accumulated_fragments
 
         self._validate_columns(self.speclib_flat.precursor_df.columns)
-        self._n_peaks = n_peaks
-        self._min_mz = min_mz
-        self._max_mz = max_mz
-        self._min_intensity = min_intensity
-        self._remove_precursor_tol = remove_precursor_tol
+        self._preprocessing = preprocessing
         logger.trace(f"SpectraDataset initialized with {len(self)} items")
         self._is_preprocessed = is_preprocessed
 
@@ -173,11 +168,7 @@ class SpectraDataset(BaseSpectraDataset):
                 intensities,
                 precursor["precursor_mz"],
                 precursor["charge"],
-                min_mz=self._min_mz,
-                max_mz=self._max_mz,
-                min_intensity=self._min_intensity,
-                remove_precursor_tol=self._remove_precursor_tol,
-                n_peaks=self._n_peaks,
+                preprocessing=self._preprocessing,
             )
 
         item = {col: v.decode() if isinstance(v := precursor[col], bytes) else v for col in self._columns}

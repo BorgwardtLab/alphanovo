@@ -3,6 +3,7 @@ import torch
 
 from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import SpectraDataset
+from alphanovo.dataset.preprocessing import PreprocessingConfig
 
 
 def _create_dataloader(dataset, batch_size=32, *, shuffle=True, alphabet=None, include_rt=False):
@@ -95,7 +96,10 @@ def test_tokenization_consistency(test_data) -> None:
 
 def test_data_loader_and_collate(test_data) -> None:
     """Test that DataLoader with Collator works correctly with the dataset."""
-    dataset = SpectraDataset(test_data["dataset_path"], n_peaks=50)
+    dataset = SpectraDataset(
+        test_data["dataset_path"],
+        preprocessing=PreprocessingConfig(n_peaks=50),
+    )
     dataloader = _create_dataloader(dataset, batch_size=8, alphabet=test_data["alphabet"])
     batch = next(iter(dataloader))
 
@@ -120,7 +124,10 @@ def test_data_loader_and_collate(test_data) -> None:
 
 def test_data_loader_and_collate_with_rt(test_data) -> None:
     """Test that DataLoader includes rt_norm when include_rt=True."""
-    dataset = SpectraDataset(test_data["dataset_path"], n_peaks=50)
+    dataset = SpectraDataset(
+        test_data["dataset_path"],
+        preprocessing=PreprocessingConfig(n_peaks=50),
+    )
     dataloader = _create_dataloader(dataset, batch_size=8, alphabet=test_data["alphabet"], include_rt=True)
     batch = next(iter(dataloader))
 

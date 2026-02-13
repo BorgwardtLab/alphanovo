@@ -17,6 +17,7 @@ from alphanovo.dataset.arrow_dataset import (
 )
 from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import SpectraDataset
+from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.model.distributed import get_world_size_and_rank
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.io import seed_worker
@@ -43,20 +44,8 @@ class DeNovoDataModule(pl.LightningDataModule):
         The batch size to use for training.
     eval_batch_size : int
         The batch size to use for inference.
-    n_peaks : Optional[int]
-        The number of top-n most intense peaks to keep in each spectrum. `None`
-        retains all peaks.
-    min_mz : float
-        The minimum m/z to include. The default is 140 m/z, in order to exclude
-        TMT and iTRAQ reporter ions.
-    max_mz : float
-        The maximum m/z to include.
-    min_intensity : float
-        Remove peaks whose intensity is below `min_intensity` percentage of the
-        base peak intensity.
-    remove_precursor_tol : float
-        Remove peaks within the given mass tolerance in Dalton around the
-        precursor mass.
+    preprocessing : PreprocessingConfig
+        Shared spectrum preprocessing parameters.
     n_workers : int, optional
         The number of workers to use for data loading. By default, the number of
         available CPU cores on the current machine is used.
@@ -84,11 +73,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         limit_loaded_files: int | None = None,
         train_batch_size: int = 128,
         eval_batch_size: int = 1028,
-        n_peaks: int | None = 150,
-        min_mz: float = 50.0,
-        max_mz: float = 2500.0,
-        min_intensity: float = 0.01,
-        remove_precursor_tol: float = 2.0,
+        preprocessing: PreprocessingConfig = PreprocessingConfig(),
         dataset_type: str = "spectra",
         n_workers: int | None = None,
         random_state: int | None = None,
@@ -112,11 +97,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.limit_loaded_files = limit_loaded_files
         self.train_batch_size = train_batch_size
         self.eval_batch_size = eval_batch_size
-        self.n_peaks = n_peaks
-        self.min_mz = min_mz
-        self.max_mz = max_mz
-        self.min_intensity = min_intensity
-        self.remove_precursor_tol = remove_precursor_tol
+        self.preprocessing = preprocessing
         self.n_workers = n_workers if n_workers is not None else (os.cpu_count() or 1)
         self.rng = np.random.default_rng(random_state)
         self.train_dataset = None
@@ -164,11 +145,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         # Build common arguments for all dataset types
         dataset_kwargs: dict[str, Any] = {
             "limit_loaded_files": self.limit_loaded_files,
-            "n_peaks": self.n_peaks,
-            "min_mz": self.min_mz,
-            "max_mz": self.max_mz,
-            "min_intensity": self.min_intensity,
-            "remove_precursor_tol": self.remove_precursor_tol,
+            "preprocessing": self.preprocessing,
             "is_preprocessed": self.is_preprocessed,
             "min_sequence_coverage": self.min_sequence_coverage,
             "context_path": self.context_path,

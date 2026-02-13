@@ -24,6 +24,7 @@ from loguru import logger
 from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LRScheduler
 
+from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.model.alphanovo import AlphaNovo, InferenceOutput
 from alphanovo.model.casanovo import Casanovo
 from alphanovo.model.context import ContextConfig
@@ -472,16 +473,20 @@ class TrainingMixin:
             hf_shuffle_buffer_size = int(self.config.loaders.hf_shuffle_buffer_size)
         if "hf_shuffle_seed" in self.config.loaders:
             hf_shuffle_seed = int(self.config.loaders.hf_shuffle_seed)
+        preprocessing = PreprocessingConfig(
+            n_peaks=int(self.config.preprocessing.n_peaks),
+            min_mz=float(self.config.preprocessing.min_mz),
+            max_mz=float(self.config.preprocessing.max_mz),
+            min_intensity=float(self.config.preprocessing.min_intensity),
+            remove_precursor_tol=float(self.config.preprocessing.remove_precursor_tol),
+        )
 
         self.datamodule = DeNovoDataModule(
             train_paths=train_paths,
             valid_paths=valid_paths,
             test_paths=test_paths,
             limit_loaded_files=self.config.data.limit_loaded_files,
-            min_mz=self.config.preprocessing.min_mz,
-            max_mz=self.config.preprocessing.max_mz,
-            min_intensity=self.config.preprocessing.min_intensity,
-            remove_precursor_tol=self.config.preprocessing.remove_precursor_tol,
+            preprocessing=preprocessing,
             n_workers=self.config.compute.n_workers,
             train_batch_size=self.config.loaders.train.batch_size,
             eval_batch_size=self.config.loaders.val.batch_size,
@@ -489,7 +494,6 @@ class TrainingMixin:
             is_preprocessed=self.config.loaders.is_preprocessed,
             min_sequence_coverage=self.config.preprocessing.min_sequence_coverage,
             alphabet=self.alphabet,
-            n_peaks=self.config.preprocessing.n_peaks,
             seed=self.config.training.seed.random_seed,
             include_rt=self.config.model.precursor_encoding.include_rt,
             context_path=(self.config.data.context_path if self.config.model.context_conditioning.enabled else None),

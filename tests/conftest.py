@@ -39,6 +39,7 @@ if not OmegaConf.has_resolver("comet_key"):
 
 from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import SpectraDataset
+from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.casanovo import Casanovo
@@ -869,7 +870,7 @@ def create_test_batch(alphabet):
 
         dataset = SpectraDataset(
             str(dataset_path),
-            n_peaks=n_peaks,
+            preprocessing=PreprocessingConfig(n_peaks=n_peaks),
             is_preprocessed=False,
         )
 

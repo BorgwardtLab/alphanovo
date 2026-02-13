@@ -27,6 +27,7 @@ from tqdm import tqdm
 
 from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import SpectraDataset
+from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.tokenizers import Alphabet
 
 app = typer.Typer()
@@ -77,7 +78,7 @@ def main(  # noqa: PLR0913 # Too many arguments
         dataset = SpectraDataset(
             dataset_path,
             min_sequence_coverage=min_sequence_coverage,
-            n_peaks=n_peaks,
+            preprocessing=PreprocessingConfig(n_peaks=n_peaks),
         )
 
         logger.info(f"Dataset loaded successfully with {len(dataset)} samples")
