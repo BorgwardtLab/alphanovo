@@ -1,0 +1,41 @@
+# @package _global_
+#
+# Baseline: No context conditioning, no RT
+#
+# Usage:
+#   python scripts/train.py +context=no_context_baseline hydra/launcher=slurm_h200 -m
+
+defaults:
+  - override /data: dais_metaptcm
+  - override /compute: default
+  - override /logs: default
+
+compute:
+  devices: 8
+  num_nodes: 2
+
+model:
+  dim_model: 768
+  context_conditioning:
+    enabled: false
+  precursor_encoding:
+    include_rt: false
+
+loaders:
+  train:
+    batch_size: 120
+
+training:
+  accumulate_grad_batches: 1
+  schedule_type: cosine
+  validate_before_training: false
+  max_epochs: 10
+
+logs:
+  wandb:
+    name: no_context_baseline
+    tags:
+      - baseline
+      - no-context
+  comet:
+    name: no_context_baseline

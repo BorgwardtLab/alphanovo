@@ -96,9 +96,8 @@ class MGFParser(BaseSpectrumConverter):
             Number of spectra in the file
         """
         try:
-            result = subprocess.run(  # noqa: S602
-                f"grep -c 'BEGIN IONS' {mgf_file_path}",
-                shell=True,
+            result = subprocess.run(  # noqa: S603
+                ["grep", "-c", "BEGIN IONS", str(mgf_file_path)],  # noqa: S607
                 capture_output=True,
                 text=True,
                 check=True,

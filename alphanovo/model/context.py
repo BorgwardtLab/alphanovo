@@ -7,7 +7,7 @@ import torch
 
 from alphanovo.dataset.types import BatchDict
 
-ContextLocation = Literal["encoder", "decoder", "both"]
+ContextLocation = Literal["encoder", "decoder", "encoder_decoder"]
 
 
 @dataclass(slots=True)
@@ -20,7 +20,7 @@ class ContextConfig:
         Whether to enable context conditioning.
     dim : int
         Dimension of input context vectors.
-    location : {"encoder", "decoder", "both"}
+    location : {"encoder", "decoder", "encoder_decoder"}
         Where to inject context conditioning.
     dropout : float
         Dropout probability applied to context during training.

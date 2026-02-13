@@ -2,8 +2,21 @@
 
 This a file intended for AI coding agents to instruct them how to interact with this codebase.
 
+## Git Commits and Pull Requests
+
+- **No co-authorship**: Do not add yourself as a co-author on commits or PR descriptions.
+- **PR descriptions**: Keep them minimal—include only a summary of the changes and the motivation for the PR. Nothing else.
+
 ## Project management
 We are using `uv` for managing dependencies.
+
+## Worktrees
+
+All git worktrees should be created in the `worktrees/` directory:
+
+```bash
+git worktree add worktrees/<branch-name> <branch>
+```
 
 ## Docstrings
 
@@ -76,15 +89,36 @@ pytest
 pytest alphanovo/tokenizers/tokenizers.py --xdoctest-modules -v
 ```
 
+## Hydra Configuration
+
+The `experiments/` directory is added to Hydra's config search path via the
+`searchpath` directive in `config/config.yaml` (not a Python plugin). This
+requires that all Hydra commands are run from the **project root** so the
+relative path `file://experiments` resolves correctly.
+
 ## Logging
 
 Use `loguru` for logging. I want the logs in the standard output and a file.
 
-
-
 ## Multi-GPU Support
 
 The pipeline is designed to run on multiple GPUs using PyTorch Lightning's distributed training capabilities.
+
+### Real-hardware distributed testing (preferred)
+
+When adding or debugging distributed logic (DDP, NCCL collectives, `sync_dist=True` logging), prefer tests that run
+on **real GPUs** and **skip automatically** when the required hardware/backends are not available.
+
+- **How to run on the cluster**: submit `tests/test.sh` (it requests 2 GPUs and runs `pytest` there).
+- **How tests should behave on non-GPU machines/CI**: use `pytest.mark.skipif(...)` to skip when:
+  - `torch.cuda.is_available()` is false, or `torch.cuda.device_count() < 2`
+  - `torch.distributed` is unavailable, or `torch.distributed.is_nccl_available()` is false
+- **Why**: Many distributed deadlocks only reproduce under NCCL on real hardware; skipping keeps local runs fast.
+
+Note
+----
+`tests/test.sh` exports `DDP_TIMEOUT_SECONDS=300` to fail fast on distributed deadlocks/timeouts during
+hardware runs.
 
 ### Metrics
 

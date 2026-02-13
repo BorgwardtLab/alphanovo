@@ -1,0 +1,21 @@
+# @package hydra.launcher
+# A100 cluster (Raven)
+_target_: hydra_plugins.hydra_submitit_launcher.submitit_launcher.SlurmLauncher
+
+partition: null
+timeout_min: 1410
+cpus_per_task: 8
+gpus_per_node: 4
+tasks_per_node: 1
+mem_gb: 256
+nodes: 1
+
+name: alphanovo
+submitit_folder: ${hydra.sweep.dir}/.submitit/%j
+
+signal_delay_s: 120
+max_num_timeout: 0
+additional_parameters:
+  requeue: true
+  gres: "gpu:a100:4"
+array_parallelism: 30

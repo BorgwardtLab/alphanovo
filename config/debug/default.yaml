@@ -1,1 +1,5 @@
 enable: false
+limit_train_batches: null
+limit_val_batches: null
+limit_test_batches: null
+limit_predict_batches: null

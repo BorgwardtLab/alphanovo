@@ -1,0 +1,49 @@
+# @package _global_
+#
+# Scheduler Test: 4 GPUs on single node
+# Test DDP scaling on single node
+# world_size=4, effective_batch=1024 (128*2*4)
+#
+# Usage:
+#   python experiments/scheduler_tests/run_scheduler_tests.py \\
+#       +scheduler_test=4gpu_1node hydra/launcher=slurm_h100 -m
+
+defaults:
+  - override /data: mpib_metaptcm_v07
+  - override /model: test
+  - override /compute: default
+  - override /logs: default
+  - override /debug: debug
+
+data:
+  limit_loaded_files: 3
+
+compute:
+  devices: 4
+  num_nodes: 1
+
+loaders:
+  train:
+    batch_size: 128
+
+training:
+  accumulate_grad_batches: 2
+  schedule_type: cosine
+  validate_before_training: false
+  max_epochs: 2
+  warmup_iters: 500
+  seed:
+    random_seed: 3407
+
+debug:
+  enable: true
+  limit_val_batches: 0
+
+logs:
+  wandb:
+    name: scheduler_4gpu_1node
+    tags:
+      - scheduler-test
+      - 4gpu
+  comet:
+    name: scheduler_4gpu_1node

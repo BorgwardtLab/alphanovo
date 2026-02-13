@@ -1,5 +1,6 @@
 """Decoder module."""
 
+import math
 from typing import Literal
 
 import torch
@@ -10,15 +11,17 @@ from alphanovo.tokenizers.converters import BatchConverter
 from alphanovo.tokenizers.tokenizers import Alphabet
 
 
-def generate_tgt_mask(sz: int) -> torch.Tensor:
+def generate_tgt_mask(sz: int, device: torch.device | None = None) -> torch.Tensor:
     """Generate a square mask for the sequence.
 
     Parameters
     ----------
     sz : int
         The length of the target sequence.
+    device : torch.device, optional
+        Device to create the mask on. If None, creates on CPU.
     """
-    return ~torch.triu(torch.ones(sz, sz, dtype=torch.bool)).transpose(0, 1)
+    return ~torch.triu(torch.ones(sz, sz, dtype=torch.bool, device=device)).transpose(0, 1)
 
 
 class PeptideDecoder(nn.Module):
@@ -67,12 +70,17 @@ class PeptideDecoder(nn.Module):
         precursor_encoding_mode: Literal["sum", "concat"] = "sum",
         include_rt: bool = False,
         use_context: bool = False,
+        final_layer_norm: bool = False,
+        scale_embeddings: bool = False,
+        tie_embeddings: bool = False,
         **kwargs,
     ) -> None:
         super().__init__()
         self.alphabet = alphabet
         self.reverse = reverse
         self.use_context = use_context
+        self.scale_embeddings = scale_embeddings
+        self.embed_scale = math.sqrt(dim_model) if scale_embeddings else 1.0
         self.batch_converter = BatchConverter(self.alphabet, truncation_seq_length=100)
 
         if pos_encoder:
@@ -133,12 +141,23 @@ class PeptideDecoder(nn.Module):
             norm_first=norm_first,
         )
 
+        # Final layer norm (used by BART and T5)
+        # Reference: https://docs.pytorch.org/docs/stable/generated/torch.nn.TransformerDecoder.html
+        decoder_norm = nn.LayerNorm(dim_model) if final_layer_norm else None
+
         self.transformer_decoder = nn.TransformerDecoder(
             layer,
             num_layers=n_layers,
+            norm=decoder_norm,
         )
 
         self.final = nn.Linear(dim_model, self.alphabet.vocab_size)
+
+        # Tie decoder input/output embeddings (used by BART and T5)
+        # This shares weights between aa_encoder and final projection
+        # Reference: BART https://arxiv.org/abs/1910.13461, T5 https://arxiv.org/abs/1910.10683
+        if tie_embeddings:
+            self.final.weight = self.aa_encoder.weight
 
     def _encode_precursors(self, precursors: torch.Tensor) -> torch.Tensor:
         """Encode precursor features into embeddings.
@@ -252,21 +271,20 @@ class PeptideDecoder(nn.Module):
             precursor_embedding = precursor_embedding + context.unsqueeze(1)
 
         # Feed through model:
-        tgt = (
-            precursor_embedding
-            if sequences is None
-            else torch.cat([precursor_embedding, self.aa_encoder(tokens)], dim=1)
-        )
+        # Apply embedding scaling if enabled (BART scales by sqrt(dim_model))
+        aa_embeddings = self.aa_encoder(tokens) * self.embed_scale if sequences is not None else None
+        tgt = precursor_embedding if sequences is None else torch.cat([precursor_embedding, aa_embeddings], dim=1)
 
         tgt_key_padding_mask = tgt.sum(axis=2) == 0
         tgt = self.pos_encoder(tgt)
-        tgt_mask = generate_tgt_mask(tgt.shape[1]).to(self.device)
+        # Create mask directly on device to avoid CPU->GPU transfer issues with torch.compile
+        tgt_mask = generate_tgt_mask(tgt.shape[1], device=self.device)
         preds = self.transformer_decoder(
             tgt=tgt,
             memory=memory,
             tgt_mask=tgt_mask,
             tgt_key_padding_mask=tgt_key_padding_mask,
-            memory_key_padding_mask=memory_key_padding_mask.to(self.device),
+            memory_key_padding_mask=memory_key_padding_mask,
         )
         return self.final(preds), tokens  # type: ignore[invalid-return-type] # TODO: fix
 

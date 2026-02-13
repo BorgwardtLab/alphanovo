@@ -1,6 +1,7 @@
 import os
 import random
 import sys
+import uuid
 from unittest.mock import MagicMock
 
 from _pytest.logging import LogCaptureFixture
@@ -16,8 +17,25 @@ import pytest
 import torch
 from hydra import compose, initialize, initialize_config_dir
 from loguru import logger
+from omegaconf import OmegaConf
 from pyprojroot import here
 from torchmetrics.classification import MulticlassAccuracy, MulticlassF1Score, MulticlassPrecision, MulticlassRecall
+
+# Register custom resolvers for experiment IDs (same as scripts/train.py)
+# These ensure tests can load configs that use ${wandb_id:} and ${comet_key:}
+if not OmegaConf.has_resolver("wandb_id"):
+    OmegaConf.register_new_resolver(
+        "wandb_id",
+        lambda: os.environ.get("SLURM_JOB_ID") or str(uuid.uuid4()),
+    )
+
+if not OmegaConf.has_resolver("comet_key"):
+    OmegaConf.register_new_resolver(
+        "comet_key",
+        lambda: os.environ.get("SLURM_JOB_ID", "").zfill(32)[:50]
+        if os.environ.get("SLURM_JOB_ID")
+        else uuid.uuid4().hex,
+    )
 
 from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import UniformSpectraDataset
@@ -36,6 +54,7 @@ from alphanovo.utils.metrics import (
 
 NO_SKIP_OPTION = "--no-skip"
 LOG_LEVEL_OPTION = "--test-log-level"
+RUN_INTEGRATION_OPTION = "--run-integration"
 SEED = 42
 
 
@@ -53,12 +72,33 @@ def pytest_addoption(parser) -> None:
         choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
         help="set the logging level",
     )
+    parser.addoption(
+        RUN_INTEGRATION_OPTION,
+        action="store_true",
+        default=False,
+        help="run slow integration tests (signal handling, subprocess tests)",
+    )
+
+
+def pytest_configure(config) -> None:
+    """Register custom markers."""
+    config.addinivalue_line(
+        "markers",
+        "integration: mark test as integration test (skipped unless --run-integration is passed)",
+    )
 
 
 def pytest_collection_modifyitems(config, items) -> None:
     if config.getoption(NO_SKIP_OPTION):
         for test in items:
             test.own_markers = [marker for marker in test.own_markers if marker.name not in ("skip", "skipif")]
+
+    # Skip integration tests unless --run-integration is passed
+    if not config.getoption(RUN_INTEGRATION_OPTION):
+        skip_integration = pytest.mark.skip(reason="need --run-integration option to run")
+        for item in items:
+            if "integration" in item.keywords:
+                item.add_marker(skip_integration)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -101,6 +141,7 @@ def setup_logging(request):
         sys.stderr,
         format="<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <level>{message}</level>",
         level=log_level,
+        enqueue=False,  # Disable async logging to ensure immediate writes
     )
 
     logger.add(
@@ -109,6 +150,8 @@ def setup_logging(request):
         retention="1 week",
         level=log_level,
         encoding="utf-8",
+        enqueue=False,  # Disable async logging to ensure immediate writes
+        backtrace=False,  # Disable backtrace to reduce overhead
     )
     logger.info(f"Logging level set to {log_level}")
     logger.info(f"Skipping tests operator set to {request.config.getoption(NO_SKIP_OPTION)}")

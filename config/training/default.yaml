@@ -5,20 +5,31 @@ seed:
   random_seed: 3407
   workers: true
 deterministic: true
+# Training duration: use max_steps OR max_epochs (set the other to -1)
+# max_steps takes precedence if both are set to positive values
+max_steps: -1
 max_epochs: 30
 num_sanity_val_steps: 0
 schedule_type: "cosine"
+polynomial_power: 1.0  # Power for polynomial decay schedule (1.0 = linear, BART default)
 
 warmup_iters: 1000
 
 learning_rate: 5e-4
 weight_decay: 1e-5
+betas: [0.9, 0.999]
+eps: 1e-8
+# LR scaling: scale learning rate linearly with effective batch size
+lr_scaling: false
+reference_batch_size: 256  # Batch size at which base learning_rate was tuned
+# Weight initialization: BART uses 0.02, null means PyTorch default (xavier_uniform)
+init_std: null
 train_label_smoothing: 0.01
 gradient_clip_val: 1.0
 gradient_clip_algorithm: "norm"
 accumulate_grad_batches: 8
 precision: 16-mixed
-val_check_interval:  0.25
+val_check_interval:  1.0
 check_val_every_n_epoch: 1
 full_validation_inference: true
 # resume_from_checkpoint: /fs/pool/pool-mann-borgwardt/alphapeptseq/philip_logs/n_peaks_exp/n_peaks_800/2025-05-04_08-26-29/checkpoints/last.ckpt
