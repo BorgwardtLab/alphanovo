@@ -21,7 +21,7 @@ name: "denovo"
 submitit_folder: ./logs/submitit/%j
 
 # Additional settings
-signal_delay_s: 5
+signal_delay_s: 120
 max_num_timeout: 0
 additional_parameters: {}
 array_parallelism: 30

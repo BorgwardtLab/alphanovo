@@ -314,7 +314,9 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         plugins = []
 
         if os.environ.get("SLURM_JOB_ID"):
-            plugins.append(SLURMEnvironment(auto_requeue=True, requeue_signal=signal.SIGUSR1))
+            # submitit sets --signal=USR2@{signal_delay_s}, so SLURM sends
+            # SIGUSR2 before the time limit. Match that here.
+            plugins.append(SLURMEnvironment(auto_requeue=True, requeue_signal=signal.SIGUSR2))
         if plugins:
             trainer_cfg["plugins"] = plugins
 
