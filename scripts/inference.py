@@ -53,6 +53,11 @@ def main(config: DictConfig) -> None:
         name = Path(config.inference.peak_path).stem
 
     results = model_controller.evaluate(hdf_files, name=name)
+
+    # Only rank 0 receives results; other ranks exit after prediction gathering.
+    if results is None:
+        return
+
     alphabet = model_controller.model.alphabet
 
     results.predictions["peptide_prediction_detokenized"] = results.predictions["peptide_prediction"].apply(
