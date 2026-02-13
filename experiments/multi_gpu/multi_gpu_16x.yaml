@@ -1,0 +1,34 @@
+# @package _global_
+#
+# Multi-GPU training with 16 GPUs across 2 nodes
+#
+# Usage:
+#   python scripts/train.py +multi_gpu=multi_gpu_16x hydra/launcher=slurm_h100 -m
+
+defaults:
+  - override /data: dais_metaptcm
+  - override /compute: default
+  - override /logs: default
+
+compute:
+  devices: 8
+  num_nodes: 2
+
+loaders:
+  train:
+    batch_size: 120
+
+training:
+  accumulate_grad_batches: 1
+  schedule_type: cosine
+  validate_before_training: false
+  max_epochs: 10
+
+logs:
+  wandb:
+    name: multi_gpu_16x
+    tags:
+      - multi-gpu
+      - 16x
+  comet:
+    name: multi_gpu_16x

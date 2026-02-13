@@ -2,15 +2,13 @@ from typing import Any
 
 import torch
 from loguru import logger
-from torch.nn import functional as F  # noqa: N812
-from torch.nn.utils.rnn import pad_sequence
 
 from alphanovo.dataset.types import BatchDict
 
 
 class DeNovoModel:
-    def __init__(self) -> None:
-        pass
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
 
     def _log_metrics(  # noqa: PLR0913 # Too many arguments
         self,
@@ -75,26 +73,9 @@ class DeNovoModel:
             logger.info("Skipping metrics calculation: predictions or truth contains only padding tokens")
             return
 
-        peptide_truth_list = list(peptide_truth)
-
-        peptide_truth = pad_sequence(peptide_truth_list, batch_first=True, padding_value=self.padding_idx)
-
-        peptides_pred = pad_sequence(peptides_pred, batch_first=True, padding_value=self.padding_idx)
-
         max_len = max(peptide_truth.shape[1], peptides_pred.shape[1])
-        if peptide_truth.shape[1] < max_len:
-            peptide_truth = F.pad(
-                peptide_truth,
-                (0, max_len - peptide_truth.shape[1]),
-                value=self.padding_idx,
-            )
-
-        if peptides_pred.shape[1] < max_len:
-            peptides_pred = F.pad(
-                peptides_pred,
-                (0, max_len - peptides_pred.shape[1]),
-                value=self.padding_idx,
-            )
+        peptide_truth = self.alphabet.pad_to_length(peptide_truth, max_len)
+        peptides_pred = self.alphabet.pad_to_length(peptides_pred, max_len)
 
         for name, metric in metrics.items():
             metric.update(
@@ -115,8 +96,10 @@ class DeNovoModel:
                     prog_bar=prog_bar,
                 )
             elif isinstance(value, dict):
+                # Add prefix to all dictionary keys so they appear as val/key or test/key
+                prefixed_value = {f"{prefix}/{k}": v for k, v in value.items()}
                 self.log_dict(
-                    value,
+                    prefixed_value,
                     on_step=on_step,
                     on_epoch=on_epoch,
                     sync_dist=sync_dist,

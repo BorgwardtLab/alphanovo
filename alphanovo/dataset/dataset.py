@@ -11,11 +11,6 @@ import torch
 from alphabase.peptide.fragment import remove_unused_fragments
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
-from torch.distributed import (
-    get_rank,  # type: ignore[attr-defined]
-    get_world_size,  # type: ignore[attr-defined]
-    is_initialized,  # type: ignore[attr-defined]
-)
 from torch.utils.data import Dataset, IterableDataset, get_worker_info
 
 from alphanovo.dataset.column_config import ColumnConfig
@@ -27,6 +22,7 @@ from alphanovo.dataset.spectra_utils import (
     resolve_hdf_paths,
     scan_hdf_files,
 )
+from alphanovo.model.distributed import get_world_size_and_rank
 from alphanovo.utils.data import batched
 
 warnings.filterwarnings("ignore")
@@ -132,11 +128,8 @@ class IterableAdapter:
         else:
             num_workers, worker_id = 1, 0
 
-        # Specific to distributed training
-        if is_initialized():
-            world_size, rank_id = get_world_size(), get_rank()
-        else:
-            world_size, rank_id = 1, 0
+        # Specific to distributed training (handles SLURM before DDP init)
+        world_size, rank_id = get_world_size_and_rank()
 
         overall_workers = num_workers * world_size
         overall_worker_id = rank_id * num_workers + worker_id
@@ -259,6 +252,7 @@ class UniformSpectraDataset(OOMSpectraDataset):
         random_state: np.random.Generator | None = None,
         *,
         is_preprocessed: bool = False,
+        min_sequence_coverage: float = 0.0,
     ) -> None:
         super().__init__(
             root_dir=root_dir,
@@ -658,5 +652,5 @@ class SpectraIterableDataset(IterableAdapter, BaseSpectraDataset, IterableDatase
 
     def __len__(self) -> int:
         total_precursor_rows, _total_fragment_rows = scan_hdf_files(self._files, set(self._columns))
-        world_size = get_world_size() if is_initialized() else 1
+        world_size, _ = get_world_size_and_rank()
         return total_precursor_rows // world_size

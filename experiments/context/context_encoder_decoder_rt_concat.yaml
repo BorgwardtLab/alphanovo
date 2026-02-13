@@ -1,0 +1,44 @@
+# @package _global_
+#
+# Context conditioning: encoder+decoder location with RT concat encoding
+#
+# Usage:
+#   python scripts/train.py +context=context_encoder_decoder_rt_concat hydra/launcher=slurm_h200 -m
+
+defaults:
+  - override /data: dais_metaptcm
+  - override /compute: default
+  - override /logs: default
+
+compute:
+  devices: 8
+  num_nodes: 2
+
+model:
+  dim_model: 768
+  context_conditioning:
+    enabled: true
+    location: encoder_decoder
+  precursor_encoding:
+    include_rt: true
+    mode: concat
+
+loaders:
+  train:
+    batch_size: 120
+
+training:
+  accumulate_grad_batches: 1
+  schedule_type: cosine
+  validate_before_training: false
+  max_epochs: 10
+
+logs:
+  wandb:
+    name: context_encoder_decoder_rt_concat
+    tags:
+      - context
+      - encoder-decoder
+      - rt-concat
+  comet:
+    name: context_encoder_decoder_rt_concat

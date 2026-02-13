@@ -12,9 +12,7 @@ multirun/
 .submitit/
 casanovo/
 tests/test_data/alphanovo_checkpoint.ckpt
-
-### UV ###
-uv.lock
+worktrees/
 
 ### Hydra ###
 .hydra/

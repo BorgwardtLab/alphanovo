@@ -9,13 +9,21 @@ top_match: 1
 n_beams: 1
 
 # Model architecture (matching Casanovo defaults)
-dim_model: 512
+dim_model: 768
 n_head: 8
 dim_feedforward: 1024
 n_layers: 9
 dropout: 0.0
 activation: relu
 norm_first: false
+
+# Transformer architecture options (BART/T5 style)
+# final_layer_norm: Apply LayerNorm after all encoder/decoder layers (BART, T5)
+# scale_embeddings: Scale embeddings by sqrt(dim_model) (BART only, not T5)
+# tie_embeddings: Share decoder input/output embedding weights (BART, T5)
+final_layer_norm: false
+scale_embeddings: false
+tie_embeddings: false
 
 # Number of dimensions to use for encoding peak intensity.
 # Projected up to `dim_model` by default and summed with the peak m/z encoding.
@@ -33,7 +41,7 @@ precursor_encoding:
 context_conditioning:
   enabled: false         # Toggle to enable/disable context conditioning
   dim: 16
-  location: decoder      # "encoder", "decoder", or "both"
+  location: decoder      # "encoder", "decoder", or "encoder_decoder"
   dropout: 0.1           # Context dropout rate during training
 
 # Generation parameters

@@ -53,3 +53,4 @@ memory_usage:
   enable: false
 grad_check:
   enable: false
+rich_progress_bar: false

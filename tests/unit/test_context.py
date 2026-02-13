@@ -276,7 +276,7 @@ class TestAlphaNovoWithContext:
             dim_model=64,
             n_layers=1,
             alphabet=alphabet,
-            context_config=ContextConfig(enabled=True, location="both"),
+            context_config=ContextConfig(enabled=True, location="encoder_decoder"),
         )
 
         assert model.encoder.use_context is True

@@ -33,6 +33,7 @@ in batches and require calling compute() directly with full dataset.
 """
 
 import bisect
+import inspect
 import warnings
 from abc import ABC, abstractmethod
 from collections import Counter
@@ -480,31 +481,67 @@ class AminoAcidMetric(AbstractPeptideMetric):
 
     Notes
     -----
-    For distributed training, this metric uses 'cat' reduction to concatenate
-    results from all GPUs before computing the final mean. This ensures consistent
-    metrics regardless of batch distribution across devices.
+    For distributed training, this metric uses 'sum' reduction to aggregate
+    the sum and count of metric values from all GPUs. The final metric is
+    computed as total_sum / total_count, ensuring consistent results regardless
+    of how samples are distributed across devices.
     """
 
     def __init__(
         self,
-        metric_class: type,  # TODO: (types) clarify type
+        metric_class: type[torchmetrics.Metric],
         alphabet: Alphabet,
         **metric_kwargs,
     ) -> None:
         """Initialize the wrapper metric.
 
-        Args:
-            metric_class: The torchmetrics class to wrap
-            alphabet: The peptide alphabet
-            **metric_kwargs: Additional arguments passed to the metric class
+        Parameters
+        ----------
+        metric_class : type[torchmetrics.Metric]
+            The torchmetrics class to wrap.
+        alphabet : Alphabet
+            The peptide alphabet.
+        **metric_kwargs : Any
+            Additional arguments passed to the metric class.
         """
         super().__init__(alphabet=alphabet)
+        self.metric_class = metric_class
+        self.metric_kwargs = dict(metric_kwargs)
         self.metric = metric_class(**metric_kwargs)
-        self.add_state(
-            "sequence_metrics",
-            default=torch.tensor([]),
-            dist_reduce_fx="cat",
-        )
+        self.samplewise_metric_kwargs = dict(metric_kwargs)
+        self.samplewise_metric_kwargs["multidim_average"] = "samplewise"
+        self.samplewise_metric = self._build_samplewise_metric(metric_class, self.samplewise_metric_kwargs)
+        self.add_state("metric_sum", default=torch.tensor(0.0), dist_reduce_fx="sum")
+        self.add_state("metric_count", default=torch.tensor(0), dist_reduce_fx="sum")
+
+    def _build_samplewise_metric(
+        self, metric_class: type[torchmetrics.Metric], samplewise_kwargs: dict[str, Any]
+    ) -> torchmetrics.Metric | None:
+        """Build a samplewise variant of the wrapped metric when supported.
+
+        Parameters
+        ----------
+        metric_class : type[torchmetrics.Metric]
+            The torchmetrics class to wrap.
+        samplewise_kwargs : dict[str, Any]
+            Keyword arguments including multidim_average='samplewise'.
+
+        Returns
+        -------
+        torchmetrics.Metric | None
+            The samplewise metric instance, or None if not supported.
+        """
+        sig = inspect.signature(metric_class)
+        if "multidim_average" not in sig.parameters:
+            warnings.warn(
+                f"{metric_class.__name__} does not support multidim_average parameter. "
+                "Falling back to per-sequence AminoAcidMetric updates.",
+                UserWarning,
+                stacklevel=2,
+            )
+            return None
+
+        return metric_class(**samplewise_kwargs)
 
     @property
     def conf_required(self) -> bool:
@@ -525,17 +562,22 @@ class AminoAcidMetric(AbstractPeptideMetric):
     def _compute_sequence_metric(self, pred: torch.Tensor, tgt: torch.Tensor) -> torch.Tensor:
         """Compute metric for a single sequence pair after masking padding tokens.
 
-        Args:
-            pred: Predicted sequence tensor
-            tgt: Target sequence tensor
+        Parameters
+        ----------
+        pred : torch.Tensor
+            Predicted sequence tensor.
+        tgt : torch.Tensor
+            Target sequence tensor.
 
         Returns
         -------
-            torch.Tensor: Computed metric value, or 0.0 if either sequence is empty
+        torch.Tensor
+            Computed metric value.
 
         Raises
         ------
-            ValueError: If either sequence is empty
+        ValueError
+            If either sequence is empty.
 
         Notes
         -----
@@ -545,11 +587,8 @@ class AminoAcidMetric(AbstractPeptideMetric):
         if pred.numel() == 0 or tgt.numel() == 0:
             raise ValueError("Empty sequences")
 
-        # Keep metric on the same device as input tensors for distributed training
-        self.metric = self.metric.to(pred.device)
-        # Reset metric state before each computation to avoid accumulation across sequence pairs
-        self.metric.reset()
-        return self.metric(pred, tgt)
+        metric = self.metric_class(**self.metric_kwargs).to(pred.device)
+        return metric(pred, tgt)
 
     def update(
         self,
@@ -561,17 +600,23 @@ class AminoAcidMetric(AbstractPeptideMetric):
     ) -> None:
         """Update state after removing special tokens.
 
-        Args:
-            preds: Predicted sequence tensor
-            target: Target sequence tensor
-
-        Returns
-        -------
-            None
+        Parameters
+        ----------
+        preds : torch.Tensor | list[torch.Tensor]
+            Predicted sequence tensor or list of tensors.
+        targets : torch.Tensor | list[torch.Tensor]
+            Target sequence tensor or list of tensors.
+        prec_mz : torch.Tensor | None, optional
+            Precursor m/z values (not used by this metric).
+        prec_charge : torch.Tensor | None, optional
+            Precursor charge values (not used by this metric).
+        conf : torch.Tensor | None, optional
+            Confidence scores (not used by this metric).
 
         Raises
         ------
-            ValueError: If input tensors are empty or invalid
+        ValueError
+            If input tensors are empty or invalid.
         """
         preds, targets = self.pad_and_stack_sequences(preds, targets)
 
@@ -581,46 +626,57 @@ class AminoAcidMetric(AbstractPeptideMetric):
         clean_preds = self.alphabet.remove_special_tokens(preds)
         clean_target = self.alphabet.remove_special_tokens(targets)
 
-        # Calculate metric for each pair WITHOUT re-padding
-        # For distributed training consistency, we process each sequence pair
-        # at its natural length. This ensures identical results regardless of
-        # how sequences are grouped across GPUs.
-        metric_values = []
+        # Skip sequence pairs that become empty after removing special tokens.
+        non_empty_preds: list[torch.Tensor] = []
+        non_empty_targets: list[torch.Tensor] = []
         for pred, tgt in zip(clean_preds, clean_target, strict=False):
-            # Skip empty sequences (e.g., sequences with only special tokens)
             if pred.numel() == 0 or tgt.numel() == 0:
                 continue
+            non_empty_preds.append(pred)
+            non_empty_targets.append(tgt)
 
-            # Pad this specific pair to their common max length
-            pair_max_len = max(pred.shape[0], tgt.shape[0])
-            pred_padded = self.alphabet.pad_to_length([pred], pair_max_len)[0]
-            tgt_padded = self.alphabet.pad_to_length([tgt], pair_max_len)[0]
-
-            metric_value = self._compute_sequence_metric(pred_padded, tgt_padded)
-            if not torch.isnan(metric_value) and not torch.isinf(metric_value):
-                metric_values.append(metric_value)
-
-        # If no valid metric values were computed, still update the metric with an empty tensor
-        # This maintains consistency with distributed training where some GPUs might process only empty sequences
-        if not metric_values:
-            # Return early without updating - compute() will return mean of empty tensor which is NaN
-            # The calling code should handle this appropriately
+        if len(non_empty_preds) == 0:
             return
 
-        metric_values_tensor = torch.stack(metric_values)
-        self.sequence_metrics = torch.cat([self.sequence_metrics, metric_values_tensor])
+        batch_max_len = max(
+            max(pred.shape[0], tgt.shape[0]) for pred, tgt in zip(non_empty_preds, non_empty_targets, strict=False)
+        )
+        pred_padded = self.alphabet.pad_to_length(non_empty_preds, batch_max_len)
+        tgt_padded = self.alphabet.pad_to_length(non_empty_targets, batch_max_len)
+
+        if self.samplewise_metric is not None:
+            samplewise_metric = self.metric_class(**self.samplewise_metric_kwargs).to(pred_padded.device)
+            metric_values = samplewise_metric(pred_padded, tgt_padded)
+            if metric_values.dim() == 0:
+                metric_values = metric_values.unsqueeze(0)
+        else:
+            metric_values = torch.stack(
+                [self._compute_sequence_metric(pred, tgt) for pred, tgt in zip(pred_padded, tgt_padded, strict=False)]
+            )
+
+        if metric_values.dim() != 1:
+            raise ValueError(
+                "AminoAcidMetric expects scalar per-sequence metric values. "
+                f"Received tensor with shape {tuple(metric_values.shape)}."
+            )
+
+        finite_mask = torch.isfinite(metric_values)
+        if finite_mask.any():
+            self.metric_sum += metric_values[finite_mask].sum()
+            self.metric_count += finite_mask.sum()
 
     def compute(self) -> torch.Tensor:
         """Compute the wrapped metric."""
-        if self.sequence_metrics.numel() == 0:
+        if self.metric_count == 0:
             # Return 0.0 for empty metrics (e.g., all sequences were empty)
-            return torch.tensor(0.0, device=self.sequence_metrics.device)
-        return self.sequence_metrics.mean()
+            return torch.tensor(0.0, device=self.metric_sum.device)
+        return self.metric_sum / self.metric_count.float()
 
     def reset(self) -> None:
         """Reset the state of the metric."""
         super().reset()
-        self.sequence_metrics = torch.tensor([], device=self.sequence_metrics.device)
+        self.metric_sum = torch.tensor(0.0, device=self.metric_sum.device)
+        self.metric_count = torch.tensor(0, device=self.metric_count.device)
 
 
 class MassMetrics(AbstractPeptideMetric):

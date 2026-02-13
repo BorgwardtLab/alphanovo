@@ -20,9 +20,7 @@ from alphanovo.tokenizers import Alphabet
 
 
 class PrecursorMassLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported-base]
-    """
-    Constrains generation by setting logits to -inf for tokens that would
-    cause the peptide mass to exceed the precursor m/z tolerance.
+    """Constrains generation by setting logits to -inf for tokens that would exceed precursor m/z.
 
     This processor checks during each generation step whether adding each
     possible amino acid would exceed the precursor mass tolerance (accounting
@@ -60,8 +58,7 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported
         self.min_mass_correction = sum(self.alphabet.masses[aa] for aa in self.alphabet.aa_neg_mass[1:])
 
     def __call__(self, input_ids: torch.Tensor, scores: torch.Tensor) -> torch.Tensor:
-        """
-        Modify scores to -inf for amino acids that would exceed the precursor mass tolerance.
+        """Modify scores to -inf for amino acids that would exceed the precursor mass tolerance.
 
         Parameters
         ----------
@@ -129,8 +126,7 @@ class PadTokenLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported-base
 
 
 class NTerminalModificationLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported-base]
-    """
-    Prevents invalid N-terminal modifications during generation.
+    """Prevents invalid N-terminal modifications during generation.
 
     Rules:
     1. No multiple consecutive N-terminal modifications
@@ -149,8 +145,7 @@ class NTerminalModificationLogitsProcessor(LogitsProcessor):  # type: ignore[uns
         self.bos_token_id = bos_token_id
 
     def __call__(self, input_ids: torch.Tensor, scores: torch.Tensor) -> torch.Tensor:
-        """
-        Mask out invalid N-terminal modification tokens.
+        """Mask out invalid N-terminal modification tokens.
 
         Parameters
         ----------
@@ -194,8 +189,7 @@ class NTerminalModificationLogitsProcessor(LogitsProcessor):  # type: ignore[uns
 
 
 class MinimumLengthLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported-base]
-    """
-    Prevents EOS token generation before minimum peptide length is reached.
+    """Prevents EOS token generation before minimum peptide length is reached.
 
     Parameters
     ----------
@@ -213,8 +207,7 @@ class MinimumLengthLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported
         self.bos_token_id = bos_token_id
 
     def __call__(self, input_ids: torch.Tensor, scores: torch.Tensor) -> torch.Tensor:
-        """
-        Mask EOS token if minimum length not reached.
+        """Mask EOS token if minimum length not reached.
 
         Parameters
         ----------

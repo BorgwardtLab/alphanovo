@@ -11,6 +11,8 @@ defaults:
 
 
 hydra:
+  searchpath:
+    - file://experiments
   run:
     dir: ${logs.path}
   sweep:

@@ -15,7 +15,12 @@ from alphanovo.model.decoder import PeptideDecoder
 from alphanovo.model.denovo import DeNovoModel
 from alphanovo.model.encoder import SpectrumEncoder
 from alphanovo.model.evaluate import get_batchable_metrics
-from alphanovo.model.mixins import EncoderDecoderGenerationMixin, InferenceHelpersMixin
+from alphanovo.model.mixins import (
+    DistributedEvalMixin,
+    EncoderDecoderGenerationMixin,
+    InferenceHelpersMixin,
+    TrainingStepLoggingMixin,
+)
 from alphanovo.model.outputs import ForwardOutput, InferenceOutput
 from alphanovo.model.schedulers import create_lr_scheduler
 from alphanovo.tokenizers import Alphabet
@@ -24,8 +29,10 @@ from alphanovo.tokenizers import Alphabet
 class AlphaNovo(
     pl.LightningModule,
     DeNovoModel,
+    DistributedEvalMixin,
     EncoderDecoderGenerationMixin,
     InferenceHelpersMixin,
+    TrainingStepLoggingMixin,
     GenerationMixin,  # type: ignore[reportUnsupportedBase]
 ):
     """
@@ -94,6 +101,8 @@ class AlphaNovo(
         Additional keyword arguments.
     """
 
+    call_super_init = True
+
     def __init__(  # noqa: PLR0913, PLR0915 # Too many arguments, too many statements
         self,
         activation: str = "gelu",
@@ -122,11 +131,18 @@ class AlphaNovo(
         betas: tuple[float, float] = (0.9, 0.999),
         do_sample: bool = False,
         eps: float = 1e-8,
+        final_layer_norm: bool = False,
+        init_std: float | None = None,
         lr: float = 5e-4,
+        lr_scaling: bool = False,
         norm_first: bool = True,
+        polynomial_power: float = 1.0,
+        reference_batch_size: int = 256,
+        scale_embeddings: bool = False,
+        tie_embeddings: bool = False,
         use_constraints: bool = True,
         weight_decay: float = 1e-5,
-        schedule_type: Literal["cosine", "linear"] = "cosine",
+        schedule_type: Literal["cosine", "linear", "polynomial", "inverse_sqrt"] = "cosine",
         warmup_iters: float = 0.1,
         precursor_encoding_mode: Literal["sum", "concat"] = "sum",
         include_rt: bool = False,
@@ -168,6 +184,9 @@ class AlphaNovo(
         self.schedule_type = schedule_type
         self.warmup_iters = warmup_iters
         self.lr = lr
+        self.lr_scaling = lr_scaling
+        self.reference_batch_size = reference_batch_size
+        self.polynomial_power = polynomial_power
         self.betas = betas
         self.eps = eps
         self.weight_decay = weight_decay
@@ -186,8 +205,8 @@ class AlphaNovo(
 
         self.context_projection, self.default_context = build_context_components(context_config, dim_model)
 
-        use_context_encoder = self.use_context and self.context_location in ("encoder", "both")
-        use_context_decoder = self.use_context and self.context_location in ("decoder", "both")
+        use_context_encoder = self.use_context and self.context_location in ("encoder", "encoder_decoder")
+        use_context_decoder = self.use_context and self.context_location in ("decoder", "encoder_decoder")
 
         # Model components (encoder, decoder, and loss functions).
         self.encoder = SpectrumEncoder(
@@ -200,6 +219,7 @@ class AlphaNovo(
             dropout=self.dropout,
             dim_intensity=self.dim_intensity,
             use_context=use_context_encoder,
+            final_layer_norm=final_layer_norm,
         )
         self.decoder = PeptideDecoder(
             dim_model=self.dim_model,
@@ -215,6 +235,9 @@ class AlphaNovo(
             precursor_encoding_mode=self.precursor_encoding_mode,
             include_rt=self.include_rt,
             use_context=use_context_decoder,
+            final_layer_norm=final_layer_norm,
+            scale_embeddings=scale_embeddings,
+            tie_embeddings=tie_embeddings,
         )
         self.softmax = torch.nn.Softmax(2)
         self.train_teacher_forcing_loss = torch.nn.CrossEntropyLoss(
@@ -252,6 +275,43 @@ class AlphaNovo(
             bos_token_id=self.alphabet.cls_idx,
         )
         self.generation_config.length_penalty = 1.0
+
+        # Apply custom weight initialization if specified (BART-style: N(0, init_std))
+        self.init_std = init_std
+        if init_std is not None:
+            self.apply(self._init_weights)
+            logger.info(f"Applied custom weight initialization with std={init_std}")
+
+    def _init_weights(self, module: torch.nn.Module) -> None:
+        """Initialize weights using BART-style initialization.
+
+        BART uses N(0, 0.02) for all weights. This method applies that initialization
+        to Linear layers, Embedding layers, and LayerNorm layers.
+
+        References
+        ----------
+        - BART: https://arxiv.org/abs/1910.13461
+        - fairseq BART implementation
+
+        Parameters
+        ----------
+        module : torch.nn.Module
+            The module to initialize.
+        """
+        if self.init_std is None:
+            return
+
+        if isinstance(module, torch.nn.Linear):
+            module.weight.data.normal_(mean=0.0, std=self.init_std)
+            if module.bias is not None:
+                module.bias.data.zero_()
+        elif isinstance(module, torch.nn.Embedding):
+            module.weight.data.normal_(mean=0.0, std=self.init_std)
+            if module.padding_idx is not None:
+                module.weight.data[module.padding_idx].zero_()
+        elif isinstance(module, torch.nn.LayerNorm):
+            module.bias.data.zero_()
+            module.weight.data.fill_(1.0)
 
     def _get_context(self, batch: BatchDict) -> torch.Tensor | None:
         """Return projected context vectors for a batch when enabled.
@@ -408,6 +468,9 @@ class AlphaNovo(
             sync_dist=True,
             prog_bar=True,
         )
+
+        self._log_step_counters(batch_size=spectra.size(0))
+
         return loss
 
     """
@@ -457,15 +520,11 @@ class AlphaNovo(
             prog_bar=True,
         )
 
-        self._log_metrics(
-            prefix="val",
-            metrics=self.val_metrics,
-            peptides_pred=outputs.prediction,
-            peptide_truth=gt_tokens,
-            prec_mz=precursors[:, 2],
-            prec_charge=precursors[:, 1],
-            conf=outputs.conf,
-        )
+        # Store outputs for deduplication at epoch end (needed for drop_last=False with DDP)
+        outputs.gt_tokens = gt_tokens
+        outputs.precursors = precursors
+        outputs.spec_idx = batch["spec_idx"]
+        self._store_eval_outputs(self._val_outputs, outputs)
 
         return {"val/valid_greedy_loss": valid_loss, "pred": outputs.prediction}
 
@@ -474,15 +533,13 @@ class AlphaNovo(
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]  # Ground truth sequences
         outputs: InferenceOutput = self.inference_step(batch, prediction_method=self.prediction_method)
-        self._log_metrics(
-            prefix="test",
-            metrics=self.test_metrics,
-            peptides_pred=outputs.prediction,
-            peptide_truth=gt_tokens,
-            prec_mz=precursors[:, 2],
-            prec_charge=precursors[:, 1],
-            conf=outputs.conf,
-        )
+
+        # Store outputs for deduplication at epoch end (needed for drop_last=False with DDP)
+        outputs.gt_tokens = gt_tokens
+        outputs.precursors = precursors
+        outputs.spec_idx = batch["spec_idx"]
+        self._store_eval_outputs(self._test_outputs, outputs)
+
         return outputs
 
     def predict_step(
@@ -493,17 +550,19 @@ class AlphaNovo(
         return self.inference_step(batch, prediction_method=self.prediction_method)
 
     def on_train_epoch_end(self) -> None:
-        """Log the training loss at the end of each epoch."""
+        """Hook called at the end of each training epoch.
+
+        This method is intentionally empty. Training loss is logged per-step
+        in training_step() rather than at epoch end.
+        """
 
     def on_validation_epoch_end(self) -> None:
-        """Log the validation metrics at the end of each epoch."""
-        for v in self.val_metrics.values():
-            v.reset()
+        """Deduplicate validation outputs and compute metrics at epoch end."""
+        self._process_epoch_end(self._val_outputs, self.val_metrics, "val")
 
     def on_test_epoch_end(self) -> None:
-        """Log the test metrics at the end of each epoch."""
-        for v in self.test_metrics.values():
-            v.reset()
+        """Deduplicate test outputs and compute metrics at epoch end."""
+        self._process_epoch_end(self._test_outputs, self.test_metrics, "test")
 
     def configure_optimizers(
         self,
@@ -515,24 +574,69 @@ class AlphaNovo(
         The scheduler is configured here (not earlier) because trainer.estimated_stepping_batches
         is only accurate after the trainer is fully set up with the datamodule.
 
+        Uses AdamW with an external LR scheduler.
+        If lr_scaling is enabled, the learning rate is scaled linearly based on the
+        effective batch size relative to the reference batch size:
+            scaled_lr = base_lr * (effective_batch_size / reference_batch_size)
+
         Returns
         -------
         Tuple[torch.optim.Optimizer, Dict[str, Any]]
-            The initialized AdamW optimizer and its learning rate scheduler.
+            The initialized optimizer and its learning rate scheduler.
         """
+        return self._configure_adamw()
+
+    def _configure_adamw(self) -> tuple[list[torch.optim.Optimizer], dict[str, Any]]:
+        """Configure AdamW optimizer with external LR scheduler."""
+        # Compute effective learning rate with optional linear scaling
+        effective_lr = self.lr
+        if self.lr_scaling:
+            effective_batch_size = self._compute_effective_batch_size()
+            lr_scale = effective_batch_size / self.reference_batch_size
+            effective_lr = self.lr * lr_scale
+            logger.info(
+                f"LR scaling: base_lr={self.lr}, "
+                f"reference_batch_size={self.reference_batch_size}, scale={lr_scale:.4f}, "
+                f"effective_lr={effective_lr:.6f}"
+            )
+
         optimizer = torch.optim.AdamW(
             self.parameters(),
-            lr=self.lr,
+            lr=effective_lr,
             betas=self.betas,
             eps=self.eps,
             weight_decay=self.weight_decay,
             amsgrad=self.amsgrad,
         )
-        # Create scheduler using trainer's accurate step count
         lr_scheduler = create_lr_scheduler(
             optimizer=optimizer,
             trainer=self.trainer,
             schedule_type=self.schedule_type,
             warmup_iters=self.warmup_iters,
+            polynomial_power=self.polynomial_power,
         )
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
+
+    def _compute_effective_batch_size(self) -> int:
+        """Compute the effective batch size from trainer configuration.
+
+        Returns
+        -------
+        int
+            The effective batch size (batch_size * accumulate * devices * nodes).
+
+        Raises
+        ------
+        RuntimeError
+            If the trainer datamodule is missing.
+        """
+        datamodule = self.trainer.datamodule
+        if datamodule is None:
+            raise RuntimeError("Trainer datamodule is required to compute effective batch size for LR scaling.")
+        batch_size = datamodule.train_batch_size
+
+        accumulate = self.trainer.accumulate_grad_batches
+        devices = self.trainer.num_devices
+        nodes = self.trainer.num_nodes
+
+        return batch_size * accumulate * devices * nodes

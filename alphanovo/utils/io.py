@@ -18,24 +18,93 @@ import torch
 from loguru import logger
 from rich.progress import Progress, track
 
+_numpy_generators: dict[int, np.random.Generator] = {}
+
 
 def seed_worker(worker_id: int) -> None:
+    """Initialize random number generators for a DataLoader worker.
+
+    This function is intended to be used as the ``worker_init_fn`` argument
+    to a PyTorch DataLoader. It seeds both a numpy Generator (stored in a
+    module-level dict for later retrieval) and Python's ``random`` module.
+
+    Parameters
+    ----------
+    worker_id : int
+        The worker ID assigned by PyTorch's DataLoader.
+
+    See Also
+    --------
+    get_worker_rng : Retrieve the seeded numpy Generator for the current worker.
+
+    Example
+    -------
+    >>> import torch
+    >>> from torch.utils.data import DataLoader, TensorDataset
+    >>> from alphanovo.utils.io import seed_worker
+    >>> dataset = TensorDataset(torch.arange(8))
+    >>> loader = DataLoader(dataset, worker_init_fn=seed_worker, num_workers=0)
+    >>> isinstance(loader, DataLoader)
+    True
+    """
     worker_seed = torch.initial_seed() % 2**32
-    np.random.seed(worker_seed)  # noqa: NPY002
+    _numpy_generators[worker_id] = np.random.default_rng(worker_seed)
     random.seed(worker_seed)
 
 
-def retrieve_first_n_files(directory: str, n: int) -> list[str]:
-    """
-    Get the first n files in a directory.
+def get_worker_rng() -> np.random.Generator:
+    """Retrieve the seeded numpy Generator for the current DataLoader worker.
 
-    Args:
-        directory (str): The path of the directory to scan.
-        n (int): The number of files to retrieve.
+    This function returns the numpy random Generator that was initialized
+    by :func:`seed_worker` for the current worker process. If called from
+    the main process (i.e., outside a DataLoader worker), it returns the
+    generator for worker ID 0.
 
     Returns
     -------
-        List[str]: A list containing the names of the first n files in the directory.
+    np.random.Generator
+        The seeded numpy random Generator for the current worker.
+
+    Raises
+    ------
+    KeyError
+        If ``seed_worker`` was not called for this worker (i.e., the DataLoader
+        was not configured with ``worker_init_fn=seed_worker``).
+
+    See Also
+    --------
+    seed_worker : Initialize the random generators for a worker.
+
+    Example
+    -------
+    >>> import numpy as np
+    >>> from alphanovo.utils.io import get_worker_rng, seed_worker
+    >>> seed_worker(0)
+    >>> rng = get_worker_rng()
+    >>> isinstance(rng, np.random.Generator)
+    True
+    >>> rng.random(3).shape
+    (3,)
+    """
+    worker_info = torch.utils.data.get_worker_info()
+    worker_id = worker_info.id if worker_info is not None else 0
+    return _numpy_generators[worker_id]
+
+
+def retrieve_first_n_files(directory: str, n: int) -> list[str]:
+    """Get the first n files in a directory.
+
+    Parameters
+    ----------
+    directory : str
+        The path of the directory to scan.
+    n : int
+        The number of files to retrieve.
+
+    Returns
+    -------
+    list[str]
+        A list containing the names of the first n files in the directory.
     """
     file_names = []
     with os.scandir(directory) as it:
@@ -63,31 +132,31 @@ def retry(func: Any, max_retries: int = 3, delay: int = 2) -> Any:
 
 
 def dict2json(data: dict, file_path: str) -> None:
-    """
-    Writes a Python dictionary to a JSON file.
+    """Write a Python dictionary to a JSON file.
 
-    Args:
-        data (Dict): The Python dictionary to be written.
-        file_path (str): The file path where the JSON data will be saved.
-
-    Returns
-    -------
-        None
+    Parameters
+    ----------
+    data : dict
+        The Python dictionary to be written.
+    file_path : str
+        The file path where the JSON data will be saved.
     """
     with open(file_path, "w") as f:
         json.dump(data, f)
 
 
 def json2dict(file_path: str) -> dict:
-    """
-    Reads a JSON file and returns a Python dictionary.
+    """Read a JSON file and return a Python dictionary.
 
-    Args:
-        file_path (str): The file path of the JSON file to be read.
+    Parameters
+    ----------
+    file_path : str
+        The file path of the JSON file to be read.
 
     Returns
     -------
-        Dict: A Python dictionary with the data from the JSON file.
+    dict
+        A Python dictionary with the data from the JSON file.
     """
     with open(file_path) as f:
         return json.load(f)
@@ -99,20 +168,23 @@ def read_fasta(
     *,
     only_seq_id: bool = False,
 ) -> Generator[str | tuple[str, str], None, None]:
-    """Read a FASTA file, and optionally yield only sequence identifier while tracking
-        progress.
+    """Read a FASTA file and yield sequences with progress tracking.
 
-    Args:
-        file_path (str): The path to the FASTA file.
-        only_seq_id (bool, optional): If True, yields only the sequence identifier.
-            Otherwise, yields a tuple of sequence identifier and sequence.
-            Defaults to False.
-        total_lines (Union[int, None], optional): The total number of lines in the file.
+    Parameters
+    ----------
+    file_path : str
+        The path to the FASTA file.
+    total_lines : int, optional
+        The total number of lines in the file for progress tracking.
+    only_seq_id : bool, default=False
+        If True, yields only the sequence identifier. Otherwise, yields a tuple
+        of sequence identifier and sequence.
 
     Yields
     ------
-        Union[str, Tuple[str, str]]: Either the sequence identifier or a tuple of
-            sequence identifier and sequence.
+    str or tuple[str, str]
+        Either the sequence identifier (if only_seq_id=True) or a tuple of
+        (sequence_identifier, sequence).
     """
     if not total_lines:
         total_lines = sum(1 for _ in track(open(file_path), description="[green]Getting total..."))  # noqa: SIM115
@@ -142,12 +214,16 @@ def make_dir(
     verbose: bool = True,
     temporary: bool = False,
 ) -> None:
-    """Idempotent function making directory and does not stop if it is already
-    created.
+    """Create a directory idempotently, ignoring if it already exists.
 
-    Args:
-        directory (str): directory to be created
-        temporary (bool): whether or not the output should stay in the stdout.
+    Parameters
+    ----------
+    directory : str or Path
+        Directory path to be created.
+    verbose : bool, default=True
+        Whether to log success/warning messages.
+    temporary : bool, default=False
+        Whether the output should stay in the stdout.
     """
     try:
         if isinstance(directory, str):
@@ -186,20 +262,30 @@ def save_obj(path: Path, obj: Any) -> None:
 def load_obj(
     path: Path,
 ) -> Any:
-    """Loads pickle object from path.
+    """Load a pickle object from path.
 
-    Args:
-        path (Path): path to pickle file
-
-    Raises
-    ------
-        FileNotFoundError: if file does not exist
-        NotADirectoryError: if file is not a file
-        ValueError: if file is not a pickle file
+    Parameters
+    ----------
+    path : Path
+        Path to the pickle file.
 
     Returns
     -------
-        Any: loaded object
+    Any
+        The loaded object.
+
+    Raises
+    ------
+    FileNotFoundError
+        If the file does not exist.
+    NotADirectoryError
+        If the path is not a file.
+    ValueError
+        If the file is not a pickle file (.pkl extension).
+
+    Warning
+    -------
+    Pickle loading can execute arbitrary code. Only load files from trusted sources.
     """
     if not os.path.exists(path):
         raise FileNotFoundError(f"File {path} does not exist")
@@ -220,11 +306,16 @@ def calculate_and_create_subdirs(
 ) -> None:
     """Calculate the number of subdirectories needed and create them.
 
-    Args:
-        base_dir (str): The directory where subdirectories will be created.
-        num_files (int): Known number of files.
-        files_per_dir (int): Maximum number of files each directory can hold.
-        subdir_prefix (str, optional): Prefix for naming subdirectories. Defaults to "subdir_".
+    Parameters
+    ----------
+    base_dir : str
+        The directory where subdirectories will be created.
+    num_files : int
+        Known number of files.
+    files_per_dir : int
+        Maximum number of files each directory can hold.
+    subdir_prefix : str, default="subdir_"
+        Prefix for naming subdirectories.
     """
     # Calculate the number of subdirectories needed using ceiling division
     num_subdirs = -(-num_files // files_per_dir)  # Equivalent to math.ceil(num_files / files_per_dir)
@@ -240,15 +331,23 @@ def save_file_to_subdir(
     files_per_dir: int,
     subdir_prefix: str = "subdir_",
 ) -> str:
-    """Save a file to a specific subdirectory based on its index.
+    """Determine subdirectory for a file based on its index.
 
-    Args:
-        file_name (str): The name of the file to be moved.
-        source_dir (str): Source directory path.
-        dest_dir (str): Destination directory path.
-        file_index (int): Index of the file in the list of files.
-        files_per_dir (int): Maximum number of files per subdirectory.
-        subdir_prefix (str, optional): Prefix for naming subdirectories. Defaults to "subdir_".
+    Parameters
+    ----------
+    dest_dir : str
+        Destination directory path.
+    file_index : int
+        Index of the file in the list of files.
+    files_per_dir : int
+        Maximum number of files per subdirectory.
+    subdir_prefix : str, default="subdir_"
+        Prefix for naming subdirectories.
+
+    Returns
+    -------
+    str
+        Path to the subdirectory where the file should be saved.
     """
     # Determine the subdirectory the file should go into
     subdir_index = file_index // files_per_dir + 1
@@ -274,13 +373,21 @@ def locate_file_by_index(
 def import_from_path(name: str, path: str) -> Any:
     """Import a module from the given file path.
 
-    Args:
-        name: The name of the module.
-        path: The path to the Python file to import.
+    Parameters
+    ----------
+    name : str
+        The name of the module.
+    path : str
+        The path to the Python file to import.
 
     Returns
     -------
+    Any
         The loaded module.
+
+    Warning
+    -------
+    Dynamic imports execute arbitrary code. Only import files from trusted sources.
     """
     # Create a module spec from the file location
     spec = importlib.util.spec_from_file_location(name, path)
