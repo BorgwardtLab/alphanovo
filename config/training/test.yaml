@@ -7,8 +7,6 @@ seed:
   workers: true
 
 deterministic: true
-# Training duration: use max_steps OR max_epochs (set the other to -1)
-max_steps: -1
 max_epochs: 2
 num_sanity_val_steps: 0
 schedule_type: "cosine"

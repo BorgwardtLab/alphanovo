@@ -1,0 +1,14 @@
+defaults:
+  - default
+  - _self_
+
+# HF iterable schedule is resolved at runtime from:
+# - train split row count
+# - max_epochs
+# - train batch size
+# - world_size
+# - accumulate_grad_batches
+max_epochs: 10
+
+# 0.25 => 4 validations per effective epoch for HF iterable training.
+val_check_interval: 0.25

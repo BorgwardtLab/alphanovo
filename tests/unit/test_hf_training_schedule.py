@@ -1,0 +1,111 @@
+"""Tests for HF iterable schedule resolution in the runtime controller."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from alphanovo.runtime.controller import ModelController, resolve_hf_training_schedule
+
+
+@pytest.fixture
+def hf_schedule_inputs() -> dict[str, int | float]:
+    """Provide reusable numeric inputs for HF schedule tests."""
+    return {
+        "train_examples": 47_828_470,
+        "max_epochs": 10,
+        "train_batch_size": 128,
+        "accumulate_grad_batches": 8,
+        "world_size": 4,
+    }
+
+
+def test_resolve_hf_schedule_fractional_val_interval(hf_schedule_inputs: dict[str, int | float]) -> None:
+    steps_per_epoch, val_check_interval = resolve_hf_training_schedule(
+        train_examples=int(hf_schedule_inputs["train_examples"]),
+        max_epochs=int(hf_schedule_inputs["max_epochs"]),
+        val_check_interval=0.25,
+        train_batch_size=int(hf_schedule_inputs["train_batch_size"]),
+        accumulate_grad_batches=int(hf_schedule_inputs["accumulate_grad_batches"]),
+        world_size=int(hf_schedule_inputs["world_size"]),
+    )
+
+    assert steps_per_epoch == 11_676
+    assert val_check_interval == 23_352
+
+
+def test_resolve_hf_schedule_rejects_integer_val_interval(hf_schedule_inputs: dict[str, int | float]) -> None:
+    with pytest.raises(ValueError, match="must be a float"):
+        resolve_hf_training_schedule(
+            train_examples=int(hf_schedule_inputs["train_examples"]),
+            max_epochs=int(hf_schedule_inputs["max_epochs"]),
+            val_check_interval=500,  # type: ignore[arg-type]
+            train_batch_size=int(hf_schedule_inputs["train_batch_size"]),
+            accumulate_grad_batches=int(hf_schedule_inputs["accumulate_grad_batches"]),
+            world_size=int(hf_schedule_inputs["world_size"]),
+        )
+
+
+def test_resolve_hf_schedule_respects_limit_train_batches() -> None:
+    steps_per_epoch, val_check_interval = resolve_hf_training_schedule(
+        train_examples=30,
+        max_epochs=1,
+        val_check_interval=1.0,
+        train_batch_size=1,
+        accumulate_grad_batches=1,
+        world_size=1,
+        limit_train_batches=20,
+    )
+
+    assert steps_per_epoch == 30
+    assert val_check_interval == 20
+
+
+def test_model_controller_initializes_hf_schedule_from_world_size(test_config, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=hf_streaming"])
+    config.compute.accelerator = "gpu"
+    config.compute.devices = 4
+    config.loaders.train.batch_size = 128
+    config.training.accumulate_grad_batches = 8
+    config.training.max_epochs = 10
+    config.training.val_check_interval = 0.25
+    config.logs.wandb.enable = False
+    config.logs.comet.enable = False
+
+    monkeypatch.delenv("WORLD_SIZE", raising=False)
+    monkeypatch.delenv("SLURM_NTASKS", raising=False)
+    monkeypatch.delenv("SLURM_NNODES", raising=False)
+    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
+
+    monkeypatch.setattr("alphanovo.runtime.controller.count_arrow_shard_rows", lambda _path: 47_828_470)
+
+    captured_kwargs: dict = {}
+
+    def _trainer_stub(**kwargs):
+        captured_kwargs.update(kwargs)
+        return SimpleNamespace(num_devices=kwargs["devices"], num_nodes=1, world_size=kwargs["devices"])
+
+    monkeypatch.setattr("alphanovo.runtime.controller.pl.Trainer", _trainer_stub)
+
+    controller = ModelController(config)
+
+    controller.initialize_trainer()
+
+    assert int(config.training.val_check_interval) == 23_352
+    assert int(captured_kwargs["max_epochs"]) == 10
+    assert int(captured_kwargs["val_check_interval"]) == 23_352
+
+
+def test_model_controller_world_size_uses_devices_for_single_task_slurm(
+    test_config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=hf_streaming"])
+    config.compute.devices = 4
+
+    monkeypatch.delenv("WORLD_SIZE", raising=False)
+    monkeypatch.setenv("SLURM_NTASKS", "1")
+    monkeypatch.setenv("SLURM_NNODES", "1")
+
+    controller = ModelController(config)
+    assert controller._resolve_hf_world_size() == 4

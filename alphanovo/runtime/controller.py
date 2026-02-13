@@ -10,55 +10,180 @@ from pathlib import Path
 import lightning.pytorch as pl
 import torch
 from lightning.pytorch.callbacks import LearningRateMonitor
-from lightning.pytorch.plugins.environments import SLURMEnvironment
+from lightning.pytorch.plugins.environments import LightningEnvironment, SLURMEnvironment
 from loguru import logger
 from omegaconf import DictConfig
 
-from alphanovo.model.distributed import log_rank_zero
+from alphanovo.dataset.arrow_dataset import count_arrow_shard_rows
 from alphanovo.runtime.mixins import InferenceMixin, SetupMixin, TrainingMixin
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import SetEpoch
 from alphanovo.utils.data import Results
 
 
+def _read_positive_int_env(name: str) -> int | None:
+    """Read a positive integer from environment variables."""
+    value = os.environ.get(name)
+    if value is None:
+        return None
+    candidate = value.split("(")[0]
+    if candidate.isdigit():
+        parsed = int(candidate)
+        if parsed > 0:
+            return parsed
+    return None
+
+
 def find_latest_checkpoint(checkpoint_dir: str | Path) -> str | None:
     """Find the latest checkpoint in a directory.
 
-    Searches for checkpoints in priority order:
-    1. last.ckpt (preferred - saved by ModelCheckpoint with save_last=True)
-    2. hpc_ckpt_*.ckpt (Lightning's preemption checkpoints from SLURMEnvironment)
-    3. model-*.ckpt (regular model checkpoints, sorted by name descending)
-
-    Parameters
-    ----------
-    checkpoint_dir : str | Path
-        Directory to search for checkpoints.
-
-    Returns
-    -------
-    str | None
-        Path to the latest checkpoint, or None if no checkpoint found.
+    Priority:
+    1. ``last.ckpt``
+    2. ``hpc_ckpt_*.ckpt``
+    3. ``model-*.ckpt``
     """
     checkpoint_dir = Path(checkpoint_dir)
     if not checkpoint_dir.exists():
         return None
 
-    # Priority 1: last.ckpt (ModelCheckpoint with save_last=True)
     last_ckpt = checkpoint_dir / "last.ckpt"
     if last_ckpt.exists():
         return str(last_ckpt)
 
-    # Priority 2: hpc_ckpt_*.ckpt (Lightning's SLURM preemption checkpoints)
     hpc_ckpts = sorted(checkpoint_dir.glob("hpc_ckpt_*.ckpt"), reverse=True)
     if hpc_ckpts:
         return str(hpc_ckpts[0])
 
-    # Priority 3: model-*.ckpt (regular checkpoints, newest first)
     model_ckpts = sorted(checkpoint_dir.glob("model-*.ckpt"), reverse=True)
     if model_ckpts:
         return str(model_ckpts[0])
 
     return None
+
+
+def _validate_hf_schedule_inputs(  # noqa: PLR0913
+    *,
+    train_examples: int,
+    max_epochs: int,
+    val_check_interval: float,
+    train_batch_size: int,
+    accumulate_grad_batches: int,
+    world_size: int,
+) -> None:
+    if train_examples <= 0:
+        raise ValueError("HF scheduling requires train_examples > 0.")
+    if max_epochs <= 0:
+        raise ValueError("HF scheduling requires max_epochs > 0.")
+    if train_batch_size <= 0:
+        raise ValueError("HF scheduling requires train_batch_size > 0.")
+    if accumulate_grad_batches <= 0:
+        raise ValueError("HF scheduling requires accumulate_grad_batches > 0.")
+    if world_size <= 0:
+        raise ValueError("HF scheduling requires world_size > 0.")
+    if type(val_check_interval) is not float:
+        raise ValueError(
+            "For HF datasets, training.val_check_interval must be a float in (0, 1]. "
+            "Integer batch-count intervals are not supported."
+        )
+    if val_check_interval <= 0 or val_check_interval > 1.0:
+        raise ValueError("For HF datasets, training.val_check_interval must be a float in (0, 1].")
+
+
+def _resolve_hf_train_batches_per_epoch(
+    *,
+    train_examples: int,
+    train_batch_size: int,
+    accumulate_grad_batches: int,
+    world_size: int,
+) -> tuple[int, int]:
+    global_examples_per_step = train_batch_size * world_size * accumulate_grad_batches
+    steps_per_epoch = train_examples // global_examples_per_step
+    if steps_per_epoch <= 0:
+        raise ValueError(
+            "HF scheduling produced zero steps_per_epoch. Decrease effective batch size or use a larger training split."
+        )
+    train_batches_per_epoch = steps_per_epoch * accumulate_grad_batches
+    return steps_per_epoch, train_batches_per_epoch
+
+
+def _resolve_effective_hf_train_batches(
+    *,
+    train_batches_per_epoch: int,
+    limit_train_batches: float | None,
+) -> int:
+    if limit_train_batches is None:
+        return train_batches_per_epoch
+
+    if type(limit_train_batches) is int:
+        if limit_train_batches <= 0:
+            raise ValueError("For HF datasets, debug.limit_train_batches integer must be > 0.")
+        return min(train_batches_per_epoch, limit_train_batches)
+
+    if isinstance(limit_train_batches, float):
+        if limit_train_batches <= 0 or limit_train_batches > 1.0:
+            raise ValueError("For HF datasets, debug.limit_train_batches float must be in (0, 1].")
+        return max(1, round(limit_train_batches * train_batches_per_epoch))
+
+    raise ValueError("For HF datasets, debug.limit_train_batches must be an int, float, or null.")
+
+
+def resolve_hf_training_schedule(  # noqa: PLR0913
+    *,
+    train_examples: int,
+    max_epochs: int,
+    val_check_interval: float,
+    train_batch_size: int,
+    accumulate_grad_batches: int,
+    world_size: int,
+    limit_train_batches: float | None = None,
+) -> tuple[int, int]:
+    """Resolve HF iterable training schedule from epoch-style inputs.
+
+    Parameters
+    ----------
+    train_examples : int
+        Number of global examples in the HF training split.
+    max_epochs : int
+        Number of effective epochs to run.
+    val_check_interval : float
+        Validation interval as fraction of train batches per effective epoch.
+        Must be in ``(0, 1]`` for HF datasets.
+    train_batch_size : int
+        Per-device train batch size.
+    accumulate_grad_batches : int
+        Gradient accumulation factor.
+    world_size : int
+        Number of distributed worker processes.
+    limit_train_batches : float | None
+        Optional train-batch cap from debug config. Integer limits absolute
+        number of batches, float in ``(0, 1]`` limits by fraction.
+
+    Returns
+    -------
+    tuple[int, int]
+        ``(steps_per_epoch, resolved_val_check_interval_batches)``.
+    """
+    _validate_hf_schedule_inputs(
+        train_examples=train_examples,
+        max_epochs=max_epochs,
+        val_check_interval=val_check_interval,
+        train_batch_size=train_batch_size,
+        accumulate_grad_batches=accumulate_grad_batches,
+        world_size=world_size,
+    )
+    steps_per_epoch, train_batches_per_epoch = _resolve_hf_train_batches_per_epoch(
+        train_examples=train_examples,
+        train_batch_size=train_batch_size,
+        accumulate_grad_batches=accumulate_grad_batches,
+        world_size=world_size,
+    )
+    effective_train_batches = _resolve_effective_hf_train_batches(
+        train_batches_per_epoch=train_batches_per_epoch,
+        limit_train_batches=limit_train_batches,
+    )
+    resolved_val_check_interval = max(1, round(val_check_interval * effective_train_batches))
+
+    return steps_per_epoch, resolved_val_check_interval
 
 
 class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
@@ -111,62 +236,13 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
                 logger.info("Ampere+ GPU detected, setting float32 matmul precision to 'medium' (TF32)")
                 torch.set_float32_matmul_precision("medium")
 
-    def _resolve_checkpoint_path(self, resume_from_checkpoint: str | None = None) -> str | None:
-        """Resolve the checkpoint path for resumption.
-
-        Parameters
-        ----------
-        resume_from_checkpoint : str | None
-            - None or "auto": Auto-discover latest checkpoint in checkpoint directory
-            - "none" or "false": Explicitly don't resume (start fresh)
-            - Any other string: Use as checkpoint path
-
-        Returns
-        -------
-        str | None
-            Resolved checkpoint path, or None if not resuming.
-        """
-        # Check explicit argument first, then config
-        ckpt_value = resume_from_checkpoint
-        if ckpt_value is None:
-            ckpt_value = self.config.training.resume_from_checkpoint
-
-        # Explicit no-resume
-        if ckpt_value in ("none", "false", False):
-            log_rank_zero("info", "Checkpoint resumption explicitly disabled")
-            return None
-
-        # Explicit path
-        if ckpt_value is not None and ckpt_value != "auto":
-            if Path(ckpt_value).exists():
-                log_rank_zero("info", f"Resuming from specified checkpoint: {ckpt_value}")
-                return ckpt_value
-            log_rank_zero("warning", f"Specified checkpoint not found: {ckpt_value}")
-            return None
-
-        # Auto-discover
-        checkpoint_dir = self.config.training.checkpoint.model_save_folder_path
-        ckpt_path = find_latest_checkpoint(checkpoint_dir)
-        if ckpt_path:
-            log_rank_zero("info", f"Auto-discovered checkpoint: {ckpt_path}")
-        else:
-            log_rank_zero("info", f"No checkpoint found in {checkpoint_dir}, starting fresh")
-        return ckpt_path
-
     def train(
         self,
         train_peak_path: Iterable[str],
         valid_peak_path: Iterable[str],
         resume_from_checkpoint: str | None = None,
     ) -> None:
-        """Train the model with WandB logging enabled.
-
-        Checkpoint resumption behavior:
-        - If resume_from_checkpoint is a path, use that checkpoint
-        - If resume_from_checkpoint is None or "auto", auto-discover the latest
-          checkpoint in the checkpoint directory
-        - If resume_from_checkpoint is "none" or False, explicitly don't resume
-        """
+        """Train the model with WandB logging enabled."""
         ckpt_path = self._resolve_checkpoint_path(resume_from_checkpoint)
 
         self.initialize_trainer()
@@ -174,19 +250,44 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         self.datamodule.setup()
 
         self.initialize_model(load_weights=False)
-
         if self.config.training.validate_before_training:
-            log_rank_zero("info", "Running validation loop first to check the weight initialization performance.")
+            logger.info("Running validation loop first to check the weight initialization performance.")
             self.trainer.validate(self.model, datamodule=self.datamodule)
 
-        log_rank_zero("info", "Starting training loop.")
+        logger.info("Starting training loop.")
 
         self.trainer.fit(
             self.model,
             datamodule=self.datamodule,
             ckpt_path=ckpt_path,
         )
-        log_rank_zero("info", "Wrapped up training loop.")
+        logger.info("Wrapped up training loop. Running validation loop again to check trained model performance.")
+        self.trainer.validate(self.model, datamodule=self.datamodule)
+
+    def _resolve_checkpoint_path(self, resume_from_checkpoint: str | None = None) -> str | None:
+        """Resolve checkpoint path for resume logic."""
+        ckpt_value = resume_from_checkpoint
+        if ckpt_value is None:
+            ckpt_value = self.config.training.resume_from_checkpoint
+
+        if ckpt_value in ("none", "false", False):
+            logger.info("Checkpoint resumption explicitly disabled")
+            return None
+
+        if ckpt_value is not None and ckpt_value != "auto":
+            if Path(ckpt_value).exists():
+                logger.info(f"Resuming from specified checkpoint: {ckpt_value}")
+                return ckpt_value
+            logger.warning(f"Specified checkpoint not found: {ckpt_value}")
+            return None
+
+        checkpoint_dir = self.config.training.checkpoint.model_save_folder_path
+        ckpt_path = find_latest_checkpoint(checkpoint_dir)
+        if ckpt_path is not None:
+            logger.info(f"Auto-discovered checkpoint: {ckpt_path}")
+        else:
+            logger.info(f"No checkpoint found in {checkpoint_dir}, starting fresh")
+        return ckpt_path
 
     def evaluate(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results:
         """Evaluate peptide sequence predictions from a trained model.
@@ -276,27 +377,45 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
 
     def initialize_trainer(self) -> None:
         """Initialize the lightning Trainer."""
+        if self.config.data.dataset_type == "spectra_hf":
+            world_size = self._resolve_hf_world_size()
+            train_examples = count_arrow_shard_rows(self.config.data.training_data_path)
+            limit_train_batches = self.config.debug.limit_train_batches if self.config.debug.enable else None
+            steps_per_epoch, val_check_interval = resolve_hf_training_schedule(
+                train_examples=train_examples,
+                max_epochs=int(self.config.training.max_epochs),
+                val_check_interval=self.config.training.val_check_interval,
+                train_batch_size=int(self.config.loaders.train.batch_size),
+                accumulate_grad_batches=int(self.config.training.accumulate_grad_batches),
+                world_size=world_size,
+                limit_train_batches=limit_train_batches,
+            )
+            self.config.training.val_check_interval = int(val_check_interval)
+            logger.info(
+                "Resolved HF schedule: "
+                f"train_examples={train_examples}, world_size={world_size}, "
+                f"steps_per_epoch={steps_per_epoch}, max_epochs={self.config.training.max_epochs}, "
+                f"val_check_interval={self.config.training.val_check_interval} (train batches)"
+            )
+
         trainer_cfg = {
             "accelerator": self.config.compute.accelerator,
             "devices": 1,
             "logger": self.loggers,
             "callbacks": self.callbacks,
             "log_every_n_steps": self.config.logs.log_every_n_steps,
-            "default_root_dir": self.config.logs.path,
         }
 
         devices = "auto" if self.config.compute.devices is None else self.config.compute.devices
 
         additional_cfg = {
             "devices": devices,
-            "num_nodes": self.config.compute.num_nodes,
             "callbacks": self.callbacks,
             "limit_train_batches": self.config.debug.limit_train_batches if self.config.debug.enable else None,
             "limit_val_batches": self.config.debug.limit_val_batches if self.config.debug.enable else None,
             "limit_test_batches": self.config.debug.limit_test_batches if self.config.debug.enable else None,
             "limit_predict_batches": self.config.debug.limit_predict_batches if self.config.debug.enable else None,
             "enable_checkpointing": self.config.training.checkpoint.save_top_k is not None,
-            "max_steps": self.config.training.max_steps,
             "max_epochs": self.config.training.max_epochs,
             "num_sanity_val_steps": self.config.training.num_sanity_val_steps,
             "strategy": self._get_strategy(),
@@ -308,15 +427,39 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             "gradient_clip_algorithm": self.config.training.gradient_clip_algorithm,
             "accumulate_grad_batches": self.config.training.accumulate_grad_batches,
             "reload_dataloaders_every_n_epochs": self.config.training.reload_dataloaders_every_n_epochs,
-            "use_distributed_sampler": True,
         }
         trainer_cfg.update(additional_cfg)
         plugins = []
 
         if os.environ.get("SLURM_JOB_ID"):
-            plugins.append(SLURMEnvironment(auto_requeue=True, requeue_signal=signal.SIGUSR1))
+            slurm_ntasks_per_node = os.environ.get("SLURM_NTASKS_PER_NODE")
+            if slurm_ntasks_per_node is not None:
+                slurm_ntasks_per_node = slurm_ntasks_per_node.split("(")[0]
+
+            # Single-task Slurm jobs with multi-GPU Lightning use intra-task process spawning.
+            if isinstance(devices, int) and devices > 1 and slurm_ntasks_per_node == "1":
+                logger.info("Detected single-task Slurm multi-GPU launch. Using LightningEnvironment.")
+                plugins.append(LightningEnvironment())
+            else:
+                plugins.append(SLURMEnvironment(auto_requeue=True, requeue_signal=signal.SIGUSR1))
         if plugins:
             trainer_cfg["plugins"] = plugins
 
         logger.trace(f"Trainer configured with:\n{trainer_cfg}")
         self.trainer = pl.Trainer(**trainer_cfg)
+        self._log_hardware_configuration()
+
+    def _resolve_hf_world_size(self) -> int:
+        """Resolve world size before Trainer construction."""
+        if torch.distributed.is_available() and torch.distributed.is_initialized():
+            return int(torch.distributed.get_world_size())
+        env_world_size = _read_positive_int_env("WORLD_SIZE")
+        if env_world_size is not None and env_world_size > 1:
+            return env_world_size
+        env_slurm_ntasks = _read_positive_int_env("SLURM_NTASKS")
+        if env_slurm_ntasks is not None and env_slurm_ntasks > 1:
+            return env_slurm_ntasks
+        n_nodes = _read_positive_int_env("SLURM_NNODES")
+        if n_nodes is None:
+            n_nodes = 1
+        return int(self._get_n_devices()) * int(n_nodes)

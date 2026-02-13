@@ -1,6 +1,5 @@
 """Mixin classes for the ModelController."""
 
-# Allow numpy scalar types for checkpoint loading (PyTorch 2.x security feature)
 import contextlib
 import math
 import os
@@ -254,20 +253,12 @@ class TrainingMixin:
         Computes warmup iterations and decay (non-warmup) iterations for both
         cosine and linear schedules.
 
-        If max_steps > 0, it takes precedence over max_epochs for determining
-        total training iterations.
-
         Returns
         -------
         tuple[float, float]
             (warmup_iters, non_warmup_iters)
         """
-        # Determine total iterations: max_steps takes precedence if positive
-        max_steps = self.config.training.max_steps if "max_steps" in self.config.training else -1
-        if max_steps > 0:
-            total_iters = max_steps
-            logger.info(f"Using max_steps={max_steps} to determine total iterations")
-        elif self.datamodule is not None and self.datamodule.train_dataset is not None:
+        if self.datamodule is not None and self.datamodule.train_dataset is not None:
             total_iters = math.ceil(
                 len(self.datamodule.train_dataset) * self.config.training.max_epochs / self.effective_batch_size
             )
@@ -281,7 +272,7 @@ class TrainingMixin:
             if warmup_iters > total_iters:
                 raise ValueError(
                     f"Warmup iterations ({warmup_iters}) cannot exceed total iterations ({total_iters}). "
-                    f"Adjust warmup_iters in config or increase dataset size/max_steps."
+                    f"Adjust warmup_iters in config or increase dataset size/max_epochs."
                 )
 
         non_warmup_iters = total_iters - warmup_iters
@@ -430,18 +421,14 @@ class TrainingMixin:
             )
             return
 
-        # Note: mode="reduce-overhead" uses CUDAGraphs which can cause
-        # "tensor output overwritten" errors when the same model is called
-        # multiple times per step (batches, autoregressive decoding, etc.)
-        # Using dynamic=True only (default mode) avoids CUDAGraph issues.
         if hasattr(model, "model"):
             if isinstance(model.model, torch.nn.Module) and not is_compiled(model.model):
-                model.model = torch.compile(model.model, dynamic=True)
+                model.model = torch.compile(model.model)
         elif hasattr(model, "encoder") and hasattr(model, "decoder"):
             if isinstance(model.encoder, torch.nn.Module) and not is_compiled(model.encoder):
-                model.encoder = torch.compile(model.encoder, dynamic=True)
+                model.encoder = torch.compile(model.encoder)
             if isinstance(model.decoder, torch.nn.Module) and not is_compiled(model.decoder):
-                model.decoder = torch.compile(model.decoder, dynamic=True)
+                model.decoder = torch.compile(model.decoder)
 
     def initialize_model(self, *, load_weights: bool = False) -> None:
         """Initialize the model based on configuration."""
@@ -479,6 +466,13 @@ class TrainingMixin:
         test_paths : AnnotatedSpectrumIndex or SpectrumIndex, optional
             A spectrum index for evaluation or inference.
         """
+        hf_shuffle_buffer_size = 100_000
+        hf_shuffle_seed = None
+        if "hf_shuffle_buffer_size" in self.config.loaders:
+            hf_shuffle_buffer_size = int(self.config.loaders.hf_shuffle_buffer_size)
+        if "hf_shuffle_seed" in self.config.loaders:
+            hf_shuffle_seed = int(self.config.loaders.hf_shuffle_seed)
+
         self.datamodule = DeNovoDataModule(
             train_paths=train_paths,
             valid_paths=valid_paths,
@@ -500,6 +494,10 @@ class TrainingMixin:
             include_rt=self.config.model.precursor_encoding.include_rt,
             context_path=(self.config.data.context_path if self.config.model.context_conditioning.enabled else None),
             context_dim=self.config.model.context_conditioning.dim,
+            shuffle_train=self.config.loaders.train.shuffle,
+            shuffle_val=self.config.loaders.val.shuffle,
+            hf_shuffle_buffer_size=hf_shuffle_buffer_size,
+            hf_shuffle_seed=hf_shuffle_seed,
         )
 
     def _get_strategy(self) -> str | DDPStrategy:
@@ -509,44 +507,37 @@ class TrainingMixin:
         for CPU-only, but definitely fails using MPS (the Apple Silicon chip)
         due to Gloo.
 
-        For SLURM jobs with multiple tasks (srun), each task sees only 1 GPU
-        via CUDA_VISIBLE_DEVICES, but we still need DDP for cross-task
-        communication.
-
         Returns
         -------
-        str | lightning.pytorch.strategies.DDPStrategy
+        Union[str, DDPStrategy]
             The strategy parameter for the Trainer.
         """
-        timeout_s = int(os.environ.get("DDP_TIMEOUT_SECONDS", "1800"))
-        ddp = DDPStrategy(timeout=timedelta(seconds=timeout_s))
-
-        # CPU/MPS never use DDP
         if self.config.compute.accelerator in ("cpu", "mps"):
             return "auto"
 
-        # Check for SLURM multi-task jobs (srun with multiple tasks)
-        # Each task may only see 1 GPU, but we still need DDP for coordination
+        timeout_s = int(os.environ.get("DDP_TIMEOUT_SECONDS", "1800"))
+        ddp = DDPStrategy(timeout=timedelta(seconds=timeout_s))
+
         slurm_ntasks = os.environ.get("SLURM_NTASKS")
         if slurm_ntasks is not None and int(slurm_ntasks) > 1:
             return ddp
 
-        # Local multi-GPU: use DDP if multiple devices configured
-        # Handle different device config formats:
-        # - int (e.g., 2, -1 for all GPUs)
-        # - list (e.g., [0], [0, 1])
-        # - "auto" string
         devices = self.config.compute.devices
         n_configured_devices = 1
         if isinstance(devices, int):
-            if devices == -1:
-                n_configured_devices = torch.cuda.device_count()
-            else:
-                n_configured_devices = devices
+            n_configured_devices = torch.cuda.device_count() if devices == -1 else devices
         elif isinstance(devices, (list, tuple)):
             n_configured_devices = len(devices)
         elif devices == "auto":
             n_configured_devices = torch.cuda.device_count() if torch.cuda.is_available() else 1
+
+        slurm_ntasks_per_node = os.environ.get("SLURM_NTASKS_PER_NODE")
+        if (
+            slurm_ntasks_per_node is not None
+            and slurm_ntasks_per_node.split("(")[0] == "1"
+            and n_configured_devices > 1
+        ):
+            return DDPStrategy(start_method="spawn", timeout=timedelta(seconds=timeout_s))
 
         if n_configured_devices > 1 and torch.cuda.device_count() > 1:
             return ddp
@@ -627,6 +618,14 @@ class TrainingMixin:
         result = self.model.load_state_dict(state_dict)
         logger.info(f"Missing keys: {result.missing_keys}")
         logger.info(f"Unexpected keys: {result.unexpected_keys}")
+
+    def _log_hardware_configuration(self) -> None:
+        """Log the hardware configuration."""
+        logger.info("Training run configuration:")
+        logger.info(f"Effective batch size: {self.effective_batch_size}")
+        logger.info(f"Number of devices: {self.trainer.num_devices}")
+        logger.info(f"Number of nodes: {self.trainer.num_nodes}")
+        logger.info(f"Number of GPUs: {self.trainer.world_size}")
 
 
 class InferenceMixin:
