@@ -16,24 +16,27 @@ from alphanovo.runtime import ModelController
 from alphanovo.utils.prediction_speclib_writer import export_predictions_as_speclib
 
 
-@hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="config")
-def main(config: DictConfig) -> None:
-    """
-    Main function to run inference.
-    """
-    logger.info(f"Config: {OmegaConf.to_yaml(config)}")
-
+def _validate_config(config: DictConfig) -> None:
+    """Validate that required inference config fields are set."""
     if config.inference.model.checkpoint is None:
         raise ValueError(
             "Checkpoint is required for inference, add it with python inference.py inference.model.checkpoint=..."
         )
     if config.inference.peak_path is None:
         raise ValueError("Peak path is required for inference, add it with python inference.py inference.peak_path=...")
-
     if config.inference.output_path is None:
         raise ValueError(
             "Output path is required for inference, add it with python inference.py inference.output_path=..."
         )
+
+
+@hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="config")
+def main(config: DictConfig) -> None:
+    """
+    Main function to run inference.
+    """
+    logger.info(f"Config: {OmegaConf.to_yaml(config)}")
+    _validate_config(config)
 
     model_controller = ModelController(config)
     if Path(config.inference.peak_path).is_dir():
