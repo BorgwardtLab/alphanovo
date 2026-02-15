@@ -17,5 +17,5 @@ submitit_folder: ./logs/submitit/%j
 # Additional settings
 signal_delay_s: 120
 max_num_timeout: 0
-additional_parameters: {}
+additional_parameters: { requeue: true }
 array_parallelism: 30
