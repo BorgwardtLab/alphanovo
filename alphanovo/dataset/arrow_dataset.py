@@ -10,7 +10,6 @@ import datasets as hf_datasets
 import numpy as np
 import torch
 from datasets.distributed import split_dataset_by_node
-from loguru import logger
 from pyarrow import ipc
 from torch.utils.data import IterableDataset
 
@@ -18,10 +17,6 @@ from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.context_lookup import ContextLookup
 from alphanovo.dataset.dataset import BaseSpectraDataset
 from alphanovo.dataset.preprocessing import PreprocessingConfig
-from alphanovo.dataset.spectra_utils import preprocess_spectrum
-
-DEFAULT_SHUFFLE_BUFFER_SIZE = 100_000
-DEFAULT_SHUFFLE_SEED = 42
 
 
 def _discover_shards(root: Path) -> list[str]:
@@ -44,17 +39,6 @@ def _discover_shards(root: Path) -> list[str]:
     if not shards:
         raise FileNotFoundError(f"No Arrow shards found in {root}")
     return [str(path) for path in shards]
-
-
-def _resolve_seed(seed: int | None, random_state: int | np.random.Generator | None) -> int:
-    """Resolve deterministic shuffle seed from explicit or compatibility inputs."""
-    if seed is not None:
-        return int(seed)
-    if isinstance(random_state, np.random.Generator):
-        return int(random_state.integers(0, np.iinfo(np.int32).max))
-    if random_state is not None:
-        return int(random_state)
-    return DEFAULT_SHUFFLE_SEED
 
 
 def _count_rows_in_shards(shard_paths: list[str]) -> int:
@@ -80,7 +64,6 @@ def _count_rows_in_shards(shard_paths: list[str]) -> int:
                 reader = ipc.open_file(handle)
                 total += sum(reader.get_batch(i).num_rows for i in range(reader.num_record_batches))
             else:
-                handle.seek(0)
                 reader = ipc.open_stream(handle)
                 total += sum(batch.num_rows for batch in reader)
     return total
@@ -114,8 +97,6 @@ class HFSpectraStreamingDataset(BaseSpectraDataset, IterableDataset):
         Precursor columns to include. Uses ``ColumnConfig`` defaults when None.
     preprocessing : PreprocessingConfig
         Shared preprocessing parameters used before collation.
-    random_state : int | np.random.Generator | None
-        Optional random state kept for constructor parity.
     context_path : str | None
         Optional path to JSON context vectors.
     context_dim : int
@@ -124,16 +105,12 @@ class HFSpectraStreamingDataset(BaseSpectraDataset, IterableDataset):
         If True, skip spectrum preprocessing.
     min_sequence_coverage : float
         Optional sequence coverage filter threshold.
-    limit_loaded_files : int | None
-        Accepted for compatibility; ignored in streaming mode.
-    transform : Any | None
-        Accepted for compatibility; not applied.
     shuffle : bool
         Whether to apply HF-native iterable shuffle.
     shuffle_buffer_size : int
         Buffer size passed to HF ``IterableDataset.shuffle``.
-    seed : int | None
-        Base shuffle seed. Falls back to ``random_state`` then default seed.
+    seed : int
+        Base shuffle seed.
     """
 
     def __init__(  # noqa: PLR0913
@@ -142,25 +119,17 @@ class HFSpectraStreamingDataset(BaseSpectraDataset, IterableDataset):
         *,
         columns: list[str] | None = None,
         preprocessing: PreprocessingConfig = PreprocessingConfig(),
-        random_state: int | np.random.Generator | None = None,
         context_path: str | None = None,
         context_dim: int = 16,
         is_preprocessed: bool = False,
         min_sequence_coverage: float = 0.0,
-        limit_loaded_files: int | None = None,
-        transform: Any | None = None,
+        shuffle_buffer_size: int,
+        seed: int,
         shuffle: bool = False,
-        shuffle_buffer_size: int = DEFAULT_SHUFFLE_BUFFER_SIZE,
-        seed: int | None = None,
     ) -> None:
         super().__init__()
         self.root_dir = Path(root_dir)
-        self._transform = transform
         self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
-
-        if limit_loaded_files is not None:
-            logger.warning("limit_loaded_files is ignored for HFSpectraStreamingDataset.")
-
         self._columns = ColumnConfig.build_precursor_columns(
             columns,
             include_sequence_coverage=min_sequence_coverage > 0,
@@ -173,11 +142,8 @@ class HFSpectraStreamingDataset(BaseSpectraDataset, IterableDataset):
         self._min_sequence_coverage = min_sequence_coverage
         self._shuffle = shuffle
         self._shuffle_buffer_size = int(shuffle_buffer_size)
-        self._seed = _resolve_seed(seed, random_state)
+        self._seed = int(seed)
         self._epoch = 0
-
-        if self._shuffle_buffer_size <= 0:
-            raise ValueError("shuffle_buffer_size must be a positive integer")
 
         shard_paths = _discover_shards(self.root_dir)
         self._num_examples = _count_rows_in_shards(shard_paths)
@@ -227,46 +193,22 @@ class HFSpectraStreamingDataset(BaseSpectraDataset, IterableDataset):
 
         return iterable
 
-    @staticmethod
-    def _normalize_value(value: Any) -> Any:
-        if isinstance(value, np.generic):
-            return value.item()
-        if isinstance(value, bytes):
-            return value.decode()
-        if isinstance(value, np.bytes_):
-            return value.tobytes().decode()
-        if isinstance(value, np.str_):
-            return str(value)
-        return value
-
-    def _build_item(self, row: dict[str, Any]) -> dict[str, Any]:
-        mzs = np.asarray(row["mzs"], dtype=np.float32)
-        intensities = np.asarray(row["intensities"], dtype=np.float32)
-
-        if not self._is_preprocessed:
-            mzs, intensities = preprocess_spectrum(
-                mzs,
-                intensities,
-                float(row["precursor_mz"]),
-                int(row["charge"]),
-                preprocessing=self._preprocessing,
-            )
-
-        item: dict[str, Any] = {}
-        for col in self._columns:
-            item[col] = self._normalize_value(row[col])
-
-        item["mzs"] = mzs
-        item["intensities"] = intensities
-        item["context"] = self._lookup_context(item)
-        return item
-
     def __iter__(self) -> Iterator[dict[str, Any]]:
         iterable = self._build_epoch_iterable()
         for row in iterable:
             if (
                 self._min_sequence_coverage > 0
-                and float(row[ColumnConfig.sequence_coverage_col]) < self._min_sequence_coverage
+                and row[ColumnConfig.sequence_coverage_col] < self._min_sequence_coverage
             ):
                 continue
-            yield self._build_item(row)
+
+            mzs = np.asarray(row["mzs"], dtype=np.float32)
+            intensities = np.asarray(row["intensities"], dtype=np.float32)
+            mzs, intensities = self._preprocess_if_needed(
+                mzs,
+                intensities,
+                float(row["precursor_mz"]),
+                int(row["charge"]),
+            )
+
+            yield self._build_item(row, mzs, intensities)

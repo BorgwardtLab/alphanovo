@@ -1,5 +1,4 @@
 import warnings
-from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -23,12 +22,51 @@ warnings.filterwarnings("ignore")
 class BaseSpectraDataset(Dataset):
     """Common behaviour for all spectra dataset variants."""
 
-    _context_lookup: ContextLookup | None = None
+    def __init__(self) -> None:
+        super().__init__()
+        self._context_lookup: ContextLookup | None = None
 
     def _validate_columns(self, available_columns: list[str]) -> None:
         missing_columns = set(self._columns) - set(available_columns)
         if missing_columns:
             raise ValueError(f"Columns {missing_columns} not found in precursor data")
+
+    @staticmethod
+    def _normalize_value(value: Any) -> Any:
+        """Normalize string-like scalar values."""
+        if isinstance(value, np.bytes_):
+            return value.tobytes().decode()
+        if isinstance(value, bytes):
+            return value.decode()
+        if isinstance(value, np.str_):
+            return str(value)
+        return value
+
+    def _build_item(self, row: Any, mzs: np.ndarray, intensities: np.ndarray) -> dict[str, Any]:
+        """Build one dataset item."""
+        item = {col: self._normalize_value(row[col]) for col in self._columns}
+        item["mzs"] = mzs
+        item["intensities"] = intensities
+        item["context"] = self._lookup_context(item)
+        return item
+
+    def _preprocess_if_needed(
+        self,
+        mzs: np.ndarray,
+        intensities: np.ndarray,
+        precursor_mz: float,
+        charge: int,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Apply spectrum preprocessing when needed."""
+        if self._is_preprocessed:
+            return mzs, intensities
+        return preprocess_spectrum(
+            mzs,
+            intensities,
+            precursor_mz,
+            charge,
+            preprocessing=self._preprocessing,
+        )
 
     def _lookup_context(self, item: dict[str, Any]) -> np.ndarray | None:
         """Look up context vector for an item using metadata columns.
@@ -72,8 +110,6 @@ class SpectraDataset(BaseSpectraDataset):
         Path to the directory containing spectral library files.
     columns : list[str], optional
         List of column names to include in the dataset. If None, default columns are used.
-    transform : Callable, optional
-        A function/transform to apply to the data (not currently used).
     preprocessing : PreprocessingConfig, optional
         Shared preprocessing parameters used before collation.
     context_path : str | None, optional
@@ -98,20 +134,17 @@ class SpectraDataset(BaseSpectraDataset):
         root_dir: str,
         limit_loaded_files: int | None = None,
         columns: list[str] | None = None,
-        transform: Callable | None = None,
         preprocessing: PreprocessingConfig = PreprocessingConfig(),
-        random_state: int | None = None,
         context_path: str | None = None,
         context_dim: int = 16,
         *,
         is_preprocessed: bool = False,
         min_sequence_coverage: float = 0.0,
     ) -> None:
+        super().__init__()
         self.root_dir = root_dir
 
-        # Initialize context lookup if path provided
         self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
-
         self._columns = ColumnConfig.build_precursor_columns(
             columns,
             include_sequence_coverage=min_sequence_coverage > 0,
@@ -141,7 +174,7 @@ class SpectraDataset(BaseSpectraDataset):
     def __len__(self) -> int:
         return len(self.speclib_flat.precursor_df)
 
-    def __getitem__(self, idx: int) -> dict[str, np.ndarray]:
+    def __getitem__(self, idx: int) -> dict[str, Any]:
         """
         Get a single item from the dataset.
 
@@ -152,7 +185,7 @@ class SpectraDataset(BaseSpectraDataset):
 
         Returns
         -------
-        dict[str, np.ndarray]
+        dict[str, Any]
             Dictionary containing the requested data.
         """
         precursor = self.speclib_flat.precursor_df.iloc[idx]
@@ -161,19 +194,11 @@ class SpectraDataset(BaseSpectraDataset):
         stop = precursor["flat_frag_stop_idx"]
 
         mzs, intensities = get_spectrum_data(self.speclib_flat.fragment_df, start, stop)
+        mzs, intensities = self._preprocess_if_needed(
+            mzs,
+            intensities,
+            precursor["precursor_mz"],
+            precursor["charge"],
+        )
 
-        if not self._is_preprocessed:
-            mzs, intensities = preprocess_spectrum(
-                mzs,
-                intensities,
-                precursor["precursor_mz"],
-                precursor["charge"],
-                preprocessing=self._preprocessing,
-            )
-
-        item = {col: v.decode() if isinstance(v := precursor[col], bytes) else v for col in self._columns}
-        item["mzs"] = mzs
-        item["intensities"] = intensities
-        item["context"] = self._lookup_context(item)
-
-        return item
+        return self._build_item(precursor, mzs, intensities)

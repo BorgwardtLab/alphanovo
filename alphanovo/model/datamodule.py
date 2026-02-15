@@ -5,16 +5,12 @@ import os
 from typing import Any
 
 import lightning.pytorch as pl
-import numpy as np
 import torch
 from loguru import logger
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
 
-from alphanovo.dataset.arrow_dataset import (
-    DEFAULT_SHUFFLE_BUFFER_SIZE,
-    HFSpectraStreamingDataset,
-)
+from alphanovo.dataset.arrow_dataset import HFSpectraStreamingDataset
 from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import SpectraDataset
 from alphanovo.dataset.preprocessing import PreprocessingConfig
@@ -49,9 +45,6 @@ class DeNovoDataModule(pl.LightningDataModule):
     n_workers : int, optional
         The number of workers to use for data loading. By default, the number of
         available CPU cores on the current machine is used.
-    random_state : Optional[int]
-        The NumPy random state. ``None`` leaves mass spectra in the order they
-        were parsed.
     is_preprocessed : bool
         Whether the data is preprocessed.
     min_sequence_coverage : float
@@ -76,7 +69,6 @@ class DeNovoDataModule(pl.LightningDataModule):
         preprocessing: PreprocessingConfig = PreprocessingConfig(),
         dataset_type: str = "spectra",
         n_workers: int | None = None,
-        random_state: int | None = None,
         min_sequence_coverage: float = 0.0,
         alphabet: Alphabet | None = None,
         seed: int = 42,
@@ -87,8 +79,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         shuffle_val: bool = False,
         is_preprocessed: bool = False,
         include_rt: bool = False,
-        hf_shuffle_buffer_size: int = DEFAULT_SHUFFLE_BUFFER_SIZE,
-        hf_shuffle_seed: int | None = None,
+        hf_shuffle_buffer_size: int | None = None,
     ) -> None:
         super().__init__()
         self.train_paths = train_paths
@@ -99,7 +90,6 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.eval_batch_size = eval_batch_size
         self.preprocessing = preprocessing
         self.n_workers = n_workers if n_workers is not None else (os.cpu_count() or 1)
-        self.rng = np.random.default_rng(random_state)
         self.train_dataset = None
         self.valid_dataset = None
         self.test_dataset = None
@@ -122,7 +112,6 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.seed = seed
         self.include_rt = include_rt
         self.hf_shuffle_buffer_size = hf_shuffle_buffer_size
-        self.hf_shuffle_seed = hf_shuffle_seed
 
         self._generator = torch.Generator()
         self._generator.manual_seed(seed)
@@ -142,25 +131,24 @@ class DeNovoDataModule(pl.LightningDataModule):
         """
         dataset_class = DATASET_CLASSES[self.dataset_type]
 
-        # Build common arguments for all dataset types
         dataset_kwargs: dict[str, Any] = {
-            "limit_loaded_files": self.limit_loaded_files,
             "preprocessing": self.preprocessing,
             "is_preprocessed": self.is_preprocessed,
             "min_sequence_coverage": self.min_sequence_coverage,
             "context_path": self.context_path,
             "context_dim": self.context_dim,
         }
-
         if self.dataset_type == "spectra_hf":
             dataset_kwargs["shuffle_buffer_size"] = self.hf_shuffle_buffer_size
-            dataset_kwargs["seed"] = self.seed if self.hf_shuffle_seed is None else self.hf_shuffle_seed
+            dataset_kwargs["seed"] = self.seed
+        else:
+            dataset_kwargs["limit_loaded_files"] = self.limit_loaded_files
 
         make_dataset_fn = functools.partial(dataset_class, **dataset_kwargs)
 
         if (stage == "fit" or stage is None) and self.train_paths is not None and self.train_dataset is None:
             logger.trace("Creating training dataset")
-            train_kwargs = {"random_state": self.rng}
+            train_kwargs: dict[str, Any] = {}
             if self.dataset_type == "spectra_hf":
                 train_kwargs["shuffle"] = self.shuffle_train
             self.train_dataset = make_dataset_fn(self.train_paths, **train_kwargs)
