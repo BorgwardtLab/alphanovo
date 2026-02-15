@@ -1,10 +1,9 @@
 """Tests for SLURM signal handling and auto-requeue behavior.
 
-These tests verify that Lightning's built-in signal handling works correctly
-after removing the SaveOnPreemption callback.
+These tests verify that Lightning's built-in signal handling works correctly.
 
 Test categories:
-1. Unit tests: Verify signal handlers aren't overwritten, SaveOnPreemption removed
+1. Unit tests: Verify signal handlers aren't overwritten
 2. Integration tests: Spawn subprocess, send signals, verify behavior (requires --run-integration)
 3. Timing tests: Ensure checkpoint saves complete within SLURM's 120s window (requires --run-integration)
 
@@ -33,12 +32,6 @@ integration = pytest.mark.integration
 
 class TestSignalHandlerPreservation:
     """Verify our callbacks don't overwrite Lightning's signal handlers."""
-
-    def test_save_on_preemption_removed(self):
-        """After removing SaveOnPreemption, it should not exist in callbacks module."""
-        from alphanovo.utils import callbacks
-
-        assert not hasattr(callbacks, "SaveOnPreemption"), "SaveOnPreemption should be deleted"
 
     def test_signal_handlers_not_modified_by_callbacks(self, monkeypatch):
         """Importing our callbacks should not modify signal handlers."""

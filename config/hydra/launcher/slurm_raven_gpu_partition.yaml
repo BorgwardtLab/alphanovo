@@ -11,11 +11,11 @@ mem_gb: 58
 nodes: 1
 
 # Job naming and output
-name: "denovo"
-submitit_folder: ./logs/submitit/%j
+name: alphanovo
+submitit_folder: ${hydra.sweep.dir}/.submitit/%j
 
 # Additional settings
 signal_delay_s: 120
-max_num_timeout: 0
+max_num_timeout: 50
 additional_parameters: { requeue: true }
 array_parallelism: 30
