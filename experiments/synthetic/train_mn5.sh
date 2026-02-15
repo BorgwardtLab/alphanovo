@@ -5,6 +5,10 @@
 #
 # Single-node training on 4x H100 64GB GPUs using Singularity container.
 #
+# Prerequisites:
+#   module load singularity/3.11.5
+#   ./containers/setup_mn5.sh
+#
 # Usage:
 #   sbatch experiments/synthetic/train_mn5.sh
 #   sbatch experiments/synthetic/train_mn5.sh training.max_epochs=50
@@ -30,7 +34,8 @@ set -euo pipefail
 
 # === Configuration ===
 PROJECT_DIR="/gpfs/projects/ehpc608/alphanovo"
-CONTAINER="/gpfs/projects/ehpc608/containers/alphanovo.sif"
+CONTAINER="/gpfs/projects/ehpc608/containers/python-3.12.sif"
+VENV_DIR="/gpfs/projects/ehpc608/alphanovo_venv"
 DATA_PREFIX="/gpfs/projects/ehpc608/metaptcm"
 CHECKPOINT_DIR="/gpfs/projects/ehpc608/checkpoints/${SLURM_JOB_ID}"
 LOG_DIR="${PROJECT_DIR}/logs/mn5"
@@ -41,11 +46,19 @@ echo "Job ${SLURM_JOB_ID} started on $(hostname) at $(date)"
 echo "Nodes: ${SLURM_JOB_NODELIST}"
 echo "GPUs: ${SLURM_GPUS:-unknown}"
 echo "Container: ${CONTAINER}"
+echo "Venv: ${VENV_DIR}"
 echo "Checkpoint dir: ${CHECKPOINT_DIR}"
 echo "============================================"
 
 if [[ ! -f "${CONTAINER}" ]]; then
     echo "ERROR: Container not found at ${CONTAINER}"
+    echo "Run: module load singularity/3.11.5 && ./containers/setup_mn5.sh"
+    exit 1
+fi
+
+if [[ ! -d "${VENV_DIR}" ]]; then
+    echo "ERROR: Venv not found at ${VENV_DIR}"
+    echo "Run: module load singularity/3.11.5 && ./containers/setup_mn5.sh"
     exit 1
 fi
 
@@ -59,7 +72,7 @@ mkdir -p "${LOG_DIR}"
 mkdir -p "${CHECKPOINT_DIR}"
 
 # === Load modules ===
-module load singularity
+module load singularity/3.11.5
 
 # === NCCL configuration for InfiniBand ===
 export NCCL_DEBUG=INFO
@@ -69,17 +82,19 @@ export NCCL_IB_DISABLE=0
 srun singularity exec \
     --nv \
     --bind /gpfs:/gpfs \
-    --bind "${PROJECT_DIR}:/opt/alphanovo" \
-    --pwd /opt/alphanovo \
+    --pwd "${PROJECT_DIR}" \
     --env WANDB_API_KEY="${WANDB_API_KEY:-}" \
     --env WANDB_MODE="${WANDB_MODE:-offline}" \
     --env NCCL_DEBUG="${NCCL_DEBUG}" \
     --env NCCL_IB_DISABLE="${NCCL_IB_DISABLE}" \
     "${CONTAINER}" \
-    python scripts/train.py \
-        +synthetic=synthetic_mn5 \
-        training.checkpoint.model_save_folder_path="${CHECKPOINT_DIR}" \
-        logs.prefix="${LOG_DIR}" \
-        "$@"
+    bash -c "
+        source ${VENV_DIR}/bin/activate
+        python scripts/train.py \
+            +synthetic=synthetic_mn5 \
+            training.checkpoint.model_save_folder_path=${CHECKPOINT_DIR} \
+            logs.prefix=${LOG_DIR} \
+            $*
+    "
 
 echo "Job ${SLURM_JOB_ID} finished at $(date)"
