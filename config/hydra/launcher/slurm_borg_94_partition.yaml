@@ -3,16 +3,15 @@ _target_: hydra_plugins.hydra_submitit_launcher.submitit_launcher.SlurmLauncher
 
 # SLURM queue parameters
 # partition: p.hpcl8
-partition: p.hpcl94g
-# partition: p.hpcl91
+partition: p.hpcl94g,p.hpcl91
 
 # Job resource requirements
 timeout_min: 14_400
 cpus_per_task: 12
-gpus_per_node: 1
-gpus_per_task: 1
+gpus_per_node: 4
+gpus_per_task: 4
 tasks_per_node: 1
-mem_per_cpu: 2g
+mem_per_cpu: 12g
 nodes: 1
 # exclude: hpcl9101
 
