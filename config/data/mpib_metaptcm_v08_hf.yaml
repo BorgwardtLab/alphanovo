@@ -6,3 +6,5 @@ validation_data_path: /fs/pool/pool-mann-projects/Lebedev/metaptcm_v8_hf_validat
 limit_loaded_files: null
 dataset_type: spectra_hf
 context_path: ${data.mpib_prefix}metaptcm/${data.version}/context/contexts_PTCM598.json
+hf_streaming:
+  shuffle_buffer_size: 100000

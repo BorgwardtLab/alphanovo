@@ -265,6 +265,22 @@ class TestDataModuleInitialization:
         assert controller.datamodule.train_batch_size == 64
         assert controller.datamodule.eval_batch_size == 32
 
+    def test_initialize_data_module_hf_uses_data_hf_streaming_config(self, test_config):
+        """HF datamodule wiring reads shuffle buffer from data.hf_streaming."""
+        config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=hf_streaming"])
+        config.logs.wandb.enable = False
+        config.logs.comet.enable = False
+
+        controller = ModelController(config)
+        test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
+
+        with patch("alphanovo.runtime.mixins.DeNovoDataModule") as mock_datamodule:
+            controller.initialize_data_module(train_paths=test_files, valid_paths=test_files)
+
+        call_kwargs = mock_datamodule.call_args.kwargs
+        assert call_kwargs["dataset_type"] == "spectra_hf"
+        assert call_kwargs["hf_shuffle_buffer_size"] == int(config.data.hf_streaming.shuffle_buffer_size)
+
 
 class TestGetStrategy:
     """Test strategy selection."""
