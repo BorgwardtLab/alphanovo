@@ -1,0 +1,42 @@
+# @package _global_
+#
+# Multi-node training on MareNostrum 5 (2 nodes, 8x H100 64GB)
+# Effective batch size: 8 GPUs x 128 batch/GPU x 4 grad_accum = 4096
+#
+# Usage:
+#   sbatch --nodes=2 experiments/synthetic/train_mn5.sh +synthetic=synthetic_mn5_multinode
+
+defaults:
+  - override /data: mn5_synthetic
+  - override /compute: default
+  - override /logs: default
+
+compute:
+  devices: 4
+  num_nodes: 2
+
+loaders:
+  train:
+    batch_size: 128
+
+training:
+  accumulate_grad_batches: 4
+  schedule_type: cosine
+  validate_before_training: true
+  max_epochs: 30
+
+logs:
+  wandb:
+    name: synthetic_mn5_multinode
+    tags:
+      - synthetic
+      - mn5
+      - h100
+      - multi-node
+  comet:
+    name: synthetic_mn5_multinode
+    tags:
+      - synthetic
+      - mn5
+      - h100
+      - multi-node
