@@ -21,6 +21,6 @@ submitit_folder: ./logs/submitit/%j
 
 # Additional settings
 signal_delay_s: 5
-max_num_timeout: 0
+max_num_timeout: 3
 additional_parameters: {}
 array_parallelism: 30

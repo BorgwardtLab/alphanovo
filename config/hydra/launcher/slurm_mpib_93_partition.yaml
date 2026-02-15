@@ -2,7 +2,7 @@
 _target_: hydra_plugins.hydra_submitit_launcher.submitit_launcher.SlurmLauncher
 
 # SLURM queue parameters
-partition: p.hpcl93
+partition: p.hpcl94g
 
 # Job resource requirements
 timeout_min: 14_400
@@ -11,7 +11,7 @@ gpus_per_node: 4
 gpus_per_task: null
 tasks_per_node: 4
 mem_per_cpu: 12g
-nodes: 5
+nodes: 2
 # exclude: hpcl9101
 
 # Job naming and output
@@ -20,6 +20,6 @@ submitit_folder: ./logs/submitit/%j
 
 # Additional settings
 signal_delay_s: 5
-max_num_timeout: 0
+max_num_timeout: 3
 additional_parameters: {}
 array_parallelism: 30
