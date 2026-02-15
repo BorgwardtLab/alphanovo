@@ -79,7 +79,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         shuffle_val: bool = False,
         is_preprocessed: bool = False,
         include_rt: bool = False,
-        hf_shuffle_buffer_size: int | None = None,
+        hf_shuffle_buffer_size: int,
     ) -> None:
         super().__init__()
         self.train_paths = train_paths

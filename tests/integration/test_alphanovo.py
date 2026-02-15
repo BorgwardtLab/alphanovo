@@ -81,6 +81,7 @@ def tiny_datamodule_config() -> dict:
         "preprocessing": PreprocessingConfig(n_peaks=50),
         "n_workers": 0,
         "is_preprocessed": False,
+        "hf_shuffle_buffer_size": 100_000,
     }
 
 

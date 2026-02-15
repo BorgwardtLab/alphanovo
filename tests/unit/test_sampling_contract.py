@@ -133,6 +133,7 @@ def test_datamodule_exposes_native_sampler_contract() -> None:
         train_batch_size=4,
         eval_batch_size=4,
         n_workers=0,
+        hf_shuffle_buffer_size=100_000,
     )
     dataset = TensorDataset(torch.arange(16))
 
@@ -174,6 +175,7 @@ def test_datamodule_distributed_sampler_policy(monkeypatch: pytest.MonkeyPatch) 
         train_batch_size=4,
         eval_batch_size=4,
         n_workers=0,
+        hf_shuffle_buffer_size=100_000,
     )
     dataset = TensorDataset(torch.arange(32))
 

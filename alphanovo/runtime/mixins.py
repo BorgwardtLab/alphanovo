@@ -467,9 +467,11 @@ class TrainingMixin:
         test_paths : AnnotatedSpectrumIndex or SpectrumIndex, optional
             A spectrum index for evaluation or inference.
         """
-        datamodule_kwargs: dict[str, Any] = {}
-        if self.config.data.dataset_type == "spectra_hf":
-            datamodule_kwargs["hf_shuffle_buffer_size"] = int(self.config.data.hf_streaming.shuffle_buffer_size)
+        hf_shuffle_buffer_size = (
+            int(self.config.data.hf_streaming.shuffle_buffer_size)
+            if self.config.data.dataset_type == "spectra_hf"
+            else 1
+        )
         preprocessing = PreprocessingConfig(
             n_peaks=int(self.config.preprocessing.n_peaks),
             min_mz=float(self.config.preprocessing.min_mz),
@@ -497,7 +499,7 @@ class TrainingMixin:
             context_dim=self.config.model.context_conditioning.dim,
             shuffle_train=self.config.loaders.train.shuffle,
             shuffle_val=self.config.loaders.val.shuffle,
-            **datamodule_kwargs,
+            hf_shuffle_buffer_size=hf_shuffle_buffer_size,
         )
 
     def _get_strategy(self) -> str | DDPStrategy:
