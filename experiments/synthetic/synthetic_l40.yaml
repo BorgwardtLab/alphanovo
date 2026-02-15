@@ -1,0 +1,40 @@
+# @package _global_
+#
+# Training on synthetic data with 5x L40 nodes (20 GPUs) on hpcl93
+# Effective batch size: 20 GPUs × 128 batch/GPU × 3 grad_accum = 7680
+#
+# Usage:
+#   python scripts/train.py +synthetic=synthetic_l40 hydra/launcher=slurm_mpib_93_partition -m
+
+defaults:
+  - override /data: mpib_synthetic
+  - override /compute: default
+  - override /logs: default
+
+compute:
+  devices: 4
+  num_nodes: 5
+
+loaders:
+  train:
+    batch_size: 128
+
+training:
+  accumulate_grad_batches: 3
+  schedule_type: cosine
+  validate_before_training: true
+  max_epochs: 30
+
+logs:
+  wandb:
+    name: synthetic_l40_5node
+    tags:
+      - synthetic
+      - l40
+      - multi-node
+  comet:
+    name: synthetic_l40_5node
+    tags:
+      - synthetic
+      - l40
+      - multi-node
