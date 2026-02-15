@@ -1,0 +1,38 @@
+# @package _global_
+#
+# Training on synthetic data with filtered validation split
+# Single H100 GPU on hpcl94g
+#
+# Usage:
+#   python scripts/train.py +synthetic=synthetic_h100 hydra/launcher=slurm_borg_94_partition -m
+
+defaults:
+  - override /data: mpib_synthetic
+  - override /compute: default
+  - override /logs: default
+
+compute:
+  devices: 1
+  num_nodes: 1
+
+loaders:
+  train:
+    batch_size: 128
+
+training:
+  accumulate_grad_batches: 8
+  schedule_type: cosine
+  validate_before_training: true
+  max_epochs: 30
+
+logs:
+  wandb:
+    name: synthetic_h100
+    tags:
+      - synthetic
+      - h100
+  comet:
+    name: synthetic_h100
+    tags:
+      - synthetic
+      - h100
