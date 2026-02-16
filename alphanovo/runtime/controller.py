@@ -10,28 +10,16 @@ from pathlib import Path
 import lightning.pytorch as pl
 import torch
 from lightning.pytorch.callbacks import LearningRateMonitor
-from lightning.pytorch.plugins.environments import LightningEnvironment, SLURMEnvironment
+from lightning.pytorch.plugins.environments import SLURMEnvironment
 from loguru import logger
 from omegaconf import DictConfig, open_dict
 
 from alphanovo.dataset.arrow_dataset import read_hf_split_num_examples
+from alphanovo.model.distributed import log_rank_zero
 from alphanovo.runtime.mixins import InferenceMixin, SetupMixin, TrainingMixin
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import SetEpoch
 from alphanovo.utils.data import Results
-
-
-def _read_positive_int_env(name: str) -> int | None:
-    """Read a positive integer from environment variables."""
-    value = os.environ.get(name)
-    if value is None:
-        return None
-    candidate = value.split("(")[0]
-    if candidate.isdigit():
-        parsed = int(candidate)
-        if parsed > 0:
-            return parsed
-    return None
 
 
 def find_latest_checkpoint(checkpoint_dir: str | Path) -> str | None:
@@ -251,18 +239,17 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
 
         self.initialize_model(load_weights=False)
         if self.config.training.validate_before_training:
-            logger.info("Running validation loop first to check the weight initialization performance.")
+            log_rank_zero("info", "Running validation loop first to check the weight initialization performance.")
             self.trainer.validate(self.model, datamodule=self.datamodule)
 
-        logger.info("Starting training loop.")
+        log_rank_zero("info", "Starting training loop.")
 
         self.trainer.fit(
             self.model,
             datamodule=self.datamodule,
             ckpt_path=ckpt_path,
         )
-        logger.info("Wrapped up training loop. Running validation loop again to check trained model performance.")
-        self.trainer.validate(self.model, datamodule=self.datamodule)
+        log_rank_zero("info", "Wrapped up training loop.")
 
     def _resolve_checkpoint_path(self, resume_from_checkpoint: str | None = None) -> str | None:
         """Resolve checkpoint path for resume logic."""
@@ -271,22 +258,22 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             ckpt_value = self.config.training.resume_from_checkpoint
 
         if ckpt_value in ("none", "false", False):
-            logger.info("Checkpoint resumption explicitly disabled")
+            log_rank_zero("info", "Checkpoint resumption explicitly disabled")
             return None
 
         if ckpt_value is not None and ckpt_value != "auto":
             if Path(ckpt_value).exists():
-                logger.info(f"Resuming from specified checkpoint: {ckpt_value}")
+                log_rank_zero("info", f"Resuming from specified checkpoint: {ckpt_value}")
                 return ckpt_value
-            logger.warning(f"Specified checkpoint not found: {ckpt_value}")
+            log_rank_zero("warning", f"Specified checkpoint not found: {ckpt_value}")
             return None
 
         checkpoint_dir = self.config.training.checkpoint.model_save_folder_path
         ckpt_path = find_latest_checkpoint(checkpoint_dir)
-        if ckpt_path is not None:
-            logger.info(f"Auto-discovered checkpoint: {ckpt_path}")
+        if ckpt_path:
+            log_rank_zero("info", f"Auto-discovered checkpoint: {ckpt_path}")
         else:
-            logger.info(f"No checkpoint found in {checkpoint_dir}, starting fresh")
+            log_rank_zero("info", f"No checkpoint found in {checkpoint_dir}, starting fresh")
         return ckpt_path
 
     def evaluate(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results:
@@ -408,12 +395,14 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             "logger": self.loggers,
             "callbacks": self.callbacks,
             "log_every_n_steps": self.config.logs.log_every_n_steps,
+            "default_root_dir": self.config.logs.path,
         }
 
         devices = "auto" if self.config.compute.devices is None else self.config.compute.devices
 
         additional_cfg = {
             "devices": devices,
+            "num_nodes": self.config.compute.num_nodes,
             "callbacks": self.callbacks,
             "limit_train_batches": self.config.debug.limit_train_batches if self.config.debug.enable else None,
             "limit_val_batches": self.config.debug.limit_val_batches if self.config.debug.enable else None,
@@ -432,41 +421,23 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             "gradient_clip_algorithm": self.config.training.gradient_clip_algorithm,
             "accumulate_grad_batches": self.config.training.accumulate_grad_batches,
             "reload_dataloaders_every_n_epochs": self.config.training.reload_dataloaders_every_n_epochs,
+            "use_distributed_sampler": True,
         }
         trainer_cfg.update(additional_cfg)
         plugins = []
 
         if os.environ.get("SLURM_JOB_ID"):
-            slurm_ntasks_per_node = os.environ.get("SLURM_NTASKS_PER_NODE")
-            if slurm_ntasks_per_node is not None:
-                slurm_ntasks_per_node = slurm_ntasks_per_node.split("(")[0]
-
-            # Single-task Slurm jobs with multi-GPU Lightning use intra-task process spawning.
-            if isinstance(devices, int) and devices > 1 and slurm_ntasks_per_node == "1":
-                logger.info("Detected single-task Slurm multi-GPU launch. Using LightningEnvironment.")
-                plugins.append(LightningEnvironment())
-            else:
-                # submitit sets --signal=USR2@{signal_delay_s}, so SLURM sends
-                # SIGUSR2 before the time limit. Match that here.
-                plugins.append(SLURMEnvironment(auto_requeue=True, requeue_signal=signal.SIGUSR2))
+            # submitit sets --signal=USR2@{signal_delay_s}, so SLURM sends
+            # SIGUSR2 before the time limit. Match that here.
+            plugins.append(SLURMEnvironment(auto_requeue=True, requeue_signal=signal.SIGUSR2))
         if plugins:
             trainer_cfg["plugins"] = plugins
 
         logger.trace(f"Trainer configured with:\n{trainer_cfg}")
         self.trainer = pl.Trainer(**trainer_cfg)
-        self._log_hardware_configuration()
 
     def _resolve_hf_world_size(self) -> int:
         """Resolve world size before Trainer construction."""
         if torch.distributed.is_available() and torch.distributed.is_initialized():
             return int(torch.distributed.get_world_size())
-        env_world_size = _read_positive_int_env("WORLD_SIZE")
-        if env_world_size is not None and env_world_size > 1:
-            return env_world_size
-        env_slurm_ntasks = _read_positive_int_env("SLURM_NTASKS")
-        if env_slurm_ntasks is not None and env_slurm_ntasks > 1:
-            return env_slurm_ntasks
-        n_nodes = _read_positive_int_env("SLURM_NNODES")
-        if n_nodes is None:
-            n_nodes = 1
-        return int(self._get_n_devices()) * int(n_nodes)
+        return int(self._get_n_devices()) * int(self.config.compute.num_nodes)

@@ -3,6 +3,7 @@
 import math
 import os
 from collections.abc import Callable
+from datetime import timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -495,15 +496,48 @@ class TrainingMixin:
         for CPU-only, but definitely fails using MPS (the Apple Silicon chip)
         due to Gloo.
 
+        For SLURM jobs with multiple tasks (srun), each task sees only 1 GPU
+        via CUDA_VISIBLE_DEVICES, but we still need DDP for cross-task
+        communication.
+
         Returns
         -------
         Union[str, DDPStrategy]
             The strategy parameter for the Trainer.
         """
-        if self.config.compute.accelerator in ("cpu", "mps") or self.config.compute.devices == 1:
+        timeout_s = int(os.environ.get("DDP_TIMEOUT_SECONDS", "1800"))
+        ddp = DDPStrategy(timeout=timedelta(seconds=timeout_s))
+
+        # CPU/MPS never use DDP
+        if self.config.compute.accelerator in ("cpu", "mps"):
             return "auto"
-        if torch.cuda.device_count() > 1:
-            return "ddp"
+
+        # Check for SLURM multi-task jobs (srun with multiple tasks)
+        # Each task may only see 1 GPU, but we still need DDP for coordination
+        slurm_ntasks = os.environ.get("SLURM_NTASKS")
+        if slurm_ntasks is not None and int(slurm_ntasks) > 1:
+            return ddp
+
+        # Local multi-GPU: use DDP if multiple devices configured
+        # Handle different device config formats:
+        # - int (e.g., 2, -1 for all GPUs)
+        # - list (e.g., [0], [0, 1])
+        # - "auto" string
+        devices = self.config.compute.devices
+        n_configured_devices = 1
+        if isinstance(devices, int):
+            if devices == -1:
+                n_configured_devices = torch.cuda.device_count()
+            else:
+                n_configured_devices = devices
+        elif isinstance(devices, (list, tuple)):
+            n_configured_devices = len(devices)
+        elif devices == "auto":
+            n_configured_devices = torch.cuda.device_count() if torch.cuda.is_available() else 1
+
+        if n_configured_devices > 1 and torch.cuda.device_count() > 1:
+            return ddp
+
         return "auto"
 
     @staticmethod
@@ -576,14 +610,6 @@ class TrainingMixin:
         result = self.model.load_state_dict(state_dict)
         logger.info(f"Missing keys: {result.missing_keys}")
         logger.info(f"Unexpected keys: {result.unexpected_keys}")
-
-    def _log_hardware_configuration(self) -> None:
-        """Log the hardware configuration."""
-        logger.info("Training run configuration:")
-        logger.info(f"Effective batch size: {self.effective_batch_size}")
-        logger.info(f"Number of devices: {self.trainer.num_devices}")
-        logger.info(f"Number of nodes: {self.trainer.num_nodes}")
-        logger.info(f"Number of GPUs: {self.trainer.world_size}")
 
 
 class InferenceMixin:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import datasets as hf_datasets
 import pytest
 
 from alphanovo.runtime.controller import ModelController, resolve_hf_training_schedule
@@ -78,7 +79,7 @@ def test_model_controller_initializes_hf_schedule_from_world_size(test_config, m
     monkeypatch.delenv("SLURM_NNODES", raising=False)
     monkeypatch.delenv("SLURM_JOB_ID", raising=False)
 
-    monkeypatch.setattr("alphanovo.runtime.controller.count_arrow_shard_rows", lambda _path: 47_828_470)
+    monkeypatch.setattr("alphanovo.runtime.controller.read_hf_split_num_examples", lambda _path: 47_828_470)
 
     captured_kwargs: dict = {}
 
@@ -97,15 +98,53 @@ def test_model_controller_initializes_hf_schedule_from_world_size(test_config, m
     assert int(captured_kwargs["val_check_interval"]) == 23_352
 
 
-def test_model_controller_world_size_uses_devices_for_single_task_slurm(
-    test_config, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_model_controller_world_size_uses_devices_single_node(test_config) -> None:
     config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=hf_streaming"])
     config.compute.devices = 4
-
-    monkeypatch.delenv("WORLD_SIZE", raising=False)
-    monkeypatch.setenv("SLURM_NTASKS", "1")
-    monkeypatch.setenv("SLURM_NNODES", "1")
+    config.compute.num_nodes = 1
 
     controller = ModelController(config)
     assert controller._resolve_hf_world_size() == 4
+
+
+def test_model_controller_world_size_uses_devices_multi_node(test_config) -> None:
+    config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=hf_streaming"])
+    config.compute.devices = 4
+    config.compute.num_nodes = 2
+
+    controller = ModelController(config)
+    assert controller._resolve_hf_world_size() == 8
+
+
+def test_model_controller_reads_hf_train_examples_from_metadata(
+    tmp_path, test_config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    train_root = tmp_path / "hf_dataset"
+    train_split = train_root / "train"
+    train_split.mkdir(parents=True)
+    dataset_info = hf_datasets.DatasetInfo(splits={"train": {"name": "train", "num_examples": 12_345, "num_bytes": 0}})
+    dataset_info.write_to_directory(str(train_root))
+
+    config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=hf_streaming"])
+    config.data.training_data_path = str(train_split)
+    config.compute.accelerator = "cpu"
+    config.compute.devices = 1
+    config.training.max_epochs = 1
+    config.training.val_check_interval = 1.0
+    config.loaders.train.batch_size = 10
+    config.training.accumulate_grad_batches = 1
+    config.logs.wandb.enable = False
+    config.logs.comet.enable = False
+
+    captured_kwargs: dict = {}
+
+    def _trainer_stub(**kwargs):
+        captured_kwargs.update(kwargs)
+        return SimpleNamespace(num_devices=kwargs["devices"], num_nodes=1, world_size=kwargs["devices"])
+
+    monkeypatch.setattr("alphanovo.runtime.controller.pl.Trainer", _trainer_stub)
+
+    controller = ModelController(config)
+    controller.initialize_trainer()
+
+    assert int(captured_kwargs["val_check_interval"]) == 1234
