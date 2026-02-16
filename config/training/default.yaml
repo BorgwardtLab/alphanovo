@@ -40,4 +40,3 @@ checkpoint:
   model_save_folder_path: ${logs.path}/checkpoints/
   every_n_train_steps: 100
   save_on_train_epoch_end: true
-  save_on_preemption: true
