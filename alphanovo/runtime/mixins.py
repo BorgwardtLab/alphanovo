@@ -1,5 +1,7 @@
 """Mixin classes for the ModelController."""
 
+# Allow numpy scalar types for checkpoint loading (PyTorch 2.x security feature)
+import contextlib
 import math
 import os
 from collections.abc import Callable
@@ -9,10 +11,14 @@ from pathlib import Path
 from typing import Any
 
 import lightning.pytorch as pl
+import numpy as np
 import omegaconf
 import pandas as pd
 import torch
 from lightning.pytorch.callbacks import ModelCheckpoint, RichModelSummary, RichProgressBar
+
+with contextlib.suppress(AttributeError, TypeError):
+    torch.serialization.add_safe_globals([np._core.multiarray.scalar])
 from lightning.pytorch.loggers import CometLogger, CSVLogger, TensorBoardLogger, WandbLogger
 from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
@@ -167,32 +173,58 @@ class SetupMixin:
             self.callbacks.append(LogDecodedPeptides(limit_rows=self.config.logs.wandb.log_decoded_peptides.limit_rows))
         if self.config.logs.system_resource_logger:
             self.callbacks.append(SystemResourceLogger())
-        # Preemption checkpointing is handled by Lightning's SLURMEnvironment(auto_requeue=True).
+        # Note: Preemption checkpoint saving is handled by Lightning's SLURMEnvironment(auto_requeue=True)
+        # which saves hpc_ckpt_*.ckpt files and calls scontrol requeue automatically.
         if self.config.logs.model_summary.enable:
             self.callbacks.append(RichModelSummary(max_depth=self.config.logs.model_summary.max_depth))
         if self.config.logs.grad_check.enable:
             self.callbacks.append(GradCheck())
         if self.config.training.checkpoint.save_top_k is not None:
-            self.callbacks.append(self._create_checkpoint_callback())
+            self.callbacks.extend(self._create_checkpoint_callback())
         if self.config.logs.memory_usage.enable:
             self.callbacks.append(MemoryUsage())
-        if not self.config.debug.enable:
+        if self.config.logs.rich_progress_bar:
             self.callbacks.append(RichProgressBar())
 
-    def _create_checkpoint_callback(self) -> ModelCheckpoint:
-        """Create and return a model checkpoint callback."""
-        return ModelCheckpoint(
+    def _create_checkpoint_callback(self) -> list[ModelCheckpoint]:
+        """Create and return model checkpoint callbacks.
+
+        Returns two callbacks:
+        1. A monitored callback that saves the best models based on peptide recall
+        2. A periodic callback that saves every N steps regardless of validation
+           (ensures checkpoints exist before first validation runs)
+        """
+        callbacks = []
+
+        # Periodic checkpoint callback - saves every N steps WITHOUT monitoring
+        # This ensures we have checkpoints even before validation runs
+        if self.config.training.checkpoint.every_n_train_steps:
+            periodic_callback = ModelCheckpoint(
+                dirpath=self.config.training.checkpoint.model_save_folder_path,
+                monitor=None,  # No monitoring - save unconditionally
+                save_top_k=-1,  # Keep all periodic checkpoints
+                filename="periodic-epoch{epoch:02d}-step{step:06d}",
+                save_last=True,
+                auto_insert_metric_name=False,
+                enable_version_counter=False,
+                every_n_train_steps=self.config.training.checkpoint.every_n_train_steps,
+            )
+            callbacks.append(periodic_callback)
+
+        # Best model callback - saves top K based on validation peptide recall
+        best_callback = ModelCheckpoint(
             dirpath=self.config.training.checkpoint.model_save_folder_path,
-            monitor="pep_recall",
+            monitor="val/pep_recall",
             mode="max",
             save_top_k=self.config.training.checkpoint.save_top_k,
-            filename="model-epoch{epoch:02d}-step{step:06d}-pep_recall{pep_recall:.4f}",
-            save_last=True,
+            filename="model-epoch{epoch:02d}-step{step:06d}-peprecall{val/pep_recall:.4f}",
             auto_insert_metric_name=False,
             enable_version_counter=False,
-            every_n_train_steps=self.config.training.checkpoint.every_n_train_steps,
             save_on_train_epoch_end=self.config.training.checkpoint.save_on_train_epoch_end,
         )
+        callbacks.append(best_callback)
+
+        return callbacks
 
 
 class TrainingMixin:
@@ -203,8 +235,6 @@ class TrainingMixin:
     model: Any
     datamodule: Any
     alphabet: "Alphabet"
-    fit_epoch_progress: int
-    fit_step_progress: int
 
     @property
     def effective_batch_size(self) -> int:
@@ -225,12 +255,20 @@ class TrainingMixin:
         Computes warmup iterations and decay (non-warmup) iterations for both
         cosine and linear schedules.
 
+        If max_steps > 0, it takes precedence over max_epochs for determining
+        total training iterations.
+
         Returns
         -------
         tuple[float, float]
             (warmup_iters, non_warmup_iters)
         """
-        if self.datamodule is not None and self.datamodule.train_dataset is not None:
+        # Determine total iterations: max_steps takes precedence if positive
+        max_steps = self.config.training.max_steps if "max_steps" in self.config.training else -1
+        if max_steps > 0:
+            total_iters = max_steps
+            logger.info(f"Using max_steps={max_steps} to determine total iterations")
+        elif self.datamodule is not None and self.datamodule.train_dataset is not None:
             total_iters = math.ceil(
                 len(self.datamodule.train_dataset) * self.config.training.max_epochs / self.effective_batch_size
             )
@@ -244,7 +282,7 @@ class TrainingMixin:
             if warmup_iters > total_iters:
                 raise ValueError(
                     f"Warmup iterations ({warmup_iters}) cannot exceed total iterations ({total_iters}). "
-                    f"Adjust warmup_iters in config or increase dataset size/max_epochs."
+                    f"Adjust warmup_iters in config or increase dataset size/max_steps."
                 )
 
         non_warmup_iters = total_iters - warmup_iters
@@ -420,7 +458,6 @@ class TrainingMixin:
         train_paths: str | None = None,
         valid_paths: str | None = None,
         test_paths: str | None = None,
-        resume_from_checkpoint: str | None = None,
     ) -> None:
         """Initialize the data module.
 
@@ -432,11 +469,7 @@ class TrainingMixin:
             A spectrum index for validation.
         test_paths : AnnotatedSpectrumIndex or SpectrumIndex, optional
             A spectrum index for evaluation or inference.
-        resume_from_checkpoint : str | None, optional
-            Path to checkpoint to resume from. If provided, dataloader state
-            will be restored from the checkpoint.
         """
-        _ = resume_from_checkpoint
         hf_shuffle_buffer_size = (
             int(self.config.data.hf_streaming.shuffle_buffer_size)
             if self.config.data.dataset_type == "spectra_hf"
@@ -471,24 +504,6 @@ class TrainingMixin:
             hf_shuffle_buffer_size=hf_shuffle_buffer_size,
         )
 
-    def _get_loader_state_from_ckpt(self, resume_from_checkpoint: str | None = None) -> None:
-        """Get the state of the dataloader.
-
-        Parameters
-        ----------
-        resume_from_checkpoint : str | None, optional
-            Path to checkpoint to resume from. If None, starts from scratch.
-        """
-        if resume_from_checkpoint is None:
-            self.fit_epoch_progress = 0
-            self.fit_step_progress = 0
-        else:
-            checkpoint = torch.load(resume_from_checkpoint, weights_only=False)
-            self.fit_epoch_progress = checkpoint["epoch"]
-            self.fit_step_progress = checkpoint["loops"]["fit_loop"]["epoch_loop.batch_progress"]["current"][
-                "processed"
-            ]
-
     def _get_strategy(self) -> str | DDPStrategy:
         """Get the strategy for the Trainer.
 
@@ -502,7 +517,7 @@ class TrainingMixin:
 
         Returns
         -------
-        Union[str, DDPStrategy]
+        str | lightning.pytorch.strategies.DDPStrategy
             The strategy parameter for the Trainer.
         """
         timeout_s = int(os.environ.get("DDP_TIMEOUT_SECONDS", "1800"))
@@ -607,6 +622,10 @@ class TrainingMixin:
                 for k, v in state_dict.items()
             }
 
+        # Move state dict to CPU to avoid device mismatch in DDP setup
+        # This ensures PyTorch Lightning can properly place tensors on correct devices
+        state_dict = {k: v.cpu() for k, v in state_dict.items()}
+
         result = self.model.load_state_dict(state_dict)
         logger.info(f"Missing keys: {result.missing_keys}")
         logger.info(f"Unexpected keys: {result.unexpected_keys}")
@@ -657,7 +676,7 @@ class InferenceMixin:
                 )
             ]
 
-        return predictions_df.applymap(_tensor_to_list)
+        return predictions_df.map(_tensor_to_list)
 
     def _compute_dataset_metrics(self, predictions_df: pd.DataFrame) -> dict[str, float]:
         """Compute metrics for the dataset predictions."""

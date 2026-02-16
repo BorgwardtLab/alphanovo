@@ -25,23 +25,36 @@ from alphanovo.utils.data import Results
 def find_latest_checkpoint(checkpoint_dir: str | Path) -> str | None:
     """Find the latest checkpoint in a directory.
 
-    Priority:
-    1. ``last.ckpt``
-    2. ``hpc_ckpt_*.ckpt``
-    3. ``model-*.ckpt``
+    Searches for checkpoints in priority order:
+    1. last.ckpt (preferred - saved by ModelCheckpoint with save_last=True)
+    2. hpc_ckpt_*.ckpt (Lightning's preemption checkpoints from SLURMEnvironment)
+    3. model-*.ckpt (regular model checkpoints, sorted by name descending)
+
+    Parameters
+    ----------
+    checkpoint_dir : str | Path
+        Directory to search for checkpoints.
+
+    Returns
+    -------
+    str | None
+        Path to the latest checkpoint, or None if no checkpoint found.
     """
     checkpoint_dir = Path(checkpoint_dir)
     if not checkpoint_dir.exists():
         return None
 
+    # Priority 1: last.ckpt (ModelCheckpoint with save_last=True)
     last_ckpt = checkpoint_dir / "last.ckpt"
     if last_ckpt.exists():
         return str(last_ckpt)
 
+    # Priority 2: hpc_ckpt_*.ckpt (Lightning's SLURM preemption checkpoints)
     hpc_ckpts = sorted(checkpoint_dir.glob("hpc_ckpt_*.ckpt"), reverse=True)
     if hpc_ckpts:
         return str(hpc_ckpts[0])
 
+    # Priority 3: model-*.ckpt (regular checkpoints, newest first)
     model_ckpts = sorted(checkpoint_dir.glob("model-*.ckpt"), reverse=True)
     if model_ckpts:
         return str(model_ckpts[0])
@@ -224,13 +237,62 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
                 logger.info("Ampere+ GPU detected, setting float32 matmul precision to 'medium' (TF32)")
                 torch.set_float32_matmul_precision("medium")
 
+    def _resolve_checkpoint_path(self, resume_from_checkpoint: str | None = None) -> str | None:
+        """Resolve the checkpoint path for resumption.
+
+        Parameters
+        ----------
+        resume_from_checkpoint : str | None
+            - None or "auto": Auto-discover latest checkpoint in checkpoint directory
+            - "none" or "false": Explicitly don't resume (start fresh)
+            - Any other string: Use as checkpoint path
+
+        Returns
+        -------
+        str | None
+            Resolved checkpoint path, or None if not resuming.
+        """
+        # Check explicit argument first, then config
+        ckpt_value = resume_from_checkpoint
+        if ckpt_value is None:
+            ckpt_value = self.config.training.resume_from_checkpoint
+
+        # Explicit no-resume
+        if ckpt_value in ("none", "false", False):
+            log_rank_zero("info", "Checkpoint resumption explicitly disabled")
+            return None
+
+        # Explicit path
+        if ckpt_value is not None and ckpt_value != "auto":
+            if Path(ckpt_value).exists():
+                log_rank_zero("info", f"Resuming from specified checkpoint: {ckpt_value}")
+                return ckpt_value
+            log_rank_zero("warning", f"Specified checkpoint not found: {ckpt_value}")
+            return None
+
+        # Auto-discover
+        checkpoint_dir = self.config.training.checkpoint.model_save_folder_path
+        ckpt_path = find_latest_checkpoint(checkpoint_dir)
+        if ckpt_path:
+            log_rank_zero("info", f"Auto-discovered checkpoint: {ckpt_path}")
+        else:
+            log_rank_zero("info", f"No checkpoint found in {checkpoint_dir}, starting fresh")
+        return ckpt_path
+
     def train(
         self,
         train_peak_path: Iterable[str],
         valid_peak_path: Iterable[str],
         resume_from_checkpoint: str | None = None,
     ) -> None:
-        """Train the model with WandB logging enabled."""
+        """Train the model with WandB logging enabled.
+
+        Checkpoint resumption behavior:
+        - If resume_from_checkpoint is a path, use that checkpoint
+        - If resume_from_checkpoint is None or "auto", auto-discover the latest
+          checkpoint in the checkpoint directory
+        - If resume_from_checkpoint is "none" or False, explicitly don't resume
+        """
         ckpt_path = self._resolve_checkpoint_path(resume_from_checkpoint)
 
         self.initialize_trainer()
@@ -238,6 +300,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         self.datamodule.setup()
 
         self.initialize_model(load_weights=False)
+
         if self.config.training.validate_before_training:
             log_rank_zero("info", "Running validation loop first to check the weight initialization performance.")
             self.trainer.validate(self.model, datamodule=self.datamodule)
@@ -250,31 +313,6 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             ckpt_path=ckpt_path,
         )
         log_rank_zero("info", "Wrapped up training loop.")
-
-    def _resolve_checkpoint_path(self, resume_from_checkpoint: str | None = None) -> str | None:
-        """Resolve checkpoint path for resume logic."""
-        ckpt_value = resume_from_checkpoint
-        if ckpt_value is None:
-            ckpt_value = self.config.training.resume_from_checkpoint
-
-        if ckpt_value in ("none", "false", False):
-            log_rank_zero("info", "Checkpoint resumption explicitly disabled")
-            return None
-
-        if ckpt_value is not None and ckpt_value != "auto":
-            if Path(ckpt_value).exists():
-                log_rank_zero("info", f"Resuming from specified checkpoint: {ckpt_value}")
-                return ckpt_value
-            log_rank_zero("warning", f"Specified checkpoint not found: {ckpt_value}")
-            return None
-
-        checkpoint_dir = self.config.training.checkpoint.model_save_folder_path
-        ckpt_path = find_latest_checkpoint(checkpoint_dir)
-        if ckpt_path:
-            log_rank_zero("info", f"Auto-discovered checkpoint: {ckpt_path}")
-        else:
-            log_rank_zero("info", f"No checkpoint found in {checkpoint_dir}, starting fresh")
-        return ckpt_path
 
     def evaluate(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results:
         """Evaluate peptide sequence predictions from a trained model.
@@ -409,8 +447,8 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             "limit_test_batches": self.config.debug.limit_test_batches if self.config.debug.enable else None,
             "limit_predict_batches": self.config.debug.limit_predict_batches if self.config.debug.enable else None,
             "enable_checkpointing": self.config.training.checkpoint.save_top_k is not None,
+            "max_steps": self.config.training.max_steps if "max_steps" in self.config.training else -1,
             "max_epochs": self.config.training.max_epochs,
-            "max_steps": self.config.training.max_steps,
             "num_sanity_val_steps": self.config.training.num_sanity_val_steps,
             "strategy": self._get_strategy(),
             "val_check_interval": self.config.training.val_check_interval,
