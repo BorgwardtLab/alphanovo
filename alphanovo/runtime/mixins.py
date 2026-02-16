@@ -18,6 +18,7 @@ from loguru import logger
 from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LRScheduler
 
+from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.model.alphanovo import AlphaNovo, InferenceOutput
 from alphanovo.model.casanovo import Casanovo
 from alphanovo.model.context import ContextConfig
@@ -25,7 +26,7 @@ from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
 from alphanovo.model.schedulers import CosineWarmupScheduler, LinearWarmupScheduler
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SaveOnPreemption, SystemResourceLogger
+from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SystemResourceLogger
 from alphanovo.utils.data import _tensor_to_list, coerce_token_sequences, flatten_lists
 from alphanovo.utils.progress import create_progress_bar
 
@@ -165,8 +166,7 @@ class SetupMixin:
             self.callbacks.append(LogDecodedPeptides(limit_rows=self.config.logs.wandb.log_decoded_peptides.limit_rows))
         if self.config.logs.system_resource_logger:
             self.callbacks.append(SystemResourceLogger())
-        if self.config.training.checkpoint.save_on_preemption:
-            self.callbacks.append(SaveOnPreemption())
+        # Preemption checkpointing is handled by Lightning's SLURMEnvironment(auto_requeue=True).
         if self.config.logs.model_summary.enable:
             self.callbacks.append(RichModelSummary(max_depth=self.config.logs.model_summary.max_depth))
         if self.config.logs.grad_check.enable:
@@ -435,17 +435,25 @@ class TrainingMixin:
             Path to checkpoint to resume from. If provided, dataloader state
             will be restored from the checkpoint.
         """
-        self._get_loader_state_from_ckpt(resume_from_checkpoint)
-
+        _ = resume_from_checkpoint
+        hf_shuffle_buffer_size = (
+            int(self.config.data.hf_streaming.shuffle_buffer_size)
+            if self.config.data.dataset_type == "spectra_hf"
+            else 1
+        )
+        preprocessing = PreprocessingConfig(
+            n_peaks=int(self.config.preprocessing.n_peaks),
+            min_mz=float(self.config.preprocessing.min_mz),
+            max_mz=float(self.config.preprocessing.max_mz),
+            min_intensity=float(self.config.preprocessing.min_intensity),
+            remove_precursor_tol=float(self.config.preprocessing.remove_precursor_tol),
+        )
         self.datamodule = DeNovoDataModule(
             train_paths=train_paths,
             valid_paths=valid_paths,
             test_paths=test_paths,
             limit_loaded_files=self.config.data.limit_loaded_files,
-            min_mz=self.config.preprocessing.min_mz,
-            max_mz=self.config.preprocessing.max_mz,
-            min_intensity=self.config.preprocessing.min_intensity,
-            remove_precursor_tol=self.config.preprocessing.remove_precursor_tol,
+            preprocessing=preprocessing,
             n_workers=self.config.compute.n_workers,
             train_batch_size=self.config.loaders.train.batch_size,
             eval_batch_size=self.config.loaders.val.batch_size,
@@ -453,13 +461,13 @@ class TrainingMixin:
             is_preprocessed=self.config.loaders.is_preprocessed,
             min_sequence_coverage=self.config.preprocessing.min_sequence_coverage,
             alphabet=self.alphabet,
-            n_peaks=self.config.preprocessing.n_peaks,
             seed=self.config.training.seed.random_seed,
-            fit_epoch_progress=self.fit_epoch_progress,
-            fit_step_progress=self.fit_step_progress,
             include_rt=self.config.model.precursor_encoding.include_rt,
             context_path=(self.config.data.context_path if self.config.model.context_conditioning.enabled else None),
             context_dim=self.config.model.context_conditioning.dim,
+            shuffle_train=self.config.loaders.train.shuffle,
+            shuffle_val=self.config.loaders.val.shuffle,
+            hf_shuffle_buffer_size=hf_shuffle_buffer_size,
         )
 
     def _get_loader_state_from_ckpt(self, resume_from_checkpoint: str | None = None) -> None:

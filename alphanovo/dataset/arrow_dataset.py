@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, cast
@@ -10,7 +11,6 @@ import datasets as hf_datasets
 import numpy as np
 import torch
 from datasets.distributed import split_dataset_by_node
-from pyarrow import ipc
 from torch.utils.data import IterableDataset
 
 from alphanovo.dataset.column_config import ColumnConfig
@@ -41,48 +41,22 @@ def _discover_shards(root: Path) -> list[str]:
     return [str(path) for path in shards]
 
 
-def _count_rows_in_shards(shard_paths: list[str]) -> int:
-    """Count total rows in Arrow shards.
-
-    Parameters
-    ----------
-    shard_paths : list[str]
-        Arrow shard paths.
-
-    Returns
-    -------
-    int
-        Total number of rows across all shards.
-    """
-    total = 0
-    for shard_path in shard_paths:
-        shard = Path(shard_path)
-        with shard.open("rb") as handle:
-            is_file_format = handle.read(6) == b"ARROW1"
-            handle.seek(0)
-            if is_file_format:
-                reader = ipc.open_file(handle)
-                total += sum(reader.get_batch(i).num_rows for i in range(reader.num_record_batches))
-            else:
-                reader = ipc.open_stream(handle)
-                total += sum(batch.num_rows for batch in reader)
-    return total
-
-
-def count_arrow_shard_rows(root_dir: str | Path) -> int:
-    """Count rows for a path-specific HF split directory.
+def read_hf_split_num_examples(root_dir: str | Path) -> int:
+    """Read HF split cardinality from ``dataset_info.json`` metadata.
 
     Parameters
     ----------
     root_dir : str | Path
-        Directory containing Arrow shards named ``data-*-of-*.arrow``.
+        Directory containing Arrow shards for one split.
 
     Returns
     -------
     int
-        Total number of rows across all shards in ``root_dir``.
+        Number of examples for the split.
     """
-    return _count_rows_in_shards(_discover_shards(Path(root_dir)))
+    split_dir = Path(root_dir)
+    dataset_info = json.loads((split_dir.parent / "dataset_info.json").read_text())
+    return int(dataset_info["splits"][split_dir.name]["num_examples"])
 
 
 class HFSpectraStreamingDataset(BaseSpectraDataset, IterableDataset):
@@ -146,7 +120,7 @@ class HFSpectraStreamingDataset(BaseSpectraDataset, IterableDataset):
         self._epoch = 0
 
         shard_paths = _discover_shards(self.root_dir)
-        self._num_examples = _count_rows_in_shards(shard_paths)
+        self._num_examples = read_hf_split_num_examples(self.root_dir)
         self._base_iterable = hf_datasets.load_dataset(
             "arrow",
             data_files={"train": shard_paths},
@@ -168,7 +142,7 @@ class HFSpectraStreamingDataset(BaseSpectraDataset, IterableDataset):
 
     @property
     def global_num_examples(self) -> int:
-        """Return global split size computed from Arrow shard row counts."""
+        """Return global split size from ``dataset_info.json`` metadata."""
         return self._num_examples
 
     def _build_epoch_iterable(self) -> hf_datasets.IterableDataset:
