@@ -12,9 +12,9 @@ import torch
 from lightning.pytorch.callbacks import LearningRateMonitor
 from lightning.pytorch.plugins.environments import LightningEnvironment, SLURMEnvironment
 from loguru import logger
-from omegaconf import DictConfig
+from omegaconf import DictConfig, open_dict
 
-from alphanovo.dataset.arrow_dataset import count_arrow_shard_rows
+from alphanovo.dataset.arrow_dataset import read_hf_split_num_examples
 from alphanovo.runtime.mixins import InferenceMixin, SetupMixin, TrainingMixin
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import SetEpoch
@@ -379,7 +379,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         """Initialize the lightning Trainer."""
         if self.config.data.dataset_type == "spectra_hf":
             world_size = self._resolve_hf_world_size()
-            train_examples = count_arrow_shard_rows(self.config.data.training_data_path)
+            train_examples = read_hf_split_num_examples(self.config.data.training_data_path)
             limit_train_batches = self.config.debug.limit_train_batches if self.config.debug.enable else None
             steps_per_epoch, val_check_interval = resolve_hf_training_schedule(
                 train_examples=train_examples,
@@ -391,10 +391,14 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
                 limit_train_batches=limit_train_batches,
             )
             self.config.training.val_check_interval = int(val_check_interval)
+            # Set max_steps for HF iterable datasets (trainer can't estimate it automatically)
+            with open_dict(self.config.training):
+                self.config.training.max_steps = int(steps_per_epoch * self.config.training.max_epochs)
             logger.info(
                 "Resolved HF schedule: "
                 f"train_examples={train_examples}, world_size={world_size}, "
                 f"steps_per_epoch={steps_per_epoch}, max_epochs={self.config.training.max_epochs}, "
+                f"max_steps={self.config.training.max_steps}, "
                 f"val_check_interval={self.config.training.val_check_interval} (train batches)"
             )
 
@@ -417,6 +421,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             "limit_predict_batches": self.config.debug.limit_predict_batches if self.config.debug.enable else None,
             "enable_checkpointing": self.config.training.checkpoint.save_top_k is not None,
             "max_epochs": self.config.training.max_epochs,
+            "max_steps": self.config.training.max_steps,
             "num_sanity_val_steps": self.config.training.num_sanity_val_steps,
             "strategy": self._get_strategy(),
             "val_check_interval": self.config.training.val_check_interval,

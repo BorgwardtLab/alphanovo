@@ -1,0 +1,24 @@
+# @package hydra.launcher
+_target_: hydra_plugins.hydra_submitit_launcher.submitit_launcher.SlurmLauncher
+
+# SLURM queue parameters
+partition: p.hpcl93
+
+# Job resource requirements - 4 GPUs per node
+timeout_min: 4_320  # 3 days
+cpus_per_task: 12
+gpus_per_node: 4
+gpus_per_task: 4
+tasks_per_node: 1
+mem_per_cpu: 61g
+nodes: 1
+
+# Job naming and output
+name: "denovo_4gpu"
+submitit_folder: ./logs/submitit/%j
+
+# Additional settings
+signal_delay_s: 5
+max_num_timeout: 0
+additional_parameters: {}
+array_parallelism: 30
