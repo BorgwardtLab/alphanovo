@@ -14,7 +14,7 @@ name: alphanovo
 submitit_folder: ${hydra.sweep.dir}/.submitit/%j
 
 signal_delay_s: 120
-max_num_timeout: 0
+max_num_timeout: 50
 additional_parameters:
   requeue: true
   gres: "gpu:a100:4"
