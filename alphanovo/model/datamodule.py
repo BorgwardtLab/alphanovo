@@ -6,6 +6,7 @@ from typing import Any
 
 import lightning.pytorch as pl
 import torch
+import torch.distributed as dist
 from loguru import logger
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
@@ -14,7 +15,6 @@ from alphanovo.dataset.arrow_dataset import HFSpectraStreamingDataset
 from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import SpectraDataset
 from alphanovo.dataset.preprocessing import PreprocessingConfig
-from alphanovo.model.distributed import get_world_size_and_rank
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.io import seed_worker
 
@@ -195,7 +195,20 @@ class DeNovoDataModule(pl.LightningDataModule):
         if isinstance(dataset, torch.utils.data.IterableDataset):
             return None
 
-        world_size, rank = get_world_size_and_rank(self.trainer)
+        if dist.is_initialized():
+            world_size = int(dist.get_world_size())
+            rank = int(dist.get_rank())
+        elif self.trainer is not None:
+            world_size = int(self.trainer.world_size)
+            rank = int(self.trainer.global_rank)
+            if world_size > 1:
+                raise RuntimeError(
+                    "Distributed sampler requested before torch.distributed initialization. "
+                    "World size must come from initialized distributed runtime."
+                )
+        else:
+            return None
+
         if world_size <= 1:
             return None
 

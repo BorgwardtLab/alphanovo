@@ -267,7 +267,7 @@ class TestDataModuleInitialization:
 
     def test_initialize_data_module_hf_uses_data_hf_streaming_config(self, test_config):
         """HF datamodule wiring reads shuffle buffer from data.hf_streaming."""
-        config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=hf_streaming"])
+        config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=default"])
         config.logs.wandb.enable = False
         config.logs.comet.enable = False
 

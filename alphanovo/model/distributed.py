@@ -3,17 +3,37 @@
 import functools
 import os
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import torch
 import torch.distributed as dist
 from loguru import logger
 
-if TYPE_CHECKING:
-    import lightning.pytorch as pl
+
+def get_rank() -> int:
+    """Get process rank that also works before DDP initialization.
+
+    Returns
+    -------
+    int
+        Global rank for the current process.
+    """
+    if dist.is_initialized():
+        return dist.get_rank()
+
+    for env_var in ("SLURM_PROCID", "RANK", "LOCAL_RANK", "SLURM_LOCALID"):
+        env_value = os.environ.get(env_var)
+        if env_value is not None:
+            return int(env_value)
+
+    return 0
 
 
-def get_world_size_and_rank(trainer: "pl.Trainer | None" = None) -> tuple[int, int]:
+def get_world_size_and_rank(
+    *,
+    num_devices: int = 1,
+    num_nodes: int = 1,
+) -> tuple[int, int]:
     """Get world_size and rank for distributed training.
 
     This function provides a reliable way to get distributed training information
@@ -22,19 +42,28 @@ def get_world_size_and_rank(trainer: "pl.Trainer | None" = None) -> tuple[int, i
     Priority order:
     1. torch.distributed (most reliable when initialized)
     2. SLURM environment variables (available before DDP init in SLURM jobs)
-    3. Trainer configuration (if provided, for non-SLURM environments)
-    4. Single-process fallback (world_size=1, rank=0)
+
+    When neither ``torch.distributed`` nor SLURM variables are available, this
+    function raises because world size cannot be reliably inferred at runtime.
 
     Parameters
     ----------
-    trainer : pl.Trainer, optional
-        Lightning trainer instance. If provided and running in a non-SLURM
-        environment, uses trainer.num_devices * trainer.num_nodes as fallback.
+    num_devices : int, optional
+        Number of devices per node used to decode SLURM spawn topology.
+        Defaults to 1.
+    num_nodes : int, optional
+        Number of nodes configured for the run. Defaults to 1.
 
     Returns
     -------
     tuple[int, int]
         (world_size, rank) tuple.
+
+    Raises
+    ------
+    RuntimeError
+        If world size cannot be inferred from distributed runtime state or
+        SLURM environment variables.
 
     Notes
     -----
@@ -45,37 +74,30 @@ def get_world_size_and_rank(trainer: "pl.Trainer | None" = None) -> tuple[int, i
       initialized (i.e., before ``trainer.fit()`` setup completes), this returns
       1 regardless of the actual distributed configuration.
 
-    - ``trainer.global_rank`` similarly returns 0 before DDP initialization,
-      making it unreliable for samplers/datasets that need rank information
-      during ``__init__`` or before training starts.
-
-    - ``trainer.num_devices`` only reflects devices configured for *this process*,
-      not the total across SLURM tasks. In a SLURM job with 2 tasks x 2 GPUs
-      each, ``num_devices=2`` but actual ``world_size=4``.
-
     - SLURM environment variables (``SLURM_NTASKS``, ``SLURM_PROCID``) are set
       by the scheduler before the Python process starts, making them the most
       reliable source for distributed info before ``torch.distributed`` init.
 
     SLURM handling details:
 
-    - ``SLURM_NTASKS``/``SLURM_PROCID`` already describe process-level parallelism
-      when SLURM launches one task per process (common for DDP). Multiplying by
-      ``trainer.num_devices`` is incorrect in that setup and can lead to
-      inconsistent sharding across ranks and eventual collective hangs.
+    - In SLURM "task-per-process" launches, ``SLURM_NTASKS``/``SLURM_PROCID``
+      are already global process topology.
 
-    - In the "single SLURM task + Lightning spawns per device" setup,
-      ``SLURM_NTASKS`` is 1 while the effective world size is the number of
-      spawned processes. In that case, use trainer config and a local-rank
-      env var as best-effort before ``torch.distributed`` init.
+    - In SLURM "task-per-node + spawned local workers" launches, local workers
+      expose ``LOCAL_RANK`` (or ``SLURM_LOCALID``). When available and
+      ``num_devices > 1``, this function derives global rank as:
+      ``SLURM_PROCID * num_devices + LOCAL_RANK`` and world size as
+      ``SLURM_NTASKS * num_devices``.
 
     Example
     -------
     >>> from alphanovo.model.distributed import get_world_size_and_rank
-    >>> world_size, rank = get_world_size_and_rank()
-    >>> world_size >= 1
-    True
-    >>> rank >= 0
+    >>> resolved = None
+    >>> try:
+    ...     resolved = get_world_size_and_rank(num_devices=1, num_nodes=1)
+    ... except RuntimeError:
+    ...     resolved = (1, 0)
+    >>> isinstance(resolved, tuple)
     True
     """
     if dist.is_initialized():
@@ -84,45 +106,72 @@ def get_world_size_and_rank(trainer: "pl.Trainer | None" = None) -> tuple[int, i
         logger.debug("Using torch.distributed: world_size={}, rank={}", world_size, rank)
         return world_size, rank
 
+    num_devices_i = max(1, int(num_devices))
+    num_nodes_i = max(1, int(num_nodes))
+
     # SLURM environment variables are set before process starts
     slurm_ntasks = os.environ.get("SLURM_NTASKS")
     if slurm_ntasks is not None:
-        slurm_ntasks_i = int(slurm_ntasks)
+        slurm_ntasks_i = max(1, int(slurm_ntasks))
         slurm_procid = os.environ.get("SLURM_PROCID", "0")
         slurm_procid_i = int(slurm_procid)
+        local_rank_env = os.environ.get("LOCAL_RANK") or os.environ.get("SLURM_LOCALID")
 
-        if trainer is not None and slurm_ntasks_i == 1:
-            world_size = max(1, trainer.num_devices * trainer.num_nodes)
-            local_rank_env = os.environ.get("LOCAL_RANK") or os.environ.get("SLURM_LOCALID")
-            rank = int(local_rank_env) if local_rank_env is not None else 0
-        else:
+        # SLURM task-per-node with spawned local workers.
+        if local_rank_env is not None and num_devices_i > 1:
+            local_rank_i = int(local_rank_env)
+            world_size = max(1, slurm_ntasks_i * num_devices_i)
+            rank = slurm_procid_i * num_devices_i + local_rank_i
+            logger.debug(
+                "Using SLURM spawn topology: SLURM_NTASKS={}, SLURM_PROCID={}, LOCAL_RANK={}, "
+                "num_devices={}, world_size={}, rank={}",
+                slurm_ntasks,
+                slurm_procid,
+                local_rank_env,
+                num_devices_i,
+                world_size,
+                rank,
+            )
+            return world_size, rank
+
+        if slurm_ntasks_i > 1:
             world_size = max(1, slurm_ntasks_i)
             rank = slurm_procid_i
-        logger.debug(
-            "Using SLURM env vars: SLURM_NTASKS={}, SLURM_PROCID={}, world_size={}, rank={}",
-            slurm_ntasks,
-            slurm_procid,
-            world_size,
-            rank,
-        )
-        return world_size, rank
+            logger.debug(
+                "Using SLURM env vars: SLURM_NTASKS={}, SLURM_PROCID={}, world_size={}, rank={}",
+                slurm_ntasks,
+                slurm_procid,
+                world_size,
+                rank,
+            )
+            return world_size, rank
 
-    # Fallback for non-SLURM environments (e.g., local multi-GPU)
-    if trainer is not None:
-        world_size = trainer.num_devices * trainer.num_nodes
-        rank = trainer.global_rank
-        logger.debug(
-            "Using trainer config: num_devices={}, num_nodes={}, world_size={}, rank={}",
-            trainer.num_devices,
-            trainer.num_nodes,
-            world_size,
-            rank,
-        )
-        return max(1, world_size), rank
+        if local_rank_env is not None:
+            local_rank_i = int(local_rank_env)
+            world_size = num_devices_i
+            rank = local_rank_i
+            logger.debug(
+                "Using SLURM single-task local rank: SLURM_NTASKS=1, LOCAL_RANK={}, "
+                "num_devices={}, world_size={}, rank={}",
+                local_rank_env,
+                num_devices_i,
+                world_size,
+                rank,
+            )
+            return world_size, rank
 
-    # Single-process fallback
-    logger.debug("Single-process fallback: world_size=1, rank=0")
-    return 1, 0
+        if num_devices_i == 1 and num_nodes_i == 1:
+            return 1, slurm_procid_i
+
+        raise RuntimeError(
+            "Cannot infer distributed world size for SLURM_NTASKS=1 without LOCAL_RANK/SLURM_LOCALID. "
+            "Initialize torch.distributed before requesting runtime world size, or provide SLURM local rank."
+        )
+
+    raise RuntimeError(
+        "Cannot infer distributed world size outside torch.distributed or SLURM. "
+        "Use configured topology for planning and query runtime world size after distributed initialization."
+    )
 
 
 def all_gather_variable_tensor(
@@ -199,9 +248,8 @@ def rank_zero_only(fn: Callable[..., Any]) -> Callable[..., Any]:
     -------------------------------------------
     Lightning's ``lightning.pytorch.utilities.rank_zero_only`` relies on
     ``torch.distributed.get_rank()`` which requires the process group to be
-    initialized. Our implementation uses ``get_world_size_and_rank()`` which
-    works before DDP initialization via SLURM environment variables, making
-    it suitable for logging during setup phases before ``trainer.fit()`` starts.
+    initialized. Our implementation uses ``get_rank()`` which also checks
+    scheduler-provided environment variables before initialization.
 
     Parameters
     ----------
@@ -223,7 +271,7 @@ def rank_zero_only(fn: Callable[..., Any]) -> Callable[..., Any]:
 
     @functools.wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
-        _, rank = get_world_size_and_rank()
+        rank = get_rank()
         if rank == 0:
             return fn(*args, **kwargs)
         return None
@@ -263,7 +311,7 @@ def log_rank_zero(level: str, message: str, *args: Any, **kwargs: Any) -> None:
     -------
     >>> log_rank_zero('info', 'Training started with {} GPUs', 4)
     """
-    _, rank = get_world_size_and_rank()
+    rank = get_rank()
     if rank == 0:
         level_funcs = {
             "debug": logger.debug,

@@ -115,7 +115,7 @@ def _resolve_effective_hf_train_batches(
     if limit_train_batches is None:
         return train_batches_per_epoch
 
-    if type(limit_train_batches) is int:
+    if isinstance(limit_train_batches, int):
         if limit_train_batches <= 0:
             raise ValueError("For HF datasets, debug.limit_train_batches integer must be > 0.")
         return min(train_batches_per_epoch, limit_train_batches)
@@ -190,6 +190,26 @@ def resolve_hf_training_schedule(  # noqa: PLR0913
 class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
     """A class to run models with logging integration."""
 
+    class _ValidatePlannedWorldSizeOnFitStart(pl.Callback):
+        """Fail fast if planned and runtime world size differ at fit start."""
+
+        def __init__(self, planned_world_size: int, compute_devices: int, compute_num_nodes: int) -> None:
+            super().__init__()
+            self.planned_world_size = int(planned_world_size)
+            self.compute_devices = int(compute_devices)
+            self.compute_num_nodes = int(compute_num_nodes)
+
+        def on_fit_start(self, trainer: pl.Trainer, pl_module: pl.LightningModule) -> None:
+            runtime_world_size = int(trainer.world_size)
+            if runtime_world_size != self.planned_world_size:
+                raise RuntimeError(
+                    "Distributed topology mismatch at fit start: "
+                    f"planned_world_size={self.planned_world_size} "
+                    f"(compute.devices={self.compute_devices}, compute.num_nodes={self.compute_num_nodes}) "
+                    f"!= runtime_world_size={runtime_world_size}. "
+                    "Align launcher task/process setup with compute.devices and compute.num_nodes."
+                )
+
     def __init__(
         self,
         config: DictConfig,
@@ -213,6 +233,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         self.model = None
         self.datamodule = None
         self.writer = None
+        self.planned_world_size = self._resolve_planned_world_size()
 
         # Configure loggers
         self.loggers = []
@@ -222,6 +243,11 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         # Configure callbacks
         self.callbacks = [
             SetEpoch(),
+            self._ValidatePlannedWorldSizeOnFitStart(
+                planned_world_size=self.planned_world_size,
+                compute_devices=int(self._get_n_devices()),
+                compute_num_nodes=int(self.config.compute.num_nodes),
+            ),
         ]
         if self.loggers:
             self.callbacks.append(LearningRateMonitor(logging_interval="step"))
@@ -236,6 +262,15 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             ):
                 logger.info("Ampere+ GPU detected, setting float32 matmul precision to 'medium' (TF32)")
                 torch.set_float32_matmul_precision("medium")
+
+    def _resolve_planned_world_size(self) -> int:
+        """Resolve world size from configured topology for schedule planning.
+
+        This is intentionally independent of launcher environment variables so
+        HF scheduling remains stable in SLURM modes where one task can spawn
+        multiple GPU worker processes.
+        """
+        return max(1, int(self._get_n_devices()) * int(self.config.compute.num_nodes))
 
     def _resolve_checkpoint_path(self, resume_from_checkpoint: str | None = None) -> str | None:
         """Resolve the checkpoint path for resumption.
@@ -404,7 +439,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         """Initialize the lightning Trainer."""
         trainer_val_check_interval = self.config.training.val_check_interval
         if self.config.data.dataset_type == "spectra_hf":
-            world_size = self._resolve_hf_world_size()
+            world_size = self.planned_world_size
             train_examples = read_hf_split_num_examples(self.config.data.training_data_path)
             limit_train_batches = self.config.debug.limit_train_batches if self.config.debug.enable else None
             steps_per_epoch, val_check_interval = resolve_hf_training_schedule(
@@ -473,9 +508,3 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
 
         logger.trace(f"Trainer configured with:\n{trainer_cfg}")
         self.trainer = pl.Trainer(**trainer_cfg)
-
-    def _resolve_hf_world_size(self) -> int:
-        """Resolve world size before Trainer construction."""
-        if torch.distributed.is_available() and torch.distributed.is_initialized():
-            return int(torch.distributed.get_world_size())
-        return int(self._get_n_devices()) * int(self.config.compute.num_nodes)

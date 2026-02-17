@@ -161,14 +161,9 @@ def test_datamodule_exposes_native_sampler_contract() -> None:
 
 def test_datamodule_distributed_sampler_policy(monkeypatch: pytest.MonkeyPatch) -> None:
     """Distributed sampler policy should be phase-specific and explicit."""
-
-    def _mock_world_size_and_rank(_trainer: object | None = None) -> tuple[int, int]:
-        return 4, 1
-
-    monkeypatch.setattr(
-        "alphanovo.model.datamodule.get_world_size_and_rank",
-        _mock_world_size_and_rank,
-    )
+    monkeypatch.setattr("alphanovo.model.datamodule.dist.is_initialized", lambda: True)
+    monkeypatch.setattr("alphanovo.model.datamodule.dist.get_world_size", lambda: 4)
+    monkeypatch.setattr("alphanovo.model.datamodule.dist.get_rank", lambda: 1)
 
     datamodule = DeNovoDataModule(
         alphabet=Alphabet(),

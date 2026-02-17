@@ -10,7 +10,7 @@ import torch
 import torch.distributed as dist
 import torchmetrics
 
-from alphanovo.model.distributed import all_gather_variable_tensor, get_world_size_and_rank
+from alphanovo.model.distributed import all_gather_variable_tensor, get_rank, get_world_size_and_rank
 from alphanovo.model.mixins import DistributedEvalMixin
 
 
@@ -278,6 +278,28 @@ def _dist_worker_manual_metric_state_allreduce(rank: int, world_size: int, init_
 class TestDistributedUtils:
     """Tests for distributed utility functions."""
 
+    def test_get_rank_defaults_to_zero(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Rank resolution should default to 0 when no runtime info is available."""
+        if dist.is_initialized():
+            pytest.skip("torch.distributed already initialized in this process")
+        monkeypatch.delenv("SLURM_PROCID", raising=False)
+        monkeypatch.delenv("RANK", raising=False)
+        monkeypatch.delenv("LOCAL_RANK", raising=False)
+        monkeypatch.delenv("SLURM_LOCALID", raising=False)
+
+        assert get_rank() == 0
+
+    def test_get_rank_uses_scheduler_env_vars(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Rank resolution should work before distributed init via env vars."""
+        if dist.is_initialized():
+            pytest.skip("torch.distributed already initialized in this process")
+        monkeypatch.setenv("SLURM_PROCID", "3")
+        monkeypatch.delenv("RANK", raising=False)
+        monkeypatch.delenv("LOCAL_RANK", raising=False)
+        monkeypatch.delenv("SLURM_LOCALID", raising=False)
+
+        assert get_rank() == 3
+
     def test_get_world_size_and_rank_slurm(self, monkeypatch):
         """Test getting world size and rank from SLURM environment variables.
 
@@ -293,11 +315,11 @@ class TestDistributedUtils:
         assert world_size == 4
         assert rank == 1
 
-    def test_get_world_size_and_rank_slurm_with_trainer_no_device_multiply(self, monkeypatch):
-        """Test that SLURM tasks are not multiplied by trainer devices.
+    def test_get_world_size_and_rank_slurm_with_fallback_config_no_device_multiply(self, monkeypatch):
+        """Test that SLURM tasks are not multiplied by fallback devices.
 
         When running under SLURM, the environment variables describe process-level
-        parallelism. We should not multiply `SLURM_NTASKS` by `trainer.num_devices`,
+        parallelism. We should not multiply `SLURM_NTASKS` by fallback `num_devices`,
         as that would incorrectly double-count the total world size.
         """
         if dist.is_initialized():
@@ -305,8 +327,10 @@ class TestDistributedUtils:
         monkeypatch.setenv("SLURM_NTASKS", "4")
         monkeypatch.setenv("SLURM_PROCID", "1")
 
-        trainer = SimpleNamespace(num_devices=4, num_nodes=1, global_rank=0)
-        world_size, rank = get_world_size_and_rank(trainer)
+        monkeypatch.delenv("LOCAL_RANK", raising=False)
+        monkeypatch.delenv("SLURM_LOCALID", raising=False)
+
+        world_size, rank = get_world_size_and_rank(num_devices=4, num_nodes=1)
         assert world_size == 4
         assert rank == 1
 
@@ -323,24 +347,46 @@ class TestDistributedUtils:
         monkeypatch.setenv("SLURM_PROCID", "0")
         monkeypatch.setenv("LOCAL_RANK", "2")
 
-        trainer = SimpleNamespace(num_devices=4, num_nodes=1, global_rank=0)
-        world_size, rank = get_world_size_and_rank(trainer)
+        world_size, rank = get_world_size_and_rank(num_devices=4, num_nodes=1)
         assert world_size == 4
         assert rank == 2
 
-    def test_get_world_size_and_rank_fallback(self, monkeypatch):
-        """Test fallback to single process defaults when no distributed info is available.
-
-        If neither SLURM variables nor `trainer` are provided, it should default
-        to a world size of 1 and rank 0.
-        """
+    def test_get_world_size_and_rank_no_runtime_info_raises(self, monkeypatch):
+        """World size resolution should fail outside distributed runtime context."""
         if dist.is_initialized():
             pytest.skip("torch.distributed already initialized in this process")
         monkeypatch.delenv("SLURM_NTASKS", raising=False)
+        monkeypatch.delenv("SLURM_PROCID", raising=False)
+        monkeypatch.delenv("LOCAL_RANK", raising=False)
+        monkeypatch.delenv("SLURM_LOCALID", raising=False)
 
-        world_size, rank = get_world_size_and_rank()
-        assert world_size == 1
-        assert rank == 0
+        with pytest.raises(RuntimeError, match="Cannot infer distributed world size outside"):
+            get_world_size_and_rank()
+
+    def test_get_world_size_and_rank_without_slurm_raises_even_with_topology(self, monkeypatch):
+        """Configured topology alone is not accepted as runtime world-size source."""
+        if dist.is_initialized():
+            pytest.skip("torch.distributed already initialized in this process")
+        monkeypatch.delenv("SLURM_NTASKS", raising=False)
+        monkeypatch.delenv("SLURM_PROCID", raising=False)
+        monkeypatch.delenv("LOCAL_RANK", raising=False)
+        monkeypatch.delenv("SLURM_LOCALID", raising=False)
+
+        with pytest.raises(RuntimeError, match="Cannot infer distributed world size outside"):
+            get_world_size_and_rank(num_devices=4, num_nodes=2)
+
+    def test_get_world_size_and_rank_slurm_multinode_spawned_local_ranks(self, monkeypatch):
+        """Test SLURM task-per-node + spawned local workers topology resolution."""
+        if dist.is_initialized():
+            pytest.skip("torch.distributed already initialized in this process")
+        monkeypatch.setenv("SLURM_NTASKS", "2")
+        monkeypatch.setenv("SLURM_PROCID", "1")
+        monkeypatch.setenv("LOCAL_RANK", "3")
+        monkeypatch.delenv("SLURM_LOCALID", raising=False)
+
+        world_size, rank = get_world_size_and_rank(num_devices=4, num_nodes=2)
+        assert world_size == 8
+        assert rank == 7
 
 
 class TestAllGatherVariableTensorSingleProcess:

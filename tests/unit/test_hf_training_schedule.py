@@ -64,7 +64,7 @@ def test_resolve_hf_schedule_respects_limit_train_batches() -> None:
 
 
 def test_model_controller_initializes_hf_schedule_from_world_size(test_config, monkeypatch: pytest.MonkeyPatch) -> None:
-    config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=hf_streaming"])
+    config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=default"])
     config.compute.accelerator = "gpu"
     config.compute.devices = 4
     config.loaders.train.batch_size = 128
@@ -99,7 +99,7 @@ def test_model_controller_initializes_hf_schedule_from_world_size(test_config, m
 
 
 def test_model_controller_hf_initialize_trainer_is_idempotent(test_config, monkeypatch: pytest.MonkeyPatch) -> None:
-    config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=hf_streaming"])
+    config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=default"])
     config.compute.accelerator = "gpu"
     config.compute.devices = 4
     config.loaders.train.batch_size = 128
@@ -135,22 +135,103 @@ def test_model_controller_hf_initialize_trainer_is_idempotent(test_config, monke
     assert int(captured_kwargs[1]["val_check_interval"]) == 23_352
 
 
-def test_model_controller_world_size_uses_devices_single_node(test_config) -> None:
-    config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=hf_streaming"])
-    config.compute.devices = 4
-    config.compute.num_nodes = 1
-
-    controller = ModelController(config)
-    assert controller._resolve_hf_world_size() == 4
-
-
-def test_model_controller_world_size_uses_devices_multi_node(test_config) -> None:
-    config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=hf_streaming"])
+def test_model_controller_hf_schedule_uses_devices_and_num_nodes(test_config, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=default"])
+    config.compute.accelerator = "gpu"
     config.compute.devices = 4
     config.compute.num_nodes = 2
+    config.loaders.train.batch_size = 128
+    config.training.accumulate_grad_batches = 8
+    config.training.max_epochs = 10
+    config.training.val_check_interval = 0.25
+    config.logs.wandb.enable = False
+    config.logs.comet.enable = False
+
+    monkeypatch.delenv("WORLD_SIZE", raising=False)
+    monkeypatch.delenv("SLURM_NTASKS", raising=False)
+    monkeypatch.delenv("SLURM_NNODES", raising=False)
+    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
+    monkeypatch.delenv("SLURM_PROCID", raising=False)
+    monkeypatch.delenv("LOCAL_RANK", raising=False)
+    monkeypatch.delenv("SLURM_LOCALID", raising=False)
+
+    monkeypatch.setattr("alphanovo.runtime.controller.read_hf_split_num_examples", lambda _path: 47_828_470)
+
+    captured_kwargs: dict = {}
+
+    def _trainer_stub(**kwargs):
+        captured_kwargs.update(kwargs)
+        return SimpleNamespace(num_devices=kwargs["devices"], num_nodes=kwargs["num_nodes"], world_size=8)
+
+    monkeypatch.setattr("alphanovo.runtime.controller.pl.Trainer", _trainer_stub)
 
     controller = ModelController(config)
-    assert controller._resolve_hf_world_size() == 8
+    controller.initialize_trainer()
+
+    assert int(captured_kwargs["val_check_interval"]) == 11_676
+
+
+def test_model_controller_hf_schedule_ignores_slurm_ntasks_for_planning(
+    test_config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HF planning should use configured topology, not SLURM task count."""
+    config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=default"])
+    config.compute.accelerator = "gpu"
+    config.compute.devices = 4
+    config.compute.num_nodes = 2
+    config.loaders.train.batch_size = 128
+    config.training.accumulate_grad_batches = 8
+    config.training.max_epochs = 10
+    config.training.val_check_interval = 0.25
+    config.logs.wandb.enable = False
+    config.logs.comet.enable = False
+
+    # Simulate SLURM multi-node with one task per node.
+    monkeypatch.setenv("SLURM_NTASKS", "2")
+    monkeypatch.setenv("SLURM_PROCID", "1")
+    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
+    monkeypatch.setenv("LOCAL_RANK", "0")
+
+    monkeypatch.setattr("alphanovo.runtime.controller.read_hf_split_num_examples", lambda _path: 47_828_470)
+
+    captured_kwargs: dict = {}
+
+    def _trainer_stub(**kwargs):
+        captured_kwargs.update(kwargs)
+        return SimpleNamespace(num_devices=kwargs["devices"], num_nodes=kwargs["num_nodes"], world_size=8)
+
+    monkeypatch.setattr("alphanovo.runtime.controller.pl.Trainer", _trainer_stub)
+
+    controller = ModelController(config)
+    controller.initialize_trainer()
+
+    # world_size=8 => train_batches_per_epoch=46_704 => 0.25 interval => 11_676
+    assert int(captured_kwargs["val_check_interval"]) == 11_676
+
+
+def test_planned_world_size_guard_raises_on_runtime_mismatch() -> None:
+    guard = ModelController._ValidatePlannedWorldSizeOnFitStart(
+        planned_world_size=8,
+        compute_devices=4,
+        compute_num_nodes=2,
+    )
+    trainer = SimpleNamespace(world_size=2)
+    pl_module = SimpleNamespace()
+
+    with pytest.raises(RuntimeError, match="planned_world_size=8.*runtime_world_size=2"):
+        guard.on_fit_start(trainer=trainer, pl_module=pl_module)  # type: ignore[arg-type]
+
+
+def test_planned_world_size_guard_allows_matching_runtime() -> None:
+    guard = ModelController._ValidatePlannedWorldSizeOnFitStart(
+        planned_world_size=8,
+        compute_devices=4,
+        compute_num_nodes=2,
+    )
+    trainer = SimpleNamespace(world_size=8)
+    pl_module = SimpleNamespace()
+
+    guard.on_fit_start(trainer=trainer, pl_module=pl_module)  # type: ignore[arg-type]
 
 
 def test_model_controller_reads_hf_train_examples_from_metadata(
@@ -162,7 +243,7 @@ def test_model_controller_reads_hf_train_examples_from_metadata(
     dataset_info = hf_datasets.DatasetInfo(splits={"train": {"name": "train", "num_examples": 12_345, "num_bytes": 0}})
     dataset_info.write_to_directory(str(train_root))
 
-    config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=hf_streaming"])
+    config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=default"])
     config.data.training_data_path = str(train_split)
     config.compute.accelerator = "cpu"
     config.compute.devices = 1
