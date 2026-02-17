@@ -1,7 +1,5 @@
 """HF-native streaming dataset backed by path-specific Arrow shards."""
 
-from __future__ import annotations
-
 import json
 from collections.abc import Iterator
 from pathlib import Path

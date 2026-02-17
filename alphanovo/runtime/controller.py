@@ -402,6 +402,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
 
     def initialize_trainer(self) -> None:
         """Initialize the lightning Trainer."""
+        trainer_val_check_interval = self.config.training.val_check_interval
         if self.config.data.dataset_type == "spectra_hf":
             world_size = self._resolve_hf_world_size()
             train_examples = read_hf_split_num_examples(self.config.data.training_data_path)
@@ -415,8 +416,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
                 world_size=world_size,
                 limit_train_batches=limit_train_batches,
             )
-            self.config.training.val_check_interval = int(val_check_interval)
-            # Set max_steps for HF iterable datasets (trainer can't estimate it automatically)
+            trainer_val_check_interval = int(val_check_interval)
             with open_dict(self.config.training):
                 self.config.training.max_steps = int(steps_per_epoch * self.config.training.max_epochs)
             logger.info(
@@ -424,7 +424,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
                 f"train_examples={train_examples}, world_size={world_size}, "
                 f"steps_per_epoch={steps_per_epoch}, max_epochs={self.config.training.max_epochs}, "
                 f"max_steps={self.config.training.max_steps}, "
-                f"val_check_interval={self.config.training.val_check_interval} (train batches)"
+                f"val_check_interval={trainer_val_check_interval} (train batches)"
             )
 
         trainer_cfg = {
@@ -451,7 +451,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             "max_epochs": self.config.training.max_epochs,
             "num_sanity_val_steps": self.config.training.num_sanity_val_steps,
             "strategy": self._get_strategy(),
-            "val_check_interval": self.config.training.val_check_interval,
+            "val_check_interval": trainer_val_check_interval,
             "check_val_every_n_epoch": self.config.training.check_val_every_n_epoch,
             "deterministic": self.config.training.deterministic,
             "precision": self.config.training.precision,

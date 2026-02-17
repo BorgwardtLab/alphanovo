@@ -93,9 +93,46 @@ def test_model_controller_initializes_hf_schedule_from_world_size(test_config, m
 
     controller.initialize_trainer()
 
-    assert int(config.training.val_check_interval) == 23_352
+    assert config.training.val_check_interval == 0.25
     assert int(captured_kwargs["max_epochs"]) == 10
     assert int(captured_kwargs["val_check_interval"]) == 23_352
+
+
+def test_model_controller_hf_initialize_trainer_is_idempotent(test_config, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=hf_streaming"])
+    config.compute.accelerator = "gpu"
+    config.compute.devices = 4
+    config.loaders.train.batch_size = 128
+    config.training.accumulate_grad_batches = 8
+    config.training.max_epochs = 10
+    config.training.val_check_interval = 0.25
+    config.logs.wandb.enable = False
+    config.logs.comet.enable = False
+
+    monkeypatch.delenv("WORLD_SIZE", raising=False)
+    monkeypatch.delenv("SLURM_NTASKS", raising=False)
+    monkeypatch.delenv("SLURM_NNODES", raising=False)
+    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
+
+    monkeypatch.setattr("alphanovo.runtime.controller.read_hf_split_num_examples", lambda _path: 47_828_470)
+
+    captured_kwargs: list[dict] = []
+
+    def _trainer_stub(**kwargs):
+        captured_kwargs.append(kwargs)
+        return SimpleNamespace(num_devices=kwargs["devices"], num_nodes=1, world_size=kwargs["devices"])
+
+    monkeypatch.setattr("alphanovo.runtime.controller.pl.Trainer", _trainer_stub)
+
+    controller = ModelController(config)
+
+    controller.initialize_trainer()
+    controller.initialize_trainer()
+
+    assert config.training.val_check_interval == 0.25
+    assert len(captured_kwargs) == 2
+    assert int(captured_kwargs[0]["val_check_interval"]) == 23_352
+    assert int(captured_kwargs[1]["val_check_interval"]) == 23_352
 
 
 def test_model_controller_world_size_uses_devices_single_node(test_config) -> None:
