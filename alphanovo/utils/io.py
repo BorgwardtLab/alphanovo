@@ -67,9 +67,9 @@ def get_worker_rng() -> np.random.Generator:
 
     Raises
     ------
-    KeyError
-        If ``seed_worker`` was not called for this worker (i.e., the DataLoader
-        was not configured with ``worker_init_fn=seed_worker``).
+    RuntimeError
+        If called from a DataLoader worker whose ``worker_init_fn`` was not
+        set to :func:`seed_worker`.
 
     See Also
     --------
@@ -78,8 +78,7 @@ def get_worker_rng() -> np.random.Generator:
     Example
     -------
     >>> import numpy as np
-    >>> from alphanovo.utils.io import get_worker_rng, seed_worker
-    >>> seed_worker(0)
+    >>> from alphanovo.utils.io import get_worker_rng
     >>> rng = get_worker_rng()
     >>> isinstance(rng, np.random.Generator)
     True
@@ -87,8 +86,14 @@ def get_worker_rng() -> np.random.Generator:
     (3,)
     """
     worker_info = torch.utils.data.get_worker_info()
-    worker_id = worker_info.id if worker_info is not None else 0
-    return _numpy_generators[worker_id]
+    if worker_info is not None:
+        wid = worker_info.id
+        if wid not in _numpy_generators:
+            raise RuntimeError(f"No RNG for worker {wid}. Pass worker_init_fn=seed_worker to your DataLoader.")
+        return _numpy_generators[wid]
+    if 0 not in _numpy_generators:
+        _numpy_generators[0] = np.random.default_rng(torch.initial_seed() % 2**32)
+    return _numpy_generators[0]
 
 
 def retrieve_first_n_files(directory: str, n: int) -> list[str]:

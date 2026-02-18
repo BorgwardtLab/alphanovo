@@ -13,7 +13,7 @@ dim_model: 768
 n_head: 8
 dim_feedforward: 1024
 n_layers: 9
-dropout: 0.0
+dropout: 0.1
 activation: relu
 norm_first: false
 

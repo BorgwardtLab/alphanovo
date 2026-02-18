@@ -25,6 +25,13 @@ from loguru import logger
 from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LRScheduler
 
+from alphanovo.dataset.augmentation import (
+    AugmentationConfig,
+    IntensityNoiseConfig,
+    MzJitterConfig,
+    PeakMaskConfig,
+    PrecursorMzNoiseConfig,
+)
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.model.alphanovo import AlphaNovo, InferenceOutput
 from alphanovo.model.casanovo import Casanovo
@@ -484,6 +491,23 @@ class TrainingMixin:
             min_intensity=float(self.config.preprocessing.min_intensity),
             remove_precursor_tol=float(self.config.preprocessing.remove_precursor_tol),
         )
+        augmentation_config = AugmentationConfig(
+            enabled=self.config.augmentation.enabled,
+            peak_mask=PeakMaskConfig(
+                prob=float(self.config.augmentation.peak_mask.prob),
+                min_peaks=int(self.config.augmentation.peak_mask.min_peaks),
+            ),
+            intensity_noise=IntensityNoiseConfig(
+                sigma=float(self.config.augmentation.intensity_noise.sigma),
+            ),
+            mz_jitter=MzJitterConfig(
+                sigma_ppm=float(self.config.augmentation.mz_jitter.sigma_ppm),
+            ),
+            precursor_mz_noise=PrecursorMzNoiseConfig(
+                sigma_ppm=float(self.config.augmentation.precursor_mz_noise.sigma_ppm),
+            ),
+        )
+
         self.datamodule = DeNovoDataModule(
             train_paths=train_paths,
             valid_paths=valid_paths,
@@ -504,6 +528,7 @@ class TrainingMixin:
             shuffle_train=self.config.loaders.train.shuffle,
             shuffle_val=self.config.loaders.val.shuffle,
             hf_shuffle_buffer_size=hf_shuffle_buffer_size,
+            augmentation_config=augmentation_config,
         )
 
     def _get_strategy(self) -> str | DDPStrategy:

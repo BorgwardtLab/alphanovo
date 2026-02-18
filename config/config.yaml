@@ -8,6 +8,7 @@ defaults:
   - loaders: h100
   - compute: default
   - debug: default
+  - augmentation: none
 
 
 hydra:

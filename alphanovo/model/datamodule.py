@@ -12,6 +12,7 @@ from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
 
 from alphanovo.dataset.arrow_dataset import HFSpectraStreamingDataset
+from alphanovo.dataset.augmentation import AugmentationConfig, build_augmentation
 from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import SpectraDataset
 from alphanovo.dataset.preprocessing import PreprocessingConfig
@@ -80,8 +81,10 @@ class DeNovoDataModule(pl.LightningDataModule):
         is_preprocessed: bool = False,
         include_rt: bool = False,
         hf_shuffle_buffer_size: int,
+        augmentation_config: AugmentationConfig | None = None,
     ) -> None:
         super().__init__()
+        self.augmentation_config = augmentation_config
         self.train_paths = train_paths
         self.valid_paths = valid_paths
         self.test_paths = test_paths
@@ -151,6 +154,11 @@ class DeNovoDataModule(pl.LightningDataModule):
             train_kwargs: dict[str, Any] = {}
             if self.dataset_type == "spectra_hf":
                 train_kwargs["shuffle"] = self.shuffle_train
+            if self.augmentation_config is not None:
+                train_kwargs["augmentation"] = build_augmentation(self.augmentation_config)
+                train_kwargs["precursor_mz_noise_ppm"] = (
+                    self.augmentation_config.precursor_mz_noise.sigma_ppm if self.augmentation_config.enabled else 0.0
+                )
             self.train_dataset = make_dataset_fn(self.train_paths, **train_kwargs)
             if self.dataset_type == "spectra_hf":
                 logger.info(f"Training dataset (global examples): {self.train_dataset.global_num_examples}")

@@ -1,0 +1,10 @@
+enabled: false
+peak_mask:
+  prob: 0.0
+  min_peaks: 5
+intensity_noise:
+  sigma: 0.0
+mz_jitter:
+  sigma_ppm: 0.0
+precursor_mz_noise:
+  sigma_ppm: 0.0

@@ -1,5 +1,5 @@
 devices: auto
 accelerator: auto
-n_workers: 18
+n_workers: 2
 num_nodes: 1
 compile: true

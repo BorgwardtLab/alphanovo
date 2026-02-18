@@ -9,6 +9,8 @@ from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.context_lookup import ContextLookup
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.spectra_utils import get_spectrum_data, load_speclibs, preprocess_spectrum, resolve_hdf_paths
+from alphanovo.dataset.transforms import MassSpecTransform
+from alphanovo.utils.io import get_worker_rng
 
 
 class BaseSpectraDataset(Dataset):
@@ -17,6 +19,8 @@ class BaseSpectraDataset(Dataset):
     def __init__(self) -> None:
         super().__init__()
         self._context_lookup: ContextLookup | None = None
+        self._augmentation: MassSpecTransform | None = None
+        self._precursor_mz_noise_ppm: float = 0.0
 
     def _validate_columns(self, available_columns: list[str]) -> None:
         missing_columns = set(self._columns) - set(available_columns)
@@ -36,9 +40,20 @@ class BaseSpectraDataset(Dataset):
 
     def _build_item(self, row: Any, mzs: np.ndarray, intensities: np.ndarray) -> dict[str, Any]:
         """Build one dataset item."""
+        if self._augmentation is not None:
+            mzs, intensities = self._augmentation(mzs, intensities)
+
         item = {col: self._normalize_value(row[col]) for col in self._columns}
         item["mzs"] = mzs
         item["intensities"] = intensities
+
+        if self._precursor_mz_noise_ppm > 0.0:
+            rng = get_worker_rng()
+            precursor_mz = float(item["precursor_mz"])
+            sigma_abs = precursor_mz * (self._precursor_mz_noise_ppm * 1e-6)
+            noisy = precursor_mz + rng.normal(loc=0.0, scale=sigma_abs)
+            item["precursor_mz"] = np.float32(max(noisy, np.finfo(np.float32).tiny))
+
         item["context"] = self._lookup_context(item)
         return item
 
@@ -132,9 +147,13 @@ class SpectraDataset(BaseSpectraDataset):
         *,
         is_preprocessed: bool = False,
         min_sequence_coverage: float = 0.0,
+        augmentation: MassSpecTransform | None = None,
+        precursor_mz_noise_ppm: float = 0.0,
     ) -> None:
         super().__init__()
         self.root_dir = root_dir
+        self._augmentation = augmentation
+        self._precursor_mz_noise_ppm = precursor_mz_noise_ppm
 
         self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
         self._columns = ColumnConfig.build_precursor_columns(

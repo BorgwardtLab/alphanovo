@@ -9,6 +9,7 @@ defaults:
   - loaders: test
   - compute: test
   - debug: test
+  - augmentation: none
   - _self_
 
 # Hydra configuration for tests
