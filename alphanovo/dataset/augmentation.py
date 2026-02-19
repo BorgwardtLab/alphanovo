@@ -55,15 +55,22 @@ class MzJitterConfig:
 
     Parameters
     ----------
-    sigma_ppm : float
-        Standard deviation in parts-per-million. Set to 0 to disable.
+    peak_noise_ppm : float
+        Standard deviation of independent per-peak noise in
+        parts-per-million. Set to 0 to disable.
+    global_drift_ppm : float
+        Standard deviation of the correlated global drift in
+        parts-per-million. Set to 0 to disable.
     """
 
-    sigma_ppm: float = 0.0
+    peak_noise_ppm: float = 0.0
+    global_drift_ppm: float = 0.0
 
     def __post_init__(self) -> None:
-        if self.sigma_ppm < 0.0:
-            raise ValueError(f"sigma_ppm must be >= 0, got {self.sigma_ppm}")
+        if self.peak_noise_ppm < 0.0:
+            raise ValueError(f"peak_noise_ppm must be >= 0, got {self.peak_noise_ppm}")
+        if self.global_drift_ppm < 0.0:
+            raise ValueError(f"global_drift_ppm must be >= 0, got {self.global_drift_ppm}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,8 +141,10 @@ def build_augmentation(cfg: AugmentationConfig) -> MassSpecTransform | None:
     if cfg.intensity_noise.sigma > 0.0:
         transforms.append(IntensityNoise(sigma=cfg.intensity_noise.sigma))
 
-    if cfg.mz_jitter.sigma_ppm > 0.0:
-        transforms.append(MzJitter(sigma_ppm=cfg.mz_jitter.sigma_ppm))
+    if cfg.mz_jitter.peak_noise_ppm > 0.0 or cfg.mz_jitter.global_drift_ppm > 0.0:
+        transforms.append(
+            MzJitter(peak_noise_ppm=cfg.mz_jitter.peak_noise_ppm, global_drift_ppm=cfg.mz_jitter.global_drift_ppm)
+        )
 
     if not transforms:
         return None

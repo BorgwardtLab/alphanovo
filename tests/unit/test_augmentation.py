@@ -137,20 +137,20 @@ class TestIntensityNoise:
 class TestMzJitter:
     def test_same_peak_count(self, sample_spectrum):
         mzs, intensities = sample_spectrum
-        transform = MzJitter(sigma_ppm=10.0)
+        transform = MzJitter(peak_noise_ppm=10.0)
         out_mzs, out_int = transform(mzs, intensities)
         assert len(out_mzs) == len(mzs)
         np.testing.assert_array_equal(out_int, intensities)
 
     def test_mz_values_differ(self, sample_spectrum):
         mzs, intensities = sample_spectrum
-        transform = MzJitter(sigma_ppm=10.0)
+        transform = MzJitter(peak_noise_ppm=10.0)
         out_mzs, _ = transform(mzs, intensities)
         assert not np.allclose(out_mzs, mzs)
 
     def test_all_positive_float32(self, sample_spectrum):
         mzs, intensities = sample_spectrum
-        transform = MzJitter(sigma_ppm=10.0)
+        transform = MzJitter(peak_noise_ppm=10.0)
         out_mzs, _ = transform(mzs, intensities)
         assert out_mzs.dtype == np.float32
         assert (out_mzs > 0).all()
@@ -158,8 +158,8 @@ class TestMzJitter:
     def test_jitter_within_expected_range(self, sample_spectrum):
         """Jitter should be roughly within 5 sigma of the expected ppm range."""
         mzs, intensities = sample_spectrum
-        sigma_ppm = 10.0
-        transform = MzJitter(sigma_ppm=sigma_ppm)
+        peak_noise = 10.0
+        transform = MzJitter(peak_noise_ppm=peak_noise)
 
         max_delta_ppm = 0.0
         for _ in range(100):
@@ -167,7 +167,35 @@ class TestMzJitter:
             delta_ppm = np.abs(out_mzs - mzs) / mzs * 1e6
             max_delta_ppm = max(max_delta_ppm, delta_ppm.max())
 
-        assert max_delta_ppm < sigma_ppm * 5
+        assert max_delta_ppm < peak_noise * 5
+
+    def test_drift_shifts_all_peaks_coherently(self, sample_spectrum):
+        """With only drift (peak_noise_ppm=0), all peaks shift by the same ppm.
+
+        Tolerance is set to 0.5 ppm to account for float32 quantization
+        of the jittered m/z values.
+        """
+        mzs, intensities = sample_spectrum
+        transform = MzJitter(peak_noise_ppm=0.0, global_drift_ppm=10.0)
+        out_mzs, _ = transform(mzs, intensities)
+        ppm_deltas = (out_mzs.astype(np.float64) - mzs.astype(np.float64)) / mzs * 1e6
+        np.testing.assert_allclose(ppm_deltas, ppm_deltas[0], atol=0.5)
+
+    def test_drift_plus_jitter_within_expected_range(self, sample_spectrum):
+        """Combined sigma bound is sqrt(peak_noise^2 + global_drift^2) * 5."""
+        mzs, intensities = sample_spectrum
+        peak_noise = 5.0
+        global_drift = 10.0
+        transform = MzJitter(peak_noise_ppm=peak_noise, global_drift_ppm=global_drift)
+
+        combined_sigma = np.sqrt(peak_noise**2 + global_drift**2)
+        max_delta_ppm = 0.0
+        for _ in range(100):
+            out_mzs, _ = transform(mzs, intensities)
+            delta_ppm = np.abs(out_mzs - mzs) / mzs * 1e6
+            max_delta_ppm = max(max_delta_ppm, delta_ppm.max())
+
+        assert max_delta_ppm < combined_sigma * 5
 
 
 class TestPrecursorMzNoise:
@@ -225,7 +253,7 @@ class TestComposePipeline:
             [
                 PeakMask(prob=0.1, min_peaks=5),
                 IntensityNoise(sigma=0.1),
-                MzJitter(sigma_ppm=10.0),
+                MzJitter(peak_noise_ppm=10.0),
                 L2Normalize(),
             ]
         )
@@ -260,7 +288,7 @@ class TestAugmentationConfig:
             enabled=True,
             peak_mask=PeakMaskConfig(prob=0.1, min_peaks=5),
             intensity_noise=IntensityNoiseConfig(sigma=0.1),
-            mz_jitter=MzJitterConfig(sigma_ppm=10.0),
+            mz_jitter=MzJitterConfig(peak_noise_ppm=10.0),
             precursor_mz_noise=PrecursorMzNoiseConfig(sigma_ppm=5.0),
         )
         result = build_augmentation(cfg)
@@ -271,7 +299,7 @@ class TestAugmentationConfig:
     def test_mz_jitter_only_still_renorms(self):
         cfg = AugmentationConfig(
             enabled=True,
-            mz_jitter=MzJitterConfig(sigma_ppm=10.0),
+            mz_jitter=MzJitterConfig(peak_noise_ppm=10.0),
         )
         result = build_augmentation(cfg)
         assert isinstance(result, Compose)
@@ -287,9 +315,23 @@ class TestAugmentationConfig:
         with pytest.raises(ValueError, match="sigma must be >= 0"):
             IntensityNoiseConfig(sigma=-0.1)
 
-    def test_invalid_sigma_ppm_raises(self):
-        with pytest.raises(ValueError, match="sigma_ppm must be >= 0"):
-            MzJitterConfig(sigma_ppm=-1.0)
+    def test_drift_only_creates_transform(self):
+        """build_augmentation with only global_drift_ppm > 0 still creates MzJitter."""
+        cfg = AugmentationConfig(
+            enabled=True,
+            mz_jitter=MzJitterConfig(peak_noise_ppm=0.0, global_drift_ppm=5.0),
+        )
+        result = build_augmentation(cfg)
+        assert isinstance(result, Compose)
+        assert isinstance(result.transforms[0], MzJitter)
+
+    def test_invalid_peak_noise_ppm_raises(self):
+        with pytest.raises(ValueError, match="peak_noise_ppm must be >= 0"):
+            MzJitterConfig(peak_noise_ppm=-1.0)
+
+    def test_invalid_global_drift_ppm_raises(self):
+        with pytest.raises(ValueError, match="global_drift_ppm must be >= 0"):
+            MzJitterConfig(global_drift_ppm=-1.0)
 
 
 class TestTrainingOnlyGating:
@@ -335,7 +377,7 @@ class TestRealDataPipeline:
             enabled=True,
             peak_mask=PeakMaskConfig(prob=0.1, min_peaks=5),
             intensity_noise=IntensityNoiseConfig(sigma=0.1),
-            mz_jitter=MzJitterConfig(sigma_ppm=5.0),
+            mz_jitter=MzJitterConfig(peak_noise_ppm=5.0),
             precursor_mz_noise=PrecursorMzNoiseConfig(sigma_ppm=2.5),
         )
         return build_augmentation(cfg), cfg.precursor_mz_noise.sigma_ppm
@@ -421,7 +463,7 @@ class TestMainProcessRNG:
             enabled=True,
             peak_mask=PeakMaskConfig(prob=0.1, min_peaks=5),
             intensity_noise=IntensityNoiseConfig(sigma=0.1),
-            mz_jitter=MzJitterConfig(sigma_ppm=5.0),
+            mz_jitter=MzJitterConfig(peak_noise_ppm=5.0),
             precursor_mz_noise=PrecursorMzNoiseConfig(sigma_ppm=2.5),
         )
         pipeline = build_augmentation(cfg)

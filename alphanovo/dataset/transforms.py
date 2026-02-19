@@ -137,20 +137,31 @@ class L2Normalize(MassSpecTransform):
 class MzJitter(MassSpecTransform):
     """Additive Gaussian noise proportional to m/z (ppm-scale).
 
-    Simulates instrument mass accuracy error.
+    Simulates instrument mass accuracy error with a correlated global
+    calibration drift plus independent per-peak jitter::
+
+        global_ppm   ~ N(0, global_drift_ppm)       # one draw per spectrum
+        per_peak_ppm ~ N(0, peak_noise_ppm)        # one draw per peak
+        shift_i = mz_i * (global_ppm + per_peak_ppm_i) * 1e-6
 
     Parameters
     ----------
-    sigma_ppm : float
-        Standard deviation in parts-per-million.
+    peak_noise_ppm : float
+        Standard deviation of the independent per-peak noise in
+        parts-per-million.
+    global_drift_ppm : float
+        Standard deviation of the correlated global drift in
+        parts-per-million.  Set to 0 to disable the drift component.
     """
 
-    def __init__(self, sigma_ppm: float = 10.0) -> None:
-        self.sigma_ppm = sigma_ppm
+    def __init__(self, peak_noise_ppm: float = 10.0, global_drift_ppm: float = 0.0) -> None:
+        self.peak_noise_ppm = peak_noise_ppm
+        self.global_drift_ppm = global_drift_ppm
 
     def __call__(self, mzs: np.ndarray, intensities: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         rng = get_worker_rng()
-        sigma_abs = mzs * (self.sigma_ppm * 1e-6)
-        noise = rng.normal(loc=0.0, scale=sigma_abs)
-        jittered = np.maximum(mzs + noise, np.finfo(np.float32).tiny).astype(np.float32)
+        global_ppm = rng.normal(0.0, self.global_drift_ppm) if self.global_drift_ppm > 0.0 else 0.0
+        per_peak_ppm = rng.normal(0.0, self.peak_noise_ppm, size=len(mzs))
+        noise_abs = mzs * ((global_ppm + per_peak_ppm) * 1e-6)
+        jittered = np.maximum(mzs + noise_abs, np.finfo(np.float32).tiny).astype(np.float32)
         return jittered, intensities

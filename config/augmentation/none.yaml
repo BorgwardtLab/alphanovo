@@ -5,6 +5,7 @@ peak_mask:
 intensity_noise:
   sigma: 0.0
 mz_jitter:
-  sigma_ppm: 0.0
+  peak_noise_ppm: 0.0
+  global_drift_ppm: 0.0
 precursor_mz_noise:
   sigma_ppm: 0.0

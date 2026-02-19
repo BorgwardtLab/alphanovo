@@ -501,7 +501,8 @@ class TrainingMixin:
                 sigma=float(self.config.augmentation.intensity_noise.sigma),
             ),
             mz_jitter=MzJitterConfig(
-                sigma_ppm=float(self.config.augmentation.mz_jitter.sigma_ppm),
+                peak_noise_ppm=float(self.config.augmentation.mz_jitter.peak_noise_ppm),
+                global_drift_ppm=float(self.config.augmentation.mz_jitter.global_drift_ppm),
             ),
             precursor_mz_noise=PrecursorMzNoiseConfig(
                 sigma_ppm=float(self.config.augmentation.precursor_mz_noise.sigma_ppm),
