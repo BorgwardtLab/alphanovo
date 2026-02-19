@@ -2,6 +2,10 @@
 
 This a file intended for AI coding agents to instruct them how to interact with this codebase.
 
+## SLURM Jobs
+
+- **Never cancel or modify jobs you did not submit.** Only cancel jobs that you explicitly started in the current session. Other running jobs belong to the user or other processes.
+
 ## Git Commits and Pull Requests
 
 - **No co-authorship**: Do not add yourself as a co-author on commits or PR descriptions.

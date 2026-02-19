@@ -450,12 +450,12 @@ class DistributedEvalMixin:
         # All ranks participate, ensuring consistent collective ordering
         self._sync_all_metrics(metrics)
 
-        # Phase 3: Compute and log (all ranks compute same value, only rank 0 logs)
-        is_main_rank = self.trainer.global_rank == 0
+        # Phase 3: Compute and log on all ranks (values are identical after
+        # ALLREDUCE; loggers deduplicate via @rank_zero_only; callback_metrics
+        # must be populated on every rank for ModelCheckpoint to work)
         for name, metric in metrics.items():
             value = metric.compute()
-            if is_main_rank:
-                self._log_metric_value(name, value, prefix)
+            self._log_metric_value(name, value, prefix)
 
         # Reset for next epoch
         for v in metrics.values():
