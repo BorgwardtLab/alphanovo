@@ -23,9 +23,9 @@
 #SBATCH --qos=acc_ehpc
 #SBATCH --partition=acc
 #SBATCH --nodes=1
-#SBATCH --ntasks-per-node=1
-#SBATCH --cpus-per-task=40
-#SBATCH --gpus=4
+#SBATCH --ntasks-per-node=4
+#SBATCH --cpus-per-task=20
+#SBATCH --gres=gpu:4
 #SBATCH --time=3-00:00:00
 #SBATCH --output=logs/mn5/train_%j.out
 #SBATCH --error=logs/mn5/train_%j.err
@@ -33,7 +33,8 @@
 set -euo pipefail
 
 # === Configuration ===
-PROJECT_DIR="/gpfs/projects/ehpc608/alphanovo"
+# SLURM copies the script to a temp dir, so use the submission directory
+PROJECT_DIR="${SLURM_SUBMIT_DIR}"
 CONTAINER="/gpfs/projects/ehpc608/containers/python-3.12.sif"
 VENV_DIR="/gpfs/projects/ehpc608/alphanovo_venv"
 DATA_PREFIX="/gpfs/projects/ehpc608/metaptcm"
@@ -79,16 +80,20 @@ export NCCL_DEBUG=INFO
 export NCCL_IB_DISABLE=0
 
 # === Run training ===
+# Each srun task creates its own SINGULARITY_TMPDIR on the compute node's /tmp
 srun singularity exec \
     --nv \
     --bind /gpfs:/gpfs \
     --pwd "${PROJECT_DIR}" \
+    --env SINGULARITY_TMPDIR="/tmp/${USER}_singularity" \
+    --env TMPDIR="/tmp/${USER}_singularity" \
     --env WANDB_API_KEY="${WANDB_API_KEY:-}" \
     --env WANDB_MODE="${WANDB_MODE:-offline}" \
     --env NCCL_DEBUG="${NCCL_DEBUG}" \
     --env NCCL_IB_DISABLE="${NCCL_IB_DISABLE}" \
     "${CONTAINER}" \
     bash -c "
+        mkdir -p /tmp/${USER}_singularity
         source ${VENV_DIR}/bin/activate
         python scripts/train.py \
             +synthetic=synthetic_mn5 \

@@ -23,16 +23,17 @@
 #SBATCH --qos=acc_debug
 #SBATCH --partition=acc
 #SBATCH --nodes=1
-#SBATCH --ntasks-per-node=1
-#SBATCH --cpus-per-task=40
-#SBATCH --gpus=4
+#SBATCH --ntasks-per-node=4
+#SBATCH --cpus-per-task=20
+#SBATCH --gres=gpu:4
 #SBATCH --time=01:00:00
 #SBATCH --output=logs/mn5/test_%j.out
 #SBATCH --error=logs/mn5/test_%j.err
 
 set -euo pipefail
 
-PROJECT_DIR="/gpfs/projects/ehpc608/alphanovo"
+# SLURM copies the script to a temp dir, so use the submission directory
+PROJECT_DIR="${SLURM_SUBMIT_DIR}"
 CONTAINER="/gpfs/projects/ehpc608/containers/python-3.12.sif"
 VENV_DIR="/gpfs/projects/ehpc608/alphanovo_venv"
 
@@ -52,9 +53,14 @@ fi
 
 module load singularity/3.11.5
 
-# Helper to run a command inside the container with the venv activated
-run_in_container() {
-    srun singularity exec \
+# Singularity needs a writable temp directory for session mounts
+export SINGULARITY_TMPDIR="/tmp/${USER}_singularity"
+export TMPDIR="${SINGULARITY_TMPDIR}"
+mkdir -p "${SINGULARITY_TMPDIR}"
+
+# Helper to run a single diagnostic command (no srun — avoids 4x duplicate output)
+run_check() {
+    singularity exec \
         --nv \
         --bind /gpfs:/gpfs \
         --pwd "${PROJECT_DIR}" \
@@ -71,7 +77,7 @@ echo ""
 
 # ---- Step 2: GPU Verification ----
 echo "=== GPU Verification ==="
-run_in_container "python -c \"
+run_check "python -c \"
 import torch
 print(f'PyTorch version: {torch.__version__}')
 print(f'CUDA available: {torch.cuda.is_available()}')
@@ -79,14 +85,14 @@ print(f'CUDA version: {torch.version.cuda}')
 print(f'GPU count: {torch.cuda.device_count()}')
 for i in range(torch.cuda.device_count()):
     props = torch.cuda.get_device_properties(i)
-    print(f'  GPU {i}: {torch.cuda.get_device_name(i)} ({props.total_mem / 1e9:.1f} GB)')
+    print(f'  GPU {i}: {torch.cuda.get_device_name(i)} ({props.total_memory / 1e9:.1f} GB)')
 print(f'NCCL available: {torch.distributed.is_nccl_available()}')
 \""
 echo ""
 
 # ---- Step 3: Network Verification ----
 echo "=== Network Access ==="
-run_in_container "python -c \"
+run_check "python -c \"
 import urllib.request
 try:
     urllib.request.urlopen('https://api.wandb.ai/healthz', timeout=5)
@@ -99,7 +105,7 @@ echo ""
 
 # ---- Step 4: Import Verification ----
 echo "=== Import Verification ==="
-run_in_container "python -c \"
+run_check "python -c \"
 import alphanovo
 import lightning
 import hydra
@@ -112,7 +118,7 @@ echo ""
 
 # ---- Step 5: Data Access ----
 echo "=== Data Access ==="
-run_in_container "python -c \"
+run_check "python -c \"
 from pathlib import Path
 train_dir = Path('/gpfs/projects/ehpc608/metaptcm/metaptcm_synthetic/training')
 val_file = Path('/gpfs/projects/ehpc608/metaptcm/metaptcm_synthetic/filtered_validation/validation.hdf')

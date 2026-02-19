@@ -97,8 +97,8 @@ singularity exec \
     "${CONTAINER}" \
     bash -c "
         export PATH=${UV_DIR}:\$PATH
-        source ${VENV_DIR}/bin/activate
-        uv pip install --no-cache -e '.'
+        export VIRTUAL_ENV=${VENV_DIR}
+        uv sync --no-cache --active
     "
 
 echo ""
