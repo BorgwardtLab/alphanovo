@@ -2,7 +2,7 @@
 _target_: hydra_plugins.hydra_submitit_launcher.submitit_launcher.SlurmLauncher
 
 # SLURM queue parameters
-partition: p.hpcl94g
+partition: p.hpcl93
 
 # Job resource requirements
 timeout_min: 14_400

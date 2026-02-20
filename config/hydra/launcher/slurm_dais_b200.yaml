@@ -17,5 +17,5 @@ signal_delay_s: 120
 max_num_timeout: 3
 additional_parameters:
   requeue: true
-  gres: "gpu:h100:8"
+  gres: "gpu:b200:8"
 array_parallelism: 30
