@@ -2,7 +2,6 @@
 _target_: hydra_plugins.hydra_submitit_launcher.submitit_launcher.SlurmLauncher
 
 # SLURM queue parameters
-# partition: p.hpcl8
 partition: p.hpcl94g,p.hpcl91
 
 # Job resource requirements
