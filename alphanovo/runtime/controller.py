@@ -14,7 +14,7 @@ from lightning.pytorch.plugins.environments import SLURMEnvironment
 from loguru import logger
 from omegaconf import DictConfig
 
-from alphanovo.model.distributed import get_world_size_and_rank, log_rank_zero
+from alphanovo.model.distributed import log_rank_zero, teardown_distributed
 from alphanovo.runtime.mixins import InferenceMixin, SetupMixin, TrainingMixin
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import SetEpoch
@@ -226,10 +226,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         predictions = self.trainer.predict(self.model, self.datamodule)
         toc = time.time()
 
-        _, rank = get_world_size_and_rank()
-        if torch.distributed.is_initialized():
-            torch.distributed.destroy_process_group()
-
+        rank = teardown_distributed()
         if rank != 0:
             return None
 
@@ -279,10 +276,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         self.datamodule.setup(stage="test", annotated=False)
         predictions = self.trainer.predict(self.model, self.datamodule)
 
-        _, rank = get_world_size_and_rank()
-        if torch.distributed.is_initialized():
-            torch.distributed.destroy_process_group()
-
+        rank = teardown_distributed()
         if rank == 0:
             predictions_df = self._process_predictions(predictions)
             predictions_df.to_csv(output, index=False)
