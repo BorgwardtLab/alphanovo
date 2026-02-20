@@ -69,7 +69,7 @@ class EncoderDecoderGenerationMixin:
 
     def encode_inputs(
         self, spectra: torch.Tensor, context: torch.Tensor | None = None
-    ) -> tuple[BaseModelOutput, torch.Tensor]:
+    ) -> tuple[BaseModelOutput, torch.Tensor, torch.Tensor]:
         """Encode the input spectra.
 
         Parameters
@@ -85,9 +85,11 @@ class EncoderDecoderGenerationMixin:
             BaseModelOutput with the encoded representations.
         attention_mask : torch.Tensor
             Attention mask tensor.
+        encoder_mz : torch.Tensor
+            Encoder m/z values for cross-attention RoPE.
         """
-        memories, mem_masks = self.encoder(spectra, context=context)  # type: ignore[attr-defined]
-        return BaseModelOutput(last_hidden_state=memories), mem_masks
+        memories, mem_masks, encoder_mz = self.encoder(spectra, context=context)  # type: ignore[attr-defined]
+        return BaseModelOutput(last_hidden_state=memories), mem_masks, encoder_mz
 
     def prepare_inputs_for_generation(self, input_ids: torch.Tensor, **model_kwargs: Any) -> dict[str, Any]:
         """Prepare inputs for generation.
@@ -109,6 +111,7 @@ class EncoderDecoderGenerationMixin:
             "encoder_outputs": model_kwargs.get("encoder_outputs"),
             "encoder_attention_mask": model_kwargs.get("encoder_attention_mask"),
             "precursors": model_kwargs.get("precursors"),
+            "encoder_mz": model_kwargs.get("encoder_mz"),
             "context": model_kwargs.get("context"),
             # NOTE: beam_scorer is passed through but not actually used by forward().
             # It's included here to satisfy HuggingFace's validation.
@@ -172,6 +175,9 @@ class EncoderDecoderGenerationMixin:
 
         if model_kwargs.get("precursors") is not None:
             model_kwargs["precursors"] = model_kwargs["precursors"].repeat_interleave(expand_size, dim=0)
+
+        if model_kwargs.get("encoder_mz") is not None:
+            model_kwargs["encoder_mz"] = model_kwargs["encoder_mz"].repeat_interleave(expand_size, dim=0)
 
         if model_kwargs.get("context") is not None:
             model_kwargs["context"] = model_kwargs["context"].repeat_interleave(expand_size, dim=0)

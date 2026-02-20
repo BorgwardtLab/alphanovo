@@ -42,7 +42,6 @@ from alphanovo.dataset.dataset import SpectraDataset
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.alphanovo import AlphaNovo
-from alphanovo.model.casanovo import Casanovo
 from alphanovo.model.context import ContextConfig
 from alphanovo.tokenizers import Alphabet, BatchConverter
 from alphanovo.utils.metrics import (
@@ -894,19 +893,6 @@ def tiny_alphanovo_model(alphabet: Alphabet) -> AlphaNovo:
         n_beams=2,
         max_length=20,
         context_config=ContextConfig(enabled=False),
-    )
-    mock_trainer = MagicMock()
-    mock_trainer.precision = "32-true"
-    mock_trainer.world_size = 1
-    model._trainer = mock_trainer
-    return model
-
-
-@pytest.fixture(name="casanovo_model")
-def tiny_casanovo_model(alphabet: Alphabet) -> Casanovo:
-    """Create a tiny Casanovo model for testing."""
-    model = Casanovo(
-        alphabet=alphabet, dim_model=16, n_head=2, n_layers=1, dim_feedforward=16, max_length=20, top_match=1
     )
     mock_trainer = MagicMock()
     mock_trainer.precision = "32-true"

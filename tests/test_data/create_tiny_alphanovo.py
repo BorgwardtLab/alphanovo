@@ -70,7 +70,7 @@ def create_tiny_alphanovo(
     -----
     Uses settings that match the production checkpoint structure:
     - `cosine_schedule_period_iters` instead of `schedule_type`
-    - `norm_first=False` and `activation="relu"` to match production defaults
+    - `activation="relu"` to match production defaults
     """
     alphabet = Alphabet()
     return AlphaNovo(
@@ -85,8 +85,6 @@ def create_tiny_alphanovo(
         dropout=0.0,
         lr=5e-4,
         warmup_iters=1,  # Minimal warmup for 5-step training
-        # Match production checkpoint settings
-        norm_first=False,
         activation="relu",
         max_charge=10,
         context_config=ContextConfig(enabled=False),

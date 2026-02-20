@@ -117,10 +117,11 @@ class TestEncoderWithContext:
         """Encoder should work without context."""
         encoder = SpectrumEncoder(dim_model=64, n_layers=1, use_context=False)
         spectra = torch.randn(2, 10, 2)
-        latent, mask = encoder(spectra)
+        latent, mask, encoder_mz = encoder(spectra)
 
         assert latent.shape == (2, 11, 64)  # 10 peaks + 1 spectrum token
         assert mask.shape == (2, 11)
+        assert encoder_mz.shape == (2, 11)
 
     def test_encoder_with_context(self):
         """Encoder should incorporate context when provided."""
@@ -128,8 +129,9 @@ class TestEncoderWithContext:
         spectra = torch.randn(2, 10, 2)
         context = torch.randn(2, 64)
 
-        latent, mask = encoder(spectra, context=context)
+        latent, mask, encoder_mz = encoder(spectra, context=context)
         assert latent.shape == (2, 11, 64)
+        assert encoder_mz.shape == (2, 11)
 
     def test_encoder_context_ignored_when_disabled(self):
         """Encoder should ignore context when use_context=False."""
@@ -138,8 +140,8 @@ class TestEncoderWithContext:
         context = torch.randn(2, 64)
 
         # Should work without error, context is ignored
-        latent1, _ = encoder(spectra)
-        latent2, _ = encoder(spectra, context=context)
+        latent1, _, _ = encoder(spectra)
+        latent2, _, _ = encoder(spectra, context=context)
 
         # Results should be the same since context is ignored
         torch.testing.assert_close(latent1, latent2)
@@ -160,14 +162,16 @@ class TestDecoderWithContext:
             n_layers=1,
             alphabet=alphabet,
             use_context=False,
+            max_length=100,
         )
 
         sequences = torch.randint(0, 20, (2, 5))
         precursors = torch.randn(2, 3)
         memory = torch.randn(2, 11, 64)
         memory_mask = torch.zeros(2, 11, dtype=torch.bool)
+        encoder_mz = torch.randn(2, 11)
 
-        logits, tokens = decoder(sequences, precursors, memory, memory_mask)
+        logits, _tokens = decoder(sequences, precursors, memory, memory_mask, encoder_mz)
         assert logits.shape[0] == 2
         assert logits.shape[2] == alphabet.vocab_size
 
@@ -178,15 +182,17 @@ class TestDecoderWithContext:
             n_layers=1,
             alphabet=alphabet,
             use_context=True,
+            max_length=100,
         )
 
         sequences = torch.randint(0, 20, (2, 5))
         precursors = torch.randn(2, 3)
         memory = torch.randn(2, 11, 64)
         memory_mask = torch.zeros(2, 11, dtype=torch.bool)
+        encoder_mz = torch.randn(2, 11)
         context = torch.randn(2, 64)
 
-        logits, tokens = decoder(sequences, precursors, memory, memory_mask, context=context)
+        logits, _tokens = decoder(sequences, precursors, memory, memory_mask, encoder_mz, context=context)
         assert logits.shape[0] == 2
 
 

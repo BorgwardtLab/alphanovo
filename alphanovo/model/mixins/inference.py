@@ -6,7 +6,8 @@ import einops
 import torch
 from alphabase.constants.atom import MASS_ISOTOPE
 from torch.nn import functional
-from transformers.generation import LogitsProcessorList, StoppingCriteriaList
+from transformers.generation.logits_process import LogitsProcessorList
+from transformers.generation.stopping_criteria import StoppingCriteriaList
 from transformers.modeling_outputs import BaseModelOutput
 
 from alphanovo.dataset.types import BatchDict
@@ -54,6 +55,7 @@ class InferenceHelpersMixin:
         encoder_attention_mask: torch.Tensor,
         batch: BatchDict,
         context: torch.Tensor | None = None,
+        encoder_mz: torch.Tensor | None = None,
     ) -> InferenceOutput:
         """Perform autoregressive greedy decoding.
 
@@ -67,6 +69,8 @@ class InferenceHelpersMixin:
             Batch dictionary containing spectra, precursors, gt_tokens, spec_idx.
         context : torch.Tensor, optional
             Projected context vectors for conditioning.
+        encoder_mz : torch.Tensor, optional
+            Encoder m/z values for cross-attention RoPE.
 
         Returns
         -------
@@ -91,7 +95,12 @@ class InferenceHelpersMixin:
         for _ in range(self.max_length):
             # Get logits for current sequence
             logits, _ = self.decoder(
-                decoder_input, precursors, encoder_outputs.last_hidden_state, encoder_attention_mask, context=context
+                decoder_input,
+                precursors,
+                encoder_outputs.last_hidden_state,
+                encoder_attention_mask,
+                encoder_mz,
+                context=context,
             )
 
             # Get logits and probs for the last position only
@@ -338,6 +347,7 @@ class InferenceHelpersMixin:
         encoder_attention_mask: torch.Tensor,
         batch: BatchDict,
         context: torch.Tensor | None = None,
+        encoder_mz: torch.Tensor | None = None,
     ) -> InferenceOutput:
         """Perform constrained generation using beam search with optional constraints.
 
@@ -351,6 +361,8 @@ class InferenceHelpersMixin:
             Batch dictionary containing spectra, precursors, gt_tokens, spec_idx.
         context : torch.Tensor, optional
             Projected context vectors for conditioning.
+        encoder_mz : torch.Tensor, optional
+            Encoder m/z values for cross-attention RoPE.
 
         Returns
         -------
@@ -371,6 +383,7 @@ class InferenceHelpersMixin:
             "encoder_outputs": encoder_outputs,
             "encoder_attention_mask": encoder_attention_mask,
             "precursors": precursors,
+            "encoder_mz": encoder_mz,
             "context": context,
             "generation_config": self.generation_config,
         }

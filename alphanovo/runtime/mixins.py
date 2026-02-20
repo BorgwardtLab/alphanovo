@@ -34,7 +34,6 @@ from alphanovo.dataset.augmentation import (
 )
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.model.alphanovo import AlphaNovo, InferenceOutput
-from alphanovo.model.casanovo import Casanovo
 from alphanovo.model.context import ContextConfig
 from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
@@ -323,40 +322,6 @@ class TrainingMixin:
 
         raise ValueError(f"Invalid schedule type: {self.config.training.schedule_type}")
 
-    def _initialize_casanovo_model(self) -> Casanovo:
-        """Initialize Casanovo model with configuration.
-
-        Returns
-        -------
-        Casanovo
-            Initialized Casanovo model
-        """
-        model_params = {
-            "dim_model": self.config.model.dim_model,
-            "n_head": self.config.model.n_head,
-            "dim_feedforward": self.config.model.dim_feedforward,
-            "n_layers": self.config.model.n_layers,
-            "activation": self.config.model.activation,
-            "norm_first": self.config.model.norm_first,
-            "dropout": self.config.model.dropout,
-            "dim_intensity": self.config.model.dim_intensity,
-            "max_length": self.config.model.max_length,
-            "max_charge": self.config.model.max_charge,
-            "precursor_mass_tol": self.config.inference.precursor_mass_tol,
-            "isotope_error_range": self.config.inference.isotope_error_range,
-            "min_peptide_len": self.config.inference.min_peptide_len,
-            "n_beams": self.config.model.n_beams,
-            "top_match": self.config.model.top_match,
-            "train_label_smoothing": self.config.training.train_label_smoothing,
-            "schedule_type": self.config.training.schedule_type,
-            "warmup_iters": self.config.training.warmup_iters,
-            "polynomial_power": self.config.training.polynomial_power,
-            "lr": self.config.training.learning_rate,
-            "weight_decay": self.config.training.weight_decay,
-            "alphabet": self.alphabet,
-        }
-        return Casanovo(**model_params)
-
     def _initialize_alphanovo_model(self) -> AlphaNovo:
         """Initialize AlphaNovo model with configuration.
 
@@ -391,7 +356,6 @@ class TrainingMixin:
             "warmup_iters": self.config.training.warmup_iters,
             "lr": self.config.training.learning_rate,
             "weight_decay": self.config.training.weight_decay,
-            "norm_first": self.config.model.norm_first,
             "do_sample": self.config.model.do_sample,
             "alphabet": self.alphabet,
             "n_beams": self.config.model.n_beams,
@@ -403,6 +367,8 @@ class TrainingMixin:
             "prediction_method": self.config.model.prediction_method,
             "precursor_encoding_mode": self.config.model.precursor_encoding.mode,
             "include_rt": self.config.model.precursor_encoding.include_rt,
+            "rope_lambda_max": self.config.model.rope_lambda_max,
+            "rope_lambda_min": self.config.model.rope_lambda_min,
             "context_config": context_config,
         }
         return AlphaNovo(**model_params)
@@ -450,9 +416,7 @@ class TrainingMixin:
             workers=self.config.training.seed.workers,
         )
 
-        if self.config.model.name == "casanovo":
-            self.model = self._initialize_casanovo_model()
-        elif "alphanovo" in self.config.model.name:  # Can be different variants of the model, e.g. alphanovo_reducer
+        if "alphanovo" in self.config.model.name:  # Can be different variants of the model, e.g. alphanovo_reducer
             self.model = self._initialize_alphanovo_model()
         else:
             raise ValueError(f"Unknown model name: {self.config.model.name}")

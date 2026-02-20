@@ -15,7 +15,6 @@ dim_feedforward: 1024
 n_layers: 9
 dropout: 0.1
 activation: relu
-norm_first: false
 
 # Transformer architecture options (BART/T5 style)
 # final_layer_norm: Apply LayerNorm after all encoder/decoder layers (BART, T5)
@@ -24,6 +23,10 @@ norm_first: false
 final_layer_norm: false
 scale_embeddings: false
 tie_embeddings: false
+
+# RoPE (Rotary Positional Embedding) wavelength parameters
+rope_lambda_max: 1.0e+4
+rope_lambda_min: 1.0e-5
 
 # Number of dimensions to use for encoding peak intensity.
 # Projected up to `dim_model` by default and summed with the peak m/z encoding.

@@ -54,8 +54,6 @@ class AlphaNovo(
         The number of transformer layers.
     activation : str, optional
         The activation function to use in the Transformer layers.
-    norm_first : bool, optional
-        If True, normalization is applied before each sub-layer.
     dropout : float
         The dropout probability for all layers.
     dim_intensity : Optional[int]
@@ -124,6 +122,8 @@ class AlphaNovo(
         top_p: float | None = None,
         train_label_smoothing: float = 0.01,
         context_config: ContextConfig = ContextConfig(),
+        rope_lambda_max: float = 1e4,
+        rope_lambda_min: float = 1e-5,
         *,
         prediction_method: Literal["greedy", "constrained"] = "greedy",
         alphabet: Alphabet | None = None,
@@ -135,7 +135,6 @@ class AlphaNovo(
         init_std: float | None = None,
         lr: float = 5e-4,
         lr_scaling: bool = False,
-        norm_first: bool = True,
         polynomial_power: float = 1.0,
         reference_batch_size: int = 256,
         scale_embeddings: bool = False,
@@ -215,11 +214,12 @@ class AlphaNovo(
             dim_feedforward=self.dim_feedforward,
             n_layers=self.n_layers,
             activation=self.activation,
-            norm_first=norm_first,
             dropout=self.dropout,
             dim_intensity=self.dim_intensity,
             use_context=use_context_encoder,
             final_layer_norm=final_layer_norm,
+            rope_lambda_max=rope_lambda_max,
+            rope_lambda_min=rope_lambda_min,
         )
         self.decoder = PeptideDecoder(
             dim_model=self.dim_model,
@@ -227,9 +227,9 @@ class AlphaNovo(
             dim_feedforward=self.dim_feedforward,
             n_layers=self.n_layers,
             activation=self.activation,
-            norm_first=norm_first,
             dropout=self.dropout,
             max_charge=self.max_charge,
+            max_length=self.max_length,
             alphabet=self.alphabet,
             reverse=self.alphabet.reverse,
             precursor_encoding_mode=self.precursor_encoding_mode,
@@ -238,6 +238,8 @@ class AlphaNovo(
             final_layer_norm=final_layer_norm,
             scale_embeddings=scale_embeddings,
             tie_embeddings=tie_embeddings,
+            rope_lambda_max=rope_lambda_max,
+            rope_lambda_min=rope_lambda_min,
         )
         self.softmax = torch.nn.Softmax(2)
         self.train_teacher_forcing_loss = torch.nn.CrossEntropyLoss(
@@ -375,13 +377,14 @@ class AlphaNovo(
         """
         context = self._get_context(batch)
 
-        encoder_outputs, encoder_attention_mask = self.encode_inputs(batch["spectra"], context=context)
+        encoder_outputs, encoder_attention_mask, encoder_mz = self.encode_inputs(batch["spectra"], context=context)
         if prediction_method == "greedy":
             return self._autoregressive_greedy_decode(
                 encoder_outputs=encoder_outputs,
                 encoder_attention_mask=encoder_attention_mask,
                 batch=batch,
                 context=context,
+                encoder_mz=encoder_mz,
             )
         if prediction_method == "constrained":
             return self._constrained_generation(
@@ -389,6 +392,7 @@ class AlphaNovo(
                 encoder_attention_mask=encoder_attention_mask,
                 batch=batch,
                 context=context,
+                encoder_mz=encoder_mz,
             )
         raise ValueError(f"prediction_method must be 'greedy' or 'constrained', got '{prediction_method}'")
 
@@ -399,6 +403,7 @@ class AlphaNovo(
         encoder_outputs: BaseModelOutput | None = None,
         encoder_attention_mask: torch.Tensor | None = None,
         precursors: torch.Tensor | None = None,  # shape (batch, 3) or (batch, 2) as you use it
+        encoder_mz: torch.Tensor | None = None,  # shape (batch, n_peaks+1)
         context: torch.Tensor | None = None,  # projected context vectors, shape (batch, dim_model)
         # NOTE: beam_scorer is not used in forward(). It exists solely to satisfy
         # HuggingFace's generate() validation, which checks that all model_kwargs
@@ -425,7 +430,7 @@ class AlphaNovo(
         memory: torch.Tensor = encoder_outputs.last_hidden_state  # type: ignore[attr-defined]
         memory_key_padding_mask = encoder_attention_mask
 
-        logits, _ = self.decoder(input_ids, precursors, memory, memory_key_padding_mask, context=context)
+        logits, _ = self.decoder(input_ids, precursors, memory, memory_key_padding_mask, encoder_mz, context=context)
         return ForwardOutput(logits=logits)
 
     def training_step(
@@ -452,8 +457,8 @@ class AlphaNovo(
 
         context = self._get_context(batch)
 
-        memories, mem_masks = self.encoder(spectra, context=context)
-        logits, _ = self.decoder(gt_tokens, precursors, memories, mem_masks, context=context)
+        memories, mem_masks, encoder_mz = self.encoder(spectra, context=context)
+        logits, _ = self.decoder(gt_tokens, precursors, memories, mem_masks, encoder_mz, context=context)
 
         loss = self.train_teacher_forcing_loss(
             einops.rearrange(logits[:, :-1, :], "b t v -> (b t) v"),

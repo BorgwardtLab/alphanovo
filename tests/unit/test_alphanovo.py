@@ -21,11 +21,12 @@ def test_encode_inputs(alphanovo_model: AlphaNovo):
     n_peaks = 150
     spectra = torch.randn(batch_size, n_peaks, 2)
 
-    encoder_output, attention_mask = alphanovo_model.encode_inputs(spectra)
+    encoder_output, attention_mask, encoder_mz = alphanovo_model.encode_inputs(spectra)
 
     assert isinstance(encoder_output, BaseModelOutput)
     assert encoder_output.last_hidden_state.shape == (batch_size, n_peaks + 1, alphanovo_model.dim_model)
     assert attention_mask.shape == (batch_size, n_peaks + 1)
+    assert encoder_mz.shape == (batch_size, n_peaks + 1)
 
 
 def test_prepare_inputs_for_generation(alphanovo_model: AlphaNovo):
@@ -90,11 +91,14 @@ def test_forward(alphanovo_model: AlphaNovo):
     encoder_attention_mask = torch.ones(batch_size, 50, dtype=torch.bool)
     precursors = torch.tensor([[500.0, 2.0, 250.0], [600.0, 3.0, 200.0]])
 
+    encoder_mz = torch.randn(batch_size, 50)
+
     output = alphanovo_model.forward(
         input_ids,
         encoder_outputs=encoder_output,
         encoder_attention_mask=encoder_attention_mask,
         precursors=precursors,
+        encoder_mz=encoder_mz,
     )
 
     assert isinstance(output, ForwardOutput)
@@ -782,10 +786,10 @@ def test_final_layer_norm_encoder(alphabet: Alphabet) -> None:
     )
 
     # Check encoder norm is set correctly
-    assert model_with_norm.encoder.transformer_encoder.norm is not None, (
+    assert model_with_norm.encoder.final_norm is not None, (
         "Encoder should have final LayerNorm when final_layer_norm=True"
     )
-    assert model_without_norm.encoder.transformer_encoder.norm is None, (
+    assert model_without_norm.encoder.final_norm is None, (
         "Encoder should NOT have final LayerNorm when final_layer_norm=False"
     )
 
@@ -823,10 +827,10 @@ def test_final_layer_norm_decoder(alphabet: Alphabet) -> None:
     )
 
     # Check decoder norm is set correctly
-    assert model_with_norm.decoder.transformer_decoder.norm is not None, (
+    assert model_with_norm.decoder.final_norm is not None, (
         "Decoder should have final LayerNorm when final_layer_norm=True"
     )
-    assert model_without_norm.decoder.transformer_decoder.norm is None, (
+    assert model_without_norm.decoder.final_norm is None, (
         "Decoder should NOT have final LayerNorm when final_layer_norm=False"
     )
 
@@ -930,7 +934,6 @@ def test_bart_style_config(alphabet: Alphabet) -> None:
         dim_feedforward=3072,
         dropout=0.1,
         activation="gelu",
-        norm_first=False,  # Post-LN
         final_layer_norm=True,
         scale_embeddings=True,
         tie_embeddings=True,
@@ -945,8 +948,8 @@ def test_bart_style_config(alphabet: Alphabet) -> None:
     # Verify BART-style settings
     assert model.decoder.embed_scale == math.sqrt(768), "BART scales embeddings"
     assert model.decoder.final.weight is model.decoder.aa_encoder.weight, "BART ties embeddings"
-    assert model.encoder.transformer_encoder.norm is not None, "BART has final LN"
-    assert model.decoder.transformer_decoder.norm is not None, "BART has final LN"
+    assert model.encoder.final_norm is not None, "BART has final LN"
+    assert model.decoder.final_norm is not None, "BART has final LN"
 
 
 def test_t5_style_config(alphabet: Alphabet) -> None:
@@ -961,7 +964,6 @@ def test_t5_style_config(alphabet: Alphabet) -> None:
         dim_feedforward=2048,
         dropout=0.1,
         activation="relu",
-        norm_first=True,  # Pre-LN
         final_layer_norm=True,
         scale_embeddings=False,  # T5 doesn't scale embeddings
         tie_embeddings=True,
@@ -974,5 +976,5 @@ def test_t5_style_config(alphabet: Alphabet) -> None:
     # Verify T5-style settings
     assert model.decoder.embed_scale == 1.0, "T5 does NOT scale embeddings"
     assert model.decoder.final.weight is model.decoder.aa_encoder.weight, "T5 ties embeddings"
-    assert model.encoder.transformer_encoder.norm is not None, "T5 has final LN"
-    assert model.decoder.transformer_decoder.norm is not None, "T5 has final LN"
+    assert model.encoder.final_norm is not None, "T5 has final LN"
+    assert model.decoder.final_norm is not None, "T5 has final LN"

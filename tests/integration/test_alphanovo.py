@@ -32,11 +32,6 @@ with contextlib.suppress(RuntimeError):
     torch.multiprocessing.set_sharing_strategy("file_system")
 
 
-# ============================================================================
-# Fixtures
-# ============================================================================
-
-
 @pytest.fixture(scope="module")
 def integration_alphabet() -> Alphabet:
     """Create an Alphabet instance for integration tests."""
@@ -151,11 +146,6 @@ def create_datamodule(
         alphabet=alphabet,
         **config,
     )
-
-
-# ============================================================================
-# Single-GPU Tests
-# ============================================================================
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required for GPU tests")
@@ -321,11 +311,6 @@ class TestSingleGPUCPUFallback:
         assert "val/valid_greedy_loss" in results[0]
 
 
-# ============================================================================
-# Multi-GPU Tests
-# ============================================================================
-
-
 @pytest.fixture(autouse=True)
 def cleanup_distributed():
     """Clean up distributed process groups after each test.
@@ -449,11 +434,6 @@ class TestMultiGPUTraining:
         # Verify test returned results (only check on rank 0)
         if trainer.is_global_zero:
             assert len(results) > 0
-
-
-# ============================================================================
-# End-to-End Training Tests
-# ============================================================================
 
 
 class TestEndToEndTraining:

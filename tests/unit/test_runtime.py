@@ -200,15 +200,6 @@ class TestModelInitialization:
         assert hasattr(controller.model, "encoder")
         assert hasattr(controller.model, "decoder")
 
-    def test_initialize_casanovo_model(self, controller):
-        """Test Casanovo model initialization."""
-        controller.config.model.name = "casanovo"
-        controller.initialize_trainer()
-        controller.initialize_model(load_weights=False)
-        assert controller.model is not None
-        assert hasattr(controller.model, "encoder")
-        assert hasattr(controller.model, "decoder")
-
     def test_initialize_model_unknown_name(self, controller):
         """Test that initializing with unknown model name raises error."""
         controller.config.model.name = "unknown_model"
@@ -539,7 +530,7 @@ class TestCompileModel:
         # Run forward pass through encoder - this triggers torch.compile graph compilation
         controller.model.eval()
         with torch.no_grad():
-            encoder_output, attention_mask = controller.model.encode_inputs(batch["spectra"])
+            encoder_output, attention_mask, _encoder_mz = controller.model.encode_inputs(batch["spectra"])
 
         # Verify output shapes
         assert encoder_output.last_hidden_state.shape[0] == batch_size

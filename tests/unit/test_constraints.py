@@ -27,9 +27,6 @@ def precursors():
     return torch.tensor([[1000.0, 2.0, 500.5], [1500.0, 3.0, 500.33]])
 
 
-# Tests for MinimumLengthLogitsProcessor.
-
-
 def test_masks_eos_before_min_length(alphabet):
     """Test that EOS is masked before minimum length."""
     processor = MinimumLengthLogitsProcessor(
@@ -66,9 +63,6 @@ def test_allows_eos_after_min_length(alphabet):
 
     # EOS should NOT be masked
     assert processed_scores[0, alphabet.eos_idx] == 5.0
-
-
-# Tests for NTerminalModificationLogitsProcessor.
 
 
 def test_prevents_consecutive_n_term_mods(alphabet):
@@ -117,9 +111,6 @@ def test_allows_n_term_at_start(alphabet):
     # N-term should NOT be masked at the start
     for idx in n_term_indices:
         assert processed_scores[0, idx] == 5.0
-
-
-# Tests for PrecursorMassLogitsProcessor.
 
 
 def test_masks_tokens_exceeding_mass(alphabet, precursors):
