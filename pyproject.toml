@@ -38,6 +38,7 @@ dependencies = [
     "pyahocorasick",
     "hydra-submitit-launcher",
     "ms2pip>=4.1.1",
+    "scikit-learn>=1.8.0",
 ]
 readme = "README.md"
 license = {file = "LICENSE"}
