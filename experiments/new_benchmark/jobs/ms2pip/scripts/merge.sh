@@ -8,7 +8,7 @@
 #SBATCH --time=00:30:00
 #SBATCH --output=/fs/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat-new-benchmark/experiments/new_benchmark/jobs/ms2pip/logs/ms2pip_merge_%j.out
 #SBATCH --error=/fs/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat-new-benchmark/experiments/new_benchmark/jobs/ms2pip/logs/ms2pip_merge_%j.err
-#SBATCH --dependency=afterok:2102974:2102975:2102976:2102977:2102978:2102979:2102980:2102981:2102982:2102983:2102984:2102985:2102986:2102987:2102988:2102989:2102990:2102991:2102992:2102993:2102994:2102995:2102996:2102997
+#SBATCH --dependency=afterok:2113603:2113606:2113609:2113612:2113615:2113618:2113621:2113623:2113626:2113629:2113632:2113635:2113638:2113641:2113644:2113647:2113650:2113653:2113656:2113659:2113662:2113665:2113668:2113671
 
 set -e
 
@@ -23,7 +23,7 @@ cd /fs/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat-new-benchmark/ex
 uv sync --quiet
 
 uv run python 03_winnow_scoring/run_ms2pip_scoring.py merge \
-    --output-dir /fs/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat-new-benchmark/data/monodelphis/ms2pip_scored
+    --output-dir /fs/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat-new-benchmark/data/monodelphis/ms2pip_scored_no_penalty
 
 echo "Merge completed"
 echo "Date: $(date)"

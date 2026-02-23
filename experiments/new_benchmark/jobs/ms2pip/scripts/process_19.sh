@@ -21,9 +21,9 @@ cd /fs/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat-new-benchmark/ex
 uv sync --quiet
 
 uv run python 03_winnow_scoring/run_ms2pip_scoring.py process \
-    --predictions-dir /fs/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat-new-benchmark/data/monodelphis/predictions_beam \
+    --predictions-dir /fs/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat-new-benchmark/data/monodelphis/predictions_winnow_no_penalty \
     --hdf-dir /fs/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat-new-benchmark/data/monodelphis/hdf \
-    --output-dir /fs/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat-new-benchmark/data/monodelphis/ms2pip_scored \
+    --output-dir /fs/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat-new-benchmark/data/monodelphis/ms2pip_scored_no_penalty \
     --file-idx 19 \
     --model Immuno-HCD
 

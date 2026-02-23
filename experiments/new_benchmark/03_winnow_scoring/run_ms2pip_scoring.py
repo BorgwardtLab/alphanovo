@@ -125,7 +125,7 @@ def predict_ms2_ms2pip(
     valid_indices = []
     psms = []
 
-    for i, (seq, charge) in enumerate(zip(sequences, charges, strict=False)):
+    for i, (seq, charge) in enumerate(zip(sequences, charges)):
         if len(seq) >= 6 and len(seq) <= 50:
             try:
                 psm = PSM(
@@ -154,7 +154,7 @@ def predict_ms2_ms2pip(
     # Map results back to original indices
     results = [(np.array([]), np.array([]))] * len(sequences)
 
-    for idx, result in zip(valid_indices, batch_results, strict=False):
+    for idx, result in zip(valid_indices, batch_results):
         try:
             # Combine b and y ions
             mz = np.concatenate([result.theoretical_mz["b"], result.theoretical_mz["y"]])
@@ -259,7 +259,7 @@ def process(
     processes: Annotated[int, typer.Option("--processes", help="Number of parallel processes")] = 8,
 ):
     """Process a single file pair (predictions + HDF) with MS2PIP."""
-    console.print("\n[bold cyan]MS2PIP Spectral Scoring[/bold cyan]")
+    console.print(f"\n[bold cyan]MS2PIP Spectral Scoring[/bold cyan]")
     console.print(f"  Model: {model}")
     console.print(f"  File index: {file_idx}")
     console.print()
@@ -271,7 +271,13 @@ def process(
         sys.exit(1)
 
     hdf_path = hdf_files[file_idx]
+
+    # Try standard naming first, then winnow naming
     pred_path = predictions_dir / f"predictions_file_{file_idx}.csv"
+    if not pred_path.exists():
+        # Try winnow naming: HDF_NAME_winnow.csv
+        hdf_stem = hdf_path.stem  # e.g., "20241216_ECL1_JBMR_SA_Chymotrypsin_GPF350_460_Organism7"
+        pred_path = predictions_dir / f"{hdf_stem}_winnow.csv"
 
     if not pred_path.exists():
         logger.error(f"Predictions file not found: {pred_path}")
@@ -289,15 +295,39 @@ def process(
         n_spectra_hdf = len(f["library"]["precursor_df"]["precursor_mz"])
     logger.info(f"HDF contains {n_spectra_hdf} spectra")
 
-    # Extract and clean sequences
+    # Extract and clean sequences (handle both standard and winnow formats)
     seq_col = "peptide_prediction_detokenized_unmodified"
     if seq_col not in predictions_df.columns:
         seq_col = "peptide_prediction_detokenized"
+    if seq_col not in predictions_df.columns:
+        seq_col = "preds"  # Winnow format
 
     sequences = [clean_sequence(s) for s in predictions_df[seq_col].tolist()]
-    charges = predictions_df["prec_charge"].astype(int).tolist()
-    scores = predictions_df["score"].values
-    spec_indices = predictions_df["spec_idx"].values
+
+    # Handle charge column (standard: prec_charge, winnow: precursor_charge)
+    charge_col = "prec_charge" if "prec_charge" in predictions_df.columns else "precursor_charge"
+    charges = predictions_df[charge_col].astype(int).tolist()
+
+    # Handle score column (standard: score, winnow: confidence or log_probs)
+    if "score" in predictions_df.columns:
+        scores = predictions_df["score"].values
+    elif "confidence" in predictions_df.columns:
+        scores = predictions_df["confidence"].values
+    else:
+        scores = predictions_df["log_probs"].values
+
+    # Handle spec_idx (standard: spec_idx, winnow: extract from spectrum_id or use prediction_id)
+    if "spec_idx" in predictions_df.columns:
+        spec_indices = predictions_df["spec_idx"].values
+    elif "spectrum_id" in predictions_df.columns:
+        # Extract scan number from spectrum_id like "filename.mzML:12345"
+        spec_indices = (
+            predictions_df["spectrum_id"]
+            .apply(lambda x: int(str(x).split(":")[-1]) if ":" in str(x) else int(x))
+            .values
+        )
+    else:
+        spec_indices = predictions_df["prediction_id"].values
 
     # Download model if needed
     logger.info(f"Loading MS2PIP model: {model}")
