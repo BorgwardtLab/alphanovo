@@ -7,7 +7,7 @@ import pyarrow as pa
 import pytest
 from pyarrow import ipc
 
-from alphanovo.dataset.arrow_dataset import HFSpectraStreamingDataset, read_hf_split_num_examples
+from alphanovo.dataset.arrow_dataset import StreamingDataset, read_hf_split_num_examples
 
 
 def _write_stream(path: Path, data: dict[str, list]) -> None:
@@ -79,7 +79,7 @@ def hf_split_with_metadata_many(tmp_path: Path) -> Path:
 
 
 def test_hf_streaming_dataset_yields_expected(hf_split_with_metadata: Path) -> None:
-    dataset = HFSpectraStreamingDataset(
+    dataset = StreamingDataset(
         root_dir=hf_split_with_metadata,
         is_preprocessed=True,
         shuffle_buffer_size=100,
@@ -102,7 +102,7 @@ def test_hf_streaming_dataset_yields_expected(hf_split_with_metadata: Path) -> N
 
 
 def test_hf_streaming_dataset_sequence_coverage_filter(hf_split_with_metadata: Path) -> None:
-    dataset = HFSpectraStreamingDataset(
+    dataset = StreamingDataset(
         root_dir=hf_split_with_metadata,
         is_preprocessed=True,
         min_sequence_coverage=0.7,
@@ -144,7 +144,7 @@ def test_read_hf_split_num_examples_requires_split_entry(tmp_path: Path) -> None
 
 
 def test_hf_streaming_dataset_set_epoch_changes_shuffle_order(hf_split_with_metadata_many: Path) -> None:
-    dataset = HFSpectraStreamingDataset(
+    dataset = StreamingDataset(
         root_dir=hf_split_with_metadata_many,
         is_preprocessed=True,
         shuffle=True,
@@ -172,7 +172,7 @@ def test_hf_streaming_dataset_uses_split_dataset_by_node(
     per_rank_indices: dict[int, list[int]] = {}
     for rank in (0, 1):
         monkeypatch.setattr("alphanovo.dataset.arrow_dataset.torch.distributed.get_rank", lambda rank=rank: rank)
-        dataset = HFSpectraStreamingDataset(
+        dataset = StreamingDataset(
             root_dir=hf_split_with_metadata_many,
             is_preprocessed=True,
             shuffle=False,

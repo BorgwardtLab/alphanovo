@@ -28,7 +28,7 @@ from alphabase.spectral_library.annotate import add_dense_lib
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
-from alphanovo.dataset.dataset import SpectraDataset
+from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.utils.anchor_bag import compute_anchor_bag_for_library
 from alphanovo.utils.data import Results
 
@@ -504,7 +504,7 @@ def export_predictions_as_speclib(
     *,
     results: Results,
     alphabet: "Alphabet",
-    dataset: "SpectraDataset",
+    dataset: "InMemoryDataset",
     output_path: Path,
     fragment_config: FragmentConfig | None = None,
 ) -> tuple[Path, SpecLibFlat | None]:
@@ -525,7 +525,7 @@ def export_predictions_as_speclib(
 
     speclib_flat = dataset.speclib_flat
     if speclib_flat is None:
-        raise ValueError("SpectraDataset does not expose a SpecLibFlat instance.")
+        raise ValueError("InMemoryDataset does not expose a SpecLibFlat instance.")
     source_precursor, source_fragment = _prepare_source_tables(speclib_flat)
 
     predictions = _prepare_predictions_table(results, alphabet)

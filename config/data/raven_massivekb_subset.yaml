@@ -2,5 +2,5 @@ raven_prefix: /u/phih/data/alphapeptseq/
 training_data_path: ${data.raven_prefix}casanovo/massive_hdf
 validation_data_path: ${data.raven_prefix}casanovo/ninespecies/validation/
 limit_loaded_files: null
-dataset_type: spectra
+dataset_type: in_memory
 context_path: null

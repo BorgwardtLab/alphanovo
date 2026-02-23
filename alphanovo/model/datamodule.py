@@ -11,16 +11,16 @@ from loguru import logger
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
 
-from alphanovo.dataset.arrow_dataset import HFSpectraStreamingDataset
+from alphanovo.dataset.arrow_dataset import StreamingDataset
 from alphanovo.dataset.collate import Collator
-from alphanovo.dataset.dataset import SpectraDataset
+from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.io import seed_worker
 
 DATASET_CLASSES = {
-    "spectra": SpectraDataset,
-    "spectra_hf": HFSpectraStreamingDataset,
+    "in_memory": InMemoryDataset,
+    "streaming": StreamingDataset,
 }
 
 
@@ -67,7 +67,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         train_batch_size: int = 128,
         eval_batch_size: int = 1028,
         preprocessing: PreprocessingConfig = PreprocessingConfig(),
-        dataset_type: str = "spectra",
+        dataset_type: str = "in_memory",
         n_workers: int | None = None,
         min_sequence_coverage: float = 0.0,
         alphabet: Alphabet | None = None,
@@ -138,7 +138,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             "context_path": self.context_path,
             "context_dim": self.context_dim,
         }
-        if self.dataset_type == "spectra_hf":
+        if self.dataset_type == "streaming":
             dataset_kwargs["shuffle_buffer_size"] = self.hf_shuffle_buffer_size
             dataset_kwargs["seed"] = self.seed
         else:
@@ -149,10 +149,10 @@ class DeNovoDataModule(pl.LightningDataModule):
         if (stage == "fit" or stage is None) and self.train_paths is not None and self.train_dataset is None:
             logger.trace("Creating training dataset")
             train_kwargs: dict[str, Any] = {}
-            if self.dataset_type == "spectra_hf":
+            if self.dataset_type == "streaming":
                 train_kwargs["shuffle"] = self.shuffle_train
             self.train_dataset = make_dataset_fn(self.train_paths, **train_kwargs)
-            if self.dataset_type == "spectra_hf":
+            if self.dataset_type == "streaming":
                 logger.info(f"Training dataset (global examples): {self.train_dataset.global_num_examples}")
             else:
                 logger.info(f"Training dataset: {len(self.train_dataset)}")
@@ -162,10 +162,10 @@ class DeNovoDataModule(pl.LightningDataModule):
         ):
             logger.trace("Creating validation dataset")
             valid_kwargs: dict[str, Any] = {}
-            if self.dataset_type == "spectra_hf":
+            if self.dataset_type == "streaming":
                 valid_kwargs["shuffle"] = self.shuffle_val
             self.valid_dataset = make_dataset_fn(self.valid_paths, **valid_kwargs)
-            if self.dataset_type == "spectra_hf":
+            if self.dataset_type == "streaming":
                 logger.info(f"Validation dataset (global examples): {self.valid_dataset.global_num_examples}")
             else:
                 logger.info(f"Validation dataset: {len(self.valid_dataset)}")
@@ -175,10 +175,10 @@ class DeNovoDataModule(pl.LightningDataModule):
         ):
             logger.trace("Creating test/predict dataset")
             test_kwargs: dict[str, Any] = {}
-            if self.dataset_type == "spectra_hf":
+            if self.dataset_type == "streaming":
                 test_kwargs["shuffle"] = self.shuffle_val
             self.test_dataset = make_dataset_fn(self.test_paths, **test_kwargs)
-            if self.dataset_type == "spectra_hf":
+            if self.dataset_type == "streaming":
                 logger.info(f"Test/Predict dataset (global examples): {self.test_dataset.global_num_examples}")
             elif hasattr(self.test_dataset, "__len__"):  # Iterable datasets might not have len immediately
                 logger.info(f"Test/Predict dataset: {len(self.test_dataset)}")

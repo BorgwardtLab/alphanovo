@@ -38,7 +38,7 @@ if not OmegaConf.has_resolver("comet_key"):
     )
 
 from alphanovo.dataset.collate import Collator
-from alphanovo.dataset.dataset import SpectraDataset
+from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.alphanovo import AlphaNovo
@@ -868,7 +868,7 @@ def create_test_batch(alphabet):
         """
         dataset_path = here() / "tests/test_data/Homo_sapiens.hdf"
 
-        dataset = SpectraDataset(
+        dataset = InMemoryDataset(
             str(dataset_path),
             preprocessing=PreprocessingConfig(n_peaks=n_peaks),
             is_preprocessed=False,

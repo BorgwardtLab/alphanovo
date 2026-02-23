@@ -3,5 +3,5 @@ version: v0.7
 training_data_path: ${data.raven_prefix}/metaptcm/${data.version}/training
 validation_data_path: ${data.raven_prefix}/metaptcm/${data.version}/validation/muller_2024_5_7_uniprotkb_Monodelphis_domestica_interact-20241216_ECL1_JBMR_SA_Elastase_GPF460_530_Organism7_pep_xml_133_batch_0.hdf
 limit_loaded_files: 2
-dataset_type: spectra
+dataset_type: in_memory
 context_path: ${data.raven_prefix}/metaptcm/${data.version}/context/contexts_PTCM598.json

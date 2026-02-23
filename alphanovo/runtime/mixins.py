@@ -474,7 +474,7 @@ class TrainingMixin:
         """
         hf_shuffle_buffer_size = (
             int(self.config.data.hf_streaming.shuffle_buffer_size)
-            if self.config.data.dataset_type == "spectra_hf"
+            if self.config.data.dataset_type == "streaming"
             else 1
         )
         preprocessing = PreprocessingConfig(
