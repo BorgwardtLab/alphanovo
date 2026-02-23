@@ -4,7 +4,7 @@
 import contextlib
 import math
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
@@ -566,14 +566,17 @@ class TrainingMixin:
         return False
 
     def _get_n_devices(self) -> int:
-        if self.config.compute.devices == "auto":
+        devices = self.config.compute.devices
+        if devices == "auto":
             n_devices = torch.cuda.device_count() if torch.cuda.is_available() else 1
-        elif self.config.compute.devices == -1:
+        elif devices == -1:
             n_devices = torch.cuda.device_count()
-        elif self.config.compute.devices in {"cpus", "mps"}:
+        elif isinstance(devices, Sequence) and not isinstance(devices, str):
+            n_devices = len(devices)
+        elif devices in {"cpus", "mps"}:
             n_devices = 1
         else:
-            n_devices = self.config.compute.devices
+            n_devices = devices
 
         return n_devices
 
