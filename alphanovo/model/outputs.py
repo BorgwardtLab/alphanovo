@@ -68,6 +68,9 @@ class InferenceOutput(ModelOutput):
         def _cpu(x: torch.Tensor | None) -> torch.Tensor | None:
             if x is None:
                 return None
+            if not isinstance(x, torch.Tensor):
+                # Handle non-tensor types (e.g., OrderedDict from beam search)
+                return None
             return x.detach().cpu()
 
         return InferenceOutput(

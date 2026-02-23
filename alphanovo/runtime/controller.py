@@ -397,7 +397,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         if not predictions:
             return None
 
-        predictions_df = self._process_predictions(predictions)
+        predictions_df, inference_output = self._process_predictions(predictions)
 
         if "truth" in predictions_df.columns and self.config.inference.compute_metrics:
             metrics = self._compute_dataset_metrics(predictions_df)
@@ -406,12 +406,14 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
                 predictions=predictions_df,
                 name=name,
                 runtime=timedelta(seconds=toc - tic),
+                inference_output=inference_output,
             )
         return Results(
             metrics=None,
             predictions=predictions_df,
             name=name,
             runtime=timedelta(seconds=toc - tic),
+            inference_output=inference_output,
         )
 
     def predict(self, peak_path: Iterable[str], output: str) -> None:

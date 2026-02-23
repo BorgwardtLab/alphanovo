@@ -201,6 +201,7 @@ class Results:
     timestamp: str = datetime.datetime.now(tz=datetime.UTC).strftime("%Y-%m-%d_%H-%M-%S")
     name: str | None = None
     runtime: datetime.timedelta | None = None
+    inference_output: Any = None  # InferenceOutput for Winnow export
 
     def __post_init__(self) -> None:
         if self.metrics is not None:

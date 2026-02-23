@@ -237,14 +237,7 @@ class InferenceHelpersMixin:
         else:
             scores = scores_1d[:batch_size].unsqueeze(1)
 
-        matches_precursor = self._compute_precursor_match_mask(predictions, precursors)
-        penalty = (~matches_precursor).to(dtype=scores.dtype)
-        if torch.any(penalty):
-            scores = scores - penalty
-
-        confidence = torch.exp(scores)
-
-        # Compute beam features if we have multiple sequences
+        # Compute beam features BEFORE applying penalty (from unpenalized log-probs)
         beam_margin = None
         beam_entropy = None
         if num_return_sequences >= 2:
@@ -258,6 +251,13 @@ class InferenceHelpersMixin:
             probs = torch.exp(log_probs)
             # Entropy = -sum(p * log(p)), using log_probs to avoid log(0)
             beam_entropy = -torch.sum(probs * log_probs, dim=1)
+
+        # Convert to confidence (probabilities) THEN apply penalty
+        confidence = torch.exp(scores)
+        # DISABLED: Precursor mass penalty for comparison experiment
+        # matches_precursor = self._compute_precursor_match_mask(predictions, precursors)
+        # penalty = (~matches_precursor).to(dtype=confidence.dtype)
+        # confidence = confidence - penalty
 
         return confidence, beam_margin, beam_entropy
 

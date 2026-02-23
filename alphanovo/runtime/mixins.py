@@ -548,7 +548,7 @@ class InferenceMixin:
     model: Any
     alphabet: "Alphabet"
 
-    def _process_predictions(self, predictions: list) -> pd.DataFrame:
+    def _process_predictions(self, predictions: list) -> tuple[pd.DataFrame, "InferenceOutput | None"]:
         """Process raw predictions into a DataFrame.
 
         Parameters
@@ -558,18 +558,31 @@ class InferenceMixin:
 
         Returns
         -------
-        pd.DataFrame
-            Processed predictions with predicted_mz and tensors converted to lists
+        tuple[pd.DataFrame, InferenceOutput | None]
+            Processed predictions DataFrame and full InferenceOutput for Winnow export
         """
+        inference_output = None
         if self.config.model.name == "alphanovo":
-            predictions = InferenceOutput.concat(predictions, self.model.alphabet)
-            if predictions.prediction.dim() == 2:
-                predictions.prediction = predictions.prediction.unsqueeze(1)
-            # Take the first sequence for each spectrum for now
-            predictions.prediction = predictions.prediction[:, 0, :]
-            if predictions.conf is not None and predictions.conf.dim() > 1:
-                predictions.conf = predictions.conf[:, 0]
-            predictions_df = InferenceOutput.to_df(predictions)
+            inference_output = InferenceOutput.concat(predictions, self.model.alphabet)
+            # Work on a copy for DataFrame generation
+            predictions_for_df = InferenceOutput(
+                logits=inference_output.logits,
+                conf=inference_output.conf.clone() if inference_output.conf is not None else None,
+                prediction=inference_output.prediction.clone(),
+                spec_idx=inference_output.spec_idx,
+                gen_config=inference_output.gen_config,
+                gt_tokens=inference_output.gt_tokens,
+                precursors=inference_output.precursors,
+                beam_margin=inference_output.beam_margin,
+                beam_entropy=inference_output.beam_entropy,
+            )
+            if predictions_for_df.prediction.dim() == 2:
+                predictions_for_df.prediction = predictions_for_df.prediction.unsqueeze(1)
+            # Take the first sequence for each spectrum for DataFrame
+            predictions_for_df.prediction = predictions_for_df.prediction[:, 0, :]
+            if predictions_for_df.conf is not None and predictions_for_df.conf.dim() > 1:
+                predictions_for_df.conf = predictions_for_df.conf[:, 0]
+            predictions_df = InferenceOutput.to_df(predictions_for_df)
             predictions_df.rename(columns={"conf": "score"}, inplace=True)
         else:
             predictions = flatten_lists(predictions)
@@ -586,7 +599,7 @@ class InferenceMixin:
                 )
             ]
 
-        return predictions_df.map(_tensor_to_list)
+        return predictions_df.map(_tensor_to_list), inference_output
 
     def _compute_dataset_metrics(self, predictions_df: pd.DataFrame) -> dict[str, float]:
         """Compute metrics for the dataset predictions."""
