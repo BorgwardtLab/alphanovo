@@ -138,16 +138,16 @@ class TestSignalHandlingIntegration:
     """
 
     def test_slurm_environment_configures_auto_requeue(self):
-        """SLURMEnvironment should be configurable for auto_requeue with SIGUSR1."""
+        """SLURMEnvironment should be configurable for auto_requeue with SIGUSR2."""
         from lightning.pytorch.plugins.environments import SLURMEnvironment
 
         # Create environment with auto-requeue enabled
-        env = SLURMEnvironment(auto_requeue=True, requeue_signal=signal.SIGUSR1)
+        env = SLURMEnvironment(auto_requeue=True, requeue_signal=signal.SIGUSR2)
 
         # Verify the environment is properly configured for auto-requeue
         assert env.auto_requeue is True
         # Check the requeue_signal property (not private attribute)
-        assert env.requeue_signal == signal.SIGUSR1
+        assert env.requeue_signal == signal.SIGUSR2
 
     def test_slurm_environment_job_id_requirement(self):
         """SLURMEnvironment detection requires SLURM_JOB_ID environment variable."""
@@ -267,7 +267,7 @@ class TestRealisticTiming:
     """Test that checkpoint saving completes within reasonable time constraints.
 
     These tests verify that checkpoint operations complete quickly enough
-    for SLURM's preemption handling (120 second window from SIGUSR1 to SIGTERM).
+    for SLURM's preemption handling (120 second window from SIGUSR2 to SIGTERM).
     """
 
     @integration
