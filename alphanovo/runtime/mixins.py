@@ -92,31 +92,12 @@ class SetupMixin:
     callbacks: list
 
     def _resolve_config_container(self) -> dict[str, Any]:
-        """Resolve the config to a plain dict for hyperparameter logging.
-
-        Attempts full resolution first.  Falls back to an unresolved
-        container when custom resolvers (e.g. ``wandb_id``, ``comet_key``)
-        cannot be resolved.
-        """
-        try:
-            return omegaconf.OmegaConf.to_container(
-                self.config,
-                resolve=True,
-                throw_on_missing=False,
-            )
-        except (
-            omegaconf.errors.UnsupportedInterpolationType,
-            omegaconf.errors.InterpolationResolutionError,
-        ):
-            logger.warning(
-                "Could not fully resolve config interpolations for "
-                "hyperparameter logging; falling back to unresolved values."
-            )
-            return omegaconf.OmegaConf.to_container(
-                self.config,
-                resolve=False,
-                throw_on_missing=False,
-            )
+        """Resolve the config to a plain dict for hyperparameter logging."""
+        return omegaconf.OmegaConf.to_container(
+            self.config,
+            resolve=True,
+            throw_on_missing=False,
+        )
 
     def _setup_loggers(self) -> None:
         """Initialize all configured loggers.
