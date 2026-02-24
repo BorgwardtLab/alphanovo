@@ -260,7 +260,7 @@ class DistributedEvalMixin:
             reduction_fx = reductions.get(state_name, "sum")
             # torchmetrics converts "sum" string to dim_zero_sum function
             # Check for both the string and function forms
-            fx_name = str(getattr(reduction_fx, "__name__", "")) if callable(reduction_fx) else ""
+            fx_name = str(reduction_fx.__name__) if callable(reduction_fx) else ""
             is_sum_reduction = (
                 reduction_fx is None or reduction_fx == "sum" or (callable(reduction_fx) and "sum" in fx_name)
             )

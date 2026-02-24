@@ -1,9 +1,10 @@
 """Tests for SLURM signal handling and auto-requeue behavior.
 
-These tests verify that Lightning's built-in signal handling works correctly.
+These tests verify that Lightning's built-in signal handling works correctly
+after removing the SaveOnPreemption callback.
 
 Test categories:
-1. Unit tests: Verify signal handlers aren't overwritten
+1. Unit tests: Verify signal handlers aren't overwritten, SaveOnPreemption removed
 2. Integration tests: Spawn subprocess, send signals, verify behavior (requires --run-integration)
 3. Timing tests: Ensure checkpoint saves complete within SLURM's 120s window (requires --run-integration)
 
@@ -32,6 +33,12 @@ integration = pytest.mark.integration
 
 class TestSignalHandlerPreservation:
     """Verify our callbacks don't overwrite Lightning's signal handlers."""
+
+    def test_save_on_preemption_removed(self):
+        """After removing SaveOnPreemption, it should not exist in callbacks module."""
+        from alphanovo.utils import callbacks
+
+        assert not hasattr(callbacks, "SaveOnPreemption"), "SaveOnPreemption should be deleted"
 
     def test_signal_handlers_not_modified_by_callbacks(self, monkeypatch):
         """Importing our callbacks should not modify signal handlers."""
@@ -131,16 +138,16 @@ class TestSignalHandlingIntegration:
     """
 
     def test_slurm_environment_configures_auto_requeue(self):
-        """SLURMEnvironment should be configurable for auto_requeue with SIGUSR2."""
+        """SLURMEnvironment should be configurable for auto_requeue with SIGUSR1."""
         from lightning.pytorch.plugins.environments import SLURMEnvironment
 
         # Create environment with auto-requeue enabled
-        env = SLURMEnvironment(auto_requeue=True, requeue_signal=signal.SIGUSR2)
+        env = SLURMEnvironment(auto_requeue=True, requeue_signal=signal.SIGUSR1)
 
         # Verify the environment is properly configured for auto-requeue
         assert env.auto_requeue is True
         # Check the requeue_signal property (not private attribute)
-        assert env.requeue_signal == signal.SIGUSR2
+        assert env.requeue_signal == signal.SIGUSR1
 
     def test_slurm_environment_job_id_requirement(self):
         """SLURMEnvironment detection requires SLURM_JOB_ID environment variable."""
@@ -260,7 +267,7 @@ class TestRealisticTiming:
     """Test that checkpoint saving completes within reasonable time constraints.
 
     These tests verify that checkpoint operations complete quickly enough
-    for SLURM's preemption handling (120 second window from SIGUSR2 to SIGTERM).
+    for SLURM's preemption handling (120 second window from SIGUSR1 to SIGTERM).
     """
 
     @integration

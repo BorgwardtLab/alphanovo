@@ -14,5 +14,8 @@ compute_metrics: false
 output_path: null
 save_speclib: true
 
+# When set to an integer, selects a single file from the sorted directory listing.
+file_index: null
+
 # Context path for inference (overrides data config context_path when set)
 context_path: null
