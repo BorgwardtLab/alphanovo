@@ -32,7 +32,7 @@ for i in {0..4}; do
             inference=${dataset} \
             inference.results.path=/fs/pool/pool-mann-borgwardt/alphanovo/inference/debug/${dataset}/n_peaks_${peaks[$i]}/ \
             inference.results.filename=${dataset}_n_peaks_${peaks[$i]}_results.csv \
-            loaders=l40 &
+            loaders=l40s &
     done
 done
 wait

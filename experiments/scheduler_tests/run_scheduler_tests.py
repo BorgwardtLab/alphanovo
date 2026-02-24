@@ -6,14 +6,14 @@ All single-node configurations maintain effective_batch_size = 1024.
 
 Usage
 -----
-Run a single test with SLURM (MPIB H100, single node):
+Run a single test with SLURM (DAIS B200, single node):
     python experiments/scheduler_tests/run_scheduler_tests.py \\
-        +scheduler_test=1gpu_baseline hydra/launcher=slurm_mpib_h100_hpcl94g -m
+        +scheduler_test=1gpu_baseline hydra/launcher=slurm_dais_b200_gpu1 -m
 
 Run all scheduler tests via Hydra multirun:
     python experiments/scheduler_tests/run_scheduler_tests.py \\
         '+scheduler_test=1gpu_baseline,2gpu_1node,4gpu_1node,8gpu_1node,16gpu_2node' \\
-        hydra/launcher=slurm_mpib_h100_hpcl94g -m
+        hydra/launcher=slurm_dais_b200_gpu1 -m
 
 Different clusters (use appropriate launcher):
     # DAIS H200, single node

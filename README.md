@@ -64,7 +64,7 @@ for mpib `hyde` partition (H100):
 ```bash
 srun -p p.hpcl94g --cpus-per-task=10 --mem-per-cpu=4G --gres=gpu:h100:1 --job-name=interactive --time 10-00:00:00 --pty /bin/bash  -i
 ```
-for mpib `p.hpcl93` partition (L30):
+for mpib `p.hpcl93` partition (L40S):
 ```bash
 srun -p p.hpcl93 --cpus-per-task=10 --mem-per-cpu=4G --gres=gpu:1 --job-name=interactive --time 10-00:00:00 --pty /bin/bash  -i
 ```
