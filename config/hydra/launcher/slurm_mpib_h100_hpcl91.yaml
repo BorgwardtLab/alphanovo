@@ -8,14 +8,14 @@ cpus_per_task: 12
 gpus_per_node: 4
 gpus_per_task: 4
 tasks_per_node: 1
-mem_per_cpu: 12g
+mem_gb: 1000
 nodes: 1
 
-name: alphanovo
+name: anovo
 submitit_folder: ${hydra.sweep.dir}/.submitit/%j
 
 signal_delay_s: 120
 max_num_timeout: 3
 additional_parameters:
   requeue: true
-array_parallelism: 30
+array_parallelism: 256

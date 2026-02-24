@@ -1,4 +1,4 @@
-# L40 batch size
+# L40S batch size
 is_preprocessed: false
 train:
   shuffle: true

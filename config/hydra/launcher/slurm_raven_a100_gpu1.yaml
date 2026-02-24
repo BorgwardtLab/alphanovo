@@ -1,22 +1,22 @@
 # @package hydra.launcher
-# Raven A100 — multi-node (gpu1 partition, 4 nodes x 4 GPUs)
+# Raven A100 — single node, shared (gpu1 partition)
 _target_: hydra_plugins.hydra_submitit_launcher.submitit_launcher.SlurmLauncher
 
 partition: gpu1
 timeout_min: 1410
 cpus_per_task: 8
-gpus_per_node: 4
-gpus_per_task: 4
+gpus_per_node: 1
+gpus_per_task: 1
 tasks_per_node: 1
 mem_gb: 256
-nodes: 4
+nodes: 1
 
-name: alphanovo
+name: anovo
 submitit_folder: ${hydra.sweep.dir}/.submitit/%j
 
 signal_delay_s: 120
 max_num_timeout: 3
 additional_parameters:
   requeue: true
-  gres: "gpu:a100:4"
-array_parallelism: 30
+  gres: "gpu:a100:1"
+array_parallelism: 256

@@ -11,12 +11,12 @@ tasks_per_node: 1
 mem_gb: 500
 nodes: 1
 
-name: alphanovo
+name: anovo
 submitit_folder: ${hydra.sweep.dir}/.submitit/%j
 
 signal_delay_s: 120
 max_num_timeout: 3
 additional_parameters:
   requeue: true
-  gres: null
-array_parallelism: 30
+  gres: "gpu:h200:8"
+array_parallelism: 256

@@ -1,0 +1,23 @@
+# @package hydra.launcher
+# MPIB MIG 1g.10gb — single node only (hpcl91 partition, 16x MIG slices on hpcl9101)
+# NCCL does not support cross-node MIG, so multi-node is not available.
+_target_: hydra_plugins.hydra_submitit_launcher.submitit_launcher.SlurmLauncher
+
+partition: p.hpcl91
+timeout_min: 14_400
+cpus_per_task: 12
+gpus_per_node: 16
+gpus_per_task: 16
+tasks_per_node: 1
+mem_gb: 1000
+nodes: 1
+
+name: anovo
+submitit_folder: ${hydra.sweep.dir}/.submitit/%j
+
+signal_delay_s: 120
+max_num_timeout: 3
+additional_parameters:
+  requeue: true
+  gres: "gpu:h100_pcie_1g.10gb:16"
+array_parallelism: 256
