@@ -1,13 +1,16 @@
 """Shared utilities for benchmark analysis.
 
 Consolidates data loading, normalization, constants, plot styling, and
-table export used by run_all.py.
+table export used by run_all.py.  Strategy-agnostic: automatically discovers
+which calibration strategies have run and loads their outputs.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import re
-from dataclasses import dataclass
+import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -15,14 +18,57 @@ import numpy as np
 import pandas as pd
 from loguru import logger
 
+# Import DatasetPaths from the *calibration* common module (03_calibration/common.py).
+# We use importlib to avoid the circular import that occurs when two modules
+# are both named ``common``.
+_CALIBRATION_COMMON = Path(__file__).resolve().parent.parent / "03_calibration" / "common.py"
+_spec = importlib.util.spec_from_file_location("calibration_common", _CALIBRATION_COMMON)
+_mod = importlib.util.module_from_spec(_spec)
+sys.modules["calibration_common"] = _mod
+_spec.loader.exec_module(_mod)
+DatasetPaths = _mod.DatasetPaths
+dataset_paths = _mod.dataset_paths
+discover_datasets = _mod.discover_datasets
+
 # ---------------------------------------------------------------------------
-# Path constants
+# Path constants (deprecated — use dataset_paths() instead)
+# Kept for backward-compatible default parameters in _attach_fasta_mapping
+# and _load_model_data.  Will be removed once all callers pass explicit paths.
 # ---------------------------------------------------------------------------
 
-WORKTREE = Path("/fs/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat-new-benchmark")
-DATA_DIR = WORKTREE / "data" / "monodelphis"
-ANALYSIS_DIR = DATA_DIR / "analysis"
-CACHE_DIR = DATA_DIR / "cache"
+_DEFAULT = dataset_paths("monodelphis")
+DATA_DIR = _DEFAULT.root
+CACHE_DIR = _DEFAULT.cache
+
+# ---------------------------------------------------------------------------
+# Calibration strategies
+# ---------------------------------------------------------------------------
+
+# Maps strategy key -> column name in its all_calibrated.csv.
+# Output dirs follow the pattern: ``{strategy_key}_{model}/all_calibrated.csv``.
+STRATEGIES: dict[str, str] = {
+    "winnow_prosit": "winnow_prosit_calibrated",
+    "winnow_ptcm": "winnow_ptcm_calibrated",
+    "tabpfn_ptcm": "tabpfn_ptcm_calibrated",
+}
+
+STRATEGY_LABELS: dict[str, str] = {
+    "winnow_prosit": "Winnow-Prosit",
+    "winnow_ptcm": "Winnow-PTCM",
+    "tabpfn_ptcm": "TabPFN-PTCM",
+}
+
+STRATEGY_COLORS: dict[str, str] = {
+    "winnow_prosit": "#2ecc71",
+    "winnow_ptcm": "#e67e22",
+    "tabpfn_ptcm": "#e74c3c",
+}
+
+STRATEGY_LINESTYLES: dict[str, str] = {
+    "winnow_prosit": "--",
+    "winnow_ptcm": "-.",
+    "tabpfn_ptcm": ":",
+}
 
 # ---------------------------------------------------------------------------
 # Color palette
@@ -30,8 +76,6 @@ CACHE_DIR = DATA_DIR / "cache"
 
 ALPHANOVO_COLOR = "#3498db"
 INSTANOVO_COLOR = "#9b59b6"
-PTCM_COLOR = "#e67e22"
-WINNOW_COLOR = "#2ecc71"
 MATCH_COLOR = "#2ecc71"
 NOMATCH_COLOR = "#e74c3c"
 GRAY_COLOR = "#95a5a6"
@@ -49,21 +93,23 @@ class BenchmarkData:
     Attributes
     ----------
     alphanovo : pd.DataFrame
-        AlphaNovo predictions with columns: raw_score, ptcm_calibrated,
-        winnow_calibrated, maps_to_fasta, normalized_seq.
+        AlphaNovo predictions with columns: raw_score, maps_to_fasta,
+        normalized_seq, plus one column per available strategy.
     instanovo : pd.DataFrame | None
-        InstaNovo predictions with columns: raw_score, ptcm_calibrated,
-        winnow_calibrated, maps_to_fasta, normalized_seq.
+        InstaNovo predictions (same schema).
     n_alphanovo : int
         Total AlphaNovo predictions loaded.
     n_instanovo : int
         Total InstaNovo predictions loaded.
+    strategies : list[str]
+        Strategy keys available across models (union).
     """
 
     alphanovo: pd.DataFrame
     instanovo: pd.DataFrame | None
     n_alphanovo: int = 0
     n_instanovo: int = 0
+    strategies: list[str] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -99,9 +145,13 @@ def normalize_sequence(seq: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _attach_fasta_mapping(df: pd.DataFrame, cache_name: str) -> pd.DataFrame:
+def _attach_fasta_mapping(
+    df: pd.DataFrame,
+    cache_name: str,
+    cache_dir: Path = CACHE_DIR,
+) -> pd.DataFrame:
     """Merge FASTA mapping from cached parquet (deduplicated by sequence)."""
-    parquet_path = CACHE_DIR / f"{cache_name}_with_fasta_mapping.parquet"
+    parquet_path = cache_dir / f"{cache_name}_with_fasta_mapping.parquet"
     if not parquet_path.exists():
         logger.warning(f"FASTA mapping cache not found: {parquet_path}")
         df["maps_to_fasta"] = False
@@ -122,86 +172,139 @@ def _attach_fasta_mapping(df: pd.DataFrame, cache_name: str) -> pd.DataFrame:
 
 
 def _load_model_data(
-    model_name: str,
-    ptcm_dir_name: str,
-    winnow_dir_name: str,
-    cache_name: str,
-) -> tuple[pd.DataFrame | None, int]:
-    """Load PTCM + Winnow-PTCM calibrated data for a single model.
+    model_key: str,
+    root: Path = DATA_DIR,
+    cache_dir: Path = CACHE_DIR,
+) -> tuple[pd.DataFrame | None, int, list[str]]:
+    """Load all available calibrated data for a single model.
+
+    Iterates over :data:`STRATEGIES` and loads every
+    ``{strategy_key}_{model_key}/all_calibrated.csv`` that exists.  The
+    first found CSV provides the base columns (raw_score, normalized_seq,
+    maps_to_fasta); subsequent CSVs contribute only their calibrated column.
+
+    Parameters
+    ----------
+    model_key : str
+        Model identifier (``"alphanovo"`` or ``"instanovo"``).
+    root : Path
+        Dataset root directory (e.g. ``data/monodelphis``).
+    cache_dir : Path
+        Cache directory for FASTA mapping parquets.
 
     Returns
     -------
     df : pd.DataFrame | None
-        Unified DataFrame with raw_score, ptcm_calibrated, winnow_calibrated,
-        normalized_seq, maps_to_fasta.  ``None`` if the PTCM source is missing.
+        Unified DataFrame, or ``None`` if no calibrated data exists.
     n : int
         Number of rows loaded (0 if skipped).
+    available : list[str]
+        Strategy keys that were successfully loaded.
     """
-    ptcm_path = DATA_DIR / ptcm_dir_name / "all_scored.csv"
-    if not ptcm_path.exists():
-        logger.warning(f"PTCM {model_name} file not found: {ptcm_path} — skipping")
-        return None, 0
-    logger.info(f"Loading {model_name} PTCM from {ptcm_path}")
-    ptcm_df = pd.read_csv(ptcm_path)
+    base_df: pd.DataFrame | None = None
+    available: list[str] = []
 
-    winnow_path = DATA_DIR / winnow_dir_name / "all_calibrated.csv"
-    if not winnow_path.exists():
-        logger.warning(f"Winnow-PTCM {model_name} file not found: {winnow_path} — winnow_calibrated will be NaN")
-        winnow_col = pd.Series(np.nan, index=ptcm_df.index)
-    else:
-        logger.info(f"Loading {model_name} Winnow-PTCM from {winnow_path}")
-        winnow_df = pd.read_csv(winnow_path)
-        if len(ptcm_df) != len(winnow_df):
-            raise ValueError(f"PTCM ({len(ptcm_df)}) and Winnow ({len(winnow_df)}) row counts differ for {model_name}")
-        winnow_col = winnow_df["winnow_ptcm_calibrated"]
+    for strat_key, cal_col in STRATEGIES.items():
+        cal_path = root / f"{strat_key}_{model_key}" / "all_calibrated.csv"
+        if not cal_path.exists():
+            logger.debug(f"Not found: {cal_path}")
+            continue
 
-    df = pd.DataFrame(
-        {
-            "raw_score": ptcm_df["confidence"],
-            "ptcm_calibrated": ptcm_df["calibrated_confidence"],
-            "winnow_calibrated": winnow_col,
-            "normalized_seq": ptcm_df["preds"].apply(normalize_sequence),
-        }
-    )
-    df = _attach_fasta_mapping(df, cache_name)
-    n = len(df)
+        logger.info(f"Loading {strat_key} for {model_key}: {cal_path}")
+        cal_df = pd.read_csv(cal_path)
+
+        if cal_col not in cal_df.columns:
+            logger.warning(f"Column {cal_col} missing in {cal_path} — skipping")
+            continue
+
+        if base_df is None:
+            base_cols: dict[str, object] = {
+                "raw_score": cal_df["confidence"],
+                "normalized_seq": cal_df["preds"].apply(normalize_sequence),
+            }
+            # Preserve spectrum_id for cross-model alignment
+            if "spectrum_id" in cal_df.columns:
+                base_cols["spectrum_id"] = cal_df["spectrum_id"]
+            elif "spec_idx" in cal_df.columns:
+                base_cols["spectrum_id"] = cal_df["spec_idx"]
+            base_df = pd.DataFrame(base_cols)
+            if "maps_to_fasta" in cal_df.columns:
+                base_df["maps_to_fasta"] = cal_df["maps_to_fasta"].fillna(False).astype(bool)
+            else:
+                base_df = _attach_fasta_mapping(base_df, f"{model_key}_raw", cache_dir=cache_dir)
+
+        base_df[cal_col] = cal_df[cal_col].values
+        available.append(strat_key)
+
+    if base_df is None:
+        logger.warning(f"No calibrated data found for {model_key}")
+        return None, 0, []
+
+    if "maps_to_fasta" not in base_df.columns:
+        base_df = _attach_fasta_mapping(base_df, f"{model_key}_raw", cache_dir=cache_dir)
+
+    n = len(base_df)
     logger.info(
-        f"{model_name}: {n:,} predictions, "
-        f"{df['maps_to_fasta'].sum():,} FASTA matches "
-        f"({100 * df['maps_to_fasta'].mean():.1f}%)"
+        f"{model_key}: {n:,} predictions, "
+        f"{base_df['maps_to_fasta'].sum():,} FASTA matches "
+        f"({100 * base_df['maps_to_fasta'].mean():.1f}%), "
+        f"strategies: {available}"
     )
-    return df, n
+    return base_df, n, available
 
 
-def load_data() -> BenchmarkData:
-    """Load AlphaNovo and InstaNovo datasets (PTCM + Winnow-PTCM calibrations).
+def load_data(dataset: str = "monodelphis") -> BenchmarkData:
+    """Load AlphaNovo and InstaNovo datasets with all available strategies.
+
+    When both models are loaded and share a ``spectrum_id`` column, an
+    inner-join restricts both DataFrames to the intersection of spectra
+    predicted by both models.  This ensures cross-model comparisons are
+    across the same population.
+
+    Parameters
+    ----------
+    dataset : str
+        Dataset name (directory under ``data/``).
 
     Returns
     -------
     BenchmarkData
         Container with both DataFrames and metadata.
     """
-    alphanovo_df, n_alphanovo = _load_model_data(
-        "AlphaNovo",
-        ptcm_dir_name="ptcm_alphanovo",
-        winnow_dir_name="winnow_ptcm_alphanovo",
-        cache_name="alphanovo_raw",
-    )
+    paths = dataset_paths(dataset)
+    alphanovo_df, n_alphanovo, strats_an = _load_model_data("alphanovo", root=paths.root, cache_dir=paths.cache)
     if alphanovo_df is None:
-        raise FileNotFoundError("AlphaNovo PTCM data is required")
+        raise FileNotFoundError(
+            f"No calibrated data found for AlphaNovo in {paths.root}. Run at least one calibration strategy first."
+        )
 
-    instanovo_df, n_instanovo = _load_model_data(
-        "InstaNovo",
-        ptcm_dir_name="ptcm_instanovo",
-        winnow_dir_name="winnow_ptcm_instanovo",
-        cache_name="instanovo_raw",
-    )
+    instanovo_df, n_instanovo, strats_in = _load_model_data("instanovo", root=paths.root, cache_dir=paths.cache)
+
+    # Spectrum-level alignment: inner-join on spectrum_id so only spectra
+    # with predictions from BOTH models are compared.
+    if instanovo_df is not None and "spectrum_id" in alphanovo_df.columns and "spectrum_id" in instanovo_df.columns:
+        n_an_before = len(alphanovo_df)
+        n_in_before = len(instanovo_df)
+        common_ids = set(alphanovo_df["spectrum_id"]) & set(instanovo_df["spectrum_id"])
+        alphanovo_df = alphanovo_df[alphanovo_df["spectrum_id"].isin(common_ids)].reset_index(drop=True)
+        instanovo_df = instanovo_df[instanovo_df["spectrum_id"].isin(common_ids)].reset_index(drop=True)
+        n_alphanovo = len(alphanovo_df)
+        n_instanovo = len(instanovo_df)
+        logger.info(
+            f"Spectrum alignment: {len(common_ids):,} common spectra "
+            f"(discarded {n_an_before - n_alphanovo:,} AN, "
+            f"{n_in_before - n_instanovo:,} IN)"
+        )
+
+    # Union of available strategies (preserving order)
+    all_strategies = list(dict.fromkeys(strats_an + strats_in))
 
     return BenchmarkData(
         alphanovo=alphanovo_df,
         instanovo=instanovo_df,
         n_alphanovo=n_alphanovo,
         n_instanovo=n_instanovo,
+        strategies=all_strategies,
     )
 
 
@@ -339,7 +442,7 @@ def save_table(
 
 
 def save_figure(fig: plt.Figure, path: Path, description: str = "") -> None:
-    """Save a matplotlib figure as PDF and close it.
+    """Save a matplotlib figure as PDF and SVG, then close it.
 
     Parameters
     ----------
@@ -347,10 +450,13 @@ def save_figure(fig: plt.Figure, path: Path, description: str = "") -> None:
         Figure to save.
     path : Path
         Destination PDF path (parent dirs created automatically).
+        An SVG copy is saved alongside with the same stem.
     description : str
         Short description logged alongside the path.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(path, bbox_inches="tight", dpi=150)
+    svg_path = path.with_suffix(".svg")
+    fig.savefig(svg_path, bbox_inches="tight")
     plt.close(fig)
-    logger.info(f"Saved {description}: {path}")
+    logger.info(f"Saved {description}: {path}, {svg_path}")

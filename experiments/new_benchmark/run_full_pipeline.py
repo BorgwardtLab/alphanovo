@@ -1,280 +1,350 @@
 #!/usr/bin/env python3
 """Run the full benchmark pipeline after predictions are ready.
 
-This script:
-1. Runs MS2PIP scoring on AlphaNovo predictions (after inference completes)
-2. Runs PeptDeepPTCM scoring on AlphaNovo predictions
-3. Runs PeptDeepPTCM scoring on InstaNovo predictions
-4. Runs the analysis and generates plots
+Each calibration strategy has its own command.  Commands submit SLURM jobs
+and can be chained via ``--dependency``.
 
-Usage:
+Usage
+-----
+::
+
     cd /fs/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat-new-benchmark
-    uv run python experiments/new_benchmark/run_full_pipeline.py run-ms2pip-alphanovo
-    uv run python experiments/new_benchmark/run_full_pipeline.py run-ptcm-alphanovo
-    uv run python experiments/new_benchmark/run_full_pipeline.py run-ptcm-instanovo
+
+    # Strategy 1: Winnow-Prosit (Koina MS2 + iRT)
+    uv run python experiments/new_benchmark/run_full_pipeline.py run-winnow-prosit --model alphanovo
+    uv run python experiments/new_benchmark/run_full_pipeline.py run-winnow-prosit --model instanovo
+
+    # Strategy 2: Winnow-PTCM (PeptDeepPTCM spectral features)
+    uv run python experiments/new_benchmark/run_full_pipeline.py run-winnow-ptcm --model alphanovo
+    uv run python experiments/new_benchmark/run_full_pipeline.py run-winnow-ptcm --model instanovo
+
+    # Strategy 3: TabPFN-PTCM (requires PTCM scoring done first)
+    uv run python experiments/new_benchmark/run_full_pipeline.py run-tabpfn-ptcm --model alphanovo
+
+    # Analysis
     uv run python experiments/new_benchmark/run_full_pipeline.py run-analysis
+
+    # Status
+    uv run python experiments/new_benchmark/run_full_pipeline.py status
 """
 
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
+from typing import Annotated
 
 import typer
 from rich.console import Console
 
+# Import dataset_paths from calibration common
+_CALIBRATION_DIR = Path(__file__).resolve().parent / "03_calibration"
+if str(_CALIBRATION_DIR) not in sys.path:
+    sys.path.insert(0, str(_CALIBRATION_DIR))
+
+from common import WORKTREE, dataset_paths, discover_datasets  # noqa: E402
+
 console = Console()
-app = typer.Typer()
+app = typer.Typer(help="Benchmark pipeline orchestrator.")
 
-WORKTREE = Path("/fs/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat-new-benchmark")
-DATA_DIR = WORKTREE / "data" / "monodelphis"
 SCRIPT_DIR = WORKTREE / "experiments" / "new_benchmark"
+CALIBRATION_DIR = SCRIPT_DIR / "03_calibration"
+
+INFERENCE_DIR = SCRIPT_DIR / "02_model_inference"
+MODELS = ("alphanovo", "instanovo")
+
+
+def _resolve_datasets(dataset: str) -> list[str]:
+    """Resolve ``"all"`` to discovered datasets, else return a single-element list."""
+    if dataset == "all":
+        datasets = discover_datasets()
+        console.print(f"[cyan]Running for all {len(datasets)} datasets: {datasets}[/cyan]\n")
+        return datasets
+    return [dataset]
+
+
+def _run(args: list[str], description: str) -> None:
+    """Run a subprocess, raising on failure."""
+    result = subprocess.run(args, cwd=WORKTREE, check=False)
+    if result.returncode != 0:
+        console.print(f"[red]{description} failed (exit {result.returncode})[/red]")
+        raise typer.Exit(1)
+
+
+# ---------------------------------------------------------------------------
+# Preprocessing: InstaNovo
+# ---------------------------------------------------------------------------
 
 
 @app.command()
-def run_ms2pip_alphanovo():
-    """Submit MS2PIP scoring jobs for AlphaNovo predictions."""
-    console.print("\n[bold cyan]Submitting MS2PIP AlphaNovo jobs...[/bold cyan]\n")
-
-    # Check that predictions exist
-    predictions_dir = DATA_DIR / "predictions_winnow"
-    pred_files = list(predictions_dir.glob("*_winnow.csv"))
-
-    if not pred_files:
-        console.print(f"[red]No prediction files found in {predictions_dir}[/red]")
-        console.print("[yellow]Wait for AlphaNovo inference to complete first.[/yellow]")
-        raise typer.Exit(1)
-
-    console.print(f"Found {len(pred_files)} prediction files")
-
-    # Submit MS2PIP jobs
-    result = subprocess.run(
-        [
-            "uv",
-            "run",
-            "python",
-            str(SCRIPT_DIR / "03_winnow_scoring" / "submit_ms2pip_alphanovo.py"),
-            "submit",
-        ],
-        cwd=WORKTREE,
-        check=False,
-    )
-
-    if result.returncode != 0:
-        console.print("[red]Failed to submit MS2PIP jobs[/red]")
-        raise typer.Exit(1)
-
-
-@app.command()
-def run_ptcm_alphanovo(
-    no_tto: bool = typer.Option(False, "--no-tto", help="Also run no-TTO condition"),
-):
-    """Submit PeptDeepPTCM scoring jobs for AlphaNovo predictions."""
-    console.print("\n[bold cyan]Submitting PeptDeepPTCM AlphaNovo jobs...[/bold cyan]\n")
-
-    predictions_dir = DATA_DIR / "predictions_winnow"
-    pred_files = list(predictions_dir.glob("*_winnow.csv"))
-
-    if not pred_files:
-        console.print(f"[red]No prediction files found in {predictions_dir}[/red]")
-        console.print("[yellow]Wait for AlphaNovo inference to complete first.[/yellow]")
-        raise typer.Exit(1)
-
-    console.print(f"Found {len(pred_files)} prediction files")
-
-    # Submit TTO condition
-    result = subprocess.run(
-        [
-            "uv",
-            "run",
-            "python",
-            str(SCRIPT_DIR / "03_winnow_scoring" / "submit_ptcm_alphanovo.py"),
-            "submit",
-        ],
-        cwd=WORKTREE,
-        check=False,
-    )
-
-    if result.returncode != 0:
-        console.print("[red]Failed to submit PeptDeepPTCM TTO jobs[/red]")
-        raise typer.Exit(1)
-
-    # Submit no-TTO condition if requested
-    if no_tto:
-        console.print("\n[bold cyan]Submitting no-TTO condition...[/bold cyan]\n")
-        result = subprocess.run(
+def preprocess_instanovo(
+    dataset: Annotated[str, typer.Option("--dataset", help="Dataset name (or 'all')")] = "monodelphis",
+) -> None:
+    """Preprocess InstaNovo predictions: fix confidence, delta_mass_ppm, split per-file."""
+    for ds in _resolve_datasets(dataset):
+        console.print(f"\n[bold cyan]Preprocessing InstaNovo — {ds}[/bold cyan]\n")
+        _run(
             [
                 "uv",
                 "run",
                 "python",
-                str(SCRIPT_DIR / "03_winnow_scoring" / "submit_ptcm_alphanovo.py"),
-                "submit",
-                "--no-tto",
+                str(INFERENCE_DIR / "preprocess_instanovo.py"),
+                "--dataset",
+                ds,
             ],
-            cwd=WORKTREE,
-            check=False,
+            f"InstaNovo preprocessing ({ds})",
         )
 
-        if result.returncode != 0:
-            console.print("[red]Failed to submit PeptDeepPTCM no-TTO jobs[/red]")
-            raise typer.Exit(1)
+
+# ---------------------------------------------------------------------------
+# Strategy: Winnow-Prosit
+# ---------------------------------------------------------------------------
 
 
 @app.command()
-def run_ptcm_instanovo():
-    """Submit PeptDeepPTCM scoring jobs for InstaNovo predictions."""
-    console.print("\n[bold cyan]Submitting PeptDeepPTCM InstaNovo jobs...[/bold cyan]\n")
-
-    predictions_csv = DATA_DIR / "winnow_results" / "instanovo" / "preprocessed_predictions.csv"
-    if not predictions_csv.exists():
-        console.print(f"[red]InstaNovo predictions not found: {predictions_csv}[/red]")
+def run_winnow_prosit(
+    model: Annotated[str, typer.Option("--model", "-m", help="Model: alphanovo or instanovo")],
+    dataset: Annotated[str, typer.Option("--dataset", help="Dataset name (or 'all')")] = "monodelphis",
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Print scripts without submitting")] = False,
+    dependency: Annotated[str | None, typer.Option("--dependency", "-d", help="SLURM dependency")] = None,
+) -> None:
+    """Submit Winnow-Prosit scoring + calibration jobs."""
+    if model not in MODELS:
+        console.print(f"[red]Unknown model: {model}[/red]")
         raise typer.Exit(1)
 
-    console.print(f"Predictions CSV: {predictions_csv}")
+    for ds in _resolve_datasets(dataset):
+        console.print(f"\n[bold cyan]Winnow-Prosit — {model} ({ds})[/bold cyan]\n")
 
-    result = subprocess.run(
-        [
+        scoring_cmd = [
             "uv",
             "run",
             "python",
-            str(SCRIPT_DIR / "03_winnow_scoring" / "submit_ptcm_instanovo.py"),
+            str(CALIBRATION_DIR / "winnow_prosit" / "submit_scoring.py"),
             "submit",
-        ],
-        cwd=WORKTREE,
-        check=False,
-    )
+            "--model",
+            model,
+            "--dataset",
+            ds,
+        ]
+        if dependency:
+            scoring_cmd += ["--dependency", dependency]
+        if dry_run:
+            scoring_cmd.append("--dry-run")
 
-    if result.returncode != 0:
-        console.print("[red]Failed to submit PeptDeepPTCM InstaNovo jobs[/red]")
-        raise typer.Exit(1)
+        _run(scoring_cmd, f"Winnow-Prosit scoring ({model}, {ds})")
+
+        if not dry_run:
+            console.print(
+                "[yellow]Note: submit calibration after scoring completes:[/yellow]\n"
+                f"  uv run python {CALIBRATION_DIR / 'winnow_prosit' / 'submit_calibration.py'} "
+                f"submit --model {model} --dataset {ds} --dependency <scoring_job_id>"
+            )
+
+
+# ---------------------------------------------------------------------------
+# Strategy: Winnow-PTCM
+# ---------------------------------------------------------------------------
 
 
 @app.command()
-def run_winnow_mlp():
-    """Run Winnow-style MLP calibration for both models using PTCM features."""
-    console.print("\n[bold cyan]Running Winnow MLP Calibration...[/bold cyan]\n")
+def run_winnow_ptcm(
+    model: Annotated[str, typer.Option("--model", "-m", help="Model: alphanovo or instanovo")],
+    dataset: Annotated[str, typer.Option("--dataset", help="Dataset name (or 'all')")] = "monodelphis",
+    no_tto: Annotated[bool, typer.Option("--no-tto", help="Skip test-time optimization")] = False,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Print scripts without submitting")] = False,
+    dependency: Annotated[str | None, typer.Option("--dependency", "-d", help="SLURM dependency")] = None,
+) -> None:
+    """Submit Winnow-PTCM scoring + calibration jobs."""
+    if model not in MODELS:
+        console.print(f"[red]Unknown model: {model}[/red]")
+        raise typer.Exit(1)
 
-    script = str(SCRIPT_DIR / "03_winnow_scoring" / "run_winnow_mlp_calibration.py")
+    for ds in _resolve_datasets(dataset):
+        console.print(f"\n[bold cyan]Winnow-PTCM — {model} ({ds})[/bold cyan]\n")
 
-    for model in ("alphanovo", "instanovo"):
-        console.print(f"\n[bold]Calibrating {model}...[/bold]")
-        result = subprocess.run(
-            ["uv", "run", "python", script, "--model", model],
-            cwd=WORKTREE,
-            check=False,
-        )
-        if result.returncode != 0:
-            console.print(f"[red]Winnow MLP calibration failed for {model}[/red]")
+        scoring_cmd = [
+            "uv",
+            "run",
+            "python",
+            str(CALIBRATION_DIR / "winnow_ptcm" / "submit_scoring.py"),
+            "submit",
+            "--model",
+            model,
+            "--dataset",
+            ds,
+        ]
+        if no_tto:
+            scoring_cmd.append("--no-tto")
+        if dependency:
+            scoring_cmd += ["--dependency", dependency]
+        if dry_run:
+            scoring_cmd.append("--dry-run")
+
+        _run(scoring_cmd, f"Winnow-PTCM scoring ({model}, {ds})")
+
+        if not dry_run:
+            console.print(
+                "[yellow]Note: submit calibration after scoring completes:[/yellow]\n"
+                f"  uv run python {CALIBRATION_DIR / 'winnow_ptcm' / 'submit_calibration.py'} "
+                f"submit --model {model} --dataset {ds} --dependency <merge_job_id>"
+            )
+
+
+# ---------------------------------------------------------------------------
+# Strategy: TabPFN-PTCM
+# ---------------------------------------------------------------------------
+
+
+@app.command()
+def run_tabpfn_ptcm(
+    model: Annotated[str, typer.Option("--model", "-m", help="Model: alphanovo or instanovo")],
+    dataset: Annotated[str, typer.Option("--dataset", help="Dataset name (or 'all')")] = "monodelphis",
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Print script without submitting")] = False,
+    dependency: Annotated[str | None, typer.Option("--dependency", "-d", help="SLURM dependency")] = None,
+) -> None:
+    """Submit TabPFN-PTCM calibration job (requires PTCM scoring done)."""
+    if model not in MODELS:
+        console.print(f"[red]Unknown model: {model}[/red]")
+        raise typer.Exit(1)
+
+    for ds in _resolve_datasets(dataset):
+        paths = dataset_paths(ds)
+
+        # Verify PTCM scored CSV exists
+        scored_path = paths.root / f"ptcm_{model}" / "all_scored.csv"
+        if not scored_path.exists() and not dry_run:
+            console.print(f"[red]PTCM scored CSV not found: {scored_path}[/red]")
+            console.print("[yellow]Run winnow-ptcm scoring first.[/yellow]")
             raise typer.Exit(1)
 
-    console.print("\n[green]Winnow MLP calibration complete for both models![/green]")
+        console.print(f"\n[bold cyan]TabPFN-PTCM — {model} ({ds})[/bold cyan]\n")
+
+        cal_cmd = [
+            "uv",
+            "run",
+            "python",
+            str(CALIBRATION_DIR / "tabpfn_ptcm" / "submit_calibration.py"),
+            "submit",
+            "--model",
+            model,
+            "--dataset",
+            ds,
+        ]
+        if dependency:
+            cal_cmd += ["--dependency", dependency]
+        if dry_run:
+            cal_cmd.append("--dry-run")
+
+        _run(cal_cmd, f"TabPFN-PTCM calibration ({model}, {ds})")
+
+
+# ---------------------------------------------------------------------------
+# Analysis
+# ---------------------------------------------------------------------------
 
 
 @app.command()
-def run_analysis():
+def run_analysis(
+    dataset: Annotated[str, typer.Option("--dataset", help="Dataset name (or 'all')")] = "monodelphis",
+) -> None:
     """Run the analysis pipeline and generate all outputs."""
-    console.print("\n[bold cyan]Running Analysis Pipeline...[/bold cyan]\n")
+    for ds in _resolve_datasets(dataset):
+        paths = dataset_paths(ds)
+        console.print(f"\n[bold cyan]Running Analysis Pipeline ({ds})...[/bold cyan]\n")
 
-    cmd = [
-        "uv",
-        "run",
-        "python",
-        str(SCRIPT_DIR / "05_analysis" / "run_all.py"),
-    ]
+        _run(
+            [
+                "uv",
+                "run",
+                "python",
+                str(SCRIPT_DIR / "05_analysis" / "run_all.py"),
+                "--dataset",
+                ds,
+            ],
+            f"Analysis ({ds})",
+        )
 
-    result = subprocess.run(cmd, cwd=WORKTREE, check=False)
+        console.print(f"\n[green]Analysis complete for {ds}![/green]")
+        console.print(f"Outputs saved to: {paths.root / 'analysis'}")
 
-    if result.returncode != 0:
-        console.print("[red]Analysis failed[/red]")
-        raise typer.Exit(1)
 
-    console.print("\n[green]Analysis complete![/green]")
-    console.print(f"Outputs saved to: {DATA_DIR / 'analysis'}")
+# ---------------------------------------------------------------------------
+# Status
+# ---------------------------------------------------------------------------
 
 
 @app.command()
-def status():
-    """Check status of all pipeline jobs."""
+def status(
+    dataset: Annotated[str, typer.Option("--dataset", help="Dataset name (or 'all')")] = "monodelphis",
+) -> None:
+    """Check status of all pipeline stages."""
     import getpass
 
-    console.print("\n[bold cyan]Pipeline Status[/bold cyan]\n")
+    for ds in _resolve_datasets(dataset):
+        paths = dataset_paths(ds)
+        console.print(f"\n[bold cyan]Pipeline Status ({ds})[/bold cyan]\n")
 
-    # Check AlphaNovo inference
-    console.print("[bold]AlphaNovo Inference:[/bold]")
-    predictions_dir = DATA_DIR / "predictions_winnow"
-    pred_files = list(predictions_dir.glob("*_winnow.csv"))
-    hdf_files = list((DATA_DIR / "hdf").glob("*.hdf"))
-    console.print(f"  Completed: {len(pred_files)} / {len(hdf_files)} files")
+        hdf_files = list(paths.hdf.glob("*.hdf")) if paths.hdf.exists() else []
+        n_hdf = len(hdf_files)
 
-    # Check MS2PIP AlphaNovo
-    console.print("\n[bold]MS2PIP AlphaNovo:[/bold]")
-    ms2pip_dir = DATA_DIR / "ms2pip_alphanovo"
-    scored_files = list(ms2pip_dir.glob("scored_file_*.csv"))
-    merged = ms2pip_dir / "all_scored.csv"
-    console.print(f"  Scored files: {len(scored_files)} / {len(hdf_files)}")
-    console.print(f"  Merged: {'Yes' if merged.exists() else 'No'}")
+        # AlphaNovo inference
+        console.print("[bold]AlphaNovo Inference:[/bold]")
+        pred_files = list(paths.predictions.glob("*_winnow.csv")) if paths.predictions.exists() else []
+        console.print(f"  Completed: {len(pred_files)} / {n_hdf} files")
 
-    # Check PeptDeepPTCM AlphaNovo
-    console.print("\n[bold]PeptDeepPTCM AlphaNovo:[/bold]")
-    ptcm_dir = DATA_DIR / "ptcm_alphanovo"
-    ptcm_input = list((DATA_DIR / "ptcm_input").glob("ptcm_input_*.hdf")) if (DATA_DIR / "ptcm_input").exists() else []
-    ptcm_predicted = (
-        list((DATA_DIR / "ptcm_predicted").glob("predicted_*")) if (DATA_DIR / "ptcm_predicted").exists() else []
-    )
-    ptcm_scored = list(ptcm_dir.glob("scored_file_*.csv")) if ptcm_dir.exists() else []
-    ptcm_merged = ptcm_dir / "all_scored.csv"
-    console.print(f"  Converted: {len(ptcm_input)} / {len(hdf_files)}")
-    console.print(f"  Predicted: {len(ptcm_predicted)} / {len(hdf_files)}")
-    console.print(f"  Scored: {len(ptcm_scored)} / {len(hdf_files)}")
-    console.print(f"  Merged: {'Yes' if ptcm_merged.exists() else 'No'}")
+        # Calibration strategies
+        strategies = {
+            "winnow_prosit": "Winnow-Prosit",
+            "winnow_ptcm": "Winnow-PTCM",
+            "tabpfn_ptcm": "TabPFN-PTCM",
+        }
 
-    # Check PeptDeepPTCM InstaNovo
-    console.print("\n[bold]PeptDeepPTCM InstaNovo:[/bold]")
-    ptcm_in_input = (
-        list((DATA_DIR / "ptcm_input_instanovo").glob("ptcm_input_*.hdf"))
-        if (DATA_DIR / "ptcm_input_instanovo").exists()
-        else []
-    )
-    ptcm_in_predicted = (
-        list((DATA_DIR / "ptcm_predicted_instanovo").glob("predicted_*"))
-        if (DATA_DIR / "ptcm_predicted_instanovo").exists()
-        else []
-    )
-    ptcm_in_dir = DATA_DIR / "ptcm_instanovo"
-    ptcm_in_scored = list(ptcm_in_dir.glob("scored_file_*.csv")) if ptcm_in_dir.exists() else []
-    ptcm_in_merged = ptcm_in_dir / "all_scored.csv"
-    console.print(f"  Converted: {len(ptcm_in_input)} / {len(hdf_files)}")
-    console.print(f"  Predicted: {len(ptcm_in_predicted)} / {len(hdf_files)}")
-    console.print(f"  Scored: {len(ptcm_in_scored)} / {len(hdf_files)}")
-    console.print(f"  Merged: {'Yes' if ptcm_in_merged.exists() else 'No'}")
+        for strat_key, strat_label in strategies.items():
+            console.print(f"\n[bold]{strat_label}:[/bold]")
+            for model in MODELS:
+                cal_path = paths.root / f"{strat_key}_{model}" / "all_calibrated.csv"
+                console.print(f"  {model}: {'Done' if cal_path.exists() else 'Pending'}")
 
-    # Check running jobs
+        # Analysis
+        console.print("\n[bold]Analysis:[/bold]")
+        analysis_dir = paths.root / "analysis"
+        for fname in ("matched_vs_unmatched.pdf", "fasta_enrichment_by_rank.pdf", "summary.csv"):
+            fpath = analysis_dir / fname
+            console.print(f"  {fname}: {'Done' if fpath.exists() else 'Pending'}")
+
+    # Running SLURM jobs (show once, not per dataset)
     console.print("\n[bold]Running SLURM Jobs:[/bold]")
     result = subprocess.run(
-        ["squeue", "-u", getpass.getuser(), "-o", "%.10i %.25j %.10T %.10M"],
+        ["squeue", "-u", getpass.getuser(), "-o", "%.10i %.30j %.10T %.10M"],
         capture_output=True,
         text=True,
         check=False,
     )
-    lines = [
-        l
-        for l in result.stdout.split("\n")
-        if any(
-            x in l
-            for x in [
-                "an_",
-                "ms2pip",
-                "ptcm",
-                "ptcm_conv_in",
-                "ptcm_pred_in",
-                "ptcm_score_in",
-                "ptcm_merge_in",
-                "JOBID",
-            ]
-        )
-    ]
-    for line in lines[:30]:
-        console.print(f"  {line}")
+    if result.returncode == 0:
+        lines = result.stdout.strip().split("\n")
+        relevant = [
+            line
+            for line in lines
+            if any(
+                kw in line.lower()
+                for kw in [
+                    "jobid",
+                    "winnow",
+                    "prosit",
+                    "ptcm",
+                    "tabpfn",
+                    "koina",
+                    "an_",
+                    "calibrat",
+                ]
+            )
+        ]
+        for line in relevant[:30]:
+            console.print(f"  {line}")
+        if len(relevant) <= 1:
+            console.print("  No relevant jobs running")
 
 
 if __name__ == "__main__":
