@@ -1,8 +1,0 @@
-# A100 40GB batch size
-is_preprocessed: false
-train:
-  shuffle: true
-  batch_size: 64
-val:
-  shuffle: false
-  batch_size: 128

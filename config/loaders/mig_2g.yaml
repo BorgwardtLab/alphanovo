@@ -1,8 +1,0 @@
-# MIG 2g.20gb batch size
-is_preprocessed: false
-train:
-  shuffle: true
-  batch_size: 32
-val:
-  shuffle: false
-  batch_size: 16
