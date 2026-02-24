@@ -6,7 +6,7 @@
 #
 # Usage:
 #   python experiments/scheduler_tests/run_scheduler_tests.py \\
-#       +scheduler_test=8gpu_1node hydra/launcher=slurm_h100 -m
+#       +scheduler_test=8gpu_1node hydra/launcher=slurm_dais_b200 -m
 
 defaults:
   - override /data: mpib_metaptcm_v07

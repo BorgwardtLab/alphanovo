@@ -7,18 +7,19 @@ partition: p.hpcl93
 # Job resource requirements
 timeout_min: 14_400
 cpus_per_task: 12
-gpus_per_node: 1
-gpus_per_task: 1
-tasks_per_node: 1
-mem_per_cpu: 2g
-nodes: 1
+gpus_per_node: 4
+gpus_per_task: null
+tasks_per_node: 4
+mem_per_cpu: 12g
+nodes: 2
+# exclude: hpcl9101
 
 # Job naming and output
-name: alphanovo
-submitit_folder: ${hydra.sweep.dir}/.submitit/%j
+name: "denovo"
+submitit_folder: ./logs/submitit/%j
 
 # Additional settings
-signal_delay_s: 120
-max_num_timeout: 50
-additional_parameters: { requeue: true }
+signal_delay_s: 5
+max_num_timeout: 3
+additional_parameters: {}
 array_parallelism: 30
