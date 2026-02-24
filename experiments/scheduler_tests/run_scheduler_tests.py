@@ -10,10 +10,14 @@ Run a single test with SLURM (DAIS B200, single node):
     python experiments/scheduler_tests/run_scheduler_tests.py \\
         +scheduler_test=1gpu_baseline hydra/launcher=slurm_dais_b200_gpu1 -m
 
-Run all scheduler tests via Hydra multirun:
+Run single-node scheduler tests via Hydra multirun:
     python experiments/scheduler_tests/run_scheduler_tests.py \\
-        '+scheduler_test=1gpu_baseline,2gpu_1node,4gpu_1node,8gpu_1node,16gpu_2node' \\
+        '+scheduler_test=1gpu_baseline,2gpu_1node,4gpu_1node,8gpu_1node' \\
         hydra/launcher=slurm_dais_b200_gpu1 -m
+
+Run the multi-node test separately (requires gpu partition):
+    python experiments/scheduler_tests/run_scheduler_tests.py \\
+        +scheduler_test=16gpu_2node hydra/launcher=slurm_dais_b200_gpu -m
 
 Different clusters (use appropriate launcher):
     # DAIS H200, single node
