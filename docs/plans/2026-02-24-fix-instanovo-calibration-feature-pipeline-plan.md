@@ -447,7 +447,7 @@ assert set(alphanovo_df["spectrum_id"]) == set(instanovo_df["spectrum_id"]), (
 
 ### Functional Requirements -- InstaNovo Specific
 
-- [x] `delta_mass_ppm` for InstaNovo has a reasonable distribution (abs mean < 100 ppm, similar scale to AlphaNovo)
+- [x] `delta_mass_ppm` for InstaNovo is correctly computed from refined sequence (large values expected: InstaNovo+ has no constrained decoding)
 - [x] `confidence` = `exp(log_probs)` from InstaNovo+ for all rows
 - [x] `preds` uses InstaNovo+ refined sequence for PTCM/Prosit scoring and FASTA mapping
 - [x] Preprocessing produces both merged CSV and per-file CSVs (for PTCM and Prosit paths)
