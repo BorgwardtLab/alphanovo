@@ -16,8 +16,10 @@ slurm_<cluster>_<gputype>_<partition>
 For MPIB, where a single partition can run both single- and multi-node jobs,
 a `_2node` suffix distinguishes the multi-node variant.
 
-Across all clusters, `gpu` is the multi-node exclusive partition and `gpu1`
-is the single-node shared partition.
+For the DAIS and Raven clusters, `gpu` is the multi-node exclusive partition
+and `gpu1` is the single-node shared partition; MPIB instead uses partitions
+`p.hpcl91`, `p.hpcl93`, and `p.hpcl94g`, with multi-node launchers marked
+by a `_2node` suffix.
 
 ## Available Launchers
 
