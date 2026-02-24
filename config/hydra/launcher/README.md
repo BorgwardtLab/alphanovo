@@ -27,9 +27,9 @@ a `_2node` suffix distinguishes the multi-node variant.
 | `slurm_dais_b200_gpu` | B200 | gpu | 2 | 8 | Multi-node, exclusive |
 | `slurm_dais_b200_gpu1` | B200 | gpu1 | 1 | 8 | Single node, shared |
 
-`gpu` grants exclusive node access (MaxNodes=17). `gpu1` is shared
-(MaxNodes=1). Both partitions contain all GPU types; the `gres` parameter
-selects the hardware.
+`gpu` grants exclusive node access for multi-node jobs. `gpu1` is shared,
+single-node only. Both partitions contain all GPU types; the `gres`
+parameter selects the hardware.
 
 ### Raven
 
@@ -42,12 +42,12 @@ selects the hardware.
 
 | Config | GPU | Partition | Nodes | GPUs/node | Notes |
 |--------|-----|-----------|-------|-----------|-------|
-| `slurm_mpib_h100_hpcl91` | H100 | p.hpcl91 | 1 | 4 | 4 nodes total |
-| `slurm_mpib_h100_hpcl91_2node` | H100 | p.hpcl91 | 2 | 4 | MaxNodes=2 |
-| `slurm_mpib_l40s_hpcl93` | L40S | p.hpcl93 | 1 | 4 | 19 nodes total |
-| `slurm_mpib_l40s_hpcl93_2node` | L40S | p.hpcl93 | 2 | 4 | MaxNodes=5 |
-| `slurm_mpib_h100_hpcl94g` | H100 | p.hpcl94g | 1 | 4 | 3 nodes total |
-| `slurm_mpib_h100_hpcl94g_2node` | H100 | p.hpcl94g | 2 | 4 | MaxNodes=2 |
+| `slurm_mpib_h100_hpcl91` | H100 | p.hpcl91 | 1 | 4 | |
+| `slurm_mpib_h100_hpcl91_2node` | H100 | p.hpcl91 | 2 | 4 | |
+| `slurm_mpib_l40s_hpcl93` | L40S | p.hpcl93 | 1 | 4 | |
+| `slurm_mpib_l40s_hpcl93_2node` | L40S | p.hpcl93 | 2 | 4 | |
+| `slurm_mpib_h100_hpcl94g` | H100 | p.hpcl94g | 1 | 4 | |
+| `slurm_mpib_h100_hpcl94g_2node` | H100 | p.hpcl94g | 2 | 4 | |
 
 ### Local
 
