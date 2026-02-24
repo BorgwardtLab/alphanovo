@@ -18,7 +18,7 @@ Run all scheduler tests via Hydra multirun:
 Different clusters (use appropriate launcher):
     # DAIS H100 cluster
     python experiments/scheduler_tests/run_scheduler_tests.py \\
-        +scheduler_test=8gpu_1node hydra/launcher=slurm_dais_h100 -m
+        +scheduler_test=8gpu_1node hydra/launcher=slurm_dais_h200 -m
 
     # Raven A100 cluster
     python experiments/scheduler_tests/run_scheduler_tests.py \\
@@ -40,7 +40,7 @@ Config             GPUs   Nodes  Batch  Accum  Effective Batch
 Available launchers
 -------------------
 - hydra/launcher=slurm_dais_b200  (DAIS B200 cluster)
-- hydra/launcher=slurm_dais_h100  (DAIS H100 cluster)
+- hydra/launcher=slurm_dais_h200  (DAIS H100 cluster)
 - hydra/launcher=slurm_raven_a100 (Raven A100 cluster)
 """
 

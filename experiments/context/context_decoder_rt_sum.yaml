@@ -3,7 +3,7 @@
 # Context conditioning: decoder location with RT sum encoding
 #
 # Usage:
-#   python scripts/train.py +context=context_decoder_rt_sum hydra/launcher=slurm_dais_h100 -m
+#   python scripts/train.py +context=context_decoder_rt_sum hydra/launcher=slurm_dais_h200 -m
 
 defaults:
   - override /data: dais_metaptcm

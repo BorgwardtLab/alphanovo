@@ -1,4 +1,4 @@
-# H200 batch size
+# B200 batch size
 is_preprocessed: false
 train:
   shuffle: true

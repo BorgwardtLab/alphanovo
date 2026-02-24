@@ -3,7 +3,7 @@
 # Context conditioning: encoder+decoder location with RT concat encoding
 #
 # Usage:
-#   python scripts/train.py +context=context_encoder_decoder_rt_concat hydra/launcher=slurm_dais_h100 -m
+#   python scripts/train.py +context=context_encoder_decoder_rt_concat hydra/launcher=slurm_dais_h200 -m
 
 defaults:
   - override /data: dais_metaptcm

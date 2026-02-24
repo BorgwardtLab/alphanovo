@@ -1,4 +1,5 @@
 # @package hydra.launcher
+# MPIB HPCL94G partition (also falls back to HPCL91)
 _target_: hydra_plugins.hydra_submitit_launcher.submitit_launcher.SlurmLauncher
 
 # SLURM queue parameters
@@ -12,14 +13,14 @@ gpus_per_task: 4
 tasks_per_node: 1
 mem_per_cpu: 12g
 nodes: 1
-# exclude: hpcl9101
 
 # Job naming and output
-name: "denovo"
-submitit_folder: ./logs/submitit/%j
+name: alphanovo
+submitit_folder: ${hydra.sweep.dir}/.submitit/%j
 
 # Additional settings
-signal_delay_s: 5
+signal_delay_s: 120
 max_num_timeout: 3
-additional_parameters: {}
+additional_parameters:
+  requeue: true
 array_parallelism: 30

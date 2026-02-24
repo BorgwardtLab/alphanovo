@@ -1,5 +1,5 @@
 # @package hydra.launcher
-# H100 cluster (DAIS HPCL94G partition)
+# B200 cluster (DAIS, HPCL94G partition)
 _target_: hydra_plugins.hydra_submitit_launcher.submitit_launcher.SlurmLauncher
 
 partition: p.hpcl94g
