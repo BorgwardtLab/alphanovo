@@ -125,6 +125,26 @@ def get_world_size_and_rank(trainer: "pl.Trainer | None" = None) -> tuple[int, i
     return 1, 0
 
 
+def teardown_distributed() -> int:
+    """Capture the current rank and destroy the distributed process group.
+
+    This must be called **after** all distributed collective operations
+    (e.g., ``trainer.predict``) have finished. It records the rank *before*
+    tearing down the process group so that callers can gate post-processing
+    on rank 0.
+
+    Returns
+    -------
+    int
+        The rank of this process (0 for rank-0, >0 for workers).
+        Always returns 0 when no distributed backend is active.
+    """
+    _, rank = get_world_size_and_rank()
+    if dist.is_initialized():
+        dist.destroy_process_group()
+    return rank
+
+
 def all_gather_variable_tensor(
     tensor: torch.Tensor, world_size: int, device: torch.device
 ) -> tuple[torch.Tensor, list[int]]:

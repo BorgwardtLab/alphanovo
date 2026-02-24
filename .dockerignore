@@ -1,0 +1,16 @@
+.venv
+.git
+.ruff_cache
+.pytest_cache
+__pycache__
+*.pyc
+*.egg-info
+logs/
+data/
+worktrees/
+.idea/
+*.sif
+nbs/
+docs/
+tests/
+figures/

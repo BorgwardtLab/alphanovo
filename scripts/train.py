@@ -1,33 +1,19 @@
-import os
 import sys
 import time
-import uuid
 from pathlib import Path
 
-import comet_ml  # noqa: F401
+try:
+    import comet_ml  # noqa: F401
+except ImportError:
+    pass
+
 import hydra
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
 from alphanovo.model.distributed import get_world_size_and_rank
-from alphanovo.runtime import ModelController
-
-# Register custom resolvers for experiment IDs
-# These ensure consistent IDs across job restarts (using SLURM_JOB_ID when available)
-if not OmegaConf.has_resolver("wandb_id"):
-    OmegaConf.register_new_resolver(
-        "wandb_id",
-        lambda: os.environ.get("SLURM_JOB_ID") or str(uuid.uuid4()),
-    )
-
-if not OmegaConf.has_resolver("comet_key"):
-    OmegaConf.register_new_resolver(
-        "comet_key",
-        lambda: os.environ.get("SLURM_JOB_ID", "").zfill(32)[:50]
-        if os.environ.get("SLURM_JOB_ID")
-        else uuid.uuid4().hex,
-    )
+from alphanovo.runtime import ModelController  # noqa: registers wandb_id/comet_key resolvers
 
 
 @hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="config")

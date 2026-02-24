@@ -1,21 +1,21 @@
 # @package hydra.launcher
-# H100 cluster (DAIS HPCL94G partition)
+# A100 cluster (Raven)
 _target_: hydra_plugins.hydra_submitit_launcher.submitit_launcher.SlurmLauncher
 
-partition: p.hpcl94g
+partition: null
 timeout_min: 1410
-cpus_per_task: 12
-gpus_per_node: 8
+cpus_per_task: 8
+gpus_per_node: 4
 tasks_per_node: 1
-mem_gb: 400
+mem_gb: 256
 nodes: 1
 
 name: alphanovo
 submitit_folder: ${hydra.sweep.dir}/.submitit/%j
 
 signal_delay_s: 120
-max_num_timeout: 0
+max_num_timeout: 3
 additional_parameters:
   requeue: true
-  gres: "gpu:h100:8"
+  gres: "gpu:a100:4"
 array_parallelism: 30

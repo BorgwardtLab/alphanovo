@@ -1,0 +1,6 @@
+mn5_prefix: /gpfs/projects/ehpc608/metaptcm/
+training_data_path: ${data.mn5_prefix}metaptcm_synthetic/training
+validation_data_path: ${data.mn5_prefix}metaptcm_synthetic/filtered_validation/validation.hdf
+limit_loaded_files: null
+dataset_type: spectra
+context_path: null
