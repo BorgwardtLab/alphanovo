@@ -12,6 +12,7 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
+from alphanovo.model.distributed import teardown_distributed
 from alphanovo.runtime import ModelController
 from alphanovo.utils.prediction_speclib_writer import export_predictions_as_speclib
 
@@ -47,7 +48,7 @@ def main(config: DictConfig) -> None:
     if config.inference.file_index is not None:
         idx = int(config.inference.file_index)
         if idx < 0 or idx >= len(hdf_files):
-            raise IndexError(f"file_index={idx} out of range for {len(hdf_files)} files")
+            raise ValueError(f"file_index={idx} out of range for {len(hdf_files)} files")
         selected = hdf_files[idx]
         logger.info(f"file_index={idx}: selected {selected.name} out of {len(hdf_files)} files")
         hdf_files = [selected]
@@ -56,6 +57,7 @@ def main(config: DictConfig) -> None:
         name = Path(config.inference.peak_path).stem
 
     results = model_controller.evaluate(hdf_files, name=name)
+    teardown_distributed()
 
     # Only rank 0 receives results; other ranks exit after prediction gathering.
     if results is None:

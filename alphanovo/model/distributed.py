@@ -29,26 +29,35 @@ def get_rank() -> int:
     return 0
 
 
-def gather_all_predictions(predictions: list) -> list:
-    """Gather predictions from all DDP ranks into a single combined list.
+def gather_all_predictions(predictions: list[Any]) -> list[Any]:
+    """Gather predictions from all DDP ranks onto rank 0.
+
+    After ``trainer.predict()`` each rank holds only its own data shard's
+    predictions. This function collects predictions from every rank onto
+    rank 0 so it can perform post-processing. Non-rank-0 processes receive
+    an empty list.
 
     Parameters
     ----------
-    predictions : list
+    predictions : list[Any]
         Local predictions from this rank's shard.
 
     Returns
     -------
-    list
-        Combined predictions from all ranks. Returns the input unchanged
-        when no distributed backend is active.
+    list[Any]
+        On rank 0, the combined predictions from all ranks.
+        On other ranks, an empty list.
+        Returns the input unchanged when no distributed backend is active.
     """
     if not dist.is_initialized() or dist.get_world_size() <= 1:
         return predictions
 
-    gathered: list[list | None] = [None] * dist.get_world_size()
-    dist.all_gather_object(gathered, predictions)
-    return [p for rank_preds in gathered if rank_preds is not None for p in rank_preds]
+    if dist.get_rank() == 0:
+        gathered: list[list[Any] | None] = [None] * dist.get_world_size()
+        dist.gather_object(predictions, gathered, dst=0)
+        return [p for rank_preds in gathered if rank_preds is not None for p in rank_preds]
+    dist.gather_object(predictions, dst=0)
+    return []
 
 
 def teardown_distributed() -> int:

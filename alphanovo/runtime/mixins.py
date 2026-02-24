@@ -91,7 +91,7 @@ class SetupMixin:
     loggers: list
     callbacks: list
 
-    def _resolve_config_container(self) -> dict:
+    def _resolve_config_container(self) -> dict[str, Any]:
         """Resolve the config to a plain dict for hyperparameter logging.
 
         Attempts full resolution first.  Falls back to an unresolved
@@ -126,6 +126,7 @@ class SetupMixin:
         pipeline can proceed.
         """
         optional_loggers: list[tuple[str, Callable]] = []
+        # CSV logger has no optional dependencies; always safe to create directly.
         if self.config.logs.csv.enable:
             self.loggers.append(self._create_csv_logger())
         if self.config.logs.tb.enable:
@@ -138,7 +139,7 @@ class SetupMixin:
         for name, factory in optional_loggers:
             try:
                 self.loggers.append(factory())
-            except (ImportError, ModuleNotFoundError):
+            except ImportError:
                 logger.warning(f"{name} logger enabled but its dependency is not installed; skipping.")
 
     def _create_csv_logger(self) -> CSVLogger:
