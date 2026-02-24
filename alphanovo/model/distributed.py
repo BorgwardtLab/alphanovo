@@ -30,11 +30,7 @@ def get_rank() -> int:
 
 
 def gather_all_predictions(predictions: list) -> list:
-    """Gather predictions from all DDP ranks.
-
-    After ``trainer.predict()`` each rank holds only its own data shard's
-    predictions. This function collects predictions from every rank so the
-    caller has the complete set.
+    """Gather predictions from all DDP ranks into a single combined list.
 
     Parameters
     ----------
