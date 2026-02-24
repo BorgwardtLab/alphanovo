@@ -5,4 +5,4 @@ train:
   batch_size: 32
 val:
   shuffle: false
-  batch_size: 16
+  batch_size: 32
