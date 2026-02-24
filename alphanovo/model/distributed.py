@@ -29,6 +29,32 @@ def get_rank() -> int:
     return 0
 
 
+def gather_all_predictions(predictions: list) -> list:
+    """Gather predictions from all DDP ranks.
+
+    After ``trainer.predict()`` each rank holds only its own data shard's
+    predictions. This function collects predictions from every rank so the
+    caller has the complete set.
+
+    Parameters
+    ----------
+    predictions : list
+        Local predictions from this rank's shard.
+
+    Returns
+    -------
+    list
+        Combined predictions from all ranks. Returns the input unchanged
+        when no distributed backend is active.
+    """
+    if not dist.is_initialized() or dist.get_world_size() <= 1:
+        return predictions
+
+    gathered: list[list | None] = [None] * dist.get_world_size()
+    dist.all_gather_object(gathered, predictions)
+    return [p for rank_preds in gathered if rank_preds is not None for p in rank_preds]
+
+
 def teardown_distributed() -> int:
     """Capture the current rank and destroy the distributed process group.
 

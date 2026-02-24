@@ -15,7 +15,7 @@ from loguru import logger
 from omegaconf import DictConfig, open_dict
 
 from alphanovo.dataset.arrow_dataset import read_hf_split_num_examples
-from alphanovo.model.distributed import log_rank_zero, teardown_distributed
+from alphanovo.model.distributed import gather_all_predictions, log_rank_zero, teardown_distributed
 from alphanovo.runtime.mixins import InferenceMixin, SetupMixin, TrainingMixin
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import SetEpoch
@@ -387,6 +387,10 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         predictions = self.trainer.predict(self.model, self.datamodule)
         toc = time.time()
 
+        # In DDP each rank only has predictions for its own data shard.
+        # Gather from all ranks before tearing down the process group,
+        # then only let rank 0 build the DataFrame / compute metrics.
+        predictions = gather_all_predictions(predictions)
         rank = teardown_distributed()
         if rank != 0:
             return None
@@ -437,6 +441,8 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         self.datamodule.setup(stage="test", annotated=False)
         predictions = self.trainer.predict(self.model, self.datamodule)
 
+        # Gather from all DDP ranks; see comment in evaluate().
+        predictions = gather_all_predictions(predictions)
         rank = teardown_distributed()
         if rank == 0:
             predictions_df = self._process_predictions(predictions)

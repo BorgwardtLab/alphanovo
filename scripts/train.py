@@ -1,11 +1,8 @@
-import contextlib
 import sys
 import time
 from pathlib import Path
 
-with contextlib.suppress(ImportError):
-    import comet_ml  # noqa: F401
-
+import comet_ml  # noqa: F401
 import hydra
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
