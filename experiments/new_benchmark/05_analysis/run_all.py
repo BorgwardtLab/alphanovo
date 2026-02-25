@@ -176,7 +176,7 @@ def _build_score_lines(
                 (
                     cal_col,
                     STRATEGY_LABELS[strat],
-                    STRATEGY_COLORS[strat],
+                    model_color,
                     STRATEGY_LINESTYLES[strat],
                 )
             )
