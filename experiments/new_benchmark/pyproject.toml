@@ -19,7 +19,8 @@ dependencies = [
     # Utilities
     "rich>=13.0.0",
     "tqdm>=4.67.0",
-    # For data conversion
+    # For data conversion and PTCM spectral scoring
+    "alphabase @ git+https://github.com/MannLabs/alphabase.git@main",
     "h5py>=3.10.0",
     "pyyaml>=6.0.0",
     "pyteomics>=4.6.0",
@@ -27,11 +28,13 @@ dependencies = [
     "biopython>=1.80",
     "matplotlib>=3.7.0",
     "loguru>=0.7.0",
-    # AlphaPeptDeep for MS2 spectrum prediction
-    "peptdeep>=1.2.0",
     "scipy>=1.15.3",
-    # MS2PIP for non-tryptic peptide MS2 prediction
-    "ms2pip>=4.1.0",
+    "scikit-learn>=1.3.0",
+    # Publication-quality plots
+    "SciencePlots>=2.1.0",
+    "seaborn>=0.13.0",
+    # TabPFN for tabpfn_ptcm calibration strategy
+    "tabpfn>=2.5.0",
 ]
 
 [project.optional-dependencies]
