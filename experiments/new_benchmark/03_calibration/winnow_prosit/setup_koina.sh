@@ -6,7 +6,7 @@
 
 set -e
 
-KOINA_DIR="/fs/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat-new-benchmark/data/monodelphis/koina_server"
+KOINA_DIR="${KOINA_DIR:-/fs/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat-new-benchmark/data/shared/koina_server}"
 KOINA_IMAGE="${KOINA_DIR}/koina.sif"
 
 echo "=== Setting up local Koina server ==="

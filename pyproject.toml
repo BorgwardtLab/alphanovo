@@ -39,6 +39,8 @@ dependencies = [
     "hydra-submitit-launcher",
     "ms2pip>=4.1.1",
     "scikit-learn>=1.8.0",
+    "seaborn>=0.13.2",
+    "scienceplots>=2.2.1",
 ]
 readme = "README.md"
 license = {file = "LICENSE"}

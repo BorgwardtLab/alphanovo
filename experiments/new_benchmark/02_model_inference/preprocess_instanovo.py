@@ -63,6 +63,18 @@ def _preprocess_single_dataset(dataset: str) -> None:
     n_original = len(df)
     logger.info(f"Loaded {n_original:,} rows")
 
+    # --- Normalize column names from new InstaNovo format ---
+    # New format uses 0-indexed beams (beam_0..4), old format used 1-indexed (beam_1..5)
+    _COL_RENAMES = {
+        "predictions": "preds",
+        **{f"instanovo_predictions_log_probability_beam_{i}": f"log_probs_beam_{i + 1}" for i in range(5)},
+        **{f"instanovo_predictions_beam_{i}": f"preds_beam_{i + 1}" for i in range(5)},
+    }
+    renames = {old: new for old, new in _COL_RENAMES.items() if old in df.columns and new not in df.columns}
+    if renames:
+        df = df.rename(columns=renames)
+        logger.info(f"Renamed columns: {renames}")
+
     # --- Recompute confidence from InstaNovo+ log_probs ---
     df["confidence"] = np.exp(np.clip(df["log_probs"].values, -50, 0))
     logger.info(f"Recomputed confidence: mean={df['confidence'].mean():.4f}, median={df['confidence'].median():.4f}")

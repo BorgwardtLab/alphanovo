@@ -32,8 +32,8 @@ LOGS_DIR = MONODELPHIS_DIR / "logs"
 CHECKPOINT_PATH = Path("/fs/pool/pool-mann-borgwardt/alphanovo/checkpoints/last.ckpt")
 
 # Slurm partitions
-CPU_PARTITION = "p.hpcl94c"
-GPU_PARTITION = "p.hpcl94g"
+CPU_PARTITION = "p.hpcl8"
+GPU_PARTITION = "p.hpcl8"
 
 
 def submit_job(  # noqa: PLR0913

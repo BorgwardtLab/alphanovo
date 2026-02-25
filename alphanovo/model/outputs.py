@@ -412,14 +412,23 @@ class InferenceOutput(ModelOutput):
 
             precursor_mz, precursor_charge = self._get_precursor_info(i)
 
+            beam_columns = self._build_beam_columns(predictions_i, confs_i, alphabet)
+
+            # Compute delta mass in ppm from predicted vs observed m/z
+            theoretical_mz = alphabet.get_sequence_mass(predictions_i[0], precursor_charge)
+            if theoretical_mz > 0:
+                delta_mass_ppm = (precursor_mz - theoretical_mz) / theoretical_mz * 1e6
+            else:
+                delta_mass_ppm = float("nan")
+
             row: dict[str, Any] = {
                 "spectrum_id": self._get_spectrum_id(i, spectrum_id_mapping),
                 "prediction_id": i,
                 "precursor_mz": precursor_mz,
                 "precursor_charge": precursor_charge,
-                **self._build_beam_columns(predictions_i, confs_i, alphabet),
+                **beam_columns,
                 "group": _WINNOW_GROUP_NAME,
-                "delta_mass_ppm": 0.0,
+                "delta_mass_ppm": delta_mass_ppm,
             }
 
             # Optional beam features

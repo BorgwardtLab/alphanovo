@@ -4,19 +4,22 @@
 This script orchestrates the full benchmark pipeline:
 1. Convert RAW files to mzML (via msconvert in apptainer)
 2. Convert mzML files to HDF (via alphanovo mzml_to_speclib)
-3. Run TDA benchmark analysis on search results
+3. Run TDA benchmark analysis on search engine results
+
+All paths are derived from the canonical ``DatasetPaths`` layout defined in
+``03_calibration/common.py``.  The ``search_engine_hdf/`` directory holds
+MetaPTCM speclib HDFs with ground-truth sequences from database search
+engines (MaxQuant / MSFragger).
 
 Usage:
-    uv run experiments/new_benchmark/submit_benchmark_pipeline.py submit-all \
-        --raw-dir /path/to/raw_files \
-        --output-dir /path/to/output \
-        --search-results /path/to/search_results.hdf \
-        --fasta /path/to/database.fasta
+    uv run experiments/new_benchmark/02_model_inference/submit_benchmark_pipeline.py \
+        submit-all --dataset monodelphis
 """
 
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 from textwrap import dedent
 from typing import Annotated
@@ -24,27 +27,21 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
+# Import shared DatasetPaths
+_CALIBRATION_DIR = Path(__file__).resolve().parent.parent / "03_calibration"
+if str(_CALIBRATION_DIR) not in sys.path:
+    sys.path.insert(0, str(_CALIBRATION_DIR))
+
+from common import PARTITION_CPU, WORKTREE, dataset_paths  # noqa: E402
+
 console = Console()
 app = typer.Typer()
 
-# Default paths for the Monodelphis benchmark
-DEFAULT_RAW_DIR = Path("/fs/pool/pool-hartout/Documents/Git/alphanovo/data/monodelphis_benchmark/raw_data")
-DEFAULT_OUTPUT_DIR = Path("/fs/pool/pool-hartout/Documents/Git/alphanovo/data/monodelphis_benchmark")
-DEFAULT_SEARCH_RESULTS = Path(
-    "/fs/pool/pool-hartout/Documents/Git/alphanovo/data/monodelphis_benchmark/search_results/Monodelphis_domestica.hdf"
-)
-DEFAULT_FASTA = Path(
-    "/fs/pool/pool-hartout/Documents/Git/alphanovo/data/monodelphis_benchmark/7_uniprotkb_Monodelphis_domestica_2024_11_28.fasta"
-)
-
 # Slurm settings
-DEFAULT_PARTITION = "p.hpcl8"
+DEFAULT_PARTITION = PARTITION_CPU
 DEFAULT_TIME = "04:00:00"
 DEFAULT_MEMORY = "32G"
 DEFAULT_CPUS = 4
-
-# Project root
-PROJECT_ROOT = Path("/fs/pool/pool-hartout/Documents/Git/alphanovo")
 
 
 def submit_job(  # noqa: PLR0913
@@ -85,7 +82,6 @@ def submit_job(  # noqa: PLR0913
     """
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # Build sbatch command
     cmd = [
         "sbatch",
         f"--job-name={job_name}",
@@ -100,7 +96,6 @@ def submit_job(  # noqa: PLR0913
     if dependency:
         cmd.append(f"--dependency={dependency}")
 
-    # Submit job
     result = subprocess.run(  # noqa: S603
         cmd,
         input=job_script,
@@ -109,14 +104,10 @@ def submit_job(  # noqa: PLR0913
         check=True,
     )
 
-    # Parse job ID from output like "Submitted batch job 12345"
     return result.stdout.strip().split()[-1]
 
 
-def create_raw_to_mzml_script(
-    raw_file: Path,
-    output_dir: Path,
-) -> str:
+def create_raw_to_mzml_script(raw_file: Path, output_dir: Path) -> str:
     """Create a job script for RAW to mzML conversion."""
     return dedent(f"""\
         #!/bin/bash
@@ -125,10 +116,9 @@ def create_raw_to_mzml_script(
         echo "Converting {raw_file.name} to mzML"
         echo "Start time: $(date)"
 
-        cd {PROJECT_ROOT}
+        cd {WORKTREE}
 
-        # Run conversion using apptainer/singularity
-        uv run python experiments/new_benchmark/convert_raw_to_mzml.py convert \\
+        uv run python experiments/new_benchmark/01_data_preparation/convert_raw_to_mzml.py convert \\
             --input-dir "{raw_file.parent}" \\
             --output-dir "{output_dir}" \\
             --pattern "{raw_file.name}"
@@ -138,10 +128,7 @@ def create_raw_to_mzml_script(
     """)
 
 
-def create_mzml_to_hdf_script(
-    mzml_file: Path,
-    output_dir: Path,
-) -> str:
+def create_mzml_to_hdf_script(mzml_file: Path, output_dir: Path) -> str:
     """Create a job script for mzML to HDF conversion."""
     return dedent(f"""\
         #!/bin/bash
@@ -150,9 +137,8 @@ def create_mzml_to_hdf_script(
         echo "Converting {mzml_file.name} to HDF"
         echo "Start time: $(date)"
 
-        cd {PROJECT_ROOT}
+        cd {WORKTREE}
 
-        # Run mzML to HDF conversion
         uv run python -m alphanovo.utils.converters.mzml_to_speclib \\
             "{mzml_file}" \\
             --output "{output_dir}"
@@ -163,27 +149,39 @@ def create_mzml_to_hdf_script(
 
 
 def create_benchmark_script(
-    search_results: Path,
+    search_engine_hdf_dir: Path,
     fasta: Path,
     output_dir: Path,
     target_fdr: float = 0.01,
 ) -> str:
-    """Create a job script for benchmark analysis."""
+    """Create a job script for benchmark analysis.
+
+    Parameters
+    ----------
+    search_engine_hdf_dir : Path
+        Directory containing MetaPTCM speclib HDFs with ground-truth
+        sequences from database search engines (MaxQuant / MSFragger).
+    fasta : Path
+        Path to the FASTA database file.
+    output_dir : Path
+        Output directory for benchmark results.
+    target_fdr : float
+        Target FDR level.
+    """
     return dedent(f"""\
         #!/bin/bash
         set -euo pipefail
 
         echo "Running TDA benchmark analysis"
-        echo "Search results: {search_results}"
+        echo "Search engine HDFs: {search_engine_hdf_dir}"
         echo "FASTA: {fasta}"
         echo "Target FDR: {target_fdr}"
         echo "Start time: $(date)"
 
-        cd {PROJECT_ROOT}
+        cd {WORKTREE}
 
-        # Run benchmark
         uv run python experiments/new_benchmark/run_real_benchmark.py run \\
-            --search-results "{search_results}" \\
+            --search-results "{search_engine_hdf_dir}" \\
             --fasta "{fasta}" \\
             --output-dir "{output_dir}" \\
             --enzymes "nonspecific" \\
@@ -194,16 +192,36 @@ def create_benchmark_script(
     """)
 
 
+def _find_fasta(paths_root: Path) -> Path:
+    """Find the FASTA file in a dataset root directory.
+
+    Parameters
+    ----------
+    paths_root : Path
+        Dataset root directory.
+
+    Returns
+    -------
+    Path
+        Path to the first ``.fasta`` file found.
+
+    Raises
+    ------
+    FileNotFoundError
+        If no FASTA file exists.
+    """
+    fasta_files = list(paths_root.glob("*.fasta"))
+    if not fasta_files:
+        raise FileNotFoundError(f"No .fasta file found in {paths_root}")
+    return fasta_files[0]
+
+
 @app.command()
 def submit_raw_to_mzml(
-    raw_dir: Annotated[
-        Path,
-        typer.Option("--raw-dir", "-r", help="Directory containing RAW files"),
-    ] = DEFAULT_RAW_DIR,
-    output_dir: Annotated[
-        Path,
-        typer.Option("--output-dir", "-o", help="Output directory for mzML files"),
-    ] = DEFAULT_OUTPUT_DIR / "mzml_data",
+    dataset: Annotated[
+        str,
+        typer.Option("--dataset", help="Dataset name (directory under data/)"),
+    ] = "monodelphis",
     pattern: Annotated[
         str,
         typer.Option("--pattern", "-p", help="Glob pattern for RAW files"),
@@ -218,8 +236,11 @@ def submit_raw_to_mzml(
     ] = False,
 ) -> None:
     """Submit RAW to mzML conversion jobs."""
-    raw_files = list(raw_dir.glob(pattern))
+    paths = dataset_paths(dataset)
+    raw_dir = paths.raw_data
+    output_dir = paths.root / "mzml_data"
 
+    raw_files = list(raw_dir.glob(pattern))
     if not raw_files:
         console.print(f"[red]No files matching '{pattern}' found in {raw_dir}[/red]")
         raise typer.Exit(1)
@@ -227,11 +248,10 @@ def submit_raw_to_mzml(
     console.print(f"[cyan]Found {len(raw_files)} RAW files to convert[/cyan]")
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    log_dir = output_dir / "logs"
+    log_dir = paths.logs
 
     job_ids = []
     for raw_file in sorted(raw_files):
-        # Skip if output already exists
         expected_output = output_dir / f"{raw_file.stem}.mzML"
         if expected_output.exists():
             console.print(f"[yellow]Skipping {raw_file.name} (output exists)[/yellow]")
@@ -263,14 +283,10 @@ def submit_raw_to_mzml(
 
 @app.command()
 def submit_mzml_to_hdf(  # noqa: PLR0913
-    mzml_dir: Annotated[
-        Path,
-        typer.Option("--mzml-dir", "-m", help="Directory containing mzML files"),
-    ] = DEFAULT_OUTPUT_DIR / "mzml_data",
-    output_dir: Annotated[
-        Path,
-        typer.Option("--output-dir", "-o", help="Output directory for HDF files"),
-    ] = DEFAULT_OUTPUT_DIR / "hdf_data",
+    dataset: Annotated[
+        str,
+        typer.Option("--dataset", help="Dataset name (directory under data/)"),
+    ] = "monodelphis",
     pattern: Annotated[
         str,
         typer.Option("--pattern", "-p", help="Glob pattern for mzML files"),
@@ -288,9 +304,16 @@ def submit_mzml_to_hdf(  # noqa: PLR0913
         typer.Option("--dry-run", help="Print job scripts without submitting"),
     ] = False,
 ) -> None:
-    """Submit mzML to HDF conversion jobs."""
-    mzml_files = list(mzml_dir.glob(pattern))
+    """Submit mzML to HDF conversion jobs.
 
+    Converts mzML files to the HDF format used as de novo sequencing input.
+    Output goes to ``data/<dataset>/hdf/``.
+    """
+    paths = dataset_paths(dataset)
+    mzml_dir = paths.root / "mzml_data"
+    output_dir = paths.hdf
+
+    mzml_files = list(mzml_dir.glob(pattern))
     if not mzml_files:
         console.print(f"[red]No files matching '{pattern}' found in {mzml_dir}[/red]")
         raise typer.Exit(1)
@@ -298,11 +321,10 @@ def submit_mzml_to_hdf(  # noqa: PLR0913
     console.print(f"[cyan]Found {len(mzml_files)} mzML files to convert[/cyan]")
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    log_dir = output_dir / "logs"
+    log_dir = paths.logs
 
     job_ids = []
     for mzml_file in sorted(mzml_files):
-        # Skip if output already exists
         expected_output = output_dir / f"{mzml_file.stem}.hdf"
         if expected_output.exists():
             console.print(f"[yellow]Skipping {mzml_file.name} (output exists)[/yellow]")
@@ -335,18 +357,10 @@ def submit_mzml_to_hdf(  # noqa: PLR0913
 
 @app.command()
 def submit_benchmark(  # noqa: PLR0913
-    search_results: Annotated[
-        Path,
-        typer.Option("--search-results", "-s", help="Path to search results HDF file"),
-    ] = DEFAULT_SEARCH_RESULTS,
-    fasta: Annotated[
-        Path,
-        typer.Option("--fasta", "-f", help="Path to FASTA file"),
-    ] = DEFAULT_FASTA,
-    output_dir: Annotated[
-        Path,
-        typer.Option("--output-dir", "-o", help="Output directory for benchmark results"),
-    ] = DEFAULT_OUTPUT_DIR / "benchmark_output",
+    dataset: Annotated[
+        str,
+        typer.Option("--dataset", help="Dataset name (directory under data/)"),
+    ] = "monodelphis",
     target_fdr: Annotated[
         float,
         typer.Option("--fdr", help="Target FDR level"),
@@ -364,10 +378,18 @@ def submit_benchmark(  # noqa: PLR0913
         typer.Option("--dry-run", help="Print job script without submitting"),
     ] = False,
 ) -> None:
-    """Submit benchmark analysis job."""
-    script = create_benchmark_script(search_results, fasta, output_dir, target_fdr)
-    job_name = "tda_benchmark"
-    log_dir = output_dir / "logs"
+    """Submit benchmark analysis job.
+
+    Uses search engine HDFs from ``data/<dataset>/search_engine_hdf/``
+    and the FASTA file from ``data/<dataset>/*.fasta``.
+    """
+    paths = dataset_paths(dataset)
+    fasta = _find_fasta(paths.root)
+    output_dir = paths.root / "benchmark_output"
+
+    script = create_benchmark_script(paths.search_engine_hdf, fasta, output_dir, target_fdr)
+    job_name = f"tda_{dataset[:15]}"
+    log_dir = paths.logs
 
     if dry_run:
         console.print(f"\n[bold]Job: {job_name}[/bold]")
@@ -389,22 +411,10 @@ def submit_benchmark(  # noqa: PLR0913
 
 @app.command()
 def submit_all(  # noqa: PLR0913, PLR0915
-    raw_dir: Annotated[
-        Path,
-        typer.Option("--raw-dir", "-r", help="Directory containing RAW files"),
-    ] = DEFAULT_RAW_DIR,
-    output_dir: Annotated[
-        Path,
-        typer.Option("--output-dir", "-o", help="Base output directory"),
-    ] = DEFAULT_OUTPUT_DIR,
-    search_results: Annotated[
-        Path,
-        typer.Option("--search-results", "-s", help="Path to search results HDF file"),
-    ] = DEFAULT_SEARCH_RESULTS,
-    fasta: Annotated[
-        Path,
-        typer.Option("--fasta", "-f", help="Path to FASTA file"),
-    ] = DEFAULT_FASTA,
+    dataset: Annotated[
+        str,
+        typer.Option("--dataset", help="Dataset name (directory under data/)"),
+    ] = "monodelphis",
     target_fdr: Annotated[
         float,
         typer.Option("--fdr", help="Target FDR level"),
@@ -427,29 +437,30 @@ def submit_all(  # noqa: PLR0913, PLR0915
     This command:
     1. Submits RAW to mzML conversion jobs (unless --skip-conversion)
     2. Submits mzML to HDF conversion jobs (dependent on step 1)
-    3. Submits TDA benchmark analysis (can run immediately on existing search results)
+    3. Submits TDA benchmark analysis using search engine HDFs from
+       ``data/<dataset>/search_engine_hdf/``
     """
-    mzml_dir = output_dir / "mzml_data"
-    hdf_dir = output_dir / "hdf_data"
-    benchmark_dir = output_dir / "benchmark_output"
+    paths = dataset_paths(dataset)
+    fasta = _find_fasta(paths.root)
+    mzml_dir = paths.root / "mzml_data"
+    benchmark_dir = paths.root / "benchmark_output"
 
-    console.print("[bold cyan]Benchmark Pipeline Submission[/bold cyan]")
-    console.print(f"  RAW directory: {raw_dir}")
-    console.print(f"  Output directory: {output_dir}")
-    console.print(f"  Search results: {search_results}")
-    console.print(f"  FASTA: {fasta}")
-    console.print(f"  Target FDR: {target_fdr}")
+    console.print(f"[bold cyan]Benchmark Pipeline — {dataset}[/bold cyan]")
+    console.print(f"  RAW directory:        {paths.raw_data}")
+    console.print(f"  HDF output:           {paths.hdf}")
+    console.print(f"  Search engine HDFs:   {paths.search_engine_hdf}")
+    console.print(f"  FASTA:                {fasta}")
+    console.print(f"  Target FDR:           {target_fdr}")
     console.print()
 
     if not skip_conversion:
         # Step 1: RAW to mzML
         console.print("\n[bold]Step 1: RAW to mzML conversion[/bold]")
-        raw_files = list(raw_dir.glob("*.raw"))
+        raw_files = list(paths.raw_data.glob("*.raw"))
         console.print(f"Found {len(raw_files)} RAW files")
 
         raw_job_ids = []
         mzml_dir.mkdir(parents=True, exist_ok=True)
-        log_dir = mzml_dir / "logs"
 
         for raw_file in sorted(raw_files):
             expected_output = mzml_dir / f"{raw_file.stem}.mzML"
@@ -464,7 +475,13 @@ def submit_all(  # noqa: PLR0913, PLR0915
                 console.print(f"  [dim]Would submit: {job_name}[/dim]")
             else:
                 job_id = submit_job(
-                    script, job_name, log_dir, partition=partition, time="02:00:00", memory="16G", cpus=2
+                    script,
+                    job_name,
+                    paths.logs,
+                    partition=partition,
+                    time="02:00:00",
+                    memory="16G",
+                    cpus=2,
                 )
                 raw_job_ids.append(job_id)
                 console.print(f"  [green]Submitted {job_name}: {job_id}[/green]")
@@ -473,19 +490,18 @@ def submit_all(  # noqa: PLR0913, PLR0915
         console.print("\n[bold]Step 2: mzML to HDF conversion[/bold]")
         dependency = f"afterok:{':'.join(raw_job_ids)}" if raw_job_ids else None
 
-        hdf_dir.mkdir(parents=True, exist_ok=True)
-        log_dir = hdf_dir / "logs"
+        paths.hdf.mkdir(parents=True, exist_ok=True)
         hdf_job_ids = []
 
         for raw_file in sorted(raw_files):
             mzml_file = mzml_dir / f"{raw_file.stem}.mzML"
-            expected_output = hdf_dir / f"{raw_file.stem}.hdf"
+            expected_output = paths.hdf / f"{raw_file.stem}.hdf"
 
             if expected_output.exists():
                 console.print(f"  [yellow]Skip {mzml_file.name} (exists)[/yellow]")
                 continue
 
-            script = create_mzml_to_hdf_script(mzml_file, hdf_dir)
+            script = create_mzml_to_hdf_script(mzml_file, paths.hdf)
             job_name = f"mzml2hdf_{raw_file.stem[:20]}"
 
             if dry_run:
@@ -494,7 +510,7 @@ def submit_all(  # noqa: PLR0913, PLR0915
                 job_id = submit_job(
                     script,
                     job_name,
-                    log_dir,
+                    paths.logs,
                     partition=partition,
                     time="01:00:00",
                     memory="32G",
@@ -504,17 +520,24 @@ def submit_all(  # noqa: PLR0913, PLR0915
                 hdf_job_ids.append(job_id)
                 console.print(f"  [green]Submitted {job_name}: {job_id}[/green]")
 
-    # Step 3: Benchmark analysis (on search results - can run immediately)
+    # Step 3: Benchmark analysis (on search engine HDFs)
     console.print("\n[bold]Step 3: TDA Benchmark Analysis[/bold]")
-    script = create_benchmark_script(search_results, fasta, benchmark_dir, target_fdr)
-    job_name = "tda_benchmark"
-    log_dir = benchmark_dir / "logs"
+    script = create_benchmark_script(paths.search_engine_hdf, fasta, benchmark_dir, target_fdr)
+    job_name = f"tda_{dataset[:15]}"
 
     if dry_run:
         console.print(f"  [dim]Would submit: {job_name}[/dim]")
     else:
-        log_dir.mkdir(parents=True, exist_ok=True)
-        job_id = submit_job(script, job_name, log_dir, partition=partition, time="02:00:00", memory="64G", cpus=8)
+        paths.logs.mkdir(parents=True, exist_ok=True)
+        job_id = submit_job(
+            script,
+            job_name,
+            paths.logs,
+            partition=partition,
+            time="02:00:00",
+            memory="64G",
+            cpus=8,
+        )
         console.print(f"  [green]Submitted {job_name}: {job_id}[/green]")
 
     console.print("\n[bold green]Pipeline submitted![/bold green]")

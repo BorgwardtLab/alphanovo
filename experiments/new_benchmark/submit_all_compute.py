@@ -182,7 +182,10 @@ def _alphanovo_script(hdf_file: Path, output_dir: Path) -> str:
             model.n_beams=5 \\
             model.num_return_sequences=5 \\
             model.prediction_method=constrained \\
-            logs.wandb.enable=false
+            logs.wandb.enable=false \\
+            logs.tb.enable=false \\
+            logs.comet.enable=false \\
+            logs.csv.enable=false
 
         echo "End: $(date)"
     """)

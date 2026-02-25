@@ -12,6 +12,7 @@ Usage:
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 from textwrap import dedent
 from typing import Annotated
@@ -19,20 +20,22 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
+# Import dataset_paths from calibration common
+_CALIBRATION_DIR = Path(__file__).resolve().parent.parent / "03_calibration"
+if str(_CALIBRATION_DIR) not in sys.path:
+    sys.path.insert(0, str(_CALIBRATION_DIR))
+
+from common import dataset_paths  # noqa: E402
+
 console = Console()
 app = typer.Typer()
 
-# Paths
-RAW_DIR = Path("/fs/pool/pool-hartout/Documents/Git/alphanovo/data/monodelphis_benchmark/raw_data")
+# InstaNovo installation directory (shared across datasets)
 INSTANOVO_DIR = Path("/fs/pool/pool-hartout/Documents/Git/Instanovo")
-MONODELPHIS_DIR = INSTANOVO_DIR / "monodelphis"
-MZML_DIR = MONODELPHIS_DIR / "mzml"
-PREDICTIONS_DIR = MONODELPHIS_DIR / "predictions"
-LOGS_DIR = MONODELPHIS_DIR / "logs"
 
 # Slurm partitions
-CPU_PARTITION = "p.hpcl94c"
-GPU_PARTITION = "p.hpcl94g"
+CPU_PARTITION = "p.hpcl8"
+GPU_PARTITION = "p.hpcl8"
 
 
 def submit_job(  # noqa: PLR0913
@@ -198,6 +201,10 @@ def create_instanovo_inference_script(
 
 @app.command()
 def submit_raw_conversion(
+    dataset: Annotated[
+        str,
+        typer.Option("--dataset", help="Dataset name"),
+    ] = "monodelphis",
     partition: Annotated[
         str,
         typer.Option("--partition", "-p", help="Slurm partition for CPU jobs"),
@@ -208,24 +215,29 @@ def submit_raw_conversion(
     ] = False,
 ) -> list[str]:
     """Submit RAW to mzML conversion jobs."""
-    raw_files = sorted(RAW_DIR.glob("*.raw"))
+    paths = dataset_paths(dataset)
+    raw_dir = paths.raw_data
+    mzml_dir = paths.root / "mzml"
+    logs_dir = paths.logs
+
+    raw_files = sorted(raw_dir.glob("*.raw"))
 
     if not raw_files:
-        console.print(f"[red]No RAW files found in {RAW_DIR}[/red]")
+        console.print(f"[red]No RAW files found in {raw_dir}[/red]")
         raise typer.Exit(1)
 
-    console.print(f"[cyan]Found {len(raw_files)} RAW files[/cyan]")
+    console.print(f"[cyan]Found {len(raw_files)} RAW files ({dataset})[/cyan]")
 
-    MZML_DIR.mkdir(parents=True, exist_ok=True)
+    mzml_dir.mkdir(parents=True, exist_ok=True)
 
     job_ids = []
     for raw_file in raw_files:
-        expected_output = MZML_DIR / f"{raw_file.stem}.mzML"
+        expected_output = mzml_dir / f"{raw_file.stem}.mzML"
         if expected_output.exists():
             console.print(f"[yellow]Skip {raw_file.name} (exists)[/yellow]")
             continue
 
-        script = create_raw_to_mzml_script(raw_file, MZML_DIR)
+        script = create_raw_to_mzml_script(raw_file, mzml_dir)
         job_name = f"raw2mzml_{raw_file.stem[:15]}"
 
         if dry_run:
@@ -234,7 +246,7 @@ def submit_raw_conversion(
             job_id = submit_job(
                 script,
                 job_name,
-                LOGS_DIR,
+                logs_dir,
                 partition=partition,
                 time="02:00:00",
                 memory="16G",
@@ -251,6 +263,10 @@ def submit_raw_conversion(
 
 @app.command()
 def submit_instanovo(
+    dataset: Annotated[
+        str,
+        typer.Option("--dataset", help="Dataset name"),
+    ] = "monodelphis",
     partition: Annotated[
         str,
         typer.Option("--partition", "-p", help="Slurm partition for GPU jobs"),
@@ -265,11 +281,16 @@ def submit_instanovo(
     ] = False,
 ) -> str | None:
     """Submit InstaNovo inference job."""
-    output_path = PREDICTIONS_DIR / "instanovo_predictions.csv"
-    PREDICTIONS_DIR.mkdir(parents=True, exist_ok=True)
+    paths = dataset_paths(dataset)
+    predictions_dir = paths.predictions_instanovo
+    mzml_dir = paths.root / "mzml"
+    logs_dir = paths.logs
 
-    script = create_instanovo_inference_script(MZML_DIR, output_path, INSTANOVO_DIR)
-    job_name = "instanovo_predict"
+    output_path = predictions_dir / "instanovo_predictions.csv"
+    predictions_dir.mkdir(parents=True, exist_ok=True)
+
+    script = create_instanovo_inference_script(mzml_dir, output_path, INSTANOVO_DIR)
+    job_name = f"instanovo_{dataset[:10]}"
 
     if dry_run:
         console.print(f"\n[bold]Job: {job_name}[/bold]")
@@ -279,7 +300,7 @@ def submit_instanovo(
     job_id = submit_job(
         script,
         job_name,
-        LOGS_DIR,
+        logs_dir,
         partition=partition,
         time="12:00:00",
         memory="64G",
@@ -293,6 +314,10 @@ def submit_instanovo(
 
 @app.command()
 def submit_all(
+    dataset: Annotated[
+        str,
+        typer.Option("--dataset", help="Dataset name"),
+    ] = "monodelphis",
     cpu_partition: Annotated[
         str,
         typer.Option("--cpu-partition", help="Slurm partition for CPU jobs"),
@@ -311,29 +336,35 @@ def submit_all(
     1. Submit RAW to mzML conversion jobs (CPU)
     2. Submit InstaNovo inference job (GPU, dependent on conversions)
     """
-    console.print("[bold cyan]InstaNovo Pipeline Submission[/bold cyan]")
-    console.print(f"  RAW directory: {RAW_DIR}")
-    console.print(f"  mzML output: {MZML_DIR}")
-    console.print(f"  Predictions: {PREDICTIONS_DIR}")
+    paths = dataset_paths(dataset)
+    raw_dir = paths.raw_data
+    mzml_dir = paths.root / "mzml"
+    predictions_dir = paths.predictions_instanovo
+    logs_dir = paths.logs
+
+    console.print(f"[bold cyan]InstaNovo Pipeline Submission ({dataset})[/bold cyan]")
+    console.print(f"  RAW directory: {raw_dir}")
+    console.print(f"  mzML output: {mzml_dir}")
+    console.print(f"  Predictions: {predictions_dir}")
     console.print(f"  CPU partition: {cpu_partition}")
     console.print(f"  GPU partition: {gpu_partition}")
     console.print()
 
     # Step 1: RAW to mzML conversion
     console.print("\n[bold]Step 1: RAW to mzML conversion[/bold]")
-    raw_files = sorted(RAW_DIR.glob("*.raw"))
+    raw_files = sorted(raw_dir.glob("*.raw"))
     console.print(f"Found {len(raw_files)} RAW files")
 
     conversion_job_ids = []
-    MZML_DIR.mkdir(parents=True, exist_ok=True)
+    mzml_dir.mkdir(parents=True, exist_ok=True)
 
     for raw_file in raw_files:
-        expected_output = MZML_DIR / f"{raw_file.stem}.mzML"
+        expected_output = mzml_dir / f"{raw_file.stem}.mzML"
         if expected_output.exists():
             console.print(f"  [yellow]Skip {raw_file.name} (exists)[/yellow]")
             continue
 
-        script = create_raw_to_mzml_script(raw_file, MZML_DIR)
+        script = create_raw_to_mzml_script(raw_file, mzml_dir)
         job_name = f"raw2mzml_{raw_file.stem[:15]}"
 
         if dry_run:
@@ -342,7 +373,7 @@ def submit_all(
             job_id = submit_job(
                 script,
                 job_name,
-                LOGS_DIR,
+                logs_dir,
                 partition=cpu_partition,
                 time="02:00:00",
                 memory="16G",
@@ -359,11 +390,11 @@ def submit_all(
         dependency = "afterok:" + ":".join(conversion_job_ids)
         console.print(f"  Dependency: {dependency}")
 
-    output_path = PREDICTIONS_DIR / "instanovo_predictions.csv"
-    PREDICTIONS_DIR.mkdir(parents=True, exist_ok=True)
+    output_path = predictions_dir / "instanovo_predictions.csv"
+    predictions_dir.mkdir(parents=True, exist_ok=True)
 
-    script = create_instanovo_inference_script(MZML_DIR, output_path, INSTANOVO_DIR)
-    job_name = "instanovo_predict"
+    script = create_instanovo_inference_script(mzml_dir, output_path, INSTANOVO_DIR)
+    job_name = f"instanovo_{dataset[:10]}"
 
     if dry_run:
         console.print(f"  [dim]Would submit: {job_name} (depends on conversions)[/dim]")
@@ -371,7 +402,7 @@ def submit_all(
         job_id = submit_job(
             script,
             job_name,
-            LOGS_DIR,
+            logs_dir,
             partition=gpu_partition,
             time="12:00:00",
             memory="64G",

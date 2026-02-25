@@ -117,7 +117,6 @@ def predict_irt_koina(
     for batch_start in range(0, len(valid_seqs), batch_size):
         batch_end = min(batch_start + batch_size, len(valid_seqs))
         batch_seqs = valid_seqs[batch_start:batch_end]
-        batch_charges = valid_charges[batch_start:batch_end]
         batch_indices = valid_indices[batch_start:batch_end]
 
         inputs = [
@@ -126,18 +125,6 @@ def predict_irt_koina(
                 "shape": [len(batch_seqs), 1],
                 "datatype": "BYTES",
                 "data": batch_seqs,
-            },
-            {
-                "name": "precursor_charges",
-                "shape": [len(batch_charges), 1],
-                "datatype": "INT32",
-                "data": batch_charges,
-            },
-            {
-                "name": "collision_energies",
-                "shape": [len(batch_seqs), 1],
-                "datatype": "FP32",
-                "data": [25.0] * len(batch_seqs),
             },
         ]
         payload = {"inputs": inputs}

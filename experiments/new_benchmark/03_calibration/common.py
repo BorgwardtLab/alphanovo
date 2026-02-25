@@ -39,7 +39,7 @@ CONTEXT_PATH = Path("/fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/v0.7/contex
 
 # SLURM settings
 PARTITION_CPU = "p.hpcl8"
-PARTITION_GPU = "p.hpcl8"
+PARTITION_GPU = "p.hpcl91"
 
 
 # ---------------------------------------------------------------------------
@@ -80,6 +80,9 @@ class DatasetPaths:
     logs: Path
 
 
+_DATASET_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
+
+
 def dataset_paths(dataset: str) -> DatasetPaths:
     """Build a :class:`DatasetPaths` for *dataset*.
 
@@ -91,7 +94,16 @@ def dataset_paths(dataset: str) -> DatasetPaths:
     Returns
     -------
     DatasetPaths
+
+    Raises
+    ------
+    ValueError
+        If *dataset* contains path separators or other unsafe characters.
     """
+    if not _DATASET_RE.match(dataset):
+        raise ValueError(
+            f"Invalid dataset name: {dataset!r}. Must contain only alphanumeric characters, hyphens, and underscores."
+        )
     root = WORKTREE / "data" / dataset
     return DatasetPaths(
         dataset=dataset,
@@ -119,13 +131,10 @@ def discover_datasets() -> list[str]:
     return datasets
 
 
-# Deprecated aliases — default to monodelphis for backward compatibility.
-# Still used by: 02_model_inference/ (HDF_DIR), function defaults (CACHE_DIR).
-# Remove once inference scripts are updated to accept --dataset.
-_DEFAULT = dataset_paths("monodelphis")
-DATA_DIR = _DEFAULT.root
-CACHE_DIR = _DEFAULT.cache
-HDF_DIR = _DEFAULT.hdf
+# Valid parameter values (single source of truth for validation).
+VALID_PREDICTORS = ("prosit", "ptcm")
+VALID_CLASSIFIERS = ("mlp", "tabpfn")
+VALID_MODELS = ("alphanovo", "instanovo")
 
 # Valid amino acids
 VALID_AA = frozenset("ACDEFGHIKLMNPQRSTVWY")
@@ -419,12 +428,12 @@ def compute_delta_mass_ppm(sequence: str, precursor_mz: float, charge: int) -> f
     Returns
     -------
     float
-        ``(observed - theoretical) / theoretical * 1e6``, or 0.0 if the
+        ``(observed - theoretical) / theoretical * 1e6``, or ``nan`` if the
         theoretical m/z cannot be computed.
     """
     theoretical_mz = compute_theoretical_mz(sequence, charge)
     if theoretical_mz <= 0:
-        return 0.0
+        return float("nan")
     return (precursor_mz - theoretical_mz) / theoretical_mz * 1e6
 
 
@@ -436,12 +445,11 @@ def compute_delta_mass_ppm(sequence: str, precursor_mz: float, charge: int) -> f
 def compute_beam_features(df: pd.DataFrame) -> pd.DataFrame:
     """Compute beam search features from beam log-probability columns.
 
-    Computes ``margin``, ``median_margin``, ``entropy``, and ``z_score``
-    exclusively from ``log_probs_beam_{1..5}`` columns.  The ``log_probs``
-    column is NOT used -- this avoids double-counting (AlphaNovo, where
-    ``log_probs == log_probs_beam_1``) and model-mixing (InstaNovo, where
-    ``log_probs`` comes from InstaNovo+ while beam columns come from raw
-    InstaNovo).
+    Computes ``margin``, ``median_margin``, and ``entropy`` exclusively from
+    ``log_probs_beam_{1..5}`` columns.  The ``log_probs`` column is NOT
+    used -- this avoids double-counting (AlphaNovo, where ``log_probs ==
+    log_probs_beam_1``) and model-mixing (InstaNovo, where ``log_probs``
+    comes from InstaNovo+ while beam columns come from raw InstaNovo).
 
     All features are computed in probability space for consistency.
 
@@ -455,8 +463,6 @@ def compute_beam_features(df: pd.DataFrame) -> pd.DataFrame:
     pd.DataFrame
         Copy of *df* with beam features added/updated.
     """
-    from scipy.stats import entropy as scipy_entropy
-
     df = df.copy()
 
     beam_log_cols = [f"log_probs_beam_{i}" for i in range(1, 6)]
@@ -475,17 +481,13 @@ def compute_beam_features(df: pd.DataFrame) -> pd.DataFrame:
     # median_margin: beam_1 - median(beam_2..5) (exclude top from comparison)
     df["median_margin"] = top_probs - np.median(beam_probs[:, 1:], axis=1)
 
-    # entropy: Shannon entropy over all 5 beam probs (normalised)
+    # entropy: vectorised Shannon entropy over all 5 beam probs (normalised)
     beam_sum = beam_probs.sum(axis=1, keepdims=True)
     beam_sum = np.where(beam_sum < 1e-30, 1.0, beam_sum)
     beam_normed = beam_probs / beam_sum
-    df["entropy"] = np.array([scipy_entropy(row) for row in beam_normed])
-
-    # z_score: (beam_1 - mean(all_beams)) / std(all_beams)
-    mean_all = beam_probs.mean(axis=1)
-    std_all = beam_probs.std(axis=1)
-    std_all = np.where(std_all < 1e-30, 1.0, std_all)
-    df["z_score"] = (top_probs - mean_all) / std_all
+    # H = -sum(p * log(p)), with 0*log(0) = 0
+    log_probs = np.where(beam_normed > 0, np.log(beam_normed), 0.0)
+    df["entropy"] = -(beam_normed * log_probs).sum(axis=1)
 
     return df
 
@@ -497,7 +499,7 @@ def compute_beam_features(df: pd.DataFrame) -> pd.DataFrame:
 
 def load_fasta_labels(
     cache_name: str,
-    cache_dir: Path = CACHE_DIR,
+    cache_dir: Path,
 ) -> pd.DataFrame:
     """Load FASTA mapping labels from cached parquet (deduplicated by sequence).
 
@@ -506,8 +508,7 @@ def load_fasta_labels(
     cache_name : str
         Cache file prefix, e.g. ``"alphanovo_raw"`` or ``"instanovo_raw"``.
     cache_dir : Path
-        Directory containing cached parquet files.  Defaults to the
-        monodelphis cache directory for backward compatibility.
+        Directory containing cached parquet files.
 
     Returns
     -------
@@ -747,6 +748,21 @@ def train_tabpfn(
 # ---------------------------------------------------------------------------
 
 
+_URL_RE = re.compile(r"^https?://[a-zA-Z0-9._:/-]+$")
+
+
+def validate_url(url: str, name: str = "URL") -> None:
+    """Validate that *url* looks like a safe HTTP(S) URL.
+
+    Raises
+    ------
+    ValueError
+        If the URL contains unexpected characters.
+    """
+    if not _URL_RE.match(url):
+        raise ValueError(f"Invalid {name}: {url!r}. Must be an http(s) URL with no special characters.")
+
+
 def sbatch_submit(script: str, dependency: str | None = None) -> str | None:
     """Submit a SLURM job and return the job ID.
 
@@ -786,13 +802,58 @@ def sbatch_submit(script: str, dependency: str | None = None) -> str | None:
     return None
 
 
-def get_num_hdf_files(hdf_dir: Path = HDF_DIR) -> int:
+def submit_job(
+    script: str,
+    description: str,
+    *,
+    after: str | list[str] | None = None,
+) -> str | None:
+    """Submit a SLURM job with dependency formatting and console logging.
+
+    Higher-level wrapper around :func:`sbatch_submit` that handles the
+    common pattern of converting raw job ID(s) to an ``afterok:`` dependency
+    string and printing the outcome.
+
+    Parameters
+    ----------
+    script : str
+        SLURM job script content.
+    description : str
+        Human-readable label for log messages (e.g. ``"Score array"``).
+    after : str | list[str] | None
+        Job ID(s) this job should wait for.  A single string or list of
+        strings are automatically wrapped in ``afterok:``.
+
+    Returns
+    -------
+    str | None
+        SLURM job ID on success, ``None`` on failure.
+    """
+    from rich.console import Console
+
+    console = Console()
+
+    if isinstance(after, list):
+        dep_str = f"afterok:{':'.join(after)}" if after else None
+    elif after is not None:
+        dep_str = f"afterok:{after}"
+    else:
+        dep_str = None
+
+    job_id = sbatch_submit(script, dependency=dep_str)
+    if job_id:
+        console.print(f"  [green]{description}: {job_id}[/green]")
+    else:
+        console.print(f"  [red]{description}: failed to submit[/red]")
+    return job_id
+
+
+def get_num_hdf_files(hdf_dir: Path) -> int:
     """Count the number of HDF files in *hdf_dir*.
 
     Parameters
     ----------
     hdf_dir : Path
-        Directory containing HDF files.  Defaults to the monodelphis
-        HDF directory for backward compatibility.
+        Directory containing HDF files.
     """
     return len(list(hdf_dir.glob("*.hdf")))

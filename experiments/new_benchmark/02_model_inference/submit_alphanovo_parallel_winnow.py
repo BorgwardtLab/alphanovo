@@ -11,6 +11,7 @@ Usage:
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 from textwrap import dedent
 from typing import Annotated
@@ -19,15 +20,17 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+# Import dataset_paths from calibration common
+_CALIBRATION_DIR = Path(__file__).resolve().parent.parent / "03_calibration"
+if str(_CALIBRATION_DIR) not in sys.path:
+    sys.path.insert(0, str(_CALIBRATION_DIR))
+
+from common import WORKTREE, dataset_paths  # noqa: E402
+
 console = Console()
 app = typer.Typer()
 
 # Paths
-ALPHANOVO_DIR = Path("/fs/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat-new-benchmark")
-MONODELPHIS_DIR = ALPHANOVO_DIR / "data" / "monodelphis"
-HDF_DIR = MONODELPHIS_DIR / "hdf"
-PREDICTIONS_DIR = MONODELPHIS_DIR / "predictions_winnow"
-LOGS_DIR = MONODELPHIS_DIR / "logs"
 CHECKPOINT_PATH = Path("/fs/pool/pool-mann-borgwardt/alphanovo/checkpoints/last.ckpt")
 
 # Slurm partition
@@ -88,7 +91,7 @@ def create_inference_script(
         echo "Start time: $(date)"
         echo "Node: $(hostname)"
 
-        cd {ALPHANOVO_DIR}
+        cd {WORKTREE}
 
         HDF_FILE="{hdf_file}"
         OUTPUT_DIR="{output_dir}"
@@ -107,7 +110,10 @@ def create_inference_script(
             model.n_beams={num_beams} \\
             model.num_return_sequences={num_return_sequences} \\
             model.prediction_method=constrained \\
-            logs.wandb.enable=false
+            logs.wandb.enable=false \\
+            logs.tb.enable=false \\
+            logs.comet.enable=false \\
+            logs.csv.enable=false
 
         echo ""
         echo "Inference complete for {hdf_file.name}"
@@ -117,6 +123,10 @@ def create_inference_script(
 
 @app.command()
 def submit(
+    dataset: Annotated[
+        str,
+        typer.Option("--dataset", help="Dataset name"),
+    ] = "monodelphis",
     partition: Annotated[
         str,
         typer.Option("--partition", "-p", help="Slurm partition for GPU jobs"),
@@ -143,9 +153,14 @@ def submit(
     ] = False,
 ) -> None:
     """Submit parallel AlphaNovo inference jobs (one per HDF file)."""
-    console.print("[bold cyan]AlphaNovo Parallel Winnow Inference[/bold cyan]")
-    console.print(f"  HDF input: {HDF_DIR}")
-    console.print(f"  Output: {PREDICTIONS_DIR}")
+    paths = dataset_paths(dataset)
+    hdf_dir = paths.hdf
+    predictions_dir = paths.predictions
+    logs_dir = paths.logs
+
+    console.print(f"[bold cyan]AlphaNovo Parallel Winnow Inference ({dataset})[/bold cyan]")
+    console.print(f"  HDF input: {hdf_dir}")
+    console.print(f"  Output: {predictions_dir}")
     console.print(f"  Checkpoint: {CHECKPOINT_PATH}")
     console.print(f"  Partition: {partition}")
     console.print(f"  Beam config: num_beams={num_beams}, num_return_sequences={num_return_sequences}")
@@ -156,20 +171,20 @@ def submit(
         console.print(f"[red]Checkpoint not found: {CHECKPOINT_PATH}[/red]")
         raise typer.Exit(1)
 
-    hdf_files = sorted(HDF_DIR.glob("*.hdf"))
+    hdf_files = sorted(hdf_dir.glob("*.hdf"))
     if not hdf_files:
-        console.print(f"[red]No HDF files found in {HDF_DIR}[/red]")
+        console.print(f"[red]No HDF files found in {hdf_dir}[/red]")
         raise typer.Exit(1)
 
     console.print(f"[cyan]Found {len(hdf_files)} HDF files[/cyan]")
 
     # Create output directory
-    PREDICTIONS_DIR.mkdir(parents=True, exist_ok=True)
+    predictions_dir.mkdir(parents=True, exist_ok=True)
 
     # Filter out files with existing output
     files_to_process = []
     for hdf_file in hdf_files:
-        output_csv = PREDICTIONS_DIR / f"{hdf_file.stem}_winnow.csv"
+        output_csv = predictions_dir / f"{hdf_file.stem}_winnow.csv"
         if skip_existing and output_csv.exists():
             continue
         files_to_process.append(hdf_file)
@@ -190,7 +205,7 @@ def submit(
     for hdf_file in files_to_process:
         script = create_inference_script(
             hdf_file,
-            PREDICTIONS_DIR,
+            predictions_dir,
             CHECKPOINT_PATH,
             num_beams=num_beams,
             num_return_sequences=num_return_sequences,
@@ -203,7 +218,7 @@ def submit(
             job_id = submit_job(
                 script,
                 job_name,
-                LOGS_DIR,
+                logs_dir,
                 partition=partition,
                 time=time,
                 memory="32G",
@@ -219,12 +234,21 @@ def submit(
 
 
 @app.command()
-def status() -> None:
+def status(
+    dataset: Annotated[
+        str,
+        typer.Option("--dataset", help="Dataset name"),
+    ] = "monodelphis",
+) -> None:
     """Check status of submitted jobs and output files."""
     import getpass
 
+    paths = dataset_paths(dataset)
+    hdf_dir = paths.hdf
+    predictions_dir = paths.predictions
+
     # Show running jobs
-    console.print("[bold cyan]Running Jobs[/bold cyan]")
+    console.print(f"[bold cyan]Running Jobs ({dataset})[/bold cyan]")
     result = subprocess.run(  # noqa: S603
         ["squeue", "-u", getpass.getuser(), "--format=%.10i %.25j %.10P %.8T %.10M %.6D %R"],  # noqa: S607
         capture_output=True,
@@ -237,8 +261,8 @@ def status() -> None:
 
     # Show output files
     console.print("\n[bold cyan]Output Files[/bold cyan]")
-    hdf_files = sorted(HDF_DIR.glob("*.hdf"))
-    winnow_files = {f.stem.replace("_winnow", ""): f for f in PREDICTIONS_DIR.glob("*_winnow.csv")}
+    hdf_files = sorted(hdf_dir.glob("*.hdf"))
+    winnow_files = {f.stem.replace("_winnow", ""): f for f in predictions_dir.glob("*_winnow.csv")}
 
     table = Table(show_header=True)
     table.add_column("HDF File")
