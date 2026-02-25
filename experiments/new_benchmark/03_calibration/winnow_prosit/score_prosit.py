@@ -13,7 +13,7 @@ Usage
         process --file-idx 0
 
     uv run python experiments/new_benchmark/03_calibration/winnow_prosit/score_prosit.py \
-        merge --output-dir data/monodelphis/winnow_prosit_alphanovo
+        merge --output-dir data/monodelphis/prosit_scored_alphanovo
 """
 
 from __future__ import annotations
@@ -31,16 +31,15 @@ from loguru import logger
 from rich.console import Console
 from rich.progress import BarColumn, Progress, TaskProgressColumn, TextColumn
 
-_CALIBRATION_DIR = Path(__file__).resolve().parent.parent
-if str(_CALIBRATION_DIR) not in sys.path:
-    sys.path.insert(0, str(_CALIBRATION_DIR))
+_CALIBRATION_DIR = str(Path(__file__).resolve().parent.parent)
+if _CALIBRATION_DIR not in sys.path:
+    sys.path.insert(0, _CALIBRATION_DIR)
 from common import (
     VALID_AA,
     clean_sequence,
     compute_spectral_features,
     dataset_paths,
     get_sorted_hdf_files,
-    load_spectrum_from_hdf,
 )
 
 console = Console()
@@ -97,7 +96,7 @@ def predict_ms2_koina(
         List of ``(mz, intensity)`` tuples for each input peptide. Empty
         arrays are returned for sequences that could not be predicted.
     """
-    results: list[tuple[np.ndarray, np.ndarray]] = [(np.array([]), np.array([]))] * len(sequences)
+    results: list[tuple[np.ndarray, np.ndarray]] = [(np.array([]), np.array([])) for _ in range(len(sequences))]
 
     valid_indices: list[int] = []
     valid_seqs: list[str] = []
@@ -249,7 +248,7 @@ def process(
     if hdf_dir is None:
         hdf_dir = paths.hdf
     if output_dir is None:
-        output_dir = paths.root / f"winnow_prosit_{denovo_model}"
+        output_dir = paths.root / f"prosit_scored_{denovo_model}"
 
     console.print("\n[bold cyan]Winnow-Prosit Spectral Scoring[/bold cyan]")
     console.print(f"  Dataset: {dataset}")
@@ -263,7 +262,7 @@ def process(
     hdf_files = get_sorted_hdf_files(hdf_dir)
     if file_idx >= len(hdf_files):
         logger.error(f"File index {file_idx} out of range (have {len(hdf_files)} files)")
-        sys.exit(1)
+        raise typer.Exit(1)
     hdf_path = hdf_files[file_idx]
 
     # Resolve predictions CSV — try winnow naming conventions
@@ -275,7 +274,7 @@ def process(
         pred_path = predictions_dir / f"{raw_name}_predictions.csv"
     if not pred_path.exists():
         logger.error(f"No prediction file found for file {file_idx} ({raw_name})")
-        sys.exit(1)
+        raise typer.Exit(1)
 
     logger.info(f"HDF: {hdf_path.name}")
     logger.info(f"Predictions: {pred_path.name}")
@@ -302,7 +301,7 @@ def process(
         charges_col = df["prec_charge"].astype(int).tolist()
     else:
         logger.error("No charge column found")
-        sys.exit(1)
+        raise typer.Exit(1)
 
     # ----- Clean top-1 and beam-2 sequences -----
     if "preds" in df.columns:
@@ -368,65 +367,71 @@ def process(
     chimeric_ion_matches_list: list[float] = []
     chimeric_ion_match_intensity_list: list[float] = []
 
-    with Progress(
-        TextColumn("[progress.description]{task.description}"),
-        BarColumn(),
-        TaskProgressColumn(),
-    ) as progress:
-        task = progress.add_task("Matching spectra", total=len(df))
+    with h5py.File(hdf_path, "r") as hdf_file:
+        precursor_df = hdf_file["library"]["precursor_df"]
+        fragment_df = hdf_file["library"]["fragment_df"]
 
-        for i in range(len(df)):
-            progress.advance(task)
-            try:
-                spec_idx = int(spec_indices[i])
-                if spec_idx >= n_spectra_hdf:
-                    raise ValueError(f"spec_idx {spec_idx} >= {n_spectra_hdf}")
+        with Progress(
+            TextColumn("[progress.description]{task.description}"),
+            BarColumn(),
+            TaskProgressColumn(),
+        ) as progress:
+            task = progress.add_task("Matching spectra", total=len(df))
 
-                exp_mz, exp_int, _, _ = load_spectrum_from_hdf(hdf_path, spec_idx)
+            for i in range(len(df)):
+                progress.advance(task)
+                try:
+                    spec_idx = int(spec_indices[i])
+                    if spec_idx >= n_spectra_hdf:
+                        raise ValueError(f"spec_idx {spec_idx} >= {n_spectra_hdf}")
 
-                # Top-1 features
-                pred_mz_t1, pred_int_t1 = top1_ms2[i]
-                if len(exp_mz) > 0 and len(pred_mz_t1) > 0:
-                    rate, n_m, int_frac, sa = compute_spectral_features(
-                        pred_mz_t1, pred_int_t1, exp_mz, exp_int, tolerance
-                    )
-                    ion_matches_list.append(rate)
-                    ion_match_intensity_list.append(int_frac)
-                    spectral_angle_list.append(sa)
-                else:
+                    start = int(precursor_df["flat_frag_start_idx"][spec_idx])
+                    stop = int(precursor_df["flat_frag_stop_idx"][spec_idx])
+                    exp_mz = np.array(fragment_df["mz"][start:stop])
+                    exp_int = np.array(fragment_df["intensity"][start:stop])
+
+                    # Top-1 features
+                    pred_mz_t1, pred_int_t1 = top1_ms2[i]
+                    if len(exp_mz) > 0 and len(pred_mz_t1) > 0:
+                        rate, _, int_frac, sa = compute_spectral_features(
+                            pred_mz_t1, pred_int_t1, exp_mz, exp_int, tolerance
+                        )
+                        ion_matches_list.append(rate)
+                        ion_match_intensity_list.append(int_frac)
+                        spectral_angle_list.append(sa)
+                    else:
+                        ion_matches_list.append(0.0)
+                        ion_match_intensity_list.append(0.0)
+                        spectral_angle_list.append(0.0)
+
+                    # Chimeric (beam-2) features
+                    pred_mz_b2, pred_int_b2 = beam2_ms2[i]
+                    if len(exp_mz) > 0 and len(pred_mz_b2) > 0:
+                        c_rate, _, c_int_frac, _ = compute_spectral_features(
+                            pred_mz_b2, pred_int_b2, exp_mz, exp_int, tolerance
+                        )
+                        chimeric_ion_matches_list.append(c_rate)
+                        chimeric_ion_match_intensity_list.append(c_int_frac)
+                    else:
+                        chimeric_ion_matches_list.append(0.0)
+                        chimeric_ion_match_intensity_list.append(0.0)
+
+                except Exception as e:
+                    logger.debug(f"Failed to process spectrum {spec_indices[i]}: {e}")
                     ion_matches_list.append(0.0)
                     ion_match_intensity_list.append(0.0)
                     spectral_angle_list.append(0.0)
-
-                # Chimeric (beam-2) features
-                pred_mz_b2, pred_int_b2 = beam2_ms2[i]
-                if len(exp_mz) > 0 and len(pred_mz_b2) > 0:
-                    c_rate, c_n_m, c_int_frac, _ = compute_spectral_features(
-                        pred_mz_b2, pred_int_b2, exp_mz, exp_int, tolerance
-                    )
-                    chimeric_ion_matches_list.append(c_rate)
-                    chimeric_ion_match_intensity_list.append(c_int_frac)
-                else:
                     chimeric_ion_matches_list.append(0.0)
                     chimeric_ion_match_intensity_list.append(0.0)
 
-            except Exception as e:
-                logger.debug(f"Failed to process spectrum {spec_indices[i]}: {e}")
-                ion_matches_list.append(0.0)
-                ion_match_intensity_list.append(0.0)
-                spectral_angle_list.append(0.0)
-                chimeric_ion_matches_list.append(0.0)
-                chimeric_ion_match_intensity_list.append(0.0)
-
     # ----- Attach columns -----
-    df = df.copy()
-    df["ion_matches"] = ion_matches_list
-    df["ion_match_intensity"] = ion_match_intensity_list
+    df["ion_match_rate"] = ion_matches_list
+    df["intensity_fraction"] = ion_match_intensity_list
     df["spectral_angle"] = spectral_angle_list
-    df["is_missing_prosit_features"] = is_missing_prosit
-    df["chimeric_ion_matches"] = chimeric_ion_matches_list
-    df["chimeric_ion_match_intensity"] = chimeric_ion_match_intensity_list
-    df["is_missing_chimeric_features"] = is_missing_chimeric
+    df["is_missing_spectral"] = is_missing_prosit
+    df["chimeric_ion_match_rate"] = chimeric_ion_matches_list
+    df["chimeric_intensity_fraction"] = chimeric_ion_match_intensity_list
+    df["is_missing_chimeric"] = is_missing_chimeric
 
     # ----- Save -----
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -455,11 +460,11 @@ def merge(
 ) -> None:
     """Merge all per-file scored CSVs into ``all_scored.csv``."""
     if output_dir is None:
-        output_dir = dataset_paths(dataset).root / f"winnow_prosit_{denovo_model}"
+        output_dir = dataset_paths(dataset).root / f"prosit_scored_{denovo_model}"
     files = sorted(output_dir.glob("scored_file_*.csv"))
     if not files:
         logger.error(f"No scored files found in {output_dir}")
-        sys.exit(1)
+        raise typer.Exit(1)
 
     logger.info(f"Merging {len(files)} files from {output_dir}...")
     dfs = [pd.read_csv(f) for f in files]
