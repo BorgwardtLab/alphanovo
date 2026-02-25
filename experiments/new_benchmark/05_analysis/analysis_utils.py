@@ -275,6 +275,19 @@ def _load_model_data(
     if "maps_to_fasta" not in base_df.columns:
         base_df = _attach_fasta_mapping(base_df, f"{model_key}_raw", cache_dir=cache_dir)
 
+    # Derive experiment group from spectrum_id (raw file name).
+    # E.g. "..._Chymotrypsin_GPF350_460_..." -> "Chymotrypsin"
+    if "spectrum_id" in base_df.columns:
+        base_df["group"] = (
+            base_df["spectrum_id"]
+            .astype(str)
+            .str.replace(r"\.mzML", "", regex=True)
+            .str.split(":")
+            .str[0]
+            .str.extract(r"_SA_(\w+?)_GPF", expand=False)
+            .fillna("unknown")
+        )
+
     # Rank-percentile of raw_score for cross-model comparisons.
     # Different models have incomparable raw_score distributions (e.g.
     # AlphaNovo joint-token prob ~0.008 vs InstaNovo refinement ~0.43),
