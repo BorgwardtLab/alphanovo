@@ -277,7 +277,6 @@ class PeptideDecoder(nn.Module):
 
         tgt_key_padding_mask = tgt.sum(axis=2) == 0
         tgt = self.pos_encoder(tgt)
-        # Create mask directly on device to avoid CPU->GPU transfer issues with torch.compile
         tgt_mask = generate_tgt_mask(tgt.shape[1], device=self.device)
         preds = self.transformer_decoder(
             tgt=tgt,

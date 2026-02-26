@@ -2,4 +2,3 @@ devices: auto
 accelerator: auto
 n_workers: 18
 num_nodes: 1
-compile: true
