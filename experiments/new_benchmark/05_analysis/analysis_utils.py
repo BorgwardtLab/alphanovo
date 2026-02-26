@@ -70,10 +70,10 @@ MATCH_COLOR = "#009E73"  # Okabe-Ito green
 NOMATCH_COLOR = "#D55E00"  # Okabe-Ito vermillion
 GRAY_COLOR = "#000000"  # Okabe-Ito black
 
-# Feature columns for discrimination analysis (14 calibration features)
+# Feature columns for discrimination analysis (13 calibration features).
+# delta_mass_ppm excluded: non-discriminative for constrained-decoding models.
 FEATURE_COLUMNS: list[str] = [
     "confidence",
-    "delta_mass_ppm",
     "ion_match_rate",
     "intensity_fraction",
     "spectral_angle",
@@ -94,7 +94,6 @@ FEATURE_CATEGORIES: dict[str, str] = {
     "margin": "model",
     "median_margin": "model",
     "entropy": "model",
-    "delta_mass_ppm": "mass",
     "ion_match_rate": "spectral",
     "intensity_fraction": "spectral",
     "spectral_angle": "spectral",
@@ -110,7 +109,6 @@ CATEGORY_COLORS: dict[str, str] = {
     "model": "#0072B2",  # Okabe-Ito blue
     "spectral": "#009E73",  # Okabe-Ito green
     "retention": "#E69F00",  # Okabe-Ito orange
-    "mass": "#CC79A7",  # Okabe-Ito purple
 }
 
 
@@ -126,8 +124,9 @@ class BenchmarkData:
     Attributes
     ----------
     alphanovo : pd.DataFrame
-        AlphaNovo predictions with columns: raw_score, maps_to_fasta,
-        normalized_seq, plus one column per available strategy.
+        AlphaNovo predictions with columns: raw_score, normalized_seq,
+        has_search_result, matches_search_result, plus one column per
+        available calibration strategy.
     instanovo : pd.DataFrame | None
         InstaNovo predictions (same schema).
     n_alphanovo : int
@@ -136,6 +135,8 @@ class BenchmarkData:
         Total InstaNovo predictions loaded.
     strategies : list[str]
         Strategy keys available across models (union).
+    n_search_engine_results : int
+        Total search engine identifications for this dataset.
     """
 
     alphanovo: pd.DataFrame
@@ -143,6 +144,7 @@ class BenchmarkData:
     n_alphanovo: int = 0
     n_instanovo: int = 0
     strategies: list[str] = field(default_factory=list)
+    n_search_engine_results: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -304,7 +306,75 @@ def _load_model_data(
     return base_df, n, available
 
 
-def load_data(dataset: str = "monodelphis") -> BenchmarkData:
+def _parse_spectrum_id(df: pd.DataFrame) -> pd.DataFrame:
+    """Parse ``spectrum_id`` into ``raw_name`` and ``scan_number`` columns.
+
+    Handles the format ``raw_name.mzML:scan_number`` used by de novo
+    predictions.  The ``.mzML`` suffix is stripped from the raw name.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Must contain a ``spectrum_id`` column.
+
+    Returns
+    -------
+    pd.DataFrame
+        Input DataFrame with ``raw_name`` and ``scan_number`` added.
+    """
+    # Strip .mzML suffix, then split on ':'
+    cleaned = df["spectrum_id"].astype(str).str.replace(".mzML", "", regex=False)
+    parts = cleaned.str.rsplit(":", n=1)
+    df["raw_name"] = parts.str[0]
+    df["scan_number"] = parts.str[1].astype(int)
+    return df
+
+
+def _attach_search_engine_results(
+    df: pd.DataFrame,
+    search_df: pd.DataFrame,
+) -> pd.DataFrame:
+    """Join de novo predictions with search engine results at spectrum level.
+
+    Adds columns ``has_search_result``, ``search_sequence``, and
+    ``matches_search_result`` to *df*.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        De novo predictions with ``raw_name``, ``scan_number``, and
+        ``normalized_seq`` columns.
+    search_df : pd.DataFrame
+        Search engine results with ``raw_name``, ``scan_number``, and
+        ``search_sequence`` columns.
+
+    Returns
+    -------
+    pd.DataFrame
+        Input DataFrame with search engine match columns added.
+    """
+    df = df.merge(
+        search_df[["raw_name", "scan_number", "search_sequence"]],
+        on=["raw_name", "scan_number"],
+        how="left",
+    )
+    df["has_search_result"] = df["search_sequence"].notna()
+    df["matches_search_result"] = df["has_search_result"] & (df["normalized_seq"] == df["search_sequence"])
+
+    n_with = df["has_search_result"].sum()
+    n_match = df["matches_search_result"].sum()
+    match_rate = 100 * n_match / n_with if n_with > 0 else 0.0
+    logger.info(
+        f"Search engine join: {n_with:,}/{len(df):,} spectra have search results, {n_match:,} match ({match_rate:.1f}%)"
+    )
+    return df
+
+
+def load_data(
+    dataset: str = "monodelphis",
+    alphanovo_key: str = "alphanovo",
+    search_df: pd.DataFrame | None = None,
+) -> BenchmarkData:
     """Load AlphaNovo and InstaNovo datasets with all available strategies.
 
     When both models are loaded and share a ``spectrum_id`` column, an
@@ -316,6 +386,15 @@ def load_data(dataset: str = "monodelphis") -> BenchmarkData:
     ----------
     dataset : str
         Dataset name (directory under ``data/``).
+    alphanovo_key : str
+        Model key for AlphaNovo calibrated data.  Use
+        ``"alphanovo_noconstraint"`` to load unconstrained results from
+        directories like ``winnow_prosit_alphanovo_noconstraint/``.
+    search_df : pd.DataFrame | None
+        Pre-loaded search engine results with columns ``(raw_name,
+        scan_number, search_sequence)``.  If provided, each model's
+        predictions are joined at the spectrum level to produce
+        ``has_search_result`` and ``matches_search_result`` columns.
 
     Returns
     -------
@@ -323,7 +402,7 @@ def load_data(dataset: str = "monodelphis") -> BenchmarkData:
         Container with both DataFrames and metadata.
     """
     paths = dataset_paths(dataset)
-    alphanovo_df, n_alphanovo, strats_an = _load_model_data("alphanovo", root=paths.root, cache_dir=paths.cache)
+    alphanovo_df, n_alphanovo, strats_an = _load_model_data(alphanovo_key, root=paths.root, cache_dir=paths.cache)
     if alphanovo_df is None:
         raise FileNotFoundError(
             f"No calibrated data found for AlphaNovo in {paths.root}. Run at least one calibration strategy first."
@@ -350,6 +429,17 @@ def load_data(dataset: str = "monodelphis") -> BenchmarkData:
             f"{n_in_before - n_instanovo:,} IN)"
         )
 
+    # Join with search engine results at spectrum level.
+    n_search = 0
+    if search_df is not None:
+        n_search = len(search_df)
+        if "spectrum_id" in alphanovo_df.columns:
+            alphanovo_df = _parse_spectrum_id(alphanovo_df)
+            alphanovo_df = _attach_search_engine_results(alphanovo_df, search_df)
+        if instanovo_df is not None and "spectrum_id" in instanovo_df.columns:
+            instanovo_df = _parse_spectrum_id(instanovo_df)
+            instanovo_df = _attach_search_engine_results(instanovo_df, search_df)
+
     # Union of available strategies (preserving order)
     all_strategies = list(dict.fromkeys(strats_an + strats_in))
 
@@ -359,6 +449,7 @@ def load_data(dataset: str = "monodelphis") -> BenchmarkData:
         n_alphanovo=n_alphanovo,
         n_instanovo=n_instanovo,
         strategies=all_strategies,
+        n_search_engine_results=n_search,
     )
 
 

@@ -73,6 +73,7 @@ class DatasetPaths:
     root: Path
     hdf: Path
     search_engine_hdf: Path
+    search_results: Path
     cache: Path
     raw_data: Path
     predictions: Path
@@ -110,6 +111,7 @@ def dataset_paths(dataset: str) -> DatasetPaths:
         root=root,
         hdf=root / "hdf",
         search_engine_hdf=root / "search_engine_hdf",
+        search_results=root / "search_results",
         cache=root / "cache",
         raw_data=root / "raw_data",
         predictions=root / "predictions_winnow",
