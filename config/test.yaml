@@ -4,6 +4,7 @@ defaults:
   - model: test
   - preprocessing: test
   - training: test
+  - optimizer: adamw
   - inference: test
   - logs: test
   - loaders: test
@@ -11,6 +12,9 @@ defaults:
   - debug: test
   - augmentation: none
   - _self_
+
+optimizer:
+  lr: 1e-4
 
 # Hydra configuration for tests
 hydra:

@@ -50,6 +50,9 @@ class SpectrumEncoder(torch.nn.Module):
         Maximum wavelength for RoPE frequency schedule. Default: 1e4.
     rope_lambda_min : float, optional
         Minimum wavelength for RoPE frequency schedule. Default: 1e-5.
+    partial_rotary_factor : float, optional
+        Fraction of head dimensions that receive RoPE (0, 1]. The remaining
+        dimensions are position-free content channels. Default: 1.0 (full RoPE).
 
     Attributes
     ----------
@@ -120,6 +123,7 @@ class SpectrumEncoder(torch.nn.Module):
         final_layer_norm: bool = False,
         rope_lambda_max: float = 1e4,
         rope_lambda_min: float = 1e-5,
+        partial_rotary_factor: float = 1.0,
     ) -> None:
         """Initialize a SpectrumEncoder."""
         super().__init__()
@@ -136,7 +140,8 @@ class SpectrumEncoder(torch.nn.Module):
             self.peak_encoder = torch.nn.Linear(2, dim_model)
 
         head_dim = dim_model // n_head
-        self.mass_basis = MassBasis(head_dim, lambda_max=rope_lambda_max, lambda_min=rope_lambda_min)
+        rotary_dim = int(head_dim * partial_rotary_factor) // 2 * 2
+        self.mass_basis = MassBasis(rotary_dim, lambda_max=rope_lambda_max, lambda_min=rope_lambda_min)
 
         self.layers = torch.nn.ModuleList(
             [

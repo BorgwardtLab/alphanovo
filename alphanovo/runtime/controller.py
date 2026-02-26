@@ -346,6 +346,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             self.model,
             datamodule=self.datamodule,
             ckpt_path=ckpt_path,
+            weights_only=False,
         )
         log_rank_zero("info", "Wrapped up training loop.")
 
@@ -452,8 +453,15 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
                 limit_train_batches=limit_train_batches,
             )
             trainer_val_check_interval = int(val_check_interval)
+            computed_max_steps = int(steps_per_epoch * self.config.training.max_epochs)
             with open_dict(self.config.training):
-                self.config.training.max_steps = int(steps_per_epoch * self.config.training.max_epochs)
+                if "max_steps" not in self.config.training:
+                    self.config.training.max_steps = computed_max_steps
+                else:
+                    self.config.training.max_steps = min(
+                        int(self.config.training.max_steps),
+                        computed_max_steps,
+                    )
             logger.info(
                 "Resolved HF schedule: "
                 f"train_examples={train_examples}, world_size={world_size}, "
@@ -500,8 +508,6 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         plugins = []
 
         if os.environ.get("SLURM_JOB_ID"):
-            # submitit sets --signal=USR2@{signal_delay_s}, so SLURM sends
-            # SIGUSR2 before the time limit. Match that here.
             plugins.append(SLURMEnvironment(auto_requeue=True, requeue_signal=signal.SIGUSR2))
         if plugins:
             trainer_cfg["plugins"] = plugins

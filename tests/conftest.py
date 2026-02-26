@@ -880,22 +880,37 @@ def create_test_batch(alphabet):
     return _create_test_batch
 
 
+@pytest.fixture
+def mock_trainer() -> MagicMock:
+    """Create a mock Lightning Trainer for unit tests."""
+    trainer = MagicMock()
+    trainer.precision = "32-true"
+    trainer.world_size = 1
+    return trainer
+
+
+@pytest.fixture
+def tiny_model_kwargs(alphabet: Alphabet) -> dict:
+    """Base keyword arguments for creating a tiny AlphaNovo model.
+
+    Tests can override specific keys via ``{**tiny_model_kwargs, "key": value}``.
+    """
+    return {
+        "alphabet": alphabet,
+        "dim_model": 16,
+        "n_head": 2,
+        "n_layers": 1,
+        "dim_feedforward": 32,
+        "num_return_sequences": 1,
+        "n_beams": 1,
+        "max_length": 20,
+        "context_config": ContextConfig(enabled=False),
+    }
+
+
 @pytest.fixture(name="alphanovo_model")
-def tiny_alphanovo_model(alphabet: Alphabet) -> AlphaNovo:
+def tiny_alphanovo_model(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> AlphaNovo:
     """Create a tiny AlphaNovo model for testing."""
-    model = AlphaNovo(
-        alphabet=alphabet,
-        dim_model=16,
-        n_head=2,
-        n_layers=1,
-        dim_feedforward=16,
-        num_return_sequences=2,
-        n_beams=2,
-        max_length=20,
-        context_config=ContextConfig(enabled=False),
-    )
-    mock_trainer = MagicMock()
-    mock_trainer.precision = "32-true"
-    mock_trainer.world_size = 1
+    model = AlphaNovo(**{**tiny_model_kwargs, "dim_feedforward": 16, "num_return_sequences": 2, "n_beams": 2})
     model._trainer = mock_trainer
     return model

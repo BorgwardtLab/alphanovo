@@ -48,6 +48,9 @@ class PeptideDecoder(nn.Module):
         Maximum wavelength for RoPE frequency schedule. Default: 1e4.
     rope_lambda_min : float, optional
         Minimum wavelength for RoPE frequency schedule. Default: 1e-5.
+    partial_rotary_factor : float, optional
+        Fraction of head dimensions that receive RoPE (0, 1]. The remaining
+        dimensions are position-free content channels. Default: 1.0 (full RoPE).
     """
 
     def __init__(  # noqa: PLR0913 # Too many arguments
@@ -72,6 +75,7 @@ class PeptideDecoder(nn.Module):
         tie_embeddings: bool = False,
         rope_lambda_max: float = 1e4,
         rope_lambda_min: float = 1e-5,
+        partial_rotary_factor: float = 1.0,
         **kwargs,
     ) -> None:
         super().__init__()
@@ -126,7 +130,10 @@ class PeptideDecoder(nn.Module):
         )
 
         head_dim = dim_model // n_head
-        self.mass_basis = MassBasis(head_dim, lambda_max=rope_lambda_max, lambda_min=rope_lambda_min)
+        rotary_dim = int(head_dim * partial_rotary_factor) // 2 * 2
+        self.mass_basis = MassBasis(rotary_dim, lambda_max=rope_lambda_max, lambda_min=rope_lambda_min)
+
+        self.embed_dropout = nn.Dropout(dropout)
 
         self.layers = nn.ModuleList(
             [
@@ -261,7 +268,7 @@ class PeptideDecoder(nn.Module):
         tgt = precursor_embedding if sequences is None else torch.cat([precursor_embedding, aa_embeddings], dim=1)
 
         positions = torch.arange(tgt.shape[1], device=self.device)
-        tgt = tgt + self.pos_embedding(positions)
+        tgt = self.embed_dropout(tgt + self.pos_embedding(positions))
 
         if sequences is not None:
             cum_mass = compute_cumulative_mass(tokens, self.token_masses)  # (B, L)

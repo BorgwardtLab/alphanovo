@@ -14,7 +14,7 @@ dependencies = [
     "colorama",
     "alphabase @ git+https://github.com/MannLabs/alphabase.git@main",
     "spectrum_utils",
-    "torch>=2.5.0,<2.6.0",  # Pin to 2.5.x for torch.compile compatibility
+    "torch>=2.10.0",
     "lightning",
     "depthcharge-ms==0.2.3",
     "tensorboard",

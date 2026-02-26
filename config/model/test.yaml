@@ -23,6 +23,7 @@ tie_embeddings: false
 # RoPE wavelength parameters
 rope_lambda_max: 1.0e+4
 rope_lambda_min: 1.0e-5
+partial_rotary_factor: 1.0
 
 dim_intensity: null
 

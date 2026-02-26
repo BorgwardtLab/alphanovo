@@ -3,6 +3,7 @@ defaults:
   - model: alphanovo
   - preprocessing: default
   - training: default
+  - optimizer: muon
   - inference: default
   - logs: default
   - loaders: h100

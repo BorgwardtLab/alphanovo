@@ -2,7 +2,7 @@
 
 import math
 from collections.abc import Callable
-from unittest.mock import patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
 import torch
@@ -11,7 +11,10 @@ from transformers.modeling_outputs import BaseModelOutput
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.alphanovo import AlphaNovo
+from alphanovo.model.context import ContextConfig
+from alphanovo.model.optimizers import AdamWConfig, MuonConfig
 from alphanovo.model.outputs import ForwardOutput, InferenceOutput
+from alphanovo.model.schedulers import InverseSqrtWarmupScheduler, PolynomialWarmupScheduler
 from alphanovo.tokenizers import Alphabet
 
 
@@ -492,41 +495,19 @@ def test_beam_search_confidence_scores_single_sequence(
     assert output.prediction.shape[:2] == output.conf.shape
 
 
-def test_weight_initialization_with_init_std(alphabet: Alphabet) -> None:
+def test_weight_initialization_with_init_std(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> None:
     """Test that BART-style weight initialization (N(0, init_std)) is applied correctly.
 
     When init_std is provided, all Linear weights should be initialized from N(0, init_std),
     biases should be zero, LayerNorm weights should be 1, and LayerNorm biases should be 0.
     """
-    from unittest.mock import MagicMock
-
-    from alphanovo.model.context import ContextConfig
-
     init_std = 0.02  # BART default
-
-    model = AlphaNovo(
-        alphabet=alphabet,
-        dim_model=16,
-        n_head=2,
-        n_layers=1,
-        dim_feedforward=32,
-        num_return_sequences=1,
-        n_beams=1,
-        max_length=20,
-        init_std=init_std,
-        context_config=ContextConfig(enabled=False),
-    )
-
-    mock_trainer = MagicMock()
-    mock_trainer.precision = "32-true"
-    mock_trainer.world_size = 1
+    model = AlphaNovo(**{**tiny_model_kwargs, "init_std": init_std})
     model._trainer = mock_trainer
 
-    # Check that Linear layers have weights with reasonable std (close to init_std)
     for name, module in model.named_modules():
         if isinstance(module, torch.nn.Linear):
             weight_std = module.weight.data.std().item()
-            # Allow some tolerance since random initialization has variance
             assert 0.5 * init_std < weight_std < 2.0 * init_std, (
                 f"Linear {name} weight std {weight_std} not close to init_std {init_std}"
             )
@@ -543,60 +524,20 @@ def test_weight_initialization_with_init_std(alphabet: Alphabet) -> None:
             )
 
 
-def test_weight_initialization_default_none(alphabet: Alphabet) -> None:
+def test_weight_initialization_default_none(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> None:
     """Test that when init_std=None, PyTorch default initialization is used."""
-    from unittest.mock import MagicMock
-
-    from alphanovo.model.context import ContextConfig
-
-    model = AlphaNovo(
-        alphabet=alphabet,
-        dim_model=16,
-        n_head=2,
-        n_layers=1,
-        dim_feedforward=32,
-        num_return_sequences=1,
-        n_beams=1,
-        max_length=20,
-        init_std=None,  # PyTorch default (xavier_uniform)
-        context_config=ContextConfig(enabled=False),
-    )
-
-    mock_trainer = MagicMock()
-    mock_trainer.precision = "32-true"
-    mock_trainer.world_size = 1
+    model = AlphaNovo(**{**tiny_model_kwargs, "init_std": None})
     model._trainer = mock_trainer
 
-    # Just verify model is created without error - PyTorch defaults vary by layer type
     assert model is not None
     assert model.init_std is None
 
 
-def test_configure_optimizers_with_polynomial_schedule(alphabet: Alphabet) -> None:
+def test_configure_optimizers_with_polynomial_schedule(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> None:
     """Test configure_optimizers with polynomial schedule (BART-style)."""
-    from unittest.mock import MagicMock
-
-    from alphanovo.model.context import ContextConfig
-    from alphanovo.model.schedulers import PolynomialWarmupScheduler
-
     model = AlphaNovo(
-        alphabet=alphabet,
-        dim_model=16,
-        n_head=2,
-        n_layers=1,
-        dim_feedforward=32,
-        num_return_sequences=1,
-        n_beams=1,
-        max_length=20,
-        schedule_type="polynomial",
-        polynomial_power=1.0,
-        warmup_iters=100,
-        context_config=ContextConfig(enabled=False),
+        **{**tiny_model_kwargs, "schedule_type": "polynomial", "polynomial_power": 1.0, "warmup_iters": 100}
     )
-
-    mock_trainer = MagicMock()
-    mock_trainer.precision = "32-true"
-    mock_trainer.world_size = 1
     mock_trainer.estimated_stepping_batches = 1000
     model._trainer = mock_trainer
 
@@ -607,16 +548,12 @@ def test_configure_optimizers_with_polynomial_schedule(alphabet: Alphabet) -> No
     assert schedulers["scheduler"].power == 1.0
 
 
-def test_configure_optimizers_with_lr_scaling(alphabet: Alphabet) -> None:
+def test_configure_optimizers_with_lr_scaling(tiny_model_kwargs: dict) -> None:
     """Test configure_optimizers with LR scaling based on effective batch size.
 
     Note: The scheduler sets initial LR to 0 at step 0 (warmup phase). We check
     the scheduler's base_lrs which stores the computed scaled LR.
     """
-    from unittest.mock import MagicMock, PropertyMock
-
-    from alphanovo.model.context import ContextConfig
-
     base_lr = 1e-4
     reference_batch_size = 256
     batch_size = 64
@@ -625,84 +562,46 @@ def test_configure_optimizers_with_lr_scaling(alphabet: Alphabet) -> None:
     num_nodes = 2  # world_size = num_devices * num_nodes = 4
 
     model = AlphaNovo(
-        alphabet=alphabet,
-        dim_model=16,
-        n_head=2,
-        n_layers=1,
-        dim_feedforward=32,
-        num_return_sequences=1,
-        n_beams=1,
-        max_length=20,
-        lr=base_lr,
-        lr_scaling=True,
-        reference_batch_size=reference_batch_size,
-        context_config=ContextConfig(enabled=False),
+        **{
+            **tiny_model_kwargs,
+            "optimizer_config": AdamWConfig(lr=base_lr),
+            "lr_scaling": True,
+            "reference_batch_size": reference_batch_size,
+        }
     )
 
-    # Set up mock trainer with proper datamodule structure
-    mock_trainer = MagicMock()
-    mock_trainer.precision = "32-true"
-    type(mock_trainer).world_size = PropertyMock(return_value=num_devices * num_nodes)
-    mock_trainer.estimated_stepping_batches = 1000
-    mock_trainer.accumulate_grad_batches = accumulate_grad_batches
-    mock_trainer.num_devices = num_devices
-    mock_trainer.num_nodes = num_nodes
-
-    # Mock the datamodule to return train_batch_size
+    trainer = MagicMock()
+    trainer.precision = "32-true"
+    type(trainer).world_size = PropertyMock(return_value=num_devices * num_nodes)
+    trainer.estimated_stepping_batches = 1000
+    trainer.accumulate_grad_batches = accumulate_grad_batches
+    trainer.num_devices = num_devices
+    trainer.num_nodes = num_nodes
     mock_datamodule = MagicMock()
     mock_datamodule.train_batch_size = batch_size
-    mock_trainer.datamodule = mock_datamodule
-
-    model._trainer = mock_trainer
+    trainer.datamodule = mock_datamodule
+    model._trainer = trainer
 
     optimizers, schedulers = model.configure_optimizers()
 
     assert len(optimizers) == 1
 
-    # The scheduler base_lrs contains the scaled LR (before warmup adjustment)
-    # effective_batch_size = batch_size * accumulate * devices * nodes = 64 * 1 * 2 * 2 = 256
-    # scale_factor = 256 / 256 = 1.0
-    # scaled_lr = 1e-4 * 1.0 = 1e-4
     world_size = num_devices * num_nodes
     expected_lr = base_lr * (batch_size * accumulate_grad_batches * world_size) / reference_batch_size
 
-    # Check scheduler's base_lrs (the configured peak LR before warmup/decay adjustments)
     scheduler = schedulers["scheduler"]
     actual_base_lr = scheduler.base_lrs[0]
     assert abs(actual_base_lr - expected_lr) < 1e-10, f"Expected base_lr {expected_lr}, got {actual_base_lr}"
 
-    # Also verify the LR at peak warmup (after warmup_iters steps)
-    # Step the scheduler to warmup_iters to verify peak LR
     for _ in range(scheduler.warmup_iters):
         scheduler.step()
     peak_lr = scheduler.get_lr()[0]
     assert abs(peak_lr - expected_lr) < 1e-10, f"Expected peak_lr {expected_lr}, got {peak_lr}"
 
 
-def test_configure_optimizers_with_inverse_sqrt_schedule(alphabet: Alphabet) -> None:
+def test_configure_optimizers_with_inverse_sqrt_schedule(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> None:
     """Test configure_optimizers with inverse-sqrt schedule and AdamW."""
-    from unittest.mock import MagicMock
-
-    from alphanovo.model.context import ContextConfig
-    from alphanovo.model.schedulers import InverseSqrtWarmupScheduler
-
-    model = AlphaNovo(
-        alphabet=alphabet,
-        dim_model=16,
-        n_head=2,
-        n_layers=1,
-        dim_feedforward=32,
-        num_return_sequences=1,
-        n_beams=1,
-        max_length=20,
-        schedule_type="inverse_sqrt",
-        warmup_iters=100,
-        context_config=ContextConfig(enabled=False),
-    )
-
-    mock_trainer = MagicMock()
-    mock_trainer.precision = "32-true"
-    mock_trainer.world_size = 1
+    model = AlphaNovo(**{**tiny_model_kwargs, "schedule_type": "inverse_sqrt", "warmup_iters": 100})
     mock_trainer.estimated_stepping_batches = 1000
     model._trainer = mock_trainer
 
@@ -716,31 +615,17 @@ def test_configure_optimizers_with_inverse_sqrt_schedule(alphabet: Alphabet) -> 
     )
 
 
-def test_configure_optimizers_inverse_sqrt_uses_configured_lr(alphabet: Alphabet) -> None:
+def test_configure_optimizers_inverse_sqrt_uses_configured_lr(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> None:
     """Test that inverse-sqrt schedule uses AdamW with configured learning rate."""
-    from unittest.mock import MagicMock
-
-    from alphanovo.model.context import ContextConfig
-
     base_lr = 2e-4
     model = AlphaNovo(
-        alphabet=alphabet,
-        dim_model=16,
-        n_head=2,
-        n_layers=1,
-        dim_feedforward=32,
-        num_return_sequences=1,
-        n_beams=1,
-        max_length=20,
-        lr=base_lr,
-        schedule_type="inverse_sqrt",
-        warmup_iters=100,
-        context_config=ContextConfig(enabled=False),
+        **{
+            **tiny_model_kwargs,
+            "optimizer_config": AdamWConfig(lr=base_lr),
+            "schedule_type": "inverse_sqrt",
+            "warmup_iters": 100,
+        }
     )
-
-    mock_trainer = MagicMock()
-    mock_trainer.precision = "32-true"
-    mock_trainer.world_size = 1
     mock_trainer.estimated_stepping_batches = 1000
     model._trainer = mock_trainer
 
@@ -752,40 +637,11 @@ def test_configure_optimizers_inverse_sqrt_uses_configured_lr(alphabet: Alphabet
     assert scheduler.base_lrs[0] == pytest.approx(base_lr)
 
 
-def test_final_layer_norm_encoder(alphabet: Alphabet) -> None:
+def test_final_layer_norm_encoder(tiny_model_kwargs: dict) -> None:
     """Test that final_layer_norm adds LayerNorm to encoder output."""
+    model_with_norm = AlphaNovo(**{**tiny_model_kwargs, "final_layer_norm": True})
+    model_without_norm = AlphaNovo(**{**tiny_model_kwargs, "final_layer_norm": False})
 
-    from alphanovo.model.context import ContextConfig
-
-    # Create model WITH final_layer_norm
-    model_with_norm = AlphaNovo(
-        alphabet=alphabet,
-        dim_model=16,
-        n_head=2,
-        n_layers=1,
-        dim_feedforward=32,
-        num_return_sequences=1,
-        n_beams=1,
-        max_length=20,
-        final_layer_norm=True,
-        context_config=ContextConfig(enabled=False),
-    )
-
-    # Create model WITHOUT final_layer_norm
-    model_without_norm = AlphaNovo(
-        alphabet=alphabet,
-        dim_model=16,
-        n_head=2,
-        n_layers=1,
-        dim_feedforward=32,
-        num_return_sequences=1,
-        n_beams=1,
-        max_length=20,
-        final_layer_norm=False,
-        context_config=ContextConfig(enabled=False),
-    )
-
-    # Check encoder norm is set correctly
     assert model_with_norm.encoder.final_norm is not None, (
         "Encoder should have final LayerNorm when final_layer_norm=True"
     )
@@ -794,39 +650,11 @@ def test_final_layer_norm_encoder(alphabet: Alphabet) -> None:
     )
 
 
-def test_final_layer_norm_decoder(alphabet: Alphabet) -> None:
+def test_final_layer_norm_decoder(tiny_model_kwargs: dict) -> None:
     """Test that final_layer_norm adds LayerNorm to decoder output."""
-    from alphanovo.model.context import ContextConfig
+    model_with_norm = AlphaNovo(**{**tiny_model_kwargs, "final_layer_norm": True})
+    model_without_norm = AlphaNovo(**{**tiny_model_kwargs, "final_layer_norm": False})
 
-    # Create model WITH final_layer_norm
-    model_with_norm = AlphaNovo(
-        alphabet=alphabet,
-        dim_model=16,
-        n_head=2,
-        n_layers=1,
-        dim_feedforward=32,
-        num_return_sequences=1,
-        n_beams=1,
-        max_length=20,
-        final_layer_norm=True,
-        context_config=ContextConfig(enabled=False),
-    )
-
-    # Create model WITHOUT final_layer_norm
-    model_without_norm = AlphaNovo(
-        alphabet=alphabet,
-        dim_model=16,
-        n_head=2,
-        n_layers=1,
-        dim_feedforward=32,
-        num_return_sequences=1,
-        n_beams=1,
-        max_length=20,
-        final_layer_norm=False,
-        context_config=ContextConfig(enabled=False),
-    )
-
-    # Check decoder norm is set correctly
     assert model_with_norm.decoder.final_norm is not None, (
         "Decoder should have final LayerNorm when final_layer_norm=True"
     )
@@ -835,41 +663,14 @@ def test_final_layer_norm_decoder(alphabet: Alphabet) -> None:
     )
 
 
-def test_scale_embeddings(alphabet: Alphabet) -> None:
+def test_scale_embeddings(tiny_model_kwargs: dict) -> None:
     """Test that scale_embeddings scales decoder embeddings by sqrt(dim_model)."""
-    from alphanovo.model.context import ContextConfig
-
     dim_model = 64
+    kwargs = {**tiny_model_kwargs, "dim_model": dim_model, "dim_feedforward": 128}
 
-    # Create model WITH scale_embeddings
-    model_with_scale = AlphaNovo(
-        alphabet=alphabet,
-        dim_model=dim_model,
-        n_head=2,
-        n_layers=1,
-        dim_feedforward=128,
-        num_return_sequences=1,
-        n_beams=1,
-        max_length=20,
-        scale_embeddings=True,
-        context_config=ContextConfig(enabled=False),
-    )
+    model_with_scale = AlphaNovo(**{**kwargs, "scale_embeddings": True})
+    model_without_scale = AlphaNovo(**{**kwargs, "scale_embeddings": False})
 
-    # Create model WITHOUT scale_embeddings
-    model_without_scale = AlphaNovo(
-        alphabet=alphabet,
-        dim_model=dim_model,
-        n_head=2,
-        n_layers=1,
-        dim_feedforward=128,
-        num_return_sequences=1,
-        n_beams=1,
-        max_length=20,
-        scale_embeddings=False,
-        context_config=ContextConfig(enabled=False),
-    )
-
-    # Check embed_scale is set correctly
     expected_scale = math.sqrt(dim_model)
     assert abs(model_with_scale.decoder.embed_scale - expected_scale) < 1e-6, (
         f"Decoder should have embed_scale={expected_scale} when scale_embeddings=True"
@@ -879,44 +680,14 @@ def test_scale_embeddings(alphabet: Alphabet) -> None:
     )
 
 
-def test_tie_embeddings(alphabet: Alphabet) -> None:
+def test_tie_embeddings(tiny_model_kwargs: dict) -> None:
     """Test that tie_embeddings ties decoder input/output embeddings."""
-    from alphanovo.model.context import ContextConfig
+    model_with_tie = AlphaNovo(**{**tiny_model_kwargs, "tie_embeddings": True})
+    model_without_tie = AlphaNovo(**{**tiny_model_kwargs, "tie_embeddings": False})
 
-    # Create model WITH tie_embeddings
-    model_with_tie = AlphaNovo(
-        alphabet=alphabet,
-        dim_model=16,
-        n_head=2,
-        n_layers=1,
-        dim_feedforward=32,
-        num_return_sequences=1,
-        n_beams=1,
-        max_length=20,
-        tie_embeddings=True,
-        context_config=ContextConfig(enabled=False),
-    )
-
-    # Create model WITHOUT tie_embeddings
-    model_without_tie = AlphaNovo(
-        alphabet=alphabet,
-        dim_model=16,
-        n_head=2,
-        n_layers=1,
-        dim_feedforward=32,
-        num_return_sequences=1,
-        n_beams=1,
-        max_length=20,
-        tie_embeddings=False,
-        context_config=ContextConfig(enabled=False),
-    )
-
-    # Check that weights are tied (same object) when tie_embeddings=True
     assert model_with_tie.decoder.final.weight is model_with_tie.decoder.aa_encoder.weight, (
         "Decoder final.weight should be same object as aa_encoder.weight when tie_embeddings=True"
     )
-
-    # Check that weights are NOT tied when tie_embeddings=False
     assert model_without_tie.decoder.final.weight is not model_without_tie.decoder.aa_encoder.weight, (
         "Decoder final.weight should NOT be same object as aa_encoder.weight when tie_embeddings=False"
     )
@@ -924,8 +695,6 @@ def test_tie_embeddings(alphabet: Alphabet) -> None:
 
 def test_bart_style_config(alphabet: Alphabet) -> None:
     """Test BART-style configuration with all features enabled."""
-    from alphanovo.model.context import ContextConfig
-
     model = AlphaNovo(
         alphabet=alphabet,
         dim_model=768,
@@ -945,7 +714,6 @@ def test_bart_style_config(alphabet: Alphabet) -> None:
         context_config=ContextConfig(enabled=False),
     )
 
-    # Verify BART-style settings
     assert model.decoder.embed_scale == math.sqrt(768), "BART scales embeddings"
     assert model.decoder.final.weight is model.decoder.aa_encoder.weight, "BART ties embeddings"
     assert model.encoder.final_norm is not None, "BART has final LN"
@@ -954,8 +722,6 @@ def test_bart_style_config(alphabet: Alphabet) -> None:
 
 def test_t5_style_config(alphabet: Alphabet) -> None:
     """Test T5-style configuration."""
-    from alphanovo.model.context import ContextConfig
-
     model = AlphaNovo(
         alphabet=alphabet,
         dim_model=512,
@@ -965,7 +731,7 @@ def test_t5_style_config(alphabet: Alphabet) -> None:
         dropout=0.1,
         activation="relu",
         final_layer_norm=True,
-        scale_embeddings=False,  # T5 doesn't scale embeddings
+        scale_embeddings=False,
         tie_embeddings=True,
         num_return_sequences=1,
         n_beams=1,
@@ -973,8 +739,131 @@ def test_t5_style_config(alphabet: Alphabet) -> None:
         context_config=ContextConfig(enabled=False),
     )
 
-    # Verify T5-style settings
     assert model.decoder.embed_scale == 1.0, "T5 does NOT scale embeddings"
     assert model.decoder.final.weight is model.decoder.aa_encoder.weight, "T5 ties embeddings"
     assert model.encoder.final_norm is not None, "T5 has final LN"
     assert model.decoder.final_norm is not None, "T5 has final LN"
+
+
+@pytest.fixture
+def adamw_checkpoint(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> tuple[AlphaNovo, dict]:
+    """Model with AdamW + a fake checkpoint whose optimizer LR differs."""
+    model = AlphaNovo(
+        **{
+            **tiny_model_kwargs,
+            "optimizer_config": AdamWConfig(lr=1e-4),
+            "override_checkpoint_lr": True,
+        }
+    )
+    model._trainer = mock_trainer
+
+    checkpoint = {
+        "optimizer_states": [{"param_groups": [{"lr": 1e-3, "initial_lr": 1e-3}]}],
+        "lr_schedulers": [{"base_lrs": [1e-3], "last_epoch": 5000}],
+    }
+    return model, checkpoint
+
+
+@pytest.fixture
+def muon_checkpoint(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> tuple[AlphaNovo, dict]:
+    """Model with MuonConfig + a fake CombinedMuonAdamW checkpoint."""
+    model = AlphaNovo(
+        **{
+            **tiny_model_kwargs,
+            "optimizer_config": MuonConfig(lr=1e-4, adamw_lr=3e-5),
+            "override_checkpoint_lr": True,
+        }
+    )
+    model._trainer = mock_trainer
+
+    checkpoint = {
+        "optimizer_states": [
+            {
+                "muon": {
+                    "param_groups": [{"lr": 1e-3, "initial_lr": 1e-3}],
+                    "state": {},
+                },
+                "adamw": {
+                    "param_groups": [{"lr": 3e-4, "initial_lr": 3e-4}],
+                    "state": {},
+                },
+            }
+        ],
+        "lr_schedulers": [{"base_lrs": [1e-3, 3e-4], "last_epoch": 5000}],
+    }
+    return model, checkpoint
+
+
+class TestOnLoadCheckpointLROverride:
+    """Tests for the on_load_checkpoint LR override mechanism."""
+
+    def test_noop_when_disabled(self, adamw_checkpoint):
+        """Hook is a no-op when override_checkpoint_lr is False."""
+        model, checkpoint = adamw_checkpoint
+        model.override_checkpoint_lr = False
+        old_lr = checkpoint["optimizer_states"][0]["param_groups"][0]["lr"]
+
+        model.on_load_checkpoint(checkpoint)
+
+        assert checkpoint["optimizer_states"][0]["param_groups"][0]["lr"] == old_lr
+
+    def test_adamw_optimizer_lrs_overwritten(self, adamw_checkpoint):
+        """AdamW param-group lr and initial_lr are overwritten."""
+        model, checkpoint = adamw_checkpoint
+
+        model.on_load_checkpoint(checkpoint)
+
+        pg = checkpoint["optimizer_states"][0]["param_groups"][0]
+        assert pg["lr"] == pytest.approx(1e-4)
+        assert pg["initial_lr"] == pytest.approx(1e-4)
+
+    def test_adamw_scheduler_base_lrs_overwritten(self, adamw_checkpoint):
+        """AdamW scheduler base_lrs are overwritten."""
+        model, checkpoint = adamw_checkpoint
+
+        model.on_load_checkpoint(checkpoint)
+
+        assert checkpoint["lr_schedulers"][0]["base_lrs"] == [pytest.approx(1e-4)]
+
+    def test_muon_optimizer_lrs_overwritten(self, muon_checkpoint):
+        """CombinedMuonAdamW param-group LRs are overwritten."""
+        model, checkpoint = muon_checkpoint
+
+        model.on_load_checkpoint(checkpoint)
+
+        muon_pg = checkpoint["optimizer_states"][0]["muon"]["param_groups"][0]
+        adamw_pg = checkpoint["optimizer_states"][0]["adamw"]["param_groups"][0]
+        assert muon_pg["lr"] == pytest.approx(1e-4)
+        assert muon_pg["initial_lr"] == pytest.approx(1e-4)
+        assert adamw_pg["lr"] == pytest.approx(3e-5)
+        assert adamw_pg["initial_lr"] == pytest.approx(3e-5)
+
+    def test_muon_scheduler_base_lrs_overwritten(self, muon_checkpoint):
+        """CombinedMuonAdamW scheduler base_lrs are overwritten."""
+        model, checkpoint = muon_checkpoint
+
+        model.on_load_checkpoint(checkpoint)
+
+        assert checkpoint["lr_schedulers"][0]["base_lrs"] == [
+            pytest.approx(1e-4),
+            pytest.approx(3e-5),
+        ]
+
+    def test_momentum_buffers_preserved(self, muon_checkpoint):
+        """Optimizer momentum/state is not touched by the override."""
+        model, checkpoint = muon_checkpoint
+        checkpoint["optimizer_states"][0]["muon"]["state"] = {"foo": "bar"}
+        checkpoint["optimizer_states"][0]["adamw"]["state"] = {"baz": 42}
+
+        model.on_load_checkpoint(checkpoint)
+
+        assert checkpoint["optimizer_states"][0]["muon"]["state"] == {"foo": "bar"}
+        assert checkpoint["optimizer_states"][0]["adamw"]["state"] == {"baz": 42}
+
+    def test_scheduler_last_epoch_preserved(self, muon_checkpoint):
+        """Scheduler step counter is not touched by the override."""
+        model, checkpoint = muon_checkpoint
+
+        model.on_load_checkpoint(checkpoint)
+
+        assert checkpoint["lr_schedulers"][0]["last_epoch"] == 5000

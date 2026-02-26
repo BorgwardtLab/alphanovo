@@ -1,7 +1,5 @@
 """Mixin classes for the ModelController."""
 
-# Allow numpy scalar types for checkpoint loading (PyTorch 2.x security feature)
-import contextlib
 import math
 import os
 from collections.abc import Callable
@@ -11,14 +9,10 @@ from pathlib import Path
 from typing import Any
 
 import lightning.pytorch as pl
-import numpy as np
 import omegaconf
 import pandas as pd
 import torch
 from lightning.pytorch.callbacks import ModelCheckpoint, RichModelSummary, RichProgressBar
-
-with contextlib.suppress(AttributeError, TypeError):
-    torch.serialization.add_safe_globals([np._core.multiarray.scalar])
 from lightning.pytorch.loggers import CometLogger, CSVLogger, TensorBoardLogger, WandbLogger
 from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
@@ -37,6 +31,7 @@ from alphanovo.model.alphanovo import AlphaNovo, InferenceOutput
 from alphanovo.model.context import ContextConfig
 from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
+from alphanovo.model.optimizers import AdamWConfig, MuonConfig
 from alphanovo.model.schedulers import CosineWarmupScheduler, LinearWarmupScheduler
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SystemResourceLogger
@@ -337,6 +332,31 @@ class TrainingMixin:
             dropout=self.config.model.context_conditioning.dropout,
         )
 
+        opt_cfg = self.config.optimizer
+        if opt_cfg.type == "adamw":
+            optimizer_config = AdamWConfig(
+                lr=opt_cfg.lr,
+                betas=(float(opt_cfg.betas[0]), float(opt_cfg.betas[1])),
+                eps=opt_cfg.eps,
+                weight_decay=opt_cfg.weight_decay,
+                amsgrad=opt_cfg.get("amsgrad", False),
+            )
+        elif opt_cfg.type == "muon":
+            optimizer_config = MuonConfig(
+                lr=opt_cfg.lr,
+                momentum=opt_cfg.momentum,
+                nesterov=opt_cfg.nesterov,
+                ns_steps=opt_cfg.ns_steps,
+                weight_decay=opt_cfg.weight_decay,
+                adjust_lr_fn=opt_cfg.get("adjust_lr_fn", None),
+                adamw_lr=opt_cfg.adamw_lr,
+                adamw_betas=(float(opt_cfg.adamw_betas[0]), float(opt_cfg.adamw_betas[1])),
+                adamw_eps=opt_cfg.adamw_eps,
+                adamw_weight_decay=opt_cfg.adamw_weight_decay,
+            )
+        else:
+            raise ValueError(f"Unknown optimizer type: {opt_cfg.type}")
+
         model_params = {
             "dim_model": self.config.model.dim_model,
             "n_head": self.config.model.n_head,
@@ -354,8 +374,8 @@ class TrainingMixin:
             "schedule_type": self.config.training.schedule_type,
             "polynomial_power": self.config.training.polynomial_power,
             "warmup_iters": self.config.training.warmup_iters,
-            "lr": self.config.training.learning_rate,
-            "weight_decay": self.config.training.weight_decay,
+            "override_checkpoint_lr": self.config.training.get("override_checkpoint_lr", False),
+            "optimizer_config": optimizer_config,
             "do_sample": self.config.model.do_sample,
             "alphabet": self.alphabet,
             "n_beams": self.config.model.n_beams,
@@ -369,6 +389,7 @@ class TrainingMixin:
             "include_rt": self.config.model.precursor_encoding.include_rt,
             "rope_lambda_max": self.config.model.rope_lambda_max,
             "rope_lambda_min": self.config.model.rope_lambda_min,
+            "partial_rotary_factor": self.config.model.partial_rotary_factor,
             "context_config": context_config,
         }
         return AlphaNovo(**model_params)
