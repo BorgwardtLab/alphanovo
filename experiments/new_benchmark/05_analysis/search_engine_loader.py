@@ -109,6 +109,42 @@ def _load_maxquant_msms(msms_path: Path) -> pd.DataFrame:
     return df[["raw_name", "scan_number", "search_sequence"]]
 
 
+def _load_hdf_precursor_df(hdf_path: Path) -> pd.DataFrame:
+    """Load ``(raw_name, scan_number, search_sequence)`` from a single HDF5 file.
+
+    Reads ``library/precursor_df`` fields ``raw_name``, ``spec_idx``, and
+    ``sequence``.  The ``spec_idx`` is 0-based while mzML scan numbers are
+    1-based, so we add 1 to convert.
+
+    Parameters
+    ----------
+    hdf_path : Path
+        Path to a single ``.hdf`` file.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns: ``raw_name``, ``scan_number``, ``search_sequence``.
+    """
+    with h5py.File(hdf_path, "r") as f:
+        pdf = f["library"]["precursor_df"]
+        raw_names = np.array(pdf["raw_name"][:])
+        spec_idx = np.array(pdf["spec_idx"][:])
+        sequences = np.array(pdf["sequence"][:])
+
+    records: list[dict[str, object]] = []
+    for rn, si, sq in zip(raw_names, spec_idx, sequences):
+        records.append(
+            {
+                "raw_name": rn.decode() if isinstance(rn, bytes) else str(rn),
+                # spec_idx is 0-based; mzML scan numbers are 1-based.
+                "scan_number": int(si) + 1,
+                "search_sequence": normalize_sequence(sq.decode() if isinstance(sq, bytes) else str(sq)),
+            }
+        )
+    return pd.DataFrame(records)
+
+
 def _load_search_engine_hdf(hdf_dir: Path) -> pd.DataFrame:
     """Load ground-truth sequences from all search_engine_hdf files.
 
@@ -133,26 +169,31 @@ def _load_search_engine_hdf(hdf_dir: Path) -> pd.DataFrame:
     if not hdf_files:
         raise FileNotFoundError(f"No HDF files found in {hdf_dir}")
 
-    records: list[dict[str, object]] = []
-    for hdf_path in hdf_files:
-        with h5py.File(hdf_path, "r") as f:
-            pdf = f["library"]["precursor_df"]
-            raw_names = np.array(pdf["raw_name"][:])
-            spec_idx = np.array(pdf["spec_idx"][:])
-            sequences = np.array(pdf["sequence"][:])
-
-        for rn, si, sq in zip(raw_names, spec_idx, sequences):
-            records.append(
-                {
-                    "raw_name": rn.decode() if isinstance(rn, bytes) else str(rn),
-                    # spec_idx is 0-based; mzML scan numbers are 1-based.
-                    "scan_number": int(si) + 1,
-                    "search_sequence": normalize_sequence(sq.decode() if isinstance(sq, bytes) else str(sq)),
-                }
-            )
-
-    df = pd.DataFrame(records)
+    dfs = [_load_hdf_precursor_df(p) for p in hdf_files]
+    df = pd.concat(dfs, ignore_index=True)
     logger.info(f"search_engine_hdf: loaded {len(df):,} PSMs from {len(hdf_files)} files in {hdf_dir.name}")
+    return df
+
+
+def load_deleaked_hdf(hdf_path: Path) -> pd.DataFrame:
+    """Load deleaked (training-set-filtered) ground-truth from a single HDF5.
+
+    The deleaked validation files have the same ``library/precursor_df``
+    layout as ``search_engine_hdf`` files but contain only spectra whose
+    sequences do not appear in the training set.
+
+    Parameters
+    ----------
+    hdf_path : Path
+        Path to the deleaked ``validation.hdf`` file.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns: ``raw_name``, ``scan_number``, ``search_sequence``.
+    """
+    df = _load_hdf_precursor_df(hdf_path)
+    logger.info(f"deleaked_hdf: loaded {len(df):,} PSMs from {hdf_path}")
     return df
 
 

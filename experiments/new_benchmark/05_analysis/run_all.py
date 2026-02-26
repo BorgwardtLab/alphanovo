@@ -51,7 +51,7 @@ from analysis_utils import (  # noqa: E402
     save_table,
     setup_plot_style,
 )
-from search_engine_loader import load_search_engine_results  # noqa: E402
+from search_engine_loader import load_deleaked_hdf, load_search_engine_results  # noqa: E402
 
 app = typer.Typer(help="Benchmark analysis — figures, tables, README.")
 
@@ -466,6 +466,14 @@ def main(
         str,
         typer.Option("--alphanovo-key", help="Model key for AlphaNovo data (e.g. alphanovo_noconstraint)"),
     ] = "alphanovo",
+    deleaked_hdf: Annotated[
+        str | None,
+        typer.Option(
+            "--deleaked-hdf",
+            help="Path to deleaked validation.hdf (training-set-filtered ground truth). "
+            "Overrides auto-detected search engine results.",
+        ),
+    ] = None,
 ) -> None:
     """Generate all benchmark analysis outputs."""
     setup_plot_style()
@@ -475,8 +483,13 @@ def main(
     out.mkdir(parents=True, exist_ok=True)
 
     # Load search engine results.
-    logger.info(f"Loading search engine results for {dataset}...")
-    search_df = load_search_engine_results(dataset)
+    if deleaked_hdf is not None:
+        deleaked_path = Path(deleaked_hdf)
+        logger.info(f"Loading deleaked ground truth from {deleaked_path}...")
+        search_df = load_deleaked_hdf(deleaked_path)
+    else:
+        logger.info(f"Loading search engine results for {dataset}...")
+        search_df = load_search_engine_results(dataset)
 
     # Load de novo predictions and join with search engine results.
     logger.info(f"Loading de novo predictions for {dataset} (alphanovo_key={alphanovo_key})...")
