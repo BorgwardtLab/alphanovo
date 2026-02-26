@@ -14,7 +14,7 @@ dependencies = [
     "colorama",
     "alphabase @ git+https://github.com/MannLabs/alphabase.git@main",
     "spectrum_utils",
-    "torch>=2.5.0,<2.6.0",  # Pin to 2.5.x for torch.compile compatibility
+    "torch>=2.5.0,<=2.10.0",  # MN5 driver 535.86 (CUDA 12.2); torch >=2.5 works via forward compat
     "lightning",
     "depthcharge-ms==0.2.3",
     "tensorboard",
