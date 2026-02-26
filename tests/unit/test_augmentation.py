@@ -14,7 +14,7 @@ from alphanovo.dataset.augmentation import (
     PrecursorMzNoiseConfig,
     build_augmentation,
 )
-from alphanovo.dataset.dataset import BaseSpectraDataset, SpectraDataset
+from alphanovo.dataset.dataset import BaseSpectraDataset, InMemoryDataset
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.transforms import Compose, IntensityNoise, L2Normalize, MzJitter, PeakMask
 from alphanovo.model.datamodule import DeNovoDataModule
@@ -317,7 +317,7 @@ class TestTrainingOnlyGating:
             mock_ds.__len__ = MagicMock(return_value=100)
             return mock_ds
 
-        with patch.dict("alphanovo.model.datamodule.DATASET_CLASSES", {"spectra": fake_dataset}):
+        with patch.dict("alphanovo.model.datamodule.DATASET_CLASSES", {"in_memory": fake_dataset}):
             dm.setup(stage=None)
 
         train_call = captured_calls[0]
@@ -342,7 +342,7 @@ class TestRealDataPipeline:
 
     @pytest.fixture
     def real_dataset_no_aug(self):
-        return SpectraDataset(
+        return InMemoryDataset(
             str(here() / "tests/test_data/"),
             preprocessing=PreprocessingConfig(n_peaks=150),
         )
@@ -350,7 +350,7 @@ class TestRealDataPipeline:
     @pytest.fixture
     def real_dataset_with_aug(self, noise_pipeline):
         pipeline, precursor_ppm = noise_pipeline
-        return SpectraDataset(
+        return InMemoryDataset(
             str(here() / "tests/test_data/"),
             preprocessing=PreprocessingConfig(n_peaks=150),
             augmentation=pipeline,
@@ -394,7 +394,7 @@ class TestRealDataPipeline:
             assert len(item["mzs"]) >= 5
 
     def test_no_augmentation_matches_baseline(self, real_dataset_no_aug):
-        baseline = SpectraDataset(
+        baseline = InMemoryDataset(
             str(here() / "tests/test_data/"),
             preprocessing=PreprocessingConfig(n_peaks=150),
             augmentation=None,
@@ -425,7 +425,7 @@ class TestMainProcessRNG:
             precursor_mz_noise=PrecursorMzNoiseConfig(sigma_ppm=2.5),
         )
         pipeline = build_augmentation(cfg)
-        ds = SpectraDataset(
+        ds = InMemoryDataset(
             str(here() / "tests/test_data/"),
             preprocessing=PreprocessingConfig(n_peaks=150),
             augmentation=pipeline,
