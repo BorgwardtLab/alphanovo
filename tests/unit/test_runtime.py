@@ -269,7 +269,7 @@ class TestDataModuleInitialization:
             controller.initialize_data_module(train_paths=test_files, valid_paths=test_files)
 
         call_kwargs = mock_datamodule.call_args.kwargs
-        assert call_kwargs["dataset_type"] == "spectra_hf"
+        assert call_kwargs["dataset_type"] == "streaming"
         assert call_kwargs["hf_shuffle_buffer_size"] == int(config.data.hf_streaming.shuffle_buffer_size)
 
 

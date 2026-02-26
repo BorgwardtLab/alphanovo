@@ -104,7 +104,7 @@ class BaseSpectraDataset(Dataset):
         return context
 
 
-class SpectraDataset(BaseSpectraDataset):
+class InMemoryDataset(BaseSpectraDataset):
     """
     A PyTorch Dataset for handling spectral data from mass spectrometry experiments.
 
@@ -179,7 +179,7 @@ class SpectraDataset(BaseSpectraDataset):
 
         self._validate_columns(self.speclib_flat.precursor_df.columns)
         self._preprocessing = preprocessing
-        logger.trace(f"SpectraDataset initialized with {len(self)} items")
+        logger.trace(f"InMemoryDataset initialized with {len(self)} items")
         self._is_preprocessed = is_preprocessed
 
     def __len__(self) -> int:

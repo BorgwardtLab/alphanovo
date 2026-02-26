@@ -1,0 +1,422 @@
+import itertools
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import datasets as hf_datasets
+import h5py
+import numpy as np
+import pandas as pd
+import pyarrow as pa
+import pytest
+from alphabase.spectral_library.flat import SpecLibFlat
+from pyarrow import ipc
+
+from alphanovo.dataset.arrow_dataset import StreamingDataset
+from scripts.preprocessing.convert_hdf_arrow import arrow_to_hdf, hdf_to_arrow
+
+SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts" / "preprocessing"
+
+
+def _write_stream(path: Path, data: dict[str, list]) -> None:
+    table = pa.Table.from_pydict(data)
+    with path.open("wb") as handle, ipc.new_stream(handle, table.schema) as writer:
+        writer.write_table(table)
+
+
+def _sample_precursor_data() -> dict[str, Any]:
+    sequences = ["PEPTIDE", "MPEPTIDE", "ACDK", "FGHIJK", "LM"]
+    charges = [2, 3, 2, 1, 4]
+    precursor_mzs = [500.25, 600.50, 350.10, 700.75, 200.33]
+    rts = [10.5, 20.1, 15.3, 30.0, 5.5]
+    rt_norms = [0.1, 0.2, 0.15, 0.3, 0.05]
+    mods_list = ["", "Oxidation@M", "", "Phospho@S", ""]
+    mod_sites_list = ["", "1", "", "4", ""]
+    n_aas = [7, 8, 4, 6, 2]
+    spec_idxs = [0, 1, 2, 3, 4]
+
+    peak_counts = [3, 5, 1, 4, 2]
+    all_mzs: list[np.ndarray] = []
+    all_intensities: list[np.ndarray] = []
+    rng = np.random.default_rng(42)
+
+    for n_peaks in peak_counts:
+        mzs = np.sort(rng.uniform(100, 2000, size=n_peaks)).astype(np.float32)
+        ints = rng.uniform(10, 1000, size=n_peaks).astype(np.float32)
+        all_mzs.append(mzs)
+        all_intensities.append(ints)
+
+    return {
+        "sequences": sequences,
+        "charges": charges,
+        "precursor_mzs": precursor_mzs,
+        "rts": rts,
+        "rt_norms": rt_norms,
+        "mods_list": mods_list,
+        "mod_sites_list": mod_sites_list,
+        "n_aas": n_aas,
+        "spec_idxs": spec_idxs,
+        "peak_counts": peak_counts,
+        "all_mzs": all_mzs,
+        "all_intensities": all_intensities,
+    }
+
+
+@pytest.fixture
+def sample_data() -> dict[str, Any]:
+    return _sample_precursor_data()
+
+
+@pytest.fixture
+def sample_hdf(tmp_path: Path, sample_data: dict[str, Any]) -> Path:
+    hdf_path = tmp_path / "test_speclib.hdf"
+
+    flat_mz = np.concatenate(sample_data["all_mzs"])
+    flat_int = np.concatenate(sample_data["all_intensities"])
+
+    starts = []
+    stops = []
+    offset = 0
+    for mzs in sample_data["all_mzs"]:
+        starts.append(offset)
+        offset += len(mzs)
+        stops.append(offset)
+
+    precursor_df = pd.DataFrame(
+        {
+            "sequence": sample_data["sequences"],
+            "charge": sample_data["charges"],
+            "precursor_mz": sample_data["precursor_mzs"],
+            "rt": sample_data["rts"],
+            "rt_norm": sample_data["rt_norms"],
+            "mods": sample_data["mods_list"],
+            "mod_sites": sample_data["mod_sites_list"],
+            "nAA": sample_data["n_aas"],
+            "spec_idx": sample_data["spec_idxs"],
+            "flat_frag_start_idx": starts,
+            "flat_frag_stop_idx": stops,
+        }
+    )
+
+    fragment_df = pd.DataFrame(
+        {
+            "mz": flat_mz,
+            "intensity": flat_int,
+        }
+    )
+
+    speclib = SpecLibFlat()
+    speclib._precursor_df = precursor_df
+    speclib._fragment_df = fragment_df
+    speclib._protein_df = pd.DataFrame()
+    speclib.save_hdf(str(hdf_path))
+    return hdf_path
+
+
+@pytest.fixture
+def sample_arrow_split(tmp_path: Path, sample_data: dict[str, Any]) -> Path:
+    root = tmp_path / "arrow_dataset"
+    split_dir = root / "validation"
+    split_dir.mkdir(parents=True)
+
+    shard_data: dict[str, list] = {
+        "sequence": sample_data["sequences"],
+        "charge": sample_data["charges"],
+        "precursor_mz": sample_data["precursor_mzs"],
+        "rt": sample_data["rts"],
+        "rt_norm": sample_data["rt_norms"],
+        "mods": sample_data["mods_list"],
+        "mod_sites": sample_data["mod_sites_list"],
+        "nAA": sample_data["n_aas"],
+        "spec_idx": sample_data["spec_idxs"],
+        "mzs": [mzs.tolist() for mzs in sample_data["all_mzs"]],
+        "intensities": [ints.tolist() for ints in sample_data["all_intensities"]],
+    }
+
+    _write_stream(split_dir / "data-00000-of-00001.arrow", shard_data)
+
+    n = len(sample_data["sequences"])
+    dataset_info = hf_datasets.DatasetInfo(
+        splits={"validation": {"name": "validation", "num_examples": n, "num_bytes": 0}}
+    )
+    dataset_info.write_to_directory(str(root))
+
+    dataset_dict = {"splits": {"validation": {"num_examples": n}}}
+    (root / "dataset_dict.json").write_text(json.dumps(dataset_dict))
+
+    return split_dir
+
+
+def test_hdf_to_arrow_produces_loadable_dataset(sample_hdf: Path, sample_data: dict[str, Any], tmp_path: Path) -> None:
+    output_dir = tmp_path / "arrow_output"
+    hdf_to_arrow(sample_hdf, output_dir, split_name="validation", rows_per_shard=3)
+
+    split_dir = output_dir / "validation"
+    assert split_dir.exists()
+    shards = sorted(split_dir.glob("data-*.arrow"))
+    assert len(shards) == 2
+
+    dataset = StreamingDataset(
+        root_dir=split_dir,
+        is_preprocessed=True,
+        shuffle_buffer_size=100,
+        seed=42,
+    )
+
+    items = list(itertools.islice(dataset, 10))
+    assert len(items) == len(sample_data["sequences"])
+
+    for i, item in enumerate(items):
+        assert item["sequence"] == sample_data["sequences"][i]
+        assert item["charge"] == sample_data["charges"][i]
+        np.testing.assert_allclose(
+            item["mzs"],
+            sample_data["all_mzs"][i],
+            atol=1e-6,
+        )
+        np.testing.assert_allclose(
+            item["intensities"],
+            sample_data["all_intensities"][i],
+            atol=1e-6,
+        )
+
+
+def test_arrow_to_hdf_produces_loadable_speclib(
+    sample_arrow_split: Path, sample_data: dict[str, Any], tmp_path: Path
+) -> None:
+    hdf_path = tmp_path / "output.hdf"
+    arrow_to_hdf(sample_arrow_split, hdf_path)
+
+    assert hdf_path.exists()
+
+    with h5py.File(hdf_path, "r") as f:
+        precursor_grp = f["library"]["precursor_df"]
+        fragment_grp = f["library"]["fragment_df"]
+
+        n = len(sample_data["sequences"])
+        assert precursor_grp["charge"].shape[0] == n
+
+        starts = precursor_grp["flat_frag_start_idx"][:]
+        stops = precursor_grp["flat_frag_stop_idx"][:]
+        frag_mz = fragment_grp["mz"][:]
+        frag_int = fragment_grp["intensity"][:]
+
+        for i in range(n):
+            s, e = int(starts[i]), int(stops[i])
+            np.testing.assert_allclose(
+                frag_mz[s:e].astype(np.float32),
+                sample_data["all_mzs"][i],
+                atol=1e-6,
+            )
+            np.testing.assert_allclose(
+                frag_int[s:e].astype(np.float32),
+                sample_data["all_intensities"][i],
+                atol=1e-6,
+            )
+
+
+def test_hdf_arrow_hdf_round_trip(sample_hdf: Path, tmp_path: Path) -> None:
+    arrow_dir = tmp_path / "arrow_rt"
+    hdf_to_arrow(sample_hdf, arrow_dir, split_name="validation")
+
+    roundtrip_hdf = tmp_path / "roundtrip.hdf"
+    arrow_to_hdf(arrow_dir / "validation", roundtrip_hdf)
+
+    with h5py.File(sample_hdf, "r") as orig, h5py.File(roundtrip_hdf, "r") as rt:
+        orig_prec = orig["library"]["precursor_df"]
+        rt_prec = rt["library"]["precursor_df"]
+
+        skip_cols = {"mod_seq_hash", "mod_seq_charge_hash", "flat_frag_start_idx", "flat_frag_stop_idx"}
+
+        for col in orig_prec:
+            if col in skip_cols:
+                continue
+
+            orig_vals = orig_prec[col][:]
+            rt_vals = rt_prec[col][:]
+
+            if orig_vals.dtype.kind == "f":
+                np.testing.assert_allclose(
+                    rt_vals.astype(np.float32),
+                    orig_vals.astype(np.float32),
+                    rtol=1e-5,
+                    err_msg=f"Float column '{col}' mismatch",
+                )
+            elif orig_vals.dtype.kind in ("U", "S", "O"):
+                for a, b in zip(orig_vals, rt_vals, strict=True):
+                    va = a.decode("utf-8") if isinstance(a, (bytes, bytearray)) else str(a)
+                    vb = b.decode("utf-8") if isinstance(b, (bytes, bytearray)) else str(b)
+                    assert va == vb, f"String column '{col}' mismatch: {va!r} != {vb!r}"
+            else:
+                np.testing.assert_array_equal(
+                    rt_vals,
+                    orig_vals,
+                    err_msg=f"Integer column '{col}' mismatch",
+                )
+
+        orig_frag = orig["library"]["fragment_df"]
+        rt_frag = rt["library"]["fragment_df"]
+
+        orig_starts = orig_prec["flat_frag_start_idx"][:]
+        orig_stops = orig_prec["flat_frag_stop_idx"][:]
+        rt_starts = rt_prec["flat_frag_start_idx"][:]
+        rt_stops = rt_prec["flat_frag_stop_idx"][:]
+
+        for i in range(len(orig_starts)):
+            orig_mz = orig_frag["mz"][int(orig_starts[i]) : int(orig_stops[i])]
+            rt_mz = rt_frag["mz"][int(rt_starts[i]) : int(rt_stops[i])]
+            np.testing.assert_allclose(
+                rt_mz.astype(np.float32),
+                orig_mz.astype(np.float32),
+                atol=1e-6,
+                err_msg=f"Fragment mz mismatch at row {i}",
+            )
+
+            orig_int = orig_frag["intensity"][int(orig_starts[i]) : int(orig_stops[i])]
+            rt_int = rt_frag["intensity"][int(rt_starts[i]) : int(rt_stops[i])]
+            np.testing.assert_allclose(
+                rt_int.astype(np.float32),
+                orig_int.astype(np.float32),
+                atol=1e-6,
+                err_msg=f"Fragment intensity mismatch at row {i}",
+            )
+
+
+def test_arrow_hdf_arrow_round_trip(sample_arrow_split: Path, sample_data: dict[str, Any], tmp_path: Path) -> None:
+    hdf_path = tmp_path / "intermediate.hdf"
+    arrow_to_hdf(sample_arrow_split, hdf_path)
+
+    arrow_out = tmp_path / "arrow_rt"
+    hdf_to_arrow(hdf_path, arrow_out, split_name="validation")
+
+    dataset = StreamingDataset(
+        root_dir=arrow_out / "validation",
+        is_preprocessed=True,
+        shuffle_buffer_size=100,
+        seed=42,
+    )
+    items = list(itertools.islice(dataset, 10))
+    assert len(items) == len(sample_data["sequences"])
+
+    for i, item in enumerate(items):
+        assert item["sequence"] == sample_data["sequences"][i]
+        np.testing.assert_allclose(
+            item["mzs"],
+            sample_data["all_mzs"][i],
+            atol=1e-6,
+        )
+        np.testing.assert_allclose(
+            item["intensities"],
+            sample_data["all_intensities"][i],
+            atol=1e-6,
+        )
+
+
+def test_no_overwrite_safety_hdf_to_arrow(sample_hdf: Path, tmp_path: Path) -> None:
+    output_dir = tmp_path / "arrow_exists"
+    hdf_to_arrow(sample_hdf, output_dir, split_name="validation")
+
+    with pytest.raises(FileExistsError):
+        hdf_to_arrow(sample_hdf, output_dir, split_name="validation")
+
+
+def test_no_overwrite_safety_arrow_to_hdf(sample_arrow_split: Path, tmp_path: Path) -> None:
+    hdf_path = tmp_path / "exists.hdf"
+    arrow_to_hdf(sample_arrow_split, hdf_path)
+
+    with pytest.raises(FileExistsError):
+        arrow_to_hdf(sample_arrow_split, hdf_path)
+
+
+def test_empty_spectrum_round_trip(tmp_path: Path) -> None:
+    hdf_path = tmp_path / "empty_peaks.hdf"
+
+    precursor_df = pd.DataFrame(
+        {
+            "sequence": ["EMPTY"],
+            "charge": [2],
+            "precursor_mz": [400.0],
+            "rt": [5.0],
+            "rt_norm": [0.05],
+            "mods": [""],
+            "mod_sites": [""],
+            "nAA": [5],
+            "spec_idx": [0],
+            "flat_frag_start_idx": [0],
+            "flat_frag_stop_idx": [0],
+        }
+    )
+    fragment_df = pd.DataFrame(
+        {
+            "mz": np.array([], dtype=np.float32),
+            "intensity": np.array([], dtype=np.float32),
+        }
+    )
+
+    speclib = SpecLibFlat()
+    speclib._precursor_df = precursor_df
+    speclib._fragment_df = fragment_df
+    speclib._protein_df = pd.DataFrame()
+    speclib.save_hdf(str(hdf_path))
+
+    arrow_dir = tmp_path / "arrow_empty"
+    hdf_to_arrow(hdf_path, arrow_dir, split_name="validation")
+
+    roundtrip_hdf = tmp_path / "roundtrip_empty.hdf"
+    arrow_to_hdf(arrow_dir / "validation", roundtrip_hdf)
+
+    with h5py.File(roundtrip_hdf, "r") as f:
+        prec = f["library"]["precursor_df"]
+        assert prec["charge"].shape[0] == 1
+        starts = prec["flat_frag_start_idx"][:]
+        stops = prec["flat_frag_stop_idx"][:]
+        assert int(starts[0]) == int(stops[0])
+
+
+def test_cli_hdf_to_arrow(sample_hdf: Path, tmp_path: Path) -> None:
+    output_dir = tmp_path / "cli_arrow"
+    result = subprocess.run(  # noqa: S603
+        [
+            sys.executable,
+            str(SCRIPTS_DIR / "convert_hdf_arrow.py"),
+            "hdf-to-arrow",
+            "--input",
+            str(sample_hdf),
+            "--output",
+            str(output_dir),
+            "--split-name",
+            "validation",
+            "--rows-per-shard",
+            "10",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, f"CLI failed:\nstdout: {result.stdout}\nstderr: {result.stderr}"
+    assert (output_dir / "validation").exists()
+    assert list((output_dir / "validation").glob("data-*.arrow"))
+
+
+def test_cli_arrow_to_hdf(sample_arrow_split: Path, tmp_path: Path) -> None:
+    hdf_path = tmp_path / "cli_output.hdf"
+    result = subprocess.run(  # noqa: S603
+        [
+            sys.executable,
+            str(SCRIPTS_DIR / "convert_hdf_arrow.py"),
+            "arrow-to-hdf",
+            "--input",
+            str(sample_arrow_split),
+            "--output",
+            str(hdf_path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, f"CLI failed:\nstdout: {result.stdout}\nstderr: {result.stderr}"
+    assert hdf_path.exists()

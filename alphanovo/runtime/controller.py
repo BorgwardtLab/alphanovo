@@ -439,7 +439,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
     def initialize_trainer(self) -> None:
         """Initialize the lightning Trainer."""
         trainer_val_check_interval = self.config.training.val_check_interval
-        if self.config.data.dataset_type == "spectra_hf":
+        if self.config.data.dataset_type == "streaming":
             world_size = self.planned_world_size
             train_examples = read_hf_split_num_examples(self.config.data.training_data_path)
             limit_train_batches = self.config.debug.limit_train_batches if self.config.debug.enable else None

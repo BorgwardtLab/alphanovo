@@ -58,7 +58,7 @@ def read_hf_split_num_examples(root_dir: str | Path) -> int:
     return int(dataset_info["splits"][split_dir.name]["num_examples"])
 
 
-class HFSpectraStreamingDataset(BaseSpectraDataset, IterableDataset):
+class StreamingDataset(BaseSpectraDataset, IterableDataset):
     """HF-native iterable dataset over path-specific Arrow shards.
 
     Parameters

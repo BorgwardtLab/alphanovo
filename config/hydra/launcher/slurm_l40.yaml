@@ -1,0 +1,21 @@
+# @package hydra.launcher
+# L40 cluster (MPIB HPCL93 partition)
+_target_: hydra_plugins.hydra_submitit_launcher.submitit_launcher.SlurmLauncher
+
+partition: p.hpcl93
+timeout_min: 4320
+cpus_per_task: 12
+gpus_per_node: ${compute.devices}
+tasks_per_node: ${compute.devices}
+mem_gb: 700
+nodes: ${compute.num_nodes}
+
+name: denovo_l40
+submitit_folder: ${hydra.sweep.dir}/.submitit/%j
+
+signal_delay_s: 120
+max_num_timeout: 50
+additional_parameters:
+  requeue: true
+  gres: null
+array_parallelism: 30

@@ -1,10 +1,10 @@
 mpib_prefix: /fs/pool/pool-mann-borgwardt/alphanovo/
 version: v0.8
-hf_prefix: /fs/pool/pool-mann-projects/Lebedev/metaptcm_v8_hf_split_v07_2048shards_20260210_114313/
+hf_prefix: ${data.mpib_prefix}metaptcm/${data.version}/training/hf/
 training_data_path: ${data.hf_prefix}train
-validation_data_path: /fs/pool/pool-mann-projects/Lebedev/metaptcm_v8_hf_validation_Monodelphis_domestica_zero_overlap_v08train_20260211_005415_massive_trainseq_filtered_20260216_002547/validation
+validation_data_path: ${data.mpib_prefix}metaptcm/${data.version}/filtered_validation/Monodelphis_domestica/validation
 limit_loaded_files: null
-dataset_type: spectra_hf
+dataset_type: streaming
 context_path: ${data.mpib_prefix}metaptcm/${data.version}/context/contexts_PTCM598.json
 hf_streaming:
   shuffle_buffer_size: 500000

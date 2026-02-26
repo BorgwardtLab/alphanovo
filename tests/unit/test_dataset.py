@@ -2,7 +2,7 @@ import numpy as np
 import torch
 
 from alphanovo.dataset.collate import Collator
-from alphanovo.dataset.dataset import SpectraDataset
+from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 
 
@@ -96,7 +96,7 @@ def test_tokenization_consistency(test_data) -> None:
 
 def test_data_loader_and_collate(test_data) -> None:
     """Test that DataLoader with Collator works correctly with the dataset."""
-    dataset = SpectraDataset(
+    dataset = InMemoryDataset(
         test_data["dataset_path"],
         preprocessing=PreprocessingConfig(n_peaks=50),
     )
@@ -124,7 +124,7 @@ def test_data_loader_and_collate(test_data) -> None:
 
 def test_data_loader_and_collate_with_rt(test_data) -> None:
     """Test that DataLoader includes rt_norm when include_rt=True."""
-    dataset = SpectraDataset(
+    dataset = InMemoryDataset(
         test_data["dataset_path"],
         preprocessing=PreprocessingConfig(n_peaks=50),
     )
@@ -141,7 +141,7 @@ def test_data_loader_and_collate_with_rt(test_data) -> None:
 
 
 def test_spectra_dataset(test_data) -> None:
-    dataset = SpectraDataset(test_data["dataset_path"])
+    dataset = InMemoryDataset(test_data["dataset_path"])
 
     assert dataset is not None
     assert len(dataset) > 0
@@ -160,5 +160,5 @@ def test_spectra_dataset(test_data) -> None:
         test_data["rpisadsaimnpask"]["expected_spectrum"],
     )
 
-    assert found_match_vhkphk, "Failed to find VHKPHK sequence in SpectraDataset"
-    assert found_match_rpisadsaimnpask, "Failed to find RPISADSAIMNPASK sequence in SpectraDataset"
+    assert found_match_vhkphk, "Failed to find VHKPHK sequence in InMemoryDataset"
+    assert found_match_rpisadsaimnpask, "Failed to find RPISADSAIMNPASK sequence in InMemoryDataset"

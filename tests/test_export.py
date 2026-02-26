@@ -5,7 +5,7 @@ import pytest
 import torch
 from alphabase.spectral_library.flat import SpecLibFlat
 
-from alphanovo.dataset.dataset import SpectraDataset
+from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.utils.data import Results
 from alphanovo.utils.prediction_speclib_writer import export_predictions_as_speclib
 
@@ -128,7 +128,7 @@ def test_tokens_to_mod_annotations_three_internal_mods(alphabet, encode_tokens):
 def test_export_predictions_as_speclib(tmp_path, alphabet, encode_tokens):
     data_dir = Path(__file__).resolve().parent / "test_data"
     dataset_path = data_dir / "Apis_mellifera.hdf"
-    dataset = SpectraDataset(str(dataset_path))
+    dataset = InMemoryDataset(str(dataset_path))
 
     precursor = dataset.speclib_flat.precursor_df.iloc[0]
     spec_idx = int(precursor["spec_idx"])

@@ -7,7 +7,7 @@ import pyarrow as pa
 import pytest
 from pyarrow import ipc
 
-from alphanovo.dataset.arrow_dataset import HFSpectraStreamingDataset, read_hf_split_num_examples
+from alphanovo.dataset.arrow_dataset import StreamingDataset, read_hf_split_num_examples
 
 
 def _write_stream(path: Path, data: dict[str, list]) -> None:
@@ -44,8 +44,42 @@ def _sample_shard_data() -> dict[str, list]:
     }
 
 
+def _sample_shard_data_many(n_rows: int = 10) -> dict[str, list]:
+    return {
+        "charge": [2 for _ in range(n_rows)],
+        "precursor_mz": [500.0 + i for i in range(n_rows)],
+        "rt": [10.0 + i for i in range(n_rows)],
+        "rt_norm": [0.1 + i * 0.01 for i in range(n_rows)],
+        "mods": ["" for _ in range(n_rows)],
+        "mod_sites": ["" for _ in range(n_rows)],
+        "sequence": [f"PEPTIDE_{i}" for i in range(n_rows)],
+        "nAA": [8 for _ in range(n_rows)],
+        "spec_idx": list(range(n_rows)),
+        "mzs": [[100.0 + i, 200.0 + i] for i in range(n_rows)],
+        "intensities": [[10.0 + i, 20.0 + i] for i in range(n_rows)],
+        "sequence_coverage": [0.8 for _ in range(n_rows)],
+    }
+
+
+@pytest.fixture
+def hf_split_with_metadata_many(tmp_path: Path) -> Path:
+    root = tmp_path / "hf_dataset_many"
+    split_dir = root / "train"
+    split_dir.mkdir(parents=True)
+
+    data = _sample_shard_data_many(10)
+    first_shard = {key: values[:5] for key, values in data.items()}
+    second_shard = {key: values[5:] for key, values in data.items()}
+    _write_stream(split_dir / "data-00000-of-00002.arrow", first_shard)
+    _write_stream(split_dir / "data-00001-of-00002.arrow", second_shard)
+
+    dataset_info = hf_datasets.DatasetInfo(splits={"train": {"name": "train", "num_examples": 10, "num_bytes": 0}})
+    dataset_info.write_to_directory(str(root))
+    return split_dir
+
+
 def test_hf_streaming_dataset_yields_expected(hf_split_with_metadata: Path) -> None:
-    dataset = HFSpectraStreamingDataset(
+    dataset = StreamingDataset(
         root_dir=hf_split_with_metadata,
         is_preprocessed=True,
         shuffle_buffer_size=100,
@@ -68,7 +102,7 @@ def test_hf_streaming_dataset_yields_expected(hf_split_with_metadata: Path) -> N
 
 
 def test_hf_streaming_dataset_sequence_coverage_filter(hf_split_with_metadata: Path) -> None:
-    dataset = HFSpectraStreamingDataset(
+    dataset = StreamingDataset(
         root_dir=hf_split_with_metadata,
         is_preprocessed=True,
         min_sequence_coverage=0.7,
@@ -107,3 +141,49 @@ def test_read_hf_split_num_examples_requires_split_entry(tmp_path: Path) -> None
 
     with pytest.raises(KeyError):
         read_hf_split_num_examples(split_dir)
+
+
+def test_hf_streaming_dataset_set_epoch_changes_shuffle_order(hf_split_with_metadata_many: Path) -> None:
+    dataset = StreamingDataset(
+        root_dir=hf_split_with_metadata_many,
+        is_preprocessed=True,
+        shuffle=True,
+        shuffle_buffer_size=100,
+        seed=123,
+    )
+
+    dataset.set_epoch(0)
+    epoch0 = [int(item["spec_idx"]) for item in dataset]
+    dataset.set_epoch(1)
+    epoch1 = [int(item["spec_idx"]) for item in dataset]
+
+    assert sorted(epoch0) == list(range(10))
+    assert sorted(epoch1) == list(range(10))
+    assert epoch0 != epoch1
+
+
+def test_hf_streaming_dataset_uses_split_dataset_by_node(
+    monkeypatch: pytest.MonkeyPatch, hf_split_with_metadata_many: Path
+) -> None:
+    monkeypatch.setattr("alphanovo.dataset.arrow_dataset.torch.distributed.is_available", lambda: True)
+    monkeypatch.setattr("alphanovo.dataset.arrow_dataset.torch.distributed.is_initialized", lambda: True)
+    monkeypatch.setattr("alphanovo.dataset.arrow_dataset.torch.distributed.get_world_size", lambda: 2)
+
+    per_rank_indices: dict[int, list[int]] = {}
+    for rank in (0, 1):
+        monkeypatch.setattr("alphanovo.dataset.arrow_dataset.torch.distributed.get_rank", lambda rank=rank: rank)
+        dataset = StreamingDataset(
+            root_dir=hf_split_with_metadata_many,
+            is_preprocessed=True,
+            shuffle=False,
+            shuffle_buffer_size=100,
+            seed=42,
+        )
+        per_rank_indices[rank] = [int(item["spec_idx"]) for item in dataset]
+
+    rank0 = set(per_rank_indices[0])
+    rank1 = set(per_rank_indices[1])
+    assert rank0
+    assert rank1
+    assert rank0.isdisjoint(rank1)
+    assert rank0 | rank1 == set(range(10))
