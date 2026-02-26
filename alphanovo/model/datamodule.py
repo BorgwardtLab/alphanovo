@@ -11,8 +11,8 @@ from loguru import logger
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
 
-from alphanovo.dataset.augmentation import AugmentationConfig, build_augmentation
 from alphanovo.dataset.arrow_dataset import StreamingDataset
+from alphanovo.dataset.augmentation import AugmentationConfig, build_augmentation
 from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.dataset.preprocessing import PreprocessingConfig
