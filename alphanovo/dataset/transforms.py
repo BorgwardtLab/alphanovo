@@ -1,64 +1,24 @@
-from abc import ABC, abstractmethod
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
-import spectrum_utils as sus
 
 from alphanovo.utils.io import get_worker_rng
 
 
-class MassSpecTransform(ABC):
-    @abstractmethod
-    def __init__(self, *args, **kwargs) -> None:  # TODO: (types) Generic interface requires Any types
-        pass
+class Compose:
+    """Chain multiple transforms into a single callable."""
 
-    @abstractmethod
-    def __call__(self, *args, **kwargs) -> Any:  # TODO: (types) Generic interface requires Any types
-        pass
-
-
-class Compose(MassSpecTransform):
-    def __init__(self, transforms: list[MassSpecTransform]) -> None:
+    def __init__(self, transforms: list[Callable[..., Any]]) -> None:
         self.transforms = transforms
 
-    def __call__(self, *args, **kwargs) -> Any:  # TODO: (types) Generic composition requires Any types
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
         for transform in self.transforms:
             args = transform(*args, **kwargs)
         return args
 
 
-class MSMSFilterScaler(MassSpecTransform):
-    def __init__(
-        self, min_mz: float, max_mz: float, remove_precursor_tol: float, min_intensity: float, n_peaks: int
-    ) -> None:
-        self.min_mz = min_mz
-        self.max_mz = max_mz
-
-    def __call__(
-        self, mz: np.ndarray, intensity: np.ndarray, precursor_mz: float, precursor_charge: int, **_kwargs
-    ) -> tuple[np.ndarray, np.ndarray]:  # TODO: (types) Unused kwargs for interface compatibility
-        spectrum = sus.MsmsSpectrum(
-            "",
-            precursor_mz,
-            precursor_charge,
-            mz,
-            intensity,
-        )
-        spectrum.set_mz_range(self.min_mz, self.max_mz)
-        if len(spectrum.mz) == 0:
-            raise ValueError
-        spectrum.remove_precursor_peak(self.remove_precursor_tol, "Da")
-        if len(spectrum.mz) == 0:
-            raise ValueError
-        spectrum.filter_intensity(self.min_intensity, self.n_peaks)
-        if len(spectrum.mz) == 0:
-            raise ValueError
-        spectrum.scale_intensity("root", 1)
-        intensities = spectrum.intensity / np.linalg.norm(spectrum.intensity)
-        return spectrum.mz, intensities
-
-
-class PeakMask(MassSpecTransform):
+class PeakMask:
     """Randomly drop peaks, never below ``min_peaks``.
 
     Simulates incomplete fragmentation / missing ions.
@@ -91,7 +51,7 @@ class PeakMask(MassSpecTransform):
         return mzs[keep], intensities[keep]
 
 
-class IntensityNoise(MassSpecTransform):
+class IntensityNoise:
     """Multiplicative log-normal noise on intensities.
 
     Simulates intensity variability across runs / instruments.
@@ -116,16 +76,13 @@ class IntensityNoise(MassSpecTransform):
         return mzs, noisy
 
 
-class L2Normalize(MassSpecTransform):
+class L2Normalize:
     """Re-normalize intensities to unit L2 norm.
 
     Should be placed at the **end** of an augmentation pipeline so that
     the norm accounts for all preceding transforms (peak masking,
     intensity noise, etc.).
     """
-
-    def __init__(self) -> None:
-        pass
 
     def __call__(self, mzs: np.ndarray, intensities: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         norm = np.linalg.norm(intensities)
@@ -134,7 +91,7 @@ class L2Normalize(MassSpecTransform):
         return mzs, intensities
 
 
-class MzJitter(MassSpecTransform):
+class MzJitter:
     """Additive Gaussian noise proportional to m/z (ppm-scale).
 
     Simulates instrument mass accuracy error.

@@ -9,7 +9,7 @@ from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.context_lookup import ContextLookup
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.spectra_utils import get_spectrum_data, load_speclibs, preprocess_spectrum, resolve_hdf_paths
-from alphanovo.dataset.transforms import MassSpecTransform
+from alphanovo.dataset.transforms import Compose
 from alphanovo.utils.io import get_worker_rng
 
 
@@ -19,7 +19,7 @@ class BaseSpectraDataset(Dataset):
     def __init__(self) -> None:
         super().__init__()
         self._context_lookup: ContextLookup | None = None
-        self._augmentation: MassSpecTransform | None = None
+        self._augmentation: Compose | None = None
         self._precursor_mz_noise_ppm: float = 0.0
 
     def _validate_columns(self, available_columns: list[str]) -> None:
@@ -147,7 +147,7 @@ class InMemoryDataset(BaseSpectraDataset):
         *,
         is_preprocessed: bool = False,
         min_sequence_coverage: float = 0.0,
-        augmentation: MassSpecTransform | None = None,
+        augmentation: Compose | None = None,
         precursor_mz_noise_ppm: float = 0.0,
     ) -> None:
         super().__init__()
