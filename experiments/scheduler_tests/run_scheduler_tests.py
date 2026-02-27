@@ -59,7 +59,7 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
-from alphanovo.model.distributed import get_world_size_and_rank
+from alphanovo.model.distributed import get_rank
 from alphanovo.runtime import ModelController
 
 # Directory containing this script and the scheduler_test configs
@@ -109,7 +109,7 @@ def main(config: DictConfig) -> None:
     """
     logger.remove()
 
-    _, rank = get_world_size_and_rank()
+    rank = get_rank()
 
     Path(config.logs.path).mkdir(parents=True, exist_ok=True)
 

@@ -3,11 +3,14 @@ import sys
 from pathlib import Path
 
 import h5py
+import numpy as np
 import pandas as pd
 import typer
+from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
-from alphanovo.dataset.dataset import LibLoader
+from alphanovo.dataset.column_config import ColumnConfig
+from alphanovo.dataset.spectra_utils import load_speclibs
 
 
 def discover_all_precursor_columns(hdf_files: list[str]) -> list[str]:
@@ -88,12 +91,20 @@ def main(
     logger.info(f"Found {len(all_columns)} columns: {sorted(all_columns)}")
 
     logger.info("Starting library merging process...")
-    loader = LibLoader(
-        root=actual_hdf_files,
-        precursor_columns=all_columns,
+    columns = ColumnConfig.build_precursor_columns(all_columns, include_sequence_coverage=min_sequence_coverage > 0)
+    fragment_columns = ColumnConfig.build_fragment_columns()
+    precursors, fragments = load_speclibs(
+        actual_hdf_files,
+        columns,
+        fragment_columns,
         min_sequence_coverage=min_sequence_coverage,
     )
-    merged_library = loader.get_library()
+    spec_col = precursors["spec_idx"]
+    if (spec_col == 0).all():
+        precursors["spec_idx"] = np.arange(len(precursors), dtype=int)
+    merged_library = SpecLibFlat()
+    merged_library._precursor_df = precursors
+    merged_library._fragment_df = fragments
     merged_library._protein_df = pd.DataFrame()
 
     if merged_library.precursor_df.empty:

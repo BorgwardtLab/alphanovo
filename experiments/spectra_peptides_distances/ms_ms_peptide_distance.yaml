@@ -3,7 +3,7 @@ data:
   version: v0.7
   train_paths: ${data.mpib_prefix}metaptcm/${data.version}/training
   valid_paths: ${data.mpib_prefix}massive/validation_preprocessed_solanum/
-  dataset_type: spectra
+  dataset_type: in_memory
   limit_loaded_files: 2
 
 debug:

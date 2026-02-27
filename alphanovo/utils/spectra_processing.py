@@ -5,6 +5,7 @@ import pandas as pd
 from alphabase.peptide.fragment import remove_unused_fragments
 from alphabase.spectral_library.flat import SpecLibFlat
 
+from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.spectra_utils import preprocess_spectrum
 
 
@@ -73,6 +74,7 @@ def filter_and_preprocess_spectral_library(  # noqa: C901, PLR0912, PLR0915  # t
         return processed_lib
 
     if preprocessing_mode in ["filter_only", "replace"]:
+        preprocessing = PreprocessingConfig(n_peaks=2000)
         preprocessed_mzs_list = []
         preprocessed_intensities_list = []
         success_mask = []
@@ -94,7 +96,7 @@ def filter_and_preprocess_spectral_library(  # noqa: C901, PLR0912, PLR0915  # t
                     intensities=intensities,
                     precursor_mz=precursor_mz,
                     precursor_charge=precursor_charge,
-                    n_peaks=2000,  # Placeholder - adjust if peak limiting is desired here
+                    preprocessing=preprocessing,
                 )
                 if len(proc_mzs) == 0:
                     raise ValueError("Preprocessing resulted in zero peaks.")  # noqa: TRY301

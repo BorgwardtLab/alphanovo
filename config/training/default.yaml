@@ -5,10 +5,8 @@ seed:
   random_seed: 3407
   workers: true
 deterministic: true
-# Training duration: use max_steps OR max_epochs (set the other to -1)
-# max_steps takes precedence if both are set to positive values
+max_epochs: 10
 max_steps: -1
-max_epochs: 30
 num_sanity_val_steps: 0
 schedule_type: "cosine"
 polynomial_power: 1.0  # Power for polynomial decay schedule (1.0 = linear, BART default)
@@ -29,7 +27,7 @@ gradient_clip_val: 1.0
 gradient_clip_algorithm: "norm"
 accumulate_grad_batches: 8
 precision: 16-mixed
-val_check_interval:  1.0
+val_check_interval: 0.25
 check_val_every_n_epoch: 1
 full_validation_inference: true
 # resume_from_checkpoint: /fs/pool/pool-mann-borgwardt/alphapeptseq/philip_logs/n_peaks_exp/n_peaks_800/2025-05-04_08-26-29/checkpoints/last.ckpt
@@ -38,5 +36,5 @@ reload_dataloaders_every_n_epochs: 1
 checkpoint:
   save_top_k: 5
   model_save_folder_path: ${logs.path}/checkpoints/
-  every_n_train_steps: 100
+  every_n_train_steps: null
   save_on_train_epoch_end: true

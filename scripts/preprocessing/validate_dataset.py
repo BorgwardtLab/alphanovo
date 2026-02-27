@@ -3,7 +3,7 @@
 This script validates that a dataset can be properly loaded and processed through the alphanovo pipeline.
 It performs the following checks:
 1. Verifies the dataset path exists
-2. Attempts to load the dataset using SpectraDataset
+2. Attempts to load the dataset using InMemoryDataset
 3. Processes batches through a DataLoader to ensure data can be properly collated
 4. Reports statistics about the processed data
 
@@ -26,7 +26,8 @@ from loguru import logger
 from tqdm import tqdm
 
 from alphanovo.dataset.collate import Collator
-from alphanovo.dataset.dataset import SpectraDataset
+from alphanovo.dataset.dataset import InMemoryDataset
+from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.tokenizers import Alphabet
 
 app = typer.Typer()
@@ -74,10 +75,10 @@ def main(  # noqa: PLR0913 # Too many arguments
 
     try:
         # Create dataset
-        dataset = SpectraDataset(
+        dataset = InMemoryDataset(
             dataset_path,
             min_sequence_coverage=min_sequence_coverage,
-            n_peaks=n_peaks,
+            preprocessing=PreprocessingConfig(n_peaks=n_peaks),
         )
 
         logger.info(f"Dataset loaded successfully with {len(dataset)} samples")

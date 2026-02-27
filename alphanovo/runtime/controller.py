@@ -12,8 +12,9 @@ import torch
 from lightning.pytorch.callbacks import LearningRateMonitor
 from lightning.pytorch.plugins.environments import SLURMEnvironment
 from loguru import logger
-from omegaconf import DictConfig
+from omegaconf import DictConfig, open_dict
 
+from alphanovo.dataset.arrow_dataset import read_hf_split_num_examples
 from alphanovo.model.distributed import log_rank_zero
 from alphanovo.runtime.mixins import InferenceMixin, SetupMixin, TrainingMixin
 from alphanovo.tokenizers import Alphabet
@@ -61,8 +62,153 @@ def find_latest_checkpoint(checkpoint_dir: str | Path) -> str | None:
     return None
 
 
+def _validate_hf_schedule_inputs(  # noqa: PLR0913
+    *,
+    train_examples: int,
+    max_epochs: int,
+    val_check_interval: float,
+    train_batch_size: int,
+    accumulate_grad_batches: int,
+    world_size: int,
+) -> None:
+    if train_examples <= 0:
+        raise ValueError("HF scheduling requires train_examples > 0.")
+    if max_epochs <= 0:
+        raise ValueError("HF scheduling requires max_epochs > 0.")
+    if train_batch_size <= 0:
+        raise ValueError("HF scheduling requires train_batch_size > 0.")
+    if accumulate_grad_batches <= 0:
+        raise ValueError("HF scheduling requires accumulate_grad_batches > 0.")
+    if world_size <= 0:
+        raise ValueError("HF scheduling requires world_size > 0.")
+    if type(val_check_interval) is not float:
+        raise ValueError(
+            "For HF datasets, training.val_check_interval must be a float in (0, 1]. "
+            "Integer batch-count intervals are not supported."
+        )
+    if val_check_interval <= 0 or val_check_interval > 1.0:
+        raise ValueError("For HF datasets, training.val_check_interval must be a float in (0, 1].")
+
+
+def _resolve_hf_train_batches_per_epoch(
+    *,
+    train_examples: int,
+    train_batch_size: int,
+    accumulate_grad_batches: int,
+    world_size: int,
+) -> tuple[int, int]:
+    global_examples_per_step = train_batch_size * world_size * accumulate_grad_batches
+    steps_per_epoch = train_examples // global_examples_per_step
+    if steps_per_epoch <= 0:
+        raise ValueError(
+            "HF scheduling produced zero steps_per_epoch. Decrease effective batch size or use a larger training split."
+        )
+    train_batches_per_epoch = steps_per_epoch * accumulate_grad_batches
+    return steps_per_epoch, train_batches_per_epoch
+
+
+def _resolve_effective_hf_train_batches(
+    *,
+    train_batches_per_epoch: int,
+    limit_train_batches: float | None,
+) -> int:
+    if limit_train_batches is None:
+        return train_batches_per_epoch
+
+    if isinstance(limit_train_batches, int):
+        if limit_train_batches <= 0:
+            raise ValueError("For HF datasets, debug.limit_train_batches integer must be > 0.")
+        return min(train_batches_per_epoch, limit_train_batches)
+
+    if isinstance(limit_train_batches, float):
+        if limit_train_batches <= 0 or limit_train_batches > 1.0:
+            raise ValueError("For HF datasets, debug.limit_train_batches float must be in (0, 1].")
+        return max(1, round(limit_train_batches * train_batches_per_epoch))
+
+    raise ValueError("For HF datasets, debug.limit_train_batches must be an int, float, or null.")
+
+
+def resolve_hf_training_schedule(  # noqa: PLR0913
+    *,
+    train_examples: int,
+    max_epochs: int,
+    val_check_interval: float,
+    train_batch_size: int,
+    accumulate_grad_batches: int,
+    world_size: int,
+    limit_train_batches: float | None = None,
+) -> tuple[int, int]:
+    """Resolve HF iterable training schedule from epoch-style inputs.
+
+    Parameters
+    ----------
+    train_examples : int
+        Number of global examples in the HF training split.
+    max_epochs : int
+        Number of effective epochs to run.
+    val_check_interval : float
+        Validation interval as fraction of train batches per effective epoch.
+        Must be in ``(0, 1]`` for HF datasets.
+    train_batch_size : int
+        Per-device train batch size.
+    accumulate_grad_batches : int
+        Gradient accumulation factor.
+    world_size : int
+        Number of distributed worker processes.
+    limit_train_batches : float | None
+        Optional train-batch cap from debug config. Integer limits absolute
+        number of batches, float in ``(0, 1]`` limits by fraction.
+
+    Returns
+    -------
+    tuple[int, int]
+        ``(steps_per_epoch, resolved_val_check_interval_batches)``.
+    """
+    _validate_hf_schedule_inputs(
+        train_examples=train_examples,
+        max_epochs=max_epochs,
+        val_check_interval=val_check_interval,
+        train_batch_size=train_batch_size,
+        accumulate_grad_batches=accumulate_grad_batches,
+        world_size=world_size,
+    )
+    steps_per_epoch, train_batches_per_epoch = _resolve_hf_train_batches_per_epoch(
+        train_examples=train_examples,
+        train_batch_size=train_batch_size,
+        accumulate_grad_batches=accumulate_grad_batches,
+        world_size=world_size,
+    )
+    effective_train_batches = _resolve_effective_hf_train_batches(
+        train_batches_per_epoch=train_batches_per_epoch,
+        limit_train_batches=limit_train_batches,
+    )
+    resolved_val_check_interval = max(1, round(val_check_interval * effective_train_batches))
+
+    return steps_per_epoch, resolved_val_check_interval
+
+
 class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
     """A class to run models with logging integration."""
+
+    class _ValidatePlannedWorldSizeOnFitStart(pl.Callback):
+        """Fail fast if planned and runtime world size differ at fit start."""
+
+        def __init__(self, planned_world_size: int, compute_devices: int, compute_num_nodes: int) -> None:
+            super().__init__()
+            self.planned_world_size = int(planned_world_size)
+            self.compute_devices = int(compute_devices)
+            self.compute_num_nodes = int(compute_num_nodes)
+
+        def on_fit_start(self, trainer: pl.Trainer, pl_module: pl.LightningModule) -> None:
+            runtime_world_size = int(trainer.world_size)
+            if runtime_world_size != self.planned_world_size:
+                raise RuntimeError(
+                    "Distributed topology mismatch at fit start: "
+                    f"planned_world_size={self.planned_world_size} "
+                    f"(compute.devices={self.compute_devices}, compute.num_nodes={self.compute_num_nodes}) "
+                    f"!= runtime_world_size={runtime_world_size}. "
+                    "Align launcher task/process setup with compute.devices and compute.num_nodes."
+                )
 
     def __init__(
         self,
@@ -87,6 +233,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         self.model = None
         self.datamodule = None
         self.writer = None
+        self.planned_world_size = self._resolve_planned_world_size()
 
         # Configure loggers
         self.loggers = []
@@ -96,6 +243,11 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         # Configure callbacks
         self.callbacks = [
             SetEpoch(),
+            self._ValidatePlannedWorldSizeOnFitStart(
+                planned_world_size=self.planned_world_size,
+                compute_devices=int(self._get_n_devices()),
+                compute_num_nodes=int(self.config.compute.num_nodes),
+            ),
         ]
         if self.loggers:
             self.callbacks.append(LearningRateMonitor(logging_interval="step"))
@@ -110,6 +262,15 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             ):
                 logger.info("Ampere+ GPU detected, setting float32 matmul precision to 'medium' (TF32)")
                 torch.set_float32_matmul_precision("medium")
+
+    def _resolve_planned_world_size(self) -> int:
+        """Resolve world size from configured topology for schedule planning.
+
+        This is intentionally independent of launcher environment variables so
+        HF scheduling remains stable in SLURM modes where one task can spawn
+        multiple GPU worker processes.
+        """
+        return max(1, int(self._get_n_devices()) * int(self.config.compute.num_nodes))
 
     def _resolve_checkpoint_path(self, resume_from_checkpoint: str | None = None) -> str | None:
         """Resolve the checkpoint path for resumption.
@@ -276,6 +437,32 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
 
     def initialize_trainer(self) -> None:
         """Initialize the lightning Trainer."""
+        trainer_val_check_interval = self.config.training.val_check_interval
+        if self.config.data.dataset_type == "streaming":
+            world_size = self.planned_world_size
+            train_examples = read_hf_split_num_examples(self.config.data.training_data_path)
+            limit_train_batches = self.config.debug.limit_train_batches if self.config.debug.enable else None
+            steps_per_epoch, val_check_interval = resolve_hf_training_schedule(
+                train_examples=train_examples,
+                max_epochs=int(self.config.training.max_epochs),
+                val_check_interval=self.config.training.val_check_interval,
+                train_batch_size=int(self.config.loaders.train.batch_size),
+                accumulate_grad_batches=int(self.config.training.accumulate_grad_batches),
+                world_size=world_size,
+                limit_train_batches=limit_train_batches,
+            )
+            trainer_val_check_interval = int(val_check_interval)
+            with open_dict(self.config.training):
+                if self.config.training.max_steps < 0:
+                    self.config.training.max_steps = int(steps_per_epoch * self.config.training.max_epochs)
+            logger.info(
+                "Resolved HF schedule: "
+                f"train_examples={train_examples}, world_size={world_size}, "
+                f"steps_per_epoch={steps_per_epoch}, max_epochs={self.config.training.max_epochs}, "
+                f"max_steps={self.config.training.max_steps}, "
+                f"val_check_interval={trainer_val_check_interval} (train batches)"
+            )
+
         trainer_cfg = {
             "accelerator": self.config.compute.accelerator,
             "devices": 1,
@@ -300,7 +487,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             "max_epochs": self.config.training.max_epochs,
             "num_sanity_val_steps": self.config.training.num_sanity_val_steps,
             "strategy": self._get_strategy(),
-            "val_check_interval": self.config.training.val_check_interval,
+            "val_check_interval": trainer_val_check_interval,
             "check_val_every_n_epoch": self.config.training.check_val_every_n_epoch,
             "deterministic": self.config.training.deterministic,
             "precision": self.config.training.precision,

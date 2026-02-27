@@ -8,7 +8,6 @@ import contextlib
 import datetime
 from collections.abc import Callable, Generator, Iterable
 from dataclasses import dataclass, field
-from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -62,17 +61,6 @@ def coerce_token_sequences(values: Iterable[Any], *, dtype: torch.dtype = torch.
 
         tensors.append(tensor.reshape(-1))
     return tensors
-
-
-def batched(iterable: Iterable[Any], n: int) -> Generator[tuple[Any, ...], None, None]:
-    # Raises ValueError if n < 1
-    if n < 1:
-        raise ValueError("n must be at least one")
-    # Create iterator from the iterable
-    it = iter(iterable)
-    # Yield batches until the iterator is exhausted
-    while batch := tuple(islice(it, n)):
-        yield batch
 
 
 def flatten_lists(lists: list[list[Any]]) -> list[Any]:

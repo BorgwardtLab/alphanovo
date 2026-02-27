@@ -4,7 +4,7 @@
 import contextlib
 import math
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
@@ -25,6 +25,7 @@ from loguru import logger
 from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LRScheduler
 
+from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.model.alphanovo import AlphaNovo, InferenceOutput
 from alphanovo.model.casanovo import Casanovo
 from alphanovo.model.context import ContextConfig
@@ -263,7 +264,7 @@ class TrainingMixin:
             (warmup_iters, non_warmup_iters)
         """
         # Determine total iterations: max_steps takes precedence if positive
-        max_steps = self.config.training.max_steps if "max_steps" in self.config.training else -1
+        max_steps = self.config.training.max_steps
         if max_steps > 0:
             total_iters = max_steps
             logger.info(f"Using max_steps={max_steps} to determine total iterations")
@@ -342,6 +343,7 @@ class TrainingMixin:
             "train_label_smoothing": self.config.training.train_label_smoothing,
             "schedule_type": self.config.training.schedule_type,
             "warmup_iters": self.config.training.warmup_iters,
+            "polynomial_power": self.config.training.polynomial_power,
             "lr": self.config.training.learning_rate,
             "weight_decay": self.config.training.weight_decay,
             "alphabet": self.alphabet,
@@ -381,12 +383,7 @@ class TrainingMixin:
             "polynomial_power": self.config.training.polynomial_power,
             "warmup_iters": self.config.training.warmup_iters,
             "lr": self.config.training.learning_rate,
-            "lr_scaling": self.config.training.lr_scaling,
-            "reference_batch_size": self.config.training.reference_batch_size,
-            "init_std": self.config.training.init_std,
             "weight_decay": self.config.training.weight_decay,
-            "betas": tuple(self.config.training.betas),
-            "eps": self.config.training.eps,
             "norm_first": self.config.model.norm_first,
             "do_sample": self.config.model.do_sample,
             "alphabet": self.alphabet,
@@ -475,15 +472,24 @@ class TrainingMixin:
         test_paths : AnnotatedSpectrumIndex or SpectrumIndex, optional
             A spectrum index for evaluation or inference.
         """
+        hf_shuffle_buffer_size = (
+            int(self.config.data.hf_streaming.shuffle_buffer_size)
+            if self.config.data.dataset_type == "streaming"
+            else 1
+        )
+        preprocessing = PreprocessingConfig(
+            n_peaks=int(self.config.preprocessing.n_peaks),
+            min_mz=float(self.config.preprocessing.min_mz),
+            max_mz=float(self.config.preprocessing.max_mz),
+            min_intensity=float(self.config.preprocessing.min_intensity),
+            remove_precursor_tol=float(self.config.preprocessing.remove_precursor_tol),
+        )
         self.datamodule = DeNovoDataModule(
             train_paths=train_paths,
             valid_paths=valid_paths,
             test_paths=test_paths,
             limit_loaded_files=self.config.data.limit_loaded_files,
-            min_mz=self.config.preprocessing.min_mz,
-            max_mz=self.config.preprocessing.max_mz,
-            min_intensity=self.config.preprocessing.min_intensity,
-            remove_precursor_tol=self.config.preprocessing.remove_precursor_tol,
+            preprocessing=preprocessing,
             n_workers=self.config.compute.n_workers,
             train_batch_size=self.config.loaders.train.batch_size,
             eval_batch_size=self.config.loaders.val.batch_size,
@@ -491,11 +497,13 @@ class TrainingMixin:
             is_preprocessed=self.config.loaders.is_preprocessed,
             min_sequence_coverage=self.config.preprocessing.min_sequence_coverage,
             alphabet=self.alphabet,
-            n_peaks=self.config.preprocessing.n_peaks,
             seed=self.config.training.seed.random_seed,
             include_rt=self.config.model.precursor_encoding.include_rt,
             context_path=(self.config.data.context_path if self.config.model.context_conditioning.enabled else None),
             context_dim=self.config.model.context_conditioning.dim,
+            shuffle_train=self.config.loaders.train.shuffle,
+            shuffle_val=self.config.loaders.val.shuffle,
+            hf_shuffle_buffer_size=hf_shuffle_buffer_size,
         )
 
     def _get_strategy(self) -> str | DDPStrategy:
@@ -558,14 +566,17 @@ class TrainingMixin:
         return False
 
     def _get_n_devices(self) -> int:
-        if self.config.compute.devices == "auto":
+        devices = self.config.compute.devices
+        if devices == "auto":
             n_devices = torch.cuda.device_count() if torch.cuda.is_available() else 1
-        elif self.config.compute.devices == -1:
+        elif devices == -1:
             n_devices = torch.cuda.device_count()
-        elif self.config.compute.devices in {"cpus", "mps"}:
+        elif isinstance(devices, Sequence) and not isinstance(devices, str):
+            n_devices = len(devices)
+        elif devices in {"cpus", "mps"}:
             n_devices = 1
         else:
-            n_devices = self.config.compute.devices
+            n_devices = devices
 
         return n_devices
 

@@ -1,0 +1,187 @@
+"""HF-native streaming dataset backed by path-specific Arrow shards."""
+
+import json
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any, cast
+
+import numpy as np
+import torch
+from datasets import IterableDataset as HFIterableDataset
+from datasets import load_dataset
+from datasets.distributed import split_dataset_by_node
+from torch.utils.data import IterableDataset
+
+from alphanovo.dataset.column_config import ColumnConfig
+from alphanovo.dataset.context_lookup import ContextLookup
+from alphanovo.dataset.dataset import BaseSpectraDataset
+from alphanovo.dataset.preprocessing import PreprocessingConfig
+
+
+def _discover_shards(root: Path) -> list[str]:
+    """Find Arrow shards directly under ``root``.
+
+    Parameters
+    ----------
+    root : Path
+        Directory containing ``data-*-of-*.arrow`` shards for one split.
+
+    Returns
+    -------
+    list[str]
+        Sorted shard paths as strings.
+    """
+    if not root.is_dir():
+        raise FileNotFoundError(f"Expected Arrow shard directory at {root}")
+
+    shards = sorted(root.glob("data-*-of-*.arrow"))
+    if not shards:
+        raise FileNotFoundError(f"No Arrow shards found in {root}")
+    return [str(path) for path in shards]
+
+
+def read_hf_split_num_examples(root_dir: str | Path) -> int:
+    """Read HF split cardinality from ``dataset_info.json`` metadata.
+
+    Parameters
+    ----------
+    root_dir : str | Path
+        Directory containing Arrow shards for one split.
+
+    Returns
+    -------
+    int
+        Number of examples for the split.
+    """
+    split_dir = Path(root_dir)
+    dataset_info = json.loads((split_dir.parent / "dataset_info.json").read_text())
+    return int(dataset_info["splits"][split_dir.name]["num_examples"])
+
+
+class StreamingDataset(BaseSpectraDataset, IterableDataset):
+    """HF-native iterable dataset over path-specific Arrow shards.
+
+    Parameters
+    ----------
+    root_dir : str | Path
+        Directory containing one dataset split as Arrow shards named
+        ``data-*-of-*.arrow``.
+    columns : list[str] | None
+        Precursor columns to include. Uses ``ColumnConfig`` defaults when None.
+    preprocessing : PreprocessingConfig
+        Shared preprocessing parameters used before collation.
+    context_path : str | None
+        Optional path to JSON context vectors.
+    context_dim : int
+        Context vector dimensionality.
+    is_preprocessed : bool
+        If True, skip spectrum preprocessing.
+    min_sequence_coverage : float
+        Optional sequence coverage filter threshold.
+    shuffle : bool
+        Whether to apply HF-native iterable shuffle.
+    shuffle_buffer_size : int
+        Buffer size passed to HF ``IterableDataset.shuffle``.
+    seed : int
+        Base shuffle seed.
+    """
+
+    def __init__(  # noqa: PLR0913
+        self,
+        root_dir: str | Path,
+        *,
+        columns: list[str] | None = None,
+        preprocessing: PreprocessingConfig = PreprocessingConfig(),
+        context_path: str | None = None,
+        context_dim: int = 16,
+        is_preprocessed: bool = False,
+        min_sequence_coverage: float = 0.0,
+        shuffle_buffer_size: int,
+        seed: int,
+        shuffle: bool = False,
+    ) -> None:
+        super().__init__()
+        self.root_dir = Path(root_dir)
+        self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
+        self._columns = ColumnConfig.build_precursor_columns(
+            columns,
+            include_sequence_coverage=min_sequence_coverage > 0,
+            include_context_metadata=context_path is not None,
+            include_fragment_indices=False,
+        )
+
+        self._preprocessing = preprocessing
+        self._is_preprocessed = is_preprocessed
+        self._min_sequence_coverage = min_sequence_coverage
+        self._shuffle = shuffle
+        self._shuffle_buffer_size = int(shuffle_buffer_size)
+        self._seed = int(seed)
+        self._epoch = 0
+
+        shard_paths = _discover_shards(self.root_dir)
+        self._num_examples = read_hf_split_num_examples(self.root_dir)
+        self._base_iterable = load_dataset(
+            "arrow",
+            data_files={"train": shard_paths},
+            split="train",
+            streaming=True,
+        )
+        self._validate_schema()
+
+    def _validate_schema(self) -> None:
+        required = set(self._columns) | {"mzs", "intensities"}
+        available = set(self._base_iterable.column_names)
+        missing = sorted(required - available)
+        if missing:
+            raise ValueError(f"Columns {missing} not found in materialized HF dataset.")
+
+    def set_epoch(self, epoch: int) -> None:
+        """Set epoch to drive deterministic HF-native reshuffling."""
+        self._epoch = int(epoch)
+
+    @property
+    def global_num_examples(self) -> int:
+        """Return global split size from ``dataset_info.json`` metadata."""
+        return self._num_examples
+
+    def _build_epoch_iterable(self) -> HFIterableDataset:
+        iterable: HFIterableDataset = self._base_iterable
+
+        if self._shuffle:
+            iterable = iterable.shuffle(
+                seed=self._seed,
+                buffer_size=self._shuffle_buffer_size,
+            )
+            iterable.set_epoch(self._epoch)
+
+        if torch.distributed.is_available() and torch.distributed.is_initialized():
+            iterable = cast(
+                "HFIterableDataset",
+                split_dataset_by_node(
+                    iterable,
+                    rank=torch.distributed.get_rank(),
+                    world_size=torch.distributed.get_world_size(),
+                ),
+            )
+
+        return iterable
+
+    def __iter__(self) -> Iterator[dict[str, Any]]:
+        iterable = self._build_epoch_iterable()
+        for row in iterable:
+            if (
+                self._min_sequence_coverage > 0
+                and row[ColumnConfig.sequence_coverage_col] < self._min_sequence_coverage
+            ):
+                continue
+
+            mzs = np.asarray(row["mzs"], dtype=np.float32)
+            intensities = np.asarray(row["intensities"], dtype=np.float32)
+            mzs, intensities = self._preprocess_if_needed(
+                mzs,
+                intensities,
+                float(row["precursor_mz"]),
+                int(row["charge"]),
+            )
+
+            yield self._build_item(row, mzs, intensities)

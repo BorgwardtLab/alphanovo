@@ -19,6 +19,7 @@ import pytest
 import torch
 from pyprojroot import here
 
+from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.tokenizers import Alphabet
@@ -77,9 +78,10 @@ def tiny_datamodule_config() -> dict:
     return {
         "train_batch_size": 4,
         "eval_batch_size": 4,
-        "n_peaks": 50,
+        "preprocessing": PreprocessingConfig(n_peaks=50),
         "n_workers": 0,
         "is_preprocessed": False,
+        "hf_shuffle_buffer_size": 100_000,
     }
 
 

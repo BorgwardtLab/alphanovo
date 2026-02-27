@@ -46,6 +46,7 @@ class ColumnConfig:
         *,
         include_sequence_coverage: bool = False,
         include_context_metadata: bool = False,
+        include_fragment_indices: bool = True,
     ) -> list[str]:
         """Return a new list of precursor columns.
 
@@ -57,12 +58,16 @@ class ColumnConfig:
         include_sequence_coverage
             Whether to ensure the *sequence_coverage* column is present. This
             is handy when ``min_sequence_coverage`` filtering is applied.
+        include_fragment_indices
+            Whether to append ``flat_frag_start_idx`` / ``flat_frag_stop_idx``.
+            Materialized datasets with embedded spectra don't need them.
         """
         cols: list[str] = list(custom) if custom is not None else list(cls.default_precursor)
 
-        for mandatory in cls.mandatory_precursor:
-            if mandatory not in cols:
-                cols.append(mandatory)
+        if include_fragment_indices:
+            for mandatory in cls.mandatory_precursor:
+                if mandatory not in cols:
+                    cols.append(mandatory)
 
         if include_sequence_coverage and cls.sequence_coverage_col not in cols:
             cols.append(cls.sequence_coverage_col)
