@@ -6,14 +6,7 @@ import numpy as np
 import pytest
 from pyprojroot import here
 
-from alphanovo.dataset.augmentation import (
-    AugmentationConfig,
-    IntensityNoiseConfig,
-    MzJitterConfig,
-    PeakMaskConfig,
-    PrecursorMzNoiseConfig,
-    build_augmentation,
-)
+from alphanovo.dataset.augmentation import AugmentationConfig, build_augmentation
 from alphanovo.dataset.dataset import BaseSpectraDataset, InMemoryDataset
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.transforms import Compose, IntensityNoise, L2Normalize, MzJitter, PeakMask
@@ -248,7 +241,8 @@ class TestAugmentationConfig:
     def test_enabled_with_peak_mask(self):
         cfg = AugmentationConfig(
             enabled=True,
-            peak_mask=PeakMaskConfig(prob=0.1, min_peaks=5),
+            peak_mask_prob=0.1,
+            peak_mask_min_peaks=5,
         )
         result = build_augmentation(cfg)
         assert isinstance(result, Compose)
@@ -258,10 +252,11 @@ class TestAugmentationConfig:
     def test_noise_config(self):
         cfg = AugmentationConfig(
             enabled=True,
-            peak_mask=PeakMaskConfig(prob=0.1, min_peaks=5),
-            intensity_noise=IntensityNoiseConfig(sigma=0.1),
-            mz_jitter=MzJitterConfig(sigma_ppm=10.0),
-            precursor_mz_noise=PrecursorMzNoiseConfig(sigma_ppm=5.0),
+            peak_mask_prob=0.1,
+            peak_mask_min_peaks=5,
+            intensity_noise_sigma=0.1,
+            mz_jitter_sigma_ppm=10.0,
+            precursor_mz_noise_sigma_ppm=5.0,
         )
         result = build_augmentation(cfg)
         assert isinstance(result, Compose)
@@ -271,7 +266,7 @@ class TestAugmentationConfig:
     def test_mz_jitter_only_still_renorms(self):
         cfg = AugmentationConfig(
             enabled=True,
-            mz_jitter=MzJitterConfig(sigma_ppm=10.0),
+            mz_jitter_sigma_ppm=10.0,
         )
         result = build_augmentation(cfg)
         assert isinstance(result, Compose)
@@ -280,16 +275,16 @@ class TestAugmentationConfig:
         assert isinstance(result.transforms[-1], L2Normalize)
 
     def test_invalid_prob_raises(self):
-        with pytest.raises(ValueError, match="prob must be in"):
-            PeakMaskConfig(prob=1.5)
+        with pytest.raises(ValueError, match="peak_mask_prob must be in"):
+            AugmentationConfig(peak_mask_prob=1.5)
 
     def test_invalid_sigma_raises(self):
-        with pytest.raises(ValueError, match="sigma must be >= 0"):
-            IntensityNoiseConfig(sigma=-0.1)
+        with pytest.raises(ValueError, match="intensity_noise_sigma must be >= 0"):
+            AugmentationConfig(intensity_noise_sigma=-0.1)
 
     def test_invalid_sigma_ppm_raises(self):
-        with pytest.raises(ValueError, match="sigma_ppm must be >= 0"):
-            MzJitterConfig(sigma_ppm=-1.0)
+        with pytest.raises(ValueError, match="mz_jitter_sigma_ppm must be >= 0"):
+            AugmentationConfig(mz_jitter_sigma_ppm=-1.0)
 
 
 class TestTrainingOnlyGating:
@@ -297,7 +292,7 @@ class TestTrainingOnlyGating:
         """Augmentation should be passed to train dataset, not val/test."""
         cfg = AugmentationConfig(
             enabled=True,
-            peak_mask=PeakMaskConfig(prob=0.1),
+            peak_mask_prob=0.1,
         )
 
         dm = DeNovoDataModule(
@@ -333,12 +328,13 @@ class TestRealDataPipeline:
     def noise_pipeline(self):
         cfg = AugmentationConfig(
             enabled=True,
-            peak_mask=PeakMaskConfig(prob=0.1, min_peaks=5),
-            intensity_noise=IntensityNoiseConfig(sigma=0.1),
-            mz_jitter=MzJitterConfig(sigma_ppm=5.0),
-            precursor_mz_noise=PrecursorMzNoiseConfig(sigma_ppm=2.5),
+            peak_mask_prob=0.1,
+            peak_mask_min_peaks=5,
+            intensity_noise_sigma=0.1,
+            mz_jitter_sigma_ppm=5.0,
+            precursor_mz_noise_sigma_ppm=2.5,
         )
-        return build_augmentation(cfg), cfg.precursor_mz_noise.sigma_ppm
+        return build_augmentation(cfg), cfg.precursor_mz_noise_sigma_ppm
 
     @pytest.fixture
     def real_dataset_no_aug(self):
@@ -419,17 +415,18 @@ class TestMainProcessRNG:
 
         cfg = AugmentationConfig(
             enabled=True,
-            peak_mask=PeakMaskConfig(prob=0.1, min_peaks=5),
-            intensity_noise=IntensityNoiseConfig(sigma=0.1),
-            mz_jitter=MzJitterConfig(sigma_ppm=5.0),
-            precursor_mz_noise=PrecursorMzNoiseConfig(sigma_ppm=2.5),
+            peak_mask_prob=0.1,
+            peak_mask_min_peaks=5,
+            intensity_noise_sigma=0.1,
+            mz_jitter_sigma_ppm=5.0,
+            precursor_mz_noise_sigma_ppm=2.5,
         )
         pipeline = build_augmentation(cfg)
         ds = InMemoryDataset(
             str(here() / "tests/test_data/"),
             preprocessing=PreprocessingConfig(n_peaks=150),
             augmentation=pipeline,
-            precursor_mz_noise_ppm=cfg.precursor_mz_noise.sigma_ppm,
+            precursor_mz_noise_ppm=cfg.precursor_mz_noise_sigma_ppm,
         )
         item = ds[0]
         assert len(item["mzs"]) >= 5

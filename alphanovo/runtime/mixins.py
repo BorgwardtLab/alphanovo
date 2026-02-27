@@ -19,13 +19,7 @@ from loguru import logger
 from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LRScheduler
 
-from alphanovo.dataset.augmentation import (
-    AugmentationConfig,
-    IntensityNoiseConfig,
-    MzJitterConfig,
-    PeakMaskConfig,
-    PrecursorMzNoiseConfig,
-)
+from alphanovo.dataset.augmentation import AugmentationConfig
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.model.alphanovo import AlphaNovo, InferenceOutput
 from alphanovo.model.context import ContextConfig
@@ -478,19 +472,11 @@ class TrainingMixin:
         )
         augmentation_config = AugmentationConfig(
             enabled=self.config.augmentation.enabled,
-            peak_mask=PeakMaskConfig(
-                prob=float(self.config.augmentation.peak_mask.prob),
-                min_peaks=int(self.config.augmentation.peak_mask.min_peaks),
-            ),
-            intensity_noise=IntensityNoiseConfig(
-                sigma=float(self.config.augmentation.intensity_noise.sigma),
-            ),
-            mz_jitter=MzJitterConfig(
-                sigma_ppm=float(self.config.augmentation.mz_jitter.sigma_ppm),
-            ),
-            precursor_mz_noise=PrecursorMzNoiseConfig(
-                sigma_ppm=float(self.config.augmentation.precursor_mz_noise.sigma_ppm),
-            ),
+            peak_mask_prob=float(self.config.augmentation.peak_mask_prob),
+            peak_mask_min_peaks=int(self.config.augmentation.peak_mask_min_peaks),
+            intensity_noise_sigma=float(self.config.augmentation.intensity_noise_sigma),
+            mz_jitter_sigma_ppm=float(self.config.augmentation.mz_jitter_sigma_ppm),
+            precursor_mz_noise_sigma_ppm=float(self.config.augmentation.precursor_mz_noise_sigma_ppm),
         )
 
         self.datamodule = DeNovoDataModule(

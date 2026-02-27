@@ -157,7 +157,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             if self.augmentation_config is not None:
                 train_kwargs["augmentation"] = build_augmentation(self.augmentation_config)
                 train_kwargs["precursor_mz_noise_ppm"] = (
-                    self.augmentation_config.precursor_mz_noise.sigma_ppm if self.augmentation_config.enabled else 0.0
+                    self.augmentation_config.precursor_mz_noise_sigma_ppm if self.augmentation_config.enabled else 0.0
                 )
             self.train_dataset = make_dataset_fn(self.train_paths, **train_kwargs)
             if self.dataset_type == "streaming":
