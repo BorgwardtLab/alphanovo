@@ -74,7 +74,7 @@ def teardown_distributed() -> int:
         The rank of this process (0 for rank-0, >0 for workers).
         Always returns 0 when no distributed backend is active.
     """
-    _, rank = get_world_size_and_rank()
+    rank = get_rank()
     if dist.is_initialized():
         dist.destroy_process_group()
     return rank
