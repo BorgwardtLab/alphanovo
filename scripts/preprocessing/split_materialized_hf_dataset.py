@@ -17,10 +17,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import datasets as hf_datasets
 import h5py
 import numpy as np
 import pyarrow as pa
+from datasets import DatasetInfo
 from loguru import logger
 from pyarrow import ipc
 from tqdm import tqdm
@@ -166,7 +166,7 @@ def _write_split_metadata(output_dir: Path, split_num_examples: dict[str, int]) 
     (output_dir / "dataset_dict.json").write_text(json.dumps(dataset_dict))
     logger.info("Wrote dataset_dict.json with train/validation/test counts")
 
-    dataset_info = hf_datasets.DatasetInfo(
+    dataset_info = DatasetInfo(
         splits={
             split: {
                 "name": split,

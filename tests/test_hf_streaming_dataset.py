@@ -1,10 +1,10 @@
 import itertools
 from pathlib import Path
 
-import datasets as hf_datasets
 import numpy as np
 import pyarrow as pa
 import pytest
+from datasets import DatasetInfo
 from pyarrow import ipc
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset, read_hf_split_num_examples
@@ -22,7 +22,7 @@ def hf_split_with_metadata(tmp_path: Path) -> Path:
     split_dir = root / "train"
     split_dir.mkdir(parents=True)
     _write_stream(split_dir / "data-00000-of-00001.arrow", _sample_shard_data())
-    dataset_info = hf_datasets.DatasetInfo(splits={"train": {"name": "train", "num_examples": 2, "num_bytes": 0}})
+    dataset_info = DatasetInfo(splits={"train": {"name": "train", "num_examples": 2, "num_bytes": 0}})
     dataset_info.write_to_directory(str(root))
     return split_dir
 
@@ -73,7 +73,7 @@ def hf_split_with_metadata_many(tmp_path: Path) -> Path:
     _write_stream(split_dir / "data-00000-of-00002.arrow", first_shard)
     _write_stream(split_dir / "data-00001-of-00002.arrow", second_shard)
 
-    dataset_info = hf_datasets.DatasetInfo(splits={"train": {"name": "train", "num_examples": 10, "num_bytes": 0}})
+    dataset_info = DatasetInfo(splits={"train": {"name": "train", "num_examples": 10, "num_bytes": 0}})
     dataset_info.write_to_directory(str(root))
     return split_dir
 
@@ -134,9 +134,7 @@ def test_read_hf_split_num_examples_requires_split_entry(tmp_path: Path) -> None
     split_dir.mkdir(parents=True)
     _write_stream(split_dir / "data-00000-of-00001.arrow", _sample_shard_data())
 
-    dataset_info = hf_datasets.DatasetInfo(
-        splits={"validation": {"name": "validation", "num_examples": 1, "num_bytes": 0}}
-    )
+    dataset_info = DatasetInfo(splits={"validation": {"name": "validation", "num_examples": 1, "num_bytes": 0}})
     dataset_info.write_to_directory(str(root))
 
     with pytest.raises(KeyError):

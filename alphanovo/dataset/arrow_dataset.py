@@ -5,9 +5,10 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, cast
 
-import datasets as hf_datasets
 import numpy as np
 import torch
+from datasets import IterableDataset as HFIterableDataset
+from datasets import load_dataset
 from datasets.distributed import split_dataset_by_node
 from torch.utils.data import IterableDataset
 
@@ -119,7 +120,7 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
 
         shard_paths = _discover_shards(self.root_dir)
         self._num_examples = read_hf_split_num_examples(self.root_dir)
-        self._base_iterable = hf_datasets.load_dataset(
+        self._base_iterable = load_dataset(
             "arrow",
             data_files={"train": shard_paths},
             split="train",
@@ -143,8 +144,8 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         """Return global split size from ``dataset_info.json`` metadata."""
         return self._num_examples
 
-    def _build_epoch_iterable(self) -> hf_datasets.IterableDataset:
-        iterable: hf_datasets.IterableDataset = self._base_iterable
+    def _build_epoch_iterable(self) -> HFIterableDataset:
+        iterable: HFIterableDataset = self._base_iterable
 
         if self._shuffle:
             iterable = iterable.shuffle(
@@ -155,7 +156,7 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
 
         if torch.distributed.is_available() and torch.distributed.is_initialized():
             iterable = cast(
-                "hf_datasets.IterableDataset",
+                "HFIterableDataset",
                 split_dataset_by_node(
                     iterable,
                     rank=torch.distributed.get_rank(),

@@ -10,12 +10,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import datasets as hf_datasets
 import h5py
 import numpy as np
 import pandas as pd
 import pyarrow as pa
 from alphabase.spectral_library.flat import SpecLibFlat
+from datasets import DatasetInfo
 from loguru import logger
 from pyarrow import ipc
 from tqdm import tqdm
@@ -103,7 +103,7 @@ def _write_split_metadata(output_dir: Path, split_num_examples: dict[str, int]) 
     }
     (output_dir / "dataset_dict.json").write_text(json.dumps(dataset_dict))
 
-    dataset_info = hf_datasets.DatasetInfo(
+    dataset_info = DatasetInfo(
         splits={
             split: {
                 "name": split,
