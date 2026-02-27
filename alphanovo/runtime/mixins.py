@@ -106,22 +106,18 @@ class SetupMixin:
         ``wandb``) are silently skipped with a warning so the rest of the
         pipeline can proceed.
         """
-        optional_loggers: list[tuple[str, Callable]] = []
-        # CSV logger has no optional dependencies; always safe to create directly.
+        factories: list[Callable] = []
         if self.config.logs.csv.enable:
-            self.loggers.append(self._create_csv_logger())
+            factories.append(self._create_csv_logger)
         if self.config.logs.tb.enable:
-            optional_loggers.append(("TensorBoard", self._create_tensorboard_logger))
+            factories.append(self._create_tensorboard_logger)
         if self.config.logs.wandb.enable:
-            optional_loggers.append(("W&B", self._create_wandb_logger))
+            factories.append(self._create_wandb_logger)
         if self.config.logs.comet.enable:
-            optional_loggers.append(("Comet", self._create_comet_logger))
+            factories.append(self._create_comet_logger)
 
-        for name, factory in optional_loggers:
-            try:
-                self.loggers.append(factory())
-            except ImportError:
-                logger.warning(f"{name} logger enabled but its dependency is not installed; skipping.")
+        for factory in factories:
+            self.loggers.append(factory())
 
     def _create_csv_logger(self) -> CSVLogger:
         """Create and return a CSV logger."""
