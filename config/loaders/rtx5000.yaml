@@ -1,0 +1,8 @@
+# RTX 5000 batch size (16GB VRAM)
+is_preprocessed: false
+train:
+  shuffle: true
+  batch_size: 16
+val:
+  shuffle: false
+  batch_size: 16

@@ -1,4 +1,4 @@
-# L40 batch size
+# Debug batch size
 is_preprocessed: false
 train:
   shuffle: true

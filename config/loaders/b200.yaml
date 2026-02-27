@@ -1,8 +1,8 @@
-# L40 batch size
+# B200 batch size
 is_preprocessed: false
 train:
   shuffle: true
   batch_size: 128
 val:
   shuffle: false
-  batch_size: 64
+  batch_size: 128
