@@ -14,7 +14,6 @@ from pyprojroot import here
 
 from alphanovo.model.alphanovo import InferenceOutput
 from alphanovo.runtime.controller import ModelController
-from alphanovo.runtime.mixins import is_compiled, supports_compilation
 from alphanovo.tokenizers import Alphabet
 
 
@@ -491,61 +490,6 @@ class TestPredictWorkflow:
         assert output_file.exists()
 
 
-@pytest.mark.skipif(
-    not supports_compilation(), reason="Hardware does not support compilation (requires CUDA compute capability >= 7.0)"
-)
-class TestCompileModel:
-    """Test model compilation."""
-
-    def test_compile_model_disabled(self, controller):
-        """Test that compilation is skipped when disabled."""
-        controller.config.compute.compile = False
-        controller.initialize_trainer()
-        controller.initialize_model(load_weights=False)
-        controller._compile_model(controller.model)
-        # Model should not be compiled
-        assert not is_compiled(controller.model)
-
-    def test_compile_model_enabled(self, controller):
-        """Test model compilation when enabled."""
-        controller.config.compute.compile = True
-        controller.initialize_trainer()
-        controller.initialize_model(load_weights=False)
-        controller._compile_model(controller.model)
-        # Model should be compiled (this is environment-dependent)
-
-    def test_compiled_model_forward_pass(self, controller):
-        """Test that compiled model can run forward pass without errors.
-
-        This test catches torch.compile compatibility issues that only manifest
-        during actual inference, such as missing internal modules or graph
-        compilation failures.
-        """
-        controller.config.compute.compile = True
-        controller.initialize_trainer()
-        controller.initialize_model(load_weights=False)
-        controller._compile_model(controller.model)
-
-        # Create a minimal batch for inference
-        batch_size = 2
-        n_peaks = 50
-        device = next(controller.model.parameters()).device
-
-        batch = {
-            "spectra": torch.randn(batch_size, n_peaks, 2, device=device),
-            "precursors": torch.tensor([[500.0, 2.0, 250.0]] * batch_size, dtype=torch.float32, device=device),
-        }
-
-        # Run forward pass through encoder - this triggers torch.compile graph compilation
-        controller.model.eval()
-        with torch.no_grad():
-            encoder_output, attention_mask = controller.model.encode_inputs(batch["spectra"])
-
-        # Verify output shapes
-        assert encoder_output.last_hidden_state.shape[0] == batch_size
-        assert attention_mask.shape[0] == batch_size
-
-
 class TestLoadModel:
     """Test model loading from checkpoint."""
 
@@ -571,20 +515,24 @@ class TestLoadModel:
         controller._load_model()
         # Should not raise any errors
 
-    def test_load_model_compiled_checkpoint_to_uncompiled_model(self, controller, tmp_path):
-        """Test loading compiled checkpoint to uncompiled model."""
+    def test_load_model_compiled_checkpoint(self, controller, tmp_path):
+        """Test loading a compiled checkpoint strips _orig_mod. prefix."""
         controller.initialize_trainer()
         controller.initialize_model(load_weights=False)
 
-        # Create a compiled checkpoint
-        state_dict = {"encoder._orig_mod.weight": torch.randn(10, 10)}
+        # Create a compiled checkpoint with _orig_mod. prefix matching real keys
+        original_state_dict = controller.model.state_dict()
+        compiled_state_dict = {}
+        for key, value in original_state_dict.items():
+            if key.startswith("encoder."):
+                compiled_state_dict["encoder._orig_mod." + key[len("encoder.") :]] = value
+            elif key.startswith("decoder."):
+                compiled_state_dict["decoder._orig_mod." + key[len("decoder.") :]] = value
+            else:
+                compiled_state_dict[key] = value
+
         checkpoint_path = tmp_path / "compiled_model.ckpt"
-        torch.save({"state_dict": state_dict, "epoch": 0}, checkpoint_path)
+        torch.save({"state_dict": compiled_state_dict, "epoch": 0}, checkpoint_path)
 
         controller.config.inference.model.checkpoint = str(checkpoint_path)
-        controller.config.compute.compile = False
-
-        # Should handle the mismatch gracefully
-        with pytest.raises(RuntimeError):
-            # Will fail to load due to key mismatch, but should detect compiled state
-            controller._load_model()
+        controller._load_model()

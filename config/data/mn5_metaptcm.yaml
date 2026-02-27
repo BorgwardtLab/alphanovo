@@ -1,0 +1,7 @@
+mn5_prefix: /gpfs/projects/ehpc608/metaptcm/
+version: v0.7
+training_data_path: ${data.mn5_prefix}${data.version}/training
+validation_data_path: ${data.mn5_prefix}${data.version}/filtered_validation/Monodelphis_domestica.hdf
+limit_loaded_files: null
+dataset_type: spectra
+context_path: ${data.mn5_prefix}${data.version}/context/contexts_PTCM598.json
