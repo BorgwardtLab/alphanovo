@@ -45,17 +45,7 @@ def main(config: DictConfig) -> None:
     else:
         hdf_files = [Path(config.inference.peak_path)]
 
-    if config.inference.file_index is not None:
-        idx = int(config.inference.file_index)
-        if idx < 0 or idx >= len(hdf_files):
-            raise ValueError(f"file_index={idx} out of range for {len(hdf_files)} files")
-        selected = hdf_files[idx]
-        logger.info(f"file_index={idx}: selected {selected.name} out of {len(hdf_files)} files")
-        hdf_files = [selected]
-        name = selected.stem
-    else:
-        name = Path(config.inference.peak_path).stem
-
+    name = Path(config.inference.peak_path).stem
     results = model_controller.evaluate(hdf_files, name=name)
     teardown_distributed()
 
