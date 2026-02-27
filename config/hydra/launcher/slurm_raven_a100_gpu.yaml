@@ -1,13 +1,14 @@
 # @package hydra.launcher
-# H200 cluster (DAIS, default partition)
+# Raven A100 — single GPU (gpu partition)
 _target_: hydra_plugins.hydra_submitit_launcher.submitit_launcher.SlurmLauncher
 
-partition: null
+partition: gpu
 timeout_min: 1410
-cpus_per_task: 1
-gpus_per_node: ${compute.devices}
-tasks_per_node: ${compute.devices}
-mem_gb: 500
+cpus_per_task: 8
+gpus_per_node: 1
+gpus_per_task: 1
+tasks_per_node: 1
+mem_gb: 256
 nodes: 1
 
 name: alphanovo
@@ -17,5 +18,5 @@ signal_delay_s: 120
 max_num_timeout: 3
 additional_parameters:
   requeue: true
-  gres: null
+  gres: "gpu:a100:1"
 array_parallelism: 30

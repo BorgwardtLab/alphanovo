@@ -6,23 +6,23 @@ All single-node configurations maintain effective_batch_size = 1024.
 
 Usage
 -----
-Run a single test with SLURM (DAIS B200 cluster):
+Run a single test with SLURM (DAIS B200, single node):
     python experiments/scheduler_tests/run_scheduler_tests.py \\
-        +scheduler_test=1gpu_baseline hydra/launcher=slurm_dais_b200 -m
+        +scheduler_test=1gpu_baseline hydra/launcher=slurm_dais_b200_gpu1 -m
 
 Run all scheduler tests via Hydra multirun:
     python experiments/scheduler_tests/run_scheduler_tests.py \\
         '+scheduler_test=1gpu_baseline,2gpu_1node,4gpu_1node,8gpu_1node,16gpu_2node' \\
-        hydra/launcher=slurm_dais_b200 -m
+        hydra/launcher=slurm_dais_b200_gpu1 -m
 
 Different clusters (use appropriate launcher):
-    # DAIS H100 cluster
+    # DAIS H200, single node
     python experiments/scheduler_tests/run_scheduler_tests.py \\
-        +scheduler_test=8gpu_1node hydra/launcher=slurm_dais_h200 -m
+        +scheduler_test=8gpu_1node hydra/launcher=slurm_dais_h200_gpu1 -m
 
-    # Raven A100 cluster
+    # Raven A100, multi-node
     python experiments/scheduler_tests/run_scheduler_tests.py \\
-        +scheduler_test=8gpu_1node hydra/launcher=slurm_raven_a100 -m
+        +scheduler_test=8gpu_1node hydra/launcher=slurm_raven_a100_gpu1 -m
 
 Local execution (no SLURM, for debugging):
     python experiments/scheduler_tests/run_scheduler_tests.py +scheduler_test=1gpu_baseline
@@ -39,9 +39,12 @@ Config             GPUs   Nodes  Batch  Accum  Effective Batch
 
 Available launchers
 -------------------
-- hydra/launcher=slurm_dais_b200  (DAIS B200 cluster)
-- hydra/launcher=slurm_dais_h200  (DAIS H100 cluster)
-- hydra/launcher=slurm_raven_a100 (Raven A100 cluster)
+- hydra/launcher=slurm_dais_b200_gpu1  (DAIS B200, single node)
+- hydra/launcher=slurm_dais_b200_gpu   (DAIS B200, multi-node)
+- hydra/launcher=slurm_dais_h200_gpu1  (DAIS H200, single node)
+- hydra/launcher=slurm_dais_h200_gpu   (DAIS H200, multi-node)
+- hydra/launcher=slurm_raven_a100_gpu  (Raven A100, single GPU)
+- hydra/launcher=slurm_raven_a100_gpu1 (Raven A100, multi-node)
 """
 
 import os

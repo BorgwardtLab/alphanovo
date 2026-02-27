@@ -1,14 +1,15 @@
 # @package hydra.launcher
-# B200 cluster (DAIS, HPCL94G partition)
+# MPIB L40S — 2 nodes (hpcl93 partition, 4x L40S/node, MaxNodes=5)
 _target_: hydra_plugins.hydra_submitit_launcher.submitit_launcher.SlurmLauncher
 
-partition: p.hpcl94g
-timeout_min: 1410
+partition: p.hpcl93
+timeout_min: 14_400
 cpus_per_task: 12
-gpus_per_node: 8
+gpus_per_node: 4
+gpus_per_task: 4
 tasks_per_node: 1
-mem_gb: 400
-nodes: 1
+mem_per_cpu: 12g
+nodes: 2
 
 name: alphanovo
 submitit_folder: ${hydra.sweep.dir}/.submitit/%j
@@ -17,5 +18,4 @@ signal_delay_s: 120
 max_num_timeout: 3
 additional_parameters:
   requeue: true
-  gres: "gpu:b200:8"
 array_parallelism: 30

@@ -1,26 +1,22 @@
 # @package hydra.launcher
-# MPIB HPCL94G partition (also falls back to HPCL91)
+# DAIS B200 — single node, shared (gpu1 partition, MaxNodes=1)
 _target_: hydra_plugins.hydra_submitit_launcher.submitit_launcher.SlurmLauncher
 
-# SLURM queue parameters
-partition: p.hpcl94g,p.hpcl91
-
-# Job resource requirements
-timeout_min: 14_400
-cpus_per_task: 12
-gpus_per_node: 4
-gpus_per_task: 4
+partition: gpu1
+timeout_min: 1410
+cpus_per_task: 16
+gpus_per_node: 8
+gpus_per_task: 8
 tasks_per_node: 1
-mem_per_cpu: 12g
+mem_gb: 500
 nodes: 1
 
-# Job naming and output
 name: alphanovo
 submitit_folder: ${hydra.sweep.dir}/.submitit/%j
 
-# Additional settings
 signal_delay_s: 120
 max_num_timeout: 3
 additional_parameters:
   requeue: true
+  gres: "gpu:b200:8"
 array_parallelism: 30
