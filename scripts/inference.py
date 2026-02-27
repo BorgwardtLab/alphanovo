@@ -12,8 +12,24 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
+import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
+from alphanovo.model.distributed import teardown_distributed
 from alphanovo.runtime import ModelController
 from alphanovo.utils.prediction_speclib_writer import export_predictions_as_speclib
+
+
+def _validate_config(config: DictConfig) -> None:
+    """Validate that required inference config fields are set."""
+    if config.inference.model.checkpoint is None:
+        raise ValueError(
+            "Checkpoint is required for inference, add it with python inference.py inference.model.checkpoint=..."
+        )
+    if config.inference.peak_path is None:
+        raise ValueError("Peak path is required for inference, add it with python inference.py inference.peak_path=...")
+    if config.inference.output_path is None:
+        raise ValueError(
+            "Output path is required for inference, add it with python inference.py inference.output_path=..."
+        )
 
 
 @hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="config")
@@ -22,26 +38,22 @@ def main(config: DictConfig) -> None:
     Main function to run inference.
     """
     logger.info(f"Config: {OmegaConf.to_yaml(config)}")
-
-    if config.inference.model.checkpoint is None:
-        raise ValueError(
-            "Checkpoint is required for inference, add it with python inference.py inference.model.checkpoint=..."
-        )
-    if config.inference.peak_path is None:
-        raise ValueError("Peak path is required for inference, add it with python inference.py inference.peak_path=...")
-
-    if config.inference.output_path is None:
-        raise ValueError(
-            "Output path is required for inference, add it with python inference.py inference.output_path=..."
-        )
+    _validate_config(config)
 
     model_controller = ModelController(config)
     if Path(config.inference.peak_path).is_dir():
-        hdf_files = list(Path(config.inference.peak_path).glob("*.hdf"))
+        hdf_files = sorted(Path(config.inference.peak_path).glob("*.hdf"))
     else:
-        hdf_files = [config.inference.peak_path]
+        hdf_files = [Path(config.inference.peak_path)]
 
-    results = model_controller.evaluate(hdf_files, name=Path(config.inference.peak_path).stem)
+    name = Path(config.inference.peak_path).stem
+    results = model_controller.evaluate(hdf_files, name=name)
+    teardown_distributed()
+
+    # Only rank 0 receives results; other ranks exit after prediction gathering.
+    if results is None:
+        return
+
     alphabet = model_controller.model.alphabet
 
     results.predictions["peptide_prediction_detokenized"] = results.predictions["peptide_prediction"].apply(

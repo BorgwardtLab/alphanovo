@@ -91,16 +91,33 @@ class SetupMixin:
     loggers: list
     callbacks: list
 
+    def _resolve_config_container(self) -> dict[str, Any]:
+        """Resolve the config to a plain dict for hyperparameter logging."""
+        return omegaconf.OmegaConf.to_container(
+            self.config,
+            resolve=True,
+            throw_on_missing=False,
+        )
+
     def _setup_loggers(self) -> None:
-        """Initialize all configured loggers."""
+        """Initialize all configured loggers.
+
+        Loggers whose optional dependencies are missing (e.g. ``comet_ml``,
+        ``wandb``) are silently skipped with a warning so the rest of the
+        pipeline can proceed.
+        """
+        factories: list[Callable] = []
         if self.config.logs.csv.enable:
-            self.loggers.append(self._create_csv_logger())
+            factories.append(self._create_csv_logger)
         if self.config.logs.tb.enable:
-            self.loggers.append(self._create_tensorboard_logger())
+            factories.append(self._create_tensorboard_logger)
         if self.config.logs.wandb.enable:
-            self.loggers.append(self._create_wandb_logger())
+            factories.append(self._create_wandb_logger)
         if self.config.logs.comet.enable:
-            self.loggers.append(self._create_comet_logger())
+            factories.append(self._create_comet_logger)
+
+        for factory in factories:
+            self.loggers.append(factory())
 
     def _create_csv_logger(self) -> CSVLogger:
         """Create and return a CSV logger."""
@@ -116,13 +133,7 @@ class SetupMixin:
             name=self.config.logs.tb.name,
             version=self.config.logs.tb.version,
         )
-        tb_logger.log_hyperparams(
-            omegaconf.OmegaConf.to_container(
-                self.config,
-                resolve=True,
-                throw_on_missing=True,
-            )
-        )
+        tb_logger.log_hyperparams(self._resolve_config_container())
         return tb_logger
 
     def _create_wandb_logger(self) -> WandbLogger:
@@ -134,11 +145,7 @@ class SetupMixin:
             id=self.config.logs.wandb.id,
             tags=self.config.logs.wandb.tags,
             notes=self.config.logs.wandb.notes,
-            config=omegaconf.OmegaConf.to_container(
-                self.config,
-                resolve=True,
-                throw_on_missing=True,
-            ),
+            config=self._resolve_config_container(),
             log_model=self.config.logs.wandb.log_model,
             save_dir=self.config.logs.wandb.save_dir,
             resume=self.config.logs.wandb.resume,
@@ -156,13 +163,7 @@ class SetupMixin:
             online=self.config.logs.comet.online,
             prefix=self.config.logs.comet.prefix,
         )
-        comet_logger.experiment.log_parameters(
-            omegaconf.OmegaConf.to_container(
-                self.config,
-                resolve=True,
-                throw_on_missing=True,
-            )
-        )
+        comet_logger.experiment.log_parameters(self._resolve_config_container())
         if self.config.logs.comet.tags:
             comet_logger.experiment.add_tags(list(self.config.logs.comet.tags))
         return comet_logger

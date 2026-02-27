@@ -237,6 +237,13 @@ class DistributedEvalMixin:
     def _validate_metric_reductions(self, metric: torchmetrics.Metric, state_names: list[str]) -> None:
         """Validate that all metric states use sum reduction.
 
+        ``_sync_metric_states`` synchronises metrics across ranks with a single
+        ``dist.all_reduce(..., op=SUM)`` call. This is only correct when every
+        state variable was registered with ``dist_reduce_fx="sum"``. If a
+        metric used ``"cat"`` or ``"mean"`` instead, the sum would silently
+        produce wrong values. This method is called before the all-reduce to
+        catch the mismatch early.
+
         Parameters
         ----------
         metric : torchmetrics.Metric
@@ -248,8 +255,6 @@ class DistributedEvalMixin:
         ------
         ValueError
             If any state uses a reduction function other than "sum".
-        AttributeError
-            If the metric does not have the expected _reductions attribute.
         """
         # TorchMetrics stores reduction functions in _reductions dict
         # This attribute is set by add_state() and should always exist
@@ -260,7 +265,7 @@ class DistributedEvalMixin:
             reduction_fx = reductions.get(state_name, "sum")
             # torchmetrics converts "sum" string to dim_zero_sum function
             # Check for both the string and function forms
-            fx_name = str(getattr(reduction_fx, "__name__", "")) if callable(reduction_fx) else ""
+            fx_name = str(reduction_fx.__name__) if callable(reduction_fx) else ""
             is_sum_reduction = (
                 reduction_fx is None or reduction_fx == "sum" or (callable(reduction_fx) and "sum" in fx_name)
             )
@@ -316,6 +321,9 @@ class DistributedEvalMixin:
             raise AttributeError(msg)
         state_names = list(metric._defaults.keys())
 
+        # The all_reduce below uses ReduceOp.SUM, so every metric state must
+        # have been registered with dist_reduce_fx="sum". Validate before we
+        # touch any state to fail fast on misconfigured metrics.
         self._validate_metric_reductions(metric, state_names)
 
         for state_name in state_names:

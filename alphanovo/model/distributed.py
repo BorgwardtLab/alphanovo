@@ -29,6 +29,57 @@ def get_rank() -> int:
     return 0
 
 
+def gather_all_predictions(predictions: list[Any]) -> list[Any]:
+    """Gather predictions from all DDP ranks onto rank 0.
+
+    After ``trainer.predict()`` each rank holds only its own data shard's
+    predictions. This function collects predictions from every rank onto
+    rank 0 so it can perform post-processing. Non-rank-0 processes receive
+    an empty list.
+
+    Parameters
+    ----------
+    predictions : list[Any]
+        Local predictions from this rank's shard.
+
+    Returns
+    -------
+    list[Any]
+        On rank 0, the combined predictions from all ranks.
+        On other ranks, an empty list.
+        Returns the input unchanged when no distributed backend is active.
+    """
+    if not dist.is_initialized() or dist.get_world_size() <= 1:
+        return predictions
+
+    if dist.get_rank() == 0:
+        gathered: list[list[Any] | None] = [None] * dist.get_world_size()
+        dist.gather_object(predictions, gathered, dst=0)
+        return [p for rank_preds in gathered if rank_preds is not None for p in rank_preds]
+    dist.gather_object(predictions, dst=0)
+    return []
+
+
+def teardown_distributed() -> int:
+    """Capture the current rank and destroy the distributed process group.
+
+    This must be called **after** all distributed collective operations
+    (e.g., ``trainer.predict``) have finished. It records the rank *before*
+    tearing down the process group so that callers can gate post-processing
+    on rank 0.
+
+    Returns
+    -------
+    int
+        The rank of this process (0 for rank-0, >0 for workers).
+        Always returns 0 when no distributed backend is active.
+    """
+    rank = get_rank()
+    if dist.is_initialized():
+        dist.destroy_process_group()
+    return rank
+
+
 def all_gather_variable_tensor(
     tensor: torch.Tensor, world_size: int, device: torch.device
 ) -> tuple[torch.Tensor, list[int]]:

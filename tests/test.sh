@@ -41,5 +41,6 @@ if [ ! -f "$CHECKPOINT_PATH" ]; then
 else
     echo "Checkpoint file already exists. Skipping download."
 fi
+
 # --run-integration enables SLURM signal handling tests that spawn subprocesses
 PYTHONUNBUFFERED=1 pytest -sv --capture=no --durations=0 --run-integration ./tests/
