@@ -34,6 +34,11 @@ class SwiGLUFFN(nn.Module):
 
     Computes ``W_down(SiLU(W_gate(x)) * W_up(x))`` with optional dropout.
 
+    This uses three weight matrices (gate, up, down) instead of the standard
+    FFN's two, so parameter count is 50% higher at the same ``dim_feedforward``.
+    To match parameter count with a standard FFN, set ``dim_feedforward`` to
+    roughly 2/3 of the value you would use otherwise (PaLM, LLaMA convention).
+
     Parameters
     ----------
     dim_model : int
