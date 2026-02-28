@@ -4,7 +4,7 @@ import torch
 import torch.nn.functional as F  # noqa: N812
 from depthcharge.components.encoders import PeakEncoder
 
-from alphanovo.model.rope import MassBasis, RoPEEncoderLayer
+from alphanovo.model.rope import MassBasis, RoPEEncoderLayer, negate_rope
 
 
 class SpectrumEncoder(torch.nn.Module):
@@ -197,6 +197,7 @@ class SpectrumEncoder(torch.nn.Module):
         peak_mz = spectra[:, :, 0]  # (B, P)
         encoder_mz = F.pad(peak_mz, (1, 0), value=0.0)  # (B, P+1) — 0 for spectrum token
         rope_embed = self.mass_basis(encoder_mz)  # (B, P+1, head_dim)
+        rope_embed_neg = negate_rope(rope_embed)
 
         latent_spectra = self.latent_spectrum.expand(peaks.shape[0], -1, -1)
 
@@ -206,7 +207,7 @@ class SpectrumEncoder(torch.nn.Module):
         peaks = torch.cat([latent_spectra, peaks], dim=1)
 
         for layer in self.layers:
-            peaks = layer(peaks, rope_embed, padding_mask=mask)
+            peaks = layer(peaks, rope_embed, rope_embed_neg, padding_mask=mask)
 
         if self.final_norm is not None:
             peaks = self.final_norm(peaks)

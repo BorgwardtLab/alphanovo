@@ -8,7 +8,7 @@ import torch.nn.functional as F  # noqa: N812
 from depthcharge.components.encoders import FloatEncoder
 from torch import nn
 
-from alphanovo.model.rope import MassBasis, RoPEDecoderLayer, compute_cumulative_mass
+from alphanovo.model.rope import MassBasis, RoPEDecoderLayer, compute_cumulative_mass, negate_rope
 from alphanovo.tokenizers.converters import BatchConverter
 from alphanovo.tokenizers.tokenizers import Alphabet
 
@@ -308,7 +308,9 @@ class PeptideDecoder(nn.Module):
             step_mass = torch.zeros(tgt.shape[0], 1, device=self.device)  # (B, 1)
 
         self_rope = self.mass_basis(step_mass)
+        self_rope_neg = negate_rope(self_rope)
         cross_rope_q = self_rope
+        cross_rope_q_neg = self_rope_neg
         cross_rope_k = self.mass_basis(encoder_mz)
 
         for layer in self.layers:
@@ -316,7 +318,9 @@ class PeptideDecoder(nn.Module):
                 tgt,
                 memory,
                 self_rope,
+                self_rope_neg,
                 cross_rope_q,
+                cross_rope_q_neg,
                 cross_rope_k,
                 memory_padding_mask=memory_key_padding_mask,
             )

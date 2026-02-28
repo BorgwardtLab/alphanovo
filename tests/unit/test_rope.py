@@ -14,6 +14,7 @@ from alphanovo.model.rope import (
     RoPEEncoderLayer,
     apply_rope,
     compute_cumulative_mass,
+    negate_rope,
 )
 
 
@@ -273,7 +274,7 @@ class TestRoPEEncoderLayer:
         mb = MassBasis(8)  # head_dim = 16/2 = 8
         mz = torch.rand(2, 5) * 1000
         rope = mb(mz)
-        out = encoder_layer(x, rope)
+        out = encoder_layer(x, rope, negate_rope(rope))
         assert out.shape == (2, 5, 16)
 
     def test_gradient_flow(self, encoder_layer):
@@ -281,7 +282,7 @@ class TestRoPEEncoderLayer:
         mb = MassBasis(8)
         mz = torch.rand(2, 5) * 1000
         rope = mb(mz)
-        out = encoder_layer(x, rope)
+        out = encoder_layer(x, rope, negate_rope(rope))
         loss = out.sum()
         loss.backward()
         for name, p in encoder_layer.named_parameters():
@@ -296,8 +297,10 @@ class TestRoPEEncoderLayer:
         mz_a = torch.tensor([[100.0, 200.0, 300.0]])
         mz_b = torch.tensor([[300.0, 200.0, 100.0]])
 
-        out_a = encoder_layer(x, mb(mz_a))
-        out_b = encoder_layer(x, mb(mz_b))
+        rope_a = mb(mz_a)
+        rope_b = mb(mz_b)
+        out_a = encoder_layer(x, rope_a, negate_rope(rope_a))
+        out_b = encoder_layer(x, rope_b, negate_rope(rope_b))
 
         assert not torch.allclose(out_a, out_b, atol=1e-5), "Different m/z should produce different outputs"
 
@@ -308,13 +311,14 @@ class TestRoPEEncoderLayer:
         mz = torch.tensor([[100.0, 200.0, 300.0, 0.0]])
         mask = torch.tensor([[False, False, False, True]])  # last position padded
         rope = mb(mz)
+        rope_neg = negate_rope(rope)
 
-        out1 = encoder_layer(x, rope, padding_mask=mask)
+        out1 = encoder_layer(x, rope, rope_neg, padding_mask=mask)
 
         # Modify the padded position
         x2 = x.clone()
         x2[0, 3, :] = 999.0
-        out2 = encoder_layer(x2, rope, padding_mask=mask)
+        out2 = encoder_layer(x2, rope, rope_neg, padding_mask=mask)
 
         # Real positions should be unchanged
         torch.testing.assert_close(out1[0, :3], out2[0, :3], atol=1e-5, rtol=1e-5)
@@ -329,15 +333,17 @@ class TestRoPEDecoderLayer:
         mb = MassBasis(8)
 
         self_rope = mb(torch.tensor([[0.0, 100.0, 200.0]]))
+        self_rope_neg = negate_rope(self_rope)
         cross_q = self_rope
+        cross_q_neg = self_rope_neg
         cross_k = mb(torch.rand(1, 5) * 500)
 
-        out1 = decoder_layer(tgt, mem, self_rope, cross_q, cross_k)
+        out1 = decoder_layer(tgt, mem, self_rope, self_rope_neg, cross_q, cross_q_neg, cross_k)
 
         # Modify position 2 (last)
         tgt2 = tgt.clone()
         tgt2[0, 2, :] = 999.0
-        out2 = decoder_layer(tgt2, mem, self_rope, cross_q, cross_k)
+        out2 = decoder_layer(tgt2, mem, self_rope, self_rope_neg, cross_q, cross_q_neg, cross_k)
 
         # Positions 0 and 1 should be unchanged
         torch.testing.assert_close(out1[0, :2], out2[0, :2], atol=1e-5, rtol=1e-5)
@@ -348,10 +354,12 @@ class TestRoPEDecoderLayer:
         mb = MassBasis(8)
 
         self_rope = mb(torch.rand(2, 4) * 500)
+        self_rope_neg = negate_rope(self_rope)
         cross_q = self_rope
+        cross_q_neg = self_rope_neg
         cross_k = mb(torch.rand(2, 6) * 1000)
 
-        out = decoder_layer(tgt, mem, self_rope, cross_q, cross_k)
+        out = decoder_layer(tgt, mem, self_rope, self_rope_neg, cross_q, cross_q_neg, cross_k)
         assert out.shape == (2, 4, 16)
 
     def test_cross_attention_mass_sensitivity(self, decoder_layer):
@@ -362,14 +370,16 @@ class TestRoPEDecoderLayer:
         mb = MassBasis(8)
 
         self_rope = mb(torch.tensor([[0.0, 100.0, 200.0]]))
+        self_rope_neg = negate_rope(self_rope)
         cross_q = self_rope
+        cross_q_neg = self_rope_neg
 
         # Two different m/z patterns for encoder keys
         cross_k_a = mb(torch.tensor([[100.0, 200.0, 300.0, 400.0, 500.0]]))
         cross_k_b = mb(torch.tensor([[500.0, 400.0, 300.0, 200.0, 100.0]]))
 
-        out_a = decoder_layer(tgt, mem, self_rope, cross_q, cross_k_a)
-        out_b = decoder_layer(tgt, mem, self_rope, cross_q, cross_k_b)
+        out_a = decoder_layer(tgt, mem, self_rope, self_rope_neg, cross_q, cross_q_neg, cross_k_a)
+        out_b = decoder_layer(tgt, mem, self_rope, self_rope_neg, cross_q, cross_q_neg, cross_k_b)
 
         assert not torch.allclose(out_a, out_b, atol=1e-5), "Different m/z should produce different outputs"
 

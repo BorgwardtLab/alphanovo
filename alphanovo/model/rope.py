@@ -302,6 +302,7 @@ class RoPEEncoderLayer(nn.Module):
         self,
         x: Tensor,
         rope_embed: Tensor,
+        rope_embed_neg: Tensor,
         padding_mask: Tensor | None = None,
     ) -> Tensor:
         """Forward pass.
@@ -312,6 +313,8 @@ class RoPEEncoderLayer(nn.Module):
             Input of shape ``(B, S, D)``.
         rope_embed : Tensor
             RoPE sin/cos from :class:`MassBasis`, shape ``(B, S, head_dim)``.
+        rope_embed_neg : Tensor
+            Negated RoPE from :func:`negate_rope`, same shape as *rope_embed*.
         padding_mask : Tensor, optional
             Boolean mask of shape ``(B, S)``, True = masked (padding).
 
@@ -320,13 +323,14 @@ class RoPEEncoderLayer(nn.Module):
         Tensor
             Output of shape ``(B, S, D)``.
         """
-        x = x + self._sa_block(self.norm1(x), rope_embed, padding_mask)
+        x = x + self._sa_block(self.norm1(x), rope_embed, rope_embed_neg, padding_mask)
         return x + self.ffn(self.norm2(x))
 
     def _sa_block(
         self,
         x: Tensor,
         rope_embed: Tensor,
+        rope_embed_neg: Tensor,
         padding_mask: Tensor | None,
     ) -> Tensor:
         b, s, _ = x.shape
@@ -335,7 +339,7 @@ class RoPEEncoderLayer(nn.Module):
         k = self.w_k(x).view(b, s, self.n_head, self.head_dim)
         v = self.w_v(x).view(b, s, self.n_head, self.head_dim)
 
-        q, k = apply_rope_split(q, k, rope_embed, negate_rope(rope_embed))
+        q, k = apply_rope_split(q, k, rope_embed, rope_embed_neg)
 
         q = q.transpose(1, 2)
         k = k.transpose(1, 2)
@@ -411,7 +415,9 @@ class RoPEDecoderLayer(nn.Module):
         tgt: Tensor,
         memory: Tensor,
         self_rope: Tensor,
+        self_rope_neg: Tensor,
         cross_rope_q: Tensor,
+        cross_rope_q_neg: Tensor,
         cross_rope_k: Tensor,
         memory_padding_mask: Tensor | None = None,
     ) -> Tensor:
@@ -425,8 +431,12 @@ class RoPEDecoderLayer(nn.Module):
             Encoder output of shape ``(B, S, D)``.
         self_rope : Tensor
             RoPE sin/cos for self-attention, shape ``(B, T, head_dim)``.
+        self_rope_neg : Tensor
+            Negated RoPE for self-attention, same shape as *self_rope*.
         cross_rope_q : Tensor
             RoPE sin/cos for cross-attention queries, shape ``(B, T, head_dim)``.
+        cross_rope_q_neg : Tensor
+            Negated RoPE for cross-attention queries, same shape as *cross_rope_q*.
         cross_rope_k : Tensor
             RoPE sin/cos for cross-attention keys, shape ``(B, S, head_dim)``.
         memory_padding_mask : Tensor, optional
@@ -437,18 +447,20 @@ class RoPEDecoderLayer(nn.Module):
         Tensor
             Output of shape ``(B, T, D)``.
         """
-        tgt = tgt + self._self_attn_block(self.norm1(tgt), self_rope)
-        tgt = tgt + self._cross_attn_block(self.norm2(tgt), memory, cross_rope_q, cross_rope_k, memory_padding_mask)
+        tgt = tgt + self._self_attn_block(self.norm1(tgt), self_rope, self_rope_neg)
+        tgt = tgt + self._cross_attn_block(
+            self.norm2(tgt), memory, cross_rope_q, cross_rope_q_neg, cross_rope_k, memory_padding_mask
+        )
         return tgt + self.ffn(self.norm3(tgt))
 
-    def _self_attn_block(self, tgt: Tensor, self_rope: Tensor) -> Tensor:
+    def _self_attn_block(self, tgt: Tensor, self_rope: Tensor, self_rope_neg: Tensor) -> Tensor:
         b, t, _ = tgt.shape
 
         q = self.self_q(tgt).view(b, t, self.n_head, self.head_dim)
         k = self.self_k(tgt).view(b, t, self.n_head, self.head_dim)
         v = self.self_v(tgt).view(b, t, self.n_head, self.head_dim)
 
-        q, k = apply_rope_split(q, k, self_rope, negate_rope(self_rope))
+        q, k = apply_rope_split(q, k, self_rope, self_rope_neg)
 
         q = q.transpose(1, 2)
         k = k.transpose(1, 2)
@@ -459,11 +471,12 @@ class RoPEDecoderLayer(nn.Module):
         out = out.transpose(1, 2).contiguous().view(b, t, -1)
         return self.dropout1(self.self_o(out))
 
-    def _cross_attn_block(
+    def _cross_attn_block(  # noqa: PLR0913
         self,
         tgt: Tensor,
         memory: Tensor,
         cross_rope_q: Tensor,
+        cross_rope_q_neg: Tensor,
         cross_rope_k: Tensor,
         memory_padding_mask: Tensor | None,
     ) -> Tensor:
@@ -474,7 +487,7 @@ class RoPEDecoderLayer(nn.Module):
         k = self.cross_k(memory).view(b, s, self.n_head, self.head_dim)
         v = self.cross_v(memory).view(b, s, self.n_head, self.head_dim)
 
-        q, k = apply_rope_split(q, k, cross_rope_q, negate_rope(cross_rope_q), rope_k_pos=cross_rope_k)
+        q, k = apply_rope_split(q, k, cross_rope_q, cross_rope_q_neg, rope_k_pos=cross_rope_k)
 
         q = q.transpose(1, 2)
         k = k.transpose(1, 2)
