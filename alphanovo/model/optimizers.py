@@ -5,7 +5,7 @@ classifier for Muon's two-group split, and a factory function that builds the
 right optimizer from an opaque config object.
 """
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, MutableMapping
 from dataclasses import dataclass
 from typing import override
 
@@ -358,17 +358,22 @@ class CombinedMuonAdamW(torch.optim.Optimizer):
         return f"CombinedMuonAdamW(\n  muon={self._muon},\n  adamw={self._adamw}\n)"
 
 
-class _CombinedState(dict[nn.Parameter, StateValue]):
+class _CombinedState(MutableMapping[nn.Parameter, StateValue]):
     """Proxy that merges ``optimizer.state`` dicts from two sub-optimizers.
 
     LR schedulers and Lightning inspect ``optimizer.state`` for things like
     ``step`` counts. This mapping lazily unions the two underlying dicts.
+
+    Uses ``MutableMapping`` instead of ``dict`` because this class has no
+    storage of its own — it forwards to ``muon.state`` and ``adamw.state``.
+    With ``dict``, any method not explicitly overridden would silently hit
+    an empty internal hash table instead of the sub-optimizer states.
     """
 
     def __init__(self, muon: torch.optim.Optimizer, adamw: torch.optim.Optimizer) -> None:
-        super().__init__()
         self._muon = muon
         self._adamw = adamw
+        self._muon_param_ids: set[int] = {id(p) for g in muon.param_groups for p in g["params"]}
 
     def __getitem__(self, key: nn.Parameter) -> StateValue:
         try:
@@ -377,11 +382,16 @@ class _CombinedState(dict[nn.Parameter, StateValue]):
             return self._adamw.state[key]
 
     def __setitem__(self, key: nn.Parameter, value: StateValue) -> None:
-        muon_param_ids = {id(p) for g in self._muon.param_groups for p in g["params"]}
-        if id(key) in muon_param_ids:
+        if id(key) in self._muon_param_ids:
             self._muon.state[key] = value
         else:
             self._adamw.state[key] = value
+
+    def __delitem__(self, key: nn.Parameter) -> None:
+        try:
+            del self._muon.state[key]
+        except KeyError:
+            del self._adamw.state[key]
 
     def __contains__(self, key: object) -> bool:
         return key in self._muon.state or key in self._adamw.state
@@ -392,15 +402,3 @@ class _CombinedState(dict[nn.Parameter, StateValue]):
 
     def __len__(self) -> int:
         return len(self._muon.state) + len(self._adamw.state)
-
-    def values(self) -> Iterator[StateValue]:
-        yield from self._muon.state.values()
-        yield from self._adamw.state.values()
-
-    def items(self) -> Iterator[tuple[nn.Parameter, StateValue]]:
-        yield from self._muon.state.items()
-        yield from self._adamw.state.items()
-
-    def keys(self) -> Iterator[nn.Parameter]:
-        yield from self._muon.state.keys()
-        yield from self._adamw.state.keys()
