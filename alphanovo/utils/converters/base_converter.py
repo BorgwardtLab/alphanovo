@@ -249,7 +249,8 @@ class BaseSpectrumConverter(ABC):
         for file_path in files:
             cls.process_single_file(file_path, output_folder)
 
-    def validate_precursor_data(self, precursor_data: dict) -> None:
+    @classmethod
+    def validate_precursor_data(cls, precursor_data: dict) -> None:
         """
         Validate that precursor data contains all required fields.
 
@@ -264,7 +265,7 @@ class BaseSpectrumConverter(ABC):
             If required fields are missing
         """
         missing_fields = [
-            key for key in self.REQUIRED_PRECURSOR_FIELDS if key not in precursor_data or precursor_data[key] is None
+            key for key in cls.REQUIRED_PRECURSOR_FIELDS if key not in precursor_data or precursor_data[key] is None
         ]
         if missing_fields:
             raise ValueError(f"Missing required fields: {missing_fields} in {precursor_data}")

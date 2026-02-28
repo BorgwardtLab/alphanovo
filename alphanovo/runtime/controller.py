@@ -447,7 +447,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
                 train_examples=train_examples,
                 max_epochs=int(self.config.training.max_epochs),
                 val_check_interval=self.config.training.val_check_interval,
-                train_batch_size=int(self.config.loaders.train.batch_size),
+                train_batch_size=int(self.config.loaders.train_batch_size),
                 accumulate_grad_batches=int(self.config.training.accumulate_grad_batches),
                 world_size=world_size,
                 limit_train_batches=limit_train_batches,

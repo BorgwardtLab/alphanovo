@@ -20,7 +20,7 @@ Example
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from enum import Enum
+from typing import Literal
 
 import ahocorasick
 
@@ -38,12 +38,7 @@ MIN_ANCHOR_LENGTH = 4
 MIN_SPACED_ANCHOR_LENGTH = 3
 
 
-class ExpansionType(Enum):
-    """Type of mass-equivalence expansion applied to a pattern."""
-
-    ORIGINAL = "original"  # No expansion, original pattern
-    BAG_COLLAPSED = "bag_collapsed"  # Bag [GG] -> anchor N
-    ANCHOR_EXPANDED = "anchor_expanded"  # Anchor N -> bag [GG]
+type ExpansionType = Literal["original", "bag_collapsed", "anchor_expanded"]
 
 
 @dataclass(frozen=True)
@@ -228,7 +223,7 @@ def expand_pattern_variants(
         PatternVariant(
             original_pattern=original_pattern,
             elements=tuple(elements),
-            expansion_type=ExpansionType.ORIGINAL,
+            expansion_type="original",
         )
     )
 
@@ -250,7 +245,7 @@ def expand_pattern_variants(
                 PatternVariant(
                     original_pattern=original_pattern,
                     elements=tuple(new_elements),
-                    expansion_type=ExpansionType.BAG_COLLAPSED,
+                    expansion_type="bag_collapsed",
                 )
             )
         else:
@@ -279,7 +274,7 @@ def expand_pattern_variants(
                     PatternVariant(
                         original_pattern=original_pattern,
                         elements=tuple(new_elements),
-                        expansion_type=ExpansionType.ANCHOR_EXPANDED,
+                        expansion_type="anchor_expanded",
                     )
                 )
 

@@ -130,13 +130,13 @@ def main(config: DictConfig) -> None:
 
     # Log test configuration summary
     world_size = config.compute.devices * config.compute.num_nodes
-    effective_batch = config.loaders.train.batch_size * config.training.accumulate_grad_batches * world_size
+    effective_batch = config.loaders.train_batch_size * config.training.accumulate_grad_batches * world_size
     logger.info(
         f"Scheduler test configuration:\n"
         f"  Devices: {config.compute.devices}\n"
         f"  Nodes: {config.compute.num_nodes}\n"
         f"  World size: {world_size}\n"
-        f"  Batch size: {config.loaders.train.batch_size}\n"
+        f"  Batch size: {config.loaders.train_batch_size}\n"
         f"  Accumulate: {config.training.accumulate_grad_batches}\n"
         f"  Effective batch: {effective_batch}"
     )

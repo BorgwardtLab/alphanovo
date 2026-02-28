@@ -177,8 +177,7 @@ class MGFParser(BaseSpectrumConverter):
                     "spec_idx": scan_id,
                 }
 
-                temp_instance = cls()
-                temp_instance.validate_precursor_data(precursor_data)
+                cls.validate_precursor_data(precursor_data)
 
                 precursor_list.append(precursor_data)
 

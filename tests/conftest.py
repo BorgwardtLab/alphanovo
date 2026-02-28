@@ -744,7 +744,7 @@ def test_config(hydra_config):
 
         config.training.warmup_iters = 0.05
         config.training.max_epochs = 2
-        config.loaders.train.batch_size = 32
+        config.loaders.train_batch_size = 32
         config.training.accumulate_grad_batches = 4
 
         config.logs.wandb.enable = False

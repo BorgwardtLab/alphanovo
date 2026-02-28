@@ -238,7 +238,7 @@ class TrainingMixin:
             raise RuntimeError("Trainer must be initialized to calculate effective batch size.")
 
         return (
-            self.config.loaders.train.batch_size
+            self.config.loaders.train_batch_size
             * self.config.training.accumulate_grad_batches
             * self.trainer.num_devices
             * self.trainer.num_nodes
@@ -333,7 +333,7 @@ class TrainingMixin:
                 betas=(float(opt_cfg.betas[0]), float(opt_cfg.betas[1])),
                 eps=opt_cfg.eps,
                 weight_decay=opt_cfg.weight_decay,
-                amsgrad=opt_cfg.get("amsgrad", False),
+                amsgrad=opt_cfg.amsgrad,
             )
         elif opt_cfg.type == "muon":
             optimizer_config = MuonConfig(
@@ -342,7 +342,7 @@ class TrainingMixin:
                 nesterov=opt_cfg.nesterov,
                 ns_steps=opt_cfg.ns_steps,
                 weight_decay=opt_cfg.weight_decay,
-                adjust_lr_fn=opt_cfg.get("adjust_lr_fn", None),
+                adjust_lr_fn=opt_cfg.adjust_lr_fn,
                 adamw_lr=opt_cfg.adamw_lr,
                 adamw_betas=(float(opt_cfg.adamw_betas[0]), float(opt_cfg.adamw_betas[1])),
                 adamw_eps=opt_cfg.adamw_eps,
@@ -368,7 +368,7 @@ class TrainingMixin:
             "schedule_type": self.config.training.schedule_type,
             "polynomial_power": self.config.training.polynomial_power,
             "warmup_iters": self.config.training.warmup_iters,
-            "override_checkpoint_lr": self.config.training.get("override_checkpoint_lr", False),
+            "override_checkpoint_lr": self.config.training.override_checkpoint_lr,
             "optimizer_config": optimizer_config,
             "do_sample": self.config.model.do_sample,
             "alphabet": self.alphabet,
@@ -486,8 +486,8 @@ class TrainingMixin:
             limit_loaded_files=self.config.data.limit_loaded_files,
             preprocessing=preprocessing,
             n_workers=self.config.compute.n_workers,
-            train_batch_size=self.config.loaders.train.batch_size,
-            eval_batch_size=self.config.loaders.val.batch_size,
+            train_batch_size=self.config.loaders.train_batch_size,
+            eval_batch_size=self.config.loaders.val_batch_size,
             dataset_type=self.config.data.dataset_type,
             is_preprocessed=self.config.loaders.is_preprocessed,
             min_sequence_coverage=self.config.preprocessing.min_sequence_coverage,
@@ -496,8 +496,8 @@ class TrainingMixin:
             include_rt=self.config.model.precursor_encoding.include_rt,
             context_path=(self.config.data.context_path if self.config.model.context_conditioning.enabled else None),
             context_dim=self.config.model.context_conditioning.dim,
-            shuffle_train=self.config.loaders.train.shuffle,
-            shuffle_val=self.config.loaders.val.shuffle,
+            shuffle_train=self.config.loaders.train_shuffle,
+            shuffle_val=self.config.loaders.val_shuffle,
             hf_shuffle_buffer_size=hf_shuffle_buffer_size,
             augmentation_config=augmentation_config,
         )

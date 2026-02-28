@@ -172,7 +172,7 @@ def test_model_controller_initializes_hf_schedule_from_world_size(test_config, m
     config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=default"])
     config.compute.accelerator = "gpu"
     config.compute.devices = 4
-    config.loaders.train.batch_size = 128
+    config.loaders.train_batch_size = 128
     config.training.accumulate_grad_batches = 8
     config.training.max_epochs = 10
     config.training.val_check_interval = 0.25
@@ -207,7 +207,7 @@ def test_model_controller_hf_initialize_trainer_is_idempotent(test_config, monke
     config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=default"])
     config.compute.accelerator = "gpu"
     config.compute.devices = 4
-    config.loaders.train.batch_size = 128
+    config.loaders.train_batch_size = 128
     config.training.accumulate_grad_batches = 8
     config.training.max_epochs = 10
     config.training.val_check_interval = 0.25
@@ -245,7 +245,7 @@ def test_model_controller_hf_schedule_uses_devices_and_num_nodes(test_config, mo
     config.compute.accelerator = "gpu"
     config.compute.devices = 4
     config.compute.num_nodes = 2
-    config.loaders.train.batch_size = 128
+    config.loaders.train_batch_size = 128
     config.training.accumulate_grad_batches = 8
     config.training.max_epochs = 10
     config.training.val_check_interval = 0.25
@@ -284,7 +284,7 @@ def test_model_controller_hf_schedule_ignores_slurm_ntasks_for_planning(
     config.compute.accelerator = "gpu"
     config.compute.devices = 4
     config.compute.num_nodes = 2
-    config.loaders.train.batch_size = 128
+    config.loaders.train_batch_size = 128
     config.training.accumulate_grad_batches = 8
     config.training.max_epochs = 10
     config.training.val_check_interval = 0.25
@@ -354,7 +354,7 @@ def test_model_controller_reads_hf_train_examples_from_metadata(
     config.compute.devices = 1
     config.training.max_epochs = 1
     config.training.val_check_interval = 1.0
-    config.loaders.train.batch_size = 10
+    config.loaders.train_batch_size = 10
     config.training.accumulate_grad_batches = 1
     config.logs.wandb.enable = False
     config.logs.comet.enable = False
