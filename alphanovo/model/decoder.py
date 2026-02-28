@@ -77,7 +77,6 @@ class PeptideDecoder(nn.Module):
         rope_lambda_min: float = 1e-5,
         partial_rotary_factor: float = 1.0,
         token_dropout: float = 0.0,
-        **kwargs,
     ) -> None:
         super().__init__()
         self.alphabet = alphabet
