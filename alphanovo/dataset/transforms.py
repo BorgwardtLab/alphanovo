@@ -1,4 +1,3 @@
-from collections.abc import Callable
 from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
@@ -22,7 +21,7 @@ class SpectrumTransform(Protocol):
 class Compose:
     """Chain multiple transforms into a single callable."""
 
-    def __init__(self, transforms: list[Callable[..., Any]]) -> None:
+    def __init__(self, transforms: list[SpectrumTransform]) -> None:
         self.transforms = transforms
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
