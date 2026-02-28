@@ -107,6 +107,7 @@ class AlphaNovo(
         dim_intensity: int | None = None,
         dim_model: int = 512,
         dropout: float = 0.0,
+        token_dropout: float = 0.0,
         isotope_error_range: tuple[int, int] = (0, 1),
         max_charge: int = 5,
         max_length: int = 100,
@@ -155,6 +156,7 @@ class AlphaNovo(
         self.n_layers = n_layers
         self.activation = activation
         self.dropout = dropout
+        self.token_dropout = token_dropout
         self.dim_intensity = dim_intensity
         self.max_charge = max_charge
         self.precursor_encoding_mode = precursor_encoding_mode
@@ -236,6 +238,7 @@ class AlphaNovo(
             rope_lambda_max=rope_lambda_max,
             rope_lambda_min=rope_lambda_min,
             partial_rotary_factor=partial_rotary_factor,
+            token_dropout=self.token_dropout,
         )
         self.softmax = torch.nn.Softmax(2)
         self.train_teacher_forcing_loss = torch.nn.CrossEntropyLoss(
@@ -602,7 +605,7 @@ class AlphaNovo(
             warmup_iters=self.warmup_iters,
             polynomial_power=self.polynomial_power,
         )
-        return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
+        return [optimizer], {"scheduler": lr_scheduler, "interval": "step", "name": "lr"}
 
     def on_load_checkpoint(self, checkpoint: dict[str, Any]) -> None:
         """Override checkpoint optimizer LRs with current config values.

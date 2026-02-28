@@ -76,11 +76,13 @@ class PeptideDecoder(nn.Module):
         rope_lambda_max: float = 1e4,
         rope_lambda_min: float = 1e-5,
         partial_rotary_factor: float = 1.0,
+        token_dropout: float = 0.0,
         **kwargs,
     ) -> None:
         super().__init__()
         self.alphabet = alphabet
         self.reverse = reverse
+        self.token_dropout = token_dropout
         self.use_context = use_context
         self.scale_embeddings = scale_embeddings
         self.embed_scale = math.sqrt(dim_model) if scale_embeddings else 1.0
@@ -89,6 +91,11 @@ class PeptideDecoder(nn.Module):
         self.pos_embedding = nn.Embedding(max_length + 2, dim_model)
 
         self.register_buffer("token_masses", alphabet.token_masses.clone())
+        self.register_buffer(
+            "_special_token_ids",
+            torch.tensor(sorted(alphabet.special_indices), dtype=torch.long),
+            persistent=False,
+        )
 
         self.precursor_encoding_mode = precursor_encoding_mode
         self.include_rt = include_rt
@@ -191,6 +198,26 @@ class PeptideDecoder(nn.Module):
 
         return encoded
 
+    def _apply_token_dropout(self, tokens: torch.Tensor) -> torch.Tensor:
+        """Replace a random fraction of non-special tokens with ``<mask>``.
+
+        Parameters
+        ----------
+        tokens : torch.Tensor
+            Token indices of shape (B, L).
+
+        Returns
+        -------
+        torch.Tensor
+            A copy of *tokens* where eligible positions are replaced with
+            ``self.alphabet.mask_idx`` with probability ``self.token_dropout``.
+        """
+        tokens = tokens.clone()
+        eligible = ~torch.isin(tokens, self._special_token_ids)
+        drop = torch.rand_like(tokens, dtype=torch.float) < self.token_dropout
+        tokens[eligible & drop] = self.alphabet.mask_idx
+        return tokens
+
     def forward(  # noqa: PLR0913
         self,
         sequences: list[str] | torch.Tensor | None,
@@ -259,12 +286,16 @@ class PeptideDecoder(nn.Module):
         if self.reverse:
             tokens = tokens.flip(dims=[1])  # type: ignore[attr-defined]
 
+        embed_tokens = tokens
+        if self.training and self.token_dropout > 0 and sequences is not None:
+            embed_tokens = self._apply_token_dropout(tokens)
+
         precursor_embedding = self._encode_precursors(precursors)  # (batch, 1, dim_model)
 
         if self.use_context and context is not None:
             precursor_embedding = precursor_embedding + context.unsqueeze(1)  # (B, D) -> (B, 1, D)
 
-        aa_embeddings = self.aa_encoder(tokens) * self.embed_scale if sequences is not None else None
+        aa_embeddings = self.aa_encoder(embed_tokens) * self.embed_scale if sequences is not None else None
         tgt = precursor_embedding if sequences is None else torch.cat([precursor_embedding, aa_embeddings], dim=1)
 
         positions = torch.arange(tgt.shape[1], device=self.device)

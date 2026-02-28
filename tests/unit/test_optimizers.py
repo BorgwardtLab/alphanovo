@@ -196,6 +196,8 @@ class TestBuildOptimizer:
         optimizer = build_optimizer(tiny_model, config)
 
         assert len(optimizer.param_groups) == 2
+        assert optimizer.param_groups[0]["name"] == "muon"
+        assert optimizer.param_groups[1]["name"] == "adamw"
 
     @pytest.mark.skipif(not HAS_MUON, reason=SKIP_MUON_REASON)
     def test_muon_lr_scaling_both_groups(self, tiny_model: AlphaNovo) -> None:

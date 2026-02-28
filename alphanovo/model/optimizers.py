@@ -246,7 +246,7 @@ def build_optimizer(
         If ``MuonConfig`` is used but ``torch.optim.Muon`` is not available.
     """
     if isinstance(config, AdamWConfig):
-        return torch.optim.AdamW(
+        opt = torch.optim.AdamW(
             model.parameters(),
             lr=config.lr * lr_scale,
             betas=config.betas,
@@ -254,6 +254,8 @@ def build_optimizer(
             weight_decay=config.weight_decay,
             amsgrad=config.amsgrad,
         )
+        opt.param_groups[0]["name"] = "adamw"
+        return opt
 
     if isinstance(config, MuonConfig):
         if not hasattr(torch.optim, "Muon"):
@@ -312,6 +314,8 @@ class CombinedMuonAdamW(torch.optim.Optimizer):
     ) -> None:
         self._muon = muon
         self._adamw = adamw
+        muon.param_groups[0]["name"] = "muon"
+        adamw.param_groups[0]["name"] = "adamw"
 
         # Combine param_groups for scheduler/Lightning compatibility.
         # We do NOT call super().__init__() — instead we manually set the
@@ -341,6 +345,8 @@ class CombinedMuonAdamW(torch.optim.Optimizer):
     def load_state_dict(self, state_dict: dict[str, object]) -> None:
         self._muon.load_state_dict(state_dict["muon"])
         self._adamw.load_state_dict(state_dict["adamw"])
+        self._muon.param_groups[0]["name"] = "muon"
+        self._adamw.param_groups[0]["name"] = "adamw"
         self.param_groups = self._muon.param_groups + self._adamw.param_groups
 
     def add_param_group(self, param_group: ParamGroup) -> None:

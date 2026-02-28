@@ -14,6 +14,7 @@ n_head: 2
 dim_feedforward: 64
 n_layers: 1
 dropout: 0.0
+token_dropout: 0.0
 activation: relu
 
 final_layer_norm: false

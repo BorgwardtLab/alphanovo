@@ -340,6 +340,7 @@ class TrainingMixin:
             "rope_lambda_min": self.config.model.rope_lambda_min,
             "partial_rotary_factor": self.config.model.partial_rotary_factor,
             "context_config": context_config,
+            "token_dropout": self.config.model.token_dropout,
         }
         return AlphaNovo(**model_params)
 
