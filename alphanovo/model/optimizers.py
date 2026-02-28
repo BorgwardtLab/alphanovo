@@ -132,7 +132,7 @@ class MuonConfig:
         return [self.lr, self.adamw_lr]
 
 
-OptimizerConfig = AdamWConfig | MuonConfig
+type OptimizerConfig = AdamWConfig | MuonConfig
 
 
 def classify_parameters_for_muon(
