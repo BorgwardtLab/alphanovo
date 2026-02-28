@@ -190,6 +190,14 @@ def classify_parameters_for_muon(
             muon_param_ids.add(precursor_param_id)
             muon_params.append(precursor_param)
 
+    # Catch silent misconfiguration: if the model renames encoder/decoder layers,
+    # the prefix filter above would match nothing and all params go to AdamW.
+    if not muon_params:
+        raise RuntimeError(
+            "No parameters matched the Muon group. Check that the model has "
+            "'encoder.layers' and/or 'decoder.layers' submodules."
+        )
+
     adamw_param_ids: set[int] = set()
     adamw_params: list[nn.Parameter] = []
     for param in model.parameters():
@@ -336,12 +344,14 @@ class CombinedMuonAdamW(torch.optim.Optimizer):
         self._muon.zero_grad(set_to_none=set_to_none)
         self._adamw.zero_grad(set_to_none=set_to_none)
 
+    @override
     def state_dict(self) -> dict[str, object]:
         return {
             "muon": self._muon.state_dict(),
             "adamw": self._adamw.state_dict(),
         }
 
+    @override
     def load_state_dict(self, state_dict: dict[str, object]) -> None:
         self._muon.load_state_dict(state_dict["muon"])
         self._adamw.load_state_dict(state_dict["adamw"])
