@@ -347,8 +347,7 @@ class RoPEEncoderLayer(nn.Module):
 
         attn_mask = None
         if padding_mask is not None:
-            attn_mask = padding_mask.unsqueeze(1).unsqueeze(2).to(dtype=q.dtype)
-            attn_mask = attn_mask.masked_fill(padding_mask.unsqueeze(1).unsqueeze(2), float("-inf"))
+            attn_mask = torch.where(padding_mask.unsqueeze(1).unsqueeze(2), float("-inf"), 0.0).to(dtype=q.dtype)
 
         dp = self.attn_dropout_p if self.training else 0.0
         out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask, dropout_p=dp)
@@ -495,8 +494,7 @@ class RoPEDecoderLayer(nn.Module):
 
         attn_mask = None
         if memory_padding_mask is not None:
-            attn_mask = memory_padding_mask.unsqueeze(1).unsqueeze(2).to(dtype=q.dtype)
-            attn_mask = attn_mask.masked_fill(memory_padding_mask.unsqueeze(1).unsqueeze(2), float("-inf"))
+            attn_mask = torch.where(memory_padding_mask.unsqueeze(1).unsqueeze(2), float("-inf"), 0.0).to(dtype=q.dtype)
 
         dp = self.attn_dropout_p if self.training else 0.0
         out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask, dropout_p=dp)
