@@ -64,7 +64,7 @@ for mpib `hyde` partition (H100):
 ```bash
 srun -p p.hpcl94g --cpus-per-task=10 --mem-per-cpu=4G --gres=gpu:h100:1 --job-name=interactive --time 10-00:00:00 --pty /bin/bash  -i
 ```
-for mpib `p.hpcl93` partition (L30):
+for mpib `p.hpcl93` partition (L40S):
 ```bash
 srun -p p.hpcl93 --cpus-per-task=10 --mem-per-cpu=4G --gres=gpu:1 --job-name=interactive --time 10-00:00:00 --pty /bin/bash  -i
 ```
@@ -75,14 +75,14 @@ Note: the job should be called `interactive` for [this reason](https://lightning
 
 Similarly for ablations and experiments, you can use the following command **in a login node**:
 ```bash
-python scripts/running.py '+experiment/dec_rev=dec_rev' model.reverse=true hydra/launcher=slurm_raven_gpu_partition --multirun
+python scripts/running.py '+experiment/dec_rev=dec_rev' model.reverse=true hydra/launcher=slurm_raven_a100_gpu1 --multirun
 ```
 
 `hydra` and its `submitit` launcher plugin will then automatically use the partition
 specified in the config file. You can change the partition in the config file to
 the desired one, see `config/hydra/launcher` for options.
 ```yaml
-  - override /hydra/launcher: slurm_raven_gpu_partition (can be changed to slurm_mpib_8_partition or slurm_p_hpcl93_gpu_partition)
+  - override /hydra/launcher: slurm_raven_a100_gpu1 (can be changed to slurm_dais_b200_gpu1, slurm_mpib_h100_hpcl94g, etc.)
 ```
 
 Paths are also filesystem/cluster dependent, you can override them in the config file, see `config/data`.

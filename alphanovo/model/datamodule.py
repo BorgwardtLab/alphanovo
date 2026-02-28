@@ -66,7 +66,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         test_paths: str | None = None,
         limit_loaded_files: int | None = None,
         train_batch_size: int = 128,
-        eval_batch_size: int = 1028,
+        eval_batch_size: int = 128,
         preprocessing: PreprocessingConfig = PreprocessingConfig(),
         dataset_type: str = "in_memory",
         n_workers: int | None = None,

@@ -5,13 +5,13 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import datasets as hf_datasets
 import h5py
 import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pytest
 from alphabase.spectral_library.flat import SpecLibFlat
+from datasets import DatasetInfo
 from pyarrow import ipc
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset
@@ -138,9 +138,7 @@ def sample_arrow_split(tmp_path: Path, sample_data: dict[str, Any]) -> Path:
     _write_stream(split_dir / "data-00000-of-00001.arrow", shard_data)
 
     n = len(sample_data["sequences"])
-    dataset_info = hf_datasets.DatasetInfo(
-        splits={"validation": {"name": "validation", "num_examples": n, "num_bytes": 0}}
-    )
+    dataset_info = DatasetInfo(splits={"validation": {"name": "validation", "num_examples": n, "num_bytes": 0}})
     dataset_info.write_to_directory(str(root))
 
     dataset_dict = {"splits": {"validation": {"num_examples": n}}}

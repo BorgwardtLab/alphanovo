@@ -490,7 +490,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             "limit_test_batches": self.config.debug.limit_test_batches if self.config.debug.enable else None,
             "limit_predict_batches": self.config.debug.limit_predict_batches if self.config.debug.enable else None,
             "enable_checkpointing": self.config.training.checkpoint.save_top_k is not None,
-            "max_steps": self.config.training.max_steps if "max_steps" in self.config.training else -1,
+            "max_steps": self.config.training.max_steps,
             "max_epochs": self.config.training.max_epochs,
             "num_sanity_val_steps": self.config.training.num_sanity_val_steps,
             "strategy": self._get_strategy(),

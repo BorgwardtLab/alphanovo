@@ -3,7 +3,7 @@
 # Baseline: No context conditioning, no RT
 #
 # Usage:
-#   python scripts/train.py +context=no_context_baseline hydra/launcher=slurm_h200 -m
+#   python scripts/train.py +context=no_context_baseline hydra/launcher=slurm_dais_h200_gpu -m
 
 defaults:
   - override /data: dais_metaptcm

@@ -1,11 +1,9 @@
 """Tests for HF iterable schedule resolution in the runtime controller."""
 
-from __future__ import annotations
-
 from types import SimpleNamespace
 
-import datasets as hf_datasets
 import pytest
+from datasets import DatasetInfo
 
 from alphanovo.runtime.controller import ModelController, resolve_hf_training_schedule
 
@@ -345,7 +343,7 @@ def test_model_controller_reads_hf_train_examples_from_metadata(
     train_root = tmp_path / "hf_dataset"
     train_split = train_root / "train"
     train_split.mkdir(parents=True)
-    dataset_info = hf_datasets.DatasetInfo(splits={"train": {"name": "train", "num_examples": 12_345, "num_bytes": 0}})
+    dataset_info = DatasetInfo(splits={"train": {"name": "train", "num_examples": 12_345, "num_bytes": 0}})
     dataset_info.write_to_directory(str(train_root))
 
     config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=default"])
