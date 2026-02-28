@@ -1,4 +1,4 @@
-from typing import Any, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 
 import numpy as np
 
@@ -24,10 +24,10 @@ class Compose:
     def __init__(self, transforms: list[SpectrumTransform]) -> None:
         self.transforms = transforms
 
-    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+    def __call__(self, mzs: np.ndarray, intensities: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         for transform in self.transforms:
-            args = transform(*args, **kwargs)
-        return args
+            mzs, intensities = transform(mzs, intensities)
+        return mzs, intensities
 
 
 class PeakMask:
