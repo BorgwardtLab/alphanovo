@@ -8,12 +8,13 @@ import pytest
 import torch
 from loguru import logger
 from transformers.modeling_outputs import BaseModelOutput
+from transformers.utils.generic import ModelOutput
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.context import ContextConfig
 from alphanovo.model.optimizers import AdamWConfig, MuonConfig
-from alphanovo.model.outputs import ForwardOutput, InferenceOutput
+from alphanovo.model.outputs import InferenceOutput
 from alphanovo.model.schedulers import InverseSqrtWarmupScheduler, PolynomialWarmupScheduler
 from alphanovo.tokenizers import Alphabet
 
@@ -104,7 +105,7 @@ def test_forward(alphanovo_model: AlphaNovo):
         encoder_mz=encoder_mz,
     )
 
-    assert isinstance(output, ForwardOutput)
+    assert isinstance(output, ModelOutput)
     # +1 for the precursor information
     assert output.logits.shape == (batch_size, seq_len + 1, alphanovo_model.alphabet.vocab_size)
 

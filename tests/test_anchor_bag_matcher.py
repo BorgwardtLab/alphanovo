@@ -12,7 +12,6 @@ from alphanovo.utils.anchor_bag_matcher import (
     MIN_ANCHOR_LENGTH,
     MIN_SPACED_ANCHOR_LENGTH,
     SINGLE_TO_BAG,
-    ExpansionType,
     _compute_element_lengths,
     _select_seed_anchors_spaced,
     anchor_bag_search,
@@ -675,7 +674,7 @@ class TestMassEquivalenceExpansion:
         elements = parse_pattern("PEPTIDE")
         variants = expand_pattern_variants("PEPTIDE", elements)
 
-        assert any(v.expansion_type == ExpansionType.ORIGINAL for v in variants)
+        assert any(v.expansion_type == "original" for v in variants)
 
     def test_expand_no_expandable_positions(self):
         """Pattern without N/Q/[GG]/[AG] returns only original."""
@@ -689,7 +688,7 @@ class TestMassEquivalenceExpansion:
         elements = parse_pattern("PE[GG]TIDE")
         variants = expand_pattern_variants("PE[GG]TIDE", elements)
 
-        collapsed = [v for v in variants if v.expansion_type == ExpansionType.BAG_COLLAPSED]
+        collapsed = [v for v in variants if v.expansion_type == "bag_collapsed"]
         assert len(collapsed) == 1
         assert collapsed[0].elements == ("PENTIDE",)  # Merged anchor
 
@@ -698,7 +697,7 @@ class TestMassEquivalenceExpansion:
         elements = parse_pattern("PE[AG]TIDE")
         variants = expand_pattern_variants("PE[AG]TIDE", elements)
 
-        collapsed = [v for v in variants if v.expansion_type == ExpansionType.BAG_COLLAPSED]
+        collapsed = [v for v in variants if v.expansion_type == "bag_collapsed"]
         assert len(collapsed) == 1
         assert collapsed[0].elements == ("PEQTIDE",)
 
@@ -707,7 +706,7 @@ class TestMassEquivalenceExpansion:
         elements = parse_pattern("[GA]TIDE")
         variants = expand_pattern_variants("[GA]TIDE", elements)
 
-        collapsed = [v for v in variants if v.expansion_type == ExpansionType.BAG_COLLAPSED]
+        collapsed = [v for v in variants if v.expansion_type == "bag_collapsed"]
         assert len(collapsed) == 1
         assert collapsed[0].elements == ("QTIDE",)
 
@@ -716,7 +715,7 @@ class TestMassEquivalenceExpansion:
         elements = parse_pattern("PENTIDE")
         variants = expand_pattern_variants("PENTIDE", elements)
 
-        expanded = [v for v in variants if v.expansion_type == ExpansionType.ANCHOR_EXPANDED]
+        expanded = [v for v in variants if v.expansion_type == "anchor_expanded"]
         assert len(expanded) == 1
         # PENTIDE -> PE + [GG] + TIDE
         assert expanded[0].elements == ("PE", Counter("GG"), "TIDE")
@@ -726,7 +725,7 @@ class TestMassEquivalenceExpansion:
         elements = parse_pattern("PEQTIDE")
         variants = expand_pattern_variants("PEQTIDE", elements)
 
-        expanded = [v for v in variants if v.expansion_type == ExpansionType.ANCHOR_EXPANDED]
+        expanded = [v for v in variants if v.expansion_type == "anchor_expanded"]
         assert len(expanded) == 1
         assert expanded[0].elements == ("PE", Counter("AG"), "TIDE")
 
@@ -735,7 +734,7 @@ class TestMassEquivalenceExpansion:
         elements = parse_pattern("NPTIDE")
         variants = expand_pattern_variants("NPTIDE", elements)
 
-        expanded = [v for v in variants if v.expansion_type == ExpansionType.ANCHOR_EXPANDED]
+        expanded = [v for v in variants if v.expansion_type == "anchor_expanded"]
         assert len(expanded) == 1
         # Should become [GG] + PTIDE
         assert expanded[0].elements == (Counter("GG"), "PTIDE")
@@ -745,7 +744,7 @@ class TestMassEquivalenceExpansion:
         elements = parse_pattern("PEPTIDEN")
         variants = expand_pattern_variants("PEPTIDEN", elements)
 
-        expanded = [v for v in variants if v.expansion_type == ExpansionType.ANCHOR_EXPANDED]
+        expanded = [v for v in variants if v.expansion_type == "anchor_expanded"]
         assert len(expanded) == 1
         # Should become PEPTIDE + [GG]
         assert expanded[0].elements == ("PEPTIDE", Counter("GG"))
@@ -755,7 +754,7 @@ class TestMassEquivalenceExpansion:
         elements = parse_pattern("NENTIDE")  # Two N's
         variants = expand_pattern_variants("NENTIDE", elements)
 
-        expanded = [v for v in variants if v.expansion_type == ExpansionType.ANCHOR_EXPANDED]
+        expanded = [v for v in variants if v.expansion_type == "anchor_expanded"]
         assert len(expanded) == 2  # One variant per N position
 
     def test_expand_bag_not_matching_equivalence(self):

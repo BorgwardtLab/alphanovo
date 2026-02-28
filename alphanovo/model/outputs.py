@@ -7,17 +7,9 @@ from typing import Any
 
 import pandas as pd
 import torch
-from transformers.cache_utils import EncoderDecoderCache
 from transformers.utils.generic import ModelOutput
 
 from alphanovo.tokenizers import Alphabet
-
-
-@dataclass
-class ForwardOutput(ModelOutput):
-    logits: torch.Tensor
-    attention_mask: torch.Tensor | None = None
-    past_key_values: EncoderDecoderCache | None = None
 
 
 @dataclass

@@ -8,6 +8,7 @@ import torch
 from loguru import logger
 from transformers import GenerationConfig, GenerationMixin, PretrainedConfig
 from transformers.modeling_outputs import BaseModelOutput
+from transformers.utils.generic import ModelOutput
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.context import ContextConfig, build_context_components, project_context
@@ -22,7 +23,7 @@ from alphanovo.model.mixins import (
     TrainingStepLoggingMixin,
 )
 from alphanovo.model.optimizers import AdamWConfig, OptimizerConfig, build_optimizer
-from alphanovo.model.outputs import ForwardOutput, InferenceOutput
+from alphanovo.model.outputs import InferenceOutput
 from alphanovo.model.schedulers import create_lr_scheduler
 from alphanovo.tokenizers import Alphabet
 
@@ -409,7 +410,7 @@ class AlphaNovo(
         # are accepted by either prepare_inputs_for_generation() or forward().
         beam_scorer: Any | None = None,
         **kwargs,
-    ) -> ForwardOutput:
+    ) -> ModelOutput:
         """
         Forward method for the model.
 
@@ -430,7 +431,7 @@ class AlphaNovo(
         memory_key_padding_mask = encoder_attention_mask
 
         logits, _ = self.decoder(input_ids, precursors, memory, memory_key_padding_mask, encoder_mz, context=context)
-        return ForwardOutput(logits=logits)
+        return ModelOutput(logits=logits)
 
     def training_step(
         self,

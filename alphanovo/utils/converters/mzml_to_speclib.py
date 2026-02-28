@@ -164,8 +164,7 @@ class MzMLParser(BaseSpectrumConverter):
                         }
                     )
 
-                    temp_instance = cls()
-                    temp_instance.validate_precursor_data(precursor_data)
+                    cls.validate_precursor_data(precursor_data)
 
                     precursor_list.append(precursor_data)
 

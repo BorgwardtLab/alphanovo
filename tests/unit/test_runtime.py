@@ -246,8 +246,8 @@ class TestDataModuleInitialization:
 
     def test_initialize_data_module_batch_size(self, controller):
         """Test data module batch size calculation."""
-        controller.config.loaders.train.batch_size = 64
-        controller.config.loaders.val.batch_size = 32
+        controller.config.loaders.train_batch_size = 64
+        controller.config.loaders.val_batch_size = 32
         controller.config.compute.devices = 2
         controller.initialize_trainer()
         test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
