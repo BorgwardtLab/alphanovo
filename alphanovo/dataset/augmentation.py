@@ -7,7 +7,7 @@ Defines a flat configuration dataclass that mirrors the Hydra YAML structure
 
 from dataclasses import dataclass
 
-from alphanovo.dataset.transforms import Compose, IntensityNoise, L2Normalize, MzJitter, PeakMask
+from alphanovo.dataset.transforms import Compose, IntensityNoise, L2Normalize, MzJitter, PeakMask, SpectrumTransform
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,7 +53,7 @@ class AugmentationConfig:
             raise ValueError(f"precursor_mz_noise_sigma_ppm must be >= 0, got {self.precursor_mz_noise_sigma_ppm}")
 
 
-def build_augmentation(cfg: AugmentationConfig) -> Compose | None:
+def build_augmentation(cfg: AugmentationConfig) -> SpectrumTransform | None:
     """Build a spectrum augmentation pipeline from *cfg*.
 
     Parameters
@@ -63,14 +63,14 @@ def build_augmentation(cfg: AugmentationConfig) -> Compose | None:
 
     Returns
     -------
-    Compose | None
+    SpectrumTransform | None
         A :class:`Compose` pipeline when at least one transform is active,
         or ``None`` when augmentation is disabled.
     """
     if not cfg.enabled:
         return None
 
-    transforms: list[Compose] = []
+    transforms: list[SpectrumTransform] = []
 
     if cfg.peak_mask_prob > 0.0:
         transforms.append(PeakMask(prob=cfg.peak_mask_prob, min_peaks=cfg.peak_mask_min_peaks))

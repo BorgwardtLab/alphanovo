@@ -1,9 +1,22 @@
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
 
 from alphanovo.utils.io import get_worker_rng
+
+
+@runtime_checkable
+class SpectrumTransform(Protocol):
+    """Protocol for spectrum augmentation transforms.
+
+    Any callable that takes ``(mzs, intensities)`` arrays and returns a
+    transformed ``(mzs, intensities)`` tuple satisfies this protocol.
+    Both individual transforms (e.g. :class:`PeakMask`) and composed
+    pipelines (:class:`Compose`) implement it.
+    """
+
+    def __call__(self, mzs: np.ndarray, intensities: np.ndarray) -> tuple[np.ndarray, np.ndarray]: ...
 
 
 class Compose:
