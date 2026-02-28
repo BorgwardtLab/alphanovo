@@ -15,7 +15,7 @@ from loguru import logger
 from omegaconf import DictConfig, open_dict
 
 from alphanovo.dataset.arrow_dataset import read_hf_split_num_examples
-from alphanovo.model.distributed import log_rank_zero
+from alphanovo.model.distributed import gather_all_predictions, log_rank_zero
 from alphanovo.runtime.mixins import InferenceMixin, SetupMixin, TrainingMixin
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import SetEpoch
@@ -350,12 +350,17 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         )
         log_rank_zero("info", "Wrapped up training loop.")
 
-    def evaluate(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results:
+    def evaluate(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results | None:
         """Evaluate peptide sequence predictions from a trained model.
 
         This method requires annotated data (ground truth peptide sequences) to compute
         performance metrics. Use `predict()` instead for unannotated data where no
         ground truth is available.
+
+        In DDP, each rank only holds predictions for its own data shard. This
+        method gathers predictions from all ranks so that rank 0 can build the
+        full DataFrame and compute metrics. Non-rank-0 processes receive an
+        empty prediction list and return ``None``.
 
         Parameters
         ----------
@@ -367,12 +372,13 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
 
         Returns
         -------
-        Results
-            Object containing:
+        Results | None
+            On rank 0, an object containing:
             - metrics: Dictionary of performance metrics (precision, recall, etc.)
             - predictions: DataFrame with predicted sequences and ground truth
             - name: The name provided or None
             - runtime: Time taken for prediction
+            Returns ``None`` on non-rank-0 processes in distributed settings.
 
         See Also
         --------
@@ -386,6 +392,10 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         tic = time.time()
         predictions = self.trainer.predict(self.model, self.datamodule)
         toc = time.time()
+
+        predictions = gather_all_predictions(predictions)
+        if not predictions:
+            return None
 
         predictions_df = self._process_predictions(predictions)
 
@@ -433,8 +443,11 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         self.datamodule.setup(stage="test", annotated=False)
         predictions = self.trainer.predict(self.model, self.datamodule)
 
-        predictions_df = self._process_predictions(predictions)
-        predictions_df.to_csv(output, index=False)
+        # Gather from all DDP ranks; see comment in evaluate().
+        predictions = gather_all_predictions(predictions)
+        if predictions:
+            predictions_df = self._process_predictions(predictions)
+            predictions_df.to_csv(output, index=False)
 
     def initialize_trainer(self) -> None:
         """Initialize the lightning Trainer."""

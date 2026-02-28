@@ -1,6 +1,5 @@
-# Test compute configuration - CPU only, no compilation
+# Test compute configuration - CPU only
 devices: 1
 accelerator: cpu
 n_workers: 0  # Single worker for deterministic testing
 num_nodes: 1
-compile: false  # No compilation for faster test startup
