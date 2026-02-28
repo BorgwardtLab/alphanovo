@@ -328,7 +328,7 @@ class CombinedMuonAdamW(torch.optim.Optimizer):
     def step(self, closure: Closure | None = None) -> float | None:
         """Run one optimisation step on both sub-optimizers."""
         loss = self._muon.step(closure)
-        self._adamw.step(closure)
+        self._adamw.step()
         return loss
 
     @override
