@@ -353,6 +353,13 @@ def _attach_search_engine_results(
     pd.DataFrame
         Input DataFrame with search engine match columns added.
     """
+    # Strip '+' from raw_name on both sides before joining.
+    # Some datasets (e.g. phaeodactylum_tricornutum) have '+' in MaxQuant
+    # raw file names that is absent from the HDF/mzML spectrum_id.
+    df["raw_name"] = df["raw_name"].str.replace("+", "", regex=False)
+    search_df = search_df.copy()
+    search_df["raw_name"] = search_df["raw_name"].str.replace("+", "", regex=False)
+
     df = df.merge(
         search_df[["raw_name", "scan_number", "search_sequence"]],
         on=["raw_name", "scan_number"],

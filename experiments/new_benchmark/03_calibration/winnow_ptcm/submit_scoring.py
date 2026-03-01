@@ -517,6 +517,10 @@ def submit(
         Optional[str],
         typer.Option("--dependency", "-d", help="SLURM job dependency (afterok:JOBID)"),
     ] = None,
+    suffix: Annotated[
+        str,
+        typer.Option("--suffix", help="Suffix for directory names (e.g. _noconstraint)"),
+    ] = "",
 ) -> None:
     """Submit the PeptDeepPTCM scoring pipeline.
 
@@ -532,17 +536,27 @@ def submit(
         Print the first job scripts without actually submitting.
     dependency : str | None
         Optional SLURM job dependency string.
+    suffix : str
+        Suffix for directory names (e.g. ``"_noconstraint"``).
     """
     if model not in ("alphanovo", "instanovo"):
         console.print(f"[red]Unknown model: {model}[/red]")
         raise typer.Exit(1)
 
     paths = dataset_paths(dataset)
-    predictions_dir = paths.predictions
+    if suffix and model == "alphanovo":
+        predictions_dir = paths.root / f"predictions{suffix}"
+    else:
+        predictions_dir = paths.predictions
     predictions_csv = paths.predictions_instanovo / "preprocessed_predictions.csv"
 
     num_files = get_num_hdf_files(paths.hdf)
     ptcm_input_dir, ptcm_predicted_dir, ptcm_scored_dir, log_dir = _get_output_dirs(model, no_tto, paths.root)
+    # Apply suffix to output directories
+    if suffix:
+        ptcm_input_dir = Path(str(ptcm_input_dir) + suffix)
+        ptcm_predicted_dir = Path(str(ptcm_predicted_dir) + suffix)
+        ptcm_scored_dir = Path(str(ptcm_scored_dir) + suffix)
     context_path = _get_context_path(model, no_tto, paths.root)
     condition = "no-TTO (zero context)" if no_tto else "TTO (pre-computed context)"
 

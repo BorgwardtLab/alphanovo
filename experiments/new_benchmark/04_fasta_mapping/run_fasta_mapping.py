@@ -167,6 +167,7 @@ def _run_mapping(
     model: str,
     fasta_path: Path | None,
     cache_name: str | None,
+    predictions_dir: Path | None = None,
 ) -> None:
     """Run FASTA mapping for one (dataset, model) pair."""
     paths = dataset_paths(dataset)
@@ -184,7 +185,7 @@ def _run_mapping(
     logger.info(f"Parsed {len(fasta)} protein sequences")
 
     # Load predictions
-    predictions = _load_predictions(model, paths.root, paths.predictions)
+    predictions = _load_predictions(model, paths.root, predictions_dir or paths.predictions)
     logger.info(f"Loaded {len(predictions)} predictions for {model}")
 
     # Deduplicate sequences for efficient search
@@ -238,6 +239,10 @@ def run(
         str | None,
         typer.Option("--cache-name", help="Cache file prefix (default: {model}_raw)"),
     ] = None,
+    predictions_dir: Annotated[
+        Path | None,
+        typer.Option("--predictions-dir", help="Override predictions directory"),
+    ] = None,
 ) -> None:
     """Generate FASTA mapping cache for a single dataset and model."""
     if model not in MODELS:
@@ -245,7 +250,7 @@ def run(
         raise typer.Exit(1)
 
     logger.info(f"FASTA mapping: {dataset} / {model}")
-    _run_mapping(dataset, model, fasta, cache_name)
+    _run_mapping(dataset, model, fasta, cache_name, predictions_dir=predictions_dir)
     logger.info("Done!")
 
 

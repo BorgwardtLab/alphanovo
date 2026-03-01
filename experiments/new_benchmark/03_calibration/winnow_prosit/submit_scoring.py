@@ -246,6 +246,10 @@ def submit(
         str | None,
         typer.Option("--koina-url", help="Use a running Koina server instead of auto-starting one"),
     ] = None,
+    suffix: Annotated[
+        str,
+        typer.Option("--suffix", help="Suffix for directory names (e.g. _noconstraint)"),
+    ] = "",
 ) -> None:
     """Submit the Prosit scoring + iRT pipeline to SLURM.
 
@@ -260,7 +264,7 @@ def submit(
     auto_koina = koina_url is None
 
     console.print("\n[bold cyan]Winnow-Prosit Scoring Submission[/bold cyan]")
-    console.print(f"  Model: {model}")
+    console.print(f"  Model: {model}{suffix}")
     console.print(f"  Dataset: {dataset}")
     console.print(f"  Koina: {'auto-start' if auto_koina else koina_url}")
 
@@ -275,10 +279,13 @@ def submit(
     console.print(f"  HDF files: {n_files}")
 
     if predictions_dir is None:
-        predictions_dir = paths.predictions_instanovo if model == "instanovo" else paths.predictions
+        if suffix and model == "alphanovo":
+            predictions_dir = paths.root / f"predictions{suffix}"
+        else:
+            predictions_dir = paths.predictions_instanovo if model == "instanovo" else paths.predictions
     console.print(f"  Predictions dir: {predictions_dir}")
 
-    output_dir = paths.root / f"prosit_scored_{model}"
+    output_dir = paths.root / f"prosit_scored_{model}{suffix}"
     output_dir.mkdir(parents=True, exist_ok=True)
     logs_dir = output_dir / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)

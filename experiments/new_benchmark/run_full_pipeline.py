@@ -67,6 +67,16 @@ MODELS = VALID_MODELS
 PREDICTORS = VALID_PREDICTORS
 CLASSIFIERS = VALID_CLASSIFIERS
 
+# Deleaked validation HDF paths (training-set-filtered ground truth).
+_DELEAKED_BASE = Path("/fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/v0.8/filtered_validation")
+DELEAKED_HDF_MAP: dict[str, Path] = {
+    "monodelphis": _DELEAKED_BASE / "Monodelphis_domestica" / "validation.hdf",
+    "chromera_velia": _DELEAKED_BASE / "Chromera_Velia" / "validation.hdf",
+    "neurospora_crassa": _DELEAKED_BASE / "N_crassa" / "validation.hdf",
+    "oryzias_latipes": _DELEAKED_BASE / "Oryzias_latipes" / "validation.hdf",
+    "phaeodactylum_tricornutum": _DELEAKED_BASE / "Phaeodactylum_tricornutum" / "validation.hdf",
+}
+
 
 def _resolve_datasets(dataset: str) -> list[str]:
     """Resolve ``"all"`` to discovered datasets, else return a single-element list."""
@@ -323,23 +333,29 @@ def run_all(
 @app.command()
 def run_analysis(
     dataset: Annotated[str, typer.Option("--dataset", help="Dataset name (or 'all')")] = "monodelphis",
+    deleaked_hdf: Annotated[
+        str | None,
+        typer.Option("--deleaked-hdf", help="Override deleaked HDF path (auto-mapped if omitted)"),
+    ] = None,
 ) -> None:
     """Run the analysis pipeline and generate all outputs."""
     for ds in _resolve_datasets(dataset):
         paths = dataset_paths(ds)
         console.print(f"\n[bold cyan]Running Analysis Pipeline ({ds})...[/bold cyan]\n")
 
-        _run(
-            [
-                "uv",
-                "run",
-                "python",
-                str(SCRIPT_DIR / "05_analysis" / "run_all.py"),
-                "--dataset",
-                ds,
-            ],
-            f"Analysis ({ds})",
-        )
+        hdf_path = deleaked_hdf or str(DELEAKED_HDF_MAP.get(ds, ""))
+        cmd = [
+            "uv",
+            "run",
+            "python",
+            str(SCRIPT_DIR / "05_analysis" / "run_all.py"),
+            "--dataset",
+            ds,
+        ]
+        if hdf_path:
+            cmd += ["--deleaked-hdf", hdf_path]
+
+        _run(cmd, f"Analysis ({ds})")
 
         console.print(f"\n[green]Analysis complete for {ds}![/green]")
         console.print(f"Outputs saved to: {paths.root / 'analysis'}")

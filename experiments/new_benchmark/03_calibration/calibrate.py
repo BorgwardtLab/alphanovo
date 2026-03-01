@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """Unified calibration: predictor x classifier.
 
-Trains a classifier (Winnow MLP or TabPFN) on 14 predictor-agnostic spectral
-features produced by either Prosit or PTCM scoring, using FASTA mapping as
-training labels and 5-fold stratified cross-validation.
+Trains a classifier (Winnow MLP or TabPFN) on 13 predictor-agnostic spectral
+features produced by either Prosit or PTCM scoring, using search engine results
+as training labels and 5-fold stratified cross-validation.
+
+The classifier is trained on spectra that have search engine identifications
+(~98k for monodelphis).  Spectra without search engine results receive
+calibrated scores by averaging predictions from all 5 fold models.
 
 Usage
 -----
@@ -43,19 +47,27 @@ from common import (
     VALID_PREDICTORS,
     compute_beam_features,
     dataset_paths,
-    load_fasta_labels,
     normalize_sequence,
+    predict_unlabeled,
     train_tabpfn,
     train_winnow_mlp,
 )
 
+# Import search engine loader (lives in 05_analysis/).
+_ANALYSIS_DIR = str(Path(__file__).resolve().parent.parent / "05_analysis")
+if _ANALYSIS_DIR not in sys.path:
+    sys.path.insert(0, _ANALYSIS_DIR)
+from search_engine_loader import load_search_engine_results  # noqa: E402
+
 console = Console()
 app = typer.Typer()
 
-# Unified 14-feature set (predictor-agnostic column names).
+# Unified 13-feature set (predictor-agnostic column names).
+# delta_mass_ppm is excluded: AlphaNovo's constrained decoding forces near-zero
+# mass error regardless of prediction correctness, making it non-discriminative
+# and giving InstaNovo (unconstrained) an unfair advantage from this feature.
 FEATURE_COLUMNS = [
     "confidence",
-    "delta_mass_ppm",
     "ion_match_rate",
     "intensity_fraction",
     "spectral_angle",
@@ -83,7 +95,7 @@ _SCORED_DIR_PATTERNS: dict[str, str] = {
 }
 
 
-def _resolve_scored_csv(predictor: str, model: str, root: Path) -> Path:
+def _resolve_scored_csv(predictor: str, model: str, root: Path, suffix: str = "") -> Path:
     """Locate the scored CSV for a given predictor + model.
 
     Parameters
@@ -94,6 +106,8 @@ def _resolve_scored_csv(predictor: str, model: str, root: Path) -> Path:
         ``"alphanovo"`` or ``"instanovo"``.
     root : Path
         Dataset root directory.
+    suffix : str
+        Optional suffix appended to directory names (e.g. ``"_noconstraint"``).
 
     Returns
     -------
@@ -106,7 +120,7 @@ def _resolve_scored_csv(predictor: str, model: str, root: Path) -> Path:
         If the scored CSV does not exist.
     """
     pattern = _SCORED_DIR_PATTERNS[predictor]
-    scored_dir = root / pattern.format(model=model)
+    scored_dir = root / f"{pattern.format(model=model)}{suffix}"
     scored_csv = scored_dir / "all_scored.csv"
     if not scored_csv.exists():
         raise FileNotFoundError(f"Scored CSV not found: {scored_csv}. Run {predictor} scoring + iRT for {model} first.")
@@ -120,6 +134,7 @@ def _run_calibration(
     dataset: str,
     n_folds: int,
     random_state: int,
+    suffix: str = "",
 ) -> Path:
     """Run a single predictor x classifier calibration.
 
@@ -137,6 +152,8 @@ def _run_calibration(
         Number of cross-validation folds.
     random_state : int
         Random seed.
+    suffix : str
+        Optional suffix appended to directory names (e.g. ``"_noconstraint"``).
 
     Returns
     -------
@@ -146,10 +163,24 @@ def _run_calibration(
     paths = dataset_paths(dataset)
 
     # ---- Load scored CSV ----
-    scored_csv = _resolve_scored_csv(predictor, model, paths.root)
+    scored_csv = _resolve_scored_csv(predictor, model, paths.root, suffix=suffix)
     logger.info(f"Loading scored CSV: {scored_csv}")
     df = pd.read_csv(scored_csv)
     logger.info(f"Loaded {len(df):,} rows")
+
+    # ---- Normalize confidence to raw beam-1 log probability ----
+    # Both models store raw beam search log-probabilities in log_probs_beam_1.
+    # InstaNovo's ``log_probs`` column comes from InstaNovo+ (a refinement
+    # model), giving it an unfair advantage over AlphaNovo which has no
+    # refinement step.  Using log_probs_beam_1 for both ensures the
+    # ``confidence`` feature reflects the same quantity: the raw top-beam
+    # sequence-level score.
+    if "log_probs_beam_1" in df.columns:
+        old_conf = df["confidence"].mean()
+        df["confidence"] = np.exp(np.clip(df["log_probs_beam_1"].values, -50, 0))
+        logger.info(
+            f"Normalized confidence from log_probs_beam_1: mean {old_conf:.4f} -> {df['confidence'].mean():.4f}"
+        )
 
     # ---- Compute beam features ----
     logger.info("Computing beam features...")
@@ -179,21 +210,34 @@ def _run_calibration(
             df[col] = default
             logger.warning(f"Column {col} not found — filled with {default}")
 
-    # ---- Attach FASTA labels ----
-    cache_name = f"{model}_raw"
-    logger.info(f"Loading FASTA labels from cache: {cache_name}")
-    fasta_df = load_fasta_labels(cache_name, cache_dir=paths.cache)
-
+    # ---- Attach search engine labels ----
     seq_col = "preds" if "preds" in df.columns else "peptide_prediction_detokenized_unmodified"
     df["normalized_seq"] = df[seq_col].apply(normalize_sequence)
-    df = df.merge(
-        fasta_df,
-        left_on="normalized_seq",
-        right_on="sequence",
-        how="left",
+
+    # Parse spectrum_id into (raw_name, scan_number) for joining.
+    sid = df["spectrum_id"].astype(str).str.replace(".mzML", "", regex=False)
+    parts = sid.str.rsplit(":", n=1)
+    df["raw_name"] = parts.str[0]
+    df["scan_number"] = parts.str[1].astype(int)
+
+    search_df = load_search_engine_results(dataset)
+    # Normalize raw_name on both sides: strip '+' that may differ between
+    # HDF filenames (no '+') and search engine raw file names (has '+').
+    df["raw_name"] = df["raw_name"].str.replace("+", "", regex=False)
+    search_df["raw_name"] = search_df["raw_name"].str.replace("+", "", regex=False)
+    df = df.merge(search_df, on=["raw_name", "scan_number"], how="left")
+    df["has_search_result"] = df["search_sequence"].notna()
+    df["matches_search_result"] = df["has_search_result"] & (df["normalized_seq"] == df["search_sequence"])
+
+    n_with_search = int(df["has_search_result"].sum())
+    n_matches = int(df["matches_search_result"].sum())
+    match_pct = 100 * n_matches / n_with_search if n_with_search > 0 else 0.0
+    logger.info(
+        f"Search engine labels: {n_with_search:,}/{len(df):,} spectra have search results, "
+        f"{n_matches:,} match ({match_pct:.1f}%)"
     )
-    df["maps_to_fasta"] = df["maps_to_fasta"].fillna(False).astype(bool)
-    logger.info(f"FASTA matches: {df['maps_to_fasta'].sum():,} / {len(df):,} ({100 * df['maps_to_fasta'].mean():.1f}%)")
+    if n_with_search == 0:
+        logger.warning("No search engine results matched — check spectrum_id format vs raw_name in search results")
 
     # ---- Build feature matrix ----
     logger.info(f"Feature columns ({len(FEATURE_COLUMNS)}): {FEATURE_COLUMNS}")
@@ -205,30 +249,45 @@ def _run_calibration(
     for col in BOOL_FEATURES:
         df[col] = df[col].astype(float)
 
-    X = df[FEATURE_COLUMNS].values.astype(np.float64)
-    y = df["maps_to_fasta"].values.astype(int)
+    # Split into labeled (has search engine result) and unlabeled spectra.
+    labeled_mask = df["has_search_result"].values
+    X_labeled = df.loc[labeled_mask, FEATURE_COLUMNS].values.astype(np.float64)
+    y_labeled = df.loc[labeled_mask, "matches_search_result"].values.astype(int)
 
     # ---- Verify no NaN/Inf in features ----
-    n_nan = np.isnan(X).sum()
-    n_inf = np.isinf(X).sum()
+    n_nan = np.isnan(X_labeled).sum()
+    n_inf = np.isinf(X_labeled).sum()
     if n_nan > 0 or n_inf > 0:
-        logger.warning(f"Feature matrix has {n_nan} NaN and {n_inf} Inf values — replacing with 0")
-        X = np.nan_to_num(X, nan=0.0, posinf=0.0, neginf=0.0)
+        logger.warning(f"Labeled features: {n_nan} NaN and {n_inf} Inf values — replacing with 0")
 
-    # ---- Train classifier ----
+    # ---- Train classifier (OOF predictions on labeled spectra only) ----
     classifier_label = "Winnow MLP" if classifier == "mlp" else "TabPFN"
-    logger.info(f"Training {classifier_label} ({n_folds}-fold CV)...")
+    logger.info(f"Training {classifier_label} ({n_folds}-fold CV) on {len(X_labeled):,} labeled spectra...")
 
-    if classifier == "mlp":
-        oof_predictions = train_winnow_mlp(X, y, FEATURE_COLUMNS, n_folds=n_folds, random_state=random_state)
-    else:
-        oof_predictions = train_tabpfn(X, y, FEATURE_COLUMNS, n_folds=n_folds, random_state=random_state)
+    train_fn = train_winnow_mlp if classifier == "mlp" else train_tabpfn
+    oof_labeled = train_fn(
+        X_labeled,
+        y_labeled,
+        FEATURE_COLUMNS,
+        n_folds=n_folds,
+        random_state=random_state,
+    )
+
+    # ---- Full retrain + predict unlabeled ----
+    X_unlabeled = df.loc[~labeled_mask, FEATURE_COLUMNS].values.astype(np.float64)
+    logger.info(f"Full retrain on {len(X_labeled):,} labeled → predicting {len(X_unlabeled):,} unlabeled spectra...")
+    pred_unlabeled = predict_unlabeled(classifier, X_labeled, y_labeled, X_unlabeled)
+
+    # Assemble: OOF for labeled, full-retrain for unlabeled.
+    oof_predictions = np.full(len(df), np.nan)
+    oof_predictions[labeled_mask] = oof_labeled
+    oof_predictions[~labeled_mask] = pred_unlabeled
 
     # ---- Save output ----
     cal_col = f"winnow_{predictor}_calibrated" if classifier == "mlp" else f"tabpfn_{predictor}_calibrated"
     df[cal_col] = oof_predictions
 
-    output_dir_name = f"{'winnow' if classifier == 'mlp' else 'tabpfn'}_{predictor}_{model}"
+    output_dir_name = f"{'winnow' if classifier == 'mlp' else 'tabpfn'}_{predictor}_{model}{suffix}"
     output_dir = paths.root / output_dir_name
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / "all_calibrated.csv"
@@ -267,6 +326,10 @@ def calibrate(
         int,
         typer.Option("--random-state", help="Random seed"),
     ] = 42,
+    suffix: Annotated[
+        str,
+        typer.Option("--suffix", help="Suffix for directory names (e.g. _noconstraint)"),
+    ] = "",
 ) -> None:
     """Train a single predictor x classifier calibration."""
     if predictor not in VALID_PREDICTORS:
@@ -279,8 +342,8 @@ def calibrate(
         console.print(f"[red]Unknown model: {model}. Choose from {VALID_MODELS}[/red]")
         raise typer.Exit(1)
 
-    console.print(f"\n[bold cyan]Calibration: {classifier} + {predictor} for {model}[/bold cyan]")
-    _run_calibration(predictor, classifier, model, dataset, n_folds, random_state)
+    console.print(f"\n[bold cyan]Calibration: {classifier} + {predictor} for {model}{suffix}[/bold cyan]")
+    _run_calibration(predictor, classifier, model, dataset, n_folds, random_state, suffix=suffix)
 
 
 @app.command()
@@ -298,20 +361,24 @@ def calibrate_all(
         int,
         typer.Option("--random-state", help="Random seed"),
     ] = 42,
+    suffix: Annotated[
+        str,
+        typer.Option("--suffix", help="Suffix for directory names (e.g. _noconstraint)"),
+    ] = "",
 ) -> None:
     """Run all 4 predictor x classifier combinations for a given model."""
     if model not in VALID_MODELS:
         console.print(f"[red]Unknown model: {model}. Choose from {VALID_MODELS}[/red]")
         raise typer.Exit(1)
 
-    console.print(f"\n[bold cyan]Running all calibrations for {model}[/bold cyan]")
+    console.print(f"\n[bold cyan]Running all calibrations for {model}{suffix}[/bold cyan]")
 
     results: list[tuple[str, str, Path | None]] = []
     for predictor in VALID_PREDICTORS:
         for classifier in VALID_CLASSIFIERS:
             combo = f"{classifier}+{predictor}"
             try:
-                output = _run_calibration(predictor, classifier, model, dataset, n_folds, random_state)
+                output = _run_calibration(predictor, classifier, model, dataset, n_folds, random_state, suffix=suffix)
                 results.append((combo, "ok", output))
             except FileNotFoundError as e:
                 logger.warning(f"Skipping {combo}: {e}")

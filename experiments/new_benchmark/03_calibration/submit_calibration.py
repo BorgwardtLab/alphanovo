@@ -56,6 +56,7 @@ def _submit_one(
     dataset: str,
     dependency: str | None,
     dry_run: bool,
+    suffix: str = "",
 ) -> str | None:
     """Submit a single calibration job.
 
@@ -73,6 +74,8 @@ def _submit_one(
         SLURM job ID to depend on.
     dry_run : bool
         Print script without submitting.
+    suffix : str
+        Suffix for directory names (e.g. ``"_noconstraint"``).
 
     Returns
     -------
@@ -87,7 +90,7 @@ def _submit_one(
     mem = "32G"
     time_limit = "04:00:00" if classifier == "tabpfn" else "02:00:00"
 
-    tag = f"{classifier}_{predictor}_{model}"
+    tag = f"{classifier}_{predictor}_{model}{suffix}"
     output_dir = paths.root / tag
     output_dir.mkdir(parents=True, exist_ok=True)
     logs_dir = paths.root / "logs"
@@ -111,7 +114,8 @@ uv run python {_CALIBRATE_SCRIPT} calibrate \\
     --predictor {predictor} \\
     --classifier {classifier} \\
     --model {model} \\
-    --dataset {dataset}
+    --dataset {dataset} \\
+    --suffix "{suffix}"
 """
 
     if dry_run:
@@ -142,6 +146,7 @@ def submit(
         typer.Option("--dependency", "-d", help="SLURM job ID to depend on"),
     ] = None,
     dry_run: Annotated[bool, typer.Option("--dry-run", help="Print script without submitting")] = False,
+    suffix: Annotated[str, typer.Option("--suffix", help="Suffix for directory names")] = "",
 ) -> None:
     """Submit a single calibration job."""
     if predictor not in VALID_PREDICTORS:
@@ -154,13 +159,13 @@ def submit(
         console.print(f"[red]Unknown model: {model}[/red]")
         raise typer.Exit(1)
 
-    console.print(f"\n[bold cyan]Calibration: {classifier} + {predictor} for {model}[/bold cyan]")
+    console.print(f"\n[bold cyan]Calibration: {classifier} + {predictor} for {model}{suffix}[/bold cyan]")
     if dependency:
         console.print(f"  Dependency: afterok:{dependency}")
     if dry_run:
         console.print("[yellow]DRY RUN — scripts not submitted[/yellow]")
 
-    _submit_one(predictor, classifier, model, dataset, dependency, dry_run)
+    _submit_one(predictor, classifier, model, dataset, dependency, dry_run, suffix=suffix)
 
 
 @app.command()
@@ -178,18 +183,28 @@ def submit_all(
         str | None,
         typer.Option("--ptcm-dep", help="SLURM job ID for PTCM scoring completion"),
     ] = None,
+    extra_dep: Annotated[
+        str | None,
+        typer.Option("--extra-dep", help="Additional SLURM job ID all calibrations depend on"),
+    ] = None,
     dry_run: Annotated[bool, typer.Option("--dry-run", help="Print scripts without submitting")] = False,
+    suffix: Annotated[str, typer.Option("--suffix", help="Suffix for directory names")] = "",
 ) -> None:
     """Submit all 4 calibration jobs for a given model."""
     if model not in VALID_MODELS:
         console.print(f"[red]Unknown model: {model}[/red]")
         raise typer.Exit(1)
 
-    console.print(f"\n[bold cyan]Submitting all calibrations for {model}[/bold cyan]")
+    console.print(f"\n[bold cyan]Submitting all calibrations for {model}{suffix}[/bold cyan]")
     if dry_run:
         console.print("[yellow]DRY RUN — scripts not submitted[/yellow]")
 
-    dep_map = {"prosit": prosit_dependency, "ptcm": ptcm_dependency}
+    dep_map: dict[str, str | None] = {"prosit": prosit_dependency, "ptcm": ptcm_dependency}
+
+    # Combine predictor dep with extra dep (e.g. FASTA mapping)
+    def _combine_dep(predictor_dep: str | None) -> str | None:
+        deps = [d for d in [predictor_dep, extra_dep] if d]
+        return ":".join(deps) if deps else None
 
     for predictor in VALID_PREDICTORS:
         for classifier in VALID_CLASSIFIERS:
@@ -198,8 +213,9 @@ def submit_all(
                 classifier,
                 model,
                 dataset,
-                dependency=dep_map[predictor],
+                dependency=_combine_dep(dep_map[predictor]),
                 dry_run=dry_run,
+                suffix=suffix,
             )
 
 

@@ -81,8 +81,10 @@ def create_inference_script(
     checkpoint_path: Path,
     num_beams: int = 5,
     num_return_sequences: int = 5,
+    use_constraints: bool = True,
 ) -> str:
     """Create job script for AlphaNovo inference on a single HDF file."""
+    constraints_flag = "true" if use_constraints else "false"
     return dedent(f"""\
         #!/bin/bash
         set -euo pipefail
@@ -90,6 +92,7 @@ def create_inference_script(
         echo "Running AlphaNovo inference: {hdf_file.name}"
         echo "Start time: $(date)"
         echo "Node: $(hostname)"
+        echo "Constraints: {constraints_flag}"
 
         cd {WORKTREE}
 
@@ -110,6 +113,7 @@ def create_inference_script(
             model.n_beams={num_beams} \\
             model.num_return_sequences={num_return_sequences} \\
             model.prediction_method=constrained \\
+            model.use_constraints={constraints_flag} \\
             logs.wandb.enable=false \\
             logs.tb.enable=false \\
             logs.comet.enable=false \\
@@ -143,6 +147,10 @@ def submit(
         str,
         typer.Option("--time", "-t", help="Job time limit per file (HH:MM:SS)"),
     ] = "02:00:00",
+    no_constraints: Annotated[
+        bool,
+        typer.Option("--no-constraints", help="Disable mass constraints during beam search"),
+    ] = False,
     skip_existing: Annotated[
         bool,
         typer.Option("--skip-existing", "-s", help="Skip files with existing output"),
@@ -155,7 +163,8 @@ def submit(
     """Submit parallel AlphaNovo inference jobs (one per HDF file)."""
     paths = dataset_paths(dataset)
     hdf_dir = paths.hdf
-    predictions_dir = paths.predictions
+    # Unconstrained predictions go to a separate directory
+    predictions_dir = paths.root / "predictions_noconstraint" if no_constraints else paths.predictions
     logs_dir = paths.logs
 
     console.print(f"[bold cyan]AlphaNovo Parallel Winnow Inference ({dataset})[/bold cyan]")
@@ -164,6 +173,7 @@ def submit(
     console.print(f"  Checkpoint: {CHECKPOINT_PATH}")
     console.print(f"  Partition: {partition}")
     console.print(f"  Beam config: num_beams={num_beams}, num_return_sequences={num_return_sequences}")
+    console.print(f"  Mass constraints: {'OFF' if no_constraints else 'ON'}")
     console.print()
 
     # Check inputs exist
@@ -209,8 +219,10 @@ def submit(
             CHECKPOINT_PATH,
             num_beams=num_beams,
             num_return_sequences=num_return_sequences,
+            use_constraints=not no_constraints,
         )
-        job_name = f"an_{hdf_file.stem[:20]}"
+        prefix = "anuc_" if no_constraints else "an_"
+        job_name = f"{prefix}{hdf_file.stem[:20]}"
 
         if dry_run:
             console.print(f"[dim]Would submit: {job_name} ({hdf_file.name})[/dim]")

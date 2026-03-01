@@ -1,10 +1,18 @@
 #!/usr/bin/env python3
-"""Benchmark analysis — two-figure architecture with search engine ground truth.
+"""Benchmark analysis — five figures with search engine ground truth.
 
-Produces two main figures, two tables, and a README:
+Produces five figures grouped into two narratives, plus two tables and a README:
 
-1. **Precision-recall** per calibration strategy on deleaked spectra
-2. **Recovery** of search engine hits on the full spectrum set (best strategy)
+**Narrative A — Which calibration method is best?**
+
+A1. **Precision-recall** per calibration strategy (deleaked)
+A2. **Calibration curve** — reliability diagram with ECE per strategy (deleaked)
+A3. **Score distribution** — histogram of calibrated scores (full set)
+
+**Narrative B — Which model recovers the most high-quality hits?**
+
+B1. **Precision at coverage** — precision vs fraction of spectra retained (full set)
+B2. **Cumulative ID count** — IDs above score threshold (full set)
 
 Usage
 -----
@@ -34,14 +42,20 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 import typer  # noqa: E402
 from loguru import logger  # noqa: E402
+from sklearn.calibration import calibration_curve  # noqa: E402
 from sklearn.metrics import average_precision_score, precision_recall_curve  # noqa: E402
 
 from analysis_utils import (  # noqa: E402
     ALPHANOVO_COLOR,
+    GRAY_COLOR,
     INSTANOVO_COLOR,
+    MATCH_COLOR,
+    NOMATCH_COLOR,
     SINGLE_COL_WIDTH,
     STRATEGIES,
+    STRATEGY_COLORS,
     STRATEGY_LABELS,
+    STRATEGY_LINESTYLES,
     BenchmarkData,
     dataset_paths,
     load_data,
@@ -201,45 +215,70 @@ def plot_precision_recall(data: BenchmarkData) -> plt.Figure:
         ax.set_ylim(0, 1.02)
         ax.legend(fontsize=5, loc="lower left")
 
-        # Step number label.
-        if col_idx == 0:
-            ax.text(
-                0.03,
-                0.97,
-                "1",
-                transform=ax.transAxes,
-                ha="left",
-                va="top",
-                fontsize=10,
-                fontweight="bold",
-            )
-
     fig.tight_layout()
     return fig
 
 
 # ---------------------------------------------------------------------------
-# Figure 2: Recovery of Search Engine Hits (full set, best strategy)
+# Figure 2: Calibration Curve (reliability diagram)
 # ---------------------------------------------------------------------------
 
 
-def plot_search_engine_recovery(
+def _compute_ece(
+    labels: np.ndarray,
+    scores: np.ndarray,
+    n_bins: int = 15,
+) -> float:
+    """Compute Expected Calibration Error (ECE).
+
+    Parameters
+    ----------
+    labels : np.ndarray
+        Binary ground truth (1 = correct, 0 = incorrect).
+    scores : np.ndarray
+        Predicted probabilities in [0, 1].
+    n_bins : int
+        Number of uniform bins.
+
+    Returns
+    -------
+    float
+        Weighted mean absolute deviation between predicted and observed
+        probability across bins.
+    """
+    bin_edges = np.linspace(0, 1, n_bins + 1)
+    ece = 0.0
+    for lo, hi in zip(bin_edges[:-1], bin_edges[1:]):
+        mask = (scores > lo) & (scores <= hi)
+        if mask.sum() == 0:
+            continue
+        bin_weight = mask.sum() / len(scores)
+        bin_acc = labels[mask].mean()
+        bin_conf = scores[mask].mean()
+        ece += bin_weight * abs(bin_acc - bin_conf)
+    return ece
+
+
+def plot_calibration_curve(
     data: BenchmarkData,
     best_strategies: dict[str, str],
+    n_bins: int = 15,
 ) -> plt.Figure:
-    """Step 2 — Recovery of search engine IDs using the best calibration strategy.
+    """Step 2 — Reliability diagram for all calibration strategies per model.
 
-    For each calibrated score threshold, computes what fraction of
-    search-engine-identified spectra are recovered (the de novo prediction
-    matches the search engine sequence AND the calibrated score >= threshold).
+    For each bin of predicted P(correct), plots the observed fraction of
+    spectra that actually match the search engine result.  A perfectly
+    calibrated model lies on the diagonal.  The best strategy (lowest ECE)
+    is highlighted with a star marker in the legend.
 
     Parameters
     ----------
     data : BenchmarkData
-        Loaded benchmark data (full search engine results).
+        Loaded benchmark data.
     best_strategies : dict[str, str]
-        Mapping ``{model_name: best_strategy_key}`` from
-        :func:`select_best_strategy`.
+        Mapping ``{model_name: best_strategy_key}``.
+    n_bins : int
+        Number of bins for the calibration curve.
 
     Returns
     -------
@@ -260,99 +299,312 @@ def plot_search_engine_recovery(
         squeeze=False,
     )
 
-    thresholds = np.linspace(0, 1, 500)
-
     for col_idx, (model_name, df, model_color) in enumerate(models):
         ax = axes[0, col_idx]
 
-        search_subset = df[df["has_search_result"]]
-        n_denominator = len(search_subset)
+        subset = df[df["has_search_result"]].copy()
+        labels = subset["matches_search_result"].astype(int).values
 
-        if n_denominator == 0:
-            ax.text(
-                0.5,
-                0.5,
-                "No search engine results",
-                transform=ax.transAxes,
-                ha="center",
-                va="center",
-            )
+        if len(labels) == 0 or labels.sum() == 0:
+            ax.text(0.5, 0.5, "No data", transform=ax.transAxes, ha="center", va="center")
             ax.set_title(model_name)
             continue
 
-        matches = search_subset["matches_search_result"].values
+        # Perfect calibration diagonal.
+        ax.plot([0, 1], [0, 1], "k--", alpha=0.3, linewidth=0.8, label="Perfect")
 
         # Raw score baseline.
-        raw_scores = search_subset["raw_score"].values
-        recovery_raw = np.array([(matches & (raw_scores >= t)).sum() / n_denominator for t in thresholds])
+        raw_scores = subset["raw_score"].values
+        raw_ece = _compute_ece(labels, raw_scores, n_bins=n_bins)
+        frac_pos_raw, mean_pred_raw = calibration_curve(labels, raw_scores, n_bins=n_bins, strategy="uniform")
         ax.plot(
-            thresholds,
-            recovery_raw,
+            mean_pred_raw,
+            frac_pos_raw,
+            "o:",
             color=model_color,
-            linestyle=":",
-            alpha=0.5,
-            label="Raw",
+            alpha=0.4,
+            markersize=3,
+            label=f"Raw (ECE={raw_ece:.3f})",
         )
 
-        # Best calibration strategy.
-        strat = best_strategies.get(model_name)
-        if strat is not None:
-            cal_col = STRATEGIES[strat]
-            if cal_col in search_subset.columns:
-                scores = search_subset[cal_col].values
-                valid = np.isfinite(scores)
-                if valid.sum() >= 10:
-                    scores_v = scores[valid]
-                    matches_v = matches[valid]
-                    n_denom_v = valid.sum()
+        # All calibration strategies — track ECE to find the best.
+        best_strat = best_strategies.get(model_name)
+        strat_eces: list[tuple[str, float]] = []
 
-                    recovery = np.array([(matches_v & (scores_v >= t)).sum() / n_denom_v for t in thresholds])
-                    ax.plot(
-                        thresholds,
-                        recovery,
-                        color=model_color,
-                        linestyle="-",
-                        label=STRATEGY_LABELS[strat],
-                    )
+        for strat_key, cal_col in STRATEGIES.items():
+            if cal_col not in subset.columns:
+                continue
+            scores = subset[cal_col].values
+            valid = np.isfinite(scores)
+            if valid.sum() < 10:
+                continue
 
-        # Reference lines.
-        for ref in (0.90, 0.95):
-            ax.axhline(
-                y=ref,
-                color="gray",
-                linestyle="--",
-                alpha=0.3,
-                linewidth=0.6,
+            ece = _compute_ece(labels[valid], scores[valid], n_bins=n_bins)
+            strat_eces.append((strat_key, ece))
+
+            frac_pos, mean_pred = calibration_curve(
+                labels[valid],
+                scores[valid],
+                n_bins=n_bins,
+                strategy="uniform",
             )
-            ax.text(
-                0.98,
-                ref + 0.01,
-                f"{ref:.0%}",
-                fontsize=5,
-                color="gray",
-                ha="right",
-                transform=ax.get_yaxis_transform(),
+            is_best = strat_key == best_strat
+            ax.plot(
+                mean_pred,
+                frac_pos,
+                marker="*" if is_best else "o",
+                linestyle=STRATEGY_LINESTYLES[strat_key],
+                color=STRATEGY_COLORS[strat_key],
+                markersize=5 if is_best else 3,
+                linewidth=1.2 if is_best else 0.8,
+                label=f"{STRATEGY_LABELS[strat_key]} (ECE={ece:.3f})" + (" \u2605" if is_best else ""),
             )
 
-        ax.set_xlabel("Calibrated score threshold")
-        ax.set_ylabel("Recovery of search engine IDs" if col_idx == 0 else "")
+        ax.set_xlabel("Predicted P(correct)")
+        ax.set_ylabel("Observed fraction correct" if col_idx == 0 else "")
         ax.set_title(model_name)
         ax.set_xlim(0, 1)
         ax.set_ylim(0, 1.02)
-        ax.legend(fontsize=5, loc="lower left")
+        ax.legend(fontsize=5, loc="upper left")
 
-        # Step number label.
-        if col_idx == 0:
-            ax.text(
-                0.03,
-                0.97,
-                "2",
-                transform=ax.transAxes,
-                ha="left",
-                va="top",
-                fontsize=10,
-                fontweight="bold",
-            )
+    fig.tight_layout()
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# Figure 3: Score Distribution Histogram (full set)
+# ---------------------------------------------------------------------------
+
+
+def plot_score_distribution(
+    data: BenchmarkData,
+    best_strategies: dict[str, str],
+    n_bins: int = 50,
+) -> plt.Figure:
+    """Step 3 — Histogram of calibrated scores for all spectra.
+
+    Shows the distribution of calibrated P(correct) for the full spectrum
+    set.  Labeled spectra are colored by match status (green = match,
+    red = no match); unlabeled spectra are gray.
+
+    Parameters
+    ----------
+    data : BenchmarkData
+        Loaded benchmark data (full set with calibrated scores).
+    best_strategies : dict[str, str]
+        Best strategy per model.
+    n_bins : int
+        Number of histogram bins.
+
+    Returns
+    -------
+    plt.Figure
+    """
+    models: list[tuple[str, pd.DataFrame, str]] = [
+        ("AlphaNovo", data.alphanovo, ALPHANOVO_COLOR),
+    ]
+    if data.instanovo is not None:
+        models.append(("InstaNovo", data.instanovo, INSTANOVO_COLOR))
+
+    n_cols = len(models)
+    fig, axes = plt.subplots(1, n_cols, figsize=(SINGLE_COL_WIDTH * n_cols, 2.8), squeeze=False)
+    bins = np.linspace(0, 1, n_bins + 1)
+
+    for col_idx, (model_name, df, _model_color) in enumerate(models):
+        ax = axes[0, col_idx]
+        strat = best_strategies.get(model_name)
+        if strat is None:
+            continue
+        cal_col = STRATEGIES[strat]
+        if cal_col not in df.columns:
+            continue
+
+        scores = df[cal_col].values
+        has_search = (
+            df["has_search_result"].values if "has_search_result" in df.columns else np.zeros(len(df), dtype=bool)
+        )
+        matches = (
+            df["matches_search_result"].values
+            if "matches_search_result" in df.columns
+            else np.zeros(len(df), dtype=bool)
+        )
+
+        # Unlabeled spectra (no search engine result)
+        unlabeled_scores = scores[~has_search & np.isfinite(scores)]
+        # Labeled: match vs no-match
+        match_scores = scores[has_search & matches & np.isfinite(scores)]
+        nomatch_scores = scores[has_search & ~matches & np.isfinite(scores)]
+
+        ax.hist(
+            unlabeled_scores, bins=bins, alpha=0.4, color=GRAY_COLOR, label=f"Unlabeled ({len(unlabeled_scores):,})"
+        )
+        ax.hist(nomatch_scores, bins=bins, alpha=0.6, color=NOMATCH_COLOR, label=f"No match ({len(nomatch_scores):,})")
+        ax.hist(match_scores, bins=bins, alpha=0.6, color=MATCH_COLOR, label=f"Match ({len(match_scores):,})")
+
+        ax.set_xlabel("Calibrated P(correct)")
+        ax.set_ylabel("Count" if col_idx == 0 else "")
+        ax.set_title(f"{model_name} — {STRATEGY_LABELS[strat]}")
+        ax.legend(fontsize=5, loc="upper center")
+        ax.set_xlim(0, 1)
+
+    fig.tight_layout()
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# Figure 4: Precision at Coverage (full set)
+# ---------------------------------------------------------------------------
+
+
+def plot_precision_at_coverage(
+    data: BenchmarkData,
+    best_strategies: dict[str, str],
+) -> plt.Figure:
+    """Step 4 — Precision vs fraction of spectra retained.
+
+    X-axis = fraction of all spectra whose calibrated score exceeds the
+    threshold (coverage).  Y-axis = precision among labeled spectra above
+    that threshold.
+
+    Parameters
+    ----------
+    data : BenchmarkData
+        Loaded benchmark data (full set).
+    best_strategies : dict[str, str]
+        Best strategy per model.
+
+    Returns
+    -------
+    plt.Figure
+    """
+    models: list[tuple[str, pd.DataFrame, str]] = [
+        ("AlphaNovo", data.alphanovo, ALPHANOVO_COLOR),
+    ]
+    if data.instanovo is not None:
+        models.append(("InstaNovo", data.instanovo, INSTANOVO_COLOR))
+
+    fig, ax = plt.subplots(1, 1, figsize=(SINGLE_COL_WIDTH, 2.8))
+
+    thresholds = np.linspace(0, 1, 500)
+
+    for model_name, df, model_color in models:
+        strat = best_strategies.get(model_name)
+        if strat is None:
+            continue
+        cal_col = STRATEGIES[strat]
+        if cal_col not in df.columns:
+            continue
+
+        scores = df[cal_col].values
+        valid = np.isfinite(scores)
+        has_search = (
+            df["has_search_result"].values if "has_search_result" in df.columns else np.zeros(len(df), dtype=bool)
+        )
+        matches = (
+            df["matches_search_result"].values
+            if "matches_search_result" in df.columns
+            else np.zeros(len(df), dtype=bool)
+        )
+
+        n_total = valid.sum()
+        coverages = []
+        precisions = []
+
+        for t in thresholds:
+            above = valid & (scores >= t)
+            coverage = above.sum() / n_total if n_total > 0 else 0
+            # Precision: among labeled spectra above threshold
+            labeled_above = above & has_search
+            n_labeled_above = labeled_above.sum()
+            if n_labeled_above > 0:
+                precision = (labeled_above & matches).sum() / n_labeled_above
+            else:
+                precision = np.nan
+            coverages.append(coverage)
+            precisions.append(precision)
+
+        ax.plot(coverages, precisions, color=model_color, label=f"{model_name} ({STRATEGY_LABELS[strat]})")
+
+    # Reference lines
+    for ref in (0.90, 0.95):
+        ax.axhline(y=ref, color="gray", linestyle="--", alpha=0.3, linewidth=0.6)
+        ax.text(0.02, ref + 0.01, f"{ref:.0%}", fontsize=5, color="gray", transform=ax.get_yaxis_transform())
+
+    ax.set_xlabel("Coverage (fraction of spectra retained)")
+    ax.set_ylabel("Precision (on labeled spectra)")
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1.02)
+    ax.legend(fontsize=5, loc="lower left")
+
+    fig.tight_layout()
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# Figure 5: Cumulative ID Count (full set)
+# ---------------------------------------------------------------------------
+
+
+def plot_cumulative_ids(
+    data: BenchmarkData,
+    best_strategies: dict[str, str],
+) -> plt.Figure:
+    """Step 5 — Cumulative IDs above score threshold.
+
+    X-axis = calibrated score threshold (descending from 1.0).
+    Y-axis = cumulative count of spectra.  Two lines per model:
+    total above threshold, and search engine matches above threshold.
+
+    Parameters
+    ----------
+    data : BenchmarkData
+        Loaded benchmark data (full set).
+    best_strategies : dict[str, str]
+        Best strategy per model.
+
+    Returns
+    -------
+    plt.Figure
+    """
+    models: list[tuple[str, pd.DataFrame, str]] = [
+        ("AlphaNovo", data.alphanovo, ALPHANOVO_COLOR),
+    ]
+    if data.instanovo is not None:
+        models.append(("InstaNovo", data.instanovo, INSTANOVO_COLOR))
+
+    fig, ax = plt.subplots(1, 1, figsize=(SINGLE_COL_WIDTH, 2.8))
+
+    thresholds = np.linspace(1, 0, 500)
+
+    for model_name, df, model_color in models:
+        strat = best_strategies.get(model_name)
+        if strat is None:
+            continue
+        cal_col = STRATEGIES[strat]
+        if cal_col not in df.columns:
+            continue
+
+        scores = df[cal_col].values
+        valid = np.isfinite(scores)
+        has_search = (
+            df["has_search_result"].values if "has_search_result" in df.columns else np.zeros(len(df), dtype=bool)
+        )
+        matches = (
+            df["matches_search_result"].values
+            if "matches_search_result" in df.columns
+            else np.zeros(len(df), dtype=bool)
+        )
+
+        total_above = np.array([(valid & (scores >= t)).sum() for t in thresholds])
+        matches_above = np.array([(valid & has_search & matches & (scores >= t)).sum() for t in thresholds])
+
+        ax.plot(thresholds, total_above, color=model_color, linestyle="-", label=f"{model_name} total")
+        ax.plot(thresholds, matches_above, color=model_color, linestyle="--", label=f"{model_name} search matches")
+
+    ax.set_xlabel("Calibrated score threshold")
+    ax.set_ylabel("Cumulative count")
+    ax.set_xlim(1, 0)  # Descending
+    ax.legend(fontsize=5, loc="upper right")
 
     fig.tight_layout()
     return fig
@@ -487,10 +739,20 @@ def generate_readme(
         "",
         "## Figures",
         "",
+        "### `A_calibration/` — Which calibration method is best?",
+        "",
         "| Figure | Description |",
         "|--------|-------------|",
-        "| `precision_recall.pdf` | **Step 1** — Precision-recall per calibration strategy (deleaked subset) |",
-        "| `search_engine_recovery.pdf` | **Step 2** — Recovery of search engine IDs (full set, best strategy) |",
+        "| `precision_recall.pdf` | **A1** — Precision-recall per calibration strategy (deleaked subset) |",
+        "| `calibration_curve.pdf` | **A2** — Reliability diagram with ECE per strategy (deleaked subset) |",
+        "| `score_distribution.pdf` | **A3** — Histogram of calibrated scores (full set) |",
+        "",
+        "### `B_identification/` — Which model recovers the most high-quality hits?",
+        "",
+        "| Figure | Description |",
+        "|--------|-------------|",
+        "| `precision_at_coverage.pdf` | **B1** — Precision vs coverage (full set) |",
+        "| `cumulative_ids.pdf` | **B2** — Cumulative IDs above score threshold (full set) |",
         "",
         "## Tables",
         "",
@@ -565,19 +827,38 @@ def main(
     # Select best calibration strategy per model (by AP on deleaked data).
     best_strategies = select_best_strategy(data_deleaked)
 
-    # --- Figure 1: Precision-recall per strategy (deleaked) ---
-    fig = plot_precision_recall(data_deleaked)
-    save_figure(fig, out / "precision_recall.pdf", "precision-recall (Step 1, deleaked)")
+    # ===================================================================
+    # Narrative A — Which calibration method is best?
+    # ===================================================================
+    dir_a = out / "A_calibration"
+    dir_a.mkdir(parents=True, exist_ok=True)
 
-    # Load de novo predictions with full search engine results (for Figure 2).
+    fig = plot_precision_recall(data_deleaked)
+    save_figure(fig, dir_a / "precision_recall.pdf", "A1: precision-recall (deleaked)")
+
+    fig = plot_calibration_curve(data_deleaked, best_strategies)
+    save_figure(fig, dir_a / "calibration_curve.pdf", "A2: calibration curve (deleaked)")
+
+    # Load de novo predictions with full search engine results.
     logger.info("Loading de novo predictions with full search engine results...")
     data_full = load_data(dataset=dataset, alphanovo_key=alphanovo_key, search_df=full_search_df)
 
-    # --- Figure 2: Recovery on full set (best strategy only) ---
-    fig = plot_search_engine_recovery(data_full, best_strategies)
-    save_figure(fig, out / "search_engine_recovery.pdf", "search engine recovery (Step 2, full)")
+    fig = plot_score_distribution(data_full, best_strategies)
+    save_figure(fig, dir_a / "score_distribution.pdf", "A3: score distribution (full)")
 
-    # --- Tables (use full data) ---
+    # ===================================================================
+    # Narrative B — Which model recovers the most high-quality hits?
+    # ===================================================================
+    dir_b = out / "B_identification"
+    dir_b.mkdir(parents=True, exist_ok=True)
+
+    fig = plot_precision_at_coverage(data_full, best_strategies)
+    save_figure(fig, dir_b / "precision_at_coverage.pdf", "B1: precision at coverage (full)")
+
+    fig = plot_cumulative_ids(data_full, best_strategies)
+    save_figure(fig, dir_b / "cumulative_ids.pdf", "B2: cumulative IDs (full)")
+
+    # --- Tables ---
     tbl = summary_table(data_full)
     save_table(tbl, out / "summary.csv", "Dataset overview (full)")
 

@@ -1,0 +1,711 @@
+#!/usr/bin/env python3
+"""Combined multi-dataset panel figures (3x2 grids).
+
+Produces five combined figures showing all datasets side-by-side:
+
+A1. Precision-recall (deleaked) — best strategy, both models per panel
+A2. Calibration curve (deleaked) — AlphaNovo, all strategies per panel
+A3. Score distribution (full) — AlphaNovo best strategy, stacked histogram
+B1. Precision at coverage (full) — both models, best strategy per panel
+B2. Cumulative IDs (full) — both models, best strategy per panel
+
+Usage
+-----
+::
+
+    uv run python experiments/new_benchmark/05_analysis/run_combined.py
+"""
+
+from __future__ import annotations
+
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+import matplotlib  # noqa: E402
+
+matplotlib.use("Agg")
+
+import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+from loguru import logger  # noqa: E402
+from sklearn.calibration import calibration_curve  # noqa: E402
+from sklearn.metrics import average_precision_score, precision_recall_curve  # noqa: E402
+
+from analysis_utils import (  # noqa: E402
+    ALPHANOVO_COLOR,
+    DOUBLE_COL_WIDTH,
+    GRAY_COLOR,
+    INSTANOVO_COLOR,
+    MATCH_COLOR,
+    NOMATCH_COLOR,
+    STRATEGIES,
+    STRATEGY_COLORS,
+    STRATEGY_LABELS,
+    STRATEGY_LINESTYLES,
+    BenchmarkData,
+    load_data,
+    save_figure,
+    setup_plot_style,
+)
+from run_all import _compute_ece, select_best_strategy  # noqa: E402
+from search_engine_loader import load_deleaked_hdf, load_search_engine_results  # noqa: E402
+
+# ---------------------------------------------------------------------------
+# Dataset configuration
+# ---------------------------------------------------------------------------
+
+# Ordered list of (dataset_key, short_display_name) for the 3x2 grid.
+DATASETS: list[tuple[str, str]] = [
+    ("chromera_velia", "C. velia (non-specific)"),
+    ("monodelphis", "M. domestica (non-specific)"),
+    ("neurospora_crassa", "N. crassa (phospho)"),
+    ("oryzias_latipes", "O. latipes (non-specific)"),
+    ("phaeodactylum_tricornutum", "P. tricornutum (tryptic)"),
+]
+
+# Deleaked validation HDF paths (copied from run_full_pipeline.py to avoid
+# importing the heavy orchestrator module).
+_DELEAKED_BASE = Path("/fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/v0.8/filtered_validation")
+DELEAKED_HDF_MAP: dict[str, Path] = {
+    "monodelphis": _DELEAKED_BASE / "Monodelphis_domestica" / "validation.hdf",
+    "chromera_velia": _DELEAKED_BASE / "Chromera_Velia" / "validation.hdf",
+    "neurospora_crassa": _DELEAKED_BASE / "N_crassa" / "validation.hdf",
+    "oryzias_latipes": _DELEAKED_BASE / "Oryzias_latipes" / "validation.hdf",
+    "phaeodactylum_tricornutum": _DELEAKED_BASE / "Phaeodactylum_tricornutum" / "validation.hdf",
+}
+
+NROWS, NCOLS = 3, 2
+FIG_WIDTH = DOUBLE_COL_WIDTH  # 7.2"
+ROW_HEIGHT = 2.5
+FIG_HEIGHT = ROW_HEIGHT * NROWS  # ~7.5"
+
+# Output directory (relative to worktree).
+WORKTREE = Path(__file__).resolve().parent.parent.parent.parent
+OUTPUT_DIR = WORKTREE / "data" / "combined_analysis"
+
+
+# ---------------------------------------------------------------------------
+# Per-dataset loaded data
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class DatasetBundle:
+    """All loaded data for one dataset."""
+
+    key: str
+    short_name: str
+    data_deleaked: BenchmarkData
+    data_full: BenchmarkData
+    best_strategies: dict[str, str]
+
+
+def _load_all_datasets() -> list[DatasetBundle]:
+    """Load deleaked + full data for every dataset, select best strategies."""
+    bundles: list[DatasetBundle] = []
+    for ds_key, short_name in DATASETS:
+        logger.info(f"Loading dataset: {ds_key} ({short_name})")
+
+        # Deleaked search results.
+        deleaked_path = DELEAKED_HDF_MAP.get(ds_key)
+        if deleaked_path is not None and deleaked_path.exists():
+            deleaked_search_df = load_deleaked_hdf(deleaked_path)
+        else:
+            logger.warning(f"No deleaked HDF for {ds_key}; using full search results")
+            deleaked_search_df = load_search_engine_results(ds_key)
+
+        # Full search results.
+        full_search_df = load_search_engine_results(ds_key)
+
+        # Load de novo predictions with each ground truth.
+        data_deleaked = load_data(dataset=ds_key, search_df=deleaked_search_df)
+        data_full = load_data(dataset=ds_key, search_df=full_search_df)
+
+        # Best strategy (by AP on deleaked data).
+        best = select_best_strategy(data_deleaked)
+
+        bundles.append(
+            DatasetBundle(
+                key=ds_key,
+                short_name=short_name,
+                data_deleaked=data_deleaked,
+                data_full=data_full,
+                best_strategies=best,
+            )
+        )
+    return bundles
+
+
+# ---------------------------------------------------------------------------
+# Grid helpers
+# ---------------------------------------------------------------------------
+
+
+def _make_grid() -> tuple[plt.Figure, list[plt.Axes]]:
+    """Create a 3x2 figure with the 6th cell hidden. Returns (fig, flat_axes[0..4])."""
+    fig, axes = plt.subplots(
+        NROWS,
+        NCOLS,
+        figsize=(FIG_WIDTH, FIG_HEIGHT),
+        squeeze=False,
+    )
+    # Hide the 6th cell (row 2, col 1).
+    axes[2, 1].set_visible(False)
+    # Return the 5 visible axes in row-major order.
+    flat: list[plt.Axes] = [axes[r, c] for r in range(NROWS) for c in range(NCOLS)]
+    return fig, flat[:5]
+
+
+def _panel_title(ax: plt.Axes, name: str) -> None:
+    """Set italic organism name as panel title."""
+    ax.set_title(name, fontstyle="italic")
+
+
+def _strip_inner_labels(
+    axes_flat: list[plt.Axes],
+    xlabel: str,
+    ylabel: str,
+) -> None:
+    """Keep y-labels only on left column, x-labels only on bottom row."""
+    for idx, ax in enumerate(axes_flat):
+        row, col = divmod(idx, NCOLS)
+        # Y-axis label: left column only.
+        if col == 0:
+            ax.set_ylabel(ylabel)
+        else:
+            ax.set_ylabel("")
+        # X-axis label: bottom row, OR last panel (idx == 4 which is row 2, col 0).
+        is_bottom = (row == NROWS - 1) or (idx == len(axes_flat) - 1)
+        if is_bottom:
+            ax.set_xlabel(xlabel)
+        else:
+            ax.set_xlabel("")
+
+
+# ---------------------------------------------------------------------------
+# A1 — Precision-Recall (deleaked, best strategy only)
+# ---------------------------------------------------------------------------
+
+
+def plot_combined_precision_recall(bundles: list[DatasetBundle]) -> plt.Figure:
+    """Combined A1: precision-recall with best strategy, both models."""
+    fig, axes = _make_grid()
+
+    for ax, b in zip(axes, bundles):
+        _panel_title(ax, b.short_name)
+        data = b.data_deleaked
+        best = b.best_strategies
+
+        models: list[tuple[str, pd.DataFrame, str]] = [
+            ("AlphaNovo", data.alphanovo, ALPHANOVO_COLOR),
+        ]
+        if data.instanovo is not None:
+            models.append(("InstaNovo", data.instanovo, INSTANOVO_COLOR))
+
+        for model_name, df, model_color in models:
+            strat = best.get(model_name)
+            if strat is None:
+                continue
+            cal_col = STRATEGIES[strat]
+
+            subset = df[df["has_search_result"]].copy()
+            labels = subset["matches_search_result"].astype(int).values
+            if len(labels) == 0 or labels.sum() == 0:
+                continue
+
+            # Raw score baseline (dotted).
+            raw_scores = subset["raw_score"].values
+            ap_raw = average_precision_score(labels, raw_scores)
+            prec_raw, rec_raw, _ = precision_recall_curve(labels, raw_scores)
+            ax.plot(
+                rec_raw,
+                prec_raw,
+                color=model_color,
+                linestyle=":",
+                alpha=0.4,
+                label=f"{model_name} Raw (AP={ap_raw:.3f})",
+            )
+
+            # Calibrated best strategy.
+            if cal_col not in subset.columns:
+                continue
+            scores = subset[cal_col].values
+            valid = np.isfinite(scores)
+            if valid.sum() < 10:
+                continue
+            prec, rec, _ = precision_recall_curve(labels[valid], scores[valid])
+            ap = average_precision_score(labels[valid], scores[valid])
+            ax.plot(
+                rec,
+                prec,
+                color=model_color,
+                linestyle="-",
+                label=f"{model_name} (AP={ap:.3f})",
+            )
+
+        ax.set_xlim(0, 1.02)
+        ax.set_ylim(0, 1.02)
+        ax.legend(fontsize=4.5, loc="lower left")
+
+    _strip_inner_labels(axes, xlabel="Recall", ylabel="Precision")
+    fig.tight_layout()
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# A2 — Calibration Curve (deleaked, AlphaNovo only, all strategies)
+# ---------------------------------------------------------------------------
+
+
+def plot_combined_calibration_curve(
+    bundles: list[DatasetBundle],
+    n_bins: int = 15,
+) -> plt.Figure:
+    """Combined A2: reliability diagram for AlphaNovo, all strategies."""
+    fig, axes = _make_grid()
+
+    for ax, b in zip(axes, bundles):
+        _panel_title(ax, b.short_name)
+        data = b.data_deleaked
+        df = data.alphanovo
+        best_strat = b.best_strategies.get("AlphaNovo")
+
+        subset = df[df["has_search_result"]].copy()
+        labels = subset["matches_search_result"].astype(int).values
+        if len(labels) == 0 or labels.sum() == 0:
+            ax.text(0.5, 0.5, "No data", transform=ax.transAxes, ha="center", va="center")
+            continue
+
+        # Perfect calibration diagonal.
+        ax.plot([0, 1], [0, 1], "k--", alpha=0.3, linewidth=0.8, label="Perfect")
+
+        for strat_key, cal_col in STRATEGIES.items():
+            if cal_col not in subset.columns:
+                continue
+            scores = subset[cal_col].values
+            valid = np.isfinite(scores)
+            if valid.sum() < 10:
+                continue
+
+            ece = _compute_ece(labels[valid], scores[valid], n_bins=n_bins)
+            frac_pos, mean_pred = calibration_curve(
+                labels[valid],
+                scores[valid],
+                n_bins=n_bins,
+                strategy="uniform",
+            )
+            is_best = strat_key == best_strat
+            ax.plot(
+                mean_pred,
+                frac_pos,
+                marker="*" if is_best else "o",
+                linestyle=STRATEGY_LINESTYLES[strat_key],
+                color=STRATEGY_COLORS[strat_key],
+                markersize=5 if is_best else 3,
+                linewidth=1.2 if is_best else 0.8,
+                label=f"{STRATEGY_LABELS[strat_key]} (ECE={ece:.3f})" + (" \u2605" if is_best else ""),
+            )
+
+        ax.set_xlim(0, 1)
+        ax.set_ylim(0, 1.02)
+        ax.legend(fontsize=4.5, loc="upper left")
+
+    _strip_inner_labels(
+        axes,
+        xlabel="Predicted P(correct)",
+        ylabel="Observed fraction correct",
+    )
+    fig.tight_layout()
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# A3 — Score Distribution (full, AlphaNovo best strategy)
+# ---------------------------------------------------------------------------
+
+
+def plot_combined_score_distribution(
+    bundles: list[DatasetBundle],
+    n_bins: int = 50,
+) -> plt.Figure:
+    """Combined A3: stacked histogram of calibrated scores."""
+    fig, axes = _make_grid()
+    bins = np.linspace(0, 1, n_bins + 1)
+
+    for ax, b in zip(axes, bundles):
+        _panel_title(ax, b.short_name)
+        df = b.data_full.alphanovo
+        strat = b.best_strategies.get("AlphaNovo")
+        if strat is None:
+            continue
+        cal_col = STRATEGIES[strat]
+        if cal_col not in df.columns:
+            continue
+
+        scores = df[cal_col].values
+        has_search = (
+            df["has_search_result"].values if "has_search_result" in df.columns else np.zeros(len(df), dtype=bool)
+        )
+        matches = (
+            df["matches_search_result"].values
+            if "matches_search_result" in df.columns
+            else np.zeros(len(df), dtype=bool)
+        )
+
+        unlabeled = scores[~has_search & np.isfinite(scores)]
+        match = scores[has_search & matches & np.isfinite(scores)]
+        nomatch = scores[has_search & ~matches & np.isfinite(scores)]
+
+        ax.hist(unlabeled, bins=bins, alpha=0.4, color=GRAY_COLOR, label=f"Unlabeled ({len(unlabeled):,})")
+        ax.hist(nomatch, bins=bins, alpha=0.6, color=NOMATCH_COLOR, label=f"No match ({len(nomatch):,})")
+        ax.hist(match, bins=bins, alpha=0.6, color=MATCH_COLOR, label=f"Match ({len(match):,})")
+
+        ax.set_xlim(0, 1)
+        ax.legend(fontsize=4.5, loc="upper center")
+
+    _strip_inner_labels(axes, xlabel="Calibrated P(correct)", ylabel="Count")
+    fig.tight_layout()
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# B1 — Precision at Coverage (full, both models, best strategy)
+# ---------------------------------------------------------------------------
+
+
+def plot_combined_precision_at_coverage(bundles: list[DatasetBundle]) -> plt.Figure:
+    """Combined B1: precision vs coverage for both models."""
+    fig, axes = _make_grid()
+    thresholds = np.linspace(0, 1, 500)
+
+    for ax, b in zip(axes, bundles):
+        _panel_title(ax, b.short_name)
+        data = b.data_full
+        best = b.best_strategies
+
+        models: list[tuple[str, pd.DataFrame, str]] = [
+            ("AlphaNovo", data.alphanovo, ALPHANOVO_COLOR),
+        ]
+        if data.instanovo is not None:
+            models.append(("InstaNovo", data.instanovo, INSTANOVO_COLOR))
+
+        for model_name, df, model_color in models:
+            strat = best.get(model_name)
+            if strat is None:
+                continue
+            cal_col = STRATEGIES[strat]
+            if cal_col not in df.columns:
+                continue
+
+            scores = df[cal_col].values
+            valid = np.isfinite(scores)
+            has_search = (
+                df["has_search_result"].values if "has_search_result" in df.columns else np.zeros(len(df), dtype=bool)
+            )
+            matches = (
+                df["matches_search_result"].values
+                if "matches_search_result" in df.columns
+                else np.zeros(len(df), dtype=bool)
+            )
+
+            n_total = valid.sum()
+            coverages = []
+            precisions = []
+
+            for t in thresholds:
+                above = valid & (scores >= t)
+                coverage = above.sum() / n_total if n_total > 0 else 0
+                labeled_above = above & has_search
+                n_labeled_above = labeled_above.sum()
+                if n_labeled_above > 0:
+                    precision = (labeled_above & matches).sum() / n_labeled_above
+                else:
+                    precision = np.nan
+                coverages.append(coverage)
+                precisions.append(precision)
+
+            ax.plot(
+                coverages,
+                precisions,
+                color=model_color,
+                label=f"{model_name} ({STRATEGY_LABELS[strat]})",
+            )
+
+        # Reference lines.
+        for ref in (0.90, 0.95):
+            ax.axhline(y=ref, color="gray", linestyle="--", alpha=0.3, linewidth=0.6)
+            ax.text(
+                0.02,
+                ref + 0.01,
+                f"{ref:.0%}",
+                fontsize=4.5,
+                color="gray",
+                transform=ax.get_yaxis_transform(),
+            )
+
+        ax.set_xlim(0, 1)
+        ax.set_ylim(0, 1.02)
+        ax.legend(fontsize=4.5, loc="lower left")
+
+    _strip_inner_labels(
+        axes,
+        xlabel="Coverage (fraction of spectra retained)",
+        ylabel="Precision (on labeled spectra)",
+    )
+    fig.tight_layout()
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# B2 — Cumulative IDs (full, both models, best strategy)
+# ---------------------------------------------------------------------------
+
+
+def plot_combined_cumulative_ids(bundles: list[DatasetBundle]) -> plt.Figure:
+    """Combined B2: cumulative IDs above score threshold for both models."""
+    fig, axes = _make_grid()
+    thresholds = np.linspace(1, 0, 500)
+
+    for ax, b in zip(axes, bundles):
+        _panel_title(ax, b.short_name)
+        data = b.data_full
+        best = b.best_strategies
+
+        models: list[tuple[str, pd.DataFrame, str]] = [
+            ("AlphaNovo", data.alphanovo, ALPHANOVO_COLOR),
+        ]
+        if data.instanovo is not None:
+            models.append(("InstaNovo", data.instanovo, INSTANOVO_COLOR))
+
+        for model_name, df, model_color in models:
+            strat = best.get(model_name)
+            if strat is None:
+                continue
+            cal_col = STRATEGIES[strat]
+            if cal_col not in df.columns:
+                continue
+
+            scores = df[cal_col].values
+            valid = np.isfinite(scores)
+            has_search = (
+                df["has_search_result"].values if "has_search_result" in df.columns else np.zeros(len(df), dtype=bool)
+            )
+            matches = (
+                df["matches_search_result"].values
+                if "matches_search_result" in df.columns
+                else np.zeros(len(df), dtype=bool)
+            )
+
+            total_above = np.array([(valid & (scores >= t)).sum() for t in thresholds])
+            matches_above = np.array([(valid & has_search & matches & (scores >= t)).sum() for t in thresholds])
+
+            ax.plot(
+                thresholds,
+                total_above,
+                color=model_color,
+                linestyle="-",
+                label=f"{model_name} total",
+            )
+            ax.plot(
+                thresholds,
+                matches_above,
+                color=model_color,
+                linestyle="--",
+                label=f"{model_name} search matches",
+            )
+
+        ax.set_xlim(1, 0)  # Descending.
+        ax.legend(fontsize=4.5, loc="upper right")
+
+    _strip_inner_labels(
+        axes,
+        xlabel="Calibrated score threshold",
+        ylabel="Cumulative count",
+    )
+    fig.tight_layout()
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# C1 — Strategy Comparison: PR curves, AlphaNovo, all strategies (deleaked)
+# ---------------------------------------------------------------------------
+
+
+def plot_combined_strategy_comparison(bundles: list[DatasetBundle]) -> plt.Figure:
+    """Combined C1: precision-recall for AlphaNovo with all 4 strategies."""
+    fig, axes = _make_grid()
+
+    for ax, b in zip(axes, bundles):
+        _panel_title(ax, b.short_name)
+        data = b.data_deleaked
+        df = data.alphanovo
+        best_strat = b.best_strategies.get("AlphaNovo")
+
+        subset = df[df["has_search_result"]].copy()
+        labels = subset["matches_search_result"].astype(int).values
+        if len(labels) == 0 or labels.sum() == 0:
+            ax.text(0.5, 0.5, "No data", transform=ax.transAxes, ha="center", va="center")
+            continue
+
+        # Raw score baseline.
+        raw_scores = subset["raw_score"].values
+        ap_raw = average_precision_score(labels, raw_scores)
+        prec_raw, rec_raw, _ = precision_recall_curve(labels, raw_scores)
+        ax.plot(
+            rec_raw,
+            prec_raw,
+            color="gray",
+            linestyle=":",
+            alpha=0.5,
+            label=f"Raw (AP={ap_raw:.3f})",
+        )
+
+        # All 4 calibration strategies.
+        for strat_key, cal_col in STRATEGIES.items():
+            if cal_col not in subset.columns:
+                continue
+            scores = subset[cal_col].values
+            valid = np.isfinite(scores)
+            if valid.sum() < 10:
+                continue
+
+            prec, rec, _ = precision_recall_curve(labels[valid], scores[valid])
+            ap = average_precision_score(labels[valid], scores[valid])
+            is_best = strat_key == best_strat
+            ax.plot(
+                rec,
+                prec,
+                color=STRATEGY_COLORS[strat_key],
+                linestyle=STRATEGY_LINESTYLES[strat_key],
+                linewidth=1.4 if is_best else 0.8,
+                label=f"{STRATEGY_LABELS[strat_key]} (AP={ap:.3f})" + (" \u2605" if is_best else ""),
+            )
+
+        ax.set_xlim(0, 1.02)
+        ax.set_ylim(0, 1.02)
+        ax.legend(fontsize=4.5, loc="lower left")
+
+    _strip_inner_labels(axes, xlabel="Recall", ylabel="Precision")
+    fig.tight_layout()
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# C2 — Model Comparison: PR curves, fixed TabPFN-Prosit strategy (deleaked)
+# ---------------------------------------------------------------------------
+
+FIXED_STRATEGY = "tabpfn_prosit"
+
+
+def plot_combined_model_comparison(bundles: list[DatasetBundle]) -> plt.Figure:
+    """Combined C2: AlphaNovo vs InstaNovo, both using TabPFN-Prosit."""
+    fig, axes = _make_grid()
+    cal_col = STRATEGIES[FIXED_STRATEGY]
+
+    for ax, b in zip(axes, bundles):
+        _panel_title(ax, b.short_name)
+        data = b.data_deleaked
+
+        models: list[tuple[str, pd.DataFrame, str]] = [
+            ("AlphaNovo", data.alphanovo, ALPHANOVO_COLOR),
+        ]
+        if data.instanovo is not None:
+            models.append(("InstaNovo", data.instanovo, INSTANOVO_COLOR))
+
+        for model_name, df, model_color in models:
+            subset = df[df["has_search_result"]].copy()
+            labels = subset["matches_search_result"].astype(int).values
+            if len(labels) == 0 or labels.sum() == 0:
+                continue
+
+            # Raw score baseline (dotted).
+            raw_scores = subset["raw_score"].values
+            ap_raw = average_precision_score(labels, raw_scores)
+            prec_raw, rec_raw, _ = precision_recall_curve(labels, raw_scores)
+            ax.plot(
+                rec_raw,
+                prec_raw,
+                color=model_color,
+                linestyle=":",
+                alpha=0.4,
+                label=f"{model_name} Raw (AP={ap_raw:.3f})",
+            )
+
+            # TabPFN-Prosit calibrated score.
+            if cal_col not in subset.columns:
+                continue
+            scores = subset[cal_col].values
+            valid = np.isfinite(scores)
+            if valid.sum() < 10:
+                continue
+            prec, rec, _ = precision_recall_curve(labels[valid], scores[valid])
+            ap = average_precision_score(labels[valid], scores[valid])
+            ax.plot(
+                rec,
+                prec,
+                color=model_color,
+                linestyle="-",
+                label=f"{model_name} (AP={ap:.3f})",
+            )
+
+        ax.set_xlim(0, 1.02)
+        ax.set_ylim(0, 1.02)
+        ax.legend(fontsize=4.5, loc="lower left")
+
+    _strip_inner_labels(axes, xlabel="Recall", ylabel="Precision")
+    fig.tight_layout()
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+
+def main() -> None:
+    """Load all datasets and generate the five combined panel figures."""
+    setup_plot_style()
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+    logger.info("Loading all datasets...")
+    bundles = _load_all_datasets()
+
+    logger.info("Generating A1: combined precision-recall...")
+    fig = plot_combined_precision_recall(bundles)
+    save_figure(fig, OUTPUT_DIR / "A1_precision_recall.pdf", "A1: combined precision-recall")
+
+    logger.info("Generating A2: combined calibration curve...")
+    fig = plot_combined_calibration_curve(bundles)
+    save_figure(fig, OUTPUT_DIR / "A2_calibration_curve.pdf", "A2: combined calibration curve")
+
+    logger.info("Generating A3: combined score distribution...")
+    fig = plot_combined_score_distribution(bundles)
+    save_figure(fig, OUTPUT_DIR / "A3_score_distribution.pdf", "A3: combined score distribution")
+
+    logger.info("Generating B1: combined precision at coverage...")
+    fig = plot_combined_precision_at_coverage(bundles)
+    save_figure(fig, OUTPUT_DIR / "B1_precision_at_coverage.pdf", "B1: combined precision at coverage")
+
+    logger.info("Generating B2: combined cumulative IDs...")
+    fig = plot_combined_cumulative_ids(bundles)
+    save_figure(fig, OUTPUT_DIR / "B2_cumulative_ids.pdf", "B2: combined cumulative IDs")
+
+    logger.info("Generating C1: strategy comparison (AlphaNovo, all strategies)...")
+    fig = plot_combined_strategy_comparison(bundles)
+    save_figure(fig, OUTPUT_DIR / "C1_strategy_comparison.pdf", "C1: strategy comparison")
+
+    logger.info("Generating C2: model comparison (TabPFN-Prosit fixed)...")
+    fig = plot_combined_model_comparison(bundles)
+    save_figure(fig, OUTPUT_DIR / "C2_model_comparison.pdf", "C2: model comparison")
+
+    logger.info(f"All combined figures saved to {OUTPUT_DIR}")
+
+
+if __name__ == "__main__":
+    main()

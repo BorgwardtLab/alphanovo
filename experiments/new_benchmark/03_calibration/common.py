@@ -603,7 +603,7 @@ def train_winnow_mlp(
     Returns
     -------
     np.ndarray
-        Out-of-fold predicted probabilities of shape (n_samples,).
+        Out-of-fold predictions of shape (n_samples,).
     """
     # Guard: need enough positive/negative samples for stratified k-fold
     n_pos = int(y.sum())
@@ -692,7 +692,7 @@ def train_tabpfn(
     Returns
     -------
     np.ndarray
-        Out-of-fold predicted probabilities of shape (n_samples,).
+        Out-of-fold predictions of shape (n_samples,).
     """
     from tabpfn import TabPFNClassifier
 
@@ -743,6 +743,78 @@ def train_tabpfn(
         logger.info(f"  Fold {fold_i + 1} val accuracy: {val_acc:.4f}")
 
     return oof_predictions
+
+
+# ---------------------------------------------------------------------------
+# Full-retrain prediction for unlabeled spectra
+# ---------------------------------------------------------------------------
+
+
+def predict_unlabeled(
+    classifier: str,
+    X_labeled: np.ndarray,
+    y_labeled: np.ndarray,
+    X_unlabeled: np.ndarray,
+    random_state: int = 42,
+) -> np.ndarray:
+    """Train on all labeled data and predict unlabeled spectra.
+
+    Called after 5-fold CV to produce calibrated scores for spectra
+    that lack search engine ground truth.
+
+    Parameters
+    ----------
+    classifier : str
+        ``"mlp"`` or ``"tabpfn"``.
+    X_labeled : np.ndarray
+        Feature matrix of shape (n_labeled, n_features).
+    y_labeled : np.ndarray
+        Binary labels of shape (n_labeled,).
+    X_unlabeled : np.ndarray
+        Feature matrix of shape (n_unlabeled, n_features).
+    random_state : int
+        Random seed.
+
+    Returns
+    -------
+    np.ndarray
+        Predictions of shape (n_unlabeled,).
+    """
+    # Clean non-finite values
+    for arr in (X_labeled, X_unlabeled):
+        mask = ~np.isfinite(arr)
+        if mask.any():
+            arr[mask] = 0.0
+
+    if classifier == "mlp":
+        scaler = StandardScaler()
+        X_train = scaler.fit_transform(X_labeled)
+        X_pred = scaler.transform(X_unlabeled)
+        clf = MLPClassifier(
+            hidden_layer_sizes=(50, 50),
+            learning_rate_init=0.001,
+            alpha=0.0001,
+            max_iter=1000,
+            early_stopping=True,
+            validation_fraction=0.1,
+            random_state=random_state,
+        )
+        clf.fit(X_train, y_labeled)
+        return clf.predict_proba(X_pred)[:, 1]
+
+    # TabPFN
+    from tabpfn import TabPFNClassifier
+
+    clf = TabPFNClassifier(
+        ignore_pretraining_limits=True,
+        inference_config={"SUBSAMPLE_SAMPLES": 50000},
+        n_estimators=16,
+        memory_saving_mode=True,
+        fit_mode="low_memory",
+        random_state=random_state,
+    )
+    clf.fit(X_labeled, y_labeled)
+    return clf.predict_proba(X_unlabeled)[:, 1]
 
 
 # ---------------------------------------------------------------------------
