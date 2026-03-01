@@ -1,0 +1,11 @@
+type: muon
+lr: 1e-3
+momentum: 0.95
+nesterov: true
+ns_steps: 5
+weight_decay: 0.1
+adjust_lr_fn: match_rms_adamw
+adamw_lr: 3e-4
+adamw_betas: [0.9, 0.999]
+adamw_eps: 1e-8
+adamw_weight_decay: 1e-5

@@ -166,6 +166,8 @@ class CosineWarmupScheduler(torch.optim.lr_scheduler._LRScheduler):
     decay_iters : int
         The total number of iterations for training. The cosine decay spans
         from warmup_iters to decay_iters.
+    end_lr_factor : float
+        The minimum learning rate as a fraction of the peak. Default 0.1
     """
 
     def __init__(
@@ -173,9 +175,11 @@ class CosineWarmupScheduler(torch.optim.lr_scheduler._LRScheduler):
         optimizer: torch.optim.Optimizer,
         warmup_iters: int,
         decay_iters: int,
+        end_lr_factor: float = 0.1,
     ):
         self.warmup_iters = warmup_iters
         self.decay_iters = decay_iters
+        self.end_lr_factor = end_lr_factor
         super().__init__(optimizer)
 
     def get_lr(self) -> list[float]:
@@ -189,7 +193,8 @@ class CosineWarmupScheduler(torch.optim.lr_scheduler._LRScheduler):
                 return 1.0
             return epoch / self.warmup_iters
         progress = (epoch - self.warmup_iters) / self.decay_iters
-        return 0.5 * (1 + np.cos(np.pi * progress))
+        cosine = 0.5 * (1 + np.cos(np.pi * progress))
+        return self.end_lr_factor + (1.0 - self.end_lr_factor) * cosine
 
 
 class PolynomialWarmupScheduler(torch.optim.lr_scheduler._LRScheduler):

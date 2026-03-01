@@ -2,6 +2,10 @@
 
 This a file intended for AI coding agents to instruct them how to interact with this codebase.
 
+## SLURM Jobs
+
+- **Never cancel or modify jobs you did not submit.** Only cancel jobs that you explicitly started in the current session. Other running jobs belong to the user or other processes.
+
 ## Git Commits and Pull Requests
 
 - **No co-authorship**: Do not add yourself as a co-author on commits or PR descriptions.
@@ -17,6 +21,11 @@ All git worktrees should be created in the `worktrees/` directory:
 ```bash
 git worktree add worktrees/<branch-name> <branch>
 ```
+
+## Code style
+
+- **No useless comments**: Do not add comments that merely restate what the code does. Do not use section-separator comments (e.g. `# ------- section -------`).
+- **Imports at the top**: All imports belong at the top of the file. Do not use inline/local imports unless strictly necessary to avoid circular dependencies.
 
 ## Docstrings
 
@@ -149,3 +158,4 @@ When implementing new metrics:
 3. Add corresponding multi-GPU consistency tests
 4. Document the distributed training behavior in the metric's docstring
 5. Avoid using `getattr` to access attributes. We want things to fail if they are not accessible, we don't want it to go on without knowing something is misconfigured.
+6. No silent fallbacks or defensive defaults. If a config value is required, access it directly (`self.config.model.x`) rather than `.get("x", default)`. Misconfiguration should crash, not silently degrade.

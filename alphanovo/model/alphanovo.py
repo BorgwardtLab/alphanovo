@@ -8,6 +8,7 @@ import torch
 from loguru import logger
 from transformers import GenerationConfig, GenerationMixin, PretrainedConfig
 from transformers.modeling_outputs import BaseModelOutput
+from transformers.utils.generic import ModelOutput
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.context import ContextConfig, build_context_components, project_context
@@ -21,7 +22,8 @@ from alphanovo.model.mixins import (
     InferenceHelpersMixin,
     TrainingStepLoggingMixin,
 )
-from alphanovo.model.outputs import ForwardOutput, InferenceOutput
+from alphanovo.model.optimizers import AdamWConfig, OptimizerConfig, build_optimizer
+from alphanovo.model.outputs import InferenceOutput
 from alphanovo.model.schedulers import create_lr_scheduler
 from alphanovo.tokenizers import Alphabet
 
@@ -54,8 +56,6 @@ class AlphaNovo(
         The number of transformer layers.
     activation : str, optional
         The activation function to use in the Transformer layers.
-    norm_first : bool, optional
-        If True, normalization is applied before each sub-layer.
     dropout : float
         The dropout probability for all layers.
     dim_intensity : Optional[int]
@@ -84,17 +84,15 @@ class AlphaNovo(
         Number of PSMs to return for each spectrum.
     train_label_smoothing : float
         Smoothing factor when calculating the training loss.
-    schedule_type : {"cosine", "linear"}
+    optimizer_config : OptimizerConfig
+        Optimizer configuration dataclass (``AdamWConfig`` or ``MuonConfig``).
+    schedule_type : {"cosine", "linear", "polynomial", "inverse_sqrt"}
         Type of learning rate schedule.
     warmup_iters : float
         If < 1.0, fraction of total steps for warmup.
         If >= 1.0, absolute number of warmup steps.
     prediction_method : Literal["greedy", "constrained"], optional
         Default decoding strategy for inference, testing, and prediction. Either ``"greedy"`` or ``"constrained"``.
-    log_train_metrics : bool
-        Whether to log training metrics.
-    log_val_metrics : bool
-        Whether to log validation metrics.
     context_config : ContextConfig
         Context conditioning configuration.
     **kwargs : Dict
@@ -110,6 +108,7 @@ class AlphaNovo(
         dim_intensity: int | None = None,
         dim_model: int = 512,
         dropout: float = 0.0,
+        token_dropout: float = 0.0,
         isotope_error_range: tuple[int, int] = (0, 1),
         max_charge: int = 5,
         max_length: int = 100,
@@ -124,24 +123,23 @@ class AlphaNovo(
         top_p: float | None = None,
         train_label_smoothing: float = 0.01,
         context_config: ContextConfig = ContextConfig(),
+        optimizer_config: OptimizerConfig = AdamWConfig(),
+        rope_lambda_max: float = 1e4,
+        rope_lambda_min: float = 1e-5,
+        partial_rotary_factor: float = 1.0,
         *,
         prediction_method: Literal["greedy", "constrained"] = "greedy",
         alphabet: Alphabet | None = None,
-        amsgrad: bool = False,
-        betas: tuple[float, float] = (0.9, 0.999),
         do_sample: bool = False,
-        eps: float = 1e-8,
         final_layer_norm: bool = False,
         init_std: float | None = None,
-        lr: float = 5e-4,
         lr_scaling: bool = False,
-        norm_first: bool = True,
         polynomial_power: float = 1.0,
         reference_batch_size: int = 256,
         scale_embeddings: bool = False,
         tie_embeddings: bool = False,
         use_constraints: bool = True,
-        weight_decay: float = 1e-5,
+        override_checkpoint_lr: bool = False,
         schedule_type: Literal["cosine", "linear", "polynomial", "inverse_sqrt"] = "cosine",
         warmup_iters: float = 0.1,
         precursor_encoding_mode: Literal["sum", "concat"] = "sum",
@@ -159,6 +157,7 @@ class AlphaNovo(
         self.n_layers = n_layers
         self.activation = activation
         self.dropout = dropout
+        self.token_dropout = token_dropout
         self.dim_intensity = dim_intensity
         self.max_charge = max_charge
         self.precursor_encoding_mode = precursor_encoding_mode
@@ -180,17 +179,14 @@ class AlphaNovo(
         self.num_return_sequences = num_return_sequences
         self.use_constraints = use_constraints
 
-        # Optimizer hyperparameters.
+        # Optimizer and scheduler hyperparameters.
+        self.optimizer_config = optimizer_config
+        self.override_checkpoint_lr = override_checkpoint_lr
         self.schedule_type = schedule_type
         self.warmup_iters = warmup_iters
-        self.lr = lr
         self.lr_scaling = lr_scaling
         self.reference_batch_size = reference_batch_size
         self.polynomial_power = polynomial_power
-        self.betas = betas
-        self.eps = eps
-        self.weight_decay = weight_decay
-        self.amsgrad = amsgrad
 
         # Peptide validation and mass calculation.
         self.precursor_mass_tol = precursor_mass_tol
@@ -215,11 +211,13 @@ class AlphaNovo(
             dim_feedforward=self.dim_feedforward,
             n_layers=self.n_layers,
             activation=self.activation,
-            norm_first=norm_first,
             dropout=self.dropout,
             dim_intensity=self.dim_intensity,
             use_context=use_context_encoder,
             final_layer_norm=final_layer_norm,
+            rope_lambda_max=rope_lambda_max,
+            rope_lambda_min=rope_lambda_min,
+            partial_rotary_factor=partial_rotary_factor,
         )
         self.decoder = PeptideDecoder(
             dim_model=self.dim_model,
@@ -227,9 +225,9 @@ class AlphaNovo(
             dim_feedforward=self.dim_feedforward,
             n_layers=self.n_layers,
             activation=self.activation,
-            norm_first=norm_first,
             dropout=self.dropout,
             max_charge=self.max_charge,
+            max_length=self.max_length,
             alphabet=self.alphabet,
             reverse=self.alphabet.reverse,
             precursor_encoding_mode=self.precursor_encoding_mode,
@@ -238,6 +236,10 @@ class AlphaNovo(
             final_layer_norm=final_layer_norm,
             scale_embeddings=scale_embeddings,
             tie_embeddings=tie_embeddings,
+            rope_lambda_max=rope_lambda_max,
+            rope_lambda_min=rope_lambda_min,
+            partial_rotary_factor=partial_rotary_factor,
+            token_dropout=self.token_dropout,
         )
         self.softmax = torch.nn.Softmax(2)
         self.train_teacher_forcing_loss = torch.nn.CrossEntropyLoss(
@@ -375,13 +377,14 @@ class AlphaNovo(
         """
         context = self._get_context(batch)
 
-        encoder_outputs, encoder_attention_mask = self.encode_inputs(batch["spectra"], context=context)
+        encoder_outputs, encoder_attention_mask, encoder_mz = self.encode_inputs(batch["spectra"], context=context)
         if prediction_method == "greedy":
             return self._autoregressive_greedy_decode(
                 encoder_outputs=encoder_outputs,
                 encoder_attention_mask=encoder_attention_mask,
                 batch=batch,
                 context=context,
+                encoder_mz=encoder_mz,
             )
         if prediction_method == "constrained":
             return self._constrained_generation(
@@ -389,6 +392,7 @@ class AlphaNovo(
                 encoder_attention_mask=encoder_attention_mask,
                 batch=batch,
                 context=context,
+                encoder_mz=encoder_mz,
             )
         raise ValueError(f"prediction_method must be 'greedy' or 'constrained', got '{prediction_method}'")
 
@@ -399,13 +403,14 @@ class AlphaNovo(
         encoder_outputs: BaseModelOutput | None = None,
         encoder_attention_mask: torch.Tensor | None = None,
         precursors: torch.Tensor | None = None,  # shape (batch, 3) or (batch, 2) as you use it
+        encoder_mz: torch.Tensor | None = None,  # shape (batch, n_peaks+1)
         context: torch.Tensor | None = None,  # projected context vectors, shape (batch, dim_model)
         # NOTE: beam_scorer is not used in forward(). It exists solely to satisfy
         # HuggingFace's generate() validation, which checks that all model_kwargs
         # are accepted by either prepare_inputs_for_generation() or forward().
         beam_scorer: Any | None = None,
         **kwargs,
-    ) -> ForwardOutput:
+    ) -> ModelOutput:
         """
         Forward method for the model.
 
@@ -425,8 +430,8 @@ class AlphaNovo(
         memory: torch.Tensor = encoder_outputs.last_hidden_state  # type: ignore[attr-defined]
         memory_key_padding_mask = encoder_attention_mask
 
-        logits, _ = self.decoder(input_ids, precursors, memory, memory_key_padding_mask, context=context)
-        return ForwardOutput(logits=logits)
+        logits, _ = self.decoder(input_ids, precursors, memory, memory_key_padding_mask, encoder_mz, context=context)
+        return ModelOutput(logits=logits)
 
     def training_step(
         self,
@@ -452,8 +457,8 @@ class AlphaNovo(
 
         context = self._get_context(batch)
 
-        memories, mem_masks = self.encoder(spectra, context=context)
-        logits, _ = self.decoder(gt_tokens, precursors, memories, mem_masks, context=context)
+        memories, mem_masks, encoder_mz = self.encoder(spectra, context=context)
+        logits, _ = self.decoder(gt_tokens, precursors, memories, mem_masks, encoder_mz, context=context)
 
         loss = self.train_teacher_forcing_loss(
             einops.rearrange(logits[:, :-1, :], "b t v -> (b t) v"),
@@ -571,43 +576,29 @@ class AlphaNovo(
         Initialize the optimizer and learning rate scheduler.
 
         This is called by PyTorch Lightning when preparing the model for training.
-        The scheduler is configured here (not earlier) because trainer.estimated_stepping_batches
-        is only accurate after the trainer is fully set up with the datamodule.
+        The scheduler is configured here (not earlier) because
+        ``trainer.estimated_stepping_batches`` is only accurate after the
+        trainer is fully set up with the datamodule.
 
-        Uses AdamW with an external LR scheduler.
-        If lr_scaling is enabled, the learning rate is scaled linearly based on the
-        effective batch size relative to the reference batch size:
-            scaled_lr = base_lr * (effective_batch_size / reference_batch_size)
+        Construction is delegated to :func:`~alphanovo.model.optimizers.build_optimizer`,
+        which reads the stored ``optimizer_config`` (``AdamWConfig`` or ``MuonConfig``).
+
+        If ``lr_scaling`` is enabled, learning rates are scaled linearly
+        based on the effective batch size relative to the reference batch size.
 
         Returns
         -------
         Tuple[torch.optim.Optimizer, Dict[str, Any]]
             The initialized optimizer and its learning rate scheduler.
         """
-        return self._configure_adamw()
-
-    def _configure_adamw(self) -> tuple[list[torch.optim.Optimizer], dict[str, Any]]:
-        """Configure AdamW optimizer with external LR scheduler."""
-        # Compute effective learning rate with optional linear scaling
-        effective_lr = self.lr
+        lr_scale = 1.0
         if self.lr_scaling:
             effective_batch_size = self._compute_effective_batch_size()
             lr_scale = effective_batch_size / self.reference_batch_size
-            effective_lr = self.lr * lr_scale
-            logger.info(
-                f"LR scaling: base_lr={self.lr}, "
-                f"reference_batch_size={self.reference_batch_size}, scale={lr_scale:.4f}, "
-                f"effective_lr={effective_lr:.6f}"
-            )
+            logger.info(f"LR scaling: reference_batch_size={self.reference_batch_size}, scale={lr_scale:.4f}")
 
-        optimizer = torch.optim.AdamW(
-            self.parameters(),
-            lr=effective_lr,
-            betas=self.betas,
-            eps=self.eps,
-            weight_decay=self.weight_decay,
-            amsgrad=self.amsgrad,
-        )
+        optimizer = build_optimizer(self, self.optimizer_config, lr_scale=lr_scale)
+
         lr_scheduler = create_lr_scheduler(
             optimizer=optimizer,
             trainer=self.trainer,
@@ -615,7 +606,46 @@ class AlphaNovo(
             warmup_iters=self.warmup_iters,
             polynomial_power=self.polynomial_power,
         )
-        return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
+        return [optimizer], {"scheduler": lr_scheduler, "interval": "step", "name": "lr"}
+
+    def on_load_checkpoint(self, checkpoint: dict[str, Any]) -> None:
+        """Override checkpoint optimizer LRs with current config values.
+
+        When resuming with a different learning-rate schedule (e.g. switching
+        from cosine decay to constant LR at the floor value), the checkpoint's
+        optimizer state contains the old LRs.  This hook rewrites the
+        ``lr`` / ``initial_lr`` fields in every optimizer param-group **and**
+        the scheduler's ``base_lrs`` so the new scheduler drives the intended
+        rates from step 0 of the resumed run.
+
+        Gated by ``override_checkpoint_lr``.  When ``False`` (default), the
+        checkpoint is left untouched.
+        """
+        if not self.override_checkpoint_lr:
+            return
+
+        target_lrs = self.optimizer_config.checkpoint_lr_targets()
+        base_lrs = self.optimizer_config.scheduler_base_lrs()
+
+        for opt_state in checkpoint.get("optimizer_states", []):
+            if "muon" in opt_state and "adamw" in opt_state:
+                for pg in opt_state["muon"]["param_groups"]:
+                    pg["lr"] = target_lrs["muon"]
+                    pg["initial_lr"] = target_lrs["muon"]
+                for pg in opt_state["adamw"]["param_groups"]:
+                    pg["lr"] = target_lrs["adamw"]
+                    pg["initial_lr"] = target_lrs["adamw"]
+            else:
+                for pg in opt_state.get("param_groups", []):
+                    pg["lr"] = target_lrs["adamw"]
+                    pg["initial_lr"] = target_lrs["adamw"]
+
+        for sched_state in checkpoint.get("lr_schedulers", []):
+            if "base_lrs" not in sched_state:
+                continue
+            sched_state["base_lrs"] = list(base_lrs)
+
+        logger.info(f"Overrode checkpoint LRs with config values: {target_lrs}")
 
     def _compute_effective_batch_size(self) -> int:
         """Compute the effective batch size from trainer configuration.

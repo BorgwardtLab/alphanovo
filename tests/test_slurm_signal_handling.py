@@ -12,6 +12,7 @@ To run integration tests:
     pytest tests/test_slurm_signal_handling.py --run-integration
 """
 
+import importlib
 import os
 import signal
 import subprocess
@@ -19,16 +20,17 @@ import sys
 import time
 from pathlib import Path
 
+import lightning.pytorch as pl
 import pytest
 import torch
+from lightning.pytorch.callbacks import ModelCheckpoint
+from lightning.pytorch.plugins.environments import SLURMEnvironment
+from torch import nn
 
-# Mark for integration tests that spawn subprocesses and send signals
+from alphanovo.runtime.controller import find_latest_checkpoint
+from alphanovo.utils import callbacks
+
 integration = pytest.mark.integration
-
-
-# =============================================================================
-# Unit Tests: Signal Handler Preservation
-# =============================================================================
 
 
 class TestSignalHandlerPreservation:
@@ -46,11 +48,6 @@ class TestSignalHandlerPreservation:
         original_sigusr1 = signal.getsignal(signal.SIGUSR1)
         original_sigterm = signal.getsignal(signal.SIGTERM)
 
-        # Import our callbacks module (fresh import)
-        import importlib
-
-        from alphanovo.utils import callbacks
-
         importlib.reload(callbacks)
 
         # Handlers should remain unchanged
@@ -61,17 +58,11 @@ class TestSignalHandlerPreservation:
         assert current_sigterm == original_sigterm, "SIGTERM handler was modified during import"
 
 
-# =============================================================================
-# Unit Tests: HPC Checkpoint Discovery
-# =============================================================================
-
-
 class TestHPCCheckpointDiscovery:
     """Test that resume logic correctly finds Lightning's HPC checkpoints."""
 
     def test_python_finds_hpc_checkpoint(self, tmp_path):
         """Python function should find hpc_ckpt_*.ckpt files."""
-        from alphanovo.runtime.controller import find_latest_checkpoint
 
         # Create test checkpoint
         hpc_ckpt = tmp_path / "hpc_ckpt_1_0.ckpt"
@@ -84,7 +75,6 @@ class TestHPCCheckpointDiscovery:
 
     def test_python_prefers_last_ckpt_over_hpc(self, tmp_path):
         """Python function should prefer last.ckpt over hpc_ckpt."""
-        from alphanovo.runtime.controller import find_latest_checkpoint
 
         # Create both checkpoint types
         (tmp_path / "hpc_ckpt_1_0.ckpt").touch()
@@ -97,7 +87,6 @@ class TestHPCCheckpointDiscovery:
 
     def test_python_handles_no_checkpoints(self, tmp_path):
         """Python function should return None when no checkpoints exist."""
-        from alphanovo.runtime.controller import find_latest_checkpoint
 
         result = find_latest_checkpoint(tmp_path)
 
@@ -105,7 +94,6 @@ class TestHPCCheckpointDiscovery:
 
     def test_python_finds_model_checkpoint(self, tmp_path):
         """Python function should find model-*.ckpt as fallback."""
-        from alphanovo.runtime.controller import find_latest_checkpoint
 
         # Create model checkpoint
         (tmp_path / "model-epoch01-step1000.ckpt").touch()
@@ -117,16 +105,10 @@ class TestHPCCheckpointDiscovery:
 
     def test_python_handles_nonexistent_directory(self):
         """Python function should return None for nonexistent directory."""
-        from alphanovo.runtime.controller import find_latest_checkpoint
 
         result = find_latest_checkpoint("/nonexistent/path")
 
         assert result is None
-
-
-# =============================================================================
-# Integration Tests: Subprocess Signal Handling
-# =============================================================================
 
 
 class TestSignalHandlingIntegration:
@@ -139,7 +121,6 @@ class TestSignalHandlingIntegration:
 
     def test_slurm_environment_configures_auto_requeue(self):
         """SLURMEnvironment should be configurable for auto_requeue with SIGUSR2."""
-        from lightning.pytorch.plugins.environments import SLURMEnvironment
 
         # Create environment with auto-requeue enabled
         env = SLURMEnvironment(auto_requeue=True, requeue_signal=signal.SIGUSR2)
@@ -151,7 +132,6 @@ class TestSignalHandlingIntegration:
 
     def test_slurm_environment_job_id_requirement(self):
         """SLURMEnvironment detection requires SLURM_JOB_ID environment variable."""
-        from lightning.pytorch.plugins.environments import SLURMEnvironment
 
         # Note: SLURMEnvironment.detect() has complex logic that also checks for srun.
         # We test that SLURM_JOB_ID is at least required (without it, always False).
@@ -258,11 +238,6 @@ if __name__ == "__main__":
                 proc.kill()
 
 
-# =============================================================================
-# Timing Tests: Realistic SLURM Preemption Window
-# =============================================================================
-
-
 class TestRealisticTiming:
     """Test that checkpoint saving completes within reasonable time constraints.
 
@@ -273,11 +248,8 @@ class TestRealisticTiming:
     @integration
     def test_checkpoint_save_is_fast(self, tmp_path):
         """Checkpoint saving should complete quickly for small models."""
-        import lightning as L  # noqa: N812
-        from lightning.pytorch.callbacks import ModelCheckpoint
-        from torch import nn
 
-        class DummyModel(L.LightningModule):
+        class DummyModel(pl.LightningModule):
             def __init__(self):
                 super().__init__()
                 self.layer = nn.Linear(10, 1)
@@ -298,7 +270,7 @@ class TestRealisticTiming:
             save_last=True,
         )
 
-        trainer = L.Trainer(
+        trainer = pl.Trainer(
             max_epochs=1,
             callbacks=[checkpoint_callback],
             accelerator="cpu",
@@ -413,11 +385,6 @@ if __name__ == "__main__":
                 proc.kill()
 
 
-# =============================================================================
-# Resume Tests: Verify HPC Checkpoint Loading
-# =============================================================================
-
-
 class TestResumeFromHPCCheckpoint:
     """Test that training can resume from Lightning's HPC checkpoints."""
 
@@ -447,7 +414,6 @@ class TestResumeFromHPCCheckpoint:
 
     def test_python_finds_hpc_for_resume(self, tmp_path):
         """Python checkpoint finder should return HPC checkpoint for resume."""
-        from alphanovo.runtime.controller import find_latest_checkpoint
 
         checkpoint_dir = tmp_path / "checkpoints"
         checkpoint_dir.mkdir()

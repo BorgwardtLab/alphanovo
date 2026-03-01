@@ -1,0 +1,507 @@
+"""Rotary Positional Embeddings (RoPE) for continuous mass values.
+
+This module implements RoPE adapted for mass spectrometry, where positions
+are continuous mass values rather than integer indices. When Q is rotated by
+mass m and K by mass n, their dot product naturally encodes the mass
+difference (m - n), giving the encoder awareness of peak spacing and the
+decoder cross-attention a direct signal about which peaks are relevant at
+each decoding step.
+
+Even-indexed attention heads are rotated by ``+mass`` (encoding mass
+differences ``m_i - m_j``), while odd-indexed heads are rotated by
+``-mass`` (encoding mass sums ``m_i + m_j``).  The difference signal lets
+the model read amino-acid-sized gaps between fragment ions; the sum signal
+lets it detect complementary b/y ion pairs whose masses add up to the
+precursor mass.
+
+References
+----------
+- DIANovo (Yang et al., 2024): RoPE on continuous mass values for DIA
+  de novo sequencing, including the even/odd head split.
+- RoFormer (Su et al., 2021): Original RoPE formulation for integer
+  positions.
+"""
+
+import math
+
+import torch
+import torch.nn.functional as F  # noqa: N812
+from torch import Tensor, nn
+
+
+class SwiGLUFFN(nn.Module):
+    """SwiGLU feed-forward network (Shazeer, 2020).
+
+    Computes ``W_down(SiLU(W_gate(x)) * W_up(x))`` with optional dropout.
+
+    This uses three weight matrices (gate, up, down) instead of the standard
+    FFN's two, so parameter count is 50% higher at the same ``dim_feedforward``.
+    To match parameter count with a standard FFN, set ``dim_feedforward`` to
+    roughly 2/3 of the value you would use otherwise (PaLM, LLaMA convention).
+
+    Parameters
+    ----------
+    dim_model : int
+        Input and output dimensionality.
+    dim_feedforward : int
+        Hidden dimensionality of the gate and up projections.
+    dropout : float
+        Dropout probability applied after the down projection.
+    """
+
+    def __init__(self, dim_model: int, dim_feedforward: int, dropout: float) -> None:
+        super().__init__()
+        self.w_gate = nn.Linear(dim_model, dim_feedforward, bias=False)
+        self.w_up = nn.Linear(dim_model, dim_feedforward, bias=False)
+        self.w_down = nn.Linear(dim_feedforward, dim_model, bias=False)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, x: Tensor) -> Tensor:
+        return self.dropout(self.w_down(F.silu(self.w_gate(x)) * self.w_up(x)))
+
+
+def _build_ffn(dim_model: int, dim_feedforward: int, dropout: float, activation: str) -> nn.Module:
+    if activation == "swiglu":
+        return SwiGLUFFN(dim_model, dim_feedforward, dropout)
+    act_fn = {"gelu": nn.GELU, "relu": nn.ReLU}[activation]
+    return nn.Sequential(
+        nn.Linear(dim_model, dim_feedforward),
+        act_fn(),
+        nn.Dropout(dropout),
+        nn.Linear(dim_feedforward, dim_model),
+        nn.Dropout(dropout),
+    )
+
+
+def apply_rope(x: Tensor, sin_cos: Tensor) -> Tensor:
+    """Apply rotary positional embedding to queries or keys.
+
+    Uses the interleaved-pair style where even/odd elements form rotation
+    pairs (matching DIANovo).  When ``sin_cos`` covers fewer dimensions
+    than ``x`` (partial RoPE), only the first ``rotary_dim`` elements are
+    rotated and the remainder pass through unchanged.
+
+    Parameters
+    ----------
+    x : Tensor
+        Query or key tensor of shape ``(B, S, H, D)``.
+    sin_cos : Tensor
+        Precomputed ``[sin, cos]`` from :class:`MassBasis`, shape
+        ``(B, S, rotary_dim)``.  ``rotary_dim`` may be less than or equal
+        to ``D``.  Broadcast over the head dimension.
+
+    Returns
+    -------
+    Tensor
+        Rotated tensor, same shape as ``x``.
+    """
+    rotary_dim = sin_cos.shape[-1]
+    sin_cos = sin_cos.unsqueeze(2)  # (B, S, rotary_dim) -> (B, S, 1, rotary_dim)
+    sin, cos = sin_cos.chunk(2, dim=-1)  # each (B, S, 1, rotary_dim/2)
+
+    x_rot = x[..., :rotary_dim]
+    x0 = x_rot[..., 0::2]
+    x1 = x_rot[..., 1::2]
+    x_rotated = torch.stack([x0 * cos - x1 * sin, x1 * cos + x0 * sin], dim=-1).flatten(-2)
+
+    if rotary_dim < x.shape[-1]:
+        return torch.cat([x_rotated, x[..., rotary_dim:]], dim=-1)
+    return x_rotated
+
+
+def negate_rope(sin_cos: Tensor) -> Tensor:
+    """Negate the mass encoded in a RoPE embedding.
+
+    Because ``sin(-m) = -sin(m)`` and ``cos(-m) = cos(m)``, flipping the
+    sign of the sin half is equivalent to computing the basis from ``-mass``.
+
+    Parameters
+    ----------
+    sin_cos : Tensor
+        Concatenated ``[sin, cos]`` from :class:`MassBasis`, shape
+        ``(..., dim)``.
+
+    Returns
+    -------
+    Tensor
+        ``[sin(-mass), cos(-mass)]``, same shape as input.
+    """
+    sin, cos = sin_cos.chunk(2, dim=-1)
+    return torch.cat([-sin, cos], dim=-1)
+
+
+def apply_rope_split(
+    q: Tensor,
+    k: Tensor,
+    rope_q_pos: Tensor,
+    rope_q_neg: Tensor,
+    rope_k_pos: Tensor | None = None,
+) -> tuple[Tensor, Tensor]:
+    """Apply the even/odd head RoPE split to queries and keys.
+
+    Even-indexed Q heads are rotated by ``+mass`` and odd-indexed Q heads
+    by ``-mass``.  All K heads are rotated by ``+mass``.  This makes:
+
+    * Even heads encode ``mass_i - mass_j`` (fragment-ion gaps).
+    * Odd heads encode ``-(mass_i + mass_j)`` (complementary-ion sums).
+
+    Parameters
+    ----------
+    q : Tensor
+        Query tensor of shape ``(B, S_q, H, D)``.
+    k : Tensor
+        Key tensor of shape ``(B, S_k, H, D)``.
+    rope_q_pos : Tensor
+        ``[sin(+mass), cos(+mass)]`` for query positions, shape
+        ``(B, S_q, D)``.
+    rope_q_neg : Tensor
+        ``[sin(-mass), cos(-mass)]`` for query positions, same shape as
+        *rope_q_pos*.
+    rope_k_pos : Tensor, optional
+        ``[sin(+mass), cos(+mass)]`` for key positions, shape
+        ``(B, S_k, D)``.  When *None* (self-attention), *rope_q_pos* is
+        reused for keys.
+
+    Returns
+    -------
+    tuple[Tensor, Tensor]
+        ``(q_rotated, k_rotated)`` with the same shapes as the inputs.
+    """
+    q_even = apply_rope(q[:, :, 0::2, :], rope_q_pos)
+    q_odd = apply_rope(q[:, :, 1::2, :], rope_q_neg)
+    q_out = torch.stack([q_even, q_odd], dim=3).reshape(q.shape)
+
+    k_out = apply_rope(k, rope_k_pos if rope_k_pos is not None else rope_q_pos)
+
+    return q_out, k_out
+
+
+def compute_cumulative_mass(tokens: Tensor, token_masses: Tensor) -> Tensor:
+    """Compute cumulative mass at each position from token indices.
+
+    Parameters
+    ----------
+    tokens : Tensor
+        Token indices of shape ``(B, L)``.
+    token_masses : Tensor
+        Mass lookup table of shape ``(vocab_size,)``. Special tokens
+        (cls, eos, pad) should have mass 0.
+
+    Returns
+    -------
+    Tensor
+        Cumulative mass at each position, shape ``(B, L)``.
+    """
+    per_token_mass = token_masses.to(tokens.device)[tokens]
+    return torch.cumsum(per_token_mass, dim=1)
+
+
+class MassBasis(nn.Module):
+    """Compute sinusoidal RoPE basis from continuous mass values.
+
+    Holds frequency divisors and maps any mass tensor to ``[sin, cos]``
+    embeddings suitable for :func:`apply_rope`.
+
+    Frequencies are stored in log-space as a learnable parameter so the
+    optimiser can redistribute resolution across the mass spectrum.  The
+    initial values follow the DIANovo log-uniform schedule::
+
+        base = lambda_max / (2 * pi)
+        scale = lambda_min / lambda_max
+        div_term[i] = base * scale ** (2i / dim)    for i = 0 .. dim/2 - 1
+
+    Parameters
+    ----------
+    dim : int
+        Rotary embedding dimension (must be even).  For full RoPE this
+        equals ``head_dim``; for partial RoPE it equals
+        ``int(head_dim * partial_rotary_factor)``.
+    lambda_max : float, optional
+        Maximum wavelength parameter. Default: ``1e4``.
+    lambda_min : float, optional
+        Minimum wavelength parameter. Default: ``1e-5``.
+    """
+
+    def __init__(
+        self,
+        dim: int,
+        lambda_max: float = 1e4,
+        lambda_min: float = 1e-5,
+    ) -> None:
+        super().__init__()
+        if dim % 2 != 0:
+            raise ValueError(f"dim must be even, got {dim}")
+
+        half_dim = dim // 2
+        base = lambda_max / (2 * math.pi)
+        scale = lambda_min / lambda_max
+        exponents = torch.arange(half_dim, dtype=torch.float32) * (2.0 / dim)
+        div_term = torch.as_tensor(base) * (scale**exponents)
+
+        self.log_div_term = nn.Parameter(torch.log(div_term))
+
+    def forward(self, mass: Tensor) -> Tensor:
+        """Compute sin/cos embeddings for the given masses.
+
+        Parameters
+        ----------
+        mass : Tensor
+            Mass values of any shape ``(...)``.
+
+        Returns
+        -------
+        Tensor
+            Concatenated ``[sin, cos]`` of shape ``(..., dim)``.
+        """
+        angles = mass.unsqueeze(-1) / torch.exp(self.log_div_term)
+        return torch.cat([torch.sin(angles), torch.cos(angles)], dim=-1)
+
+
+class RoPEEncoderLayer(nn.Module):
+    """Transformer encoder layer with Rotary Positional Embeddings.
+
+    A flat, self-contained encoder layer that applies RoPE to Q and K
+    before computing self-attention via ``F.scaled_dot_product_attention``.
+
+    Uses Pre-LN (normalize before sub-layers).
+
+    Parameters
+    ----------
+    dim_model : int
+        Model dimensionality.
+    n_head : int
+        Number of attention heads.
+    dim_feedforward : int
+        Hidden size of the feed-forward network.
+    dropout : float
+        Dropout probability.
+    activation : str
+        Activation function name (``"gelu"`` or ``"relu"``).
+    """
+
+    def __init__(
+        self,
+        dim_model: int,
+        n_head: int,
+        dim_feedforward: int,
+        dropout: float,
+        activation: str,
+    ) -> None:
+        super().__init__()
+        self.n_head = n_head
+        self.head_dim = dim_model // n_head
+
+        self.w_q = nn.Linear(dim_model, dim_model)
+        self.w_k = nn.Linear(dim_model, dim_model)
+        self.w_v = nn.Linear(dim_model, dim_model)
+        self.w_o = nn.Linear(dim_model, dim_model)
+
+        self.norm1 = nn.LayerNorm(dim_model)
+        self.norm2 = nn.LayerNorm(dim_model)
+
+        self.ffn = _build_ffn(dim_model, dim_feedforward, dropout, activation)
+        self.attn_dropout_p = dropout
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(
+        self,
+        x: Tensor,
+        rope_embed: Tensor,
+        rope_embed_neg: Tensor,
+        padding_mask: Tensor | None = None,
+    ) -> Tensor:
+        """Forward pass.
+
+        Parameters
+        ----------
+        x : Tensor
+            Input of shape ``(B, S, D)``.
+        rope_embed : Tensor
+            RoPE sin/cos from :class:`MassBasis`, shape ``(B, S, head_dim)``.
+        rope_embed_neg : Tensor
+            Negated RoPE from :func:`negate_rope`, same shape as *rope_embed*.
+        padding_mask : Tensor, optional
+            Boolean mask of shape ``(B, S)``, True = masked (padding).
+
+        Returns
+        -------
+        Tensor
+            Output of shape ``(B, S, D)``.
+        """
+        x = x + self._sa_block(self.norm1(x), rope_embed, rope_embed_neg, padding_mask)
+        return x + self.ffn(self.norm2(x))
+
+    def _sa_block(
+        self,
+        x: Tensor,
+        rope_embed: Tensor,
+        rope_embed_neg: Tensor,
+        padding_mask: Tensor | None,
+    ) -> Tensor:
+        b, s, _ = x.shape
+
+        q = self.w_q(x).view(b, s, self.n_head, self.head_dim)
+        k = self.w_k(x).view(b, s, self.n_head, self.head_dim)
+        v = self.w_v(x).view(b, s, self.n_head, self.head_dim)
+
+        q, k = apply_rope_split(q, k, rope_embed, rope_embed_neg)
+
+        q = q.transpose(1, 2)
+        k = k.transpose(1, 2)
+        v = v.transpose(1, 2)
+
+        attn_mask = None
+        if padding_mask is not None:
+            attn_mask = torch.where(padding_mask.unsqueeze(1).unsqueeze(2), float("-inf"), 0.0).to(dtype=q.dtype)
+
+        dp = self.attn_dropout_p if self.training else 0.0
+        out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask, dropout_p=dp)
+        out = out.transpose(1, 2).contiguous().view(b, s, -1)
+        return self.dropout(self.w_o(out))
+
+
+class RoPEDecoderLayer(nn.Module):
+    """Transformer decoder layer with Rotary Positional Embeddings.
+
+    Contains both causal self-attention and cross-attention, each with
+    their own RoPE embeddings. Self-attention uses cumulative mass for Q
+    and K; cross-attention uses cumulative mass for Q and peak m/z for K.
+
+    Uses Pre-LN (normalize before sub-layers).
+
+    Parameters
+    ----------
+    dim_model : int
+        Model dimensionality.
+    n_head : int
+        Number of attention heads.
+    dim_feedforward : int
+        Hidden size of the feed-forward network.
+    dropout : float
+        Dropout probability.
+    activation : str
+        Activation function name (``"gelu"`` or ``"relu"``).
+    """
+
+    def __init__(
+        self,
+        dim_model: int,
+        n_head: int,
+        dim_feedforward: int,
+        dropout: float,
+        activation: str,
+    ) -> None:
+        super().__init__()
+        self.n_head = n_head
+        self.head_dim = dim_model // n_head
+
+        self.self_q = nn.Linear(dim_model, dim_model)
+        self.self_k = nn.Linear(dim_model, dim_model)
+        self.self_v = nn.Linear(dim_model, dim_model)
+        self.self_o = nn.Linear(dim_model, dim_model)
+
+        self.cross_q = nn.Linear(dim_model, dim_model)
+        self.cross_k = nn.Linear(dim_model, dim_model)
+        self.cross_v = nn.Linear(dim_model, dim_model)
+        self.cross_o = nn.Linear(dim_model, dim_model)
+
+        self.norm1 = nn.LayerNorm(dim_model)
+        self.norm2 = nn.LayerNorm(dim_model)
+        self.norm3 = nn.LayerNorm(dim_model)
+
+        self.ffn = _build_ffn(dim_model, dim_feedforward, dropout, activation)
+        self.attn_dropout_p = dropout
+        self.dropout1 = nn.Dropout(dropout)
+        self.dropout2 = nn.Dropout(dropout)
+
+    def forward(  # noqa: PLR0913
+        self,
+        tgt: Tensor,
+        memory: Tensor,
+        self_rope: Tensor,
+        self_rope_neg: Tensor,
+        cross_rope_q: Tensor,
+        cross_rope_q_neg: Tensor,
+        cross_rope_k: Tensor,
+        memory_padding_mask: Tensor | None = None,
+    ) -> Tensor:
+        """Forward pass.
+
+        Parameters
+        ----------
+        tgt : Tensor
+            Target sequence of shape ``(B, T, D)``.
+        memory : Tensor
+            Encoder output of shape ``(B, S, D)``.
+        self_rope : Tensor
+            RoPE sin/cos for self-attention, shape ``(B, T, head_dim)``.
+        self_rope_neg : Tensor
+            Negated RoPE for self-attention, same shape as *self_rope*.
+        cross_rope_q : Tensor
+            RoPE sin/cos for cross-attention queries, shape ``(B, T, head_dim)``.
+        cross_rope_q_neg : Tensor
+            Negated RoPE for cross-attention queries, same shape as *cross_rope_q*.
+        cross_rope_k : Tensor
+            RoPE sin/cos for cross-attention keys, shape ``(B, S, head_dim)``.
+        memory_padding_mask : Tensor, optional
+            Boolean mask for encoder output, shape ``(B, S)``, True = masked.
+
+        Returns
+        -------
+        Tensor
+            Output of shape ``(B, T, D)``.
+        """
+        tgt = tgt + self._self_attn_block(self.norm1(tgt), self_rope, self_rope_neg)
+        tgt = tgt + self._cross_attn_block(
+            self.norm2(tgt), memory, cross_rope_q, cross_rope_q_neg, cross_rope_k, memory_padding_mask
+        )
+        return tgt + self.ffn(self.norm3(tgt))
+
+    def _self_attn_block(self, tgt: Tensor, self_rope: Tensor, self_rope_neg: Tensor) -> Tensor:
+        b, t, _ = tgt.shape
+
+        q = self.self_q(tgt).view(b, t, self.n_head, self.head_dim)
+        k = self.self_k(tgt).view(b, t, self.n_head, self.head_dim)
+        v = self.self_v(tgt).view(b, t, self.n_head, self.head_dim)
+
+        q, k = apply_rope_split(q, k, self_rope, self_rope_neg)
+
+        q = q.transpose(1, 2)
+        k = k.transpose(1, 2)
+        v = v.transpose(1, 2)
+
+        dp = self.attn_dropout_p if self.training else 0.0
+        out = F.scaled_dot_product_attention(q, k, v, is_causal=True, dropout_p=dp)
+        out = out.transpose(1, 2).contiguous().view(b, t, -1)
+        return self.dropout1(self.self_o(out))
+
+    def _cross_attn_block(  # noqa: PLR0913
+        self,
+        tgt: Tensor,
+        memory: Tensor,
+        cross_rope_q: Tensor,
+        cross_rope_q_neg: Tensor,
+        cross_rope_k: Tensor,
+        memory_padding_mask: Tensor | None,
+    ) -> Tensor:
+        b, t, _ = tgt.shape
+        s = memory.shape[1]
+
+        q = self.cross_q(tgt).view(b, t, self.n_head, self.head_dim)
+        k = self.cross_k(memory).view(b, s, self.n_head, self.head_dim)
+        v = self.cross_v(memory).view(b, s, self.n_head, self.head_dim)
+
+        q, k = apply_rope_split(q, k, cross_rope_q, cross_rope_q_neg, rope_k_pos=cross_rope_k)
+
+        q = q.transpose(1, 2)
+        k = k.transpose(1, 2)
+        v = v.transpose(1, 2)
+
+        attn_mask = None
+        if memory_padding_mask is not None:
+            attn_mask = torch.where(memory_padding_mask.unsqueeze(1).unsqueeze(2), float("-inf"), 0.0).to(dtype=q.dtype)
+
+        dp = self.attn_dropout_p if self.training else 0.0
+        out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask, dropout_p=dp)
+        out = out.transpose(1, 2).contiguous().view(b, t, -1)
+        return self.dropout2(self.cross_o(out))

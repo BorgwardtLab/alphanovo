@@ -3,11 +3,13 @@ defaults:
   - model: alphanovo
   - preprocessing: default
   - training: default
+  - optimizer: muon
   - inference: default
   - logs: default
   - loaders: h100
   - compute: default
   - debug: default
+  - augmentation: none
 
 
 hydra:

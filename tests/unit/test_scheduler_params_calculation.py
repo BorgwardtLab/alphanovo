@@ -144,7 +144,7 @@ def test_model_init_params_structure_compliance():
     assert "decay_iters" in schedule_source, "decay_iters should be computed in _compute_training_schedule"
 
     # Check that initialization methods receive scheduler_factory parameter
-    for method_name in ["_initialize_casanovo_model", "_initialize_alphanovo_model"]:
+    for method_name in ["_initialize_alphanovo_model"]:
         method = getattr(ModelController, method_name)
         source = inspect.getsource(method)
         assert "schedule_type" in source, f"{method_name} should pass schedule_type"

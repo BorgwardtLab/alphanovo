@@ -16,6 +16,7 @@ from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.context_lookup import ContextLookup
 from alphanovo.dataset.dataset import BaseSpectraDataset
 from alphanovo.dataset.preprocessing import PreprocessingConfig
+from alphanovo.dataset.transforms import SpectrumTransform
 
 
 def _discover_shards(root: Path) -> list[str]:
@@ -99,9 +100,13 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         shuffle_buffer_size: int,
         seed: int,
         shuffle: bool = False,
+        augmentation: SpectrumTransform | None = None,
+        precursor_mz_noise_ppm: float = 0.0,
     ) -> None:
         super().__init__()
         self.root_dir = Path(root_dir)
+        self._augmentation = augmentation
+        self._precursor_mz_noise_ppm = precursor_mz_noise_ppm
         self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
         self._columns = ColumnConfig.build_precursor_columns(
             columns,

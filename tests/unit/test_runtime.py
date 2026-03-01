@@ -199,15 +199,6 @@ class TestModelInitialization:
         assert hasattr(controller.model, "encoder")
         assert hasattr(controller.model, "decoder")
 
-    def test_initialize_casanovo_model(self, controller):
-        """Test Casanovo model initialization."""
-        controller.config.model.name = "casanovo"
-        controller.initialize_trainer()
-        controller.initialize_model(load_weights=False)
-        assert controller.model is not None
-        assert hasattr(controller.model, "encoder")
-        assert hasattr(controller.model, "decoder")
-
     def test_initialize_model_unknown_name(self, controller):
         """Test that initializing with unknown model name raises error."""
         controller.config.model.name = "unknown_model"
@@ -255,8 +246,8 @@ class TestDataModuleInitialization:
 
     def test_initialize_data_module_batch_size(self, controller):
         """Test data module batch size calculation."""
-        controller.config.loaders.train.batch_size = 64
-        controller.config.loaders.val.batch_size = 32
+        controller.config.loaders.train_batch_size = 64
+        controller.config.loaders.val_batch_size = 32
         controller.config.compute.devices = 2
         controller.initialize_trainer()
         test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]

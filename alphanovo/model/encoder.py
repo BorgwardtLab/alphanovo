@@ -1,14 +1,19 @@
 """Encoder module."""
 
 import torch
+import torch.nn.functional as F  # noqa: N812
 from depthcharge.components.encoders import PeakEncoder
+
+from alphanovo.model.rope import MassBasis, RoPEEncoderLayer, negate_rope
 
 
 class SpectrumEncoder(torch.nn.Module):
-    """A Transformer-based encoder for tandem mass spectra.
+    """A Transformer-based encoder for tandem mass spectra with RoPE.
 
     This module embeds a batch of variable-length spectra into a fixed-width
     latent representation suitable for cross-attending peptide decoders.
+    Rotary Positional Embeddings (RoPE) on continuous m/z values encode
+    peak spacing directly inside the attention dot product.
 
     Each input spectrum is provided as a padded list of peaks with m/z and
     intensity. A learned "spectrum token" is prepended to the peak embeddings
@@ -20,27 +25,34 @@ class SpectrumEncoder(torch.nn.Module):
     dim_model : int, optional
         Latent dimensionality D for peak and spectrum embeddings. Default: 128.
     n_head : int, optional
-        Number of attention heads per encoder layer. `dim_model` must be
-        divisible by `n_head`. Default: 8.
+        Number of attention heads per encoder layer. ``dim_model`` must be
+        divisible by ``n_head``. Default: 8.
     dim_feedforward : int, optional
         Hidden size of the feed-forward layers in Transformer blocks. Default: 1024.
     n_layers : int, optional
-        Number of TransformerEncoder layers. Default: 1.
+        Number of encoder layers. Default: 1.
     activation : str, optional
-        Activation used by TransformerEncoder layers (e.g., "gelu", "relu"). Default: "gelu".
-    norm_first : bool, optional
-        If True, apply Pre-LN (normalization before sub-layers). Default: True.
+        Activation used by encoder layers (e.g., "gelu", "relu"). Default: "gelu".
     dropout : float, optional
         Dropout probability for Transformer layers. Default: 0.0.
     peak_encoder : bool, optional
-        If True, use a `PeakEncoder` to embed m/z and intensity; otherwise, use
+        If True, use a ``PeakEncoder`` to embed m/z and intensity; otherwise, use
         a linear layer over the raw 2D inputs. Default: True.
     dim_intensity : int | None, optional
-        When using `PeakEncoder`, number of channels reserved for intensity
-        features; the remainder of `dim_model` is used for m/z encoding. If None,
-        intensity is projected to `dim_model` and combined with m/z internally.
+        When using ``PeakEncoder``, number of channels reserved for intensity
+        features; the remainder of ``dim_model`` is used for m/z encoding. If None,
+        intensity is projected to ``dim_model`` and combined with m/z internally.
     use_context : bool, optional
         If True, accept optional context vectors for conditioning. Default: False.
+    final_layer_norm : bool, optional
+        If True, apply LayerNorm after all encoder layers. Default: False.
+    rope_lambda_max : float, optional
+        Maximum wavelength for RoPE frequency schedule. Default: 1e4.
+    rope_lambda_min : float, optional
+        Minimum wavelength for RoPE frequency schedule. Default: 1e-5.
+    partial_rotary_factor : float, optional
+        Fraction of head dimensions that receive RoPE (0, 1]. The remaining
+        dimensions are position-free content channels. Default: 1.0 (full RoPE).
 
     Attributes
     ----------
@@ -49,9 +61,11 @@ class SpectrumEncoder(torch.nn.Module):
         embeddings for every spectrum in the batch.
     peak_encoder : torch.nn.Module
         Module that maps raw peak pairs (m/z, intensity) to D-dimensional embeddings.
-    transformer_encoder : torch.nn.TransformerEncoder
-        Stack of TransformerEncoder layers operating over the sequence
+    layers : torch.nn.ModuleList
+        Stack of :class:`RoPEEncoderLayer` operating over the sequence
         [spectrum_token, peak_1, ..., peak_P].
+    mass_basis : MassBasis
+        Computes RoPE sin/cos embeddings from m/z values.
 
     Input
     -----
@@ -71,22 +85,25 @@ class SpectrumEncoder(torch.nn.Module):
         Shape (B, P+1), dtype=bool. True indicates positions that should be
         masked (ignored) by attention. The prepended spectrum token is always
         unmasked (False). Padded peak positions are True.
+    encoder_mz : torch.Tensor
+        Shape (B, P+1). The m/z values used for RoPE, with 0.0 for the
+        spectrum token. Returned for the decoder's cross-attention RoPE.
 
     Notes
     -----
-    - Padding detection uses `zeros = ~spectra.sum(dim=2).bool()`. Ensure padded
+    - Padding detection uses ``zeros = ~spectra.sum(dim=2).bool()``. Ensure padded
       peaks have both m/z and intensity equal to 0.
-    - The returned `mem_mask` is suitable for PyTorch's `src_key_padding_mask`
-      (True = masked) in `nn.TransformerEncoder`.
+    - The returned ``mem_mask`` is suitable for PyTorch's ``src_key_padding_mask``
+      (True = masked) in ``nn.TransformerEncoder``.
 
     Example
     -------
     >>> B, P, D = 8, 150, 128
     >>> spectra = torch.zeros(B, P, 2).float()         # (B, P, 2)
     >>> encoder = SpectrumEncoder(dim_model=D, n_layers=2, n_head=8)
-    >>> latent, mem_mask = encoder(spectra)
-    >>> latent.shape, mem_mask.shape
-    (torch.Size([8, 151, 128]), torch.Size([8, 151]))
+    >>> latent, mem_mask, encoder_mz = encoder(spectra)
+    >>> latent.shape, mem_mask.shape, encoder_mz.shape
+    (torch.Size([8, 151, 128]), torch.Size([8, 151]), torch.Size([8, 151]))
     """
 
     main_input_name = "spectra"
@@ -101,10 +118,12 @@ class SpectrumEncoder(torch.nn.Module):
         dropout: float = 0,
         dim_intensity: int | None = None,
         *,
-        norm_first: bool = True,
         peak_encoder: bool = True,
         use_context: bool = False,
         final_layer_norm: bool = False,
+        rope_lambda_max: float = 1e4,
+        rope_lambda_min: float = 1e-5,
+        partial_rotary_factor: float = 1.0,
     ) -> None:
         """Initialize a SpectrumEncoder."""
         super().__init__()
@@ -120,28 +139,28 @@ class SpectrumEncoder(torch.nn.Module):
         else:
             self.peak_encoder = torch.nn.Linear(2, dim_model)
 
-        # The Transformer layers:
-        layer = torch.nn.TransformerEncoderLayer(
-            d_model=dim_model,
-            nhead=n_head,
-            dim_feedforward=dim_feedforward,
-            batch_first=True,
-            dropout=dropout,
-            activation=activation,
-            norm_first=norm_first,
+        head_dim = dim_model // n_head
+        rotary_dim = int(head_dim * partial_rotary_factor) // 2 * 2
+        self.mass_basis = MassBasis(rotary_dim, lambda_max=rope_lambda_max, lambda_min=rope_lambda_min)
+
+        self.layers = torch.nn.ModuleList(
+            [
+                RoPEEncoderLayer(
+                    dim_model=dim_model,
+                    n_head=n_head,
+                    dim_feedforward=dim_feedforward,
+                    dropout=dropout,
+                    activation=activation,
+                )
+                for _ in range(n_layers)
+            ]
         )
 
-        # Final layer norm (used by BART and T5)
-        # Reference: https://docs.pytorch.org/docs/stable/generated/torch.nn.TransformerEncoder.html
-        encoder_norm = torch.nn.LayerNorm(dim_model) if final_layer_norm else None
+        self.final_norm = torch.nn.LayerNorm(dim_model) if final_layer_norm else None
 
-        self.transformer_encoder = torch.nn.TransformerEncoder(
-            layer,
-            num_layers=n_layers,
-            norm=encoder_norm,
-        )
-
-    def forward(self, spectra: torch.Tensor, context: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+    def forward(
+        self, spectra: torch.Tensor, context: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """The forward pass.
 
         Parameters
@@ -163,6 +182,9 @@ class SpectrumEncoder(torch.nn.Module):
             peaks.
         mem_mask : torch.Tensor
             The memory mask specifying which elements were padding in X.
+        encoder_mz : torch.Tensor of shape (n_spectra, n_peaks + 1)
+            The m/z values used for RoPE (0.0 for the spectrum token),
+            needed by the decoder for cross-attention RoPE.
         """
         zeros = ~spectra.sum(dim=2).bool()
         mask = [
@@ -172,16 +194,25 @@ class SpectrumEncoder(torch.nn.Module):
         mask = torch.cat(mask, dim=1)
         peaks = self.peak_encoder(spectra)
 
-        # Add the spectrum representation to each input:
+        peak_mz = spectra[:, :, 0]  # (B, P)
+        encoder_mz = F.pad(peak_mz, (1, 0), value=0.0)  # (B, P+1) — 0 for spectrum token
+        rope_embed = self.mass_basis(encoder_mz)  # (B, P+1, head_dim)
+        rope_embed_neg = negate_rope(rope_embed)
+
         latent_spectra = self.latent_spectrum.expand(peaks.shape[0], -1, -1)
 
-        # Add context to the spectrum token if provided and enabled
         if self.use_context and context is not None:
-            # context: (B, D) -> (B, 1, D)
-            latent_spectra = latent_spectra + context.unsqueeze(1)
+            latent_spectra = latent_spectra + context.unsqueeze(1)  # (B, D) -> (B, 1, D)
 
         peaks = torch.cat([latent_spectra, peaks], dim=1)
-        return self.transformer_encoder(peaks, src_key_padding_mask=mask), mask
+
+        for layer in self.layers:
+            peaks = layer(peaks, rope_embed, rope_embed_neg, padding_mask=mask)
+
+        if self.final_norm is not None:
+            peaks = self.final_norm(peaks)
+
+        return peaks, mask, encoder_mz
 
     @property
     def device(self) -> torch.device:

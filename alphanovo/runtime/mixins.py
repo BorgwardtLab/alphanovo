@@ -1,7 +1,5 @@
 """Mixin classes for the ModelController."""
 
-# Allow numpy scalar types for checkpoint loading (PyTorch 2.x security feature)
-import contextlib
 import math
 import os
 from collections.abc import Callable, Sequence
@@ -11,26 +9,23 @@ from pathlib import Path
 from typing import Any
 
 import lightning.pytorch as pl
-import numpy as np
 import omegaconf
 import pandas as pd
 import torch
 from lightning.pytorch.callbacks import ModelCheckpoint, RichModelSummary, RichProgressBar
-
-with contextlib.suppress(AttributeError, TypeError):
-    torch.serialization.add_safe_globals([np._core.multiarray.scalar])
 from lightning.pytorch.loggers import CometLogger, CSVLogger, TensorBoardLogger, WandbLogger
 from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
 from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LRScheduler
 
+from alphanovo.dataset.augmentation import AugmentationConfig
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.model.alphanovo import AlphaNovo, InferenceOutput
-from alphanovo.model.casanovo import Casanovo
 from alphanovo.model.context import ContextConfig
 from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
+from alphanovo.model.optimizers import AdamWConfig, MuonConfig
 from alphanovo.model.schedulers import CosineWarmupScheduler, LinearWarmupScheduler
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SystemResourceLogger
@@ -198,7 +193,7 @@ class TrainingMixin:
             raise RuntimeError("Trainer must be initialized to calculate effective batch size.")
 
         return (
-            self.config.loaders.train.batch_size
+            self.config.loaders.train_batch_size
             * self.config.training.accumulate_grad_batches
             * self.trainer.num_devices
             * self.trainer.num_nodes
@@ -271,40 +266,6 @@ class TrainingMixin:
 
         raise ValueError(f"Invalid schedule type: {self.config.training.schedule_type}")
 
-    def _initialize_casanovo_model(self) -> Casanovo:
-        """Initialize Casanovo model with configuration.
-
-        Returns
-        -------
-        Casanovo
-            Initialized Casanovo model
-        """
-        model_params = {
-            "dim_model": self.config.model.dim_model,
-            "n_head": self.config.model.n_head,
-            "dim_feedforward": self.config.model.dim_feedforward,
-            "n_layers": self.config.model.n_layers,
-            "activation": self.config.model.activation,
-            "norm_first": self.config.model.norm_first,
-            "dropout": self.config.model.dropout,
-            "dim_intensity": self.config.model.dim_intensity,
-            "max_length": self.config.model.max_length,
-            "max_charge": self.config.model.max_charge,
-            "precursor_mass_tol": self.config.inference.precursor_mass_tol,
-            "isotope_error_range": self.config.inference.isotope_error_range,
-            "min_peptide_len": self.config.inference.min_peptide_len,
-            "n_beams": self.config.model.n_beams,
-            "top_match": self.config.model.top_match,
-            "train_label_smoothing": self.config.training.train_label_smoothing,
-            "schedule_type": self.config.training.schedule_type,
-            "warmup_iters": self.config.training.warmup_iters,
-            "polynomial_power": self.config.training.polynomial_power,
-            "lr": self.config.training.learning_rate,
-            "weight_decay": self.config.training.weight_decay,
-            "alphabet": self.alphabet,
-        }
-        return Casanovo(**model_params)
-
     def _initialize_alphanovo_model(self) -> AlphaNovo:
         """Initialize AlphaNovo model with configuration.
 
@@ -320,6 +281,31 @@ class TrainingMixin:
             dropout=self.config.model.context_conditioning.dropout,
         )
 
+        opt_cfg = self.config.optimizer
+        if opt_cfg.type == "adamw":
+            optimizer_config = AdamWConfig(
+                lr=opt_cfg.lr,
+                betas=(float(opt_cfg.betas[0]), float(opt_cfg.betas[1])),
+                eps=opt_cfg.eps,
+                weight_decay=opt_cfg.weight_decay,
+                amsgrad=opt_cfg.amsgrad,
+            )
+        elif opt_cfg.type == "muon":
+            optimizer_config = MuonConfig(
+                lr=opt_cfg.lr,
+                momentum=opt_cfg.momentum,
+                nesterov=opt_cfg.nesterov,
+                ns_steps=opt_cfg.ns_steps,
+                weight_decay=opt_cfg.weight_decay,
+                adjust_lr_fn=opt_cfg.adjust_lr_fn,
+                adamw_lr=opt_cfg.adamw_lr,
+                adamw_betas=(float(opt_cfg.adamw_betas[0]), float(opt_cfg.adamw_betas[1])),
+                adamw_eps=opt_cfg.adamw_eps,
+                adamw_weight_decay=opt_cfg.adamw_weight_decay,
+            )
+        else:
+            raise ValueError(f"Unknown optimizer type: {opt_cfg.type}")
+
         model_params = {
             "dim_model": self.config.model.dim_model,
             "n_head": self.config.model.n_head,
@@ -337,9 +323,8 @@ class TrainingMixin:
             "schedule_type": self.config.training.schedule_type,
             "polynomial_power": self.config.training.polynomial_power,
             "warmup_iters": self.config.training.warmup_iters,
-            "lr": self.config.training.learning_rate,
-            "weight_decay": self.config.training.weight_decay,
-            "norm_first": self.config.model.norm_first,
+            "override_checkpoint_lr": self.config.training.override_checkpoint_lr,
+            "optimizer_config": optimizer_config,
             "do_sample": self.config.model.do_sample,
             "alphabet": self.alphabet,
             "n_beams": self.config.model.n_beams,
@@ -351,7 +336,11 @@ class TrainingMixin:
             "prediction_method": self.config.model.prediction_method,
             "precursor_encoding_mode": self.config.model.precursor_encoding.mode,
             "include_rt": self.config.model.precursor_encoding.include_rt,
+            "rope_lambda_max": self.config.model.rope_lambda_max,
+            "rope_lambda_min": self.config.model.rope_lambda_min,
+            "partial_rotary_factor": self.config.model.partial_rotary_factor,
             "context_config": context_config,
+            "token_dropout": self.config.model.token_dropout,
         }
         return AlphaNovo(**model_params)
 
@@ -362,9 +351,7 @@ class TrainingMixin:
             workers=self.config.training.seed.workers,
         )
 
-        if self.config.model.name == "casanovo":
-            self.model = self._initialize_casanovo_model()
-        elif "alphanovo" in self.config.model.name:  # Can be different variants of the model, e.g. alphanovo_reducer
+        if "alphanovo" in self.config.model.name:  # Can be different variants of the model, e.g. alphanovo_reducer
             self.model = self._initialize_alphanovo_model()
         else:
             raise ValueError(f"Unknown model name: {self.config.model.name}")
@@ -401,6 +388,15 @@ class TrainingMixin:
             min_intensity=float(self.config.preprocessing.min_intensity),
             remove_precursor_tol=float(self.config.preprocessing.remove_precursor_tol),
         )
+        augmentation_config = AugmentationConfig(
+            enabled=self.config.augmentation.enabled,
+            peak_mask_prob=float(self.config.augmentation.peak_mask_prob),
+            peak_mask_min_peaks=int(self.config.augmentation.peak_mask_min_peaks),
+            intensity_noise_sigma=float(self.config.augmentation.intensity_noise_sigma),
+            mz_jitter_sigma_ppm=float(self.config.augmentation.mz_jitter_sigma_ppm),
+            precursor_mz_noise_sigma_ppm=float(self.config.augmentation.precursor_mz_noise_sigma_ppm),
+        )
+
         self.datamodule = DeNovoDataModule(
             train_paths=train_paths,
             valid_paths=valid_paths,
@@ -408,8 +404,8 @@ class TrainingMixin:
             limit_loaded_files=self.config.data.limit_loaded_files,
             preprocessing=preprocessing,
             n_workers=self.config.compute.n_workers,
-            train_batch_size=self.config.loaders.train.batch_size,
-            eval_batch_size=self.config.loaders.val.batch_size,
+            train_batch_size=self.config.loaders.train_batch_size,
+            eval_batch_size=self.config.loaders.val_batch_size,
             dataset_type=self.config.data.dataset_type,
             is_preprocessed=self.config.loaders.is_preprocessed,
             min_sequence_coverage=self.config.preprocessing.min_sequence_coverage,
@@ -418,9 +414,10 @@ class TrainingMixin:
             include_rt=self.config.model.precursor_encoding.include_rt,
             context_path=(self.config.data.context_path if self.config.model.context_conditioning.enabled else None),
             context_dim=self.config.model.context_conditioning.dim,
-            shuffle_train=self.config.loaders.train.shuffle,
-            shuffle_val=self.config.loaders.val.shuffle,
+            shuffle_train=self.config.loaders.train_shuffle,
+            shuffle_val=self.config.loaders.val_shuffle,
             hf_shuffle_buffer_size=hf_shuffle_buffer_size,
+            augmentation_config=augmentation_config,
         )
 
     def _get_strategy(self) -> str | DDPStrategy:

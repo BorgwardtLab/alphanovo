@@ -1253,11 +1253,6 @@ def test_mass_precision_recall_equivalence(test_peptide_base, test_peptide_diffe
     logger.info("MassPrecisionRecall and MassPrecisionRecallBatched results match with threshold")
 
 
-# ============================================================================
-# Multi-GPU Consistency Tests
-# ============================================================================
-
-
 @pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.device_count() < 2, reason="Requires at least 2 GPUs")
 class TestMultiGPUConsistency:
     """Test that metrics return the same values when run on multiple GPUs.

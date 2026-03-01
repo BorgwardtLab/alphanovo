@@ -1,0 +1,414 @@
+"""Optimizer configuration and factory for AlphaNovo.
+
+Provides config dataclasses (``AdamWConfig``, ``MuonConfig``), a parameter
+classifier for Muon's two-group split, and a factory function that builds the
+right optimizer from an opaque config object.
+"""
+
+from collections.abc import Callable, Iterator, MutableMapping
+from dataclasses import dataclass
+from typing import override
+
+import torch
+from loguru import logger
+from torch import nn
+
+type Closure = Callable[[], float]
+type StateValue = dict[str, object]
+type ParamGroup = dict[str, object]
+
+
+@dataclass
+class AdamWConfig:
+    """Configuration for the AdamW optimizer.
+
+    Parameters
+    ----------
+    lr : float
+        Learning rate.
+    betas : tuple[float, float]
+        Coefficients for computing running averages of gradient and its square.
+    eps : float
+        Term added to the denominator for numerical stability.
+    weight_decay : float
+        Weight decay (L2 penalty).
+    amsgrad : bool
+        Whether to use the AMSGrad variant.
+    """
+
+    lr: float = 5e-4
+    betas: tuple[float, float] = (0.9, 0.999)
+    eps: float = 1e-8
+    weight_decay: float = 1e-5
+    amsgrad: bool = False
+
+    def checkpoint_lr_targets(self) -> dict[str, float]:
+        """Return checkpoint LR targets keyed by optimizer group name.
+
+        Returns
+        -------
+        dict[str, float]
+            Mapping from optimizer-group label to target learning rate.
+        """
+        return {"adamw": self.lr}
+
+    def scheduler_base_lrs(self) -> list[float]:
+        """Return scheduler base learning rates in param-group order.
+
+        Returns
+        -------
+        list[float]
+            Base learning rates for the scheduler state.
+        """
+        return [self.lr]
+
+
+@dataclass
+class MuonConfig:
+    """Configuration for the Muon optimizer with AdamW fallback group.
+
+    Muon is applied to hidden-layer weight matrices (>=2D tensors in
+    transformer layers). All other parameters (embeddings, biases,
+    LayerNorm, output head) use AdamW via Muon's built-in param group.
+
+    Parameters
+    ----------
+    lr : float
+        Learning rate for the Muon group.
+    momentum : float
+        Momentum factor for Muon.
+    nesterov : bool
+        Whether to use Nesterov momentum.
+    ns_steps : int
+        Number of Newton-Schulz steps for orthogonalisation.
+    weight_decay : float
+        Weight decay for the Muon group.
+    adjust_lr_fn : str or None
+        Per-parameter LR scaling strategy passed to ``torch.optim.Muon``.
+        ``"original"`` uses KellerJordan's ``sqrt(max(1, fan_out/fan_in))``.
+        ``"match_rms_adamw"`` uses Moonlight's ``0.2*sqrt(max(d_out, d_in))``
+        which RMS-matches Muon updates to AdamW, allowing reuse of AdamW-scale
+        learning rates. ``None`` disables per-parameter scaling.
+    adamw_lr : float
+        Learning rate for the AdamW fallback group.
+    adamw_betas : tuple[float, float]
+        Beta coefficients for the AdamW fallback group.
+    adamw_eps : float
+        Epsilon for the AdamW fallback group.
+    adamw_weight_decay : float
+        Weight decay for the AdamW fallback group.
+    """
+
+    lr: float = 0.02
+    momentum: float = 0.95
+    nesterov: bool = True
+    ns_steps: int = 5
+    weight_decay: float = 0.01
+    adjust_lr_fn: str | None = None
+
+    adamw_lr: float = 3e-4
+    adamw_betas: tuple[float, float] = (0.9, 0.999)
+    adamw_eps: float = 1e-8
+    adamw_weight_decay: float = 1e-5
+
+    def checkpoint_lr_targets(self) -> dict[str, float]:
+        """Return checkpoint LR targets keyed by optimizer group name.
+
+        Returns
+        -------
+        dict[str, float]
+            Mapping from optimizer-group label to target learning rate.
+        """
+        return {"muon": self.lr, "adamw": self.adamw_lr}
+
+    def scheduler_base_lrs(self) -> list[float]:
+        """Return scheduler base learning rates in param-group order.
+
+        Returns
+        -------
+        list[float]
+            Base learning rates for the scheduler state.
+        """
+        return [self.lr, self.adamw_lr]
+
+
+type OptimizerConfig = AdamWConfig | MuonConfig
+
+
+def classify_parameters_for_muon(
+    model: nn.Module,
+) -> tuple[list[nn.Parameter], list[nn.Parameter]]:
+    """Classify model parameters into Muon and AdamW groups.
+
+    The Muon group contains ``nn.Linear`` weight matrices (>=2D) that live
+    inside ``encoder.layers`` or ``decoder.layers``, plus
+    ``decoder.precursor_projection.weight`` when it exists. Everything else
+    (biases, LayerNorm, embeddings, output head, peak encoder, etc.) goes
+    into the AdamW group.
+
+    Parameters
+    ----------
+    model : nn.Module
+        The full AlphaNovo model.
+
+    Returns
+    -------
+    muon_params : list[nn.Parameter]
+        Parameters to be optimised with Muon.
+    adamw_params : list[nn.Parameter]
+        Parameters to be optimised with AdamW.
+    """
+    normalized_modules = (
+        (
+            module_name.removeprefix("module.").replace("._orig_mod", ""),
+            module,
+        )
+        for module_name, module in model.named_modules()
+    )
+    layer_linear_weights = (
+        module.weight
+        for name, module in normalized_modules
+        if name.startswith(("encoder.layers", "decoder.layers")) and isinstance(module, nn.Linear)
+    )
+
+    muon_param_ids: set[int] = set()
+    muon_params: list[nn.Parameter] = []
+    for param in layer_linear_weights:
+        param_id = id(param)
+        if param.dim() < 2 or param_id in muon_param_ids:
+            continue
+        muon_param_ids.add(param_id)
+        muon_params.append(param)
+
+    unwrapped_model = model.module if hasattr(model, "module") else model
+    decoder = unwrapped_model.decoder
+    decoder = decoder._orig_mod if hasattr(decoder, "_orig_mod") else decoder
+    if decoder.precursor_projection is not None:
+        precursor_param = decoder.precursor_projection.weight
+        precursor_param_id = id(precursor_param)
+        if precursor_param_id not in muon_param_ids:
+            muon_param_ids.add(precursor_param_id)
+            muon_params.append(precursor_param)
+
+    # Catch silent misconfiguration: if the model renames encoder/decoder layers,
+    # the prefix filter above would match nothing and all params go to AdamW.
+    if not muon_params:
+        raise RuntimeError(
+            "No parameters matched the Muon group. Check that the model has "
+            "'encoder.layers' and/or 'decoder.layers' submodules."
+        )
+
+    adamw_param_ids: set[int] = set()
+    adamw_params: list[nn.Parameter] = []
+    for param in model.parameters():
+        param_id = id(param)
+        if param.requires_grad and param_id not in muon_param_ids and param_id not in adamw_param_ids:
+            adamw_param_ids.add(param_id)
+            adamw_params.append(param)
+
+    trainable_ids = {id(p) for p in model.parameters() if p.requires_grad}
+    classified_ids = muon_param_ids | adamw_param_ids
+    if classified_ids != trainable_ids:
+        missing = trainable_ids - classified_ids
+        raise RuntimeError(
+            f"Parameter classification incomplete: {len(missing)} trainable parameter(s) not assigned to any group."
+        )
+    if not muon_param_ids.isdisjoint(adamw_param_ids):
+        raise RuntimeError("Muon and AdamW parameter groups overlap.")
+
+    muon_numel = sum(p.numel() for p in muon_params)
+    adamw_numel = sum(p.numel() for p in adamw_params)
+    logger.info(f"Muon group: {len(muon_params)} tensors, {muon_numel:,} params")
+    logger.info(f"AdamW group: {len(adamw_params)} tensors, {adamw_numel:,} params")
+
+    return muon_params, adamw_params
+
+
+def build_optimizer(
+    model: nn.Module,
+    config: OptimizerConfig,
+    lr_scale: float = 1.0,
+) -> torch.optim.Optimizer:
+    """Build an optimizer from a config dataclass.
+
+    Parameters
+    ----------
+    model : nn.Module
+        The model whose parameters will be optimised.
+    config : OptimizerConfig
+        Either an ``AdamWConfig`` or a ``MuonConfig``.
+    lr_scale : float
+        Multiplicative factor applied to all learning rates (used for
+        linear LR scaling with effective batch size).
+
+    Returns
+    -------
+    torch.optim.Optimizer
+        The constructed optimizer.
+
+    Raises
+    ------
+    TypeError
+        If ``config`` is not a recognised config type.
+    RuntimeError
+        If ``MuonConfig`` is used but ``torch.optim.Muon`` is not available.
+    """
+    if isinstance(config, AdamWConfig):
+        opt = torch.optim.AdamW(
+            model.parameters(),
+            lr=config.lr * lr_scale,
+            betas=config.betas,
+            eps=config.eps,
+            weight_decay=config.weight_decay,
+            amsgrad=config.amsgrad,
+        )
+        opt.param_groups[0]["name"] = "adamw"
+        return opt
+
+    if isinstance(config, MuonConfig):
+        if not hasattr(torch.optim, "Muon"):
+            raise RuntimeError(
+                f"torch.optim.Muon is not available in PyTorch {torch.__version__}. Muon requires PyTorch >= 2.10."
+            )
+
+        muon_params, adamw_params = classify_parameters_for_muon(model)
+        muon_kwargs: dict[str, object] = {
+            "lr": config.lr * lr_scale,
+            "momentum": config.momentum,
+            "nesterov": config.nesterov,
+            "ns_steps": config.ns_steps,
+            "weight_decay": config.weight_decay,
+        }
+        if config.adjust_lr_fn is not None:
+            muon_kwargs["adjust_lr_fn"] = config.adjust_lr_fn
+        muon_opt = torch.optim.Muon(muon_params, **muon_kwargs)
+        adamw_opt = torch.optim.AdamW(
+            adamw_params,
+            lr=config.adamw_lr * lr_scale,
+            betas=config.adamw_betas,
+            eps=config.adamw_eps,
+            weight_decay=config.adamw_weight_decay,
+        )
+        return CombinedMuonAdamW(muon_opt, adamw_opt)
+
+    raise TypeError(f"Unknown optimizer config type: {type(config)}")
+
+
+class CombinedMuonAdamW(torch.optim.Optimizer):
+    """Thin wrapper that drives a Muon and an AdamW optimizer as one.
+
+    PyTorch's ``torch.optim.Muon`` only accepts 2-D weight matrices.
+    Non-matrix parameters (biases, LayerNorm, embeddings, output head) must
+    be handled by a separate AdamW. This class presents both as a single
+    ``torch.optim.Optimizer`` so that PyTorch-Lightning's LR schedulers,
+    gradient clipping, and checkpointing work transparently.
+
+    The combined ``param_groups`` list is ``muon.param_groups + adamw.param_groups``.
+    Schedulers that iterate ``self.base_lrs`` (multiplicative factor per group)
+    therefore adjust the learning rate of both sub-optimizers correctly.
+
+    Parameters
+    ----------
+    muon : torch.optim.Optimizer
+        Muon optimizer for 2-D hidden-layer weight matrices.
+    adamw : torch.optim.Optimizer
+        AdamW optimizer for everything else.
+    """
+
+    def __init__(
+        self,
+        muon: torch.optim.Optimizer,
+        adamw: torch.optim.Optimizer,
+    ) -> None:
+        self._muon = muon
+        self._adamw = adamw
+        muon.param_groups[0]["name"] = "muon"
+        adamw.param_groups[0]["name"] = "adamw"
+
+        # Combine param_groups for scheduler/Lightning compatibility.
+        # We do NOT call super().__init__() — instead we manually set the
+        # attributes that Lightning and LR schedulers expect.
+        self.defaults: dict[str, object] = {}
+        self.state: _CombinedState = _CombinedState(muon, adamw)
+        self.param_groups: list[ParamGroup] = muon.param_groups + adamw.param_groups  # type: ignore[assignment]
+
+    @override
+    def step(self, closure: Closure | None = None) -> float | None:
+        """Run one optimisation step on both sub-optimizers."""
+        loss = self._muon.step(closure)
+        self._adamw.step()
+        return loss
+
+    @override
+    def zero_grad(self, set_to_none: bool = True) -> None:
+        self._muon.zero_grad(set_to_none=set_to_none)
+        self._adamw.zero_grad(set_to_none=set_to_none)
+
+    @override
+    def state_dict(self) -> dict[str, object]:
+        return {
+            "muon": self._muon.state_dict(),
+            "adamw": self._adamw.state_dict(),
+        }
+
+    @override
+    def load_state_dict(self, state_dict: dict[str, object]) -> None:
+        self._muon.load_state_dict(state_dict["muon"])
+        self._adamw.load_state_dict(state_dict["adamw"])
+        self._muon.param_groups[0]["name"] = "muon"
+        self._adamw.param_groups[0]["name"] = "adamw"
+        self.param_groups = self._muon.param_groups + self._adamw.param_groups
+
+    def add_param_group(self, param_group: ParamGroup) -> None:
+        raise NotImplementedError(
+            "CombinedMuonAdamW does not support add_param_group. Configure groups via MuonConfig."
+        )
+
+    def __repr__(self) -> str:
+        return f"CombinedMuonAdamW(\n  muon={self._muon},\n  adamw={self._adamw}\n)"
+
+
+class _CombinedState(MutableMapping[nn.Parameter, StateValue]):
+    """Proxy that merges ``optimizer.state`` dicts from two sub-optimizers.
+
+    LR schedulers and Lightning inspect ``optimizer.state`` for things like
+    ``step`` counts. This mapping lazily unions the two underlying dicts.
+
+    Uses ``MutableMapping`` instead of ``dict`` because this class has no
+    storage of its own — it forwards to ``muon.state`` and ``adamw.state``.
+    With ``dict``, any method not explicitly overridden would silently hit
+    an empty internal hash table instead of the sub-optimizer states.
+    """
+
+    def __init__(self, muon: torch.optim.Optimizer, adamw: torch.optim.Optimizer) -> None:
+        self._muon = muon
+        self._adamw = adamw
+        self._muon_param_ids: set[int] = {id(p) for g in muon.param_groups for p in g["params"]}
+
+    def __getitem__(self, key: nn.Parameter) -> StateValue:
+        try:
+            return self._muon.state[key]
+        except KeyError:
+            return self._adamw.state[key]
+
+    def __setitem__(self, key: nn.Parameter, value: StateValue) -> None:
+        if id(key) in self._muon_param_ids:
+            self._muon.state[key] = value
+        else:
+            self._adamw.state[key] = value
+
+    def __delitem__(self, key: nn.Parameter) -> None:
+        try:
+            del self._muon.state[key]
+        except KeyError:
+            del self._adamw.state[key]
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._muon.state or key in self._adamw.state
+
+    def __iter__(self) -> Iterator[nn.Parameter]:
+        yield from self._muon.state
+        yield from self._adamw.state
+
+    def __len__(self) -> int:
+        return len(self._muon.state) + len(self._adamw.state)
