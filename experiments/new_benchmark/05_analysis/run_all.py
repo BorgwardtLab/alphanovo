@@ -51,6 +51,7 @@ from analysis_utils import (  # noqa: E402
     INSTANOVO_COLOR,
     MATCH_COLOR,
     NOMATCH_COLOR,
+    ROPE_COLOR,
     SINGLE_COL_WIDTH,
     STRATEGIES,
     STRATEGY_COLORS,
@@ -112,8 +113,10 @@ def select_best_strategy(data: BenchmarkData) -> dict[str, str]:
         Mapping ``{model_name: best_strategy_key}``.
     """
     best: dict[str, str] = {}
-    for model_name, df in [("AlphaNovo", data.alphanovo)] + (
-        [("InstaNovo", data.instanovo)] if data.instanovo is not None else []
+    for model_name, df in (
+        [("AlphaNovo", data.alphanovo)]
+        + ([("AlphaNovo RoPE", data.alphanovo_rope)] if data.alphanovo_rope is not None else [])
+        + ([("InstaNovo", data.instanovo)] if data.instanovo is not None else [])
     ):
         best_ap = -1.0
         best_strat = data.strategies[0] if data.strategies else ""
@@ -149,6 +152,8 @@ def plot_precision_recall(data: BenchmarkData) -> plt.Figure:
     models: list[tuple[str, pd.DataFrame, str]] = [
         ("AlphaNovo", data.alphanovo, ALPHANOVO_COLOR),
     ]
+    if data.alphanovo_rope is not None:
+        models.append(("AlphaNovo RoPE", data.alphanovo_rope, ROPE_COLOR))
     if data.instanovo is not None:
         models.append(("InstaNovo", data.instanovo, INSTANOVO_COLOR))
 
@@ -288,6 +293,8 @@ def plot_calibration_curve(
     models: list[tuple[str, pd.DataFrame, str]] = [
         ("AlphaNovo", data.alphanovo, ALPHANOVO_COLOR),
     ]
+    if data.alphanovo_rope is not None:
+        models.append(("AlphaNovo RoPE", data.alphanovo_rope, ROPE_COLOR))
     if data.instanovo is not None:
         models.append(("InstaNovo", data.instanovo, INSTANOVO_COLOR))
 
@@ -403,6 +410,8 @@ def plot_score_distribution(
     models: list[tuple[str, pd.DataFrame, str]] = [
         ("AlphaNovo", data.alphanovo, ALPHANOVO_COLOR),
     ]
+    if data.alphanovo_rope is not None:
+        models.append(("AlphaNovo RoPE", data.alphanovo_rope, ROPE_COLOR))
     if data.instanovo is not None:
         models.append(("InstaNovo", data.instanovo, INSTANOVO_COLOR))
 
@@ -480,6 +489,8 @@ def plot_precision_at_coverage(
     models: list[tuple[str, pd.DataFrame, str]] = [
         ("AlphaNovo", data.alphanovo, ALPHANOVO_COLOR),
     ]
+    if data.alphanovo_rope is not None:
+        models.append(("AlphaNovo RoPE", data.alphanovo_rope, ROPE_COLOR))
     if data.instanovo is not None:
         models.append(("InstaNovo", data.instanovo, INSTANOVO_COLOR))
 
@@ -569,12 +580,16 @@ def plot_cumulative_ids(
     models: list[tuple[str, pd.DataFrame, str]] = [
         ("AlphaNovo", data.alphanovo, ALPHANOVO_COLOR),
     ]
+    if data.alphanovo_rope is not None:
+        models.append(("AlphaNovo RoPE", data.alphanovo_rope, ROPE_COLOR))
     if data.instanovo is not None:
         models.append(("InstaNovo", data.instanovo, INSTANOVO_COLOR))
 
     fig, ax = plt.subplots(1, 1, figsize=(SINGLE_COL_WIDTH, 2.8))
 
     thresholds = np.linspace(1, 0, 500)
+
+    n_search: int | None = None
 
     for model_name, df, model_color in models:
         strat = best_strategies.get(model_name)
@@ -595,16 +610,90 @@ def plot_cumulative_ids(
             else np.zeros(len(df), dtype=bool)
         )
 
+        if n_search is None:
+            n_search = int(has_search.sum())
+
         total_above = np.array([(valid & (scores >= t)).sum() for t in thresholds])
         matches_above = np.array([(valid & has_search & matches & (scores >= t)).sum() for t in thresholds])
 
         ax.plot(thresholds, total_above, color=model_color, linestyle="-", label=f"{model_name} total")
         ax.plot(thresholds, matches_above, color=model_color, linestyle="--", label=f"{model_name} search matches")
 
+    if n_search is not None:
+        ax.axhline(n_search, color="black", linestyle=":", linewidth=0.8, label="Search engine")
+
     ax.set_xlabel("Calibrated score threshold")
-    ax.set_ylabel("Cumulative count")
+    ax.set_ylabel("Spectra identified")
     ax.set_xlim(1, 0)  # Descending
     ax.legend(fontsize=5, loc="upper right")
+
+    fig.tight_layout()
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# B3: FASTA match rate over score threshold
+# ---------------------------------------------------------------------------
+
+
+def plot_fasta_match_rate(
+    data: BenchmarkData,
+    best_strategies: dict[str, str],
+) -> plt.Figure | None:
+    """B3 — Fraction of predictions mapping to FASTA as a function of score threshold.
+
+    Parameters
+    ----------
+    data : BenchmarkData
+        Loaded benchmark data (full set).
+    best_strategies : dict[str, str]
+        Best strategy per model.
+
+    Returns
+    -------
+    plt.Figure or None
+        Figure, or None if no model has FASTA mapping data.
+    """
+    models: list[tuple[str, pd.DataFrame, str]] = [
+        ("AlphaNovo", data.alphanovo, ALPHANOVO_COLOR),
+    ]
+    if data.alphanovo_rope is not None:
+        models.append(("AlphaNovo RoPE", data.alphanovo_rope, ROPE_COLOR))
+    if data.instanovo is not None:
+        models.append(("InstaNovo", data.instanovo, INSTANOVO_COLOR))
+
+    fig, ax = plt.subplots(1, 1, figsize=(SINGLE_COL_WIDTH, 2.8))
+    thresholds = np.linspace(1, 0, 500)
+    any_plotted = False
+
+    for model_name, df, model_color in models:
+        strat = best_strategies.get(model_name)
+        if strat is None or "maps_to_fasta" not in df.columns:
+            continue
+        cal_col = STRATEGIES[strat]
+        if cal_col not in df.columns:
+            continue
+
+        scores = df[cal_col].values
+        valid = np.isfinite(scores)
+        maps = df["maps_to_fasta"].values
+
+        rates = np.array(
+            [(valid & (scores >= t) & maps).sum() / max((valid & (scores >= t)).sum(), 1) for t in thresholds]
+        )
+        ax.plot(thresholds, rates, color=model_color, linestyle="-", label=model_name)
+        any_plotted = True
+
+    if not any_plotted:
+        plt.close(fig)
+        return None
+
+    ax.axhline(1.0, color="black", linestyle=":", linewidth=0.8, label="Search engine")
+    ax.set_xlabel("Calibrated score threshold")
+    ax.set_ylabel("FASTA match rate")
+    ax.set_xlim(1, 0)
+    ax.set_ylim(0, 1.05)
+    ax.legend(fontsize=5, loc="lower right")
 
     fig.tight_layout()
     return fig
@@ -670,8 +759,10 @@ def ids_at_thresholds(data: BenchmarkData) -> pd.DataFrame:
     threshold_values = [0.5, 0.7, 0.9]
 
     configs: list[tuple[str, str, pd.DataFrame, str]] = []
-    for model_name, df in [("AlphaNovo", data.alphanovo)] + (
-        [("InstaNovo", data.instanovo)] if data.instanovo is not None else []
+    for model_name, df in (
+        [("AlphaNovo", data.alphanovo)]
+        + ([("AlphaNovo RoPE", data.alphanovo_rope)] if data.alphanovo_rope is not None else [])
+        + ([("InstaNovo", data.instanovo)] if data.instanovo is not None else [])
     ):
         configs.append((model_name, "Raw", df, "raw_score_pctile"))
         for strat in data.strategies:
@@ -857,6 +948,10 @@ def main(
 
     fig = plot_cumulative_ids(data_full, best_strategies)
     save_figure(fig, dir_b / "cumulative_ids.pdf", "B2: cumulative IDs (full)")
+
+    fig = plot_fasta_match_rate(data_full, best_strategies)
+    if fig is not None:
+        save_figure(fig, dir_b / "fasta_match_rate.pdf", "B3: FASTA match rate (full)")
 
     # --- Tables ---
     tbl = summary_table(data_full)

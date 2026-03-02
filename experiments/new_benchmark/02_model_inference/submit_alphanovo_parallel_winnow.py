@@ -31,7 +31,9 @@ console = Console()
 app = typer.Typer()
 
 # Paths
-CHECKPOINT_PATH = Path("/fs/pool/pool-mann-borgwardt/alphanovo/checkpoints/last.ckpt")
+CHECKPOINT_PATH = Path(
+    "/fs/pool/pool-mann-borgwardt/alphanovo/checkpoints/rope_best_1_3_26/model-epoch09-step036770-peprecall0.3287.ckpt"
+)
 
 # Slurm partition
 GPU_PARTITION = "p.hpcl8"
@@ -46,6 +48,7 @@ def submit_job(
     memory: str,
     cpus: int,
     gpus: int = 0,
+    nice: int = 0,
 ) -> str:
     """Submit a job to Slurm and return the job ID."""
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -63,6 +66,8 @@ def submit_job(
 
     if gpus > 0:
         cmd.append(f"--gres=gpu:{gpus}")
+    if nice > 0:
+        cmd.append(f"--nice={nice}")
 
     result = subprocess.run(  # noqa: S603
         cmd,
@@ -109,6 +114,7 @@ def create_inference_script(
             inference.output_path="$OUTPUT_DIR" \\
             inference.save_speclib=false \\
             inference.save_winnow=true \\
+            data.dataset_type=in_memory \\
             model.dim_model=512 \\
             model.n_beams={num_beams} \\
             model.num_return_sequences={num_return_sequences} \\
@@ -131,6 +137,10 @@ def submit(
         str,
         typer.Option("--dataset", help="Dataset name"),
     ] = "monodelphis",
+    checkpoint: Annotated[
+        str,
+        typer.Option("--checkpoint", "-c", help="Path to model checkpoint"),
+    ] = str(CHECKPOINT_PATH),
     partition: Annotated[
         str,
         typer.Option("--partition", "-p", help="Slurm partition for GPU jobs"),
@@ -151,34 +161,47 @@ def submit(
         bool,
         typer.Option("--no-constraints", help="Disable mass constraints during beam search"),
     ] = False,
+    output_suffix: Annotated[
+        str,
+        typer.Option("--output-suffix", help="Suffix for output directory name (e.g. _rope)"),
+    ] = "",
     skip_existing: Annotated[
         bool,
-        typer.Option("--skip-existing", "-s", help="Skip files with existing output"),
+        typer.Option("--skip-existing/--no-skip-existing", "-s", help="Skip files with existing output"),
     ] = True,
+    nice: Annotated[
+        int,
+        typer.Option("--nice", help="SLURM nice value (higher = lower priority)"),
+    ] = 0,
     dry_run: Annotated[
         bool,
         typer.Option("--dry-run", help="Print job scripts without submitting"),
     ] = False,
 ) -> None:
     """Submit parallel AlphaNovo inference jobs (one per HDF file)."""
+    checkpoint_path = Path(checkpoint)
     paths = dataset_paths(dataset)
     hdf_dir = paths.hdf
-    # Unconstrained predictions go to a separate directory
-    predictions_dir = paths.root / "predictions_noconstraint" if no_constraints else paths.predictions
+    if no_constraints:
+        predictions_dir = paths.root / "predictions_noconstraint"
+    elif output_suffix:
+        predictions_dir = paths.root / f"predictions{output_suffix}"
+    else:
+        predictions_dir = paths.predictions
     logs_dir = paths.logs
 
     console.print(f"[bold cyan]AlphaNovo Parallel Winnow Inference ({dataset})[/bold cyan]")
     console.print(f"  HDF input: {hdf_dir}")
     console.print(f"  Output: {predictions_dir}")
-    console.print(f"  Checkpoint: {CHECKPOINT_PATH}")
+    console.print(f"  Checkpoint: {checkpoint_path}")
     console.print(f"  Partition: {partition}")
     console.print(f"  Beam config: num_beams={num_beams}, num_return_sequences={num_return_sequences}")
     console.print(f"  Mass constraints: {'OFF' if no_constraints else 'ON'}")
     console.print()
 
     # Check inputs exist
-    if not CHECKPOINT_PATH.exists():
-        console.print(f"[red]Checkpoint not found: {CHECKPOINT_PATH}[/red]")
+    if not checkpoint_path.exists():
+        console.print(f"[red]Checkpoint not found: {checkpoint_path}[/red]")
         raise typer.Exit(1)
 
     hdf_files = sorted(hdf_dir.glob("*.hdf"))
@@ -216,7 +239,7 @@ def submit(
         script = create_inference_script(
             hdf_file,
             predictions_dir,
-            CHECKPOINT_PATH,
+            checkpoint_path,
             num_beams=num_beams,
             num_return_sequences=num_return_sequences,
             use_constraints=not no_constraints,
@@ -236,6 +259,7 @@ def submit(
                 memory="32G",
                 cpus=4,
                 gpus=1,
+                nice=nice,
             )
             job_ids.append((job_id, hdf_file.name))
             console.print(f"[green]Submitted {job_id}: {hdf_file.name}[/green]")

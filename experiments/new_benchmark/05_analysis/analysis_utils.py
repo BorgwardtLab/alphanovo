@@ -66,6 +66,7 @@ STRATEGY_LINESTYLES: dict[str, str | tuple] = {
 # Okabe-Ito colorblind-safe palette
 ALPHANOVO_COLOR = "#0072B2"  # Okabe-Ito blue
 INSTANOVO_COLOR = "#CC79A7"  # Okabe-Ito purple/pink
+ROPE_COLOR = "#F0E442"  # Okabe-Ito yellow
 MATCH_COLOR = "#009E73"  # Okabe-Ito green
 NOMATCH_COLOR = "#D55E00"  # Okabe-Ito vermillion
 GRAY_COLOR = "#000000"  # Okabe-Ito black
@@ -140,6 +141,7 @@ class BenchmarkData:
     """
 
     alphanovo: pd.DataFrame
+    alphanovo_rope: pd.DataFrame | None
     instanovo: pd.DataFrame | None
     n_alphanovo: int = 0
     n_instanovo: int = 0
@@ -417,6 +419,12 @@ def load_data(
 
     instanovo_df, n_instanovo, strats_in = _load_model_data("instanovo", root=paths.root, cache_dir=paths.cache)
 
+    rope_df: pd.DataFrame | None = None
+    if not alphanovo_key.endswith("_rope"):
+        rope_df, _, strats_rope = _load_model_data("alphanovo_rope", root=paths.root, cache_dir=paths.cache)
+    else:
+        strats_rope = []
+
     # Spectrum-level alignment: inner-join on spectrum_id so only spectra
     # with predictions from BOTH models are compared.
     # Normalize spectrum_id: strip .mzML suffix (AlphaNovo includes it, InstaNovo doesn't)
@@ -446,12 +454,16 @@ def load_data(
         if instanovo_df is not None and "spectrum_id" in instanovo_df.columns:
             instanovo_df = _parse_spectrum_id(instanovo_df)
             instanovo_df = _attach_search_engine_results(instanovo_df, search_df)
+        if rope_df is not None and "spectrum_id" in rope_df.columns:
+            rope_df = _parse_spectrum_id(rope_df)
+            rope_df = _attach_search_engine_results(rope_df, search_df)
 
     # Union of available strategies (preserving order)
-    all_strategies = list(dict.fromkeys(strats_an + strats_in))
+    all_strategies = list(dict.fromkeys(strats_an + strats_in + strats_rope))
 
     return BenchmarkData(
         alphanovo=alphanovo_df,
+        alphanovo_rope=rope_df,
         instanovo=instanovo_df,
         n_alphanovo=n_alphanovo,
         n_instanovo=n_instanovo,

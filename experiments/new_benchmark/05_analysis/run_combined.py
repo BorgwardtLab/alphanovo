@@ -21,6 +21,7 @@ from __future__ import annotations
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Annotated
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
@@ -33,6 +34,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
+import typer  # noqa: E402
 from loguru import logger  # noqa: E402
 from sklearn.calibration import calibration_curve  # noqa: E402
 from sklearn.metrics import average_precision_score, precision_recall_curve  # noqa: E402
@@ -44,6 +46,7 @@ from analysis_utils import (  # noqa: E402
     INSTANOVO_COLOR,
     MATCH_COLOR,
     NOMATCH_COLOR,
+    ROPE_COLOR,
     STRATEGIES,
     STRATEGY_COLORS,
     STRATEGY_LABELS,
@@ -106,7 +109,7 @@ class DatasetBundle:
     best_strategies: dict[str, str]
 
 
-def _load_all_datasets() -> list[DatasetBundle]:
+def _load_all_datasets(alphanovo_key: str = "alphanovo") -> list[DatasetBundle]:
     """Load deleaked + full data for every dataset, select best strategies."""
     bundles: list[DatasetBundle] = []
     for ds_key, short_name in DATASETS:
@@ -124,8 +127,8 @@ def _load_all_datasets() -> list[DatasetBundle]:
         full_search_df = load_search_engine_results(ds_key)
 
         # Load de novo predictions with each ground truth.
-        data_deleaked = load_data(dataset=ds_key, search_df=deleaked_search_df)
-        data_full = load_data(dataset=ds_key, search_df=full_search_df)
+        data_deleaked = load_data(dataset=ds_key, alphanovo_key=alphanovo_key, search_df=deleaked_search_df)
+        data_full = load_data(dataset=ds_key, alphanovo_key=alphanovo_key, search_df=full_search_df)
 
         # Best strategy (by AP on deleaked data).
         best = select_best_strategy(data_deleaked)
@@ -205,6 +208,8 @@ def plot_combined_precision_recall(bundles: list[DatasetBundle]) -> plt.Figure:
         models: list[tuple[str, pd.DataFrame, str]] = [
             ("AlphaNovo", data.alphanovo, ALPHANOVO_COLOR),
         ]
+        if data.alphanovo_rope is not None:
+            models.append(("AlphaNovo RoPE", data.alphanovo_rope, ROPE_COLOR))
         if data.instanovo is not None:
             models.append(("InstaNovo", data.instanovo, INSTANOVO_COLOR))
 
@@ -392,6 +397,8 @@ def plot_combined_precision_at_coverage(bundles: list[DatasetBundle]) -> plt.Fig
         models: list[tuple[str, pd.DataFrame, str]] = [
             ("AlphaNovo", data.alphanovo, ALPHANOVO_COLOR),
         ]
+        if data.alphanovo_rope is not None:
+            models.append(("AlphaNovo RoPE", data.alphanovo_rope, ROPE_COLOR))
         if data.instanovo is not None:
             models.append(("InstaNovo", data.instanovo, INSTANOVO_COLOR))
 
@@ -480,8 +487,12 @@ def plot_combined_cumulative_ids(bundles: list[DatasetBundle]) -> plt.Figure:
         models: list[tuple[str, pd.DataFrame, str]] = [
             ("AlphaNovo", data.alphanovo, ALPHANOVO_COLOR),
         ]
+        if data.alphanovo_rope is not None:
+            models.append(("AlphaNovo RoPE", data.alphanovo_rope, ROPE_COLOR))
         if data.instanovo is not None:
             models.append(("InstaNovo", data.instanovo, INSTANOVO_COLOR))
+
+        n_search: int | None = None
 
         for model_name, df, model_color in models:
             strat = best.get(model_name)
@@ -502,6 +513,9 @@ def plot_combined_cumulative_ids(bundles: list[DatasetBundle]) -> plt.Figure:
                 else np.zeros(len(df), dtype=bool)
             )
 
+            if n_search is None:
+                n_search = int(has_search.sum())
+
             total_above = np.array([(valid & (scores >= t)).sum() for t in thresholds])
             matches_above = np.array([(valid & has_search & matches & (scores >= t)).sum() for t in thresholds])
 
@@ -520,13 +534,74 @@ def plot_combined_cumulative_ids(bundles: list[DatasetBundle]) -> plt.Figure:
                 label=f"{model_name} search matches",
             )
 
+        if n_search is not None:
+            ax.axhline(n_search, color="black", linestyle=":", linewidth=0.8, label="Search engine")
+
         ax.set_xlim(1, 0)  # Descending.
         ax.legend(fontsize=4.5, loc="upper right")
 
     _strip_inner_labels(
         axes,
         xlabel="Calibrated score threshold",
-        ylabel="Cumulative count",
+        ylabel="Spectra identified",
+    )
+    fig.tight_layout()
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# B3 — FASTA match rate over score threshold
+# ---------------------------------------------------------------------------
+
+
+def plot_combined_fasta_match_rate(bundles: list[DatasetBundle]) -> plt.Figure:
+    """Combined B3: fraction of predictions mapping to FASTA over score threshold."""
+    fig, axes = _make_grid()
+    thresholds = np.linspace(1, 0, 500)
+
+    for ax, b in zip(axes, bundles):
+        _panel_title(ax, b.short_name)
+        data = b.data_full
+        best = b.best_strategies
+
+        models: list[tuple[str, pd.DataFrame, str]] = [
+            ("AlphaNovo", data.alphanovo, ALPHANOVO_COLOR),
+        ]
+        if data.alphanovo_rope is not None:
+            models.append(("AlphaNovo RoPE", data.alphanovo_rope, ROPE_COLOR))
+        if data.instanovo is not None:
+            models.append(("InstaNovo", data.instanovo, INSTANOVO_COLOR))
+
+        any_plotted = False
+        for model_name, df, model_color in models:
+            strat = best.get(model_name)
+            if strat is None or "maps_to_fasta" not in df.columns:
+                continue
+            cal_col = STRATEGIES[strat]
+            if cal_col not in df.columns:
+                continue
+
+            scores = df[cal_col].values
+            valid = np.isfinite(scores)
+            maps = df["maps_to_fasta"].values
+
+            rates = np.array(
+                [(valid & (scores >= t) & maps).sum() / max((valid & (scores >= t)).sum(), 1) for t in thresholds]
+            )
+            ax.plot(thresholds, rates, color=model_color, linestyle="-", label=model_name)
+            any_plotted = True
+
+        if any_plotted:
+            ax.axhline(1.0, color="black", linestyle=":", linewidth=0.8, label="Search engine")
+
+        ax.set_xlim(1, 0)
+        ax.set_ylim(0, 1.05)
+        ax.legend(fontsize=4.5, loc="lower right")
+
+    _strip_inner_labels(
+        axes,
+        xlabel="Calibrated score threshold",
+        ylabel="FASTA match rate",
     )
     fig.tight_layout()
     return fig
@@ -615,6 +690,8 @@ def plot_combined_model_comparison(bundles: list[DatasetBundle]) -> plt.Figure:
         models: list[tuple[str, pd.DataFrame, str]] = [
             ("AlphaNovo", data.alphanovo, ALPHANOVO_COLOR),
         ]
+        if data.alphanovo_rope is not None:
+            models.append(("AlphaNovo RoPE", data.alphanovo_rope, ROPE_COLOR))
         if data.instanovo is not None:
             models.append(("InstaNovo", data.instanovo, INSTANOVO_COLOR))
 
@@ -668,44 +745,62 @@ def plot_combined_model_comparison(bundles: list[DatasetBundle]) -> plt.Figure:
 # ---------------------------------------------------------------------------
 
 
-def main() -> None:
-    """Load all datasets and generate the five combined panel figures."""
-    setup_plot_style()
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+app = typer.Typer(help="Combined multi-dataset panel figures.")
 
-    logger.info("Loading all datasets...")
-    bundles = _load_all_datasets()
+
+@app.command()
+def main(
+    alphanovo_key: Annotated[
+        str,
+        typer.Option("--alphanovo-key", help="Model key for AlphaNovo data (e.g. alphanovo_rope)"),
+    ] = "alphanovo",
+    output_dir: Annotated[
+        str | None,
+        typer.Option("--output-dir", help="Override output directory path"),
+    ] = None,
+) -> None:
+    """Load all datasets and generate the combined panel figures."""
+    setup_plot_style()
+    out = Path(output_dir) if output_dir else OUTPUT_DIR
+    out.mkdir(parents=True, exist_ok=True)
+
+    logger.info(f"Loading all datasets (alphanovo_key={alphanovo_key})...")
+    bundles = _load_all_datasets(alphanovo_key=alphanovo_key)
 
     logger.info("Generating A1: combined precision-recall...")
     fig = plot_combined_precision_recall(bundles)
-    save_figure(fig, OUTPUT_DIR / "A1_precision_recall.pdf", "A1: combined precision-recall")
+    save_figure(fig, out / "A1_precision_recall.pdf", "A1: combined precision-recall")
 
     logger.info("Generating A2: combined calibration curve...")
     fig = plot_combined_calibration_curve(bundles)
-    save_figure(fig, OUTPUT_DIR / "A2_calibration_curve.pdf", "A2: combined calibration curve")
+    save_figure(fig, out / "A2_calibration_curve.pdf", "A2: combined calibration curve")
 
     logger.info("Generating A3: combined score distribution...")
     fig = plot_combined_score_distribution(bundles)
-    save_figure(fig, OUTPUT_DIR / "A3_score_distribution.pdf", "A3: combined score distribution")
+    save_figure(fig, out / "A3_score_distribution.pdf", "A3: combined score distribution")
 
     logger.info("Generating B1: combined precision at coverage...")
     fig = plot_combined_precision_at_coverage(bundles)
-    save_figure(fig, OUTPUT_DIR / "B1_precision_at_coverage.pdf", "B1: combined precision at coverage")
+    save_figure(fig, out / "B1_precision_at_coverage.pdf", "B1: combined precision at coverage")
 
     logger.info("Generating B2: combined cumulative IDs...")
     fig = plot_combined_cumulative_ids(bundles)
-    save_figure(fig, OUTPUT_DIR / "B2_cumulative_ids.pdf", "B2: combined cumulative IDs")
+    save_figure(fig, out / "B2_cumulative_ids.pdf", "B2: combined cumulative IDs")
+
+    logger.info("Generating B3: combined FASTA match rate...")
+    fig = plot_combined_fasta_match_rate(bundles)
+    save_figure(fig, out / "B3_fasta_match_rate.pdf", "B3: combined FASTA match rate")
 
     logger.info("Generating C1: strategy comparison (AlphaNovo, all strategies)...")
     fig = plot_combined_strategy_comparison(bundles)
-    save_figure(fig, OUTPUT_DIR / "C1_strategy_comparison.pdf", "C1: strategy comparison")
+    save_figure(fig, out / "C1_strategy_comparison.pdf", "C1: strategy comparison")
 
     logger.info("Generating C2: model comparison (TabPFN-Prosit fixed)...")
     fig = plot_combined_model_comparison(bundles)
-    save_figure(fig, OUTPUT_DIR / "C2_model_comparison.pdf", "C2: model comparison")
+    save_figure(fig, out / "C2_model_comparison.pdf", "C2: model comparison")
 
-    logger.info(f"All combined figures saved to {OUTPUT_DIR}")
+    logger.info(f"All combined figures saved to {out}")
 
 
 if __name__ == "__main__":
-    main()
+    app()
