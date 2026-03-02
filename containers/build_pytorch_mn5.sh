@@ -25,7 +25,7 @@
 
 set -euo pipefail
 
-VENV_DIR="/gpfs/projects/ehpc608/alphanovo_venv"
+VENV_DIR="${HOME}/alphanovo_venv"
 PROJECT_DIR="${SLURM_SUBMIT_DIR}"
 CONTAINER="/gpfs/projects/ehpc608/containers/python-3.12.sif"
 
