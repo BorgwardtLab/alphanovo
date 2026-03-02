@@ -77,7 +77,7 @@ echo ""
 # so we must run the install inside the container. We bind-mount the host's
 # uv (static binary) and git into the container.
 echo "=== Installing AlphaNovo dependencies ==="
-echo "    This installs PyTorch 2.5.x with bundled CUDA 12 runtime."
+echo "    This installs PyTorch 2.10.x with bundled CUDA 12.6 runtime."
 echo "    May take 5-10 minutes..."
 
 # Install uv into a shared directory on GPFS
