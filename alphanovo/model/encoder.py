@@ -4,6 +4,7 @@ import torch
 import torch.nn.functional as F  # noqa: N812
 from depthcharge.components.encoders import PeakEncoder
 
+from alphanovo.dataset.peak_features import NUM_PEAK_FEATURES
 from alphanovo.model.rope import MassBasis, RoPEEncoderLayer, negate_rope
 
 
@@ -120,6 +121,7 @@ class SpectrumEncoder(torch.nn.Module):
         *,
         peak_encoder: bool = True,
         use_context: bool = False,
+        enable_peak_features: bool = False,
         final_layer_norm: bool = False,
         rope_lambda_max: float = 1e4,
         rope_lambda_min: float = 1e-5,
@@ -156,10 +158,17 @@ class SpectrumEncoder(torch.nn.Module):
             ]
         )
 
+        self.peak_feature_proj = (
+            torch.nn.Linear(NUM_PEAK_FEATURES, dim_model, bias=False) if enable_peak_features else None
+        )
+
         self.final_norm = torch.nn.LayerNorm(dim_model) if final_layer_norm else None
 
     def forward(
-        self, spectra: torch.Tensor, context: torch.Tensor | None = None
+        self,
+        spectra: torch.Tensor,
+        context: torch.Tensor | None = None,
+        peak_features: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """The forward pass.
 
@@ -174,6 +183,9 @@ class SpectrumEncoder(torch.nn.Module):
         context : torch.Tensor of shape (n_spectra, dim_model), optional
             Projected context vectors to add to the spectrum token. Only used
             if use_context=True was set during initialization.
+        peak_features : torch.Tensor of shape (n_spectra, n_peaks, 8), optional
+            Engineered per-peak features. Only used if enable_peak_features=True
+            was set during initialization.
 
         Returns
         -------
@@ -193,6 +205,9 @@ class SpectrumEncoder(torch.nn.Module):
         ]
         mask = torch.cat(mask, dim=1)
         peaks = self.peak_encoder(spectra)
+
+        if self.peak_feature_proj is not None and peak_features is not None:
+            peaks = peaks + self.peak_feature_proj(peak_features)
 
         peak_mz = spectra[:, :, 0]  # (B, P)
         encoder_mz = F.pad(peak_mz, (1, 0), value=0.0)  # (B, P+1) — 0 for spectrum token

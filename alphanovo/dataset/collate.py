@@ -63,15 +63,20 @@ class Collator:
         BatchDict
             Dictionary with batched tensors.
         """
-        precursor_fields: dict[str, list] = {k: [] for k in batch[0] if k not in ["mzs", "intensities", "context"]}
+        excluded_keys = {"mzs", "intensities", "context", "peak_features"}
+        precursor_fields: dict[str, list] = {k: [] for k in batch[0] if k not in excluded_keys}
         mzs = []
         intensities = []
+        has_peak_features = "peak_features" in batch[0]
+        peak_features_list: list[torch.Tensor] = []
 
         for item in batch:
             for key, values in precursor_fields.items():
                 values.append(item[key])
             mzs.append(torch.tensor(item["mzs"], dtype=torch.float32))
             intensities.append(torch.tensor(item["intensities"], dtype=torch.float32))
+            if has_peak_features:
+                peak_features_list.append(torch.tensor(item["peak_features"], dtype=torch.float32))
 
         for key, values in list(precursor_fields.items()):
             if isinstance(values[0], (int, float)):
@@ -105,6 +110,9 @@ class Collator:
             "gt_tokens": tokenized_sequence,
             "spec_idx": torch.tensor(precursor_fields["spec_idx"], dtype=torch.long),
         }
+
+        if has_peak_features:
+            result["peak_features"] = pad_sequence(peak_features_list, batch_first=True)
 
         if self.include_context:
             result["context"] = torch.from_numpy(np.stack([item["context"] for item in batch]))
