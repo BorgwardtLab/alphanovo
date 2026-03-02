@@ -1,190 +1,407 @@
 # De Novo Peptide Sequencing Benchmark
 
-This folder contains scripts for benchmarking de novo peptide sequencing models (AlphaNovo, InstaNovo) using FDR-based evaluation with FASTA proteome matching as ground truth.
+Benchmarks de novo peptide sequencing models (AlphaNovo, InstaNovo) using
+FASTA proteome matching as ground truth and search engine results for
+calibrator training.
 
-## Directory Structure
+## Pipeline Overview
 
+```mermaid
+flowchart TB
+    %% =====================================================================
+    %% INPUT DATA
+    %% =====================================================================
+    subgraph INPUTS["Input Data"]
+        RAW["Thermo .raw files"]
+        FASTA["Proteome .fasta<br/>(UniProtKB)"]
+        SE["Search Engine Results<br/>(MaxQuant evidence.txt /<br/>MSFragger .tsv)"]
+    end
+
+    %% =====================================================================
+    %% STEP 1 — DATA PREPARATION
+    %% =====================================================================
+    subgraph S1["Step 1: Data Preparation  (01_data_preparation/)"]
+        direction TB
+        RAW2MZML["convert_raw_to_mzml.py<br/>─────────────────<br/>ThermoRawFileParser<br/>RAW → mzML"]
+        MZML2HDF["convert_mzml_to_parquet.py<br/>─────────────────<br/>mzML → HDF5<br/>(precursor_df + fragment_df)"]
+        RAW2MZML --> MZML2HDF
+    end
+
+    RAW --> RAW2MZML
+
+    %% =====================================================================
+    %% STEP 2 — MODEL INFERENCE
+    %% =====================================================================
+    subgraph S2["Step 2: Model Inference  (02_model_inference/)"]
+        direction TB
+
+        subgraph AN_INF["AlphaNovo Inference"]
+            direction TB
+            AN["submit_alphanovo_parallel_winnow.py<br/>──────────────────────────<br/>1 SLURM job per HDF file<br/>Constrained beam search<br/>num_beams=5, num_return_sequences=5<br/>Checkpoint: RoPE (rope_best_1_3_26)<br/>dim_model=512"]
+            AN_OUT["predictions_winnow/<br/>*_winnow.csv<br/>──────────────────<br/>preds, confidence,<br/>log_probs_beam_{1..5}"]
+            AN --> AN_OUT
+        end
+
+        subgraph IN_INF["InstaNovo Inference"]
+            direction TB
+            IN_RAW["RAW → mzML conversion<br/>(CPU SLURM jobs)"]
+            IN_S1["Stage 1: InstaNovo<br/>──────────────<br/>Autoregressive transformer<br/>Greedy / beam decode<br/>Unconstrained (no mass matching)"]
+            IN_S2["Stage 2: InstaNovo+<br/>(--with-refinement)<br/>──────────────<br/>Multinomial diffusion model<br/>Noise → iterative denoising<br/>n_preds=5 per spectrum"]
+            IN_PRE["preprocess_instanovo.py<br/>──────────────<br/>Fix confidence scores (0–1)<br/>Compute delta_mass_ppm<br/>Split per-HDF file"]
+            IN_OUT["predictions_instanovo/<br/>instanovo_predictions.csv"]
+
+            IN_RAW --> IN_S1
+            IN_S1 -->|"initial sequences"| IN_S2
+            IN_S2 --> IN_PRE
+            IN_PRE --> IN_OUT
+        end
+    end
+
+    MZML2HDF -->|"HDF files"| AN
+    RAW -->|".raw files"| IN_RAW
+
+    %% =====================================================================
+    %% STEP 3 — SPECTRAL SCORING & CALIBRATION
+    %% =====================================================================
+    subgraph S3["Step 3: Spectral Scoring & Calibration  (03_calibration/)"]
+        direction TB
+
+        subgraph SCORING["Spectral Scoring (Predictors)"]
+            direction LR
+            subgraph PROSIT["winnow_prosit/"]
+                PROSIT_S["score_prosit.py<br/>──────────────<br/>Prosit_2020_intensity_HCD<br/>via local Koina server<br/>NCE=25, seq len 7–30,<br/>charge ≤ 6, standard AAs<br/>+ chimeric (beam-2) scoring"]
+                IRT_S["score_irt.py<br/>──────────────<br/>Retention time prediction<br/>via Koina"]
+            end
+            subgraph PTCM["winnow_ptcm/"]
+                PTCM_S["score_ptcm.py<br/>──────────────<br/>PeptDeepPTCM (MetaPTCM)<br/>24 fragment ion types<br/>PTCM_631 model<br/>GPU: predict spectra<br/>CPU: score vs experimental"]
+            end
+        end
+
+        FEATURES["13-Feature Vector per Spectrum<br/>──────────────────────────<br/>confidence, ion_match_rate,<br/>intensity_fraction, spectral_angle,<br/>is_missing_spectral,<br/>chimeric_ion_match_rate,<br/>chimeric_intensity_fraction,<br/>is_missing_chimeric,<br/>irt_error, is_missing_irt,<br/>margin, median_margin, entropy"]
+
+        subgraph CLASSIFIERS["Classifier Training (calibrate.py)"]
+            direction LR
+            MLP["Winnow MLP(50,50)<br/>──────────────<br/>StandardScaler<br/>5-fold stratified CV<br/>early stopping"]
+            TABPFN["TabPFN<br/>──────────────<br/>Pretrained transformer<br/>5-fold stratified CV<br/>16 estimators<br/>50K subsample"]
+        end
+
+        SE_LABELS["Search Engine Labels<br/>──────────────<br/>~98K labeled spectra<br/>(MaxQuant / MSFragger)<br/>Binary: matches / no match"]
+
+        SCORING --> FEATURES
+        FEATURES --> CLASSIFIERS
+        SE_LABELS -->|"training labels"| CLASSIFIERS
+
+        CAL_OUT["4 Calibrated CSVs per model<br/>──────────────────────────<br/>winnow_prosit_calibrated<br/>winnow_ptcm_calibrated<br/>tabpfn_prosit_calibrated<br/>tabpfn_ptcm_calibrated"]
+
+        CLASSIFIERS --> CAL_OUT
+    end
+
+    AN_OUT -->|"per-model predictions"| SCORING
+    IN_OUT -->|"per-model predictions"| SCORING
+    SE --> SE_LABELS
+    MZML2HDF -->|"experimental spectra<br/>(HDF)"| SCORING
+
+    %% =====================================================================
+    %% STEP 4 — FASTA MAPPING
+    %% =====================================================================
+    subgraph S4["Step 4: FASTA Proteome Matching  (04_fasta_mapping/)"]
+        FASTA_MAP["run_fasta_mapping.py<br/>──────────────────────<br/>Aho-Corasick substring search<br/>Normalize I→L<br/>Remove UNIMOD annotations<br/>Conservative: misses PTMs,<br/>novel peptides, mutations"]
+        FASTA_CACHE["cache/<br/>──────────────<br/>alphanovo_raw_with_fasta_mapping.parquet<br/>instanovo_raw_with_fasta_mapping.parquet<br/>──────────────<br/>columns: sequence, maps_to_fasta"]
+        FASTA_MAP --> FASTA_CACHE
+    end
+
+    AN_OUT -->|"predicted sequences"| FASTA_MAP
+    IN_OUT -->|"predicted sequences"| FASTA_MAP
+    FASTA -->|"reference proteome"| FASTA_MAP
+
+    %% =====================================================================
+    %% STEP 5 — ANALYSIS
+    %% =====================================================================
+    subgraph S5["Step 5: Analysis  (05_analysis/)"]
+        direction TB
+
+        subgraph FIGS_A["Narrative A: Which calibration is best?"]
+            direction LR
+            A1["A1: Precision-Recall<br/>per calibration strategy<br/>(deleaked)"]
+            A2["A2: Calibration Curves<br/>reliability diagram + ECE<br/>(deleaked)"]
+            A3["A3: Score Distributions<br/>calibrated score histograms"]
+        end
+
+        subgraph FIGS_B["Narrative B: Which model finds the most hits?"]
+            direction LR
+            B1["B1: Precision vs Coverage<br/>fraction of spectra retained"]
+            B2["B2: Cumulative ID Count<br/>IDs above score threshold"]
+        end
+
+        COMBINED["run_combined.py<br/>──────────────<br/>Cross-dataset analysis<br/>(all 5 organisms)"]
+
+        PLOTS["plots/<br/>──────────────<br/>PDF figures + tables"]
+
+        FIGS_A --> PLOTS
+        FIGS_B --> PLOTS
+        COMBINED --> PLOTS
+    end
+
+    CAL_OUT --> S5
+    FASTA_CACHE --> S5
+    SE_LABELS -->|"deleaked ground truth"| S5
+
+    %% =====================================================================
+    %% STYLING
+    %% =====================================================================
+    classDef inputStyle fill:#e8f4f8,stroke:#0072B2,stroke-width:2px
+    classDef stepStyle fill:#f0f7e8,stroke:#009E73,stroke-width:2px
+    classDef outputStyle fill:#fff3e0,stroke:#E69F00,stroke-width:2px
+    classDef modelStyle fill:#fce4ec,stroke:#CC79A7,stroke-width:2px
+
+    class RAW,FASTA,SE inputStyle
+    class AN_OUT,IN_OUT,FEATURES,CAL_OUT,FASTA_CACHE,PLOTS outputStyle
+    class AN,IN_S1,IN_S2 modelStyle
 ```
-experiments/new_benchmark/
-├── README.md                              # This file
-├── pyproject.toml                         # Dependencies (winnow-fdr, instanovo)
-│
-├── 00_simulation/                         # Simulation & synthetic data
-│   ├── generate_benchmark_data.py         # Generate synthetic benchmark data
-│   └── simulate_benchmark.py              # Benchmark simulation utilities
-│
-├── 01_data_preparation/                   # Step 1: Data conversion
-│   ├── convert_raw_to_mzml.py             # Thermo RAW → mzML
-│   ├── convert_mzml_to_parquet.py         # mzML → Parquet
-│   └── alphapeptdeep_features.py          # AlphaPeptDeep utilities
-│
-├── 02_model_inference/                    # Step 2: De novo inference
-│   ├── submit_alphanovo_parallel.py       # Parallel AlphaNovo with beam features
-│   ├── submit_instanovo_pipeline.py       # InstaNovo inference
-│   └── submit_benchmark_pipeline.py       # Full pipeline submission
-│
-├── 03_winnow_scoring/                     # Step 3: Spectral calibration
-│   ├── run_winnow_with_spectra.py         # AlphaNovo calibration with spectra
-│   ├── run_instanovo_with_spectra.py      # InstaNovo calibration with spectra
-│   ├── submit_winnow_with_spectra.py      # Submit AlphaNovo calibration jobs
-│   ├── submit_instanovo_spectra.py        # Submit InstaNovo calibration jobs
-│   └── convert_alphanovo_to_winnow.py     # Data format conversion
-│
-├── 04_fdr_estimation/                     # Step 4: FDR analysis
-│   └── final_analysis.py                  # Comprehensive FDR analysis & plots
-│
-├── 05_analysis/                           # Step 5: Score distribution plots
-│   └── plot_fasta_mapping_scores.py       # FASTA mapping score distributions
-│
-├── docs/                                  # Additional documentation
-└── slides/                                # Presentation materials
-```
 
----
-
-## Quick Start
+## Setup
 
 ```bash
 cd experiments/new_benchmark
 uv sync
 ```
 
-## Pipeline Overview
+Separate virtual environment from the main AlphaNovo library. Dependencies
+are declared in `pyproject.toml` (includes `instanovo==1.1.4`, `winnow-fdr`,
+`tabpfn`, etc.).
+
+## Directory Structure
+
+```
+experiments/new_benchmark/
+├── 00_simulation/                      Synthetic data generation
+│   ├── generate_benchmark_data.py
+│   └── simulate_benchmark.py
+│
+├── 01_data_preparation/                RAW → mzML → HDF conversion
+│   ├── convert_raw_to_mzml.py
+│   ├── convert_mzml_to_parquet.py
+│   └── alphapeptdeep_features.py
+│
+├── 02_model_inference/                 De novo model inference
+│   ├── submit_alphanovo_parallel_winnow.py   AlphaNovo with beam features
+│   ├── submit_instanovo_pipeline.py          InstaNovo (RAW→mzML + predict)
+│   └── preprocess_instanovo.py               Fix InstaNovo output format
+│
+├── 03_calibration/                     Spectral scoring & confidence calibration
+│   ├── common.py                       Shared utilities, path constants, classifiers
+│   ├── calibrate.py                    Unified predictor × classifier training
+│   ├── submit_calibration.py           SLURM submission for calibration
+│   ├── winnow_prosit/                  Prosit-based spectral scoring
+│   │   ├── score_prosit.py
+│   │   ├── score_irt.py
+│   │   ├── submit_scoring.py
+│   │   ├── boot_koina.py
+│   │   └── setup_koina.sh
+│   └── winnow_ptcm/                    PeptDeepPTCM-based spectral scoring
+│       ├── score_ptcm.py
+│       ├── convert_to_ptcm.py
+│       └── submit_scoring.py
+│
+├── 04_fasta_mapping/                   Ground truth via proteome matching
+│   └── run_fasta_mapping.py
+│
+├── 05_analysis/                        Figures, tables, and metrics
+│   ├── run_all.py                      Main analysis (5 figures)
+│   ├── run_combined.py                 Cross-dataset analysis
+│   ├── analysis_utils.py               Plotting utilities
+│   ├── search_engine_loader.py         Load MaxQuant / MSFragger results
+│   └── ANALYSIS_FAQ.md
+│
+├── docs/
+├── slides/
+├── pyproject.toml
+└── README.md
+```
+
+## Pipeline
+
+All commands assume the working directory is the project root
+(`worktrees/feat-new-benchmark`).
 
 ### Step 1: Data Preparation
 
-Convert raw mass spectrometry data to HDF format for processing.
+Convert raw mass spectrometry data to HDF format.
 
 ```bash
 # RAW → mzML (requires ThermoRawFileParser)
-uv run python 01_data_preparation/convert_raw_to_mzml.py convert \
-    --input-dir /path/to/raw_files \
-    --output-dir /path/to/mzml_output
+uv run python experiments/new_benchmark/01_data_preparation/convert_raw_to_mzml.py convert \
+    --input-dir data/monodelphis/raw_data \
+    --output-dir data/monodelphis/mzml
 
-# mzML → Parquet/HDF
-uv run python 01_data_preparation/convert_mzml_to_parquet.py \
-    --mzml-dir /path/to/mzml \
-    --output /path/to/spectra.parquet
+# mzML → HDF
+uv run python experiments/new_benchmark/01_data_preparation/convert_mzml_to_parquet.py \
+    --mzml-dir data/monodelphis/mzml \
+    --output data/monodelphis/hdf
 ```
 
 ### Step 2: Model Inference
 
-Run de novo sequencing models with beam search features.
+**AlphaNovo** — parallel SLURM jobs (one per HDF file), beam search with 5
+return sequences, outputs Winnow-format CSVs with beam features:
 
 ```bash
-# AlphaNovo with beam features (parallel SLURM jobs)
-uv run python 02_model_inference/submit_alphanovo_parallel.py submit-all \
-    --partitions p.hpcl8,p.hpcl91,p.hpcl94g \
-    --batch-size 32
-
-# InstaNovo
-uv run python 02_model_inference/submit_instanovo_pipeline.py submit-all
+uv run python experiments/new_benchmark/02_model_inference/submit_alphanovo_parallel_winnow.py submit \
+    --dataset monodelphis \
+    --partitions p.hpcl8,p.hpcl91
 ```
 
-### Step 3: Spectral Calibration (Winnow + AlphaPeptDeep)
-
-Calibrate confidence scores using MS2 spectral matching via AlphaPeptDeep.
+**InstaNovo** — two-stage pipeline. Stage 1 is an autoregressive transformer
+that generates initial sequences. Stage 2 (InstaNovo+, enabled by
+`--with-refinement`) is a **multinomial diffusion model** that refines the
+initial predictions by noising and iteratively denoising them. Submits
+RAW→mzML conversion jobs then a GPU inference job:
 
 ```bash
-# AlphaNovo calibration with spectral angles
-uv run python 03_winnow_scoring/submit_winnow_with_spectra.py submit
-
-# InstaNovo calibration with spectral angles
-uv run python 03_winnow_scoring/submit_instanovo_spectra.py submit
+uv run python experiments/new_benchmark/02_model_inference/submit_instanovo_pipeline.py submit-all \
+    --dataset monodelphis
 ```
 
-**Output columns:**
-- `calibrated_confidence` - Winnow-calibrated score
-- `alphapeptdeep_spectral_angle` - MS2 spectral similarity (0-1)
-- `beam_margin` - log-prob difference between top-1 and top-2 predictions
-
-### Step 4: FDR Analysis & Plots
-
-Generate comprehensive FDR analysis comparing AlphaNovo and InstaNovo.
+After InstaNovo inference, preprocess the output:
 
 ```bash
-# Generate final_fdr_analysis.pdf (4x4 comparison plot)
-uv run python 04_fdr_estimation/final_analysis.py
+uv run python experiments/new_benchmark/02_model_inference/preprocess_instanovo.py \
+    --dataset monodelphis
 ```
 
-**Plot contents:**
-- Row 1: Score distributions (raw, calibrated, beam margin, spectral angle)
-- Row 2: FDR curves by score type, feature discrimination comparison
-- Row 3: Unique peptide counts vs threshold
-- Row 4: Summary statistics and model overlap
+### Step 3: Spectral Scoring & Calibration
 
-### Step 5: Score Distribution Plots
+Extracts 13 spectral features and trains confidence classifiers. Two scoring
+backends (predictors) and two classifiers form a 2×2 matrix:
 
-Generate score distributions comparing FASTA-matched vs non-matched peptides.
+| | MLP | TabPFN |
+|---|---|---|
+| **Prosit** | prosit × mlp | prosit × tabpfn |
+| **PTCM** | ptcm × mlp | ptcm × tabpfn |
+
+**Prosit scoring** (requires local Koina server):
 
 ```bash
-# Generate fasta_mapping_score_distributions.pdf
-uv run python 05_analysis/plot_fasta_mapping_scores.py
+# Start Koina server
+bash experiments/new_benchmark/03_calibration/winnow_prosit/setup_koina.sh
+
+# Score predictions
+uv run python experiments/new_benchmark/03_calibration/winnow_prosit/submit_scoring.py \
+    --dataset monodelphis --model alphanovo
 ```
 
-**Plot contents (2x4 grid):**
-- Row 1: AlphaNovo (raw, calibrated, spectral angle, beam margin)
-- Row 2: InstaNovo (raw, calibrated, spectral angle, beam margin)
+**PTCM scoring** (requires PeptDeepPTCM):
 
----
+```bash
+uv run python experiments/new_benchmark/03_calibration/winnow_ptcm/submit_scoring.py \
+    --dataset monodelphis --model alphanovo
+```
 
-## Key Concepts
+**Calibration** (train classifiers on search engine labels):
 
-### FASTA Proteome Matching (Ground Truth)
+```bash
+# Single combination
+uv run python experiments/new_benchmark/03_calibration/calibrate.py \
+    calibrate --predictor prosit --classifier mlp --model alphanovo --dataset monodelphis
 
-Predictions are matched against the proteome FASTA using the Aho-Corasick algorithm for fast substring search. Peptides found in the proteome are considered more likely correct.
+# All 4 combinations for a model
+uv run python experiments/new_benchmark/03_calibration/calibrate.py \
+    calibrate-all --model alphanovo --dataset monodelphis
+```
 
-**Caveat:** This is conservative for de novo sequencing - many correct predictions (novel peptides, PTMs, mutations) may not match the database.
+**13 features used by the classifiers:**
 
-### Feature Discrimination
+| Feature | Source |
+|---|---|
+| `confidence` | Raw model score |
+| `ion_match_rate` | Prosit / PTCM spectral matching |
+| `intensity_fraction` | Intensity-weighted matching |
+| `spectral_angle` | MS2 cosine similarity (0–1) |
+| `is_missing_spectral` | Spectral scoring failed |
+| `chimeric_ion_match_rate` | Runner-up sequence scoring |
+| `chimeric_intensity_fraction` | Chimeric intensity weight |
+| `is_missing_chimeric` | Chimeric scoring failed |
+| `irt_error` | Retention time prediction error |
+| `is_missing_irt` | iRT prediction failed |
+| `margin` | P(beam₁) − P(beam₂) |
+| `median_margin` | P(beam₁) − median(beam₂₋₅) |
+| `entropy` | Shannon entropy of 5 beam probabilities |
 
-Features are evaluated by their **match/non-match ratio** - how much higher the mean score is for FASTA-matched vs non-matched predictions:
+### Step 4: FASTA Proteome Matching
 
-| Feature | AlphaNovo | InstaNovo | Interpretation |
-|---------|-----------|-----------|----------------|
-| Beam Margin | ~5.7x | ~3.5x | Best discriminator |
-| Calibrated | ~2.1x | ~1.8x | Good |
-| Raw Score | ~2.0x | ~1.7x | Baseline |
-| Spectral Angle | ~1.4x | ~1.4x | Weak discriminator |
+Maps predictions against the proteome FASTA using Aho-Corasick substring
+search. This provides a conservative ground truth — many correct de novo
+predictions (novel peptides, PTMs, mutations) won't match.
 
-### Beam Margin
+```bash
+# Single model
+uv run python experiments/new_benchmark/04_fasta_mapping/run_fasta_mapping.py \
+    --dataset monodelphis --model alphanovo
 
-The difference in log-probability between top-1 and top-2 beam search predictions. Higher margin indicates the model strongly prefers its top choice. This is the most discriminative feature for both models.
+# All datasets and models
+uv run python experiments/new_benchmark/04_fasta_mapping/run_fasta_mapping.py run-all
+```
 
-### Calibrated Confidence
+### Step 5: Analysis
 
-Winnow-recalibrated score that combines raw model confidence with spectral features (spectral angle, ion matches) to produce more accurate probability estimates.
+Produces five figures in two narratives plus summary tables:
 
----
+- **A1** Precision-recall per calibration strategy (deleaked)
+- **A2** Calibration reliability curves with ECE (deleaked)
+- **A3** Score distributions of calibrated scores
+- **B1** Precision vs coverage (fraction of spectra retained)
+- **B2** Cumulative ID counts at score thresholds
 
-## Data Requirements
+```bash
+uv run python experiments/new_benchmark/05_analysis/run_all.py \
+    --dataset monodelphis
 
-**Input data (in `data/monodelphis/`):**
-- `hdf/` - HDF spectral files
-- `*.fasta` - Proteome FASTA file
-- `raw_data/` - Raw MS files (optional)
+# Cross-dataset analysis
+uv run python experiments/new_benchmark/05_analysis/run_combined.py
+```
 
-**Generated data:**
-- `winnow_beam_with_spectra/` - AlphaNovo calibrated predictions
-- `instanovo_with_spectra/` - InstaNovo calibrated predictions
-- `cache/` - FASTA mapping cache (parquet files)
-- `plots/` - Final output plots
+## Data Layout
 
----
+```
+data/<dataset>/
+├── raw_data/                   Thermo .raw files
+├── hdf/                        HDF spectral files (input to models)
+├── mzml/                       mzML files (intermediate)
+├── *.fasta                     Proteome database
+├── search_results/             MaxQuant / MSFragger output
+├── search_engine_hdf/          MetaPTCM speclib HDFs (ground truth labels)
+├── predictions_winnow/         AlphaNovo predictions (*_winnow.csv)
+├── predictions_instanovo/      InstaNovo predictions
+├── prosit_scored_alphanovo/    Prosit-scored AlphaNovo
+├── prosit_scored_instanovo/    Prosit-scored InstaNovo
+├── ptcm_scored_alphanovo/      PTCM-scored AlphaNovo
+├── ptcm_scored_instanovo/      PTCM-scored InstaNovo
+├── cache/                      FASTA mapping parquet caches
+├── logs/                       SLURM job logs
+└── plots/                      Output figures
+```
 
-## Output Files
+Available datasets: `monodelphis`, `chromera_velia`, `neurospora_crassa`,
+`oryzias_latipes`, `phaeodactylum_tricornutum`.
 
-### Plots
+## Models
 
-| File | Description |
-|------|-------------|
-| `plots/final_fdr_analysis.pdf` | 4x4 FDR comparison (AlphaNovo vs InstaNovo) |
-| `plots/fasta_mapping_score_distributions.pdf` | 2x4 score distributions by FASTA match status |
+**AlphaNovo** — Transformer with constrained beam search (sequences must match
+precursor mass). Checkpoint: RoPE variant (`rope_best_1_3_26`, epoch 9).
+Beam size 5, returns top 5 sequences.
 
-### Filtered Predictions
+**InstaNovo** (v1.1.4) — Two-stage: autoregressive transformer (InstaNovo)
+followed by multinomial diffusion refinement (InstaNovo+). Unconstrained
+decoding (no mass matching). Run with
+`instanovo predict --denovo --with-refinement`.
 
-| File | Description |
-|------|-------------|
-| `final_filtered/high_confidence.csv` | Raw score ≥ 0.7 AND beam margin ≥ 0.3 |
-| `final_filtered/very_high_confidence.csv` | Raw score ≥ 0.9 |
-| `final_filtered/spectral_validated.csv` | Raw score ≥ 0.7 AND spectral angle ≥ 0.3 |
+## Feature Discrimination
+
+Features ranked by their FASTA match/non-match mean score ratio:
+
+| Feature | AlphaNovo | InstaNovo |
+|---|---|---|
+| Beam margin | ~5.7× | ~3.5× |
+| Calibrated | ~2.1× | ~1.8× |
+| Raw score | ~2.0× | ~1.7× |
+| Spectral angle | ~1.4× | ~1.4× |
