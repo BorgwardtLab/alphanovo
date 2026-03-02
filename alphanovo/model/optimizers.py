@@ -384,24 +384,30 @@ class _CombinedState(MutableMapping[nn.Parameter, StateValue]):
         self._muon = muon
         self._adamw = adamw
         self._muon_param_ids: set[int] = {id(p) for g in muon.param_groups for p in g["params"]}
+        self._adamw_param_ids: set[int] = {id(p) for g in adamw.param_groups for p in g["params"]}
 
     def __getitem__(self, key: nn.Parameter) -> StateValue:
-        try:
+        if key in self._muon.state:
             return self._muon.state[key]
-        except KeyError:
+        if key in self._adamw.state:
             return self._adamw.state[key]
+        raise KeyError(f"Parameter {key} not found in state")
 
     def __setitem__(self, key: nn.Parameter, value: StateValue) -> None:
         if id(key) in self._muon_param_ids:
             self._muon.state[key] = value
-        else:
+        elif id(key) in self._adamw_param_ids:
             self._adamw.state[key] = value
+        else:
+            raise KeyError(f"Parameter {key} not found in state")
 
     def __delitem__(self, key: nn.Parameter) -> None:
-        try:
+        if key in self._muon.state:
             del self._muon.state[key]
-        except KeyError:
+        elif key in self._adamw.state:
             del self._adamw.state[key]
+        else:
+            raise KeyError(f"Parameter {key} not found in state")
 
     def __contains__(self, key: object) -> bool:
         return key in self._muon.state or key in self._adamw.state
