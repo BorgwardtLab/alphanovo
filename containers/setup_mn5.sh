@@ -28,8 +28,8 @@ PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # Where to store container and venv
 CONTAINER_DIR="/gpfs/projects/ehpc608/containers"
 CONTAINER="${CONTAINER_DIR}/python-3.12.sif"
-VENV_DIR="${HOME}/alphanovo_venv"
-UV_DIR="${HOME}/.local/share/uv-bin"
+VENV_DIR="/gpfs/projects/ehpc608/${USER}/alphanovo_venv"
+UV_DIR="/gpfs/projects/ehpc608/${USER}/uv"
 
 echo "=== AlphaNovo MN5 Setup ==="
 echo "Project:   ${PROJECT_DIR}"

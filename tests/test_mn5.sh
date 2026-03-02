@@ -31,7 +31,7 @@ set -euo pipefail
 # === Configuration ===
 PROJECT_DIR="${SLURM_SUBMIT_DIR}"
 CONTAINER="/gpfs/projects/ehpc608/containers/python-3.12.sif"
-VENV_DIR="${HOME}/alphanovo_venv"
+VENV_DIR="/gpfs/projects/ehpc608/${USER}/alphanovo_venv"
 
 # === Pre-flight checks ===
 echo "============================================"

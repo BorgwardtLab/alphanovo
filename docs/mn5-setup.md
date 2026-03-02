@@ -37,7 +37,7 @@ bash containers/setup_mn5.sh
 ```
 
 This pulls a Python 3.12 Singularity container, creates a venv at
-`$HOME/alphanovo_venv`, and installs all dependencies.
+`/gpfs/projects/ehpc608/$USER/alphanovo_venv`, and installs all dependencies.
 
 ## Running Tests
 
