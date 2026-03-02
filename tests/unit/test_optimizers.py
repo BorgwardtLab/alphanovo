@@ -1,5 +1,7 @@
 """Tests for alphanovo.model.optimizers."""
 
+from collections import defaultdict
+
 import pytest
 import torch
 from torch import nn
@@ -7,13 +9,11 @@ from torch import nn
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.optimizers import (
     AdamWConfig,
+    CombinedMuonAdamW,
     MuonConfig,
     build_optimizer,
     classify_parameters_for_muon,
 )
-
-HAS_MUON = hasattr(torch.optim, "Muon")
-SKIP_MUON_REASON = f"torch.optim.Muon not available in PyTorch {torch.__version__}"
 
 
 @pytest.fixture
@@ -189,7 +189,6 @@ class TestBuildOptimizer:
         model_params = sum(1 for _ in tiny_model.parameters())
         assert optimizer_params == model_params
 
-    @pytest.mark.skipif(not HAS_MUON, reason=SKIP_MUON_REASON)
     def test_muon_config_creates_two_groups(self, tiny_model: AlphaNovo) -> None:
         """MuonConfig should produce an optimizer with 2 param groups."""
         config = MuonConfig(lr=0.02, adamw_lr=3e-4)
@@ -199,7 +198,6 @@ class TestBuildOptimizer:
         assert optimizer.param_groups[0]["name"] == "muon"
         assert optimizer.param_groups[1]["name"] == "adamw"
 
-    @pytest.mark.skipif(not HAS_MUON, reason=SKIP_MUON_REASON)
     def test_muon_lr_scaling_both_groups(self, tiny_model: AlphaNovo) -> None:
         """lr_scale should apply to both Muon and AdamW groups."""
         config = MuonConfig(lr=0.02, adamw_lr=3e-4)
@@ -208,7 +206,6 @@ class TestBuildOptimizer:
         assert optimizer.param_groups[0]["lr"] == pytest.approx(0.04)
         assert optimizer.param_groups[1]["lr"] == pytest.approx(6e-4)
 
-    @pytest.mark.skipif(not HAS_MUON, reason=SKIP_MUON_REASON)
     def test_muon_adjust_lr_fn_match_rms_adamw(self, tiny_model: AlphaNovo) -> None:
         """adjust_lr_fn='match_rms_adamw' should produce a valid optimizer."""
         config = MuonConfig(lr=1e-3, adjust_lr_fn="match_rms_adamw", weight_decay=0.1)
@@ -216,7 +213,6 @@ class TestBuildOptimizer:
 
         assert len(optimizer.param_groups) == 2
 
-    @pytest.mark.skipif(not HAS_MUON, reason=SKIP_MUON_REASON)
     def test_muon_adjust_lr_fn_original(self, tiny_model: AlphaNovo) -> None:
         """adjust_lr_fn='original' should produce a valid optimizer."""
         config = MuonConfig(lr=0.02, adjust_lr_fn="original")
@@ -224,22 +220,12 @@ class TestBuildOptimizer:
 
         assert len(optimizer.param_groups) == 2
 
-    @pytest.mark.skipif(not HAS_MUON, reason=SKIP_MUON_REASON)
     def test_muon_adjust_lr_fn_none(self, tiny_model: AlphaNovo) -> None:
         """adjust_lr_fn=None should not pass adjust_lr_fn to Muon."""
         config = MuonConfig(lr=0.02, adjust_lr_fn=None)
         optimizer = build_optimizer(tiny_model, config)
 
         assert len(optimizer.param_groups) == 2
-
-    def test_muon_runtime_error_without_torch_muon(self, tiny_model: AlphaNovo) -> None:
-        """MuonConfig should raise RuntimeError when torch.optim.Muon is missing."""
-        if HAS_MUON:
-            pytest.skip("torch.optim.Muon is available, can't test missing path")
-
-        config = MuonConfig()
-        with pytest.raises(RuntimeError, match="torch.optim.Muon is not available"):
-            build_optimizer(tiny_model, config)
 
     def test_unknown_config_type_raises(self, tiny_model: AlphaNovo) -> None:
         """An unrecognised config type should raise TypeError."""
@@ -250,3 +236,58 @@ class TestBuildOptimizer:
         """Default AlphaNovo should use AdamWConfig."""
         model = AlphaNovo(**tiny_model_kwargs)
         assert isinstance(model.optimizer_config, AdamWConfig)
+
+
+class TestCombinedStateNoSpuriousEntries:
+    """Regression tests for _CombinedState not leaking entries between sub-optimizers.
+
+    Before the fix in 227bd59, ``_CombinedState.__getitem__`` used
+    ``try: return self._muon.state[key]`` which silently created an empty
+    entry in muon's ``defaultdict(dict)`` for every AdamW parameter that
+    was looked up. This broke ``state_dict()`` and corrupted checkpoint
+    resumption.
+    """
+
+    @pytest.fixture
+    def combined_optimizer(self, tiny_model: AlphaNovo) -> CombinedMuonAdamW:
+        """Build a CombinedMuonAdamW from a tiny model."""
+        muon_params, adamw_params = classify_parameters_for_muon(tiny_model)
+        muon_opt = torch.optim.Muon(muon_params, lr=0.02)
+        adamw_opt = torch.optim.AdamW(adamw_params, lr=3e-4)
+        return CombinedMuonAdamW(muon_opt, adamw_opt)
+
+    def test_getitem_adamw_param_does_not_pollute_muon_state(self, combined_optimizer: CombinedMuonAdamW) -> None:
+        """Looking up an AdamW parameter must not create an entry in muon's state."""
+        opt = combined_optimizer
+        adamw_param = opt._adamw.param_groups[0]["params"][0]
+
+        opt._muon.state = defaultdict(dict)
+        opt._adamw.state = defaultdict(dict, {adamw_param: {"step": torch.tensor(1)}})
+
+        before = len(opt._muon.state)
+        _ = opt.state[adamw_param]
+        after = len(opt._muon.state)
+
+        assert before == after == 0
+
+    def test_iterating_state_does_not_pollute_muon_state(self, combined_optimizer: CombinedMuonAdamW) -> None:
+        """Iterating over .state.items() must not create spurious muon entries."""
+        opt = combined_optimizer
+        adamw_param = opt._adamw.param_groups[0]["params"][0]
+
+        opt._muon.state = defaultdict(dict)
+        opt._adamw.state = defaultdict(dict, {adamw_param: {"step": torch.tensor(1)}})
+
+        before = len(opt._muon.state)
+        _ = list(opt.state.items())
+        assert len(opt._muon.state) == before
+
+    def test_state_dict_does_not_raise(self, combined_optimizer: CombinedMuonAdamW) -> None:
+        """state_dict() must succeed without errors from cross-contaminated state."""
+        opt = combined_optimizer
+        adamw_param = opt._adamw.param_groups[0]["params"][0]
+
+        opt._muon.state = defaultdict(dict)
+        opt._adamw.state = defaultdict(dict, {adamw_param: {"step": torch.tensor(1)}})
+
+        _ = opt.state_dict()
