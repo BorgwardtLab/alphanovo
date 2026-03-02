@@ -23,6 +23,9 @@ class BatchDict(TypedDict, total=False):
     context : torch.Tensor
         Instrument context vectors for conditioning.
         Shape: (batch, context_dim). Optional, only present when context is enabled.
+    peak_features : torch.Tensor
+        Engineered per-peak features (signal-to-noise, rank statistics, etc.).
+        Shape: (batch, n_peaks, 8).
     """
 
     spectra: Required[torch.Tensor]
@@ -30,3 +33,4 @@ class BatchDict(TypedDict, total=False):
     gt_tokens: Required[torch.Tensor]
     spec_idx: Required[torch.Tensor]
     context: torch.Tensor
+    peak_features: torch.Tensor

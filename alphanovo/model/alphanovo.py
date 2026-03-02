@@ -131,6 +131,7 @@ class AlphaNovo(
         prediction_method: Literal["greedy", "constrained"] = "greedy",
         alphabet: Alphabet | None = None,
         do_sample: bool = False,
+        enable_peak_features: bool = False,
         final_layer_norm: bool = False,
         init_std: float | None = None,
         lr_scaling: bool = False,
@@ -162,6 +163,7 @@ class AlphaNovo(
         self.max_charge = max_charge
         self.precursor_encoding_mode = precursor_encoding_mode
         self.include_rt = include_rt
+        self.enable_peak_features = enable_peak_features
 
         # Context conditioning hyperparameters.
         self.context_config = context_config
@@ -214,6 +216,7 @@ class AlphaNovo(
             dropout=self.dropout,
             dim_intensity=self.dim_intensity,
             use_context=use_context_encoder,
+            enable_peak_features=self.enable_peak_features,
             final_layer_norm=final_layer_norm,
             rope_lambda_max=rope_lambda_max,
             rope_lambda_min=rope_lambda_min,
@@ -376,8 +379,13 @@ class AlphaNovo(
             - generate_prediction: Generation configuration (only if prediction_method="constrained")
         """
         context = self._get_context(batch)
+        peak_features = batch.get("peak_features")
 
-        encoder_outputs, encoder_attention_mask, encoder_mz = self.encode_inputs(batch["spectra"], context=context)
+        encoder_outputs, encoder_attention_mask, encoder_mz = self.encode_inputs(
+            batch["spectra"],
+            context=context,
+            peak_features=peak_features,
+        )
         if prediction_method == "greedy":
             return self._autoregressive_greedy_decode(
                 encoder_outputs=encoder_outputs,
@@ -456,8 +464,9 @@ class AlphaNovo(
         gt_tokens = batch["gt_tokens"]  # Ground truth sequences
 
         context = self._get_context(batch)
+        peak_features = batch.get("peak_features")
 
-        memories, mem_masks, encoder_mz = self.encoder(spectra, context=context)
+        memories, mem_masks, encoder_mz = self.encoder(spectra, context=context, peak_features=peak_features)
         logits, _ = self.decoder(gt_tokens, precursors, memories, mem_masks, encoder_mz, context=context)
 
         loss = self.train_teacher_forcing_loss(

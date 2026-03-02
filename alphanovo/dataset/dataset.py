@@ -7,6 +7,7 @@ from torch.utils.data import Dataset
 
 from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.context_lookup import ContextLookup
+from alphanovo.dataset.peak_features import compute_peak_features
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.spectra_utils import get_spectrum_data, load_speclibs, preprocess_spectrum, resolve_hdf_paths
 from alphanovo.dataset.transforms import SpectrumTransform
@@ -54,6 +55,7 @@ class BaseSpectraDataset(Dataset):
             noisy = precursor_mz + rng.normal(loc=0.0, scale=sigma_abs)
             item["precursor_mz"] = np.float32(max(noisy, np.finfo(np.float32).tiny))
 
+        item["peak_features"] = compute_peak_features(mzs, intensities)
         item["context"] = self._lookup_context(item)
         return item
 
