@@ -185,6 +185,7 @@ experiments/new_benchmark/
 │
 ├── 02_model_inference/                 De novo model inference
 │   ├── submit_alphanovo_parallel_winnow.py   AlphaNovo with beam features
+│   ├── split_and_resubmit.py                 Split large HDF files & resubmit timed-out jobs
 │   ├── submit_instanovo_pipeline.py          InstaNovo (RAW→mzML + predict)
 │   └── preprocess_instanovo.py               Fix InstaNovo output format
 │
@@ -213,6 +214,10 @@ experiments/new_benchmark/
 │   ├── search_engine_loader.py         Load MaxQuant / MSFragger results
 │   └── ANALYSIS_FAQ.md
 │
+├── run_full_pipeline.py                Orchestrator: score, calibrate, analyse
+├── submit_all_compute.py               Orchestrator: data prep + inference (all datasets)
+├── submit_rope_experiment.py           Orchestrator: RoPE checkpoint experiment (all datasets)
+├── submit_noconstraint_experiment.py   Orchestrator: unconstrained beam search experiment
 ├── docs/
 ├── slides/
 ├── pyproject.toml
@@ -246,9 +251,41 @@ uv run python experiments/new_benchmark/01_data_preparation/convert_mzml_to_parq
 return sequences, outputs Winnow-format CSVs with beam features:
 
 ```bash
+# Default (constrained beam search, RoPE checkpoint)
+uv run python experiments/new_benchmark/02_model_inference/submit_alphanovo_parallel_winnow.py submit \
+    --dataset monodelphis
+
+# Custom checkpoint with output suffix (results go to predictions_rope/)
 uv run python experiments/new_benchmark/02_model_inference/submit_alphanovo_parallel_winnow.py submit \
     --dataset monodelphis \
-    --partitions p.hpcl8,p.hpcl91
+    --checkpoint /path/to/checkpoint.ckpt \
+    --output-suffix _rope \
+    --nice 1000
+
+# Unconstrained beam search (results go to predictions_noconstraint/)
+uv run python experiments/new_benchmark/02_model_inference/submit_alphanovo_parallel_winnow.py submit \
+    --dataset monodelphis --no-constraints
+
+# Force rerun (don't skip existing outputs)
+uv run python experiments/new_benchmark/02_model_inference/submit_alphanovo_parallel_winnow.py submit \
+    --dataset monodelphis --no-skip-existing
+```
+
+**Handling timeouts** — large HDF files may exceed the per-job time limit. Use
+`split_and_resubmit.py` to split them into chunks and resubmit:
+
+```bash
+# Auto-chunk (targets ~12K spectra per chunk) and resubmit missing files
+uv run python experiments/new_benchmark/02_model_inference/split_and_resubmit.py submit \
+    --dataset neurospora_crassa
+
+# Explicit chunk count with lower priority
+uv run python experiments/new_benchmark/02_model_inference/split_and_resubmit.py submit \
+    --dataset phaeodactylum_tricornutum --chunks 15 --nice 1000
+
+# After all chunks complete, merge back into per-file CSVs
+uv run python experiments/new_benchmark/02_model_inference/split_and_resubmit.py merge \
+    --dataset neurospora_crassa
 ```
 
 **InstaNovo** — two-stage pipeline. Stage 1 is an autoregressive transformer
@@ -364,25 +401,80 @@ uv run python experiments/new_benchmark/05_analysis/run_combined.py
 
 ```
 data/<dataset>/
-├── raw_data/                   Thermo .raw files
-├── hdf/                        HDF spectral files (input to models)
-├── mzml/                       mzML files (intermediate)
-├── *.fasta                     Proteome database
-├── search_results/             MaxQuant / MSFragger output
-├── search_engine_hdf/          MetaPTCM speclib HDFs (ground truth labels)
-├── predictions_winnow/         AlphaNovo predictions (*_winnow.csv)
-├── predictions_instanovo/      InstaNovo predictions
-├── prosit_scored_alphanovo/    Prosit-scored AlphaNovo
-├── prosit_scored_instanovo/    Prosit-scored InstaNovo
-├── ptcm_scored_alphanovo/      PTCM-scored AlphaNovo
-├── ptcm_scored_instanovo/      PTCM-scored InstaNovo
-├── cache/                      FASTA mapping parquet caches
-├── logs/                       SLURM job logs
-└── plots/                      Output figures
+├── raw_data/                            Thermo .raw files
+├── hdf/                                 HDF spectral files (input to models)
+├── mzml/                                mzML files (intermediate)
+├── *.fasta                              Proteome database
+├── search_results/                      MaxQuant / MSFragger output
+├── search_engine_hdf/                   MetaPTCM speclib HDFs (ground truth labels)
+│
+├── predictions_winnow/                  AlphaNovo predictions (default checkpoint)
+├── predictions_rope/                    AlphaNovo predictions (RoPE checkpoint)
+├── predictions_noconstraint/            AlphaNovo predictions (unconstrained beam search)
+├── predictions_instanovo/               InstaNovo predictions
+│
+├── prosit_scored_alphanovo/             Prosit-scored (default)
+├── prosit_scored_alphanovo_rope/        Prosit-scored (RoPE)
+├── prosit_scored_alphanovo_noconstraint/ Prosit-scored (unconstrained)
+├── prosit_scored_instanovo/             Prosit-scored InstaNovo
+├── ptcm_scored_alphanovo/               PTCM-scored (default)
+├── ptcm_scored_alphanovo_rope/          PTCM-scored (RoPE)
+├── ptcm_scored_alphanovo_noconstraint/  PTCM-scored (unconstrained)
+├── ptcm_scored_instanovo/               PTCM-scored InstaNovo
+│
+├── hdf_chunks_rope/                     Split HDF chunks for timed-out RoPE jobs
+│   └── merge_chunks.py                 Auto-generated merge script
+├── cache/                               FASTA mapping parquet caches
+├── logs/                                SLURM job logs
+├── analysis/                            Analysis output (default)
+├── analysis_rope/                       Analysis output (RoPE)
+├── analysis_noconstraint/               Analysis output (unconstrained)
+└── plots/                               Output figures
 ```
 
 Available datasets: `monodelphis`, `chromera_velia`, `neurospora_crassa`,
 `oryzias_latipes`, `phaeodactylum_tricornutum`.
+
+## Experiment Orchestrators
+
+Top-level scripts that chain the full pipeline with SLURM dependencies.
+
+**`submit_all_compute.py`** — data preparation and inference for all datasets
+(RAW→mzML→HDF, AlphaNovo, InstaNovo):
+
+```bash
+uv run python experiments/new_benchmark/submit_all_compute.py submit --dry-run
+uv run python experiments/new_benchmark/submit_all_compute.py submit
+```
+
+**`run_full_pipeline.py`** — scoring, calibration, and analysis for a given
+model (submits Prosit + PTCM scoring, all 4 calibrations, then analysis):
+
+```bash
+uv run python experiments/new_benchmark/run_full_pipeline.py run-all --model alphanovo --dataset all
+uv run python experiments/new_benchmark/run_full_pipeline.py score --predictor prosit --model alphanovo
+uv run python experiments/new_benchmark/run_full_pipeline.py calibrate --predictor ptcm --classifier tabpfn --model instanovo
+uv run python experiments/new_benchmark/run_full_pipeline.py run-analysis --dataset all
+uv run python experiments/new_benchmark/run_full_pipeline.py status --dataset all
+```
+
+**`submit_rope_experiment.py`** — end-to-end pipeline for the RoPE checkpoint
+variant (inference → FASTA → scoring → calibration → analysis for all 5
+datasets, with `_rope` suffix on all output directories):
+
+```bash
+uv run python experiments/new_benchmark/submit_rope_experiment.py --dry-run
+uv run python experiments/new_benchmark/submit_rope_experiment.py --dataset monodelphis
+uv run python experiments/new_benchmark/submit_rope_experiment.py --dataset all --skip-inference
+```
+
+**`submit_noconstraint_experiment.py`** — end-to-end pipeline for unconstrained
+beam search (no mass matching, `_noconstraint` suffix):
+
+```bash
+uv run python experiments/new_benchmark/submit_noconstraint_experiment.py --dry-run
+uv run python experiments/new_benchmark/submit_noconstraint_experiment.py --dataset monodelphis
+```
 
 ## Models
 
