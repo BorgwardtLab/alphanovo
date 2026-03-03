@@ -1,14 +1,10 @@
 #!/bin/bash
 # =============================================================================
-# Test PyTorch 2.10.0 build on MareNostrum 5 (CUDA 12.2 + H100)
+# Test PyTorch 2.10.0 on MareNostrum 5 (CUDA 12.6 + H100)
 # =============================================================================
 #
-# The wheel was built from source with patches for CUDA 12.2 compat:
-#   - c10/util/C++17.h: enabled c10::guts::apply for CUDA (not just HIP)
-#   - aten/src/ATen/native/cuda/Loops.cuh: use c10::guts::apply always
-#   - nvidia-nccl-cu12 pip package removed (conflicts with system NCCL 2.24.3)
-#
-# Wheel location: /gpfs/projects/ehpc608/pytorch-build/dist/torch-*.whl
+# PyTorch 2.10 pip wheels support CUDA 12.6 out of the box, so no source
+# patches or custom builds are needed.
 #
 # Usage:
 #   cd ~/Documents/Git/alphanovo
@@ -29,7 +25,7 @@
 
 set -euo pipefail
 
-VENV_DIR="/gpfs/projects/ehpc608/alphanovo_venv"
+VENV_DIR="/gpfs/projects/ehpc608/${USER}/alphanovo_venv"
 PROJECT_DIR="${SLURM_SUBMIT_DIR}"
 CONTAINER="/gpfs/projects/ehpc608/containers/python-3.12.sif"
 
@@ -40,7 +36,7 @@ echo "============================================"
 
 mkdir -p logs/mn5
 
-module load cuda/12.2
+module load cuda/12.6
 module load cudnn/9.6.0-cuda12
 module load nccl/2.24.3-1
 
@@ -76,7 +72,7 @@ singularity exec \
     --nv \
     --bind /gpfs:/gpfs \
     --bind /apps:/apps \
-    --bind /usr/local/cuda-12.2:/usr/local/cuda-12.2 \
+    --bind /usr/local/cuda-12.6:/usr/local/cuda-12.6 \
     --pwd "${PROJECT_DIR}" \
     --env SINGULARITY_TMPDIR="/tmp/${USER}_singularity" \
     --env LD_LIBRARY_PATH="${HOST_LD_PATH}:\${LD_LIBRARY_PATH}" \
@@ -100,7 +96,7 @@ singularity exec \
     --nv \
     --bind /gpfs:/gpfs \
     --bind /apps:/apps \
-    --bind /usr/local/cuda-12.2:/usr/local/cuda-12.2 \
+    --bind /usr/local/cuda-12.6:/usr/local/cuda-12.6 \
     --pwd "${PROJECT_DIR}" \
     --env LD_LIBRARY_PATH="${HOST_LD_PATH}:\${LD_LIBRARY_PATH}" \
     "${CONTAINER}" \

@@ -28,8 +28,8 @@ PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # Where to store container and venv
 CONTAINER_DIR="/gpfs/projects/ehpc608/containers"
 CONTAINER="${CONTAINER_DIR}/python-3.12.sif"
-VENV_DIR="/gpfs/projects/ehpc608/alphanovo_venv"
-UV_DIR="/gpfs/projects/ehpc608/uv"
+VENV_DIR="/gpfs/projects/ehpc608/${USER}/alphanovo_venv"
+UV_DIR="/gpfs/projects/ehpc608/${USER}/uv"
 
 echo "=== AlphaNovo MN5 Setup ==="
 echo "Project:   ${PROJECT_DIR}"
@@ -77,7 +77,7 @@ echo ""
 # so we must run the install inside the container. We bind-mount the host's
 # uv (static binary) and git into the container.
 echo "=== Installing AlphaNovo dependencies ==="
-echo "    This installs PyTorch 2.5.x with bundled CUDA 12 runtime."
+echo "    This installs PyTorch 2.10.x with bundled CUDA 12.6 runtime."
 echo "    May take 5-10 minutes..."
 
 # Install uv into a shared directory on GPFS

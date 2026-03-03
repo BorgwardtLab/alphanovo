@@ -32,7 +32,7 @@ set -euo pipefail
 # === Configuration ===
 PROJECT_DIR="${SLURM_SUBMIT_DIR}"
 CONTAINER="/gpfs/projects/ehpc608/containers/python-3.12.sif"
-VENV_DIR="/gpfs/projects/ehpc608/alphanovo_venv"
+VENV_DIR="/gpfs/projects/ehpc608/${USER}/alphanovo_venv"
 DATA_PREFIX="/gpfs/projects/ehpc608/metaptcm"
 CHECKPOINT_DIR="/gpfs/projects/ehpc608/checkpoints/${SLURM_JOB_ID}"
 LOG_DIR="${PROJECT_DIR}/logs/mn5"
