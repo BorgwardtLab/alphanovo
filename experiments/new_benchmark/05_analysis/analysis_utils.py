@@ -638,3 +638,120 @@ def save_figure(fig: plt.Figure, path: Path, description: str = "") -> None:
     fig.savefig(svg_path, bbox_inches="tight")
     plt.close(fig)
     logger.info(f"Saved {description}: {path}, {svg_path}")
+
+
+# ---------------------------------------------------------------------------
+# FDR / q-value utilities
+# ---------------------------------------------------------------------------
+
+
+def compute_nonparametric_qvalues(scores: np.ndarray) -> np.ndarray:
+    """Non-parametric q-values from calibrated P(correct) scores.
+
+    Ranks PSMs by descending calibrated score, treats PEP = 1 - score as
+    the posterior error probability, then computes q-values as the
+    cumulative mean of PEP with Storey-Tibshirani monotonicity enforcement.
+
+    Parameters
+    ----------
+    scores : np.ndarray
+        Calibrated P(correct) scores in [0, 1], shape ``(N,)``.
+
+    Returns
+    -------
+    np.ndarray
+        q-values in the same order as *scores*, shape ``(N,)``.
+        Monotonically non-decreasing when sorted by descending score.
+    """
+    order = np.argsort(-scores)
+    pep = 1.0 - scores[order]
+    qvals_sorted = np.cumsum(pep) / np.arange(1, len(pep) + 1)
+    qvals_sorted = np.minimum.accumulate(qvals_sorted[::-1])[::-1]
+    qvals = np.empty_like(scores)
+    qvals[order] = qvals_sorted
+    return qvals
+
+
+def compute_groundtruth_fdr(
+    scores: np.ndarray,
+    has_label: np.ndarray,
+    is_correct: np.ndarray,
+) -> np.ndarray:
+    """Database-grounded FDR from search engine labels.
+
+    Ranks all PSMs by descending *scores*.  At each rank *k*, FDR is the
+    cumulative number of labeled-but-incorrect PSMs divided by the
+    cumulative number of labeled PSMs within ranks 1..k.
+
+    Parameters
+    ----------
+    scores : np.ndarray
+        Scores used for ranking, shape ``(N,)``.
+    has_label : np.ndarray
+        Boolean mask — True where a search engine result exists.
+    is_correct : np.ndarray
+        Boolean mask — True where the de novo prediction matches the
+        search engine result.
+
+    Returns
+    -------
+    np.ndarray
+        FDR values in the same order as *scores*, shape ``(N,)``.
+        Positions without a label are ``np.nan``.
+    """
+    order = np.argsort(-scores)
+    has_label_sorted = has_label[order].astype(bool)
+    is_correct_sorted = is_correct[order].astype(bool)
+
+    cum_labeled = np.cumsum(has_label_sorted)
+    cum_incorrect = np.cumsum(has_label_sorted & ~is_correct_sorted)
+
+    fdr_sorted = np.full(len(scores), np.nan)
+    valid = cum_labeled > 0
+    fdr_sorted[valid] = cum_incorrect[valid] / cum_labeled[valid]
+    fdr_sorted[valid] = np.minimum.accumulate(fdr_sorted[valid][::-1])[::-1]
+
+    fdr = np.empty_like(scores)
+    fdr[order] = fdr_sorted
+    return fdr
+
+
+def psm_count_at_fdr(
+    scores: np.ndarray,
+    has_label: np.ndarray,
+    is_correct: np.ndarray,
+    fdr_thresholds: list[float],
+) -> dict[float, int]:
+    """Count correct PSMs at given FDR thresholds using non-parametric FDR.
+
+    Parameters
+    ----------
+    scores : np.ndarray
+        Calibrated P(correct) scores, shape ``(N,)``.
+    has_label : np.ndarray
+        Boolean mask — True where a search engine result exists.
+    is_correct : np.ndarray
+        Boolean mask — True where the prediction matches.
+    fdr_thresholds : list[float]
+        FDR thresholds, e.g. ``[0.01, 0.05, 0.10]``.
+
+    Returns
+    -------
+    dict[float, int]
+        Mapping ``{threshold: n_correct_psms}``.
+    """
+    qvals = compute_nonparametric_qvalues(scores)
+    order = np.argsort(-scores)
+    qvals_sorted = qvals[order]
+    is_correct_sorted = is_correct[order].astype(bool)
+    has_label_sorted = has_label[order].astype(bool)
+
+    results: dict[float, int] = {}
+    for thr in fdr_thresholds:
+        passing = qvals_sorted <= thr
+        if not passing.any():
+            results[thr] = 0
+            continue
+        last_idx = np.where(passing)[0][-1]
+        results[thr] = int((is_correct_sorted[: last_idx + 1] & has_label_sorted[: last_idx + 1]).sum())
+    return results

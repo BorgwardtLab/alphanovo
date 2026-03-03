@@ -52,11 +52,14 @@ from analysis_utils import (  # noqa: E402
     STRATEGY_LABELS,
     STRATEGY_LINESTYLES,
     BenchmarkData,
+    compute_groundtruth_fdr,
+    compute_nonparametric_qvalues,
     load_data,
+    psm_count_at_fdr,
     save_figure,
     setup_plot_style,
 )
-from run_all import _compute_ece, select_best_strategy  # noqa: E402
+from run_all import FDR_THRESHOLDS, _build_model_list, _compute_ece, select_best_strategy  # noqa: E402
 from search_engine_loader import load_deleaked_hdf, load_search_engine_results  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -741,6 +744,259 @@ def plot_combined_model_comparison(bundles: list[DatasetBundle]) -> plt.Figure:
 
 
 # ---------------------------------------------------------------------------
+# D1 — Q-value Profile (deleaked, one panel per model per dataset)
+# ---------------------------------------------------------------------------
+
+
+def plot_combined_qvalue_profile(bundles: list[DatasetBundle]) -> plt.Figure:
+    """Combined D1: non-parametric vs ground-truth q-values across datasets."""
+    fig, axes = _make_grid()
+
+    for ax, b in zip(axes, bundles):
+        _panel_title(ax, b.short_name)
+        data = b.data_deleaked
+        best = b.best_strategies
+        models = _build_model_list(data)
+
+        for model_name, df, model_color in models:
+            strat = best.get(model_name)
+            if strat is None:
+                continue
+            cal_col = STRATEGIES[strat]
+            if cal_col not in df.columns:
+                continue
+
+            scores = df[cal_col].values
+            valid = np.isfinite(scores)
+            has_label = (
+                df["has_search_result"].values if "has_search_result" in df.columns else np.zeros(len(df), dtype=bool)
+            )
+            is_correct = (
+                df["matches_search_result"].values
+                if "matches_search_result" in df.columns
+                else np.zeros(len(df), dtype=bool)
+            )
+
+            scores_v = scores[valid]
+            order = np.argsort(-scores_v)
+            qvals_np = compute_nonparametric_qvalues(scores_v)[order]
+            qvals_gt = compute_groundtruth_fdr(scores_v, has_label[valid], is_correct[valid])[order]
+
+            ranks = np.arange(1, len(scores_v) + 1)
+            ax.plot(ranks, qvals_np, color=model_color, linestyle="-", linewidth=1.0, label=f"{model_name} NP")
+            gt_valid = np.isfinite(qvals_gt)
+            ax.plot(
+                ranks[gt_valid],
+                qvals_gt[gt_valid],
+                color=model_color,
+                linestyle="--",
+                linewidth=0.8,
+                alpha=0.7,
+                label=f"{model_name} GT",
+            )
+
+        ax.set_ylim(0, 0.3)
+        ax.legend(fontsize=4, loc="upper left")
+
+    _strip_inner_labels(axes, xlabel="PSMs accepted", ylabel="q-value")
+    fig.tight_layout()
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# D2 — FDR and PEP Profile (deleaked)
+# ---------------------------------------------------------------------------
+
+
+def plot_combined_fdr_pep_profile(bundles: list[DatasetBundle]) -> plt.Figure:
+    """Combined D2: FDR and PEP profiles across datasets."""
+    fig, axes = _make_grid()
+
+    for ax, b in zip(axes, bundles):
+        _panel_title(ax, b.short_name)
+        data = b.data_deleaked
+        best = b.best_strategies
+        models = _build_model_list(data)
+
+        for model_name, df, model_color in models:
+            strat = best.get(model_name)
+            if strat is None:
+                continue
+            cal_col = STRATEGIES[strat]
+            if cal_col not in df.columns:
+                continue
+
+            scores = df[cal_col].values
+            valid = np.isfinite(scores)
+            scores_v = scores[valid]
+            order = np.argsort(-scores_v)
+            pep_sorted = 1.0 - scores_v[order]
+            fdr_sorted = np.cumsum(pep_sorted) / np.arange(1, len(pep_sorted) + 1)
+            fdr_sorted = np.minimum.accumulate(fdr_sorted[::-1])[::-1]
+
+            ranks = np.arange(1, len(scores_v) + 1)
+            ax.plot(ranks, fdr_sorted, color=model_color, linestyle="-", linewidth=1.0, label=f"{model_name} FDR")
+            ax.plot(
+                ranks,
+                pep_sorted,
+                color=model_color,
+                linestyle="--",
+                linewidth=0.8,
+                alpha=0.6,
+                label=f"{model_name} PEP",
+            )
+
+        ax.set_ylim(0, 0.3)
+        ax.legend(fontsize=4, loc="upper left")
+
+    _strip_inner_labels(axes, xlabel="PSMs accepted", ylabel="FDR / PEP")
+    fig.tight_layout()
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# D3 — FDR Estimation Comparison (deleaked)
+# ---------------------------------------------------------------------------
+
+
+def plot_combined_fdr_estimation_comparison(bundles: list[DatasetBundle]) -> plt.Figure:
+    """Combined D3: three FDR estimation approaches across datasets."""
+    fig, axes = _make_grid()
+
+    for ax, b in zip(axes, bundles):
+        _panel_title(ax, b.short_name)
+        data = b.data_deleaked
+        best = b.best_strategies
+        models = _build_model_list(data)
+
+        for model_name, df, model_color in models:
+            strat = best.get(model_name)
+            if strat is None:
+                continue
+            cal_col = STRATEGIES[strat]
+            if cal_col not in df.columns:
+                continue
+
+            scores_cal = df[cal_col].values
+            scores_raw = df["raw_score"].values
+            valid_cal = np.isfinite(scores_cal)
+            valid_raw = np.isfinite(scores_raw)
+            has_label = (
+                df["has_search_result"].values if "has_search_result" in df.columns else np.zeros(len(df), dtype=bool)
+            )
+            is_correct = (
+                df["matches_search_result"].values
+                if "matches_search_result" in df.columns
+                else np.zeros(len(df), dtype=bool)
+            )
+
+            # (a) Non-parametric from calibrated
+            sc = scores_cal[valid_cal]
+            order_a = np.argsort(-sc)
+            qvals_a = compute_nonparametric_qvalues(sc)[order_a]
+            ranks_a = np.arange(1, len(sc) + 1)
+            ax.plot(ranks_a, qvals_a, color=model_color, linestyle="-", linewidth=1.0, label=f"{model_name} NP")
+
+            # (b) DB-grounded on calibrated
+            gt_cal = compute_groundtruth_fdr(sc, has_label[valid_cal], is_correct[valid_cal])[order_a]
+            gt_cal_valid = np.isfinite(gt_cal)
+            ax.plot(
+                ranks_a[gt_cal_valid],
+                gt_cal[gt_cal_valid],
+                color=model_color,
+                linestyle="--",
+                linewidth=0.8,
+                alpha=0.7,
+                label=f"{model_name} DB-cal",
+            )
+
+            # (c) DB-grounded on raw
+            sr = scores_raw[valid_raw]
+            order_c = np.argsort(-sr)
+            gt_raw = compute_groundtruth_fdr(sr, has_label[valid_raw], is_correct[valid_raw])[order_c]
+            gt_raw_valid = np.isfinite(gt_raw)
+            ranks_c = np.arange(1, len(sr) + 1)
+            ax.plot(
+                ranks_c[gt_raw_valid],
+                gt_raw[gt_raw_valid],
+                color=model_color,
+                linestyle=":",
+                linewidth=0.8,
+                alpha=0.5,
+                label=f"{model_name} DB-raw",
+            )
+
+        ax.set_ylim(0, 0.3)
+        ax.legend(fontsize=3.5, loc="upper left")
+
+    _strip_inner_labels(axes, xlabel="PSMs accepted", ylabel="FDR")
+    fig.tight_layout()
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# D4 — PSM Recovery at FDR Thresholds (deleaked)
+# ---------------------------------------------------------------------------
+
+
+def plot_combined_psm_recovery_at_fdr(bundles: list[DatasetBundle]) -> plt.Figure:
+    """Combined D4: correct PSMs recovered at FDR thresholds across datasets."""
+    fig, axes = _make_grid()
+
+    for ax, b in zip(axes, bundles):
+        _panel_title(ax, b.short_name)
+        data = b.data_deleaked
+        best = b.best_strategies
+        models = _build_model_list(data)
+
+        model_counts: list[tuple[str, str, dict[float, int]]] = []
+        for model_name, df, model_color in models:
+            strat = best.get(model_name)
+            if strat is None:
+                continue
+            cal_col = STRATEGIES[strat]
+            if cal_col not in df.columns:
+                continue
+            scores = df[cal_col].values
+            valid = np.isfinite(scores)
+            has_label = (
+                df["has_search_result"].values if "has_search_result" in df.columns else np.zeros(len(df), dtype=bool)
+            )
+            is_correct = (
+                df["matches_search_result"].values
+                if "matches_search_result" in df.columns
+                else np.zeros(len(df), dtype=bool)
+            )
+            counts = psm_count_at_fdr(scores[valid], has_label[valid], is_correct[valid], FDR_THRESHOLDS)
+            model_counts.append((model_name, model_color, counts))
+
+        if not model_counts:
+            ax.text(0.5, 0.5, "No data", transform=ax.transAxes, ha="center", va="center")
+            continue
+
+        n_groups = len(FDR_THRESHOLDS)
+        n_bars = len(model_counts)
+        bar_width = 0.8 / n_bars
+        x = np.arange(n_groups)
+
+        for i, (model_name, model_color, counts) in enumerate(model_counts):
+            offsets = x + (i - (n_bars - 1) / 2) * bar_width
+            heights = [counts[t] for t in FDR_THRESHOLDS]
+            bars = ax.bar(offsets, heights, bar_width, label=model_name, color=model_color, alpha=0.8)
+            for bar, h in zip(bars, heights):
+                if h > 0:
+                    ax.text(bar.get_x() + bar.get_width() / 2, h, f"{h:,}", ha="center", va="bottom", fontsize=4)
+
+        ax.set_xticks(x)
+        ax.set_xticklabels([f"{t:.0%}" for t in FDR_THRESHOLDS])
+        ax.legend(fontsize=4, loc="upper left")
+
+    _strip_inner_labels(axes, xlabel="FDR threshold", ylabel="Correct PSMs")
+    fig.tight_layout()
+    return fig
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
@@ -798,6 +1054,22 @@ def main(
     logger.info("Generating C2: model comparison (TabPFN-Prosit fixed)...")
     fig = plot_combined_model_comparison(bundles)
     save_figure(fig, out / "C2_model_comparison.pdf", "C2: model comparison")
+
+    logger.info("Generating D1: combined q-value profile...")
+    fig = plot_combined_qvalue_profile(bundles)
+    save_figure(fig, out / "D1_qvalue_profile.pdf", "D1: combined q-value profile")
+
+    logger.info("Generating D2: combined FDR/PEP profile...")
+    fig = plot_combined_fdr_pep_profile(bundles)
+    save_figure(fig, out / "D2_fdr_pep_profile.pdf", "D2: combined FDR/PEP profile")
+
+    logger.info("Generating D3: combined FDR estimation comparison...")
+    fig = plot_combined_fdr_estimation_comparison(bundles)
+    save_figure(fig, out / "D3_fdr_estimation_comparison.pdf", "D3: combined FDR estimation comparison")
+
+    logger.info("Generating D4: combined PSM recovery at FDR thresholds...")
+    fig = plot_combined_psm_recovery_at_fdr(bundles)
+    save_figure(fig, out / "D4_psm_recovery_at_fdr.pdf", "D4: combined PSM recovery at FDR")
 
     logger.info(f"All combined figures saved to {out}")
 
