@@ -2,6 +2,13 @@
 
 This a file intended for AI coding agents to instruct them how to interact with this codebase.
 
+## Compute
+
+- **No local compute**: Do not run data processing, feature extraction, or any non-trivial compute on the login node. Use SLURM interactive sessions or batch jobs on compute nodes instead.
+- **CPU jobs**: Use `p.hpcl94c` for all CPU-bound work (feature extraction, data processing, index building).
+- **GPU jobs**: Use `rtx5000` for GPU-bound work (model training, TabPFN calibration).
+- **Interactive testing**: When validating a script on a single project/file, use `srun --partition=p.hpcl94c --cpus-per-task=4 --mem=64G --time=01:00:00 --pty bash` to get an interactive shell on a compute node.
+
 ## SLURM Jobs
 
 - **Never cancel or modify jobs you did not submit.** Only cancel jobs that you explicitly started in the current session. Other running jobs belong to the user or other processes.
