@@ -1176,26 +1176,26 @@ def generate_readme(
         "",
         "| Figure | Description |",
         "|--------|-------------|",
-        "| `precision_recall.pdf` | **A1** — Precision-recall per calibration strategy (deleaked subset) |",
-        "| `calibration_curve.pdf` | **A2** — Reliability diagram with ECE per strategy (deleaked subset) |",
-        "| `score_distribution.pdf` | **A3** — Histogram of calibrated scores (full set) |",
+        "| `A1_precision_recall.pdf` | **A1** — Precision-recall per calibration strategy (deleaked subset) |",
+        "| `A2_calibration_curve.pdf` | **A2** — Reliability diagram with ECE per strategy (deleaked subset) |",
+        "| `A3_score_distribution.pdf` | **A3** — Histogram of calibrated scores (full set) |",
         "",
         "### `B_identification/` — Which model recovers the most high-quality hits?",
         "",
         "| Figure | Description |",
         "|--------|-------------|",
-        "| `precision_at_coverage.pdf` | **B1** — Precision vs coverage (full set) |",
-        "| `cumulative_ids.pdf` | **B2** — Cumulative IDs above score threshold (full set) |",
-        "| `fasta_match_rate.pdf` | **B3** — FASTA match rate over score threshold (full set) |",
+        "| `B1_precision_at_coverage.pdf` | **B1** — Precision vs coverage (full set) |",
+        "| `B2_cumulative_ids.pdf` | **B2** — Cumulative IDs above score threshold (full set) |",
+        "| `B3_fasta_match_rate.pdf` | **B3** — FASTA match rate over score threshold (full set) |",
         "",
         "### `C_fdr/` — FDR analysis (Winnow Figure 4-style)",
         "",
         "| Figure | Description |",
         "|--------|-------------|",
-        "| `qvalue_profile.pdf` | **C1** — Non-parametric vs ground-truth q-values (deleaked subset) |",
-        "| `fdr_pep_profile.pdf` | **C2** — FDR and PEP profiles across ranked predictions (deleaked subset) |",
-        "| `fdr_estimation_comparison.pdf` | **C3** — FDR estimation: non-parametric vs database-grounded (deleaked subset) |",
-        "| `psm_recovery_at_fdr.pdf` | **C4** — Correct PSMs recovered at 1%/5%/10% FDR (deleaked subset) |",
+        "| `C1_qvalue_profile.pdf` | **C1** — Non-parametric vs ground-truth q-values (deleaked subset) |",
+        "| `C2_fdr_pep_profile.pdf` | **C2** — FDR and PEP profiles across ranked predictions (deleaked subset) |",
+        "| `C3_fdr_estimation_comparison.pdf` | **C3** — FDR estimation: non-parametric vs database-grounded (deleaked subset) |",
+        "| `C4_psm_recovery_at_fdr.pdf` | **C4** — Correct PSMs recovered at 1%/5%/10% FDR (deleaked subset) |",
         "",
         "## Tables",
         "",
@@ -1277,17 +1277,17 @@ def main(
     dir_a.mkdir(parents=True, exist_ok=True)
 
     fig = plot_precision_recall(data_deleaked)
-    save_figure(fig, dir_a / "precision_recall.pdf", "A1: precision-recall (deleaked)")
+    save_figure(fig, dir_a / "A1_precision_recall.pdf", "A1: precision-recall (deleaked)")
 
     fig = plot_calibration_curve(data_deleaked, best_strategies)
-    save_figure(fig, dir_a / "calibration_curve.pdf", "A2: calibration curve (deleaked)")
+    save_figure(fig, dir_a / "A2_calibration_curve.pdf", "A2: calibration curve (deleaked)")
 
     # Load de novo predictions with full search engine results.
     logger.info("Loading de novo predictions with full search engine results...")
     data_full = load_data(dataset=dataset, alphanovo_key=alphanovo_key, search_df=full_search_df)
 
     fig = plot_score_distribution(data_full, best_strategies)
-    save_figure(fig, dir_a / "score_distribution.pdf", "A3: score distribution (full)")
+    save_figure(fig, dir_a / "A3_score_distribution.pdf", "A3: score distribution (full)")
 
     # ===================================================================
     # Narrative B — Which model recovers the most high-quality hits?
@@ -1296,14 +1296,14 @@ def main(
     dir_b.mkdir(parents=True, exist_ok=True)
 
     fig = plot_precision_at_coverage(data_full, best_strategies)
-    save_figure(fig, dir_b / "precision_at_coverage.pdf", "B1: precision at coverage (full)")
+    save_figure(fig, dir_b / "B1_precision_at_coverage.pdf", "B1: precision at coverage (full)")
 
     fig = plot_cumulative_ids(data_full, best_strategies)
-    save_figure(fig, dir_b / "cumulative_ids.pdf", "B2: cumulative IDs (full)")
+    save_figure(fig, dir_b / "B2_cumulative_ids.pdf", "B2: cumulative IDs (full)")
 
     fig = plot_fasta_match_rate(data_full, best_strategies)
     if fig is not None:
-        save_figure(fig, dir_b / "fasta_match_rate.pdf", "B3: FASTA match rate (full)")
+        save_figure(fig, dir_b / "B3_fasta_match_rate.pdf", "B3: FASTA match rate (full)")
 
     # ===================================================================
     # Narrative C — FDR Analysis (Winnow Figure 4-style)
@@ -1312,16 +1312,16 @@ def main(
     dir_c.mkdir(parents=True, exist_ok=True)
 
     fig = plot_qvalue_profile(data_deleaked, best_strategies)
-    save_figure(fig, dir_c / "qvalue_profile.pdf", "C1: q-value profile (deleaked)")
+    save_figure(fig, dir_c / "C1_qvalue_profile.pdf", "C1: q-value profile (deleaked)")
 
     fig = plot_fdr_pep_profile(data_deleaked, best_strategies)
-    save_figure(fig, dir_c / "fdr_pep_profile.pdf", "C2: FDR and PEP profile (deleaked)")
+    save_figure(fig, dir_c / "C2_fdr_pep_profile.pdf", "C2: FDR and PEP profile (deleaked)")
 
     fig = plot_fdr_estimation_comparison(data_deleaked, best_strategies)
-    save_figure(fig, dir_c / "fdr_estimation_comparison.pdf", "C3: FDR estimation comparison (deleaked)")
+    save_figure(fig, dir_c / "C3_fdr_estimation_comparison.pdf", "C3: FDR estimation comparison (deleaked)")
 
     fig = plot_psm_recovery_at_fdr(data_deleaked, best_strategies)
-    save_figure(fig, dir_c / "psm_recovery_at_fdr.pdf", "C4: PSM recovery at FDR thresholds (deleaked)")
+    save_figure(fig, dir_c / "C4_psm_recovery_at_fdr.pdf", "C4: PSM recovery at FDR thresholds (deleaked)")
 
     # --- Tables ---
     tbl = summary_table(data_full)

@@ -28,6 +28,7 @@ import json
 import re
 import shutil
 import subprocess
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Annotated
 
@@ -374,7 +375,11 @@ def _process_raw_file(
         XIC features for all precursors from this raw file.
     """
     logger.info(f"Loading MS1 scans from {mzml_path.name}...")
-    ms1_scans = _load_ms1_scans(mzml_path)
+    try:
+        ms1_scans = _load_ms1_scans(mzml_path)
+    except Exception as e:
+        logger.error(f"Failed to parse {mzml_path.name}: {e}")
+        return pd.DataFrame()
     logger.info(f"Loaded {len(ms1_scans)} MS1 scans")
 
     if not ms1_scans:
@@ -383,11 +388,14 @@ def _process_raw_file(
 
     rows: list[dict] = []
     for _, row in precursors.iterrows():
+        target_mz = (
+            float(row["precursor_mz_observed"])
+            if pd.notna(row["precursor_mz_observed"])
+            else float(row["precursor_mz"])
+        )
         features = _extract_xic_from_ms1(
             ms1_scans=ms1_scans,
-            target_mz=float(row["precursor_mz_observed"])
-            if pd.notna(row["precursor_mz_observed"])
-            else float(row["precursor_mz"]),
+            target_mz=target_mz,
             target_rt=float(row["rt"]),
             charge=int(row["charge"]) if pd.notna(row["charge"]) else 2,
         )
@@ -396,6 +404,48 @@ def _process_raw_file(
         rows.append(features)
 
     return pd.DataFrame(rows)
+
+
+def _process_one_file_task(args: tuple) -> pd.DataFrame:
+    """Process a single raw file end-to-end (for parallel file processing).
+
+    Parameters
+    ----------
+    args : tuple
+        (raw_name, precursors_dict, raw_data_dir, cache_dir) where
+        precursors_dict is a dict-of-lists from DataFrame.to_dict("list").
+
+    Returns
+    -------
+    pd.DataFrame
+        XIC features, or empty DataFrame on failure.
+    """
+    raw_name, prec_dict, raw_data_dir_str, cache_dir_str = args
+    raw_data_dir = Path(raw_data_dir_str)
+    cache_dir = Path(cache_dir_str)
+    precursors = pd.DataFrame(prec_dict)
+
+    mzml_path = _find_mzml_for_raw(raw_name, raw_data_dir)
+
+    if mzml_path is not None:
+        return _process_raw_file(raw_name, precursors, mzml_path)
+
+    raw_path = _find_raw_for_name(raw_name, raw_data_dir)
+    if raw_path is None:
+        logger.warning(f"No mzML or .raw file for {raw_name} — skipping")
+        return pd.DataFrame()
+
+    converted_mzml = _convert_raw_to_mzml(raw_path, cache_dir)
+    if converted_mzml is None:
+        logger.warning(f"Conversion failed for {raw_name} — skipping")
+        return pd.DataFrame()
+
+    try:
+        return _process_raw_file(raw_name, precursors, converted_mzml)
+    finally:
+        if converted_mzml.exists():
+            converted_mzml.unlink()
+            logger.info(f"Deleted temporary mzML: {converted_mzml.name}")
 
 
 def _find_mzml_for_raw(raw_name: str, raw_data_dir: Path) -> Path | None:
@@ -458,6 +508,10 @@ def extract(
         Path,
         typer.Option("--cache-dir", help="Temporary directory for mzML conversion"),
     ] = Path("data/conversion_cache"),
+    workers: Annotated[
+        int,
+        typer.Option("--workers", "-w", help="Parallel workers for file-level processing"),
+    ] = 1,
 ) -> None:
     """Extract Tier 2 XIC features for a single project."""
     with open(shard_index_path) as f:
@@ -476,39 +530,41 @@ def extract(
         raw_data_dir = PROJECTS_DIR / project
 
     raw_names = precursors["raw_name"].unique()
-    logger.info(f"Processing {len(raw_names)} raw files for {project}")
+    logger.info(f"Processing {len(raw_names)} raw files for {project} ({workers} workers)")
 
-    all_features: list[pd.DataFrame] = []
     project_cache = cache_dir / project
 
-    for raw_name in raw_names:
-        prec_subset = precursors[precursors["raw_name"] == raw_name]
-        logger.info(f"Processing {raw_name} ({len(prec_subset):,} precursors)")
+    if workers <= 1:
+        all_features: list[pd.DataFrame] = []
+        for raw_name in raw_names:
+            prec_subset = precursors[precursors["raw_name"] == raw_name]
+            logger.info(f"Processing {raw_name} ({len(prec_subset):,} precursors)")
+            result = _process_one_file_task(
+                (
+                    raw_name,
+                    prec_subset.to_dict("list"),
+                    str(raw_data_dir),
+                    str(project_cache),
+                )
+            )
+            if not result.empty:
+                all_features.append(result)
+    else:
+        tasks = []
+        for raw_name in raw_names:
+            prec_subset = precursors[precursors["raw_name"] == raw_name]
+            tasks.append(
+                (
+                    raw_name,
+                    prec_subset.to_dict("list"),
+                    str(raw_data_dir),
+                    str(project_cache),
+                )
+            )
 
-        mzml_path = _find_mzml_for_raw(raw_name, raw_data_dir)
-
-        if mzml_path is not None:
-            features = _process_raw_file(raw_name, prec_subset, mzml_path)
-            all_features.append(features)
-            continue
-
-        raw_path = _find_raw_for_name(raw_name, raw_data_dir)
-        if raw_path is None:
-            logger.warning(f"No mzML or .raw file for {raw_name} — skipping")
-            continue
-
-        converted_mzml = _convert_raw_to_mzml(raw_path, project_cache)
-        if converted_mzml is None:
-            logger.warning(f"Conversion failed for {raw_name} — skipping")
-            continue
-
-        try:
-            features = _process_raw_file(raw_name, prec_subset, converted_mzml)
-            all_features.append(features)
-        finally:
-            if converted_mzml.exists():
-                converted_mzml.unlink()
-                logger.info(f"Deleted temporary mzML: {converted_mzml.name}")
+        logger.info(f"Submitting {len(tasks)} files to {workers} workers")
+        with ProcessPoolExecutor(max_workers=workers) as executor:
+            all_features = [df for df in executor.map(_process_one_file_task, tasks) if not df.empty]
 
     if project_cache.exists() and not any(project_cache.iterdir()):
         project_cache.rmdir()

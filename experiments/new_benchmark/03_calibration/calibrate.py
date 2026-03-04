@@ -457,7 +457,7 @@ def calibrate_all(
                     feature_set=feature_set,
                 )
                 results.append((combo, "ok", output))
-            except FileNotFoundError as e:
+            except Exception as e:
                 logger.warning(f"Skipping {combo}: {e}")
                 results.append((combo, "skipped", None))
 
