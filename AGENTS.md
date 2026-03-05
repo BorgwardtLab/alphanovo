@@ -36,6 +36,19 @@ I want to use `numpy`-style docstrings.
 Use a `pytest`-based test suite. Make extensive use of fixtures, instead of setup and teardowns and variables created
 locally. If you see the same types of variables created in different tests, make a fixture.
 
+### Dead test code
+
+When modifying or reviewing the test suite, check for dead test code and remove it:
+
+- **Unused fixtures**: fixtures defined but never requested by any test function.
+- **Duplicate fixtures**: fixtures that shadow a broader-scoped fixture in `conftest.py` with identical logic.
+- **Unused imports**: imports only referenced by removed fixtures or tests.
+- **Cosmetic tests**: tests that only produce visual output (e.g. plots) with no assertions.
+- **Permanently skipped tests**: tests marked with `@pytest.mark.skip` that are never intended to run.
+- **Dead data**: variables or dict keys computed in fixtures but never accessed by any test.
+
+Every test should assert something meaningful about production behavior. If it doesn't, remove it.
+
 ### Docstring Testing
 
 Docstring examples are automatically tested when running `pytest`. The test suite uses both `xdoctest` and Python's built-in `doctest` to verify examples.
