@@ -244,8 +244,28 @@ class InferenceHelpersMixin:
         predictions: torch.Tensor,
         batch_size: int,
     ) -> torch.Tensor:
-        """
-        Derive sequence-level scores from token-level logits when sequences_scores are unavailable.
+        """Compute sequence-level log-probabilities as the sum of per-token log-probs.
+
+        Unlike HuggingFace's ``sequences_scores`` (which divides by sequence length
+        when ``length_penalty=1``), this returns the **raw sum** of token-level
+        log-probabilities.  After exponentiation this gives the product of per-token
+        probabilities, used as the peptide confidence score.
+
+        Parameters
+        ----------
+        gen_output : Any
+            Generation output from HuggingFace's ``generate()`` method.
+            Must contain a ``scores`` key with per-step logit tensors.
+        predictions : torch.Tensor
+            Generated token IDs, shape ``(batch_size, num_return_sequences, seq_len)``.
+        batch_size : int
+            Number of spectra in the batch.
+
+        Returns
+        -------
+        torch.Tensor
+            Sum of log-probabilities for each sequence, shape
+            ``(batch_size * num_return_sequences,)``.
         """
         token_scores = gen_output.get("scores", None)
         if token_scores is None or len(token_scores) == 0:
