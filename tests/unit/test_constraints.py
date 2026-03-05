@@ -231,10 +231,10 @@ def beam_sequences(alphabet):
                 [-18.0, -16.0, -14.0],  # Batch 1: cumulative scores
             ]
         ),
-        "expected_normalized_scores": torch.tensor(
+        "expected_scores": torch.tensor(
             [
-                [-14.0 / 8, -12.0 / 6, -10.0 / 5],  # Batch 0: normalized by length
-                [-18.0 / 9, -16.0 / 8, -14.0 / 7],  # Batch 1: normalized by length
+                [-14.0, -12.0, -10.0],  # Batch 0: cumulative (product) scores
+                [-18.0, -16.0, -14.0],  # Batch 1: cumulative (product) scores
             ]
         ),
         "lengths": [8, 6, 5, 9, 8, 7],

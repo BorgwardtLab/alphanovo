@@ -222,13 +222,11 @@ class InferenceHelpersMixin:
             Confidence scores, shape (batch_size, num_return_sequences).
         """
         num_return_sequences = self.generation_config.num_return_sequences  # type: ignore[attr-defined]
-        scores_1d = gen_output.get("sequences_scores", None)
-        if scores_1d is None:
-            scores_1d = self._compute_sequence_scores_from_token_scores(
-                gen_output=gen_output,
-                predictions=predictions,
-                batch_size=batch_size,
-            )
+        scores_1d = self._compute_sequence_scores_from_token_scores(
+            gen_output=gen_output,
+            predictions=predictions,
+            batch_size=batch_size,
+        )
 
         if num_return_sequences > 1:
             scores = einops.rearrange(scores_1d, "(b n) -> b n", b=batch_size, n=num_return_sequences)
