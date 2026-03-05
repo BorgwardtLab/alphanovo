@@ -9,6 +9,7 @@ This a file intended for AI coding agents to instruct them how to interact with 
 ## Git Commits and Pull Requests
 
 - **No co-authorship**: Do not add yourself as a co-author on commits or PR descriptions.
+- **Commit message format**: Use conventional commit syntax — `feat:`, `fix:`, `chore:`, `docs:`, `test:`, `refactor:`, etc. followed by a lowercase description. Example: `fix: use product for peptide confidence score`.
 - **PR descriptions**: Keep them minimal—include only a summary of the changes and the motivation for the PR. Nothing else.
 
 ## Project management
