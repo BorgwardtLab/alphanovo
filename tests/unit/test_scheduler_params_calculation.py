@@ -7,15 +7,9 @@ for accurate step counts.
 """
 
 import inspect
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import matplotlib.pyplot as plt
-import pytest
-import torch
-
 from alphanovo.model.alphanovo import AlphaNovo
-from alphanovo.model.schedulers import CosineWarmupScheduler, LinearWarmupScheduler, PolynomialWarmupScheduler
 from alphanovo.runtime.controller import ModelController
 
 
@@ -46,11 +40,6 @@ def test_model_controller_passes_scheduler_config(test_config, alphabet):
     controller.datamodule = mock_datamodule
     controller.trainer = mock_trainer
     controller.alphabet = alphabet
-    runner = ModelController(config)
-    runner.datamodule = mock_datamodule
-    runner.trainer = mock_trainer
-
-    runner.alphabet = alphabet
 
     with patch.object(AlphaNovo, "__init__", return_value=None) as mock_alphanovo_init:
         controller.initialize_model()
@@ -149,128 +138,3 @@ def test_model_init_params_structure_compliance():
         source = inspect.getsource(method)
         assert "schedule_type" in source, f"{method_name} should pass schedule_type"
         assert "warmup_iters" in source, f"{method_name} should pass warmup_iters"
-
-
-def _collect_learning_rates(scheduler, total_iters):
-    """Collect learning rates from a scheduler over iterations."""
-    lrs = []
-    for _ in range(total_iters):
-        lrs.append(scheduler.get_last_lr()[0])
-        scheduler.step()
-    return lrs
-
-
-def _create_and_save_plot(
-    schedule_type,
-    num_nodes,
-    num_devices,
-    dataset_size,
-    max_epochs,
-    effective_batch_size,
-    config,
-    warmup_display,
-    warmup_str,
-    warmup_iters,
-    total_iters,
-    learning_rate,
-    lrs,
-):
-    """Create and save learning rate schedule plot."""
-    plt.figure(figsize=(10, 6))
-    ax = plt.gca()
-    ax.plot(range(len(lrs)), lrs, linewidth=2)
-    ax.set_xlabel("Iteration", fontsize=12)
-    ax.set_ylabel("Learning Rate", fontsize=12)
-    ax.set_title(
-        f"Learning Rate: {schedule_type.capitalize()}\nTotal iters: {total_iters}, Warmup: {warmup_iters}",
-        fontsize=14,
-    )
-    ax.grid(visible=True, linestyle="--", alpha=0.3, color="grey")
-    ax.set_facecolor("#f5f5f5")
-    if warmup_iters > 0:
-        ax.axvline(x=warmup_iters, color="r", linestyle="--", alpha=0.7, label="End of Warmup")
-        ax.legend()
-    plt.tight_layout()
-    out_path = Path("./logs/test_logs")
-    out_path.mkdir(parents=True, exist_ok=True)
-    warmup_str = f"w{warmup_iters}"
-    plt.savefig(
-        out_path / f"lr_schedule_{schedule_type}_{warmup_str}_total{total_iters}.pdf",
-        dpi=300,
-        bbox_inches="tight",
-    )
-    plt.close()
-
-
-@pytest.mark.skip(reason="Skipping test_plot_learning_rate_schedules because it's slow.")
-@pytest.mark.parametrize("num_nodes", [1, 2, 4])
-@pytest.mark.parametrize("num_devices", [1, 2, 4, 8])
-@pytest.mark.parametrize("dataset_size", [100000])
-@pytest.mark.parametrize("schedule_type", ["cosine", "linear", "polynomial"])
-@pytest.mark.parametrize("warmup_iters", [10, 50, 100])
-@pytest.mark.parametrize("total_iters", [200, 500, 1000])
-def test_plot_learning_rate_schedules(num_nodes, num_devices, dataset_size, schedule_type, warmup_iters, total_iters):
-    """
-    Plot learning rate schedules as a function of iterations.
-
-    Creates plots similar to PyTorch documentation style, showing how the
-    learning rate changes over training iterations for both cosine and linear
-    schedulers. The plots are saved to the test logs directory.
-
-    Tests various combinations of nodes, devices, dataset sizes, and epochs to ensure
-    scheduler parameters are correctly calculated across different configurations.
-    Tests different warmup settings: fractional (0.05, 0.1) and fixed step count (50).
-    When warmup iterations exceed total iterations, verifies that a ValueError is raised.
-
-    Parameters
-    ----------
-    test_config : callable
-        Fixture providing test configuration.
-    alphabet : object
-        Fixture providing alphabet for model initialization.
-    num_nodes : int
-        Number of nodes for distributed training.
-    num_devices : int
-        Number of devices per node.
-    dataset_size : int
-        Size of the training dataset.
-    schedule_type : str
-        Type of learning rate schedule ("cosine" or "linear").
-    warmup_setting : float or int
-        Warmup setting: fractional (< 1.0) or fixed number of steps (>= 1.0).
-    max_epochs : int
-        Maximum number of training epochs.
-    """
-    if warmup_iters >= total_iters:
-        pytest.skip("warmup_iters must be less than total_iters")
-
-    learning_rate = 5e-4
-    decay_iters = total_iters - warmup_iters
-    optimizer = torch.optim.AdamW([torch.nn.Parameter(torch.zeros(1))], lr=learning_rate)
-
-    if schedule_type == "cosine":
-        scheduler = CosineWarmupScheduler(optimizer, warmup_iters=warmup_iters, decay_iters=decay_iters)
-    elif schedule_type == "polynomial":
-        scheduler = PolynomialWarmupScheduler(optimizer, warmup_iters=warmup_iters, decay_iters=decay_iters, power=1.0)
-    else:
-        scheduler = LinearWarmupScheduler(optimizer, warmup_iters=warmup_iters)
-
-    lrs = _collect_learning_rates(scheduler, total_iters)
-
-    _create_and_save_plot(
-        schedule_type,
-        num_nodes,
-        num_devices,
-        dataset_size,
-        max_epochs=None,
-        effective_batch_size=None,
-        config=None,
-        warmup_display=None,
-        warmup_str=None,
-        warmup_iters=warmup_iters,
-        total_iters=total_iters,
-        learning_rate=learning_rate,
-        lrs=lrs,
-    )
-
-    assert len(lrs) == total_iters, f"Expected {total_iters} learning rate values, got {len(lrs)}"

@@ -6,12 +6,6 @@ import torch
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.context import ContextConfig
 from alphanovo.model.decoder import PeptideDecoder
-from alphanovo.tokenizers import Alphabet
-
-
-@pytest.fixture(scope="session")
-def alphabet():
-    return Alphabet()
 
 
 @pytest.fixture

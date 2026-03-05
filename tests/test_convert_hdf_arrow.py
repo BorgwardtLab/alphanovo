@@ -58,7 +58,6 @@ def _sample_precursor_data() -> dict[str, Any]:
         "mod_sites_list": mod_sites_list,
         "n_aas": n_aas,
         "spec_idxs": spec_idxs,
-        "peak_counts": peak_counts,
         "all_mzs": all_mzs,
         "all_intensities": all_intensities,
     }
