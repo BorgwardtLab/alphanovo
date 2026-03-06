@@ -51,22 +51,6 @@ def controller(minimal_config):
     return ModelController(minimal_config)
 
 
-@pytest.fixture
-def mock_checkpoint(tmp_path):
-    """Create a mock checkpoint file."""
-    checkpoint_path = tmp_path / "model.ckpt"
-    # Create a minimal checkpoint
-    torch.save(
-        {
-            "state_dict": {},
-            "epoch": 0,
-            "loops": {"fit_loop": {"epoch_loop.batch_progress": {"current": {"processed": 0}}}},
-        },
-        checkpoint_path,
-    )
-    return str(checkpoint_path)
-
-
 class TestModelControllerInit:
     """Test ModelController initialization."""
 

@@ -14,7 +14,6 @@ from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.context import ContextConfig, project_context
 from alphanovo.model.decoder import PeptideDecoder
 from alphanovo.model.encoder import SpectrumEncoder
-from alphanovo.tokenizers import Alphabet
 
 
 class TestContextLookup:
@@ -56,11 +55,6 @@ class TestContextLookup:
 
 class TestCollatorWithContext:
     """Tests for Collator class with context support."""
-
-    @pytest.fixture
-    def alphabet(self):
-        """Fixture for alphabet."""
-        return Alphabet()
 
     def test_collator_without_context(self, alphabet):
         """Collator should work without context enabled."""
@@ -150,11 +144,6 @@ class TestEncoderWithContext:
 class TestDecoderWithContext:
     """Tests for PeptideDecoder with context conditioning."""
 
-    @pytest.fixture
-    def alphabet(self):
-        """Fixture for alphabet."""
-        return Alphabet()
-
     def test_decoder_without_context(self, alphabet):
         """Decoder should work without context."""
         decoder = PeptideDecoder(
@@ -198,11 +187,6 @@ class TestDecoderWithContext:
 
 class TestAlphaNovoWithContext:
     """Tests for AlphaNovo model with context conditioning."""
-
-    @pytest.fixture
-    def alphabet(self):
-        """Fixture for alphabet."""
-        return Alphabet()
 
     def test_model_without_context(self, alphabet):
         """AlphaNovo should work without context."""

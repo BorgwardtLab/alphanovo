@@ -1,82 +1,10 @@
-from pathlib import Path
-
-import matplotlib.pyplot as plt
 import pytest
 import torch
 
 from alphanovo.model.schedulers import (
-    CosineWarmupScheduler,
     InverseSqrtWarmupScheduler,
     PolynomialWarmupScheduler,
 )
-
-
-def test_plot_cosine_warmup_scheduler() -> None:
-    """Test that visualizes the cosine warmup scheduler's learning rate schedule."""
-    param = torch.nn.Parameter(torch.zeros(1))
-    optimizer = torch.optim.AdamW([param], lr=5e-4)
-
-    warmup_iters = 50
-    cosine_period = 261
-    scheduler = CosineWarmupScheduler(
-        optimizer,
-        warmup_iters=warmup_iters,
-        decay_iters=cosine_period,
-    )
-
-    lrs = []
-    for _ in range(cosine_period):
-        optimizer.step()
-        lrs.append(scheduler.get_lr()[0])
-        scheduler.step()
-
-    plt.figure(figsize=(10, 6))
-    plt.plot(lrs, label="Learning Rate")
-    plt.axvline(x=warmup_iters, color="r", linestyle="--", label="End of Warmup")
-    plt.xlabel("Iteration")
-    plt.ylabel("Learning Rate")
-    plt.title("Cosine Warmup Scheduler")
-    plt.legend()
-    plt.grid(visible=True)
-    out_path = Path("./logs/test_logs")
-    out_path.mkdir(parents=True, exist_ok=True)
-    plt.savefig(out_path / "cosine_warmup_schedule.pdf")
-    plt.close()
-
-
-def test_plot_polynomial_warmup_scheduler() -> None:
-    """Test that visualizes the polynomial warmup scheduler's learning rate schedule."""
-    param = torch.nn.Parameter(torch.zeros(1))
-    optimizer = torch.optim.AdamW([param], lr=5e-4)
-
-    warmup_iters = 50
-    decay_iters = 211  # Total 261 iterations
-    scheduler = PolynomialWarmupScheduler(
-        optimizer,
-        warmup_iters=warmup_iters,
-        decay_iters=decay_iters,
-        power=1.0,  # Linear decay (BART default)
-    )
-
-    total_iters = warmup_iters + decay_iters
-    lrs = []
-    for _ in range(total_iters):
-        optimizer.step()
-        lrs.append(scheduler.get_lr()[0])
-        scheduler.step()
-
-    plt.figure(figsize=(10, 6))
-    plt.plot(lrs, label="Learning Rate")
-    plt.axvline(x=warmup_iters, color="r", linestyle="--", label="End of Warmup")
-    plt.xlabel("Iteration")
-    plt.ylabel("Learning Rate")
-    plt.title("Polynomial Warmup Scheduler (power=1.0, BART-style)")
-    plt.legend()
-    plt.grid(visible=True)
-    out_path = Path("./logs/test_logs")
-    out_path.mkdir(parents=True, exist_ok=True)
-    plt.savefig(out_path / "polynomial_warmup_schedule.pdf")
-    plt.close()
 
 
 @pytest.mark.parametrize("power", [0.5, 1.0, 2.0])
@@ -122,38 +50,6 @@ def test_polynomial_scheduler_boundary_conditions() -> None:
     scheduler = PolynomialWarmupScheduler(optimizer, warmup_iters=10, decay_iters=0, power=1.0)
     assert scheduler.get_lr_factor(10) == 1.0, "End of warmup should be 1.0"
     assert scheduler.get_lr_factor(11) == 0.0, "Zero decay should go directly to end_lr_factor"
-
-
-def test_plot_inverse_sqrt_warmup_scheduler() -> None:
-    """Test that visualizes the inverse sqrt warmup scheduler's learning rate schedule."""
-    param = torch.nn.Parameter(torch.zeros(1))
-    optimizer = torch.optim.AdamW([param], lr=5e-4)
-
-    warmup_iters = 50
-    total_iters = 500
-    scheduler = InverseSqrtWarmupScheduler(
-        optimizer,
-        warmup_iters=warmup_iters,
-    )
-
-    lrs = []
-    for _ in range(total_iters):
-        optimizer.step()
-        lrs.append(scheduler.get_lr()[0])
-        scheduler.step()
-
-    plt.figure(figsize=(10, 6))
-    plt.plot(lrs, label="Learning Rate")
-    plt.axvline(x=warmup_iters, color="r", linestyle="--", label="End of Warmup")
-    plt.xlabel("Iteration")
-    plt.ylabel("Learning Rate")
-    plt.title("Inverse Sqrt Warmup Scheduler (T5-style)")
-    plt.legend()
-    plt.grid(visible=True)
-    out_path = Path("./logs/test_logs")
-    out_path.mkdir(parents=True, exist_ok=True)
-    plt.savefig(out_path / "inverse_sqrt_warmup_schedule.pdf")
-    plt.close()
 
 
 def test_inverse_sqrt_scheduler_warmup_phase() -> None:

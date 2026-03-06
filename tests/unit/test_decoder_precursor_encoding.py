@@ -4,13 +4,6 @@ import pytest
 import torch
 
 from alphanovo.model.decoder import PeptideDecoder
-from alphanovo.tokenizers import Alphabet
-
-
-@pytest.fixture
-def alphabet():
-    """Create alphabet for testing."""
-    return Alphabet()
 
 
 class TestPrecursorEncodingInit:

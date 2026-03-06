@@ -14,13 +14,6 @@ from alphanovo.utils.metrics import (
 )
 
 
-def compute_peptide_accuracy(df):
-    """Compute exact match accuracy at peptide level."""
-    exact_matches = (df["predicted_sequence"] == df["target_sequence"]).sum()
-    total_peptides = len(df)
-    return exact_matches / total_peptides
-
-
 def compute_peptide_recovery_torch(preds, target, alphabet):
     """Compute exact match accuracy at peptide level using torchmetrics."""
     peptide_acc = PeptideRecovery(alphabet=alphabet)
@@ -148,14 +141,16 @@ def compute_peptide_f1_score_torch(preds, target, alphabet):
 
 
 def test_consistency_peptide_recovery(load_test_predictions, load_test_predictions_torch) -> None:
+    """Test that DataFrame-based and torchmetrics peptide recovery agree."""
     df = load_test_predictions
     preds, target = load_test_predictions_torch
 
-    # Compute accuracies
-    peptide_acc = compute_peptide_accuracy(df)
-    peptide_acc_torch = compute_peptide_recovery_torch(preds, target, alphabet=Alphabet())
-    logger.info(f"Peptide-level accuracy: {peptide_acc}")
-    logger.info(f"Peptide-level accuracy (torch): {peptide_acc_torch}")
+    exact_matches = (df["predicted_sequence"] == df["target_sequence"]).sum()
+    peptide_acc = exact_matches / len(df)
+
+    peptide_acc_torch, _ = compute_peptide_recovery_torch(preds, target, alphabet=Alphabet())
+
+    assert abs(float(peptide_acc) - float(peptide_acc_torch)) < 1e-6
 
 
 def test_consistency_amino_acid_accuracy(load_test_predictions, load_test_predictions_torch) -> None:
@@ -189,10 +184,10 @@ def test_consistency_acc_and_recall_and_f1_score(load_test_predictions_torch, al
     """
     preds, target = load_test_predictions_torch
 
-    acc, acc_values = compute_amino_acid_accuracy_torch(target, preds, alphabet=alphabet)
-    recall, recall_values = compute_peptide_recall_torch(preds, target, alphabet=alphabet)
-    precision, precision_values = compute_peptide_precision_torch(preds, target, alphabet=alphabet)
-    f1, f1_values = compute_peptide_f1_score_torch(preds, target, alphabet=alphabet)
+    _, acc_values = compute_amino_acid_accuracy_torch(target, preds, alphabet=alphabet)
+    _, recall_values = compute_peptide_recall_torch(preds, target, alphabet=alphabet)
+    _, precision_values = compute_peptide_precision_torch(preds, target, alphabet=alphabet)
+    _, f1_values = compute_peptide_f1_score_torch(preds, target, alphabet=alphabet)
 
     assert sum(recall_values == 1.0) == sum(acc_values == 1.0)
     assert sum(precision_values == 1.0) == sum(acc_values == 1.0)

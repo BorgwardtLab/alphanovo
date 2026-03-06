@@ -400,21 +400,18 @@ def test_configure_optimizers(alphanovo_model: AlphaNovo):
 
 
 def test_on_validation_epoch_end(alphanovo_model: AlphaNovo):
-    """Test on_validation_epoch_end resets metrics."""
+    """Test on_validation_epoch_end completes without raising."""
     alphanovo_model.on_validation_epoch_end()
-    # Should not raise any errors
 
 
 def test_on_test_epoch_end(alphanovo_model: AlphaNovo):
-    """Test on_test_epoch_end resets metrics."""
+    """Test on_test_epoch_end completes without raising."""
     alphanovo_model.on_test_epoch_end()
-    # Should not raise any errors
 
 
 def test_on_train_epoch_end(alphanovo_model: AlphaNovo):
-    """Test on_train_epoch_end method."""
+    """Test on_train_epoch_end completes without raising."""
     alphanovo_model.on_train_epoch_end()
-    # Should not raise any errors
 
 
 def test_inference_step_spec_idx_preserved(

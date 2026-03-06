@@ -19,7 +19,6 @@ from hydra import compose, initialize, initialize_config_dir
 from loguru import logger
 from omegaconf import OmegaConf
 from pyprojroot import here
-from torchmetrics.classification import MulticlassAccuracy, MulticlassF1Score, MulticlassPrecision, MulticlassRecall
 
 # Register custom resolvers for experiment IDs (same as scripts/train.py)
 # These ensure tests can load configs that use ${wandb_id:} and ${comet_key:}
@@ -44,13 +43,6 @@ from alphanovo.dataset.types import BatchDict
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.context import ContextConfig
 from alphanovo.tokenizers import Alphabet, BatchConverter
-from alphanovo.utils.metrics import (
-    AminoAcidMetric,
-    PeptideJaccard,
-    PeptideJaccardCount,
-    PeptideLevenshtein,
-    PeptideRecovery,
-)
 
 NO_SKIP_OPTION = "--no-skip"
 LOG_LEVEL_OPTION = "--test-log-level"
@@ -227,7 +219,7 @@ def test_peptide_protein():
 
 
 @pytest.fixture(scope="session")
-def exact_match_peptides(alphabet):
+def exact_match_peptides():
     """Peptide pairs that are exact matches."""
     return [
         ("PEPTIDE", "PEPTIDE"),
@@ -236,7 +228,7 @@ def exact_match_peptides(alphabet):
 
 
 @pytest.fixture(scope="session")
-def exact_match_peptides_single_sequence(alphabet):
+def exact_match_peptides_single_sequence():
     """Peptide pairs that are exact matches."""
     return [
         ("PEPTIDE", "PEPTIDE"),
@@ -253,7 +245,7 @@ def different_order_peptides():
 
 
 @pytest.fixture(scope="session")
-def different_order_peptides_single_sequence(alphabet):
+def different_order_peptides_single_sequence():
     """Peptide pairs with same AAs but different order."""
     return [
         ("PEPTIDE", "TIDEPEP"),
@@ -272,7 +264,7 @@ def substring_peptides():
 
 
 @pytest.fixture(scope="session")
-def substring_peptides_single_sequence(alphabet):
+def substring_peptides_single_sequence():
     """Peptide pairs where one is substring of other."""
     return [
         ("PEPTIDE", "PEPT"),
@@ -290,7 +282,7 @@ def similar_peptides():
 
 
 @pytest.fixture(scope="session")
-def similar_peptides_single_sequence(alphabet):
+def similar_peptides_single_sequence():
     """Peptide pairs that are similar but not identical."""
     return [
         ("PEPTIDE", "PEPTINE"),
@@ -307,7 +299,7 @@ def different_counts_peptides():
 
 
 @pytest.fixture(scope="session")
-def different_counts_peptides_single_sequence(alphabet):
+def different_counts_peptides_single_sequence():
     """Peptide pairs with different AA counts."""
     return [
         ("PEPTIDE", "PEPPTIDE"),
@@ -324,7 +316,7 @@ def completely_different_peptides():
 
 
 @pytest.fixture(scope="session")
-def completely_different_peptides_single_sequence(alphabet):
+def completely_different_peptides_single_sequence():
     """Peptide pairs that are completely different."""
     return [
         ("PEPTIDE", "QRSVVWX"),
@@ -475,14 +467,6 @@ def addition_of_repeating_substrings():
 
 
 @pytest.fixture(scope="session")
-def addition_of_repeating_substrings_single_sequence(alphabet):
-    """Peptide pairs with different AA counts."""
-    return [
-        ("PEPTIDE", "PEPTIDEPEP"),
-    ]
-
-
-@pytest.fixture(scope="session")
 def mismatching_peptide_from_model():
     """Peptide pairs with different AA counts."""
     return [
@@ -540,8 +524,6 @@ def test_data():
     vhkphk_encoded = alphabet.encode(test_vhkphk_sequence, test_vhkphk_mods, test_vhkphk_mod_sites)
     expected_vhkphk_tokens = torch.tensor([alphabet.cls_idx, *vhkphk_encoded, alphabet.eos_idx])
 
-    expected_vhkphk_precursor = np.array([745.4243, 2.0, 373.2158])
-
     vhkphk_mzs = np.load(os.path.join(dataset_path, "vhkphk_mzs.npy"))
     vhkphk_intensities = np.load(os.path.join(dataset_path, "vhkphk_intensities.npy"))
     expected_vhkphk_spectrum = np.column_stack((vhkphk_mzs, vhkphk_intensities))
@@ -557,8 +539,6 @@ def test_data():
     )
     expected_rpisadsaimnpask_tokens = torch.tensor([alphabet.cls_idx, *rpisadsaimnpask_encoded, alphabet.eos_idx])
 
-    expected_rpisadsaimnpask_precursor = np.array([1573.7925640898432, 3.0, 525.604797363281])
-
     rpisadsaimnpask_mzs = np.load(os.path.join(dataset_path, "rpisadsaimnpask_mzs.npy"))
     rpisadsaimnpask_intensities = np.load(os.path.join(dataset_path, "rpisadsaimnpask_intensities.npy"))
     expected_rpisadsaimnpask_spectrum = np.column_stack((rpisadsaimnpask_mzs, rpisadsaimnpask_intensities))
@@ -572,7 +552,6 @@ def test_data():
             "mod_sites": test_vhkphk_mod_sites,
             "mods": test_vhkphk_mods,
             "expected_tokens": expected_vhkphk_tokens,
-            "expected_precursor": expected_vhkphk_precursor,
             "expected_spectrum": expected_vhkphk_spectrum,
         },
         "rpisadsaimnpask": {
@@ -580,47 +559,8 @@ def test_data():
             "mod_sites": test_rpisadsaimnpask_mod_sites,
             "mods": test_rpisadsaimnpask_mods,
             "expected_tokens": expected_rpisadsaimnpask_tokens,
-            "expected_precursor": expected_rpisadsaimnpask_precursor,
             "expected_spectrum": expected_rpisadsaimnpask_spectrum,
         },
-    }
-
-
-@pytest.fixture
-def metrics():
-    return {
-        "recovery": PeptideRecovery(alphabet=alphabet),
-        "levenshtein": PeptideLevenshtein(alphabet=alphabet),
-        "jaccard": PeptideJaccard(alphabet=alphabet),
-        "jaccard_count": PeptideJaccardCount(alphabet=alphabet),
-        "f1_score": AminoAcidMetric(
-            MulticlassF1Score,
-            alphabet=alphabet,
-            num_classes=len(alphabet.tokens),
-            ignore_index=alphabet.padding_idx,
-            average="micro",
-        ),
-        "accuracy": AminoAcidMetric(
-            MulticlassAccuracy,
-            alphabet=alphabet,
-            num_classes=len(alphabet.tokens),
-            ignore_index=alphabet.padding_idx,
-            average="micro",
-        ),
-        "precision": AminoAcidMetric(
-            MulticlassPrecision,
-            alphabet=alphabet,
-            num_classes=len(alphabet.tokens),
-            ignore_index=alphabet.padding_idx,
-            average="micro",
-        ),
-        "recall": AminoAcidMetric(
-            MulticlassRecall,
-            alphabet=alphabet,
-            num_classes=len(alphabet.tokens),
-            ignore_index=alphabet.padding_idx,
-            average="micro",
-        ),
     }
 
 

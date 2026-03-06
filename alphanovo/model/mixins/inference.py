@@ -179,20 +179,21 @@ class InferenceHelpersMixin:
 
         flat_predictions = predictions.view(batch_size * num_return_sequences, -1)
 
-        charges = precursors[:, 1].to(device=device, dtype=torch.float32)
-        precursor_mzs = precursors[:, 2].to(device=device, dtype=torch.float32)
-
-        charges = charges.repeat_interleave(num_return_sequences)
-        precursor_mzs = precursor_mzs.repeat_interleave(num_return_sequences)
+        charges = precursors[:, 1].to(device=device, dtype=torch.float32).repeat_interleave(num_return_sequences)
+        precursor_mzs = precursors[:, 2].to(device=device, dtype=torch.float32).repeat_interleave(num_return_sequences)
 
         calc_mzs = self.alphabet.calc_mass_batch_from_tokens(flat_predictions, charges)
 
-        matches = torch.zeros_like(calc_mzs, dtype=torch.bool)
-        for isotope in range(self.isotope_error_range[0], self.isotope_error_range[1] + 1):
-            target_mz = precursor_mzs - isotope * MASS_ISOTOPE / charges
-            # PPM error is referenced to the observed precursor m/z to stay consistent with vendor tooling.
-            delta_mass_ppm = ((calc_mzs - target_mz) / precursor_mzs) * 1e6
-            matches |= delta_mass_ppm.abs() <= self.precursor_mass_tol
+        isotopes = torch.arange(
+            self.isotope_error_range[0],
+            self.isotope_error_range[1] + 1,
+            device=device,
+            dtype=torch.float32,
+        )
+        # (B*N, 1) vs (num_isotopes,) -> (B*N, num_isotopes)
+        target_mzs = precursor_mzs[:, None] - isotopes * MASS_ISOTOPE / charges[:, None]
+        delta_mass_ppm = ((calc_mzs[:, None] - target_mzs) / precursor_mzs[:, None]) * 1e6
+        matches = (delta_mass_ppm.abs() <= self.precursor_mass_tol).any(dim=1)
 
         return matches.view(batch_size, num_return_sequences)
 
@@ -222,13 +223,11 @@ class InferenceHelpersMixin:
             Confidence scores, shape (batch_size, num_return_sequences).
         """
         num_return_sequences = self.generation_config.num_return_sequences  # type: ignore[attr-defined]
-        scores_1d = gen_output.get("sequences_scores", None)
-        if scores_1d is None:
-            scores_1d = self._compute_sequence_scores_from_token_scores(
-                gen_output=gen_output,
-                predictions=predictions,
-                batch_size=batch_size,
-            )
+        scores_1d = self._compute_sequence_scores_from_token_scores(
+            gen_output=gen_output,
+            predictions=predictions,
+            batch_size=batch_size,
+        )
 
         if num_return_sequences > 1:
             scores = einops.rearrange(scores_1d, "(b n) -> b n", b=batch_size, n=num_return_sequences)
@@ -246,8 +245,28 @@ class InferenceHelpersMixin:
         predictions: torch.Tensor,
         batch_size: int,
     ) -> torch.Tensor:
-        """
-        Derive sequence-level scores from token-level logits when sequences_scores are unavailable.
+        """Compute sequence-level log-probabilities as the sum of per-token log-probs.
+
+        Unlike HuggingFace's ``sequences_scores`` (which divides by sequence length
+        when ``length_penalty=1``), this returns the **raw sum** of token-level
+        log-probabilities.  After exponentiation this gives the product of per-token
+        probabilities, used as the peptide confidence score.
+
+        Parameters
+        ----------
+        gen_output : Any
+            Generation output from HuggingFace's ``generate()`` method.
+            Must contain a ``scores`` key with per-step logit tensors.
+        predictions : torch.Tensor
+            Generated token IDs, shape ``(batch_size, num_return_sequences, seq_len)``.
+        batch_size : int
+            Number of spectra in the batch.
+
+        Returns
+        -------
+        torch.Tensor
+            Sum of log-probabilities for each sequence, shape
+            ``(batch_size * num_return_sequences,)``.
         """
         token_scores = gen_output.get("scores", None)
         if token_scores is None or len(token_scores) == 0:
