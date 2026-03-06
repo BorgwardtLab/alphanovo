@@ -4,6 +4,15 @@ import torch
 import torch.nn.functional as F  # noqa: N812
 from depthcharge.components.encoders import PeakEncoder
 
+from alphanovo.dataset.peak_features import NUM_PEAK_FEATURES
+from alphanovo.model.packing import PackedEncoderOutput
+
+try:
+    from flash_attn.bert_padding import pad_input, unpad_input
+
+    _FLASH_ATTN_AVAILABLE = True
+except ImportError:
+    _FLASH_ATTN_AVAILABLE = False
 from alphanovo.model.rope import MassBasis, RoPEEncoderLayer, negate_rope
 
 
@@ -46,6 +55,10 @@ class SpectrumEncoder(torch.nn.Module):
         If True, accept optional context vectors for conditioning. Default: False.
     final_layer_norm : bool, optional
         If True, apply LayerNorm after all encoder layers. Default: False.
+    varlen : bool, optional
+        If True, use flash-attn varlen packing to eliminate padding waste in
+        self-attention. Requires ``flash-attn`` to be installed; raises
+        ``ImportError`` at init if missing. Default: False.
     rope_lambda_max : float, optional
         Maximum wavelength for RoPE frequency schedule. Default: 1e4.
     rope_lambda_min : float, optional
@@ -101,7 +114,7 @@ class SpectrumEncoder(torch.nn.Module):
     >>> B, P, D = 8, 150, 128
     >>> spectra = torch.zeros(B, P, 2).float()         # (B, P, 2)
     >>> encoder = SpectrumEncoder(dim_model=D, n_layers=2, n_head=8)
-    >>> latent, mem_mask, encoder_mz = encoder(spectra)
+    >>> latent, mem_mask, encoder_mz, packed = encoder(spectra)
     >>> latent.shape, mem_mask.shape, encoder_mz.shape
     (torch.Size([8, 151, 128]), torch.Size([8, 151]), torch.Size([8, 151]))
     """
@@ -120,13 +133,19 @@ class SpectrumEncoder(torch.nn.Module):
         *,
         peak_encoder: bool = True,
         use_context: bool = False,
+        enable_peak_features: bool = False,
         final_layer_norm: bool = False,
+        varlen: bool = False,
         rope_lambda_max: float = 1e4,
         rope_lambda_min: float = 1e-5,
         partial_rotary_factor: float = 1.0,
     ) -> None:
         """Initialize a SpectrumEncoder."""
         super().__init__()
+
+        if varlen and not _FLASH_ATTN_AVAILABLE:
+            raise ImportError("flash-attn is required when varlen=True. Install with: pip install flash-attn")
+        self.varlen = varlen
 
         self.use_context = use_context
         self.latent_spectrum = torch.nn.Parameter(torch.randn(1, 1, dim_model))
@@ -156,11 +175,18 @@ class SpectrumEncoder(torch.nn.Module):
             ]
         )
 
+        self.peak_feature_proj = (
+            torch.nn.Linear(NUM_PEAK_FEATURES, dim_model, bias=False) if enable_peak_features else None
+        )
+
         self.final_norm = torch.nn.LayerNorm(dim_model) if final_layer_norm else None
 
     def forward(
-        self, spectra: torch.Tensor, context: torch.Tensor | None = None
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        self,
+        spectra: torch.Tensor,
+        context: torch.Tensor | None = None,
+        peak_features: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, PackedEncoderOutput | None]:
         """The forward pass.
 
         Parameters
@@ -174,6 +200,9 @@ class SpectrumEncoder(torch.nn.Module):
         context : torch.Tensor of shape (n_spectra, dim_model), optional
             Projected context vectors to add to the spectrum token. Only used
             if use_context=True was set during initialization.
+        peak_features : torch.Tensor of shape (n_spectra, n_peaks, 8), optional
+            Engineered per-peak features. Only used if enable_peak_features=True
+            was set during initialization.
 
         Returns
         -------
@@ -185,6 +214,9 @@ class SpectrumEncoder(torch.nn.Module):
         encoder_mz : torch.Tensor of shape (n_spectra, n_peaks + 1)
             The m/z values used for RoPE (0.0 for the spectrum token),
             needed by the decoder for cross-attention RoPE.
+        packed_encoder : PackedEncoderOutput or None
+            Packed encoder data for varlen cross-attention in the decoder.
+            None when flash_attn is not available or packing cannot be used.
         """
         zeros = ~spectra.sum(dim=2).bool()
         mask = [
@@ -194,10 +226,11 @@ class SpectrumEncoder(torch.nn.Module):
         mask = torch.cat(mask, dim=1)
         peaks = self.peak_encoder(spectra)
 
+        if self.peak_feature_proj is not None and peak_features is not None:
+            peaks = peaks + self.peak_feature_proj(peak_features)
+
         peak_mz = spectra[:, :, 0]  # (B, P)
         encoder_mz = F.pad(peak_mz, (1, 0), value=0.0)  # (B, P+1) — 0 for spectrum token
-        rope_embed = self.mass_basis(encoder_mz)  # (B, P+1, head_dim)
-        rope_embed_neg = negate_rope(rope_embed)
 
         latent_spectra = self.latent_spectrum.expand(peaks.shape[0], -1, -1)
 
@@ -206,13 +239,64 @@ class SpectrumEncoder(torch.nn.Module):
 
         peaks = torch.cat([latent_spectra, peaks], dim=1)
 
+        if self.varlen:
+            peaks, packed_encoder = self._forward_varlen(peaks, mask, encoder_mz)
+        else:
+            peaks, packed_encoder = self._forward_padded(peaks, mask, encoder_mz), None
+
+        return peaks, mask, encoder_mz, packed_encoder
+
+    def _forward_varlen(
+        self,
+        peaks: torch.Tensor,
+        mask: torch.Tensor,
+        encoder_mz: torch.Tensor,
+    ) -> tuple[torch.Tensor, PackedEncoderOutput]:
+        valid_mask = ~mask
+        b = peaks.shape[0]
+        seq_len = peaks.shape[1]
+
+        peaks_packed, indices, cu_seqlens, max_seqlen, _ = unpad_input(peaks, valid_mask)
+
+        mz_packed = encoder_mz.reshape(-1)[indices]
+        rope_packed = self.mass_basis(mz_packed)
+        rope_neg_packed = negate_rope(rope_packed)
+
         for layer in self.layers:
-            peaks = layer(peaks, rope_embed, rope_embed_neg, padding_mask=mask)
+            peaks_packed = layer.forward_varlen(peaks_packed, rope_packed, rope_neg_packed, cu_seqlens, max_seqlen)
+
+        if self.final_norm is not None:
+            peaks_packed = self.final_norm(peaks_packed)
+
+        rope_k_packed = self.mass_basis(mz_packed)
+
+        packed_encoder = PackedEncoderOutput(
+            memory_packed=peaks_packed,
+            cu_seqlens_k=cu_seqlens,
+            max_seqlen_k=max_seqlen,
+            indices_k=indices,
+            rope_k_packed=rope_k_packed,
+        )
+
+        peaks = pad_input(peaks_packed, indices, b, seq_len)
+        return peaks, packed_encoder
+
+    def _forward_padded(
+        self,
+        peaks: torch.Tensor,
+        mask: torch.Tensor,
+        encoder_mz: torch.Tensor,
+    ) -> torch.Tensor:
+        rope = self.mass_basis(encoder_mz)
+        rope_neg = negate_rope(rope)
+
+        for layer in self.layers:
+            peaks = layer(peaks, rope, rope_neg, padding_mask=mask)
 
         if self.final_norm is not None:
             peaks = self.final_norm(peaks)
 
-        return peaks, mask, encoder_mz
+        return peaks
 
     @property
     def device(self) -> torch.device:

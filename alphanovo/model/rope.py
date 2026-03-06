@@ -28,6 +28,12 @@ import torch
 import torch.nn.functional as F  # noqa: N812
 from torch import Tensor, nn
 
+try:
+    from flash_attn import flash_attn_varlen_func
+    from flash_attn.bert_padding import index_first_axis, pad_input
+except ImportError:
+    pass
+
 
 class SwiGLUFFN(nn.Module):
     """SwiGLU feed-forward network (Shazeer, 2020).
@@ -174,6 +180,48 @@ def apply_rope_split(
     k_out = apply_rope(k, rope_k_pos if rope_k_pos is not None else rope_q_pos)
 
     return q_out, k_out
+
+
+def apply_rope_split_packed(
+    q: Tensor,
+    k: Tensor,
+    rope_q_pos: Tensor,
+    rope_q_neg: Tensor,
+    rope_k_pos: Tensor | None = None,
+) -> tuple[Tensor, Tensor]:
+    """Apply the even/odd head RoPE split to packed (varlen) Q and K.
+
+    Packed tensors have shape ``(total, H, D)`` (no batch dim).
+    This wrapper unsqueezes a synthetic batch dim, delegates to
+    :func:`apply_rope_split`, then squeezes back.
+
+    Parameters
+    ----------
+    q : Tensor
+        Packed query tensor, shape ``(total_q, H, D)``.
+    k : Tensor
+        Packed key tensor, shape ``(total_k, H, D)``.
+    rope_q_pos : Tensor
+        ``[sin(+mass), cos(+mass)]`` for queries, shape ``(total_q, rotary_dim)``.
+    rope_q_neg : Tensor
+        ``[sin(-mass), cos(-mass)]`` for queries, same shape.
+    rope_k_pos : Tensor, optional
+        ``[sin(+mass), cos(+mass)]`` for keys, shape ``(total_k, rotary_dim)``.
+        When *None* (self-attention), *rope_q_pos* is reused.
+
+    Returns
+    -------
+    tuple[Tensor, Tensor]
+        ``(q_rotated, k_rotated)`` with the same shapes as the inputs.
+    """
+    q_out, k_out = apply_rope_split(
+        q.unsqueeze(0),
+        k.unsqueeze(0),
+        rope_q_pos.unsqueeze(0),
+        rope_q_neg.unsqueeze(0),
+        rope_k_pos.unsqueeze(0) if rope_k_pos is not None else None,
+    )
+    return q_out.squeeze(0), k_out.squeeze(0)
 
 
 def compute_cumulative_mass(tokens: Tensor, token_masses: Tensor) -> Tensor:
@@ -331,6 +379,37 @@ class RoPEEncoderLayer(nn.Module):
         x = x + self._sa_block(self.norm1(x), rope_embed, rope_embed_neg, padding_mask)
         return x + self.ffn(self.norm2(x))
 
+    def forward_varlen(
+        self,
+        x: Tensor,
+        rope_embed: Tensor,
+        rope_embed_neg: Tensor,
+        cu_seqlens: Tensor,
+        max_seqlen: int,
+    ) -> Tensor:
+        """Forward pass on packed (varlen) input.
+
+        Parameters
+        ----------
+        x : Tensor
+            Packed input of shape ``(total, D)``.
+        rope_embed : Tensor
+            Packed RoPE sin/cos, shape ``(total, rotary_dim)``.
+        rope_embed_neg : Tensor
+            Packed negated RoPE, same shape.
+        cu_seqlens : Tensor
+            Cumulative sequence lengths, shape ``(B+1,)``, dtype int32.
+        max_seqlen : int
+            Maximum sequence length in the batch.
+
+        Returns
+        -------
+        Tensor
+            Output of shape ``(total, D)``.
+        """
+        x = x + self._sa_block_varlen(self.norm1(x), rope_embed, rope_embed_neg, cu_seqlens, max_seqlen)
+        return x + self.ffn(self.norm2(x))
+
     def _sa_block(
         self,
         x: Tensor,
@@ -357,6 +436,29 @@ class RoPEEncoderLayer(nn.Module):
         dp = self.attn_dropout_p if self.training else 0.0
         out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask, dropout_p=dp)
         out = out.transpose(1, 2).contiguous().view(b, s, -1)
+        return self.dropout(self.w_o(out))
+
+    def _sa_block_varlen(
+        self,
+        x: Tensor,
+        rope_embed: Tensor,
+        rope_embed_neg: Tensor,
+        cu_seqlens: Tensor,
+        max_seqlen: int,
+    ) -> Tensor:
+        q = self.w_q(x).view(-1, self.n_head, self.head_dim)
+        k = self.w_k(x).view(-1, self.n_head, self.head_dim)
+        v = self.w_v(x).view(-1, self.n_head, self.head_dim)
+
+        input_dtype = q.dtype
+        q, k = apply_rope_split_packed(q, k, rope_embed, rope_embed_neg)
+
+        compute_dtype = torch.bfloat16 if input_dtype == torch.float32 else input_dtype
+        q, k, v = q.to(compute_dtype), k.to(compute_dtype), v.to(compute_dtype)
+
+        dp = self.attn_dropout_p if self.training else 0.0
+        out = flash_attn_varlen_func(q, k, v, cu_seqlens, cu_seqlens, max_seqlen, max_seqlen, dropout_p=dp)
+        out = out.to(input_dtype).reshape(-1, self.n_head * self.head_dim)
         return self.dropout(self.w_o(out))
 
 
@@ -457,6 +559,77 @@ class RoPEDecoderLayer(nn.Module):
         )
         return tgt + self.ffn(self.norm3(tgt))
 
+    def forward_varlen_cross(  # noqa: PLR0913
+        self,
+        tgt: Tensor,
+        memory_packed: Tensor,
+        self_rope: Tensor,
+        self_rope_neg: Tensor,
+        cross_rope_q_packed: Tensor,
+        cross_rope_q_neg_packed: Tensor,
+        cross_rope_k_packed: Tensor,
+        cu_seqlens_q: Tensor,
+        cu_seqlens_k: Tensor,
+        max_seqlen_q: int,
+        max_seqlen_k: int,
+        indices_q: Tensor,
+        seq_len_q: int,
+    ) -> Tensor:
+        """Forward pass with padded self-attention and varlen cross-attention.
+
+        Self-attention uses the existing padded ``is_causal=True`` SDPA path.
+        Cross-attention uses ``flash_attn_varlen_func`` on packed Q/K/V.
+
+        Parameters
+        ----------
+        tgt : Tensor
+            Padded target, shape ``(B, T, D)``.
+        memory_packed : Tensor
+            Packed encoder hidden states, shape ``(total_enc, D)``.
+        self_rope : Tensor
+            RoPE for self-attention, shape ``(B, T, rotary_dim)``.
+        self_rope_neg : Tensor
+            Negated RoPE for self-attention, same shape.
+        cross_rope_q_packed : Tensor
+            Packed RoPE for cross-attention queries, shape ``(total_q, rotary_dim)``.
+        cross_rope_q_neg_packed : Tensor
+            Packed negated RoPE for queries, same shape.
+        cross_rope_k_packed : Tensor
+            Packed RoPE for cross-attention keys, shape ``(total_enc, rotary_dim)``.
+        cu_seqlens_q : Tensor
+            Cumulative query lengths, shape ``(B+1,)``, dtype int32.
+        cu_seqlens_k : Tensor
+            Cumulative key lengths, shape ``(B+1,)``, dtype int32.
+        max_seqlen_q : int
+            Max query sequence length.
+        max_seqlen_k : int
+            Max key sequence length.
+        indices_q : Tensor
+            Indices of valid query tokens in flattened ``(B*T,)`` space.
+        seq_len_q : int
+            Padded query sequence length ``T``.
+
+        Returns
+        -------
+        Tensor
+            Output of shape ``(B, T, D)``.
+        """
+        tgt = tgt + self._self_attn_block(self.norm1(tgt), self_rope, self_rope_neg)
+        tgt = tgt + self._cross_attn_block_varlen(
+            self.norm2(tgt),
+            memory_packed,
+            cross_rope_q_packed,
+            cross_rope_q_neg_packed,
+            cross_rope_k_packed,
+            cu_seqlens_q,
+            cu_seqlens_k,
+            max_seqlen_q,
+            max_seqlen_k,
+            indices_q,
+            seq_len_q,
+        )
+        return tgt + self.ffn(self.norm3(tgt))
+
     def _self_attn_block(self, tgt: Tensor, self_rope: Tensor, self_rope_neg: Tensor) -> Tensor:
         b, t, _ = tgt.shape
 
@@ -504,4 +677,40 @@ class RoPEDecoderLayer(nn.Module):
         dp = self.attn_dropout_p if self.training else 0.0
         out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask, dropout_p=dp)
         out = out.transpose(1, 2).contiguous().view(b, t, -1)
+        return self.dropout2(self.cross_o(out))
+
+    def _cross_attn_block_varlen(  # noqa: PLR0913
+        self,
+        tgt: Tensor,
+        memory_packed: Tensor,
+        cross_rope_q_packed: Tensor,
+        cross_rope_q_neg_packed: Tensor,
+        cross_rope_k_packed: Tensor,
+        cu_seqlens_q: Tensor,
+        cu_seqlens_k: Tensor,
+        max_seqlen_q: int,
+        max_seqlen_k: int,
+        indices_q: Tensor,
+        seq_len_q: int,
+    ) -> Tensor:
+        b = tgt.shape[0]
+
+        q = self.cross_q(tgt).view(b * seq_len_q, self.n_head, self.head_dim)
+        q = index_first_axis(q, indices_q)
+
+        k = self.cross_k(memory_packed).view(-1, self.n_head, self.head_dim)
+        v = self.cross_v(memory_packed).view(-1, self.n_head, self.head_dim)
+
+        input_dtype = q.dtype
+        q, k = apply_rope_split_packed(
+            q, k, cross_rope_q_packed, cross_rope_q_neg_packed, rope_k_pos=cross_rope_k_packed
+        )
+
+        compute_dtype = torch.bfloat16 if input_dtype == torch.float32 else input_dtype
+        q, k, v = q.to(compute_dtype), k.to(compute_dtype), v.to(compute_dtype)
+
+        dp = self.attn_dropout_p if self.training else 0.0
+        out = flash_attn_varlen_func(q, k, v, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k, dropout_p=dp)
+
+        out = pad_input(out.to(input_dtype).reshape(-1, self.n_head * self.head_dim), indices_q, b, seq_len_q)
         return self.dropout2(self.cross_o(out))

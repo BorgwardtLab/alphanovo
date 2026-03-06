@@ -111,7 +111,7 @@ class TestEncoderWithContext:
         """Encoder should work without context."""
         encoder = SpectrumEncoder(dim_model=64, n_layers=1, use_context=False)
         spectra = torch.randn(2, 10, 2)
-        latent, mask, encoder_mz = encoder(spectra)
+        latent, mask, encoder_mz, _ = encoder(spectra)
 
         assert latent.shape == (2, 11, 64)  # 10 peaks + 1 spectrum token
         assert mask.shape == (2, 11)
@@ -123,7 +123,7 @@ class TestEncoderWithContext:
         spectra = torch.randn(2, 10, 2)
         context = torch.randn(2, 64)
 
-        latent, mask, encoder_mz = encoder(spectra, context=context)
+        latent, _mask, encoder_mz, _ = encoder(spectra, context=context)
         assert latent.shape == (2, 11, 64)
         assert encoder_mz.shape == (2, 11)
 
@@ -134,8 +134,8 @@ class TestEncoderWithContext:
         context = torch.randn(2, 64)
 
         # Should work without error, context is ignored
-        latent1, _, _ = encoder(spectra)
-        latent2, _, _ = encoder(spectra, context=context)
+        latent1, _, _, _ = encoder(spectra)
+        latent2, _, _, _ = encoder(spectra, context=context)
 
         # Results should be the same since context is ignored
         torch.testing.assert_close(latent1, latent2)
