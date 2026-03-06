@@ -38,6 +38,7 @@ import pyarrow as pa
 import pyarrow.ipc as ipc
 import typer
 from loguru import logger
+from alphatims.bruker import TimsTOF
 from pyteomics import mzml
 
 app = typer.Typer()
@@ -312,6 +313,61 @@ def _load_ms1_scans(mzml_path: Path) -> list[dict]:
     return ms1_scans
 
 
+def _load_ms1_scans_bruker(d_path: Path) -> list[dict]:
+    """Load all MS1 scans from a Bruker timsTOF .d directory.
+
+    Each timsTOF frame contains multiple ion-mobility scans. This function
+    collapses all mobility scans within each MS1 frame into a single
+    (mz_array, intensity_array) pair, equivalent to a conventional MS1 scan.
+
+    Parameters
+    ----------
+    d_path : Path
+        Path to the .d directory.
+
+    Returns
+    -------
+    list[dict]
+        List of MS1 scans with keys: rt, scan_number, mz_array, intensity_array.
+    """
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", FutureWarning)
+        data = TimsTOF(str(d_path), slice_as_dataframe=False)
+
+    ms1_mask = (data.frames["MsMsType"] == 0) & (data.frames["Id"] > 0)
+    ms1_frame_ids = data.frames.loc[ms1_mask, "Id"].astype(int).values
+    ms1_frame_times = data.frames.loc[ms1_mask, "Time"].values
+
+    ms1_scans: list[dict] = []
+    scan_max = data.scan_max_index
+
+    for frame_id, frame_time_min in zip(ms1_frame_ids, ms1_frame_times):
+        start = data.push_indptr[frame_id * scan_max]
+        end = data.push_indptr[(frame_id + 1) * scan_max]
+        if start >= end:
+            continue
+
+        tof_idx = data.tof_indices[start:end]
+        intensities = data.intensity_values[start:end]
+        mzs = data.mz_values[tof_idx]
+
+        rt_seconds = float(frame_time_min) * 60.0
+
+        ms1_scans.append(
+            {
+                "rt": rt_seconds,
+                "scan_number": int(frame_id),
+                "mz_array": mzs,
+                "intensity_array": intensities.astype(np.float64),
+            }
+        )
+
+    ms1_scans.sort(key=lambda x: x["rt"])
+    return ms1_scans
+
+
 def _load_arrow_precursors(project: str, shard_index: dict[str, list[int]]) -> pd.DataFrame:
     """Load precursor info (raw_name, spec_idx, precursor_mz, rt, charge) from Arrow.
 
@@ -406,6 +462,59 @@ def _process_raw_file(
     return pd.DataFrame(rows)
 
 
+def _process_bruker_file(
+    raw_name: str,
+    precursors: pd.DataFrame,
+    d_path: Path,
+) -> pd.DataFrame:
+    """Extract XIC features for all precursors from a Bruker timsTOF .d file.
+
+    Parameters
+    ----------
+    raw_name : str
+        Raw file name (without extension).
+    precursors : pd.DataFrame
+        Precursor info filtered to this raw file.
+    d_path : Path
+        Path to the .d directory.
+
+    Returns
+    -------
+    pd.DataFrame
+        XIC features for all precursors from this raw file.
+    """
+    logger.info(f"Loading MS1 scans from Bruker .d: {d_path.name}...")
+    try:
+        ms1_scans = _load_ms1_scans_bruker(d_path)
+    except Exception as e:
+        logger.error(f"Failed to read Bruker .d {d_path.name}: {e}")
+        return pd.DataFrame()
+    logger.info(f"Loaded {len(ms1_scans)} MS1 frames")
+
+    if not ms1_scans:
+        logger.warning(f"No MS1 frames found in {d_path.name}")
+        return pd.DataFrame()
+
+    rows: list[dict] = []
+    for _, row in precursors.iterrows():
+        target_mz = (
+            float(row["precursor_mz_observed"])
+            if pd.notna(row["precursor_mz_observed"])
+            else float(row["precursor_mz"])
+        )
+        features = _extract_xic_from_ms1(
+            ms1_scans=ms1_scans,
+            target_mz=target_mz,
+            target_rt=float(row["rt"]),
+            charge=int(row["charge"]) if pd.notna(row["charge"]) else 2,
+        )
+        features["raw_name"] = raw_name
+        features["spec_idx"] = int(row["spec_idx"])
+        rows.append(features)
+
+    return pd.DataFrame(rows)
+
+
 def _process_one_file_task(args: tuple) -> pd.DataFrame:
     """Process a single raw file end-to-end (for parallel file processing).
 
@@ -426,26 +535,28 @@ def _process_one_file_task(args: tuple) -> pd.DataFrame:
     precursors = pd.DataFrame(prec_dict)
 
     mzml_path = _find_mzml_for_raw(raw_name, raw_data_dir)
-
     if mzml_path is not None:
         return _process_raw_file(raw_name, precursors, mzml_path)
 
     raw_path = _find_raw_for_name(raw_name, raw_data_dir)
-    if raw_path is None:
-        logger.warning(f"No mzML or .raw file for {raw_name} — skipping")
-        return pd.DataFrame()
+    if raw_path is not None:
+        converted_mzml = _convert_raw_to_mzml(raw_path, cache_dir)
+        if converted_mzml is None:
+            logger.warning(f"Conversion failed for {raw_name} — skipping")
+            return pd.DataFrame()
+        try:
+            return _process_raw_file(raw_name, precursors, converted_mzml)
+        finally:
+            if converted_mzml.exists():
+                converted_mzml.unlink()
+                logger.info(f"Deleted temporary mzML: {converted_mzml.name}")
 
-    converted_mzml = _convert_raw_to_mzml(raw_path, cache_dir)
-    if converted_mzml is None:
-        logger.warning(f"Conversion failed for {raw_name} — skipping")
-        return pd.DataFrame()
+    d_path = _find_bruker_d_for_raw(raw_name, raw_data_dir)
+    if d_path is not None:
+        return _process_bruker_file(raw_name, precursors, d_path)
 
-    try:
-        return _process_raw_file(raw_name, precursors, converted_mzml)
-    finally:
-        if converted_mzml.exists():
-            converted_mzml.unlink()
-            logger.info(f"Deleted temporary mzML: {converted_mzml.name}")
+    logger.warning(f"No mzML, .raw, or .d file for {raw_name} — skipping")
+    return pd.DataFrame()
 
 
 def _find_mzml_for_raw(raw_name: str, raw_data_dir: Path) -> Path | None:
@@ -463,7 +574,12 @@ def _find_mzml_for_raw(raw_name: str, raw_data_dir: Path) -> Path | None:
     Path | None
         Path to the mzML file, or None if not found.
     """
-    candidates = list(raw_data_dir.glob(f"{raw_name}*.mzML")) + list(raw_data_dir.glob(f"{raw_name}*.mzml"))
+    candidates = (
+        list(raw_data_dir.glob(f"{raw_name}*.mzML"))
+        + list(raw_data_dir.glob(f"{raw_name}*.mzml"))
+        + list(raw_data_dir.glob(f"**/{raw_name}*.mzML"))
+        + list(raw_data_dir.glob(f"**/{raw_name}*.mzml"))
+    )
     if candidates:
         return candidates[0]
     return None
@@ -484,7 +600,33 @@ def _find_raw_for_name(raw_name: str, raw_data_dir: Path) -> Path | None:
     Path | None
         Path to .raw file, or None.
     """
-    candidates = list(raw_data_dir.glob(f"{raw_name}.raw")) + list(raw_data_dir.glob(f"{raw_name}.RAW"))
+    candidates = (
+        list(raw_data_dir.glob(f"{raw_name}.raw"))
+        + list(raw_data_dir.glob(f"{raw_name}.RAW"))
+        + list(raw_data_dir.glob(f"**/{raw_name}.raw"))
+        + list(raw_data_dir.glob(f"**/{raw_name}.RAW"))
+    )
+    if candidates:
+        return candidates[0]
+    return None
+
+
+def _find_bruker_d_for_raw(raw_name: str, raw_data_dir: Path) -> Path | None:
+    """Find the Bruker timsTOF .d directory for a given raw name.
+
+    Parameters
+    ----------
+    raw_name : str
+        Raw file name (without extension).
+    raw_data_dir : Path
+        Directory containing raw data files.
+
+    Returns
+    -------
+    Path | None
+        Path to the .d directory, or None.
+    """
+    candidates = list(raw_data_dir.glob(f"{raw_name}.d")) + list(raw_data_dir.glob(f"**/{raw_name}.d"))
     if candidates:
         return candidates[0]
     return None
