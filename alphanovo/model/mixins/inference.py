@@ -179,20 +179,21 @@ class InferenceHelpersMixin:
 
         flat_predictions = predictions.view(batch_size * num_return_sequences, -1)
 
-        charges = precursors[:, 1].to(device=device, dtype=torch.float32)
-        precursor_mzs = precursors[:, 2].to(device=device, dtype=torch.float32)
-
-        charges = charges.repeat_interleave(num_return_sequences)
-        precursor_mzs = precursor_mzs.repeat_interleave(num_return_sequences)
+        charges = precursors[:, 1].to(device=device, dtype=torch.float32).repeat_interleave(num_return_sequences)
+        precursor_mzs = precursors[:, 2].to(device=device, dtype=torch.float32).repeat_interleave(num_return_sequences)
 
         calc_mzs = self.alphabet.calc_mass_batch_from_tokens(flat_predictions, charges)
 
-        matches = torch.zeros_like(calc_mzs, dtype=torch.bool)
-        for isotope in range(self.isotope_error_range[0], self.isotope_error_range[1] + 1):
-            target_mz = precursor_mzs - isotope * MASS_ISOTOPE / charges
-            # PPM error is referenced to the observed precursor m/z to stay consistent with vendor tooling.
-            delta_mass_ppm = ((calc_mzs - target_mz) / precursor_mzs) * 1e6
-            matches |= delta_mass_ppm.abs() <= self.precursor_mass_tol
+        isotopes = torch.arange(
+            self.isotope_error_range[0],
+            self.isotope_error_range[1] + 1,
+            device=device,
+            dtype=torch.float32,
+        )
+        # (B*N, 1) vs (num_isotopes,) -> (B*N, num_isotopes)
+        target_mzs = precursor_mzs[:, None] - isotopes * MASS_ISOTOPE / charges[:, None]
+        delta_mass_ppm = ((calc_mzs[:, None] - target_mzs) / precursor_mzs[:, None]) * 1e6
+        matches = (delta_mass_ppm.abs() <= self.precursor_mass_tol).any(dim=1)
 
         return matches.view(batch_size, num_return_sequences)
 

@@ -242,3 +242,91 @@ class TestComputeBeamConfidence:
 
         assert conf.shape == (1, num_beams)
         assert abs(conf[0, 0].item() - expected_conf) < 1e-5
+
+
+class TestComputePrecursorMatchMask:
+    """Tests for isotope-aware precursor m/z matching."""
+
+    def test_exact_mass_match(self, alphanovo_model: AlphaNovo):
+        """Peptide whose calculated m/z equals the precursor should match."""
+        alphabet = alphanovo_model.alphabet
+        aa_indices = alphabet.vanilla_aa_indices[:3].tolist()
+        beam_seq = [alphabet.cls_idx, *aa_indices]
+
+        predictions = torch.tensor([[beam_seq]])
+        charge = 2.0
+        calc_mz = alphabet.calc_mass_batch_from_tokens(torch.tensor([beam_seq]), torch.tensor([charge]))
+        precursors = torch.tensor([[0.0, charge, calc_mz.item()]])
+
+        mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors)
+
+        assert mask.shape == (1, 1)
+        assert mask[0, 0].item() is True
+
+    def test_wrong_mass_no_match(self, alphanovo_model: AlphaNovo):
+        """Wildly wrong precursor m/z should not match."""
+        alphabet = alphanovo_model.alphabet
+        aa_indices = alphabet.vanilla_aa_indices[:3].tolist()
+        beam_seq = [alphabet.cls_idx, *aa_indices]
+
+        predictions = torch.tensor([[beam_seq]])
+        precursors = torch.tensor([[0.0, 1.0, 99999.0]])
+
+        mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors)
+
+        assert mask.shape == (1, 1)
+        assert mask[0, 0].item() is False
+
+    def test_multi_beam_mixed(self, alphanovo_model: AlphaNovo):
+        """With two beams, one matching and one not, mask reflects both."""
+        alphabet = alphanovo_model.alphabet
+        aa1 = alphabet.vanilla_aa_indices[:3].tolist()
+        aa2 = alphabet.vanilla_aa_indices[3:6].tolist()
+        seq1 = [alphabet.cls_idx, *aa1]
+        seq2 = [alphabet.cls_idx, *aa2]
+
+        max_len = max(len(seq1), len(seq2))
+        seq1_padded = seq1 + [alphabet.padding_idx] * (max_len - len(seq1))
+        seq2_padded = seq2 + [alphabet.padding_idx] * (max_len - len(seq2))
+
+        predictions = torch.tensor([[seq1_padded, seq2_padded]])
+
+        charge = 2.0
+        calc_mz_seq1 = alphabet.calc_mass_batch_from_tokens(torch.tensor([seq1_padded]), torch.tensor([charge]))
+        precursors = torch.tensor([[0.0, charge, calc_mz_seq1.item()]])
+
+        mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors)
+
+        assert mask.shape == (1, 2)
+        assert mask[0, 0].item() is True
+        assert mask[0, 1].item() is False
+
+    def test_batch_dimension(self, alphanovo_model: AlphaNovo):
+        """Mask is computed independently per batch element."""
+        alphabet = alphanovo_model.alphabet
+        aa1 = alphabet.vanilla_aa_indices[:3].tolist()
+        aa2 = alphabet.vanilla_aa_indices[3:6].tolist()
+        seq1 = [alphabet.cls_idx, *aa1]
+        seq2 = [alphabet.cls_idx, *aa2]
+
+        max_len = max(len(seq1), len(seq2))
+        seq1_padded = seq1 + [alphabet.padding_idx] * (max_len - len(seq1))
+        seq2_padded = seq2 + [alphabet.padding_idx] * (max_len - len(seq2))
+
+        predictions = torch.tensor([[seq1_padded], [seq2_padded]])
+
+        charge = 2.0
+        calc_mz1 = alphabet.calc_mass_batch_from_tokens(torch.tensor([seq1_padded]), torch.tensor([charge]))
+        calc_mz2 = alphabet.calc_mass_batch_from_tokens(torch.tensor([seq2_padded]), torch.tensor([charge]))
+        precursors = torch.tensor(
+            [
+                [0.0, charge, calc_mz1.item()],
+                [0.0, charge, calc_mz2.item()],
+            ]
+        )
+
+        mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors)
+
+        assert mask.shape == (2, 1)
+        assert mask[0, 0].item() is True
+        assert mask[1, 0].item() is True
