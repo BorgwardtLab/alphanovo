@@ -40,6 +40,11 @@ def compute_schedule_params(
     900
     """
     total_iters = trainer.estimated_stepping_batches
+    if total_iters <= 0:
+        raise ValueError(
+            f"Cannot build LR schedule: estimated_stepping_batches={total_iters}. "
+            f"Set training.max_steps or use a map-style dataset with known length."
+        )
 
     if warmup_iters < 1.0:
         warmup = int(warmup_iters * total_iters)

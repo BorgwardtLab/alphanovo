@@ -267,6 +267,37 @@ class TestComputeCumulativeMass:
         )
         torch.testing.assert_close(cum[1], expected_row1, atol=0.01, rtol=1e-3)
 
+    def test_mask_token_contributes_zero_mass(self, alphabet):
+        """Mask tokens contribute 0 mass, so downstream positions lose the masked mass."""
+        a_idx = alphabet.tok_to_idx["A"]
+        g_idx = alphabet.tok_to_idx["G"]
+        l_idx = alphabet.tok_to_idx["L"]
+
+        original = torch.tensor([[a_idx, g_idx, l_idx]])
+        masked = torch.tensor([[a_idx, alphabet.mask_idx, l_idx]])
+
+        cum_orig = compute_cumulative_mass(original, alphabet.token_masses)
+        cum_masked = compute_cumulative_mass(masked, alphabet.token_masses)
+
+        a_mass = alphabet.masses["A"]
+        g_mass = alphabet.masses["G"]
+        l_mass = alphabet.masses["L"]
+
+        # Original: [A, A+G, A+G+L]
+        torch.testing.assert_close(
+            cum_orig[0],
+            torch.tensor([a_mass, a_mass + g_mass, a_mass + g_mass + l_mass], dtype=torch.float32),
+            atol=0.01,
+            rtol=1e-3,
+        )
+        # Masked: [A, A+0, A+0+L] — G's mass is gone
+        torch.testing.assert_close(
+            cum_masked[0],
+            torch.tensor([a_mass, a_mass, a_mass + l_mass], dtype=torch.float32),
+            atol=0.01,
+            rtol=1e-3,
+        )
+
 
 class TestRoPEEncoderLayer:
     def test_output_shape(self, encoder_layer):

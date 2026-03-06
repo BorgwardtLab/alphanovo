@@ -468,13 +468,11 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             trainer_val_check_interval = int(val_check_interval)
             computed_max_steps = int(steps_per_epoch * self.config.training.max_epochs)
             with open_dict(self.config.training):
-                if "max_steps" not in self.config.training:
-                    self.config.training.max_steps = computed_max_steps
+                cfg_max_steps = int(self.config.training.max_steps)
+                if cfg_max_steps > 0:
+                    self.config.training.max_steps = min(cfg_max_steps, computed_max_steps)
                 else:
-                    self.config.training.max_steps = min(
-                        int(self.config.training.max_steps),
-                        computed_max_steps,
-                    )
+                    self.config.training.max_steps = computed_max_steps
             logger.info(
                 "Resolved HF schedule: "
                 f"train_examples={train_examples}, world_size={world_size}, "
