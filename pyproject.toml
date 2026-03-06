@@ -45,6 +45,9 @@ license = {file = "LICENSE"}
 version = {attr = "alphanovo.__version__"}
 
 [project.optional-dependencies]
+flash = [
+    "flash-attn>=2.7.0",
+]
 dev = [
     "pytest",
     "pytest-xdist",
