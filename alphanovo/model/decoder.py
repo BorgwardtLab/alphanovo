@@ -301,7 +301,9 @@ class PeptideDecoder(nn.Module):
         tgt = self.embed_dropout(tgt + self.pos_embedding(positions))
 
         if sequences is not None:
+            # also mask the cumulative mass to ensure that we don't leak masked token information
             cum_mass = compute_cumulative_mass(embed_tokens, self.token_masses)  # (B, L)
+            
             step_mass = F.pad(cum_mass, (1, 0), value=0.0)  # (B, L+1) — 0 for precursor
         else:
             step_mass = torch.zeros(tgt.shape[0], 1, device=self.device)  # (B, 1)
