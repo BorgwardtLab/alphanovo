@@ -729,5 +729,105 @@ def extract(
             logger.info(f"  {col}: NaN rate = {nan_rate:.1%}")
 
 
+@app.command()
+def extract_file(
+    manifest: Annotated[
+        Path,
+        typer.Option("--manifest", "-m", help="Path to manifest JSON (list of {project, raw_name})"),
+    ],
+    index: Annotated[
+        int,
+        typer.Option("--index", "-i", help="Index into the manifest (SLURM_ARRAY_TASK_ID)"),
+    ],
+    shard_index_path: Annotated[
+        Path,
+        typer.Option("--shard-index", help="Path to shard_index.json"),
+    ] = Path("experiments/new_benchmark/03_calibration/shard_index.json"),
+    output_dir: Annotated[
+        Path,
+        typer.Option("--output-dir", "-o", help="Output directory for per-file parquets"),
+    ] = Path("experiments/new_benchmark/05_analysis/results/tier2_per_file"),
+    cache_dir: Annotated[
+        Path,
+        typer.Option("--cache-dir", help="Temporary directory for mzML conversion"),
+    ] = Path("data/conversion_cache"),
+) -> None:
+    """Extract Tier 2 XIC features for a single raw file (one SLURM array task)."""
+    with open(manifest) as f:
+        entries = json.load(f)
+
+    if index >= len(entries):
+        logger.error(f"Index {index} out of range (manifest has {len(entries)} entries)")
+        raise typer.Exit(1)
+
+    entry = entries[index]
+    project = entry["project"]
+    raw_name = entry["raw_name"]
+
+    logger.info(f"[{index}] Processing {project}/{raw_name}")
+
+    with open(shard_index_path) as f:
+        shard_index = json.load(f)
+
+    precursors = _load_arrow_precursors(project, shard_index)
+    if precursors.empty:
+        logger.error(f"No precursor data for {project}")
+        raise typer.Exit(1)
+
+    prec_subset = precursors[precursors["raw_name"] == raw_name]
+    if prec_subset.empty:
+        logger.warning(f"No precursors for {raw_name} in {project}")
+        raise typer.Exit(0)
+
+    logger.info(f"  {len(prec_subset):,} precursors for {raw_name}")
+
+    raw_data_dir = PROJECTS_DIR / project / "raw_data"
+    if not raw_data_dir.exists():
+        raw_data_dir = PROJECTS_DIR / project
+
+    project_cache = cache_dir / project
+    result = _process_one_file_task((raw_name, prec_subset.to_dict("list"), str(raw_data_dir), str(project_cache)))
+
+    if result.empty:
+        logger.warning(f"No features extracted for {raw_name}")
+        raise typer.Exit(0)
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / f"{project}__{raw_name}.parquet"
+    result.to_parquet(output_path, index=False)
+    logger.info(f"Saved {len(result):,} rows to {output_path}")
+
+
+@app.command()
+def merge(
+    per_file_dir: Annotated[
+        Path,
+        typer.Option("--per-file-dir", help="Directory with per-file parquets"),
+    ] = Path("experiments/new_benchmark/05_analysis/results/tier2_per_file"),
+    output_dir: Annotated[
+        Path,
+        typer.Option("--output-dir", "-o", help="Output directory for per-project parquets"),
+    ] = Path("experiments/new_benchmark/05_analysis/results"),
+) -> None:
+    """Merge per-file parquets into per-project tier2 parquets."""
+    files = sorted(per_file_dir.glob("*.parquet"))
+    if not files:
+        logger.error(f"No parquet files in {per_file_dir}")
+        raise typer.Exit(1)
+
+    by_project: dict[str, list[Path]] = {}
+    for f in files:
+        project = f.stem.split("__")[0]
+        by_project.setdefault(project, []).append(f)
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for project, project_files in sorted(by_project.items()):
+        frames = [pd.read_parquet(f) for f in project_files]
+        merged = pd.concat(frames, ignore_index=True)
+        out_path = output_dir / f"{project}_tier2_features.parquet"
+        merged.to_parquet(out_path, index=False)
+        logger.info(f"{project}: merged {len(project_files)} files → {len(merged):,} rows → {out_path}")
+
+
 if __name__ == "__main__":
     app()
