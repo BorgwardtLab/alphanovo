@@ -7,9 +7,11 @@ installed and are skipped otherwise.
 
 import pytest
 import torch
-from flash_attn.bert_padding import pad_input, unpad_input
 
-from alphanovo.model.rope import (
+flash_attn = pytest.importorskip("flash_attn", reason="flash_attn not installed")
+from flash_attn.bert_padding import pad_input, unpad_input  # noqa: E402
+
+from alphanovo.model.rope import (  # noqa: E402
     MassBasis,
     RoPEDecoderLayer,
     RoPEEncoderLayer,
