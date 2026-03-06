@@ -220,7 +220,7 @@ def test_encoder_with_peak_features():
 
     spectra = torch.rand(batch, n_peaks, 2)
     peak_features = torch.rand(batch, n_peaks, NUM_PEAK_FEATURES)
-    latent, mask, encoder_mz = encoder(spectra, peak_features=peak_features)
+    latent, mask, encoder_mz, _ = encoder(spectra, peak_features=peak_features)
 
     assert latent.shape == (batch, n_peaks + 1, dim)
     assert mask.shape == (batch, n_peaks + 1)
@@ -232,7 +232,7 @@ def test_encoder_without_peak_features():
     encoder = SpectrumEncoder(dim_model=dim, n_layers=1, n_head=2, enable_peak_features=False)
 
     spectra = torch.rand(batch, n_peaks, 2)
-    latent, _mask, _encoder_mz = encoder(spectra)
+    latent, _mask, _encoder_mz, _ = encoder(spectra)
 
     assert latent.shape == (batch, n_peaks + 1, dim)
     assert encoder.peak_feature_proj is None
@@ -246,9 +246,9 @@ def test_encoder_disabled_ignores_features():
     peak_features = torch.rand(batch, n_peaks, NUM_PEAK_FEATURES)
 
     torch.manual_seed(0)
-    out_with, _, _ = encoder(spectra, peak_features=peak_features)
+    out_with, _, _, _ = encoder(spectra, peak_features=peak_features)
     torch.manual_seed(0)
-    out_without, _, _ = encoder(spectra, peak_features=None)
+    out_without, _, _, _ = encoder(spectra, peak_features=None)
 
     torch.testing.assert_close(out_with, out_without)
 

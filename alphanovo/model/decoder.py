@@ -8,6 +8,12 @@ import torch.nn.functional as F  # noqa: N812
 from depthcharge.components.encoders import FloatEncoder
 from torch import nn
 
+from alphanovo.model.packing import PackedEncoderOutput
+
+try:  # noqa: SIM105
+    from flash_attn.bert_padding import unpad_input
+except ImportError:
+    pass
 from alphanovo.model.rope import MassBasis, RoPEDecoderLayer, compute_cumulative_mass, negate_rope
 from alphanovo.tokenizers.converters import BatchConverter
 from alphanovo.tokenizers.tokenizers import Alphabet
@@ -217,7 +223,7 @@ class PeptideDecoder(nn.Module):
         tokens[eligible & drop] = self.alphabet.mask_idx
         return tokens
 
-    def forward(  # noqa: PLR0913
+    def forward(  # noqa: PLR0913, PLR0912, C901
         self,
         sequences: list[str] | torch.Tensor | None,
         precursors: torch.Tensor,
@@ -225,6 +231,7 @@ class PeptideDecoder(nn.Module):
         memory_key_padding_mask: torch.Tensor,
         encoder_mz: torch.Tensor,
         context: torch.Tensor | None = None,
+        packed_encoder: PackedEncoderOutput | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """
         Generate amino acid predictions for all positions in the sequences.
@@ -258,6 +265,12 @@ class PeptideDecoder(nn.Module):
         context : torch.Tensor, optional
             Projected context vectors of shape (B, D) to add to precursor embedding.
             Only used if use_context=True was set during initialization.
+        packed_encoder : PackedEncoderOutput, optional
+            Packed encoder output for varlen flash cross-attention. When
+            provided, cross-attention uses ``flash_attn_varlen_func`` instead
+            of padded SDPA. Typically provided during training; ``None``
+            during inference (padded path used for HF ``generate()``
+            compatibility).
 
         Returns
         -------
@@ -303,33 +316,107 @@ class PeptideDecoder(nn.Module):
         if sequences is not None:
             # also mask the cumulative mass to ensure that we don't leak masked token information
             cum_mass = compute_cumulative_mass(embed_tokens, self.token_masses)  # (B, L)
-            
+
             step_mass = F.pad(cum_mass, (1, 0), value=0.0)  # (B, L+1) — 0 for precursor
         else:
             step_mass = torch.zeros(tgt.shape[0], 1, device=self.device)  # (B, 1)
 
         self_rope = self.mass_basis(step_mass)
         self_rope_neg = negate_rope(self_rope)
-        cross_rope_q = self_rope
-        cross_rope_q_neg = self_rope_neg
-        cross_rope_k = self.mass_basis(encoder_mz)
 
-        for layer in self.layers:
-            tgt = layer(
+        if packed_encoder is not None:
+            tgt = self._forward_varlen_cross(
                 tgt,
-                memory,
+                packed_encoder,
                 self_rope,
                 self_rope_neg,
-                cross_rope_q,
-                cross_rope_q_neg,
-                cross_rope_k,
-                memory_padding_mask=memory_key_padding_mask,
+                step_mass,
+                tokens,
             )
+        else:
+            cross_rope_q = self_rope
+            cross_rope_q_neg = self_rope_neg
+            cross_rope_k = self.mass_basis(encoder_mz)
+
+            for layer in self.layers:
+                tgt = layer(
+                    tgt,
+                    memory,
+                    self_rope,
+                    self_rope_neg,
+                    cross_rope_q,
+                    cross_rope_q_neg,
+                    cross_rope_k,
+                    memory_padding_mask=memory_key_padding_mask,
+                )
 
         if self.final_norm is not None:
             tgt = self.final_norm(tgt)
 
         return self.final(tgt), tokens  # type: ignore[invalid-return-type] # TODO: fix
+
+    def _forward_varlen_cross(  # noqa: PLR0913
+        self,
+        tgt: torch.Tensor,
+        packed_encoder: PackedEncoderOutput,
+        self_rope: torch.Tensor,
+        self_rope_neg: torch.Tensor,
+        step_mass: torch.Tensor,
+        tokens: torch.Tensor,
+    ) -> torch.Tensor:
+        """Run decoder layers with varlen cross-attention.
+
+        Parameters
+        ----------
+        tgt : torch.Tensor
+            Padded decoder hidden states, shape ``(B, T, D)``.
+        packed_encoder : PackedEncoderOutput
+            Packed encoder data (memory, cu_seqlens, indices, RoPE).
+        self_rope : torch.Tensor
+            Self-attention RoPE, shape ``(B, T, rotary_dim)``.
+        self_rope_neg : torch.Tensor
+            Negated self-attention RoPE, same shape.
+        step_mass : torch.Tensor
+            Cumulative mass at each decoder position, shape ``(B, T)``.
+        tokens : torch.Tensor
+            Token indices, shape ``(B, L)`` where ``T = L + 1``.
+
+        Returns
+        -------
+        torch.Tensor
+            Decoder output, shape ``(B, T, D)``.
+        """
+        b, t = tgt.shape[0], tgt.shape[1]
+
+        dec_valid = torch.ones(b, t, dtype=torch.bool, device=tgt.device)
+        dec_valid[:, 1:] = tokens != self.alphabet.padding_idx
+        _, indices_q, cu_seqlens_q, max_seqlen_q, _ = unpad_input(
+            tgt,
+            dec_valid,
+        )
+
+        step_mass_packed = step_mass.reshape(-1)[indices_q]
+        cross_rope_q_packed = self.mass_basis(step_mass_packed)
+        cross_rope_q_neg_packed = negate_rope(cross_rope_q_packed)
+
+        for layer in self.layers:
+            tgt = layer.forward_varlen_cross(
+                tgt,
+                packed_encoder.memory_packed,
+                self_rope,
+                self_rope_neg,
+                cross_rope_q_packed,
+                cross_rope_q_neg_packed,
+                packed_encoder.rope_k_packed,
+                cu_seqlens_q,
+                packed_encoder.cu_seqlens_k,
+                max_seqlen_q,
+                packed_encoder.max_seqlen_k,
+                indices_q,
+                t,
+            )
+
+        return tgt
 
     @property
     def device(self) -> torch.device:

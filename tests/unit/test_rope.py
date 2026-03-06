@@ -419,7 +419,7 @@ class TestEncoderIntegration:
     def test_drop_in_shape(self):
         encoder = SpectrumEncoder(dim_model=32, n_head=4, n_layers=1, dim_feedforward=64)
         spectra = torch.randn(2, 10, 2).abs()  # positive m/z and intensity
-        latent, mask, mz = encoder(spectra)
+        latent, mask, mz, _ = encoder(spectra)
 
         assert latent.shape == (2, 11, 32), f"Expected (2,11,32) got {latent.shape}"
         assert mask.shape == (2, 11), f"Expected (2,11) got {mask.shape}"
@@ -435,8 +435,8 @@ class TestEncoderIntegration:
         # Swap peaks 0 and 2
         spectra_swapped = torch.tensor([[[300.0, 0.3], [200.0, 0.8], [100.0, 0.5], [0.0, 0.0]]])
 
-        out1, _, _ = encoder(spectra)
-        out2, _, _ = encoder(spectra_swapped)
+        out1, _, _, _ = encoder(spectra)
+        out2, _, _, _ = encoder(spectra_swapped)
 
         # Peak 1 (index 1 in output) should differ because its RoPE
         # context changes when neighbors have swapped m/z values
@@ -451,7 +451,7 @@ class TestEncoderIntegration:
         batch = create_test_batch(batch_size=2, n_peaks=10)
         spectra = batch["spectra"]
 
-        latent, _mask, mz = encoder(spectra)
+        latent, _mask, mz, _ = encoder(spectra)
 
         assert torch.isfinite(latent).all(), "Latent contains non-finite values"
         assert torch.isfinite(mz).all(), "encoder_mz contains non-finite values"
@@ -481,7 +481,7 @@ class TestDecoderIntegration:
         )
 
         batch = create_test_batch(batch_size=2, n_peaks=10)
-        memory, mem_mask, enc_mz = encoder(batch["spectra"])
+        memory, mem_mask, enc_mz, _ = encoder(batch["spectra"])
         logits, _tokens = decoder(batch["gt_tokens"], batch["precursors"], memory, mem_mask, enc_mz)
 
         b = batch["gt_tokens"].shape[0]
@@ -505,7 +505,7 @@ class TestDecoderIntegration:
         )
 
         batch = create_test_batch(batch_size=2, n_peaks=10)
-        memory, mem_mask, enc_mz = encoder(batch["spectra"])
+        memory, mem_mask, enc_mz, _ = encoder(batch["spectra"])
         logits, _ = decoder(batch["gt_tokens"], batch["precursors"], memory, mem_mask, enc_mz)
 
         assert torch.isfinite(logits).all(), "Logits contain non-finite values"

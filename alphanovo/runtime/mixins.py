@@ -341,6 +341,7 @@ class TrainingMixin:
             "partial_rotary_factor": self.config.model.partial_rotary_factor,
             "context_config": context_config,
             "token_dropout": self.config.model.token_dropout,
+            "varlen": self.config.model.varlen,
             "enable_peak_features": self.config.model.enable_peak_features,
         }
         return AlphaNovo(**model_params)
