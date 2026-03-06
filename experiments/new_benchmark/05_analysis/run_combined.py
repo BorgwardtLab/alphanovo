@@ -39,6 +39,7 @@ from loguru import logger  # noqa: E402
 from sklearn.calibration import calibration_curve  # noqa: E402
 from sklearn.metrics import average_precision_score, precision_recall_curve  # noqa: E402
 
+from common import DATA_ROOT  # noqa: E402
 from analysis_utils import (  # noqa: E402
     ALPHANOVO_COLOR,
     DOUBLE_COL_WIDTH,
@@ -91,9 +92,8 @@ FIG_WIDTH = DOUBLE_COL_WIDTH  # 7.2"
 ROW_HEIGHT = 2.5
 FIG_HEIGHT = ROW_HEIGHT * NROWS  # ~7.5"
 
-# Output directory (relative to worktree).
-WORKTREE = Path(__file__).resolve().parent.parent.parent.parent
-OUTPUT_DIR = WORKTREE / "data" / "combined_analysis"
+# Output directory.
+OUTPUT_DIR = DATA_ROOT / "combined_analysis"
 
 
 # ---------------------------------------------------------------------------

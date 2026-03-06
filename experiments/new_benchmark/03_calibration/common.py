@@ -27,9 +27,10 @@ from sklearn.preprocessing import StandardScaler
 
 WORKTREE = Path("/fs/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat-new-benchmark")
 SCRIPT_DIR = WORKTREE / "experiments" / "new_benchmark"
+DATA_ROOT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/calibration_benchmark/data")
 
 # Shared resources (dataset-independent)
-KOINA_DIR = WORKTREE / "data" / "shared" / "koina_server"
+KOINA_DIR = DATA_ROOT / "shared" / "koina_server"
 
 # PeptDeepPTCM paths
 PTCM_REPO = Path("/fs/pool/pool-hartout/Documents/Git/peptdeepptcm")
@@ -105,7 +106,7 @@ def dataset_paths(dataset: str) -> DatasetPaths:
         raise ValueError(
             f"Invalid dataset name: {dataset!r}. Must contain only alphanumeric characters, hyphens, and underscores."
         )
-    root = WORKTREE / "data" / dataset
+    root = DATA_ROOT / dataset
     return DatasetPaths(
         dataset=dataset,
         root=root,
@@ -128,8 +129,7 @@ def discover_datasets() -> list[str]:
     list[str]
         Sorted dataset names.
     """
-    data_root = WORKTREE / "data"
-    datasets = sorted(d.parent.name for d in data_root.glob("*/raw_data") if d.is_dir() and d.parent.name != "shared")
+    datasets = sorted(d.parent.name for d in DATA_ROOT.glob("*/raw_data") if d.is_dir() and d.parent.name != "shared")
     return datasets
 
 

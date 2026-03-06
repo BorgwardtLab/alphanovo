@@ -245,6 +245,9 @@ All commands run from the project root (`worktrees/feat-new-benchmark`).
 Replace `<dataset>` with one of: `monodelphis`, `chromera_velia`,
 `neurospora_crassa`, `oryzias_latipes`, `phaeodactylum_tricornutum`.
 
+Data lives at `/fs/pool/pool-mann-borgwardt/alphanovo/calibration_benchmark/data/`
+(configured as `DATA_ROOT` in `03_calibration/common.py`).
+
 ### Setup
 
 ```bash

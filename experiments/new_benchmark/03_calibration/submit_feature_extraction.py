@@ -35,7 +35,7 @@ from loguru import logger
 _CALIBRATION_DIR = Path(__file__).resolve().parent
 if str(_CALIBRATION_DIR) not in sys.path:
     sys.path.insert(0, str(_CALIBRATION_DIR))
-from common import WORKTREE, submit_job
+from common import DATA_ROOT, WORKTREE, submit_job
 
 app = typer.Typer()
 
@@ -43,7 +43,7 @@ PARTITION = "p.hpcl94c"
 SCRIPT_DIR = WORKTREE / "experiments" / "new_benchmark" / "03_calibration"
 OUTPUT_DIR = WORKTREE / "experiments" / "new_benchmark" / "05_analysis" / "results"
 SHARD_INDEX = SCRIPT_DIR / "shard_index.json"
-CACHE_DIR = WORKTREE / "data" / "conversion_cache"
+CACHE_DIR = DATA_ROOT / "conversion_cache"
 LOGS_DIR = WORKTREE / "experiments" / "new_benchmark" / "03_calibration" / "logs"
 
 

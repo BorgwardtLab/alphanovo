@@ -32,7 +32,7 @@ from loguru import logger
 _CALIBRATION_DIR = Path(__file__).resolve().parent
 if str(_CALIBRATION_DIR) not in sys.path:
     sys.path.insert(0, str(_CALIBRATION_DIR))
-from common import WORKTREE
+from common import DATA_ROOT, WORKTREE
 
 app = typer.Typer()
 
@@ -199,7 +199,7 @@ def merge(
     """Merge extracted features into scored CSVs."""
     features = _load_all_features(results_dir)
 
-    root = WORKTREE / "data" / dataset
+    root = DATA_ROOT / dataset
 
     for pred in predictor:
         for mod in model:

@@ -42,6 +42,7 @@ if str(_CALIBRATION_DIR) not in sys.path:
     sys.path.insert(0, str(_CALIBRATION_DIR))
 
 from common import (
+    DATA_ROOT,
     PARTITION_CPU,
     SCRIPT_DIR,
     WORKTREE,
@@ -320,21 +321,21 @@ def submit(
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=32G
 #SBATCH --time=02:00:00
-#SBATCH --output={WORKTREE}/data/logs/combined_rope_%j.out
-#SBATCH --error={WORKTREE}/data/logs/combined_rope_%j.err
+#SBATCH --output={DATA_ROOT}/logs/combined_rope_%j.out
+#SBATCH --error={DATA_ROOT}/logs/combined_rope_%j.err
 
 set -e
 cd {WORKTREE}
 uv sync --quiet
 uv run python {SCRIPT_DIR}/05_analysis/run_combined.py \\
     --alphanovo-key alphanovo{SUFFIX} \\
-    --output-dir {WORKTREE}/data/combined_analysis{SUFFIX}
+    --output-dir {DATA_ROOT}/combined_analysis{SUFFIX}
 """
 
         if dry_run:
             console.print("  [dim]Would submit combined analysis job (depends on all per-dataset analyses)[/dim]")
         else:
-            Path(f"{WORKTREE}/data/logs").mkdir(parents=True, exist_ok=True)
+            Path(f"{DATA_ROOT}/logs").mkdir(parents=True, exist_ok=True)
             submit_job(combined_script, "Combined analysis")
 
     console.print(f"\n[bold green]Pipeline {'planned' if dry_run else 'submitted'}![/bold green]")
