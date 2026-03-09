@@ -19,7 +19,7 @@ Usage
     uv run python experiments/new_benchmark/03_calibration/extract_xic_features.py \
         --project derks_2023 \
         --shard-index experiments/new_benchmark/03_calibration/shard_index.json \
-        --output-dir experiments/new_benchmark/05_analysis/results
+        --output-dir /fs/pool/pool-mann-borgwardt/alphanovo/calibration_benchmark/data/combined_features
 """
 
 from __future__ import annotations
@@ -645,7 +645,7 @@ def extract(
     output_dir: Annotated[
         Path,
         typer.Option("--output-dir", "-o", help="Output directory"),
-    ] = Path("experiments/new_benchmark/05_analysis/results"),
+    ] = Path("/fs/pool/pool-mann-borgwardt/alphanovo/calibration_benchmark/data/combined_features"),
     cache_dir: Annotated[
         Path,
         typer.Option("--cache-dir", help="Temporary directory for mzML conversion"),
@@ -746,7 +746,7 @@ def extract_file(
     output_dir: Annotated[
         Path,
         typer.Option("--output-dir", "-o", help="Output directory for per-file parquets"),
-    ] = Path("experiments/new_benchmark/05_analysis/results/tier2_per_file"),
+    ] = Path("/fs/pool/pool-mann-borgwardt/alphanovo/calibration_benchmark/data/combined_features/tier2_per_file"),
     cache_dir: Annotated[
         Path,
         typer.Option("--cache-dir", help="Temporary directory for mzML conversion"),
@@ -803,11 +803,11 @@ def merge(
     per_file_dir: Annotated[
         Path,
         typer.Option("--per-file-dir", help="Directory with per-file parquets"),
-    ] = Path("experiments/new_benchmark/05_analysis/results/tier2_per_file"),
+    ] = Path("/fs/pool/pool-mann-borgwardt/alphanovo/calibration_benchmark/data/combined_features/tier2_per_file"),
     output_dir: Annotated[
         Path,
         typer.Option("--output-dir", "-o", help="Output directory for per-project parquets"),
-    ] = Path("experiments/new_benchmark/05_analysis/results"),
+    ] = Path("/fs/pool/pool-mann-borgwardt/alphanovo/calibration_benchmark/data/combined_features"),
 ) -> None:
     """Merge per-file parquets into per-project tier2 parquets."""
     files = sorted(per_file_dir.glob("*.parquet"))

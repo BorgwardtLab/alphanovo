@@ -15,7 +15,7 @@ Usage
     uv run python experiments/new_benchmark/03_calibration/extract_features.py \
         --project akimov_2018 \
         --shard-index experiments/new_benchmark/03_calibration/shard_index.json \
-        --output-dir experiments/new_benchmark/05_analysis/results
+        --output-dir /fs/pool/pool-mann-borgwardt/alphanovo/calibration_benchmark/data/combined_features
 """
 
 from __future__ import annotations
@@ -305,7 +305,7 @@ def extract(
     output_dir: Annotated[
         Path,
         typer.Option("--output-dir", "-o", help="Output directory for feature parquets"),
-    ] = Path("experiments/new_benchmark/05_analysis/results"),
+    ] = Path("/fs/pool/pool-mann-borgwardt/alphanovo/calibration_benchmark/data/combined_features"),
 ) -> None:
     """Extract Tier 1 features for a single project."""
     with open(shard_index_path) as f:
@@ -394,7 +394,7 @@ def extract_all(
     output_dir: Annotated[
         Path,
         typer.Option("--output-dir", "-o", help="Output directory"),
-    ] = Path("experiments/new_benchmark/05_analysis/results"),
+    ] = Path("/fs/pool/pool-mann-borgwardt/alphanovo/calibration_benchmark/data/combined_features"),
 ) -> None:
     """Extract Tier 1 features for all projects (sequential, for testing)."""
     with open(shard_index_path) as f:
