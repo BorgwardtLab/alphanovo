@@ -140,3 +140,9 @@ Paths are also filesystem/cluster dependent, you can override them in the config
 ```yaml
   - override /data: raven_massivekb_subset (can be changed to mpib_massivekb_subset)
 ```
+
+For streaming datasets, set `training.max_epochs=-1` and a positive
+`training.max_steps` to stop after that many optimizer updates. Gradient
+accumulation still controls the batches per update. Validation retains
+`training.val_check_interval` as a fraction of the metadata-derived epoch size.
+The resolved schedule is runtime state; the training configuration stays unchanged.

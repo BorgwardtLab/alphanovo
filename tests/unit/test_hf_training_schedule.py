@@ -2,11 +2,34 @@
 
 from types import SimpleNamespace
 
+import lightning.pytorch as pl
 import pandas as pd
 import pytest
+import torch
 from datasets import DatasetInfo
+from omegaconf import OmegaConf
+from torch.utils.data import DataLoader, IterableDataset
 
 from alphanovo.runtime.controller import ModelController, resolve_hf_training_schedule
+
+
+class _StepDataset(IterableDataset):
+    def __iter__(self):
+        yield from (torch.ones(1) for _ in range(4))
+
+
+class _StepOnlyModel(pl.LightningModule):
+    def __init__(self) -> None:
+        super().__init__()
+        self.weight = torch.nn.Parameter(torch.ones(1))
+        self.batches_seen = 0
+
+    def training_step(self, batch: torch.Tensor, batch_idx: int) -> torch.Tensor:
+        self.batches_seen += 1
+        return (self.weight * batch).square().mean()
+
+    def configure_optimizers(self) -> torch.optim.SGD:
+        return torch.optim.SGD(self.parameters(), lr=0.1)
 
 
 @pytest.fixture
@@ -25,6 +48,7 @@ def test_resolve_hf_schedule_fractional_val_interval(hf_schedule_inputs: dict[st
     steps_per_epoch, val_check_interval = resolve_hf_training_schedule(
         train_examples=int(hf_schedule_inputs["train_examples"]),
         max_epochs=int(hf_schedule_inputs["max_epochs"]),
+        max_steps=-1,
         val_check_interval=0.25,
         train_batch_size=int(hf_schedule_inputs["train_batch_size"]),
         accumulate_grad_batches=int(hf_schedule_inputs["accumulate_grad_batches"]),
@@ -40,6 +64,7 @@ def test_resolve_hf_schedule_rejects_integer_val_interval(hf_schedule_inputs: di
         resolve_hf_training_schedule(
             train_examples=int(hf_schedule_inputs["train_examples"]),
             max_epochs=int(hf_schedule_inputs["max_epochs"]),
+            max_steps=-1,
             val_check_interval=500,  # type: ignore[arg-type]
             train_batch_size=int(hf_schedule_inputs["train_batch_size"]),
             accumulate_grad_batches=int(hf_schedule_inputs["accumulate_grad_batches"]),
@@ -51,6 +76,7 @@ def test_resolve_hf_schedule_respects_limit_train_batches() -> None:
     steps_per_epoch, val_check_interval = resolve_hf_training_schedule(
         train_examples=30,
         max_epochs=1,
+        max_steps=-1,
         val_check_interval=1.0,
         train_batch_size=1,
         accumulate_grad_batches=1,
@@ -67,6 +93,7 @@ def test_resolve_hf_schedule_limit_train_batches_none_uses_full_epoch() -> None:
     steps_per_epoch, val_check_interval = resolve_hf_training_schedule(
         train_examples=100,
         max_epochs=1,
+        max_steps=-1,
         val_check_interval=0.5,
         train_batch_size=1,
         accumulate_grad_batches=1,
@@ -83,6 +110,7 @@ def test_resolve_hf_schedule_limit_train_batches_float_fraction() -> None:
     steps_per_epoch, val_check_interval = resolve_hf_training_schedule(
         train_examples=100,
         max_epochs=1,
+        max_steps=-1,
         val_check_interval=1.0,
         train_batch_size=1,
         accumulate_grad_batches=1,
@@ -100,6 +128,7 @@ def test_resolve_hf_schedule_limit_train_batches_invalid_int_raises(limit_train_
         resolve_hf_training_schedule(
             train_examples=100,
             max_epochs=1,
+            max_steps=-1,
             val_check_interval=0.5,
             train_batch_size=1,
             accumulate_grad_batches=1,
@@ -114,6 +143,7 @@ def test_resolve_hf_schedule_limit_train_batches_invalid_float_raises(limit_trai
         resolve_hf_training_schedule(
             train_examples=100,
             max_epochs=1,
+            max_steps=-1,
             val_check_interval=0.5,
             train_batch_size=1,
             accumulate_grad_batches=1,
@@ -127,12 +157,87 @@ def test_resolve_hf_schedule_limit_train_batches_invalid_type_raises() -> None:
         resolve_hf_training_schedule(
             train_examples=100,
             max_epochs=1,
+            max_steps=-1,
             val_check_interval=0.5,
             train_batch_size=1,
             accumulate_grad_batches=1,
             world_size=1,
             limit_train_batches="0.5",  # type: ignore[arg-type]
         )
+
+
+@pytest.mark.parametrize("max_epochs", [-1, 0])
+def test_resolve_hf_schedule_step_only_mode(max_epochs: int) -> None:
+    """Step-only training (max_epochs <= 0, max_steps > 0) should work."""
+    steps_per_epoch, val_check_interval = resolve_hf_training_schedule(
+        train_examples=100,
+        max_epochs=max_epochs,
+        max_steps=500,
+        val_check_interval=0.5,
+        train_batch_size=1,
+        accumulate_grad_batches=1,
+        world_size=1,
+    )
+
+    assert steps_per_epoch == 100
+    assert val_check_interval == 50
+
+
+@pytest.mark.parametrize(("max_epochs", "max_steps"), [(-1, -1), (0, 0), (0, -1), (-1, 0)])
+def test_resolve_hf_schedule_rejects_both_non_positive(max_epochs: int, max_steps: int) -> None:
+    """Both max_epochs <= 0 and max_steps <= 0 should raise."""
+    with pytest.raises(ValueError, match="max_epochs > 0 or max_steps > 0"):
+        resolve_hf_training_schedule(
+            train_examples=100,
+            max_epochs=max_epochs,
+            max_steps=max_steps,
+            val_check_interval=0.5,
+            train_batch_size=1,
+            accumulate_grad_batches=1,
+            world_size=1,
+        )
+
+
+@pytest.mark.parametrize("max_epochs", [-1, 0])
+def test_model_controller_step_only_mode_stops_after_optimizer_steps(
+    test_config, tmp_path, monkeypatch: pytest.MonkeyPatch, max_epochs: int
+) -> None:
+    """Native training crosses an iterable epoch and stops on optimizer steps."""
+    config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=default"])
+    config.compute.accelerator = "cpu"
+    config.compute.devices = 1
+    config.loaders.train_batch_size = 1
+    config.training.accumulate_grad_batches = 2
+    config.training.max_epochs = max_epochs
+    config.training.max_steps = 3
+    config.training.val_check_interval = 1.0
+    config.training.precision = "32-true"
+    config.logs.path = str(tmp_path)
+    config.logs.csv.enable = False
+    config.logs.tb.enable = False
+    config.logs.grad_check.enable = False
+    original_training = OmegaConf.to_container(config.training, resolve=True)
+
+    monkeypatch.delenv("WORLD_SIZE", raising=False)
+    monkeypatch.delenv("SLURM_NTASKS", raising=False)
+    monkeypatch.delenv("SLURM_NNODES", raising=False)
+    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
+
+    monkeypatch.setattr("alphanovo.runtime.controller.read_hf_split_num_examples", lambda _path: 4)
+
+    controller = ModelController(config)
+    controller._initialize_training_trainer()
+    first_schedule = controller.resolved_training_schedule
+    controller._initialize_training_trainer()
+    model = _StepOnlyModel()
+    loader = DataLoader(_StepDataset(), batch_size=1, num_workers=0, drop_last=True)
+    controller.trainer.fit(model, train_dataloaders=loader)
+
+    assert controller.resolved_training_schedule == first_schedule
+    assert controller.trainer.global_step == 3
+    assert controller.trainer.max_epochs == -1
+    assert model.batches_seen == 6
+    assert OmegaConf.to_container(config.training, resolve=True) == original_training
 
 
 @pytest.mark.parametrize(
