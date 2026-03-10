@@ -257,7 +257,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             collate_fn=self.collate_fn,
             pin_memory=True,
             num_workers=num_workers,
-            persistent_workers=num_workers > 0,
+            persistent_workers=False,
             worker_init_fn=seed_worker,
             generator=self._generator,
             drop_last=True,
