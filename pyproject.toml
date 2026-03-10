@@ -48,6 +48,9 @@ version = {attr = "alphanovo.__version__"}
 flash = [
     "flash-attn>=2.7.0",
 ]
+stonks = [
+    "stonks[lightning]",
+]
 dev = [
     "pytest",
     "pytest-xdist",

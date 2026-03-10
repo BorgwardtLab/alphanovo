@@ -42,6 +42,15 @@ comet:
     - alphanovo
     - dev
     - metaptcm_v07
+stonks:
+  enable: false
+  project: alphanovo
+  experiment: default
+  name: null
+  save_dir: ${logs.path}/stonks.db
+  hardware: true
+  hardware_interval: 10.0
+  tags: []
 system_resource_logger: false
 model_summary:
   enable: true

@@ -64,6 +64,8 @@ class SetupMixin:
             factories.append(self._create_wandb_logger)
         if self.config.logs.comet.enable:
             factories.append(self._create_comet_logger)
+        if self.config.logs.stonks.enable:
+            factories.append(self._create_stonks_logger)
 
         for factory in factories:
             self.loggers.append(factory())
@@ -117,6 +119,21 @@ class SetupMixin:
             comet_logger.experiment.add_tags(list(self.config.logs.comet.tags))
         return comet_logger
 
+    def _create_stonks_logger(self) -> Any:
+        """Create and return a Stonks logger."""
+        from stonks.lightning import StonksLogger
+
+        return StonksLogger(
+            experiment=self.config.logs.stonks.experiment,
+            project=self.config.logs.stonks.project,
+            name=self.config.logs.stonks.name,
+            save_dir=self.config.logs.stonks.save_dir,
+            tags=list(self.config.logs.stonks.tags) if self.config.logs.stonks.tags else None,
+            config=self._resolve_config_container(),
+            hardware=self.config.logs.stonks.hardware,
+            hardware_interval=self.config.logs.stonks.hardware_interval,
+        )
+
     def _setup_callbacks(self) -> None:
         """Initialize all configured callbacks."""
         if self.config.logs.wandb.log_decoded_peptides.enable:
@@ -135,6 +152,16 @@ class SetupMixin:
             self.callbacks.append(MemoryUsage())
         if self.config.logs.rich_progress_bar:
             self.callbacks.append(RichProgressBar())
+        if self.config.logs.stonks.enable:
+            from stonks.lightning import StonksDistributedCallback
+
+            self.callbacks.append(
+                StonksDistributedCallback(
+                    hardware=self.config.logs.stonks.hardware,
+                    hardware_interval=int(self.config.logs.log_every_n_steps),
+                    hardware_gpu=True,
+                )
+            )
 
     def _create_checkpoint_callback(self) -> list[ModelCheckpoint]:
         """Create and return model checkpoint callbacks.
