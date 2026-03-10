@@ -1,0 +1,75 @@
+# @package _global_
+#
+# BART-base architecture with Muon/SwiGLU/RoPE on MareNostrum 5 (8 nodes, 32x H100 64GB)
+# BART arch ratios (768/3072, 6L, 12H) + Mikhail's training recipe
+# Effective batch size: 32 GPUs x 128 batch/GPU x 2 grad_accum = 8192
+#
+# Usage:
+#   sbatch experiments/mn5/train_bart_base.sh
+
+defaults:
+  - override /data: mn5_metaptcm_v08_hf
+  - override /optimizer: muon
+  - override /compute: default
+  - override /loaders: h100
+  - override /logs: default
+
+model:
+  varlen: true
+  dim_model: 768
+  dim_feedforward: 3072
+  n_layers: 6
+  n_head: 12
+  dropout: 0.1
+  activation: swiglu
+  token_dropout: 0.3
+  partial_rotary_factor: 0.5
+  final_layer_norm: true
+  scale_embeddings: true
+  tie_embeddings: true
+
+compute:
+  devices: 4
+  num_nodes: 8
+
+training:
+  schedule_type: cosine
+  warmup_iters: 1000
+  max_steps: -1
+  max_epochs: 15
+  train_label_smoothing: 0.01
+  gradient_clip_val: null
+  init_std: 0.02
+  accumulate_grad_batches: 2
+  validate_before_training: true
+  val_check_interval: 1.0
+  check_val_every_n_epoch: 3
+  precision: bf16-true
+
+logs:
+  path: ${logs.prefix}/${oc.env:SLURM_JOB_ID,local}/${now:%Y-%m-%d_%H-%M-%S}
+  wandb:
+    name: bart_base_muon_swiglu_rope_td03
+    tags:
+      - mn5
+      - h100
+      - bart-base
+      - muon
+      - cosine
+      - swiglu
+      - rope
+      - token-dropout-0.3
+  comet:
+    enable: false
+  stonks:
+    enable: true
+    experiment: bart_base
+    tags:
+      - mn5
+      - h100
+      - bart-base
+      - muon
+      - cosine
+      - swiglu
+      - rope
+      - token-dropout-0.3

@@ -1,0 +1,10 @@
+mn5_prefix: /gpfs/projects/ehpc608/metaptcm/
+version: v0.8
+hf_prefix: ${data.mn5_prefix}${data.version}/training/hf/
+training_data_path: ${data.hf_prefix}train
+validation_data_path: ${data.mn5_prefix}${data.version}/validation/validation
+limit_loaded_files: null
+dataset_type: streaming
+context_path: ${data.mn5_prefix}${data.version}/context/contexts_PTCM598.json
+hf_streaming:
+  shuffle_buffer_size: 500000
