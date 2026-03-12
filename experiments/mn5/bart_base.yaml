@@ -2,7 +2,7 @@
 #
 # BART-base architecture with Muon/SwiGLU/RoPE on MareNostrum 5 (8 nodes, 32x H100 64GB)
 # BART arch ratios (768/3072, 6L, 12H) + Mikhail's training recipe
-# Effective batch size: 32 GPUs x 128 batch/GPU x 2 grad_accum = 8192
+# Effective batch size: 32 GPUs x 128 batch/GPU = 4096
 #
 # Usage:
 #   sbatch experiments/mn5/train_bart_base.sh
@@ -13,6 +13,7 @@ defaults:
   - override /compute: default
   - override /loaders: h100
   - override /logs: default
+  - override /augmentation: noise
 
 model:
   varlen: true
@@ -32,24 +33,29 @@ compute:
   devices: 4
   num_nodes: 8
 
+augmentation:
+  peak_mask_prob: 0.2
+
+data:
+  hf_streaming:
+    shuffle_buffer_size: 1000000
+
 training:
   schedule_type: cosine
   warmup_iters: 1000
-  max_steps: -1
-  max_epochs: 15
+  max_steps: 500000
+  max_epochs: -1
   train_label_smoothing: 0.01
   gradient_clip_val: null
-  init_std: 0.02
-  accumulate_grad_batches: 2
+  accumulate_grad_batches: 1
   validate_before_training: true
-  val_check_interval: 1.0
-  check_val_every_n_epoch: 3
-  precision: bf16-true
+  val_check_interval: 750
+  precision: bf16-mixed
 
 logs:
   path: ${logs.prefix}/${oc.env:SLURM_JOB_ID,local}/${now:%Y-%m-%d_%H-%M-%S}
   wandb:
-    name: bart_base_muon_swiglu_rope_td03
+    name: bart_base_muon_swiglu_rope_td03_aug
     tags:
       - mn5
       - h100
@@ -59,6 +65,7 @@ logs:
       - swiglu
       - rope
       - token-dropout-0.3
+      - augmentation
   comet:
     enable: false
   stonks:
@@ -73,3 +80,4 @@ logs:
       - swiglu
       - rope
       - token-dropout-0.3
+      - augmentation
