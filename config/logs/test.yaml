@@ -46,6 +46,16 @@ comet:
     - dev
     - metaptcm_v07
 
+stonks:
+  enable: false
+  project: test
+  experiment: default
+  name: null
+  save_dir: ${logs.path}/stonks.db
+  hardware: false
+  hardware_interval: 10.0
+  tags: []
+
 system_resource_logger: false
 
 model_summary:
