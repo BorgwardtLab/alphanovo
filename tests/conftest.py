@@ -665,6 +665,22 @@ def empty_peptides_with_mass_data():
 
 
 @pytest.fixture
+def clean_distributed_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Remove distributed/SLURM env vars so tests control world-size planning."""
+    for var in (
+        "WORLD_SIZE",
+        "LOCAL_RANK",
+        "RANK",
+        "SLURM_NTASKS",
+        "SLURM_NNODES",
+        "SLURM_JOB_ID",
+        "SLURM_PROCID",
+        "SLURM_LOCALID",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+
+@pytest.fixture
 def hydra_config():
     """Fixture to provide Hydra config with customizable overrides."""
 

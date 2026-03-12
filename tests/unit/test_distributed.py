@@ -277,25 +277,18 @@ def _dist_worker_manual_metric_state_allreduce(rank: int, world_size: int, init_
 class TestDistributedUtils:
     """Tests for distributed utility functions."""
 
-    def test_get_rank_defaults_to_zero(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_get_rank_defaults_to_zero(self, clean_distributed_env) -> None:
         """Rank resolution should default to 0 when no runtime info is available."""
         if dist.is_initialized():
             pytest.skip("torch.distributed already initialized in this process")
-        monkeypatch.delenv("SLURM_PROCID", raising=False)
-        monkeypatch.delenv("RANK", raising=False)
-        monkeypatch.delenv("LOCAL_RANK", raising=False)
-        monkeypatch.delenv("SLURM_LOCALID", raising=False)
 
         assert get_rank() == 0
 
-    def test_get_rank_uses_scheduler_env_vars(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_get_rank_uses_scheduler_env_vars(self, monkeypatch: pytest.MonkeyPatch, clean_distributed_env) -> None:
         """Rank resolution should work before distributed init via env vars."""
         if dist.is_initialized():
             pytest.skip("torch.distributed already initialized in this process")
         monkeypatch.setenv("SLURM_PROCID", "3")
-        monkeypatch.delenv("RANK", raising=False)
-        monkeypatch.delenv("LOCAL_RANK", raising=False)
-        monkeypatch.delenv("SLURM_LOCALID", raising=False)
 
         assert get_rank() == 3
 

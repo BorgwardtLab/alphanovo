@@ -66,6 +66,7 @@ def _validate_hf_schedule_inputs(  # noqa: PLR0913
     *,
     train_examples: int,
     max_epochs: int,
+    max_steps: int,
     val_check_interval: float,
     train_batch_size: int,
     accumulate_grad_batches: int,
@@ -73,8 +74,8 @@ def _validate_hf_schedule_inputs(  # noqa: PLR0913
 ) -> None:
     if train_examples <= 0:
         raise ValueError("HF scheduling requires train_examples > 0.")
-    if max_epochs <= 0:
-        raise ValueError("HF scheduling requires max_epochs > 0.")
+    if max_epochs <= 0 and max_steps <= 0:
+        raise ValueError("HF scheduling requires max_epochs > 0 or max_steps > 0.")
     if train_batch_size <= 0:
         raise ValueError("HF scheduling requires train_batch_size > 0.")
     if accumulate_grad_batches <= 0:
@@ -132,20 +133,27 @@ def resolve_hf_training_schedule(  # noqa: PLR0913
     *,
     train_examples: int,
     max_epochs: int,
+    max_steps: int,
     val_check_interval: float,
     train_batch_size: int,
     accumulate_grad_batches: int,
     world_size: int,
     limit_train_batches: float | None = None,
 ) -> tuple[int, int]:
-    """Resolve HF iterable training schedule from epoch-style inputs.
+    """Resolve HF iterable training schedule.
+
+    Supports both epoch-based (``max_epochs > 0``) and step-based
+    (``max_epochs <= 0, max_steps > 0``) training.
 
     Parameters
     ----------
     train_examples : int
         Number of global examples in the HF training split.
     max_epochs : int
-        Number of effective epochs to run.
+        Number of effective epochs to run. Set ``<= 0`` for step-based
+        training (requires ``max_steps > 0``).
+    max_steps : int
+        Maximum training steps. Used directly when ``max_epochs <= 0``.
     val_check_interval : float
         Validation interval as fraction of train batches per effective epoch.
         Must be in ``(0, 1]`` for HF datasets.
@@ -167,6 +175,7 @@ def resolve_hf_training_schedule(  # noqa: PLR0913
     _validate_hf_schedule_inputs(
         train_examples=train_examples,
         max_epochs=max_epochs,
+        max_steps=max_steps,
         val_check_interval=val_check_interval,
         train_batch_size=train_batch_size,
         accumulate_grad_batches=accumulate_grad_batches,
@@ -456,9 +465,12 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             world_size = self.planned_world_size
             train_examples = read_hf_split_num_examples(self.config.data.training_data_path)
             limit_train_batches = self.config.debug.limit_train_batches if self.config.debug.enable else None
+            cfg_max_epochs = int(self.config.training.max_epochs)
+            cfg_max_steps = int(self.config.training.max_steps)
             steps_per_epoch, val_check_interval = resolve_hf_training_schedule(
                 train_examples=train_examples,
-                max_epochs=int(self.config.training.max_epochs),
+                max_epochs=cfg_max_epochs,
+                max_steps=cfg_max_steps,
                 val_check_interval=self.config.training.val_check_interval,
                 train_batch_size=int(self.config.loaders.train_batch_size),
                 accumulate_grad_batches=int(self.config.training.accumulate_grad_batches),
@@ -466,13 +478,16 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
                 limit_train_batches=limit_train_batches,
             )
             trainer_val_check_interval = int(val_check_interval)
-            computed_max_steps = int(steps_per_epoch * self.config.training.max_epochs)
             with open_dict(self.config.training):
-                cfg_max_steps = int(self.config.training.max_steps)
-                if cfg_max_steps > 0:
-                    self.config.training.max_steps = min(cfg_max_steps, computed_max_steps)
+                if cfg_max_epochs > 0:
+                    computed_max_steps = int(steps_per_epoch * cfg_max_epochs)
+                    if cfg_max_steps > 0:
+                        self.config.training.max_steps = min(cfg_max_steps, computed_max_steps)
+                    else:
+                        self.config.training.max_steps = computed_max_steps
                 else:
-                    self.config.training.max_steps = computed_max_steps
+                    self.config.training.max_steps = cfg_max_steps
+                    self.config.training.max_epochs = -1
             logger.info(
                 "Resolved HF schedule: "
                 f"train_examples={train_examples}, world_size={world_size}, "
