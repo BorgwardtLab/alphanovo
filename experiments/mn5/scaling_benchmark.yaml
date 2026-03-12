@@ -1,0 +1,64 @@
+# @package _global_
+#
+# GPU scaling benchmark on MareNostrum 5
+# Measures stabilized training throughput (samples/second) across GPU counts.
+#
+# Runs 200 forward passes with no validation, no checkpointing, and minimal
+# logging overhead. The first ~20 steps are warmup; the remaining 180 give
+# a stable throughput estimate.
+#
+# Usage (submit one per GPU count):
+#
+#   sbatch --nodes=8 experiments/mn5/scaling_benchmark.sh  # 32 GPUs
+#   sbatch --nodes=4 experiments/mn5/scaling_benchmark.sh  # 16 GPUs
+#   sbatch --nodes=2 experiments/mn5/scaling_benchmark.sh  # 8 GPUs
+#   sbatch --nodes=1 experiments/mn5/scaling_benchmark.sh  # 4 GPUs
+#
+# Throughput is read from the tqdm progress bar in the SLURM .out file:
+#   grep "Epoch 0" logs/mn5/scaling/slurm/<jobid>.out
+
+defaults:
+  - override /data: mn5_metaptcm_v08_hf
+  - override /compute: default
+  - override /loaders: h100
+  - override /logs: default
+
+compute:
+  devices: 4
+  num_nodes: 1
+
+loaders:
+  train_batch_size: 128
+
+training:
+  accumulate_grad_batches: 1
+  max_epochs: 1
+  validate_before_training: false
+  checkpoint:
+    save_top_k: null
+
+debug:
+  enable: true
+  limit_train_batches: 200
+  limit_val_batches: 0
+
+logs:
+  log_every_n_steps: 10
+  wandb:
+    enable: false
+  tb:
+    enable: false
+  comet:
+    enable: false
+  stonks:
+    enable: true
+    experiment: scaling_benchmark
+    tags:
+      - mn5
+      - scaling
+  model_summary:
+    enable: false
+  memory_usage:
+    enable: false
+  grad_check:
+    enable: false
