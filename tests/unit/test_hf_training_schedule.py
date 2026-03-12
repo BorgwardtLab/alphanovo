@@ -172,7 +172,9 @@ def test_resolve_hf_schedule_rejects_both_non_positive() -> None:
         )
 
 
-def test_model_controller_step_only_mode_sets_max_steps(test_config, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_model_controller_step_only_mode_sets_max_steps(
+    test_config, monkeypatch: pytest.MonkeyPatch, clean_distributed_env
+) -> None:
     """Step-only mode should use cfg max_steps directly."""
     config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=default"])
     config.compute.accelerator = "gpu"
@@ -184,11 +186,6 @@ def test_model_controller_step_only_mode_sets_max_steps(test_config, monkeypatch
     config.training.val_check_interval = 1.0
     config.logs.wandb.enable = False
     config.logs.comet.enable = False
-
-    monkeypatch.delenv("WORLD_SIZE", raising=False)
-    monkeypatch.delenv("SLURM_NTASKS", raising=False)
-    monkeypatch.delenv("SLURM_NNODES", raising=False)
-    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
 
     monkeypatch.setattr("alphanovo.runtime.controller.read_hf_split_num_examples", lambda _path: 1000)
 
@@ -239,7 +236,9 @@ def test_model_controller_resolves_planned_world_size_from_device_shapes(
     assert controller._resolve_planned_world_size() == expected_world_size
 
 
-def test_model_controller_initializes_hf_schedule_from_world_size(test_config, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_model_controller_initializes_hf_schedule_from_world_size(
+    test_config, monkeypatch: pytest.MonkeyPatch, clean_distributed_env
+) -> None:
     config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=default"])
     config.compute.accelerator = "gpu"
     config.compute.devices = 4
@@ -249,11 +248,6 @@ def test_model_controller_initializes_hf_schedule_from_world_size(test_config, m
     config.training.val_check_interval = 0.25
     config.logs.wandb.enable = False
     config.logs.comet.enable = False
-
-    monkeypatch.delenv("WORLD_SIZE", raising=False)
-    monkeypatch.delenv("SLURM_NTASKS", raising=False)
-    monkeypatch.delenv("SLURM_NNODES", raising=False)
-    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
 
     monkeypatch.setattr("alphanovo.runtime.controller.read_hf_split_num_examples", lambda _path: 47_828_470)
 
@@ -274,7 +268,9 @@ def test_model_controller_initializes_hf_schedule_from_world_size(test_config, m
     assert int(captured_kwargs["val_check_interval"]) == 23_352
 
 
-def test_model_controller_hf_initialize_trainer_is_idempotent(test_config, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_model_controller_hf_initialize_trainer_is_idempotent(
+    test_config, monkeypatch: pytest.MonkeyPatch, clean_distributed_env
+) -> None:
     config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=default"])
     config.compute.accelerator = "gpu"
     config.compute.devices = 4
@@ -284,11 +280,6 @@ def test_model_controller_hf_initialize_trainer_is_idempotent(test_config, monke
     config.training.val_check_interval = 0.25
     config.logs.wandb.enable = False
     config.logs.comet.enable = False
-
-    monkeypatch.delenv("WORLD_SIZE", raising=False)
-    monkeypatch.delenv("SLURM_NTASKS", raising=False)
-    monkeypatch.delenv("SLURM_NNODES", raising=False)
-    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
 
     monkeypatch.setattr("alphanovo.runtime.controller.read_hf_split_num_examples", lambda _path: 47_828_470)
 
@@ -311,7 +302,9 @@ def test_model_controller_hf_initialize_trainer_is_idempotent(test_config, monke
     assert int(captured_kwargs[1]["val_check_interval"]) == 23_352
 
 
-def test_model_controller_hf_schedule_uses_devices_and_num_nodes(test_config, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_model_controller_hf_schedule_uses_devices_and_num_nodes(
+    test_config, monkeypatch: pytest.MonkeyPatch, clean_distributed_env
+) -> None:
     config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=default"])
     config.compute.accelerator = "gpu"
     config.compute.devices = 4
@@ -322,14 +315,6 @@ def test_model_controller_hf_schedule_uses_devices_and_num_nodes(test_config, mo
     config.training.val_check_interval = 0.25
     config.logs.wandb.enable = False
     config.logs.comet.enable = False
-
-    monkeypatch.delenv("WORLD_SIZE", raising=False)
-    monkeypatch.delenv("SLURM_NTASKS", raising=False)
-    monkeypatch.delenv("SLURM_NNODES", raising=False)
-    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
-    monkeypatch.delenv("SLURM_PROCID", raising=False)
-    monkeypatch.delenv("LOCAL_RANK", raising=False)
-    monkeypatch.delenv("SLURM_LOCALID", raising=False)
 
     monkeypatch.setattr("alphanovo.runtime.controller.read_hf_split_num_examples", lambda _path: 47_828_470)
 
@@ -348,7 +333,7 @@ def test_model_controller_hf_schedule_uses_devices_and_num_nodes(test_config, mo
 
 
 def test_model_controller_hf_schedule_ignores_slurm_ntasks_for_planning(
-    test_config, monkeypatch: pytest.MonkeyPatch
+    test_config, monkeypatch: pytest.MonkeyPatch, clean_distributed_env
 ) -> None:
     """HF planning should use configured topology, not SLURM task count."""
     config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=default"])
@@ -365,7 +350,6 @@ def test_model_controller_hf_schedule_ignores_slurm_ntasks_for_planning(
     # Simulate SLURM multi-node with one task per node.
     monkeypatch.setenv("SLURM_NTASKS", "2")
     monkeypatch.setenv("SLURM_PROCID", "1")
-    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
     monkeypatch.setenv("LOCAL_RANK", "0")
 
     monkeypatch.setattr("alphanovo.runtime.controller.read_hf_split_num_examples", lambda _path: 47_828_470)
