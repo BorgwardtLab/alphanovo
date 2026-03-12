@@ -1,0 +1,95 @@
+# @package _global_
+#
+# BART-base + RT + Context conditioning on MareNostrum 5 (8 nodes, 32x H100 64GB)
+# Same as bart_base but with retention time and context vectors enabled.
+#
+# Usage:
+#   sbatch experiments/mn5/train_bart_base_rt_context.sh
+
+defaults:
+  - override /data: mn5_metaptcm_v08_hf
+  - override /optimizer: muon
+  - override /compute: default
+  - override /loaders: h100
+  - override /logs: default
+  - override /augmentation: noise
+
+model:
+  varlen: true
+  dim_model: 768
+  dim_feedforward: 3072
+  n_layers: 6
+  n_head: 12
+  dropout: 0.1
+  activation: swiglu
+  token_dropout: 0.3
+  partial_rotary_factor: 0.5
+  final_layer_norm: true
+  scale_embeddings: true
+  tie_embeddings: true
+  precursor_encoding:
+    include_rt: true
+    mode: sum
+  context_conditioning:
+    enabled: true
+    dim: 16
+    location: decoder
+    dropout: 0.1
+
+compute:
+  devices: 4
+  num_nodes: 8
+
+augmentation:
+  peak_mask_prob: 0.2
+
+data:
+  hf_streaming:
+    shuffle_buffer_size: 1000000
+
+training:
+  schedule_type: cosine
+  warmup_iters: 1000
+  max_steps: 500000
+  max_epochs: -1
+  train_label_smoothing: 0.01
+  gradient_clip_val: null
+  init_std: 0.02
+  validate_before_training: true
+  val_check_interval: 1.0
+  check_val_every_n_epoch: 1
+  precision: bf16-mixed
+
+logs:
+  path: ${logs.prefix}/${oc.env:SLURM_JOB_ID,local}/${now:%Y-%m-%d_%H-%M-%S}
+  wandb:
+    name: bart_base_muon_swiglu_rope_td03_aug_rt_context
+    tags:
+      - mn5
+      - h100
+      - bart-base
+      - muon
+      - cosine
+      - swiglu
+      - rope
+      - token-dropout-0.3
+      - augmentation
+      - rt
+      - context
+  comet:
+    enable: false
+  stonks:
+    enable: true
+    experiment: bart_base_rt_context
+    tags:
+      - mn5
+      - h100
+      - bart-base
+      - muon
+      - cosine
+      - swiglu
+      - rope
+      - token-dropout-0.3
+      - augmentation
+      - rt
+      - context
