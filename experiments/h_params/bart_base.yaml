@@ -1,0 +1,52 @@
+# @package _global_
+#
+# BART-base architecture and training settings.
+#
+# Faithful reproduction of BART-base hyperparameters for training from scratch.
+# Sources:
+#   - Lewis et al. "BART: Denoising Sequence-to-Sequence Pre-training" (arXiv:1910.13461)
+#   - Liu et al. "Multilingual Denoising Pre-training" (arXiv:2001.08210)
+#   - https://huggingface.co/facebook/bart-base/blob/main/config.json
+#   - https://github.com/pytorch/fairseq/blob/main/examples/bart/README.summarization.md
+#
+# Usage:
+#   uv run python scripts/train.py +h_params=bart_base -m
+
+defaults:
+  - override /optimizer: adamw
+  - override /compute: default
+  - override /logs: default
+
+# Architecture: BART-base (6 layers, 768 dim, 12 heads)
+# https://huggingface.co/facebook/bart-base/blob/main/config.json
+model:
+  dim_model: 768
+  dim_feedforward: 3072
+  n_layers: 6
+  n_head: 12
+  dropout: 0.1
+  activation: gelu
+  final_layer_norm: true
+  scale_embeddings: true    # fairseq BART scales by sqrt(d_model)
+  tie_embeddings: true
+
+# Optimizer: AdamW with mBART betas/eps
+# https://github.com/pytorch/fairseq/blob/master/examples/mbart/README.md
+optimizer:
+  lr: 3e-4
+  weight_decay: 0.01
+  betas: [0.9, 0.98]
+  eps: 1e-6
+
+# Schedule: polynomial (linear) decay with 2500 warmup steps
+# https://github.com/pytorch/fairseq/blob/main/examples/bart/README.summarization.md
+training:
+  schedule_type: polynomial
+  polynomial_power: 1.0
+  warmup_iters: 2500
+  max_steps: 500000
+  max_epochs: -1
+  train_label_smoothing: 0.1
+  gradient_clip_val: 0.1
+  init_std: 0.02            # BART config.json: "init_std": 0.02
+  accumulate_grad_batches: 16
