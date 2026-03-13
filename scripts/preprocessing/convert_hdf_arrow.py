@@ -39,6 +39,8 @@ _STRING_COLUMNS = {
     "metadata_partition_name",
     "metadata_raw_name",
     "proteins",
+    "spectrum_id",
+    "source_file",
 }
 
 _INTEGER_COLUMNS = {

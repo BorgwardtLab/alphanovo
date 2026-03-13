@@ -23,7 +23,7 @@ echo "Node: $(hostname)"
 # Phase 0: Re-index InstaNovo beam CSVs
 echo ""
 echo "--- Phase 0: Re-indexing InstaNovo beam CSVs ---"
-uv run python experiments/new_benchmark/01_data_preparation/reindex_instanovo_beams.py reindex \
+uv run python experiments/new_benchmark/01_data_preparation/reindex_instanovo_beams.py \
     --input-dir "${SPLITS_DIR}" \
     --output-dir "${SPLITS_DIR}/reindexed" \
     --validate
@@ -38,7 +38,7 @@ for SPLIT in general_train general_val general_test; do
     fi
     echo ""
     echo "--- Converting ${SPLIT} (split by dataset) ---"
-    uv run python "${SCRIPT}" convert \
+    uv run python "${SCRIPT}" \
         --parquet "${PARQUET}" \
         --output-dir "${HDF_DIR}/${SPLIT}/" \
         --split-by-dataset
@@ -53,7 +53,7 @@ for SPLIT in helaqc_labelled helaqc_raw_less_train celegans_labelled celegans_ra
     fi
     echo ""
     echo "--- Converting ${SPLIT} (chunked) ---"
-    uv run python "${SCRIPT}" convert \
+    uv run python "${SCRIPT}" \
         --parquet "${PARQUET}" \
         --output-dir "${HDF_DIR}/${SPLIT}/" \
         --chunk-size 50000

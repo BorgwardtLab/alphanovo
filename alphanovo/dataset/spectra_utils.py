@@ -90,6 +90,8 @@ def preallocate_arrays(
         "metadata_partition_name",
         "metadata_raw_name",
         "proteins",
+        "spectrum_id",
+        "source_file",
     }
     integer_columns = {
         "flat_frag_start_idx",

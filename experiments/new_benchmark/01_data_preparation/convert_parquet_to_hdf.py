@@ -87,12 +87,16 @@ def count_amino_acids(sequence: str) -> int:
 
 
 def parse_spectrum_id(spectrum_id: str) -> tuple[str, int]:
-    """Parse ``"raw_name:scan_number"`` into components.
+    """Parse a spectrum identifier into ``(source_file, scan_id)``.
+
+    Handles two formats:
+    - ``"raw_name:scan_number"`` → ``(raw_name, scan_number)``
+    - ``"flat_identifier"`` (no colon) → ``(flat_identifier, 0)``
 
     Parameters
     ----------
     spectrum_id : str
-        Spectrum identifier in ``"source:scan"`` format.
+        Spectrum identifier string.
 
     Returns
     -------
@@ -100,9 +104,12 @@ def parse_spectrum_id(spectrum_id: str) -> tuple[str, int]:
         ``(source_file, scan_id)``
     """
     parts = spectrum_id.rsplit(":", 1)
-    if len(parts) != 2:
-        raise ValueError(f"Cannot parse spectrum_id: {spectrum_id!r}")
-    return parts[0], int(parts[1])
+    if len(parts) == 2:
+        try:
+            return parts[0], int(parts[1])
+        except ValueError:
+            pass
+    return spectrum_id, 0
 
 
 def convert_chunk_to_hdf(
@@ -184,6 +191,8 @@ def convert_chunk_to_hdf(
     flat_mz = np.concatenate(flat_mz_parts) if flat_mz_parts else np.array([], dtype=np.float32)
     flat_int = np.concatenate(flat_int_parts) if flat_int_parts else np.array([], dtype=np.float32)
 
+    spectrum_ids = df["spectrum_id"].values.astype(str)
+
     precursor_df = pd.DataFrame(
         {
             "spec_idx": spec_idx,
@@ -195,6 +204,7 @@ def convert_chunk_to_hdf(
             "mods": [""] * n,
             "mod_sites": [""] * n,
             "nAA": naa,
+            "spectrum_id": spectrum_ids,
             "source_file": source_files,
             "scan_id": scan_ids,
             "flat_frag_start_idx": frag_start,
@@ -256,7 +266,6 @@ def convert(
 
     required = {
         "spectrum_id",
-        "sequence",
         "precursor_charge",
         "precursor_mass",
         "retention_time",
@@ -267,6 +276,10 @@ def convert(
     if missing:
         logger.error("Missing required columns: {}", missing)
         raise typer.Exit(1)
+
+    if "sequence" not in df.columns:
+        logger.warning("No 'sequence' column — filling with empty strings (raw/unlabelled split)")
+        df["sequence"] = ""
 
     if filter_dataset:
         if "source_dataset" not in df.columns:

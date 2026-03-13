@@ -58,20 +58,25 @@ def build_spectrum_id_mapping(hdf_files: list[Path]) -> dict[int, str]:
 
                 prec_df = lib["precursor_df"]
                 spec_idx = prec_df["spec_idx"][:]
-                scan_id = prec_df["scan_id"][:]
 
-                if "source_file" in prec_df:
-                    source_files = []
-                    for s in prec_df["source_file"][:]:
-                        sf = s.decode() if isinstance(s, bytes) else str(s)
-                        source_files.append(sf)
+                if "spectrum_id" in prec_df:
+                    for i in range(len(spec_idx)):
+                        sid = int(spec_idx[i])
+                        raw = prec_df["spectrum_id"][i]
+                        mapping[sid] = raw.decode() if isinstance(raw, bytes) else str(raw)
                 else:
-                    source_files = [hdf_path.stem] * len(spec_idx)
+                    scan_id = prec_df["scan_id"][:]
+                    if "source_file" in prec_df:
+                        source_files = []
+                        for s in prec_df["source_file"][:]:
+                            sf = s.decode() if isinstance(s, bytes) else str(s)
+                            source_files.append(sf)
+                    else:
+                        source_files = [hdf_path.stem] * len(spec_idx)
 
-                for i in range(len(spec_idx)):
-                    sid = int(spec_idx[i])
-                    spectrum_id = f"{source_files[i]}:{int(scan_id[i])}"
-                    mapping[sid] = spectrum_id
+                    for i in range(len(spec_idx)):
+                        sid = int(spec_idx[i])
+                        mapping[sid] = f"{source_files[i]}:{int(scan_id[i])}"
 
         except (OSError, KeyError) as e:
             logger.warning(f"Error reading {hdf_path} for spectrum ID mapping: {e}")
