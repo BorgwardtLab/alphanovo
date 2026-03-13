@@ -67,7 +67,7 @@ ALL_SPLITS = [
     "immuno2_raw",
 ]
 
-GPU_PARTITION = "p.hpcl8"
+GPU_PARTITION = "p.hpcl94g"
 
 
 def submit_job(
@@ -135,7 +135,7 @@ def create_inference_script(
             inference.save_speclib=false \\
             inference.save_winnow=true \\
             data.dataset_type=in_memory \\
-            data.val_batch_size={batch_size} \\
+            loaders.val_batch_size={batch_size} \\
             model.dim_model=512 \\
             model.n_beams={num_beams} \\
             model.num_return_sequences={num_return_sequences} \\
