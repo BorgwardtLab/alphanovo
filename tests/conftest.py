@@ -28,6 +28,12 @@ if not OmegaConf.has_resolver("wandb_id"):
         lambda: os.environ.get("SLURM_JOB_ID") or str(uuid.uuid4()),
     )
 
+if not OmegaConf.has_resolver("stonks_id"):
+    OmegaConf.register_new_resolver(
+        "stonks_id",
+        lambda: os.environ.get("SLURM_JOB_ID") or str(uuid.uuid4()),
+    )
+
 if not OmegaConf.has_resolver("comet_key"):
     OmegaConf.register_new_resolver(
         "comet_key",

@@ -47,6 +47,8 @@ stonks:
   project: alphanovo
   experiment: default
   name: null
+  id: ${stonks_id:}
+  resume: allow
   save_dir: ${logs.path}/stonks.db
   hardware: true
   hardware_interval: 10.0

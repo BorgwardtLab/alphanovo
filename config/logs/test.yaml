@@ -51,6 +51,8 @@ stonks:
   project: test
   experiment: default
   name: null
+  id: null
+  resume: allow
   save_dir: ${logs.path}/stonks.db
   hardware: false
   hardware_interval: 10.0

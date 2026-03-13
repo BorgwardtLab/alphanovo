@@ -127,6 +127,8 @@ class SetupMixin:
             experiment=self.config.logs.stonks.experiment,
             project=self.config.logs.stonks.project,
             name=self.config.logs.stonks.name,
+            id=self.config.logs.stonks.id,
+            resume=self.config.logs.stonks.resume,
             save_dir=self.config.logs.stonks.save_dir,
             tags=list(self.config.logs.stonks.tags) if self.config.logs.stonks.tags else None,
             config=self._resolve_config_container(),
