@@ -447,18 +447,21 @@ def compute_delta_mass_ppm(sequence: str, precursor_mz: float, charge: int) -> f
 def compute_beam_features(df: pd.DataFrame) -> pd.DataFrame:
     """Compute beam search features from beam log-probability columns.
 
-    Computes ``margin``, ``median_margin``, and ``entropy`` exclusively from
-    ``log_probs_beam_{1..5}`` columns.  The ``log_probs`` column is NOT
-    used -- this avoids double-counting (AlphaNovo, where ``log_probs ==
-    log_probs_beam_1``) and model-mixing (InstaNovo, where ``log_probs``
-    comes from InstaNovo+ while beam columns come from raw InstaNovo).
+    Dynamically detects all ``log_probs_beam_*`` columns (1-indexed after
+    re-indexing) and computes ``margin``, ``median_margin``, and ``entropy``.
+    Works with any number of beams (5, 50, etc.).
+
+    The ``log_probs`` column is NOT used -- this avoids double-counting
+    (AlphaNovo, where ``log_probs == log_probs_beam_1``) and model-mixing
+    (InstaNovo, where ``log_probs`` comes from InstaNovo+ while beam
+    columns come from raw InstaNovo).
 
     All features are computed in probability space for consistency.
 
     Parameters
     ----------
     df : pd.DataFrame
-        Must contain ``log_probs_beam_{1..5}`` columns.
+        Must contain at least ``log_probs_beam_1`` and ``log_probs_beam_2``.
 
     Returns
     -------
@@ -467,10 +470,12 @@ def compute_beam_features(df: pd.DataFrame) -> pd.DataFrame:
     """
     df = df.copy()
 
-    beam_log_cols = [f"log_probs_beam_{i}" for i in range(1, 6)]
-    missing_cols = [c for c in beam_log_cols if c not in df.columns]
-    if missing_cols:
-        raise ValueError(f"Missing beam columns: {missing_cols}")
+    beam_log_cols = sorted(
+        [c for c in df.columns if re.match(r"log_probs_beam_\d+$", c)],
+        key=lambda c: int(c.split("_")[-1]),
+    )
+    if len(beam_log_cols) < 2:
+        raise ValueError(f"Need at least 2 log_probs_beam_* columns, found {len(beam_log_cols)}: {beam_log_cols}")
 
     beam_probs = np.column_stack([np.exp(np.clip(df[c].values, -50, 0)) for c in beam_log_cols])
 
@@ -480,10 +485,10 @@ def compute_beam_features(df: pd.DataFrame) -> pd.DataFrame:
     # margin: beam_1 - beam_2 (top vs second-best, same model)
     df["margin"] = top_probs - beam_probs[:, 1]
 
-    # median_margin: beam_1 - median(beam_2..5) (exclude top from comparison)
+    # median_margin: beam_1 - median(beam_2..N) (exclude top from comparison)
     df["median_margin"] = top_probs - np.median(beam_probs[:, 1:], axis=1)
 
-    # entropy: vectorised Shannon entropy over all 5 beam probs (normalised)
+    # entropy: vectorised Shannon entropy over all beam probs (normalised)
     beam_sum = beam_probs.sum(axis=1, keepdims=True)
     beam_sum = np.where(beam_sum < 1e-30, 1.0, beam_sum)
     beam_normed = beam_probs / beam_sum
