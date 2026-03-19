@@ -67,7 +67,7 @@ ALL_SPLITS = [
     "immuno2_raw",
 ]
 
-GPU_PARTITION = "p.hpcl94g"
+GPU_PARTITION = "p.hpcl8"
 
 
 def submit_job(
@@ -171,7 +171,7 @@ def submit(
     batch_size: Annotated[
         int,
         typer.Option("--batch-size", help="Inference batch size (tune for GPU VRAM)"),
-    ] = 128,
+    ] = 16,
     time: Annotated[
         str,
         typer.Option("--time", "-t", help="Job time limit per HDF file"),

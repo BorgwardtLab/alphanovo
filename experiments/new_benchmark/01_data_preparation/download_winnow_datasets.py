@@ -55,8 +55,9 @@ from __future__ import annotations
 import dataclasses
 import json
 import shutil
-import subprocess
 import sys
+import urllib.parse
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Annotated
 
@@ -91,6 +92,37 @@ class WinnowDataset:
     notes: str = ""
 
 
+SNAKE_VENOMICS_SPECIES: dict[str, str] = {
+    "Hh": "Hemachatus haemachatus",
+    "Na": "Naja annulifera",
+    "Nan": "Naja anchietae",
+    "Nas": "Naja ashei",
+    "Nh": "Naja haje",
+    "Nka": "Naja katiensis",
+    "Nm": "Naja melanoleuca",
+    "Nmo": "Naja mossambica",
+    "Nn": "Naja nubiae",
+    "Nni": "Naja nigricincta",
+    "Nnv": "Naja nigricollis",
+    "Np": "Naja pallida",
+    "Ns": "Naja senegalensis",
+    "Nu": "Naja nivea",
+    "Bar": "Bitis arietans",
+    "Eo": "Echis ocellatus",
+    "Bg": "Bitis gabonica",
+    "Bn": "Bitis nasicornis",
+    "Br": "Bitis rhinoceros",
+    "Cc": "Cerastes cerastes",
+    "Da": "Dendroaspis angusticeps",
+    "Dj": "Dendroaspis jamesoni",
+    "Dp": "Dendroaspis polylepis",
+    "Dv": "Dendroaspis viridis",
+    "El": "Echis leucogaster",
+    "Ep": "Echis pyramidum",
+}
+
+SERPENTES_TAXON_ID = 8570
+
 WINNOW_DATASETS: list[WinnowDataset] = [
     WinnowDataset(
         name="hela_single_shot",
@@ -119,11 +151,14 @@ WINNOW_DATASETS: list[WinnowDataset] = [
         organism="Homo sapiens",
         pride_accession=None,
         figshare_id=None,
-        panorama_url="PXD025748",
+        panorama_url=(
+            "https://panoramaweb.org/_webdav/Panorama%20Public/2022/"
+            "adKeller%20-%20SureQuant_biomarker_analysis/%40files/RawFiles/IS_PRM_SureQuant"
+        ),
         uniprot_proteome="UP000005640",
         uniprot_taxon_id=9606,
         spectra_count=105_591,
-        notes="PanoramaWeb only (PXD025748). Requires manual WebDAV download.",
+        notes="PanoramaWeb (PXD025748). Downloaded via WebDAV with guest auth.",
     ),
     WinnowDataset(
         name="herceptin",
@@ -193,14 +228,17 @@ WINNOW_DATASETS: list[WinnowDataset] = [
     ),
     WinnowDataset(
         name="snake_venomics",
-        organism="Multiple venomous species",
+        organism="26 elapid and viper species (Serpentes)",
         pride_accession="PXD036161",
         figshare_id=None,
         panorama_url=None,
         uniprot_proteome=None,
-        uniprot_taxon_id=None,
+        uniprot_taxon_id=SERPENTES_TAXON_ID,
         spectra_count=600_955,
-        notes="26 elapids and vipers. Multiple organism proteomes needed.",
+        notes=(
+            "26 sub-Saharan African elapids and vipers. "
+            "Uses all Swiss-Prot + TrEMBL Serpentes sequences (taxon 8570) as the FASTA database."
+        ),
     ),
 ]
 
@@ -256,13 +294,13 @@ def download_from_pride(
         Transfer protocol: "ftp", "aspera", or "globus".
     """
     _ensure_pridepy()
+    from pridepy.files.files import Files
+
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    logger.info("Listing files for {} ...", accession)
-    api_url = f"https://www.ebi.ac.uk/pride/ws/archive/v2/files/byProject?accession={accession}"
-    resp = requests.get(api_url, timeout=30)
-    resp.raise_for_status()
-    files = resp.json()
+    logger.info("Listing files for {} via streaming API ...", accession)
+    files_client = Files()
+    files = files_client.get_all_raw_file_list(accession)
 
     raw_files = [f for f in files if f.get("fileName", "").lower().endswith(file_extension.lower())]
     logger.info("Found {} {} files in {}", len(raw_files), file_extension, accession)
@@ -279,20 +317,14 @@ def download_from_pride(
         logger.info("All files already downloaded for {}", accession)
         return
 
-    cmd = [
-        sys.executable,
-        "-m",
-        "pridepy",
-        "download-all-public-raw-files",
-        "-a",
+    files_client.download_all_raw_files(
         accession,
-        "-o",
         str(output_dir),
-        "-p",
-        protocol,
-    ]
-    logger.info("Running: {}", " ".join(cmd))
-    subprocess.run(cmd, check=True)
+        skip_if_downloaded_already=True,
+        protocol=protocol,
+        aspera_maximum_bandwidth="200M",
+        checksum_check=False,
+    )
 
 
 def download_from_figshare(article_id: str, output_dir: Path) -> None:
@@ -376,6 +408,116 @@ def download_fasta_from_uniprot(
     return dest
 
 
+def download_fasta_from_uniprot_taxonomy(
+    taxon_id: int,
+    output_dir: Path,
+) -> Path:
+    """Download all UniProt sequences for a taxonomy ID.
+
+    Used for multi-species datasets like snake venomics where individual
+    reference proteomes are not available. Downloads both Swiss-Prot and
+    TrEMBL entries for the entire taxonomic group.
+
+    Parameters
+    ----------
+    taxon_id
+        NCBI taxonomy ID (e.g. 8570 for Serpentes).
+    output_dir
+        Directory to save the FASTA.
+
+    Returns
+    -------
+    Path
+        Path to the downloaded FASTA file.
+    """
+    output_dir.mkdir(parents=True, exist_ok=True)
+    fname = f"uniprotkb_taxonomy_{taxon_id}.fasta"
+    dest = output_dir / fname
+
+    if dest.exists():
+        logger.info("FASTA already exists: {}", dest)
+        return dest
+
+    url = f"https://rest.uniprot.org/uniprotkb/stream?format=fasta&query=(taxonomy_id:{taxon_id})"
+    logger.info("Downloading FASTA for taxonomy {} ...", taxon_id)
+    with requests.get(url, stream=True, timeout=600) as r:
+        r.raise_for_status()
+        with open(dest, "wb") as f:
+            for chunk in r.iter_content(chunk_size=8192 * 16):
+                f.write(chunk)
+
+    size_mb = dest.stat().st_size / 1e6
+    logger.info("Saved FASTA ({:.1f} MB): {}", size_mb, dest)
+    return dest
+
+
+def download_from_panoramaweb(
+    webdav_url: str,
+    output_dir: Path,
+    file_extension: str = ".raw",
+) -> None:
+    """Download files from a PanoramaWeb WebDAV directory.
+
+    Uses PROPFIND with guest credentials to list files, then downloads each
+    one individually via GET.
+
+    Parameters
+    ----------
+    webdav_url
+        Full WebDAV URL to the directory containing the files.
+    output_dir
+        Local directory to save files.
+    file_extension
+        Only download files matching this extension.
+    """
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    logger.info("Listing files from PanoramaWeb: {} ...", webdav_url)
+    resp = requests.request(
+        "PROPFIND",
+        webdav_url + "/",
+        headers={"Depth": "1"},
+        auth=("guest", ""),
+        timeout=60,
+    )
+    resp.raise_for_status()
+
+    root = ET.fromstring(resp.content)
+    ns = {"D": "DAV:"}
+    all_hrefs = [
+        el.text
+        for el in root.findall(".//D:response/D:href", ns)
+        if el.text is not None and el.text.lower().endswith(file_extension.lower())
+    ]
+    filenames = [urllib.parse.unquote(href.split("/")[-1]) for href in all_hrefs]
+    logger.info("Found {} {} files on PanoramaWeb", len(filenames), file_extension)
+
+    if not filenames:
+        logger.warning("No {} files found at {}", file_extension, webdav_url)
+        return
+
+    existing = {p.name for p in output_dir.iterdir()}
+    to_download = [f for f in filenames if f not in existing]
+    logger.info(
+        "{} files already present, {} to download",
+        len(filenames) - len(to_download),
+        len(to_download),
+    )
+
+    for i, fname in enumerate(to_download, 1):
+        dest = output_dir / fname
+        encoded = urllib.parse.quote(fname)
+        url = f"{webdav_url}/{encoded}"
+        logger.info("[{}/{}] Downloading {} ...", i, len(to_download), fname)
+        with requests.get(url, auth=("guest", ""), stream=True, timeout=600) as r:
+            r.raise_for_status()
+            with open(dest, "wb") as fout:
+                for chunk in r.iter_content(chunk_size=8192 * 16):
+                    fout.write(chunk)
+
+    logger.info("PanoramaWeb download complete: {}", output_dir)
+
+
 def sort_instanovo_files(staging_dir: Path) -> None:
     """Sort files downloaded from PXD044934 into per-dataset directories.
 
@@ -438,16 +580,7 @@ def _download_dataset(ds: WinnowDataset, protocol: str = "ftp") -> None:
     raw_dir = _raw_data_dir(ds.name)
 
     if ds.panorama_url:
-        logger.warning(
-            "Dataset {} is on PanoramaWeb ({}). Manual download required.\n"
-            "  1. Visit https://proteomecentral.proteomexchange.org/cgi/GetDataset?ID={}\n"
-            "  2. Follow the Panorama link to find the WebDAV URL\n"
-            "  3. Use rclone or curl to download .raw files to: {}",
-            ds.name,
-            ds.panorama_url,
-            ds.panorama_url,
-            raw_dir,
-        )
+        download_from_panoramaweb(ds.panorama_url, raw_dir)
     elif ds.pride_accession and ds.pride_accession != "PXD044934":
         download_from_pride(ds.pride_accession, raw_dir, protocol=protocol)
     elif ds.pride_accession == "PXD044934":
@@ -468,6 +601,11 @@ def _download_dataset(ds: WinnowDataset, protocol: str = "ftp") -> None:
     if ds.uniprot_proteome and ds.uniprot_taxon_id:
         download_fasta_from_uniprot(
             ds.uniprot_proteome,
+            ds.uniprot_taxon_id,
+            _dataset_dir(ds.name),
+        )
+    elif ds.uniprot_taxon_id and not ds.uniprot_proteome:
+        download_fasta_from_uniprot_taxonomy(
             ds.uniprot_taxon_id,
             _dataset_dir(ds.name),
         )
@@ -562,8 +700,13 @@ def download_fastas() -> None:
                 ds.uniprot_taxon_id,
                 _dataset_dir(ds.name),
             )
+        elif ds.uniprot_taxon_id and not ds.uniprot_proteome:
+            download_fasta_from_uniprot_taxonomy(
+                ds.uniprot_taxon_id,
+                _dataset_dir(ds.name),
+            )
         else:
-            logger.info("Skipping {} (no UniProt proteome defined)", ds.name)
+            logger.info("Skipping {} (no UniProt proteome or taxonomy defined)", ds.name)
 
 
 @app.command()
@@ -577,6 +720,77 @@ def sort_staging() -> None:
         logger.error("Staging directory does not exist: {}", staging)
         raise typer.Exit(1)
     sort_instanovo_files(staging)
+
+
+WINNOW_HF_REPO = "InstaDeepAI/winnow-ms-datasets"
+WINNOW_HF_FILES: list[str] = [
+    "general_train.parquet",
+    "general_train_beams.csv",
+    "general_test.parquet",
+    "general_test_beams.csv",
+    "general_val.parquet",
+    "general_val_beams.csv",
+    "helaqc_labelled.parquet",
+    "helaqc_labelled_beams.csv",
+    "helaqc_raw_less_train.parquet",
+    "helaqc_raw_less_train_beams.csv",
+    "celegans_labelled.parquet",
+    "celegans_labelled_beams.csv",
+    "celegans_raw.parquet",
+    "celegans_raw_beams.csv",
+    "immuno2_labelled.parquet",
+    "immuno2_labelled_beams.csv",
+    "immuno2_raw.parquet",
+    "immuno2_raw_beams.csv",
+]
+
+
+def download_from_huggingface(
+    repo_id: str,
+    filenames: list[str],
+    output_dir: Path,
+) -> None:
+    """Download files from a Hugging Face dataset repository.
+
+    Parameters
+    ----------
+    repo_id
+        Hugging Face dataset repository ID (e.g. "InstaDeepAI/winnow-ms-datasets").
+    filenames
+        List of filenames to download.
+    output_dir
+        Local directory to save files.
+    """
+    output_dir.mkdir(parents=True, exist_ok=True)
+    base_url = f"https://huggingface.co/datasets/{repo_id}/resolve/main"
+
+    for i, fname in enumerate(filenames, 1):
+        dest = output_dir / fname
+        if dest.exists():
+            logger.info("[{}/{}] Skipping {} (already exists)", i, len(filenames), fname)
+            continue
+
+        url = f"{base_url}/{fname}"
+        logger.info("[{}/{}] Downloading {} ...", i, len(filenames), fname)
+        with requests.get(url, stream=True, timeout=600) as r:
+            r.raise_for_status()
+            with open(dest, "wb") as fout:
+                for chunk in r.iter_content(chunk_size=8192 * 16):
+                    fout.write(chunk)
+
+    logger.info("Hugging Face download complete: {}", output_dir)
+
+
+@app.command()
+def download_splits() -> None:
+    """Download Winnow paper train/val/test splits from Hugging Face.
+
+    Downloads parquet files (spectrum metadata + MS/MS inputs) and CSV files
+    (InstaNovo beam predictions) from InstaDeepAI/winnow-ms-datasets.
+    """
+    output_dir = DATA_ROOT / "winnow_splits"
+    logger.info("Downloading Winnow splits to {} ...", output_dir)
+    download_from_huggingface(WINNOW_HF_REPO, WINNOW_HF_FILES, output_dir)
 
 
 if __name__ == "__main__":

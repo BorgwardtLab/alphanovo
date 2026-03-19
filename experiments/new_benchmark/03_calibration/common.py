@@ -25,7 +25,7 @@ from sklearn.preprocessing import StandardScaler
 # Path constants
 # ---------------------------------------------------------------------------
 
-WORKTREE = Path("/fs/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat-new-benchmark")
+WORKTREE = Path("/fs/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat_new_benchmark")
 SCRIPT_DIR = WORKTREE / "experiments" / "new_benchmark"
 DATA_ROOT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/calibration_benchmark/data")
 
