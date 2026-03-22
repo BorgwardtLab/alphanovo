@@ -1,0 +1,36 @@
+multi_objective:
+  enabled: false
+  stage2_start_fraction: 0.8
+  contrastive:
+    enabled: true
+    proj_dim: 128
+    peptide_encoder_layers: 3
+  fragment_annotation:
+    enabled: true
+    noise_weight: 0.1
+  precursor_mass:
+    enabled: true
+    n_bins: 256
+    min_mass: 300.0
+    max_mass: 5000.0
+    sigma: 10.0
+    trim_fraction: 0.9
+  charge_prediction:
+    enabled: true
+  masked_peak:
+    enabled: true
+    mask_ratio: 0.5
+    ema_decay: 0.999
+  kendall_weighting:
+    enabled: true
+  precursor_detection:
+    enabled: false
+    n_queries: 5
+    n_layers: 2
+    n_bins: 256
+    min_mz: 300.0
+    max_mz: 2000.0
+    hl_gauss_sigma: 5.0
+    confidence_threshold: 0.5
+    loss_weight: 0.1
+    no_object_weight: 0.1
