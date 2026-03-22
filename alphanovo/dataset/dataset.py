@@ -9,7 +9,13 @@ from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.context_lookup import ContextLookup
 from alphanovo.dataset.peak_features import compute_peak_features
 from alphanovo.dataset.preprocessing import PreprocessingConfig
-from alphanovo.dataset.spectra_utils import get_spectrum_data, load_speclibs, preprocess_spectrum, resolve_hdf_paths
+from alphanovo.dataset.spectra_utils import (
+    apply_peak_selection,
+    get_spectrum_data,
+    load_speclibs,
+    resolve_hdf_paths,
+    select_peak_indices,
+)
 from alphanovo.dataset.transforms import SpectrumTransform
 from alphanovo.utils.io import get_worker_rng
 
@@ -39,14 +45,24 @@ class BaseSpectraDataset(Dataset):
             return str(value)
         return value
 
-    def _build_item(self, row: Any, mzs: np.ndarray, intensities: np.ndarray) -> dict[str, Any]:
+    def _build_item(
+        self,
+        row: Any,
+        mzs: np.ndarray,
+        intensities: np.ndarray,
+        peak_fields: dict[str, np.ndarray] | None = None,
+    ) -> dict[str, Any]:
         """Build one dataset item."""
+        if peak_fields is None:
+            peak_fields = {}
+
         if self._augmentation is not None:
-            mzs, intensities = self._augmentation(mzs, intensities)
+            mzs, intensities, peak_fields = self._augmentation(mzs, intensities, peak_fields)
 
         item = {col: self._normalize_value(row[col]) for col in self._columns}
         item["mzs"] = mzs
         item["intensities"] = intensities
+        item.update(peak_fields)
 
         if self._precursor_mz_noise_ppm > 0.0:
             rng = get_worker_rng()
@@ -65,17 +81,15 @@ class BaseSpectraDataset(Dataset):
         intensities: np.ndarray,
         precursor_mz: float,
         charge: int,
-    ) -> tuple[np.ndarray, np.ndarray]:
+        peak_fields: dict[str, np.ndarray] | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray]]:
         """Apply spectrum preprocessing when needed."""
+        if peak_fields is None:
+            peak_fields = {}
         if self._is_preprocessed:
-            return mzs, intensities
-        return preprocess_spectrum(
-            mzs,
-            intensities,
-            precursor_mz,
-            charge,
-            preprocessing=self._preprocessing,
-        )
+            return mzs, intensities, peak_fields
+        idx = select_peak_indices(mzs, intensities, precursor_mz, charge, self._preprocessing)
+        return apply_peak_selection(mzs, intensities, idx, peak_fields)
 
     def _lookup_context(self, item: dict[str, Any]) -> np.ndarray | None:
         """Look up context vector for an item using metadata columns.
@@ -207,11 +221,11 @@ class InMemoryDataset(BaseSpectraDataset):
         stop = precursor["flat_frag_stop_idx"]
 
         mzs, intensities = get_spectrum_data(self.speclib_flat.fragment_df, start, stop)
-        mzs, intensities = self._preprocess_if_needed(
+        mzs, intensities, peak_fields = self._preprocess_if_needed(
             mzs,
             intensities,
             precursor["precursor_mz"],
             precursor["charge"],
         )
 
-        return self._build_item(precursor, mzs, intensities)
+        return self._build_item(precursor, mzs, intensities, peak_fields)

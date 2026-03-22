@@ -102,6 +102,7 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         shuffle: bool = False,
         augmentation: SpectrumTransform | None = None,
         precursor_mz_noise_ppm: float = 0.0,
+        peak_field_columns: tuple[str, ...] = (),
     ) -> None:
         super().__init__()
         self.root_dir = Path(root_dir)
@@ -114,6 +115,7 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
             include_context_metadata=context_path is not None,
             include_fragment_indices=False,
         )
+        self._peak_field_columns = peak_field_columns
 
         self._preprocessing = preprocessing
         self._is_preprocessed = is_preprocessed
@@ -134,7 +136,7 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         self._validate_schema()
 
     def _validate_schema(self) -> None:
-        required = set(self._columns) | {"mzs", "intensities"}
+        required = set(self._columns) | {"mzs", "intensities"} | set(self._peak_field_columns)
         available = set(self._base_iterable.column_names)
         missing = sorted(required - available)
         if missing:
@@ -182,11 +184,13 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
 
             mzs = np.asarray(row["mzs"], dtype=np.float32)
             intensities = np.asarray(row["intensities"], dtype=np.float32)
-            mzs, intensities = self._preprocess_if_needed(
+            peak_fields = {col: np.asarray(row[col], dtype=np.int64) for col in self._peak_field_columns}
+            mzs, intensities, peak_fields = self._preprocess_if_needed(
                 mzs,
                 intensities,
                 float(row["precursor_mz"]),
                 int(row["charge"]),
+                peak_fields,
             )
 
-            yield self._build_item(row, mzs, intensities)
+            yield self._build_item(row, mzs, intensities, peak_fields)

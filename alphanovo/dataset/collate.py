@@ -63,12 +63,22 @@ class Collator:
         BatchDict
             Dictionary with batched tensors.
         """
-        excluded_keys = {"mzs", "intensities", "context", "peak_features"}
-        precursor_fields: dict[str, list] = {k: [] for k in batch[0] if k not in excluded_keys}
-        mzs = []
-        intensities = []
+        spectra, peak_fields = self._collect_per_item(batch)
+        precursor_fields = self._tensorize_precursor_fields(spectra["precursor_fields"])
+        result = self._build_result(spectra, precursor_fields, peak_fields, batch)
+        return cast("BatchDict", result)
+
+    def _collect_per_item(self, batch: list[dict[str, Any]]) -> tuple[dict[str, list], dict[str, list[torch.Tensor]]]:
+        """First pass: split each item into spectra lists and peak-field lists."""
+        peak_field_names = {"fragment_types", "fragment_charges", "fragment_numbers"}
+        excluded = {"mzs", "intensities", "context", "peak_features"} | peak_field_names
+
+        precursor_fields: dict[str, list] = {k: [] for k in batch[0] if k not in excluded}
+        mzs: list[torch.Tensor] = []
+        intensities: list[torch.Tensor] = []
+        peak_features: list[torch.Tensor] = []
         has_peak_features = "peak_features" in batch[0]
-        peak_features_list: list[torch.Tensor] = []
+        peak_field_lists: dict[str, list[torch.Tensor]] = {name: [] for name in peak_field_names if name in batch[0]}
 
         for item in batch:
             for key, values in precursor_fields.items():
@@ -76,23 +86,41 @@ class Collator:
             mzs.append(torch.tensor(item["mzs"], dtype=torch.float32))
             intensities.append(torch.tensor(item["intensities"], dtype=torch.float32))
             if has_peak_features:
-                peak_features_list.append(torch.tensor(item["peak_features"], dtype=torch.float32))
+                peak_features.append(torch.tensor(item["peak_features"], dtype=torch.float32))
+            for name, lst in peak_field_lists.items():
+                lst.append(torch.tensor(item[name], dtype=torch.long))
 
+        spectra = {
+            "precursor_fields": precursor_fields,
+            "mzs": mzs,
+            "intensities": intensities,
+            "peak_features": peak_features,
+            "has_peak_features": has_peak_features,
+        }
+        return spectra, peak_field_lists
+
+    @staticmethod
+    def _tensorize_precursor_fields(precursor_fields: dict[str, list]) -> dict[str, Any]:
+        """Convert collected precursor lists to tensors."""
         for key, values in list(precursor_fields.items()):
-            if isinstance(values[0], (int, float)):
-                precursor_fields[key] = torch.tensor(values)
-            elif isinstance(values[0], str):
+            if isinstance(values[0], str):
                 continue
-            else:
-                precursor_fields[key] = torch.tensor(values)
+            precursor_fields[key] = torch.tensor(values)
+        return precursor_fields
 
-        mzs_padded = pad_sequence(mzs, batch_first=True)
-        intensities_padded = pad_sequence(intensities, batch_first=True)
-
+    def _build_result(
+        self,
+        spectra: dict[str, Any],
+        precursor_fields: dict[str, Any],
+        peak_field_lists: dict[str, list[torch.Tensor]],
+        batch: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Assemble the final batch dict from collected data."""
+        mzs_padded = pad_sequence(spectra["mzs"], batch_first=True)
+        intensities_padded = pad_sequence(spectra["intensities"], batch_first=True)
         mzs_intensities = torch.stack([mzs_padded, intensities_padded], dim=-1)
 
         neutral_mass = (precursor_fields["precursor_mz"] - MASS_PROTON) * precursor_fields["charge"]
-
         precursor_features = [
             neutral_mass.float(),
             precursor_fields["charge"].float(),
@@ -104,17 +132,20 @@ class Collator:
         precursors = torch.stack(precursor_features, dim=-1)
         _sequences, tokenized_sequence = self.batch_converter.process_batch(precursor_fields)
 
-        result = {
+        result: dict[str, Any] = {
             "spectra": mzs_intensities,
             "precursors": precursors,
             "gt_tokens": tokenized_sequence,
             "spec_idx": torch.tensor(precursor_fields["spec_idx"], dtype=torch.long),
         }
 
-        if has_peak_features:
-            result["peak_features"] = pad_sequence(peak_features_list, batch_first=True)
+        if spectra["has_peak_features"]:
+            result["peak_features"] = pad_sequence(spectra["peak_features"], batch_first=True)
+
+        for name, lst in peak_field_lists.items():
+            result[name] = pad_sequence(lst, batch_first=True, padding_value=-100)
 
         if self.include_context:
             result["context"] = torch.from_numpy(np.stack([item["context"] for item in batch]))
 
-        return cast("BatchDict", result)
+        return result

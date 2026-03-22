@@ -82,6 +82,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         include_rt: bool = False,
         hf_shuffle_buffer_size: int,
         augmentation_config: AugmentationConfig | None = None,
+        train_peak_field_columns: tuple[str, ...] = (),
     ) -> None:
         super().__init__()
         self.augmentation_config = augmentation_config
@@ -115,6 +116,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.seed = seed
         self.include_rt = include_rt
         self.hf_shuffle_buffer_size = hf_shuffle_buffer_size
+        self.train_peak_field_columns = train_peak_field_columns
 
         self._generator = torch.Generator()
         self._generator.manual_seed(seed)
@@ -154,6 +156,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             train_kwargs: dict[str, Any] = {}
             if self.dataset_type == "streaming":
                 train_kwargs["shuffle"] = self.shuffle_train
+                train_kwargs["peak_field_columns"] = self.train_peak_field_columns
             if self.augmentation_config is not None:
                 train_kwargs["augmentation"] = build_augmentation(self.augmentation_config)
                 train_kwargs["precursor_mz_noise_ppm"] = (

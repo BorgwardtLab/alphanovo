@@ -14,7 +14,6 @@ from typing import Any
 import h5py
 import numpy as np
 import pandas as pd
-import spectrum_utils.spectrum as sus
 from loguru import logger
 
 from alphanovo.dataset.preprocessing import PreprocessingConfig
@@ -136,6 +135,125 @@ def get_spectrum_data(
     raise TypeError(f"Unsupported container type: {type(container)}")
 
 
+def select_peak_indices(
+    mzs: np.ndarray,
+    intensities: np.ndarray,
+    precursor_mz: float,
+    precursor_charge: int,
+    preprocessing: PreprocessingConfig,
+) -> np.ndarray:
+    """Return sorted indices of peaks surviving all filters.
+
+    Applies the same filter cascade as ``spectrum_utils.MsmsSpectrum``
+    (m/z range, precursor removal, relative-intensity threshold, top-k)
+    but returns **indices** into the original arrays so that per-peak
+    annotation columns can be sliced with the same selection.
+
+    Parameters
+    ----------
+    mzs : np.ndarray
+        Raw m/z values.
+    intensities : np.ndarray
+        Raw intensity values, same length as *mzs*.
+    precursor_mz : float
+        Precursor m/z for precursor-peak removal.
+    precursor_charge : int
+        Precursor charge state (unused, kept for API symmetry).
+    preprocessing : PreprocessingConfig
+        Filter thresholds.
+
+    Returns
+    -------
+    np.ndarray
+        Sorted integer indices into the original *mzs*/*intensities*.
+    """
+    idx = np.arange(len(mzs))
+
+    # 1. m/z range
+    mask = (mzs >= preprocessing.min_mz) & (mzs <= preprocessing.max_mz)
+    idx = idx[mask]
+    if len(idx) == 0:
+        return idx
+
+    # 2. Precursor removal
+    mask = np.abs(mzs[idx] - precursor_mz) > preprocessing.remove_precursor_tol
+    idx = idx[mask]
+    if len(idx) == 0:
+        return idx
+
+    # 3. Relative intensity threshold
+    max_int = intensities[idx].max()
+    if max_int > 0:
+        mask = intensities[idx] >= preprocessing.min_intensity * max_int
+        idx = idx[mask]
+    if len(idx) == 0:
+        return idx
+
+    # 4. Top-k by intensity
+    if len(idx) > preprocessing.n_peaks:
+        top_k = np.argpartition(intensities[idx], -preprocessing.n_peaks)[-preprocessing.n_peaks :]
+        idx = idx[top_k]
+
+    # 5. Restore m/z order
+    return idx[np.argsort(mzs[idx])]
+
+
+def scale_and_normalize_intensities(intensities: np.ndarray) -> np.ndarray:
+    """Root-scale and L2-normalize intensities.
+
+    Parameters
+    ----------
+    intensities : np.ndarray
+        Raw intensity values.
+
+    Returns
+    -------
+    np.ndarray
+        Normalized intensity values (float32).
+    """
+    scaled = np.sqrt(intensities).astype(np.float32)
+    norm = np.linalg.norm(scaled)
+    if norm > 0:
+        scaled /= norm
+    return scaled
+
+
+def apply_peak_selection(
+    mzs: np.ndarray,
+    intensities: np.ndarray,
+    idx: np.ndarray,
+    peak_fields: dict[str, np.ndarray] | None = None,
+) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray]]:
+    """Apply peak indices, normalize, and handle empty-spectrum sentinel.
+
+    Parameters
+    ----------
+    mzs : np.ndarray
+        Full m/z array.
+    intensities : np.ndarray
+        Full intensity array.
+    idx : np.ndarray
+        Indices from :func:`select_peak_indices`.
+    peak_fields : dict[str, np.ndarray] | None
+        Optional per-peak annotation columns to slice with *idx*.
+
+    Returns
+    -------
+    tuple[np.ndarray, np.ndarray, dict[str, np.ndarray]]
+        ``(filtered_mzs, filtered_intensities, filtered_peak_fields)``.
+        On empty spectra, sentinel values are returned: ``[0.0]`` for
+        mzs/intensities, ``[-100]`` (int64) for each peak field.
+    """
+    if len(idx) == 0:
+        sentinel_fields = {k: np.array([-100], dtype=np.int64) for k in (peak_fields or {})}
+        return np.array([0.0], dtype=np.float32), np.array([0.0], dtype=np.float32), sentinel_fields
+
+    filtered_mzs = mzs[idx].astype(np.float32)
+    filtered_int = scale_and_normalize_intensities(intensities[idx])
+    filtered_fields = {k: v[idx] for k, v in (peak_fields or {}).items()}
+    return filtered_mzs, filtered_int, filtered_fields
+
+
 def preprocess_spectrum(
     mzs: np.ndarray,
     intensities: np.ndarray,
@@ -143,26 +261,14 @@ def preprocess_spectrum(
     precursor_charge: int,
     preprocessing: PreprocessingConfig,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Remove noise peaks and intensities, normalise and return (mzs, intensities)."""
-    spectrum = sus.MsmsSpectrum("", precursor_mz, precursor_charge, mzs, intensities)
-    spectrum.set_mz_range(preprocessing.min_mz, preprocessing.max_mz)
-    if len(spectrum.mz) == 0:
-        logger.warning("No peaks remain after setting m/z range.")
-        return np.array([0]), np.array([0])
+    """Remove noise peaks and intensities, normalise and return (mzs, intensities).
 
-    spectrum.remove_precursor_peak(preprocessing.remove_precursor_tol, "Da")
-    if len(spectrum.mz) == 0:
-        logger.warning("No peaks remain after removing precursor peak.")
-        return np.array([0]), np.array([0])
-
-    spectrum.filter_intensity(preprocessing.min_intensity, preprocessing.n_peaks)
-    if len(spectrum.mz) == 0:
-        logger.warning("No peaks remain after intensity filtering.")
-        return np.array([0]), np.array([0])
-
-    spectrum.scale_intensity("root", 1)
-    norm_intens = spectrum.intensity / np.linalg.norm(spectrum.intensity)
-    return spectrum.mz, norm_intens
+    Backward-compatible wrapper around :func:`select_peak_indices` +
+    :func:`apply_peak_selection`.
+    """
+    idx = select_peak_indices(mzs, intensities, precursor_mz, precursor_charge, preprocessing)
+    filtered_mzs, filtered_int, _ = apply_peak_selection(mzs, intensities, idx)
+    return filtered_mzs, filtered_int
 
 
 def load_fragments(

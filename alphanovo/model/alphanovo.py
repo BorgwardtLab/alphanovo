@@ -20,6 +20,7 @@ from alphanovo.model.mixins import (
     DistributedEvalMixin,
     EncoderDecoderGenerationMixin,
     InferenceHelpersMixin,
+    MultiObjectiveMixin,
     TrainingStepLoggingMixin,
 )
 from alphanovo.model.optimizers import AdamWConfig, OptimizerConfig, build_optimizer
@@ -34,6 +35,7 @@ class AlphaNovo(
     DistributedEvalMixin,
     EncoderDecoderGenerationMixin,
     InferenceHelpersMixin,
+    MultiObjectiveMixin,
     TrainingStepLoggingMixin,
     GenerationMixin,  # type: ignore[reportUnsupportedBase]
 ):
@@ -146,6 +148,7 @@ class AlphaNovo(
         warmup_iters: float = 0.1,
         precursor_encoding_mode: Literal["sum", "concat"] = "sum",
         include_rt: bool = False,
+        multi_objective_config: dict | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__()
@@ -289,6 +292,8 @@ class AlphaNovo(
         if init_std is not None:
             self.apply(self._init_weights)
             logger.info(f"Applied custom weight initialization with std={init_std}")
+
+        self._init_multi_objective(multi_objective_config)
 
     def _init_weights(self, module: torch.nn.Module) -> None:
         """Initialize weights using BART-style initialization.
@@ -476,10 +481,21 @@ class AlphaNovo(
             gt_tokens, precursors, memories, mem_masks, encoder_mz, context=context, packed_encoder=packed_encoder
         )
 
-        loss = self.train_teacher_forcing_loss(
+        ce_loss = self.train_teacher_forcing_loss(
             einops.rearrange(logits[:, :-1, :], "b t v -> (b t) v"),
             einops.rearrange(gt_tokens, "b t -> (b t)"),
         )
+
+        if self._mo_enabled:
+            aux_losses = self._compute_multi_objective_losses(
+                batch, memories, mem_masks, encoder_mz, gt_tokens, precursors, logits
+            )
+            loss = self._combine_losses(ce_loss, aux_losses)
+            for name, val in aux_losses.items():
+                self.log(f"train/{name}", val.detach(), on_step=True, sync_dist=True)
+            self.log("train/ce_loss", ce_loss.detach(), on_step=True, sync_dist=True)
+        else:
+            loss = ce_loss
 
         self.log(
             "train/train_teacher_forcing_loss",
@@ -493,6 +509,10 @@ class AlphaNovo(
         self._log_step_counters(batch_size=spectra.size(0))
 
         return loss
+
+    def on_train_batch_end(self, outputs: torch.Tensor, batch: BatchDict, batch_idx: int) -> None:
+        """Update EMA encoder after each training step."""
+        self._update_ema()
 
     """
     Note: this decorator is only required when running model.validate()
@@ -568,7 +588,11 @@ class AlphaNovo(
         batch: BatchDict,
         *_args: Any,
     ) -> InferenceOutput:
-        return self.inference_step(batch, prediction_method=self.prediction_method)
+        gt_tokens = batch.get("gt_tokens")
+        batch["gt_tokens"] = None
+        output = self.inference_step(batch, prediction_method=self.prediction_method)
+        output.gt_tokens = gt_tokens
+        return output
 
     def on_train_epoch_end(self) -> None:
         """Hook called at the end of each training epoch.

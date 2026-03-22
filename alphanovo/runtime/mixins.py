@@ -343,6 +343,9 @@ class TrainingMixin:
             "token_dropout": self.config.model.token_dropout,
             "varlen": self.config.model.varlen,
             "enable_peak_features": self.config.model.enable_peak_features,
+            "multi_objective_config": omegaconf.OmegaConf.to_container(
+                self.config.training.multi_objective, resolve=True
+            ),
         }
         return AlphaNovo(**model_params)
 
@@ -399,6 +402,10 @@ class TrainingMixin:
             precursor_mz_noise_sigma_ppm=float(self.config.augmentation.precursor_mz_noise_sigma_ppm),
         )
 
+        mo_cfg = self.config.training.multi_objective
+        frag_enabled = mo_cfg.enabled and mo_cfg.fragment_annotation.enabled
+        train_peak_field_columns = ("fragment_types", "fragment_charges", "fragment_numbers") if frag_enabled else ()
+
         self.datamodule = DeNovoDataModule(
             train_paths=train_paths,
             valid_paths=valid_paths,
@@ -420,6 +427,7 @@ class TrainingMixin:
             shuffle_val=self.config.loaders.val_shuffle,
             hf_shuffle_buffer_size=hf_shuffle_buffer_size,
             augmentation_config=augmentation_config,
+            train_peak_field_columns=train_peak_field_columns,
         )
 
     def _get_strategy(self) -> str | DDPStrategy:
@@ -551,6 +559,10 @@ class InferenceMixin:
     def _process_predictions(self, predictions: list) -> pd.DataFrame:
         """Process raw predictions into a DataFrame.
 
+        Beam-search outputs are expanded so that each beam becomes a separate
+        row. A ``beam_rank`` column (0 = best) identifies the beam within each
+        spectrum.
+
         Parameters
         ----------
         predictions : list
@@ -565,11 +577,34 @@ class InferenceMixin:
             predictions = InferenceOutput.concat(predictions, self.model.alphabet)
             if predictions.prediction.dim() == 2:
                 predictions.prediction = predictions.prediction.unsqueeze(1)
-            # Take the first sequence for each spectrum for now
-            predictions.prediction = predictions.prediction[:, 0, :]
-            if predictions.conf is not None and predictions.conf.dim() > 1:
-                predictions.conf = predictions.conf[:, 0]
-            predictions_df = InferenceOutput.to_df(predictions)
+            if predictions.conf is not None and predictions.conf.dim() == 1:
+                predictions.conf = predictions.conf.unsqueeze(1)
+
+            num_beams = predictions.prediction.shape[1]
+            batch_size = predictions.prediction.shape[0]
+
+            pred_flat = predictions.prediction.reshape(batch_size * num_beams, -1)
+            conf_flat = predictions.conf.reshape(batch_size * num_beams) if predictions.conf is not None else None
+            spec_idx_flat = predictions.spec_idx.repeat_interleave(num_beams)
+            gt_flat = (
+                predictions.gt_tokens.repeat_interleave(num_beams, dim=0) if predictions.gt_tokens is not None else None
+            )
+            prec_flat = (
+                predictions.precursors.repeat_interleave(num_beams, dim=0)
+                if predictions.precursors is not None
+                else None
+            )
+            beam_ranks = torch.arange(num_beams).repeat(batch_size)
+
+            flat_output = InferenceOutput(
+                prediction=pred_flat,
+                conf=conf_flat,
+                spec_idx=spec_idx_flat,
+                gt_tokens=gt_flat,
+                precursors=prec_flat,
+            )
+            predictions_df = InferenceOutput.to_df(flat_output)
+            predictions_df["beam_rank"] = beam_ranks.tolist()
             predictions_df.rename(columns={"conf": "score"}, inplace=True)
         else:
             predictions = flatten_lists(predictions)
@@ -577,6 +612,7 @@ class InferenceMixin:
                 predictions,
                 columns=["truth", "prec_charge", "prec_mz", "peptide_prediction", "score", "aa_scores", "spec_idx"],
             )
+            predictions_df["beam_rank"] = 0
 
         if "peptide_prediction" in predictions_df.columns and "prec_charge" in predictions_df.columns:
             predictions_df["predicted_mz"] = [
@@ -590,6 +626,8 @@ class InferenceMixin:
 
     def _compute_dataset_metrics(self, predictions_df: pd.DataFrame) -> dict[str, float]:
         """Compute metrics for the dataset predictions."""
+        if "beam_rank" in predictions_df.columns:
+            predictions_df = predictions_df[predictions_df["beam_rank"] == 0].reset_index(drop=True)
         metric_values = {}
         logger.info(f"Computing metrics for {len(predictions_df)} predictions")
         batchable_metrics = get_batchable_metrics("test", self.alphabet)
