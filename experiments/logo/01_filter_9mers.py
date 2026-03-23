@@ -13,7 +13,8 @@ Pipeline
           |
           v
     +-----------------+
-    | Strip mods      |  Remove modification annotations
+    | Strip tokens &  |  Remove special tokens (<unk>, <pad>, ...)
+    | modifications   |  and modification annotations
     |                 |  e.g. M(ox) -> M, C+57.021 -> C.
     +-----------------+
           |
@@ -27,6 +28,12 @@ Pipeline
     +-----------------+
     | Validate AA     |  Discard sequences with non-standard
     |                 |  amino acids (e.g. <unk> tokens).
+    +-----------------+
+          |
+          v
+    +-----------------+
+    | I/L normalize   |  If --normalize-il, replace all L
+    | (optional)      |  with I (mass-spec indistinguishable).
     +-----------------+
           |
           v
@@ -49,6 +56,7 @@ from loguru import logger
 app = typer.Typer()
 
 MODIFICATION_PATTERN = re.compile(r"\([^)]+\)|\+[0-9]*\.?[0-9]+")
+SPECIAL_TOKEN_PATTERN = re.compile(r"<[^>]+>")
 VALID_AA = set("ACDEFGHIKLMNPQRSTVWY")
 
 
@@ -87,26 +95,49 @@ def parse_peptide_fasta(fasta_path: Path) -> list[str]:
     return sequences
 
 
-def strip_modifications(sequence: str) -> str:
-    """Remove modification annotations from a peptide sequence.
+def strip_annotations(sequence: str) -> str:
+    """Remove special tokens and modification annotations from a peptide sequence.
 
     Parameters
     ----------
     sequence : str
-        Peptide sequence potentially containing modifications like
-        ``M(ox)`` or ``C+57.021``.
+        Peptide sequence potentially containing special tokens like
+        ``<unk>``, ``<pad>`` and modifications like ``M(ox)`` or
+        ``C+57.021``.
 
     Returns
     -------
     str
-        Unmodified amino acid sequence.
+        Clean amino acid sequence.
     """
-    return MODIFICATION_PATTERN.sub("", sequence)
+    cleaned = SPECIAL_TOKEN_PATTERN.sub("", sequence)
+    return MODIFICATION_PATTERN.sub("", cleaned)
+
+
+def normalize_il(sequence: str) -> str:
+    """Replace all leucine (L) with isoleucine (I).
+
+    I and L are indistinguishable by mass spectrometry, so this
+    collapses them into a single representation.
+
+    Parameters
+    ----------
+    sequence : str
+        Amino acid sequence.
+
+    Returns
+    -------
+    str
+        Sequence with all L replaced by I.
+    """
+    return sequence.replace("L", "I")
 
 
 def filter_peptides(
     sequences: list[str],
     length: int,
+    *,
+    apply_il_normalization: bool = False,
 ) -> list[str]:
     """Filter sequences to a target length after stripping modifications.
 
@@ -116,6 +147,8 @@ def filter_peptides(
         Raw peptide sequences.
     length : int
         Target peptide length to keep.
+    apply_il_normalization : bool
+        If True, replace L with I before deduplication.
 
     Returns
     -------
@@ -125,12 +158,14 @@ def filter_peptides(
     unique: set[str] = set()
     skipped = 0
     for seq in sequences:
-        cleaned = strip_modifications(seq)
+        cleaned = strip_annotations(seq)
         if len(cleaned) != length:
             continue
         if not all(c in VALID_AA for c in cleaned):
             skipped += 1
             continue
+        if apply_il_normalization:
+            cleaned = normalize_il(cleaned)
         unique.add(cleaned)
     if skipped:
         logger.warning(f"Skipped {skipped} sequences with non-standard amino acids")
@@ -157,6 +192,9 @@ def main(
     input_path: Path = typer.Option(..., "--input", "-i", help="Input FASTA file path"),
     output_path: Path = typer.Option(..., "--output", "-o", help="Output TSV file path"),
     length: int = typer.Option(9, "--length", "-l", help="Peptide length to keep"),
+    il_normalize: bool = typer.Option(  # noqa: FBT001
+        default=True, help="Replace L with I (mass-spec equivalent). Use --no-il-normalize to disable."
+    ),
 ) -> None:
     """Filter peptide sequences from a FASTA file by length."""
     if not input_path.exists():
@@ -172,7 +210,7 @@ def main(
         write_tsv([], output_path)
         raise typer.Exit(code=0)
 
-    filtered = filter_peptides(sequences, length)
+    filtered = filter_peptides(sequences, length, apply_il_normalization=il_normalize)
     logger.info(f"{length}-mers found: {len(filtered)} unique (from {len(sequences)} total)")
 
     write_tsv(filtered, output_path)
