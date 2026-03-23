@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "alphanovo"
 description = "alphanovo: A deep learning model for de novo peptide sequencing"
 dynamic = ["version"]
-requires-python = ">=3.12"
+requires-python = ">=3.13"
 dependencies = [
     "pandas<3.0.0",
     "tqdm",
@@ -74,7 +74,7 @@ include = ["alphanovo*"]
 
 [tool.ruff]
 line-length = 120
-target-version = "py312"
+target-version = "py313"
 # output-format = "concise"  # for LLM agents
 
 [tool.ruff.lint.pydocstyle]
