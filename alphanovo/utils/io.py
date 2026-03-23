@@ -172,7 +172,7 @@ def read_fasta(
     total_lines: int | None = None,
     *,
     only_seq_id: bool = False,
-) -> Generator[str | tuple[str, str], None, None]:
+) -> Generator[str | tuple[str, str]]:
     """Read a FASTA file and yield sequences with progress tracking.
 
     Parameters

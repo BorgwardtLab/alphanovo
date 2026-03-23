@@ -109,7 +109,7 @@ def make_chunks(lst: list[Any], n: int) -> list[list[Any]]:
 
 
 @contextlib.contextmanager
-def tqdm_joblib(tqdm_object: tqdm) -> Generator[tqdm, None, None]:
+def tqdm_joblib(tqdm_object: tqdm) -> Generator[tqdm]:
     """Context manager to patch joblib to report into tqdm progress bar.
 
     The code for the context manager is adapted from a Stack Overflow answer:
