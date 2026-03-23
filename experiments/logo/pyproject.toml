@@ -10,5 +10,6 @@ dependencies = [
     "loguru",
     "pandas",
     "matplotlib",
+    "pyyaml",
     "setuptools<78",
 ]
