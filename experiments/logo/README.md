@@ -7,20 +7,14 @@ from AlphaNovo de novo peptide predictions.
 
 ```mermaid
 flowchart TD
-    A["*_predictions.csv\n(AlphaNovo output)"] --> B["00_csv_to_fasta.py"]
-    B -->|"--min-score filtering\nmanifest.json written"| C["peptides.fasta"]
-    C --> D["01_filter_9mers.py"]
-    D -->|"strip special tokens & mods\nlength filter, I/L normalization\nAA validation, deduplication"| E["filtered_9mers.tsv"]
-    E --> F["02_predict_binding.py"]
-    F -->|"MHCflurry IC50 prediction\nbest-allele assignment\naffinity threshold filter"| G["binding_predictions.tsv"]
-    G --> H["03_plot_logos.py"]
-    H -->|"group by allele\ninformation-content matrix\nlogomaker rendering"| I["per-allele logo plots\n(PDF + PNG)"]
-
-    style A fill:#f0f0f0,stroke:#333
-    style C fill:#e8f4e8,stroke:#333
-    style E fill:#e8f4e8,stroke:#333
-    style G fill:#e8f4e8,stroke:#333
-    style I fill:#fff3cd,stroke:#333
+    A[predictions.csv] -->|score filter| B[00_csv_to_fasta.py]
+    B --> C[peptides.fasta]
+    C --> D[01_filter_9mers.py]
+    D -->|strip tokens, length filter, I/L norm| E[filtered_9mers.tsv]
+    E --> F[02_predict_binding.py]
+    F -->|MHCflurry, best-allele, IC50 filter| G[binding_predictions.tsv]
+    G --> H[03_plot_logos.py]
+    H -->|group by allele, logomaker| I[per-allele logos PDF/PNG]
 ```
 
 ## Environment setup
