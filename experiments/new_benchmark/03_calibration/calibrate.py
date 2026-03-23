@@ -5,27 +5,17 @@ Trains a classifier (Winnow MLP or TabPFN) on spectral features produced by
 either Prosit or PTCM scoring, using search engine results as training labels
 and 5-fold stratified cross-validation.
 
-Feature sets:
-  - ``base``: 13 predictor-agnostic features (original)
-  - ``tier1``: 26 features (base + Arrow/speclib-derived features)
-  - ``all``: 37 features (tier1 + mzML-derived XIC/isotope features)
-
 Usage
 -----
 ::
 
-    # Winnow MLP + Prosit (base 13 features)
+    # Winnow MLP + Prosit
     uv run python experiments/new_benchmark/03_calibration/calibrate.py \
         calibrate --predictor prosit --classifier mlp --model alphanovo
 
-    # With expanded features (requires enriched CSVs from merge_features.py)
-    uv run python experiments/new_benchmark/03_calibration/calibrate.py \
-        calibrate --predictor prosit --classifier mlp --model alphanovo \
-        --feature-set all
-
     # All 4 combinations for a given model
     uv run python experiments/new_benchmark/03_calibration/calibrate.py \
-        calibrate-all --model alphanovo --feature-set tier1
+        calibrate-all --model alphanovo
 """
 
 from __future__ import annotations
@@ -64,7 +54,7 @@ from search_engine_loader import load_search_engine_results  # noqa: E402
 console = Console()
 app = typer.Typer()
 
-BASE_FEATURE_COLUMNS = [
+FEATURE_COLUMNS = [
     "confidence",
     "ion_match_rate",
     "intensity_fraction",
@@ -80,44 +70,6 @@ BASE_FEATURE_COLUMNS = [
     "entropy",
 ]
 
-TIER1_FEATURE_COLUMNS = [
-    "pif",
-    "precursor_ppm",
-    "abs_precursor_ppm",
-    "fragment_ppm",
-    "delta_rt",
-    "n_b_ions",
-    "n_y_ions",
-    "sum_b_ion_intensity",
-    "sum_y_ion_intensity",
-    "diff_b_y_ion_intensity",
-    "top_3_ms2_mass_error",
-    "sequence_coverage",
-    "score",
-]
-
-TIER2_FEATURE_COLUMNS = [
-    "base_width_rt",
-    "mono_ms1_intensity",
-    "top_ms1_intensity",
-    "sum_ms1_intensity",
-    "weighted_ms1_intensity",
-    "mono_ms1_height",
-    "top_ms1_height",
-    "sum_ms1_height",
-    "weighted_ms1_height",
-    "isotope_intensity_correlation",
-    "isotope_height_correlation",
-]
-
-FEATURE_SETS: dict[str, list[str]] = {
-    "base": BASE_FEATURE_COLUMNS,
-    "tier1": BASE_FEATURE_COLUMNS + TIER1_FEATURE_COLUMNS,
-    "all": BASE_FEATURE_COLUMNS + TIER1_FEATURE_COLUMNS + TIER2_FEATURE_COLUMNS,
-}
-
-VALID_FEATURE_SETS = list(FEATURE_SETS.keys())
-
 BOOL_FEATURES = [
     "is_missing_spectral",
     "is_missing_chimeric",
@@ -131,7 +83,7 @@ _SCORED_DIR_PATTERNS: dict[str, str] = {
 }
 
 
-def _resolve_scored_csv(predictor: str, model: str, root: Path, suffix: str = "", feature_set: str = "base") -> Path:
+def _resolve_scored_csv(predictor: str, model: str, root: Path, suffix: str = "") -> Path:
     """Locate the scored CSV for a given predictor + model.
 
     Parameters
@@ -144,9 +96,6 @@ def _resolve_scored_csv(predictor: str, model: str, root: Path, suffix: str = ""
         Dataset root directory.
     suffix : str
         Optional suffix appended to directory names (e.g. ``"_noconstraint"``).
-    feature_set : str
-        Feature set name. When not ``"base"``, prefers
-        ``all_scored_enriched.csv`` over ``all_scored.csv``.
 
     Returns
     -------
@@ -160,18 +109,7 @@ def _resolve_scored_csv(predictor: str, model: str, root: Path, suffix: str = ""
     """
     pattern = _SCORED_DIR_PATTERNS[predictor]
     scored_dir = root / f"{pattern.format(model=model)}{suffix}"
-
-    enriched_csv = scored_dir / "all_scored_enriched.csv"
     scored_csv = scored_dir / "all_scored.csv"
-
-    if feature_set != "base" and enriched_csv.exists():
-        logger.info(f"Using enriched CSV: {enriched_csv}")
-        return enriched_csv
-
-    if feature_set != "base" and not enriched_csv.exists():
-        logger.warning(
-            f"Enriched CSV not found ({enriched_csv}). Falling back to {scored_csv} — new features will be missing."
-        )
 
     if not scored_csv.exists():
         raise FileNotFoundError(f"Scored CSV not found: {scored_csv}. Run {predictor} scoring + iRT for {model} first.")
@@ -186,7 +124,6 @@ def _run_calibration(
     n_folds: int,
     random_state: int,
     suffix: str = "",
-    feature_set: str = "base",
 ) -> Path:
     """Run a single predictor x classifier calibration.
 
@@ -206,19 +143,16 @@ def _run_calibration(
         Random seed.
     suffix : str
         Optional suffix appended to directory names (e.g. ``"_noconstraint"``).
-    feature_set : str
-        Feature set to use: ``"base"`` (13), ``"tier1"`` (26), or ``"all"`` (37).
 
     Returns
     -------
     Path
         Path to the output ``all_calibrated.csv``.
     """
-    feature_columns = FEATURE_SETS[feature_set]
     paths = dataset_paths(dataset)
 
-    scored_csv = _resolve_scored_csv(predictor, model, paths.root, suffix=suffix, feature_set=feature_set)
-    logger.info(f"Loading scored CSV: {scored_csv} (feature_set={feature_set}, {len(feature_columns)} features)")
+    scored_csv = _resolve_scored_csv(predictor, model, paths.root, suffix=suffix)
+    logger.info(f"Loading scored CSV: {scored_csv} ({len(FEATURE_COLUMNS)} features)")
     df = pd.read_csv(scored_csv)
     logger.info(f"Loaded {len(df):,} rows")
 
@@ -293,8 +227,8 @@ def _run_calibration(
     if n_with_search == 0:
         logger.warning("No search engine results matched — check spectrum_id format vs raw_name in search results")
 
-    logger.info(f"Feature columns ({len(feature_columns)}): {feature_columns}")
-    missing_cols = [c for c in feature_columns if c not in df.columns]
+    logger.info(f"Feature columns ({len(FEATURE_COLUMNS)}): {FEATURE_COLUMNS}")
+    missing_cols = [c for c in FEATURE_COLUMNS if c not in df.columns]
     if missing_cols:
         logger.error(f"Missing feature columns: {missing_cols}")
         raise typer.Exit(1)
@@ -303,7 +237,7 @@ def _run_calibration(
         df[col] = df[col].astype(float)
 
     labeled_mask = df["has_search_result"].values
-    X_labeled = df.loc[labeled_mask, feature_columns].values.astype(np.float64)
+    X_labeled = df.loc[labeled_mask, FEATURE_COLUMNS].values.astype(np.float64)
     y_labeled = df.loc[labeled_mask, "matches_search_result"].values.astype(int)
 
     n_nan = np.isnan(X_labeled).sum()
@@ -319,12 +253,12 @@ def _run_calibration(
     oof_labeled = train_fn(
         X_labeled,
         y_labeled,
-        feature_columns,
+        FEATURE_COLUMNS,
         n_folds=n_folds,
         random_state=random_state,
     )
 
-    X_unlabeled = df.loc[~labeled_mask, feature_columns].values.astype(np.float64)
+    X_unlabeled = df.loc[~labeled_mask, FEATURE_COLUMNS].values.astype(np.float64)
     X_unlabeled = np.nan_to_num(X_unlabeled, nan=0.0, posinf=0.0, neginf=0.0)
     logger.info(f"Full retrain on {len(X_labeled):,} labeled → predicting {len(X_unlabeled):,} unlabeled spectra...")
     pred_unlabeled = predict_unlabeled(classifier, X_labeled, y_labeled, X_unlabeled)
@@ -336,8 +270,7 @@ def _run_calibration(
     cal_col = f"winnow_{predictor}_calibrated" if classifier == "mlp" else f"tabpfn_{predictor}_calibrated"
     df[cal_col] = oof_predictions
 
-    fs_suffix = f"_{feature_set}" if feature_set != "base" else ""
-    output_dir_name = f"{'winnow' if classifier == 'mlp' else 'tabpfn'}_{predictor}_{model}{suffix}{fs_suffix}"
+    output_dir_name = f"{'winnow' if classifier == 'mlp' else 'tabpfn'}_{predictor}_{model}{suffix}"
     output_dir = paths.root / output_dir_name
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / "all_calibrated.csv"
@@ -380,10 +313,6 @@ def calibrate(
         str,
         typer.Option("--suffix", help="Suffix for directory names (e.g. _noconstraint)"),
     ] = "",
-    feature_set: Annotated[
-        str,
-        typer.Option("--feature-set", "-f", help="Feature set: base (13), tier1 (26), or all (37)"),
-    ] = "base",
 ) -> None:
     """Train a single predictor x classifier calibration."""
     if predictor not in VALID_PREDICTORS:
@@ -395,16 +324,9 @@ def calibrate(
     if model not in VALID_MODELS:
         console.print(f"[red]Unknown model: {model}. Choose from {VALID_MODELS}[/red]")
         raise typer.Exit(1)
-    if feature_set not in VALID_FEATURE_SETS:
-        console.print(f"[red]Unknown feature set: {feature_set}. Choose from {VALID_FEATURE_SETS}[/red]")
-        raise typer.Exit(1)
 
-    console.print(
-        f"\n[bold cyan]Calibration: {classifier} + {predictor} for {model}{suffix} (features={feature_set})[/bold cyan]"
-    )
-    _run_calibration(
-        predictor, classifier, model, dataset, n_folds, random_state, suffix=suffix, feature_set=feature_set
-    )
+    console.print(f"\n[bold cyan]Calibration: {classifier} + {predictor} for {model}{suffix}[/bold cyan]")
+    _run_calibration(predictor, classifier, model, dataset, n_folds, random_state, suffix=suffix)
 
 
 @app.command()
@@ -426,20 +348,13 @@ def calibrate_all(
         str,
         typer.Option("--suffix", help="Suffix for directory names (e.g. _noconstraint)"),
     ] = "",
-    feature_set: Annotated[
-        str,
-        typer.Option("--feature-set", "-f", help="Feature set: base (13), tier1 (26), or all (37)"),
-    ] = "base",
 ) -> None:
     """Run all 4 predictor x classifier combinations for a given model."""
     if model not in VALID_MODELS:
         console.print(f"[red]Unknown model: {model}. Choose from {VALID_MODELS}[/red]")
         raise typer.Exit(1)
-    if feature_set not in VALID_FEATURE_SETS:
-        console.print(f"[red]Unknown feature set: {feature_set}. Choose from {VALID_FEATURE_SETS}[/red]")
-        raise typer.Exit(1)
 
-    console.print(f"\n[bold cyan]Running all calibrations for {model}{suffix} (features={feature_set})[/bold cyan]")
+    console.print(f"\n[bold cyan]Running all calibrations for {model}{suffix}[/bold cyan]")
 
     results: list[tuple[str, str, Path | None]] = []
     for predictor in VALID_PREDICTORS:
@@ -454,7 +369,6 @@ def calibrate_all(
                     n_folds,
                     random_state,
                     suffix=suffix,
-                    feature_set=feature_set,
                 )
                 results.append((combo, "ok", output))
             except Exception as e:
