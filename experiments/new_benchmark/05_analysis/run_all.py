@@ -1042,6 +1042,248 @@ def plot_psm_recovery_at_fdr(
 
 
 # ---------------------------------------------------------------------------
+# E — Feature-based ranking (sequence coverage / intensity coverage)
+# ---------------------------------------------------------------------------
+
+FEATURE_RANKINGS: list[tuple[str, str]] = [
+    ("sequence_coverage", "Sequence coverage"),
+    ("pif", "Intensity coverage"),
+]
+
+
+def _get_feature_scores(
+    df: pd.DataFrame,
+    feature_col: str,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Extract feature values and a validity mask from a model DataFrame."""
+    if feature_col not in df.columns:
+        return np.array([]), np.array([], dtype=bool)
+    scores = df[feature_col].values.astype(float)
+    valid = np.isfinite(scores)
+    return scores, valid
+
+
+def plot_coverage_distribution(
+    data: BenchmarkData,
+    feature_col: str,
+    feature_label: str,
+    n_bins: int = 50,
+) -> plt.Figure:
+    """Distribution of a coverage feature per de novo method."""
+    models = _build_model_list(data)
+    fig, ax = plt.subplots(1, 1, figsize=(SINGLE_COL_WIDTH, 2.8))
+    bins = np.linspace(0, 1, n_bins + 1)
+
+    for model_name, df, model_color in models:
+        if feature_col not in df.columns:
+            continue
+        vals = df[feature_col].values.astype(float)
+        valid = np.isfinite(vals)
+        vals = vals[valid]
+        if len(vals) < 10:
+            continue
+        ax.hist(
+            vals,
+            bins=bins,
+            alpha=0.5,
+            color=model_color,
+            label=f"{model_name} (med={np.median(vals):.2f})",
+            histtype="stepfilled",
+            edgecolor=model_color,
+            linewidth=0.5,
+        )
+
+    ax.set_xlabel(feature_label)
+    ax.set_ylabel("Count")
+    ax.set_title(f"Distribution of {feature_label}")
+    ax.set_xlim(0, 1)
+    ax.set_yscale("log")
+    ax.legend(fontsize=5, loc="upper right")
+    fig.tight_layout()
+    return fig
+
+
+def plot_precision_recall_by_feature(
+    data: BenchmarkData,
+    feature_col: str,
+    feature_label: str,
+) -> plt.Figure:
+    """Precision-recall using a raw feature as the ranking score."""
+    models = _build_model_list(data)
+    fig, ax = plt.subplots(1, 1, figsize=(SINGLE_COL_WIDTH, 2.8))
+
+    for model_name, df, model_color in models:
+        subset = df[df["has_search_result"]].copy()
+        labels = subset["matches_search_result"].astype(int).values
+        if len(labels) == 0 or labels.sum() == 0:
+            continue
+
+        scores, valid = _get_feature_scores(subset, feature_col)
+        if valid.sum() < 10:
+            continue
+
+        prec, rec, _ = precision_recall_curve(labels[valid], scores[valid])
+        ap = average_precision_score(labels[valid], scores[valid])
+        ax.plot(rec, prec, color=model_color, linestyle="-", label=f"{model_name} (AP={ap:.3f})")
+
+    ax.set_xlabel("Recall")
+    ax.set_ylabel("Precision")
+    ax.set_title(f"Ranked by {feature_label}")
+    ax.set_xlim(0, 1.02)
+    ax.set_ylim(0, 1.02)
+    ax.legend(fontsize=5, loc="lower left")
+
+    fig.tight_layout()
+    return fig
+
+
+def plot_precision_at_coverage_by_feature(
+    data: BenchmarkData,
+    feature_col: str,
+    feature_label: str,
+) -> plt.Figure:
+    """Precision at coverage using a raw feature as the threshold."""
+    models = _build_model_list(data)
+    fig, ax = plt.subplots(1, 1, figsize=(SINGLE_COL_WIDTH, 2.8))
+    thresholds = np.linspace(0, 1, 500)
+
+    for model_name, df, model_color in models:
+        scores, valid = _get_feature_scores(df, feature_col)
+        if valid.sum() < 10:
+            continue
+
+        has_search = (
+            df["has_search_result"].values if "has_search_result" in df.columns else np.zeros(len(df), dtype=bool)
+        )
+        matches = (
+            df["matches_search_result"].values
+            if "matches_search_result" in df.columns
+            else np.zeros(len(df), dtype=bool)
+        )
+
+        n_total = valid.sum()
+        coverages = []
+        precisions = []
+
+        for t in thresholds:
+            above = valid & (scores >= t)
+            coverage = above.sum() / n_total if n_total > 0 else 0
+            labeled_above = above & has_search
+            n_labeled_above = labeled_above.sum()
+            if n_labeled_above > 0:
+                precision = (labeled_above & matches).sum() / n_labeled_above
+            else:
+                precision = np.nan
+            coverages.append(coverage)
+            precisions.append(precision)
+
+        ax.plot(coverages, precisions, color=model_color, label=model_name)
+
+    for ref in (0.90, 0.95):
+        ax.axhline(y=ref, color="gray", linestyle="--", alpha=0.3, linewidth=0.6)
+        ax.text(0.02, ref + 0.01, f"{ref:.0%}", fontsize=5, color="gray", transform=ax.get_yaxis_transform())
+
+    ax.set_xlabel(f"Coverage (ranked by {feature_label.lower()})")
+    ax.set_ylabel("Precision (on labeled spectra)")
+    ax.set_title(f"Ranked by {feature_label}")
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1.02)
+    ax.legend(fontsize=5, loc="lower left")
+
+    fig.tight_layout()
+    return fig
+
+
+def plot_cumulative_ids_by_feature(
+    data: BenchmarkData,
+    feature_col: str,
+    feature_label: str,
+) -> plt.Figure:
+    """Cumulative IDs using a raw feature as the threshold."""
+    models = _build_model_list(data)
+    fig, ax = plt.subplots(1, 1, figsize=(SINGLE_COL_WIDTH, 2.8))
+    thresholds = np.linspace(1, 0, 500)
+
+    n_search: int | None = None
+
+    for model_name, df, model_color in models:
+        scores, valid = _get_feature_scores(df, feature_col)
+        if valid.sum() < 10:
+            continue
+
+        has_search = (
+            df["has_search_result"].values if "has_search_result" in df.columns else np.zeros(len(df), dtype=bool)
+        )
+        matches = (
+            df["matches_search_result"].values
+            if "matches_search_result" in df.columns
+            else np.zeros(len(df), dtype=bool)
+        )
+
+        if n_search is None:
+            n_search = int(has_search.sum())
+
+        total_above = np.array([(valid & (scores >= t)).sum() for t in thresholds])
+        matches_above = np.array([(valid & has_search & matches & (scores >= t)).sum() for t in thresholds])
+
+        ax.plot(thresholds, total_above, color=model_color, linestyle="-", label=f"{model_name} total")
+        ax.plot(thresholds, matches_above, color=model_color, linestyle="--", label=f"{model_name} search matches")
+
+    if n_search is not None:
+        ax.axhline(n_search, color="black", linestyle=":", linewidth=0.8, label="Search engine")
+
+    ax.set_xlabel(f"{feature_label} threshold")
+    ax.set_ylabel("Spectra identified")
+    ax.set_title(f"Ranked by {feature_label}")
+    ax.set_xlim(1, 0)
+    ax.legend(fontsize=5, loc="upper right")
+
+    fig.tight_layout()
+    return fig
+
+
+def plot_fasta_match_rate_by_feature(
+    data: BenchmarkData,
+    feature_col: str,
+    feature_label: str,
+) -> plt.Figure | None:
+    """FASTA match rate using a raw feature as the threshold."""
+    models = _build_model_list(data)
+    fig, ax = plt.subplots(1, 1, figsize=(SINGLE_COL_WIDTH, 2.8))
+    thresholds = np.linspace(1, 0, 500)
+    any_plotted = False
+
+    for model_name, df, model_color in models:
+        if "maps_to_fasta" not in df.columns:
+            continue
+        scores, valid = _get_feature_scores(df, feature_col)
+        if valid.sum() < 10:
+            continue
+
+        maps = df["maps_to_fasta"].values
+        rates = np.array(
+            [(valid & (scores >= t) & maps).sum() / max((valid & (scores >= t)).sum(), 1) for t in thresholds]
+        )
+        ax.plot(thresholds, rates, color=model_color, linestyle="-", label=model_name)
+        any_plotted = True
+
+    if not any_plotted:
+        plt.close(fig)
+        return None
+
+    ax.axhline(1.0, color="black", linestyle=":", linewidth=0.8, label="Search engine")
+    ax.set_xlabel(f"{feature_label} threshold")
+    ax.set_ylabel("FASTA match rate")
+    ax.set_title(f"Ranked by {feature_label}")
+    ax.set_xlim(1, 0)
+    ax.set_ylim(0, 1.05)
+    ax.legend(fontsize=5, loc="lower right")
+
+    fig.tight_layout()
+    return fig
+
+
+# ---------------------------------------------------------------------------
 # Table 1: Summary
 # ---------------------------------------------------------------------------
 
@@ -1322,6 +1564,31 @@ def main(
 
     fig = plot_psm_recovery_at_fdr(data_deleaked, best_strategies)
     save_figure(fig, dir_c / "C4_psm_recovery_at_fdr.pdf", "C4: PSM recovery at FDR thresholds (deleaked)")
+
+    # ===================================================================
+    # Narrative E — Feature-based ranking (sequence / intensity coverage)
+    # ===================================================================
+    dir_e = out / "E_feature_ranking"
+    dir_e.mkdir(parents=True, exist_ok=True)
+
+    for feature_col, feature_label in FEATURE_RANKINGS:
+        tag = feature_col
+
+        fig = plot_coverage_distribution(data_full, feature_col, feature_label)
+        save_figure(fig, dir_e / f"E_distribution_{tag}.pdf", f"E: {feature_label} distribution (full)")
+
+        fig = plot_precision_recall_by_feature(data_deleaked, feature_col, feature_label)
+        save_figure(fig, dir_e / f"E_precision_recall_{tag}.pdf", f"E: PR by {feature_label} (deleaked)")
+
+        fig = plot_precision_at_coverage_by_feature(data_full, feature_col, feature_label)
+        save_figure(fig, dir_e / f"E_precision_at_coverage_{tag}.pdf", f"E: precision@cov by {feature_label} (full)")
+
+        fig = plot_cumulative_ids_by_feature(data_full, feature_col, feature_label)
+        save_figure(fig, dir_e / f"E_cumulative_ids_{tag}.pdf", f"E: cum. IDs by {feature_label} (full)")
+
+        fig = plot_fasta_match_rate_by_feature(data_full, feature_col, feature_label)
+        if fig is not None:
+            save_figure(fig, dir_e / f"E_fasta_match_rate_{tag}.pdf", f"E: FASTA match by {feature_label} (full)")
 
     # --- Tables ---
     tbl = summary_table(data_full)

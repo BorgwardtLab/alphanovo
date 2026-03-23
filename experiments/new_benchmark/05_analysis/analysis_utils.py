@@ -75,12 +75,12 @@ GRAY_COLOR = "#000000"  # Okabe-Ito black
 # delta_mass_ppm excluded: non-discriminative for constrained-decoding models.
 FEATURE_COLUMNS: list[str] = [
     "confidence",
-    "ion_match_rate",
-    "intensity_fraction",
+    "sequence_coverage",
+    "pif",
     "spectral_angle",
     "is_missing_spectral",
-    "chimeric_ion_match_rate",
-    "chimeric_intensity_fraction",
+    "chimeric_sequence_coverage",
+    "chimeric_pif",
     "is_missing_chimeric",
     "irt_error",
     "is_missing_irt",
@@ -95,12 +95,12 @@ FEATURE_CATEGORIES: dict[str, str] = {
     "margin": "model",
     "median_margin": "model",
     "entropy": "model",
-    "ion_match_rate": "spectral",
-    "intensity_fraction": "spectral",
+    "sequence_coverage": "spectral",
+    "pif": "spectral",
     "spectral_angle": "spectral",
     "is_missing_spectral": "spectral",
-    "chimeric_ion_match_rate": "spectral",
-    "chimeric_intensity_fraction": "spectral",
+    "chimeric_sequence_coverage": "spectral",
+    "chimeric_pif": "spectral",
     "is_missing_chimeric": "spectral",
     "irt_error": "retention",
     "is_missing_irt": "retention",
@@ -242,15 +242,28 @@ def _load_model_data(
             elif "spec_idx" in cal_df.columns:
                 base_cols["spectrum_id"] = cal_df["spec_idx"]
             base_df = pd.DataFrame(base_cols)
+            # Rename legacy CSV column names to canonical names
+            _col_renames = {
+                "ion_match_rate": "sequence_coverage",
+                "intensity_fraction": "pif",
+                "chimeric_ion_match_rate": "chimeric_sequence_coverage",
+                "chimeric_intensity_fraction": "chimeric_pif",
+            }
+            for old_name, new_name in _col_renames.items():
+                if old_name in cal_df.columns and new_name in cal_df.columns:
+                    cal_df.drop(columns=[old_name], inplace=True)
+                elif old_name in cal_df.columns:
+                    cal_df.rename(columns={old_name: new_name}, inplace=True)
+
             # Preserve feature columns for analysis figures
             _feature_cols = [
                 "delta_mass_ppm",
-                "ion_match_rate",
-                "intensity_fraction",
+                "sequence_coverage",
+                "pif",
                 "spectral_angle",
                 "is_missing_spectral",
-                "chimeric_ion_match_rate",
-                "chimeric_intensity_fraction",
+                "chimeric_sequence_coverage",
+                "chimeric_pif",
                 "is_missing_chimeric",
                 "irt_error",
                 "is_missing_irt",
