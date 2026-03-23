@@ -62,9 +62,9 @@ flowchart TD
 
 ## Environment setup
 
-This pipeline uses **MHCflurry** (TensorFlow-based) and **logomaker**, which
-may conflict with the main project's PyTorch dependencies. It requires its own
-virtual environment.
+This pipeline depends on **MHCflurry** (TensorFlow-based) and **logomaker**,
+which pull in TensorFlow and pin `setuptools<78`. To avoid polluting the main
+project's PyTorch environment, these dependencies live in an isolated venv.
 
 ```bash
 cd experiments/logo
