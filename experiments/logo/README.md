@@ -7,14 +7,57 @@ from AlphaNovo de novo peptide predictions.
 
 ```mermaid
 flowchart TD
-    A[predictions.csv] -->|score filter| B[00_csv_to_fasta.py]
+    A[predictions.csv] --> B
+
+    subgraph B[00_csv_to_fasta.py]
+        direction TB
+        B1[Load and concat CSVs]
+        B2[Score filter]
+        B3[Drop NaN and deduplicate]
+        B4[Write manifest.json]
+        B1 --> B2 --> B3 --> B4
+    end
+
     B --> C[peptides.fasta]
-    C --> D[01_filter_9mers.py]
-    D -->|strip tokens, length filter, I/L norm| E[filtered_9mers.tsv]
-    E --> F[02_predict_binding.py]
-    F -->|MHCflurry, best-allele, IC50 filter| G[binding_predictions.tsv]
-    G --> H[03_plot_logos.py]
-    H -->|group by allele, logomaker| I[per-allele logos PDF/PNG]
+    C --> D
+
+    subgraph D[01_filter_9mers.py]
+        direction TB
+        D1[Parse FASTA]
+        D2[Strip special tokens and mods]
+        D3[Filter by length]
+        D4[Validate amino acids]
+        D5[I/L normalization]
+        D6[Deduplicate]
+        D1 --> D2 --> D3 --> D4 --> D5 --> D6
+    end
+
+    D --> E[filtered_9mers.tsv]
+    E --> F
+
+    subgraph F[02_predict_binding.py]
+        direction TB
+        F1[Load peptides]
+        F2[Predict IC50 per allele via MHCflurry]
+        F3[Assign best allele per peptide]
+        F4[Filter by affinity threshold]
+        F1 --> F2 --> F3 --> F4
+    end
+
+    F --> G[binding_predictions.tsv]
+    G --> H
+
+    subgraph H[03_plot_logos.py]
+        direction TB
+        H1[Group peptides by allele]
+        H2[Skip small groups]
+        H3[Build information-content matrix]
+        H4[Render logo with logomaker]
+        H5[Save PDF and PNG]
+        H1 --> H2 --> H3 --> H4 --> H5
+    end
+
+    H --> I[per-allele logo plots]
 ```
 
 ## Environment setup
