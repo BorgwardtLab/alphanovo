@@ -35,6 +35,7 @@ app = typer.Typer()
 CONFIG_PATH = Path(__file__).parent / "datasets.yaml"
 SCRIPTS_DIR = Path(__file__).parent
 PYTHON = sys.executable
+DEFAULT_NETMHCPAN_HOME = "/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/netmhcpan4.2/netMHCpan-4.2"
 
 
 def load_config(config_path: Path) -> dict:
@@ -95,7 +96,9 @@ def run_pipeline(name: str, dataset: dict, defaults: dict, output_base: Path) ->
 
     min_score = dataset.get("min_score", defaults.get("min_score"))
     length = dataset.get("length", defaults.get("length", 9))
-    affinity_threshold = dataset.get("affinity_threshold", defaults.get("affinity_threshold", 500))
+    rank_threshold = dataset.get("rank_threshold", defaults.get("rank_threshold", 2.0))
+    backend = dataset.get("backend", defaults.get("backend", "netmhcpan"))
+    netmhcpan_home = dataset.get("netmhcpan_home", defaults.get("netmhcpan_home", DEFAULT_NETMHCPAN_HOME))
     min_peptides = dataset.get("min_peptides", defaults.get("min_peptides", 20))
     il_normalize = dataset.get("il_normalize", defaults.get("il_normalize", True))
     formats = dataset.get("formats", defaults.get("formats", "pdf,png"))
@@ -134,8 +137,12 @@ def run_pipeline(name: str, dataset: dict, defaults: dict, output_base: Path) ->
         str(output_dir / "filtered_9mers.tsv"),
         "--output",
         str(output_dir / "binding_predictions.tsv"),
-        "--affinity-threshold",
-        str(affinity_threshold),
+        "--rank-threshold",
+        str(rank_threshold),
+        "--backend",
+        str(backend),
+        "--netmhcpan-home",
+        str(netmhcpan_home),
     ]
     run_step("02_predict_binding.py", step2_args)
 
