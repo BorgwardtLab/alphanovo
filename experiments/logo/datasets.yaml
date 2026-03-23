@@ -1,0 +1,24 @@
+# Datasets for the logo plot pipeline.
+#
+# Each entry defines a dataset with its input directory and default parameters.
+# Run a dataset by name:
+#   .venv/bin/python run_dataset.py --dataset 10ms
+#   .venv/bin/python run_dataset.py --dataset all
+
+datasets:
+  10ms:
+    input_dir: /fs/pool/pool-mann-projects/Maria_Wahle/Projects/deNovo/DDA/alphanovo/10ms
+    description: A375 DDA 10ms injection time
+
+  3ms:
+    input_dir: /fs/pool/pool-mann-projects/Maria_Wahle/Projects/deNovo/DDA/alphanovo/3ms
+    description: A375 DDA 3ms injection time
+
+# Default parameters applied to all datasets unless overridden per-dataset.
+defaults:
+  min_score: 0.9
+  length: 9
+  affinity_threshold: 500
+  min_peptides: 20
+  il_normalize: true
+  formats: pdf,png
