@@ -1,0 +1,11 @@
+bin_width: 0.02
+centroid_window: 3
+noise_threshold_factor: 2.0
+isolation_window: 2.0
+ppm_tolerance: 20.0
+max_fragment_charge: 3
+isotope_tolerance: 0.02
+min_isotope_ratio: 0.1
+max_isotope_ratio: 2.0
+min_peaks_for_deconv: 10.0
+deisotope: false

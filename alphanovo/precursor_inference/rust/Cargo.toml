@@ -1,0 +1,40 @@
+[package]
+name = "venable_cross_correlation"
+version = "0.1.0"
+edition = "2021"
+description = "Venable cross-correlation for MS2 precursor mass inference"
+
+[dependencies]
+# HDF5 file reading
+hdf5 = "0.8"
+
+# Array operations (NumPy equivalent)
+ndarray = "0.16"
+
+# CLI argument parsing
+clap = { version = "4", features = ["derive"] }
+
+# CSV output
+csv = "1.3"
+
+# Date/time
+chrono = "0.4"
+
+# Error handling
+anyhow = "1.0"
+thiserror = "1.0"
+
+# Logging
+log = "0.4"
+env_logger = "0.11"
+
+# Serialization for output
+serde = { version = "1.0", features = ["derive"] }
+
+# Sorting and statistics
+ordered-float = "4"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
