@@ -132,8 +132,7 @@ def main(config: DictConfig) -> None:
             results.predictions["sequence_with_bags"] = results.predictions["spec_idx"].map(bags_map)
 
     # Export in Winnow-compatible format (if enabled)
-    save_winnow = getattr(config.inference, "save_winnow", False)
-    if save_winnow:
+    if config.inference.save_winnow:
         logger.info("Exporting predictions in Winnow-compatible format...")
         spectrum_id_mapping = build_spectrum_id_mapping(hdf_files)
         winnow_df = results.inference_output.to_winnow_df(
