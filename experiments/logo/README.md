@@ -138,7 +138,7 @@ bash experiments/logo/run_all.sh /path/to/peptides.fasta output/
 | `02_predict_binding.py` | `--rank-threshold` | 2.0 | EL %rank cutoff for binder classification |
 | `02_predict_binding.py` | `--netmhcpan-home` | see `datasets.yaml` | Path to NetMHCpan 4.2 installation |
 | `03_plot_logos.py` | `--min-peptides` | 20 | Minimum binders per allele to plot |
-| `03_plot_logos.py` | `--format` | `pdf,png` | Output image formats |
+| `03_plot_logos.py` | `--format` | `pdf` | Output image formats |
 
 ## Default HLA allele panel
 
