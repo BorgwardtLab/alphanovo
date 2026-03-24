@@ -29,7 +29,13 @@ class InferenceOutput(ModelOutput):
         Predicted token ids. Beam-search outputs keep the beam dimension
         (``batch, num_return_sequences, seq_len``).
     spec_idx : torch.Tensor | None
-        Spectrum indices corresponding to each prediction.
+        Global integer index identifying each spectrum across all loaded HDF
+        files. Originates from the ``spec_idx`` column in the HDF
+        ``precursor_df``; when that column is unset, the dataset assigns a
+        sequential 0-based index over the merged files. Used internally for
+        DDP deduplication and as a join key in the predictions DataFrame. Not
+        human-readable — use ``build_spectrum_id_mapping`` (in
+        ``scripts/inference.py``) to obtain ``"raw_file:scan_number"`` strings.
     gen_config : dict[str, Any] | None
         Hugging Face generation configuration used for constrained decoding.
     gt_tokens : torch.Tensor | None
