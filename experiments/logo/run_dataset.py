@@ -98,6 +98,7 @@ def run_pipeline(name: str, dataset: dict, defaults: dict, output_base: Path) ->
     length = dataset.get("length", defaults.get("length", 9))
     rank_threshold = dataset.get("rank_threshold", defaults.get("rank_threshold", 2.0))
     netmhcpan_home = dataset.get("netmhcpan_home", defaults.get("netmhcpan_home", DEFAULT_NETMHCPAN_HOME))
+    alleles = dataset.get("alleles", defaults.get("alleles"))
     min_peptides = dataset.get("min_peptides", defaults.get("min_peptides", 20))
     il_normalize = dataset.get("il_normalize", defaults.get("il_normalize", True))
     formats = dataset.get("formats", defaults.get("formats", "pdf,png"))
@@ -141,6 +142,8 @@ def run_pipeline(name: str, dataset: dict, defaults: dict, output_base: Path) ->
         "--netmhcpan-home",
         str(netmhcpan_home),
     ]
+    if alleles:
+        step2_args.extend(["--alleles", ",".join(alleles)])
     run_step("02_predict_binding.py", step2_args)
 
     # Step 3: Plot logos
