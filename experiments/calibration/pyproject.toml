@@ -33,6 +33,9 @@ dependencies = [
     # Publication-quality plots
     "SciencePlots>=2.1.0",
     "seaborn>=0.13.0",
+    # Spectral similarity scoring
+    "ms2pip>=4.1.1",
+    "alphatims>=1.0.9",
     # TabPFN for tabpfn_ptcm calibration strategy
     "tabpfn>=2.5.0",
 ]
