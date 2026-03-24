@@ -38,10 +38,9 @@ flowchart TD
     subgraph F[02_predict_binding.py]
         direction TB
         F1[Load peptides]
-        F2[Predict IC50 per allele via MHCflurry]
-        F3[Assign best allele per peptide]
-        F4[Filter by affinity threshold]
-        F1 --> F2 --> F3 --> F4
+        F2[Predict EL score per allele via NetMHCpan]
+        F3[Keep all alleles passing rank threshold]
+        F1 --> F2 --> F3
     end
 
     F --> G[binding_predictions.tsv]
