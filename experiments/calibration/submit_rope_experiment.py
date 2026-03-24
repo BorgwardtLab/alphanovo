@@ -2,12 +2,11 @@
 """Submit the RoPE AlphaNovo experiment pipeline for all datasets.
 
 Orchestrates per-dataset:
-1. AlphaNovo inference with RoPE checkpoint → predictions_rope/
+1. AlphaNovo inference with RoPE checkpoint -> predictions_rope/
 2. FASTA mapping for RoPE predictions
 3. Prosit scoring (with suffix _rope)
-4. PTCM scoring (with suffix _rope)
-5. Calibration (4 strategies, with suffix _rope)
-6. Per-dataset analysis → analysis_rope/
+4. Calibration (Prosit + MLP, with suffix _rope)
+5. Per-dataset analysis -> analysis_rope/
 
 Then combined analysis across all datasets.
 
@@ -197,18 +196,18 @@ uv run python {SCRIPT_DIR}/04_fasta_mapping/run_fasta_mapping.py run \\
         prosit_last_job_file = paths.root / f"prosit_scored_alphanovo{SUFFIX}" / ".last_job_id"
         prosit_last_dep = prosit_last_job_file.read_text().strip() if prosit_last_job_file.exists() else None
 
-    # Step 4: PTCM scoring
-    console.print(f"\n[bold]Step 4: PTCM scoring (suffix={SUFFIX}, {dataset})[/bold]")
+    # Step 4: Calibration (Prosit + MLP)
+    console.print(f"\n[bold]Step 4: Calibration (Prosit + MLP, suffix={SUFFIX}, {dataset})[/bold]")
     if dry_run:
-        console.print(f"  [dim]Would run: submit_scoring.py submit --model alphanovo --suffix {SUFFIX}[/dim]")
-        ptcm_last_dep = None
+        console.print(f"  [dim]Would run: submit_calibration.py submit --model alphanovo --suffix {SUFFIX}[/dim]")
     else:
+        cal_deps = [d for d in [prosit_last_dep, fasta_dep] if d]
         result = subprocess.run(
             [
                 "uv",
                 "run",
                 "python",
-                str(SCRIPT_DIR / "03_calibration" / "winnow_ptcm" / "submit_scoring.py"),
+                str(SCRIPT_DIR / "03_calibration" / "submit_calibration.py"),
                 "submit",
                 "--model",
                 "alphanovo",
@@ -216,41 +215,7 @@ uv run python {SCRIPT_DIR}/04_fasta_mapping/run_fasta_mapping.py run \\
                 dataset,
                 "--suffix",
                 SUFFIX,
-                *(["--dependency", inference_dep] if inference_dep else []),
-            ],
-            cwd=WORKTREE,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        console.print(result.stdout)
-        if result.returncode != 0:
-            console.print(f"[yellow]PTCM scoring submission issue: {result.stderr}[/yellow]")
-
-        ptcm_last_job_file = paths.root / f"ptcm_scored_alphanovo{SUFFIX}" / ".last_job_id"
-        ptcm_last_dep = ptcm_last_job_file.read_text().strip() if ptcm_last_job_file.exists() else None
-
-    # Step 5: Calibration (all 4 strategies)
-    console.print(f"\n[bold]Step 5: Calibration (4 strategies, suffix={SUFFIX}, {dataset})[/bold]")
-    if dry_run:
-        console.print(f"  [dim]Would run: submit_calibration.py submit-all --model alphanovo --suffix {SUFFIX}[/dim]")
-    else:
-        result = subprocess.run(
-            [
-                "uv",
-                "run",
-                "python",
-                str(SCRIPT_DIR / "03_calibration" / "submit_calibration.py"),
-                "submit-all",
-                "--model",
-                "alphanovo",
-                "--dataset",
-                dataset,
-                "--suffix",
-                SUFFIX,
-                *(["--prosit-dep", prosit_last_dep] if prosit_last_dep else []),
-                *(["--ptcm-dep", ptcm_last_dep] if ptcm_last_dep else []),
-                *(["--extra-dep", fasta_dep] if fasta_dep else []),
+                *(["--dependency", ":".join(cal_deps)] if cal_deps else []),
             ],
             cwd=WORKTREE,
             capture_output=True,
@@ -261,8 +226,8 @@ uv run python {SCRIPT_DIR}/04_fasta_mapping/run_fasta_mapping.py run \\
         if result.returncode != 0:
             console.print(f"[yellow]Calibration submission issue: {result.stderr}[/yellow]")
 
-    # Step 6: Per-dataset analysis
-    console.print(f"\n[bold]Step 6: Per-dataset analysis → analysis{SUFFIX}/ ({dataset})[/bold]")
+    # Step 5: Per-dataset analysis
+    console.print(f"\n[bold]Step 5: Per-dataset analysis -> analysis{SUFFIX}/ ({dataset})[/bold]")
     deleaked_hdf = DELEAKED_HDF_MAP.get(dataset)
     deleaked_flag = f"--deleaked-hdf {deleaked_hdf}" if deleaked_hdf and deleaked_hdf.exists() else ""
 
@@ -288,8 +253,7 @@ uv run python {SCRIPT_DIR}/05_analysis/run_all.py \\
     if dry_run:
         console.print("  [dim]Would submit per-dataset analysis job[/dim]")
     else:
-        # Depend on calibration jobs finishing — use a generous afterany on all prior deps
-        all_deps = [d for d in [prosit_last_dep, ptcm_last_dep, fasta_dep] if d]
+        all_deps = [d for d in [prosit_last_dep, fasta_dep] if d]
         submit_job(analysis_script, f"Analysis ({dataset})", after=all_deps or None)
 
 
@@ -311,9 +275,9 @@ def submit(
     for ds in datasets:
         _submit_dataset(ds, dry_run=dry_run, skip_inference=skip_inference)
 
-    # Step 7: Combined analysis (all datasets together)
+    # Step 6: Combined analysis (all datasets together)
     if len(datasets) > 1:
-        console.print(f"\n[bold]Step 7: Combined analysis (all datasets)[/bold]")
+        console.print(f"\n[bold]Step 6: Combined analysis (all datasets)[/bold]")
         combined_script = f"""#!/bin/bash
 #SBATCH --job-name=combined_rope
 #SBATCH --partition={PARTITION_CPU}

@@ -33,30 +33,18 @@ from common import (  # noqa: E402
 # Output dirs follow the pattern: ``{strategy_key}_{model}/all_calibrated.csv``.
 STRATEGIES: dict[str, str] = {
     "winnow_prosit": "winnow_prosit_calibrated",
-    "winnow_ptcm": "winnow_ptcm_calibrated",
-    "tabpfn_prosit": "tabpfn_prosit_calibrated",
-    "tabpfn_ptcm": "tabpfn_ptcm_calibrated",
 }
 
 STRATEGY_LABELS: dict[str, str] = {
     "winnow_prosit": "Winnow-Prosit",
-    "winnow_ptcm": "Winnow-PTCM",
-    "tabpfn_prosit": "TabPFN-Prosit",
-    "tabpfn_ptcm": "TabPFN-PTCM",
 }
 
 STRATEGY_COLORS: dict[str, str] = {
     "winnow_prosit": "#009E73",  # Okabe-Ito green
-    "winnow_ptcm": "#E69F00",  # Okabe-Ito orange
-    "tabpfn_prosit": "#56B4E9",  # Okabe-Ito sky blue
-    "tabpfn_ptcm": "#D55E00",  # Okabe-Ito vermillion
 }
 
 STRATEGY_LINESTYLES: dict[str, str | tuple] = {
     "winnow_prosit": "--",
-    "winnow_ptcm": "-.",
-    "tabpfn_prosit": (0, (3, 1, 1, 1)),
-    "tabpfn_ptcm": ":",
 }
 
 # ---------------------------------------------------------------------------

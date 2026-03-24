@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Benchmark pipeline orchestrator.
 
-Parameterized interface for scoring and calibration, supporting the full
-2x2 matrix of predictor (prosit/ptcm) x classifier (mlp/tabpfn).
+Parameterized interface for Prosit scoring and MLP calibration.
 
 Usage
 -----
@@ -10,17 +9,13 @@ Usage
 
     cd /fs/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat-new-benchmark
 
-    # Score with a specific predictor
+    # Score with Prosit
     uv run python experiments/calibration/run_full_pipeline.py score \
-        --predictor prosit --model alphanovo
-    uv run python experiments/calibration/run_full_pipeline.py score \
-        --predictor ptcm --model instanovo
+        --model alphanovo
 
-    # Calibrate with a specific predictor + classifier
+    # Calibrate with Prosit + MLP
     uv run python experiments/calibration/run_full_pipeline.py calibrate \
-        --predictor prosit --classifier mlp --model alphanovo
-    uv run python experiments/calibration/run_full_pipeline.py calibrate \
-        --predictor ptcm --classifier tabpfn --model instanovo
+        --model alphanovo
 
     # Run everything for a model
     uv run python experiments/calibration/run_full_pipeline.py run-all \
@@ -45,9 +40,7 @@ if str(_CALIBRATION_DIR) not in sys.path:
     sys.path.insert(0, str(_CALIBRATION_DIR))
 
 from common import (  # noqa: E402
-    VALID_CLASSIFIERS,
     VALID_MODELS,
-    VALID_PREDICTORS,
     WORKTREE,
     dataset_paths,
     discover_datasets,
@@ -61,8 +54,6 @@ CALIBRATION_DIR = SCRIPT_DIR / "03_calibration"
 INFERENCE_DIR = SCRIPT_DIR / "02_model_inference"
 
 MODELS = VALID_MODELS
-PREDICTORS = VALID_PREDICTORS
-CLASSIFIERS = VALID_CLASSIFIERS
 
 # Deleaked validation HDF paths (training-set-filtered ground truth).
 _DELEAKED_BASE = Path("/fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/v0.8/filtered_validation")
@@ -124,57 +115,37 @@ def preprocess_instanovo(
 
 @app.command()
 def score(
-    predictor: Annotated[str, typer.Option("--predictor", "-p", help="Predictor: prosit or ptcm")],
     model: Annotated[str, typer.Option("--model", "-m", help="Model: alphanovo or instanovo")],
     dataset: Annotated[str, typer.Option("--dataset", help="Dataset name (or 'all')")] = "monodelphis",
-    no_tto: Annotated[bool, typer.Option("--no-tto", help="Skip test-time optimization (PTCM only)")] = False,
     dry_run: Annotated[bool, typer.Option("--dry-run", help="Print scripts without submitting")] = False,
     dependency: Annotated[str | None, typer.Option("--dependency", "-d", help="SLURM dependency")] = None,
 ) -> None:
-    """Submit scoring jobs for a given predictor + model."""
-    if predictor not in PREDICTORS:
-        console.print(f"[red]Unknown predictor: {predictor}. Choose from {PREDICTORS}[/red]")
-        raise typer.Exit(1)
+    """Submit Prosit scoring jobs for a given model."""
     if model not in MODELS:
         console.print(f"[red]Unknown model: {model}[/red]")
         raise typer.Exit(1)
 
     for ds in _resolve_datasets(dataset):
-        console.print(f"\n[bold cyan]Scoring: {predictor} — {model} ({ds})[/bold cyan]\n")
+        console.print(f"\n[bold cyan]Scoring: Prosit — {model} ({ds})[/bold cyan]\n")
 
-        if predictor == "prosit":
-            scoring_cmd = [
-                "uv",
-                "run",
-                "python",
-                str(CALIBRATION_DIR / "winnow_prosit" / "submit_scoring.py"),
-                "submit",
-                "--model",
-                model,
-                "--dataset",
-                ds,
-            ]
-        else:
-            scoring_cmd = [
-                "uv",
-                "run",
-                "python",
-                str(CALIBRATION_DIR / "winnow_ptcm" / "submit_scoring.py"),
-                "submit",
-                "--model",
-                model,
-                "--dataset",
-                ds,
-            ]
-            if no_tto:
-                scoring_cmd.append("--no-tto")
+        scoring_cmd = [
+            "uv",
+            "run",
+            "python",
+            str(CALIBRATION_DIR / "winnow_prosit" / "submit_scoring.py"),
+            "submit",
+            "--model",
+            model,
+            "--dataset",
+            ds,
+        ]
 
         if dependency:
             scoring_cmd += ["--dependency", dependency]
         if dry_run:
             scoring_cmd.append("--dry-run")
 
-        _run(scoring_cmd, f"{predictor} scoring ({model}, {ds})")
+        _run(scoring_cmd, f"Prosit scoring ({model}, {ds})")
 
 
 # ---------------------------------------------------------------------------
@@ -184,26 +155,18 @@ def score(
 
 @app.command()
 def calibrate(
-    predictor: Annotated[str, typer.Option("--predictor", "-p", help="Predictor: prosit or ptcm")],
-    classifier: Annotated[str, typer.Option("--classifier", "-c", help="Classifier: mlp or tabpfn")],
     model: Annotated[str, typer.Option("--model", "-m", help="Model: alphanovo or instanovo")],
     dataset: Annotated[str, typer.Option("--dataset", help="Dataset name (or 'all')")] = "monodelphis",
     dependency: Annotated[str | None, typer.Option("--dependency", "-d", help="SLURM dependency")] = None,
     dry_run: Annotated[bool, typer.Option("--dry-run", help="Print script without submitting")] = False,
 ) -> None:
-    """Submit a calibration job for a given predictor + classifier + model."""
-    if predictor not in PREDICTORS:
-        console.print(f"[red]Unknown predictor: {predictor}[/red]")
-        raise typer.Exit(1)
-    if classifier not in CLASSIFIERS:
-        console.print(f"[red]Unknown classifier: {classifier}[/red]")
-        raise typer.Exit(1)
+    """Submit a calibration job (Prosit + MLP) for a given model."""
     if model not in MODELS:
         console.print(f"[red]Unknown model: {model}[/red]")
         raise typer.Exit(1)
 
     for ds in _resolve_datasets(dataset):
-        console.print(f"\n[bold cyan]Calibration: {classifier}+{predictor} — {model} ({ds})[/bold cyan]\n")
+        console.print(f"\n[bold cyan]Calibration: MLP+Prosit — {model} ({ds})[/bold cyan]\n")
 
         cal_cmd = [
             "uv",
@@ -211,10 +174,6 @@ def calibrate(
             "python",
             str(CALIBRATION_DIR / "submit_calibration.py"),
             "submit",
-            "--predictor",
-            predictor,
-            "--classifier",
-            classifier,
             "--model",
             model,
             "--dataset",
@@ -225,7 +184,7 @@ def calibrate(
         if dry_run:
             cal_cmd.append("--dry-run")
 
-        _run(cal_cmd, f"{classifier}+{predictor} calibration ({model}, {ds})")
+        _run(cal_cmd, f"MLP+Prosit calibration ({model}, {ds})")
 
 
 # ---------------------------------------------------------------------------
@@ -240,10 +199,10 @@ def run_all(
     dry_run: Annotated[bool, typer.Option("--dry-run", help="Print scripts without submitting")] = False,
     dependency: Annotated[str | None, typer.Option("--dependency", "-d", help="SLURM dependency")] = None,
 ) -> None:
-    """Submit scoring + all 4 calibrations for a model.
+    """Submit Prosit scoring + MLP calibration for a model.
 
-    Submits Prosit and PTCM scoring, then automatically chains all 4
-    calibration combinations with the correct SLURM dependencies.
+    Submits Prosit scoring, then automatically chains calibration
+    with the correct SLURM dependency.
     """
     if model not in MODELS:
         console.print(f"[red]Unknown model: {model}[/red]")
@@ -253,30 +212,23 @@ def run_all(
         paths = dataset_paths(ds)
         console.print(f"\n[bold cyan]Full pipeline for {model} ({ds})[/bold cyan]\n")
 
-        # Submit scoring for both predictors
-        for predictor in PREDICTORS:
-            scoring_script = (
-                CALIBRATION_DIR / "winnow_prosit" / "submit_scoring.py"
-                if predictor == "prosit"
-                else CALIBRATION_DIR / "winnow_ptcm" / "submit_scoring.py"
-            )
-            scoring_cmd = [
-                "uv",
-                "run",
-                "python",
-                str(scoring_script),
-                "submit",
-                "--model",
-                model,
-                "--dataset",
-                ds,
-            ]
-            if dependency:
-                scoring_cmd += ["--dependency", dependency]
-            if dry_run:
-                scoring_cmd.append("--dry-run")
+        scoring_cmd = [
+            "uv",
+            "run",
+            "python",
+            str(CALIBRATION_DIR / "winnow_prosit" / "submit_scoring.py"),
+            "submit",
+            "--model",
+            model,
+            "--dataset",
+            ds,
+        ]
+        if dependency:
+            scoring_cmd += ["--dependency", dependency]
+        if dry_run:
+            scoring_cmd.append("--dry-run")
 
-            _run(scoring_cmd, f"{predictor} scoring ({model}, {ds})")
+        _run(scoring_cmd, f"Prosit scoring ({model}, {ds})")
 
         if dry_run:
             console.print(
@@ -284,40 +236,32 @@ def run_all(
             )
             continue
 
-        # Read last job IDs written by scoring scripts for dependency chaining
         prosit_job_file = paths.root / f"prosit_scored_{model}" / ".last_job_id"
-        ptcm_job_file = paths.root / f"ptcm_scored_{model}" / ".last_job_id"
         prosit_dep = prosit_job_file.read_text().strip() if prosit_job_file.exists() else None
-        ptcm_dep = ptcm_job_file.read_text().strip() if ptcm_job_file.exists() else None
 
-        if not prosit_dep and not ptcm_dep:
+        if not prosit_dep:
             console.print(
-                "\n[yellow]No scoring job IDs found — submit calibration manually:[/yellow]\n"
+                "\n[yellow]No scoring job ID found — submit calibration manually:[/yellow]\n"
                 f"  uv run python {CALIBRATION_DIR / 'submit_calibration.py'} "
-                f"submit-all --model {model} --dataset {ds} "
-                f"--prosit-dep <prosit_last_job_id> --ptcm-dep <ptcm_last_job_id>"
+                f"submit --model {model} --dataset {ds} "
+                f"--dependency <prosit_last_job_id>"
             )
             continue
 
-        console.print(
-            f"\n[bold cyan]Auto-chaining calibration[/bold cyan]"
-            f"  (prosit dep: {prosit_dep or 'none'}, ptcm dep: {ptcm_dep or 'none'})"
-        )
+        console.print(f"\n[bold cyan]Auto-chaining calibration[/bold cyan]  (prosit dep: {prosit_dep})")
         cal_cmd = [
             "uv",
             "run",
             "python",
             str(CALIBRATION_DIR / "submit_calibration.py"),
-            "submit-all",
+            "submit",
             "--model",
             model,
             "--dataset",
             ds,
+            "--dependency",
+            prosit_dep,
         ]
-        if prosit_dep:
-            cal_cmd += ["--prosit-dep", prosit_dep]
-        if ptcm_dep:
-            cal_cmd += ["--ptcm-dep", ptcm_dep]
 
         _run(cal_cmd, f"calibration ({model}, {ds})")
 

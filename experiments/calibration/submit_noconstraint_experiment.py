@@ -2,12 +2,11 @@
 """Submit the unconstrained AlphaNovo experiment pipeline.
 
 Orchestrates:
-1. AlphaNovo inference WITHOUT mass constraints → predictions_noconstraint/
+1. AlphaNovo inference WITHOUT mass constraints -> predictions_noconstraint/
 2. FASTA mapping for unconstrained predictions
 3. Prosit scoring (with suffix _noconstraint)
-4. PTCM scoring (with suffix _noconstraint)
-5. Calibration (4 strategies, with suffix _noconstraint)
-6. Analysis → analysis_noconstraint/
+4. Calibration (Prosit + MLP, with suffix _noconstraint)
+5. Analysis -> analysis_noconstraint/
 
 Usage
 -----
@@ -95,7 +94,6 @@ def submit(
                 console.print(f"[red]Inference submission failed: {result.stderr}[/red]")
                 raise typer.Exit(1)
 
-            # Collect job IDs from output (lines like "Submitted 12345: filename")
             job_ids = []
             for line in result.stdout.split("\n"):
                 if "Submitted" in line and ":" in line:
@@ -167,22 +165,22 @@ uv run python {SCRIPT_DIR}/04_fasta_mapping/run_fasta_mapping.py run \\
         if result.returncode != 0:
             console.print(f"[yellow]Prosit scoring submission issue: {result.stderr}[/yellow]")
 
-        # Read last job ID from .last_job_id file
         prosit_last_job_file = paths.root / f"prosit_scored_alphanovo{SUFFIX}" / ".last_job_id"
         prosit_last_dep = prosit_last_job_file.read_text().strip() if prosit_last_job_file.exists() else None
 
-    # ---- Step 4: PTCM scoring ----
-    console.print(f"\n[bold]Step 4: PTCM scoring (suffix={SUFFIX})[/bold]")
+    # ---- Step 4: Calibration (Prosit + MLP) ----
+    console.print(f"\n[bold]Step 4: Calibration (Prosit + MLP, suffix={SUFFIX})[/bold]")
     if dry_run:
-        console.print(f"  [dim]Would run: submit_scoring.py submit --model alphanovo --suffix {SUFFIX}[/dim]")
-        ptcm_last_dep = None
+        console.print(f"  [dim]Would run: submit_calibration.py submit --model alphanovo --suffix {SUFFIX}[/dim]")
+        cal_last_deps = []
     else:
+        cal_deps = [d for d in [prosit_last_dep, fasta_dep] if d]
         result = subprocess.run(
             [
                 "uv",
                 "run",
                 "python",
-                str(SCRIPT_DIR / "03_calibration" / "winnow_ptcm" / "submit_scoring.py"),
+                str(SCRIPT_DIR / "03_calibration" / "submit_calibration.py"),
                 "submit",
                 "--model",
                 "alphanovo",
@@ -190,42 +188,7 @@ uv run python {SCRIPT_DIR}/04_fasta_mapping/run_fasta_mapping.py run \\
                 dataset,
                 "--suffix",
                 SUFFIX,
-                *(["--dependency", inference_dep] if inference_dep else []),
-            ],
-            cwd=WORKTREE,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        console.print(result.stdout)
-        if result.returncode != 0:
-            console.print(f"[yellow]PTCM scoring submission issue: {result.stderr}[/yellow]")
-
-        ptcm_last_job_file = paths.root / f"ptcm_scored_alphanovo{SUFFIX}" / ".last_job_id"
-        ptcm_last_dep = ptcm_last_job_file.read_text().strip() if ptcm_last_job_file.exists() else None
-
-    # ---- Step 5: Calibration (all 4 strategies) ----
-    console.print(f"\n[bold]Step 5: Calibration (4 strategies, suffix={SUFFIX})[/bold]")
-    if dry_run:
-        console.print(f"  [dim]Would run: submit_calibration.py submit-all --model alphanovo --suffix {SUFFIX}[/dim]")
-        cal_last_deps = []
-    else:
-        result = subprocess.run(
-            [
-                "uv",
-                "run",
-                "python",
-                str(SCRIPT_DIR / "03_calibration" / "submit_calibration.py"),
-                "submit-all",
-                "--model",
-                "alphanovo",
-                "--dataset",
-                dataset,
-                "--suffix",
-                SUFFIX,
-                *(["--prosit-dep", prosit_last_dep] if prosit_last_dep else []),
-                *(["--ptcm-dep", ptcm_last_dep] if ptcm_last_dep else []),
-                *(["--extra-dep", fasta_dep] if fasta_dep else []),
+                *(["--dependency", ":".join(cal_deps)] if cal_deps else []),
             ],
             cwd=WORKTREE,
             capture_output=True,
@@ -236,16 +199,14 @@ uv run python {SCRIPT_DIR}/04_fasta_mapping/run_fasta_mapping.py run \\
         if result.returncode != 0:
             console.print(f"[yellow]Calibration submission issue: {result.stderr}[/yellow]")
 
-        # Collect calibration job IDs from output
         cal_last_deps = []
         for line in result.stdout.split("\n"):
-            # Lines like "  mlp_prosit_alphanovo_noconstraint: 12345"
             parts = line.strip().split(":")
             if len(parts) == 2 and parts[1].strip().isdigit():
                 cal_last_deps.append(parts[1].strip())
 
-    # ---- Step 6: Analysis ----
-    console.print(f"\n[bold]Step 6: Analysis (output_dir=analysis{SUFFIX})[/bold]")
+    # ---- Step 5: Analysis ----
+    console.print(f"\n[bold]Step 5: Analysis (output_dir=analysis{SUFFIX})[/bold]")
     analysis_script = f"""#!/bin/bash
 #SBATCH --job-name=analysis_noconst
 #SBATCH --partition={PARTITION_CPU}
@@ -268,7 +229,6 @@ uv run python {SCRIPT_DIR}/05_analysis/run_all.py \\
     if dry_run:
         console.print(f"  [dim]Would submit analysis job[/dim]")
     else:
-        # Depend on all calibration jobs + FASTA mapping
         all_deps = cal_last_deps.copy()
         if fasta_dep:
             all_deps.append(fasta_dep)

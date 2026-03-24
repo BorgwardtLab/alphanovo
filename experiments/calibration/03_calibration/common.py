@@ -2,14 +2,13 @@
 
 Consolidates duplicated code from scoring scripts: HDF I/O, spectral
 matching, sequence handling, beam features, FASTA label loading, and
-MLP / TabPFN training.
+MLP training.
 """
 
 from __future__ import annotations
 
 import bisect
 import dataclasses
-import json
 import re
 from pathlib import Path
 
@@ -32,12 +31,6 @@ DATA_ROOT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/calibration_benchmark/d
 # Shared resources (dataset-independent)
 KOINA_DIR = DATA_ROOT / "shared" / "koina_server"
 
-# PeptDeepPTCM paths
-PTCM_REPO = Path("/fs/pool/pool-hartout/Documents/Git/peptdeepptcm")
-PTCM_VENV = PTCM_REPO / ".venv"
-PTCM_MODEL_DIR = PTCM_REPO / "PTCM_631"
-CONTEXT_PATH = Path("/fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/v0.7/context/contexts_PTCM598.json")
-
 # SLURM settings
 PARTITION_CPU = "p.hpcl91"
 PARTITION_GPU = "p.hpcl91"
@@ -59,8 +52,8 @@ class DatasetPaths:
 
         data/<dataset>/
         ├── hdf/                  # De novo input spectra (RAW → mzML → HDF)
-        ├── search_engine_hdf/    # MetaPTCM speclib HDFs with ground-truth
-        │                           sequences from database search engines
+        ├── search_engine_hdf/    # Speclib HDFs with ground-truth sequences
+        │                           from database search engines
         │                           (MaxQuant / MSFragger)
         ├── search_results/       # Raw search engine output (evidence.txt etc.)
         ├── raw_data/             # Thermo .raw files
@@ -134,15 +127,15 @@ def discover_datasets() -> list[str]:
 
 
 # Valid parameter values (single source of truth for validation).
-VALID_PREDICTORS = ("prosit", "ptcm")
-VALID_CLASSIFIERS = ("mlp", "tabpfn")
+VALID_PREDICTORS = ("prosit",)
+VALID_CLASSIFIERS = ("mlp",)
 VALID_MODELS = ("alphanovo", "instanovo")
 
 # Valid amino acids
 VALID_AA = frozenset("ACDEFGHIKLMNPQRSTVWY")
 _UNIMOD_RE = re.compile(r"\[UNIMOD:\d+\]")
 
-# All 24 fragment types supported by PTCM_631
+# All 24 charged fragment types for coverage analysis
 CHARGED_FRAG_TYPES = [
     "a_z1",
     "a_z2",
@@ -533,52 +526,6 @@ def load_fasta_labels(
 
 
 # ---------------------------------------------------------------------------
-# Context key mapping (for PeptDeepPTCM)
-# ---------------------------------------------------------------------------
-
-
-def build_context_key_mapping(
-    context_path: Path,
-    raw_names: list[str],
-) -> dict[str, tuple[str, str, str]]:
-    """Build mapping from raw_name to (project, partition, raw_name) indicators.
-
-    Parameters
-    ----------
-    context_path : Path
-        Path to contexts_PTCM598.json.
-    raw_names : list[str]
-        Raw file names to find context entries for.
-
-    Returns
-    -------
-    dict[str, tuple[str, str, str]]
-        Mapping from raw_name to (metadata_project_name,
-        metadata_partition_name, metadata_raw_name).
-    """
-    with open(context_path) as f:
-        ctx = json.load(f)
-
-    mapping: dict[str, tuple[str, str, str]] = {}
-    for raw_name in raw_names:
-        matches = [k for k in ctx if k.endswith(f"/{raw_name}")]
-        if not matches:
-            logger.warning(f"No context entry found for raw_name: {raw_name}")
-            continue
-
-        best_match = sorted(matches, key=lambda k: "muller_2024_5" not in k)[0]
-        parts = best_match.split("/")
-        if len(parts) >= 3:
-            project = parts[0]
-            partition = "/".join(parts[1:-1])
-            mapping[raw_name] = (project, partition, raw_name)
-        else:
-            logger.warning(f"Unexpected context key format: {best_match}")
-
-    return mapping
-
-
-# ---------------------------------------------------------------------------
 # Winnow MLP training
 # ---------------------------------------------------------------------------
 
@@ -665,98 +612,11 @@ def train_winnow_mlp(
 
 
 # ---------------------------------------------------------------------------
-# TabPFN training
-# ---------------------------------------------------------------------------
-
-
-def train_tabpfn(
-    X: np.ndarray,
-    y: np.ndarray,
-    feature_names: list[str],
-    n_folds: int = 5,
-    random_state: int = 42,
-) -> np.ndarray:
-    """Train TabPFN with 5-fold stratified CV, return OOF predictions.
-
-    No StandardScaler needed — TabPFN handles preprocessing internally.
-    Uses subsampling + ensembling for datasets > 50K rows.
-
-    Parameters
-    ----------
-    X : np.ndarray
-        Feature matrix of shape (n_samples, n_features).
-    y : np.ndarray
-        Binary labels of shape (n_samples,).
-    feature_names : list[str]
-        Feature column names (for logging).
-    n_folds : int
-        Number of cross-validation folds.
-    random_state : int
-        Random seed for reproducibility.
-
-    Returns
-    -------
-    np.ndarray
-        Out-of-fold predictions of shape (n_samples,).
-    """
-    from tabpfn import TabPFNClassifier
-
-    # Guard: need enough positive/negative samples for stratified k-fold
-    n_pos = int(y.sum())
-    n_neg = len(y) - n_pos
-    min_per_class = n_folds
-    if n_pos < min_per_class or n_neg < min_per_class:
-        logger.warning(
-            f"Too few samples for {n_folds}-fold stratified CV "
-            f"(positives={n_pos}, negatives={n_neg}, need >= {min_per_class} each). "
-            f"Returning raw scores unchanged."
-        )
-        return np.full(len(y), np.nan)
-
-    # Replace NaN/inf with 0
-    mask = ~np.isfinite(X)
-    if mask.any():
-        logger.warning(f"Replacing {mask.sum()} non-finite feature values with 0")
-        X = X.copy()
-        X[mask] = 0.0
-
-    logger.info(f"Feature matrix: {X.shape}, label balance: {y.mean():.3f}, features: {feature_names}")
-
-    oof_predictions = np.full(len(y), np.nan)
-    skf = StratifiedKFold(n_splits=n_folds, shuffle=True, random_state=random_state)
-
-    for fold_i, (train_idx, val_idx) in enumerate(skf.split(X, y)):
-        logger.info(f"Fold {fold_i + 1}/{n_folds}: train={len(train_idx):,}, val={len(val_idx):,}")
-
-        X_train, X_val = X[train_idx], X[val_idx]
-        y_train = y[train_idx]
-
-        clf = TabPFNClassifier(
-            ignore_pretraining_limits=True,
-            inference_config={"SUBSAMPLE_SAMPLES": 50000},
-            n_estimators=16,
-            memory_saving_mode=True,
-            fit_mode="low_memory",
-            random_state=random_state,
-        )
-        clf.fit(X_train, y_train)
-
-        proba = clf.predict_proba(X_val)[:, 1]
-        oof_predictions[val_idx] = proba
-
-        val_acc = ((proba >= 0.5) == y[val_idx]).mean()
-        logger.info(f"  Fold {fold_i + 1} val accuracy: {val_acc:.4f}")
-
-    return oof_predictions
-
-
-# ---------------------------------------------------------------------------
 # Full-retrain prediction for unlabeled spectra
 # ---------------------------------------------------------------------------
 
 
 def predict_unlabeled(
-    classifier: str,
     X_labeled: np.ndarray,
     y_labeled: np.ndarray,
     X_unlabeled: np.ndarray,
@@ -769,8 +629,6 @@ def predict_unlabeled(
 
     Parameters
     ----------
-    classifier : str
-        ``"mlp"`` or ``"tabpfn"``.
     X_labeled : np.ndarray
         Feature matrix of shape (n_labeled, n_features).
     y_labeled : np.ndarray
@@ -785,41 +643,25 @@ def predict_unlabeled(
     np.ndarray
         Predictions of shape (n_unlabeled,).
     """
-    # Clean non-finite values
     for arr in (X_labeled, X_unlabeled):
         mask = ~np.isfinite(arr)
         if mask.any():
             arr[mask] = 0.0
 
-    if classifier == "mlp":
-        scaler = StandardScaler()
-        X_train = scaler.fit_transform(X_labeled)
-        X_pred = scaler.transform(X_unlabeled)
-        clf = MLPClassifier(
-            hidden_layer_sizes=(50, 50),
-            learning_rate_init=0.001,
-            alpha=0.0001,
-            max_iter=1000,
-            early_stopping=True,
-            validation_fraction=0.1,
-            random_state=random_state,
-        )
-        clf.fit(X_train, y_labeled)
-        return clf.predict_proba(X_pred)[:, 1]
-
-    # TabPFN
-    from tabpfn import TabPFNClassifier
-
-    clf = TabPFNClassifier(
-        ignore_pretraining_limits=True,
-        inference_config={"SUBSAMPLE_SAMPLES": 50000},
-        n_estimators=16,
-        memory_saving_mode=True,
-        fit_mode="low_memory",
+    scaler = StandardScaler()
+    X_train = scaler.fit_transform(X_labeled)
+    X_pred = scaler.transform(X_unlabeled)
+    clf = MLPClassifier(
+        hidden_layer_sizes=(50, 50),
+        learning_rate_init=0.001,
+        alpha=0.0001,
+        max_iter=1000,
+        early_stopping=True,
+        validation_fraction=0.1,
         random_state=random_state,
     )
-    clf.fit(X_labeled, y_labeled)
-    return clf.predict_proba(X_unlabeled)[:, 1]
+    clf.fit(X_train, y_labeled)
+    return clf.predict_proba(X_pred)[:, 1]
 
 
 # ---------------------------------------------------------------------------

@@ -106,14 +106,11 @@ flowchart TB
     subgraph S3["3. Spectral Scoring & Calibration"]
         direction TB
 
-        subgraph SCORING["Spectral Scoring (Predictors)"]
+        subgraph SCORING["Spectral Scoring"]
             direction LR
             subgraph PROSIT["winnow_prosit/"]
                 PROSIT_S["score_prosit.py<br/>──────────────<br/>Prosit_2020_intensity_HCD<br/>via local Koina server<br/>NCE=25, seq len 7–30,<br/>charge ≤ 6, standard AAs<br/>+ chimeric (beam-2) scoring"]
                 IRT_S["score_irt.py<br/>──────────────<br/>Retention time prediction<br/>via Koina"]
-            end
-            subgraph PTCM["winnow_ptcm/"]
-                PTCM_S["score_ptcm.py<br/>──────────────<br/>PeptDeepPTCM (MetaPTCM)<br/>24 fragment ion types<br/>PTCM_631 model<br/>GPU: predict spectra<br/>CPU: score vs experimental"]
             end
         end
 
@@ -122,7 +119,6 @@ flowchart TB
         subgraph CLASSIFIERS["Classifier Training (calibrate.py)"]
             direction LR
             MLP["Winnow MLP(50,50)<br/>──────────────<br/>StandardScaler<br/>5-fold stratified CV<br/>early stopping"]
-            TABPFN["TabPFN<br/>──────────────<br/>Pretrained transformer<br/>5-fold stratified CV<br/>16 estimators<br/>50K subsample"]
         end
 
         SE_LABELS["Search Engine Labels<br/>──────────────<br/>~98K labeled spectra<br/>(MaxQuant / MSFragger)<br/>Binary: matches / no match"]
@@ -131,7 +127,7 @@ flowchart TB
         FEATURES --> CLASSIFIERS
         SE_LABELS -->|"training labels"| CLASSIFIERS
 
-        CAL_OUT["4 Calibrated CSVs per model<br/>──────────────────────────<br/>winnow_prosit_calibrated<br/>winnow_ptcm_calibrated<br/>tabpfn_prosit_calibrated<br/>tabpfn_ptcm_calibrated"]
+        CAL_OUT["Calibrated CSV per model<br/>──────────────────────────<br/>winnow_prosit_calibrated"]
 
         CLASSIFIERS --> CAL_OUT
     end
@@ -206,10 +202,10 @@ flowchart TB
    every HDF file. Produces per-spectrum predictions with confidence scores
    and per-beam log-probabilities.
 3. **Spectral Scoring & Calibration** — Generate theoretical MS2 spectra via
-   Prosit (Koina) or PTCM (PeptDeepPTCM), score against experimental spectra
-   to extract 13 features (spectral angle, ion match rate, beam margin,
-   entropy, iRT error, ...). Train MLP or TabPFN classifiers on search engine
-   labels to map features to calibrated P(correct).
+   Prosit (Koina), score against experimental spectra to extract 13 features
+   (spectral angle, ion match rate, beam margin, entropy, iRT error, ...).
+   Train a Winnow MLP classifier on search engine labels to map features to
+   calibrated P(correct).
 4. **FASTA Proteome Matching** — Match predicted sequences against the organism
    FASTA via Aho-Corasick substring search (I/L normalized, UNIMOD stripped).
    Conservative ground truth: misses PTMs, novel peptides, and mutations.
@@ -224,8 +220,8 @@ uv sync --extra calibration
 ```
 
 Calibration dependencies are declared as an optional dependency group in the
-root `pyproject.toml` (includes `instanovo==1.1.4`, `winnow-fdr`, `tabpfn`,
-etc.). Install with `--extra calibration`.
+root `pyproject.toml` (includes `instanovo==1.1.4`, `winnow-fdr`, etc.).
+Install with `--extra calibration`.
 
 Data lives at `/fs/pool/pool-mann-borgwardt/alphanovo/calibration_benchmark/data/`
 (configured as `DATA_ROOT` in `03_calibration/common.py`).
@@ -250,16 +246,12 @@ experiments/calibration/
 │   ├── common.py                       Shared utilities, path constants, classifiers
 │   ├── calibrate.py                    Unified predictor × classifier training
 │   ├── submit_calibration.py           SLURM submission for calibration
-│   ├── winnow_prosit/                  Prosit-based spectral scoring
-│   │   ├── score_prosit.py
-│   │   ├── score_irt.py
-│   │   ├── submit_scoring.py
-│   │   ├── boot_koina.py
-│   │   └── setup_koina.sh
-│   └── winnow_ptcm/                    PeptDeepPTCM-based spectral scoring
-│       ├── score_ptcm.py
-│       ├── convert_to_ptcm.py
-│       └── submit_scoring.py
+│   └── winnow_prosit/                  Prosit-based spectral scoring
+│       ├── score_prosit.py
+│       ├── score_irt.py
+│       ├── submit_scoring.py
+│       ├── boot_koina.py
+│       └── setup_koina.sh
 │
 ├── 04_fasta_mapping/                   Ground truth via proteome matching
 │   └── run_fasta_mapping.py
@@ -342,25 +334,20 @@ uv run python experiments/calibration/02_model_inference/preprocess_instanovo.py
 
 ### Step 3: Spectral Scoring & Calibration
 
-Two scoring backends (predictors) and two classifiers form a 2×2 matrix:
-
-| | MLP (50,50) | TabPFN |
-|---|---|---|
-| **Prosit** | prosit × mlp | prosit × tabpfn |
-| **PTCM** | ptcm × mlp | ptcm × tabpfn |
+Prosit scoring + Winnow MLP classifier.
 
 **13 features per spectrum:**
 
 | Feature | Source | Purpose |
 |---------|--------|---------|
 | `confidence` | Model output | Raw model score |
-| `spectral_angle` | Prosit / PTCM | MS2 cosine similarity (0–1) |
-| `ion_match_rate` | Prosit / PTCM | Fraction of predicted ions matched |
-| `intensity_fraction` | Prosit / PTCM | Intensity-weighted matching |
-| `is_missing_spectral` | Prosit / PTCM | Scoring failed (length/charge/AA) |
-| `chimeric_ion_match_rate` | Prosit / PTCM | Runner-up (beam-2) sequence scoring |
-| `chimeric_intensity_fraction` | Prosit / PTCM | Chimeric intensity weight |
-| `is_missing_chimeric` | Prosit / PTCM | Chimeric scoring failed |
+| `spectral_angle` | Prosit | MS2 cosine similarity (0–1) |
+| `ion_match_rate` | Prosit | Fraction of predicted ions matched |
+| `intensity_fraction` | Prosit | Intensity-weighted matching |
+| `is_missing_spectral` | Prosit | Scoring failed (length/charge/AA) |
+| `chimeric_ion_match_rate` | Prosit | Runner-up (beam-2) sequence scoring |
+| `chimeric_intensity_fraction` | Prosit | Chimeric intensity weight |
+| `is_missing_chimeric` | Prosit | Chimeric scoring failed |
 | `irt_error` | Prosit | Retention time prediction error |
 | `is_missing_irt` | Prosit | iRT prediction failed |
 | `margin` | Beam search | log P(beam₁) − log P(beam₂) |
@@ -372,13 +359,9 @@ Two scoring backends (predictors) and two classifiers form a 2×2 matrix:
 uv run python experiments/calibration/03_calibration/winnow_prosit/submit_scoring.py \
     --dataset monodelphis --model alphanovo
 
-# PTCM scoring
-uv run python experiments/calibration/03_calibration/winnow_ptcm/submit_scoring.py \
-    --dataset monodelphis --model alphanovo
-
-# Calibration (all 4 combinations)
+# Calibration
 uv run python experiments/calibration/03_calibration/calibrate.py \
-    calibrate-all --model alphanovo --dataset monodelphis
+    calibrate --model alphanovo --dataset monodelphis
 ```
 
 ### Step 4: FASTA Proteome Matching
@@ -440,8 +423,8 @@ uv run python experiments/calibration/submit_all_compute.py submit
 
 # Scoring + calibration + analysis for a model
 uv run python experiments/calibration/run_full_pipeline.py run-all --model alphanovo --dataset all
-uv run python experiments/calibration/run_full_pipeline.py score --predictor prosit --model alphanovo
-uv run python experiments/calibration/run_full_pipeline.py calibrate --predictor ptcm --classifier tabpfn --model instanovo
+uv run python experiments/calibration/run_full_pipeline.py score --model alphanovo
+uv run python experiments/calibration/run_full_pipeline.py calibrate --model instanovo
 uv run python experiments/calibration/run_full_pipeline.py run-analysis --dataset all
 
 # RoPE experiment end-to-end
@@ -460,7 +443,7 @@ data/<dataset>/
 ├── mzml/                                mzML files (intermediate)
 ├── *.fasta                              Proteome database
 ├── search_results/                      MaxQuant / MSFragger output
-├── search_engine_hdf/                   MetaPTCM speclib HDFs (ground truth labels)
+├── search_engine_hdf/                   Speclib HDFs (ground truth labels)
 │
 ├── predictions_winnow/                  AlphaNovo predictions (default checkpoint)
 ├── predictions_rope/                    AlphaNovo predictions (RoPE checkpoint)
@@ -468,9 +451,7 @@ data/<dataset>/
 ├── predictions_instanovo/               InstaNovo predictions
 │
 ├── prosit_scored_alphanovo/             Prosit-scored (default)
-├── ptcm_scored_alphanovo/               PTCM-scored (default)
 ├── prosit_scored_instanovo/             Prosit-scored InstaNovo
-├── ptcm_scored_instanovo/               PTCM-scored InstaNovo
 │
 ├── cache/                               FASTA mapping parquet caches
 ├── logs/                                SLURM job logs
@@ -496,9 +477,9 @@ performed during inference.
 
 ### Calibration Quality
 
-All four calibration strategies reduce Expected Calibration Error (ECE)
-from ~0.5 (raw scores) to ~0.10 (calibrated). The strategies perform
-similarly; the model matters more than the calibration method.
+Winnow (Prosit + MLP) calibration reduces Expected Calibration Error (ECE)
+from ~0.5 (raw scores) to ~0.10 (calibrated). The model matters more than
+the calibration method.
 
 Remaining bias: calibrated scores are somewhat **overconfident** in the 0.4–0.8
 range. A score of 0.7 corresponds to slightly less than 70% true accuracy.

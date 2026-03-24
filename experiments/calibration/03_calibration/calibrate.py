@@ -1,21 +1,16 @@
 #!/usr/bin/env python3
-"""Unified calibration: predictor x classifier.
+"""Calibration: Prosit scoring + Winnow MLP classifier.
 
-Trains a classifier (Winnow MLP or TabPFN) on spectral features produced by
-either Prosit or PTCM scoring, using search engine results as training labels
-and 5-fold stratified cross-validation.
+Trains a Winnow MLP classifier on spectral features produced by Prosit
+scoring, using search engine results as training labels and 5-fold
+stratified cross-validation.
 
 Usage
 -----
 ::
 
-    # Winnow MLP + Prosit
     uv run python experiments/calibration/03_calibration/calibrate.py \
-        calibrate --predictor prosit --classifier mlp --model alphanovo
-
-    # All 4 combinations for a given model
-    uv run python experiments/calibration/03_calibration/calibrate.py \
-        calibrate-all --model alphanovo
+        calibrate --model alphanovo
 """
 
 from __future__ import annotations
@@ -34,14 +29,11 @@ _CALIBRATION_DIR = Path(__file__).resolve().parent
 if str(_CALIBRATION_DIR) not in sys.path:
     sys.path.insert(0, str(_CALIBRATION_DIR))
 from common import (
-    VALID_CLASSIFIERS,
     VALID_MODELS,
-    VALID_PREDICTORS,
     compute_beam_features,
     dataset_paths,
     normalize_sequence,
     predict_unlabeled,
-    train_tabpfn,
     train_winnow_mlp,
 )
 
@@ -76,20 +68,12 @@ BOOL_FEATURES = [
     "is_missing_irt",
 ]
 
-# Scored CSV directory naming per predictor.
-_SCORED_DIR_PATTERNS: dict[str, str] = {
-    "prosit": "prosit_scored_{model}",
-    "ptcm": "ptcm_scored_{model}",
-}
 
-
-def _resolve_scored_csv(predictor: str, model: str, root: Path, suffix: str = "") -> Path:
-    """Locate the scored CSV for a given predictor + model.
+def _resolve_scored_csv(model: str, root: Path, suffix: str = "") -> Path:
+    """Locate the Prosit scored CSV for a given model.
 
     Parameters
     ----------
-    predictor : str
-        ``"prosit"`` or ``"ptcm"``.
     model : str
         ``"alphanovo"`` or ``"instanovo"``.
     root : Path
@@ -107,32 +91,25 @@ def _resolve_scored_csv(predictor: str, model: str, root: Path, suffix: str = ""
     FileNotFoundError
         If no suitable scored CSV exists.
     """
-    pattern = _SCORED_DIR_PATTERNS[predictor]
-    scored_dir = root / f"{pattern.format(model=model)}{suffix}"
+    scored_dir = root / f"prosit_scored_{model}{suffix}"
     scored_csv = scored_dir / "all_scored.csv"
 
     if not scored_csv.exists():
-        raise FileNotFoundError(f"Scored CSV not found: {scored_csv}. Run {predictor} scoring + iRT for {model} first.")
+        raise FileNotFoundError(f"Scored CSV not found: {scored_csv}. Run Prosit scoring + iRT for {model} first.")
     return scored_csv
 
 
 def _run_calibration(
-    predictor: str,
-    classifier: str,
     model: str,
     dataset: str,
     n_folds: int,
     random_state: int,
     suffix: str = "",
 ) -> Path:
-    """Run a single predictor x classifier calibration.
+    """Run Prosit + MLP calibration.
 
     Parameters
     ----------
-    predictor : str
-        ``"prosit"`` or ``"ptcm"``.
-    classifier : str
-        ``"mlp"`` or ``"tabpfn"``.
     model : str
         ``"alphanovo"`` or ``"instanovo"``.
     dataset : str
@@ -151,7 +128,7 @@ def _run_calibration(
     """
     paths = dataset_paths(dataset)
 
-    scored_csv = _resolve_scored_csv(predictor, model, paths.root, suffix=suffix)
+    scored_csv = _resolve_scored_csv(model, paths.root, suffix=suffix)
     logger.info(f"Loading scored CSV: {scored_csv} ({len(FEATURE_COLUMNS)} features)")
     df = pd.read_csv(scored_csv)
     logger.info(f"Loaded {len(df):,} rows")
@@ -246,11 +223,9 @@ def _run_calibration(
         logger.warning(f"Labeled features: {n_nan} NaN and {n_inf} Inf values — replacing with 0")
         X_labeled = np.nan_to_num(X_labeled, nan=0.0, posinf=0.0, neginf=0.0)
 
-    classifier_label = "Winnow MLP" if classifier == "mlp" else "TabPFN"
-    logger.info(f"Training {classifier_label} ({n_folds}-fold CV) on {len(X_labeled):,} labeled spectra...")
+    logger.info(f"Training Winnow MLP ({n_folds}-fold CV) on {len(X_labeled):,} labeled spectra...")
 
-    train_fn = train_winnow_mlp if classifier == "mlp" else train_tabpfn
-    oof_labeled = train_fn(
+    oof_labeled = train_winnow_mlp(
         X_labeled,
         y_labeled,
         FEATURE_COLUMNS,
@@ -261,16 +236,16 @@ def _run_calibration(
     X_unlabeled = df.loc[~labeled_mask, FEATURE_COLUMNS].values.astype(np.float64)
     X_unlabeled = np.nan_to_num(X_unlabeled, nan=0.0, posinf=0.0, neginf=0.0)
     logger.info(f"Full retrain on {len(X_labeled):,} labeled → predicting {len(X_unlabeled):,} unlabeled spectra...")
-    pred_unlabeled = predict_unlabeled(classifier, X_labeled, y_labeled, X_unlabeled)
+    pred_unlabeled = predict_unlabeled(X_labeled, y_labeled, X_unlabeled)
 
     oof_predictions = np.full(len(df), np.nan)
     oof_predictions[labeled_mask] = oof_labeled
     oof_predictions[~labeled_mask] = pred_unlabeled
 
-    cal_col = f"winnow_{predictor}_calibrated" if classifier == "mlp" else f"tabpfn_{predictor}_calibrated"
+    cal_col = "winnow_prosit_calibrated"
     df[cal_col] = oof_predictions
 
-    output_dir_name = f"{'winnow' if classifier == 'mlp' else 'tabpfn'}_{predictor}_{model}{suffix}"
+    output_dir_name = f"winnow_prosit_{model}{suffix}"
     output_dir = paths.root / output_dir_name
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / "all_calibrated.csv"
@@ -278,7 +253,7 @@ def _run_calibration(
 
     logger.info(f"Saved calibrated predictions to {output_path}")
 
-    console.print(f"\n[green]{classifier_label} + {predictor} calibration complete for {model}[/green]")
+    console.print(f"\n[green]Winnow MLP + Prosit calibration complete for {model}[/green]")
     console.print(f"  Rows: {len(df):,}")
     console.print(f"  OOF mean P(correct): {np.nanmean(oof_predictions):.4f}")
     console.print(f"  Output: {output_path}")
@@ -288,14 +263,6 @@ def _run_calibration(
 
 @app.command()
 def calibrate(
-    predictor: Annotated[
-        str,
-        typer.Option("--predictor", "-p", help="Spectrum predictor: prosit or ptcm"),
-    ],
-    classifier: Annotated[
-        str,
-        typer.Option("--classifier", "-c", help="Classifier: mlp or tabpfn"),
-    ],
     model: Annotated[
         str,
         typer.Option("--model", "-m", help="De novo model: alphanovo or instanovo"),
@@ -314,73 +281,13 @@ def calibrate(
         typer.Option("--suffix", help="Suffix for directory names (e.g. _noconstraint)"),
     ] = "",
 ) -> None:
-    """Train a single predictor x classifier calibration."""
-    if predictor not in VALID_PREDICTORS:
-        console.print(f"[red]Unknown predictor: {predictor}. Choose from {VALID_PREDICTORS}[/red]")
-        raise typer.Exit(1)
-    if classifier not in VALID_CLASSIFIERS:
-        console.print(f"[red]Unknown classifier: {classifier}. Choose from {VALID_CLASSIFIERS}[/red]")
-        raise typer.Exit(1)
+    """Run Prosit + MLP calibration for a given model."""
     if model not in VALID_MODELS:
         console.print(f"[red]Unknown model: {model}. Choose from {VALID_MODELS}[/red]")
         raise typer.Exit(1)
 
-    console.print(f"\n[bold cyan]Calibration: {classifier} + {predictor} for {model}{suffix}[/bold cyan]")
-    _run_calibration(predictor, classifier, model, dataset, n_folds, random_state, suffix=suffix)
-
-
-@app.command()
-def calibrate_all(
-    model: Annotated[
-        str,
-        typer.Option("--model", "-m", help="De novo model: alphanovo or instanovo"),
-    ],
-    dataset: Annotated[str, typer.Option("--dataset", help="Dataset name")] = "monodelphis",
-    n_folds: Annotated[
-        int,
-        typer.Option("--n-folds", help="Number of CV folds"),
-    ] = 5,
-    random_state: Annotated[
-        int,
-        typer.Option("--random-state", help="Random seed"),
-    ] = 42,
-    suffix: Annotated[
-        str,
-        typer.Option("--suffix", help="Suffix for directory names (e.g. _noconstraint)"),
-    ] = "",
-) -> None:
-    """Run all 4 predictor x classifier combinations for a given model."""
-    if model not in VALID_MODELS:
-        console.print(f"[red]Unknown model: {model}. Choose from {VALID_MODELS}[/red]")
-        raise typer.Exit(1)
-
-    console.print(f"\n[bold cyan]Running all calibrations for {model}{suffix}[/bold cyan]")
-
-    results: list[tuple[str, str, Path | None]] = []
-    for predictor in VALID_PREDICTORS:
-        for classifier in VALID_CLASSIFIERS:
-            combo = f"{classifier}+{predictor}"
-            try:
-                output = _run_calibration(
-                    predictor,
-                    classifier,
-                    model,
-                    dataset,
-                    n_folds,
-                    random_state,
-                    suffix=suffix,
-                )
-                results.append((combo, "ok", output))
-            except Exception as e:
-                logger.warning(f"Skipping {combo}: {e}")
-                results.append((combo, "skipped", None))
-
-    console.print(f"\n[bold]Results for {model}:[/bold]")
-    for combo, status, path in results:
-        if status == "ok":
-            console.print(f"  [green]{combo}: {path}[/green]")
-        else:
-            console.print(f"  [yellow]{combo}: skipped (scored data not found)[/yellow]")
+    console.print(f"\n[bold cyan]Calibration: Winnow MLP + Prosit for {model}{suffix}[/bold cyan]")
+    _run_calibration(model, dataset, n_folds, random_state, suffix=suffix)
 
 
 if __name__ == "__main__":

@@ -1,29 +1,17 @@
 #!/usr/bin/env python3
-"""iRT prediction and error computation — predictor-agnostic.
+"""iRT prediction and error computation via Prosit.
 
-Supports both Prosit and PTCM as the RT predictor backend:
-
-**Prosit mode** (default):
 1. Call ``Prosit_2019_irt`` via Koina for each sequence to get predicted iRT.
 2. Train an ``MLPRegressor`` on the top 10 % most confident predictions,
    mapping observed retention time to Prosit iRT.
 3. For all rows compute ``irt_error = |mlp.predict(observed_RT) - predicted_iRT|``.
 
-**PTCM mode**:
-1. Read ``predicted_rt`` column from the scored CSV (written by ``score_ptcm.py``).
-2. Same MLP training and error computation as Prosit mode.
-
 Usage
 -----
 ::
 
-    # Prosit backend
     uv run python experiments/calibration/03_calibration/winnow_prosit/score_irt.py \
-        process --predictor prosit --scored-csv data/monodelphis/prosit_scored_alphanovo/all_scored.csv
-
-    # PTCM backend
-    uv run python experiments/calibration/03_calibration/winnow_prosit/score_irt.py \
-        process --predictor ptcm --scored-csv data/monodelphis/ptcm_scored_alphanovo/all_scored.csv
+        process --scored-csv data/monodelphis/prosit_scored_alphanovo/all_scored.csv
 """
 
 from __future__ import annotations
@@ -206,7 +194,6 @@ def _resolve_observed_rt(
         logger.warning("No retention-time data found in HDF files")
         return np.full(len(df), np.nan)
 
-    # Build a lookup: (raw_stem, scan_idx) -> RT
     hdf_files = get_sorted_hdf_files(hdf_dir)
     stem_to_rt = {p.stem: rt_map.get(p.stem) for p in hdf_files}
     stem_list = [p.stem for p in hdf_files]
@@ -215,7 +202,6 @@ def _resolve_observed_rt(
 
     if "spectrum_id" in df.columns:
         sids = df["spectrum_id"].astype(str).values
-        # Vectorize the split: extract raw_name and scan_idx
         for i, sid in enumerate(sids):
             parts = sid.rsplit(":", 1)
             if len(parts) == 2:
@@ -225,7 +211,6 @@ def _resolve_observed_rt(
                 if rt_arr is not None and scan_idx < len(rt_arr):
                     obs_rt[i] = rt_arr[scan_idx]
     elif "spec_idx" in df.columns:
-        # Fall back: assume a single HDF or enumerate by file index
         if len(hdf_files) == 1:
             rt_arr = rt_map.get(stem_list[0])
             if rt_arr is not None:
@@ -243,37 +228,9 @@ def _resolve_observed_rt(
 # ---------------------------------------------------------------------------
 
 
-def _get_predicted_rt_from_csv(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
-    """Read predicted RT values from the scored CSV (PTCM path).
-
-    Parameters
-    ----------
-    df : pd.DataFrame
-        Scored DataFrame with a ``predicted_rt`` column.
-
-    Returns
-    -------
-    tuple[np.ndarray, np.ndarray]
-        (predicted_rt, missing_mask) — predicted RT values and a boolean mask
-        indicating which rows have no predicted RT.
-    """
-    if "predicted_rt" not in df.columns:
-        logger.warning("Column 'predicted_rt' not found in scored CSV")
-        return np.full(len(df), np.nan), np.ones(len(df), dtype=bool)
-
-    predicted_rt = df["predicted_rt"].values.astype(float)
-    missing = ~np.isfinite(predicted_rt)
-    n_valid = int((~missing).sum())
-    logger.info(f"  Read predicted_rt from CSV: {n_valid} / {len(df)} valid")
-    return predicted_rt, missing
-
-
 @app.command()
 def process(
     dataset: Annotated[str, typer.Option("--dataset", help="Dataset name")] = "monodelphis",
-    predictor: Annotated[
-        str, typer.Option("--predictor", "-p", help="RT predictor backend: prosit or ptcm")
-    ] = "prosit",
     denovo_model: Annotated[
         str, typer.Option("--denovo-model", help="De novo model: alphanovo or instanovo")
     ] = "alphanovo",
@@ -289,25 +246,16 @@ def process(
     ] = None,
 ) -> None:
     """Add ``irt_error`` and ``is_missing_irt`` columns to the scored CSV."""
-    if predictor not in ("prosit", "ptcm"):
-        console.print(f"[red]Unknown predictor: {predictor}. Use 'prosit' or 'ptcm'.[/red]")
-        raise typer.Exit(1)
-
     paths = dataset_paths(dataset)
     if scored_csv is None:
-        if predictor == "prosit":
-            scored_csv = paths.root / f"prosit_scored_{denovo_model}" / "all_scored.csv"
-        else:
-            scored_csv = paths.root / f"ptcm_scored_{denovo_model}" / "all_scored.csv"
+        scored_csv = paths.root / f"prosit_scored_{denovo_model}" / "all_scored.csv"
     if hdf_dir is None:
         hdf_dir = paths.hdf
 
-    console.print(f"\n[bold cyan]iRT Scoring ({predictor})[/bold cyan]")
-    console.print(f"  Predictor: {predictor}")
+    console.print(f"\n[bold cyan]iRT Scoring (Prosit)[/bold cyan]")
     console.print(f"  Input: {scored_csv}")
     console.print(f"  HDF dir: {hdf_dir}")
-    if predictor == "prosit":
-        console.print(f"  Koina URL: {koina_url}")
+    console.print(f"  Koina URL: {koina_url}")
     console.print()
 
     if not scored_csv.exists():
@@ -317,38 +265,27 @@ def process(
     df = pd.read_csv(scored_csv)
     logger.info(f"Loaded {len(df):,} rows")
 
-    # ----- Get predicted RT values (predictor-specific) -----
-    if predictor == "prosit":
-        # Resolve sequences and charges for Koina
-        seq_col = "preds" if "preds" in df.columns else "peptide_prediction_detokenized_unmodified"
-        sequences = [clean_sequence(s) for s in df[seq_col].tolist()]
+    seq_col = "preds" if "preds" in df.columns else "peptide_prediction_detokenized_unmodified"
+    sequences = [clean_sequence(s) for s in df[seq_col].tolist()]
 
-        charge_col = "precursor_charge" if "precursor_charge" in df.columns else "prec_charge"
-        charges = df[charge_col].astype(int).tolist()
+    charge_col = "precursor_charge" if "precursor_charge" in df.columns else "prec_charge"
+    charges = df[charge_col].astype(int).tolist()
 
-        # Prosit missingness
-        if "is_missing_spectral" in df.columns:
-            predictor_missing = df["is_missing_spectral"].astype(bool).values
-        elif "is_missing_prosit_features" in df.columns:
-            predictor_missing = df["is_missing_prosit_features"].astype(bool).values
-        else:
-            predictor_missing = np.array(
-                [
-                    len(s) > MAX_SEQ_LEN
-                    or len(s) < MIN_SEQ_LEN
-                    or c > MAX_CHARGE
-                    or not all(ch in VALID_AA for ch in s)
-                    for s, c in zip(sequences, charges, strict=False)
-                ]
-            )
-
-        logger.info("Predicting iRT values via Koina...")
-        predicted_rt = predict_irt_koina(sequences, charges, koina_url=koina_url, batch_size=batch_size)
+    if "is_missing_spectral" in df.columns:
+        predictor_missing = df["is_missing_spectral"].astype(bool).values
+    elif "is_missing_prosit_features" in df.columns:
+        predictor_missing = df["is_missing_prosit_features"].astype(bool).values
     else:
-        # PTCM: read predicted_rt from the scored CSV
-        predicted_rt, predictor_missing = _get_predicted_rt_from_csv(df)
+        predictor_missing = np.array(
+            [
+                len(s) > MAX_SEQ_LEN or len(s) < MIN_SEQ_LEN or c > MAX_CHARGE or not all(ch in VALID_AA for ch in s)
+                for s, c in zip(sequences, charges, strict=False)
+            ]
+        )
 
-    # ----- Load observed retention times -----
+    logger.info("Predicting iRT values via Koina...")
+    predicted_rt = predict_irt_koina(sequences, charges, koina_url=koina_url, batch_size=batch_size)
+
     logger.info("Loading observed retention times from HDF files...")
     observed_rt = _resolve_observed_rt(df, hdf_dir)
 
@@ -358,13 +295,11 @@ def process(
         df["irt_error"] = 0.0
         df["is_missing_irt"] = True
     else:
-        # ----- Train MLP on top-10% most confident -----
         from sklearn.neural_network import MLPRegressor
 
         confidence_col = "confidence" if "confidence" in df.columns else "score"
         confidences = df[confidence_col].values
 
-        # Rows eligible for training: have both observed RT and predicted RT
         trainable = np.isfinite(observed_rt) & np.isfinite(predicted_rt) & ~predictor_missing
         n_trainable = int(trainable.sum())
         logger.info(f"Trainable rows (valid RT + valid predicted RT): {n_trainable:,}")
@@ -374,7 +309,6 @@ def process(
             df["irt_error"] = 0.0
             df["is_missing_irt"] = True
         else:
-            # Select top 10% by confidence among trainable rows
             trainable_idx = np.where(trainable)[0]
             trainable_conf = confidences[trainable_idx]
             top10_threshold = np.percentile(trainable_conf, 90)
@@ -394,11 +328,9 @@ def process(
             mlp.fit(X_train, y_train)
             logger.info("MLP regressor trained")
 
-            # ----- Compute iRT error for all rows -----
             irt_error = np.zeros(len(df))
             is_missing_irt = np.ones(len(df), dtype=bool)
 
-            # Rows where we can compute error: have observed RT, valid predicted RT
             can_compute = np.isfinite(observed_rt) & np.isfinite(predicted_rt) & ~predictor_missing
             can_idx = np.where(can_compute)[0]
 
@@ -410,14 +342,13 @@ def process(
             df["irt_error"] = irt_error
             df["is_missing_irt"] = is_missing_irt
 
-    # ----- Save -----
     if output_csv is None:
         output_csv = scored_csv
     output_csv.parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(output_csv, index=False)
 
     n_missing = df["is_missing_irt"].sum()
-    console.print(f"\n[green]iRT scoring complete ({predictor})[/green]")
+    console.print(f"\n[green]iRT scoring complete (Prosit)[/green]")
     console.print(f"  Rows: {len(df):,}")
     console.print(f"  Missing iRT error: {n_missing:,} ({100 * n_missing / max(len(df), 1):.1f}%)")
     if not df["is_missing_irt"].all():

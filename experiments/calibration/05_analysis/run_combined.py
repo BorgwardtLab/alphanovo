@@ -678,14 +678,14 @@ def plot_combined_strategy_comparison(bundles: list[DatasetBundle]) -> plt.Figur
 
 
 # ---------------------------------------------------------------------------
-# C2 — Model Comparison: PR curves, fixed TabPFN-Prosit strategy (deleaked)
+# C2 — Model Comparison: PR curves, fixed Winnow-Prosit strategy (deleaked)
 # ---------------------------------------------------------------------------
 
-FIXED_STRATEGY = "tabpfn_prosit"
+FIXED_STRATEGY = "winnow_prosit"
 
 
 def plot_combined_model_comparison(bundles: list[DatasetBundle]) -> plt.Figure:
-    """Combined C2: AlphaNovo vs InstaNovo, both using TabPFN-Prosit."""
+    """Combined C2: AlphaNovo vs InstaNovo, both using Winnow-Prosit."""
     fig, axes = _make_grid()
     cal_col = STRATEGIES[FIXED_STRATEGY]
 
@@ -720,7 +720,7 @@ def plot_combined_model_comparison(bundles: list[DatasetBundle]) -> plt.Figure:
                 label=f"{model_name} Raw (AP={ap_raw:.3f})",
             )
 
-            # TabPFN-Prosit calibrated score.
+            # Winnow-Prosit calibrated score.
             if cal_col not in subset.columns:
                 continue
             scores = subset[cal_col].values
@@ -1319,7 +1319,7 @@ def main(
     fig = plot_combined_strategy_comparison(bundles)
     save_figure(fig, out / "C1_strategy_comparison.pdf", "C1: strategy comparison")
 
-    logger.info("Generating C2: model comparison (TabPFN-Prosit fixed)...")
+    logger.info("Generating C2: model comparison (Winnow-Prosit fixed)...")
     fig = plot_combined_model_comparison(bundles)
     save_figure(fig, out / "C2_model_comparison.pdf", "C2: model comparison")
 

@@ -285,7 +285,7 @@ def compute_coverage_for_model(
 
 
 MODELS = ["alphanovo", "instanovo", "alphanovo_rope"]
-STRATEGY_PREFIXES = ["winnow_prosit", "winnow_ptcm", "tabpfn_prosit", "tabpfn_ptcm"]
+STRATEGY_PREFIXES = ["winnow_prosit"]
 
 
 @app.command()
