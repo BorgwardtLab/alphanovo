@@ -15,7 +15,6 @@ casanovo/
 tests/test_data/alphanovo_checkpoint.ckpt
 worktrees/
 experiments/calibration/05_analysis/results/
-experiments/calibration/03_calibration/tier2_manifest.json
 ### Hydra ###
 .hydra/
 
