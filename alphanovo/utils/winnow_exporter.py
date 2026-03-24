@@ -7,6 +7,7 @@ from typing import Any
 
 import pandas as pd
 import torch
+from loguru import logger
 
 from alphanovo.model.outputs import InferenceOutput
 from alphanovo.tokenizers import Alphabet
@@ -29,7 +30,10 @@ def _conf_to_log_prob(conf: float) -> float:
     float
         Log probability, or default value if confidence is non-positive.
     """
-    return math.log(conf) if conf > 0 else _DEFAULT_LOG_PROB
+    if conf <= 0:
+        logger.warning(f"Non-positive confidence {conf}, using default log_prob={_DEFAULT_LOG_PROB}")
+        return _DEFAULT_LOG_PROB
+    return math.log(conf)
 
 
 def _build_beam_columns(
@@ -86,7 +90,7 @@ def _build_beam_columns(
         col_suffix = beam_idx + 1
         row[f"preds_beam_{col_suffix}"] = beam_seq
         row[f"log_probs_beam_{col_suffix}"] = beam_log_prob
-        row[f"token_log_probs_beam_{col_suffix}"] = ""
+        row[f"token_log_probs_beam_{col_suffix}"] = ""  # required by Winnow schema
 
     return row
 
