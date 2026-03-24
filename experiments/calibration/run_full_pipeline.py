@@ -28,9 +28,6 @@ Usage
 
     # Analysis
     uv run python experiments/calibration/run_full_pipeline.py run-analysis
-
-    # Status
-    uv run python experiments/calibration/run_full_pipeline.py status
 """
 
 from __future__ import annotations
@@ -359,95 +356,6 @@ def run_analysis(
 
         console.print(f"\n[green]Analysis complete for {ds}![/green]")
         console.print(f"Outputs saved to: {paths.root / 'analysis'}")
-
-
-# ---------------------------------------------------------------------------
-# Status
-# ---------------------------------------------------------------------------
-
-
-@app.command()
-def status(
-    dataset: Annotated[str, typer.Option("--dataset", help="Dataset name (or 'all')")] = "monodelphis",
-) -> None:
-    """Check status of all pipeline stages."""
-    import getpass
-
-    strategies = {
-        "winnow_prosit": "Winnow-Prosit",
-        "winnow_ptcm": "Winnow-PTCM",
-        "tabpfn_prosit": "TabPFN-Prosit",
-        "tabpfn_ptcm": "TabPFN-PTCM",
-    }
-
-    for ds in _resolve_datasets(dataset):
-        paths = dataset_paths(ds)
-        console.print(f"\n[bold cyan]Pipeline Status ({ds})[/bold cyan]\n")
-
-        hdf_files = list(paths.hdf.glob("*.hdf")) if paths.hdf.exists() else []
-        n_hdf = len(hdf_files)
-
-        # Inference
-        console.print("[bold]AlphaNovo Inference:[/bold]")
-        pred_files = list(paths.predictions.glob("*_winnow.csv")) if paths.predictions.exists() else []
-        console.print(f"  Completed: {len(pred_files)} / {n_hdf} files")
-
-        # Scoring
-        console.print("\n[bold]Scoring:[/bold]")
-        for predictor in PREDICTORS:
-            for model in MODELS:
-                if predictor == "prosit":
-                    scored_path = paths.root / f"prosit_scored_{model}" / "all_scored.csv"
-                else:
-                    scored_path = paths.root / f"ptcm_scored_{model}" / "all_scored.csv"
-                console.print(f"  {predictor}/{model}: {'Done' if scored_path.exists() else 'Pending'}")
-
-        # Calibration
-        for strat_key, strat_label in strategies.items():
-            console.print(f"\n[bold]{strat_label}:[/bold]")
-            for model in MODELS:
-                cal_path = paths.root / f"{strat_key}_{model}" / "all_calibrated.csv"
-                console.print(f"  {model}: {'Done' if cal_path.exists() else 'Pending'}")
-
-        # Analysis
-        console.print("\n[bold]Analysis:[/bold]")
-        analysis_dir = paths.root / "analysis"
-        for fname in ("matched_vs_unmatched.pdf", "fasta_enrichment_by_rank.pdf", "summary.csv"):
-            fpath = analysis_dir / fname
-            console.print(f"  {fname}: {'Done' if fpath.exists() else 'Pending'}")
-
-    # Running SLURM jobs
-    console.print("\n[bold]Running SLURM Jobs:[/bold]")
-    result = subprocess.run(
-        ["squeue", "-u", getpass.getuser(), "-o", "%.10i %.30j %.10T %.10M"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode == 0:
-        lines = result.stdout.strip().split("\n")
-        relevant = [
-            line
-            for line in lines
-            if any(
-                kw in line.lower()
-                for kw in [
-                    "jobid",
-                    "winnow",
-                    "prosit",
-                    "ptcm",
-                    "tabpfn",
-                    "koina",
-                    "an_",
-                    "calibrat",
-                    "cal_",
-                ]
-            )
-        ]
-        for line in relevant[:30]:
-            console.print(f"  {line}")
-        if len(relevant) <= 1:
-            console.print("  No relevant jobs running")
 
 
 if __name__ == "__main__":
