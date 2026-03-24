@@ -19,8 +19,6 @@ import sys
 from pathlib import Path
 from typing import Annotated
 
-import bisect
-
 import h5py
 import numpy as np
 import pandas as pd
@@ -117,25 +115,26 @@ def _compute_site_coverage(
         if col not in fragment_mz_df.columns:
             continue
         mz_vals = fragment_mz_df[col].values[frag_start:frag_stop]
+        valid = mz_vals > 0
+        if not valid.any():
+            continue
 
-        for site_idx in range(n_sites):
-            mz = mz_vals[site_idx]
-            if mz <= 0:
-                continue
+        valid_mz = mz_vals[valid]
+        indices = np.searchsorted(exp_mz, valid_mz)
 
-            idx = bisect.bisect_left(exp_mz, mz)
-            matched_exp_idx = None
-            if idx < len(exp_mz) and exp_mz[idx] - mz < tolerance:
-                matched_exp_idx = idx
-            elif idx > 0 and mz - exp_mz[idx - 1] < tolerance:
-                matched_exp_idx = idx - 1
+        idx_right = np.clip(indices, 0, len(exp_mz) - 1)
+        idx_left = np.clip(indices - 1, 0, len(exp_mz) - 1)
 
-            if matched_exp_idx is not None:
-                site_covered[site_idx] = True
-                matched_exp_intensity[site_idx] = max(
-                    matched_exp_intensity[site_idx],
-                    exp_int[matched_exp_idx],
-                )
+        diff_right = np.abs(exp_mz[idx_right] - valid_mz)
+        diff_left = np.abs(exp_mz[idx_left] - valid_mz)
+
+        best_idx = np.where(diff_left < diff_right, idx_left, idx_right)
+        best_diff = np.minimum(diff_left, diff_right)
+        matched = best_diff < tolerance
+
+        valid_indices = np.where(valid)[0]
+        site_covered[valid_indices[matched]] = True
+        np.maximum.at(matched_exp_intensity, valid_indices[matched], exp_int[best_idx[matched]])
 
     sequence_coverage = site_covered.sum() / n_sites
     total_exp_int = exp_int.sum()
