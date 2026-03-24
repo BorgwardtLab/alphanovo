@@ -60,69 +60,60 @@ flowchart TD
     H --> I[per-allele logo plots]
 ```
 
-## Environment setup
+## Dependencies
 
-This pipeline depends on **MHCflurry** (TensorFlow-based) and **logomaker**,
-which pull in TensorFlow and pin `setuptools<78`. To avoid polluting the main
-project's PyTorch environment, these dependencies live in an isolated venv.
+Install the `logo` optional dependency group:
 
 ```bash
-cd experiments/logo
-
-# Create isolated venv and install dependencies
-uv venv .venv --python 3.12
-uv pip install --python .venv/bin/python -e .
-
-# One-time: download MHCflurry prediction models (~200 MB)
-.venv/bin/mhcflurry-downloads fetch
+uv pip install -e ".[logo]"
 ```
 
-All scripts must be run with the logo venv Python:
+This adds `logomaker`. All other dependencies (typer, loguru, pandas, matplotlib)
+are already part of the main project.
 
-```bash
-experiments/logo/.venv/bin/python experiments/logo/00_csv_to_fasta.py ...
-```
-
-Or set `PYTHON` for `run_all.sh`:
-
-```bash
-PYTHON=experiments/logo/.venv/bin/python bash experiments/logo/run_all.sh ...
-```
+**NetMHCpan 4.2** is a licensed binary from DTU and must be installed separately.
+The default path is configured in `datasets.yaml` under `netmhcpan_home`.
 
 ## Usage
 
 ### Full pipeline from AlphaNovo CSVs
 
 ```bash
-PYTHON=experiments/logo/.venv/bin/python
-
 # From a directory of prediction CSVs (with score filter)
 bash experiments/logo/run_all.sh /path/to/predictions/ output/ 0.9
+```
+
+### Config-driven runner
+
+```bash
+# Run a specific dataset defined in datasets.yaml
+uv run python experiments/logo/run_dataset.py --dataset 10ms
+
+# Run all datasets
+uv run python experiments/logo/run_dataset.py --dataset all
 ```
 
 ### Step by step
 
 ```bash
-PY=experiments/logo/.venv/bin/python
-
 # Step 0: Convert CSVs to FASTA (optional score filter)
-$PY experiments/logo/00_csv_to_fasta.py \
+uv run python experiments/logo/00_csv_to_fasta.py \
     --input-dir /path/to/predictions/ \
     --output output/peptides.fasta \
     --min-score 0.9
 
 # Step 1: Filter to 9-mers (I/L normalization on by default)
-$PY experiments/logo/01_filter_9mers.py \
+uv run python experiments/logo/01_filter_9mers.py \
     --input output/peptides.fasta \
     --output output/filtered_9mers.tsv
 
-# Step 2: Predict HLA-I binding
-$PY experiments/logo/02_predict_binding.py \
+# Step 2: Predict HLA-I binding via NetMHCpan 4.2
+uv run python experiments/logo/02_predict_binding.py \
     --input output/filtered_9mers.tsv \
     --output output/binding_predictions.tsv
 
 # Step 3: Generate logo plots
-$PY experiments/logo/03_plot_logos.py \
+uv run python experiments/logo/03_plot_logos.py \
     --input output/binding_predictions.tsv \
     --output-dir output/logos/
 ```
@@ -144,7 +135,8 @@ bash experiments/logo/run_all.sh /path/to/peptides.fasta output/
 | `01_filter_9mers.py` | `--length` | 9 | Peptide length to keep |
 | `01_filter_9mers.py` | `--il-normalize / --no-il-normalize` | enabled | Replace L with I (mass-spec equivalent) |
 | `02_predict_binding.py` | `--alleles` | Sidney 2008 supertypes | Comma-separated HLA alleles |
-| `02_predict_binding.py` | `--affinity-threshold` | 500 nM | IC50 cutoff for binder classification |
+| `02_predict_binding.py` | `--rank-threshold` | 2.0 | EL %rank cutoff for binder classification |
+| `02_predict_binding.py` | `--netmhcpan-home` | see `datasets.yaml` | Path to NetMHCpan 4.2 installation |
 | `03_plot_logos.py` | `--min-peptides` | 20 | Minimum binders per allele to plot |
 | `03_plot_logos.py` | `--format` | `pdf,png` | Output image formats |
 

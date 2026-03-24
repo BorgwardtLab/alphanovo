@@ -19,7 +19,6 @@ defaults:
   min_score: 0.9
   length: 9
   rank_threshold: 2.0
-  backend: netmhcpan
   netmhcpan_home: /fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/netmhcpan4.2/netMHCpan-4.2
   min_peptides: 20
   il_normalize: true
