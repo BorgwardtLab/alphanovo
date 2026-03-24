@@ -7,7 +7,6 @@ from typing import Any
 
 import pandas as pd
 import torch
-from loguru import logger
 
 from alphanovo.model.outputs import InferenceOutput
 from alphanovo.tokenizers import Alphabet
@@ -30,10 +29,7 @@ def _conf_to_log_prob(conf: float) -> float:
     float
         Log probability, or default value if confidence is non-positive.
     """
-    if conf <= 0:
-        logger.warning(f"Non-positive confidence {conf}, using default log_prob={_DEFAULT_LOG_PROB}")
-        return _DEFAULT_LOG_PROB
-    return math.log(conf)
+    return math.log(conf) if conf > 0 else _DEFAULT_LOG_PROB
 
 
 def _build_beam_columns(
