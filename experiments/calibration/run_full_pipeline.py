@@ -89,7 +89,7 @@ def _resolve_datasets(dataset: str) -> list[str]:
 
 def _run(args: list[str], description: str) -> None:
     """Run a subprocess, raising on failure."""
-    result = subprocess.run(args, cwd=WORKTREE, check=False)
+    result = subprocess.run(args, cwd=SCRIPT_DIR, check=False)
     if result.returncode != 0:
         console.print(f"[red]{description} failed (exit {result.returncode})[/red]")
         raise typer.Exit(1)
