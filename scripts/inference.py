@@ -145,6 +145,7 @@ def main(config: DictConfig) -> None:
         winnow_df.to_csv(winnow_path, index=False)
         logger.info(f"Winnow-compatible predictions saved to {winnow_path}")
 
+    results.inference_output = None
     results.save(Path(config.inference.output_path))
 
 
