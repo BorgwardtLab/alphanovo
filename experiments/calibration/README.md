@@ -4,6 +4,46 @@ Benchmarks de novo peptide sequencing models (AlphaNovo, InstaNovo) using
 FASTA proteome matching as ground truth and search engine results for
 calibrator training.
 
+## Motivation
+
+De novo peptide sequencing models produce confidence scores, but these scores
+are not calibrated probabilities — a score of 0.9 does not mean 90% chance of
+being correct. This benchmark asks three questions:
+
+1. **Can we calibrate these scores?** Turn arbitrary model outputs into
+   approximate P(correct) using spectral and beam-search features.
+2. **Which model finds the most correct peptides?** Compare AlphaNovo (with and
+   without RoPE positional encoding) against InstaNovo across five organisms.
+3. **Can calibrated scores replace database FDR?** In real de novo sequencing
+   there is no database to compute FDR against. Can the calibrated scores alone
+   serve as reliable FDR proxies?
+
+## Models
+
+**AlphaNovo** — Transformer with constrained beam search (sequences must match
+precursor mass). Checkpoint: RoPE variant (`rope_best_1_3_26`, epoch 9).
+Beam size 5, returns top 5 sequences.
+
+**InstaNovo** (v1.1.4) — Two-stage: autoregressive transformer (InstaNovo)
+followed by multinomial diffusion refinement (InstaNovo+). Unconstrained
+decoding (no mass matching). Run with
+`instanovo predict --denovo --with-refinement`.
+
+## Datasets
+
+Five non-model organisms from the ProteomeTools-like collection:
+
+| Organism | Common Name |
+|----------|-------------|
+| *Monodelphis domestica* | Gray short-tailed opossum |
+| *Chromera velia* | Coral endosymbiont alga |
+| *Neurospora crassa* | Bread mold |
+| *Oryzias latipes* | Japanese rice fish |
+| *Phaeodactylum tricornutum* | Diatom |
+
+Non-model organisms are chosen so that the de novo models cannot have memorized
+the sequences from training data.
+
 ## Pipeline Overview
 
 ```mermaid
@@ -170,6 +210,9 @@ Separate virtual environment from the main AlphaNovo library. Dependencies
 are declared in `pyproject.toml` (includes `instanovo==1.1.4`, `winnow-fdr`,
 `tabpfn`, etc.).
 
+Data lives at `/fs/pool/pool-mann-borgwardt/alphanovo/calibration_benchmark/data/`
+(configured as `DATA_ROOT` in `03_calibration/common.py`).
+
 ## Directory Structure
 
 ```
@@ -208,23 +251,17 @@ experiments/calibration/
 │   ├── run_all.py                      Main analysis (5 figures)
 │   ├── run_combined.py                 Cross-dataset analysis
 │   ├── analysis_utils.py               Plotting utilities
-│   ├── search_engine_loader.py         Load MaxQuant / MSFragger results
-│   └── ANALYSIS_FAQ.md
+│   └── search_engine_loader.py         Load MaxQuant / MSFragger results
 │
 ├── run_full_pipeline.py                Orchestrator: score, calibrate, analyse
 ├── submit_all_compute.py               Orchestrator: data prep + inference (all datasets)
 ├── submit_rope_experiment.py           Orchestrator: RoPE checkpoint experiment (all datasets)
 ├── submit_noconstraint_experiment.py   Orchestrator: unconstrained beam search experiment
-├── docs/
-├── slides/
 ├── pyproject.toml
 └── README.md
 ```
 
-## Pipeline
-
-All commands assume the working directory is the project root
-(`worktrees/feat-new-benchmark`).
+## Pipeline Steps
 
 ### Step 1: Data Preparation
 
@@ -233,13 +270,13 @@ Convert raw mass spectrometry data to HDF format.
 ```bash
 # RAW → mzML (requires ThermoRawFileParser)
 uv run python experiments/calibration/01_data_preparation/convert_raw_to_mzml.py convert \
-    --input-dir data/monodelphis/raw_data \
-    --output-dir data/monodelphis/mzml
+    --input-dir data/<dataset>/raw_data \
+    --output-dir data/<dataset>/mzml
 
 # mzML → HDF
 uv run python experiments/calibration/01_data_preparation/convert_mzml_to_parquet.py \
-    --mzml-dir data/monodelphis/mzml \
-    --output data/monodelphis/hdf
+    --mzml-dir data/<dataset>/mzml \
+    --output data/<dataset>/hdf
 ```
 
 ### Step 2: Model Inference
@@ -256,119 +293,84 @@ uv run python experiments/calibration/02_model_inference/submit_alphanovo_parall
 uv run python experiments/calibration/02_model_inference/submit_alphanovo_parallel_winnow.py submit \
     --dataset monodelphis \
     --checkpoint /path/to/checkpoint.ckpt \
-    --output-suffix _rope \
-    --nice 1000
+    --output-suffix _rope
 
 # Unconstrained beam search (results go to predictions_noconstraint/)
 uv run python experiments/calibration/02_model_inference/submit_alphanovo_parallel_winnow.py submit \
     --dataset monodelphis --no-constraints
-
-# Force rerun (don't skip existing outputs)
-uv run python experiments/calibration/02_model_inference/submit_alphanovo_parallel_winnow.py submit \
-    --dataset monodelphis --no-skip-existing
 ```
 
-**Handling timeouts** — large HDF files may exceed the per-job time limit. Use
-`split_and_resubmit.py` to split them into chunks and resubmit:
+**Handling timeouts** — large HDF files may exceed the per-job time limit:
 
 ```bash
-# Auto-chunk (targets ~12K spectra per chunk) and resubmit missing files
+# Auto-chunk and resubmit missing files
 uv run python experiments/calibration/02_model_inference/split_and_resubmit.py submit \
     --dataset neurospora_crassa
 
-# Explicit chunk count with lower priority
-uv run python experiments/calibration/02_model_inference/split_and_resubmit.py submit \
-    --dataset phaeodactylum_tricornutum --chunks 15 --nice 1000
-
-# After all chunks complete, merge back into per-file CSVs
+# Merge chunks after completion
 uv run python experiments/calibration/02_model_inference/split_and_resubmit.py merge \
     --dataset neurospora_crassa
 ```
 
-**InstaNovo** — two-stage pipeline. Stage 1 is an autoregressive transformer
-that generates initial sequences. Stage 2 (InstaNovo+, enabled by
-`--with-refinement`) is a **multinomial diffusion model** that refines the
-initial predictions by noising and iteratively denoising them. Submits
-RAW→mzML conversion jobs then a GPU inference job:
+**InstaNovo** — two-stage pipeline (autoregressive transformer + diffusion refinement):
 
 ```bash
 uv run python experiments/calibration/02_model_inference/submit_instanovo_pipeline.py submit-all \
     --dataset monodelphis
-```
 
-After InstaNovo inference, preprocess the output:
-
-```bash
+# Preprocess output
 uv run python experiments/calibration/02_model_inference/preprocess_instanovo.py \
     --dataset monodelphis
 ```
 
 ### Step 3: Spectral Scoring & Calibration
 
-Extracts 13 spectral features and trains confidence classifiers. Two scoring
-backends (predictors) and two classifiers form a 2×2 matrix:
+Two scoring backends (predictors) and two classifiers form a 2×2 matrix:
 
-| | MLP | TabPFN |
+| | MLP (50,50) | TabPFN |
 |---|---|---|
 | **Prosit** | prosit × mlp | prosit × tabpfn |
 | **PTCM** | ptcm × mlp | ptcm × tabpfn |
 
-**Prosit scoring** (requires local Koina server):
+**13 features per spectrum:**
+
+| Feature | Source | Purpose |
+|---------|--------|---------|
+| `confidence` | Model output | Raw model score |
+| `spectral_angle` | Prosit / PTCM | MS2 cosine similarity (0–1) |
+| `ion_match_rate` | Prosit / PTCM | Fraction of predicted ions matched |
+| `intensity_fraction` | Prosit / PTCM | Intensity-weighted matching |
+| `is_missing_spectral` | Prosit / PTCM | Scoring failed (length/charge/AA) |
+| `chimeric_ion_match_rate` | Prosit / PTCM | Runner-up (beam-2) sequence scoring |
+| `chimeric_intensity_fraction` | Prosit / PTCM | Chimeric intensity weight |
+| `is_missing_chimeric` | Prosit / PTCM | Chimeric scoring failed |
+| `irt_error` | Prosit | Retention time prediction error |
+| `is_missing_irt` | Prosit | iRT prediction failed |
+| `margin` | Beam search | log P(beam₁) − log P(beam₂) |
+| `median_margin` | Beam search | log P(beam₁) − median(beam₂₋₅) |
+| `entropy` | Beam search | Shannon entropy of 5 beam probabilities |
 
 ```bash
-# Start Koina server
-bash experiments/calibration/03_calibration/winnow_prosit/setup_koina.sh
-
-# Score predictions
+# Prosit scoring (auto-starts Koina server)
 uv run python experiments/calibration/03_calibration/winnow_prosit/submit_scoring.py \
     --dataset monodelphis --model alphanovo
-```
 
-**PTCM scoring** (requires PeptDeepPTCM):
-
-```bash
+# PTCM scoring
 uv run python experiments/calibration/03_calibration/winnow_ptcm/submit_scoring.py \
     --dataset monodelphis --model alphanovo
-```
 
-**Calibration** (train classifiers on search engine labels):
-
-```bash
-# Single combination
-uv run python experiments/calibration/03_calibration/calibrate.py \
-    calibrate --predictor prosit --classifier mlp --model alphanovo --dataset monodelphis
-
-# All 4 combinations for a model
+# Calibration (all 4 combinations)
 uv run python experiments/calibration/03_calibration/calibrate.py \
     calibrate-all --model alphanovo --dataset monodelphis
 ```
 
-**13 features used by the classifiers:**
-
-| Feature | Source |
-|---|---|
-| `confidence` | Raw model score |
-| `ion_match_rate` | Prosit / PTCM spectral matching |
-| `intensity_fraction` | Intensity-weighted matching |
-| `spectral_angle` | MS2 cosine similarity (0–1) |
-| `is_missing_spectral` | Spectral scoring failed |
-| `chimeric_ion_match_rate` | Runner-up sequence scoring |
-| `chimeric_intensity_fraction` | Chimeric intensity weight |
-| `is_missing_chimeric` | Chimeric scoring failed |
-| `irt_error` | Retention time prediction error |
-| `is_missing_irt` | iRT prediction failed |
-| `margin` | P(beam₁) − P(beam₂) |
-| `median_margin` | P(beam₁) − median(beam₂₋₅) |
-| `entropy` | Shannon entropy of 5 beam probabilities |
-
 ### Step 4: FASTA Proteome Matching
 
 Maps predictions against the proteome FASTA using Aho-Corasick substring
-search. This provides a conservative ground truth — many correct de novo
-predictions (novel peptides, PTMs, mutations) won't match.
+search. This is deliberately **conservative**: correct predictions for novel
+peptides, PTMs, mutations, or non-canonical cleavage products will not match.
 
 ```bash
-# Single model
 uv run python experiments/calibration/04_fasta_mapping/run_fasta_mapping.py \
     --dataset monodelphis --model alphanovo
 
@@ -378,13 +380,29 @@ uv run python experiments/calibration/04_fasta_mapping/run_fasta_mapping.py run-
 
 ### Step 5: Analysis
 
-Produces five figures in two narratives plus summary tables:
+Produces figures organized in three narratives:
 
-- **A1** Precision-recall per calibration strategy (deleaked)
-- **A2** Calibration reliability curves with ECE (deleaked)
-- **A3** Score distributions of calibrated scores
-- **B1** Precision vs coverage (fraction of spectra retained)
-- **B2** Cumulative ID counts at score thresholds
+**Narrative A — Can we trust the calibrated scores?**
+- **A1 (Precision-Recall)**: Compares calibration strategies. All strategies
+  perform similarly; the model is the dominant factor.
+- **A2 (Calibration Curve)**: Reliability diagrams with ECE. Curves below the
+  diagonal indicate overconfidence.
+- **A3 (Score Distribution)**: Calibrated score histograms split by FASTA match
+  status. Good separation indicates useful scores.
+
+**Narrative B — Which model finds the most correct peptides?**
+- **B1 (Precision at Coverage)**: Fraction of spectra retained (x) vs FASTA
+  match rate among retained (y). Sweep from most to least confident.
+- **B2 (Cumulative IDs)**: Score threshold (x) vs number of accepted spectra
+  (y). Dotted line is the search engine baseline.
+- **B3 (FASTA Match Rate)**: Score threshold vs proteome match fraction.
+
+**Narrative C — Can scores replace database FDR?**
+- **C1 (Q-value Profile)**: Non-parametric q-value vs ground-truth q-value.
+- **C2 (FDR vs PEP)**: Per-spectrum error probability and cumulative FDR.
+- **C3 (FDR Estimation Comparison)**: Three FDR curves overlaid.
+- **C4 (PSM Recovery at FDR)**: How many correct PSMs are recovered at standard
+  FDR thresholds.
 
 ```bash
 uv run python experiments/calibration/05_analysis/run_all.py \
@@ -392,6 +410,28 @@ uv run python experiments/calibration/05_analysis/run_all.py \
 
 # Cross-dataset analysis
 uv run python experiments/calibration/05_analysis/run_combined.py
+```
+
+## Experiment Orchestrators
+
+Top-level scripts that chain the full pipeline with SLURM dependencies.
+All support `--dry-run` to preview submissions.
+
+```bash
+# Data prep + inference for all datasets
+uv run python experiments/calibration/submit_all_compute.py submit
+
+# Scoring + calibration + analysis for a model
+uv run python experiments/calibration/run_full_pipeline.py run-all --model alphanovo --dataset all
+uv run python experiments/calibration/run_full_pipeline.py score --predictor prosit --model alphanovo
+uv run python experiments/calibration/run_full_pipeline.py calibrate --predictor ptcm --classifier tabpfn --model instanovo
+uv run python experiments/calibration/run_full_pipeline.py run-analysis --dataset all
+
+# RoPE experiment end-to-end
+uv run python experiments/calibration/submit_rope_experiment.py --dataset all
+
+# Unconstrained experiment end-to-end
+uv run python experiments/calibration/submit_noconstraint_experiment.py --dataset all
 ```
 
 ## Data Layout
@@ -411,85 +451,75 @@ data/<dataset>/
 ├── predictions_instanovo/               InstaNovo predictions
 │
 ├── prosit_scored_alphanovo/             Prosit-scored (default)
-├── prosit_scored_alphanovo_rope/        Prosit-scored (RoPE)
-├── prosit_scored_alphanovo_noconstraint/ Prosit-scored (unconstrained)
-├── prosit_scored_instanovo/             Prosit-scored InstaNovo
 ├── ptcm_scored_alphanovo/               PTCM-scored (default)
-├── ptcm_scored_alphanovo_rope/          PTCM-scored (RoPE)
-├── ptcm_scored_alphanovo_noconstraint/  PTCM-scored (unconstrained)
+├── prosit_scored_instanovo/             Prosit-scored InstaNovo
 ├── ptcm_scored_instanovo/               PTCM-scored InstaNovo
 │
-├── hdf_chunks_rope/                     Split HDF chunks for timed-out RoPE jobs
-│   └── merge_chunks.py                 Auto-generated merge script
 ├── cache/                               FASTA mapping parquet caches
 ├── logs/                                SLURM job logs
-├── analysis/                            Analysis output (default)
-├── analysis_rope/                       Analysis output (RoPE)
-├── analysis_noconstraint/               Analysis output (unconstrained)
-└── plots/                               Output figures
+└── analysis/                            Analysis output (figures + tables)
 ```
 
-Available datasets: `monodelphis`, `chromera_velia`, `neurospora_crassa`,
-`oryzias_latipes`, `phaeodactylum_tricornutum`.
+## Key Results
 
-## Experiment Orchestrators
+### Feature Discrimination
 
-Top-level scripts that chain the full pipeline with SLURM dependencies.
-
-**`submit_all_compute.py`** — data preparation and inference for all datasets
-(RAW→mzML→HDF, AlphaNovo, InstaNovo):
-
-```bash
-uv run python experiments/calibration/submit_all_compute.py submit --dry-run
-uv run python experiments/calibration/submit_all_compute.py submit
-```
-
-**`run_full_pipeline.py`** — scoring, calibration, and analysis for a given
-model (submits Prosit + PTCM scoring, all 4 calibrations, then analysis):
-
-```bash
-uv run python experiments/calibration/run_full_pipeline.py run-all --model alphanovo --dataset all
-uv run python experiments/calibration/run_full_pipeline.py score --predictor prosit --model alphanovo
-uv run python experiments/calibration/run_full_pipeline.py calibrate --predictor ptcm --classifier tabpfn --model instanovo
-uv run python experiments/calibration/run_full_pipeline.py run-analysis --dataset all
-```
-
-**`submit_rope_experiment.py`** — end-to-end pipeline for the RoPE checkpoint
-variant (inference → FASTA → scoring → calibration → analysis for all 5
-datasets, with `_rope` suffix on all output directories):
-
-```bash
-uv run python experiments/calibration/submit_rope_experiment.py --dry-run
-uv run python experiments/calibration/submit_rope_experiment.py --dataset monodelphis
-uv run python experiments/calibration/submit_rope_experiment.py --dataset all --skip-inference
-```
-
-**`submit_noconstraint_experiment.py`** — end-to-end pipeline for unconstrained
-beam search (no mass matching, `_noconstraint` suffix):
-
-```bash
-uv run python experiments/calibration/submit_noconstraint_experiment.py --dry-run
-uv run python experiments/calibration/submit_noconstraint_experiment.py --dataset monodelphis
-```
-
-## Models
-
-**AlphaNovo** — Transformer with constrained beam search (sequences must match
-precursor mass). Checkpoint: RoPE variant (`rope_best_1_3_26`, epoch 9).
-Beam size 5, returns top 5 sequences.
-
-**InstaNovo** (v1.1.4) — Two-stage: autoregressive transformer (InstaNovo)
-followed by multinomial diffusion refinement (InstaNovo+). Unconstrained
-decoding (no mass matching). Run with
-`instanovo predict --denovo --with-refinement`.
-
-## Feature Discrimination
-
-Features ranked by their FASTA match/non-match mean score ratio:
+Beam margin is the strongest single discriminator of correct vs incorrect
+predictions, measured by the FASTA match/non-match mean score ratio:
 
 | Feature | AlphaNovo | InstaNovo |
-|---|---|---|
-| Beam margin | ~5.7× | ~3.5× |
-| Calibrated | ~2.1× | ~1.8× |
-| Raw score | ~2.0× | ~1.7× |
-| Spectral angle | ~1.4× | ~1.4× |
+|---------|-----------|-----------|
+| Beam margin | 5.7× | 3.5× |
+| Calibrated score | 2.1× | 1.8× |
+| Raw score | 2.0× | 1.7× |
+| Spectral angle | 1.4× | 1.4× |
+
+Beam margin requires no additional computation beyond the beam search already
+performed during inference.
+
+### Calibration Quality
+
+All four calibration strategies reduce Expected Calibration Error (ECE)
+from ~0.5 (raw scores) to ~0.10 (calibrated). The strategies perform
+similarly; the model matters more than the calibration method.
+
+Remaining bias: calibrated scores are somewhat **overconfident** in the 0.4–0.8
+range. A score of 0.7 corresponds to slightly less than 70% true accuracy.
+
+### Model Comparison
+
+AlphaNovo RoPE consistently outperforms AlphaNovo base and InstaNovo:
+
+- **Precision at coverage**: RoPE stays above 90% precision at 40% coverage.
+- **FASTA match rate**: At strict thresholds, all models reach ~85%. RoPE
+  maintains higher match rates as thresholds relax.
+- **PSM recovery at 1% FDR**: RoPE recovers 451 correct PSMs,
+  AlphaNovo base 21, InstaNovo 0. At 5% FDR: 2,593 vs 1,378 vs 4.
+
+### Label-Free FDR Control
+
+- **RoPE**: Non-parametric q-value estimates track ground-truth q-values
+  closely. Reliable enough for practical label-free FDR control.
+- **AlphaNovo base**: Significant gap — estimates underestimate true FDR.
+- **InstaNovo**: Also shows a significant gap. Not suitable for label-free FDR
+  without further refinement.
+
+## FAQ
+
+**Why does InstaNovo show longer peptides?**
+AlphaNovo's constrained decoding indirectly limits sequence length (must match
+precursor mass). InstaNovo+ has no such constraint. Prosit also enforces
+hard bounds (length 7–30, charge ≤ 6), filtering more aggressively.
+
+**How are non-standard amino acids handled?**
+Both models go through the same `clean_sequence()` function: UNIMOD annotations
+are stripped, and only the 20 standard amino acids are retained.
+
+**What does "coverage" mean in precision-at-coverage?**
+The fraction of all predictions retained after sorting by score descending.
+Coverage = 0.2 means "keep only the top 20% most confident predictions."
+
+**What do the calibration curve axes show?**
+X-axis = predicted confidence (calibrated score). Y-axis = observed accuracy
+(FASTA match rate). The diagonal = perfect calibration. Curves below the
+diagonal indicate overconfidence.
