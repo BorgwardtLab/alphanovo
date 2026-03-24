@@ -1464,6 +1464,95 @@ def generate_readme(
 
 
 # ---------------------------------------------------------------------------
+# Figure D1: Training Label Distribution
+# ---------------------------------------------------------------------------
+
+
+def plot_label_distribution(data: BenchmarkData) -> plt.Figure:
+    """Bar chart showing positive/negative/unlabeled counts per model.
+
+    Parameters
+    ----------
+    data : BenchmarkData
+        Loaded benchmark data with search engine labels.
+
+    Returns
+    -------
+    plt.Figure
+    """
+    models = []
+    positives = []
+    negatives = []
+    unlabeled = []
+    colors_map = {"AlphaNovo": ALPHANOVO_COLOR, "InstaNovo": INSTANOVO_COLOR}
+
+    for name, df in [("AlphaNovo", data.alphanovo), ("InstaNovo", data.instanovo)]:
+        if df is None:
+            continue
+        has_label = df["has_search_result"].values.astype(bool)
+        matches = df["matches_search_result"].values.astype(bool)
+        n_pos = int((has_label & matches).sum())
+        n_neg = int((has_label & ~matches).sum())
+        n_unlabeled = int((~has_label).sum())
+        models.append(name)
+        positives.append(n_pos)
+        negatives.append(n_neg)
+        unlabeled.append(n_unlabeled)
+
+    if data.alphanovo_rope is not None:
+        df = data.alphanovo_rope
+        has_label = df["has_search_result"].values.astype(bool)
+        matches = df["matches_search_result"].values.astype(bool)
+        models.append("AlphaNovo RoPE")
+        positives.append(int((has_label & matches).sum()))
+        negatives.append(int((has_label & ~matches).sum()))
+        unlabeled.append(int((~has_label).sum()))
+        colors_map["AlphaNovo RoPE"] = ROPE_COLOR
+
+    fig, ax = plt.subplots(figsize=(SINGLE_COL_WIDTH * 1.2, SINGLE_COL_WIDTH * 0.8))
+    x = np.arange(len(models))
+    width = 0.55
+
+    bars_pos = ax.bar(x, positives, width, label="Positive (matches SE)", color=MATCH_COLOR)
+    bars_neg = ax.bar(x, negatives, width, bottom=positives, label="Negative (no match)", color=NOMATCH_COLOR)
+    bottom_unlabeled = [p + n for p, n in zip(positives, negatives)]
+    bars_unl = ax.bar(
+        x, unlabeled, width, bottom=bottom_unlabeled, label="Unlabeled (no SE result)", color="#999999", alpha=0.5
+    )
+
+    ax.set_xticks(x)
+    ax.set_xticklabels(models)
+    ax.set_ylabel("Number of spectra")
+    ax.set_title("Training label distribution")
+    ax.legend(fontsize=7, loc="upper right")
+
+    for i in range(len(models)):
+        total = positives[i] + negatives[i] + unlabeled[i]
+        labeled = positives[i] + negatives[i]
+        pct_pos = 100 * positives[i] / labeled if labeled > 0 else 0
+        ax.annotate(
+            f"{positives[i]:,}\n({pct_pos:.0f}%)",
+            xy=(x[i], positives[i] / 2),
+            ha="center",
+            va="center",
+            fontsize=6,
+            color="white",
+            fontweight="bold",
+        )
+        ax.annotate(
+            f"{labeled:,} labeled\n/ {total:,} total",
+            xy=(x[i], total),
+            ha="center",
+            va="bottom",
+            fontsize=6,
+        )
+
+    ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v / 1000:.0f}k" if v >= 1000 else f"{v:.0f}"))
+    fig.tight_layout()
+    return fig
+
+
+# ---------------------------------------------------------------------------
 # CLI entry point
 # ---------------------------------------------------------------------------
 
@@ -1511,6 +1600,15 @@ def main(
 
     # Select best calibration strategy per model (by AP on deleaked data).
     best_strategies = select_best_strategy(data_deleaked)
+
+    # ===================================================================
+    # Data Overview — Training label distribution
+    # ===================================================================
+    dir_d = out / "D_data_overview"
+    dir_d.mkdir(parents=True, exist_ok=True)
+
+    fig = plot_label_distribution(data_deleaked)
+    save_figure(fig, dir_d / "D1_label_distribution.pdf", "D1: training label distribution (deleaked)")
 
     # ===================================================================
     # Narrative A — Which calibration method is best?
