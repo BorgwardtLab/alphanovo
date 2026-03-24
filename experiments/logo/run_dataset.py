@@ -101,7 +101,7 @@ def run_pipeline(name: str, dataset: dict, defaults: dict, output_base: Path) ->
     alleles = dataset.get("alleles", defaults.get("alleles"))
     min_peptides = dataset.get("min_peptides", defaults.get("min_peptides", 20))
     il_normalize = dataset.get("il_normalize", defaults.get("il_normalize", True))
-    formats = dataset.get("formats", defaults.get("formats", "pdf,png"))
+    formats = dataset.get("formats", defaults.get("formats", "pdf"))
 
     logger.info(f"=== Dataset: {name} ===")
     logger.info(f"Input: {input_dir}")

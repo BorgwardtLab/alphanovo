@@ -135,7 +135,7 @@ def main(
     input_path: Path = typer.Option(..., "--input", "-i", help="Input TSV from step 2"),
     output_dir: Path = typer.Option(..., "--output-dir", "-o", help="Output directory for logo plots"),
     min_peptides: int = typer.Option(20, "--min-peptides", "-m", help="Minimum peptides per allele to plot"),
-    output_format: str = typer.Option("pdf,png", "--format", "-f", help="Output formats (comma-separated)"),
+    output_format: str = typer.Option("pdf", "--format", "-f", help="Output formats (comma-separated)"),
 ) -> None:
     """Generate per-allele sequence logo plots."""
     if not input_path.exists():
