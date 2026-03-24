@@ -434,3 +434,4 @@ figures/*.png
 
 # Experiment-specific lock files (too large for git)
 experiments/**/uv.lock
+PR_REVIEW.md
