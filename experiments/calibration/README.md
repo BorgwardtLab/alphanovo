@@ -202,13 +202,12 @@ flowchart TB
 ## Setup
 
 ```bash
-cd experiments/calibration
-uv sync
+uv sync --extra calibration
 ```
 
-Separate virtual environment from the main AlphaNovo library. Dependencies
-are declared in `pyproject.toml` (includes `instanovo==1.1.4`, `winnow-fdr`,
-`tabpfn`, etc.).
+Calibration dependencies are declared as an optional dependency group in the
+root `pyproject.toml` (includes `instanovo==1.1.4`, `winnow-fdr`, `tabpfn`,
+etc.). Install with `--extra calibration`.
 
 Data lives at `/fs/pool/pool-mann-borgwardt/alphanovo/calibration_benchmark/data/`
 (configured as `DATA_ROOT` in `03_calibration/common.py`).

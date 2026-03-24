@@ -67,6 +67,22 @@ dev = [
     "textual>=6.2.1",
     "xdoctest>=1.1.0",
 ]
+calibration = [
+    "winnow-fdr>=0.1.0",
+    "instanovo==1.1.4",
+    "huggingface-hub>=0.35.3",
+    "polars>=0.20.0",
+    "biopython>=1.80",
+    "scipy>=1.15.3",
+    "scikit-learn>=1.3.0",
+    "ms2pip>=4.1.1",
+    "alphatims>=1.0.9",
+    "tabpfn>=2.5.0",
+    "SciencePlots>=2.1.0",
+    "matplotlib>=3.7.0",
+    "seaborn>=0.13.0",
+    "h5py>=3.10.0",
+]
 
 [tool.setuptools.packages.find]
 where = ["."]
