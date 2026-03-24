@@ -189,10 +189,9 @@ flowchart TB
     %% =====================================================================
     %% STYLING
     %% =====================================================================
-    classDef inputStyle fill:#e8f4f8,stroke:#0072B2,stroke-width:2px
-    classDef stepStyle fill:#f0f7e8,stroke:#009E73,stroke-width:2px
-    classDef outputStyle fill:#fff3e0,stroke:#E69F00,stroke-width:2px
-    classDef modelStyle fill:#fce4ec,stroke:#CC79A7,stroke-width:2px
+    classDef inputStyle fill:#3b4252,stroke:#81a1c1,stroke-width:2px,color:#d8dee9
+    classDef outputStyle fill:#2e3440,stroke:#ebcb8b,stroke-width:2px,color:#eceff4
+    classDef modelStyle fill:#2e3440,stroke:#bf616a,stroke-width:2px,color:#eceff4
 
     class RAW,FASTA,SE inputStyle
     class AN_OUT,IN_OUT,FEATURES,CAL_OUT,FASTA_CACHE,PLOTS outputStyle
