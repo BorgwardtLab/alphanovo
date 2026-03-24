@@ -565,24 +565,20 @@ class InferenceMixin:
         inference_output = None
         if self.config.model.name == "alphanovo":
             inference_output = InferenceOutput.concat(predictions, self.model.alphabet)
-            # Work on a copy for DataFrame generation
+            pred = inference_output.prediction
+            if pred.dim() == 2:
+                pred = pred.unsqueeze(1)
+            pred = pred[:, 0, :]
+            conf = inference_output.conf
+            if conf is not None and conf.dim() > 1:
+                conf = conf[:, 0]
             predictions_for_df = InferenceOutput(
-                logits=inference_output.logits,
-                conf=inference_output.conf.clone() if inference_output.conf is not None else None,
-                prediction=inference_output.prediction.clone(),
+                prediction=pred,
+                conf=conf,
                 spec_idx=inference_output.spec_idx,
-                gen_config=inference_output.gen_config,
                 gt_tokens=inference_output.gt_tokens,
                 precursors=inference_output.precursors,
-                beam_margin=inference_output.beam_margin,
-                beam_entropy=inference_output.beam_entropy,
             )
-            if predictions_for_df.prediction.dim() == 2:
-                predictions_for_df.prediction = predictions_for_df.prediction.unsqueeze(1)
-            # Take the first sequence for each spectrum for DataFrame
-            predictions_for_df.prediction = predictions_for_df.prediction[:, 0, :]
-            if predictions_for_df.conf is not None and predictions_for_df.conf.dim() > 1:
-                predictions_for_df.conf = predictions_for_df.conf[:, 0]
             predictions_df = InferenceOutput.to_df(predictions_for_df)
             predictions_df.rename(columns={"conf": "score"}, inplace=True)
         else:
