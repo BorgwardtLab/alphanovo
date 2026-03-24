@@ -17,6 +17,7 @@ import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.model.distributed import teardown_distributed
 from alphanovo.runtime import ModelController
 from alphanovo.utils.prediction_speclib_writer import export_predictions_as_speclib
+from alphanovo.utils.winnow_exporter import inference_output_to_winnow_df
 
 
 def _validate_config(config: DictConfig) -> None:
@@ -135,7 +136,8 @@ def main(config: DictConfig) -> None:
     if config.inference.save_winnow:
         logger.info("Exporting predictions in Winnow-compatible format...")
         spectrum_id_mapping = build_spectrum_id_mapping(hdf_files)
-        winnow_df = results.inference_output.to_winnow_df(
+        winnow_df = inference_output_to_winnow_df(
+            output=results.inference_output,
             alphabet=alphabet,
             spectrum_id_mapping=spectrum_id_mapping,
         )
