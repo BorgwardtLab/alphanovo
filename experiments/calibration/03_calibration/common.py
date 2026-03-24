@@ -39,7 +39,7 @@ PTCM_MODEL_DIR = PTCM_REPO / "PTCM_631"
 CONTEXT_PATH = Path("/fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/v0.7/context/contexts_PTCM598.json")
 
 # SLURM settings
-PARTITION_CPU = "p.hpcl8"
+PARTITION_CPU = "p.hpcl91"
 PARTITION_GPU = "p.hpcl91"
 
 
