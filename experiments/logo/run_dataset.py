@@ -97,7 +97,6 @@ def run_pipeline(name: str, dataset: dict, defaults: dict, output_base: Path) ->
     min_score = dataset.get("min_score", defaults.get("min_score"))
     length = dataset.get("length", defaults.get("length", 9))
     rank_threshold = dataset.get("rank_threshold", defaults.get("rank_threshold", 2.0))
-    backend = dataset.get("backend", defaults.get("backend", "netmhcpan"))
     netmhcpan_home = dataset.get("netmhcpan_home", defaults.get("netmhcpan_home", DEFAULT_NETMHCPAN_HOME))
     min_peptides = dataset.get("min_peptides", defaults.get("min_peptides", 20))
     il_normalize = dataset.get("il_normalize", defaults.get("il_normalize", True))
@@ -139,8 +138,6 @@ def run_pipeline(name: str, dataset: dict, defaults: dict, output_base: Path) ->
         str(output_dir / "binding_predictions.tsv"),
         "--rank-threshold",
         str(rank_threshold),
-        "--backend",
-        str(backend),
         "--netmhcpan-home",
         str(netmhcpan_home),
     ]
