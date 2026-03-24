@@ -3,13 +3,18 @@
 This script contains utility functions for parallel processing.
 """
 
+from __future__ import annotations
+
 import ast
 import contextlib
 import datetime
 from collections.abc import Callable, Generator, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from alphanovo.model.outputs import InferenceOutput
 
 import joblib
 import pandas as pd
@@ -201,7 +206,7 @@ class Results:
     timestamp: str = datetime.datetime.now(tz=datetime.UTC).strftime("%Y-%m-%d_%H-%M-%S")
     name: str | None = None
     runtime: datetime.timedelta | None = None
-    inference_output: Any = None  # InferenceOutput for Winnow export
+    inference_output: InferenceOutput | None = None
 
     def __post_init__(self) -> None:
         if self.metrics is not None:
