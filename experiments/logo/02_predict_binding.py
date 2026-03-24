@@ -1,4 +1,4 @@
-"""Predict MHC-I binding affinities for peptides using NetMHCpan or MHCflurry.
+"""Predict MHC-I binding affinities for peptides using NetMHCpan 4.2.
 
 Pipeline
 --------
@@ -14,21 +14,20 @@ Pipeline
            v
     +--------------------+
     | Predict per allele |  For each allele in the panel, run
-    |                    |  NetMHCpan 4.2 (default) or MHCflurry
-    |                    |  to get predicted binding scores.
+    |                    |  NetMHCpan 4.2 to get EL scores
+    |                    |  and %rank values.
     +--------------------+
            |
            v
     +--------------------+
     | Best allele        |  For each peptide, keep only the
-    | assignment         |  allele with the strongest binding.
+    | assignment         |  allele with the lowest %rank.
     +--------------------+
            |
            v
     +--------------------+
     | Rank filter        |  Discard peptides above the EL %rank
-    |                    |  threshold (default 2.0 for NetMHCpan)
-    |                    |  or IC50 threshold for MHCflurry.
+    |                    |  threshold (default 2.0).
     +--------------------+
            |
            v
@@ -153,58 +152,6 @@ def run_netmhcpan(
     return binders
 
 
-def run_mhcflurry(
-    peptides: list[str],
-    alleles: list[str],
-    affinity_threshold: float,
-) -> pd.DataFrame:
-    """Run MHCflurry binding predictions and filter to binders.
-
-    Parameters
-    ----------
-    peptides : list[str]
-        Peptide sequences to predict.
-    alleles : list[str]
-        HLA allele names in MHCflurry format (e.g. ``HLA-A0201``).
-    affinity_threshold : float
-        Maximum predicted IC50 (nM) to classify as a binder.
-
-    Returns
-    -------
-    pd.DataFrame
-        Binding predictions with columns: ``peptide``, ``best_allele``,
-        ``score``, ``rank``.
-    """
-    from mhcflurry import Class1AffinityPredictor
-
-    logger.info("Loading MHCflurry predictor")
-    predictor = Class1AffinityPredictor.load()
-
-    mhcflurry_alleles = [a.replace("*", "").replace(":", "") for a in alleles]
-
-    all_predictions: list[pd.DataFrame] = []
-    for allele in mhcflurry_alleles:
-        logger.info(f"Predicting {len(peptides)} peptides against {allele}")
-        df = predictor.predict_to_dataframe(allele=allele, peptides=peptides)
-        all_predictions.append(df)
-
-    results = pd.concat(all_predictions, ignore_index=True)
-
-    idx = results.groupby("peptide")["prediction"].idxmin()
-    best = results.loc[idx, ["peptide", "allele", "prediction", "prediction_percentile"]].copy()
-    best = best.rename(columns={"allele": "best_allele", "prediction": "score", "prediction_percentile": "rank"})
-
-    binders = best[best["score"] <= affinity_threshold].copy()
-    binders = binders.sort_values(["best_allele", "score"]).reset_index(drop=True)
-
-    logger.info(f"Binders (IC50 <= {affinity_threshold} nM): {len(binders)} / {len(peptides)} peptides")
-    for allele in sorted(binders["best_allele"].unique()):
-        count = (binders["best_allele"] == allele).sum()
-        logger.info(f"  {allele}: {count} binders")
-
-    return binders
-
-
 def parse_alleles(alleles_str: str) -> list[str]:
     """Parse comma-separated allele string into a list.
 
@@ -222,7 +169,7 @@ def parse_alleles(alleles_str: str) -> list[str]:
 
 
 @app.command()
-def main(  # noqa: PLR0913
+def main(
     input_path: Path = typer.Option(..., "--input", "-i", help="Input TSV from step 1"),
     output_path: Path = typer.Option(..., "--output", "-o", help="Output TSV file path"),
     alleles: str = typer.Option(
@@ -235,13 +182,7 @@ def main(  # noqa: PLR0913
         2.0,
         "--rank-threshold",
         "-t",
-        help="EL %%rank threshold for NetMHCpan (default 2.0) or IC50 nM for MHCflurry (default 500)",
-    ),
-    backend: str = typer.Option(
-        "netmhcpan",
-        "--backend",
-        "-b",
-        help="Prediction backend: 'netmhcpan' or 'mhcflurry'",
+        help="EL %%rank threshold (default 2.0)",
     ),
     netmhcpan_home: str = typer.Option(
         DEFAULT_NETMHCPAN_HOME,
@@ -264,16 +205,8 @@ def main(  # noqa: PLR0913
 
     allele_list = parse_alleles(alleles) if alleles else DEFAULT_ALLELES
     logger.info(f"Using alleles: {', '.join(allele_list)}")
-    logger.info(f"Backend: {backend}")
 
-    if backend == "netmhcpan":
-        results = run_netmhcpan(peptides, allele_list, rank_threshold, netmhcpan_home)
-    elif backend == "mhcflurry":
-        threshold = 500.0 if rank_threshold == 2.0 else rank_threshold
-        results = run_mhcflurry(peptides, allele_list, threshold)
-    else:
-        logger.error(f"Unknown backend: {backend}. Use 'netmhcpan' or 'mhcflurry'.")
-        raise typer.Exit(code=1)
+    results = run_netmhcpan(peptides, allele_list, rank_threshold, netmhcpan_home)
 
     if results.empty:
         logger.warning("No binders found at the given threshold")
