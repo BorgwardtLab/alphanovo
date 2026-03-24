@@ -125,6 +125,10 @@ def inference_output_to_winnow_df(
     batch_size = output.prediction.shape[0]
     is_beam_search = output.prediction.dim() == 3
 
+    beam_margins: list[float] | None = output.beam_margin.tolist() if output.beam_margin is not None else None
+    beam_entropies: list[float] | None = output.beam_entropy.tolist() if output.beam_entropy is not None else None
+    spec_indices: list[int] | None = output.spec_idx.tolist() if output.spec_idx is not None else None
+
     rows = []
     for i in range(batch_size):
         if is_beam_search:
@@ -145,7 +149,7 @@ def inference_output_to_winnow_df(
         else:
             delta_mass_ppm = float("nan")
 
-        spec_idx = int(output.spec_idx[i].item()) if output.spec_idx is not None else i
+        spec_idx = spec_indices[i] if spec_indices is not None else i
         if spectrum_id_mapping and spec_idx in spectrum_id_mapping:
             spectrum_id = spectrum_id_mapping[spec_idx]
         else:
@@ -161,10 +165,10 @@ def inference_output_to_winnow_df(
             "delta_mass_ppm": delta_mass_ppm,
         }
 
-        if output.beam_margin is not None:
-            row["margin"] = float(output.beam_margin[i].item())
-        if output.beam_entropy is not None:
-            row["entropy"] = float(output.beam_entropy[i].item())
+        if beam_margins is not None:
+            row["margin"] = beam_margins[i]
+        if beam_entropies is not None:
+            row["entropy"] = beam_entropies[i]
 
         rows.append(row)
 
