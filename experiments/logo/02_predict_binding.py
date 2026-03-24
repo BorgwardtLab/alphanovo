@@ -20,19 +20,15 @@ Pipeline
            |
            v
     +--------------------+
-    | Best allele        |  For each peptide, keep only the
-    | assignment         |  allele with the lowest %rank.
-    +--------------------+
-           |
-           v
-    +--------------------+
-    | Rank filter        |  Discard peptides above the EL %rank
-    |                    |  threshold (default 2.0).
+    | Rank filter        |  Keep all peptide-allele pairs
+    |                    |  with EL %rank <= threshold
+    |                    |  (default 2.0). A peptide can
+    |                    |  appear under multiple alleles.
     +--------------------+
            |
            v
     binding_predictions.tsv
-    (columns: peptide, best_allele, score, rank)
+    (columns: peptide, allele, score, rank)
 """
 
 import os
@@ -133,20 +129,21 @@ def run_netmhcpan(
             continue
 
     if not rows:
-        return pd.DataFrame(columns=["peptide", "best_allele", "score", "rank"])
+        return pd.DataFrame(columns=["peptide", "allele", "score", "rank"])
 
     results = pd.DataFrame(rows)
 
-    idx = results.groupby("peptide")["rank"].idxmin()
-    best = results.loc[idx, ["peptide", "allele", "score", "rank"]].copy()
-    best = best.rename(columns={"allele": "best_allele"})
+    binders = results[results["rank"] <= rank_threshold].copy()
+    binders = binders.sort_values(["allele", "rank"]).reset_index(drop=True)
 
-    binders = best[best["rank"] <= rank_threshold].copy()
-    binders = binders.sort_values(["best_allele", "rank"]).reset_index(drop=True)
-
-    logger.info(f"Binders (EL %%rank <= {rank_threshold}): {len(binders)} / {len(peptides)} peptides")
-    for allele in sorted(binders["best_allele"].unique()):
-        count = (binders["best_allele"] == allele).sum()
+    n_unique_peptides = binders["peptide"].nunique()
+    n_assignments = len(binders)
+    logger.info(
+        f"Binders (EL %%rank <= {rank_threshold}): {n_unique_peptides} unique peptides, "
+        f"{n_assignments} peptide-allele pairs"
+    )
+    for allele in sorted(binders["allele"].unique()):
+        count = (binders["allele"] == allele).sum()
         logger.info(f"  {allele}: {count} binders")
 
     return binders

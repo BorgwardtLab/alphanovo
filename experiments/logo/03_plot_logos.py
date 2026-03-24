@@ -8,7 +8,7 @@ Pipeline
               |
               v
     +---------------------+
-    | Group by allele     |  Split peptides by the best_allele
+    | Group by allele     |  Split peptides by the allele
     |                     |  column.
     +---------------------+
               |
@@ -152,7 +152,8 @@ def main(
     formats = [f.strip() for f in output_format.split(",")]
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    grouped = df.groupby("best_allele")
+    allele_col = "allele" if "allele" in df.columns else "best_allele"
+    grouped = df.groupby(allele_col)
     plotted = 0
 
     for allele_name, group in grouped:
