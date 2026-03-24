@@ -455,7 +455,6 @@ uv run python experiments/calibration/run_full_pipeline.py run-all --model alpha
 uv run python experiments/calibration/run_full_pipeline.py score --predictor prosit --model alphanovo
 uv run python experiments/calibration/run_full_pipeline.py calibrate --predictor ptcm --classifier tabpfn --model instanovo
 uv run python experiments/calibration/run_full_pipeline.py run-analysis --dataset all
-uv run python experiments/calibration/run_full_pipeline.py status --dataset all
 ```
 
 **`submit_rope_experiment.py`** — end-to-end pipeline for the RoPE checkpoint

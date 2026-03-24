@@ -365,9 +365,6 @@ uv run python experiments/calibration/submit_rope_experiment.py --dataset all
 
 # Unconstrained experiment end-to-end
 uv run python experiments/calibration/submit_noconstraint_experiment.py --dataset all
-
-# Check pipeline status
-uv run python experiments/calibration/run_full_pipeline.py status --dataset all
 ```
 
 All orchestrators support `--dry-run` to preview SLURM submissions without
