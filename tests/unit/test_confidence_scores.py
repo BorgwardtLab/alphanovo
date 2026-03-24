@@ -195,7 +195,7 @@ class TestComputeBeamConfidence:
         calc_mz = alphabet.calc_mass_batch_from_tokens(torch.tensor([beam_seq]), torch.tensor([charge]))
         precursors = torch.tensor([[calc_mz.item() * charge, charge, calc_mz.item()]])
 
-        conf = alphanovo_model._compute_beam_confidence(
+        conf, beam_margin, beam_entropy = alphanovo_model._compute_beam_confidence(
             gen_output=gen_output,
             batch_size=1,
             precursors=precursors,
@@ -208,6 +208,13 @@ class TestComputeBeamConfidence:
 
         assert conf.shape == (1, num_beams)
         assert abs(conf[0, 0].item() - expected_conf) < 1e-5
+
+        # Beam features should be available when num_return_sequences >= 2
+        if num_beams >= 2:
+            assert beam_margin is not None
+            assert beam_entropy is not None
+            assert beam_margin.shape == (1,)
+            assert beam_entropy.shape == (1,)
 
     def test_precursor_mismatch_applies_penalty(self, alphanovo_model: AlphaNovo):
         """Confidence is penalized by 1.0 when precursor mass doesn't match."""
@@ -228,7 +235,7 @@ class TestComputeBeamConfidence:
         # Deliberately wrong precursor mass
         precursors = torch.tensor([[99999.0, 1.0, 99999.0]])
 
-        conf = alphanovo_model._compute_beam_confidence(
+        conf, _, _ = alphanovo_model._compute_beam_confidence(
             gen_output=gen_output,
             batch_size=1,
             precursors=precursors,

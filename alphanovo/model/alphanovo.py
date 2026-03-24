@@ -146,6 +146,7 @@ class AlphaNovo(
         warmup_iters: float = 0.1,
         precursor_encoding_mode: Literal["sum", "concat"] = "sum",
         include_rt: bool = False,
+        apply_precursor_penalty: bool = True,
         **kwargs: Any,
     ) -> None:
         super().__init__()
@@ -193,6 +194,7 @@ class AlphaNovo(
         self.polynomial_power = polynomial_power
 
         # Peptide validation and mass calculation.
+        self.apply_precursor_penalty = apply_precursor_penalty
         self.precursor_mass_tol = precursor_mass_tol
         self.isotope_error_range = isotope_error_range
         self.stop_token = self.alphabet.eos_idx

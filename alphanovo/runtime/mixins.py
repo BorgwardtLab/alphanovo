@@ -316,6 +316,7 @@ class TrainingMixin:
             "dim_intensity": self.config.model.dim_intensity,
             "max_length": self.config.model.max_length,
             "max_charge": self.config.model.max_charge,
+            "apply_precursor_penalty": self.config.inference.apply_precursor_penalty,
             "precursor_mass_tol": self.config.inference.precursor_mass_tol,
             "isotope_error_range": tuple(self.config.inference.isotope_error_range),
             "min_peptide_len": self.config.inference.min_peptide_len,

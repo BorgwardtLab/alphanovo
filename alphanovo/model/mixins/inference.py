@@ -252,12 +252,11 @@ class InferenceHelpersMixin:
             # Entropy = -sum(p * log(p)), using log_probs to avoid log(0)
             beam_entropy = -torch.sum(probs * log_probs, dim=1)
 
-        # Convert to confidence (probabilities) THEN apply penalty
         confidence = torch.exp(scores)
-        # DISABLED: Precursor mass penalty for comparison experiment
-        # matches_precursor = self._compute_precursor_match_mask(predictions, precursors)
-        # penalty = (~matches_precursor).to(dtype=confidence.dtype)
-        # confidence = confidence - penalty
+        if self.apply_precursor_penalty:
+            matches_precursor = self._compute_precursor_match_mask(predictions, precursors)
+            penalty = (~matches_precursor).to(dtype=confidence.dtype)
+            confidence = confidence - penalty
 
         return confidence, beam_margin, beam_entropy
 
