@@ -109,8 +109,8 @@ def _submit_one(
 
 set -e
 cd {SCRIPT_DIR}
-uv sync --quiet
-uv run python {_CALIBRATE_SCRIPT} calibrate \\
+uv sync --extra calibration --quiet
+uv run --extra calibration python {_CALIBRATE_SCRIPT} calibrate \\
     --predictor {predictor} \\
     --classifier {classifier} \\
     --model {model} \\

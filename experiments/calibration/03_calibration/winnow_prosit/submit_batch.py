@@ -146,7 +146,7 @@ def _create_batch_script(model: str, nce: float, batch_size: int, dataset: str =
         trap "echo 'Stopping Koina...'; kill $KOINA_PID 2>/dev/null || true; wait $KOINA_PID 2>/dev/null || true" EXIT
 
         cd {WORKTREE}
-        uv sync --quiet
+        uv sync --extra calibration --quiet
 
         # ---- Score all files sequentially ----
         echo ""
@@ -154,7 +154,7 @@ def _create_batch_script(model: str, nce: float, batch_size: int, dataset: str =
         for IDX in $(seq 0 {n_files - 1}); do
             echo ""
             echo "--- File $IDX / {n_files - 1} ---"
-            uv run python {WINNOW_PROSIT_DIR}/score_prosit.py process \\
+            uv run --extra calibration python {WINNOW_PROSIT_DIR}/score_prosit.py process \\
                 --dataset {dataset} \\
                 --predictions-dir {predictions_dir} \\
                 --hdf-dir {paths.hdf} \\
@@ -168,14 +168,14 @@ def _create_batch_script(model: str, nce: float, batch_size: int, dataset: str =
         # ---- Merge ----
         echo ""
         echo "=== Merging scored files ==="
-        uv run python {WINNOW_PROSIT_DIR}/score_prosit.py merge \\
+        uv run --extra calibration python {WINNOW_PROSIT_DIR}/score_prosit.py merge \\
             --dataset {dataset} \\
             --output-dir {output_dir}
 
         # ---- iRT scoring ----
         echo ""
         echo "=== iRT scoring ==="
-        uv run python {WINNOW_PROSIT_DIR}/score_irt.py \\
+        uv run --extra calibration python {WINNOW_PROSIT_DIR}/score_irt.py \\
             --dataset {dataset} \\
             --scored-csv {output_dir}/all_scored.csv \\
             --hdf-dir {paths.hdf} \\

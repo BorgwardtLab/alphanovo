@@ -317,8 +317,8 @@ def submit(
 set -e
 {readiness_block}
 cd {WORKTREE}
-uv sync --quiet
-uv run python {WINNOW_PROSIT_SCRIPT_DIR}/score_prosit.py process \\
+uv sync --extra calibration --quiet
+uv run --extra calibration python {WINNOW_PROSIT_SCRIPT_DIR}/score_prosit.py process \\
     --denovo-model {model} \\
     --predictions-dir {predictions_dir} \\
     --hdf-dir {paths.hdf} \\
@@ -342,8 +342,8 @@ uv run python {WINNOW_PROSIT_SCRIPT_DIR}/score_prosit.py process \\
 
 set -e
 cd {WORKTREE}
-uv sync --quiet
-uv run python {WINNOW_PROSIT_SCRIPT_DIR}/score_prosit.py merge \\
+uv sync --extra calibration --quiet
+uv run --extra calibration python {WINNOW_PROSIT_SCRIPT_DIR}/score_prosit.py merge \\
     --denovo-model {model} \\
     --output-dir {output_dir}
 """
@@ -361,8 +361,8 @@ uv run python {WINNOW_PROSIT_SCRIPT_DIR}/score_prosit.py merge \\
 
 set -e
 cd {WORKTREE}
-uv sync --quiet
-uv run python {WINNOW_PROSIT_SCRIPT_DIR}/score_irt.py \\
+uv sync --extra calibration --quiet
+uv run --extra calibration python {WINNOW_PROSIT_SCRIPT_DIR}/score_irt.py \\
     --predictor prosit \\
     --denovo-model {model} \\
     --scored-csv {output_dir}/all_scored.csv \\

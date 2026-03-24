@@ -193,7 +193,7 @@ def _create_convert_script(
 
         cd {SCRIPT_DIR}
 
-        uv run python {_WINNOW_PTCM_DIR}/convert_to_ptcm.py convert \\
+        uv run --extra calibration python {_WINNOW_PTCM_DIR}/convert_to_ptcm.py convert \\
             {model_flag} \\
             --dataset {dataset} \\
             {src_flag} \\
@@ -236,7 +236,7 @@ def _create_zero_context_script(ptcm_input_dir: Path, log_dir: Path) -> str:
         echo "Creating zero context file"
         cd {SCRIPT_DIR}
 
-        uv run python {_WINNOW_PTCM_DIR}/convert_to_ptcm.py create-zero-ctx \\
+        uv run --extra calibration python {_WINNOW_PTCM_DIR}/convert_to_ptcm.py create-zero-ctx \\
             --context-path {CONTEXT_PATH} \\
             --output {ptcm_input_dir}/zero_context.json
 
@@ -378,7 +378,7 @@ def _create_score_script(
 
         cd {SCRIPT_DIR}
 
-        uv run python {_WINNOW_PTCM_DIR}/score_ptcm.py score \\
+        uv run --extra calibration python {_WINNOW_PTCM_DIR}/score_ptcm.py score \\
             --predicted-dir {ptcm_predicted_dir} \\
             --predictions-dir {score_predictions_dir} \\
             --hdf-dir {hdf_dir} \\
@@ -433,7 +433,7 @@ def _create_merge_script(
 
         cd {SCRIPT_DIR}
 
-        uv run python {_WINNOW_PTCM_DIR}/score_ptcm.py merge \\
+        uv run --extra calibration python {_WINNOW_PTCM_DIR}/score_ptcm.py merge \\
             --output-dir {ptcm_scored_dir}
 
         echo "Merge complete"
@@ -488,7 +488,7 @@ def _create_irt_script(
 
         cd {WORKTREE}
 
-        uv run python {_IRT_SCRIPT_DIR}/score_irt.py \\
+        uv run --extra calibration python {_IRT_SCRIPT_DIR}/score_irt.py \\
             --predictor ptcm \\
             --denovo-model {model} \\
             --scored-csv {ptcm_scored_dir}/all_scored.csv \\
