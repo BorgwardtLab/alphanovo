@@ -35,7 +35,7 @@ jobs:
 
     - name: Run ty check
       run: |
-        uv sync --extra dev
+        uv sync --extra dev --no-extra flash
         uv run ty check --project alphanovo/
   test:
     name: Run tests
@@ -71,7 +71,7 @@ jobs:
 
     - name: Install dependencies
       run: |
-        uv sync --extra dev
+        uv sync --extra dev --no-extra flash
         uv pip install -e ".[dev]"
 
     - name: Run tests with coverage
