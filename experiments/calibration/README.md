@@ -60,7 +60,7 @@ flowchart TB
     %% =====================================================================
     %% STEP 1 — DATA PREPARATION
     %% =====================================================================
-    subgraph S1["Step 1: Data Preparation  (01_data_preparation/)"]
+    subgraph S1["1. Data Preparation"]
         direction TB
         RAW2MZML["convert_raw_to_mzml.py<br/>─────────────────<br/>ThermoRawFileParser<br/>RAW → mzML"]
         MZML2HDF["convert_mzml_to_parquet.py<br/>─────────────────<br/>mzML → HDF5<br/>(precursor_df + fragment_df)"]
@@ -72,7 +72,7 @@ flowchart TB
     %% =====================================================================
     %% STEP 2 — MODEL INFERENCE
     %% =====================================================================
-    subgraph S2["Step 2: Model Inference  (02_model_inference/)"]
+    subgraph S2["2. Model Inference"]
         direction TB
 
         subgraph AN_INF["AlphaNovo Inference"]
@@ -103,7 +103,7 @@ flowchart TB
     %% =====================================================================
     %% STEP 3 — SPECTRAL SCORING & CALIBRATION
     %% =====================================================================
-    subgraph S3["Step 3: Spectral Scoring & Calibration  (03_calibration/)"]
+    subgraph S3["3. Spectral Scoring & Calibration"]
         direction TB
 
         subgraph SCORING["Spectral Scoring (Predictors)"]
@@ -144,7 +144,7 @@ flowchart TB
     %% =====================================================================
     %% STEP 4 — FASTA MAPPING
     %% =====================================================================
-    subgraph S4["Step 4: FASTA Proteome Matching  (04_fasta_mapping/)"]
+    subgraph S4["4. FASTA Proteome Matching"]
         FASTA_MAP["run_fasta_mapping.py<br/>──────────────────────<br/>Aho-Corasick substring search<br/>Normalize I→L<br/>Remove UNIMOD annotations<br/>Conservative: misses PTMs,<br/>novel peptides, mutations"]
         FASTA_CACHE["cache/<br/>──────────────<br/>alphanovo_raw_with_fasta_mapping.parquet<br/>instanovo_raw_with_fasta_mapping.parquet<br/>──────────────<br/>columns: sequence, maps_to_fasta"]
         FASTA_MAP --> FASTA_CACHE
@@ -157,7 +157,7 @@ flowchart TB
     %% =====================================================================
     %% STEP 5 — ANALYSIS
     %% =====================================================================
-    subgraph S5["Step 5: Analysis  (05_analysis/)"]
+    subgraph S5["5. Analysis"]
         direction TB
 
         subgraph FIGS_A["Narrative A: Which calibration is best?"]
