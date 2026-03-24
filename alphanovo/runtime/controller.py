@@ -448,7 +448,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         # Gather from all DDP ranks; see comment in evaluate().
         predictions = gather_all_predictions(predictions)
         if predictions:
-            predictions_df = self._process_predictions(predictions)
+            predictions_df, _ = self._process_predictions(predictions)
             predictions_df.to_csv(output, index=False)
 
     def initialize_trainer(self) -> None:

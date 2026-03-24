@@ -304,7 +304,7 @@ class TestProcessPredictions:
             spec_idx=torch.tensor([0]),
         )
 
-        predictions_df = controller._process_predictions([mock_output])
+        predictions_df, _ = controller._process_predictions([mock_output])
 
         assert isinstance(predictions_df, pd.DataFrame)
         assert "peptide_prediction" in predictions_df.columns
