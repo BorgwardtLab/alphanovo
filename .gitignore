@@ -14,8 +14,8 @@ multirun/
 casanovo/
 tests/test_data/alphanovo_checkpoint.ckpt
 worktrees/
-experiments/new_benchmark/05_analysis/results/
-experiments/new_benchmark/03_calibration/tier2_manifest.json
+experiments/calibration/05_analysis/results/
+experiments/calibration/03_calibration/tier2_manifest.json
 ### Hydra ###
 .hydra/
 

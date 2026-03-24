@@ -181,7 +181,7 @@ When implementing new metrics:
 5. Avoid using `getattr` to access attributes. We want things to fail if they are not accessible, we don't want it to go on without knowing something is misconfigured.
 6. No silent fallbacks or defensive defaults. If a config value is required, access it directly (`self.config.model.x`) rather than `.get("x", default)`. Misconfiguration should crash, not silently degrade.
 
-## Experiments Directory (`experiments/new_benchmark/`)
+## Experiments Directory (`experiments/calibration/`)
 
 This directory contains benchmark experiment code that is **not part of the main AlphaNovo library**.
 

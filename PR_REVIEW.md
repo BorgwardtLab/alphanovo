@@ -1,6 +1,6 @@
-# PR Review: feat/new_benchmark
+# PR Review: feat/calibration
 
-**Branch:** `feat/new_benchmark` vs `main`
+**Branch:** `feat/calibration` vs `main`
 **Scope:** ~21,000 lines added across 64 files
 **Review agents:** Security Sentinel, Architecture Strategist, Performance Oracle, Pattern Recognition Specialist, Python Code Quality Reviewer, Code Simplicity Reviewer, Git History Analyzer
 
@@ -131,7 +131,7 @@ Both functions iterate over 500 thresholds, each computing a boolean mask over t
 
 ### P2-6: `common.py` is a 861-line "god module" with 10+ responsibilities
 
-**File:** `experiments/new_benchmark/03_calibration/common.py`
+**File:** `experiments/calibration/03_calibration/common.py`
 
 Serves as: path registry, HDF I/O, spectral matching, sequence processing, beam feature calculator, FASTA loader, context mapper, two ML trainers, SLURM utilities, and URL validator.
 
