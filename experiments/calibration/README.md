@@ -174,9 +174,6 @@ are declared in `pyproject.toml` (includes `instanovo==1.1.4`, `winnow-fdr`,
 
 ```
 experiments/calibration/
-├── 00_simulation/                      Synthetic data generation
-│   ├── generate_benchmark_data.py
-│   └── simulate_benchmark.py
 │
 ├── 01_data_preparation/                RAW → mzML → HDF conversion
 │   ├── convert_raw_to_mzml.py
