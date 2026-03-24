@@ -39,4 +39,4 @@ defaults:
   alleles: *a375_alleles
   min_peptides: 20
   il_normalize: true
-  formats: pdf,png
+  formats: pdf
