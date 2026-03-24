@@ -198,6 +198,25 @@ flowchart TB
     class AN,IN_S1,IN_S2 modelStyle
 ```
 
+1. **Data Preparation** — Convert Thermo `.raw` files to mzML
+   (ThermoRawFileParser), then to HDF5 spectral libraries (precursor +
+   fragment DataFrames).
+2. **Model Inference** — Run AlphaNovo (constrained beam search, 5 beams,
+   multi-GPU DDP) and InstaNovo (autoregressive + diffusion refinement) on
+   every HDF file. Produces per-spectrum predictions with confidence scores
+   and per-beam log-probabilities.
+3. **Spectral Scoring & Calibration** — Generate theoretical MS2 spectra via
+   Prosit (Koina) or PTCM (PeptDeepPTCM), score against experimental spectra
+   to extract 13 features (spectral angle, ion match rate, beam margin,
+   entropy, iRT error, ...). Train MLP or TabPFN classifiers on search engine
+   labels to map features to calibrated P(correct).
+4. **FASTA Proteome Matching** — Match predicted sequences against the organism
+   FASTA via Aho-Corasick substring search (I/L normalized, UNIMOD stripped).
+   Conservative ground truth: misses PTMs, novel peptides, and mutations.
+5. **Analysis** — Generate publication figures: precision-recall curves,
+   calibration reliability diagrams, score distributions, cumulative ID
+   counts, and cross-dataset comparisons.
+
 ## Setup
 
 ```bash
