@@ -317,7 +317,7 @@ class TrainingMixin:
             "max_length": self.config.model.max_length,
             "max_charge": self.config.model.max_charge,
             "precursor_mass_tol": self.config.inference.precursor_mass_tol,
-            "isotope_error_range": self.config.inference.isotope_error_range,
+            "isotope_error_range": tuple(self.config.inference.isotope_error_range),
             "min_peptide_len": self.config.inference.min_peptide_len,
             "train_label_smoothing": self.config.training.train_label_smoothing,
             "schedule_type": self.config.training.schedule_type,
