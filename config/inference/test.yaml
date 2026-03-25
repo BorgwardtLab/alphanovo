@@ -15,4 +15,10 @@ min_peptide_len: 4
 
 compute_metrics: true
 
+# Apply a penalty to confidence scores when predicted precursor mass doesn't match observed.
+apply_precursor_penalty: true
+
 output_path: null
+save_speclib: true
+save_winnow: false
+context_path: null
