@@ -5,22 +5,26 @@ This a file intended for AI coding agents to instruct them how to interact with 
 ## SLURM Jobs
 
 - **Never cancel or modify jobs you did not submit.** Only cancel jobs that you explicitly started in the current session. Other running jobs belong to the user or other processes.
+- **Always use `sbatch`** to submit jobs. Never SSH to partition names.
+- **Submit jobs in parallel** unless explicitly told to run them sequentially.
+- **Be conservative with resources** (workers, memory) yet avoid OOM - consider doing quick napkin math before submitting a job to estimate optimal ressource usage. When unsure, start small.
 
 ## Git Commits and Pull Requests
 
 - **No co-authorship**: Do not add yourself as a co-author on commits or PR descriptions.
 - **Commit message format**: Use conventional commit syntax — `feat:`, `fix:`, `chore:`, `docs:`, `test:`, `refactor:`, etc. followed by a lowercase description. Example: `fix: use product for peptide confidence score`.
 - **PR descriptions**: Keep them minimal—include only a summary of the changes and the motivation for the PR. Nothing else.
+- **uv.lock in rebases**: Never regenerate or modify `uv.lock` during rebase/merge unless explicitly asked. Restore the original version or leave it as-is.
 
 ## Project management
 We are using `uv` for managing dependencies.
 
 ## Worktrees
 
-All git worktrees should be created in the `worktrees/` directory:
+All git worktrees should be created in the `worktrees/` directory and based on `main` unless explicitly specified otherwise:
 
 ```bash
-git worktree add worktrees/<branch-name> <branch>
+git worktree add worktrees/<branch-name> -b <branch-name> main
 ```
 
 ## Code style
