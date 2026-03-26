@@ -66,8 +66,6 @@ MODELS = {
     },
 }
 
-MAX_BOOTSTRAP_WORKERS = 32
-
 
 def _make_fasta(peptides: set[str], output_path: Path) -> int:
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -225,7 +223,7 @@ def _bootstrap_metrics(
         return {"pearson_ic": (np.nan, np.nan, np.nan), "jsd_ic": (np.nan, np.nan, np.nan)}
 
     max_cpus = int(os.environ.get("SLURM_CPUS_PER_TASK", os.cpu_count() or 1))
-    n_workers = max(1, min(max_cpus, MAX_BOOTSTRAP_WORKERS, n_bootstrap // 50))
+    n_workers = max(1, min(max_cpus, n_bootstrap))
     chunk_size = n_bootstrap // n_workers
     remainder = n_bootstrap % n_workers
     rng = np.random.default_rng(seed)
