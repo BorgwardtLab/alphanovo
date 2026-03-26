@@ -239,42 +239,20 @@ A375 melanoma HLA class I genotype (Cellosaurus CVCL_0132):
 
 ### Short-term
 
-- **Multi-length analysis.** The pipeline currently filters to 9-mers only. HLA-I
-  presents 8-11mers; extending to multiple lengths would capture the full binding
-  repertoire and reveal length preferences per allele.
-- **Database search overlap.** Compare de novo-only peptides against FragPipe/DIA-NN
-  database search results from Maria Wahle's existing A375 runs. Quantify how many
-  de novo peptides are missed by database search and vice versa.
-- **More cell lines.** A375 is a single genotype. Running the same pipeline on
-  mono-allelic cell lines (e.g. PXD008572 for HLA-B58:01) would test whether
-  motif recovery generalizes.
-- **PTM-aware motifs.** Phosphorylation and citrullination alter HLA binding.
-  Keeping modification annotations through the pipeline (instead of stripping
-  them in step 01) would enable PTM-specific motif analysis.
+- **Multi-length:** extend to 8-11mers (HLA-I presents more than just 9-mers)
+- **DB search overlap:** compare de novo peptides vs FragPipe/DIA-NN results on the same A375 data
+- **More cell lines:** test on mono-allelic lines (e.g. PXD008572, HLA-B58:01)
+- **PTM-aware motifs:** keep phospho/citrullination annotations instead of stripping them
 
 ### Medium-term
 
-- **Neoantigen discovery.** Use de novo peptides that don't match any reference
-  proteome as candidate neoantigens. Requires a proteome-subtraction step and
-  FDR control for the de novo identifications.
-- **DIA support.** Maria Wahle's narrow-window DIA data (16 files) already has
-  AlphaNovo predictions. Extending the pipeline to handle DIA-NN + de novo would
-  enable quantitative motif analysis with proper precursor intensities.
-- **Binding predictor comparison.** Replace or supplement NetMHCpan with
-  MHCflurry 2.0 or TransPHLA to check whether motif quality depends on the
-  binding predictor rather than the de novo model.
-- **Casanovo.** The `external_model_evals/` framework already supports Casanovo.
-  Adding it to the comparison would cover the four major de novo models.
+- **Neoantigen discovery:** find de novo peptides absent from the reference proteome
+- **DIA support:** extend pipeline to narrow-window DIA data (already acquired)
+- **Binding predictor comparison:** swap NetMHCpan for MHCflurry 2.0 or TransPHLA
+- **Add Casanovo:** the eval framework already supports it, just needs inference + comparison
 
 ### Long-term
 
-- **De novo-augmented FASTA search.** Maria Wahle's pipeline already does this
-  (builds extended FASTAs from de novo predictions, re-searches with FragPipe).
-  Systematically benchmarking how de novo augmentation improves peptide yield
-  per allele would quantify the practical value of each model.
-- **HLA-II.** Extend to class II (longer peptides, different binding groove).
-  Requires different length filters, different binding predictors (NetMHCIIpan),
-  and different reference motifs.
-- **Clinical immunopeptidomics.** Apply to patient tumor samples where the HLA
-  genotype is known from WES. This is the end goal — de novo models enabling
-  personalized neoantigen identification without a patient-specific database.
+- **De novo-augmented FASTA search:** benchmark how de novo augmentation improves peptide yield per allele
+- **HLA-II:** class II needs different lengths, NetMHCIIpan, and different reference motifs
+- **Clinical samples:** apply to patient tumors with known HLA genotype from WES
