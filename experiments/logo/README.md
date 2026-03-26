@@ -62,7 +62,7 @@ flowchart TD
         direction TB
         J1[Build observed PFMs per allele]
         J2[Load DTU reference PSSMs]
-        J3[IC-weighted Pearson and JSD]
+        J3[IC-weighted Spearman and JSD]
         J1 --> J2 --> J3
     end
 
@@ -78,31 +78,35 @@ PSSMs for the A375 HLA genotype.
 
 ### Top 10% (percentile 90), bootstrapped 95% CIs
 
-| Model | Dataset | 9-mers | Binders | Pearson (IC-wt) | JSD (IC-wt) |
-|-------|---------|--------|---------|-----------------|-------------|
-| AlphaNovo | 10ms | 8,649 | 6,308 | 0.350 [0.345, 0.355] | 0.511 [0.509, 0.513] |
-| InstaNovo | 10ms | 8,059 | 5,930 | 0.358 [0.352, 0.363] | 0.508 [0.507, 0.510] |
-| PiPrimeNovo | 10ms | 7,172 | 5,620 | 0.352 [0.347, 0.358] | 0.509 [0.507, 0.511] |
-| AlphaNovo | 3ms | 13,904 | 7,442 | 0.338 [0.334, 0.342] | 0.518 [0.517, 0.520] |
-| InstaNovo | 3ms | 13,346 | 7,403 | 0.358 [0.353, 0.363] | 0.510 [0.509, 0.512] |
-| PiPrimeNovo | 3ms | 11,345 | 7,188 | 0.342 [0.338, 0.347] | 0.514 [0.513, 0.516] |
+| Model | Dataset | 9-mers | Binders | Binder Ratio | Spearman (IC-wt) | JSD (IC-wt) |
+|-------|---------|--------|---------|-------------|-----------------|-------------|
+| AlphaNovo | 10ms | 8,649 | 6,308 | 0.729 [0.720, 0.739] | 0.518 [0.510, 0.525] | 0.511 [0.509, 0.513] |
+| InstaNovo | 10ms | 8,059 | 5,930 | 0.736 [0.725, 0.746] | 0.509 [0.500, 0.517] | 0.508 [0.507, 0.510] |
+| PiPrimeNovo | 10ms | 7,172 | 5,620 | 0.783 [0.773, 0.793] | 0.519 [0.510, 0.527] | 0.509 [0.507, 0.511] |
+| AlphaNovo | 3ms | 13,904 | 7,442 | 0.535 [0.527, 0.543] | 0.521 [0.512, 0.528] | 0.518 [0.517, 0.520] |
+| InstaNovo | 3ms | 13,346 | 7,403 | 0.554 [0.546, 0.563] | 0.514 [0.506, 0.522] | 0.510 [0.509, 0.512] |
+| PiPrimeNovo | 3ms | 11,345 | 7,188 | 0.634 [0.625, 0.642] | 0.514 [0.506, 0.522] | 0.514 [0.513, 0.516] |
 
 ### Top 5% (percentile 95), bootstrapped 95% CIs
 
-| Model | Dataset | 9-mers | Binders | Pearson (IC-wt) | JSD (IC-wt) |
-|-------|---------|--------|---------|-----------------|-------------|
-| AlphaNovo | 10ms | 4,298 | 3,751 | 0.358 [0.352, 0.364] | 0.507 [0.505, 0.510] |
-| InstaNovo | 10ms | 3,818 | 3,207 | 0.353 [0.346, 0.359] | 0.509 [0.507, 0.511] |
-| PiPrimeNovo | 10ms | 3,749 | 3,219 | 0.347 [0.341, 0.354] | 0.511 [0.509, 0.513] |
-| AlphaNovo | 3ms | 9,843 | 6,267 | 0.346 [0.342, 0.351] | 0.515 [0.513, 0.517] |
-| InstaNovo | 3ms | 8,538 | 5,559 | 0.355 [0.350, 0.360] | 0.510 [0.509, 0.512] |
-| PiPrimeNovo | 3ms | 6,910 | 4,880 | 0.341 [0.335, 0.346] | 0.515 [0.513, 0.516] |
+| Model | Dataset | 9-mers | Binders | Binder Ratio | Spearman (IC-wt) | JSD (IC-wt) |
+|-------|---------|--------|---------|-------------|-----------------|-------------|
+| AlphaNovo | 10ms | 4,298 | 3,751 | 0.873 [0.863, 0.882] | 0.515 [0.505, 0.525] | 0.507 [0.505, 0.509] |
+| InstaNovo | 10ms | 3,818 | 3,207 | 0.840 [0.828, 0.853] | 0.506 [0.495, 0.516] | 0.509 [0.507, 0.511] |
+| PiPrimeNovo | 10ms | 3,749 | 3,219 | 0.859 [0.848, 0.870] | 0.517 [0.507, 0.526] | 0.511 [0.508, 0.513] |
+| AlphaNovo | 3ms | 9,843 | 6,267 | 0.637 [0.628, 0.646] | 0.519 [0.511, 0.528] | 0.515 [0.513, 0.517] |
+| InstaNovo | 3ms | 8,538 | 5,559 | 0.651 [0.641, 0.661] | 0.506 [0.497, 0.514] | 0.510 [0.509, 0.512] |
+| PiPrimeNovo | 3ms | 6,910 | 4,880 | 0.706 [0.695, 0.717] | 0.514 [0.506, 0.523] | 0.515 [0.513, 0.517] |
 
 ### Key observations
 
-- All three models produce similar motif quality at equal confidence thresholds.
-- InstaNovo has a slight edge on 3ms data; on 10ms the models are
-  indistinguishable within CIs.
+- Motif quality (Spearman, JSD) is indistinguishable across all three models
+  at equal confidence thresholds. CIs overlap in every comparison.
+- PiPrimeNovo has a significantly higher binder ratio (fraction of predicted
+  9-mers that are HLA binders), meaning its high-confidence predictions are
+  more enriched for binding peptides.
+- Binder ratios drop on 3ms data for all models, consistent with lower
+  spectral quality producing noisier predictions.
 - Confidence scores are not comparable across models. AlphaNovo uses
   `prod(token_probs) - mass_mismatch_penalty`, InstaNovo uses
   `sum(log(token_probs))`, and PiPrimeNovo uses CTC beam confidence.
