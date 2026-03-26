@@ -1,21 +1,22 @@
 # Logo Plot Pipeline
 
 Modular pipeline for generating per-allele HLA-I binding motif sequence logos
-from AlphaNovo de novo peptide predictions.
+from de novo peptide predictions. Supports cross-model comparison (AlphaNovo,
+InstaNovo, PiPrimeNovo) with percentile-matched scoring and bootstrapped
+confidence intervals.
 
 ## Pipeline overview
 
 ```mermaid
 flowchart TD
-    A[predictions.csv] --> B
+    A[predictions] --> B
 
     subgraph B[00_csv_to_fasta.py]
         direction TB
         B1[Load and concat CSVs]
         B2[Score filter]
         B3[Drop NaN and deduplicate]
-        B4[Write manifest.json]
-        B1 --> B2 --> B3 --> B4
+        B1 --> B2 --> B3
     end
 
     B --> C[peptides.fasta]
@@ -45,19 +46,67 @@ flowchart TD
 
     F --> G[binding_predictions.tsv]
     G --> H
+    G --> J
 
     subgraph H[03_plot_logos.py]
         direction TB
         H1[Group peptides by allele]
-        H2[Skip small groups]
-        H3[Build information-content matrix]
-        H4[Render logo with logomaker]
-        H5[Save PDF and PNG]
-        H1 --> H2 --> H3 --> H4 --> H5
+        H2[Build information-content matrix]
+        H3[Render logo with logomaker]
+        H1 --> H2 --> H3
     end
 
     H --> I[per-allele logo plots]
+
+    subgraph J[04_compare_motifs.py]
+        direction TB
+        J1[Build observed PFMs per allele]
+        J2[Load DTU reference PSSMs]
+        J3[IC-weighted Pearson and JSD]
+        J1 --> J2 --> J3
+    end
+
+    J --> K[motif_comparison.tsv + plot]
 ```
+
+## Results
+
+Cross-model comparison on A375 melanoma DDA data (3 replicates TYW2 + 3 WT per
+injection time). Scores are percentile-matched (each model keeps its top N% of
+predictions by confidence). Reference motifs are DTU MHCMotifViewer EL-based
+PSSMs for the A375 HLA genotype.
+
+### Top 10% (percentile 90), bootstrapped 95% CIs
+
+| Model | Dataset | 9-mers | Binders | Pearson (IC-wt) | JSD (IC-wt) |
+|-------|---------|--------|---------|-----------------|-------------|
+| AlphaNovo | 10ms | 8,649 | 6,308 | 0.350 [0.345, 0.355] | 0.511 [0.509, 0.513] |
+| InstaNovo | 10ms | 8,059 | 5,930 | 0.358 [0.352, 0.363] | 0.508 [0.507, 0.510] |
+| PiPrimeNovo | 10ms | 7,172 | 5,620 | 0.352 [0.347, 0.358] | 0.509 [0.507, 0.511] |
+| AlphaNovo | 3ms | 13,904 | 7,442 | 0.338 [0.334, 0.342] | 0.518 [0.517, 0.520] |
+| InstaNovo | 3ms | 13,346 | 7,403 | 0.358 [0.353, 0.363] | 0.510 [0.509, 0.512] |
+| PiPrimeNovo | 3ms | 11,345 | 7,188 | 0.342 [0.338, 0.347] | 0.514 [0.513, 0.516] |
+
+### Top 5% (percentile 95), bootstrapped 95% CIs
+
+| Model | Dataset | 9-mers | Binders | Pearson (IC-wt) | JSD (IC-wt) |
+|-------|---------|--------|---------|-----------------|-------------|
+| AlphaNovo | 10ms | 4,298 | 3,751 | 0.358 [0.352, 0.364] | 0.507 [0.505, 0.510] |
+| InstaNovo | 10ms | 3,818 | 3,207 | 0.353 [0.346, 0.359] | 0.509 [0.507, 0.511] |
+| PiPrimeNovo | 10ms | 3,749 | 3,219 | 0.347 [0.341, 0.354] | 0.511 [0.509, 0.513] |
+| AlphaNovo | 3ms | 9,843 | 6,267 | 0.346 [0.342, 0.351] | 0.515 [0.513, 0.517] |
+| InstaNovo | 3ms | 8,538 | 5,559 | 0.355 [0.350, 0.360] | 0.510 [0.509, 0.512] |
+| PiPrimeNovo | 3ms | 6,910 | 4,880 | 0.341 [0.335, 0.346] | 0.515 [0.513, 0.516] |
+
+### Key observations
+
+- All three models produce similar motif quality at equal confidence thresholds.
+- InstaNovo has a slight edge on 3ms data; on 10ms the models are
+  indistinguishable within CIs.
+- Confidence scores are not comparable across models. AlphaNovo uses
+  `prod(token_probs) - mass_mismatch_penalty`, InstaNovo uses
+  `sum(log(token_probs))`, and PiPrimeNovo uses CTC beam confidence.
+  Percentile matching is used to make the comparison fair.
 
 ## Dependencies
 
@@ -67,29 +116,34 @@ Install the `logo` optional dependency group:
 uv pip install -e ".[logo]"
 ```
 
-This adds `logomaker`. All other dependencies (typer, loguru, pandas, matplotlib)
-are already part of the main project.
+This adds `logomaker`. All other dependencies (typer, loguru, pandas, matplotlib,
+scipy) are already part of the main project.
 
 **NetMHCpan 4.2** is a licensed binary from DTU and must be installed separately.
 The default path is configured in `datasets.yaml` under `netmhcpan_home`.
 
+**DTU reference PSSMs** (`.mat` files) must be placed in `data/reference/`. These
+are EL-based PSSMs from the DTU MHCMotifViewer. I/L normalization is applied
+automatically when loading.
+
 ## Usage
 
-### Full pipeline from AlphaNovo CSVs
+### Config-driven runner (AlphaNovo only)
 
 ```bash
-# From a directory of prediction CSVs (with score filter)
-bash experiments/logo/run_all.sh /path/to/predictions/ output/ 0.9
+uv run python experiments/logo/run_dataset.py --dataset 10ms
+uv run python experiments/logo/run_dataset.py --dataset all
 ```
 
-### Config-driven runner
+### Cross-model comparison
 
 ```bash
-# Run a specific dataset defined in datasets.yaml
-uv run python experiments/logo/run_dataset.py --dataset 10ms
+# Top 10% of each model, with 1000 bootstrap iterations
+uv run python experiments/logo/run_comparison.py --percentile 90 --bootstrap 1000
 
-# Run all datasets
-uv run python experiments/logo/run_dataset.py --dataset all
+# Submit to SLURM
+cd experiments/logo
+PERCENTILE=90 BOOTSTRAP=1000 sbatch run_comparison_slurm.sh
 ```
 
 ### Step by step
@@ -115,46 +169,112 @@ uv run python experiments/logo/02_predict_binding.py \
 uv run python experiments/logo/03_plot_logos.py \
     --input output/binding_predictions.tsv \
     --output-dir output/logos/
+
+# Step 4: Compare against DTU reference motifs
+uv run python experiments/logo/04_compare_motifs.py \
+    --input output/binding_predictions.tsv \
+    --reference-dir data/reference/ \
+    --output output/motif_comparison.tsv
 ```
 
-### Starting from a FASTA file
+### Running external models
 
-Skip step 0 and pass the FASTA directly:
+InstaNovo and PiPrimeNovo inference scripts are in
+`external_model_evals/inference/`:
 
 ```bash
-bash experiments/logo/run_all.sh /path/to/peptides.fasta output/
+# InstaNovo (needs mzML input)
+sbatch external_model_evals/inference/run_instanovo.sh \
+    /path/to/mzml experiments/logo/data/instanovo/10ms /path/to/env
+
+# PiPrimeNovo (needs MGF input — convert from HDF first)
+uv run python -m alphanovo.utils.converters.speclib_to_mgf /path/to/hdf /path/to/mgf
+sbatch external_model_evals/inference/run_piprimenovo.sh \
+    /path/to/mgf experiments/logo/data/piprimenovo/10ms /path/to/env
 ```
+
+## Data layout
+
+All intermediate data lives under `data/` (gitignored):
+
+```
+data/
+├── envs/{instanovo,piprimenovo}/   # isolated model environments
+├── mgf/{10ms,3ms}/                 # MGF files (converted from HDF)
+├── reference/                      # DTU .mat files
+├── alphanovo/{10ms,3ms}/           # AlphaNovo pipeline outputs
+├── instanovo/{10ms,3ms}/           # InstaNovo predictions + outputs
+└── piprimenovo/{10ms,3ms}/         # PiPrimeNovo predictions + outputs
+```
+
+## HLA allele panel
+
+A375 melanoma HLA class I genotype (Cellosaurus CVCL_0132):
+
+| Locus | Alleles |
+|-------|---------|
+| HLA-A | A\*01:01, A\*02:01 |
+| HLA-B | B\*44:03, B\*57:01 |
+| HLA-C | C\*06:02, C\*16:02 |
 
 ## CLI options
 
 | Script | Flag | Default | Description |
 |--------|------|---------|-------------|
-| `00_csv_to_fasta.py` | `--min-score` | None | Minimum AlphaNovo score threshold |
+| `00_csv_to_fasta.py` | `--min-score` | None | Minimum score threshold |
 | `00_csv_to_fasta.py` | `--peptide-column` | `peptide_prediction_detokenized_unmodified` | CSV column with sequences |
 | `01_filter_9mers.py` | `--length` | 9 | Peptide length to keep |
-| `01_filter_9mers.py` | `--il-normalize / --no-il-normalize` | enabled | Replace L with I (mass-spec equivalent) |
-| `02_predict_binding.py` | `--alleles` | Sidney 2008 supertypes | Comma-separated HLA alleles |
-| `02_predict_binding.py` | `--rank-threshold` | 2.0 | EL %rank cutoff for binder classification |
-| `02_predict_binding.py` | `--netmhcpan-home` | see `datasets.yaml` | Path to NetMHCpan 4.2 installation |
-| `03_plot_logos.py` | `--min-peptides` | 20 | Minimum binders per allele to plot |
-| `03_plot_logos.py` | `--format` | `pdf` | Output image formats |
+| `01_filter_9mers.py` | `--il-normalize` | enabled | Replace L with I |
+| `02_predict_binding.py` | `--alleles` | A375 genotype | Comma-separated HLA alleles |
+| `02_predict_binding.py` | `--rank-threshold` | 2.0 | EL %rank cutoff |
+| `02_predict_binding.py` | `--netmhcpan-home` | see `datasets.yaml` | NetMHCpan 4.2 path |
+| `03_plot_logos.py` | `--min-peptides` | 20 | Min binders per allele to plot |
+| `03_plot_logos.py` | `--format` | `pdf` | Output format |
+| `04_compare_motifs.py` | `--reference-dir` | required | Directory with DTU .mat files |
+| `04_compare_motifs.py` | `--min-peptides` | 20 | Min peptides per allele |
+| `run_comparison.py` | `--percentile` | 95 | Percentile threshold (95 = top 5%) |
+| `run_comparison.py` | `--bootstrap` | 0 | Bootstrap iterations (0 = disabled) |
 
-## Default HLA allele panel
+## Future directions
 
-Sidney 2008 HLA-I supertypes (one representative per supertype):
+### Short-term
 
-HLA-A\*01:01, HLA-A\*02:01, HLA-A\*03:01, HLA-A\*24:02,
-HLA-B\*07:02, HLA-B\*08:01, HLA-B\*27:05, HLA-B\*44:02,
-HLA-B\*58:01, HLA-B\*15:01
+- **Multi-length analysis.** The pipeline currently filters to 9-mers only. HLA-I
+  presents 8-11mers; extending to multiple lengths would capture the full binding
+  repertoire and reveal length preferences per allele.
+- **Database search overlap.** Compare de novo-only peptides against FragPipe/DIA-NN
+  database search results from Maria Wahle's existing A375 runs. Quantify how many
+  de novo peptides are missed by database search and vice versa.
+- **More cell lines.** A375 is a single genotype. Running the same pipeline on
+  mono-allelic cell lines (e.g. PXD008572 for HLA-B58:01) would test whether
+  motif recovery generalizes.
+- **PTM-aware motifs.** Phosphorylation and citrullination alter HLA binding.
+  Keeping modification annotations through the pipeline (instead of stripping
+  them in step 01) would enable PTM-specific motif analysis.
 
-## Intermediate files
+### Medium-term
 
-Each step writes its output as a file, so steps can be re-run independently:
+- **Neoantigen discovery.** Use de novo peptides that don't match any reference
+  proteome as candidate neoantigens. Requires a proteome-subtraction step and
+  FDR control for the de novo identifications.
+- **DIA support.** Maria Wahle's narrow-window DIA data (16 files) already has
+  AlphaNovo predictions. Extending the pipeline to handle DIA-NN + de novo would
+  enable quantitative motif analysis with proper precursor intensities.
+- **Binding predictor comparison.** Replace or supplement NetMHCpan with
+  MHCflurry 2.0 or TransPHLA to check whether motif quality depends on the
+  binding predictor rather than the de novo model.
+- **Casanovo.** The `external_model_evals/` framework already supports Casanovo.
+  Adding it to the comparison would cover the four major de novo models.
 
-| File | Format | Produced by |
-|------|--------|-------------|
-| `peptides.fasta` | FASTA | `00_csv_to_fasta.py` |
-| `peptides.manifest.json` | JSON | `00_csv_to_fasta.py` |
-| `filtered_9mers.tsv` | TSV (column: `peptide`) | `01_filter_9mers.py` |
-| `binding_predictions.tsv` | TSV (columns: `peptide`, `best_allele`, `affinity`) | `02_predict_binding.py` |
-| `{allele}_logo.pdf/png` | Image | `03_plot_logos.py` |
+### Long-term
+
+- **De novo-augmented FASTA search.** Maria Wahle's pipeline already does this
+  (builds extended FASTAs from de novo predictions, re-searches with FragPipe).
+  Systematically benchmarking how de novo augmentation improves peptide yield
+  per allele would quantify the practical value of each model.
+- **HLA-II.** Extend to class II (longer peptides, different binding groove).
+  Requires different length filters, different binding predictors (NetMHCIIpan),
+  and different reference motifs.
+- **Clinical immunopeptidomics.** Apply to patient tumor samples where the HLA
+  genotype is known from WES. This is the end goal — de novo models enabling
+  personalized neoantigen identification without a patient-specific database.
