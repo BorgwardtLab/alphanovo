@@ -9,7 +9,6 @@ Usage
     uv run python experiments/logo/run_comparison.py --percentile 90 --bootstrap 1000
 """
 
-import glob
 import os
 import re
 import subprocess
@@ -20,9 +19,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import typer
+from _motif_utils import build_pfm, compute_ic_weighted_means, find_reference_mat, load_reference_pssm
 from loguru import logger
-from scipy.spatial.distance import jensenshannon
-from scipy.stats import pearsonr
 
 app = typer.Typer()
 
@@ -30,9 +28,7 @@ SCRIPTS_DIR = Path(__file__).parent
 DATA_DIR = SCRIPTS_DIR / "data"
 PYTHON = sys.executable
 ALLELES_STR = "HLA-A01:01,HLA-A02:01,HLA-B44:03,HLA-B57:01,HLA-C06:02,HLA-C16:02"
-ALLELES = ALLELES_STR.split(",")
 REFERENCE_DIR = DATA_DIR / "reference"
-AMINO_ACIDS = list("ACDEFGHIKLMNPQRSTVWY")
 
 MOD_UNIMOD = re.compile(r"\[UNIMOD:\d+\]")
 MOD_MASS = re.compile(r"\[\+[0-9.]+\]|\+[0-9.]+")
@@ -70,27 +66,35 @@ MODELS = {
     },
 }
 
+MAX_BOOTSTRAP_WORKERS = 32
 
-def make_fasta(peptides: set[str], output_path: Path) -> int:
+
+def _make_fasta(peptides: set[str], output_path: Path) -> int:
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(output_path, "w") as f:
+    with open(output_path, "w", encoding="utf-8") as f:
         for i, p in enumerate(sorted(peptides), 1):
             f.write(f">peptide_{i}\n{p}\n")
     return len(peptides)
 
 
-def load_and_filter_alphanovo(pred_dir: str, percentile: int) -> set[str]:
-    csvs = sorted(glob.glob(f"{pred_dir}/*_predictions.csv"))
-    df = pd.concat([pd.read_csv(f) for f in csvs], ignore_index=True)
+def _load_and_filter_alphanovo(pred_dir: Path, percentile: int) -> set[str]:
+    csvs = sorted(pred_dir.glob("*_predictions.csv"))
+    df = pd.concat(
+        [pd.read_csv(f, usecols=["score", "peptide_prediction_detokenized_unmodified"]) for f in csvs],
+        ignore_index=True,
+    )
     threshold = df["score"].quantile(percentile / 100)
     df = df[df["score"] >= threshold]
-    logger.info(f"AlphaNovo: threshold={threshold:+.4f}, {len(df):,} predictions pass")
+    logger.info(f"AlphaNovo: threshold={threshold:.4f}, {len(df):,} predictions pass")
     return set(df["peptide_prediction_detokenized_unmodified"].dropna().unique())
 
 
-def load_and_filter_instanovo(pred_dir: str, percentile: int) -> set[str]:
-    csvs = sorted(glob.glob(f"{pred_dir}/20*_instanovo.csv"))
-    df = pd.concat([pd.read_csv(f) for f in csvs], ignore_index=True)
+def _load_and_filter_instanovo(pred_dir: Path, percentile: int) -> set[str]:
+    csvs = sorted(pred_dir.glob("*_instanovo.csv"))
+    df = pd.concat(
+        [pd.read_csv(f, usecols=["predictions", "log_probs"]) for f in csvs],
+        ignore_index=True,
+    )
     df["clean_seq"] = df["predictions"].fillna("").apply(lambda x: MOD_UNIMOD.sub("", x))
     df["seq_len"] = df["clean_seq"].str.len()
     df["per_token_prob"] = np.exp(df["log_probs"] / df["seq_len"].clip(lower=1))
@@ -100,9 +104,12 @@ def load_and_filter_instanovo(pred_dir: str, percentile: int) -> set[str]:
     return set(df["clean_seq"].unique())
 
 
-def load_and_filter_piprimenovo(pred_dir: str, percentile: int) -> set[str]:
-    tsvs = sorted(glob.glob(f"{pred_dir}/20*_piprimenovo.tsv"))
-    df = pd.concat([pd.read_csv(f, sep="\t") for f in tsvs], ignore_index=True)
+def _load_and_filter_piprimenovo(pred_dir: Path, percentile: int) -> set[str]:
+    tsvs = sorted(pred_dir.glob("*_piprimenovo.tsv"))
+    df = pd.concat(
+        [pd.read_csv(f, sep="\t", usecols=["score", "prediction"]) for f in tsvs],
+        ignore_index=True,
+    )
     threshold = df["score"].quantile(percentile / 100)
     df = df[df["score"] >= threshold]
     logger.info(f"PiPrimeNovo: threshold={threshold:.6f}, {len(df):,} predictions pass")
@@ -110,13 +117,13 @@ def load_and_filter_piprimenovo(pred_dir: str, percentile: int) -> set[str]:
 
 
 LOADERS = {
-    "AlphaNovo": load_and_filter_alphanovo,
-    "InstaNovo": load_and_filter_instanovo,
-    "PiPrimeNovo": load_and_filter_piprimenovo,
+    "AlphaNovo": _load_and_filter_alphanovo,
+    "InstaNovo": _load_and_filter_instanovo,
+    "PiPrimeNovo": _load_and_filter_piprimenovo,
 }
 
 
-def run_step(script: str, args: list[str]) -> None:
+def _run_step(script: str, args: list[str]) -> None:
     cmd = [PYTHON, str(SCRIPTS_DIR / script), *args]
     result = subprocess.run(cmd, check=False, capture_output=True, text=True)  # noqa: S603
     if result.returncode != 0:
@@ -124,9 +131,9 @@ def run_step(script: str, args: list[str]) -> None:
         raise SystemExit(result.returncode)
 
 
-def run_pipeline(fasta: Path, base: Path) -> None:
-    run_step("01_filter_9mers.py", ["--input", str(fasta), "--output", str(base / "filtered_9mers.tsv")])
-    run_step(
+def _run_pipeline(fasta: Path, base: Path) -> None:
+    _run_step("01_filter_9mers.py", ["--input", str(fasta), "--output", str(base / "filtered_9mers.tsv")])
+    _run_step(
         "02_predict_binding.py",
         [
             "--input",
@@ -137,11 +144,11 @@ def run_pipeline(fasta: Path, base: Path) -> None:
             ALLELES_STR,
         ],
     )
-    run_step(
+    _run_step(
         "03_plot_logos.py",
         ["--input", str(base / "binding_predictions.tsv"), "--output-dir", str(base / "logos"), "--format", "pdf"],
     )
-    run_step(
+    _run_step(
         "04_compare_motifs.py",
         [
             "--input",
@@ -154,88 +161,13 @@ def run_pipeline(fasta: Path, base: Path) -> None:
     )
 
 
-def find_reference_mat(allele: str) -> Path | None:
-    sanitized = allele.replace(":", "").replace("*", "")
-    mat_path = REFERENCE_DIR / f"{sanitized}.mat"
-    if mat_path.exists():
-        return mat_path
-    sanitized_alt = re.sub(r"HLA-([A-C])(\d)", r"HLA-\g<1>0\2", sanitized)
-    mat_path_alt = REFERENCE_DIR / f"{sanitized_alt}.mat"
-    return mat_path_alt if mat_path_alt.exists() else None
-
-
-def load_reference_pssm(mat_path: Path) -> pd.DataFrame:
-    header_cols = None
-    rows = []
-    with open(mat_path, encoding="utf-8") as f:
-        for line in f:
-            stripped = line.strip()
-            if not stripped or stripped.startswith(("#", "Last")):
-                continue
-            parts = stripped.split()
-            if all(len(p) == 1 and p.isalpha() for p in parts):
-                header_cols = parts
-                continue
-            scores = [float(x) for x in parts[2:]]
-            rows.append(scores)
-    if header_cols is None:
-        header_cols = AMINO_ACIDS
-    pssm = np.array(rows)
-    probs = np.exp(pssm)
-    probs = probs / probs.sum(axis=1, keepdims=True)
-    pfm = pd.DataFrame(probs, columns=header_cols)
-    for aa in AMINO_ACIDS:
-        if aa not in pfm.columns:
-            pfm[aa] = 0.0
-    pfm = pfm[AMINO_ACIDS]
-    pfm["I"] = pfm["I"] + pfm["L"]
-    pfm["L"] = 0.0
-    return pfm
-
-
-def build_pfm(peptides: list[str]) -> np.ndarray:
-    aa_to_idx = {aa: i for i, aa in enumerate(AMINO_ACIDS)}
-    length = len(peptides[0])
-    counts = np.zeros((length, len(AMINO_ACIDS)))
-    for pep in peptides:
-        for pos, aa in enumerate(pep):
-            if aa in aa_to_idx:
-                counts[pos, aa_to_idx[aa]] += 1
-    row_sums = counts.sum(axis=1, keepdims=True)
-    row_sums[row_sums == 0] = 1
-    return counts / row_sums
-
-
-def compute_ic_weighted_metrics(obs_pfm: np.ndarray, ref_pfm: np.ndarray) -> tuple[float, float]:
-    n_positions = min(len(obs_pfm), len(ref_pfm))
-    pearson_vals = []
-    js_vals = []
-    ic_weights = []
-    for pos in range(n_positions):
-        obs_row = np.clip(obs_pfm[pos], 1e-10, None)
-        ref_row = np.clip(ref_pfm[pos], 1e-10, None)
-        obs_row = obs_row / obs_row.sum()
-        ref_row = ref_row / ref_row.sum()
-        r, _ = pearsonr(obs_row, ref_row)
-        js = jensenshannon(obs_row, ref_row)
-        ic = float(np.log2(len(AMINO_ACIDS)) + np.sum(ref_row * np.log2(ref_row)))
-        pearson_vals.append(r)
-        js_vals.append(js)
-        ic_weights.append(ic)
-    ic_arr = np.array(ic_weights)
-    if ic_arr.sum() > 0:
-        w = ic_arr / ic_arr.sum()
-        return float(np.sum(w * np.array(pearson_vals))), float(np.sum(w * np.array(js_vals)))
-    return float(np.mean(pearson_vals)), float(np.mean(js_vals))
-
-
 def _bootstrap_chunk(
     allele_peptides: dict[str, list[str]],
     ref_pfms: dict[str, np.ndarray],
     n_iterations: int,
     seed: int,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Run a chunk of bootstrap iterations. Designed for multiprocessing."""
+    """Run a chunk of bootstrap iterations for multiprocessing."""
     rng = np.random.default_rng(seed)
     pearsons = np.empty(n_iterations)
     jsds = np.empty(n_iterations)
@@ -246,7 +178,7 @@ def _bootstrap_chunk(
             idx = rng.integers(0, len(peps), size=len(peps))
             sampled = [peps[j] for j in idx]
             obs_pfm = build_pfm(sampled)
-            p, j = compute_ic_weighted_metrics(obs_pfm, ref_pfms[allele])
+            p, j = compute_ic_weighted_means(obs_pfm, ref_pfms[allele])
             allele_p.append(p)
             allele_j.append(j)
         pearsons[i] = np.mean(allele_p)
@@ -254,39 +186,46 @@ def _bootstrap_chunk(
     return pearsons, jsds
 
 
-def bootstrap_metrics(
+def _bootstrap_metrics(
     binding_predictions_path: Path,
     n_bootstrap: int,
     seed: int = 42,
 ) -> dict[str, tuple[float, float, float]]:
     """Bootstrap Pearson(IC) and JSD(IC) by resampling binders per allele.
 
-    Uses all available CPUs to parallelize bootstrap iterations.
+    Parameters
+    ----------
+    binding_predictions_path : Path
+        Path to the binding predictions TSV.
+    n_bootstrap : int
+        Number of bootstrap iterations.
+    seed : int
+        Random seed for reproducibility.
 
     Returns
     -------
-    dict
+    dict[str, tuple[float, float, float]]
         Keys: ``pearson_ic``, ``jsd_ic``. Values: ``(mean, ci_lo, ci_hi)``.
     """
     bp = pd.read_csv(binding_predictions_path, sep="\t")
-    allele_col = "allele" if "allele" in bp.columns else "best_allele"
 
     ref_pfms: dict[str, np.ndarray] = {}
     allele_peptides: dict[str, list[str]] = {}
-    for allele in sorted(bp[allele_col].unique()):
-        mat_path = find_reference_mat(allele)
+    for allele in sorted(bp["allele"].unique()):
+        mat_path = find_reference_mat(allele, REFERENCE_DIR)
         if mat_path is None:
             continue
-        peps = bp[bp[allele_col] == allele]["peptide"].tolist()
+        peps = bp[bp["allele"] == allele]["peptide"].tolist()
         if len(peps) < 20:
             continue
-        ref_pfms[allele] = load_reference_pssm(mat_path).to_numpy()
+        ref_pfms[allele] = load_reference_pssm(mat_path)
         allele_peptides[allele] = peps
 
     if not allele_peptides:
         return {"pearson_ic": (np.nan, np.nan, np.nan), "jsd_ic": (np.nan, np.nan, np.nan)}
 
-    n_workers = min(os.cpu_count() or 1, n_bootstrap)
+    max_cpus = int(os.environ.get("SLURM_CPUS_PER_TASK", os.cpu_count() or 1))
+    n_workers = max(1, min(max_cpus, MAX_BOOTSTRAP_WORKERS, n_bootstrap // 50))
     chunk_size = n_bootstrap // n_workers
     remainder = n_bootstrap % n_workers
     rng = np.random.default_rng(seed)
@@ -337,21 +276,20 @@ def main(
     for dataset, models in MODELS.items():
         for model_name, cfg in models.items():
             logger.info(f"--- {model_name} {dataset} ---")
-            pred_dir = cfg["predictions"]
-            if not pred_dir.startswith("/"):
-                pred_dir = str(DATA_DIR / pred_dir)
+            pred_dir = Path(cfg["predictions"])
+            if not pred_dir.is_absolute():
+                pred_dir = DATA_DIR / pred_dir
             base = DATA_DIR / cfg["output"]
             base.mkdir(parents=True, exist_ok=True)
 
             peptides = LOADERS[model_name](pred_dir, percentile)
             fasta = base / "peptides.fasta" if model_name == "AlphaNovo" else base / "peptides_filtered.fasta"
-            n_peps = make_fasta(peptides, fasta)
+            n_peps = _make_fasta(peptides, fasta)
             logger.info(f"  {n_peps:,} unique peptides")
 
-            run_pipeline(fasta, base)
+            _run_pipeline(fasta, base)
 
-            with open(base / "filtered_9mers.tsv") as f:
-                n_9mers = sum(1 for _ in f) - 1
+            n_9mers = len(pd.read_csv(base / "filtered_9mers.tsv", sep="\t"))
             bp = pd.read_csv(base / "binding_predictions.tsv", sep="\t")
             mc = pd.read_csv(base / "motif_comparison.tsv", sep="\t")
 
@@ -365,7 +303,7 @@ def main(
             }
 
             if bootstrap > 0:
-                boot = bootstrap_metrics(base / "binding_predictions.tsv", bootstrap)
+                boot = _bootstrap_metrics(base / "binding_predictions.tsv", bootstrap)
                 row["pearson_ci"] = boot["pearson_ic"]
                 row["jsd_ci"] = boot["jsd_ic"]
 

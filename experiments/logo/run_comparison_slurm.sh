@@ -7,7 +7,9 @@
 #SBATCH --output=logo_comparison_%j.out
 #SBATCH --error=logo_comparison_%j.err
 
-cd /fs/pool/pool-hartout/Documents/Git/alphanovo/worktrees/logo_plot_pipeline
+set -euo pipefail
+
+cd "${SLURM_SUBMIT_DIR:-.}"
 
 .venv/bin/python experiments/logo/run_comparison.py \
     --percentile "${PERCENTILE:-95}" \

@@ -39,7 +39,7 @@ for mgf_file in "$MGF_DIR"/*.mgf; do
     fi
     echo "Processing $basename ..."
 
-    $PYTHON -m PrimeNovo.PrimeNovo \
+    "$PYTHON" -m PrimeNovo.PrimeNovo \
         --mode=denovo \
         --peak_path="$mgf_file" \
         --model="$REPO_DIR/model_massive.ckpt" \
