@@ -42,7 +42,7 @@ app = typer.Typer()
 
 
 def plot_comparison(results_df: pd.DataFrame, output_path: Path) -> None:
-    """Plot per-position Pearson correlation and JS divergence per allele.
+    """Plot per-position Spearman correlation and JS divergence per allele.
 
     Parameters
     ----------
@@ -54,7 +54,7 @@ def plot_comparison(results_df: pd.DataFrame, output_path: Path) -> None:
     alleles = results_df["allele"].tolist()
     n_alleles = len(alleles)
 
-    pos_cols = [c for c in results_df.columns if c.startswith("pearson_p")]
+    pos_cols = [c for c in results_df.columns if c.startswith("spearman_p")]
     n_positions = len(pos_cols)
     positions = list(range(n_positions))
 
@@ -63,12 +63,12 @@ def plot_comparison(results_df: pd.DataFrame, output_path: Path) -> None:
     for row, allele in enumerate(alleles):
         data = results_df[results_df["allele"] == allele].iloc[0]
 
-        pearson_vals = [data[f"pearson_p{p}"] for p in positions]
+        spearman_vals = [data[f"spearman_p{p}"] for p in positions]
         js_vals = [data[f"js_p{p}"] for p in positions]
 
-        axes[row, 0].bar(positions, pearson_vals, color="#36a4ae", edgecolor="#155e65")
-        axes[row, 0].set_ylabel("Pearson r")
-        axes[row, 0].set_title(f"{allele} (mean r = {data['pearson_mean']:.3f})")
+        axes[row, 0].bar(positions, spearman_vals, color="#36a4ae", edgecolor="#155e65")
+        axes[row, 0].set_ylabel("Spearman rho")
+        axes[row, 0].set_title(f"{allele} (mean rho = {data['spearman_mean']:.3f})")
         axes[row, 0].set_ylim(-0.2, 1.0)
         axes[row, 0].axhline(y=0, color="gray", linewidth=0.5)
 
@@ -132,7 +132,7 @@ def main(
         results.append(metrics)
 
         logger.info(
-            f"{allele}: Pearson={metrics['pearson_mean']:.3f} (IC-weighted={metrics['pearson_ic_weighted']:.3f}), "
+            f"{allele}: Spearman={metrics['spearman_mean']:.3f} (IC-weighted={metrics['spearman_ic_weighted']:.3f}), "
             f"JSD={metrics['js_mean']:.3f} (IC-weighted={metrics['js_ic_weighted']:.3f}), "
             f"n={len(observed_peptides)}"
         )
@@ -146,8 +146,8 @@ def main(
         "allele",
         "n_observed",
         "reference_file",
-        "pearson_mean",
-        "pearson_ic_weighted",
+        "spearman_mean",
+        "spearman_ic_weighted",
         "js_mean",
         "js_ic_weighted",
     ] + [
@@ -158,8 +158,8 @@ def main(
             "allele",
             "n_observed",
             "reference_file",
-            "pearson_mean",
-            "pearson_ic_weighted",
+            "spearman_mean",
+            "spearman_ic_weighted",
             "js_mean",
             "js_ic_weighted",
         }
