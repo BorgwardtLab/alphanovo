@@ -167,21 +167,37 @@ def _bootstrap_chunk(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Run a chunk of bootstrap iterations for multiprocessing."""
     rng = np.random.default_rng(seed)
-    pearsons = np.empty(n_iterations)
+    spearmans = np.empty(n_iterations)
     jsds = np.empty(n_iterations)
     for i in range(n_iterations):
-        allele_p = []
+        allele_s = []
         allele_j = []
         for allele, peps in allele_peptides.items():
             idx = rng.integers(0, len(peps), size=len(peps))
             sampled = [peps[j] for j in idx]
             obs_pfm = build_pfm(sampled)
-            p, j = compute_ic_weighted_means(obs_pfm, ref_pfms[allele])
-            allele_p.append(p)
+            s, j = compute_ic_weighted_means(obs_pfm, ref_pfms[allele])
+            allele_s.append(s)
             allele_j.append(j)
-        pearsons[i] = np.mean(allele_p)
+        spearmans[i] = np.mean(allele_s)
         jsds[i] = np.mean(allele_j)
-    return pearsons, jsds
+    return spearmans, jsds
+
+
+def _bootstrap_binder_ratio_chunk(
+    all_9mers: np.ndarray,
+    binder_mask: np.ndarray,
+    n_iterations: int,
+    seed: int,
+) -> np.ndarray:
+    """Bootstrap the binder/9-mer ratio by resampling 9-mers."""
+    rng = np.random.default_rng(seed)
+    ratios = np.empty(n_iterations)
+    n = len(all_9mers)
+    for i in range(n_iterations):
+        idx = rng.integers(0, n, size=n)
+        ratios[i] = binder_mask[idx].mean()
+    return ratios
 
 
 def _bootstrap_metrics(
@@ -261,6 +277,58 @@ def _bootstrap_metrics(
     }
 
 
+def _bootstrap_binder_ratio(
+    filtered_9mers_path: Path,
+    binding_predictions_path: Path,
+    n_bootstrap: int,
+    seed: int = 42,
+) -> tuple[float, float, float]:
+    """Bootstrap the ratio of binders to total 9-mers.
+
+    Parameters
+    ----------
+    filtered_9mers_path : Path
+        Path to the filtered 9-mers TSV.
+    binding_predictions_path : Path
+        Path to the binding predictions TSV.
+    n_bootstrap : int
+        Number of bootstrap iterations.
+    seed : int
+        Random seed.
+
+    Returns
+    -------
+    tuple[float, float, float]
+        ``(mean, ci_lo, ci_hi)`` of the binder ratio.
+    """
+    all_9mers = pd.read_csv(filtered_9mers_path, sep="\t")["peptide"].to_numpy()
+    binders = set(pd.read_csv(binding_predictions_path, sep="\t")["peptide"].unique())
+    binder_mask = np.array([p in binders for p in all_9mers])
+
+    max_cpus = int(os.environ.get("SLURM_CPUS_PER_TASK", os.cpu_count() or 1))
+    n_workers = max(1, min(max_cpus, n_bootstrap))
+    chunk_size = n_bootstrap // n_workers
+    remainder = n_bootstrap % n_workers
+    rng = np.random.default_rng(seed)
+    child_seeds = rng.integers(0, 2**31, size=n_workers).tolist()
+
+    chunks = []
+    for w in range(n_workers):
+        size = chunk_size + (1 if w < remainder else 0)
+        chunks.append((all_9mers, binder_mask, size, child_seeds[w]))
+
+    with ProcessPoolExecutor(max_workers=n_workers) as pool:
+        futures = [pool.submit(_bootstrap_binder_ratio_chunk, *c) for c in chunks]
+        all_ratios = [f.result() for f in futures]
+
+    boot_ratios = np.concatenate(all_ratios)
+    return (
+        float(np.mean(boot_ratios)),
+        float(np.percentile(boot_ratios, 2.5)),
+        float(np.percentile(boot_ratios, 97.5)),
+    )
+
+
 @app.command()
 def main(
     percentile: int = typer.Option(95, "--percentile", "-p", help="Percentile threshold (e.g. 90 = top 10%)"),
@@ -291,11 +359,13 @@ def main(
             bp = pd.read_csv(base / "binding_predictions.tsv", sep="\t")
             mc = pd.read_csv(base / "motif_comparison.tsv", sep="\t")
 
+            n_binders = bp["peptide"].nunique()
             row = {
                 "model": model_name,
                 "dataset": dataset,
                 "n_9mers": n_9mers,
-                "n_binders": bp["peptide"].nunique(),
+                "n_binders": n_binders,
+                "binder_ratio": n_binders / n_9mers if n_9mers > 0 else 0.0,
                 "spearman_ic": mc["spearman_ic_weighted"].mean(),
                 "jsd_ic": mc["js_ic_weighted"].mean(),
             }
@@ -304,6 +374,11 @@ def main(
                 boot = _bootstrap_metrics(base / "binding_predictions.tsv", bootstrap)
                 row["spearman_ci"] = boot["spearman_ic"]
                 row["jsd_ci"] = boot["jsd_ic"]
+                row["binder_ratio_ci"] = _bootstrap_binder_ratio(
+                    base / "filtered_9mers.tsv",
+                    base / "binding_predictions.tsv",
+                    bootstrap,
+                )
 
             results.append(row)
 
@@ -315,27 +390,32 @@ def main(
 
     if bootstrap > 0:
         header = (
-            f"{'Model':>15s}  {'Dataset':>7s}  {'9-mers':>8s}  {'Binders':>8s}  {'Spearman(IC)':>22s}  {'JSD(IC)':>22s}"
+            f"{'Model':>15s}  {'Dataset':>7s}  {'9-mers':>8s}  {'Binders':>8s}"
+            f"  {'Binder Ratio':>22s}  {'Spearman(IC)':>22s}  {'JSD(IC)':>22s}"
         )
         print(header)
-        print("-" * 90)
+        print("-" * 110)
         for r in results:
-            p_mean, p_lo, p_hi = r["spearman_ci"]
+            s_mean, s_lo, s_hi = r["spearman_ci"]
             j_mean, j_lo, j_hi = r["jsd_ci"]
+            b_mean, b_lo, b_hi = r["binder_ratio_ci"]
             print(
                 f"{r['model']:>15s}  {r['dataset']:>7s}  {r['n_9mers']:>8,}  {r['n_binders']:>8,}"
-                f"  {p_mean:.3f} [{p_lo:.3f}, {p_hi:.3f}]"
+                f"  {b_mean:.3f} [{b_lo:.3f}, {b_hi:.3f}]"
+                f"  {s_mean:.3f} [{s_lo:.3f}, {s_hi:.3f}]"
                 f"  {j_mean:.3f} [{j_lo:.3f}, {j_hi:.3f}]"
             )
     else:
         header = (
-            f"{'Model':>15s}  {'Dataset':>7s}  {'9-mers':>8s}  {'Binders':>8s}  {'Spearman(IC)':>11s}  {'JSD(IC)':>9s}"
+            f"{'Model':>15s}  {'Dataset':>7s}  {'9-mers':>8s}  {'Binders':>8s}"
+            f"  {'Ratio':>7s}  {'Spearman(IC)':>12s}  {'JSD(IC)':>9s}"
         )
         print(header)
-        print("-" * 65)
+        print("-" * 75)
         for r in results:
             print(
-                f"{r['model']:>15s}  {r['dataset']:>7s}  {r['n_9mers']:>8,}  {r['n_binders']:>8,}  {r['pearson_ic']:>11.3f}  {r['jsd_ic']:>9.3f}"
+                f"{r['model']:>15s}  {r['dataset']:>7s}  {r['n_9mers']:>8,}  {r['n_binders']:>8,}"
+                f"  {r['binder_ratio']:>7.3f}  {r['spearman_ic']:>12.3f}  {r['jsd_ic']:>9.3f}"
             )
 
 
