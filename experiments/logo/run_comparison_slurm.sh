@@ -9,8 +9,8 @@
 
 set -euo pipefail
 
-cd "${SLURM_SUBMIT_DIR:-.}"
+cd "$(git -C "${SLURM_SUBMIT_DIR:-.}" rev-parse --show-toplevel)"
 
-.venv/bin/python experiments/logo/run_comparison.py \
+uv run python experiments/logo/run_comparison.py \
     --percentile "${PERCENTILE:-95}" \
     --bootstrap "${BOOTSTRAP:-1000}"
