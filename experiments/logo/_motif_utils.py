@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 from scipy.spatial.distance import jensenshannon
-from scipy.stats import pearsonr
+from scipy.stats import spearmanr
 
 AMINO_ACIDS = list("ACDEFGHIKLMNPQRSTVWY")
 AA_TO_IDX = {aa: i for i, aa in enumerate(AMINO_ACIDS)}
@@ -133,7 +133,7 @@ def compare_pfms(observed: np.ndarray, reference: np.ndarray) -> dict[str, float
         plus overall means and IC-weighted means.
     """
     metrics: dict[str, float] = {}
-    pearson_values = []
+    spearman_values = []
     js_values = []
     ic_weights = []
 
@@ -145,37 +145,37 @@ def compare_pfms(observed: np.ndarray, reference: np.ndarray) -> dict[str, float
         obs_row = obs_row / obs_row.sum()
         ref_row = ref_row / ref_row.sum()
 
-        r, _ = pearsonr(obs_row, ref_row)
+        r, _ = spearmanr(obs_row, ref_row)
         js = jensenshannon(obs_row, ref_row)
         ic = float(np.log2(len(AMINO_ACIDS)) + np.sum(ref_row * np.log2(ref_row)))
 
-        metrics[f"pearson_p{pos}"] = r
+        metrics[f"spearman_p{pos}"] = r
         metrics[f"js_p{pos}"] = js
         metrics[f"ic_p{pos}"] = ic
-        pearson_values.append(r)
+        spearman_values.append(r)
         js_values.append(js)
         ic_weights.append(ic)
 
     ic_arr = np.array(ic_weights)
-    pearson_arr = np.array(pearson_values)
+    spearman_arr = np.array(spearman_values)
     js_arr = np.array(js_values)
 
-    metrics["pearson_mean"] = float(np.mean(pearson_arr))
+    metrics["spearman_mean"] = float(np.mean(spearman_arr))
     metrics["js_mean"] = float(np.mean(js_arr))
 
     if ic_arr.sum() > 0:
         w = ic_arr / ic_arr.sum()
-        metrics["pearson_ic_weighted"] = float(np.sum(w * pearson_arr))
+        metrics["spearman_ic_weighted"] = float(np.sum(w * spearman_arr))
         metrics["js_ic_weighted"] = float(np.sum(w * js_arr))
     else:
-        metrics["pearson_ic_weighted"] = metrics["pearson_mean"]
+        metrics["spearman_ic_weighted"] = metrics["spearman_mean"]
         metrics["js_ic_weighted"] = metrics["js_mean"]
 
     return metrics
 
 
 def compute_ic_weighted_means(observed: np.ndarray, reference: np.ndarray) -> tuple[float, float]:
-    """Compute IC-weighted Pearson correlation and JSD between two PFMs.
+    """Compute IC-weighted Spearman correlation and JSD between two PFMs.
 
     Lightweight version of :func:`compare_pfms` that returns only the
     aggregate IC-weighted metrics, without per-position detail. Used in
@@ -191,10 +191,10 @@ def compute_ic_weighted_means(observed: np.ndarray, reference: np.ndarray) -> tu
     Returns
     -------
     tuple[float, float]
-        ``(pearson_ic_weighted, jsd_ic_weighted)``.
+        ``(spearman_ic_weighted, jsd_ic_weighted)``.
     """
     n_positions = min(len(observed), len(reference))
-    pearson_vals = np.empty(n_positions)
+    spearman_vals = np.empty(n_positions)
     js_vals = np.empty(n_positions)
     ic_weights = np.empty(n_positions)
 
@@ -203,12 +203,12 @@ def compute_ic_weighted_means(observed: np.ndarray, reference: np.ndarray) -> tu
         ref_row = np.clip(reference[pos], 1e-10, None)
         obs_row = obs_row / obs_row.sum()
         ref_row = ref_row / ref_row.sum()
-        r, _ = pearsonr(obs_row, ref_row)
-        pearson_vals[pos] = r
+        r, _ = spearmanr(obs_row, ref_row)
+        spearman_vals[pos] = r
         js_vals[pos] = jensenshannon(obs_row, ref_row)
         ic_weights[pos] = float(np.log2(len(AMINO_ACIDS)) + np.sum(ref_row * np.log2(ref_row)))
 
     if ic_weights.sum() > 0:
         w = ic_weights / ic_weights.sum()
-        return float(np.sum(w * pearson_vals)), float(np.sum(w * js_vals))
-    return float(np.mean(pearson_vals)), float(np.mean(js_vals))
+        return float(np.sum(w * spearman_vals)), float(np.sum(w * js_vals))
+    return float(np.mean(spearman_vals)), float(np.mean(js_vals))

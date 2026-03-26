@@ -189,7 +189,7 @@ def _bootstrap_metrics(
     n_bootstrap: int,
     seed: int = 42,
 ) -> dict[str, tuple[float, float, float]]:
-    """Bootstrap Pearson(IC) and JSD(IC) by resampling binders per allele.
+    """Bootstrap Spearman(IC) and JSD(IC) by resampling binders per allele.
 
     Parameters
     ----------
@@ -220,7 +220,7 @@ def _bootstrap_metrics(
         allele_peptides[allele] = peps
 
     if not allele_peptides:
-        return {"pearson_ic": (np.nan, np.nan, np.nan), "jsd_ic": (np.nan, np.nan, np.nan)}
+        return {"spearman_ic": (np.nan, np.nan, np.nan), "jsd_ic": (np.nan, np.nan, np.nan)}
 
     max_cpus = int(os.environ.get("SLURM_CPUS_PER_TASK", os.cpu_count() or 1))
     n_workers = max(1, min(max_cpus, n_bootstrap))
@@ -238,20 +238,20 @@ def _bootstrap_metrics(
 
     with ProcessPoolExecutor(max_workers=n_workers) as pool:
         futures = [pool.submit(_bootstrap_chunk, *c) for c in chunks]
-        all_pearsons = []
+        all_spearmans = []
         all_jsds = []
         for f in futures:
             p, j = f.result()
-            all_pearsons.append(p)
+            all_spearmans.append(p)
             all_jsds.append(j)
 
-    boot_pearsons = np.concatenate(all_pearsons)
+    boot_spearmans = np.concatenate(all_spearmans)
     boot_jsds = np.concatenate(all_jsds)
     return {
-        "pearson_ic": (
-            float(np.mean(boot_pearsons)),
-            float(np.percentile(boot_pearsons, 2.5)),
-            float(np.percentile(boot_pearsons, 97.5)),
+        "spearman_ic": (
+            float(np.mean(boot_spearmans)),
+            float(np.percentile(boot_spearmans, 2.5)),
+            float(np.percentile(boot_spearmans, 97.5)),
         ),
         "jsd_ic": (
             float(np.mean(boot_jsds)),
@@ -296,13 +296,13 @@ def main(
                 "dataset": dataset,
                 "n_9mers": n_9mers,
                 "n_binders": bp["peptide"].nunique(),
-                "pearson_ic": mc["pearson_ic_weighted"].mean(),
+                "spearman_ic": mc["spearman_ic_weighted"].mean(),
                 "jsd_ic": mc["js_ic_weighted"].mean(),
             }
 
             if bootstrap > 0:
                 boot = _bootstrap_metrics(base / "binding_predictions.tsv", bootstrap)
-                row["pearson_ci"] = boot["pearson_ic"]
+                row["spearman_ci"] = boot["spearman_ic"]
                 row["jsd_ci"] = boot["jsd_ic"]
 
             results.append(row)
@@ -315,12 +315,12 @@ def main(
 
     if bootstrap > 0:
         header = (
-            f"{'Model':>15s}  {'Dataset':>7s}  {'9-mers':>8s}  {'Binders':>8s}  {'Pearson(IC)':>22s}  {'JSD(IC)':>22s}"
+            f"{'Model':>15s}  {'Dataset':>7s}  {'9-mers':>8s}  {'Binders':>8s}  {'Spearman(IC)':>22s}  {'JSD(IC)':>22s}"
         )
         print(header)
         print("-" * 90)
         for r in results:
-            p_mean, p_lo, p_hi = r["pearson_ci"]
+            p_mean, p_lo, p_hi = r["spearman_ci"]
             j_mean, j_lo, j_hi = r["jsd_ci"]
             print(
                 f"{r['model']:>15s}  {r['dataset']:>7s}  {r['n_9mers']:>8,}  {r['n_binders']:>8,}"
@@ -329,7 +329,7 @@ def main(
             )
     else:
         header = (
-            f"{'Model':>15s}  {'Dataset':>7s}  {'9-mers':>8s}  {'Binders':>8s}  {'Pearson(IC)':>11s}  {'JSD(IC)':>9s}"
+            f"{'Model':>15s}  {'Dataset':>7s}  {'9-mers':>8s}  {'Binders':>8s}  {'Spearman(IC)':>11s}  {'JSD(IC)':>9s}"
         )
         print(header)
         print("-" * 65)
