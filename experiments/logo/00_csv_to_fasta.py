@@ -28,8 +28,6 @@ Pipeline
       peptides.fasta
 """
 
-import json
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -56,7 +54,6 @@ def load_predictions(csv_paths: list[Path]) -> pd.DataFrame:
     for path in csv_paths:
         logger.info(f"Reading {path.name} ...")
         df = pd.read_csv(path)
-        df["source_file"] = path.name
         dfs.append(df)
     return pd.concat(dfs, ignore_index=True)
 
@@ -118,22 +115,6 @@ def main(
 
     write_fasta(peptides, output)
     logger.info(f"Wrote {len(peptides)} peptides to {output}")
-
-    manifest = {
-        "timestamp": datetime.now(tz=UTC).isoformat(),
-        "input_dir": str(input_dir.resolve()),
-        "input_files": [str(p.resolve()) for p in csv_files],
-        "min_score": min_score,
-        "peptide_column": peptide_column,
-        "total_predictions": total_predictions,
-        "after_score_filter": len(df),
-        "unique_peptides": len(peptides),
-        "output": str(output.resolve()),
-    }
-    manifest_path = output.with_suffix(".manifest.json")
-    with open(manifest_path, "w", encoding="utf-8") as f:
-        json.dump(manifest, f, indent=2)
-    logger.info(f"Wrote manifest to {manifest_path}")
 
 
 if __name__ == "__main__":
