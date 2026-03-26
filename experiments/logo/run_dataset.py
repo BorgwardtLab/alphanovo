@@ -167,7 +167,7 @@ def main(
     dataset: str = typer.Option("all", "--dataset", "-d", help="Dataset name from datasets.yaml, or 'all'"),
     config: Path = typer.Option(CONFIG_PATH, "--config", "-c", help="Path to datasets.yaml"),
     output_dir: Path = typer.Option(
-        Path("experiments/logo/output"), "--output-dir", "-o", help="Base output directory"
+        Path("experiments/logo/data/alphanovo"), "--output-dir", "-o", help="Base output directory"
     ),
 ) -> None:
     """Run the logo plot pipeline for configured datasets."""
