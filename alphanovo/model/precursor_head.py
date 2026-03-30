@@ -207,7 +207,6 @@ class PrecursorDetectionHead(nn.Module):
         self.mz_head = nn.Linear(dim_model, n_bins)
         self.charge_head = nn.Linear(dim_model, max_charge)
         self.confidence_head = nn.Linear(dim_model, 1)
-        self.sigma_head = nn.Linear(dim_model, 1)
 
         edges = make_bin_edges(min_mz, max_mz, n_bins)
         centers = (edges[:-1] + edges[1:]) / 2
@@ -235,8 +234,7 @@ class PrecursorDetectionHead(nn.Module):
         -------
         dict[str, Tensor]
             ``"mz_logits"`` (B, K, n_bins), ``"charge_logits"`` (B, K,
-            max_charge), ``"confidence"`` (B, K) in [0, 1],
-            ``"sigma"`` (B, K) > 0.
+            max_charge), ``"confidence"`` (B, K) in [0, 1].
         """
         b = memory.shape[0]
         q = self.queries.unsqueeze(0).expand(b, -1, -1)
@@ -249,5 +247,4 @@ class PrecursorDetectionHead(nn.Module):
             "mz_logits": self.mz_head(q),
             "charge_logits": self.charge_head(q),
             "confidence": torch.sigmoid(self.confidence_head(q).squeeze(-1)),
-            "sigma": F.softplus(self.sigma_head(q).squeeze(-1)),
         }

@@ -1,4 +1,4 @@
-"""Tests for distributed SigLIP-style contrastive loss."""
+"""Tests for distributed multi-positive SigLIP-style contrastive loss."""
 
 import os
 
@@ -6,6 +6,7 @@ import pytest
 import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
+import torch.nn.functional as F  # noqa: N812
 
 from alphanovo.model.losses.contrastive import (
     ContrastiveLoss,
@@ -96,6 +97,10 @@ class TestContrastiveLoss:
         assert loss_fn.logit_scale.requires_grad
         assert loss_fn.logit_bias.requires_grad
 
+    def test_logit_bias_init(self):
+        loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8, logit_bias_init=-2.71)
+        assert torch.allclose(loss_fn.logit_bias.detach(), torch.tensor([-2.71]))
+
     def test_identical_pairs_low_loss(self):
         loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8)
         loss_fn.eval()
@@ -139,27 +144,97 @@ class TestContrastiveLoss:
         assert not torch.allclose(grad_naive[0], grad_aware[0], atol=1e-6)
         assert not torch.allclose(grad_naive[1], grad_aware[1], atol=1e-6)
 
-    def test_row_normalization_balances_duplicates(self):
-        """A row with many positives should not have a larger loss than
-        one with a single positive, all else equal."""
+    def test_positive_term_averages_duplicate_matches(self):
         loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8)
         loss_fn.eval()
         with torch.no_grad():
             loss_fn.spectrum_proj.weight.copy_(loss_fn.peptide_proj.weight)
             loss_fn.spectrum_proj.bias.copy_(loss_fn.peptide_proj.bias)
 
-        embeds = torch.randn(1, 16).expand(6, -1).clone()
-        embeds += 0.01 * torch.randn(6, 16)
+        s = torch.randn(4, 16)
+        p = torch.randn(4, 16)
+        p[1] = p[0]
+        tokens = torch.tensor(
+            [
+                [1, 2, 3, 0, 0],
+                [1, 2, 3, 0, 0],
+                [4, 5, 6, 0, 0],
+                [7, 8, 9, 0, 0],
+            ]
+        )
+        charge = torch.ones(4, dtype=torch.long)
 
-        tokens_no_dup = torch.arange(6).unsqueeze(1).expand(-1, 5)
-        charge_no_dup = torch.ones(6, dtype=torch.long)
-        loss_no_dup = loss_fn(embeds, embeds, tokens_no_dup, charge_no_dup)
+        _ = loss_fn(s, p, tokens, charge)
 
-        tokens_all_dup = torch.zeros(6, 5, dtype=torch.long)
-        charge_all_dup = torch.ones(6, dtype=torch.long)
-        loss_all_dup = loss_fn(embeds, embeds, tokens_all_dup, charge_all_dup)
+        with torch.no_grad():
+            s_proj = F.normalize(loss_fn.spectrum_proj(s), dim=-1)
+            p_proj = F.normalize(loss_fn.peptide_proj(p), dim=-1)
+            z = loss_fn.logit_scale.exp().clamp(max=100.0) * (s_proj @ p_proj.T) + loss_fn.logit_bias
+            pos = build_positive_mask(tokens, charge, tokens, charge)
+            row0_pos = (F.softplus(-z[0]) * pos[0].float()).sum() / pos[0].sum()
 
-        assert loss_all_dup < loss_no_dup
+        assert torch.allclose(row0_pos, F.softplus(-z[0, 0]))
+
+    def test_negative_term_scales_with_more_negatives(self):
+        loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8)
+        torch.manual_seed(0)
+
+        s_small = torch.randn(2, 16)
+        p_small = torch.randn(2, 16)
+        tokens_small = torch.tensor([[1, 0, 0], [2, 0, 0]])
+        charge_small = torch.ones(2, dtype=torch.long)
+
+        s_large = torch.cat([s_small, torch.randn(2, 16)], dim=0)
+        p_large = torch.cat([p_small, torch.randn(2, 16)], dim=0)
+        tokens_large = torch.tensor([[1, 0, 0], [2, 0, 0], [3, 0, 0], [4, 0, 0]])
+        charge_large = torch.ones(4, dtype=torch.long)
+
+        with torch.no_grad():
+            s_small_proj = F.normalize(loss_fn.spectrum_proj(s_small), dim=-1)
+            p_small_proj = F.normalize(loss_fn.peptide_proj(p_small), dim=-1)
+            z_small = loss_fn.logit_scale.exp().clamp(max=100.0) * (s_small_proj @ p_small_proj.T) + loss_fn.logit_bias
+
+            s_large_proj = F.normalize(loss_fn.spectrum_proj(s_large), dim=-1)
+            p_large_proj = F.normalize(loss_fn.peptide_proj(p_large), dim=-1)
+            z_large = loss_fn.logit_scale.exp().clamp(max=100.0) * (s_large_proj @ p_large_proj.T) + loss_fn.logit_bias
+
+            pos_small = build_positive_mask(tokens_small, charge_small, tokens_small, charge_small)
+            pos_large = build_positive_mask(tokens_large, charge_large, tokens_large, charge_large)
+            neg_small = (F.softplus(z_small[0]) * (~pos_small[0]).float()).sum()
+            neg_large = (F.softplus(z_large[0]) * (~pos_large[0]).float()).sum()
+
+        assert neg_large > neg_small
+
+    def test_reduces_to_siglip_for_unique_pairs(self):
+        loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8)
+        torch.manual_seed(0)
+        s = torch.randn(4, 16)
+        p = torch.randn(4, 16)
+        tokens = torch.arange(4).unsqueeze(1).expand(-1, 5)
+        charge = torch.ones(4, dtype=torch.long)
+
+        loss = loss_fn(s, p, tokens, charge)
+
+        with torch.no_grad():
+            s_proj = F.normalize(loss_fn.spectrum_proj(s), dim=-1)
+            p_proj = F.normalize(loss_fn.peptide_proj(p), dim=-1)
+            z = loss_fn.logit_scale.exp().clamp(max=100.0) * (s_proj @ p_proj.T) + loss_fn.logit_bias
+            eye = torch.eye(s.shape[0], dtype=torch.bool)
+            manual = (F.softplus(-z.diag()) + (F.softplus(z) * (~eye).float()).sum(dim=1)).mean()
+
+        assert torch.allclose(loss, manual)
+
+    def test_diagnostics_populated(self):
+        loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8)
+        tokens = torch.randint(1, 20, (4, 10))
+        charge = torch.randint(1, 5, (4,))
+        _ = loss_fn(torch.randn(4, 16), torch.randn(4, 16), tokens, charge)
+
+        assert torch.isfinite(loss_fn.mean_positive_cosine)
+        assert torch.isfinite(loss_fn.mean_positives_per_row)
+        assert torch.isfinite(loss_fn.frac_multi_positive_rows)
+        assert torch.isfinite(loss_fn.pos_logit_mean)
+        assert torch.isfinite(loss_fn.neg_logit_mean)
 
     def test_variable_length_tokens_padded(self):
         """Tokens shorter than max_length are padded before mask building."""

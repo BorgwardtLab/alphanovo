@@ -35,5 +35,3 @@ class BatchDict(TypedDict, total=False):
     context: torch.Tensor
     peak_features: torch.Tensor
     fragment_types: torch.Tensor
-    fragment_charges: torch.Tensor
-    fragment_numbers: torch.Tensor

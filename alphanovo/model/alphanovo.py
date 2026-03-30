@@ -494,6 +494,40 @@ class AlphaNovo(
             for name, val in aux_losses.items():
                 self.log(f"train/{name}", val.detach(), on_step=True, sync_dist=True)
             self.log("train/ce_loss", ce_loss.detach(), on_step=True, sync_dist=True)
+            if hasattr(self, "contrastive_loss"):
+                cl = self.contrastive_loss
+                self.log("train/contrastive_logit_scale", cl.logit_scale.exp().detach(), on_step=True, sync_dist=True)
+                self.log("train/contrastive_logit_bias", cl.logit_bias.detach(), on_step=True, sync_dist=True)
+                self.log("train/contrastive_pos_cosine", cl.mean_positive_cosine, on_step=True, sync_dist=True)
+                self.log("train/contrastive_mean_pos_per_row", cl.mean_positives_per_row, on_step=True, sync_dist=True)
+                self.log("train/contrastive_frac_multi_pos", cl.frac_multi_positive_rows, on_step=True, sync_dist=True)
+                self.log("train/contrastive_pos_logit_mean", cl.pos_logit_mean, on_step=True, sync_dist=True)
+                self.log("train/contrastive_neg_logit_mean", cl.neg_logit_mean, on_step=True, sync_dist=True)
+                if self._mo_config["contrastive"]["pooling"] == "query":
+                    self.log(
+                        "train/contrastive_spectrum_pool_entropy",
+                        self.spectrum_pooler.attention_entropy,
+                        on_step=True,
+                        sync_dist=True,
+                    )
+                    self.log(
+                        "train/contrastive_spectrum_pool_max_weight",
+                        self.spectrum_pooler.attention_max_weight,
+                        on_step=True,
+                        sync_dist=True,
+                    )
+                    self.log(
+                        "train/contrastive_peptide_pool_entropy",
+                        self.peptide_pooler.attention_entropy,
+                        on_step=True,
+                        sync_dist=True,
+                    )
+                    self.log(
+                        "train/contrastive_peptide_pool_max_weight",
+                        self.peptide_pooler.attention_max_weight,
+                        on_step=True,
+                        sync_dist=True,
+                    )
         else:
             loss = ce_loss
 

@@ -1,8 +1,8 @@
-"""Distributed SigLIP-style sigmoid contrastive loss.
+"""Distributed multi-positive SigLIP-style sigmoid contrastive loss.
 
-Row-normalized variant: positive and negative terms are averaged
-separately per row so that rows with many duplicate positives do not
-dominate the loss.
+Positive pairs are averaged per row so duplicate peptide matches do not
+scale the positive signal. Negative pairs are summed per row, matching
+the original SigLIP treatment of in-batch negatives.
 """
 
 import math
@@ -134,31 +134,55 @@ def build_positive_mask(
 
 
 class ContrastiveLoss(nn.Module):
-    """Distributed SigLIP-style sigmoid contrastive loss.
+    """Distributed multi-positive SigLIP-style sigmoid contrastive loss.
 
     Projects spectrum and peptide embeddings into a shared space and
-    computes a row-normalized pairwise sigmoid loss. Positive pairs are
-    identified by exact token-sequence + charge-state match across all
-    ranks.
+    computes a pairwise sigmoid loss. Positive pairs are identified by
+    exact token-sequence + charge-state match across all ranks. Positive
+    terms are averaged within each row, while negative terms are summed
+    as in the original SigLIP objective.
 
     Parameters
     ----------
     dim_model : int
         Input embedding dimensionality.
     proj_dim : int
-        Projection dimensionality for the shared space.
+        Projection dimensionality for the shared space.  Ignored when
+        ``use_projection`` is False.
     max_length : int
         Fixed token sequence length for cross-rank gathering. Sequences
         shorter than this are zero-padded; longer are truncated.
+    logit_bias_init : float
+        Initial value for the learned logit bias.
+    use_projection : bool
+        If True (default), project embeddings to ``proj_dim`` before
+        computing cosine similarity.  If False, L2-normalize the raw
+        ``dim_model``-dimensional embeddings directly (ContraNovo-style).
     """
 
-    def __init__(self, dim_model: int, proj_dim: int = 128, max_length: int = 100) -> None:
+    def __init__(
+        self,
+        dim_model: int,
+        proj_dim: int = 128,
+        max_length: int = 100,
+        logit_bias_init: float = -2.71,
+        *,
+        use_projection: bool = True,
+    ) -> None:
         super().__init__()
-        self.spectrum_proj = nn.Linear(dim_model, proj_dim)
-        self.peptide_proj = nn.Linear(dim_model, proj_dim)
+        self.use_projection = use_projection
+        if use_projection:
+            self.spectrum_proj = nn.Linear(dim_model, proj_dim)
+            self.peptide_proj = nn.Linear(dim_model, proj_dim)
         self.logit_scale = nn.Parameter(torch.tensor(math.log(10.0)))
-        self.logit_bias = nn.Parameter(torch.zeros(1))
+        self.logit_bias = nn.Parameter(torch.tensor([logit_bias_init]))
         self.max_length = max_length
+        nan = torch.tensor(float("nan"))
+        self.mean_positive_cosine = nan.clone()
+        self.mean_positives_per_row = nan.clone()
+        self.frac_multi_positive_rows = nan.clone()
+        self.pos_logit_mean = nan.clone()
+        self.neg_logit_mean = nan.clone()
 
     def forward(
         self,
@@ -186,8 +210,12 @@ class ContrastiveLoss(nn.Module):
         Tensor
             Scalar loss.
         """
-        s = F.normalize(self.spectrum_proj(spectrum_embed), dim=-1)
-        p = F.normalize(self.peptide_proj(peptide_embed), dim=-1)
+        if self.use_projection:
+            s = F.normalize(self.spectrum_proj(spectrum_embed), dim=-1)
+            p = F.normalize(self.peptide_proj(peptide_embed), dim=-1)
+        else:
+            s = F.normalize(spectrum_embed, dim=-1)
+            p = F.normalize(peptide_embed, dim=-1)
 
         p_all = all_gather_with_grad(p)
 
@@ -195,15 +223,27 @@ class ContrastiveLoss(nn.Module):
         tokens_all = all_gather_no_grad(tokens_fixed)
         charge_all = all_gather_no_grad(charge.long())
 
+        cos_sim = s @ p_all.T
         scale = self.logit_scale.exp().clamp(max=100.0)
-        z = scale * (s @ p_all.T) + self.logit_bias
+        z = scale * cos_sim + self.logit_bias
 
         pos = build_positive_mask(tokens_fixed, charge.long(), tokens_all, charge_all)
-        neg = ~pos
+        pos_float = pos.float()
+        neg_float = (~pos).float()
 
-        n_pos = pos.sum(dim=1).clamp(min=1)
-        n_neg = neg.sum(dim=1).clamp(min=1)
-        loss_pos = -(F.logsigmoid(z) * pos).sum(dim=1) / n_pos
-        loss_neg = -(F.logsigmoid(-z) * neg).sum(dim=1) / n_neg
+        pos_counts = pos.sum(dim=1)
+        n_pos = pos_counts.clamp(min=1).to(z.dtype)
+        loss_pos = (F.softplus(-z) * pos_float).sum(dim=1) / n_pos
+        loss_neg = (F.softplus(z) * neg_float).sum(dim=1)
+        loss = (loss_pos + loss_neg).mean()
 
-        return (loss_pos + loss_neg).mean()
+        with torch.no_grad():
+            pos_total = pos_float.sum().clamp(min=1.0)
+            neg_total = neg_float.sum().clamp(min=1.0)
+            self.mean_positive_cosine = (cos_sim * pos_float).sum() / pos_total
+            self.mean_positives_per_row = pos_counts.float().mean()
+            self.frac_multi_positive_rows = (pos_counts > 1).float().mean()
+            self.pos_logit_mean = (z * pos_float).sum() / pos_total
+            self.neg_logit_mean = (z * neg_float).sum() / neg_total
+
+        return loss

@@ -57,7 +57,6 @@ class TestPrecursorDetectionHead:
         assert out["mz_logits"].shape == (2, 5, 32)
         assert out["charge_logits"].shape == (2, 5, 6)
         assert out["confidence"].shape == (2, 5)
-        assert out["sigma"].shape == (2, 5)
 
     def test_confidence_range(self):
         head = PrecursorDetectionHead(
@@ -75,22 +74,6 @@ class TestPrecursorDetectionHead:
         )
         assert (out["confidence"] >= 0).all()
         assert (out["confidence"] <= 1).all()
-
-    def test_sigma_positive(self):
-        head = PrecursorDetectionHead(
-            dim_model=16,
-            n_head=2,
-            dim_feedforward=32,
-            n_queries=3,
-            n_layers=1,
-            n_bins=16,
-        )
-        out = head(
-            torch.randn(4, 10, 16),
-            torch.zeros(4, 10, dtype=torch.bool),
-            torch.rand(4, 10) * 2000,
-        )
-        assert (out["sigma"] > 0).all()
 
     def test_different_inputs_different_predictions(self):
         head = PrecursorDetectionHead(
