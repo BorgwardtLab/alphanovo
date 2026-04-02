@@ -174,6 +174,7 @@ class MultiObjectiveMixin:
         config = self._mo_config
         losses: dict[str, Tensor] = {}
         spectrum_embed = memories[:, 0]
+        peak_memory, peak_mask, _peak_mz = self._real_peak_memory(memories, mem_masks, encoder_mz)
 
         if config["contrastive"]["enabled"]:
             pep_out = self.peptide_encoder(gt_tokens, precursors)
@@ -184,8 +185,8 @@ class MultiObjectiveMixin:
             else:
                 peptide_mask = self._build_peptide_pool_mask(gt_tokens)
                 contrastive_spectrum_embed = self._pool_contrastive_sequence(
-                    memories[:, 1:],
-                    mem_masks[:, 1:],
+                    peak_memory,
+                    peak_mask,
                     self.spectrum_pooler,
                 )
                 peptide_embed = self._pool_contrastive_sequence(
@@ -201,7 +202,7 @@ class MultiObjectiveMixin:
             )
 
         if config["fragment_annotation"]["enabled"]:
-            losses["fragment_annotation"] = self.fragment_annotation_head(memories[:, 1:], batch["fragment_types"])
+            losses["fragment_annotation"] = self.fragment_annotation_head(peak_memory, batch["fragment_types"])
 
         if config["precursor_mass"]["enabled"]:
             loss, _ = self.precursor_mass_head(spectrum_embed, precursors[:, 0])
@@ -214,7 +215,12 @@ class MultiObjectiveMixin:
             losses["spectrum_consistency"] = self._compute_spectrum_consistency(batch)
 
         if config["precursor_detection"]["enabled"]:
-            losses.update(self._compute_detection_loss(memories, mem_masks, encoder_mz, precursors))
+            det_memories, det_masks, det_encoder_mz = self._memory_without_precursor_pseudo_peak(
+                memories,
+                mem_masks,
+                encoder_mz,
+            )
+            losses.update(self._compute_detection_loss(det_memories, det_masks, det_encoder_mz, precursors))
 
         return losses
 
@@ -258,6 +264,36 @@ class MultiObjectiveMixin:
         """
         return pooler(sequence, pad_mask)
 
+    def _real_peak_memory(
+        self,
+        memories: Tensor,
+        mem_masks: Tensor,
+        encoder_mz: Tensor | None = None,
+    ) -> tuple[Tensor, Tensor, Tensor | None]:
+        """Return encoder tensors corresponding only to observed peaks."""
+        peak_start = self.encoder.peak_token_start_idx
+        peak_memory = memories[:, peak_start:]
+        peak_mask = mem_masks[:, peak_start:]
+        peak_mz = encoder_mz[:, peak_start:] if encoder_mz is not None else None
+        return peak_memory, peak_mask, peak_mz
+
+    def _memory_without_precursor_pseudo_peak(
+        self,
+        memories: Tensor,
+        mem_masks: Tensor,
+        encoder_mz: Tensor,
+    ) -> tuple[Tensor, Tensor, Tensor]:
+        """Drop the encoder precursor pseudo-peak while preserving CLS."""
+        if not self.encoder.use_precursor_pseudo_peak:
+            return memories, mem_masks, encoder_mz
+
+        peak_memory, peak_mask, peak_mz = self._real_peak_memory(memories, mem_masks, encoder_mz)
+        return (
+            torch.cat([memories[:, :1], peak_memory], dim=1),
+            torch.cat([mem_masks[:, :1], peak_mask], dim=1),
+            torch.cat([encoder_mz[:, :1], peak_mz], dim=1),
+        )
+
     def _compute_spectrum_consistency(self, batch: dict) -> Tensor:
         """Compute BYOL-style spectrum consistency loss.
 
@@ -290,12 +326,20 @@ class MultiObjectiveMixin:
         peak_features = batch["peak_features"] if self.enable_peak_features else None
 
         with torch.no_grad():
-            teacher_cls = self.ema_teacher.ema_model["encoder"](spectra, context=context, peak_features=peak_features)[
-                0
-            ][:, 0]
+            teacher_cls = self.ema_teacher.ema_model["encoder"](
+                spectra,
+                precursors=batch["precursors"],
+                context=context,
+                peak_features=peak_features,
+            )[0][:, 0]
             teacher_z = self.ema_teacher.ema_model["projector"](teacher_cls)
 
-        student_cls = self.encoder(student_spectra, context=context, peak_features=peak_features)[0][:, 0]
+        student_cls = self.encoder(
+            student_spectra,
+            precursors=batch["precursors"],
+            context=context,
+            peak_features=peak_features,
+        )[0][:, 0]
 
         return self.spectrum_consistency_loss(student_cls, teacher_z)
 

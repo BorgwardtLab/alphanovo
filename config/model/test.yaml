@@ -37,6 +37,7 @@ max_charge: 10
 precursor_encoding:
   include_rt: false      # Include retention time feature (requires rt_norm in data)
   mode: sum              # "sum" (sum embeddings) or "concat" (concat + project)
+  encoder_pseudo_peak: false  # Add a precursor pseudo-peak after CLS
 
 # Context conditioning configuration
 context_conditioning:

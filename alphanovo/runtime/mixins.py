@@ -336,6 +336,7 @@ class TrainingMixin:
             "prediction_method": self.config.model.prediction_method,
             "precursor_encoding_mode": self.config.model.precursor_encoding.mode,
             "include_rt": self.config.model.precursor_encoding.include_rt,
+            "encoder_use_precursor_pseudo_peak": self.config.model.precursor_encoding.encoder_pseudo_peak,
             "rope_lambda_max": self.config.model.rope_lambda_max,
             "rope_lambda_min": self.config.model.rope_lambda_min,
             "partial_rotary_factor": self.config.model.partial_rotary_factor,

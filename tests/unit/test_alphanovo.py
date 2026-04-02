@@ -33,6 +33,29 @@ def test_encode_inputs(alphanovo_model: AlphaNovo):
     assert encoder_mz.shape == (batch_size, n_peaks + 1)
 
 
+def test_encode_inputs_with_encoder_precursor_pseudo_peak(tiny_model_kwargs: dict) -> None:
+    """encode_inputs should thread precursors into the encoder pseudo-peak path."""
+    model = AlphaNovo(**{**tiny_model_kwargs, "encoder_use_precursor_pseudo_peak": True})
+    batch_size = 4
+    n_peaks = 150
+    spectra = torch.randn(batch_size, n_peaks, 2)
+    precursors = torch.tensor(
+        [
+            [500.0, 2.0, 250.0],
+            [600.0, 3.0, 200.0],
+            [700.0, 2.0, 350.0],
+            [800.0, 4.0, 200.0],
+        ]
+    )
+
+    encoder_output, attention_mask, encoder_mz = model.encode_inputs(spectra, precursors=precursors)
+
+    assert encoder_output.last_hidden_state.shape == (batch_size, n_peaks + 2, model.dim_model)
+    assert attention_mask.shape == (batch_size, n_peaks + 2)
+    assert encoder_mz.shape == (batch_size, n_peaks + 2)
+    torch.testing.assert_close(encoder_mz[:, 1], precursors[:, 0])
+
+
 def test_prepare_inputs_for_generation(alphanovo_model: AlphaNovo):
     """Test prepare_inputs_for_generation method."""
     input_ids = torch.tensor([[1, 2, 3, 4]])

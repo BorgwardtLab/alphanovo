@@ -148,6 +148,7 @@ class AlphaNovo(
         warmup_iters: float = 0.1,
         precursor_encoding_mode: Literal["sum", "concat"] = "sum",
         include_rt: bool = False,
+        encoder_use_precursor_pseudo_peak: bool = False,
         multi_objective_config: dict | None = None,
         **kwargs: Any,
     ) -> None:
@@ -167,6 +168,7 @@ class AlphaNovo(
         self.max_charge = max_charge
         self.precursor_encoding_mode = precursor_encoding_mode
         self.include_rt = include_rt
+        self.encoder_use_precursor_pseudo_peak = encoder_use_precursor_pseudo_peak
         self.varlen = varlen
         self.enable_peak_features = enable_peak_features
 
@@ -221,6 +223,7 @@ class AlphaNovo(
             dropout=self.dropout,
             dim_intensity=self.dim_intensity,
             use_context=use_context_encoder,
+            use_precursor_pseudo_peak=self.encoder_use_precursor_pseudo_peak,
             varlen=self.varlen,
             enable_peak_features=self.enable_peak_features,
             final_layer_norm=final_layer_norm,
@@ -391,6 +394,7 @@ class AlphaNovo(
 
         encoder_outputs, encoder_attention_mask, encoder_mz = self.encode_inputs(
             batch["spectra"],
+            precursors=batch["precursors"],
             context=context,
             peak_features=peak_features,
         )
@@ -475,7 +479,7 @@ class AlphaNovo(
         peak_features = batch.get("peak_features")
 
         memories, mem_masks, encoder_mz, packed_encoder = self.encoder(
-            spectra, context=context, peak_features=peak_features
+            spectra, context=context, peak_features=peak_features, precursors=precursors
         )
         logits, _ = self.decoder(
             gt_tokens, precursors, memories, mem_masks, encoder_mz, context=context, packed_encoder=packed_encoder

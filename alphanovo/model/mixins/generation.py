@@ -70,6 +70,7 @@ class EncoderDecoderGenerationMixin:
     def encode_inputs(
         self,
         spectra: torch.Tensor,
+        precursors: torch.Tensor | None = None,
         context: torch.Tensor | None = None,
         peak_features: torch.Tensor | None = None,
     ) -> tuple[BaseModelOutput, torch.Tensor, torch.Tensor]:
@@ -79,6 +80,9 @@ class EncoderDecoderGenerationMixin:
         ----------
         spectra : torch.Tensor
             The input spectra to encode.
+        precursors : torch.Tensor, optional
+            Precursor information for optional encoder-side pseudo-peak
+            conditioning.
         context : torch.Tensor, optional
             Projected context vectors for conditioning.
         peak_features : torch.Tensor, optional
@@ -93,7 +97,12 @@ class EncoderDecoderGenerationMixin:
         encoder_mz : torch.Tensor
             Encoder m/z values for cross-attention RoPE.
         """
-        memories, mem_masks, encoder_mz, _packed = self.encoder(spectra, context=context, peak_features=peak_features)  # type: ignore[attr-defined]
+        memories, mem_masks, encoder_mz, _packed = self.encoder(  # type: ignore[attr-defined]
+            spectra,
+            context=context,
+            peak_features=peak_features,
+            precursors=precursors,
+        )
         return BaseModelOutput(last_hidden_state=memories), mem_masks, encoder_mz
 
     def prepare_inputs_for_generation(self, input_ids: torch.Tensor, **model_kwargs: Any) -> dict[str, Any]:

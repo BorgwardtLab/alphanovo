@@ -156,8 +156,8 @@ class ContrastiveLoss(nn.Module):
         Initial value for the learned logit bias.
     use_projection : bool
         If True (default), project embeddings to ``proj_dim`` before
-        computing cosine similarity.  If False, L2-normalize the raw
-        ``dim_model``-dimensional embeddings directly (ContraNovo-style).
+        computing cosine similarity. If False, L2-normalize the raw
+        ``dim_model``-dimensional embeddings directly.
     """
 
     def __init__(

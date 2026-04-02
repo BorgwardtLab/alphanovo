@@ -141,6 +141,32 @@ class TestEncoderWithContext:
         torch.testing.assert_close(latent1, latent2)
 
 
+class TestEncoderWithPrecursorPseudoPeak:
+    """Tests for encoder precursor pseudo-peaks."""
+
+    def test_encoder_with_precursor_pseudo_peak(self):
+        """Encoder should prepend a precursor pseudo-peak after CLS."""
+        encoder = SpectrumEncoder(dim_model=64, n_layers=1, use_precursor_pseudo_peak=True)
+        spectra = torch.randn(2, 10, 2)
+        precursors = torch.tensor([[500.0, 2.0, 250.0], [600.0, 3.0, 200.0]])
+
+        latent, mask, encoder_mz, _ = encoder(spectra, precursors=precursors)
+
+        assert latent.shape == (2, 12, 64)
+        assert mask.shape == (2, 12)
+        assert encoder_mz.shape == (2, 12)
+        torch.testing.assert_close(encoder_mz[:, 0], torch.zeros(2))
+        torch.testing.assert_close(encoder_mz[:, 1], precursors[:, 0])
+
+    def test_encoder_precursor_pseudo_peak_requires_precursors(self):
+        """Encoder should require precursor features when pseudo-peaks are enabled."""
+        encoder = SpectrumEncoder(dim_model=64, n_layers=1, use_precursor_pseudo_peak=True)
+        spectra = torch.randn(2, 10, 2)
+
+        with pytest.raises(ValueError, match="precursors must be provided"):
+            encoder(spectra)
+
+
 class TestDecoderWithContext:
     """Tests for PeptideDecoder with context conditioning."""
 

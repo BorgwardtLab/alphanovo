@@ -388,6 +388,58 @@ class TestMultiObjectiveEnabled:
         for key in expected_keys:
             assert torch.isfinite(logged[key])
 
+    def test_contrastive_pooling_skips_encoder_precursor_pseudo_peak(
+        self,
+        tiny_model_kwargs,
+        mock_trainer,
+        contrastive_routing_inputs,
+    ):
+        config = _mo_config(
+            contrastive=True,
+            contrastive_pooling="mean",
+            fragment_annotation=False,
+            precursor_mass=False,
+            charge_prediction=False,
+            spectrum_consistency=False,
+        )
+        model = AlphaNovo(
+            **{
+                **tiny_model_kwargs,
+                "encoder_use_precursor_pseudo_peak": True,
+                "multi_objective_config": config,
+            }
+        )
+        model._trainer = mock_trainer
+        inputs = contrastive_routing_inputs
+
+        captured: dict[str, torch.Tensor] = {}
+
+        def capture_forward(
+            spectrum_embed: torch.Tensor,
+            peptide_embed: torch.Tensor,
+            gt_tokens: torch.Tensor,
+            charge: torch.Tensor,
+        ) -> torch.Tensor:
+            captured["spectrum_embed"] = spectrum_embed.detach().clone()
+            return spectrum_embed.sum() * 0.0
+
+        with (
+            patch.object(model.peptide_encoder, "forward", return_value=inputs["pep_out"]),
+            patch.object(model.contrastive_loss, "forward", side_effect=capture_forward),
+        ):
+            model._compute_multi_objective_losses(
+                inputs["batch"],
+                inputs["memories"],
+                inputs["mem_masks"],
+                inputs["encoder_mz"],
+                inputs["gt_tokens"],
+                inputs["precursors"],
+                inputs["logits"],
+            )
+
+        expected_spectrum = model.spectrum_pooler(inputs["memories"][:, 2:], inputs["mem_masks"][:, 2:])
+        assert torch.allclose(captured["spectrum_embed"], expected_spectrum)
+
     def test_peptide_pool_mask_excludes_special_tokens(
         self,
         tiny_model_kwargs,
