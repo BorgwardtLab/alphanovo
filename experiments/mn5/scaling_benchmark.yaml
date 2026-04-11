@@ -38,6 +38,7 @@ model:
 compute:
   devices: 4
   num_nodes: 1
+  n_workers: 8
 
 loaders:
   train_batch_size: 128

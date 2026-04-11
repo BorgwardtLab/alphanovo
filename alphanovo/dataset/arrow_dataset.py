@@ -169,6 +169,16 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
                 ),
             )
 
+        worker_info = torch.utils.data.get_worker_info()
+        if worker_info is not None and worker_info.num_workers > 1:
+            iterable = cast(
+                "HFIterableDataset",
+                iterable.shard(
+                    num_shards=worker_info.num_workers,
+                    index=worker_info.id,
+                ),
+            )
+
         return iterable
 
     def __iter__(self) -> Iterator[dict[str, Any]]:

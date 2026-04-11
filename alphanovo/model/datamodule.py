@@ -230,15 +230,14 @@ class DeNovoDataModule(pl.LightningDataModule):
         )
 
     def _resolve_num_workers(self, dataset: torch.utils.data.Dataset) -> int:
-        """Return an effective worker count for the given dataset type."""
-        num_workers = self.n_workers
-        if isinstance(dataset, torch.utils.data.IterableDataset) and num_workers > 4:
-            logger.warning(
-                "Large number of workers degrades the performance of "
-                "IterableDatasets. Number of workers is set to 4. Consider reducing."
-            )
-            num_workers = 4
-        return num_workers
+        """Return the configured worker count.
+
+        The previous implementation capped ``IterableDataset`` at 4 workers,
+        but HF ``datasets.IterableDataset`` shards correctly per DataLoader
+        worker (via ``torch.utils.data.get_worker_info``) so the cap was
+        leaving CPU headroom and throttling the scaling benchmark.
+        """
+        return self.n_workers
 
     def train_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the training DataLoader."""
