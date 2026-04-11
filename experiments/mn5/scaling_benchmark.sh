@@ -63,11 +63,15 @@ srun singularity exec \
     --env WANDB_MODE="disabled" \
     --env NCCL_DEBUG="${NCCL_DEBUG}" \
     --env NCCL_IB_DISABLE="${NCCL_IB_DISABLE}" \
+    --env PYTHONPATH="${PROJECT_DIR}" \
     --env LD_LIBRARY_PATH="\${LD_LIBRARY_PATH:-}:/opt/ib:/opt/ib/libibverbs" \
     "${CONTAINER}" \
     bash -c "
         mkdir -p /tmp/${USER}_singularity
         source ${VENV_DIR}/bin/activate
+        export PYTHONPATH=${PROJECT_DIR}
+        echo 'sys.path[0:3]:'
+        python -c 'import sys, alphanovo; print(sys.path[:4]); print(alphanovo.__file__)'
         python scripts/train.py \
             +mn5=scaling_benchmark \
             compute.num_nodes=${NUM_NODES} \
