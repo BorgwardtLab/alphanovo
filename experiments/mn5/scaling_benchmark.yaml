@@ -54,7 +54,7 @@ training:
   schedule_type: cosine
   warmup_iters: 50
   max_steps: 500
-  max_epochs: -1
+  max_epochs: 1
   train_label_smoothing: 0.01
   gradient_clip_val: null
   init_std: 0.02
