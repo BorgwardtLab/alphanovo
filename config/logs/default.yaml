@@ -51,3 +51,7 @@ memory_usage:
 grad_check:
   enable: true
 rich_progress_bar: false
+throughput_benchmark:
+  enable: false
+  warmup_steps: 20
+  measure_steps: 150

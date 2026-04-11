@@ -1,27 +1,39 @@
 # @package _global_
 #
-# GPU scaling benchmark on MareNostrum 5
-# Measures stabilized training throughput (samples/second) across GPU counts.
+# GPU scaling benchmark on MareNostrum 5.
 #
-# Runs 200 forward passes with no validation, no checkpointing, and minimal
-# logging overhead. The first ~20 steps are warmup; the remaining 180 give
-# a stable throughput estimate.
+# Matches the architecture and training recipe of run
+# BorgwardtLab/alphapeptseq/37751008 (bart_base_muon_swiglu_rope_td03_aug),
+# but stops after a fixed window of optimizer updates and emits a single
+# BENCHMARK_RESULT line via the ThroughputBenchmark callback. Loggers,
+# checkpointing and validation are disabled to minimize overhead outside
+# the measurement window.
 #
-# Usage (submit one per GPU count):
-#
-#   sbatch --nodes=8 experiments/mn5/scaling_benchmark.sh  # 32 GPUs
-#   sbatch --nodes=4 experiments/mn5/scaling_benchmark.sh  # 16 GPUs
-#   sbatch --nodes=2 experiments/mn5/scaling_benchmark.sh  # 8 GPUs
-#   sbatch --nodes=1 experiments/mn5/scaling_benchmark.sh  # 4 GPUs
-#
-# Throughput is read from the tqdm progress bar in the SLURM .out file:
-#   grep "Epoch 0" logs/mn5/scaling/slurm/<jobid>.out
+# Per-GPU batch size, accumulate_grad_batches and total GPU topology are
+# set by the driver sbatch script (experiments/mn5/scaling_benchmark.sh)
+# and the submit_scaling_sweep.sh dispatcher.
 
 defaults:
   - override /data: mn5_metaptcm_v08_hf
+  - override /optimizer: muon
   - override /compute: default
   - override /loaders: h100
   - override /logs: default
+  - override /augmentation: noise
+
+model:
+  varlen: true
+  dim_model: 768
+  dim_feedforward: 3072
+  n_layers: 6
+  n_head: 12
+  dropout: 0.1
+  activation: swiglu
+  token_dropout: 0.3
+  partial_rotary_factor: 0.5
+  final_layer_norm: true
+  scale_embeddings: true
+  tie_embeddings: true
 
 compute:
   devices: 4
@@ -30,35 +42,49 @@ compute:
 loaders:
   train_batch_size: 128
 
+augmentation:
+  peak_mask_prob: 0.2
+
+data:
+  hf_streaming:
+    shuffle_buffer_size: 1000000
+
 training:
   accumulate_grad_batches: 1
-  max_epochs: 1
+  schedule_type: cosine
+  warmup_iters: 50
+  max_steps: 500
+  max_epochs: -1
+  train_label_smoothing: 0.01
+  gradient_clip_val: null
+  init_std: 0.02
   validate_before_training: false
+  val_check_interval: 1.0
+  check_val_every_n_epoch: 1000000
+  num_sanity_val_steps: 0
+  precision: bf16-mixed
   checkpoint:
     save_top_k: null
 
-debug:
-  enable: true
-  limit_train_batches: 200
-  limit_val_batches: 0
-
 logs:
-  log_every_n_steps: 10
+  log_every_n_steps: 50
   wandb:
     enable: false
   tb:
     enable: false
+  csv:
+    enable: false
   comet:
     enable: false
-  stonks:
-    enable: true
-    experiment: scaling_benchmark
-    tags:
-      - mn5
-      - scaling
   model_summary:
     enable: false
   memory_usage:
     enable: false
   grad_check:
     enable: false
+  system_resource_logger: false
+  rich_progress_bar: false
+  throughput_benchmark:
+    enable: true
+    warmup_steps: 20
+    measure_steps: 150

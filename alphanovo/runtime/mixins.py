@@ -31,6 +31,7 @@ from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SystemResourceLogger
 from alphanovo.utils.data import _tensor_to_list, coerce_token_sequences, flatten_lists
 from alphanovo.utils.progress import create_progress_bar
+from alphanovo.utils.throughput_bench import ThroughputBenchmark
 
 
 class SetupMixin:
@@ -39,6 +40,7 @@ class SetupMixin:
     config: Any
     loggers: list
     callbacks: list
+    planned_world_size: int
 
     def _resolve_config_container(self) -> dict[str, Any]:
         """Resolve the config to a plain dict for hyperparameter logging."""
@@ -135,6 +137,19 @@ class SetupMixin:
             self.callbacks.append(MemoryUsage())
         if self.config.logs.rich_progress_bar:
             self.callbacks.append(RichProgressBar())
+        if self.config.logs.throughput_benchmark.enable:
+            global_batch_size = (
+                int(self.config.loaders.train_batch_size)
+                * int(self.planned_world_size)
+                * int(self.config.training.accumulate_grad_batches)
+            )
+            self.callbacks.append(
+                ThroughputBenchmark(
+                    warmup_steps=int(self.config.logs.throughput_benchmark.warmup_steps),
+                    measure_steps=int(self.config.logs.throughput_benchmark.measure_steps),
+                    global_batch_size=global_batch_size,
+                )
+            )
 
     def _create_checkpoint_callback(self) -> list[ModelCheckpoint]:
         """Create and return model checkpoint callbacks.
