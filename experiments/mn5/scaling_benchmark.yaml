@@ -3,11 +3,8 @@
 # GPU scaling benchmark on MareNostrum 5.
 #
 # Matches the architecture and training recipe of run
-# BorgwardtLab/alphapeptseq/37751008 (bart_base_muon_swiglu_rope_td03_aug),
-# but stops after a fixed window of optimizer updates and emits a single
-# BENCHMARK_RESULT line via the ThroughputBenchmark callback. Loggers,
-# checkpointing and validation are disabled to minimize overhead outside
-# the measurement window.
+# BorgwardtLab/alphapeptseq/37243492 (rope-cosine-td01-td01, Mikhail's
+# original AlphaNovo arch: 512/2048/9L/4H with token_dropout=0.1).
 #
 # Per-GPU batch size, accumulate_grad_batches and total GPU topology are
 # set by the driver sbatch script (experiments/mn5/scaling_benchmark.sh)
@@ -22,18 +19,8 @@ defaults:
   - override /augmentation: noise
 
 model:
-  varlen: true
-  dim_model: 768
-  dim_feedforward: 3072
-  n_layers: 6
-  n_head: 12
   dropout: 0.1
-  activation: swiglu
-  token_dropout: 0.3
-  partial_rotary_factor: 0.5
-  final_layer_norm: true
-  scale_embeddings: true
-  tie_embeddings: true
+  token_dropout: 0.1
 
 compute:
   devices: 4
