@@ -8,8 +8,8 @@
 #
 # - Weak scaling:   per-GPU batch = 128, accum = 1.
 #                   Global batch grows with GPU count: 128 * N.
-# - Strong scaling: EBS = 32768 (= 1024 * 32 GPUs at max), per-GPU = 1024
-#                   everywhere, accum = 32768 / (1024 * N) to keep EBS fixed.
+# - Strong scaling: EBS = 4096 (= 128 * 32 GPUs at max), per-GPU = 128
+#                   everywhere, accum = 4096 / (128 * N) to keep EBS fixed.
 #
 # Usage:
 #   bash experiments/mn5/submit_scaling_sweep.sh [weak|strong|both]
@@ -94,14 +94,14 @@ submit_weak() {
 }
 
 submit_strong() {
-    # EBS = 32768 across all runs (= 1024 per_gpu * 32 GPUs at max).
-    # per_gpu_bs = 1024 everywhere, accum = 32768 / (1024 * N_GPUS).
-    submit_one strong 1  1024 32
-    submit_one strong 2  1024 16
-    submit_one strong 4  1024 8
-    submit_one strong 8  1024 4
-    submit_one strong 16 1024 2
-    submit_one strong 32 1024 1
+    # EBS = 4096 across all runs (= 128 per_gpu * 32 GPUs at max).
+    # per_gpu_bs = 128 everywhere, accum = 4096 / (128 * N_GPUS).
+    submit_one strong 1  128 32
+    submit_one strong 2  128 16
+    submit_one strong 4  128 8
+    submit_one strong 8  128 4
+    submit_one strong 16 128 2
+    submit_one strong 32 128 1
 }
 
 case "${MODE}" in
