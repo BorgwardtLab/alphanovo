@@ -116,7 +116,7 @@ def run_pipeline(name: str, dataset: dict, defaults: dict, output_base: Path) ->
     ]
     if min_score is not None:
         step0_args.extend(["--min-score", str(min_score)])
-    run_step("00_csv_to_fasta.py", step0_args)
+    run_step("csv_to_fasta.py", step0_args)
 
     # Step 1: Filter 9-mers
     step1_args = [
@@ -129,7 +129,7 @@ def run_pipeline(name: str, dataset: dict, defaults: dict, output_base: Path) ->
     ]
     if not il_normalize:
         step1_args.append("--no-il-normalize")
-    run_step("01_filter_9mers.py", step1_args)
+    run_step("filter_9mers.py", step1_args)
 
     # Step 2: Predict binding
     step2_args = [
@@ -144,7 +144,7 @@ def run_pipeline(name: str, dataset: dict, defaults: dict, output_base: Path) ->
     ]
     if alleles:
         step2_args.extend(["--alleles", ",".join(alleles)])
-    run_step("02_predict_binding.py", step2_args)
+    run_step("predict_binding.py", step2_args)
 
     # Step 3: Plot logos
     step3_args = [
@@ -157,7 +157,7 @@ def run_pipeline(name: str, dataset: dict, defaults: dict, output_base: Path) ->
         "--format",
         str(formats),
     ]
-    run_step("03_plot_logos.py", step3_args)
+    run_step("plot_logos.py", step3_args)
 
     logger.info(f"=== Done: {name} ===")
 
