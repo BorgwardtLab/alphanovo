@@ -130,9 +130,9 @@ def _run_step(script: str, args: list[str]) -> None:
 
 
 def _run_pipeline(fasta: Path, base: Path) -> None:
-    _run_step("01_filter_9mers.py", ["--input", str(fasta), "--output", str(base / "filtered_9mers.tsv")])
+    _run_step("filter_9mers.py", ["--input", str(fasta), "--output", str(base / "filtered_9mers.tsv")])
     _run_step(
-        "02_predict_binding.py",
+        "predict_binding.py",
         [
             "--input",
             str(base / "filtered_9mers.tsv"),
@@ -143,11 +143,11 @@ def _run_pipeline(fasta: Path, base: Path) -> None:
         ],
     )
     _run_step(
-        "03_plot_logos.py",
+        "plot_logos.py",
         ["--input", str(base / "binding_predictions.tsv"), "--output-dir", str(base / "logos"), "--format", "pdf"],
     )
     _run_step(
-        "04_compare_motifs.py",
+        "compare_motifs.py",
         [
             "--input",
             str(base / "binding_predictions.tsv"),
