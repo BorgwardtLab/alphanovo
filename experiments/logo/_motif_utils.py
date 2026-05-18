@@ -14,6 +14,31 @@ from scipy.stats import spearmanr
 AMINO_ACIDS = list("ACDEFGHIKLMNPQRSTVWY")
 AA_TO_IDX = {aa: i for i, aa in enumerate(AMINO_ACIDS)}
 
+# Proteome amino-acid background frequencies used by NetMHC PSSM scoring.
+# Source: standard human-proteome composition; matches NetMHC's `log2(P/Q)` scoring.
+PROTEOME_BG = {
+    "A": 0.074,
+    "R": 0.052,
+    "N": 0.045,
+    "D": 0.054,
+    "C": 0.025,
+    "Q": 0.034,
+    "E": 0.054,
+    "G": 0.074,
+    "H": 0.026,
+    "I": 0.068,
+    "L": 0.099,
+    "K": 0.058,
+    "M": 0.025,
+    "F": 0.047,
+    "P": 0.039,
+    "S": 0.057,
+    "T": 0.051,
+    "W": 0.013,
+    "Y": 0.032,
+    "V": 0.073,
+}
+
 
 def build_pfm(peptides: list[str]) -> np.ndarray:
     """Build a position-frequency matrix from equal-length peptides.
@@ -42,10 +67,11 @@ def build_pfm(peptides: list[str]) -> np.ndarray:
 def load_reference_pssm(mat_path: Path) -> np.ndarray:
     """Load a DTU MHCMotifViewer .mat file and convert to probabilities.
 
-    The .mat files contain log-odds PSSM scores. We exponentiate to get
-    relative probabilities, then normalize each row to sum to 1. I/L
-    normalization is always applied (L merged into I) to match the
-    pipeline's mass-spec convention.
+    The .mat files store NetMHC log-odds scores ``S(a, p) = log2(P(a|p) / Q(a))``
+    where ``Q(a)`` is the proteome amino-acid background. We recover
+    ``P(a|p) = Q(a) * 2^S(a, p)`` and renormalize each row to sum to 1 to absorb
+    pseudocount/regularization residuals. I/L normalization is then applied
+    (L merged into I) to match the pipeline's mass-spec convention.
 
     Parameters
     ----------
@@ -57,7 +83,7 @@ def load_reference_pssm(mat_path: Path) -> np.ndarray:
     np.ndarray
         Probability matrix with shape ``(n_positions, 20)``.
     """
-    header_cols = None
+    header_cols: list[str] | None = None
     rows: list[list[float]] = []
     with open(mat_path, encoding="utf-8") as f:
         for line in f:
@@ -72,10 +98,11 @@ def load_reference_pssm(mat_path: Path) -> np.ndarray:
             rows.append(scores)
 
     if header_cols is None:
-        header_cols = AMINO_ACIDS
+        header_cols = list(AMINO_ACIDS)
 
     pssm = np.array(rows)
-    probs = np.exp(pssm)
+    bg = np.array([PROTEOME_BG.get(aa, 0.05) for aa in header_cols])
+    probs = bg[None, :] * np.power(2.0, pssm)
     probs = probs / probs.sum(axis=1, keepdims=True)
 
     col_idx = {aa: i for i, aa in enumerate(header_cols)}
