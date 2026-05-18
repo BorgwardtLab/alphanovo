@@ -70,7 +70,7 @@ class Collator:
 
     def _collect_per_item(self, batch: list[dict[str, Any]]) -> tuple[dict[str, list], dict[str, list[torch.Tensor]]]:
         """First pass: split each item into spectra lists and peak-field lists."""
-        peak_field_names = {"fragment_types"}
+        peak_field_names = {"fragment_types", "fragment_charges", "fragment_numbers"}
         excluded = {"mzs", "intensities", "context", "peak_features"} | peak_field_names
 
         precursor_fields: dict[str, list] = {k: [] for k in batch[0] if k not in excluded}

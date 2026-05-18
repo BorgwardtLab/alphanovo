@@ -412,7 +412,7 @@ class TrainingMixin:
                 "InMemoryDataset does not support peak field columns."
             )
 
-        train_peak_field_columns = ("fragment_types",) if frag_enabled else ()
+        train_peak_field_columns = ("fragment_types", "fragment_charges", "fragment_numbers") if frag_enabled else ()
 
         self.datamodule = DeNovoDataModule(
             train_paths=train_paths,

@@ -185,3 +185,29 @@ def test_hf_streaming_dataset_uses_split_dataset_by_node(
     assert rank1
     assert rank0.isdisjoint(rank1)
     assert rank0 | rank1 == set(range(10))
+
+
+def test_hf_streaming_dataset_set_epoch_changes_shuffle_order_after_split_by_node(
+    monkeypatch: pytest.MonkeyPatch, hf_split_with_metadata_many: Path
+) -> None:
+    monkeypatch.setattr("alphanovo.dataset.arrow_dataset.torch.distributed.is_available", lambda: True)
+    monkeypatch.setattr("alphanovo.dataset.arrow_dataset.torch.distributed.is_initialized", lambda: True)
+    monkeypatch.setattr("alphanovo.dataset.arrow_dataset.torch.distributed.get_world_size", lambda: 2)
+    monkeypatch.setattr("alphanovo.dataset.arrow_dataset.torch.distributed.get_rank", lambda: 0)
+
+    dataset = StreamingDataset(
+        root_dir=hf_split_with_metadata_many,
+        is_preprocessed=True,
+        shuffle=True,
+        shuffle_buffer_size=100,
+        seed=123,
+    )
+
+    dataset.set_epoch(0)
+    epoch0 = [int(item["spec_idx"]) for item in dataset]
+    dataset.set_epoch(1)
+    epoch1 = [int(item["spec_idx"]) for item in dataset]
+
+    assert epoch0
+    assert epoch1
+    assert epoch0 != epoch1

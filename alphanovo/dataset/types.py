@@ -26,6 +26,15 @@ class BatchDict(TypedDict, total=False):
     peak_features : torch.Tensor
         Engineered per-peak features (signal-to-noise, rank statistics, etc.).
         Shape: (batch, n_peaks, 8).
+    fragment_types : torch.Tensor
+        Padded raw fragment type annotations per peak.
+        Shape: (batch, n_peaks).
+    fragment_charges : torch.Tensor
+        Padded raw fragment charge annotations per peak.
+        Shape: (batch, n_peaks).
+    fragment_numbers : torch.Tensor
+        Padded raw fragment ladder numbers per peak.
+        Shape: (batch, n_peaks).
     """
 
     spectra: Required[torch.Tensor]
@@ -35,3 +44,5 @@ class BatchDict(TypedDict, total=False):
     context: torch.Tensor
     peak_features: torch.Tensor
     fragment_types: torch.Tensor
+    fragment_charges: torch.Tensor
+    fragment_numbers: torch.Tensor

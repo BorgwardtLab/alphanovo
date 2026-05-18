@@ -48,10 +48,23 @@ multi_objective:
     pooling: cls
     logit_bias_init: -2.71
     use_projection: true
+    corruptions:
+      enabled: false
+      k: 1
+      types: [swap, substitution, mass_preserving, local_shuffle, shuffle]
+      ensure_changed: true
+      mass_tolerance_da: 0.01
   fragment_annotation:
     enabled: false
     weight: 1.0
-    noise_weight: 0.1
+    ion_weight: 1.0
+    charge_weight: 1.0
+    open_set_weight: 1.0
+    retrieval_enabled: false
+    retrieval_weight: 1.0
+    retrieval_temperature: 1.0
+    retrieval_prior_scale: 1.0
+    open_set_margin: 0.0
   precursor_mass:
     enabled: false
     weight: 1.0
@@ -63,6 +76,11 @@ multi_objective:
   charge_prediction:
     enabled: false
     weight: 1.0
+  composition:
+    enabled: false
+    weight: 0.1
+    pooling: mean
+    smooth_l1_beta: 1.0
   spectrum_consistency:
     enabled: false
     weight: 0.25

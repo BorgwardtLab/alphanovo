@@ -478,12 +478,31 @@ class AlphaNovo(
         context = self._get_context(batch)
         peak_features = batch.get("peak_features")
 
+        need_decoder_aux_cache = False
+        if self._mo_enabled:
+            need_decoder_aux_cache = (
+                self._mo_config["fragment_annotation"]["enabled"]
+                and self._mo_config["fragment_annotation"]["retrieval_enabled"]
+            ) or self._mo_config["composition"]["enabled"]
+
         memories, mem_masks, encoder_mz, packed_encoder = self.encoder(
             spectra, context=context, peak_features=peak_features, precursors=precursors
         )
-        logits, _ = self.decoder(
-            gt_tokens, precursors, memories, mem_masks, encoder_mz, context=context, packed_encoder=packed_encoder
+        decoder_outputs = self.decoder(
+            gt_tokens,
+            precursors,
+            memories,
+            mem_masks,
+            encoder_mz,
+            context=context,
+            packed_encoder=packed_encoder,
+            return_aux_cache=need_decoder_aux_cache,
         )
+        decoder_aux_cache = None
+        if need_decoder_aux_cache:
+            logits, _, decoder_aux_cache = decoder_outputs
+        else:
+            logits, _ = decoder_outputs
 
         ce_loss = self.train_teacher_forcing_loss(
             einops.rearrange(logits[:, :-1, :], "b t v -> (b t) v"),
@@ -492,10 +511,21 @@ class AlphaNovo(
 
         if self._mo_enabled:
             aux_losses = self._compute_multi_objective_losses(
-                batch, memories, mem_masks, encoder_mz, gt_tokens, precursors, logits
+                batch,
+                memories,
+                mem_masks,
+                encoder_mz,
+                gt_tokens,
+                precursors,
+                logits,
+                decoder_aux_cache=decoder_aux_cache,
             )
             loss = self._combine_losses(ce_loss, aux_losses)
             for name, val in aux_losses.items():
+                self.log(f"train/{name}", val.detach(), on_step=True, sync_dist=True)
+            for name, val in self._fragment_annotation_metrics.items():
+                self.log(f"train/{name}", val.detach(), on_step=True, sync_dist=True)
+            for name, val in self._composition_metrics.items():
                 self.log(f"train/{name}", val.detach(), on_step=True, sync_dist=True)
             self.log("train/ce_loss", ce_loss.detach(), on_step=True, sync_dist=True)
             if hasattr(self, "contrastive_loss"):

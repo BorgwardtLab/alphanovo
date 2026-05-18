@@ -6,6 +6,8 @@ import pytest
 import torch
 
 from alphanovo.model.alphanovo import AlphaNovo
+from alphanovo.model.losses.composition import build_remaining_composition_targets
+from alphanovo.model.peptide_corruptions import PeptideCorruptionResult
 from alphanovo.model.pooling import MaskedMeanPooler, QueryPooler
 
 
@@ -19,8 +21,19 @@ def _mo_config(
     charge_prediction=True,
     spectrum_consistency=True,
     precursor_detection=False,
+    composition=False,
+    composition_pooling="mean",
+    contrastive_corruptions=None,
 ):
     """Build a multi-objective config dict for testing."""
+    if contrastive_corruptions is None:
+        contrastive_corruptions = {
+            "enabled": False,
+            "k": 1,
+            "types": ["swap", "substitution", "mass_preserving", "local_shuffle", "shuffle"],
+            "ensure_changed": True,
+            "mass_tolerance_da": 0.01,
+        }
     return {
         "enabled": enabled,
         "stage2_start_fraction": 0.8,
@@ -32,8 +45,20 @@ def _mo_config(
             "pooling": contrastive_pooling,
             "logit_bias_init": -2.71,
             "use_projection": True,
+            "corruptions": contrastive_corruptions,
         },
-        "fragment_annotation": {"enabled": fragment_annotation, "weight": 1.0, "noise_weight": 0.1},
+        "fragment_annotation": {
+            "enabled": fragment_annotation,
+            "weight": 1.0,
+            "ion_weight": 1.0,
+            "charge_weight": 1.0,
+            "open_set_weight": 1.0,
+            "retrieval_enabled": False,
+            "retrieval_weight": 1.0,
+            "retrieval_temperature": 1.0,
+            "retrieval_prior_scale": 1.0,
+            "open_set_margin": 0.0,
+        },
         "precursor_mass": {
             "enabled": precursor_mass,
             "weight": 1.0,
@@ -44,6 +69,12 @@ def _mo_config(
             "trim_fraction": 0.9,
         },
         "charge_prediction": {"enabled": charge_prediction, "weight": 1.0},
+        "composition": {
+            "enabled": composition,
+            "weight": 0.1,
+            "pooling": composition_pooling,
+            "smooth_l1_beta": 1.0,
+        },
         "spectrum_consistency": {
             "enabled": spectrum_consistency,
             "weight": 0.25,
@@ -69,15 +100,32 @@ def _mo_config(
 
 
 @pytest.fixture
-def create_annotated_test_batch(create_test_batch):
+def create_annotated_test_batch(create_test_batch, alphabet):
     """Create a test batch with fragment annotation fields."""
 
     def _create(batch_size=2, n_peaks=100):
         batch = create_test_batch(batch_size=batch_size, n_peaks=n_peaks)
         n_peaks_padded = batch["spectra"].shape[1]
         batch["fragment_types"] = torch.full((batch_size, n_peaks_padded), 255, dtype=torch.long)
+        batch["fragment_charges"] = torch.full((batch_size, n_peaks_padded), 255, dtype=torch.long)
+        batch["fragment_numbers"] = torch.full((batch_size, n_peaks_padded), 255, dtype=torch.long)
         batch["fragment_types"][:, :3] = 98
+        batch["fragment_charges"][:, :3] = 1
         batch["fragment_types"][:, 3:6] = 121
+        batch["fragment_charges"][:, 3:6] = 2
+        for idx in range(batch_size):
+            token_row = batch["gt_tokens"][idx]
+            residue_count = int(
+                (
+                    (token_row != alphabet.cls_idx)
+                    & (token_row != alphabet.eos_idx)
+                    & (token_row != alphabet.padding_idx)
+                )
+                .sum()
+                .item()
+            )
+            batch["fragment_numbers"][idx, :3] = 1
+            batch["fragment_numbers"][idx, 3:6] = max(residue_count - 1, 1)
         return batch
 
     return _create
@@ -200,6 +248,21 @@ class TestMultiObjectiveEnabled:
         assert not hasattr(mo_model, "spectrum_pooler")
         assert not hasattr(mo_model, "peptide_pooler")
 
+    def test_normalize_config_adds_contrastive_corruption_defaults(self):
+        config = _mo_config()
+        del config["contrastive"]["corruptions"]
+
+        normalized = AlphaNovo._normalize_multi_objective_config(config)
+
+        assert normalized["contrastive"]["corruptions"] == {
+            "enabled": False,
+            "k": 1,
+            "types": ["swap", "substitution", "mass_preserving", "local_shuffle", "shuffle"],
+            "ensure_changed": True,
+            "mass_tolerance_da": 0.01,
+        }
+        assert "corruptions" not in config["contrastive"]
+
     @pytest.mark.parametrize(
         ("pooling", "expected_pooler_type"),
         [
@@ -226,6 +289,69 @@ class TestMultiObjectiveEnabled:
             assert isinstance(model.spectrum_pooler, expected_pooler_type)
             assert isinstance(model.peptide_pooler, expected_pooler_type)
 
+    @pytest.mark.parametrize(
+        ("pooling", "expected_pooler_type"),
+        [
+            ("cls", None),
+            ("mean", MaskedMeanPooler),
+            ("query", QueryPooler),
+        ],
+    )
+    def test_composition_modules_created(
+        self,
+        tiny_model_kwargs,
+        mock_trainer,
+        pooling,
+        expected_pooler_type,
+    ):
+        config = _mo_config(
+            contrastive=False,
+            fragment_annotation=False,
+            precursor_mass=False,
+            charge_prediction=False,
+            spectrum_consistency=False,
+            composition=True,
+            composition_pooling=pooling,
+        )
+        model = AlphaNovo(**{**tiny_model_kwargs, "multi_objective_config": config})
+        model._trainer = mock_trainer
+
+        assert hasattr(model, "encoder_composition_head")
+        assert hasattr(model, "decoder_composition_head")
+        if expected_pooler_type is None:
+            assert not hasattr(model, "composition_pooler")
+        else:
+            assert isinstance(model.composition_pooler, expected_pooler_type)
+
+    def test_remaining_composition_targets_ignore_special_tokens(self, alphabet):
+        special_ids = torch.tensor(
+            sorted(alphabet.tok_to_idx[token] for token in alphabet.SPECIAL_TOKENS if token in alphabet.tok_to_idx),
+            dtype=torch.long,
+        )
+        token_a = alphabet.tok_to_idx["A"]
+        token_c = alphabet.tok_to_idx["C"]
+        tokens = torch.tensor(
+            [[alphabet.cls_idx, token_a, token_c, alphabet.eos_idx, alphabet.padding_idx]],
+            dtype=torch.long,
+        )
+
+        targets, position_mask = build_remaining_composition_targets(
+            tokens,
+            alphabet.vocab_size,
+            special_ids,
+            alphabet.padding_idx,
+        )
+
+        expected = torch.zeros_like(targets)
+        expected[0, 0, token_a] = 1.0
+        expected[0, 0, token_c] = 1.0
+        expected[0, 1, token_a] = 1.0
+        expected[0, 1, token_c] = 1.0
+        expected[0, 2, token_c] = 1.0
+
+        torch.testing.assert_close(targets, expected)
+        assert position_mask.tolist() == [[False, True, True, False, False]]
+
     def test_training_step_scalar_with_grad(self, mo_model, create_annotated_test_batch):
         batch = create_annotated_test_batch(batch_size=2)
         loss = mo_model.training_step(batch)
@@ -246,7 +372,9 @@ class TestMultiObjectiveEnabled:
 
         assert "train/ce_loss" in logged
         assert "train/contrastive" in logged
-        assert "train/fragment_annotation" in logged
+        assert "train/fragment_ion" in logged
+        assert "train/fragment_charge" in logged
+        assert "train/fragment_open_set" in logged
         assert "train/precursor_mass" in logged
         assert "train/charge_prediction" in logged
         assert "train/spectrum_consistency" in logged
@@ -285,8 +413,65 @@ class TestMultiObjectiveEnabled:
         losses = mo_model._compute_multi_objective_losses(
             batch, memories, mem_masks, encoder_mz, gt_tokens, precursors, logits
         )
-        assert "fragment_annotation" in losses
-        assert losses["fragment_annotation"].dim() == 0
+        assert "fragment_ion" in losses
+        assert "fragment_charge" in losses
+        assert "fragment_open_set" in losses
+        assert losses["fragment_ion"].dim() == 0
+        assert losses["fragment_charge"].dim() == 0
+        assert losses["fragment_open_set"].dim() == 0
+
+    def test_fragment_retrieval_logged(self, tiny_model_kwargs, mock_trainer, create_annotated_test_batch):
+        config = _mo_config(
+            contrastive=False,
+            precursor_mass=False,
+            charge_prediction=False,
+            spectrum_consistency=False,
+        )
+        config["fragment_annotation"]["retrieval_enabled"] = True
+        model = AlphaNovo(**{**tiny_model_kwargs, "multi_objective_config": config})
+        model._trainer = mock_trainer
+        model.trainer.estimated_stepping_batches = 1000
+
+        logged: dict[str, torch.Tensor] = {}
+
+        def capture_log(name, value, **kwargs):
+            logged[name] = value
+
+        model.log = capture_log
+        batch = create_annotated_test_batch(batch_size=2)
+        model.training_step(batch)
+
+        assert "train/fragment_retrieval" in logged
+        assert torch.isfinite(logged["train/fragment_retrieval"])
+
+    def test_composition_loss_logged(self, tiny_model_kwargs, mock_trainer, create_test_batch):
+        config = _mo_config(
+            contrastive=False,
+            fragment_annotation=False,
+            precursor_mass=False,
+            charge_prediction=False,
+            spectrum_consistency=False,
+            composition=True,
+        )
+        model = AlphaNovo(**{**tiny_model_kwargs, "multi_objective_config": config})
+        model._trainer = mock_trainer
+        model.trainer.estimated_stepping_batches = 1000
+
+        logged: dict[str, torch.Tensor] = {}
+
+        def capture_log(name, value, **kwargs):
+            logged[name] = value
+
+        model.log = capture_log
+        batch = create_test_batch(batch_size=2)
+        model.training_step(batch)
+
+        assert "train/composition" in logged
+        assert "train/composition_encoder" in logged
+        assert "train/composition_decoder" in logged
+        assert torch.isfinite(logged["train/composition"])
+        assert torch.isfinite(logged["train/composition_encoder"])
+        assert torch.isfinite(logged["train/composition_decoder"])
 
     @pytest.mark.parametrize("pooling", ["cls", "mean", "query"])
     def test_contrastive_pooling_routes_expected_embeddings(
@@ -355,6 +540,89 @@ class TestMultiObjectiveEnabled:
 
         assert torch.allclose(captured["spectrum_embed"], expected_spectrum)
         assert torch.allclose(captured["peptide_embed"], expected_peptide)
+
+    def test_contrastive_corruptions_expand_peptide_encoder_inputs(
+        self,
+        tiny_model_kwargs,
+        mock_trainer,
+        contrastive_routing_inputs,
+    ):
+        config = _mo_config(
+            contrastive=True,
+            contrastive_pooling="cls",
+            fragment_annotation=False,
+            precursor_mass=False,
+            charge_prediction=False,
+            spectrum_consistency=False,
+            contrastive_corruptions={
+                "enabled": True,
+                "k": 2,
+                "types": ["substitution"],
+                "ensure_changed": True,
+                "mass_tolerance_da": 0.01,
+            },
+        )
+        model = AlphaNovo(**{**tiny_model_kwargs, "multi_objective_config": config})
+        model._trainer = mock_trainer
+        inputs = contrastive_routing_inputs
+        corrupt_tokens = inputs["gt_tokens"].unsqueeze(1).repeat(1, 2, 1)
+        corrupt_tokens[:, 0, 1] = inputs["gt_tokens"].flip(0)[:, 1]
+        corrupt_tokens[:, 1, 2] = inputs["gt_tokens"].flip(0)[:, 2]
+        corruptions = PeptideCorruptionResult(
+            tokens=corrupt_tokens,
+            changed=torch.ones(2, 2, dtype=torch.bool),
+            fallback=torch.zeros(2, 2, dtype=torch.bool),
+        )
+        corrupt_pep_out = torch.zeros(4, 6, model.dim_model)
+        corrupt_pep_out[:, 0, 0] = torch.arange(4, dtype=torch.float32) + 100.0
+        encoder_calls: list[tuple[torch.Tensor, torch.Tensor]] = []
+        captured: dict[str, torch.Tensor] = {}
+
+        def peptide_encoder_forward(tokens: torch.Tensor, precursors: torch.Tensor) -> torch.Tensor:
+            encoder_calls.append((tokens.detach().clone(), precursors.detach().clone()))
+            if tokens.shape[0] == inputs["gt_tokens"].shape[0]:
+                return inputs["pep_out"]
+            return corrupt_pep_out
+
+        def capture_forward(
+            spectrum_embed: torch.Tensor,
+            peptide_embed: torch.Tensor,
+            gt_tokens: torch.Tensor,
+            charge: torch.Tensor,
+            **kwargs,
+        ) -> torch.Tensor:
+            corruptions = kwargs["corruptions"]
+            captured["corrupted_peptide_embed"] = corruptions.peptide_embed.detach().clone()
+            captured["corrupted_tokens"] = corruptions.tokens.detach().clone()
+            captured["corruption_changed"] = corruptions.changed.detach().clone()
+            captured["corruption_fallback"] = corruptions.fallback.detach().clone()
+            return spectrum_embed.sum() * 0.0
+
+        with (
+            patch(
+                "alphanovo.model.mixins.multi_objective.generate_peptide_corruptions",
+                return_value=corruptions,
+            ),
+            patch.object(model.peptide_encoder, "forward", side_effect=peptide_encoder_forward),
+            patch.object(model.contrastive_loss, "forward", side_effect=capture_forward),
+        ):
+            model._compute_multi_objective_losses(
+                inputs["batch"],
+                inputs["memories"],
+                inputs["mem_masks"],
+                inputs["encoder_mz"],
+                inputs["gt_tokens"],
+                inputs["precursors"],
+                inputs["logits"],
+            )
+
+        assert len(encoder_calls) == 2
+        assert torch.equal(encoder_calls[1][0], corrupt_tokens.reshape(4, corrupt_tokens.shape[-1]))
+        assert torch.equal(encoder_calls[1][1], inputs["precursors"].repeat_interleave(2, dim=0))
+        assert torch.equal(captured["corrupted_tokens"], corrupt_tokens)
+        assert torch.equal(captured["corruption_changed"], corruptions.changed)
+        assert torch.equal(captured["corruption_fallback"], corruptions.fallback)
+        assert torch.equal(captured["corrupted_peptide_embed"], corrupt_pep_out[:, 0])
 
     def test_query_pool_diagnostics_logged(self, tiny_model_kwargs, mock_trainer, create_test_batch):
         config = _mo_config(

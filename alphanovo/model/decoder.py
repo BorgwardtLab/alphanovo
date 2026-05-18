@@ -1,6 +1,7 @@
 """Decoder module."""
 
 import math
+from dataclasses import dataclass
 from typing import Literal
 
 import torch
@@ -17,6 +18,32 @@ except ImportError:
 from alphanovo.model.rope import MassBasis, RoPEDecoderLayer, compute_cumulative_mass, negate_rope
 from alphanovo.tokenizers.converters import BatchConverter
 from alphanovo.tokenizers.tokenizers import Alphabet
+
+
+@dataclass(frozen=True)
+class DecoderCrossAttentionCache:
+    """Cached last-layer cross-attention inputs for auxiliary supervision.
+
+    Attributes
+    ----------
+    cross_tgt : torch.Tensor
+        Normalized decoder states fed into the last cross-attention block,
+        shape ``(B, T, D)``.
+    memory : torch.Tensor
+        Encoder memory used by the last decoder layer, shape ``(B, S, D)``.
+    step_mass : torch.Tensor
+        Cumulative decoder mass at each position, shape ``(B, T)``.
+    hidden_states : torch.Tensor, optional
+        Final decoder hidden states before vocabulary projection, shape ``(B, T, D)``.
+    tokens : torch.Tensor, optional
+        Decoder token ids in the decoder's actual order, shape ``(B, L)``.
+    """
+
+    cross_tgt: torch.Tensor
+    memory: torch.Tensor
+    step_mass: torch.Tensor
+    hidden_states: torch.Tensor | None = None
+    tokens: torch.Tensor | None = None
 
 
 class PeptideDecoder(nn.Module):
@@ -83,6 +110,7 @@ class PeptideDecoder(nn.Module):
         rope_lambda_min: float = 1e-5,
         partial_rotary_factor: float = 1.0,
         token_dropout: float = 0.0,
+        cross_attn_geometry_mode: Literal["parity", "multislope"] = "parity",
     ) -> None:
         super().__init__()
         self.alphabet = alphabet
@@ -90,6 +118,7 @@ class PeptideDecoder(nn.Module):
         self.token_dropout = token_dropout
         self.use_context = use_context
         self.scale_embeddings = scale_embeddings
+        self.cross_attn_geometry_mode = cross_attn_geometry_mode
         self.embed_scale = math.sqrt(dim_model) if scale_embeddings else 1.0
         self.batch_converter = BatchConverter(self.alphabet, truncation_seq_length=100)
 
@@ -104,6 +133,12 @@ class PeptideDecoder(nn.Module):
 
         self.precursor_encoding_mode = precursor_encoding_mode
         self.include_rt = include_rt
+        valid_geometry_modes = {"parity", "multislope"}
+        if self.cross_attn_geometry_mode not in valid_geometry_modes:
+            raise ValueError(
+                "cross_attn_geometry_mode must be one of "
+                f"{sorted(valid_geometry_modes)}, got '{self.cross_attn_geometry_mode}'"
+            )
         valid_modes = {"sum", "concat"}
         if self.precursor_encoding_mode not in valid_modes:
             raise ValueError(
@@ -155,6 +190,7 @@ class PeptideDecoder(nn.Module):
                     dim_feedforward=dim_feedforward,
                     dropout=dropout,
                     activation=activation,
+                    cross_attn_geometry_mode=self.cross_attn_geometry_mode,
                 )
                 for _ in range(n_layers)
             ]
@@ -232,7 +268,9 @@ class PeptideDecoder(nn.Module):
         encoder_mz: torch.Tensor,
         context: torch.Tensor | None = None,
         packed_encoder: PackedEncoderOutput | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+        *,
+        return_aux_cache: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor] | tuple[torch.Tensor, torch.Tensor, DecoderCrossAttentionCache]:
         """
         Generate amino acid predictions for all positions in the sequences.
 
@@ -323,8 +361,11 @@ class PeptideDecoder(nn.Module):
 
         self_rope = self.mass_basis(step_mass)
         self_rope_neg = negate_rope(self_rope)
+        aux_cache: DecoderCrossAttentionCache | None = None
 
         if packed_encoder is not None:
+            if return_aux_cache:
+                raise NotImplementedError("Decoder auxiliary cache is not implemented for varlen cross-attention.")
             tgt = self._forward_varlen_cross(
                 tgt,
                 packed_encoder,
@@ -338,22 +379,56 @@ class PeptideDecoder(nn.Module):
             cross_rope_q_neg = self_rope_neg
             cross_rope_k = self.mass_basis(encoder_mz)
 
-            for layer in self.layers:
-                tgt = layer(
-                    tgt,
-                    memory,
-                    self_rope,
-                    self_rope_neg,
-                    cross_rope_q,
-                    cross_rope_q_neg,
-                    cross_rope_k,
-                    memory_padding_mask=memory_key_padding_mask,
-                )
+            last_layer_idx = len(self.layers) - 1
+            for layer_idx, layer in enumerate(self.layers):
+                if return_aux_cache and layer_idx == last_layer_idx:
+                    tgt, cross_tgt = layer(
+                        tgt,
+                        memory,
+                        self_rope,
+                        self_rope_neg,
+                        cross_rope_q,
+                        cross_rope_q_neg,
+                        cross_rope_k,
+                        memory_padding_mask=memory_key_padding_mask,
+                        return_cross_inputs=True,
+                    )
+                    aux_cache = DecoderCrossAttentionCache(
+                        cross_tgt=cross_tgt,
+                        memory=memory,
+                        step_mass=step_mass,
+                    )
+                else:
+                    tgt = layer(
+                        tgt,
+                        memory,
+                        self_rope,
+                        self_rope_neg,
+                        cross_rope_q,
+                        cross_rope_q_neg,
+                        cross_rope_k,
+                        memory_padding_mask=memory_key_padding_mask,
+                    )
 
         if self.final_norm is not None:
             tgt = self.final_norm(tgt)
 
-        return self.final(tgt), tokens  # type: ignore[invalid-return-type] # TODO: fix
+        logits = self.final(tgt)
+        if return_aux_cache:
+            if aux_cache is None:
+                raise RuntimeError("Decoder auxiliary cache was requested but was not populated.")
+            return (
+                logits,
+                tokens,
+                DecoderCrossAttentionCache(
+                    cross_tgt=aux_cache.cross_tgt,
+                    memory=aux_cache.memory,
+                    step_mass=aux_cache.step_mass,
+                    hidden_states=tgt,
+                    tokens=tokens,
+                ),
+            )
+        return logits, tokens
 
     def _forward_varlen_cross(  # noqa: PLR0913
         self,

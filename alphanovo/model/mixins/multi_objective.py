@@ -4,6 +4,7 @@ import torch
 from loguru import logger
 from torch import Tensor, nn
 
+from alphanovo.model.decoder import DecoderCrossAttentionCache
 from alphanovo.model.ema import EMAModel
 from alphanovo.model.hungarian import build_cost_matrix, compute_detection_loss, hungarian_match
 from alphanovo.model.losses.charge_prediction import ChargeHead
@@ -146,6 +147,7 @@ class MultiObjectiveMixin:
         gt_tokens: Tensor,
         precursors: Tensor,
         logits: Tensor,
+        decoder_aux_cache: DecoderCrossAttentionCache | None = None,
     ) -> dict[str, Tensor]:
         """Compute all enabled auxiliary losses.
 

@@ -159,7 +159,6 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
                 seed=self._seed,
                 buffer_size=self._shuffle_buffer_size,
             )
-            iterable.set_epoch(self._epoch)
 
         if torch.distributed.is_available() and torch.distributed.is_initialized():
             iterable = cast(
@@ -170,6 +169,9 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
                     world_size=torch.distributed.get_world_size(),
                 ),
             )
+
+        if self._shuffle:
+            iterable.set_epoch(self._epoch)
 
         return iterable
 

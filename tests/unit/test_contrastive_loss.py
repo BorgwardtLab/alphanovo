@@ -9,7 +9,9 @@ import torch.multiprocessing as mp
 import torch.nn.functional as F  # noqa: N812
 
 from alphanovo.model.losses.contrastive import (
+    ContrastiveCorruptionBatch,
     ContrastiveLoss,
+    build_contrastive_pair_masks,
     build_positive_mask,
     pad_to_fixed_length,
 )
@@ -50,6 +52,45 @@ class TestBuildPositiveMask:
         mask = build_positive_mask(local_tokens, local_charge, global_tokens, global_charge)
         expected = torch.tensor([[True, False, False]])
         assert mask.equal(expected)
+
+
+class TestBuildContrastivePairMasks:
+    def test_corrupted_columns_are_filtered_not_positive_when_they_match_truth(self):
+        local_tokens = torch.tensor([[1, 2, 0], [3, 4, 0]])
+        local_charge = torch.tensor([2, 3])
+        all_tokens = torch.tensor(
+            [
+                [1, 2, 0],
+                [3, 4, 0],
+                [1, 2, 0],
+                [5, 6, 0],
+            ]
+        )
+        all_charge = torch.tensor([2, 3, 2, 2])
+        all_is_true = torch.tensor([True, True, False, False])
+
+        pos, filtered = build_contrastive_pair_masks(
+            local_tokens,
+            local_charge,
+            all_tokens,
+            all_charge,
+            all_is_true,
+        )
+
+        expected_pos = torch.tensor(
+            [
+                [True, False, False, False],
+                [False, True, False, False],
+            ]
+        )
+        expected_filtered = torch.tensor(
+            [
+                [False, False, True, False],
+                [False, False, False, False],
+            ]
+        )
+        assert pos.equal(expected_pos)
+        assert filtered.equal(expected_filtered)
 
 
 class TestPadToFixedLength:
@@ -244,6 +285,42 @@ class TestContrastiveLoss:
         loss = loss_fn(torch.randn(4, 16), torch.randn(4, 16), tokens, charge)
         assert loss.dim() == 0
         loss.backward()
+
+    def test_corrupted_embeddings_add_negative_columns_without_new_positives(self):
+        loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8, max_length=5)
+        spectrum_embed = torch.randn(2, 16)
+        peptide_embed = torch.randn(2, 16)
+        corrupted_embed = torch.randn(4, 16)
+        tokens = torch.tensor([[1, 2, 0], [3, 4, 0]])
+        corrupted_tokens = torch.tensor(
+            [
+                [[1, 2, 0], [5, 6, 0]],
+                [[7, 8, 0], [9, 10, 0]],
+            ]
+        )
+        changed = torch.tensor([[False, True], [True, True]])
+        fallback = torch.tensor([[False, False], [False, True]])
+        charge = torch.tensor([2, 3])
+
+        loss = loss_fn(
+            spectrum_embed,
+            peptide_embed,
+            tokens,
+            charge,
+            corruptions=ContrastiveCorruptionBatch(
+                peptide_embed=corrupted_embed,
+                tokens=corrupted_tokens,
+                changed=changed,
+                fallback=fallback,
+            ),
+        )
+
+        assert loss.dim() == 0
+        assert loss_fn.mean_positives_per_row.item() == pytest.approx(1.0)
+        assert loss_fn.corruptions_used.item() == pytest.approx(2.0)
+        assert loss_fn.corruption_unchanged_fraction.item() == pytest.approx(0.25)
+        assert loss_fn.corruption_fallback_fraction.item() == pytest.approx(0.25)
+        assert loss_fn.corruption_accidental_match_fraction.item() == pytest.approx(0.125)
 
 
 # -- Distributed test workers (module-level for pickling) --------------------
