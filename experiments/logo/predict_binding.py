@@ -4,36 +4,25 @@ Pipeline
 --------
 ::
 
-    filtered_9mers.tsv
+    filtered_peptides.tsv
            |
            v
-    +--------------------+
-    | Load peptides      |  Read the peptide column from the TSV.
-    +--------------------+
+    group peptides by length -> run NetMHCpan per length/allele panel
            |
            v
-    +--------------------+
-    | Predict per allele |  For each allele in the panel, run
-    |                    |  NetMHCpan 4.2 to get EL scores
-    |                    |  and %rank values.
-    +--------------------+
-           |
-           v
-    +--------------------+
-    | Rank filter        |  Keep all peptide-allele pairs
-    |                    |  with EL %rank <= threshold
-    |                    |  (default 2.0). A peptide can
-    |                    |  appear under multiple alleles.
-    +--------------------+
+    keep peptide-allele pairs with EL %rank <= threshold
            |
            v
     binding_predictions.tsv
     (columns: peptide, allele, score, rank)
 """
 
+from __future__ import annotations
+
 import os
 import subprocess
 import tempfile
+from collections import defaultdict
 from pathlib import Path
 
 import pandas as pd
@@ -58,13 +47,57 @@ DEFAULT_ALLELES: list[str] = [
 ]
 
 
+def _netmhcpan_binary(netmhcpan_home: str) -> Path:
+    binary = Path(netmhcpan_home) / "Linux_x86_64" / "bin" / "netMHCpan-4.2"
+    if not binary.exists():
+        raise FileNotFoundError(f"NetMHCpan binary not found at {binary}")
+    return binary
+
+
+def _netmhcpan_env(netmhcpan_home: str) -> dict[str, str]:
+    return {
+        **os.environ,
+        "NETMHCpan": str(Path(netmhcpan_home) / "Linux_x86_64"),
+        "TMPDIR": tempfile.gettempdir(),
+    }
+
+
+def _write_peptide_file(peptides: list[str]) -> str:
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".pep", delete=False) as f:
+        f.writelines(f"{pep}\n" for pep in peptides)
+        return f.name
+
+
+def _parse_netmhcpan_stdout(stdout: str) -> list[dict[str, str | float]]:
+    rows = []
+    for raw_line in stdout.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith(("#", "-", "Pos")):
+            continue
+        parts = stripped.split()
+        if len(parts) < 13:
+            continue
+        try:
+            allele = parts[1].replace("*", "")
+            peptide = parts[2]
+            score = float(parts[11])
+            rank = float(parts[12])
+            rows.append({"peptide": peptide, "allele": allele, "score": score, "rank": rank})
+        except (ValueError, IndexError):
+            continue
+    return rows
+
+
 def run_netmhcpan(
     peptides: list[str],
     alleles: list[str],
     rank_threshold: float,
     netmhcpan_home: str,
 ) -> pd.DataFrame:
-    """Run NetMHCpan 4.2 and parse the output.
+    """Run NetMHCpan 4.2 and parse binder predictions.
+
+    Peptides are grouped by sequence length and submitted in separate NetMHCpan
+    calls because the NetMHCpan ``-l`` option is length-specific.
 
     Parameters
     ----------
@@ -80,59 +113,42 @@ def run_netmhcpan(
     Returns
     -------
     pd.DataFrame
-        Binding predictions with columns: ``peptide``, ``best_allele``,
-        ``score``, ``rank``.
+        Binding predictions with columns: ``peptide``, ``allele``, ``score``,
+        ``rank``.
     """
-    binary = Path(netmhcpan_home) / "Linux_x86_64" / "bin" / "netMHCpan-4.2"
-    if not binary.exists():
-        raise FileNotFoundError(f"NetMHCpan binary not found at {binary}")
-
-    env = {
-        **os.environ,
-        "NETMHCpan": str(Path(netmhcpan_home) / "Linux_x86_64"),
-        "TMPDIR": tempfile.gettempdir(),
-    }
-
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".pep", delete=False) as f:
-        f.writelines(f"{pep}\n" for pep in peptides)
-        pep_file = f.name
-
+    binary = _netmhcpan_binary(netmhcpan_home)
+    env = _netmhcpan_env(netmhcpan_home)
     allele_str = ",".join(alleles)
-    logger.info(f"Running NetMHCpan 4.2 for {len(peptides)} peptides against {len(alleles)} alleles")
 
-    try:
-        result = subprocess.run(  # noqa: S603
-            [str(binary), "-p", pep_file, "-a", allele_str, "-l", "9"],
-            capture_output=True,
-            text=True,
-            check=True,
-            env=env,
-        )
-    finally:
-        Path(pep_file).unlink(missing_ok=True)
+    peptides_by_length: dict[int, list[str]] = defaultdict(list)
+    for peptide in peptides:
+        peptides_by_length[len(peptide)].append(peptide)
+
+    logger.info(
+        f"Running NetMHCpan 4.2 for {len(peptides)} peptides "
+        f"({len(peptides_by_length)} lengths) against {len(alleles)} alleles"
+    )
 
     rows = []
-    for raw_line in result.stdout.splitlines():
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith(("#", "-", "Pos")):
-            continue
-        parts = stripped.split()
-        if len(parts) < 13:
-            continue
+    for peptide_length, length_peptides in sorted(peptides_by_length.items()):
+        pep_file = _write_peptide_file(length_peptides)
+        logger.info(f"  length {peptide_length}: {len(length_peptides)} peptides")
         try:
-            allele = parts[1].replace("*", "")
-            peptide = parts[2]
-            score = float(parts[11])
-            rank = float(parts[12])
-            rows.append({"peptide": peptide, "allele": allele, "score": score, "rank": rank})
-        except (ValueError, IndexError):
-            continue
+            result = subprocess.run(  # noqa: S603
+                [str(binary), "-p", pep_file, "-a", allele_str, "-l", str(peptide_length)],
+                capture_output=True,
+                text=True,
+                check=True,
+                env=env,
+            )
+            rows.extend(_parse_netmhcpan_stdout(result.stdout))
+        finally:
+            Path(pep_file).unlink(missing_ok=True)
 
     if not rows:
         return pd.DataFrame(columns=["peptide", "allele", "score", "rank"])
 
     results = pd.DataFrame(rows)
-
     binders = results[results["rank"] <= rank_threshold].copy()
     binders = binders.sort_values(["allele", "rank"]).reset_index(drop=True)
 
@@ -167,7 +183,7 @@ def parse_alleles(alleles_str: str) -> list[str]:
 
 @app.command()
 def main(
-    input_path: Path = typer.Option(..., "--input", "-i", help="Input TSV from step 1"),
+    input_path: Path = typer.Option(..., "--input", "-i", help="Input peptide TSV"),
     output_path: Path = typer.Option(..., "--output", "-o", help="Output TSV file path"),
     alleles: str = typer.Option(
         "",
@@ -195,6 +211,8 @@ def main(
     df = pd.read_csv(input_path, sep="\t")
     if df.empty:
         logger.warning("Input TSV is empty, no peptides to predict")
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame(columns=["peptide", "allele", "score", "rank"]).to_csv(output_path, sep="\t", index=False)
         raise typer.Exit(code=0)
 
     peptides = df["peptide"].tolist()
