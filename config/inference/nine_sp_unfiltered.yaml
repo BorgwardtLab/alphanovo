@@ -12,9 +12,10 @@ compute:
 model:
   checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/logs/n_peaks_exp/n_peaks_800/2025-05-25_16-36-29/checkpoints/last-v1.ckpt
 
-# Max absolute difference allowed with respect to observed precursor m/z.
-# Predictions outside the tolerance range are assigned a negative peptide score.
+# Ppm tolerance retained for precursor mass metrics and compatibility.
 precursor_mass_tol: 50  # ppm
+# Full isolation window width used for precursor mismatch score penalties.
+isolation_window_width: 1.4  # m/z
 # Isotopes to consider when comparing predicted and observed precursor m/z's.
 isotope_error_range: [0, 1]
 # The minimum length of predicted peptides.

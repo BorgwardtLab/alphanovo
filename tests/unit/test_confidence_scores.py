@@ -12,6 +12,7 @@ and is covered elsewhere.
 
 import pytest
 import torch
+from alphabase.constants.atom import MASS_ISOTOPE
 from torch.nn import functional
 
 from alphanovo.model.alphanovo import AlphaNovo
@@ -218,8 +219,22 @@ class TestComputeBeamConfidence:
         assert abs(conf[0, 0].item() - expected) < 1e-5
 
 
+class TestSortPredictionsByConfidence:
+    """Tests for adjusted-confidence beam ordering."""
+
+    def test_highest_adjusted_confidence_becomes_first_beam(self, alphanovo_model: AlphaNovo):
+        """Predictions are sorted with the highest adjusted confidence first."""
+        predictions = torch.tensor([[[1, 2, 3], [4, 5, 6]]])
+        conf = torch.tensor([[-0.25, 0.10]])
+
+        sorted_predictions, sorted_conf = alphanovo_model._sort_predictions_by_confidence(predictions, conf)
+
+        assert torch.allclose(sorted_conf, torch.tensor([[0.10, -0.25]]))
+        assert torch.equal(sorted_predictions, torch.tensor([[[4, 5, 6], [1, 2, 3]]]))
+
+
 class TestComputePrecursorMatchMask:
-    """Tests for isotope-aware precursor m/z matching."""
+    """Tests for isotope-aware precursor isolation window matching."""
 
     def test_exact_mass_match(self, alphanovo_model: AlphaNovo):
         """Peptide whose calculated m/z equals the precursor should match."""
@@ -231,6 +246,61 @@ class TestComputePrecursorMatchMask:
         charge = 2.0
         calc_mz = alphabet.calc_mass_batch_from_tokens(torch.tensor([beam_seq]), torch.tensor([charge]))
         precursors = torch.tensor([[0.0, charge, calc_mz.item()]])
+
+        mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors)
+
+        assert mask.shape == (1, 1)
+        assert mask[0, 0].item() is True
+
+    def test_outside_ppm_tolerance_inside_isolation_window_matches(self, alphanovo_model: AlphaNovo):
+        """Peptides inside the isolation window match even when outside ppm tolerance."""
+        alphabet = alphanovo_model.alphabet
+        alphanovo_model.precursor_mass_tol = 1.0
+        alphanovo_model.isolation_window_width = 1.4
+        aa_indices = alphabet.vanilla_aa_indices[:3].tolist()
+        beam_seq = [alphabet.cls_idx, *aa_indices]
+
+        predictions = torch.tensor([[beam_seq]])
+        charge = 2.0
+        calc_mz = alphabet.calc_mass_batch_from_tokens(torch.tensor([beam_seq]), torch.tensor([charge]))
+        precursors = torch.tensor([[0.0, charge, calc_mz.item() + 0.4]])
+
+        mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors)
+
+        assert mask.shape == (1, 1)
+        assert mask[0, 0].item() is True
+
+    @pytest.mark.parametrize("offset", [-0.7, 0.7])
+    def test_isolation_window_boundaries_are_inclusive(self, alphanovo_model: AlphaNovo, offset: float):
+        """Predicted m/z values exactly on either isolation boundary should match."""
+        alphabet = alphanovo_model.alphabet
+        alphanovo_model.isolation_window_width = 1.4
+        aa_indices = alphabet.vanilla_aa_indices[:3].tolist()
+        beam_seq = [alphabet.cls_idx, *aa_indices]
+
+        predictions = torch.tensor([[beam_seq]])
+        charge = 2.0
+        calc_mz = alphabet.calc_mass_batch_from_tokens(torch.tensor([beam_seq]), torch.tensor([charge]))
+        precursors = torch.tensor([[0.0, charge, calc_mz.item() - offset]])
+
+        mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors)
+
+        assert mask.shape == (1, 1)
+        assert mask[0, 0].item() is True
+
+    def test_isotope_adjusted_isolation_window_matches(self, alphanovo_model: AlphaNovo):
+        """A peptide inside an isotope-shifted isolation window should match."""
+        alphabet = alphanovo_model.alphabet
+        alphanovo_model.isolation_window_width = 0.2
+        alphanovo_model.isotope_error_range = (0, 1)
+        aa_indices = alphabet.vanilla_aa_indices[:3].tolist()
+        beam_seq = [alphabet.cls_idx, *aa_indices]
+
+        predictions = torch.tensor([[beam_seq]])
+        charge = 2.0
+        calc_mz = alphabet.calc_mass_batch_from_tokens(torch.tensor([beam_seq]), torch.tensor([charge]))
+        precursor_mz = calc_mz.item() + float(MASS_ISOTOPE) / charge
+        precursors = torch.tensor([[0.0, charge, precursor_mz]])
 
         mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors)
 

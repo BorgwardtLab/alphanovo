@@ -20,11 +20,11 @@ from alphanovo.tokenizers import Alphabet
 
 
 class PrecursorMassLogitsProcessor(LogitsProcessor):
-    """Constrains generation by setting logits to -inf for tokens that would exceed precursor m/z.
+    """Constrains generation by masking tokens above the precursor isolation window.
 
     This processor checks during each generation step whether adding each
-    possible amino acid would exceed the precursor mass tolerance (accounting
-    for isotope errors and negative mass amino acids).
+    possible amino acid would exceed the upper bound of every isotope-adjusted
+    precursor isolation window, accounting for negative mass amino acids.
 
     Parameters
     ----------
@@ -33,24 +33,28 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
     alphabet : Alphabet
         The tokenizer/alphabet for mass calculations.
     precursor_mass_tol : float
-        Precursor mass tolerance in ppm.
+        Legacy precursor mass tolerance in ppm, retained for API compatibility.
+    isolation_window_width : float
+        Full precursor isolation window width in m/z units.
     isotope_error_range : tuple[int, int]
         Range of isotope errors to consider (min, max).
     eos_token_id : int
         End-of-sequence token ID (never masked).
     """
 
-    def __init__(  # Too many arguments
+    def __init__(  # noqa: PLR0913
         self,
         precursors: torch.Tensor,
         alphabet: Alphabet,
         precursor_mass_tol: float,
+        isolation_window_width: float,
         isotope_error_range: tuple[int, int],
         eos_token_id: int,
     ) -> None:
         self.precursors = precursors
         self.alphabet = alphabet
         self.precursor_mass_tol = precursor_mass_tol
+        self.isolation_window_width = isolation_window_width
         self.isotope_error_range = isotope_error_range
         self.eos_token_id = eos_token_id
 
@@ -58,7 +62,7 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
         self.min_mass_correction = sum(self.alphabet.masses[aa] for aa in self.alphabet.aa_neg_mass[1:])
 
     def __call__(self, input_ids: torch.Tensor, scores: torch.Tensor) -> torch.Tensor:
-        """Modify scores to -inf for amino acids that would exceed the precursor mass tolerance.
+        """Modify scores to -inf for tokens that exceed the isolation window upper bound.
 
         Parameters
         ----------
@@ -103,9 +107,10 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
         isotope_mass = torch.tensor(float(MASS_ISOTOPE), device=device, dtype=current_mzs.dtype)
         target_mz = precursor_mzs[:, None] - isotope_errors[None, :] * (isotope_mass / precursor_charges[:, None])
 
-        delta_mass_ppm = (hypothetical_mz[:, None, :] - target_mz[:, :, None]) / precursor_mzs[:, None, None] * 1e6
+        half_width = torch.tensor(self.isolation_window_width / 2, device=device, dtype=current_mzs.dtype)
+        upper_bound_mz = target_mz + half_width
 
-        mask = (delta_mass_ppm > self.precursor_mass_tol).all(dim=1)
+        mask = (hypothetical_mz[:, None, :] > upper_bound_mz[:, :, None]).all(dim=1)
         mask[:, self.eos_token_id] = False
         scores.masked_fill_(mask, float("-inf"))
 

@@ -70,14 +70,17 @@ class AlphaNovo(
     max_charge : int
         The maximum precursor charge to consider.
     precursor_mass_tol : float, optional
-        The maximum allowable precursor mass tolerance (in ppm) for correct
-        predictions.
+        The maximum allowable precursor mass tolerance (in ppm) for ppm-based
+        precursor metrics and legacy compatibility.
+    isolation_window_width : float, optional
+        Full precursor isolation window width in m/z units. Constrained beam
+        confidence is penalized only when the predicted precursor m/z falls
+        outside every isotope-adjusted window centered on the observed precursor
+        m/z.
     isotope_error_range : Tuple[int, int]
         Take into account the error introduced by choosing a non-monoisotopic
         peak for fragmentation by not penalizing predicted precursor m/z's that
-        fit the specified isotope error:
-        `abs(calc_mz - (precursor_mz - isotope * MASS_ISOTOPE / precursor_charge))
-        < precursor_mass_tol`
+        fit the specified isotope error inside the isolation window.
     min_peptide_len : int
         The minimum length of predicted peptides.
     n_beams : int
@@ -123,6 +126,7 @@ class AlphaNovo(
         decoder_n_layers: int | None = None,
         num_return_sequences: int = 1,
         precursor_mass_tol: float = 50,
+        isolation_window_width: float = 1.4,
         temperature: float = 1.0,
         top_k: int = 50,
         top_p: float | None = None,
@@ -211,6 +215,7 @@ class AlphaNovo(
 
         # Peptide validation and mass calculation.
         self.precursor_mass_tol = precursor_mass_tol
+        self.isolation_window_width = isolation_window_width
         self.isotope_error_range = isotope_error_range
         self.stop_token = self.alphabet.eos_idx
         self.padding_idx = self.alphabet.padding_idx

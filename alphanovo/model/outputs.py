@@ -35,7 +35,7 @@ class InferenceOutput(ModelOutput):
     gt_tokens : torch.Tensor | None
         Ground-truth token ids for supervised evaluation.
     precursors : torch.Tensor | None
-        Precursor information (m/z, charge, mass) aligned with each spectrum.
+        Precursor information (neutral mass, charge, m/z) aligned with each spectrum.
     """
 
     logits: torch.Tensor | None = None

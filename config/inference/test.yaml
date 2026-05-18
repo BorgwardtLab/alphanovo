@@ -4,8 +4,11 @@ model:
 
 peak_path: null
 
-# Predictions outside the tolerance range are assigned a negative peptide score
+# Ppm tolerance retained for precursor mass metrics and compatibility
 precursor_mass_tol: 50  # ppm
+
+# Full isolation window width used for precursor mismatch score penalties
+isolation_window_width: 1.4  # m/z
 
 # Isotopes to consider when comparing predicted and observed precursor m/z's
 isotope_error_range: [0, 1]

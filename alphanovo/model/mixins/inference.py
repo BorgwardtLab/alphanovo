@@ -39,7 +39,9 @@ class InferenceHelpersMixin:
     - min_peptide_len : int
         Minimum peptide length.
     - precursor_mass_tol : float
-        Precursor mass tolerance in ppm.
+        Precursor mass tolerance in ppm for legacy metrics and compatibility.
+    - isolation_window_width : float
+        Full precursor isolation window width in m/z units.
     - isotope_error_range : tuple[int, int]
         Isotope error range tuple.
     - generation_config : GenerationConfig
@@ -158,7 +160,7 @@ class InferenceHelpersMixin:
         predictions: torch.Tensor,
         precursors: torch.Tensor,
     ) -> torch.Tensor:
-        """Determine whether predicted peptides fit the precursor m/z tolerance.
+        """Determine whether predicted peptides fit the precursor isolation window.
 
         Parameters
         ----------
@@ -171,7 +173,7 @@ class InferenceHelpersMixin:
         -------
         torch.Tensor
             Boolean mask, shape (batch_size, num_return_sequences), indicating
-            whether each peptide matches the precursor tolerance.
+            whether each peptide falls inside any isotope-adjusted isolation window.
         """
         batch_size, num_return_sequences, _ = predictions.shape
         device = predictions.device
@@ -191,8 +193,10 @@ class InferenceHelpersMixin:
         )
         # (B*N, 1) vs (num_isotopes,) -> (B*N, num_isotopes)
         target_mzs = precursor_mzs[:, None] - isotopes * MASS_ISOTOPE / charges[:, None]
-        delta_mass_ppm = ((calc_mzs[:, None] - target_mzs) / precursor_mzs[:, None]) * 1e6
-        matches = (delta_mass_ppm.abs() <= self.precursor_mass_tol).any(dim=1)
+        half_width = torch.tensor(self.isolation_window_width / 2, device=device, dtype=calc_mzs.dtype)
+        lower_bounds = target_mzs - half_width
+        upper_bounds = target_mzs + half_width
+        matches = ((calc_mzs[:, None] >= lower_bounds) & (calc_mzs[:, None] <= upper_bounds)).any(dim=1)
 
         return matches.view(batch_size, num_return_sequences)
 
@@ -310,6 +314,34 @@ class InferenceHelpersMixin:
 
         return sequence_scores[: batch_size * num_return_sequences]
 
+    @staticmethod
+    def _sort_predictions_by_confidence(
+        predictions: torch.Tensor,
+        conf: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Sort beam predictions by descending adjusted confidence.
+
+        Parameters
+        ----------
+        predictions : torch.Tensor
+            Predicted token IDs with shape ``(batch_size, num_return_sequences, seq_len)``.
+        conf : torch.Tensor
+            Adjusted confidence scores with shape ``(batch_size, num_return_sequences)``.
+
+        Returns
+        -------
+        tuple[torch.Tensor, torch.Tensor]
+            Predictions and confidence scores sorted along the beam dimension.
+        """
+        sorted_indices = torch.argsort(conf, dim=1, descending=True)
+        sorted_conf = torch.gather(conf, dim=1, index=sorted_indices)
+        sorted_predictions = torch.gather(
+            predictions,
+            dim=1,
+            index=sorted_indices.unsqueeze(-1).expand(-1, -1, predictions.size(-1)),
+        )
+        return sorted_predictions, sorted_conf
+
     def _create_generation_constraints(
         self,
         precursors: torch.Tensor,
@@ -353,6 +385,7 @@ class InferenceHelpersMixin:
                 precursors=precursors,
                 alphabet=self.alphabet,
                 precursor_mass_tol=self.precursor_mass_tol,
+                isolation_window_width=self.isolation_window_width,
                 isotope_error_range=self.isotope_error_range,
                 eos_token_id=self.alphabet.eos_idx,
             )
@@ -443,6 +476,7 @@ class InferenceHelpersMixin:
             precursors=precursors,
             predictions=gen_ids,
         )
+        gen_ids, beam_conf = self._sort_predictions_by_confidence(gen_ids, beam_conf)
 
         return InferenceOutput(
             prediction=gen_ids,

@@ -120,6 +120,7 @@ def test_masks_tokens_exceeding_mass(alphabet, precursors):
         precursors=precursors[:1],  # Single precursor
         alphabet=alphabet,
         precursor_mass_tol=10.0,  # 10 ppm
+        isolation_window_width=1.4,
         isotope_error_range=(0, 1),
         eos_token_id=alphabet.eos_idx,
     )
@@ -135,6 +136,54 @@ def test_masks_tokens_exceeding_mass(alphabet, precursors):
     assert processed_scores[0, alphabet.eos_idx] != float("-inf")
 
 
+def test_token_inside_isolation_window_not_masked(alphabet):
+    """A token above the ppm tolerance but inside the isolation window should remain available."""
+    charge = 2.0
+    input_ids = torch.tensor([[alphabet.cls_idx]])
+    token_id = alphabet.vanilla_aa_indices[0].item()
+    current_mz = alphabet.calc_mass_batch_from_tokens(input_ids, torch.tensor([charge]))
+    min_mass_correction = sum(alphabet.masses[aa] for aa in alphabet.aa_neg_mass[1:])
+    hypothetical_mz = current_mz.item() + (alphabet.token_masses[token_id].item() + min_mass_correction) / charge
+    precursors = torch.tensor([[0.0, charge, hypothetical_mz - 0.6]])
+    processor = PrecursorMassLogitsProcessor(
+        precursors=precursors,
+        alphabet=alphabet,
+        precursor_mass_tol=10.0,
+        isolation_window_width=1.4,
+        isotope_error_range=(0, 1),
+        eos_token_id=alphabet.eos_idx,
+    )
+    scores = torch.zeros(1, alphabet.vocab_size)
+
+    processed_scores = processor(input_ids, scores)
+
+    assert processed_scores[0, token_id] != float("-inf")
+
+
+def test_token_above_isolation_window_masked(alphabet):
+    """A token above every isotope-adjusted isolation window upper bound should be masked."""
+    charge = 2.0
+    input_ids = torch.tensor([[alphabet.cls_idx]])
+    token_id = alphabet.vanilla_aa_indices[0].item()
+    current_mz = alphabet.calc_mass_batch_from_tokens(input_ids, torch.tensor([charge]))
+    min_mass_correction = sum(alphabet.masses[aa] for aa in alphabet.aa_neg_mass[1:])
+    hypothetical_mz = current_mz.item() + (alphabet.token_masses[token_id].item() + min_mass_correction) / charge
+    precursors = torch.tensor([[0.0, charge, hypothetical_mz - 0.8]])
+    processor = PrecursorMassLogitsProcessor(
+        precursors=precursors,
+        alphabet=alphabet,
+        precursor_mass_tol=10.0,
+        isolation_window_width=1.4,
+        isotope_error_range=(0, 1),
+        eos_token_id=alphabet.eos_idx,
+    )
+    scores = torch.zeros(1, alphabet.vocab_size)
+
+    processed_scores = processor(input_ids, scores)
+
+    assert processed_scores[0, token_id] == float("-inf")
+
+
 def test_batch_processing(alphabet):
     """Test that processor handles batched inputs and masks tokens exceeding precursor mass."""
     # Use a small precursor mass so the processor actually masks heavy amino acids
@@ -143,6 +192,7 @@ def test_batch_processing(alphabet):
         precursors=precursors,
         alphabet=alphabet,
         precursor_mass_tol=10.0,
+        isolation_window_width=1.4,
         isotope_error_range=(0, 1),
         eos_token_id=alphabet.eos_idx,
     )
@@ -187,6 +237,7 @@ def test_joint_constraints_work_together(alphabet, precursors):
                 precursors=precursors[:1],
                 alphabet=alphabet,
                 precursor_mass_tol=10.0,
+                isolation_window_width=1.4,
                 isotope_error_range=(0, 1),
                 eos_token_id=alphabet.eos_idx,
             ),
