@@ -11,7 +11,7 @@ confidence intervals.
 flowchart TD
     A[predictions] --> B
 
-    subgraph B[00_csv_to_fasta.py]
+    subgraph B[csv_to_fasta.py]
         direction TB
         B1[Load and concat CSVs]
         B2[Score filter]
@@ -22,7 +22,7 @@ flowchart TD
     B --> C[peptides.fasta]
     C --> D
 
-    subgraph D[01_filter_9mers.py]
+    subgraph D[filter_9mers.py]
         direction TB
         D1[Parse FASTA]
         D2[Strip special tokens and mods]
@@ -36,7 +36,7 @@ flowchart TD
     D --> E[filtered_9mers.tsv]
     E --> F
 
-    subgraph F[02_predict_binding.py]
+    subgraph F[predict_binding.py]
         direction TB
         F1[Load peptides]
         F2[Predict EL score per allele via NetMHCpan]
@@ -48,7 +48,7 @@ flowchart TD
     G --> H
     G --> J
 
-    subgraph H[03_plot_logos.py]
+    subgraph H[plot_logos.py]
         direction TB
         H1[Group peptides by allele]
         H2[Build information-content matrix]
@@ -58,7 +58,7 @@ flowchart TD
 
     H --> I[per-allele logo plots]
 
-    subgraph J[04_compare_motifs.py]
+    subgraph J[compare_motifs.py]
         direction TB
         J1[Build observed PFMs per allele]
         J2[Load DTU reference PSSMs]
@@ -154,28 +154,28 @@ PERCENTILE=90 BOOTSTRAP=1000 sbatch run_comparison_slurm.sh
 
 ```bash
 # Step 0: Convert CSVs to FASTA (optional score filter)
-uv run python experiments/logo/00_csv_to_fasta.py \
+uv run python experiments/logo/csv_to_fasta.py \
     --input-dir /path/to/predictions/ \
     --output output/peptides.fasta \
     --min-score 0.9
 
 # Step 1: Filter to 9-mers (I/L normalization on by default)
-uv run python experiments/logo/01_filter_9mers.py \
+uv run python experiments/logo/filter_9mers.py \
     --input output/peptides.fasta \
     --output output/filtered_9mers.tsv
 
 # Step 2: Predict HLA-I binding via NetMHCpan 4.2
-uv run python experiments/logo/02_predict_binding.py \
+uv run python experiments/logo/predict_binding.py \
     --input output/filtered_9mers.tsv \
     --output output/binding_predictions.tsv
 
 # Step 3: Generate logo plots
-uv run python experiments/logo/03_plot_logos.py \
+uv run python experiments/logo/plot_logos.py \
     --input output/binding_predictions.tsv \
     --output-dir output/logos/
 
 # Step 4: Compare against DTU reference motifs
-uv run python experiments/logo/04_compare_motifs.py \
+uv run python experiments/logo/compare_motifs.py \
     --input output/binding_predictions.tsv \
     --reference-dir data/reference/ \
     --output output/motif_comparison.tsv
@@ -225,17 +225,17 @@ A375 melanoma HLA class I genotype (Cellosaurus CVCL_0132):
 
 | Script | Flag | Default | Description |
 |--------|------|---------|-------------|
-| `00_csv_to_fasta.py` | `--min-score` | None | Minimum score threshold |
-| `00_csv_to_fasta.py` | `--peptide-column` | `peptide_prediction_detokenized_unmodified` | CSV column with sequences |
-| `01_filter_9mers.py` | `--length` | 9 | Peptide length to keep |
-| `01_filter_9mers.py` | `--il-normalize` | enabled | Replace L with I |
-| `02_predict_binding.py` | `--alleles` | A375 genotype | Comma-separated HLA alleles |
-| `02_predict_binding.py` | `--rank-threshold` | 2.0 | EL %rank cutoff |
-| `02_predict_binding.py` | `--netmhcpan-home` | see `datasets.yaml` | NetMHCpan 4.2 path |
-| `03_plot_logos.py` | `--min-peptides` | 20 | Min binders per allele to plot |
-| `03_plot_logos.py` | `--format` | `pdf` | Output format |
-| `04_compare_motifs.py` | `--reference-dir` | required | Directory with DTU .mat files |
-| `04_compare_motifs.py` | `--min-peptides` | 20 | Min peptides per allele |
+| `csv_to_fasta.py` | `--min-score` | None | Minimum score threshold |
+| `csv_to_fasta.py` | `--peptide-column` | `peptide_prediction_detokenized_unmodified` | CSV column with sequences |
+| `filter_9mers.py` | `--length` | 9 | Peptide length to keep |
+| `filter_9mers.py` | `--il-normalize` | enabled | Replace L with I |
+| `predict_binding.py` | `--alleles` | A375 genotype | Comma-separated HLA alleles |
+| `predict_binding.py` | `--rank-threshold` | 2.0 | EL %rank cutoff |
+| `predict_binding.py` | `--netmhcpan-home` | see `datasets.yaml` | NetMHCpan 4.2 path |
+| `plot_logos.py` | `--min-peptides` | 20 | Min binders per allele to plot |
+| `plot_logos.py` | `--format` | `pdf` | Output format |
+| `compare_motifs.py` | `--reference-dir` | required | Directory with DTU .mat files |
+| `compare_motifs.py` | `--min-peptides` | 20 | Min peptides per allele |
 | `run_comparison.py` | `--percentile` | 95 | Percentile threshold (95 = top 5%) |
 | `run_comparison.py` | `--bootstrap` | 0 | Bootstrap iterations (0 = disabled) |
 
