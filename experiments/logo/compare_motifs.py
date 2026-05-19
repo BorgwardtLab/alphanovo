@@ -146,7 +146,7 @@ def plot_mirror_logo(
     reference_info = _reference_information_matrix(reference_pfm)
     observed_info = _observed_information_matrix(observed_peptides)
 
-    fig, ax = plt.subplots()
+    fig, ax = plt.subplots(figsize=(5, 1.5))
     logomaker.Logo(
         reference_info,
         ax=ax,

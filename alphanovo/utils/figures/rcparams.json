@@ -13,6 +13,5 @@
   "xtick.color": "#505153",
   "ytick.color": "#505153",
   "grid.color": "#505153",
-  "axes.linewidth": 1.5,
-  "figure.figsize": [5, 1.5]
+  "axes.linewidth": 1.5
 }
