@@ -102,7 +102,7 @@ def plot_logo(
         pseudocount=1.0,
     )
 
-    fig, ax = plt.subplots(figsize=(10, 2.5))
+    fig, ax = plt.subplots()
     logomaker.Logo(
         info_mat,
         ax=ax,
