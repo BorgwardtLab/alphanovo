@@ -27,18 +27,37 @@ Pipeline
     +------------------------+
               |
               v
-    motif_comparison.tsv + summary plot (PDF)
+    motif_comparison.tsv + summary plot (PDF) + mirrored reference/recovered logos
 """
 
+import json
 from pathlib import Path
 
+import logomaker
+import matplotlib as mpl
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 import typer
-from _motif_utils import build_pfm, compare_pfms, find_reference_mat, load_reference_pssm
+from _motif_utils import AMINO_ACIDS, build_pfm, compare_pfms, find_reference_mat, load_reference_pssm
 from loguru import logger
 
 app = typer.Typer()
+RCPARAMS_PATH = Path(__file__).parent.parent.parent / "alphanovo" / "utils" / "figures" / "rcparams.json"
+
+
+def apply_style() -> None:
+    """Apply the project's matplotlib rcParams for consistent styling."""
+    if RCPARAMS_PATH.exists():
+        with RCPARAMS_PATH.open() as f:
+            mpl.rcParams.update(json.load(f))
+    else:
+        logger.warning(f"rcparams.json not found at {RCPARAMS_PATH}, using matplotlib defaults")
+
+
+def sanitize_allele_name(allele: str) -> str:
+    """Convert an allele name to a filesystem-safe string."""
+    return allele.replace("*", "").replace(":", "_")
 
 
 def plot_comparison(results_df: pd.DataFrame, output_path: Path) -> None:
@@ -86,6 +105,88 @@ def plot_comparison(results_df: pd.DataFrame, output_path: Path) -> None:
     logger.info(f"Saved comparison plot to {output_path}")
 
 
+def _reference_information_matrix(reference_pfm: np.ndarray) -> pd.DataFrame:
+    prob_df = pd.DataFrame(reference_pfm, columns=list(AMINO_ACIDS))
+    return logomaker.transform_matrix(prob_df, from_type="probability", to_type="information")
+
+
+def _observed_information_matrix(peptides: list[str]) -> pd.DataFrame:
+    info_df = logomaker.alignment_to_matrix(
+        sequences=peptides,
+        to_type="information",
+        pseudocount=1.0,
+    )
+    return info_df.reindex(columns=list(AMINO_ACIDS), fill_value=0.0)
+
+
+def plot_mirror_logo(
+    observed_peptides: list[str],
+    reference_pfm: np.ndarray,
+    allele: str,
+    output_dir: Path,
+) -> Path:
+    """Plot reference motif above the axis and recovered motif mirrored below it.
+
+    Parameters
+    ----------
+    observed_peptides : list[str]
+        Peptides assigned to the allele by the model pipeline.
+    reference_pfm
+        Reference probability matrix for the allele.
+    allele : str
+        HLA allele name for the plot title and output file.
+    output_dir : Path
+        Directory where the PDF should be written.
+
+    Returns
+    -------
+    Path
+        Path to the saved mirrored-logo PDF.
+    """
+    reference_info = _reference_information_matrix(reference_pfm)
+    observed_info = _observed_information_matrix(observed_peptides)
+
+    fig, ax = plt.subplots()
+    logomaker.Logo(
+        reference_info,
+        ax=ax,
+        color_scheme="chemistry",
+        stack_order="big_on_top",
+        show_spines=False,
+        vsep=0.005,
+    )
+    logomaker.Logo(
+        -observed_info,
+        ax=ax,
+        color_scheme="chemistry",
+        stack_order="big_on_top",
+        show_spines=False,
+        vsep=0.005,
+        flip_below=True,
+    )
+
+    reference_height = float(reference_info.sum(axis=1).max())
+    observed_height = float(observed_info.sum(axis=1).max())
+    y_limit = max(reference_height, observed_height, 1.0) * 1.15
+    ax.set_ylim(-y_limit, y_limit)
+    ax.axhline(y=0, color="gray", linewidth=0.8)
+    ax.set_ylabel("Information (bits)")
+    ax.set_xlabel("Position")
+    ax.set_title(f"{allele}: reference / recovered (n = {len(observed_peptides)})")
+    ax.text(0.01, 0.95, "Reference", transform=ax.transAxes, ha="left", va="top")
+    ax.text(0.01, 0.05, "Recovered", transform=ax.transAxes, ha="left", va="bottom")
+    for spine in ("top", "right"):
+        ax.spines[spine].set_visible(False)
+    plt.tight_layout()
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    out_path = output_dir / f"{sanitize_allele_name(allele)}_mirror_logo.pdf"
+    fig.savefig(out_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    logger.info(f"Saved mirror logo to {out_path}")
+    return out_path
+
+
 @app.command()
 def main(
     input_path: Path = typer.Option(..., "--input", "-i", help="Binding predictions TSV from step 2"),
@@ -101,6 +202,8 @@ def main(
         logger.error(f"Reference directory not found: {reference_dir}")
         raise typer.Exit(code=1)
 
+    apply_style()
+
     df = pd.read_csv(input_path, sep="\t")
     if df.empty:
         logger.warning("No binding predictions found")
@@ -110,6 +213,7 @@ def main(
     logger.info(f"Alleles in data: {', '.join(alleles)}")
 
     results = []
+    mirror_logo_dir = output_path.parent / "mirror_logos"
     for allele in alleles:
         observed_peptides = df[df["allele"] == allele]["peptide"].tolist()
 
@@ -130,6 +234,7 @@ def main(
         metrics["n_observed"] = len(observed_peptides)
         metrics["reference_file"] = mat_path.name
         results.append(metrics)
+        plot_mirror_logo(observed_peptides, ref_pfm, allele, mirror_logo_dir)
 
         logger.info(
             f"{allele}: Spearman={metrics['spearman_mean']:.3f} (IC-weighted={metrics['spearman_ic_weighted']:.3f}), "
