@@ -54,7 +54,7 @@ def render(allele: str, output_dir: Path) -> Path:
     prob_df = pd.DataFrame(prob, columns=list(AMINO_ACIDS))
     info_df = logomaker.transform_matrix(prob_df, from_type="probability", to_type="information")
 
-    fig, ax = plt.subplots()
+    fig, ax = plt.subplots(figsize=(5, 1.5))
     logomaker.Logo(
         info_df,
         ax=ax,
