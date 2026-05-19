@@ -27,6 +27,8 @@ import typer
 from loguru import logger
 from run_comparison import ALLELES_STR, ALPHANOVO_PREDICTIONS, MOD_MASS, MOD_UNIMOD, _run_step
 
+from alphanovo.utils.figures.visual_config import EDGE_COLORS, PLOT_RCPARAMS, apply_style
+
 app = typer.Typer()
 
 SCRIPTS_DIR = Path(__file__).parent
@@ -36,6 +38,22 @@ BENCH_ROOT = DATA_DIR / "bench"
 BINDER_BENCH_ROOT = BINDER_RECOVERY_DIR / "bench"
 DATASETS = ("10ms", "3ms")
 EXTERNAL_MODELS = ("AlphaNovo", "InstaNovo", "PiPrimeNovo")
+PLOTTED_EXTERNAL_MODELS = ("InstaNovo", "PiPrimeNovo")
+DEFAULT_ALPHANOVO_MODEL = "ms5_1029_e13"
+PLOT_LABELS = {DEFAULT_ALPHANOVO_MODEL: "AlphaNovo"}
+PLOT_COLORS = {
+    DEFAULT_ALPHANOVO_MODEL: EDGE_COLORS["AlphaNovo"],
+    "InstaNovo": EDGE_COLORS["InstaNovo"],
+    "PiPrimeNovo": EDGE_COLORS["PiPrimeNovo"],
+}
+BINDER_PLOT_RCPARAMS = {
+    **PLOT_RCPARAMS,
+    "axes.labelsize": 12,
+    "axes.titlesize": 14,
+    "xtick.labelsize": 10,
+    "ytick.labelsize": 10,
+    "legend.fontsize": 11,
+}
 NETMHCPAN_MIN_LENGTH = 8
 NETMHCPAN_MAX_LENGTH = 14
 FILTERED_PEPTIDES_NAME = "filtered_peptides.tsv"
@@ -258,8 +276,12 @@ def write_combined_outputs(rows: list[dict[str, object]], output_dir: Path) -> N
 
     plot_path = output_dir / "binder_curve.pdf"
     png_path = output_dir / "binder_curve.png"
+    count_plot_path = output_dir / "binder_count_curve.pdf"
+    count_png_path = output_dir / "binder_count_curve.png"
     plot_curve(curve_df, plot_path)
     plot_curve(curve_df, png_path)
+    plot_binder_count_curve(curve_df, count_plot_path)
+    plot_binder_count_curve(curve_df, count_png_path)
 
     markdown_path = output_dir / "binder_curve.md"
     timestamp = datetime.now(tz=UTC).strftime("%Y-%m-%d %H:%M UTC")
@@ -274,6 +296,10 @@ def write_combined_outputs(rows: list[dict[str, object]], output_dir: Path) -> N
         "",
         "![Binder recovery curves](binder_curve.png)",
         "",
+        "## Absolute binder counts",
+        "",
+        "![Absolute binder count curves](binder_count_curve.png)",
+        "",
         "## Full-set summary",
         "",
         summary_table,
@@ -282,7 +308,10 @@ def write_combined_outputs(rows: list[dict[str, object]], output_dir: Path) -> N
         "",
     ]
     markdown_path.write_text("\n".join(lines) + "\n")
-    logger.info(f"Wrote {summary_path}, {curve_path}, {markdown_path}, {plot_path}, and {png_path}")
+    logger.info(
+        f"Wrote {summary_path}, {curve_path}, {markdown_path}, {plot_path}, {png_path}, "
+        f"{count_plot_path}, and {count_png_path}"
+    )
 
 
 def _markdown_table(df: pd.DataFrame) -> str:
@@ -299,49 +328,62 @@ def _markdown_table(df: pd.DataFrame) -> str:
     return "\n".join(lines)
 
 
-def plot_curve(curve_df: pd.DataFrame, output_path: Path) -> None:
-    """Plot binder-ratio curves for external models and the best bench model."""
+def _selected_plot_models(curve_df: pd.DataFrame) -> list[str]:
+    """Return models shown in binder-curve plots."""
+    available_models = set(curve_df["model"])
+    selected = []
+    if DEFAULT_ALPHANOVO_MODEL in available_models:
+        selected.append(DEFAULT_ALPHANOVO_MODEL)
+    selected.extend(model for model in PLOTTED_EXTERNAL_MODELS if model in available_models)
+    return selected
+
+
+def _plot_metric_curve(curve_df: pd.DataFrame, output_path: Path, metric: str, ylabel: str) -> None:
+    """Plot a binder-curve metric for external models and the default AlphaNovo model."""
     datasets = sorted(curve_df["dataset"].unique())
-    bench = curve_df[~curve_df["model"].isin(EXTERNAL_MODELS)]
-    best_bench = None
-    if not bench.empty:
-        auc_rows = []
-        for model, sub in bench.groupby("model"):
-            vals = []
-            for dataset in datasets:
-                ds = sub[sub["dataset"] == dataset].sort_values("percentile")
-                if len(ds) > 1:
-                    vals.append(
-                        float(
-                            np.trapezoid(ds["binder_ratio"], ds["percentile"])
-                            / (ds["percentile"].iloc[-1] - ds["percentile"].iloc[0])
-                        )
-                    )
-            auc_rows.append((model, float(np.mean(vals)) if vals else np.nan))
-        best_bench = max(auc_rows, key=lambda item: item[1])[0]
+    selected = _selected_plot_models(curve_df)
 
-    selected = [model for model in EXTERNAL_MODELS if model in set(curve_df["model"])]
-    if best_bench is not None:
-        selected.append(best_bench)
+    apply_style()
+    plt.rcParams.update(BINDER_PLOT_RCPARAMS)
 
-    fig, axes = plt.subplots(1, len(datasets), figsize=(5.5 * len(datasets), 4.2), sharey=True)
+    fig, axes = plt.subplots(1, len(datasets), figsize=(5.8 * len(datasets), 4.2), sharey=True)
     axes = np.atleast_1d(axes)
+    legend_handles = {}
     for ax, dataset in zip(axes, datasets, strict=True):
         for model in selected:
             sub = curve_df[(curve_df["dataset"] == dataset) & (curve_df["model"] == model)].sort_values("percentile")
             if sub.empty:
                 continue
-            ax.plot(sub["percentile"], sub["binder_ratio"], label=model)
+            label = PLOT_LABELS.get(model, model)
+            (line,) = ax.plot(sub["percentile"], sub[metric], label=label, color=PLOT_COLORS[model])
+            legend_handles.setdefault(label, line)
         ax.invert_xaxis()
         ax.set_title(dataset)
-        ax.set_xlabel("Confidence percentile cutoff (strictest to loosest)")
+        ax.set_xlabel("Confidence percentile cutoff")
         ax.grid(visible=True, alpha=0.3)
-    axes[0].set_ylabel("Binder ratio (binders / peptides)")
-    axes[-1].legend(loc="best", frameon=True)
-    fig.tight_layout()
+    axes[0].set_ylabel(ylabel)
+    fig.legend(
+        legend_handles.values(),
+        legend_handles.keys(),
+        loc="lower center",
+        bbox_to_anchor=(0.5, 0.02),
+        ncols=len(legend_handles),
+        frameon=True,
+    )
+    fig.tight_layout(rect=(0, 0.14, 1, 1))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
+
+
+def plot_curve(curve_df: pd.DataFrame, output_path: Path) -> None:
+    """Plot binder-ratio curves for external models and the default AlphaNovo model."""
+    _plot_metric_curve(curve_df, output_path, "binder_ratio", "Binder ratio (binders / peptides)")
+
+
+def plot_binder_count_curve(curve_df: pd.DataFrame, output_path: Path) -> None:
+    """Plot absolute binder-count curves for external models and the default AlphaNovo model."""
+    _plot_metric_curve(curve_df, output_path, "n_binders", "Number of binders")
 
 
 @app.command()
