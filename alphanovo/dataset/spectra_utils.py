@@ -144,10 +144,10 @@ def select_peak_indices(
 ) -> np.ndarray:
     """Return sorted indices of peaks surviving all filters.
 
-    Applies the same filter cascade as ``spectrum_utils.MsmsSpectrum``
-    (m/z range, precursor removal, relative-intensity threshold, top-k)
-    but returns **indices** into the original arrays so that per-peak
-    annotation columns can be sliced with the same selection.
+    Applies the filter cascade (m/z range, precursor removal,
+    relative-intensity threshold, top-k) and returns **indices** into the
+    original arrays so that per-peak annotation columns can be sliced
+    with the same selection.
 
     Parameters
     ----------
