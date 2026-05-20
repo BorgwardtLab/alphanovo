@@ -13,7 +13,6 @@ from alphanovo.model.losses.contrastive import (
     ContrastiveLoss,
     build_contrastive_pair_masks,
     build_positive_mask,
-    pad_to_fixed_length,
 )
 
 
@@ -91,25 +90,6 @@ class TestBuildContrastivePairMasks:
         )
         assert pos.equal(expected_pos)
         assert filtered.equal(expected_filtered)
-
-
-class TestPadToFixedLength:
-    def test_shorter_gets_padded(self):
-        tokens = torch.tensor([[1, 2, 3]])
-        padded = pad_to_fixed_length(tokens, 5)
-        assert padded.shape == (1, 5)
-        assert padded[0, 3:].equal(torch.zeros(2, dtype=torch.long))
-
-    def test_exact_length_unchanged(self):
-        tokens = torch.tensor([[1, 2, 3, 4, 5]])
-        padded = pad_to_fixed_length(tokens, 5)
-        assert padded.equal(tokens)
-
-    def test_longer_gets_truncated(self):
-        tokens = torch.tensor([[1, 2, 3, 4, 5, 6, 7]])
-        padded = pad_to_fixed_length(tokens, 5)
-        assert padded.shape == (1, 5)
-        assert padded.equal(torch.tensor([[1, 2, 3, 4, 5]]))
 
 
 class TestContrastiveLoss:
@@ -379,6 +359,7 @@ def _worker_variable_length(rank, world_size, results, shared_state_dict):
         s = torch.randn(4, 16)
         p = torch.randn(4, 16)
         tokens = torch.randint(1, 20, (4, seq_len))
+        tokens = F.pad(tokens, (0, loss_fn.max_length - tokens.shape[1]), value=0)
         charge = torch.randint(1, 5, (4,))
         loss = loss_fn(s, p, tokens, charge)
         results[f"loss_{rank}"] = loss.item()
@@ -428,8 +409,7 @@ class TestDistributedContrastiveLoss:
         )
 
     def test_variable_length_tokens_across_ranks(self):
-        """Ranks with different local sequence lengths should not hang
-        or error thanks to fixed-width padding."""
+        """Ranks with caller-padded token labels should not hang or error."""
         loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8, max_length=20)
         results = _spawn_test(_worker_variable_length, loss_fn)
         assert not torch.isnan(torch.tensor(results["loss_0"]))

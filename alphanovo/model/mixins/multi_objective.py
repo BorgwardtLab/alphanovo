@@ -2,6 +2,7 @@
 
 import copy
 import warnings
+from typing import cast
 
 import torch
 from loguru import logger
@@ -333,6 +334,7 @@ class MultiObjectiveMixin:
                     self.peptide_pooler.attention_max_weight,
                 )
 
+        contrastive_tokens = self._pad_contrastive_tokens(gt_tokens)
         corruptions = None
         corrupt_cfg = cont_cfg["corruptions"]
         if corrupt_cfg["enabled"] and corrupt_cfg["k"] > 0:
@@ -342,15 +344,27 @@ class MultiObjectiveMixin:
                 cont_cfg,
                 peptide_pool_metrics,
             )
+            corruptions = ContrastiveCorruptionBatch(
+                peptide_embed=corruptions.peptide_embed,
+                tokens=self._pad_contrastive_tokens(corruptions.tokens),
+                changed=corruptions.changed,
+                fallback=corruptions.fallback,
+            )
         if corruptions is None:
-            return self.contrastive_loss(contrastive_spectrum_embed, peptide_embed, gt_tokens, precursors[:, 1])
+            return self.contrastive_loss(
+                contrastive_spectrum_embed, peptide_embed, contrastive_tokens, precursors[:, 1]
+            )
         return self.contrastive_loss(
             contrastive_spectrum_embed,
             peptide_embed,
-            gt_tokens,
+            contrastive_tokens,
             precursors[:, 1],
             corruptions=corruptions,
         )
+
+    def _pad_contrastive_tokens(self, tokens: Tensor) -> Tensor:
+        """Pad contrastive token labels to the model maximum sequence length."""
+        return cast("Tensor", self.alphabet.pad_to_length(tokens, self.max_length))
 
     def _encode_contrastive_corruptions(
         self,
@@ -385,6 +399,8 @@ class MultiObjectiveMixin:
                 self.peptide_pooler,
             )
             if cont_cfg["pooling"] == "query":
+                if peptide_pool_metrics is None:
+                    raise ValueError("query pooling metrics must be cached before encoding corruptions.")
                 self.peptide_pooler.attention_entropy = peptide_pool_metrics[0]
                 self.peptide_pooler.attention_max_weight = peptide_pool_metrics[1]
         return ContrastiveCorruptionBatch(

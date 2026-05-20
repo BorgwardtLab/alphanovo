@@ -35,27 +35,6 @@ def all_gather_with_grad(tensor: Tensor) -> Tensor:
     return torch.cat(all_gather_autograd(tensor), dim=0)
 
 
-def pad_to_fixed_length(tokens: Tensor, max_length: int) -> Tensor:
-    """Right-pad token tensor to a fixed sequence length.
-
-    Parameters
-    ----------
-    tokens : Tensor
-        Token indices of shape ``(B, L)`` where ``L <= max_length``.
-    max_length : int
-        Target sequence length.
-
-    Returns
-    -------
-    Tensor
-        Padded tensor of shape ``(B, max_length)``.
-    """
-    pad_amount = max_length - tokens.shape[1]
-    if pad_amount > 0:
-        return F.pad(tokens, (0, pad_amount), value=0)
-    return tokens[:, :max_length]
-
-
 def all_gather_no_grad(tensor: Tensor) -> Tensor:
     """Gather tensors across ranks without gradients.
 
@@ -203,8 +182,9 @@ class ContrastiveLoss(nn.Module):
         Projection dimensionality for the shared space.  Ignored when
         ``use_projection`` is False.
     max_length : int
-        Fixed token sequence length for cross-rank gathering. Sequences
-        shorter than this are zero-padded; longer are truncated.
+        Expected token sequence length for cross-rank gathering. Callers
+        should pad or truncate token labels to this length before invoking
+        the loss in distributed training.
     logit_bias_init : float
         Initial value for the learned logit bias.
     use_projection : bool
@@ -261,8 +241,9 @@ class ContrastiveLoss(nn.Module):
         peptide_embed : Tensor
             Local peptide representations of shape ``(B, D)``.
         gt_tokens : Tensor
-            Local ground-truth token indices of shape ``(B, L)``.
-            Padded to ``max_length`` before cross-rank gathering.
+            Local ground-truth token indices of shape ``(B, L)``. In
+            distributed training, callers must provide the same ``L`` on
+            every rank, normally ``max_length``.
         charge : Tensor
             Local charge states of shape ``(B,)``, integer-valued.
         corruptions : ContrastiveCorruptionBatch, optional
@@ -278,8 +259,8 @@ class ContrastiveLoss(nn.Module):
         s, p_local = self._project_local_embeddings(spectrum_embed, peptide_embed, prepared_corruptions)
         p_all = all_gather_with_grad(p_local)
 
-        tokens_fixed = pad_to_fixed_length(gt_tokens, self.max_length)
-        local_columns = self._build_local_columns(tokens_fixed, charge.long(), prepared_corruptions)
+        self._validate_token_width(gt_tokens, "gt_tokens")
+        local_columns = self._build_local_columns(gt_tokens, charge.long(), prepared_corruptions)
         tokens_all = all_gather_no_grad(local_columns.tokens)
         charge_all = all_gather_no_grad(local_columns.charge)
         column_is_true_all = all_gather_no_grad(local_columns.is_true).bool()
@@ -287,7 +268,7 @@ class ContrastiveLoss(nn.Module):
         cos_sim = s @ p_all.T
         z = self.logit_scale.exp().clamp(max=100.0) * cos_sim + self.logit_bias
         pos, filtered_corrupt = build_contrastive_pair_masks(
-            tokens_fixed,
+            gt_tokens,
             charge.long(),
             tokens_all,
             charge_all,
@@ -320,6 +301,16 @@ class ContrastiveLoss(nn.Module):
             )
         )
         return loss
+
+    def _validate_token_width(self, tokens: Tensor, name: str) -> None:
+        """Validate token columns before distributed all-gather."""
+        if tokens.dim() != 2:
+            raise ValueError(f"{name} must be a 2D token tensor, got {tokens.dim()}D.")
+        if dist.is_initialized() and dist.get_world_size() > 1 and tokens.shape[1] != self.max_length:
+            raise ValueError(
+                f"{name} must be padded to max_length={self.max_length} before distributed contrastive "
+                f"gathering, got length {tokens.shape[1]}."
+            )
 
     def _prepare_corruptions(
         self,
@@ -390,14 +381,14 @@ class ContrastiveLoss(nn.Module):
                 is_true=torch.ones(tokens_fixed.shape[0], dtype=torch.long, device=tokens_fixed.device),
             )
 
-        corrupted_tokens_fixed = pad_to_fixed_length(corruptions.tokens, self.max_length)
+        self._validate_token_width(corruptions.tokens, "corruptions.tokens")
         return _LocalColumns(
-            tokens=torch.cat([tokens_fixed, corrupted_tokens_fixed], dim=0),
+            tokens=torch.cat([tokens_fixed, corruptions.tokens], dim=0),
             charge=torch.cat([charge, charge.repeat_interleave(corruptions.k)], dim=0),
             is_true=torch.cat(
                 [
                     torch.ones(tokens_fixed.shape[0], dtype=torch.long, device=tokens_fixed.device),
-                    torch.zeros(corrupted_tokens_fixed.shape[0], dtype=torch.long, device=tokens_fixed.device),
+                    torch.zeros(corruptions.tokens.shape[0], dtype=torch.long, device=tokens_fixed.device),
                 ],
                 dim=0,
             ),

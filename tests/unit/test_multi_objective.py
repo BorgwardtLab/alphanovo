@@ -527,7 +527,8 @@ class TestMultiObjectiveEnabled:
             )
 
         assert "contrastive" in losses
-        assert torch.equal(captured["gt_tokens"], inputs["gt_tokens"])
+        expected_tokens = model.alphabet.pad_to_length(inputs["gt_tokens"], model.max_length)
+        assert torch.equal(captured["gt_tokens"], expected_tokens)
         assert torch.equal(captured["charge"], inputs["precursors"][:, 1])
 
         if pooling == "cls":
@@ -619,7 +620,8 @@ class TestMultiObjectiveEnabled:
         assert len(encoder_calls) == 2
         assert torch.equal(encoder_calls[1][0], corrupt_tokens.reshape(4, corrupt_tokens.shape[-1]))
         assert torch.equal(encoder_calls[1][1], inputs["precursors"].repeat_interleave(2, dim=0))
-        assert torch.equal(captured["corrupted_tokens"], corrupt_tokens)
+        expected_corrupt_tokens = model.alphabet.pad_to_length(corrupt_tokens, model.max_length)
+        assert torch.equal(captured["corrupted_tokens"], expected_corrupt_tokens)
         assert torch.equal(captured["corruption_changed"], corruptions.changed)
         assert torch.equal(captured["corruption_fallback"], corruptions.fallback)
         assert torch.equal(captured["corrupted_peptide_embed"], corrupt_pep_out[:, 0])
