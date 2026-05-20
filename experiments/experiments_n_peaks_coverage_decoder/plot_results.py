@@ -3,6 +3,8 @@ import pandas as pd
 import seaborn as sns
 from pyprojroot import here
 
+from alphanovo.utils.figures.visual_config import BRIGHT_PALETTE
+
 
 def load_default_casanovo_results() -> pd.DataFrame:
     return pd.read_csv(
@@ -12,15 +14,7 @@ def load_default_casanovo_results() -> pd.DataFrame:
 
 
 def make_plot(dfs: list[pd.DataFrame]) -> None:
-    # Define custom colors for different settings
-    colors = [
-        "#FF7F62",
-        "#45B7C4",
-        "#7FB77E",
-        "#B45FD3",
-        "#FFD700",  # Added gold color
-        "#4169E1",  # Added royal blue color
-    ]  # Add more colors if needed
+    colors = BRIGHT_PALETTE
     # Create a new 'settings' column by concatenating coverage, n_peaks and model
     dfs["settings"] = dfs.apply(
         lambda row: f"{row['model']} (n_peaks={row['n_peaks']}, coverage={row['coverage']})",

@@ -1,21 +1,21 @@
 import matplotlib.pyplot as plt
 import pandas as pd
-import seaborn as sns
 from pyprojroot import here
+
+from alphanovo.utils.figures.visual_config import BRIGHT_PALETTE, EDGE_COLORS
 
 
 def main() -> None:
     set_sizes_df = pd.read_csv(here() / "data" / "metaproteomics" / "sample_fdr" / "set_sizes_df.csv")
 
-    colors = sns.color_palette("pastel")
     colors = {
-        "sage": colors[0],
-        "alphanovo": colors[1],
-        "instanovo": colors[2],
-        "sage_alphanovo": colors[1],
-        "sage_instanovo": colors[2],
-        "alphanovo_instanovo": colors[4],
-        "all_three": colors[3],
+        "sage": BRIGHT_PALETTE[2],
+        "alphanovo": EDGE_COLORS["AlphaNovo"],
+        "instanovo": EDGE_COLORS["InstaNovo"],
+        "sage_alphanovo": EDGE_COLORS["AlphaNovo"],
+        "sage_instanovo": EDGE_COLORS["InstaNovo"],
+        "alphanovo_instanovo": BRIGHT_PALETTE[5],
+        "all_three": BRIGHT_PALETTE[6],
     }
 
     # Create a figure with 3 subplots

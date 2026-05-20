@@ -4,6 +4,8 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import seaborn as sns
 
+from alphanovo.utils.figures.visual_config import BRIGHT_PALETTE
+
 # Read the CSV files
 # df_massive = pd.read_csv('/fs/pool/pool-mann-borgwardt/alphanovo/alphanovo/casanovo-arch/ninespecies_results/species_benchmark_results_casanovo_alphanovo_pipeline_12_layers.csv')
 # df_metaptcm = pd.read_csv('/fs/pool/pool-mann-borgwardt/alphanovo/alphanovo/casanovo-arch/ninespecies_results/species_benchmark_results_casanovo_alphanovo_pipeline_6_layers.csv')
@@ -35,9 +37,9 @@ plt.figure(figsize=(15, 8))
 sns.set_style("whitegrid")
 # Replace the set_palette line with custom color mapping
 custom_palette = {
-    "25M": "#94a3c3",
-    "198M": "#e78ac3",
-}  # Blue for MASSIVE, orange for MetaPTCM
+    "25M": BRIGHT_PALETTE[0],
+    "198M": BRIGHT_PALETTE[1],
+}
 
 # Create the barplot
 sns.barplot(

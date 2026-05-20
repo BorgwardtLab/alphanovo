@@ -7,6 +7,7 @@ import pandas as pd
 import seaborn as sns
 from pyprojroot import here
 
+from alphanovo.utils.figures.visual_config import BRIGHT_PALETTE
 from alphanovo.utils.plot import setup_plotting_parameters
 
 
@@ -76,7 +77,7 @@ def create_plot(data: pd.DataFrame) -> None:
         x="step",
         y="train_loss_step",
         hue="model_label",
-        palette="viridis",
+        palette=BRIGHT_PALETTE[: data["model_label"].nunique()],
     )
 
 

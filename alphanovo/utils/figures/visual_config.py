@@ -60,15 +60,19 @@ def lighten_color(color: str, amount: float = 0.25) -> str:
     return to_hex((r, g, b), keep_alpha=False)
 
 
+BRIGHT_PALETTE = ["#4477AA", "#EE6677", "#228833", "#CCBB44", "#66CCEE", "#AA3377", "#BBBBBB"]
+
 EDGE_COLORS = {
-    "AlphaNovo": "#155e65",
-    "InstaNovo": "#f55f74",
-    "CasaNovo": "#8cc5e3",
-    "PiPrimeNovo": "#4a2377",
+    "AlphaNovo": "#4477AA",
+    "InstaNovo": "#EE6677",
+    "CasaNovo": "#66CCEE",
+    "Casanovo": "#66CCEE",
+    "PiPrimeNovo": "#AA3377",
+    "PiPrimenovo": "#AA3377",
+    # Unused palette colors for future models: #228833, #CCBB44, #BBBBBB
 }
 
-FACE_COLORS = {k: lighten_color(v) for k, v in EDGE_COLORS.items()}
-FACE_COLORS["AlphaNovo"] = "#36a4ae"  # Custom override
+FACE_COLORS = EDGE_COLORS.copy()
 
 FONT_SIZES = {
     "title": 20,
