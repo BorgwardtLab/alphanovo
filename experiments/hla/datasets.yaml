@@ -2,8 +2,8 @@
 #
 # Each entry defines a dataset with its input directory and default parameters.
 # Run a dataset by name:
-#   uv run python experiments/logo/run_dataset.py --dataset 10ms
-#   uv run python experiments/logo/run_dataset.py --dataset all
+#   uv run python experiments/hla/run_dataset.py --dataset 10ms
+#   uv run python experiments/hla/run_dataset.py --dataset all
 
 datasets:
   10ms:

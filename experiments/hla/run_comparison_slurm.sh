@@ -11,6 +11,6 @@ set -euo pipefail
 
 cd "$(git -C "${SLURM_SUBMIT_DIR:-.}" rev-parse --show-toplevel)"
 
-uv run python experiments/logo/run_comparison.py \
+uv run python experiments/hla/run_comparison.py \
     --percentile "${PERCENTILE:-95}" \
     --bootstrap "${BOOTSTRAP:-1000}"

@@ -4,9 +4,9 @@ Usage
 -----
 ::
 
-    uv run python experiments/logo/run_comparison.py --percentile 90
-    uv run python experiments/logo/run_comparison.py --percentile 95
-    uv run python experiments/logo/run_comparison.py --percentile 90 --bootstrap 1000
+    uv run python experiments/hla/run_comparison.py --percentile 90
+    uv run python experiments/hla/run_comparison.py --percentile 95
+    uv run python experiments/hla/run_comparison.py --percentile 90 --bootstrap 1000
 """
 
 import os
