@@ -12,34 +12,7 @@ import torch
 import torch.distributed as dist
 import torch.nn.functional as F  # noqa: N812
 from torch import Tensor, nn
-from torch.autograd import Function
-
-
-class _AllGatherWithGrad(Function):
-    """all_gather that propagates gradients back to every rank.
-
-    On the forward pass each rank contributes its local tensor; the
-    output is the concatenation across all ranks. On the backward pass
-    every rank receives gradient for the *full* gathered tensor (because
-    every rank's loss touches every gathered embedding). We all_reduce
-    the full gradient so each rank accumulates contributions from all
-    other ranks' losses, then slice out the local chunk.
-    """
-
-    @staticmethod
-    def forward(ctx: "torch.autograd.function.FunctionCtx", tensor: Tensor) -> Tensor:
-        world_size = dist.get_world_size()
-        gathered = [torch.empty_like(tensor) for _ in range(world_size)]
-        dist.all_gather(gathered, tensor)
-        ctx.rank = dist.get_rank()
-        ctx.batch_size = tensor.shape[0]
-        return torch.cat(gathered, dim=0)
-
-    @staticmethod
-    def backward(ctx: "torch.autograd.function.FunctionCtx", grad_output: Tensor) -> Tensor:
-        dist.all_reduce(grad_output, op=dist.ReduceOp.SUM)
-        start = ctx.rank * ctx.batch_size
-        return grad_output[start : start + ctx.batch_size]
+from torch.distributed.nn.functional import all_gather as all_gather_autograd
 
 
 def all_gather_with_grad(tensor: Tensor) -> Tensor:
@@ -59,7 +32,7 @@ def all_gather_with_grad(tensor: Tensor) -> Tensor:
     """
     if not dist.is_initialized() or dist.get_world_size() == 1:
         return tensor
-    return _AllGatherWithGrad.apply(tensor)
+    return torch.cat(all_gather_autograd(tensor), dim=0)
 
 
 def pad_to_fixed_length(tokens: Tensor, max_length: int) -> Tensor:
