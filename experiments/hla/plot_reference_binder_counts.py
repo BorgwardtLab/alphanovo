@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 import subprocess
 from collections import defaultdict
@@ -25,6 +24,15 @@ SCRIPTS_DIR = Path(__file__).parent
 DATA_DIR = SCRIPTS_DIR / "data"
 REFERENCE_DIR = DATA_DIR / "reference"
 BINDER_RECOVERY_DIR = DATA_DIR / "binder_recovery"
+PAPER_WIDTH_PT = 597.50787
+PAPER_HEIGHT_PT = 845.04684
+PAPER_TEXTWIDTH_PT = 372.0
+PAPER_TEXTHEIGHT_PT = 552.69478
+PAPER_LEFT_MARGIN_PT = 100.44613
+PAPER_RIGHT_MARGIN_PT = 125.06174
+PAPER_TOP_MARGIN_PT = 73.97717
+PAPER_BOTTOM_MARGIN_PT = 218.37489
+LOGO_Y_MAX_BITS = 4.4
 
 A375_ALLELES = (
     "HLA-A01:01",
@@ -59,11 +67,6 @@ FIGURE_RCPARAMS = {
 def display_allele(allele: str) -> str:
     """Format an HLA allele with the conventional star notation."""
     return re.sub(r"HLA-([A-Z])(\d{2}:\d{2})", r"HLA-\1*\2", allele)
-
-
-def sanitize_allele_name(allele: str) -> str:
-    """Convert an allele name to a filesystem-safe string."""
-    return allele.replace("*", "").replace(":", "_")
 
 
 def latex_escape(value: str) -> str:
@@ -169,20 +172,6 @@ def plot_reference_logo(ax: plt.Axes, allele: str, reference_dir: Path, *, title
         ax.spines[spine].set_visible(False)
 
 
-def render_logo_asset(allele: str, reference_dir: Path, output_dir: Path) -> Path:
-    """Render a compact reference logo for inclusion in LaTeX."""
-    fig, ax = plt.subplots(figsize=(3.3, 0.9))
-    plot_reference_logo(ax, allele, reference_dir, title=False)
-    ax.tick_params(axis="both", labelsize=7, length=2, pad=1)
-    ax.yaxis.label.set_size(7)
-    fig.tight_layout(pad=0.05)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    output_path = output_dir / f"{sanitize_allele_name(allele)}_reference_logo.pdf"
-    fig.savefig(output_path, dpi=300, bbox_inches="tight", pad_inches=0.01)
-    plt.close(fig)
-    return output_path
-
-
 def plot_counts_table(ax: plt.Axes, counts: pd.DataFrame, models: list[str]) -> None:
     """Plot per-model binder counts and ratios for one allele as a table."""
     ordered = counts.set_index("model").loc[models].reset_index()
@@ -265,17 +254,108 @@ def plot_figure(  # noqa: PLR0913
     logger.info(f"Saved {output_path}")
 
 
+AA_COLORS = {
+    "A": "555555",
+    "C": "B8860B",
+    "D": "D62728",
+    "E": "D62728",
+    "F": "555555",
+    "G": "FF7F0E",
+    "H": "1F77B4",
+    "I": "555555",
+    "K": "1F77B4",
+    "L": "555555",
+    "M": "555555",
+    "N": "2CA02C",
+    "P": "8C564B",
+    "Q": "2CA02C",
+    "R": "1F77B4",
+    "S": "2CA02C",
+    "T": "2CA02C",
+    "V": "555555",
+    "W": "555555",
+    "Y": "555555",
+}
+
+
 def latex_color_defs(models: list[str]) -> str:
-    """Build LaTeX color definitions for model names."""
+    """Build LaTeX color definitions for model names and amino acids."""
     lines = []
     for model in models:
         color = MODEL_COLORS.get(model, "#333333").lstrip("#")
         lines.append(f"\\definecolor{{{model}Color}}{{HTML}}{{{color}}}")
+    for amino_acid, color in AA_COLORS.items():
+        lines.append(f"\\definecolor{{aa{amino_acid}}}{{HTML}}{{{color}}}")
+    return "\n".join(lines)
+
+
+def logo_layout(cell_width_cm: float) -> tuple[float, float, float]:
+    """Return y-axis gutter, plot gap, and sequence-logo plotting width."""
+    axis_width_cm = 0.82
+    plot_gap_cm = 0.42
+    return axis_width_cm, plot_gap_cm, cell_width_cm - axis_width_cm - plot_gap_cm
+
+
+def latex_reference_logo(  # noqa: PLR0913
+    allele: str,
+    reference_dir: Path,
+    logo_width_cm: float = 3.95,
+    bit_height_cm: float = 0.15,
+    y_max_bits: float = LOGO_Y_MAX_BITS,
+    min_letter_height_bits: float = 0.04,
+) -> str:
+    """Build a compact TikZ sequence logo directly from a DTU reference motif."""
+    info = reference_information_matrix(allele, reference_dir)
+    positions = len(info)
+    axis_width_cm, plot_gap_cm, plot_width_cm = logo_layout(logo_width_cm)
+    axis_x_cm = axis_width_cm
+    plot_left_cm = axis_x_cm + plot_gap_cm
+    plot_right_cm = plot_left_cm + plot_width_cm
+    position_step_cm = plot_width_cm / positions
+    letter_width_cm = position_step_cm * 0.78
+    logo_height = y_max_bits * bit_height_cm
+    lines = [
+        r"\begin{tikzpicture}[x=1cm,y=1cm]",
+        rf"\path[use as bounding box] (0,-0.16) rectangle ({logo_width_cm:.3f},{logo_height + 0.03:.3f});",
+        rf"\draw[black!45,line width=0.25pt] ({axis_x_cm:.3f},0) -- ({axis_x_cm:.3f},{logo_height:.3f});",
+        rf"\draw[black!35,line width=0.25pt] ({axis_x_cm:.3f},0) -- ({plot_right_cm:.3f},0);",
+        rf"\node[rotate=90,font=\tiny,inner sep=0pt] at (0.080,{logo_height / 2:.3f}) {{bits}};",
+    ]
+    for tick in (0, 2, 4):
+        y = tick * bit_height_cm
+        lines.extend(
+            [
+                rf"\draw[black!45,line width=0.25pt] ({axis_x_cm - 0.04:.3f},{y:.3f}) -- ({axis_x_cm:.3f},{y:.3f});",
+                rf"\node[font=\tiny,anchor=east,inner sep=0.5pt] at ({axis_x_cm - 0.055:.3f},{y:.3f}) {{{tick}}};",
+            ]
+        )
+    for position in range(positions):
+        label_x = plot_left_cm + position * position_step_cm + position_step_cm / 2
+        lines.append(rf"\node[font=\tiny,inner sep=0pt] at ({label_x:.3f},-0.095) {{{position + 1}}};")
+    lines.append(r"\begin{scope}")
+    lines.append(rf"\clip ({plot_left_cm:.3f},0) rectangle ({plot_right_cm:.3f},{logo_height + 0.03:.3f});")
+    for position in range(positions):
+        x = plot_left_cm + position * position_step_cm + (position_step_cm - letter_width_cm) / 2
+        cumulative = 0.0
+        row = info.iloc[position].sort_values()
+        for amino_acid, raw_height_bits in row.items():
+            height_bits = float(raw_height_bits)
+            if height_bits < min_letter_height_bits:
+                continue
+            height_cm = height_bits * bit_height_cm
+            y = cumulative * bit_height_cm
+            lines.append(
+                rf"\node[inner sep=0pt,anchor=south west,text=aa{amino_acid}] at ({x:.3f},{y:.3f}) "
+                rf"{{\resizebox{{{letter_width_cm:.3f}cm}}{{{height_cm:.3f}cm}}{{\bfseries {amino_acid}}}}};"
+            )
+            cumulative += height_bits
+    lines.append(r"\end{scope}")
+    lines.append(r"\end{tikzpicture}")
     return "\n".join(lines)
 
 
 def latex_table(counts: pd.DataFrame, models: list[str]) -> str:
-    """Build a LaTeX tabular with bold best values and underlined runner-up values."""
+    """Build a compact LaTeX tabular with best and runner-up values marked."""
     ordered = counts.set_index("model").loc[models].reset_index()
     count_values = sorted(set(ordered["n_binders"]), reverse=True)
     ratio_values = sorted(set(ordered["binder_ratio"]), reverse=True)
@@ -299,13 +379,17 @@ def latex_table(counts: pd.DataFrame, models: list[str]) -> str:
         rows.append(f"\\textcolor{{{row.model}Color}}{{{model}}} & {count} & {ratio} \\\\")
     return "\n".join(
         [
-            r"\begin{tabular}{lrr}",
+            r"\begingroup",
+            r"\setlength{\tabcolsep}{1.4pt}",
+            r"\renewcommand{\arraystretch}{0.78}",
+            r"\begin{tabular}{@{}lrr@{}}",
             r"\toprule",
             r"\textbf{Model} & \textbf{Binders} & \textbf{Ratio} \\",
             r"\midrule",
             *rows,
             r"\bottomrule",
             r"\end{tabular}",
+            r"\endgroup",
         ]
     )
 
@@ -317,46 +401,114 @@ def write_standalone_latex(  # noqa: PLR0913
     alleles: tuple[str, ...],
     reference_dir: Path,
     title: str,
+    paper_width_pt: float = PAPER_WIDTH_PT,
+    paper_height_pt: float = PAPER_HEIGHT_PT,
+    text_width_pt: float = PAPER_TEXTWIDTH_PT,
+    text_height_pt: float = PAPER_TEXTHEIGHT_PT,
 ) -> Path:
-    """Write a standalone LaTeX document assembling compact logos and tables."""
-    apply_style()
-    if "Roboto" not in {font.name for font in font_manager.fontManager.ttflist}:
-        plt.rcParams["font.family"] = "DejaVu Sans"
+    """Write a standalone LaTeX document that fits the paper text block.
 
-    asset_dir = output_path.with_suffix("").with_name(f"{output_path.stem}_assets")
-    logo_paths = {allele: render_logo_asset(allele, reference_dir, asset_dir) for allele in alleles}
+    Parameters
+    ----------
+    counts : pandas.DataFrame
+        Binder counts by allele and model.
+    output_path : pathlib.Path
+        Path for the standalone ``.tex`` file.
+    models : list[str]
+        Model order for the tables.
+    alleles : tuple[str, ...]
+        Alleles to render in row-major order.
+    reference_dir : pathlib.Path
+        Directory with DTU reference motif matrices.
+    title : str
+        Optional title. Pass an empty string to omit it.
+    paper_width_pt : float, optional
+        Target page width in TeX points. Defaults to the measured A4 width used
+        by ``alphanovo_paper``.
+    paper_height_pt : float, optional
+        Target page height in TeX points. Defaults to the measured A4 height
+        used by ``alphanovo_paper``.
+    text_width_pt : float, optional
+        Target text-block width in TeX points.
+    text_height_pt : float, optional
+        Target text-block height in TeX points.
 
+    Returns
+    -------
+    pathlib.Path
+        Written LaTeX path.
+    """
+    cell_width_cm = 4.40
+    axis_width_cm, plot_gap_cm, plot_width_cm = logo_layout(cell_width_cm)
     cells = []
-    for index, allele in enumerate(alleles):
-        logo_path = os.path.relpath(logo_paths[allele], output_path.parent)
+    for allele in alleles:
         allele_counts = counts[counts["allele"] == allele]
-        alignment = r"\raggedleft" if index % 2 == 0 else r"\raggedright"
         cell = "\n".join(
             [
-                r"\begin{minipage}[t]{6.3cm}",
-                alignment,
-                rf"{{\Large {display_allele(allele)}}}\\[0.35em]",
-                rf"\includegraphics[width=5.8cm]{{{Path(logo_path).as_posix()}}}\\[0.15em]",
+                rf"\begin{{minipage}}[t]{{{cell_width_cm:.2f}cm}}",
+                r"\centering",
+                rf"{{\scriptsize\bfseries {display_allele(allele)}}}\\[0.20em]",
+                latex_reference_logo(allele, reference_dir, logo_width_cm=cell_width_cm),
+                r"\\[0.05em]",
+                rf"\hspace*{{{axis_width_cm + plot_gap_cm:.2f}cm}}\resizebox{{{plot_width_cm:.2f}cm}}{{!}}{{%",
                 latex_table(allele_counts, models),
+                r"}",
                 r"\end{minipage}",
             ]
         )
         cells.append(cell)
 
-    rows = [f"{cells[i]} & {cells[i + 1]} \\\\[2.2em]" for i in range(0, len(cells), 2)]
+    row_sep = r"\\[0.35em]"
+    rows = [f"{cells[i]} & {cells[i + 1]} {row_sep}" for i in range(0, len(cells), 2)]
+    title_block = []
+    if title:
+        title_block = [
+            r"\begin{minipage}{\PaperTextWidth}",
+            r"\centering\small\bfseries",
+            latex_escape(title) + r"\\[0.35em]",
+            r"\end{minipage}\par",
+        ]
     body = "\n".join(rows)
     tex = "\n".join(
         [
-            r"\documentclass[border=4pt,11pt]{standalone}",
+            r"\documentclass{article}",
+            rf"\usepackage[paperwidth={paper_width_pt:.5f}pt,paperheight={paper_height_pt:.5f}pt,"
+            rf"left={PAPER_LEFT_MARGIN_PT:.5f}pt,right={PAPER_RIGHT_MARGIN_PT:.5f}pt,"
+            rf"top={PAPER_TOP_MARGIN_PT:.5f}pt,bottom={PAPER_BOTTOM_MARGIN_PT:.5f}pt]{{geometry}}",
             r"\usepackage{graphicx}",
             r"\usepackage{booktabs}",
             r"\usepackage{xcolor}",
             r"\usepackage{array}",
+            r"\usepackage{tikz}",
+            r"\usepackage[T1]{fontenc}",
+            r"\newlength{\PaperTextWidth}",
+            r"\newlength{\PaperTextHeight}",
+            r"\newlength{\PaperLeftMargin}",
+            r"\newlength{\PaperRightMargin}",
+            r"\newlength{\PaperTopMargin}",
+            r"\newlength{\PaperBottomMargin}",
+            rf"\setlength{{\PaperTextWidth}}{{{text_width_pt:.5f}pt}}",
+            rf"\setlength{{\PaperTextHeight}}{{{text_height_pt:.5f}pt}}",
+            rf"\setlength{{\PaperLeftMargin}}{{{PAPER_LEFT_MARGIN_PT:.5f}pt}}",
+            rf"\setlength{{\PaperRightMargin}}{{{PAPER_RIGHT_MARGIN_PT:.5f}pt}}",
+            rf"\setlength{{\PaperTopMargin}}{{{PAPER_TOP_MARGIN_PT:.5f}pt}}",
+            rf"\setlength{{\PaperBottomMargin}}{{{PAPER_BOTTOM_MARGIN_PT:.5f}pt}}",
+            r"\pagestyle{empty}",
+            r"\setlength{\parindent}{0pt}",
             latex_color_defs(models),
             r"\begin{document}",
-            r"\sffamily",
-            r"\begin{tabular}{@{}c@{}c@{}}",
-            rf"\multicolumn{{2}}{{c}}{{\LARGE {latex_escape(title)}}}\\[1.0em]",
+            r"\begin{tikzpicture}[remember picture,overlay]",
+            r"\fill[red!8] (current page.north west) rectangle ([yshift=-\PaperTopMargin]current page.north east);",
+            r"\fill[red!8] (current page.south west) rectangle ([yshift=\PaperBottomMargin]current page.south east);",
+            r"\fill[red!8] ([yshift=-\PaperTopMargin]current page.north west) rectangle ([xshift=\PaperLeftMargin,yshift=\PaperBottomMargin]current page.south west);",
+            r"\fill[red!8] ([xshift=-\PaperRightMargin,yshift=-\PaperTopMargin]current page.north east) rectangle ([yshift=\PaperBottomMargin]current page.south east);",
+            r"\draw[red!85,dashed,line width=0.8pt] ([xshift=\PaperLeftMargin,yshift=-\PaperTopMargin]current page.north west) rectangle ([xshift=-\PaperRightMargin,yshift=\PaperBottomMargin]current page.south east);",
+            r"\node[red!85,font=\scriptsize,anchor=south west,inner sep=1pt] at ([xshift=\PaperLeftMargin,yshift=-\PaperTopMargin]current page.north west) {paper text block};",
+            r"\end{tikzpicture}",
+            r"\sffamily\scriptsize",
+            *title_block,
+            r"\vspace*{0.45cm}",
+            r"\noindent\begin{tabular}{@{}c@{\hspace{0.12cm}}c@{}}",
             body,
             r"\end{tabular}",
             r"\end{document}",
@@ -371,17 +523,19 @@ def write_standalone_latex(  # noqa: PLR0913
 
 def compile_latex(tex_path: Path) -> Path:
     """Compile a standalone LaTeX document with pdflatex."""
-    result = subprocess.run(  # noqa: S603
-        ["pdflatex", "-interaction=nonstopmode", "-halt-on-error", tex_path.name],  # noqa: S607
-        cwd=tex_path.parent,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        logger.error(result.stdout)
-        logger.error(result.stderr)
-        raise RuntimeError(f"pdflatex failed for {tex_path}")
+    result = None
+    for _ in range(2):
+        result = subprocess.run(  # noqa: S603
+            ["pdflatex", "-interaction=nonstopmode", "-halt-on-error", tex_path.name],  # noqa: S607
+            cwd=tex_path.parent,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            logger.error(result.stdout)
+            logger.error(result.stderr)
+            raise RuntimeError(f"pdflatex failed for {tex_path}")
     for suffix in (".aux", ".log"):
         aux_path = tex_path.with_suffix(suffix)
         if aux_path.exists():
@@ -404,7 +558,7 @@ def default_title(datasets: list[str], percentile_dir: str | None) -> str:
 @app.command()
 def main(  # noqa: PLR0913
     output: Path = typer.Option(
-        BINDER_RECOVERY_DIR / "reference_binder_counts_p95.pdf",
+        BINDER_RECOVERY_DIR / "reference_binder_counts_unfiltered.pdf",
         "--output",
         "-o",
         help="Output figure path.",
@@ -429,12 +583,22 @@ def main(  # noqa: PLR0913
         help="Model(s) to include. Defaults to AlphaNovo, InstaNovo, and PiPrimeNovo; repeated values are allowed.",
     ),
     percentile_dir: str | None = typer.Option(
-        "p95",
+        "",
         "--percentile-dir",
         help="Subdirectory under each dataset to read, e.g. p95 or p90. Use an empty string for full-set files.",
     ),
     title: str | None = typer.Option(None, "--title", help="Optional figure title."),
     latex_output: Path | None = typer.Option(None, "--latex-output", help="Optional standalone LaTeX path."),
+    paper_width_pt: float = typer.Option(
+        PAPER_WIDTH_PT,
+        "--paper-width-pt",
+        help="Target page width for the LaTeX document, in TeX points.",
+    ),
+    paper_height_pt: float = typer.Option(
+        PAPER_HEIGHT_PT,
+        "--paper-height-pt",
+        help="Target page height for the LaTeX document, in TeX points.",
+    ),
     compile_tex: bool = typer.Option(  # noqa: FBT001
         True,  # noqa: FBT003
         "--compile/--no-compile",
@@ -446,7 +610,7 @@ def main(  # noqa: PLR0913
     models = model or list(DEFAULT_MODELS)
     percentile = percentile_dir or None
 
-    figure_title = title or default_title(datasets, percentile)
+    figure_title = default_title(datasets, percentile) if title is None else title
     counts = load_binder_counts(root, models, datasets, A375_ALLELES, percentile)
     counts_path = counts_output or output.with_suffix(".tsv")
     counts_path.parent.mkdir(parents=True, exist_ok=True)
@@ -470,6 +634,8 @@ def main(  # noqa: PLR0913
             alleles=A375_ALLELES,
             reference_dir=reference_dir,
             title=figure_title,
+            paper_width_pt=paper_width_pt,
+            paper_height_pt=paper_height_pt,
         )
         if compile_tex:
             compile_latex(tex_path)

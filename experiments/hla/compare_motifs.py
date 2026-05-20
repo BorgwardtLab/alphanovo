@@ -42,6 +42,8 @@ import typer
 from _motif_utils import AMINO_ACIDS, build_pfm, compare_pfms, find_reference_mat, load_reference_pssm
 from loguru import logger
 
+from alphanovo.utils.figures.visual_config import BRIGHT_PALETTE, EDGE_COLORS
+
 app = typer.Typer()
 RCPARAMS_PATH = Path(__file__).parent.parent.parent / "alphanovo" / "utils" / "figures" / "rcparams.json"
 
@@ -85,13 +87,13 @@ def plot_comparison(results_df: pd.DataFrame, output_path: Path) -> None:
         spearman_vals = [data[f"spearman_p{p}"] for p in positions]
         js_vals = [data[f"js_p{p}"] for p in positions]
 
-        axes[row, 0].bar(positions, spearman_vals, color="#36a4ae", edgecolor="#155e65")
+        axes[row, 0].bar(positions, spearman_vals, color=EDGE_COLORS["AlphaNovo"], edgecolor=EDGE_COLORS["AlphaNovo"])
         axes[row, 0].set_ylabel("Spearman rho")
         axes[row, 0].set_title(f"{allele} (mean rho = {data['spearman_mean']:.3f})")
         axes[row, 0].set_ylim(-0.2, 1.0)
         axes[row, 0].axhline(y=0, color="gray", linewidth=0.5)
 
-        axes[row, 1].bar(positions, js_vals, color="#f55f74", edgecolor="#c0392b")
+        axes[row, 1].bar(positions, js_vals, color=BRIGHT_PALETTE[1], edgecolor=BRIGHT_PALETTE[1])
         axes[row, 1].set_ylabel("JS divergence")
         axes[row, 1].set_title(f"{allele} (mean JSD = {data['js_mean']:.3f})")
         axes[row, 1].set_ylim(0, 0.5)

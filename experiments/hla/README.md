@@ -135,18 +135,18 @@ automatically when loading.
 ### Config-driven runner (AlphaNovo only)
 
 ```bash
-uv run python experiments/logo/run_dataset.py --dataset 10ms
-uv run python experiments/logo/run_dataset.py --dataset all
+uv run python experiments/hla/run_dataset.py --dataset 10ms
+uv run python experiments/hla/run_dataset.py --dataset all
 ```
 
 ### Cross-model comparison
 
 ```bash
 # Top 10% of each model, with 1000 bootstrap iterations
-uv run python experiments/logo/run_comparison.py --percentile 90 --bootstrap 1000
+uv run python experiments/hla/run_comparison.py --percentile 90 --bootstrap 1000
 
 # Submit to SLURM
-cd experiments/logo
+cd experiments/hla
 PERCENTILE=90 BOOTSTRAP=1000 sbatch run_comparison_slurm.sh
 ```
 
@@ -154,28 +154,28 @@ PERCENTILE=90 BOOTSTRAP=1000 sbatch run_comparison_slurm.sh
 
 ```bash
 # Step 0: Convert CSVs to FASTA (optional score filter)
-uv run python experiments/logo/csv_to_fasta.py \
+uv run python experiments/hla/csv_to_fasta.py \
     --input-dir /path/to/predictions/ \
     --output output/peptides.fasta \
     --min-score 0.9
 
 # Step 1: Filter to 9-mers (I/L normalization on by default)
-uv run python experiments/logo/filter_9mers.py \
+uv run python experiments/hla/filter_9mers.py \
     --input output/peptides.fasta \
     --output output/filtered_9mers.tsv
 
 # Step 2: Predict HLA-I binding via NetMHCpan 4.2
-uv run python experiments/logo/predict_binding.py \
+uv run python experiments/hla/predict_binding.py \
     --input output/filtered_9mers.tsv \
     --output output/binding_predictions.tsv
 
 # Step 3: Generate logo plots
-uv run python experiments/logo/plot_logos.py \
+uv run python experiments/hla/plot_logos.py \
     --input output/binding_predictions.tsv \
     --output-dir output/logos/
 
 # Step 4: Compare against DTU reference motifs
-uv run python experiments/logo/compare_motifs.py \
+uv run python experiments/hla/compare_motifs.py \
     --input output/binding_predictions.tsv \
     --reference-dir data/reference/ \
     --output output/motif_comparison.tsv
@@ -189,12 +189,12 @@ InstaNovo and PiPrimeNovo inference scripts are in
 ```bash
 # InstaNovo (needs mzML input)
 sbatch external_model_evals/inference/run_instanovo.sh \
-    /path/to/mzml experiments/logo/data/instanovo/10ms /path/to/env
+    /path/to/mzml experiments/hla/data/instanovo/10ms /path/to/env
 
 # PiPrimeNovo (needs MGF input — convert from HDF first)
 uv run python -m alphanovo.utils.converters.speclib_to_mgf /path/to/hdf /path/to/mgf
 sbatch external_model_evals/inference/run_piprimenovo.sh \
-    /path/to/mgf experiments/logo/data/piprimenovo/10ms /path/to/env
+    /path/to/mgf experiments/hla/data/piprimenovo/10ms /path/to/env
 ```
 
 ## Data layout
