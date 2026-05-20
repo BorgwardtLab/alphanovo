@@ -13,6 +13,8 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from omegaconf import DictConfig
 
+from alphanovo.utils.figures.visual_config import BRIGHT_PALETTE, EDGE_COLORS
+
 SPECIES_DISPLAY: dict[str, str] = {
     "Mus_musculus": "M. musculus",
     "Vigna_mungo": "V. mungo",
@@ -36,10 +38,10 @@ METRIC_INFO: dict[str, tuple] = {
 }
 
 N_PEAKS_VALUES: list[str] = ["150", "475", "800", "1200"]
-N_PEAKS_COLORS: list[str] = ["#A5D8DD", "#68C3D4", "#45B7C4", "#2A9BB5"]
-N_PEAKS_EDGE_COLORS: list[str] = ["#87C1C7", "#4FA9BA", "#358FA0", "#1F7A94"]
-INSTANOVO_COLOR: str = "#FF8C66"
-INSTANOVO_EDGE_COLOR: str = "#E06B47"
+N_PEAKS_COLORS: list[str] = [BRIGHT_PALETTE[i] for i in (0, 2, 3, 4)]
+N_PEAKS_EDGE_COLORS: list[str] = N_PEAKS_COLORS
+INSTANOVO_COLOR: str = EDGE_COLORS["InstaNovo"]
+INSTANOVO_EDGE_COLOR: str = EDGE_COLORS["InstaNovo"]
 
 
 def parse_tensor_value(value: Any) -> float:
