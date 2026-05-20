@@ -9,9 +9,6 @@ from loguru import logger
 from torch import Tensor, nn
 
 from alphanovo.model.decoder import DecoderCrossAttentionCache
-from alphanovo.model.ema import EMAModel
-from alphanovo.model.hungarian import build_cost_matrix, compute_detection_loss, hungarian_match
-from alphanovo.model.losses.charge_prediction import ChargeHead
 from alphanovo.model.losses.composition import (
     CompositionHead,
     build_composition_targets,
@@ -20,12 +17,9 @@ from alphanovo.model.losses.composition import (
 )
 from alphanovo.model.losses.contrastive import ContrastiveCorruptionBatch, ContrastiveLoss
 from alphanovo.model.losses.fragment_annotation import FragmentAnnotationHead, FragmentRetrievalInputs
-from alphanovo.model.losses.precursor_mass import PrecursorMassHead
-from alphanovo.model.losses.spectrum_consistency import SpectrumConsistencyLoss
 from alphanovo.model.peptide_corruptions import PeptideCorruptionOptions, generate_peptide_corruptions
 from alphanovo.model.peptide_encoder import PeptideEncoder
 from alphanovo.model.pooling import MaskedMeanPooler, QueryPooler
-from alphanovo.model.precursor_head import PrecursorDetectionHead
 
 
 class MultiObjectiveMixin:
@@ -69,60 +63,8 @@ class MultiObjectiveMixin:
             )
             logger.info("  Fragment annotation loss: enabled")
 
-        if config["precursor_mass"]["enabled"]:
-            pm_cfg = config["precursor_mass"]
-            self.precursor_mass_head = PrecursorMassHead(
-                self.dim_model,
-                n_bins=pm_cfg["n_bins"],
-                min_mass=pm_cfg["min_mass"],
-                max_mass=pm_cfg["max_mass"],
-                sigma=pm_cfg["sigma"],
-                trim_fraction=pm_cfg["trim_fraction"],
-            )
-            logger.info("  Precursor mass loss: enabled")
-
-        if config["charge_prediction"]["enabled"]:
-            self.charge_head = ChargeHead(self.dim_model, max_charge=self.max_charge)
-            logger.info("  Charge prediction loss: enabled")
-
         if config["composition"]["enabled"]:
             self._init_composition_objective(config["composition"])
-
-        if config["spectrum_consistency"]["enabled"]:
-            sc_cfg = config["spectrum_consistency"]
-            self.spectrum_consistency_loss = SpectrumConsistencyLoss(
-                dim_model=self.dim_model,
-                projector_hidden_dim=sc_cfg["projector_hidden_dim"],
-                projector_out_dim=sc_cfg["projector_out_dim"],
-                predictor_hidden_dim=sc_cfg["predictor_hidden_dim"],
-            )
-            self._ema_source = nn.ModuleDict(
-                {
-                    "encoder": self.encoder,
-                    "projector": self.spectrum_consistency_loss.projector,
-                }
-            )
-            self.ema_teacher = EMAModel(self._ema_source, decay=sc_cfg["ema_decay"])
-            logger.info("  Spectrum consistency loss: enabled")
-
-        if config["precursor_detection"]["enabled"]:
-            det_cfg = config["precursor_detection"]
-            self.precursor_detection_head = PrecursorDetectionHead(
-                dim_model=self.dim_model,
-                n_head=self.n_head,
-                dim_feedforward=self.dim_feedforward,
-                n_queries=det_cfg["n_queries"],
-                n_layers=det_cfg["n_layers"],
-                n_bins=det_cfg["n_bins"],
-                max_charge=self.max_charge,
-                min_mz=det_cfg["min_mz"],
-                max_mz=det_cfg["max_mz"],
-                dropout=self.dropout,
-                activation=self.activation,
-                rope_lambda_max=self.hparams.rope_lambda_max,
-                rope_lambda_min=self.hparams.rope_lambda_min,
-            )
-            logger.info("  Precursor detection loss: enabled")
 
     def _init_contrastive_objective(self, config: dict) -> None:
         """Initialize the contrastive objective modules."""
@@ -272,13 +214,6 @@ class MultiObjectiveMixin:
             losses.update(fragment_losses)
             self._fragment_annotation_metrics = self.fragment_annotation_head.last_metrics
 
-        if config["precursor_mass"]["enabled"]:
-            loss, _ = self.precursor_mass_head(spectrum_embed, precursors[:, 0])
-            losses["precursor_mass"] = loss
-
-        if config["charge_prediction"]["enabled"]:
-            losses["charge_prediction"] = self.charge_head(spectrum_embed, precursors[:, 1])
-
         if config["composition"]["enabled"]:
             losses["composition"] = self._compute_composition_loss(
                 memories,
@@ -286,17 +221,6 @@ class MultiObjectiveMixin:
                 gt_tokens,
                 decoder_aux_cache,
             )
-
-        if config["spectrum_consistency"]["enabled"]:
-            losses["spectrum_consistency"] = self._compute_spectrum_consistency(batch)
-
-        if config["precursor_detection"]["enabled"]:
-            det_memories, det_masks, det_encoder_mz = self._memory_without_precursor_pseudo_peaks(
-                memories,
-                mem_masks,
-                encoder_mz,
-            )
-            losses.update(self._compute_detection_loss(det_memories, det_masks, det_encoder_mz, precursors))
 
         return losses
 
@@ -583,23 +507,6 @@ class MultiObjectiveMixin:
         peak_mz = encoder_mz[:, peak_start:] if encoder_mz is not None else None
         return peak_memory, peak_mask, peak_mz
 
-    def _memory_without_precursor_pseudo_peaks(
-        self,
-        memories: Tensor,
-        mem_masks: Tensor,
-        encoder_mz: Tensor,
-    ) -> tuple[Tensor, Tensor, Tensor]:
-        """Drop all encoder precursor pseudo-peaks while preserving CLS."""
-        if not self.encoder.use_precursor_pseudo_peak:
-            return memories, mem_masks, encoder_mz
-
-        peak_memory, peak_mask, peak_mz = self._real_peak_memory(memories, mem_masks, encoder_mz)
-        return (
-            torch.cat([memories[:, :1], peak_memory], dim=1),
-            torch.cat([mem_masks[:, :1], peak_mask], dim=1),
-            torch.cat([encoder_mz[:, :1], peak_mz], dim=1),
-        )
-
     def _pool_composition_memory(self, memories: Tensor, mem_masks: Tensor, pooling: str) -> Tensor:
         """Pool encoder memory for total-composition supervision."""
         if pooling == "cls":
@@ -669,102 +576,6 @@ class MultiObjectiveMixin:
         }
         return encoder_loss + decoder_loss
 
-    def _compute_spectrum_consistency(self, batch: dict) -> Tensor:
-        """Compute BYOL-style spectrum consistency loss.
-
-        The teacher encodes the dataloader-augmented spectrum.  The
-        student encodes the same spectrum with additional peaks zeroed
-        out.  Loss is computed on the CLS token projections.
-        """
-        config = self._mo_config["spectrum_consistency"]
-        spectra = batch["spectra"]
-        drop_ratio = config["drop_ratio"]
-        min_surviving = config["min_surviving_peaks"]
-
-        padding_mask = ~spectra.sum(dim=2).bool()
-        valid_counts = (~padding_mask).sum(dim=1)
-        drop_mask = (torch.rand_like(padding_mask, dtype=torch.float) < drop_ratio) & ~padding_mask
-
-        for i in range(drop_mask.shape[0]):
-            floor = min(min_surviving, valid_counts[i].item())
-            surviving = valid_counts[i] - drop_mask[i].sum()
-            if surviving < floor:
-                deficit = int(floor - surviving)
-                dropped_idx = drop_mask[i].nonzero(as_tuple=False).squeeze(-1)
-                restore = dropped_idx[torch.randperm(dropped_idx.shape[0], device=dropped_idx.device)[:deficit]]
-                drop_mask[i, restore] = False
-
-        student_spectra = spectra.clone()
-        student_spectra[drop_mask] = 0.0
-
-        context = self._get_context(batch)
-        peak_features = batch["peak_features"] if self.enable_peak_features else None
-
-        with torch.no_grad():
-            teacher_cls = self.ema_teacher.ema_model["encoder"](
-                spectra,
-                precursors=batch["precursors"],
-                context=context,
-                peak_features=peak_features,
-            )[0][:, 0]
-            teacher_z = self.ema_teacher.ema_model["projector"](teacher_cls)
-
-        student_cls = self.encoder(
-            student_spectra,
-            precursors=batch["precursors"],
-            context=context,
-            peak_features=peak_features,
-        )[0][:, 0]
-
-        return self.spectrum_consistency_loss(student_cls, teacher_z)
-
-    def _compute_detection_loss(
-        self,
-        memories: Tensor,
-        mem_masks: Tensor,
-        encoder_mz: Tensor,
-        precursors: Tensor,
-    ) -> dict[str, Tensor]:
-        """Compute precursor detection loss if past the stage-2 threshold.
-
-        Returns an empty dict if training hasn't progressed past the
-        ``stage2_start_fraction`` threshold.
-        """
-        config = self._mo_config
-        fraction = config["stage2_start_fraction"]
-        current_step = self.global_step
-        total_steps = self.trainer.estimated_stepping_batches
-        if total_steps > 0 and (current_step / total_steps) < fraction:
-            return {}
-
-        det_cfg = config["precursor_detection"]
-        preds = self.precursor_detection_head(memories, mem_masks, encoder_mz)
-
-        gt_mz = precursors[:, 2].unsqueeze(-1)
-        gt_charge = precursors[:, 1].unsqueeze(-1)
-
-        cost = build_cost_matrix(
-            preds["mz_logits"],
-            preds["charge_logits"],
-            preds["confidence"],
-            gt_mz,
-            gt_charge,
-            self.precursor_detection_head.bin_centers,
-        )
-        matches = hungarian_match(cost)
-        det_losses = compute_detection_loss(
-            preds,
-            gt_mz,
-            gt_charge,
-            matches,
-            self.precursor_detection_head.bin_edges,
-            sigma=det_cfg["hl_gauss_sigma"],
-            no_object_weight=det_cfg["no_object_weight"],
-        )
-
-        total = sum(det_losses.values())
-        return {"precursor_detection": total}
-
     def _combine_losses(
         self,
         ce_loss: Tensor,
@@ -815,8 +626,3 @@ class MultiObjectiveMixin:
             return float(frag_cfg["weight"]) * component_weight / total_component_weight
 
         return float(self._mo_config[name]["weight"])
-
-    def _update_ema(self) -> None:
-        """Update EMA teacher parameters if spectrum consistency is enabled."""
-        if self._mo_enabled and self._mo_config["spectrum_consistency"]["enabled"]:
-            self.ema_teacher.update(self._ema_source)

@@ -1,6 +1,5 @@
 multi_objective:
   enabled: true
-  stage2_start_fraction: 0.8
   contrastive:
     enabled: true
     weight: 1.0
@@ -26,38 +25,8 @@ multi_objective:
     retrieval_temperature: 1.0
     retrieval_prior_scale: 1.0
     open_set_margin: 0.0
-  precursor_mass:
-    enabled: true
-    weight: 0.1
-    n_bins: 256
-    min_mass: 300.0
-    max_mass: 5000.0
-    sigma: 10.0
-    trim_fraction: 0.9
-  charge_prediction:
-    enabled: true
-    weight: 0.2
   composition:
     enabled: false
     weight: 0.1
     pooling: mean
     smooth_l1_beta: 1.0
-  spectrum_consistency:
-    enabled: false
-    weight: 0.25
-    drop_ratio: 0.4
-    ema_decay: 0.999
-    min_surviving_peaks: 5
-    projector_hidden_dim: 2048
-    projector_out_dim: 256
-    predictor_hidden_dim: 1024
-  precursor_detection:
-    enabled: false
-    weight: 0.1
-    n_queries: 5
-    n_layers: 2
-    n_bins: 256
-    min_mz: 300.0
-    max_mz: 2000.0
-    hl_gauss_sigma: 5.0
-    no_object_weight: 0.1

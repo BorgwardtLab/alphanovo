@@ -578,10 +578,6 @@ class AlphaNovo(
 
         return loss
 
-    def on_train_batch_end(self, outputs: torch.Tensor, batch: BatchDict, batch_idx: int) -> None:
-        """Update EMA encoder after each training step."""
-        self._update_ema()
-
     """
     Note: this decorator is only required when running model.validate()
     _before_ model.fit() to get random weight performance as a sanity check

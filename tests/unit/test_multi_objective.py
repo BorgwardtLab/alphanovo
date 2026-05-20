@@ -17,10 +17,6 @@ def _mo_config(
     contrastive=True,
     contrastive_pooling="cls",
     fragment_annotation=True,
-    precursor_mass=True,
-    charge_prediction=True,
-    spectrum_consistency=True,
-    precursor_detection=False,
     composition=False,
     composition_pooling="mean",
     contrastive_corruptions=None,
@@ -36,7 +32,6 @@ def _mo_config(
         }
     return {
         "enabled": enabled,
-        "stage2_start_fraction": 0.8,
         "contrastive": {
             "enabled": contrastive,
             "weight": 1.0,
@@ -59,42 +54,11 @@ def _mo_config(
             "retrieval_prior_scale": 1.0,
             "open_set_margin": 0.0,
         },
-        "precursor_mass": {
-            "enabled": precursor_mass,
-            "weight": 1.0,
-            "n_bins": 16,
-            "min_mass": 300.0,
-            "max_mass": 5000.0,
-            "sigma": 10.0,
-            "trim_fraction": 0.9,
-        },
-        "charge_prediction": {"enabled": charge_prediction, "weight": 1.0},
         "composition": {
             "enabled": composition,
             "weight": 0.1,
             "pooling": composition_pooling,
             "smooth_l1_beta": 1.0,
-        },
-        "spectrum_consistency": {
-            "enabled": spectrum_consistency,
-            "weight": 0.25,
-            "drop_ratio": 0.15,
-            "ema_decay": 0.999,
-            "min_surviving_peaks": 5,
-            "projector_hidden_dim": 32,
-            "projector_out_dim": 8,
-            "predictor_hidden_dim": 16,
-        },
-        "precursor_detection": {
-            "enabled": precursor_detection,
-            "weight": 0.1,
-            "n_queries": 2,
-            "n_layers": 1,
-            "n_bins": 16,
-            "min_mz": 300.0,
-            "max_mz": 2000.0,
-            "hl_gauss_sigma": 5.0,
-            "no_object_weight": 0.1,
         },
     }
 
@@ -241,10 +205,6 @@ class TestMultiObjectiveEnabled:
         assert hasattr(mo_model, "peptide_encoder")
         assert hasattr(mo_model, "contrastive_loss")
         assert hasattr(mo_model, "fragment_annotation_head")
-        assert hasattr(mo_model, "precursor_mass_head")
-        assert hasattr(mo_model, "charge_head")
-        assert hasattr(mo_model, "spectrum_consistency_loss")
-        assert hasattr(mo_model, "ema_teacher")
         assert not hasattr(mo_model, "spectrum_pooler")
         assert not hasattr(mo_model, "peptide_pooler")
 
@@ -307,9 +267,6 @@ class TestMultiObjectiveEnabled:
         config = _mo_config(
             contrastive=False,
             fragment_annotation=False,
-            precursor_mass=False,
-            charge_prediction=False,
-            spectrum_consistency=False,
             composition=True,
             composition_pooling=pooling,
         )
@@ -375,31 +332,6 @@ class TestMultiObjectiveEnabled:
         assert "train/fragment_ion" in logged
         assert "train/fragment_charge" in logged
         assert "train/fragment_open_set" in logged
-        assert "train/precursor_mass" in logged
-        assert "train/charge_prediction" in logged
-        assert "train/spectrum_consistency" in logged
-
-    def test_ema_updated(self, mo_model, create_annotated_test_batch):
-        batch = create_annotated_test_batch(batch_size=2)
-        ema_params_before = [p.clone() for p in mo_model.ema_teacher.ema_model.parameters()]
-
-        loss = mo_model.training_step(batch)
-        loss.backward()
-
-        with torch.no_grad():
-            for p in mo_model.encoder.parameters():
-                if p.grad is not None:
-                    p.add_(-0.01 * p.grad)
-
-        mo_model.on_train_batch_end(loss, batch, 0)
-
-        changed = False
-        for before, after in zip(ema_params_before, mo_model.ema_teacher.ema_model.parameters(), strict=False):
-            if not torch.equal(before, after):
-                changed = True
-                break
-
-        assert changed
 
     def test_fragment_loss_uses_batch_annotations(self, mo_model, create_annotated_test_batch):
         batch = create_annotated_test_batch(batch_size=2)
@@ -423,9 +355,6 @@ class TestMultiObjectiveEnabled:
     def test_fragment_retrieval_logged(self, tiny_model_kwargs, mock_trainer, create_annotated_test_batch):
         config = _mo_config(
             contrastive=False,
-            precursor_mass=False,
-            charge_prediction=False,
-            spectrum_consistency=False,
         )
         config["fragment_annotation"]["retrieval_enabled"] = True
         model = AlphaNovo(**{**tiny_model_kwargs, "multi_objective_config": config})
@@ -448,9 +377,6 @@ class TestMultiObjectiveEnabled:
         config = _mo_config(
             contrastive=False,
             fragment_annotation=False,
-            precursor_mass=False,
-            charge_prediction=False,
-            spectrum_consistency=False,
             composition=True,
         )
         model = AlphaNovo(**{**tiny_model_kwargs, "multi_objective_config": config})
@@ -485,9 +411,6 @@ class TestMultiObjectiveEnabled:
             contrastive=True,
             contrastive_pooling=pooling,
             fragment_annotation=False,
-            precursor_mass=False,
-            charge_prediction=False,
-            spectrum_consistency=False,
         )
         model = AlphaNovo(**{**tiny_model_kwargs, "multi_objective_config": config})
         model._trainer = mock_trainer
@@ -552,9 +475,6 @@ class TestMultiObjectiveEnabled:
             contrastive=True,
             contrastive_pooling="cls",
             fragment_annotation=False,
-            precursor_mass=False,
-            charge_prediction=False,
-            spectrum_consistency=False,
             contrastive_corruptions={
                 "enabled": True,
                 "k": 2,
@@ -631,9 +551,6 @@ class TestMultiObjectiveEnabled:
             contrastive=True,
             contrastive_pooling="query",
             fragment_annotation=False,
-            precursor_mass=False,
-            charge_prediction=False,
-            spectrum_consistency=False,
         )
         model = AlphaNovo(**{**tiny_model_kwargs, "multi_objective_config": config})
         model._trainer = mock_trainer
@@ -668,9 +585,6 @@ class TestMultiObjectiveEnabled:
             contrastive=True,
             contrastive_pooling="mean",
             fragment_annotation=False,
-            precursor_mass=False,
-            charge_prediction=False,
-            spectrum_consistency=False,
         )
         model = AlphaNovo(
             **{
@@ -720,9 +634,6 @@ class TestMultiObjectiveEnabled:
             contrastive=True,
             contrastive_pooling="mean",
             fragment_annotation=False,
-            precursor_mass=False,
-            charge_prediction=False,
-            spectrum_consistency=False,
         )
         model = AlphaNovo(**{**tiny_model_kwargs, "multi_objective_config": config})
         model._trainer = mock_trainer
@@ -737,134 +648,11 @@ class TestMultiObjectiveEnabled:
         assert torch.equal(mask, expected)
 
 
-class TestEMATeacher:
-    def test_eval_mode_after_init(self, mo_model):
-        assert not mo_model.ema_teacher.ema_model.training
-
-    def test_eval_mode_after_train_call(self, mo_model):
-        mo_model.train()
-        assert not mo_model.ema_teacher.ema_model.training
-
-    def test_deterministic_outputs(self, mo_model, create_annotated_test_batch):
-        batch = create_annotated_test_batch(batch_size=2)
-        peak_features = batch["peak_features"] if mo_model.enable_peak_features else None
-        with torch.no_grad():
-            out1 = mo_model.ema_teacher.ema_model["encoder"](batch["spectra"], peak_features=peak_features)[0]
-            out2 = mo_model.ema_teacher.ema_model["encoder"](batch["spectra"], peak_features=peak_features)[0]
-        assert torch.equal(out1, out2)
-
-    def test_ema_covers_projector(self, mo_model):
-        proj_params = list(mo_model.ema_teacher.ema_model["projector"].parameters())
-        assert len(proj_params) > 0
-
-
-class TestSpectrumConsistency:
-    def test_student_sees_dropped_peaks(self, mo_model, create_annotated_test_batch):
-        batch = create_annotated_test_batch(batch_size=2)
-        spectra = batch["spectra"]
-        full_out = mo_model.encoder(spectra)[0][:, 0]
-
-        drop_mask = torch.zeros(spectra.shape[0], spectra.shape[1], dtype=torch.bool)
-        drop_mask[:, 5:15] = True
-        dropped = spectra.clone()
-        dropped[drop_mask] = 0.0
-        dropped_out = mo_model.encoder(dropped)[0][:, 0]
-
-        assert not torch.equal(full_out, dropped_out)
-
-    def test_loss_is_scalar(self, mo_model, create_annotated_test_batch):
-        batch = create_annotated_test_batch(batch_size=2)
-        loss = mo_model._compute_spectrum_consistency(batch)
-        assert loss.dim() == 0
-        assert loss.requires_grad
-
-
-class TestPrecursorDetectionStage2:
-    def test_not_computed_before_threshold(self, tiny_model_kwargs, mock_trainer, create_test_batch):
-        config = _mo_config(
-            contrastive=False,
-            fragment_annotation=False,
-            precursor_mass=False,
-            charge_prediction=False,
-            spectrum_consistency=False,
-            precursor_detection=True,
-        )
-        model = AlphaNovo(**{**tiny_model_kwargs, "multi_objective_config": config})
-        model._trainer = mock_trainer
-        model.trainer.estimated_stepping_batches = 1000
-
-        batch = create_test_batch(batch_size=2)
-        memories = torch.randn(2, 101, model.dim_model)
-        mem_masks = torch.zeros(2, 101, dtype=torch.bool)
-        encoder_mz = torch.rand(2, 101) * 1000
-        gt_tokens = batch["gt_tokens"]
-        precursors = batch["precursors"]
-        logits = torch.randn(2, gt_tokens.shape[1], model.decoder.aa_encoder.num_embeddings)
-
-        with patch.object(type(model), "global_step", new_callable=lambda: property(lambda s: 100)):
-            losses = model._compute_multi_objective_losses(
-                batch, memories, mem_masks, encoder_mz, gt_tokens, precursors, logits
-            )
-
-        assert "precursor_detection" not in losses
-
-    def test_computed_after_threshold(self, tiny_model_kwargs, mock_trainer, create_test_batch):
-        config = _mo_config(
-            contrastive=False,
-            fragment_annotation=False,
-            precursor_mass=False,
-            charge_prediction=False,
-            spectrum_consistency=False,
-            precursor_detection=True,
-        )
-        model = AlphaNovo(**{**tiny_model_kwargs, "multi_objective_config": config})
-        model._trainer = mock_trainer
-        model.trainer.estimated_stepping_batches = 1000
-
-        batch = create_test_batch(batch_size=2)
-        memories = torch.randn(2, 101, model.dim_model)
-        mem_masks = torch.zeros(2, 101, dtype=torch.bool)
-        encoder_mz = torch.rand(2, 101) * 1000
-        gt_tokens = batch["gt_tokens"]
-        precursors = batch["precursors"]
-        logits = torch.randn(2, gt_tokens.shape[1], model.decoder.aa_encoder.num_embeddings)
-
-        with patch.object(type(model), "global_step", new_callable=lambda: property(lambda s: 900)):
-            losses = model._compute_multi_objective_losses(
-                batch, memories, mem_masks, encoder_mz, gt_tokens, precursors, logits
-            )
-
-        assert "precursor_detection" in losses
-        assert losses["precursor_detection"].dim() == 0
-
-    def test_training_step_before_threshold_no_crash(self, tiny_model_kwargs, mock_trainer, create_test_batch):
-        config = _mo_config(
-            contrastive=False,
-            fragment_annotation=False,
-            precursor_mass=True,
-            charge_prediction=True,
-            spectrum_consistency=False,
-            precursor_detection=True,
-        )
-        model = AlphaNovo(**{**tiny_model_kwargs, "multi_objective_config": config})
-        model._trainer = mock_trainer
-        model.trainer.estimated_stepping_batches = 1000
-
-        batch = create_test_batch(batch_size=2)
-        with patch.object(type(model), "global_step", new_callable=lambda: property(lambda s: 100)):
-            loss = model.training_step(batch)
-        assert loss.dim() == 0
-        assert loss.requires_grad
-
-
 class TestSelectiveLosses:
     def test_only_contrastive(self, tiny_model_kwargs, mock_trainer, create_test_batch):
         config = _mo_config(
             contrastive=True,
             fragment_annotation=False,
-            precursor_mass=False,
-            charge_prediction=False,
-            spectrum_consistency=False,
         )
         model = AlphaNovo(**{**tiny_model_kwargs, "multi_objective_config": config})
         model._trainer = mock_trainer
@@ -874,5 +662,3 @@ class TestSelectiveLosses:
         loss = model.training_step(batch)
         assert loss.dim() == 0
         assert loss.requires_grad
-        assert not hasattr(model, "charge_head")
-        assert not hasattr(model, "spectrum_consistency_loss")
