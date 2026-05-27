@@ -24,6 +24,10 @@ class BatchDict(TypedDict, total=False):
     context : torch.Tensor
         Instrument context vectors for conditioning.
         Shape: (batch, context_dim). Optional, only present when context is enabled.
+    isolation_windows : torch.Tensor
+        Optional per-spectrum isolation windows with columns
+        ``[target_mz, lower_offset, upper_offset]`` in m/z units.
+        Shape: (batch, 3).
     peak_features : torch.Tensor
         Engineered per-peak features (signal-to-noise, rank statistics, etc.).
         Shape: (batch, n_peaks, 8).
@@ -43,6 +47,7 @@ class BatchDict(TypedDict, total=False):
     gt_tokens: Required[torch.Tensor | None]
     spec_idx: Required[torch.Tensor]
     context: torch.Tensor
+    isolation_windows: torch.Tensor
     peak_features: torch.Tensor
     fragment_types: torch.Tensor
     fragment_charges: torch.Tensor

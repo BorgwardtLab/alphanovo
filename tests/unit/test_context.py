@@ -89,6 +89,54 @@ class TestCollatorWithContext:
         assert result["context"].shape == (1, 16)
         np.testing.assert_array_almost_equal(result["context"].numpy()[0], context_vec)
 
+    def test_collator_includes_isolation_windows_when_columns_are_present(self, alphabet):
+        """Collator should expose per-spectrum isolation windows as a separate tensor."""
+        collator = Collator(alphabet)
+        batch = [
+            {
+                "charge": 2,
+                "precursor_mz": 500.0,
+                "rt_norm": 0.5,
+                "mods": "",
+                "mod_sites": "",
+                "sequence": "PEPTIDE",
+                "nAA": 7,
+                "spec_idx": 0,
+                "isolation_window_target_mz": 500.1,
+                "isolation_window_lower_offset": 0.4,
+                "isolation_window_upper_offset": 0.6,
+                "mzs": np.array([100.0, 200.0, 300.0]),
+                "intensities": np.array([1.0, 0.5, 0.2]),
+            }
+        ]
+
+        result = collator(batch)
+
+        assert "isolation_windows" in result
+        assert torch.allclose(result["isolation_windows"], torch.tensor([[500.1, 0.4, 0.6]]))
+
+    def test_collator_rejects_partial_isolation_window_columns(self, alphabet):
+        """Isolation-window metadata must be complete when provided."""
+        collator = Collator(alphabet)
+        batch = [
+            {
+                "charge": 2,
+                "precursor_mz": 500.0,
+                "rt_norm": 0.5,
+                "mods": "",
+                "mod_sites": "",
+                "sequence": "PEPTIDE",
+                "nAA": 7,
+                "spec_idx": 0,
+                "isolation_window_target_mz": 500.1,
+                "mzs": np.array([100.0, 200.0, 300.0]),
+                "intensities": np.array([1.0, 0.5, 0.2]),
+            }
+        ]
+
+        with pytest.raises(ValueError, match="Missing isolation window columns"):
+            collator(batch)
+
 
 class TestEncoderWithContext:
     """Tests for SpectrumEncoder with context conditioning."""

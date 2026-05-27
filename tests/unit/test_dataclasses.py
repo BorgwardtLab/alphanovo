@@ -15,6 +15,7 @@ def test_to_cpu():
         gen_config=None,
         gt_tokens=torch.randint(0, 100, (2, 15)),
         precursors=torch.randn(2, 3),
+        isolation_windows=torch.randn(2, 3),
     )
 
     result = output.to_cpu()
@@ -24,6 +25,8 @@ def test_to_cpu():
     assert result.logits.device.type == "cpu"
     assert result.conf is not None
     assert result.conf.device.type == "cpu"
+    assert result.isolation_windows is not None
+    assert result.isolation_windows.device.type == "cpu"
     assert result.gen_config is None
 
 
@@ -188,6 +191,9 @@ def test_to_df_missing_data():
     assert "peptide_prediction" in df.columns
     assert "conf" in df.columns
     assert "spec_idx" in df.columns
+    assert "isolation_window_target_mz" in df.columns
+    assert "isolation_window_lower_offset" in df.columns
+    assert "isolation_window_upper_offset" in df.columns
     # When all values are None, pandas creates an empty DataFrame
     assert len(df) == 0
 
@@ -200,6 +206,20 @@ def test_to_df_with_only_prediction(alphabet):
 
     df = output.to_df()
     assert len(df) == 3
+
+
+def test_to_df_with_isolation_windows():
+    """Test to_df includes per-spectrum isolation-window metadata."""
+    output = InferenceOutput(
+        prediction=torch.randint(0, 100, (2, 10)),
+        isolation_windows=torch.tensor([[500.1, 0.4, 0.6], [600.2, 0.5, 0.7]], dtype=torch.float64),
+    )
+
+    df = output.to_df()
+
+    assert df["isolation_window_target_mz"].tolist() == [500.1, 600.2]
+    assert df["isolation_window_lower_offset"].tolist() == [0.4, 0.5]
+    assert df["isolation_window_upper_offset"].tolist() == [0.6, 0.7]
 
 
 def test_to_df_with_2d_conf(alphabet):

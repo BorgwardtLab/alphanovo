@@ -270,6 +270,42 @@ class TestComputePrecursorMatchMask:
         assert mask.shape == (1, 1)
         assert mask[0, 0].item() is True
 
+    def test_per_spectrum_isolation_target_mz_is_used(self, alphanovo_model: AlphaNovo):
+        """Per-spectrum isolation windows use their target m/z instead of precursor_mz."""
+        alphabet = alphanovo_model.alphabet
+        aa_indices = alphabet.vanilla_aa_indices[:3].tolist()
+        beam_seq = [alphabet.cls_idx, *aa_indices]
+
+        predictions = torch.tensor([[beam_seq]])
+        charge = 2.0
+        calc_mz = alphabet.calc_mass_batch_from_tokens(torch.tensor([beam_seq]), torch.tensor([charge]))
+        precursors = torch.tensor([[0.0, charge, 99999.0]])
+        isolation_windows = torch.tensor([[calc_mz.item(), 0.05, 0.05]])
+
+        mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors, isolation_windows)
+
+        assert mask.shape == (1, 1)
+        assert mask[0, 0].item() is True
+
+    def test_per_spectrum_isolation_window_overrides_global_width(self, alphanovo_model: AlphaNovo):
+        """Per-spectrum offsets control matching when provided."""
+        alphabet = alphanovo_model.alphabet
+        alphanovo_model.isolation_window_width = 2.0
+        aa_indices = alphabet.vanilla_aa_indices[:3].tolist()
+        beam_seq = [alphabet.cls_idx, *aa_indices]
+
+        predictions = torch.tensor([[beam_seq]])
+        charge = 2.0
+        calc_mz = alphabet.calc_mass_batch_from_tokens(torch.tensor([beam_seq]), torch.tensor([charge]))
+        precursors = torch.tensor([[0.0, charge, calc_mz.item() + 0.8]])
+        isolation_windows = torch.tensor([[calc_mz.item() + 0.8, 0.1, 0.1]])
+
+        global_mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors)
+        per_spectrum_mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors, isolation_windows)
+
+        assert global_mask[0, 0].item() is True
+        assert per_spectrum_mask[0, 0].item() is False
+
     @pytest.mark.parametrize("offset", [-0.7, 0.7])
     def test_isolation_window_boundaries_are_inclusive(self, alphanovo_model: AlphaNovo, offset: float):
         """Predicted m/z values exactly on either isolation boundary should match."""

@@ -13,10 +13,10 @@ more efficient as it prevents invalid sequences from being explored in the first
 """
 
 import torch
-from alphabase.constants.atom import MASS_ISOTOPE
 from transformers import LogitsProcessor
 
 from alphanovo.tokenizers import Alphabet
+from alphanovo.utils.isolation_windows import compute_isotope_adjusted_isolation_bounds
 
 
 class PrecursorMassLogitsProcessor(LogitsProcessor):
@@ -36,6 +36,9 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
         Legacy precursor mass tolerance in ppm, retained for API compatibility.
     isolation_window_width : float
         Full precursor isolation window width in m/z units.
+    isolation_windows : torch.Tensor | None
+        Optional per-spectrum window tensor with columns
+        ``[target_mz, lower_offset, upper_offset]``.
     isotope_error_range : tuple[int, int]
         Range of isotope errors to consider (min, max).
     eos_token_id : int
@@ -50,11 +53,13 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
         isolation_window_width: float,
         isotope_error_range: tuple[int, int],
         eos_token_id: int,
+        isolation_windows: torch.Tensor | None = None,
     ) -> None:
         self.precursors = precursors
         self.alphabet = alphabet
         self.precursor_mass_tol = precursor_mass_tol
         self.isolation_window_width = isolation_window_width
+        self.isolation_windows = isolation_windows
         self.isotope_error_range = isotope_error_range
         self.eos_token_id = eos_token_id
 
@@ -83,13 +88,11 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
 
         precursors_expanded = self.precursors.repeat_interleave(num_beams, dim=0).to(device)
         precursor_charges = precursors_expanded[:, 1]
-        precursor_mzs = precursors_expanded[:, 2]
 
         current_mzs = self.alphabet.calc_mass_batch_from_tokens(input_ids, precursor_charges)
         float_dtype = current_mzs.dtype
 
         precursor_charges = precursor_charges.to(dtype=float_dtype)
-        precursor_mzs = precursor_mzs.to(dtype=float_dtype)
 
         token_masses = self.alphabet.token_masses.to(device=device, dtype=current_mzs.dtype)
         min_mass_increase = token_masses + self.min_mass_correction
@@ -97,18 +100,15 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
         # Hypothetical m/z if we were to add each token next (broadcasted over beams and vocab).
         hypothetical_mz = current_mzs[:, None] + min_mass_increase.unsqueeze(0) / precursor_charges[:, None]
 
-        isotope_errors = torch.arange(
-            self.isotope_error_range[0],
-            self.isotope_error_range[1] + 1,
+        _lower_bound_mz, upper_bound_mz = compute_isotope_adjusted_isolation_bounds(
+            self.precursors,
+            self.isolation_windows,
+            self.isolation_window_width,
+            self.isotope_error_range,
             device=device,
             dtype=current_mzs.dtype,
+            repeat_interleave=num_beams,
         )
-
-        isotope_mass = torch.tensor(float(MASS_ISOTOPE), device=device, dtype=current_mzs.dtype)
-        target_mz = precursor_mzs[:, None] - isotope_errors[None, :] * (isotope_mass / precursor_charges[:, None])
-
-        half_width = torch.tensor(self.isolation_window_width / 2, device=device, dtype=current_mzs.dtype)
-        upper_bound_mz = target_mz + half_width
 
         mask = (hypothetical_mz[:, None, :] > upper_bound_mz[:, :, None]).all(dim=1)
         mask[:, self.eos_token_id] = False

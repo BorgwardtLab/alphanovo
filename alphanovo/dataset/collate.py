@@ -11,6 +11,7 @@ from torch.nn.utils.rnn import pad_sequence
 from alphanovo.dataset.fragments import FRAGMENT_PAD_VALUE, validate_fragment_annotation_fields
 from alphanovo.dataset.types import BatchDict
 from alphanovo.tokenizers import Alphabet, BatchConverter
+from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +75,22 @@ class Collator:
         self.max_length = max_length
         self.batch_converter = BatchConverter(alphabet)
 
+    @staticmethod
+    def _build_isolation_windows(batch: list[dict[str, Any]]) -> torch.Tensor | None:
+        has_isolation_windows = any(any(col in item for col in ISOLATION_WINDOW_COLUMNS) for item in batch)
+        if not has_isolation_windows:
+            return None
+
+        for item in batch:
+            missing_columns = set(ISOLATION_WINDOW_COLUMNS) - set(item)
+            if missing_columns:
+                raise ValueError(f"Missing isolation window columns in batch item: {sorted(missing_columns)}")
+
+        return torch.tensor(
+            [[item[col] for col in ISOLATION_WINDOW_COLUMNS] for item in batch],
+            dtype=torch.float32,
+        )
+
     def __call__(self, batch: list[dict[str, Any]]) -> BatchDict:
         """Collate a batch of spectra items into tensors.
 
@@ -98,14 +115,17 @@ class Collator:
         BatchDict
             Dictionary with batched tensors.
         """
-        spectra, peak_fields = self._collect_per_item(batch)
+        spectra, peak_fields, isolation_windows = self._collect_per_item(batch)
         precursor_fields = self._tensorize_precursor_fields(spectra.precursor_fields)
-        return self._build_result(spectra, precursor_fields, peak_fields)
+        return self._build_result(spectra, precursor_fields, peak_fields, isolation_windows)
 
-    def _collect_per_item(self, batch: list[dict[str, Any]]) -> tuple[_CollectedSpectra, dict[str, list[torch.Tensor]]]:
+    def _collect_per_item(
+        self, batch: list[dict[str, Any]]
+    ) -> tuple[_CollectedSpectra, dict[str, list[torch.Tensor]], torch.Tensor | None]:
         """First pass: split each item into spectra lists and peak-field lists."""
+        isolation_windows = self._build_isolation_windows(batch)
         peak_field_names = {"fragment_types", "fragment_charges", "fragment_numbers"}
-        excluded = {"mzs", "intensities", "context", "peak_features"} | peak_field_names
+        excluded = {"mzs", "intensities", "context", "peak_features", *ISOLATION_WINDOW_COLUMNS} | peak_field_names
 
         precursor_fields: dict[str, list[Any]] = {k: [] for k in batch[0] if k not in excluded}
         mzs: list[torch.Tensor] = []
@@ -133,7 +153,7 @@ class Collator:
             peak_features=peak_features,
             contexts=contexts,
         )
-        return spectra, peak_field_lists
+        return spectra, peak_field_lists, isolation_windows
 
     @staticmethod
     def _tensorize_precursor_fields(
@@ -157,6 +177,7 @@ class Collator:
         spectra: _CollectedSpectra,
         precursor_fields: dict[str, Any],
         peak_field_lists: dict[str, list[torch.Tensor]],
+        isolation_windows: torch.Tensor | None,
     ) -> BatchDict:
         """Assemble the final batch dict from collected data."""
         mzs_padded = pad_sequence(spectra.mzs, batch_first=True)
@@ -195,6 +216,9 @@ class Collator:
                 result["fragment_charges"],
                 result["fragment_numbers"],
             )
+
+        if isolation_windows is not None:
+            result["isolation_windows"] = isolation_windows
 
         if spectra.contexts is not None:
             result["context"] = torch.from_numpy(np.stack(spectra.contexts))

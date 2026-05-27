@@ -36,6 +36,9 @@ class InferenceOutput(ModelOutput):
         Ground-truth token ids for supervised evaluation.
     precursors : torch.Tensor | None
         Precursor information (neutral mass, charge, m/z) aligned with each spectrum.
+    isolation_windows : torch.Tensor | None
+        Optional per-spectrum isolation windows with columns
+        ``[target_mz, lower_offset, upper_offset]``.
     """
 
     logits: torch.Tensor | None = None
@@ -45,6 +48,7 @@ class InferenceOutput(ModelOutput):
     gen_config: dict[str, Any] | None = None
     gt_tokens: torch.Tensor | None = None
     precursors: torch.Tensor | None = None
+    isolation_windows: torch.Tensor | None = None
 
     def to_cpu(self) -> InferenceOutput:
         def _cpu(x: torch.Tensor | None) -> torch.Tensor | None:
@@ -60,6 +64,7 @@ class InferenceOutput(ModelOutput):
             gen_config=self.gen_config,
             gt_tokens=_cpu(self.gt_tokens),
             precursors=_cpu(self.precursors),
+            isolation_windows=_cpu(self.isolation_windows),
         )
 
     @staticmethod
@@ -178,6 +183,7 @@ class InferenceOutput(ModelOutput):
             gen_config=merged_config,
             gt_tokens=InferenceOutput._gather_attribute_unequal_shape(outputs_cpu, alphabet, "gt_tokens"),
             precursors=InferenceOutput._gather_attribute(outputs_cpu, "precursors"),
+            isolation_windows=InferenceOutput._gather_attribute(outputs_cpu, "isolation_windows"),
         )
 
     def to_df(self) -> pd.DataFrame:
@@ -193,6 +199,9 @@ class InferenceOutput(ModelOutput):
             - peptide_prediction: Predicted peptide tokens
             - conf: Confidence scores (1D for greedy, 2D for beam search)
             - spec_idx: Spectrum indices
+            - isolation_window_target_mz: Isolation-window center m/z, if available
+            - isolation_window_lower_offset: Lower isolation-window offset, if available
+            - isolation_window_upper_offset: Upper isolation-window offset, if available
 
         Notes
         -----
@@ -206,6 +215,15 @@ class InferenceOutput(ModelOutput):
             "peptide_prediction": self.prediction.tolist() if self.prediction is not None else None,
             "conf": self.conf.tolist() if self.conf is not None else None,
             "spec_idx": self.spec_idx.tolist() if self.spec_idx is not None else None,
+            "isolation_window_target_mz": self.isolation_windows[:, 0].tolist()
+            if self.isolation_windows is not None
+            else None,
+            "isolation_window_lower_offset": self.isolation_windows[:, 1].tolist()
+            if self.isolation_windows is not None
+            else None,
+            "isolation_window_upper_offset": self.isolation_windows[:, 2].tolist()
+            if self.isolation_windows is not None
+            else None,
         }
 
         # Find length from first non-None value, or use empty list if all None

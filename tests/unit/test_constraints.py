@@ -184,6 +184,42 @@ def test_token_above_isolation_window_masked(alphabet):
     assert processed_scores[0, token_id] == float("-inf")
 
 
+def test_per_spectrum_isolation_window_controls_masking(alphabet):
+    """Per-spectrum offsets override the fixed isolation-window width."""
+    charge = 2.0
+    input_ids = torch.tensor([[alphabet.cls_idx]])
+    token_id = alphabet.vanilla_aa_indices[0].item()
+    current_mz = alphabet.calc_mass_batch_from_tokens(input_ids, torch.tensor([charge]))
+    min_mass_correction = sum(alphabet.masses[aa] for aa in alphabet.aa_neg_mass[1:])
+    hypothetical_mz = current_mz.item() + (alphabet.token_masses[token_id].item() + min_mass_correction) / charge
+    precursors = torch.tensor([[0.0, charge, hypothetical_mz - 0.6]])
+    isolation_windows = torch.tensor([[hypothetical_mz - 0.6, 0.1, 0.5]])
+    global_processor = PrecursorMassLogitsProcessor(
+        precursors=precursors,
+        alphabet=alphabet,
+        precursor_mass_tol=10.0,
+        isolation_window_width=1.4,
+        isotope_error_range=(0, 0),
+        eos_token_id=alphabet.eos_idx,
+    )
+    per_spectrum_processor = PrecursorMassLogitsProcessor(
+        precursors=precursors,
+        alphabet=alphabet,
+        precursor_mass_tol=10.0,
+        isolation_window_width=1.4,
+        isotope_error_range=(0, 0),
+        eos_token_id=alphabet.eos_idx,
+        isolation_windows=isolation_windows,
+    )
+    scores = torch.zeros(1, alphabet.vocab_size)
+
+    global_scores = global_processor(input_ids, scores.clone())
+    per_spectrum_scores = per_spectrum_processor(input_ids, scores.clone())
+
+    assert global_scores[0, token_id] != float("-inf")
+    assert per_spectrum_scores[0, token_id] == float("-inf")
+
+
 def test_batch_processing(alphabet):
     """Test that processor handles batched inputs and masks tokens exceeding precursor mass."""
     # Use a small precursor mass so the processor actually masks heavy amino acids

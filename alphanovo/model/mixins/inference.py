@@ -4,7 +4,6 @@ from typing import Any
 
 import einops
 import torch
-from alphabase.constants.atom import MASS_ISOTOPE
 from transformers.generation.logits_process import LogitsProcessorList
 from transformers.generation.stopping_criteria import StoppingCriteriaList
 from transformers.modeling_outputs import BaseModelOutput
@@ -17,6 +16,7 @@ from alphanovo.model.constraints import (
     PrecursorMassLogitsProcessor,
 )
 from alphanovo.model.outputs import InferenceOutput
+from alphanovo.utils.isolation_windows import compute_isotope_adjusted_isolation_bounds
 
 
 class InferenceHelpersMixin:
@@ -153,12 +153,14 @@ class InferenceHelpersMixin:
             spec_idx=spec_idx,
             gt_tokens=gt_tokens,
             precursors=precursors,
+            isolation_windows=batch.get("isolation_windows"),
         )
 
     def _compute_precursor_match_mask(
         self,
         predictions: torch.Tensor,
         precursors: torch.Tensor,
+        isolation_windows: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Determine whether predicted peptides fit the precursor isolation window.
 
@@ -167,7 +169,10 @@ class InferenceHelpersMixin:
         predictions : torch.Tensor
             Generated token IDs, shape (batch_size, num_return_sequences, seq_len).
         precursors : torch.Tensor
-            Precursor information tensor, shape (batch_size, 3).
+            Precursor information tensor, shape (batch_size, >=3).
+        isolation_windows : torch.Tensor | None, optional
+            Optional per-spectrum window tensor with columns
+            ``[target_mz, lower_offset, upper_offset]``.
 
         Returns
         -------
@@ -181,21 +186,16 @@ class InferenceHelpersMixin:
         flat_predictions = predictions.view(batch_size * num_return_sequences, -1)
 
         charges = precursors[:, 1].to(device=device, dtype=torch.float32).repeat_interleave(num_return_sequences)
-        precursor_mzs = precursors[:, 2].to(device=device, dtype=torch.float32).repeat_interleave(num_return_sequences)
-
         calc_mzs = self.alphabet.calc_mass_batch_from_tokens(flat_predictions, charges)
-
-        isotopes = torch.arange(
-            self.isotope_error_range[0],
-            self.isotope_error_range[1] + 1,
+        lower_bounds, upper_bounds = compute_isotope_adjusted_isolation_bounds(
+            precursors,
+            isolation_windows,
+            self.isolation_window_width,
+            self.isotope_error_range,
             device=device,
-            dtype=torch.float32,
+            dtype=calc_mzs.dtype,
+            repeat_interleave=num_return_sequences,
         )
-        # (B*N, 1) vs (num_isotopes,) -> (B*N, num_isotopes)
-        target_mzs = precursor_mzs[:, None] - isotopes * MASS_ISOTOPE / charges[:, None]
-        half_width = torch.tensor(self.isolation_window_width / 2, device=device, dtype=calc_mzs.dtype)
-        lower_bounds = target_mzs - half_width
-        upper_bounds = target_mzs + half_width
         matches = ((calc_mzs[:, None] >= lower_bounds) & (calc_mzs[:, None] <= upper_bounds)).any(dim=1)
 
         return matches.view(batch_size, num_return_sequences)
@@ -206,6 +206,7 @@ class InferenceHelpersMixin:
         batch_size: int,
         precursors: torch.Tensor,
         predictions: torch.Tensor,
+        isolation_windows: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Compute final beam confidence as the geometric mean of per-token probabilities.
 
@@ -224,6 +225,8 @@ class InferenceHelpersMixin:
             Precursor information tensor.
         predictions : torch.Tensor
             Generated predictions.
+        isolation_windows : torch.Tensor | None, optional
+            Optional per-spectrum isolation windows.
 
         Returns
         -------
@@ -243,7 +246,7 @@ class InferenceHelpersMixin:
             scores = scores_1d[:batch_size].unsqueeze(1)
 
         conf = torch.exp(scores)
-        matches_precursor = self._compute_precursor_match_mask(predictions, precursors)
+        matches_precursor = self._compute_precursor_match_mask(predictions, precursors, isolation_windows)
         penalty = (~matches_precursor).to(dtype=conf.dtype)
         return conf - penalty
 
@@ -345,6 +348,7 @@ class InferenceHelpersMixin:
     def _create_generation_constraints(
         self,
         precursors: torch.Tensor,
+        isolation_windows: torch.Tensor | None = None,
     ) -> tuple[LogitsProcessorList, StoppingCriteriaList]:
         """Create Casanovo-style generation constraints.
 
@@ -355,7 +359,10 @@ class InferenceHelpersMixin:
         Parameters
         ----------
         precursors : torch.Tensor
-            Precursor information, shape (batch_size, 3).
+            Precursor information, shape (batch_size, >=3).
+        isolation_windows : torch.Tensor | None, optional
+            Optional per-spectrum window tensor with columns
+            ``[target_mz, lower_offset, upper_offset]``.
 
         Returns
         -------
@@ -388,6 +395,7 @@ class InferenceHelpersMixin:
                 isolation_window_width=self.isolation_window_width,
                 isotope_error_range=self.isotope_error_range,
                 eos_token_id=self.alphabet.eos_idx,
+                isolation_windows=isolation_windows,
             )
         )
 
@@ -430,6 +438,7 @@ class InferenceHelpersMixin:
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]
         spec_idx = batch["spec_idx"]
+        isolation_windows = batch.get("isolation_windows")
 
         # Start the generation with the CLS token
         decoder_start = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=self.device)
@@ -449,6 +458,7 @@ class InferenceHelpersMixin:
         if self.use_constraints:
             logits_processor, stopping_criteria = self._create_generation_constraints(
                 precursors=precursors,
+                isolation_windows=isolation_windows,
             )
             gen_kwargs["logits_processor"] = logits_processor
             gen_kwargs["stopping_criteria"] = stopping_criteria
@@ -475,6 +485,7 @@ class InferenceHelpersMixin:
             batch_size=batch_size,
             precursors=precursors,
             predictions=gen_ids,
+            isolation_windows=isolation_windows,
         )
         gen_ids, beam_conf = self._sort_predictions_by_confidence(gen_ids, beam_conf)
 
@@ -484,6 +495,7 @@ class InferenceHelpersMixin:
             spec_idx=spec_idx,
             gt_tokens=gt_tokens,
             precursors=precursors,
+            isolation_windows=isolation_windows,
             gen_config=self.generation_config.to_dict(),
         )
 
