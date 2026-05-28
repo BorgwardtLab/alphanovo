@@ -1,0 +1,38 @@
+# @package _global_
+#
+# Isolation-window scoring ablation setup.
+# Usage:
+#   python experiments/isolation_window_ablation/run_ablation.py \
+#     +isolation_window_ablation=default \
+#     inference.model.checkpoint=/path/to/checkpoint.ckpt \
+#     inference.peak_path=/path/to/hdf_or_dir \
+#     inference.output_path=/path/to/output
+
+inference:
+  compute_metrics: true
+
+isolation_window_ablation:
+  modes:
+    - none
+    - ppm
+    - fixed_window
+    - per_spectrum_window
+
+  # If null, writes under ${inference.output_path}/isolation_window_ablation.
+  output_dir: null
+
+  full_decoding:
+    enabled: true
+    prediction_method: constrained
+    use_constraints: true
+    n_beams: 5
+    num_return_sequences: 5
+
+  offline_rerank:
+    enabled: true
+    # Must remain none so per-mode reranking starts from unpenalized confidence scores.
+    candidate_mode: none
+    prediction_method: constrained
+    use_constraints: true
+    n_beams: 10
+    num_return_sequences: 10
