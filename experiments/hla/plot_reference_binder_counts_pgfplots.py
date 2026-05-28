@@ -9,18 +9,18 @@ from table coordinates; no pre-rendered logo images are embedded.
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 
 import pandas as pd
 import typer
 from _motif_utils import AMINO_ACIDS
-from matplotlib import colormaps
-from matplotlib.colors import Normalize, to_hex
 from plot_reference_binder_counts import (
     A375_ALLELES,
     BINDER_RECOVERY_DIR,
     DEFAULT_DATASETS,
     DEFAULT_MODELS,
+    FIGURE_DATA_DIR,
     MODEL_DIRS,
     PAPER_BOTTOM_MARGIN_PT,
     PAPER_HEIGHT_PT,
@@ -67,29 +67,23 @@ Y_MAX_BITS = 4.4
 AXIS_WIDTH_CM = 3.14
 TABLE_WIDTH_CM = 3.30
 AXIS_HEIGHT_CM = 1.10
-CELL_WIDTH_CM = 4.35
+CELL_WIDTH_CM = 4.05
 ALLELE_COLUMN_GAP_CM = 0.25
-ALLELE_ROW_GAP_EM = 1.75
+ALLELE_ROW_GAP_EM = 1.00
 LETTER_WIDTH_CM = TABLE_WIDTH_CM / 7.8
 MIN_LETTER_HEIGHT_BITS = 0.04
 CURVE_AXIS_WIDTH_CM = AXIS_WIDTH_CM
 CURVE_AXIS_HEIGHT_CM = 1.70
-CURVE_COLUMN_GAP_CM = ALLELE_COLUMN_GAP_CM
-CURVE_PANEL_WIDTH_CM = 2 * CELL_WIDTH_CM + CURVE_COLUMN_GAP_CM
 ALPHANOVO_CURVE_SOURCE_MODELS = {
     "10ms": "ms5_2207_e13",
     "3ms": MODEL_DIRS["AlphaNovo"].removeprefix("bench/"),
 }
-CURVE_METRICS = (
-    ("n_binders", "Number of binders"),
-    ("binder_ratio", "Binder ratio"),
-)
-JACCARD_AXIS_WIDTH_CM = 3.15
-JACCARD_AXIS_HEIGHT_CM = 2.30
-JACCARD_HEATMAP_WIDTH_CM = 4.05
-JACCARD_HEATMAP_HEIGHT_CM = 3.25
-JACCARD_PANEL_GAP_CM = 1.00
-JACCARD_SAMPLES = ("TYW2_1", "TYW2_2", "TYW2_3", "WT_1", "WT_2", "WT_3")
+JACCARD_AXIS_WIDTH_CM = CURVE_AXIS_WIDTH_CM
+JACCARD_AXIS_HEIGHT_CM = CURVE_AXIS_HEIGHT_CM
+IFNGAMMA_POINT_COLOR = "67B7C0"
+IFNGAMMA_POINT_EDGE_COLOR = "3E8F97"
+IFNGAMMA_FIT_COLOR = "555555"
+IFNGAMMA_ROW_OFFSET_CM = 0.0
 
 
 def safe_allele_name(allele: str) -> str:
@@ -333,53 +327,49 @@ def latex_curve_axis(  # noqa: PLR0913
     )
 
 
-def latex_curve_panel(
-    curve_paths: dict[tuple[str, str], Path],
-    output_dir: Path,
-    models: list[str],
-    datasets: list[str],
+def latex_curve_cell(
+    axis: str,
 ) -> str:
-    """Return a PGFPlots panel with binder-count and binder-ratio curves."""
-    rows = []
-    for metric_index, (metric, ylabel) in enumerate(CURVE_METRICS):
-        axes = [
-            latex_curve_axis(
-                curve_paths,
-                output_dir,
-                models,
-                dataset,
-                metric,
-                ylabel,
-                show_ylabel=dataset_index == 0,
-                show_xlabel=metric_index == len(CURVE_METRICS) - 1,
-            )
-            for dataset_index, dataset in enumerate(datasets)
-        ]
-        cells = [f"\\begin{{minipage}}{{{CELL_WIDTH_CM:.2f}cm}}\\centering\n{axis}\n\\end{{minipage}}" for axis in axes]
-        rows.append(f"{cells[0]} & {cells[1]} \\\\[0.35em]")
-    legend = r"\quad".join(rf"\textcolor{{{model}Color}}{{\rule{{0.55cm}}{{0.7pt}}}}\,{model}" for model in models)
+    """Return one binder-curve grid cell."""
     return "\n".join(
         [
-            r"\par\vspace{0.75em}",
-            rf"\noindent\hspace*{{0.25cm}}\begin{{minipage}}{{{CURVE_PANEL_WIDTH_CM:.2f}cm}}",
+            rf"\begin{{minipage}}[t]{{{CELL_WIDTH_CM:.2f}cm}}",
+            r"\vspace{0pt}",
             r"\centering",
-            r"{\scriptsize\bfseries Binder recovery curves}\\[0.25em]",
-            rf"\begin{{tabular}}{{@{{}}c@{{\hspace{{{CURVE_COLUMN_GAP_CM:.2f}cm}}}}c@{{}}}}",
-            *rows,
-            r"\end{tabular}",
-            rf"{{\tiny\sffamily {legend}}}",
+            axis,
             r"\end{minipage}",
         ]
     )
 
 
-def latex_text(value: str) -> str:
-    """Escape text for LaTeX."""
-    return value.replace("_", "-").replace("%", r"\%")
+def latex_model_legend(models: list[str]) -> str:
+    """Return a centered model-color legend."""
+    legend = r"\quad".join(rf"\textcolor{{{model}Color}}{{\rule{{0.55cm}}{{0.7pt}}}}\,{model}" for model in models)
+    return rf"{{\tiny\sffamily {legend}}}"
+
+
+def latex_empty_cell() -> str:
+    """Return an empty grid cell."""
+    return rf"\begin{{minipage}}[t]{{{CELL_WIDTH_CM:.2f}cm}}\vspace{{0pt}}\end{{minipage}}"
+
+
+def latex_ifngamma_hydrophobic_row(ifngamma_fragment: Path, output_dir: Path) -> str:
+    """Return a full-width row with the inline IFN-gamma hydrophobic-shift plots."""
+    rel_path = latex_path(ifngamma_fragment, output_dir)
+    return "\n".join(
+        [
+            r"\multicolumn{3}{@{}l@{}}{",
+            r"\begin{minipage}[t]{\PaperTextWidth}",
+            r"\vspace{0pt}",
+            rf"\makebox[\PaperTextWidth][l]{{\hspace*{{{IFNGAMMA_ROW_OFFSET_CM:.2f}cm}}\input{{{rel_path}}}}}",
+            r"\end{minipage}",
+            r"}",
+        ]
+    )
 
 
 def write_jaccard_csvs(input_dir: Path, data_dir: Path) -> dict[str, Path]:
-    """Write Pool B Jaccard data for PGFPlots."""
+    """Write 10ms Pool B within/across Jaccard data for PGFPlots."""
     pairwise_path = input_dir / "pool_b_within_vs_across_pairwise.tsv"
     summary_path = input_dir / "pool_b_within_vs_across_summary.tsv"
     pairwise = pd.read_csv(pairwise_path, sep="\t")
@@ -393,7 +383,7 @@ def write_jaccard_csvs(input_dir: Path, data_dir: Path) -> dict[str, Path]:
     for comparison, x_position in (("within", 0.0), ("across", 1.0)):
         subset = pairwise[pairwise["comparison"] == comparison].copy().reset_index(drop=True)
         subset["x"] = [x_position + offset for offset in jitter_offsets[comparison][: len(subset)]]
-        out = data_dir / f"jaccard_{comparison}_points.csv"
+        out = data_dir / f"jaccard_10ms_{comparison}_points.csv"
         subset[["x", "jaccard"]].to_csv(out, index=False)
         scatter_paths[comparison] = out
 
@@ -401,41 +391,18 @@ def write_jaccard_csvs(input_dir: Path, data_dir: Path) -> dict[str, Path]:
     for row in summary.itertuples(index=False):
         x_center = 0.0 if row.comparison == "within" else 1.0
         mean_rows.append({"x_start": x_center - 0.17, "x_end": x_center + 0.17, "y": row.mean_jaccard})
-    mean_path = data_dir / "jaccard_means.csv"
+    mean_path = data_dir / "jaccard_10ms_means.csv"
     pd.DataFrame(mean_rows).to_csv(mean_path, index=False)
-
-    sample_to_x = {sample: index for index, sample in enumerate(JACCARD_SAMPLES)}
-    heatmap_rows = []
-    annotation_rows = []
-    for row in pairwise.itertuples(index=False):
-        for sample_a, sample_b in ((row.sample_a, row.sample_b), (row.sample_b, row.sample_a)):
-            x_position = sample_to_x[sample_b]
-            y_position = len(JACCARD_SAMPLES) - 1 - sample_to_x[sample_a]
-            heatmap_rows.append({"x": x_position, "y": y_position, "jaccard": row.jaccard})
-            annotation_rows.append(
-                {
-                    "x": x_position,
-                    "y": y_position,
-                    "jaccard": row.jaccard,
-                    "intersection": int(row.intersection),
-                }
-            )
-    heatmap_path = data_dir / "jaccard_heatmap.csv"
-    annotation_path = data_dir / "jaccard_heatmap_annotations.csv"
-    pd.DataFrame(heatmap_rows).to_csv(heatmap_path, index=False)
-    pd.DataFrame(annotation_rows).to_csv(annotation_path, index=False)
 
     return {
         "within_points": scatter_paths["within"],
         "across_points": scatter_paths["across"],
         "means": mean_path,
-        "heatmap": heatmap_path,
-        "annotations": annotation_path,
     }
 
 
-def latex_jaccard_scatter(jaccard_paths: dict[str, Path], output_dir: Path) -> str:
-    """Return a compact Pool B within/across Jaccard scatter plot."""
+def latex_pairwise_jaccard_plot(jaccard_paths: dict[str, Path], output_dir: Path) -> str:
+    """Return a compact 10ms Pool B within/across Jaccard scatter plot."""
     within_path = latex_path(jaccard_paths["within_points"], output_dir)
     across_path = latex_path(jaccard_paths["across_points"], output_dir)
     means = pd.read_csv(jaccard_paths["means"])
@@ -445,14 +412,17 @@ def latex_jaccard_scatter(jaccard_paths: dict[str, Path], output_dir: Path) -> s
     ]
     return "\n".join(
         [
+            rf"\begin{{minipage}}[t]{{{CELL_WIDTH_CM:.2f}cm}}",
+            r"\vspace{0pt}",
+            r"\centering",
+            r"{\scriptsize\bfseries 10ms Pool B sharing}\\[0.25em]",
             r"\begin{tikzpicture}[trim axis left,trim axis right]",
             rf"\begin{{axis}}[width={JACCARD_AXIS_WIDTH_CM:.2f}cm,height={JACCARD_AXIS_HEIGHT_CM:.2f}cm,scale only axis,",
-            r"xmin=-0.28,xmax=1.28,ymin=0.34,ymax=0.435,",
+            r"xmin=-0.28,xmax=1.28,ymin=0.315,ymax=0.435,",
             r"xtick={0,1},xticklabels={\textsf{Within},\textsf{Across}},",
-            r"ytick={0.34,0.36,0.38,0.40,0.42},",
-            r"yticklabels={\textsf{0.34},\textsf{0.36},\textsf{0.38},\textsf{0.40},\textsf{0.42}},",
+            r"ytick={0.315,0.36,0.38,0.40,0.42},",
+            r"yticklabels={\textsf{0},\textsf{0.36},\textsf{0.38},\textsf{0.40},\textsf{0.42}},",
             r"ylabel={Pairwise Jaccard index},",
-            r"title={Pool B sharing},title style={font=\scriptsize\bfseries\sffamily,yshift=-0.6ex},",
             r"label style={font=\scriptsize\sffamily},tick label style={font=\scriptsize\sffamily},",
             r"ylabel style={font=\scriptsize\sffamily,at={(axis description cs:-0.15,0.5)},anchor=south},",
             r"axis line style={black!60,line width=0.25pt},tick style={black!60,line width=0.25pt},",
@@ -460,77 +430,12 @@ def latex_jaccard_scatter(jaccard_paths: dict[str, Path], output_dir: Path) -> s
             rf"\addplot+[only marks,mark=*,mark size=1.35pt,draw=teal!70!black,fill=teal!70!black] table[x=x,y=jaccard,col sep=comma] {{{within_path}}};",
             rf"\addplot+[only marks,mark=*,mark size=1.35pt,draw=black!55,fill=black!45] table[x=x,y=jaccard,col sep=comma] {{{across_path}}};",
             *mean_lines,
+            r"\draw[white,line width=1.4pt] (axis cs:-0.305,0.331) -- (axis cs:-0.255,0.340);",
+            r"\draw[black!65,line width=0.45pt] (axis cs:-0.305,0.331) -- (axis cs:-0.255,0.340);",
+            r"\draw[white,line width=1.4pt] (axis cs:-0.305,0.336) -- (axis cs:-0.255,0.345);",
+            r"\draw[black!65,line width=0.45pt] (axis cs:-0.305,0.336) -- (axis cs:-0.255,0.345);",
             r"\end{axis}",
             r"\end{tikzpicture}",
-        ]
-    )
-
-
-def latex_jaccard_heatmap(jaccard_paths: dict[str, Path], output_dir: Path) -> str:
-    """Return a compact Pool B pairwise Jaccard heatmap."""
-    annotations = pd.read_csv(jaccard_paths["annotations"])
-    norm = Normalize(vmin=0.34, vmax=0.433)
-    viridis = colormaps["viridis"]
-    color_defs = []
-    cell_rectangles = []
-    annotation_nodes = []
-    for node_index, row in enumerate(annotations.itertuples(index=False)):
-        color_name = f"jacCell{node_index}"
-        color_defs.append(
-            rf"\definecolor{{{color_name}}}{{HTML}}{{{to_hex(viridis(norm(row.jaccard))).lstrip('#').upper()}}}"
-        )
-        x_position = int(row.x)
-        y_position = int(row.y)
-        cell_rectangles.append(
-            rf"\fill[{color_name}] (axis cs:{x_position - 0.5},{y_position - 0.5}) rectangle "
-            rf"(axis cs:{x_position + 0.5},{y_position + 0.5});"
-        )
-        text_color = "white" if row.jaccard >= 0.40 else "black"
-        annotation_nodes.append(
-            rf"\node[font=\tiny\sffamily,align=center,text={text_color},inner sep=0pt] "
-            rf"at (axis cs:{x_position},{y_position}) {{{row.jaccard:.2f}\\({int(row.intersection)})}};"
-        )
-    diagonal_nodes = [
-        rf"\node[font=\scriptsize\sffamily,inner sep=0pt] at (axis cs:{index},{len(JACCARD_SAMPLES) - 1 - index}) {{---}};"
-        for index in range(len(JACCARD_SAMPLES))
-    ]
-    xlabels = ",".join(rf"\textsf{{{latex_text(sample)}}}" for sample in JACCARD_SAMPLES)
-    ylabels = ",".join(rf"\textsf{{{latex_text(sample)}}}" for sample in reversed(JACCARD_SAMPLES))
-    return "\n".join(
-        [
-            *color_defs,
-            r"\begin{tikzpicture}[trim axis left,trim axis right]",
-            rf"\begin{{axis}}[width={JACCARD_HEATMAP_WIDTH_CM:.2f}cm,height={JACCARD_HEATMAP_HEIGHT_CM:.2f}cm,scale only axis,",
-            r"xmin=-0.5,xmax=5.5,ymin=-0.5,ymax=5.5,axis on top,",
-            r"xtick={0,1,2,3,4,5},ytick={0,1,2,3,4,5},",
-            rf"xticklabels={{{xlabels}}},yticklabels={{{ylabels}}},",
-            r"x tick label style={rotate=45,anchor=east,font=\scriptsize\sffamily},",
-            r"y tick label style={font=\scriptsize\sffamily},",
-            r"title={Pairwise sharing},title style={font=\scriptsize\bfseries\sffamily,yshift=-0.6ex},",
-            r"axis line style={black!60,line width=0.25pt},tick style={black!60,line width=0.25pt},",
-            r"clip=true]",
-            *cell_rectangles,
-            *annotation_nodes,
-            *diagonal_nodes,
-            r"\end{axis}",
-            r"\end{tikzpicture}",
-        ]
-    )
-
-
-def latex_jaccard_panel(jaccard_paths: dict[str, Path], output_dir: Path) -> str:
-    """Return a Pool B Jaccard panel with scatter and heatmap plots."""
-    return "\n".join(
-        [
-            r"\par\vspace{0.70em}",
-            rf"\noindent\hspace*{{0.25cm}}\begin{{minipage}}{{{CURVE_PANEL_WIDTH_CM:.2f}cm}}",
-            r"\centering",
-            r"{\scriptsize\bfseries Pool B shared peptides}\\[0.25em]",
-            rf"\begin{{tabular}}{{@{{}}c@{{\hspace{{{JACCARD_PANEL_GAP_CM:.2f}cm}}}}c@{{}}}}",
-            latex_jaccard_scatter(jaccard_paths, output_dir),
-            "&",
-            latex_jaccard_heatmap(jaccard_paths, output_dir),
-            r"\end{tabular}",
             r"\end{minipage}",
         ]
     )
@@ -546,6 +451,7 @@ def latex_cell(
     return "\n".join(
         [
             rf"\begin{{minipage}}[t]{{{CELL_WIDTH_CM:.2f}cm}}",
+            r"\vspace{0pt}",
             r"\centering",
             rf"{{\scriptsize\bfseries {display_allele(allele)}}}\\[0.10em]",
             latex_pgfplots_logo(logo_paths[allele], output_dir),
@@ -564,13 +470,52 @@ def write_latex(  # noqa: PLR0913
     count_paths: dict[str, Path],
     curve_paths: dict[tuple[str, str], Path],
     jaccard_paths: dict[str, Path],
+    ifngamma_fragment: Path,
 ) -> None:
     """Write the direct PGFPlots LaTeX document."""
     output_dir = output_path.parent
     cells = [latex_cell(allele, logo_paths, count_paths, output_dir) for allele in A375_ALLELES]
-    rows = [f"{cells[i]} & {cells[i + 1]} \\\\[{ALLELE_ROW_GAP_EM:.2f}em]" for i in range(0, len(cells), 2)]
-    curve_panel = latex_curve_panel(curve_paths, output_dir, models, datasets)
-    jaccard_panel = latex_jaccard_panel(jaccard_paths, output_dir)
+    rows = [
+        f"{cells[i]} & {cells[i + 1]} & {cells[i + 2]} \\\\[{ALLELE_ROW_GAP_EM:.2f}em]" for i in range(0, len(cells), 3)
+    ]
+    curve_count_cells = [
+        latex_curve_cell(
+            latex_curve_axis(
+                curve_paths,
+                output_dir,
+                models,
+                dataset,
+                "n_binders",
+                "Number of binders",
+                show_ylabel=dataset_index == 0,
+                show_xlabel=False,
+            )
+        )
+        for dataset_index, dataset in enumerate(datasets)
+    ]
+    curve_ratio_cells = [
+        latex_curve_cell(
+            latex_curve_axis(
+                curve_paths,
+                output_dir,
+                models,
+                dataset,
+                "binder_ratio",
+                "Binder ratio",
+                show_ylabel=dataset_index == 0,
+                show_xlabel=True,
+            )
+        )
+        for dataset_index, dataset in enumerate(datasets)
+    ]
+    rows.extend(
+        [
+            f"{curve_count_cells[0]} & {curve_count_cells[1]} & {latex_pairwise_jaccard_plot(jaccard_paths, output_dir)} \\\\[{ALLELE_ROW_GAP_EM:.2f}em]",
+            f"{curve_ratio_cells[0]} & {curve_ratio_cells[1]} & {latex_empty_cell()} \\\\[0.20em]",
+            rf"\multicolumn{{2}}{{@{{}}c@{{\hspace{{{ALLELE_COLUMN_GAP_CM:.2f}cm}}}}}}{{{latex_model_legend(models)}}} & {latex_empty_cell()} \\\\[0.30em]",
+            rf"{latex_ifngamma_hydrophobic_row(ifngamma_fragment, output_dir)} \\\\[0.00em]",
+        ]
+    )
     tex = "\n".join(
         [
             r"\documentclass{article}",
@@ -581,6 +526,7 @@ def write_latex(  # noqa: PLR0913
             r"\usepackage{booktabs}",
             r"\usepackage{xcolor}",
             r"\usepackage{pgfplots}",
+            r"\usepgfplotslibrary{groupplots}",
             r"\usepackage{pgfplotstable}",
             r"\pgfplotsset{compat=1.18}",
             r"\usepackage[T1]{fontenc}",
@@ -593,7 +539,11 @@ def write_latex(  # noqa: PLR0913
             r"\pagestyle{empty}",
             r"\setlength{\parindent}{0pt}",
             latex_color_defs(models),
+            rf"\definecolor{{pointfill}}{{HTML}}{{{IFNGAMMA_POINT_COLOR}}}",
+            rf"\definecolor{{pointedge}}{{HTML}}{{{IFNGAMMA_POINT_EDGE_COLOR}}}",
+            rf"\definecolor{{fitline}}{{HTML}}{{{IFNGAMMA_FIT_COLOR}}}",
             r"\begin{document}",
+            r"\enlargethispage{2cm}",
             r"\begin{tikzpicture}[remember picture,overlay]",
             r"\fill[red!8] (current page.north west) rectangle ([yshift=-\PaperTopMargin]current page.north east);",
             r"\fill[red!8] (current page.south west) rectangle ([yshift=\PaperBottomMargin]current page.south east);",
@@ -603,12 +553,10 @@ def write_latex(  # noqa: PLR0913
             r"\node[red!85,font=\scriptsize,anchor=south west,inner sep=1pt] at ([xshift=\PaperLeftMargin,yshift=-\PaperTopMargin]current page.north west) {paper text block};",
             r"\end{tikzpicture}",
             r"\sffamily\scriptsize",
-            r"\vspace*{0.40cm}",
-            rf"\noindent\hspace*{{0.25cm}}\begin{{tabular}}{{@{{}}c@{{\hspace{{{ALLELE_COLUMN_GAP_CM:.2f}cm}}}}c@{{}}}}",
+            r"\vspace*{0.20cm}",
+            rf"\noindent\begin{{tabular}}{{@{{}}c@{{\hspace{{{ALLELE_COLUMN_GAP_CM:.2f}cm}}}}c@{{\hspace{{{ALLELE_COLUMN_GAP_CM:.2f}cm}}}}c@{{}}}}",
             *rows,
             r"\end{tabular}",
-            curve_panel,
-            jaccard_panel,
             r"\end{document}",
             "",
         ]
@@ -620,7 +568,7 @@ def write_latex(  # noqa: PLR0913
 @app.command()
 def main(  # noqa: PLR0913
     latex_output: Path = typer.Option(
-        Path("experiments/hla/figure/reference_binder_counts_unfiltered.tex"),
+        FIGURE_DATA_DIR / "reference_binder_counts_unfiltered.tex",
         "--latex-output",
         help="Output LaTeX path.",
     ),
@@ -629,13 +577,20 @@ def main(  # noqa: PLR0913
     root: Path = typer.Option(BINDER_RECOVERY_DIR, "--root", help="Root directory with per-model binder outputs."),
     curve_input: Path | None = typer.Option(None, "--curve-input", help="Optional combined binder-curve TSV path."),
     jaccard_input_dir: Path | None = typer.Option(
-        None, "--jaccard-input-dir", help="Directory with Pool B Jaccard TSV files."
+        None,
+        "--jaccard-input-dir",
+        help="Directory with 10ms Pool B within/across Jaccard TSV files.",
     ),
     reference_dir: Path = typer.Option(
         REFERENCE_DIR, "--reference-dir", help="Directory with DTU reference .mat files."
     ),
     dataset: list[str] | None = typer.Option(None, "--dataset", help="Dataset(s) to include."),
     model: list[str] | None = typer.Option(None, "--model", help="Model(s) to include."),
+    ifngamma_fragment: Path = typer.Option(
+        FIGURE_DATA_DIR / "ifngamma_hydrophobic_fragment.tex",
+        "--ifngamma-fragment",
+        help="IFN-gamma hydrophobic-shift PGFPlots fragment to include in the bottom grid row.",
+    ),
     compile_tex: bool = typer.Option(  # noqa: FBT001
         default=True,
         help="Compile with pdflatex.",
@@ -654,7 +609,21 @@ def main(  # noqa: PLR0913
     count_paths = write_count_csvs(counts, models, csv_dir)
     curve_paths = write_curve_csvs(curve_input or root / "binder_curve.tsv", models, datasets, csv_dir)
     jaccard_paths = write_jaccard_csvs(jaccard_input_dir or root.parent / "bench" / "ms5_2207_e13" / "10ms", csv_dir)
-    write_latex(latex_output, models, datasets, logo_paths, count_paths, curve_paths, jaccard_paths)
+    ifngamma_script = Path(__file__).with_name("plot_ifngamma_hydrophobic_pgfplots.py")
+    if not ifngamma_fragment.exists() or ifngamma_fragment.stat().st_mtime < ifngamma_script.stat().st_mtime:
+        subprocess.run(  # noqa: S603
+            [
+                sys.executable,
+                str(ifngamma_script),
+                "--latex-output",
+                str(ifngamma_fragment.with_name("ifngamma_hydrophobic.tex")),
+                "--fragment-output",
+                str(ifngamma_fragment),
+                "--no-compile",
+            ],
+            check=True,
+        )
+    write_latex(latex_output, models, datasets, logo_paths, count_paths, curve_paths, jaccard_paths, ifngamma_fragment)
     if compile_tex:
         for _ in range(2):
             subprocess.run(  # noqa: S603
