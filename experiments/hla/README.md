@@ -146,8 +146,8 @@ uv run python experiments/hla/run_dataset.py --dataset all
 uv run python experiments/hla/run_comparison.py --percentile 90 --bootstrap 1000
 
 # Submit to SLURM
-cd experiments/hla
-PERCENTILE=90 BOOTSTRAP=1000 sbatch run_comparison_slurm.sh
+mkdir -p logs/slurm_logs
+PERCENTILE=90 BOOTSTRAP=1000 sbatch experiments/hla/run_comparison_slurm.sh
 ```
 
 ### Step by step
@@ -199,7 +199,7 @@ sbatch external_model_evals/inference/run_piprimenovo.sh \
 
 ## Data layout
 
-All intermediate data lives under `data/` (gitignored):
+All intermediate pipeline data lives under `data/` (gitignored):
 
 ```
 data/
@@ -210,6 +210,29 @@ data/
 ├── instanovo/{10ms,3ms}/           # InstaNovo predictions + outputs
 └── piprimenovo/{10ms,3ms}/         # PiPrimeNovo predictions + outputs
 ```
+
+Generated HLA figure artifacts are kept outside the worktree at:
+
+```
+/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/
+```
+
+For local VS Code browsing, this worktree keeps ignored symlinks:
+
+```
+experiments/hla/figure -> /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/
+experiments/hla/data -> /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/logo_binder_pipeline/data/
+```
+
+The historical local `logo_binder_pipeline/data` tree is stored at:
+
+```
+/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/logo_binder_pipeline/data/
+```
+
+That directory contains a README with source-data pointers. Large upstream
+source data remains under `/fs/pool/pool-mann-projects/Maria_Wahle/Projects/`
+and is not copied into the figure-data directory.
 
 ## HLA allele panel
 

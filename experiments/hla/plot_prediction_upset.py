@@ -11,6 +11,7 @@ from loguru import logger
 
 app = typer.Typer()
 
+SHARED_HLA_PIPELINE_DATA_DIR = Path("/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/logo_binder_pipeline/data")
 LABEL_RE = re.compile(r"_(TYW2|wt)_(\d+)_predictions\.csv$")
 
 
@@ -321,7 +322,7 @@ def plot_upset(  # noqa: PLR0913
 def main(  # noqa: PLR0913
     inputs: list[Path] = typer.Argument(..., help="Prediction CSV files to compare"),
     output_prefix: Path = typer.Option(
-        Path("experiments/hla/logo_binder_pipeline/data/bench/ms5_2207_e13/10ms/prediction_upset_score_0_9"),
+        SHARED_HLA_PIPELINE_DATA_DIR / "bench/ms5_2207_e13/10ms/prediction_upset_score_0_9",
         "--output-prefix",
         "-o",
         help="Output path prefix without extension",

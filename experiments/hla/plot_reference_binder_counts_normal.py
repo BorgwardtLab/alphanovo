@@ -19,6 +19,7 @@ from plot_reference_binder_counts import (
     BINDER_RECOVERY_DIR,
     DEFAULT_DATASETS,
     DEFAULT_MODELS,
+    FIGURE_DATA_DIR,
     MODEL_COLORS,
     PAPER_BOTTOM_MARGIN_PT,
     PAPER_HEIGHT_PT,
@@ -108,7 +109,7 @@ def add_paper_margin_guide(fig: plt.Figure) -> tuple[float, float, float, float]
 @app.command()
 def main(  # noqa: PLR0913
     output: Path = typer.Option(
-        Path("experiments/hla/figure/reference_binder_counts_unfiltered.pdf"),
+        FIGURE_DATA_DIR / "reference_binder_counts_unfiltered.pdf",
         "--output",
         "-o",
         help="Output PDF path.",
