@@ -8,10 +8,14 @@ from table coordinates; no pre-rendered logo images are embedded.
 
 from __future__ import annotations
 
+import ast
+import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import typer
 from _motif_utils import AMINO_ACIDS
@@ -35,6 +39,7 @@ from plot_reference_binder_counts import (
     load_binder_counts,
     reference_information_matrix,
 )
+from scipy.stats import mannwhitneyu, wilcoxon
 
 from alphanovo.utils.figures.visual_config import EDGE_COLORS
 
@@ -69,7 +74,7 @@ TABLE_WIDTH_CM = 3.30
 AXIS_HEIGHT_CM = 1.10
 CELL_WIDTH_CM = 4.05
 ALLELE_COLUMN_GAP_CM = 0.25
-ALLELE_ROW_GAP_EM = 1.00
+ALLELE_ROW_GAP_EM = 0.70
 LETTER_WIDTH_CM = TABLE_WIDTH_CM / 7.8
 MIN_LETTER_HEIGHT_BITS = 0.04
 CURVE_AXIS_WIDTH_CM = AXIS_WIDTH_CM
@@ -84,6 +89,33 @@ IFNGAMMA_POINT_COLOR = "67B7C0"
 IFNGAMMA_POINT_EDGE_COLOR = "3E8F97"
 IFNGAMMA_FIT_COLOR = "555555"
 IFNGAMMA_ROW_OFFSET_CM = 0.0
+IFNGAMMA_PLATE1_DIR = Path("/fs/pool/pool-mann-projects/Maria_Wahle/Projects/DARK/elledge/Plate1")
+IFNGAMMA_H5AD = IFNGAMMA_PLATE1_DIR / "immunopeptidome_paired.h5ad"
+IFNGAMMA_REPORT_DIR = IFNGAMMA_PLATE1_DIR / "pan_ext_all_plate1"
+IFNGAMMA_PEPTIDE_REPORT = IFNGAMMA_REPORT_DIR / "infered_report.pr_matrix.tsv"
+IFNGAMMA_REPORT_PARQUET = IFNGAMMA_REPORT_DIR / "report.parquet"
+IFNGAMMA_SCORE_COLUMN = "Quantity.Quality"
+IFNGAMMA_SCORE_THRESHOLD = None
+IFNGAMMA_PEPTIDE_SUBSET = "alphanovo_only"
+
+
+@dataclass(frozen=True)
+class JaccardPlotData:
+    """CSV paths and rendering metadata for one Jaccard comparison plot."""
+
+    within_points: Path
+    across_points: Path
+    means: Path
+    title: str
+    xticklabels: tuple[str, str]
+    ymin: float
+    ymax: float
+    yticks: tuple[float, ...]
+    yticklabels: tuple[str, ...]
+    draw_y_break: bool = False
+    within_opacity: float = 0.85
+    across_opacity: float = 0.85
+    p_value_label: str | None = None
 
 
 def safe_allele_name(allele: str) -> str:
@@ -176,9 +208,15 @@ def aa_plot_commands() -> str:
     return "\n".join(lines)
 
 
-def latex_pgfplots_logo(logo_csv: Path, output_dir: Path) -> str:
+def latex_pgfplots_logo(logo_csv: Path, output_dir: Path, show_ylabel: bool) -> str:  # noqa: FBT001
     """Return one PGFPlots sequence logo that loads a CSV file."""
     rel_path = latex_path(logo_csv, output_dir)
+    y_label_options = (
+        r"yticklabels={\textsf{0},\textsf{2},\textsf{4}},"
+        r"ylabel={bits},ylabel style={font=\scriptsize\sffamily,at={(axis description cs:-0.10,0.5)},anchor=south},"
+        if show_ylabel
+        else r"yticklabels=\empty,"
+    )
     return "\n".join(
         [
             rf"\pgfplotstableread[col sep=comma]{{{rel_path}}}\logotable",
@@ -191,9 +229,8 @@ def latex_pgfplots_logo(logo_csv: Path, output_dir: Path) -> str:
             r"tick style={black!55,line width=0.25pt},",
             r"xtick={1,2,3,4,5,6,7,8,9},ytick={0,2,4},",
             r"xticklabels={\textsf{1},\textsf{2},\textsf{3},\textsf{4},\textsf{5},\textsf{6},\textsf{7},\textsf{8},\textsf{9}},",
-            r"yticklabels={\textsf{0},\textsf{2},\textsf{4}},",
+            y_label_options,
             r"tick label style={font=\scriptsize},"
-            r"ylabel={bits},ylabel style={font=\scriptsize\sffamily,at={(axis description cs:-0.10,0.5)},anchor=south},"
             r"clip=true]",
             aa_plot_commands(),
             r"\end{axis}",
@@ -353,87 +390,614 @@ def latex_empty_cell() -> str:
     return rf"\begin{{minipage}}[t]{{{CELL_WIDTH_CM:.2f}cm}}\vspace{{0pt}}\end{{minipage}}"
 
 
-def latex_ifngamma_hydrophobic_row(ifngamma_fragment: Path, output_dir: Path) -> str:
-    """Return a full-width row with the inline IFN-gamma hydrophobic-shift plots."""
+def latex_ifngamma_hydrophobic_cell(ifngamma_fragment: Path, output_dir: Path) -> str:
+    """Return the IFN-gamma hydrophobic-shift plots as a two-column cell."""
     rel_path = latex_path(ifngamma_fragment, output_dir)
+    width_cm = 2 * CELL_WIDTH_CM + ALLELE_COLUMN_GAP_CM
     return "\n".join(
         [
-            r"\multicolumn{3}{@{}l@{}}{",
-            r"\begin{minipage}[t]{\PaperTextWidth}",
+            rf"\multicolumn{{2}}{{@{{}}c@{{\hspace{{{ALLELE_COLUMN_GAP_CM:.2f}cm}}}}}}{{",
+            rf"\begin{{minipage}}[t]{{{width_cm:.2f}cm}}",
             r"\vspace{0pt}",
-            rf"\makebox[\PaperTextWidth][l]{{\hspace*{{{IFNGAMMA_ROW_OFFSET_CM:.2f}cm}}\input{{{rel_path}}}}}",
+            rf"\makebox[{width_cm:.2f}cm][l]{{\hspace*{{{IFNGAMMA_ROW_OFFSET_CM:.2f}cm}}\input{{{rel_path}}}}}",
             r"\end{minipage}",
             r"}",
         ]
     )
 
 
-def write_jaccard_csvs(input_dir: Path, data_dir: Path) -> dict[str, Path]:
+def deterministic_jitter(count: int, width: float, seed: int) -> list[float]:
+    """Return deterministic jitter offsets centered around zero."""
+    if count <= 1:
+        return [0.0] * count
+    offsets = [((index / (count - 1)) * 2.0 - 1.0) * width for index in range(count)]
+    return [offsets[(index * 37 + seed) % count] for index in range(count)]
+
+
+def write_jaccard_scatter_csvs(  # noqa: PLR0913
+    pairwise: pd.DataFrame,
+    summary: pd.DataFrame,
+    data_dir: Path,
+    prefix: str,
+    jitter_widths: dict[str, float],
+    comparison_positions: tuple[tuple[str, float], tuple[str, float]] = (("within", 0.0), ("across", 1.0)),
+) -> tuple[Path, Path, Path]:
+    """Write jittered Jaccard scatter and mean-line CSVs for PGFPlots."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    scatter_paths = {}
+    for seed, (comparison, x_position) in enumerate(comparison_positions):
+        subset = pairwise[pairwise["comparison"] == comparison].copy().reset_index(drop=True)
+        subset["x"] = [
+            x_position + offset for offset in deterministic_jitter(len(subset), jitter_widths[comparison], seed)
+        ]
+        out = data_dir / f"jaccard_{prefix}_{comparison}_points.csv"
+        subset[["x", "jaccard"]].to_csv(out, index=False)
+        scatter_paths[comparison] = out
+
+    x_positions = dict(comparison_positions)
+    mean_rows = []
+    for row in summary.itertuples(index=False):
+        x_center = x_positions[row.comparison]
+        mean_rows.append({"x_start": x_center - 0.17, "x_end": x_center + 0.17, "y": row.mean_jaccard})
+    mean_path = data_dir / f"jaccard_{prefix}_means.csv"
+    pd.DataFrame(mean_rows).to_csv(mean_path, index=False)
+    return scatter_paths[comparison_positions[0][0]], scatter_paths[comparison_positions[1][0]], mean_path
+
+
+def summarize_pairwise_jaccards(pairwise: pd.DataFrame) -> pd.DataFrame:
+    """Summarize pairwise Jaccard values by comparison group."""
+    return (
+        pairwise.groupby("comparison", as_index=False)
+        .agg(
+            n_pairs=("jaccard", "size"),
+            mean_intersection=("intersection", "mean"),
+            median_intersection=("intersection", "median"),
+            mean_jaccard=("jaccard", "mean"),
+            median_jaccard=("jaccard", "median"),
+            mean_overlap_coefficient=("overlap_coefficient", "mean"),
+            median_overlap_coefficient=("overlap_coefficient", "median"),
+        )
+        .sort_values("comparison")
+    )
+
+
+def write_tyw2_jaccard_csvs(input_dir: Path, data_dir: Path) -> JaccardPlotData:
     """Write 10ms Pool B within/across Jaccard data for PGFPlots."""
     pairwise_path = input_dir / "pool_b_within_vs_across_pairwise.tsv"
     summary_path = input_dir / "pool_b_within_vs_across_summary.tsv"
     pairwise = pd.read_csv(pairwise_path, sep="\t")
     summary = pd.read_csv(summary_path, sep="\t")
+    within_path, across_path, mean_path = write_jaccard_scatter_csvs(
+        pairwise,
+        summary,
+        data_dir,
+        "10ms",
+        {"within": 0.070, "across": 0.090},
+    )
+    return JaccardPlotData(
+        within_points=within_path,
+        across_points=across_path,
+        means=mean_path,
+        title="10ms Pool B sharing",
+        xticklabels=("Within", "Across"),
+        ymin=0.315,
+        ymax=0.435,
+        yticks=(0.315, 0.36, 0.38, 0.40, 0.42),
+        yticklabels=("0", "0.36", "0.38", "0.40", "0.42"),
+        draw_y_break=True,
+    )
 
-    jitter_offsets = {
-        "within": [-0.070, -0.042, -0.014, 0.014, 0.042, 0.070],
-        "across": [-0.090, -0.067, -0.045, -0.022, 0.0, 0.022, 0.045, 0.067, 0.090],
+
+def well_from_report_run(run_name: str) -> str | None:
+    """Extract the plate well ID from a DIA-NN run name."""
+    match = re.search(r"HumanP1_\d+_([A-H][0-9]{1,2})(?:_|\.|$)", str(run_name))
+    return match.group(1) if match else None
+
+
+def replicate_from_report_run(run_name: str) -> int | None:
+    """Extract the technical replicate index from a DIA-NN run name."""
+    match = re.search(r"HumanP1_(\d+)_([A-H][0-9]{1,2})(?:_|\.|$)", str(run_name))
+    return int(match.group(1)) if match else None
+
+
+def load_score_filtered_sequences(
+    score_report: Path,
+    score_column: str,
+    score_threshold: float | None,
+    wells: set[str],
+    allowed_peptides: set[str] | None,
+) -> tuple[dict[str, set[str]], dict[tuple[str, str], float]]:
+    """Return per-well peptide sets from DIA-NN, optionally filtered by score."""
+    report = pd.read_parquet(
+        score_report,
+        columns=["Run", "Stripped.Sequence", "Decoy", "Precursor.Quantity", score_column],
+    )
+    report["well"] = report["Run"].map(well_from_report_run)
+    mask = (
+        report["well"].isin(wells)
+        & (report["Decoy"] == 0)
+        & (report["Precursor.Quantity"].fillna(0) > 0)
+        & report["Stripped.Sequence"].notna()
+    )
+    if score_threshold is not None:
+        mask &= report[score_column] > score_threshold
+    report = report[mask]
+    if allowed_peptides is not None:
+        report = report[report["Stripped.Sequence"].astype(str).isin(allowed_peptides)]
+    per_well_peptide = (
+        report.groupby(["well", "Stripped.Sequence"], as_index=False)[score_column]
+        .max()
+        .rename(columns={"Stripped.Sequence": "peptide", score_column: "score"})
+    )
+    detected_sequences = {
+        well: set(group["peptide"].astype(str)) for well, group in per_well_peptide.groupby("well", sort=False)
     }
-    scatter_paths = {}
-    for comparison, x_position in (("within", 0.0), ("across", 1.0)):
-        subset = pairwise[pairwise["comparison"] == comparison].copy().reset_index(drop=True)
-        subset["x"] = [x_position + offset for offset in jitter_offsets[comparison][: len(subset)]]
-        out = data_dir / f"jaccard_10ms_{comparison}_points.csv"
-        subset[["x", "jaccard"]].to_csv(out, index=False)
-        scatter_paths[comparison] = out
+    for well in wells:
+        detected_sequences.setdefault(well, set())
+    scores = {(str(row.well), str(row.peptide)): float(row.score) for row in per_well_peptide.itertuples(index=False)}
+    return detected_sequences, scores
 
-    mean_rows = []
-    for row in summary.itertuples(index=False):
-        x_center = 0.0 if row.comparison == "within" else 1.0
-        mean_rows.append({"x_start": x_center - 0.17, "x_end": x_center + 0.17, "y": row.mean_jaccard})
-    mean_path = data_dir / "jaccard_10ms_means.csv"
-    pd.DataFrame(mean_rows).to_csv(mean_path, index=False)
 
+def load_run_filtered_sequences(
+    score_report: Path,
+    score_column: str,
+    score_threshold: float | None,
+    wells: set[str],
+    allowed_peptides: set[str] | None,
+) -> tuple[pd.DataFrame, dict[str, set[str]], dict[tuple[str, str], float]]:
+    """Return per-DIA-run peptide sets, optionally filtered by score."""
+    report = pd.read_parquet(
+        score_report,
+        columns=["Run", "Stripped.Sequence", "Decoy", "Precursor.Quantity", score_column],
+    )
+    report["well"] = report["Run"].map(well_from_report_run)
+    report["technical_replicate"] = report["Run"].map(replicate_from_report_run)
+    run_metadata = report[["Run", "well", "technical_replicate"]].drop_duplicates()
+    run_metadata = run_metadata[run_metadata["well"].isin(wells) & run_metadata["technical_replicate"].notna()].copy()
+    run_metadata["technical_replicate"] = run_metadata["technical_replicate"].astype(int)
+    mask = (
+        report["well"].isin(wells)
+        & (report["Decoy"] == 0)
+        & (report["Precursor.Quantity"].fillna(0) > 0)
+        & report["Stripped.Sequence"].notna()
+    )
+    if score_threshold is not None:
+        mask &= report[score_column] > score_threshold
+    report = report[mask]
+    if allowed_peptides is not None:
+        report = report[report["Stripped.Sequence"].astype(str).isin(allowed_peptides)]
+    per_run_peptide = (
+        report.groupby(["Run", "well", "technical_replicate", "Stripped.Sequence"], as_index=False)[score_column]
+        .max()
+        .rename(columns={"Stripped.Sequence": "peptide", score_column: "score"})
+    )
+    detected_sequences = {
+        str(run): set(group["peptide"].astype(str)) for run, group in per_run_peptide.groupby("Run", sort=False)
+    }
+    for run in run_metadata["Run"]:
+        detected_sequences.setdefault(str(run), set())
+    scores = {(str(row.Run), str(row.peptide)): float(row.score) for row in per_run_peptide.itertuples(index=False)}
+    return run_metadata, detected_sequences, scores
+
+
+def parse_protein_list(value: object) -> list[str]:
+    """Parse protein annotations stored as Python-list strings."""
+    if isinstance(value, list):
+        return [str(item) for item in value]
+    if pd.isna(value):
+        return []
+    text = str(value)
+    try:
+        parsed = ast.literal_eval(text)
+    except (SyntaxError, ValueError):
+        return [text]
+    if isinstance(parsed, list):
+        return [str(item) for item in parsed]
+    return [str(parsed)]
+
+
+def is_alphanovo_identifier(protein_id: str) -> bool:
+    """Return whether a protein identifier belongs to the AlphaNovo-only FASTA entries."""
+    return "alphanovo" in protein_id.lower()
+
+
+def load_ifngamma_allowed_peptides(peptide_report: Path, peptide_subset: str) -> set[str] | None:
+    """Return the IFN-gamma peptide subset requested for Jaccard analysis."""
+    if peptide_subset == "all":
+        return None
+    peptide_annotations = pd.read_csv(peptide_report, sep="\t", usecols=["sequence", "Proteins"])
+    protein_lists = peptide_annotations["Proteins"].map(parse_protein_list)
+    if peptide_subset in {"alphanovo", "alphanovo_any"}:
+        mask = protein_lists.map(lambda proteins: any(is_alphanovo_identifier(protein) for protein in proteins))
+        return set(peptide_annotations.loc[mask, "sequence"].astype(str))
+    if peptide_subset in {"alphanovo_only", "an_only"}:
+        mask = protein_lists.map(
+            lambda proteins: bool(proteins) and all(is_alphanovo_identifier(protein) for protein in proteins)
+        )
+        return set(peptide_annotations.loc[mask, "sequence"].astype(str))
+    raise ValueError(f"Unknown IFN-gamma peptide subset: {peptide_subset}")
+
+
+def score_filter_label(score_threshold: float | None) -> str:
+    """Return a file-safe label for the DIA-NN score filter."""
+    if score_threshold is None:
+        return "all_diann"
+    threshold_label = f"{score_threshold:g}".replace(".", "_")
+    return f"score_gt_{threshold_label}"
+
+
+def jaccard_title(peptide_subset: str, score_column: str, score_threshold: float | None) -> str:
+    """Return the panel title for an IFN-gamma Jaccard comparison."""
+    subset_titles = {
+        "all": "IFN-gamma DIA-NN",
+        "alphanovo": "AN-containing DIA-NN",
+        "alphanovo_any": "AN-containing DIA-NN",
+        "alphanovo_only": "AN-only DIA-NN",
+        "an_only": "AN-only DIA-NN",
+    }
+    title = subset_titles[peptide_subset]
+    if score_threshold is None:
+        return f"{title} sharing"
+    score_label = "Q" if score_column == "Quantity.Quality" else score_column
+    return f"{title} {score_label}>{score_threshold:g}"
+
+
+def latex_p_value(p_value: float) -> str:
+    """Return a compact p-value label."""
+    if p_value >= 0.001:
+        return f"p={p_value:.3f}"
+    return f"p={p_value:.1e}".replace("e-0", "e-").replace("e+0", "e+")
+
+
+def paired_sign_flip_permutation_test(
+    deltas: pd.Series,
+    n_permutations: int = 1_000_000,
+    seed: int = 0,
+) -> tuple[float, float, str]:
+    """Test whether paired deltas are greater than zero by sign-flip permutation."""
+    values = deltas.dropna().astype(float)
+    observed = float(values.mean())
+    if (values > 0).all():
+        return observed, 1.0 / (2 ** len(values)), "exact_sign_flip_all_positive"
+
+    rng = np.random.default_rng(seed)
+    delta_values = values.to_numpy()
+    extreme_count = 0
+    batch_size = 100_000
+    for batch_start in range(0, n_permutations, batch_size):
+        batch_count = min(batch_size, n_permutations - batch_start)
+        signs = rng.choice((-1.0, 1.0), size=(batch_count, len(delta_values)))
+        permutation_statistics = (signs * delta_values).mean(axis=1)
+        extreme_count += int(np.count_nonzero(permutation_statistics >= observed))
+    p_value = (extreme_count + 1) / (n_permutations + 1)
+    return observed, p_value, f"monte_carlo_sign_flip_{n_permutations}_seed_{seed}"
+
+
+def pairwise_jaccard_row(
+    run_a: pd.Series,
+    run_b: pd.Series,
+    sequences_a: set[str],
+    sequences_b: set[str],
+    comparison: str,
+) -> dict[str, object]:
+    """Return one pairwise Jaccard row for two DIA technical runs."""
+    shared = sequences_a & sequences_b
+    union = sequences_a | sequences_b
+    min_size = min(len(sequences_a), len(sequences_b))
     return {
-        "within_points": scatter_paths["within"],
-        "across_points": scatter_paths["across"],
-        "means": mean_path,
+        "run_a": run_a.Run,
+        "run_b": run_b.Run,
+        "well_a": run_a.well,
+        "well_b": run_b.well,
+        "technical_replicate_a": int(run_a.technical_replicate),
+        "technical_replicate_b": int(run_b.technical_replicate),
+        "sample_a": run_a.sample_id,
+        "sample_b": run_b.sample_id,
+        "condition_a": run_a.condition,
+        "condition_b": run_b.condition,
+        "pair_a": int(run_a.pair_id),
+        "pair_b": int(run_b.pair_id),
+        "cell_line_a": run_a.cell_line,
+        "cell_line_b": run_b.cell_line,
+        "comparison": comparison,
+        "intersection": len(shared),
+        "union": len(union),
+        "jaccard": len(shared) / len(union) if union else 0.0,
+        "overlap_coefficient": len(shared) / min_size if min_size else 0.0,
     }
 
 
-def latex_pairwise_jaccard_plot(jaccard_paths: dict[str, Path], output_dir: Path) -> str:
-    """Return a compact 10ms Pool B within/across Jaccard scatter plot."""
-    within_path = latex_path(jaccard_paths["within_points"], output_dir)
-    across_path = latex_path(jaccard_paths["across_points"], output_dir)
-    means = pd.read_csv(jaccard_paths["means"])
+def write_ifngamma_jaccard_csvs(  # noqa: C901, PLR0913, PLR0915
+    h5ad_path: Path,
+    score_report: Path,
+    peptide_report: Path,
+    peptide_subset: str,
+    score_column: str,
+    score_threshold: float | None,
+    data_dir: Path,
+) -> JaccardPlotData:
+    """Write IFN-gamma technical-replicate vs case-control Jaccard data."""
+    import scanpy as sc
+
+    adata = sc.read_h5ad(h5ad_path, backed="r")
+    obs = adata.obs.reset_index(names="sample_id")
+    baseline = obs[obs["condition"] == "baseline"].copy()
+    treated = obs[obs["condition"] == "treated"].copy()
+    paired_ids = sorted(set(baseline["pair_id"]) & set(treated["pair_id"]))
+    baseline = baseline[baseline["pair_id"].isin(paired_ids)]
+    treated = treated[treated["pair_id"].isin(paired_ids)]
+    paired_samples = pd.concat([baseline, treated], ignore_index=True)
+    allowed_peptides = load_ifngamma_allowed_peptides(peptide_report, peptide_subset)
+    run_metadata, detected_sequences, scores = load_run_filtered_sequences(
+        score_report,
+        score_column,
+        score_threshold,
+        set(paired_samples["well"]),
+        allowed_peptides,
+    )
+    run_metadata = run_metadata.merge(
+        paired_samples[["well", "sample_id", "condition", "pair_id", "cell_line"]],
+        on="well",
+        how="inner",
+    ).sort_values(["pair_id", "condition", "well", "technical_replicate"])
+
+    pool_a_peptides = set()
+    for _, well_runs in run_metadata.groupby("well", sort=False):
+        runs = list(well_runs["Run"].astype(str))
+        for run_index, run_a in enumerate(runs):
+            for run_b in runs[run_index + 1 :]:
+                pool_a_peptides.update(detected_sequences[run_a] & detected_sequences[run_b])
+
+    subset_label = safe_plot_name(peptide_subset)
+    filter_label = score_filter_label(score_threshold)
+    output_prefix = f"ifngamma_{subset_label}_{filter_label}_technical_vs_case_control_pool_b"
+    pool_a_path = data_dir / f"ifngamma_{subset_label}_{filter_label}_pool_a_technical_shared_peptides.tsv"
+    pd.DataFrame({"peptide": sorted(pool_a_peptides)}).to_csv(pool_a_path, sep="\t", index=False)
+
+    pooled_sequences = {run: peptides & pool_a_peptides for run, peptides in detected_sequences.items()}
+    occurrence_rows = []
+    for run_row in run_metadata.itertuples(index=False):
+        occurrence_rows.extend(
+            {
+                "peptide": peptide,
+                "run": run_row.Run,
+                "well": run_row.well,
+                "technical_replicate": int(run_row.technical_replicate),
+                "sample": run_row.sample_id,
+                "condition": run_row.condition,
+                "pair_id": int(run_row.pair_id),
+                "cell_line": run_row.cell_line,
+                "score": scores[(str(run_row.Run), peptide)],
+            }
+            for peptide in sorted(pooled_sequences[str(run_row.Run)])
+        )
+    occurrences_path = data_dir / f"{output_prefix}_occurrences.tsv"
+    pd.DataFrame(occurrence_rows).to_csv(occurrences_path, sep="\t", index=False)
+
+    pairwise_rows = []
+    shared_rows = []
+
+    def add_comparison(run_a: pd.Series, run_b: pd.Series, comparison: str) -> None:
+        sequences_a = pooled_sequences[str(run_a.Run)]
+        sequences_b = pooled_sequences[str(run_b.Run)]
+        pairwise_row = pairwise_jaccard_row(run_a, run_b, sequences_a, sequences_b, comparison)
+        pairwise_rows.append(pairwise_row)
+        shared_rows.extend(
+            {
+                "peptide": peptide,
+                "comparison": comparison,
+                "run_a": run_a.Run,
+                "run_b": run_b.Run,
+                "well_a": run_a.well,
+                "well_b": run_b.well,
+                "technical_replicate_a": int(run_a.technical_replicate),
+                "technical_replicate_b": int(run_b.technical_replicate),
+                "sample_a": run_a.sample_id,
+                "sample_b": run_b.sample_id,
+                "condition_a": run_a.condition,
+                "condition_b": run_b.condition,
+                "pair_a": int(run_a.pair_id),
+                "pair_b": int(run_b.pair_id),
+                "cell_line_a": run_a.cell_line,
+                "cell_line_b": run_b.cell_line,
+            }
+            for peptide in sorted(sequences_a & sequences_b)
+        )
+
+    for _, well_runs in run_metadata.groupby("well", sort=False):
+        rows = [pd.Series(row._asdict()) for row in well_runs.itertuples(index=False)]
+        for run_index, run_a in enumerate(rows):
+            for run_b in rows[run_index + 1 :]:
+                add_comparison(run_a, run_b, "technical")
+
+    for pair_id in paired_ids:
+        pair_runs = run_metadata[run_metadata["pair_id"] == pair_id]
+        baseline_runs = [
+            pd.Series(row._asdict()) for row in pair_runs[pair_runs["condition"] == "baseline"].itertuples(index=False)
+        ]
+        treated_runs = [
+            pd.Series(row._asdict()) for row in pair_runs[pair_runs["condition"] == "treated"].itertuples(index=False)
+        ]
+        for run_a in baseline_runs:
+            for run_b in treated_runs:
+                add_comparison(run_a, run_b, "case_control")
+
+    pairwise = pd.DataFrame(pairwise_rows)
+    summary = summarize_pairwise_jaccards(pairwise)
+    pairwise_path = data_dir / f"{output_prefix}_pairwise.tsv"
+    summary_path = data_dir / f"{output_prefix}_summary.tsv"
+    shared_path = data_dir / f"{output_prefix}_shared_peptides.tsv"
+    pairwise.to_csv(pairwise_path, sep="\t", index=False)
+    summary.to_csv(summary_path, sep="\t", index=False)
+    shared = pd.DataFrame(shared_rows)
+    shared.to_csv(shared_path, sep="\t", index=False)
+
+    paired_summary = (
+        pairwise.groupby(["pair_a", "cell_line_a", "comparison"], as_index=False)
+        .agg(
+            n_comparisons=("jaccard", "size"),
+            mean_intersection=("intersection", "mean"),
+            mean_jaccard=("jaccard", "mean"),
+            median_jaccard=("jaccard", "median"),
+            mean_overlap_coefficient=("overlap_coefficient", "mean"),
+        )
+        .rename(columns={"pair_a": "pair_id", "cell_line_a": "cell_line"})
+    )
+    paired_wide = paired_summary.pivot_table(
+        index=["pair_id", "cell_line"], columns="comparison", values="mean_jaccard"
+    )
+    paired_wide = paired_wide.reset_index().rename(
+        columns={"technical": "technical_mean_jaccard", "case_control": "case_control_mean_jaccard"}
+    )
+    paired_wide["delta_technical_minus_case_control"] = (
+        paired_wide["technical_mean_jaccard"] - paired_wide["case_control_mean_jaccard"]
+    )
+    paired_wide.to_csv(data_dir / f"{output_prefix}_paired_summary.tsv", sep="\t", index=False)
+
+    technical = pairwise[pairwise["comparison"] == "technical"]["jaccard"]
+    case_control = pairwise[pairwise["comparison"] == "case_control"]["jaccard"]
+    mann_whitney = mannwhitneyu(technical, case_control, alternative="two-sided")
+    wilcoxon_result = wilcoxon(
+        paired_wide["technical_mean_jaccard"],
+        paired_wide["case_control_mean_jaccard"],
+        alternative="greater",
+    )
+    permutation_statistic, permutation_p_value, permutation_method = paired_sign_flip_permutation_test(
+        paired_wide["delta_technical_minus_case_control"]
+    )
+    pd.DataFrame(
+        [
+            {
+                "test": "mann_whitney_u_raw_pairwise_jaccard",
+                "alternative": "two-sided",
+                "statistic": float(mann_whitney.statistic),
+                "p_value": float(mann_whitney.pvalue),
+                "n_technical": len(technical),
+                "n_case_control": len(case_control),
+            },
+            {
+                "test": "wilcoxon_paired_pair_mean_jaccard",
+                "alternative": "technical > case_control",
+                "statistic": float(wilcoxon_result.statistic),
+                "p_value": float(wilcoxon_result.pvalue),
+                "n_pairs": len(paired_wide),
+            },
+            {
+                "test": "paired_sign_flip_permutation_mean_jaccard_delta",
+                "alternative": "technical > case_control",
+                "statistic": permutation_statistic,
+                "p_value": permutation_p_value,
+                "n_pairs": len(paired_wide),
+                "method": permutation_method,
+            },
+        ]
+    ).to_csv(data_dir / f"{output_prefix}_tests.tsv", sep="\t", index=False)
+
+    shared_summary = shared.pivot_table(
+        index="peptide",
+        columns="comparison",
+        values="run_a",
+        aggfunc="count",
+        fill_value=0,
+    ).reset_index()
+    if "technical" not in shared_summary:
+        shared_summary["technical"] = 0
+    if "case_control" not in shared_summary:
+        shared_summary["case_control"] = 0
+    shared_summary = shared_summary.rename(
+        columns={"technical": "technical_pair_count", "case_control": "case_control_pair_count"}
+    )
+    shared_summary["category"] = "technical_and_case_control"
+    shared_summary.loc[shared_summary["case_control_pair_count"] == 0, "category"] = "technical_only"
+    shared_summary.sort_values(
+        ["technical_pair_count", "case_control_pair_count", "peptide"], ascending=[False, False, True]
+    ).to_csv(
+        data_dir / f"{output_prefix}_shared_peptide_summary.tsv",
+        sep="\t",
+        index=False,
+    )
+
+    within_path, across_path, mean_path = write_jaccard_scatter_csvs(
+        pairwise,
+        summary,
+        data_dir,
+        output_prefix,
+        {"technical": 0.075, "case_control": 0.110},
+        (("technical", 0.0), ("case_control", 1.0)),
+    )
+    return JaccardPlotData(
+        within_points=within_path,
+        across_points=across_path,
+        means=mean_path,
+        title=jaccard_title(peptide_subset, score_column, score_threshold),
+        xticklabels=("Technical", "Case-ctrl"),
+        ymin=0.15,
+        ymax=0.70,
+        yticks=(0.15, 0.3, 0.4, 0.5, 0.6, 0.7),
+        yticklabels=("0", "0.3", "0.4", "0.5", "0.6", "0.7"),
+        draw_y_break=True,
+        within_opacity=0.85,
+        across_opacity=0.45,
+        p_value_label=latex_p_value(permutation_p_value),
+    )
+
+
+def latex_pairwise_jaccard_plot(jaccard_data: JaccardPlotData, output_dir: Path) -> str:
+    """Return a compact pairwise Jaccard scatter plot."""
+    within_path = latex_path(jaccard_data.within_points, output_dir)
+    across_path = latex_path(jaccard_data.across_points, output_dir)
+    means = pd.read_csv(jaccard_data.means)
     mean_lines = [
         rf"\draw[line width=0.55pt,black] (axis cs:{row.x_start:.3f},{row.y:.6f}) -- (axis cs:{row.x_end:.3f},{row.y:.6f});"
         for row in means.itertuples(index=False)
     ]
+    y_break_lines = []
+    if jaccard_data.draw_y_break:
+        y_range = jaccard_data.ymax - jaccard_data.ymin
+        first_break_start = jaccard_data.ymin + 0.060 * y_range
+        first_break_end = jaccard_data.ymin + 0.100 * y_range
+        second_break_start = jaccard_data.ymin + 0.085 * y_range
+        second_break_end = jaccard_data.ymin + 0.125 * y_range
+        y_break_lines = [
+            rf"\draw[white,line width=1.4pt] (axis cs:-0.305,{first_break_start:.6f}) -- (axis cs:-0.255,{first_break_end:.6f});",
+            rf"\draw[black!65,line width=0.45pt] (axis cs:-0.305,{first_break_start:.6f}) -- (axis cs:-0.255,{first_break_end:.6f});",
+            rf"\draw[white,line width=1.4pt] (axis cs:-0.305,{second_break_start:.6f}) -- (axis cs:-0.255,{second_break_end:.6f});",
+            rf"\draw[black!65,line width=0.45pt] (axis cs:-0.305,{second_break_start:.6f}) -- (axis cs:-0.255,{second_break_end:.6f});",
+        ]
+    p_value_lines = []
+    if jaccard_data.p_value_label is not None:
+        y_range = jaccard_data.ymax - jaccard_data.ymin
+        bracket_y = jaccard_data.ymax - 0.105 * y_range
+        bracket_tip_y = jaccard_data.ymax - 0.060 * y_range
+        label_y = jaccard_data.ymax - 0.045 * y_range
+        p_value_lines = [
+            rf"\draw[black!65,line width=0.35pt] (axis cs:0,{bracket_y:.6f}) -- (axis cs:0,{bracket_tip_y:.6f}) -- (axis cs:1,{bracket_tip_y:.6f}) -- (axis cs:1,{bracket_y:.6f});",
+            rf"\node[font=\scriptsize\sffamily,anchor=south,text=black!70] at (axis cs:0.5,{label_y:.6f}) {{{jaccard_data.p_value_label}}};",
+        ]
+    yticks = ",".join(f"{tick:g}" for tick in jaccard_data.yticks)
+    yticklabels = ",".join(rf"\textsf{{{label}}}" for label in jaccard_data.yticklabels)
     return "\n".join(
         [
             rf"\begin{{minipage}}[t]{{{CELL_WIDTH_CM:.2f}cm}}",
             r"\vspace{0pt}",
             r"\centering",
-            r"{\scriptsize\bfseries 10ms Pool B sharing}\\[0.25em]",
+            rf"{{\scriptsize\bfseries {jaccard_data.title}}}\\[0.25em]",
             r"\begin{tikzpicture}[trim axis left,trim axis right]",
             rf"\begin{{axis}}[width={JACCARD_AXIS_WIDTH_CM:.2f}cm,height={JACCARD_AXIS_HEIGHT_CM:.2f}cm,scale only axis,",
-            r"xmin=-0.28,xmax=1.28,ymin=0.315,ymax=0.435,",
-            r"xtick={0,1},xticklabels={\textsf{Within},\textsf{Across}},",
-            r"ytick={0.315,0.36,0.38,0.40,0.42},",
-            r"yticklabels={\textsf{0},\textsf{0.36},\textsf{0.38},\textsf{0.40},\textsf{0.42}},",
+            rf"xmin=-0.28,xmax=1.28,ymin={jaccard_data.ymin:.3f},ymax={jaccard_data.ymax:.3f},",
+            rf"xtick={{0,1}},xticklabels={{\textsf{{{jaccard_data.xticklabels[0]}}},\textsf{{{jaccard_data.xticklabels[1]}}}}},",
+            rf"ytick={{{yticks}}},",
+            rf"yticklabels={{{yticklabels}}},",
             r"ylabel={Pairwise Jaccard index},",
             r"label style={font=\scriptsize\sffamily},tick label style={font=\scriptsize\sffamily},",
             r"ylabel style={font=\scriptsize\sffamily,at={(axis description cs:-0.15,0.5)},anchor=south},",
             r"axis line style={black!60,line width=0.25pt},tick style={black!60,line width=0.25pt},",
             r"clip=false]",
-            rf"\addplot+[only marks,mark=*,mark size=1.35pt,draw=teal!70!black,fill=teal!70!black] table[x=x,y=jaccard,col sep=comma] {{{within_path}}};",
-            rf"\addplot+[only marks,mark=*,mark size=1.35pt,draw=black!55,fill=black!45] table[x=x,y=jaccard,col sep=comma] {{{across_path}}};",
+            rf"\addplot+[only marks,mark=*,mark size=1.35pt,draw=teal!70!black,fill=teal!70!black,opacity={jaccard_data.within_opacity:.2f}] table[x=x,y=jaccard,col sep=comma] {{{within_path}}};",
+            rf"\addplot+[only marks,mark=*,mark size=1.35pt,draw=black!55,fill=black!45,opacity={jaccard_data.across_opacity:.2f}] table[x=x,y=jaccard,col sep=comma] {{{across_path}}};",
             *mean_lines,
-            r"\draw[white,line width=1.4pt] (axis cs:-0.305,0.331) -- (axis cs:-0.255,0.340);",
-            r"\draw[black!65,line width=0.45pt] (axis cs:-0.305,0.331) -- (axis cs:-0.255,0.340);",
-            r"\draw[white,line width=1.4pt] (axis cs:-0.305,0.336) -- (axis cs:-0.255,0.345);",
-            r"\draw[black!65,line width=0.45pt] (axis cs:-0.305,0.336) -- (axis cs:-0.255,0.345);",
+            *p_value_lines,
+            *y_break_lines,
             r"\end{axis}",
             r"\end{tikzpicture}",
             r"\end{minipage}",
@@ -446,6 +1010,7 @@ def latex_cell(
     logo_paths: dict[str, Path],
     count_paths: dict[str, Path],
     output_dir: Path,
+    show_ylabel: bool,  # noqa: FBT001
 ) -> str:
     """Return one allele logo/table cell."""
     return "\n".join(
@@ -453,9 +1018,9 @@ def latex_cell(
             rf"\begin{{minipage}}[t]{{{CELL_WIDTH_CM:.2f}cm}}",
             r"\vspace{0pt}",
             r"\centering",
-            rf"{{\scriptsize\bfseries {display_allele(allele)}}}\\[0.10em]",
-            latex_pgfplots_logo(logo_paths[allele], output_dir),
-            r"\\[-0.05em]",
+            rf"{{\scriptsize\bfseries {display_allele(allele)}}}\\[0.00em]",
+            latex_pgfplots_logo(logo_paths[allele], output_dir, show_ylabel),
+            r"\\[-0.18em]",
             latex_counts_table(count_paths[allele], output_dir),
             r"\end{minipage}",
         ]
@@ -469,12 +1034,15 @@ def write_latex(  # noqa: PLR0913
     logo_paths: dict[str, Path],
     count_paths: dict[str, Path],
     curve_paths: dict[tuple[str, str], Path],
-    jaccard_paths: dict[str, Path],
+    jaccard_data: JaccardPlotData,
     ifngamma_fragment: Path,
 ) -> None:
     """Write the direct PGFPlots LaTeX document."""
     output_dir = output_path.parent
-    cells = [latex_cell(allele, logo_paths, count_paths, output_dir) for allele in A375_ALLELES]
+    cells = [
+        latex_cell(allele, logo_paths, count_paths, output_dir, show_ylabel=allele_index % 3 == 0)
+        for allele_index, allele in enumerate(A375_ALLELES)
+    ]
     rows = [
         f"{cells[i]} & {cells[i + 1]} & {cells[i + 2]} \\\\[{ALLELE_ROW_GAP_EM:.2f}em]" for i in range(0, len(cells), 3)
     ]
@@ -510,10 +1078,10 @@ def write_latex(  # noqa: PLR0913
     ]
     rows.extend(
         [
-            f"{curve_count_cells[0]} & {curve_count_cells[1]} & {latex_pairwise_jaccard_plot(jaccard_paths, output_dir)} \\\\[{ALLELE_ROW_GAP_EM:.2f}em]",
+            f"{curve_count_cells[0]} & {curve_count_cells[1]} & {latex_empty_cell()} \\\\[{ALLELE_ROW_GAP_EM:.2f}em]",
             f"{curve_ratio_cells[0]} & {curve_ratio_cells[1]} & {latex_empty_cell()} \\\\[0.20em]",
-            rf"\multicolumn{{2}}{{@{{}}c@{{\hspace{{{ALLELE_COLUMN_GAP_CM:.2f}cm}}}}}}{{{latex_model_legend(models)}}} & {latex_empty_cell()} \\\\[0.30em]",
-            rf"{latex_ifngamma_hydrophobic_row(ifngamma_fragment, output_dir)} \\\\[0.00em]",
+            rf"\multicolumn{{2}}{{@{{}}c@{{\hspace{{{ALLELE_COLUMN_GAP_CM:.2f}cm}}}}}}{{{latex_model_legend(models)}}} & {latex_empty_cell()} \\[0.30em]",
+            f"{latex_ifngamma_hydrophobic_cell(ifngamma_fragment, output_dir)} & {latex_pairwise_jaccard_plot(jaccard_data, output_dir)} \\\\[0.00em]",
         ]
     )
     tex = "\n".join(
@@ -544,14 +1112,6 @@ def write_latex(  # noqa: PLR0913
             rf"\definecolor{{fitline}}{{HTML}}{{{IFNGAMMA_FIT_COLOR}}}",
             r"\begin{document}",
             r"\enlargethispage{2cm}",
-            r"\begin{tikzpicture}[remember picture,overlay]",
-            r"\fill[red!8] (current page.north west) rectangle ([yshift=-\PaperTopMargin]current page.north east);",
-            r"\fill[red!8] (current page.south west) rectangle ([yshift=\PaperBottomMargin]current page.south east);",
-            r"\fill[red!8] ([yshift=-\PaperTopMargin]current page.north west) rectangle ([xshift=\PaperLeftMargin,yshift=\PaperBottomMargin]current page.south west);",
-            r"\fill[red!8] ([xshift=-\PaperRightMargin,yshift=-\PaperTopMargin]current page.north east) rectangle ([yshift=\PaperBottomMargin]current page.south east);",
-            r"\draw[red!85,dashed,line width=0.8pt] ([xshift=\PaperLeftMargin,yshift=-\PaperTopMargin]current page.north west) rectangle ([xshift=-\PaperRightMargin,yshift=\PaperBottomMargin]current page.south east);",
-            r"\node[red!85,font=\scriptsize,anchor=south west,inner sep=1pt] at ([xshift=\PaperLeftMargin,yshift=-\PaperTopMargin]current page.north west) {paper text block};",
-            r"\end{tikzpicture}",
             r"\sffamily\scriptsize",
             r"\vspace*{0.20cm}",
             rf"\noindent\begin{{tabular}}{{@{{}}c@{{\hspace{{{ALLELE_COLUMN_GAP_CM:.2f}cm}}}}c@{{\hspace{{{ALLELE_COLUMN_GAP_CM:.2f}cm}}}}c@{{}}}}",
@@ -579,7 +1139,37 @@ def main(  # noqa: PLR0913
     jaccard_input_dir: Path | None = typer.Option(
         None,
         "--jaccard-input-dir",
-        help="Directory with 10ms Pool B within/across Jaccard TSV files.",
+        help="Optional directory with 10ms Pool B within/across Jaccard TSV files. If omitted, use IFN-gamma data.",
+    ),
+    jaccard_h5ad: Path = typer.Option(
+        IFNGAMMA_H5AD,
+        "--jaccard-h5ad",
+        help="IFN-gamma AnnData input for sample metadata in the default matched/unmatched Jaccard plot.",
+    ),
+    jaccard_score_report: Path = typer.Option(
+        IFNGAMMA_REPORT_PARQUET,
+        "--jaccard-score-report",
+        help="DIA-NN report.parquet with per-run peptide scores for IFN-gamma Jaccard filtering.",
+    ),
+    jaccard_peptide_report: Path = typer.Option(
+        IFNGAMMA_PEPTIDE_REPORT,
+        "--jaccard-peptide-report",
+        help="IFN-gamma peptide annotation table used for AlphaNovo-only filtering.",
+    ),
+    jaccard_peptide_subset: str = typer.Option(
+        IFNGAMMA_PEPTIDE_SUBSET,
+        "--jaccard-peptide-subset",
+        help="IFN-gamma peptide subset for Jaccard analysis: all, alphanovo, or alphanovo_only.",
+    ),
+    jaccard_score_column: str = typer.Option(
+        IFNGAMMA_SCORE_COLUMN,
+        "--jaccard-score-column",
+        help="DIA-NN report column used as the IFN-gamma peptide score.",
+    ),
+    jaccard_score_threshold: float | None = typer.Option(
+        IFNGAMMA_SCORE_THRESHOLD,
+        "--jaccard-score-threshold",
+        help="Optional minimum IFN-gamma peptide score for inclusion in the Jaccard pool.",
     ),
     reference_dir: Path = typer.Option(
         REFERENCE_DIR, "--reference-dir", help="Directory with DTU reference .mat files."
@@ -608,7 +1198,18 @@ def main(  # noqa: PLR0913
     logo_paths = write_logo_csvs(reference_dir, csv_dir)
     count_paths = write_count_csvs(counts, models, csv_dir)
     curve_paths = write_curve_csvs(curve_input or root / "binder_curve.tsv", models, datasets, csv_dir)
-    jaccard_paths = write_jaccard_csvs(jaccard_input_dir or root.parent / "bench" / "ms5_2207_e13" / "10ms", csv_dir)
+    if jaccard_input_dir is None:
+        jaccard_data = write_ifngamma_jaccard_csvs(
+            jaccard_h5ad,
+            jaccard_score_report,
+            jaccard_peptide_report,
+            jaccard_peptide_subset,
+            jaccard_score_column,
+            jaccard_score_threshold,
+            csv_dir,
+        )
+    else:
+        jaccard_data = write_tyw2_jaccard_csvs(jaccard_input_dir, csv_dir)
     ifngamma_script = Path(__file__).with_name("plot_ifngamma_hydrophobic_pgfplots.py")
     if not ifngamma_fragment.exists() or ifngamma_fragment.stat().st_mtime < ifngamma_script.stat().st_mtime:
         subprocess.run(  # noqa: S603
@@ -623,7 +1224,7 @@ def main(  # noqa: PLR0913
             ],
             check=True,
         )
-    write_latex(latex_output, models, datasets, logo_paths, count_paths, curve_paths, jaccard_paths, ifngamma_fragment)
+    write_latex(latex_output, models, datasets, logo_paths, count_paths, curve_paths, jaccard_data, ifngamma_fragment)
     if compile_tex:
         for _ in range(2):
             subprocess.run(  # noqa: S603
