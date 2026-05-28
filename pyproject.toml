@@ -69,6 +69,10 @@ dev = [
     "textual>=6.2.1",
     "xdoctest>=1.1.0",
 ]
+hla = [
+    "scanpy>=1.12.1",
+]
+
 
 [tool.setuptools.packages.find]
 where = ["."]
