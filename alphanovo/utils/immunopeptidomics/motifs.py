@@ -1,17 +1,11 @@
-"""Shared utilities for motif comparison across the logo pipeline.
-
-Provides position-frequency matrix construction, reference PSSM loading,
-allele file lookup, and IC-weighted motif comparison metrics.
-"""
+"""HLA motif matrix construction and reference PSSM loading."""
 
 import re
 from pathlib import Path
 
 import numpy as np
-from scipy.spatial.distance import jensenshannon
-from scipy.stats import spearmanr
 
-AMINO_ACIDS = list("ACDEFGHIKLMNPQRSTVWY")
+AMINO_ACIDS = tuple("ACDEFGHIKLMNPQRSTVWY")
 AA_TO_IDX = {aa: i for i, aa in enumerate(AMINO_ACIDS)}
 
 # Proteome amino-acid background frequencies used by NetMHC PSSM scoring.
@@ -143,99 +137,28 @@ def find_reference_mat(allele: str, reference_dir: Path) -> Path | None:
     return mat_path_alt if mat_path_alt.exists() else None
 
 
-def compare_pfms(observed: np.ndarray, reference: np.ndarray) -> dict[str, float]:
-    """Compare two position-frequency matrices.
+def probability_to_information_matrix(probabilities: np.ndarray) -> np.ndarray:
+    """Convert amino-acid probabilities to information-content logo heights.
 
     Parameters
     ----------
-    observed : np.ndarray
-        Observed PFM from pipeline binders, shape ``(n_positions, 20)``.
-    reference : np.ndarray
-        Reference PFM, shape ``(n_positions, 20)``.
+    probabilities : np.ndarray
+        Probability matrix with one position per row and amino acids in columns.
 
     Returns
     -------
-    dict[str, float]
-        Per-position Pearson correlations and Jensen-Shannon divergences,
-        plus overall means and IC-weighted means.
+    np.ndarray
+        Information-content matrix with the same shape as ``probabilities``.
     """
-    metrics: dict[str, float] = {}
-    spearman_values = []
-    js_values = []
-    ic_weights = []
+    probs = np.asarray(probabilities, dtype=float)
+    row_sums = probs.sum(axis=1, keepdims=True)
+    if np.any(row_sums == 0):
+        raise ValueError("Probability rows must have nonzero mass")
+    probs = probs / row_sums
 
-    n_positions = min(len(observed), len(reference))
-
-    for pos in range(n_positions):
-        obs_row = np.clip(observed[pos], 1e-10, None)
-        ref_row = np.clip(reference[pos], 1e-10, None)
-        obs_row = obs_row / obs_row.sum()
-        ref_row = ref_row / ref_row.sum()
-
-        r, _ = spearmanr(obs_row, ref_row)
-        js = jensenshannon(obs_row, ref_row)
-        ic = float(np.log2(len(AMINO_ACIDS)) + np.sum(ref_row * np.log2(ref_row)))
-
-        metrics[f"spearman_p{pos}"] = r
-        metrics[f"js_p{pos}"] = js
-        metrics[f"ic_p{pos}"] = ic
-        spearman_values.append(r)
-        js_values.append(js)
-        ic_weights.append(ic)
-
-    ic_arr = np.array(ic_weights)
-    spearman_arr = np.array(spearman_values)
-    js_arr = np.array(js_values)
-
-    metrics["spearman_mean"] = float(np.mean(spearman_arr))
-    metrics["js_mean"] = float(np.mean(js_arr))
-
-    if ic_arr.sum() > 0:
-        w = ic_arr / ic_arr.sum()
-        metrics["spearman_ic_weighted"] = float(np.sum(w * spearman_arr))
-        metrics["js_ic_weighted"] = float(np.sum(w * js_arr))
-    else:
-        metrics["spearman_ic_weighted"] = metrics["spearman_mean"]
-        metrics["js_ic_weighted"] = metrics["js_mean"]
-
-    return metrics
-
-
-def compute_ic_weighted_means(observed: np.ndarray, reference: np.ndarray) -> tuple[float, float]:
-    """Compute IC-weighted Spearman correlation and JSD between two PFMs.
-
-    Lightweight version of :func:`compare_pfms` that returns only the
-    aggregate IC-weighted metrics, without per-position detail. Used in
-    the bootstrap inner loop where per-position output is not needed.
-
-    Parameters
-    ----------
-    observed : np.ndarray
-        Observed PFM, shape ``(n_positions, 20)``.
-    reference : np.ndarray
-        Reference PFM, shape ``(n_positions, 20)``.
-
-    Returns
-    -------
-    tuple[float, float]
-        ``(spearman_ic_weighted, jsd_ic_weighted)``.
-    """
-    n_positions = min(len(observed), len(reference))
-    spearman_vals = np.empty(n_positions)
-    js_vals = np.empty(n_positions)
-    ic_weights = np.empty(n_positions)
-
-    for pos in range(n_positions):
-        obs_row = np.clip(observed[pos], 1e-10, None)
-        ref_row = np.clip(reference[pos], 1e-10, None)
-        obs_row = obs_row / obs_row.sum()
-        ref_row = ref_row / ref_row.sum()
-        r, _ = spearmanr(obs_row, ref_row)
-        spearman_vals[pos] = r
-        js_vals[pos] = jensenshannon(obs_row, ref_row)
-        ic_weights[pos] = float(np.log2(len(AMINO_ACIDS)) + np.sum(ref_row * np.log2(ref_row)))
-
-    if ic_weights.sum() > 0:
-        w = ic_weights / ic_weights.sum()
-        return float(np.sum(w * spearman_vals)), float(np.sum(w * js_vals))
-    return float(np.mean(spearman_vals)), float(np.mean(js_vals))
+    entropy_terms = np.zeros_like(probs)
+    positive = probs > 0
+    entropy_terms[positive] = probs[positive] * np.log2(probs[positive])
+    entropy = -entropy_terms.sum(axis=1)
+    information_content = np.log2(len(AMINO_ACIDS)) - entropy
+    return probs * information_content[:, None]

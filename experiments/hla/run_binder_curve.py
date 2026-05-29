@@ -15,6 +15,7 @@ This separates expensive binding prediction from cheap threshold/plot analysis.
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -26,7 +27,6 @@ import pandas as pd
 import submitit
 import typer
 from loguru import logger
-from run_comparison import ALLELES_STR, ALPHANOVO_PREDICTIONS, MOD_MASS, MOD_UNIMOD, _run_step
 
 from alphanovo.utils.figures.visual_config import EDGE_COLORS, PLOT_RCPARAMS, apply_style
 
@@ -36,6 +36,9 @@ SCRIPTS_DIR = Path(__file__).parent
 DATA_DIR = SCRIPTS_DIR / "data"
 BINDER_RECOVERY_DIR = DATA_DIR / "binder_recovery"
 BENCH_ROOT = DATA_DIR / "bench"
+PYTHON = sys.executable
+ALLELES_STR = "HLA-A01:01,HLA-A02:01,HLA-B44:03,HLA-B57:01,HLA-C06:02,HLA-C16:02"
+ALPHANOVO_PREDICTIONS = "/fs/pool/pool-mann-projects/Maria_Wahle/Projects/deNovo/DDA/alphanovo"
 DATASETS = ("10ms", "3ms")
 EXTERNAL_MODELS = ("AlphaNovo", "InstaNovo", "PiPrimeNovo")
 PLOTTED_EXTERNAL_MODELS = ("InstaNovo", "PiPrimeNovo")
@@ -60,6 +63,8 @@ FILTERED_PEPTIDES_NAME = "filtered_peptides.tsv"
 VALID_AA = set("ACDEFGHIKLMNPQRSTVWY")
 SPECIAL_TOKEN_PATTERN = re.compile(r"<[^>]+>")
 GENERIC_MOD_PATTERN = re.compile(r"\([^)]+\)|\[UNIMOD:\d+\]|\[\+[0-9.]+\]|\+[0-9.]+")
+MOD_UNIMOD = re.compile(r"\[UNIMOD:\d+\]")
+MOD_MASS = re.compile(r"\[\+[0-9.]+\]|\+[0-9.]+")
 DEFAULT_CURVE_PERCENTILES = [float(p) for p in range(100)]
 SAMPLE_SUBSET_MARKERS = {
     "all": (),
@@ -82,6 +87,15 @@ class JobSpec:
     loader: str
     curve_percentiles: list[float]
     sample_subset: str
+
+
+def _run_step(script: str, args: list[str]) -> None:
+    """Run one HLA helper script and fail with its stderr on error."""
+    cmd = [PYTHON, str(SCRIPTS_DIR / script), *args]
+    result = subprocess.run(cmd, check=False, capture_output=True, text=True)  # noqa: S603
+    if result.returncode != 0:
+        logger.error(f"{script} failed:\n{result.stderr}")
+        raise SystemExit(result.returncode)
 
 
 def normalize_sample_subset(sample_subset: str) -> str:
