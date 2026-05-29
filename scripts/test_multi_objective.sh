@@ -38,10 +38,7 @@ uv run python scripts/train.py \
     training.multi_objective.enabled=true \
     training.multi_objective.contrastive.enabled=true \
     training.multi_objective.fragment_annotation.enabled=true \
-    training.multi_objective.precursor_mass.enabled=true \
-    training.multi_objective.charge_prediction.enabled=true \
-    training.multi_objective.masked_peak.enabled=true \
-    training.multi_objective.precursor_detection.enabled=false \
+    training.multi_objective.composition.enabled=true \
     training.checkpoint.save_top_k=null \
     loaders.train_batch_size=32 \
     loaders.val_batch_size=32 \
