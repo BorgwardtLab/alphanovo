@@ -47,9 +47,6 @@ version = {attr = "alphanovo.__version__"}
 flash = [
     "flash-attn>=2.7.0",
 ]
-logo = [
-    "logomaker>=0.8",
-]
 dev = [
     "pytest",
     "pytest-xdist",

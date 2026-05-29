@@ -3,8 +3,8 @@
 The bench root holds one directory per model variant. Each model directory
 contains 12 run subdirectories (3 TYW2 + 3 wt for each of 10ms and 3ms).
 This script flattens that into ``data/bench/<model>/<dataset>/`` with symlinks
-to the original ``*_predictions.csv`` files, so the existing AlphaNovo loader
-in ``run_comparison.py`` can consume each model+dataset pair unchanged.
+to the original ``*_predictions.csv`` files, so ``run_binder_curve.py`` can
+consume each model+dataset pair unchanged.
 
 Pipeline
 --------
