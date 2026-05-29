@@ -56,6 +56,9 @@ Run Hydra commands from the project root. The `experiments/` directory is added 
 
 - Never cancel or modify jobs you did not submit.
 - Only cancel jobs that you explicitly started in the current session.
+- Always use `sbatch` to submit jobs. Never SSH to partition names.
+- Submit jobs in parallel unless explicitly told to run them sequentially.
+- Be conservative with resources (workers, memory) while avoiding OOM; estimate usage before submitting jobs, and start small when uncertain.
 - Prefer Hydra experiment entry points under `experiments/` with launchers from `config/hydra/launcher/` for cluster training/evaluation workflows.
 - Keep generated logs, checkpoints, and run outputs out of git unless the user explicitly asks to version a small artifact.
 
@@ -66,14 +69,15 @@ Run Hydra commands from the project root. The `experiments/` directory is added 
   - Example: `fix: use product for peptide confidence score`.
 - Stage only files that belong to the requested change. Do not include unrelated local modifications.
 - PR descriptions should be minimal: include only a summary of the changes and the motivation for the PR.
+- During rebases/merges, do not regenerate or modify `uv.lock` unless explicitly asked. Restore the original version or leave it unchanged.
 - Do not include image shields, badges, or similar visual markers advertising specific skills, workflows, agents, or tools used to produce the PR.
 
 ## Worktrees
 
-All git worktrees should be created in the `worktrees/` directory:
+All git worktrees should be created in the `worktrees/` directory and based on `main` unless explicitly specified otherwise:
 
 ```bash
-git worktree add worktrees/<branch-name> <branch>
+git worktree add worktrees/<branch-name> -b <branch-name> main
 ```
 
 ## Code style
