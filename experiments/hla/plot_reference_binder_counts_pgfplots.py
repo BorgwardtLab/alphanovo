@@ -18,8 +18,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import typer
-from _motif_utils import AMINO_ACIDS
-from plot_reference_binder_counts import (
+from reference_binder_counts_data import (
     A375_ALLELES,
     BINDER_RECOVERY_DIR,
     DEFAULT_DATASETS,
@@ -39,9 +38,9 @@ from plot_reference_binder_counts import (
     load_binder_counts,
     reference_information_matrix,
 )
-from scipy.stats import mannwhitneyu, wilcoxon
 
 from alphanovo.utils.figures.visual_config import EDGE_COLORS
+from alphanovo.utils.immunopeptidomics.motifs import AMINO_ACIDS
 
 app = typer.Typer()
 
@@ -661,16 +660,16 @@ def latex_p_value(p_value: float) -> str:
     return f"p={p_value:.1e}".replace("e-0", "e-").replace("e+0", "e+")
 
 
-def paired_sign_flip_permutation_test(
+def paired_sign_flip_permutation_p_value(
     deltas: pd.Series,
     n_permutations: int = 1_000_000,
     seed: int = 0,
-) -> tuple[float, float, str]:
-    """Test whether paired deltas are greater than zero by sign-flip permutation."""
+) -> float:
+    """Return a one-sided paired sign-flip permutation p-value for positive deltas."""
     values = deltas.dropna().astype(float)
     observed = float(values.mean())
     if (values > 0).all():
-        return observed, 1.0 / (2 ** len(values)), "exact_sign_flip_all_positive"
+        return 1.0 / (2 ** len(values))
 
     rng = np.random.default_rng(seed)
     delta_values = values.to_numpy()
@@ -681,8 +680,7 @@ def paired_sign_flip_permutation_test(
         signs = rng.choice((-1.0, 1.0), size=(batch_count, len(delta_values)))
         permutation_statistics = (signs * delta_values).mean(axis=1)
         extreme_count += int(np.count_nonzero(permutation_statistics >= observed))
-    p_value = (extreme_count + 1) / (n_permutations + 1)
-    return observed, p_value, f"monte_carlo_sign_flip_{n_permutations}_seed_{seed}"
+    return (extreme_count + 1) / (n_permutations + 1)
 
 
 def pairwise_jaccard_row(
@@ -866,44 +864,7 @@ def write_ifngamma_jaccard_csvs(  # noqa: C901, PLR0913, PLR0915
     )
     paired_wide.to_csv(data_dir / f"{output_prefix}_paired_summary.tsv", sep="\t", index=False)
 
-    technical = pairwise[pairwise["comparison"] == "technical"]["jaccard"]
-    case_control = pairwise[pairwise["comparison"] == "case_control"]["jaccard"]
-    mann_whitney = mannwhitneyu(technical, case_control, alternative="two-sided")
-    wilcoxon_result = wilcoxon(
-        paired_wide["technical_mean_jaccard"],
-        paired_wide["case_control_mean_jaccard"],
-        alternative="greater",
-    )
-    permutation_statistic, permutation_p_value, permutation_method = paired_sign_flip_permutation_test(
-        paired_wide["delta_technical_minus_case_control"]
-    )
-    pd.DataFrame(
-        [
-            {
-                "test": "mann_whitney_u_raw_pairwise_jaccard",
-                "alternative": "two-sided",
-                "statistic": float(mann_whitney.statistic),
-                "p_value": float(mann_whitney.pvalue),
-                "n_technical": len(technical),
-                "n_case_control": len(case_control),
-            },
-            {
-                "test": "wilcoxon_paired_pair_mean_jaccard",
-                "alternative": "technical > case_control",
-                "statistic": float(wilcoxon_result.statistic),
-                "p_value": float(wilcoxon_result.pvalue),
-                "n_pairs": len(paired_wide),
-            },
-            {
-                "test": "paired_sign_flip_permutation_mean_jaccard_delta",
-                "alternative": "technical > case_control",
-                "statistic": permutation_statistic,
-                "p_value": permutation_p_value,
-                "n_pairs": len(paired_wide),
-                "method": permutation_method,
-            },
-        ]
-    ).to_csv(data_dir / f"{output_prefix}_tests.tsv", sep="\t", index=False)
+    permutation_p_value = paired_sign_flip_permutation_p_value(paired_wide["delta_technical_minus_case_control"])
 
     shared_summary = shared.pivot_table(
         index="peptide",

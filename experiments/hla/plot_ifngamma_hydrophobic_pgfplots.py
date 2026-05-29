@@ -19,7 +19,8 @@ import numpy as np
 import pandas as pd
 import scanpy as sc
 import typer
-from scipy import sparse, stats
+
+from alphanovo.utils.immunopeptidomics.motifs import AMINO_ACIDS
 
 app = typer.Typer()
 
@@ -32,7 +33,6 @@ PROTEOME_DIR = PLATE1_DIR / "Cell_lines_proteome"
 PROTEOME_REPORT = PROTEOME_DIR / "report.pg_matrix.tsv"
 PROTEOME_METADATA = PROTEOME_DIR / "proteome_metadata_long.csv"
 
-AMINO_ACIDS = tuple("ACDEFGHIKLMNPQRSTVWY")
 HYDROPHOBIC_AAS = tuple("LFYWMIVA")
 HLA_CLASS_I_GENES = ("HLA-A", "HLA-B", "HLA-C")
 ROW_LABELS = {
@@ -62,7 +62,7 @@ def latex_path(path: Path, base_dir: Path) -> str:
 
 def sample_vector(values: object) -> np.ndarray:
     """Return a dense 1D sample vector from an AnnData matrix slice."""
-    if sparse.issparse(values):
+    if hasattr(values, "toarray"):
         values = values.toarray()
     return np.asarray(values).ravel()
 
@@ -272,11 +272,21 @@ def axis_options(  # noqa: PLR0913
     return "\n".join(options)
 
 
+def pearson_correlation(x: pd.Series, y: pd.Series) -> float:
+    """Return the Pearson correlation coefficient for two numeric series."""
+    x_values = x.to_numpy(dtype=float)
+    y_values = y.to_numpy(dtype=float)
+    if len(x_values) < 2:
+        raise ValueError("At least two points are required for a Pearson correlation")
+    if np.all(x_values == x_values[0]) or np.all(y_values == y_values[0]):
+        raise ValueError("Pearson correlation is undefined for constant inputs")
+    return float(np.corrcoef(x_values, y_values)[0, 1])
+
+
 def correlation_label(panel: pd.DataFrame) -> str:
-    """Return a sans-serif correlation label with a star for p < 0.05."""
-    correlation = stats.pearsonr(panel["hla_upregulation"], panel["aa_class_shift"])
-    star = r"\textsuperscript{*}" if correlation.pvalue < 0.05 else ""
-    return rf"\textsf{{r = {correlation.statistic:.2f}{star}}}"
+    """Return a sans-serif correlation label."""
+    correlation = pearson_correlation(panel["hla_upregulation"], panel["aa_class_shift"])
+    return rf"\textsf{{r = {correlation:.2f}}}"
 
 
 def panel_latex(  # noqa: PLR0913
