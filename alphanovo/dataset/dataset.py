@@ -11,6 +11,7 @@ from alphanovo.dataset.peak_features import compute_peak_features
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.spectra_utils import (
     apply_peak_selection,
+    available_precursor_columns,
     get_spectrum_data,
     load_speclibs,
     resolve_hdf_paths,
@@ -28,6 +29,7 @@ class BaseSpectraDataset(Dataset):
         self._context_lookup: ContextLookup | None = None
         self._augmentation: SpectrumTransform | None = None
         self._precursor_mz_noise_ppm: float = 0.0
+        self._precursor_mz_column: str = "precursor_mz"
 
     def _validate_columns(self, available_columns: list[str]) -> None:
         missing_columns = set(self._columns) - set(available_columns)
@@ -63,13 +65,15 @@ class BaseSpectraDataset(Dataset):
         item["mzs"] = mzs
         item["intensities"] = intensities
         item.update(peak_fields)
+        model_precursor_mz = np.float32(item[self._precursor_mz_column])
+        item["model_precursor_mz"] = model_precursor_mz
 
         if self._precursor_mz_noise_ppm > 0.0:
             rng = get_worker_rng()
-            precursor_mz = float(item["precursor_mz"])
+            precursor_mz = float(item["model_precursor_mz"])
             sigma_abs = precursor_mz * (self._precursor_mz_noise_ppm * 1e-6)
             noisy = precursor_mz + rng.normal(loc=0.0, scale=sigma_abs)
-            item["precursor_mz"] = np.float32(max(noisy, np.finfo(np.float32).tiny))
+            item["model_precursor_mz"] = np.float32(max(noisy, np.finfo(np.float32).tiny))
 
         item["peak_features"] = compute_peak_features(mzs, intensities)
         item["context"] = self._lookup_context(item)
@@ -172,13 +176,18 @@ class InMemoryDataset(BaseSpectraDataset):
         self._precursor_mz_noise_ppm = precursor_mz_noise_ppm
 
         self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
+
+        files = resolve_hdf_paths(root_dir, limit=limit_loaded_files)
+        self._precursor_mz_column = ColumnConfig.resolve_precursor_mz_column(
+            sorted(available_precursor_columns(files[0]))
+        )
         self._columns = ColumnConfig.build_precursor_columns(
             columns,
+            precursor_mz_column=self._precursor_mz_column,
             include_sequence_coverage=min_sequence_coverage > 0,
             include_context_metadata=context_path is not None,
         )
 
-        files = resolve_hdf_paths(root_dir, limit=limit_loaded_files)
         fragment_columns = ColumnConfig.build_fragment_columns()
         accumulated_precursors, accumulated_fragments = load_speclibs(
             files,
@@ -224,7 +233,7 @@ class InMemoryDataset(BaseSpectraDataset):
         mzs, intensities, peak_fields = self._preprocess_if_needed(
             mzs,
             intensities,
-            precursor["precursor_mz"],
+            precursor[self._precursor_mz_column],
             precursor["charge"],
         )
 

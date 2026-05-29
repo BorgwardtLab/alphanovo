@@ -109,12 +109,6 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         self._augmentation = augmentation
         self._precursor_mz_noise_ppm = precursor_mz_noise_ppm
         self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
-        self._columns = ColumnConfig.build_precursor_columns(
-            columns,
-            include_sequence_coverage=min_sequence_coverage > 0,
-            include_context_metadata=context_path is not None,
-            include_fragment_indices=False,
-        )
         self._peak_field_columns = peak_field_columns
 
         self._preprocessing = preprocessing
@@ -133,6 +127,16 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
             split="train",
             streaming=True,
         )
+
+        self._precursor_mz_column = ColumnConfig.resolve_precursor_mz_column(self._base_iterable.column_names)
+        self._columns = ColumnConfig.build_precursor_columns(
+            columns,
+            precursor_mz_column=self._precursor_mz_column,
+            include_sequence_coverage=min_sequence_coverage > 0,
+            include_context_metadata=context_path is not None,
+            include_fragment_indices=False,
+        )
+
         self._validate_schema()
 
     def _validate_schema(self) -> None:
@@ -190,9 +194,14 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
             mzs, intensities, peak_fields = self._preprocess_if_needed(
                 mzs,
                 intensities,
-                float(row["precursor_mz"]),
+                float(row[self._precursor_mz_column]),
                 int(row["charge"]),
                 peak_fields,
             )
-
+            row = dict(row)  # noqa: PLW2901
+            # Match the in-memory HDF path by quantizing raw precursor m/z fields
+            # to float32 before building the per-item model precursor value.
+            for precursor_col in ("precursor_mz", "precursor_mz_observed"):
+                if precursor_col in row:
+                    row[precursor_col] = float(np.float32(row[precursor_col]))
             yield self._build_item(row, mzs, intensities, peak_fields)

@@ -97,13 +97,17 @@ class EncoderDecoderGenerationMixin:
         encoder_mz : torch.Tensor
             Encoder m/z values for cross-attention RoPE.
         """
-        memories, mem_masks, encoder_mz, _packed = self.encoder(  # type: ignore[attr-defined]
+        encoder_output = self.encoder(  # type: ignore[attr-defined]
             spectra,
+            precursors=precursors,
             context=context,
             peak_features=peak_features,
-            precursors=precursors,
         )
-        return BaseModelOutput(last_hidden_state=memories), mem_masks, encoder_mz
+        return (
+            BaseModelOutput(last_hidden_state=encoder_output.last_hidden_state),
+            encoder_output.attention_mask,
+            encoder_output.encoder_mz,
+        )
 
     def prepare_inputs_for_generation(self, input_ids: torch.Tensor, **model_kwargs: Any) -> dict[str, Any]:
         """Prepare inputs for generation.

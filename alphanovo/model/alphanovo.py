@@ -118,6 +118,8 @@ class AlphaNovo(
         n_beams: int = 1,
         n_head: int = 8,
         n_layers: int = 9,
+        encoder_n_layers: int | None = None,
+        decoder_n_layers: int | None = None,
         num_return_sequences: int = 1,
         precursor_mass_tol: float = 50,
         temperature: float = 1.0,
@@ -135,6 +137,7 @@ class AlphaNovo(
         do_sample: bool = False,
         varlen: bool = False,
         enable_peak_features: bool = False,
+        cross_attn_geometry_mode: Literal["parity", "multislope"] = "parity",
         final_layer_norm: bool = False,
         init_std: float | None = None,
         lr_scaling: bool = False,
@@ -149,6 +152,7 @@ class AlphaNovo(
         precursor_encoding_mode: Literal["sum", "concat"] = "sum",
         include_rt: bool = False,
         encoder_use_precursor_pseudo_peak: bool = False,
+        encoder_pseudo_peak_charge2: bool = False,
         multi_objective_config: dict | None = None,
         **kwargs: Any,
     ) -> None:
@@ -161,6 +165,8 @@ class AlphaNovo(
         self.n_head = n_head
         self.dim_feedforward = dim_feedforward
         self.n_layers = n_layers
+        self.encoder_n_layers = n_layers if encoder_n_layers is None else encoder_n_layers
+        self.decoder_n_layers = n_layers if decoder_n_layers is None else decoder_n_layers
         self.activation = activation
         self.dropout = dropout
         self.token_dropout = token_dropout
@@ -169,8 +175,12 @@ class AlphaNovo(
         self.precursor_encoding_mode = precursor_encoding_mode
         self.include_rt = include_rt
         self.encoder_use_precursor_pseudo_peak = encoder_use_precursor_pseudo_peak
+        self.encoder_pseudo_peak_charge2 = encoder_pseudo_peak_charge2
         self.varlen = varlen
         self.enable_peak_features = enable_peak_features
+        self.cross_attn_geometry_mode = cross_attn_geometry_mode
+        if self.encoder_pseudo_peak_charge2 and self.cross_attn_geometry_mode != "multislope":
+            raise ValueError("encoder_pseudo_peak_charge2 requires cross_attn_geometry_mode='multislope'.")
 
         # Context conditioning hyperparameters.
         self.context_config = context_config
@@ -187,6 +197,7 @@ class AlphaNovo(
         self.temperature = temperature
         self.num_return_sequences = num_return_sequences
         self.use_constraints = use_constraints
+        self.train_label_smoothing = train_label_smoothing
 
         # Optimizer and scheduler hyperparameters.
         self.optimizer_config = optimizer_config
@@ -218,12 +229,13 @@ class AlphaNovo(
             dim_model=self.dim_model,
             n_head=self.n_head,
             dim_feedforward=self.dim_feedforward,
-            n_layers=self.n_layers,
+            n_layers=self.encoder_n_layers,
             activation=self.activation,
             dropout=self.dropout,
             dim_intensity=self.dim_intensity,
             use_context=use_context_encoder,
             use_precursor_pseudo_peak=self.encoder_use_precursor_pseudo_peak,
+            use_precursor_pseudo_peak_charge2=self.encoder_pseudo_peak_charge2,
             varlen=self.varlen,
             enable_peak_features=self.enable_peak_features,
             final_layer_norm=final_layer_norm,
@@ -235,7 +247,7 @@ class AlphaNovo(
             dim_model=self.dim_model,
             n_head=self.n_head,
             dim_feedforward=self.dim_feedforward,
-            n_layers=self.n_layers,
+            n_layers=self.decoder_n_layers,
             activation=self.activation,
             dropout=self.dropout,
             max_charge=self.max_charge,
@@ -252,6 +264,7 @@ class AlphaNovo(
             rope_lambda_min=rope_lambda_min,
             partial_rotary_factor=partial_rotary_factor,
             token_dropout=self.token_dropout,
+            cross_attn_geometry_mode=self.cross_attn_geometry_mode,
         )
         self.softmax = torch.nn.Softmax(2)
         self.train_teacher_forcing_loss = torch.nn.CrossEntropyLoss(
@@ -450,7 +463,14 @@ class AlphaNovo(
         memory: torch.Tensor = encoder_outputs.last_hidden_state  # type: ignore[attr-defined]
         memory_key_padding_mask = encoder_attention_mask
 
-        logits, _ = self.decoder(input_ids, precursors, memory, memory_key_padding_mask, encoder_mz, context=context)
+        logits = self.decoder(
+            input_ids,
+            precursors,
+            memory,
+            memory_key_padding_mask,
+            encoder_mz,
+            context=context,
+        ).logits
         return ModelOutput(logits=logits)
 
     def training_step(
@@ -477,91 +497,61 @@ class AlphaNovo(
 
         context = self._get_context(batch)
         peak_features = batch.get("peak_features")
-
-        need_decoder_aux_cache = False
-        if self._mo_enabled:
-            need_decoder_aux_cache = (
-                self._mo_config["fragment_annotation"]["enabled"]
-                and self._mo_config["fragment_annotation"]["retrieval_enabled"]
-            ) or self._mo_config["composition"]["enabled"]
-
-        memories, mem_masks, encoder_mz, packed_encoder = self.encoder(
-            spectra, context=context, peak_features=peak_features, precursors=precursors
+        encoder_output = self.encoder(
+            spectra,
+            precursors=precursors,
+            context=context,
+            peak_features=peak_features,
         )
-        decoder_outputs = self.decoder(
+        need_fragment_retrieval_aux = (
+            self._mo_enabled
+            and self._mo_config["fragment_annotation"]["enabled"]
+            and self._mo_config["fragment_annotation"]["retrieval_enabled"]
+        )
+        need_composition_aux = self._mo_enabled and self._mo_config["composition"]["enabled"]
+        need_decoder_aux = need_fragment_retrieval_aux or need_composition_aux
+        decoder_output = self.decoder(
             gt_tokens,
             precursors,
-            memories,
-            mem_masks,
-            encoder_mz,
+            encoder_output.last_hidden_state,
+            encoder_output.attention_mask,
+            encoder_output.encoder_mz,
             context=context,
-            packed_encoder=packed_encoder,
-            return_aux_cache=need_decoder_aux_cache,
+            packed_encoder=encoder_output.packed_encoder,
+            return_aux_cache=need_decoder_aux,
         )
-        decoder_aux_cache = None
-        if need_decoder_aux_cache:
-            logits, _, decoder_aux_cache = decoder_outputs
-        else:
-            logits, _ = decoder_outputs
+        logits = decoder_output.logits
+        decoder_aux_cache = decoder_output.aux
 
+        train_logits = logits[:, :-1, :]
         ce_loss = self.train_teacher_forcing_loss(
-            einops.rearrange(logits[:, :-1, :], "b t v -> (b t) v"),
+            einops.rearrange(train_logits, "b t v -> (b t) v"),
             einops.rearrange(gt_tokens, "b t -> (b t)"),
         )
 
         if self._mo_enabled:
             aux_losses = self._compute_multi_objective_losses(
                 batch,
-                memories,
-                mem_masks,
-                encoder_mz,
+                encoder_output.last_hidden_state,
+                encoder_output.attention_mask,
+                encoder_output.encoder_mz,
                 gt_tokens,
                 precursors,
                 logits,
-                decoder_aux_cache=decoder_aux_cache,
+                decoder_aux_cache,
             )
             loss = self._combine_losses(ce_loss, aux_losses)
             for name, val in aux_losses.items():
                 self.log(f"train/{name}", val.detach(), on_step=True, sync_dist=True)
-            for name, val in self._fragment_annotation_metrics.items():
-                self.log(f"train/{name}", val.detach(), on_step=True, sync_dist=True)
-            for name, val in self._composition_metrics.items():
-                self.log(f"train/{name}", val.detach(), on_step=True, sync_dist=True)
+            if self._mo_config["fragment_annotation"]["enabled"]:
+                for name, val in self._fragment_annotation_metrics.items():
+                    self.log(f"train/{name}", val.detach(), on_step=True, sync_dist=True)
+            if self._mo_config["composition"]["enabled"]:
+                for name, val in self._composition_metrics.items():
+                    self.log(f"train/{name}", val.detach(), on_step=True, sync_dist=True)
             self.log("train/ce_loss", ce_loss.detach(), on_step=True, sync_dist=True)
-            if hasattr(self, "contrastive_loss"):
-                cl = self.contrastive_loss
-                self.log("train/contrastive_logit_scale", cl.logit_scale.exp().detach(), on_step=True, sync_dist=True)
-                self.log("train/contrastive_logit_bias", cl.logit_bias.detach(), on_step=True, sync_dist=True)
-                self.log("train/contrastive_pos_cosine", cl.mean_positive_cosine, on_step=True, sync_dist=True)
-                self.log("train/contrastive_mean_pos_per_row", cl.mean_positives_per_row, on_step=True, sync_dist=True)
-                self.log("train/contrastive_frac_multi_pos", cl.frac_multi_positive_rows, on_step=True, sync_dist=True)
-                self.log("train/contrastive_pos_logit_mean", cl.pos_logit_mean, on_step=True, sync_dist=True)
-                self.log("train/contrastive_neg_logit_mean", cl.neg_logit_mean, on_step=True, sync_dist=True)
-                if self._mo_config["contrastive"]["pooling"] == "query":
-                    self.log(
-                        "train/contrastive_spectrum_pool_entropy",
-                        self.spectrum_pooler.attention_entropy,
-                        on_step=True,
-                        sync_dist=True,
-                    )
-                    self.log(
-                        "train/contrastive_spectrum_pool_max_weight",
-                        self.spectrum_pooler.attention_max_weight,
-                        on_step=True,
-                        sync_dist=True,
-                    )
-                    self.log(
-                        "train/contrastive_peptide_pool_entropy",
-                        self.peptide_pooler.attention_entropy,
-                        on_step=True,
-                        sync_dist=True,
-                    )
-                    self.log(
-                        "train/contrastive_peptide_pool_max_weight",
-                        self.peptide_pooler.attention_max_weight,
-                        on_step=True,
-                        sync_dist=True,
-                    )
+            if self._mo_config["contrastive"]["enabled"]:
+                self._log_contrastive_diagnostics()
         else:
             loss = ce_loss
 

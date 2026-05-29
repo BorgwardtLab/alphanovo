@@ -475,6 +475,23 @@ def resolve_hdf_paths(
     return [str(p.resolve()) for p in sorted_paths]
 
 
+def available_precursor_columns(path: str | Path) -> set[str]:
+    """Return the precursor-table column names stored in an HDF speclib.
+
+    Parameters
+    ----------
+    path
+        Path to a flat spectral-library HDF5 file.
+
+    Returns
+    -------
+    set[str]
+        Column names available under ``library/precursor_df``.
+    """
+    with h5py.File(path, "r") as f:
+        return set(f["library"]["precursor_df"].keys())
+
+
 def _decode_utf8(arr: np.ndarray) -> np.ndarray:
     return np.vectorize(lambda x: x.decode("utf-8") if isinstance(x, (bytes, bytearray)) else x)(arr)
 

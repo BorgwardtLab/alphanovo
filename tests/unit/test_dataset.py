@@ -1,8 +1,10 @@
 import numpy as np
+import pytest
 import torch
+from alphabase.constants.atom import MASS_PROTON
 
 from alphanovo.dataset.collate import Collator
-from alphanovo.dataset.dataset import InMemoryDataset
+from alphanovo.dataset.dataset import BaseSpectraDataset, InMemoryDataset
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 
 
@@ -138,6 +140,61 @@ def test_data_loader_and_collate_with_rt(test_data) -> None:
     rt_norm_values = precursors[:, 3]
     assert (rt_norm_values >= 0).all()
     assert (rt_norm_values <= 1).all()
+
+
+def test_collate_precursor_values_are_type_stable(test_data) -> None:
+    """Collation should produce identical precursor tensors for equivalent float inputs."""
+    ds = BaseSpectraDataset()
+    ds._columns = ["charge", "precursor_mz", "rt", "rt_norm", "mods", "mod_sites", "sequence", "nAA", "spec_idx"]
+    mzs = np.array([100.0, 101.0], dtype=np.float32)
+    intensities = np.array([1.0, 0.5], dtype=np.float32)
+
+    def build(float_cast, int_cast) -> dict:
+        row = {
+            "charge": int_cast(2),
+            "precursor_mz": float_cast(643.3114),
+            "rt": float_cast(10.0),
+            "rt_norm": float_cast(0.1),
+            "mods": "",
+            "mod_sites": "",
+            "sequence": "PEPTIDE",
+            "nAA": int_cast(7),
+            "spec_idx": int_cast(11),
+        }
+        return ds._build_item(row, mzs.copy(), intensities.copy())
+
+    collator = Collator(test_data["alphabet"], include_rt=True)
+    numpy_precursors = collator([build(np.float64, np.int64)])["precursors"]
+    python_precursors = collator([build(float, int)])["precursors"]
+
+    assert torch.equal(numpy_precursors, python_precursors)
+    assert numpy_precursors.dtype == torch.float32
+
+
+def test_collate_prefers_model_precursor_mz_for_precursor_tensor(test_data) -> None:
+    batch = [
+        {
+            "charge": 2,
+            "precursor_mz": 500.0,
+            "precursor_mz_observed": 501.25,
+            "model_precursor_mz": 501.25,
+            "rt": 10.0,
+            "rt_norm": 0.1,
+            "mods": "",
+            "mod_sites": "",
+            "sequence": "PEPTIDE",
+            "nAA": 7,
+            "spec_idx": 11,
+            "mzs": np.array([100.0, 101.0], dtype=np.float32),
+            "intensities": np.array([1.0, 0.5], dtype=np.float32),
+        }
+    ]
+
+    precursors = Collator(test_data["alphabet"], include_rt=True)(batch)["precursors"]
+
+    assert precursors[0, 2] == pytest.approx(501.25)
+    assert precursors[0, 0] == pytest.approx((501.25 - MASS_PROTON) * 2.0)
+    assert precursors[0, 3] == pytest.approx(0.1)
 
 
 def test_spectra_dataset(test_data) -> None:

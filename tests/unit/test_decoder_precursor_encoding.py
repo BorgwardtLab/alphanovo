@@ -157,7 +157,7 @@ class TestPrecursorEncodingForward:
         memory_mask = torch.zeros(batch_size, 10, dtype=torch.bool)
         encoder_mz = torch.randn(batch_size, 10)
 
-        logits, tokens = decoder(None, precursors, memory, memory_mask, encoder_mz)
+        logits = decoder(None, precursors, memory, memory_mask, encoder_mz).logits
         assert logits.shape == (batch_size, 1, alphabet.vocab_size)
 
     def test_forward_concat_output_shape(self, alphabet):
@@ -178,7 +178,7 @@ class TestPrecursorEncodingForward:
         memory_mask = torch.zeros(batch_size, 10, dtype=torch.bool)
         encoder_mz = torch.randn(batch_size, 10)
 
-        logits, tokens = decoder(None, precursors, memory, memory_mask, encoder_mz)
+        logits = decoder(None, precursors, memory, memory_mask, encoder_mz).logits
         assert logits.shape == (batch_size, 1, alphabet.vocab_size)
 
     def test_forward_sum_with_rt(self, alphabet):
@@ -205,7 +205,7 @@ class TestPrecursorEncodingForward:
         memory_mask = torch.zeros(batch_size, 10, dtype=torch.bool)
         encoder_mz = torch.randn(batch_size, 10)
 
-        logits, tokens = decoder(None, precursors, memory, memory_mask, encoder_mz)
+        logits = decoder(None, precursors, memory, memory_mask, encoder_mz).logits
         assert logits.shape == (batch_size, 1, alphabet.vocab_size)
 
     def test_forward_concat_with_rt(self, alphabet):
@@ -231,7 +231,7 @@ class TestPrecursorEncodingForward:
         memory_mask = torch.zeros(batch_size, 10, dtype=torch.bool)
         encoder_mz = torch.randn(batch_size, 10)
 
-        logits, tokens = decoder(None, precursors, memory, memory_mask, encoder_mz)
+        logits = decoder(None, precursors, memory, memory_mask, encoder_mz).logits
         assert logits.shape == (batch_size, 1, alphabet.vocab_size)
 
     def test_forward_with_sequences(self, alphabet):
@@ -256,7 +256,7 @@ class TestPrecursorEncodingForward:
         # Create some random token sequences
         sequences = torch.randint(0, alphabet.vocab_size, (batch_size, seq_len))
 
-        logits, tokens = decoder(sequences, precursors, memory, memory_mask, encoder_mz)
+        logits = decoder(sequences, precursors, memory, memory_mask, encoder_mz).logits
         # Output should be (batch, seq_len + 1, vocab_size) - +1 for precursor position
         assert logits.shape == (batch_size, seq_len + 1, alphabet.vocab_size)
 
@@ -307,7 +307,7 @@ class TestBackwardCompatibility:
         memory_mask = torch.zeros(batch_size, 10, dtype=torch.bool)
         encoder_mz = torch.randn(batch_size, 10)
 
-        logits, tokens = decoder(None, precursors, memory, memory_mask, encoder_mz)
+        logits = decoder(None, precursors, memory, memory_mask, encoder_mz).logits
         assert logits.shape == (batch_size, 1, alphabet.vocab_size)
 
 

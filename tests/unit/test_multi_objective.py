@@ -208,21 +208,6 @@ class TestMultiObjectiveEnabled:
         assert not hasattr(mo_model, "spectrum_pooler")
         assert not hasattr(mo_model, "peptide_pooler")
 
-    def test_normalize_config_adds_contrastive_corruption_defaults(self):
-        config = _mo_config()
-        del config["contrastive"]["corruptions"]
-
-        normalized = AlphaNovo._normalize_multi_objective_config(config)
-
-        assert normalized["contrastive"]["corruptions"] == {
-            "enabled": False,
-            "k": 1,
-            "types": ["swap", "substitution", "mass_preserving", "local_shuffle", "shuffle"],
-            "ensure_changed": True,
-            "mass_tolerance_da": 0.01,
-        }
-        assert "corruptions" not in config["contrastive"]
-
     @pytest.mark.parametrize(
         ("pooling", "expected_pooler_type"),
         [
@@ -622,6 +607,58 @@ class TestMultiObjectiveEnabled:
             )
 
         expected_spectrum = model.spectrum_pooler(inputs["memories"][:, 2:], inputs["mem_masks"][:, 2:])
+        assert torch.allclose(captured["spectrum_embed"], expected_spectrum)
+
+    def test_contrastive_pooling_skips_all_encoder_precursor_pseudo_peaks(
+        self,
+        tiny_model_kwargs,
+        mock_trainer,
+        contrastive_routing_inputs,
+    ):
+        config = _mo_config(
+            contrastive=True,
+            contrastive_pooling="mean",
+            fragment_annotation=False,
+        )
+        model = AlphaNovo(
+            **{
+                **tiny_model_kwargs,
+                "n_head": 4,
+                "cross_attn_geometry_mode": "multislope",
+                "encoder_use_precursor_pseudo_peak": True,
+                "encoder_pseudo_peak_charge2": True,
+                "multi_objective_config": config,
+            }
+        )
+        model._trainer = mock_trainer
+        inputs = contrastive_routing_inputs
+
+        captured: dict[str, torch.Tensor] = {}
+
+        def capture_forward(
+            spectrum_embed: torch.Tensor,
+            peptide_embed: torch.Tensor,
+            gt_tokens: torch.Tensor,
+            charge: torch.Tensor,
+        ) -> torch.Tensor:
+            captured["spectrum_embed"] = spectrum_embed.detach().clone()
+            return spectrum_embed.sum() * 0.0
+
+        with (
+            patch.object(model.peptide_encoder, "forward", return_value=inputs["pep_out"]),
+            patch.object(model.contrastive_loss, "forward", side_effect=capture_forward),
+        ):
+            model._compute_multi_objective_losses(
+                inputs["batch"],
+                inputs["memories"],
+                inputs["mem_masks"],
+                inputs["encoder_mz"],
+                inputs["gt_tokens"],
+                inputs["precursors"],
+                inputs["logits"],
+            )
+
+        expected_spectrum = model.spectrum_pooler(inputs["memories"][:, 3:], inputs["mem_masks"][:, 3:])
         assert torch.allclose(captured["spectrum_embed"], expected_spectrum)
 
     def test_peptide_pool_mask_excludes_special_tokens(

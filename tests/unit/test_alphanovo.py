@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
 import torch
+from alphabase.constants.atom import MASS_PROTON
 from loguru import logger
 from transformers.modeling_outputs import BaseModelOutput
 from transformers.utils.generic import ModelOutput
@@ -53,7 +54,51 @@ def test_encode_inputs_with_encoder_precursor_pseudo_peak(tiny_model_kwargs: dic
     assert encoder_output.last_hidden_state.shape == (batch_size, n_peaks + 2, model.dim_model)
     assert attention_mask.shape == (batch_size, n_peaks + 2)
     assert encoder_mz.shape == (batch_size, n_peaks + 2)
-    torch.testing.assert_close(encoder_mz[:, 1], precursors[:, 0])
+    torch.testing.assert_close(encoder_mz[:, 1], precursors[:, 0] + MASS_PROTON)
+
+
+def test_encode_inputs_with_neutral_and_charge2_encoder_precursor_pseudo_peaks(
+    tiny_model_kwargs: dict,
+) -> None:
+    """encode_inputs should prepend both z=1 and synthetic z=2 precursor anchors."""
+    model = AlphaNovo(
+        **{
+            **tiny_model_kwargs,
+            "n_head": 4,
+            "cross_attn_geometry_mode": "multislope",
+            "encoder_use_precursor_pseudo_peak": True,
+            "encoder_pseudo_peak_charge2": True,
+        }
+    )
+    batch_size = 4
+    n_peaks = 150
+    spectra = torch.randn(batch_size, n_peaks, 2)
+    precursors = torch.tensor(
+        [
+            [500.0, 2.0, 250.0],
+            [600.0, 3.0, 200.0],
+            [700.0, 2.0, 350.0],
+            [800.0, 4.0, 200.0],
+        ]
+    )
+
+    encoder_output, attention_mask, encoder_mz = model.encode_inputs(spectra, precursors=precursors)
+
+    expected_charge2_anchor = (precursors[:, 0] + (2.0 * MASS_PROTON)) / 2.0
+    assert encoder_output.last_hidden_state.shape == (batch_size, n_peaks + 3, model.dim_model)
+    assert attention_mask.shape == (batch_size, n_peaks + 3)
+    assert encoder_mz.shape == (batch_size, n_peaks + 3)
+    torch.testing.assert_close(encoder_mz[:, 1], precursors[:, 0] + MASS_PROTON)
+    torch.testing.assert_close(encoder_mz[:, 2], expected_charge2_anchor)
+
+
+def test_charge2_encoder_precursor_pseudo_peak_requires_multislope(tiny_model_kwargs: dict) -> None:
+    """Synthetic charge-2 precursor anchors require multislope cross-attention geometry."""
+    with pytest.raises(
+        ValueError,
+        match="encoder_pseudo_peak_charge2 requires cross_attn_geometry_mode='multislope'",
+    ):
+        AlphaNovo(**{**tiny_model_kwargs, "encoder_pseudo_peak_charge2": True})
 
 
 def test_prepare_inputs_for_generation(alphanovo_model: AlphaNovo):

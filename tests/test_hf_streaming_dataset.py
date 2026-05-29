@@ -31,6 +31,7 @@ def _sample_shard_data() -> dict[str, list]:
     return {
         "charge": [2, 3],
         "precursor_mz": [500.0, 600.0],
+        "precursor_mz_observed": [500.2, 599.8],
         "rt": [10.0, 20.0],
         "rt_norm": [0.1, 0.2],
         "mods": ["", "Oxidation"],
@@ -48,6 +49,7 @@ def _sample_shard_data_many(n_rows: int = 10) -> dict[str, list]:
     return {
         "charge": [2 for _ in range(n_rows)],
         "precursor_mz": [500.0 + i for i in range(n_rows)],
+        "precursor_mz_observed": [500.25 + i for i in range(n_rows)],
         "rt": [10.0 + i for i in range(n_rows)],
         "rt_norm": [0.1 + i * 0.01 for i in range(n_rows)],
         "mods": ["" for _ in range(n_rows)],
@@ -58,6 +60,23 @@ def _sample_shard_data_many(n_rows: int = 10) -> dict[str, list]:
         "mzs": [[100.0 + i, 200.0 + i] for i in range(n_rows)],
         "intensities": [[10.0 + i, 20.0 + i] for i in range(n_rows)],
         "sequence_coverage": [0.8 for _ in range(n_rows)],
+    }
+
+
+def _sample_shard_data_precursor_precision() -> dict[str, list]:
+    return {
+        "charge": [3],
+        "precursor_mz": [363.6666],
+        "rt": [10.0],
+        "rt_norm": [0.1],
+        "mods": [""],
+        "mod_sites": [""],
+        "sequence": [""],
+        "nAA": [0],
+        "spec_idx": [1560],
+        "mzs": [[100.0, 200.0]],
+        "intensities": [[10.0, 20.0]],
+        "sequence_coverage": [0.5],
     }
 
 
@@ -113,6 +132,40 @@ def test_hf_streaming_dataset_sequence_coverage_filter(hf_split_with_metadata: P
     items = list(dataset)
     assert len(items) == 1
     assert items[0]["sequence"] == "MPEPTIDE"
+
+
+def test_hf_streaming_dataset_casts_precursor_mz_to_float32(tmp_path: Path) -> None:
+    root = tmp_path / "hf_precursor_precision"
+    split_dir = root / "train"
+    split_dir.mkdir(parents=True)
+    _write_stream(split_dir / "data-00000-of-00001.arrow", _sample_shard_data_precursor_precision())
+    dataset_info = DatasetInfo(splits={"train": {"name": "train", "num_examples": 1, "num_bytes": 0}})
+    dataset_info.write_to_directory(str(root))
+
+    dataset = StreamingDataset(
+        root_dir=split_dir,
+        is_preprocessed=True,
+        shuffle_buffer_size=100,
+        seed=42,
+    )
+
+    item = next(iter(dataset))
+    assert float(item["precursor_mz"]) == float(np.float32(363.6666))
+    assert float(item["model_precursor_mz"]) == float(np.float32(363.6666))
+
+
+def test_hf_streaming_dataset_uses_observed_precursor_mz_when_present(hf_split_with_metadata: Path) -> None:
+    dataset = StreamingDataset(
+        root_dir=hf_split_with_metadata,
+        is_preprocessed=True,
+        shuffle_buffer_size=100,
+        seed=42,
+    )
+
+    item = next(iter(dataset))
+    assert float(item["precursor_mz"]) == float(np.float32(500.0))
+    assert float(item["precursor_mz_observed"]) == float(np.float32(500.2))
+    assert float(item["model_precursor_mz"]) == float(np.float32(500.2))
 
 
 def test_read_hf_split_num_examples_reads_dataset_metadata(hf_split_with_metadata: Path) -> None:

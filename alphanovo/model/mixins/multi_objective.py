@@ -1,14 +1,12 @@
 """Multi-objective training mixin for AlphaNovo."""
 
-import copy
-import warnings
 from typing import cast
 
 import torch
 from loguru import logger
 from torch import Tensor, nn
 
-from alphanovo.model.decoder import DecoderCrossAttentionCache
+from alphanovo.model.decoder import DecoderAuxCache
 from alphanovo.model.losses.composition import (
     CompositionHead,
     build_composition_targets,
@@ -42,7 +40,7 @@ class MultiObjectiveMixin:
             self._mo_enabled = False
             return
 
-        config = self._normalize_multi_objective_config(config)
+        self._validate_multi_objective_config(config)
         self._mo_enabled = True
         self._mo_config = config
         self._fragment_annotation_metrics: dict[str, Tensor] = {}
@@ -141,7 +139,7 @@ class MultiObjectiveMixin:
         gt_tokens: Tensor,
         precursors: Tensor,
         logits: Tensor,
-        decoder_aux_cache: DecoderCrossAttentionCache | None = None,
+        decoder_aux_cache: DecoderAuxCache | None = None,
     ) -> dict[str, Tensor]:
         """Compute all enabled auxiliary losses.
 
@@ -335,36 +333,11 @@ class MultiObjectiveMixin:
         )
 
     @staticmethod
-    def _normalize_multi_objective_config(config: dict) -> dict:
-        """Upgrade legacy multi-objective configs to the current fragment schema."""
-        normalized = copy.deepcopy(config)
-        comp_cfg = normalized.setdefault("composition", {})
-        comp_defaults = {
-            "enabled": False,
-            "weight": 0.1,
-            "pooling": "mean",
-            "smooth_l1_beta": 1.0,
-        }
-        for key, value in comp_defaults.items():
-            if key not in comp_cfg:
-                comp_cfg[key] = value
-
-        contrastive_cfg = normalized["contrastive"]
-        corruption_cfg = contrastive_cfg.setdefault("corruptions", {})
-        corruption_defaults = {
-            "enabled": False,
-            "k": 1,
-            "types": ["swap", "substitution", "mass_preserving", "local_shuffle", "shuffle"],
-            "ensure_changed": True,
-            "mass_tolerance_da": 0.01,
-        }
-        for key, value in corruption_defaults.items():
-            if key not in corruption_cfg:
-                corruption_cfg[key] = value
-
-        frag_cfg = normalized["fragment_annotation"]
+    def _validate_multi_objective_config(config: dict) -> None:
+        """Validate that the fragment-annotation head has all required config keys."""
+        frag_cfg = config["fragment_annotation"]
         if not frag_cfg["enabled"]:
-            return normalized
+            return
         required_keys = [
             "ion_weight",
             "charge_weight",
@@ -381,14 +354,6 @@ class MultiObjectiveMixin:
                 f"fragment_annotation config is missing required keys: {missing_keys}. "
                 "Update your training config to include them."
             )
-
-        if "noise_weight" in frag_cfg:
-            warnings.warn(
-                "fragment_annotation.noise_weight is ignored by the open-set fragment head.",
-                stacklevel=2,
-            )
-
-        return normalized
 
     def _build_peptide_pool_mask(self, gt_tokens: Tensor) -> Tensor:
         """Build the peptide pooling mask for non-residue tokens.
@@ -520,7 +485,7 @@ class MultiObjectiveMixin:
         memories: Tensor,
         mem_masks: Tensor,
         gt_tokens: Tensor,
-        decoder_aux_cache: DecoderCrossAttentionCache | None,
+        decoder_aux_cache: DecoderAuxCache | None,
     ) -> Tensor:
         """Compute encoder total-composition and decoder remaining-composition loss."""
         config = self._mo_config["composition"]
@@ -542,10 +507,6 @@ class MultiObjectiveMixin:
 
         if decoder_aux_cache is None:
             raise ValueError("composition loss is enabled but decoder aux cache was not provided.")
-        if decoder_aux_cache.hidden_states is None:
-            raise ValueError("composition loss is enabled but decoder hidden states were not cached.")
-        if decoder_aux_cache.tokens is None:
-            raise ValueError("composition loss is enabled but decoder tokens were not cached.")
 
         decoder_tokens = decoder_aux_cache.tokens
         decoder_hidden = decoder_aux_cache.hidden_states[:, : decoder_tokens.shape[1]]

@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+from alphabase.constants.atom import MASS_PROTON
 
 from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.context_lookup import ContextLookup
@@ -56,49 +57,34 @@ class TestContextLookup:
 class TestCollatorWithContext:
     """Tests for Collator class with context support."""
 
+    @staticmethod
+    def _build_item(**overrides) -> dict:
+        ds = BaseSpectraDataset()
+        ds._columns = ["charge", "precursor_mz", "rt_norm", "mods", "mod_sites", "sequence", "nAA", "spec_idx"]
+        row = {
+            "charge": 2,
+            "precursor_mz": 500.0,
+            "rt_norm": 0.5,
+            "mods": "",
+            "mod_sites": "",
+            "sequence": "PEPTIDE",
+            "nAA": 7,
+            "spec_idx": 0,
+        }
+        item = ds._build_item(row, np.array([100.0, 200.0, 300.0]), np.array([1.0, 0.5, 0.2]))
+        item.update(overrides)
+        return item
+
     def test_collator_without_context(self, alphabet):
         """Collator should work without context enabled."""
-        collator = Collator(alphabet, include_context=False)
-        batch = [
-            {
-                "charge": 2,
-                "precursor_mz": 500.0,
-                "rt_norm": 0.5,
-                "mods": "",
-                "mod_sites": "",
-                "sequence": "PEPTIDE",
-                "nAA": 7,
-                "spec_idx": 0,
-                "mzs": np.array([100.0, 200.0, 300.0]),
-                "intensities": np.array([1.0, 0.5, 0.2]),
-            }
-        ]
-
-        result = collator(batch)
+        result = Collator(alphabet, include_context=False)([self._build_item()])
         assert "context" not in result
 
     def test_collator_with_context(self, alphabet):
         """Collator should include context when enabled."""
-        collator = Collator(alphabet, include_context=True)
         rng = np.random.default_rng(42)
         context_vec = rng.standard_normal(16).astype(np.float32)
-        batch = [
-            {
-                "charge": 2,
-                "precursor_mz": 500.0,
-                "rt_norm": 0.5,
-                "mods": "",
-                "mod_sites": "",
-                "sequence": "PEPTIDE",
-                "nAA": 7,
-                "spec_idx": 0,
-                "mzs": np.array([100.0, 200.0, 300.0]),
-                "intensities": np.array([1.0, 0.5, 0.2]),
-                "context": context_vec,
-            }
-        ]
-
-        result = collator(batch)
+        result = Collator(alphabet, include_context=True)([self._build_item(context=context_vec)])
         assert "context" in result
         assert result["context"].shape == (1, 16)
         np.testing.assert_array_almost_equal(result["context"].numpy()[0], context_vec)
@@ -156,7 +142,7 @@ class TestEncoderWithPrecursorPseudoPeak:
         assert mask.shape == (2, 12)
         assert encoder_mz.shape == (2, 12)
         torch.testing.assert_close(encoder_mz[:, 0], torch.zeros(2))
-        torch.testing.assert_close(encoder_mz[:, 1], precursors[:, 0])
+        torch.testing.assert_close(encoder_mz[:, 1], precursors[:, 0] + MASS_PROTON)
 
     def test_encoder_precursor_pseudo_peak_requires_precursors(self):
         """Encoder should require precursor features when pseudo-peaks are enabled."""
@@ -165,6 +151,29 @@ class TestEncoderWithPrecursorPseudoPeak:
 
         with pytest.raises(ValueError, match="precursors must be provided"):
             encoder(spectra)
+
+    def test_encoder_with_neutral_and_charge2_precursor_pseudo_peaks(self):
+        """Encoder should prepend z=1 and synthetic z=2 precursor anchors after CLS."""
+        encoder = SpectrumEncoder(
+            dim_model=64,
+            n_layers=1,
+            use_precursor_pseudo_peak=True,
+            use_precursor_pseudo_peak_charge2=True,
+        )
+        spectra = torch.randn(2, 10, 2)
+        precursors = torch.tensor([[500.0, 2.0, 250.0], [600.0, 3.0, 200.0]])
+
+        latent, mask, encoder_mz, _ = encoder(spectra, precursors=precursors)
+
+        expected_charge2_anchor = (precursors[:, 0] + (2.0 * MASS_PROTON)) / 2.0
+        assert latent.shape == (2, 13, 64)
+        assert mask.shape == (2, 13)
+        assert encoder_mz.shape == (2, 13)
+        assert encoder.peak_token_start_idx == 3
+        torch.testing.assert_close(encoder_mz[:, 0], torch.zeros(2))
+        torch.testing.assert_close(encoder_mz[:, 1], precursors[:, 0] + MASS_PROTON)
+        torch.testing.assert_close(encoder_mz[:, 2], expected_charge2_anchor)
+        torch.testing.assert_close(2.0 * encoder_mz[:, 2], precursors[:, 0] + (2.0 * MASS_PROTON))
 
 
 class TestDecoderWithContext:
@@ -186,7 +195,7 @@ class TestDecoderWithContext:
         memory_mask = torch.zeros(2, 11, dtype=torch.bool)
         encoder_mz = torch.randn(2, 11)
 
-        logits, _tokens = decoder(sequences, precursors, memory, memory_mask, encoder_mz)
+        logits = decoder(sequences, precursors, memory, memory_mask, encoder_mz).logits
         assert logits.shape[0] == 2
         assert logits.shape[2] == alphabet.vocab_size
 
@@ -207,7 +216,7 @@ class TestDecoderWithContext:
         encoder_mz = torch.randn(2, 11)
         context = torch.randn(2, 64)
 
-        logits, _tokens = decoder(sequences, precursors, memory, memory_mask, encoder_mz, context=context)
+        logits = decoder(sequences, precursors, memory, memory_mask, encoder_mz, context=context).logits
         assert logits.shape[0] == 2
 
 

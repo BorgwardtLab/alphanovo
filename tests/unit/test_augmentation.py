@@ -172,7 +172,7 @@ class TestMzJitter:
 
 class TestPrecursorMzNoise:
     def test_noise_applied(self):
-        """Precursor noise should alter precursor_mz within ppm range."""
+        """Precursor noise should alter the model precursor m/z within ppm range."""
         ds = BaseSpectraDataset()
         ds._columns = ["precursor_mz", "charge"]
         ds._precursor_mz_noise_ppm = 5.0
@@ -184,7 +184,7 @@ class TestPrecursorMzNoise:
         intensities /= np.linalg.norm(intensities)
 
         item = ds._build_item(row, mzs, intensities)
-        noisy_pmz = float(item["precursor_mz"])
+        noisy_pmz = float(item["model_precursor_mz"])
 
         assert noisy_pmz > 0
         delta_ppm = abs(noisy_pmz - float(original_pmz)) / float(original_pmz) * 1e6
@@ -202,7 +202,52 @@ class TestPrecursorMzNoise:
         intensities /= np.linalg.norm(intensities)
 
         item = ds._build_item(row, mzs, intensities)
-        assert item["precursor_mz"] == original_pmz
+        assert item["model_precursor_mz"] == original_pmz
+
+
+class TestObservedPrecursorMz:
+    def test_dataset_item_keeps_raw_precursor_fields_when_observed_is_canonical(self):
+        ds = BaseSpectraDataset()
+        ds._columns = ["precursor_mz", "precursor_mz_observed", "charge"]
+        ds._precursor_mz_column = "precursor_mz_observed"
+        ds._precursor_mz_noise_ppm = 2.5
+
+        row = {
+            "precursor_mz": np.float32(500.0),
+            "precursor_mz_observed": np.float32(501.0),
+            "charge": 2,
+        }
+        mzs = np.array([200.0, 400.0], dtype=np.float32)
+        intensities = np.array([0.6, 0.8], dtype=np.float32)
+        intensities /= np.linalg.norm(intensities)
+
+        item = ds._build_item(row, mzs, intensities)
+
+        assert float(item["precursor_mz"]) == pytest.approx(500.0)
+        assert float(item["precursor_mz_observed"]) == pytest.approx(501.0)
+        assert float(item["model_precursor_mz"]) != float(item["precursor_mz"])
+        assert float(item["model_precursor_mz"]) != float(item["precursor_mz_observed"])
+
+    def test_dataset_item_uses_observed_precursor_without_noise(self):
+        ds = BaseSpectraDataset()
+        ds._columns = ["precursor_mz", "precursor_mz_observed", "charge"]
+        ds._precursor_mz_column = "precursor_mz_observed"
+        ds._precursor_mz_noise_ppm = 0.0
+
+        row = {
+            "precursor_mz": np.float32(500.0),
+            "precursor_mz_observed": np.float32(501.0),
+            "charge": 2,
+        }
+        mzs = np.array([200.0, 400.0], dtype=np.float32)
+        intensities = np.array([0.6, 0.8], dtype=np.float32)
+        intensities /= np.linalg.norm(intensities)
+
+        item = ds._build_item(row, mzs, intensities)
+
+        assert float(item["precursor_mz"]) == pytest.approx(500.0)
+        assert float(item["precursor_mz_observed"]) == pytest.approx(501.0)
+        assert float(item["model_precursor_mz"]) == pytest.approx(501.0)
 
 
 class TestL2Normalize:
@@ -293,6 +338,14 @@ class TestAugmentationConfig:
         with pytest.raises(ValueError, match="mz_jitter_sigma_ppm must be >= 0"):
             AugmentationConfig(mz_jitter_sigma_ppm=-1.0)
 
+    def test_precursor_noise_config_keeps_sigma(self):
+        cfg = AugmentationConfig(
+            enabled=True,
+            precursor_mz_noise_sigma_ppm=2.5,
+        )
+
+        assert cfg.precursor_mz_noise_sigma_ppm == pytest.approx(2.5)
+
 
 class TestTrainingOnlyGating:
     def test_augmentation_only_on_train(self):
@@ -300,6 +353,7 @@ class TestTrainingOnlyGating:
         cfg = AugmentationConfig(
             enabled=True,
             peak_mask_prob=0.1,
+            precursor_mz_noise_sigma_ppm=2.5,
         )
 
         dm = DeNovoDataModule(
@@ -324,10 +378,39 @@ class TestTrainingOnlyGating:
 
         train_call = captured_calls[0]
         assert train_call.get("augmentation") is not None
-        assert train_call.get("precursor_mz_noise_ppm", 0.0) == 0.0
+        assert train_call.get("precursor_mz_noise_ppm") == pytest.approx(2.5)
 
         for call in captured_calls[1:]:
             assert call.get("augmentation") is None or "augmentation" not in call
+            assert "precursor_mz_noise_ppm" not in call
+
+    def test_observed_precursor_mode_keeps_small_precursor_noise(self):
+        cfg = AugmentationConfig(
+            enabled=True,
+            peak_mask_prob=0.1,
+            precursor_mz_noise_sigma_ppm=2.5,
+        )
+
+        dm = DeNovoDataModule(
+            train_paths="/fake/train",
+            alphabet=MagicMock(),
+            augmentation_config=cfg,
+            hf_shuffle_buffer_size=100,
+        )
+
+        captured_calls = []
+
+        def fake_dataset(*args, **kwargs):
+            captured_calls.append(kwargs)
+            mock_ds = MagicMock()
+            mock_ds.__len__ = MagicMock(return_value=100)
+            return mock_ds
+
+        with patch.dict("alphanovo.model.datamodule.DATASET_CLASSES", {"in_memory": fake_dataset}):
+            dm.setup(stage="fit")
+
+        train_call = captured_calls[0]
+        assert train_call.get("precursor_mz_noise_ppm") == pytest.approx(2.5)
 
 
 class TestRealDataPipeline:
@@ -385,7 +468,7 @@ class TestRealDataPipeline:
                 aug["intensities"], clean["intensities"]
             ):
                 any_int_diff = True
-            if float(aug["precursor_mz"]) != float(clean["precursor_mz"]):
+            if float(aug["model_precursor_mz"]) != float(clean["model_precursor_mz"]):
                 any_pmz_diff = True
         assert any_mz_diff
         assert any_int_diff

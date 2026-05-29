@@ -428,7 +428,7 @@ class FragmentAnnotationHead(nn.Module):
         if layer.cross_attn_geometry_mode == "parity":
             q, k = apply_rope_split(q, k, rope_q, rope_q_neg, rope_k_pos=rope_k)
         elif layer.cross_attn_geometry_mode == "multislope":
-            rope_k_twice = retrieval_inputs.mass_basis(2.0 * peak_mz)
+            rope_k_charge2 = retrieval_inputs.mass_basis(2.0 * peak_mz)
             head_group_ids = cast("Tensor", layer.cross_attn_head_group_ids)
             q, k = apply_multislope_cross_attn_rope(
                 q,
@@ -436,7 +436,7 @@ class FragmentAnnotationHead(nn.Module):
                 rope_q,
                 rope_q_neg,
                 rope_k,
-                rope_k_twice,
+                rope_k_charge2,
                 head_group_ids,
             )
         else:

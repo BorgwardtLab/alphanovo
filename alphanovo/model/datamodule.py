@@ -2,6 +2,7 @@
 
 import functools
 import os
+from collections.abc import Sequence
 from typing import Any
 
 import lightning.pytorch as pl
@@ -86,9 +87,9 @@ class DeNovoDataModule(pl.LightningDataModule):
     ) -> None:
         super().__init__()
         self.augmentation_config = augmentation_config
-        self.train_paths = train_paths
-        self.valid_paths = valid_paths
-        self.test_paths = test_paths
+        self.train_paths = self._normalize_paths(train_paths, dataset_type)
+        self.valid_paths = self._normalize_paths(valid_paths, dataset_type)
+        self.test_paths = self._normalize_paths(test_paths, dataset_type)
         self.limit_loaded_files = limit_loaded_files
         self.train_batch_size = train_batch_size
         self.eval_batch_size = eval_batch_size
@@ -120,6 +121,25 @@ class DeNovoDataModule(pl.LightningDataModule):
 
         self._generator = torch.Generator()
         self._generator.manual_seed(seed)
+
+    @staticmethod
+    def _normalize_paths(
+        paths: str | Sequence[str] | None,
+        dataset_type: str,
+    ) -> str | Sequence[str] | None:
+        """Normalize dataset path inputs for the selected backend.
+
+        Streaming datasets consume a single split directory, while in-memory
+        datasets can accept one or more HDF files.
+        """
+
+        if paths is None or dataset_type != "streaming" or isinstance(paths, str):
+            return paths
+
+        normalized = list(paths)
+        if len(normalized) != 1:
+            raise ValueError("Streaming datasets require exactly one split directory path.")
+        return normalized[0]
 
     def setup(self, stage: str | None = None, *, annotated: bool = True) -> None:  # noqa: C901, PLR0912
         """
@@ -175,6 +195,8 @@ class DeNovoDataModule(pl.LightningDataModule):
             valid_kwargs: dict[str, Any] = {}
             if self.dataset_type == "streaming":
                 valid_kwargs["shuffle"] = self.shuffle_val
+                if self.train_peak_field_columns:
+                    valid_kwargs["peak_field_columns"] = self.train_peak_field_columns
             self.valid_dataset = make_dataset_fn(self.valid_paths, **valid_kwargs)
             if self.dataset_type == "streaming":
                 logger.info(f"Validation dataset (global examples): {self.valid_dataset.global_num_examples}")
@@ -188,6 +210,8 @@ class DeNovoDataModule(pl.LightningDataModule):
             test_kwargs: dict[str, Any] = {}
             if self.dataset_type == "streaming":
                 test_kwargs["shuffle"] = self.shuffle_val
+                if self.train_peak_field_columns:
+                    test_kwargs["peak_field_columns"] = self.train_peak_field_columns
             self.test_dataset = make_dataset_fn(self.test_paths, **test_kwargs)
             if self.dataset_type == "streaming":
                 logger.info(f"Test/Predict dataset (global examples): {self.test_dataset.global_num_examples}")
@@ -232,7 +256,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             drop_last=drop_last,
         )
 
-    def _resolve_num_workers(self, dataset: torch.utils.data.Dataset) -> int:
+    def _resolve_num_workers(self, dataset: torch.utils.data.Dataset, *, evaluation: bool = False) -> int:
         """Return an effective worker count for the given dataset type."""
         num_workers = self.n_workers
         if isinstance(dataset, torch.utils.data.IterableDataset) and num_workers > 4:
@@ -251,7 +275,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             )
 
         sampler = self._distributed_sampler(self.train_dataset, shuffle=self.shuffle_train, drop_last=True)
-        num_workers = self._resolve_num_workers(self.train_dataset)
+        num_workers = self._resolve_num_workers(self.train_dataset, evaluation=False)
 
         return DataLoader(
             self.train_dataset,
@@ -275,7 +299,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             raise RuntimeError("Validation dataset is not initialized. Call setup(stage='fit'|'validate') first.")
 
         sampler = self._distributed_sampler(self.valid_dataset, shuffle=self.shuffle_val, drop_last=False)
-        num_workers = self._resolve_num_workers(self.valid_dataset)
+        num_workers = self._resolve_num_workers(self.valid_dataset, evaluation=True)
         return DataLoader(
             self.valid_dataset,
             batch_size=self.eval_batch_size,
@@ -298,7 +322,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             raise RuntimeError("Test dataset is not initialized. Call setup(stage='test') before test_dataloader().")
 
         sampler = self._distributed_sampler(self.test_dataset, shuffle=False, drop_last=False)
-        num_workers = self._resolve_num_workers(self.test_dataset)
+        num_workers = self._resolve_num_workers(self.test_dataset, evaluation=True)
         return DataLoader(
             self.test_dataset,
             batch_size=self.eval_batch_size,
@@ -319,7 +343,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             raise RuntimeError("Predict dataset is not initialized. Call setup(stage='predict') first.")
 
         sampler = None
-        num_workers = self._resolve_num_workers(self.test_dataset)
+        num_workers = self._resolve_num_workers(self.test_dataset, evaluation=True)
         return DataLoader(
             self.test_dataset,
             batch_size=self.eval_batch_size,

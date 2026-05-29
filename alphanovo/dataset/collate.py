@@ -101,11 +101,11 @@ class Collator:
 
     @staticmethod
     def _tensorize_precursor_fields(precursor_fields: dict[str, list]) -> dict[str, Any]:
-        """Convert collected precursor lists to tensors."""
+        """Convert collected precursor lists to tensors with stable numeric dtypes."""
         for key, values in list(precursor_fields.items()):
             if isinstance(values[0], str):
                 continue
-            precursor_fields[key] = torch.tensor(values)
+            precursor_fields[key] = torch.from_numpy(np.asarray(values))
         return precursor_fields
 
     def _build_result(
@@ -120,11 +120,12 @@ class Collator:
         intensities_padded = pad_sequence(spectra["intensities"], batch_first=True)
         mzs_intensities = torch.stack([mzs_padded, intensities_padded], dim=-1)
 
-        neutral_mass = (precursor_fields["precursor_mz"] - MASS_PROTON) * precursor_fields["charge"]
+        model_precursor_mz = precursor_fields["model_precursor_mz"]
+        neutral_mass = (model_precursor_mz - MASS_PROTON) * precursor_fields["charge"]
         precursor_features = [
             neutral_mass.float(),
             precursor_fields["charge"].float(),
-            precursor_fields["precursor_mz"].float(),
+            model_precursor_mz.float(),
         ]
         if self.include_rt:
             precursor_features.append(precursor_fields["rt_norm"].float())
@@ -136,9 +137,8 @@ class Collator:
             "spectra": mzs_intensities,
             "precursors": precursors,
             "gt_tokens": tokenized_sequence,
-            "spec_idx": torch.tensor(precursor_fields["spec_idx"], dtype=torch.long),
+            "spec_idx": precursor_fields["spec_idx"].long(),
         }
-
         if spectra["has_peak_features"]:
             result["peak_features"] = pad_sequence(spectra["peak_features"], batch_first=True)
 

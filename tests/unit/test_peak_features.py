@@ -9,6 +9,7 @@ import torch
 from pyprojroot import here
 
 from alphanovo.dataset.collate import Collator
+from alphanovo.dataset.dataset import BaseSpectraDataset
 from alphanovo.dataset.peak_features import NUM_PEAK_FEATURES, compute_peak_features
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.encoder import SpectrumEncoder
@@ -174,36 +175,18 @@ def test_rank_invariance_to_scaling():
 
 def test_collator_pads_peak_features(alphabet):
     """Two items with different peak counts collate correctly."""
-    item_a = {
-        "mzs": np.array([100.0, 200.0, 300.0]),
-        "intensities": np.array([1.0, 0.5, 0.25]),
-        "peak_features": compute_peak_features(
-            np.array([100.0, 200.0, 300.0]),
-            np.array([1.0, 0.5, 0.25]),
-        ),
-        "charge": 2,
-        "precursor_mz": 400.0,
-        "sequence": "PEP",
-        "mods": "",
-        "mod_sites": "",
-        "nAA": 3,
-        "spec_idx": 0,
-    }
-    item_b = {
-        "mzs": np.array([100.0, 200.0]),
-        "intensities": np.array([1.0, 0.5]),
-        "peak_features": compute_peak_features(
-            np.array([100.0, 200.0]),
-            np.array([1.0, 0.5]),
-        ),
-        "charge": 2,
-        "precursor_mz": 500.0,
-        "sequence": "PE",
-        "mods": "",
-        "mod_sites": "",
-        "nAA": 2,
-        "spec_idx": 1,
-    }
+    ds = BaseSpectraDataset()
+    ds._columns = ["charge", "precursor_mz", "sequence", "mods", "mod_sites", "nAA", "spec_idx"]
+    item_a = ds._build_item(
+        {"charge": 2, "precursor_mz": 400.0, "sequence": "PEP", "mods": "", "mod_sites": "", "nAA": 3, "spec_idx": 0},
+        np.array([100.0, 200.0, 300.0]),
+        np.array([1.0, 0.5, 0.25]),
+    )
+    item_b = ds._build_item(
+        {"charge": 2, "precursor_mz": 500.0, "sequence": "PE", "mods": "", "mod_sites": "", "nAA": 2, "spec_idx": 1},
+        np.array([100.0, 200.0]),
+        np.array([1.0, 0.5]),
+    )
     collator = Collator(alphabet)
     batch = collator([item_a, item_b])
 
