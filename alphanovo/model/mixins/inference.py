@@ -94,14 +94,14 @@ class InferenceHelpersMixin:
         # Decode autoregressively
         for _ in range(self.max_length):
             # Get logits for current sequence
-            logits, _ = self.decoder(
+            logits = self.decoder(
                 decoder_input,
                 precursors,
                 encoder_outputs.last_hidden_state,
                 encoder_attention_mask,
                 encoder_mz,
                 context=context,
-            )
+            ).logits
 
             # Get logits and probs for the last position only
             current_logits = logits[:, -1, :]  # (batch_size, vocab_size)
