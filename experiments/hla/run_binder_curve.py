@@ -1,13 +1,14 @@
 """Run binder-recovery score curves across bench variants and external models.
 
-Each model/dataset cell is processed once on the full prediction set:
+Each model/dataset/subset cell is processed once on the selected prediction files:
 
-1. Load every prediction with its native confidence score.
+1. Load each selected prediction with its native confidence score.
 2. Clean peptide strings, normalize I/L, keep NetMHCpan-supported MHC-I lengths.
 3. Collapse duplicate peptides by keeping each peptide's best confidence.
 4. Run NetMHCpan once for the full supported peptide set.
 5. Post-process cumulative binder ratios across confidence thresholds.
 
+Use ``--sample-subset controls`` to restrict the benchmark to ``*_wt_*`` control files.
 This separates expensive binding prediction from cheap threshold/plot analysis.
 """
 
@@ -35,7 +36,6 @@ SCRIPTS_DIR = Path(__file__).parent
 DATA_DIR = SCRIPTS_DIR / "data"
 BINDER_RECOVERY_DIR = DATA_DIR / "binder_recovery"
 BENCH_ROOT = DATA_DIR / "bench"
-BINDER_BENCH_ROOT = BINDER_RECOVERY_DIR / "bench"
 DATASETS = ("10ms", "3ms")
 EXTERNAL_MODELS = ("AlphaNovo", "InstaNovo", "PiPrimeNovo")
 PLOTTED_EXTERNAL_MODELS = ("InstaNovo", "PiPrimeNovo")
@@ -61,6 +61,16 @@ VALID_AA = set("ACDEFGHIKLMNPQRSTVWY")
 SPECIAL_TOKEN_PATTERN = re.compile(r"<[^>]+>")
 GENERIC_MOD_PATTERN = re.compile(r"\([^)]+\)|\[UNIMOD:\d+\]|\[\+[0-9.]+\]|\+[0-9.]+")
 DEFAULT_CURVE_PERCENTILES = [float(p) for p in range(100)]
+SAMPLE_SUBSET_MARKERS = {
+    "all": (),
+    "controls": ("_wt_",),
+    "treated": ("_tyw2_",),
+}
+LOADER_PATTERNS = {
+    "AlphaNovo": "*_predictions.csv",
+    "InstaNovo": "*_instanovo.csv",
+    "PiPrimeNovo": "*_piprimenovo.tsv",
+}
 
 
 @dataclass
@@ -71,6 +81,38 @@ class JobSpec:
     out_dir: Path
     loader: str
     curve_percentiles: list[float]
+    sample_subset: str
+
+
+def normalize_sample_subset(sample_subset: str) -> str:
+    """Validate and normalize a prediction-file subset name."""
+    normalized = sample_subset.lower()
+    if normalized not in SAMPLE_SUBSET_MARKERS:
+        valid = ", ".join(sorted(SAMPLE_SUBSET_MARKERS))
+        raise ValueError(f"Unknown sample subset {sample_subset!r}. Expected one of: {valid}")
+    return normalized
+
+
+def filter_prediction_paths(paths: list[Path], sample_subset: str) -> list[Path]:
+    """Return prediction files matching a requested biological sample subset."""
+    markers = SAMPLE_SUBSET_MARKERS[normalize_sample_subset(sample_subset)]
+    if not markers:
+        return paths
+    return [path for path in paths if any(marker in path.name.lower() for marker in markers)]
+
+
+def prediction_paths(pred_dir: Path, loader: str, sample_subset: str) -> list[Path]:
+    """Return prediction files for a loader and sample subset, failing if none match."""
+    paths = filter_prediction_paths(sorted(pred_dir.glob(LOADER_PATTERNS[loader])), sample_subset)
+    if not paths:
+        raise FileNotFoundError(f"No {sample_subset!r} {LOADER_PATTERNS[loader]} files found in {pred_dir}")
+    return paths
+
+
+def binder_recovery_root(sample_subset: str) -> Path:
+    """Return the output root for a sample subset without overwriting all-sample results."""
+    normalized = normalize_sample_subset(sample_subset)
+    return BINDER_RECOVERY_DIR if normalized == "all" else BINDER_RECOVERY_DIR / normalized
 
 
 def discover_bench_models(bench_root: Path) -> list[str]:
@@ -97,9 +139,9 @@ def _concat_csvs(paths: list[Path], **kwargs) -> pd.DataFrame:
     return pd.concat([pd.read_csv(path, **kwargs) for path in paths], ignore_index=True)
 
 
-def load_scored_alphanovo(pred_dir: Path) -> pd.DataFrame:
+def load_scored_alphanovo(pred_dir: Path, sample_subset: str) -> pd.DataFrame:
     """Load AlphaNovo-format predictions with comparable confidence values."""
-    csvs = sorted(pred_dir.glob("*_predictions.csv"))
+    csvs = prediction_paths(pred_dir, "AlphaNovo", sample_subset)
     df = _concat_csvs(csvs, usecols=["score", "peptide_prediction_detokenized_unmodified"])
     confidence = df["score"].copy()
     confidence.loc[confidence < 0] = confidence.loc[confidence < 0] + 1
@@ -111,9 +153,9 @@ def load_scored_alphanovo(pred_dir: Path) -> pd.DataFrame:
     )
 
 
-def load_scored_instanovo(pred_dir: Path) -> pd.DataFrame:
+def load_scored_instanovo(pred_dir: Path, sample_subset: str) -> pd.DataFrame:
     """Load InstaNovo predictions with per-token probability confidence."""
-    csvs = sorted(pred_dir.glob("*_instanovo.csv"))
+    csvs = prediction_paths(pred_dir, "InstaNovo", sample_subset)
     df = _concat_csvs(csvs, usecols=["predictions", "log_probs"])
     clean_seq = df["predictions"].fillna("").apply(lambda value: MOD_UNIMOD.sub("", value))
     seq_len = clean_seq.str.len().clip(lower=1)
@@ -121,11 +163,9 @@ def load_scored_instanovo(pred_dir: Path) -> pd.DataFrame:
     return pd.DataFrame({"peptide": clean_seq, "confidence": confidence})
 
 
-def load_scored_piprimenovo(pred_dir: Path) -> pd.DataFrame:
+def load_scored_piprimenovo(pred_dir: Path, sample_subset: str) -> pd.DataFrame:
     """Load PiPrimeNovo predictions with their native score."""
-    tsvs = sorted(pred_dir.glob("*_piprimenovo.tsv"))
-    if not tsvs:
-        raise FileNotFoundError("No *_piprimenovo.tsv files found")
+    tsvs = prediction_paths(pred_dir, "PiPrimeNovo", sample_subset)
     df = pd.concat(
         [pd.read_csv(path, sep="\t", usecols=["score", "prediction"]) for path in tsvs],
         ignore_index=True,
@@ -194,12 +234,39 @@ def build_curve(
     return pd.DataFrame(rows).sort_values("percentile").reset_index(drop=True)
 
 
+def _summarize_run(
+    spec: JobSpec,
+    scored: pd.DataFrame,
+    supported: pd.DataFrame,
+    binding_predictions: pd.DataFrame,
+    curve_path: Path,
+) -> dict[str, object]:
+    curve = build_curve(supported, binding_predictions, spec.curve_percentiles)
+    curve.to_csv(curve_path, sep="\t", index=False)
+
+    all_row = curve[curve["percentile"] == min(spec.curve_percentiles)].iloc[0]
+    top_10 = curve[curve["percentile"] == 90.0]
+    top_5 = curve[curve["percentile"] == 95.0]
+    return {
+        "model": spec.model,
+        "dataset": spec.dataset,
+        "sample_subset": spec.sample_subset,
+        "n_predictions": len(scored),
+        "n_peptides": int(all_row["n_peptides"]),
+        "n_binders": int(all_row["n_binders"]),
+        "binder_ratio": float(all_row["binder_ratio"]),
+        "top10_binder_ratio": float(top_10.iloc[0]["binder_ratio"]) if not top_10.empty else np.nan,
+        "top5_binder_ratio": float(top_5.iloc[0]["binder_ratio"]) if not top_5.empty else np.nan,
+        "curve_path": str(curve_path),
+    }
+
+
 def run_one(spec: JobSpec) -> dict[str, object]:
-    """Run full-set binding prediction and score-curve post-processing for one cell."""
-    logger.info(f"--- {spec.model} / {spec.dataset} ---")
+    """Run binding prediction and score-curve post-processing for one model/dataset/subset cell."""
+    logger.info(f"--- {spec.model} / {spec.dataset} / {spec.sample_subset} ---")
     spec.out_dir.mkdir(parents=True, exist_ok=True)
 
-    scored = SCORED_LOADERS[spec.loader](spec.pred_dir)
+    scored = SCORED_LOADERS[spec.loader](spec.pred_dir, spec.sample_subset)
     supported = prepare_scored_peptides(scored)
     logger.info(f"  {len(scored):,} scored predictions -> {len(supported):,} unique supported peptides")
 
@@ -215,27 +282,40 @@ def run_one(spec: JobSpec) -> dict[str, object]:
     )
 
     binding_predictions = pd.read_csv(binding_path, sep="\t")
-    curve = build_curve(supported, binding_predictions, spec.curve_percentiles)
-    curve.to_csv(curve_path, sep="\t", index=False)
-
-    all_row = curve[curve["percentile"] == min(spec.curve_percentiles)].iloc[0]
-    top_10 = curve[curve["percentile"] == 90.0]
-    top_5 = curve[curve["percentile"] == 95.0]
-    return {
-        "model": spec.model,
-        "dataset": spec.dataset,
-        "n_predictions": len(scored),
-        "n_peptides": int(all_row["n_peptides"]),
-        "n_binders": int(all_row["n_binders"]),
-        "binder_ratio": float(all_row["binder_ratio"]),
-        "top10_binder_ratio": float(top_10.iloc[0]["binder_ratio"]) if not top_10.empty else np.nan,
-        "top5_binder_ratio": float(top_5.iloc[0]["binder_ratio"]) if not top_5.empty else np.nan,
-        "curve_path": str(curve_path),
-    }
+    return _summarize_run(spec, scored, supported, binding_predictions, curve_path)
 
 
-def build_specs(curve_percentiles: list[float]) -> list[JobSpec]:
+def run_one_from_existing_binding(spec: JobSpec, output_root: Path) -> dict[str, object]:
+    """Build subset outputs by filtering existing all-sample binding predictions."""
+    logger.info(f"--- {spec.model} / {spec.dataset} / {spec.sample_subset} from existing binding predictions ---")
+    spec.out_dir.mkdir(parents=True, exist_ok=True)
+
+    scored = SCORED_LOADERS[spec.loader](spec.pred_dir, spec.sample_subset)
+    supported = prepare_scored_peptides(scored)
+    logger.info(f"  {len(scored):,} scored predictions -> {len(supported):,} unique supported peptides")
+
+    scored_path = spec.out_dir / "scored_peptides.tsv"
+    filtered_path = spec.out_dir / FILTERED_PEPTIDES_NAME
+    binding_path = spec.out_dir / "binding_predictions.tsv"
+    curve_path = spec.out_dir / "binder_curve.tsv"
+
+    supported.to_csv(scored_path, sep="\t", index=False)
+    write_peptide_tsv(supported["peptide"], filtered_path)
+
+    all_binding_path = BINDER_RECOVERY_DIR / spec.out_dir.relative_to(output_root) / "binding_predictions.tsv"
+    if not all_binding_path.exists():
+        raise FileNotFoundError(f"Missing all-sample binding predictions: {all_binding_path}")
+    all_binding_predictions = pd.read_csv(all_binding_path, sep="\t")
+    binding_predictions = all_binding_predictions[all_binding_predictions["peptide"].isin(set(supported["peptide"]))]
+    binding_predictions.to_csv(binding_path, sep="\t", index=False)
+
+    return _summarize_run(spec, scored, supported, binding_predictions, curve_path)
+
+
+def build_specs(curve_percentiles: list[float], sample_subset: str) -> list[JobSpec]:
     """Build one job spec per model/dataset cell."""
+    sample_subset = normalize_sample_subset(sample_subset)
+    output_root = binder_recovery_root(sample_subset)
     bench_models = discover_bench_models(BENCH_ROOT)
     specs: list[JobSpec] = []
     for model in EXTERNAL_MODELS:
@@ -244,20 +324,23 @@ def build_specs(curve_percentiles: list[float]) -> list[JobSpec]:
             if not pred_dir.is_dir():
                 logger.warning(f"  no pred dir for {model}/{dataset}: {pred_dir} - skipping")
                 continue
-            out_dir = BINDER_RECOVERY_DIR / model.lower() / dataset
-            specs.append(JobSpec(model, dataset, pred_dir, out_dir, model, curve_percentiles))
+            if not filter_prediction_paths(sorted(pred_dir.glob(LOADER_PATTERNS[model])), sample_subset):
+                logger.warning(f"  no {sample_subset} predictions for {model}/{dataset}: {pred_dir} - skipping")
+                continue
+            out_dir = output_root / model.lower() / dataset
+            specs.append(JobSpec(model, dataset, pred_dir, out_dir, model, curve_percentiles, sample_subset))
     for model in bench_models:
         for dataset in DATASETS:
             pred_dir = BENCH_ROOT / model / dataset
-            if not any(pred_dir.glob("*_predictions.csv")):
-                logger.warning(f"  no predictions for {model}/{dataset}, skipping")
+            if not filter_prediction_paths(sorted(pred_dir.glob(LOADER_PATTERNS["AlphaNovo"])), sample_subset):
+                logger.warning(f"  no {sample_subset} predictions for {model}/{dataset}, skipping")
                 continue
-            out_dir = BINDER_BENCH_ROOT / model / dataset
-            specs.append(JobSpec(model, dataset, pred_dir, out_dir, "AlphaNovo", curve_percentiles))
+            out_dir = output_root / "bench" / model / dataset
+            specs.append(JobSpec(model, dataset, pred_dir, out_dir, "AlphaNovo", curve_percentiles, sample_subset))
     return specs
 
 
-def write_combined_outputs(rows: list[dict[str, object]], output_dir: Path) -> None:
+def write_combined_outputs(rows: list[dict[str, object]], output_dir: Path, sample_subset: str) -> None:
     """Write combined summary, curve table, markdown report, and PDF plot."""
     output_dir.mkdir(parents=True, exist_ok=True)
     summary = pd.DataFrame(rows).sort_values(["dataset", "n_binders", "binder_ratio"], ascending=[True, False, False])
@@ -267,6 +350,7 @@ def write_combined_outputs(rows: list[dict[str, object]], output_dir: Path) -> N
     curves = []
     for row in rows:
         curve = pd.read_csv(str(row["curve_path"]), sep="\t")
+        curve.insert(0, "sample_subset", row["sample_subset"])
         curve.insert(0, "dataset", row["dataset"])
         curve.insert(0, "model", row["model"])
         curves.append(curve)
@@ -291,7 +375,9 @@ def write_combined_outputs(rows: list[dict[str, object]], output_dir: Path) -> N
         "",
         f"_Generated {timestamp}._",
         "",
-        "Each model/dataset cell was scored once on all unique supported peptides (8-14 aa).",
+        f"Prediction-file subset: `{sample_subset}`.",
+        "",
+        "Each model/dataset cell was scored once on the selected unique supported peptides (8-14 aa).",
         "Binder ratios at confidence thresholds are computed by post-processing `scored_peptides.tsv` against `binding_predictions.tsv`.",
         "",
         "![Binder recovery curves](binder_curve.png)",
@@ -393,17 +479,30 @@ def main(  # noqa: PLR0913
         "--curve-percentile",
         help="Confidence percentile(s) for post-processing curve points. Defaults to 0..99.",
     ),
+    sample_subset: str = typer.Option(
+        "all",
+        "--sample-subset",
+        help="Prediction files to include: all, controls (_wt_), or treated (_TYW2_).",
+    ),
     partition: str = typer.Option("p.hpcl94c", "--partition", help="SLURM partition"),
     cpus_per_task: int = typer.Option(8, "--cpus-per-task", help="CPUs per submitit job"),
     mem_gb: int = typer.Option(16, "--mem-gb", help="Memory per submitit job in GB"),
     timeout_min: int = typer.Option(120, "--timeout-min", help="Walltime per submitit job in minutes"),
     array_parallelism: int = typer.Option(70, "--array-parallelism", help="Max concurrent SLURM array tasks"),
+    reuse_binding_predictions: bool = typer.Option(  # noqa: FBT001
+        False,  # noqa: FBT003
+        "--reuse-binding-predictions",
+        help="Filter existing all-sample binding predictions locally instead of submitting NetMHCpan jobs.",
+    ),
     dry_run: bool = typer.Option(False, "--dry-run", help="Print specs and exit without submitting"),  # noqa: FBT001,FBT003
 ) -> None:
-    """Submit full-set binder prediction jobs and build confidence-threshold curves."""
+    """Submit binder prediction jobs and build confidence-threshold curves."""
+    sample_subset = normalize_sample_subset(sample_subset)
     percentiles = curve_percentile if curve_percentile else DEFAULT_CURVE_PERCENTILES
-    specs = build_specs(percentiles)
-    logger.info(f"Submitting {len(specs)} jobs: one full-set binding prediction per model/dataset cell")
+    specs = build_specs(percentiles, sample_subset)
+    output_root = binder_recovery_root(sample_subset)
+    action = "Reusing existing all-sample binding predictions for" if reuse_binding_predictions else "Submitting"
+    logger.info(f"{action} {len(specs)} {sample_subset} model/dataset cells")
     for spec in specs[:5]:
         logger.info(f"  example spec: {spec.model}/{spec.dataset} -> {spec.out_dir}")
     if len(specs) > 5:
@@ -413,7 +512,12 @@ def main(  # noqa: PLR0913
         logger.info("Dry run: not submitting.")
         return
 
-    submitit_dir = BINDER_BENCH_ROOT / "_submitit_curve"
+    if reuse_binding_predictions:
+        rows = [run_one_from_existing_binding(spec, output_root) for spec in specs]
+        write_combined_outputs(rows, output_root, sample_subset)
+        return
+
+    submitit_dir = output_root / "bench" / "_submitit_curve"
     submitit_dir.mkdir(parents=True, exist_ok=True)
     executor = submitit.AutoExecutor(folder=str(submitit_dir / "%j"))
     executor.update_parameters(
@@ -439,7 +543,7 @@ def main(  # noqa: PLR0913
             failed.append((spec, str(exc)))
 
     if rows:
-        write_combined_outputs(rows, BINDER_RECOVERY_DIR)
+        write_combined_outputs(rows, output_root, sample_subset)
 
     if failed:
         logger.error(f"{len(failed)} jobs failed")

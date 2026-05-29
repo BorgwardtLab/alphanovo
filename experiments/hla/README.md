@@ -261,6 +261,7 @@ A375 melanoma HLA class I genotype (Cellosaurus CVCL_0132):
 | `compare_motifs.py` | `--min-peptides` | 20 | Min peptides per allele |
 | `run_comparison.py` | `--percentile` | 95 | Percentile threshold (95 = top 5%) |
 | `run_comparison.py` | `--bootstrap` | 0 | Bootstrap iterations (0 = disabled) |
+| `run_binder_curve.py` | `--sample-subset` | `all` | Prediction files to include: `all`, `controls` (`*_wt_*`), or `treated` (`*_TYW2_*`) |
 
 ## Future directions
 

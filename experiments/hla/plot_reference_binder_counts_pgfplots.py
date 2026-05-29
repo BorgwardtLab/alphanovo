@@ -75,7 +75,10 @@ AXIS_HEIGHT_CM = 1.10
 CELL_WIDTH_CM = 4.05
 ALLELE_COLUMN_GAP_CM = 0.25
 ALLELE_ROW_GAP_EM = 0.70
-LETTER_WIDTH_CM = TABLE_WIDTH_CM / 7.8
+LOGO_XMIN = 0.5
+LOGO_XMAX = 9.5
+LOGO_LETTER_WIDTH_FRACTION = 0.86
+LETTER_WIDTH_CM = AXIS_WIDTH_CM / (LOGO_XMAX - LOGO_XMIN) * LOGO_LETTER_WIDTH_FRACTION
 MIN_LETTER_HEIGHT_BITS = 0.04
 CURVE_AXIS_WIDTH_CM = AXIS_WIDTH_CM
 CURVE_AXIS_HEIGHT_CM = 1.70
@@ -222,7 +225,7 @@ def latex_pgfplots_logo(logo_csv: Path, output_dir: Path, show_ylabel: bool) -> 
             rf"\pgfplotstableread[col sep=comma]{{{rel_path}}}\logotable",
             r"\begin{tikzpicture}[trim axis left,trim axis right]",
             rf"\begin{{axis}}[width={AXIS_WIDTH_CM:.2f}cm,height={AXIS_HEIGHT_CM:.2f}cm,scale only axis,",
-            r"xmin=0.45,xmax=9.55,ymin=0,ymax=4.4,"
+            rf"xmin={LOGO_XMIN:.2f},xmax={LOGO_XMAX:.2f},ymin=0,ymax={Y_MAX_BITS:.1f},"
             r"axis lines=left,",
             r"x axis line style={black!55,line width=0.25pt,-},"
             r"y axis line style={black!55,line width=0.25pt,-},"
@@ -240,26 +243,35 @@ def latex_pgfplots_logo(logo_csv: Path, output_dir: Path, show_ylabel: bool) -> 
 
 
 def latex_counts_table(counts_csv: Path, output_dir: Path) -> str:
-    """Return a compact table with the top two binder counts highlighted."""
+    """Return a compact table with the top two values highlighted per metric column."""
     table = pd.read_csv(counts_csv)
     binder_counts = table["Binders"].astype(int)
-    best_index = binder_counts.idxmax()
-    runner_up_index = binder_counts.drop(best_index).idxmax()
+    binder_ratios = table["Ratio"].str.rstrip("%").astype(float)
+    best_count_index = binder_counts.idxmax()
+    runner_up_count_index = binder_counts.drop(best_count_index).idxmax()
+    best_ratio_index = binder_ratios.idxmax()
+    runner_up_ratio_index = binder_ratios.drop(best_ratio_index).idxmax()
     rows = []
     for row_index, row in table.iterrows():
-        style = None
-        if row_index == best_index:
-            style = "textbf"
-        elif row_index == runner_up_index:
-            style = "underline"
+        count_style = None
+        ratio_style = None
+        if row_index == best_count_index:
+            count_style = "textbf"
+        elif row_index == runner_up_count_index:
+            count_style = "underline"
+        if row_index == best_ratio_index:
+            ratio_style = "textbf"
+        elif row_index == runner_up_ratio_index:
+            ratio_style = "underline"
 
         model = row["Model"]
         model_text = model
         binders_text = str(row["Binders"])
         ratio_text = str(row["Ratio"]).replace("%", r"\%")
-        if style is not None:
-            binders_text = rf"\{style}{{{binders_text}}}"
-            ratio_text = rf"\{style}{{{ratio_text}}}"
+        if count_style is not None:
+            binders_text = rf"\{count_style}{{{binders_text}}}"
+        if ratio_style is not None:
+            ratio_text = rf"\{ratio_style}{{{ratio_text}}}"
         model_text = rf"\textcolor{{{model}Color}}{{{model_text}}}"
         rows.append(rf"{model_text} & {binders_text} & {ratio_text} \\")
 
