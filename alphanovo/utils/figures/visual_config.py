@@ -66,9 +66,7 @@ EDGE_COLORS = {
     "AlphaNovo": "#4477AA",
     "InstaNovo": "#EE6677",
     "CasaNovo": "#66CCEE",
-    "Casanovo": "#66CCEE",
     "PiPrimeNovo": "#AA3377",
-    "PiPrimenovo": "#AA3377",
     # Unused palette colors for future models: #228833, #CCBB44, #BBBBBB
 }
 

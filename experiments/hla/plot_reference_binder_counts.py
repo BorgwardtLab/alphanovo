@@ -738,15 +738,12 @@ def plot_logo(ax: plt.Axes, info: pd.DataFrame, *, show_ylabel: bool) -> None:
     style_axes(ax)
 
 
-def plot_counts_table(ax: plt.Axes, counts: pd.DataFrame, models: list[str]) -> None:  # noqa: C901
+def plot_counts_table(ax: plt.Axes, counts: pd.DataFrame, models: list[str]) -> None:
     """Render the per-allele binder-count table beneath one logo."""
     ordered = counts.set_index("model").loc[models].reset_index()
     binder_counts = ordered["n_binders"].astype(int)
-    binder_ratios = ordered["binder_ratio"].astype(float)
     best_count_idx = binder_counts.idxmax()
     runner_up_count_idx = binder_counts.drop(best_count_idx).idxmax()
-    best_ratio_idx = binder_ratios.idxmax()
-    runner_up_ratio_idx = binder_ratios.drop(best_ratio_idx).idxmax()
 
     cell_text = [
         [row.model, f"{int(row.n_binders):,}", f"{row.binder_ratio:.1%}"] for row in ordered.itertuples(index=False)
@@ -778,11 +775,6 @@ def plot_counts_table(ax: plt.Axes, counts: pd.DataFrame, models: list[str]) -> 
             if data_idx == best_count_idx:
                 cell.set_text_props(weight="bold")
             elif data_idx == runner_up_count_idx:
-                cell.set_text_props(style="italic")
-        elif column == 2:
-            if data_idx == best_ratio_idx:
-                cell.set_text_props(weight="bold")
-            elif data_idx == runner_up_ratio_idx:
                 cell.set_text_props(style="italic")
         if row_idx == len(cell_text):
             cell.visible_edges = "B"
