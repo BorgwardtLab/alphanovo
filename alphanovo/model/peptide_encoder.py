@@ -39,9 +39,9 @@ class PeptideEncoder(nn.Module):
         Maximum charge for the charge embedding.
     max_length : int
         Maximum peptide length for position embeddings.
-    vocab_embedding : nn.Embedding, optional
+    vocab_embedding : nn.Embedding
         Shared vocabulary embedding (weight tying with decoder).
-    token_masses : Tensor, optional
+    token_masses : Tensor
         Mass lookup of shape ``(vocab_size,)``.
     rope_lambda_max : float
         Maximum RoPE wavelength.
@@ -54,27 +54,20 @@ class PeptideEncoder(nn.Module):
         dim_model: int,
         n_head: int,
         dim_feedforward: int,
+        vocab_embedding: nn.Embedding,
+        token_masses: Tensor,
         n_layers: int = 3,
         dropout: float = 0.0,
         activation: str = "gelu",
         max_charge: int = 10,
         max_length: int = 100,
-        vocab_embedding: nn.Embedding | None = None,
-        token_masses: Tensor | None = None,
         rope_lambda_max: float = 1e4,
         rope_lambda_min: float = 1e-5,
     ) -> None:
         super().__init__()
 
-        if vocab_embedding is not None:
-            self.vocab_embedding = vocab_embedding
-        else:
-            raise ValueError("vocab_embedding must be provided")
-
-        if token_masses is not None:
-            self.register_buffer("token_masses", token_masses.clone())
-        else:
-            raise ValueError("token_masses must be provided")
+        self.vocab_embedding = vocab_embedding
+        self.register_buffer("token_masses", token_masses.clone())
 
         self.peptide_token = nn.Parameter(torch.randn(1, 1, dim_model))
         self.pos_embedding = nn.Embedding(max_length + 2, dim_model)
