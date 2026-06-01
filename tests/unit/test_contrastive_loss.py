@@ -303,9 +303,6 @@ class TestContrastiveLoss:
         assert loss_fn.corruption_accidental_match_fraction.item() == pytest.approx(0.125)
 
 
-# -- Distributed test workers (module-level for pickling) --------------------
-
-
 def _init_dist(rank, world_size):
     os.environ["MASTER_ADDR"] = "127.0.0.1"
     os.environ["MASTER_PORT"] = "29501"

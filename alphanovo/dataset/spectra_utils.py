@@ -169,19 +169,16 @@ def select_peak_indices(
     """
     idx = np.arange(len(mzs))
 
-    # 1. m/z range
     mask = (mzs >= preprocessing.min_mz) & (mzs <= preprocessing.max_mz)
     idx = idx[mask]
     if len(idx) == 0:
         return idx
 
-    # 2. Precursor removal
     mask = np.abs(mzs[idx] - precursor_mz) > preprocessing.remove_precursor_tol
     idx = idx[mask]
     if len(idx) == 0:
         return idx
 
-    # 3. Relative intensity threshold
     max_int = intensities[idx].max()
     if max_int > 0:
         mask = intensities[idx] >= preprocessing.min_intensity * max_int
@@ -189,12 +186,10 @@ def select_peak_indices(
     if len(idx) == 0:
         return idx
 
-    # 4. Top-k by intensity
     if len(idx) > preprocessing.n_peaks:
         top_k = np.argpartition(intensities[idx], -preprocessing.n_peaks)[-preprocessing.n_peaks :]
         idx = idx[top_k]
 
-    # 5. Restore m/z order
     return idx[np.argsort(mzs[idx])]
 
 

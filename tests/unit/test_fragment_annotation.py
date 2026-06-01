@@ -12,9 +12,9 @@ from alphanovo.model.losses.fragment_annotation import (
     RETRIEVAL_GROUP_NAMES,
     FragmentAnnotationHead,
     FragmentRetrievalInputs,
+    _map_fragment_charges,
+    _map_fragment_types,
     build_fragment_annotation_targets,
-    map_fragment_charges,
-    map_fragment_types,
 )
 from alphanovo.model.rope import (
     MassBasis,
@@ -35,27 +35,17 @@ def head():
 class TestMapFragmentTypes:
     def test_label_mapping(self):
         raw = torch.tensor([97, 98, 99, 120, 121, 122, 255, -100])
-        mapped = map_fragment_types(raw)
+        mapped = _map_fragment_types(raw)
         expected = torch.tensor([0, 1, 2, 3, 4, 5, -100, -100])
         assert torch.equal(mapped, expected)
-
-    def test_unknown_type_raises(self):
-        raw = torch.tensor([98, 42, 121])
-        with pytest.raises(ValueError, match="Unknown fragment type values"):
-            map_fragment_types(raw)
 
 
 class TestMapFragmentCharges:
     def test_charge_mapping(self):
         raw = torch.tensor([1, 2, 255, -100])
-        mapped = map_fragment_charges(raw)
+        mapped = _map_fragment_charges(raw)
         expected = torch.tensor([0, 1, -100, -100])
         assert torch.equal(mapped, expected)
-
-    def test_unknown_charge_raises(self):
-        raw = torch.tensor([1, 3, 2])
-        with pytest.raises(ValueError, match="Unknown fragment charge values"):
-            map_fragment_charges(raw)
 
 
 class TestBuildFragmentAnnotationTargets:
@@ -72,13 +62,6 @@ class TestBuildFragmentAnnotationTargets:
         assert torch.equal(charge_targets, torch.tensor([[0, 1, -100, -100]]))
         assert torch.equal(labeled_mask, torch.tensor([[True, True, False, False]]))
         assert torch.equal(open_set_mask, torch.tensor([[False, False, True, False]]))
-
-    def test_padding_masks_must_match(self):
-        raw_types = torch.tensor([[98, -100]])
-        raw_charges = torch.tensor([[1, 255]])
-
-        with pytest.raises(ValueError, match="padding masks must match"):
-            build_fragment_annotation_targets(raw_types, raw_charges)
 
 
 class TestFragmentAnnotationHead:
@@ -115,32 +98,26 @@ class TestFragmentAnnotationHead:
         logits = torch.tensor([[2.0, 0.0], [0.0, 3.0]])
         labeled_mask = torch.tensor([[True, False], [False, False]])
         open_set_mask = torch.tensor([[False, False], [False, True]])
+        lab_max = int(labeled_mask.sum(dim=1).max())
+        unl_max = int(open_set_mask.sum(dim=1).max())
 
-        loss = head._open_set_ranking_loss(logits, labeled_mask, open_set_mask)
+        loss = head._open_set_ranking_loss(logits, labeled_mask, open_set_mask, lab_max, unl_max)
 
         assert torch.isclose(loss, torch.tensor(0.0))
 
-    def test_metrics_include_two_plus_recall(self, head):
-        head.trunk = nn.Identity()
-        head.ion_head.weight.data.zero_()
-        head.ion_head.bias.data.fill_(-5.0)
-        head.ion_head.weight.data[4, 0] = 10.0
-        head.ion_head.bias.data[4] = 0.0
-        head.charge_head.weight.data.zero_()
-        head.charge_head.bias.data.fill_(-5.0)
-        head.charge_head.weight.data[1, 1] = 10.0
-        head.charge_head.bias.data[1] = 0.0
-
-        embeds = torch.tensor([[[1.0] + [0.0] * 15, [1.0, 1.0] + [0.0] * 14]])
-        raw_types = torch.tensor([[121, 121]])
-        raw_charges = torch.tensor([[1, 2]])
+    def test_emits_expected_metric_keys(self, head):
+        embeds = torch.randn(1, 4, 16)
+        raw_types = torch.tensor([[98, 121, 255, -100]])
+        raw_charges = torch.tensor([[1, 2, 255, -100]])
 
         head(embeds, raw_types, raw_charges)
 
-        assert "fragment_ion_accuracy" in head.last_metrics
-        assert "fragment_charge_accuracy" in head.last_metrics
-        assert "fragment_charge_2plus_recall_y" in head.last_metrics
-        assert torch.isfinite(head.last_metrics["fragment_charge_2plus_recall_y"])
+        assert set(head.last_metrics) == {
+            "fragment_ion_accuracy",
+            "fragment_charge_accuracy",
+            "fragment_open_set_support_gap",
+        }
+        assert all(torch.isfinite(value) for value in head.last_metrics.values())
 
 
 class TestBuildGroupPriors:
@@ -201,7 +178,7 @@ class TestBuildGroupPriors:
 
 
 class TestFragmentRetrieval:
-    def test_fragment_retrieval_matches_naive_loop(self):  # noqa: C901, PLR0915
+    def test_fragment_retrieval_matches_naive_loop(self):  # noqa: PLR0915
         class DummyDecoderLayer(nn.Module):
             def __init__(self, dim_model: int, n_head: int) -> None:
                 super().__init__()
@@ -220,7 +197,7 @@ class TestFragmentRetrieval:
                     self.cross_q.weight.copy_(torch.eye(dim_model))
                     self.cross_k.weight.copy_(torch.eye(dim_model))
 
-        def naive_retrieval_loss(  # noqa: C901, PLR0915
+        def naive_retrieval_loss(  # noqa: PLR0915
             head: FragmentAnnotationHead,
             *,
             ion_logits: torch.Tensor,
@@ -229,7 +206,7 @@ class TestFragmentRetrieval:
             raw_charges: torch.Tensor,
             raw_numbers: torch.Tensor,
             retrieval_inputs: FragmentRetrievalInputs,
-        ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        ) -> torch.Tensor:
             cross_tgt = retrieval_inputs.cross_tgt
             peak_memory = retrieval_inputs.memory[:, retrieval_inputs.peak_token_start_idx :]
             peak_mask = retrieval_inputs.memory_padding_mask[:, retrieval_inputs.peak_token_start_idx :]
@@ -262,8 +239,6 @@ class TestFragmentRetrieval:
 
             prior_scores = head._build_group_priors(ion_logits, charge_logits)
             loss_terms: list[torch.Tensor] = []
-            group_hits: dict[str, list[torch.Tensor]] = {name: [] for name in RETRIEVAL_GROUP_NAMES}
-            total_supervised = 0
 
             for batch_idx in range(cross_tgt.shape[0]):
                 residue_mask = (
@@ -319,7 +294,7 @@ class TestFragmentRetrieval:
                     dim=-1,
                 )
 
-                for group_idx, group_name in enumerate(RETRIEVAL_GROUP_NAMES):
+                for group_idx in range(len(RETRIEVAL_GROUP_NAMES)):
                     pos_mask = positive_masks[:, :, group_idx]
                     supervised_queries = pos_mask.any(dim=1)
                     if not supervised_queries.any():
@@ -331,30 +306,9 @@ class TestFragmentRetrieval:
                     denom_lse = torch.logsumexp(scores, dim=1)
                     loss_terms.append((-(pos_lse - denom_lse))[supervised_queries])
 
-                    pred_idx = scores.argmax(dim=1)
-                    hits = pos_mask[torch.arange(scores.shape[0], device=scores.device), pred_idx]
-                    group_hits[group_name].append(hits[supervised_queries].float())
-                    total_supervised += int(supervised_queries.sum().item())
-
-            metrics: dict[str, torch.Tensor] = {}
-            for group_name, values in group_hits.items():
-                if values:
-                    group_metric = torch.cat(values).mean()
-                    metrics[f"fragment_retrieval_recall_at1_{group_name}"] = group_metric
-                    metrics[f"fragment_retrieval_recall_at1_content_only_{group_name}"] = group_metric
-            if group_hits and any(values for values in group_hits.values()):
-                overall = [torch.cat(values) for values in group_hits.values() if values]
-                overall_metric = torch.cat(overall).mean()
-                metrics["fragment_retrieval_recall_at1"] = overall_metric
-                metrics["fragment_retrieval_recall_at1_content_only"] = overall_metric
-                metrics["fragment_retrieval_supervised_group_count"] = torch.tensor(
-                    float(total_supervised),
-                    device=cross_tgt.device,
-                )
-
             if loss_terms:
-                return torch.cat(loss_terms).mean(), metrics
-            return head._zero_like(cross_tgt, peak_memory), metrics
+                return torch.cat(loss_terms).mean()
+            return head._zero_like(cross_tgt, peak_memory)
 
         torch.manual_seed(0)
         dim_model = 8
@@ -429,7 +383,7 @@ class TestFragmentRetrieval:
         ion_logits = head.ion_head(features)
         charge_logits = head.charge_head(features)
 
-        vectorized_loss, vectorized_metrics = head._fragment_retrieval_loss(
+        vectorized_loss = head._fragment_retrieval_loss(
             ion_logits=ion_logits,
             charge_logits=charge_logits,
             raw_types=raw_types,
@@ -437,7 +391,7 @@ class TestFragmentRetrieval:
             raw_numbers=raw_numbers,
             retrieval_inputs=retrieval_inputs,
         )
-        naive_loss, naive_metrics = naive_retrieval_loss(
+        naive_loss = naive_retrieval_loss(
             head,
             ion_logits=ion_logits,
             charge_logits=charge_logits,
@@ -448,9 +402,6 @@ class TestFragmentRetrieval:
         )
 
         assert torch.allclose(vectorized_loss, naive_loss, atol=1e-6)
-        assert vectorized_metrics.keys() == naive_metrics.keys()
-        for key in vectorized_metrics:
-            assert torch.allclose(vectorized_metrics[key], naive_metrics[key], atol=1e-6)
 
     @pytest.mark.parametrize("geometry", ["parity", "multislope"])
     def test_fragment_retrieval_accepts_bf16_cached_decoder_states(self, geometry):
@@ -520,7 +471,7 @@ class TestFragmentRetrieval:
         features = head.trunk(peak_embeddings)
         ion_logits = head.ion_head(features)
         charge_logits = head.charge_head(features)
-        loss, metrics = head._fragment_retrieval_loss(
+        loss = head._fragment_retrieval_loss(
             ion_logits=ion_logits,
             charge_logits=charge_logits,
             raw_types=raw_types,
@@ -530,4 +481,4 @@ class TestFragmentRetrieval:
         )
 
         assert torch.isfinite(loss)
-        assert metrics["fragment_retrieval_supervised_group_count"].item() > 0
+        assert loss.item() > 0

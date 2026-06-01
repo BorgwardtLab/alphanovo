@@ -7,6 +7,7 @@ import torch
 from alphabase.constants.atom import MASS_PROTON
 from torch.nn.utils.rnn import pad_sequence
 
+from alphanovo.dataset.fragments import FRAGMENT_PAD_VALUE, validate_fragment_annotation_fields
 from alphanovo.dataset.types import BatchDict
 from alphanovo.tokenizers import Alphabet, BatchConverter
 
@@ -143,7 +144,14 @@ class Collator:
             result["peak_features"] = pad_sequence(spectra["peak_features"], batch_first=True)
 
         for name, lst in peak_field_lists.items():
-            result[name] = pad_sequence(lst, batch_first=True, padding_value=-100)
+            result[name] = pad_sequence(lst, batch_first=True, padding_value=FRAGMENT_PAD_VALUE)
+
+        if "fragment_types" in result:
+            validate_fragment_annotation_fields(
+                result["fragment_types"],
+                result["fragment_charges"],
+                result["fragment_numbers"],
+            )
 
         if self.include_context:
             result["context"] = torch.from_numpy(np.stack([item["context"] for item in batch]))
