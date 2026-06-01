@@ -25,6 +25,15 @@ N_TERM_RAW_TYPES = frozenset(SERIES_MAPPING[s] for s in ION_FAMILIES if FRAGMENT
 C_TERM_RAW_TYPES = frozenset(SERIES_MAPPING[s] for s in ION_FAMILIES if FRAGMENT_TYPES[s].direction_id == -1)
 RETRIEVAL_GROUP_NAMES = ("nterm_charge1", "nterm_charge2", "cterm_charge1", "cterm_charge2")
 
+N_TERM_ION_CLASSES = [idx for idx, family in enumerate(ION_FAMILIES) if FRAGMENT_TYPES[family].direction_id == 1]
+C_TERM_ION_CLASSES = [idx for idx, family in enumerate(ION_FAMILIES) if FRAGMENT_TYPES[family].direction_id == -1]
+if len(N_TERM_ION_CLASSES) + len(C_TERM_ION_CLASSES) != len(ION_FAMILIES):
+    raise RuntimeError(
+        "alphabase SERIES_MAPPING contains an ion family that is neither N- nor C-terminal "
+        f"(direction_id not in {{-1, 1}}); cannot build N/C-term retrieval priors. "
+        f"Families: {ION_FAMILIES}, N-term classes: {N_TERM_ION_CLASSES}, C-term classes: {C_TERM_ION_CLASSES}."
+    )
+
 _RAW_TO_ION_CLASS = {SERIES_MAPPING[family]: idx for idx, family in enumerate(ION_FAMILIES)}
 _VALID_RAW_FRAGMENT_TYPES = frozenset((*_RAW_TO_ION_CLASS.keys(), UNLABELED_FRAGMENT_TYPE))
 _VALID_RAW_FRAGMENT_CHARGES = frozenset((1, 2, UNLABELED_FRAGMENT_CHARGE))
@@ -539,11 +548,16 @@ class FragmentAnnotationHead(nn.Module):
 
     @staticmethod
     def _build_group_priors(ion_logits: Tensor, charge_logits: Tensor) -> Tensor:
-        """Convert ion-family and charge logits into grouped N/C-term charge priors."""
+        """Convert ion-family and charge logits into grouped N/C-term charge priors.
+
+        N- and C-terminal ion-family columns are selected by ``direction_id`` rather than by a
+        fixed slice, so the priors stay correct if ``alphabase.SERIES_MAPPING`` is reordered or
+        gains families.
+        """
         ion_log_probs = F.log_softmax(ion_logits, dim=-1)
         charge_log_probs = F.log_softmax(charge_logits, dim=-1)
-        nterm_prior = torch.logsumexp(ion_log_probs[..., :3], dim=-1)
-        cterm_prior = torch.logsumexp(ion_log_probs[..., 3:], dim=-1)
+        nterm_prior = torch.logsumexp(ion_log_probs[..., N_TERM_ION_CLASSES], dim=-1)
+        cterm_prior = torch.logsumexp(ion_log_probs[..., C_TERM_ION_CLASSES], dim=-1)
         return torch.stack(
             (
                 nterm_prior + charge_log_probs[..., 0],
