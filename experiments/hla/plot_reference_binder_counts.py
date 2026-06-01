@@ -14,6 +14,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import typer
+import yaml
 from loguru import logger
 from matplotlib.font_manager import FontProperties
 from matplotlib.gridspec import GridSpec
@@ -78,17 +79,18 @@ IFNGAMMA_POINT_COLOR = "#67B7C0"
 IFNGAMMA_POINT_EDGE_COLOR = "#3E8F97"
 IFNGAMMA_FIT_COLOR = "#555555"
 
-IFNGAMMA_PLATE1_DIR = Path("/fs/pool/pool-mann-projects/Maria_Wahle/Projects/DARK/elledge/Plate1")
-IFNGAMMA_H5AD = IFNGAMMA_PLATE1_DIR / "immunopeptidome_paired.h5ad"
-IFNGAMMA_REPORT_DIR = IFNGAMMA_PLATE1_DIR / "pan_ext_all_plate1"
-IFNGAMMA_PEPTIDE_REPORT = IFNGAMMA_REPORT_DIR / "infered_report.pr_matrix.tsv"
-IFNGAMMA_REPORT_PARQUET = IFNGAMMA_REPORT_DIR / "report.parquet"
-IFNGAMMA_PROTEOME_DIR = IFNGAMMA_PLATE1_DIR / "Cell_lines_proteome"
-IFNGAMMA_PROTEOME_REPORT = IFNGAMMA_PROTEOME_DIR / "report.pg_matrix.tsv"
-IFNGAMMA_PROTEOME_METADATA = IFNGAMMA_PROTEOME_DIR / "proteome_metadata_long.csv"
-IFNGAMMA_SCORE_COLUMN = "Quantity.Quality"
-IFNGAMMA_SCORE_THRESHOLD: float | None = None
-IFNGAMMA_PEPTIDE_SUBSET = "alphanovo_only"
+_IFNGAMMA_CONFIG_PATH = Path(__file__).parent / "ifngamma_config.yaml"
+with _IFNGAMMA_CONFIG_PATH.open() as _fh:
+    _IFNGAMMA_CFG = yaml.safe_load(_fh)
+_IFNGAMMA_PLATE1_DIR = Path(_IFNGAMMA_CFG["plate1_dir"])
+IFNGAMMA_H5AD = _IFNGAMMA_PLATE1_DIR / _IFNGAMMA_CFG["h5ad"]
+IFNGAMMA_PEPTIDE_REPORT = _IFNGAMMA_PLATE1_DIR / _IFNGAMMA_CFG["peptide_report"]
+IFNGAMMA_REPORT_PARQUET = _IFNGAMMA_PLATE1_DIR / _IFNGAMMA_CFG["report_parquet"]
+IFNGAMMA_PROTEOME_REPORT = _IFNGAMMA_PLATE1_DIR / _IFNGAMMA_CFG["proteome_report"]
+IFNGAMMA_PROTEOME_METADATA = _IFNGAMMA_PLATE1_DIR / _IFNGAMMA_CFG["proteome_metadata"]
+IFNGAMMA_SCORE_COLUMN: str = _IFNGAMMA_CFG["score_column"]
+IFNGAMMA_SCORE_THRESHOLD: float | None = _IFNGAMMA_CFG["score_threshold"]
+IFNGAMMA_PEPTIDE_SUBSET: str = _IFNGAMMA_CFG["peptide_subset"]
 
 HYDROPHOBIC_AAS = tuple("LFYWMIVA")
 HLA_CLASS_I_GENES = ("HLA-A", "HLA-B", "HLA-C")
