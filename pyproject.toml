@@ -67,6 +67,9 @@ dev = [
     "textual>=6.2.1",
     "xdoctest>=1.1.0",
 ]
+# Only required when building the HLA composite figure
+# (experiments/hla/plot_reference_binder_counts.py); scanpy is used to load
+# the IFN-gamma AnnData.
 hla = [
     "scanpy>=1.12.1",
 ]
