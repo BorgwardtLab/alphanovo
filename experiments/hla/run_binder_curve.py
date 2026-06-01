@@ -275,33 +275,14 @@ def _summarize_run(
     }
 
 
-def run_one(spec: JobSpec) -> dict[str, object]:
-    """Run binding prediction and score-curve post-processing for one model/dataset/subset cell."""
-    logger.info(f"--- {spec.model} / {spec.dataset} / {spec.sample_subset} ---")
-    spec.out_dir.mkdir(parents=True, exist_ok=True)
+def run_one(spec: JobSpec, reuse_root: Path | None = None) -> dict[str, object]:
+    """Run binding prediction and score-curve post-processing for one model/dataset/subset cell.
 
-    scored = SCORED_LOADERS[spec.loader](spec.pred_dir, spec.sample_subset)
-    supported = prepare_scored_peptides(scored)
-    logger.info(f"  {len(scored):,} scored predictions -> {len(supported):,} unique supported peptides")
-
-    scored_path = spec.out_dir / "scored_peptides.tsv"
-    filtered_path = spec.out_dir / FILTERED_PEPTIDES_NAME
-    binding_path = spec.out_dir / "binding_predictions.tsv"
-    curve_path = spec.out_dir / "binder_curve.tsv"
-
-    supported.to_csv(scored_path, sep="\t", index=False)
-    write_peptide_tsv(supported["peptide"], filtered_path)
-    _run_step(
-        "predict_binding.py", ["--input", str(filtered_path), "--output", str(binding_path), "--alleles", ALLELES_STR]
-    )
-
-    binding_predictions = pd.read_csv(binding_path, sep="\t")
-    return _summarize_run(spec, scored, supported, binding_predictions, curve_path)
-
-
-def run_one_from_existing_binding(spec: JobSpec, output_root: Path) -> dict[str, object]:
-    """Build subset outputs by filtering existing all-sample binding predictions."""
-    logger.info(f"--- {spec.model} / {spec.dataset} / {spec.sample_subset} from existing binding predictions ---")
+    If ``reuse_root`` is given, filter existing all-sample binding predictions
+    instead of submitting NetMHCpan.
+    """
+    reuse_suffix = " from existing binding predictions" if reuse_root else ""
+    logger.info(f"--- {spec.model} / {spec.dataset} / {spec.sample_subset} ---{reuse_suffix}")
     spec.out_dir.mkdir(parents=True, exist_ok=True)
 
     scored = SCORED_LOADERS[spec.loader](spec.pred_dir, spec.sample_subset)
@@ -316,12 +297,21 @@ def run_one_from_existing_binding(spec: JobSpec, output_root: Path) -> dict[str,
     supported.to_csv(scored_path, sep="\t", index=False)
     write_peptide_tsv(supported["peptide"], filtered_path)
 
-    all_binding_path = BINDER_RECOVERY_DIR / spec.out_dir.relative_to(output_root) / "binding_predictions.tsv"
-    if not all_binding_path.exists():
-        raise FileNotFoundError(f"Missing all-sample binding predictions: {all_binding_path}")
-    all_binding_predictions = pd.read_csv(all_binding_path, sep="\t")
-    binding_predictions = all_binding_predictions[all_binding_predictions["peptide"].isin(set(supported["peptide"]))]
-    binding_predictions.to_csv(binding_path, sep="\t", index=False)
+    if reuse_root is None:
+        _run_step(
+            "predict_binding.py",
+            ["--input", str(filtered_path), "--output", str(binding_path), "--alleles", ALLELES_STR],
+        )
+        binding_predictions = pd.read_csv(binding_path, sep="\t")
+    else:
+        all_binding_path = BINDER_RECOVERY_DIR / spec.out_dir.relative_to(reuse_root) / "binding_predictions.tsv"
+        if not all_binding_path.exists():
+            raise FileNotFoundError(f"Missing all-sample binding predictions: {all_binding_path}")
+        all_binding_predictions = pd.read_csv(all_binding_path, sep="\t")
+        binding_predictions = all_binding_predictions[
+            all_binding_predictions["peptide"].isin(set(supported["peptide"]))
+        ]
+        binding_predictions.to_csv(binding_path, sep="\t", index=False)
 
     return _summarize_run(spec, scored, supported, binding_predictions, curve_path)
 
@@ -527,7 +517,7 @@ def main(  # noqa: PLR0913
         return
 
     if reuse_binding_predictions:
-        rows = [run_one_from_existing_binding(spec, output_root) for spec in specs]
+        rows = [run_one(spec, reuse_root=output_root) for spec in specs]
         write_combined_outputs(rows, output_root, sample_subset)
         return
 
