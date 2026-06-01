@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from alphanovo.utils.immunopeptidomics.motifs import (
+from alphanovo.utils.figures.immunopeptidomics.motifs import (
     AMINO_ACIDS,
     find_reference_mat,
     load_reference_pssm,

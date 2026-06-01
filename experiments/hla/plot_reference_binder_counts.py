@@ -35,8 +35,8 @@ from reference_binder_counts_data import (
 )
 from scipy.stats import pearsonr
 
-from alphanovo.utils.figures.visual_config import EDGE_COLORS, apply_style
-from alphanovo.utils.immunopeptidomics.motifs import AMINO_ACIDS
+from alphanovo.utils.figures.config import EDGE_COLORS, apply_style
+from alphanovo.utils.figures.immunopeptidomics.motifs import AMINO_ACIDS
 
 app = typer.Typer()
 

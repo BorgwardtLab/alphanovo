@@ -4,7 +4,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import seaborn as sns
 
-from alphanovo.utils.figures.visual_config import BRIGHT_PALETTE
+from alphanovo.utils.figures.config import BRIGHT_PALETTE
 
 # Read the CSV files
 # df_massive = pd.read_csv('/fs/pool/pool-mann-borgwardt/alphanovo/alphanovo/casanovo-arch/ninespecies_results/species_benchmark_results_casanovo_alphanovo_pipeline_12_layers.csv')

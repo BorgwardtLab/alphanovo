@@ -31,7 +31,7 @@ from matplotlib.container import BarContainer
 from matplotlib.figure import Figure
 from pyprojroot import here
 
-from alphanovo.utils.figures.visual_config import EDGE_COLORS, FACE_COLORS, FONT_SIZES, apply_style
+from alphanovo.utils.figures.config import EDGE_COLORS, FACE_COLORS, FONT_SIZES, apply_style
 
 apply_style()
 

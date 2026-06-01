@@ -13,7 +13,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from omegaconf import DictConfig
 
-from alphanovo.utils.figures.visual_config import BRIGHT_PALETTE, EDGE_COLORS
+from alphanovo.utils.figures.config import BRIGHT_PALETTE, EDGE_COLORS
 
 SPECIES_DISPLAY: dict[str, str] = {
     "Mus_musculus": "M. musculus",

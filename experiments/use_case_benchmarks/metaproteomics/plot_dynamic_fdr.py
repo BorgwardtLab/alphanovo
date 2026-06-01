@@ -2,7 +2,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 from pyprojroot import here
 
-from alphanovo.utils.figures.visual_config import BRIGHT_PALETTE, EDGE_COLORS
+from alphanovo.utils.figures.config import BRIGHT_PALETTE, EDGE_COLORS
 
 
 def main() -> None:

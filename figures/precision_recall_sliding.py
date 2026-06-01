@@ -37,7 +37,7 @@ from matplotlib.gridspec import GridSpec
 
 from alphanovo.constants import TOKENS
 from alphanovo.tokenizers.tokenizers import Alphabet
-from alphanovo.utils.figures.visual_config import EDGE_COLORS, FONT_SIZES, PLOT_RCPARAMS, apply_style, lighten_color
+from alphanovo.utils.figures.config import EDGE_COLORS, FONT_SIZES, PLOT_RCPARAMS, apply_style, lighten_color
 
 apply_style()
 
