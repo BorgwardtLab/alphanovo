@@ -39,27 +39,35 @@ from alphanovo.utils.immunopeptidomics.motifs import AMINO_ACIDS
 
 app = typer.Typer()
 
+HYDROPHOBIC_COLOR = "#555555"
+POLAR_COLOR = "#2CA02C"
+BASIC_COLOR = "#1F77B4"
+ACIDIC_COLOR = "#D62728"
+CYSTEINE_COLOR = "#B8860B"
+GLYCINE_COLOR = "#FF7F0E"
+PROLINE_COLOR = "#8C564B"
+
 AA_COLORS = {
-    "A": "#555555",
-    "C": "#B8860B",
-    "D": "#D62728",
-    "E": "#D62728",
-    "F": "#555555",
-    "G": "#FF7F0E",
-    "H": "#1F77B4",
-    "I": "#555555",
-    "K": "#1F77B4",
-    "L": "#555555",
-    "M": "#555555",
-    "N": "#2CA02C",
-    "P": "#8C564B",
-    "Q": "#2CA02C",
-    "R": "#1F77B4",
-    "S": "#2CA02C",
-    "T": "#2CA02C",
-    "V": "#555555",
-    "W": "#555555",
-    "Y": "#555555",
+    "A": HYDROPHOBIC_COLOR,
+    "F": HYDROPHOBIC_COLOR,
+    "I": HYDROPHOBIC_COLOR,
+    "L": HYDROPHOBIC_COLOR,
+    "M": HYDROPHOBIC_COLOR,
+    "V": HYDROPHOBIC_COLOR,
+    "W": HYDROPHOBIC_COLOR,
+    "Y": HYDROPHOBIC_COLOR,
+    "N": POLAR_COLOR,
+    "Q": POLAR_COLOR,
+    "S": POLAR_COLOR,
+    "T": POLAR_COLOR,
+    "H": BASIC_COLOR,
+    "K": BASIC_COLOR,
+    "R": BASIC_COLOR,
+    "D": ACIDIC_COLOR,
+    "E": ACIDIC_COLOR,
+    "C": CYSTEINE_COLOR,
+    "G": GLYCINE_COLOR,
+    "P": PROLINE_COLOR,
 }
 
 Y_MAX_BITS = 4.4
