@@ -362,14 +362,18 @@ def write_combined_outputs(rows: list[dict[str, object]], output_dir: Path, samp
     curve_path = output_dir / "binder_curve.tsv"
     curve_df.to_csv(curve_path, sep="\t", index=False)
 
-    plot_path = output_dir / "binder_curve.pdf"
-    png_path = output_dir / "binder_curve.png"
-    count_plot_path = output_dir / "binder_count_curve.pdf"
-    count_png_path = output_dir / "binder_count_curve.png"
-    plot_curve(curve_df, plot_path)
-    plot_curve(curve_df, png_path)
-    plot_binder_count_curve(curve_df, count_plot_path)
-    plot_binder_count_curve(curve_df, count_png_path)
+    _plot_metric_curve(
+        curve_df,
+        [output_dir / "binder_curve.pdf", output_dir / "binder_curve.png"],
+        "binder_ratio",
+        "Binder ratio (binders / peptides)",
+    )
+    _plot_metric_curve(
+        curve_df,
+        [output_dir / "binder_count_curve.pdf", output_dir / "binder_count_curve.png"],
+        "n_binders",
+        "Number of binders",
+    )
 
     markdown_path = output_dir / "binder_curve.md"
     timestamp = datetime.now(tz=UTC).strftime("%Y-%m-%d %H:%M UTC")
@@ -398,10 +402,7 @@ def write_combined_outputs(rows: list[dict[str, object]], output_dir: Path, samp
         "",
     ]
     markdown_path.write_text("\n".join(lines) + "\n")
-    logger.info(
-        f"Wrote {summary_path}, {curve_path}, {markdown_path}, {plot_path}, {png_path}, "
-        f"{count_plot_path}, and {count_png_path}"
-    )
+    logger.info(f"Wrote binder-curve outputs under {output_dir}")
 
 
 def _markdown_table(df: pd.DataFrame) -> str:
@@ -428,8 +429,8 @@ def _selected_plot_models(curve_df: pd.DataFrame) -> list[str]:
     return selected
 
 
-def _plot_metric_curve(curve_df: pd.DataFrame, output_path: Path, metric: str, ylabel: str) -> None:
-    """Plot a binder-curve metric for external models and the default AlphaNovo model."""
+def _plot_metric_curve(curve_df: pd.DataFrame, output_paths: list[Path], metric: str, ylabel: str) -> None:
+    """Plot a binder-curve metric and save the same figure to one or more paths."""
     datasets = sorted(curve_df["dataset"].unique())
     selected = _selected_plot_models(curve_df)
 
@@ -461,19 +462,10 @@ def _plot_metric_curve(curve_df: pd.DataFrame, output_path: Path, metric: str, y
         frameon=True,
     )
     fig.tight_layout(rect=(0, 0.14, 1, 1))
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, dpi=300, bbox_inches="tight")
+    for output_path in output_paths:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
-
-
-def plot_curve(curve_df: pd.DataFrame, output_path: Path) -> None:
-    """Plot binder-ratio curves for external models and the default AlphaNovo model."""
-    _plot_metric_curve(curve_df, output_path, "binder_ratio", "Binder ratio (binders / peptides)")
-
-
-def plot_binder_count_curve(curve_df: pd.DataFrame, output_path: Path) -> None:
-    """Plot absolute binder-count curves for external models and the default AlphaNovo model."""
-    _plot_metric_curve(curve_df, output_path, "n_binders", "Number of binders")
 
 
 @app.command()
