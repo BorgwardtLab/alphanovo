@@ -59,7 +59,7 @@ uv run python experiments/hla/run_binder_curve.py \
 This writes controls-only outputs under:
 
 ```text
-experiments/hla/data/binder_recovery/controls/
+/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/logo_binder_pipeline/data/binder_recovery/controls/
 ```
 
 Available subsets:
@@ -74,18 +74,19 @@ Available subsets:
 
 ```bash
 uv run python experiments/hla/plot_reference_binder_counts.py \
-    --root experiments/hla/data/binder_recovery/controls \
-    --curve-input experiments/hla/data/binder_recovery/controls/binder_curve.tsv
+    --root /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/logo_binder_pipeline/data/binder_recovery/controls \
+    --curve-input /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/logo_binder_pipeline/data/binder_recovery/controls/binder_curve.tsv
 ```
 
 The default output is:
 
 ```text
-experiments/hla/figure/reference_binder_counts_unfiltered.pdf
+/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/reference_binder_counts_unfiltered.pdf
 ```
 
-The generated tables rank each numeric column independently: the best value is
-bold and the runner-up is underlined for both binder counts and binder ratios.
+In the generated per-allele tables, the binder-count column highlights the best
+value in bold and the runner-up in italic; the binder-ratio column is
+unstyled.
 
 ### Running external model inference
 
@@ -95,40 +96,34 @@ InstaNovo and PiPrimeNovo inference scripts are in
 ```bash
 # InstaNovo (needs mzML input)
 sbatch external_model_evals/inference/run_instanovo.sh \
-    /path/to/mzml experiments/hla/data/instanovo/10ms /path/to/env
+    /path/to/mzml /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/logo_binder_pipeline/data/instanovo/10ms /path/to/env
 
 # PiPrimeNovo (needs MGF input, convert from HDF first)
 uv run python -m alphanovo.utils.converters.speclib_to_mgf /path/to/hdf /path/to/mgf
 sbatch external_model_evals/inference/run_piprimenovo.sh \
-    /path/to/mgf experiments/hla/data/piprimenovo/10ms /path/to/env
+    /path/to/mgf /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/logo_binder_pipeline/data/piprimenovo/10ms /path/to/env
 ```
 
 ## Data layout
 
-All intermediate pipeline data lives under `data/` (gitignored):
-
-```text
-data/
-├── reference/                      # DTU .mat files
-├── binder_recovery/                # all-sample binder recovery outputs
-├── binder_recovery/controls/       # controls-only binder recovery outputs
-├── bench/                          # staged AlphaNovo benchmark prediction symlinks
-├── instanovo/{10ms,3ms}/           # InstaNovo predictions and outputs
-└── piprimenovo/{10ms,3ms}/         # PiPrimeNovo predictions and outputs
-```
-
-Generated HLA figure artifacts are kept outside the worktree at:
+All intermediate pipeline data and generated figure artifacts live outside the
+worktree under `/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/`:
 
 ```text
 /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/
+├── reference_binder_counts_unfiltered.pdf   # composite figure output
+├── ifngamma_hydrophobic.tsv                 # IFN-gamma panel data
+└── logo_binder_pipeline/data/
+    ├── reference/                  # DTU .mat files
+    ├── binder_recovery/            # all-sample binder recovery outputs
+    ├── binder_recovery/controls/   # controls-only binder recovery outputs
+    ├── bench/                      # staged AlphaNovo benchmark prediction symlinks
+    ├── instanovo/{10ms,3ms}/       # InstaNovo predictions and outputs
+    └── piprimenovo/{10ms,3ms}/     # PiPrimeNovo predictions and outputs
 ```
 
-For local VS Code browsing, this worktree keeps ignored symlinks:
-
-```text
-experiments/hla/figure -> /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/
-experiments/hla/data -> /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/logo_binder_pipeline/data/
-```
+The `FIGURE_DATA_DIR` constant in `reference_binder_counts_data.py` is the
+single source of truth for this prefix.
 
 Large upstream source data remains under
 `/fs/pool/pool-mann-projects/Maria_Wahle/Projects/` and is not copied into the

@@ -27,13 +27,13 @@ import pandas as pd
 import submitit
 import typer
 from loguru import logger
+from reference_binder_counts_data import DATA_DIR
 
 from alphanovo.utils.figures.visual_config import EDGE_COLORS, PLOT_RCPARAMS, apply_style
 
 app = typer.Typer()
 
 SCRIPTS_DIR = Path(__file__).parent
-DATA_DIR = SCRIPTS_DIR / "data"
 BINDER_RECOVERY_DIR = DATA_DIR / "binder_recovery"
 BENCH_ROOT = DATA_DIR / "bench"
 PYTHON = sys.executable
