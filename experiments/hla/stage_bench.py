@@ -24,11 +24,12 @@ from pathlib import Path
 
 import typer
 from loguru import logger
+from reference_binder_counts_data import DATA_DIR
 
 app = typer.Typer()
 
 DEFAULT_BENCH_ROOT = Path("/fs/pool/pool-mann-projects/Maria_Wahle/Projects/deNovo/DDA/bench")
-DEFAULT_STAGE_ROOT = Path(__file__).parent / "data" / "bench"
+DEFAULT_STAGE_ROOT = DATA_DIR / "bench"
 
 
 def infer_dataset(filename: str) -> str | None:
