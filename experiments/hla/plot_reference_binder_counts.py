@@ -21,6 +21,7 @@ from matplotlib.gridspec import GridSpec
 from matplotlib.patches import PathPatch
 from matplotlib.text import TextPath
 from matplotlib.transforms import Affine2D
+from motifs import AMINO_ACIDS
 from reference_binder_counts_data import (
     A375_ALLELES,
     BINDER_RECOVERY_DIR,
@@ -36,7 +37,6 @@ from reference_binder_counts_data import (
 from scipy.stats import pearsonr
 
 from alphanovo.utils.figures.config import EDGE_COLORS, apply_style
-from alphanovo.utils.figures.immunopeptidomics.motifs import AMINO_ACIDS
 
 app = typer.Typer()
 
