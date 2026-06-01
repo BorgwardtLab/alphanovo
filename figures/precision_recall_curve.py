@@ -40,7 +40,7 @@ from pyprojroot import here
 
 from alphanovo.constants import TOKENS
 from alphanovo.tokenizers.tokenizers import Alphabet
-from alphanovo.utils.figures.visual_config import EDGE_COLORS, PLOT_RCPARAMS, apply_style
+from alphanovo.utils.figures.config import EDGE_COLORS, PLOT_RCPARAMS, apply_style
 
 apply_style()
 

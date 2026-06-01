@@ -33,7 +33,7 @@ import pandas as pd
 from matplotlib.animation import FuncAnimation
 from matplotlib.gridspec import GridSpec
 
-from alphanovo.utils.figures.visual_config import EDGE_COLORS, FONT_SIZES, PLOT_RCPARAMS, apply_style, lighten_color
+from alphanovo.utils.figures.config import EDGE_COLORS, FONT_SIZES, PLOT_RCPARAMS, apply_style, lighten_color
 
 apply_style()
 
