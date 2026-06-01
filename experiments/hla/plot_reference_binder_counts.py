@@ -150,10 +150,9 @@ def style_axes(ax: plt.Axes) -> None:
     ax.tick_params(axis="both", which="both", length=2, width=AXIS_LINE_WIDTH, pad=1.5, labelsize=FONT_TICK)
 
 
-def write_count_csvs(counts: pd.DataFrame, models: list[str], data_dir: Path) -> dict[str, Path]:
+def write_count_csvs(counts: pd.DataFrame, models: list[str], data_dir: Path) -> None:
     """Write one binder-count CSV per allele."""
     data_dir.mkdir(parents=True, exist_ok=True)
-    paths: dict[str, Path] = {}
     for allele in A375_ALLELES:
         ordered = counts[counts["allele"] == allele].set_index("model").loc[models].reset_index()
         table = pd.DataFrame(
@@ -163,10 +162,7 @@ def write_count_csvs(counts: pd.DataFrame, models: list[str], data_dir: Path) ->
                 "Ratio": [f"{value:.1%}" for value in ordered["binder_ratio"]],
             }
         )
-        path = data_dir / f"{safe_allele_name(allele)}_counts.csv"
-        table.to_csv(path, index=False)
-        paths[allele] = path
-    return paths
+        table.to_csv(data_dir / f"{safe_allele_name(allele)}_counts.csv", index=False)
 
 
 ALPHANOVO_CURVE_SOURCE_MODELS = {

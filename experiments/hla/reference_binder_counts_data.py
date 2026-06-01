@@ -17,15 +17,6 @@ FIGURE_DATA_DIR = Path("/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla")
 DATA_DIR = FIGURE_DATA_DIR / "logo_binder_pipeline" / "data"
 REFERENCE_DIR = DATA_DIR / "reference"
 BINDER_RECOVERY_DIR = DATA_DIR / "binder_recovery"
-PAPER_WIDTH_PT = 597.50787
-PAPER_HEIGHT_PT = 845.04684
-PAPER_TEXTWIDTH_PT = 372.0
-PAPER_TEXTHEIGHT_PT = 552.69478
-PAPER_LEFT_MARGIN_PT = 100.44613
-PAPER_RIGHT_MARGIN_PT = 125.06174
-PAPER_TOP_MARGIN_PT = 73.97717
-PAPER_BOTTOM_MARGIN_PT = 218.37489
-LOGO_Y_MAX_BITS = 4.4
 
 A375_ALLELES = (
     "HLA-A01:01",
@@ -47,11 +38,6 @@ MODEL_DIRS = {
 def display_allele(allele: str) -> str:
     """Format an HLA allele with the conventional star notation."""
     return re.sub(r"HLA-([A-Z])(\d{2}:\d{2})", r"HLA-\1*\2", allele)
-
-
-def latex_escape(value: str) -> str:
-    """Escape text for LaTeX tables."""
-    return value.replace("_", r"\_").replace("%", r"\%")
 
 
 def output_cell_dir(root: Path, model: str, dataset: str, percentile_dir: str | None) -> Path:
