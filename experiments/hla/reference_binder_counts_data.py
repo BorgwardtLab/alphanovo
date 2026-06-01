@@ -13,7 +13,6 @@ from alphanovo.utils.immunopeptidomics.motifs import (
     probability_to_information_matrix,
 )
 
-SCRIPTS_DIR = Path(__file__).parent
 FIGURE_DATA_DIR = Path("/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla")
 DATA_DIR = FIGURE_DATA_DIR / "logo_binder_pipeline" / "data"
 REFERENCE_DIR = DATA_DIR / "reference"
