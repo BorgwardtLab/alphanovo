@@ -14,10 +14,10 @@ from alphanovo.utils.immunopeptidomics.motifs import (
 )
 
 SCRIPTS_DIR = Path(__file__).parent
-DATA_DIR = SCRIPTS_DIR / "data"
+FIGURE_DATA_DIR = Path("/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla")
+DATA_DIR = FIGURE_DATA_DIR / "logo_binder_pipeline" / "data"
 REFERENCE_DIR = DATA_DIR / "reference"
 BINDER_RECOVERY_DIR = DATA_DIR / "binder_recovery"
-FIGURE_DATA_DIR = Path("/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla")
 PAPER_WIDTH_PT = 597.50787
 PAPER_HEIGHT_PT = 845.04684
 PAPER_TEXTWIDTH_PT = 372.0
