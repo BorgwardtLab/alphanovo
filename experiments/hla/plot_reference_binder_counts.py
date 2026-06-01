@@ -171,11 +171,6 @@ ALPHANOVO_CURVE_SOURCE_MODELS = {
 }
 
 
-def curve_source_model(model: str, dataset: str) -> str:
-    """Return the source model name used in the combined binder-curve TSV."""
-    return ALPHANOVO_CURVE_SOURCE_MODELS[dataset] if model == "AlphaNovo" else model
-
-
 def load_curve_data(
     curve_input: Path,
     models: list[str],
@@ -186,7 +181,7 @@ def load_curve_data(
     out: dict[tuple[str, str], pd.DataFrame] = {}
     for dataset in datasets:
         for model in models:
-            source_model = curve_source_model(model, dataset)
+            source_model = ALPHANOVO_CURVE_SOURCE_MODELS[dataset] if model == "AlphaNovo" else model
             sub = curve_df[(curve_df["dataset"] == dataset) & (curve_df["model"] == source_model)].sort_values(
                 "percentile"
             )
