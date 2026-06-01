@@ -12,7 +12,7 @@ times_sec = {
     "AlphaNovo": 4 * 60 + 51,  # 04:51
     "InstaNovo": 6 * 60 + 27,  # 06:27
     "CasaNovo": 4 * 60 + 26,  # 04:26
-    "PiPrimenovo": 3 * 60 + 7,  # 03:07
+    "PiPrimeNovo": 3 * 60 + 7,  # 03:07
 }
 
 total_spectra = 65557
