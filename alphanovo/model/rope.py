@@ -33,7 +33,11 @@ try:
     from flash_attn import flash_attn_varlen_func
     from flash_attn.bert_padding import index_first_axis, pad_input
 except ImportError:
-    pass
+    flash_attn_varlen_func: None = None
+    index_first_axis: None = None
+    pad_input: None = None
+
+_FLASH_ATTN_ERR = "flash_attn is required for varlen attention (pip install flash-attn)"
 
 
 class SwiGLUFFN(nn.Module):
@@ -661,6 +665,8 @@ class RoPEEncoderLayer(nn.Module):
         cu_seqlens: Tensor,
         max_seqlen: int,
     ) -> Tensor:
+        if flash_attn_varlen_func is None:
+            raise ImportError(_FLASH_ATTN_ERR)
         q = self.w_q(x).view(-1, self.n_head, self.head_dim)
         k = self.w_k(x).view(-1, self.n_head, self.head_dim)
         v = self.w_v(x).view(-1, self.n_head, self.head_dim)
@@ -962,6 +968,8 @@ class RoPEDecoderLayer(nn.Module):
         *,
         cross_rope_k_packed_charge2: Tensor | None = None,
     ) -> Tensor:
+        if flash_attn_varlen_func is None:
+            raise ImportError(_FLASH_ATTN_ERR)
         b = tgt.shape[0]
 
         q = self.cross_q(tgt).view(b * seq_len_q, self.n_head, self.head_dim)
