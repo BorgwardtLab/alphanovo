@@ -1,7 +1,7 @@
 # HLA Immunopeptidome Figure Pipeline
 
 Pipeline for generating the HLA-I benchmark inputs and final composite figure for
-A375 de novo peptide predictions. The final PGFPlots figure combines DTU
+A375 de novo peptide predictions. The final matplotlib figure combines DTU
 reference motifs, per-allele binder counts, binder recovery curves, peptide
 sharing, and IFN-gamma hydrophobic-shift panels.
 
@@ -14,7 +14,7 @@ flowchart TD
     B --> D[binding_predictions.tsv]
     B --> E[binder_curve.tsv]
     F[DTU reference .mat files] --> G[reference_binder_counts_data.py]
-    C --> H[plot_reference_binder_counts_pgfplots.py]
+    C --> H[plot_reference_binder_counts.py]
     D --> H
     E --> H
     G --> H
@@ -35,8 +35,8 @@ inputs:
 uv pip install -e ".[hla]"
 ```
 
-The final PGFPlots rendering path does not use SciPy or logomaker. The `hla`
-extra adds the IFN-gamma/AnnData dependencies used by the bottom figure panels.
+The figure renders with matplotlib (no LaTeX/PGFPlots, SciPy, or logomaker). The
+`hla` extra adds the IFN-gamma/AnnData dependencies used by the bottom panels.
 
 **NetMHCpan 4.2** is a licensed binary from DTU and must be installed separately
 when generating new binding predictions. Use `--reuse-binding-predictions` when a
@@ -73,7 +73,7 @@ Available subsets:
 ### Regenerate the final composite figure from controls-only outputs
 
 ```bash
-uv run python experiments/hla/plot_reference_binder_counts_pgfplots.py \
+uv run python experiments/hla/plot_reference_binder_counts.py \
     --root experiments/hla/data/binder_recovery/controls \
     --curve-input experiments/hla/data/binder_recovery/controls/binder_curve.tsv
 ```
@@ -155,8 +155,8 @@ A375 melanoma HLA class I genotype (Cellosaurus CVCL_0132):
 | `predict_binding.py` | `--netmhcpan-home` | project path | NetMHCpan 4.2 path |
 | `run_binder_curve.py` | `--sample-subset` | `all` | Prediction files to include: `all`, `controls` (`*_wt_*`), or `treated` (`*_TYW2_*`) |
 | `run_binder_curve.py` | `--reuse-binding-predictions` | disabled | Filter existing all-sample binding predictions locally instead of submitting NetMHCpan jobs |
-| `plot_reference_binder_counts_pgfplots.py` | `--root` | `data/binder_recovery` | Binder recovery output root |
-| `plot_reference_binder_counts_pgfplots.py` | `--curve-input` | `<root>/binder_curve.tsv` | Combined binder-curve TSV |
+| `plot_reference_binder_counts.py` | `--root` | `data/binder_recovery` | Binder recovery output root |
+| `plot_reference_binder_counts.py` | `--curve-input` | `<root>/binder_curve.tsv` | Combined binder-curve TSV |
 
 ## Future directions
 
