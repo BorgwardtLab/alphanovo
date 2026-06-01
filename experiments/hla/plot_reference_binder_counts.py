@@ -40,35 +40,18 @@ from alphanovo.utils.immunopeptidomics.motifs import AMINO_ACIDS
 
 app = typer.Typer()
 
-HYDROPHOBIC_COLOR = "#555555"
-POLAR_COLOR = "#2CA02C"
-BASIC_COLOR = "#1F77B4"
-ACIDIC_COLOR = "#D62728"
-CYSTEINE_COLOR = "#B8860B"
-GLYCINE_COLOR = "#FF7F0E"
-PROLINE_COLOR = "#8C564B"
-
 AA_COLORS = {
-    "A": HYDROPHOBIC_COLOR,
-    "F": HYDROPHOBIC_COLOR,
-    "I": HYDROPHOBIC_COLOR,
-    "L": HYDROPHOBIC_COLOR,
-    "M": HYDROPHOBIC_COLOR,
-    "V": HYDROPHOBIC_COLOR,
-    "W": HYDROPHOBIC_COLOR,
-    "Y": HYDROPHOBIC_COLOR,
-    "N": POLAR_COLOR,
-    "Q": POLAR_COLOR,
-    "S": POLAR_COLOR,
-    "T": POLAR_COLOR,
-    "H": BASIC_COLOR,
-    "K": BASIC_COLOR,
-    "R": BASIC_COLOR,
-    "D": ACIDIC_COLOR,
-    "E": ACIDIC_COLOR,
-    "C": CYSTEINE_COLOR,
-    "G": GLYCINE_COLOR,
-    "P": PROLINE_COLOR,
+    aa: color
+    for aas, color in [
+        ("AFILMVWY", "#555555"),  # hydrophobic
+        ("NQST", "#2CA02C"),  # polar uncharged
+        ("HKR", "#1F77B4"),  # basic
+        ("DE", "#D62728"),  # acidic
+        ("C", "#B8860B"),  # cysteine
+        ("G", "#FF7F0E"),  # glycine
+        ("P", "#8C564B"),  # proline
+    ]
+    for aa in aas
 }
 
 Y_MAX_BITS = 4.4
