@@ -23,6 +23,26 @@ from alphanovo.model.rope import (
 )
 
 
+def _manual_multislope_cross_attn_rope(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    rope_q_pos: torch.Tensor,
+    rope_q_neg: torch.Tensor,
+    rope_k_pos: torch.Tensor,
+    rope_k_pos_charge2: torch.Tensor,
+    group_ids: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    q_expected = torch.empty_like(q)
+    k_expected = torch.empty_like(k)
+    for group_idx in range(4):
+        head_mask = group_ids == group_idx
+        q_rope = rope_q_pos if group_idx in (0, 1) else rope_q_neg
+        k_rope = rope_k_pos if group_idx in (0, 2) else rope_k_pos_charge2
+        q_expected[:, :, head_mask, :] = apply_rope(q[:, :, head_mask, :], q_rope)
+        k_expected[:, :, head_mask, :] = apply_rope(k[:, :, head_mask, :], k_rope)
+    return q_expected, k_expected
+
+
 @pytest.fixture(scope="session")
 def mass_basis():
     return MassBasis(dim=4, lambda_max=1e4, lambda_min=1e-5)
@@ -268,18 +288,88 @@ class TestCrossAttnGeometryHelpers:
         group_ids = build_cross_attn_head_group_ids(4)
 
         q_out, k_out = apply_multislope_cross_attn_rope(q, k, q_pos, q_neg, k_pos, k_pos_charge2, group_ids)
-
-        q_expected = torch.empty_like(q)
-        k_expected = torch.empty_like(k)
-        for group_idx in range(4):
-            head_mask = group_ids == group_idx
-            q_rope = q_pos if group_idx in (0, 1) else q_neg
-            k_rope = k_pos if group_idx in (0, 2) else k_pos_charge2
-            q_expected[:, :, head_mask, :] = apply_rope(q[:, :, head_mask, :], q_rope)
-            k_expected[:, :, head_mask, :] = apply_rope(k[:, :, head_mask, :], k_rope)
+        q_expected, k_expected = _manual_multislope_cross_attn_rope(q, k, q_pos, q_neg, k_pos, k_pos_charge2, group_ids)
 
         torch.testing.assert_close(q_out, q_expected)
         torch.testing.assert_close(k_out, k_expected)
+
+    @pytest.mark.parametrize(
+        ("batch_size", "query_len", "key_len", "n_head", "head_dim", "rotary_dim"),
+        [(2, 3, 5, 8, 8, 8), (1, 1, 257, 16, 64, 32)],
+    )
+    def test_multislope_cyclic_path_matches_manual_rotation(
+        self, batch_size, query_len, key_len, n_head, head_dim, rotary_dim
+    ):
+        q = torch.randn(batch_size, query_len, n_head, head_dim)
+        k = torch.randn(batch_size, key_len, n_head, head_dim)
+        mb = MassBasis(rotary_dim)
+        q_mass = torch.rand(batch_size, query_len) * 500.0
+        k_mass = torch.rand(batch_size, key_len) * 2000.0
+        q_pos = mb(q_mass)
+        q_neg = negate_rope(q_pos)
+        k_pos = mb(k_mass)
+        k_pos_charge2 = mb(2.0 * k_mass)
+        group_ids = build_cross_attn_head_group_ids(n_head)
+
+        q_out, k_out = apply_multislope_cross_attn_rope(q, k, q_pos, q_neg, k_pos, k_pos_charge2, group_ids)
+        q_expected, k_expected = _manual_multislope_cross_attn_rope(q, k, q_pos, q_neg, k_pos, k_pos_charge2, group_ids)
+
+        torch.testing.assert_close(q_out, q_expected)
+        torch.testing.assert_close(k_out, k_expected)
+
+    def test_multislope_backward_matches_manual_rotation(self):
+        torch.manual_seed(7)
+        batch_size, query_len, key_len, n_head, head_dim, rotary_dim = 2, 2, 3, 8, 8, 4
+        q = torch.randn(batch_size, query_len, n_head, head_dim, requires_grad=True)
+        k = torch.randn(batch_size, key_len, n_head, head_dim, requires_grad=True)
+        q_ref = q.detach().clone().requires_grad_()
+        k_ref = k.detach().clone().requires_grad_()
+        q_weight = torch.randn_like(q)
+        k_weight = torch.randn_like(k)
+        q_mass = torch.rand(batch_size, query_len) * 500.0
+        k_mass = torch.rand(batch_size, key_len) * 2000.0
+        mb = MassBasis(rotary_dim)
+        mb_ref = MassBasis(rotary_dim)
+        with torch.no_grad():
+            mb_ref.log_div_term.copy_(mb.log_div_term)
+        group_ids = build_cross_attn_head_group_ids(n_head)
+
+        q_pos = mb(q_mass)
+        q_neg = negate_rope(q_pos)
+        k_pos = mb(k_mass)
+        k_pos_charge2 = mb(2.0 * k_mass)
+        q_out, k_out = apply_multislope_cross_attn_rope(q, k, q_pos, q_neg, k_pos, k_pos_charge2, group_ids)
+        loss = (q_out * q_weight).sum() + (k_out * k_weight).sum()
+        loss.backward()
+
+        q_pos_ref = mb_ref(q_mass)
+        q_neg_ref = negate_rope(q_pos_ref)
+        k_pos_ref = mb_ref(k_mass)
+        k_pos_charge2_ref = mb_ref(2.0 * k_mass)
+        q_expected, k_expected = _manual_multislope_cross_attn_rope(
+            q_ref, k_ref, q_pos_ref, q_neg_ref, k_pos_ref, k_pos_charge2_ref, group_ids
+        )
+        ref_loss = (q_expected * q_weight).sum() + (k_expected * k_weight).sum()
+        ref_loss.backward()
+
+        torch.testing.assert_close(q.grad, q_ref.grad)
+        torch.testing.assert_close(k.grad, k_ref.grad)
+        torch.testing.assert_close(mb.log_div_term.grad, mb_ref.log_div_term.grad)
+
+    def test_multislope_rejects_noncyclic_head_groups(self):
+        q = torch.randn(1, 2, 4, 4)
+        k = torch.randn(1, 3, 4, 4)
+        mb = MassBasis(4)
+        q_mass = torch.tensor([[100.0, 200.0]])
+        k_mass = torch.tensor([[150.0, 250.0, 350.0]])
+        q_pos = mb(q_mass)
+        q_neg = negate_rope(q_pos)
+        k_pos = mb(k_mass)
+        k_pos_charge2 = mb(2.0 * k_mass)
+        group_ids = torch.tensor([0, 0, 1, 1])
+
+        with pytest.raises(ValueError, match="cyclic head groups"):
+            apply_multislope_cross_attn_rope(q, k, q_pos, q_neg, k_pos, k_pos_charge2, group_ids)
 
     def test_multislope_rotation_preserves_bf16_dtype(self):
         q = torch.randn(1, 2, 4, 4, dtype=torch.bfloat16)

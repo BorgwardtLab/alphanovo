@@ -139,7 +139,7 @@ class PeptideEncoder(nn.Module):
         rope_neg = negate_rope(rope)
 
         padding_mask = torch.zeros(b, x.shape[1], dtype=torch.bool, device=x.device)
-        token_pad = gt_tokens == 0
+        token_pad = gt_tokens == self.vocab_embedding.padding_idx
         padding_mask[:, 1:] = token_pad
 
         for layer in self.layers:

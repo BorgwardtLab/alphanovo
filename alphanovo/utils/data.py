@@ -1,4 +1,4 @@
-"""parallel.py.
+"""data.py.
 
 This script contains utility functions for parallel processing.
 """
@@ -17,6 +17,60 @@ import torch
 from joblib import Parallel, delayed
 from loguru import logger
 from tqdm import tqdm
+
+
+def canonicalize_predictions(
+    df: pd.DataFrame,
+    *,
+    beam_zero_only: bool = True,
+) -> pd.DataFrame:
+    """Sort and deduplicate a predictions DataFrame.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Prediction table with ``spec_idx`` and ``score`` columns.
+    beam_zero_only : bool, optional
+        If ``True`` (default), filter to ``beam_rank == 0`` and deduplicate on
+        ``spec_idx``.  If ``False``, keep all beams and deduplicate on
+        ``(spec_idx, beam_rank)``.
+
+    Returns
+    -------
+    pd.DataFrame
+        Sorted and deduplicated prediction table.
+    """
+    missing = {"spec_idx", "score"} - set(df.columns)
+    if missing:
+        raise ValueError(f"Predictions DataFrame missing required columns: {sorted(missing)}")
+
+    df = df.copy()
+    df["score"] = pd.to_numeric(df["score"], errors="raise")
+
+    if beam_zero_only and "beam_rank" in df.columns:
+        df = df[df["beam_rank"] == 0]
+
+    sort_by = ["spec_idx"]
+    ascending = [True]
+    dedup_subset = ["spec_idx"]
+
+    if not beam_zero_only:
+        if "beam_rank" not in df.columns:
+            raise ValueError("beam_zero_only=False requires a 'beam_rank' column")
+        sort_by.append("beam_rank")
+        ascending.append(True)
+        dedup_subset.append("beam_rank")
+
+    sort_by.append("score")
+    ascending.append(False)
+
+    df = df.sort_values(
+        by=sort_by,
+        ascending=ascending,
+        kind="stable",
+        ignore_index=True,
+    )
+    return df.drop_duplicates(subset=dedup_subset, keep="first", ignore_index=True)
 
 
 def _tensor_to_list(val: torch.Tensor | list) -> list:

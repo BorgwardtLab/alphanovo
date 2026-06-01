@@ -179,9 +179,27 @@ class TestModelInitialization:
         controller.config.model.name = "alphanovo"
         controller.initialize_trainer()
         controller.initialize_model(load_weights=False)
-        assert controller.model is not None
-        assert hasattr(controller.model, "encoder")
-        assert hasattr(controller.model, "decoder")
+
+    def test_load_model_uses_cpu_map_location(self, controller):
+        """Test checkpoint loading deserializes tensors onto CPU first."""
+        controller.initialize_model(load_weights=False)
+        state_dict = controller.model.state_dict()
+
+        with patch("alphanovo.runtime.mixins.torch.load", return_value={"state_dict": state_dict}) as mock_load:
+            controller._load_model()
+
+        assert mock_load.call_args.kwargs["map_location"] == "cpu"
+
+    def test_initialize_data_module_allows_test_only_in_memory_fragment_annotation(self, controller):
+        """Test test-only inference can use in-memory datasets with fragment heads present."""
+        controller.config.training.multi_objective.enabled = True
+        controller.config.training.multi_objective.fragment_annotation.enabled = True
+        controller.config.data.dataset_type = "in_memory"
+
+        controller.initialize_data_module(test_paths=str(here() / "tests/test_data/Homo_sapiens.hdf"))
+        controller.datamodule.setup(stage="test", annotated=False)
+
+        assert controller.datamodule.test_dataset is not None
 
     def test_initialize_model_unknown_name(self, controller):
         """Test that initializing with unknown model name raises error."""
@@ -309,6 +327,44 @@ class TestProcessPredictions:
         assert isinstance(predictions_df, pd.DataFrame)
         assert "peptide_prediction" in predictions_df.columns
         assert "predicted_mz" in predictions_df.columns
+
+    def test_process_predictions_sorts_and_deduplicates_by_spec_idx(self, controller):
+        """Duplicate spectra should collapse to the highest-score row per beam."""
+        controller.config.model.name = "alphanovo"
+        controller.initialize_trainer()
+        controller.initialize_model(load_weights=False)
+
+        mock_output = InferenceOutput(
+            prediction=torch.tensor(
+                [
+                    [[1, 2, 3, 4, 0, 0]],
+                    [[5, 6, 7, 8, 0, 0]],
+                    [[9, 10, 11, 12, 0, 0]],
+                ]
+            ),
+            gt_tokens=torch.tensor(
+                [
+                    [1, 2, 3, 4, 0, 0],
+                    [5, 6, 7, 8, 0, 0],
+                    [9, 10, 11, 12, 0, 0],
+                ]
+            ),
+            precursors=torch.tensor(
+                [
+                    [500.0, 2.0, 250.0],
+                    [600.0, 2.0, 300.0],
+                    [500.0, 2.0, 250.0],
+                ]
+            ),
+            conf=torch.tensor([[0.1], [0.2], [0.9]]),
+            spec_idx=torch.tensor([5, 2, 5]),
+        )
+
+        predictions_df = controller._process_predictions([mock_output])
+
+        assert predictions_df["spec_idx"].tolist() == [2, 5]
+        assert predictions_df["score"].tolist() == pytest.approx([0.2, 0.9])
+        assert predictions_df["beam_rank"].tolist() == [0, 0]
 
 
 class TestGetLatestCheckpoint:

@@ -29,7 +29,7 @@ from alphanovo.model.optimizers import AdamWConfig, MuonConfig
 from alphanovo.model.schedulers import CosineWarmupScheduler, LinearWarmupScheduler
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SystemResourceLogger
-from alphanovo.utils.data import _tensor_to_list, coerce_token_sequences, flatten_lists
+from alphanovo.utils.data import _tensor_to_list, canonicalize_predictions, coerce_token_sequences, flatten_lists
 from alphanovo.utils.progress import create_progress_bar
 
 
@@ -185,6 +185,7 @@ class TrainingMixin:
     model: Any
     datamodule: Any
     alphabet: "Alphabet"
+    resolved_training_schedule: Any = None
 
     @property
     def effective_batch_size(self) -> int:
@@ -214,7 +215,11 @@ class TrainingMixin:
             (warmup_iters, non_warmup_iters)
         """
         # Determine total iterations: max_steps takes precedence if positive
-        max_steps = self.config.training.max_steps
+        max_steps = (
+            self.resolved_training_schedule.max_steps
+            if self.resolved_training_schedule is not None
+            else self.config.training.max_steps
+        )
         if max_steps > 0:
             total_iters = max_steps
             logger.info(f"Using max_steps={max_steps} to determine total iterations")
@@ -280,7 +285,6 @@ class TrainingMixin:
             location=self.config.model.context_conditioning.location,
             dropout=self.config.model.context_conditioning.dropout,
         )
-
         opt_cfg = self.config.optimizer
         if opt_cfg.type == "adamw":
             optimizer_config = AdamWConfig(
@@ -311,6 +315,8 @@ class TrainingMixin:
             "n_head": self.config.model.n_head,
             "dim_feedforward": self.config.model.dim_feedforward,
             "n_layers": self.config.model.n_layers,
+            "encoder_n_layers": self.config.model.encoder_n_layers,
+            "decoder_n_layers": self.config.model.decoder_n_layers,
             "activation": self.config.model.activation,
             "dropout": self.config.model.dropout,
             "dim_intensity": self.config.model.dim_intensity,
@@ -337,6 +343,7 @@ class TrainingMixin:
             "precursor_encoding_mode": self.config.model.precursor_encoding.mode,
             "include_rt": self.config.model.precursor_encoding.include_rt,
             "encoder_use_precursor_pseudo_peak": self.config.model.precursor_encoding.encoder_pseudo_peak,
+            "encoder_pseudo_peak_charge2": self.config.model.precursor_encoding.encoder_pseudo_peak_charge2,
             "rope_lambda_max": self.config.model.rope_lambda_max,
             "rope_lambda_min": self.config.model.rope_lambda_min,
             "partial_rotary_factor": self.config.model.partial_rotary_factor,
@@ -344,6 +351,7 @@ class TrainingMixin:
             "token_dropout": self.config.model.token_dropout,
             "varlen": self.config.model.varlen,
             "enable_peak_features": self.config.model.enable_peak_features,
+            "cross_attn_geometry_mode": self.config.model.cross_attn_geometry_mode,
             "multi_objective_config": omegaconf.OmegaConf.to_container(
                 self.config.training.multi_objective, resolve=True
             ),
@@ -405,8 +413,9 @@ class TrainingMixin:
 
         mo_cfg = self.config.training.multi_objective
         frag_enabled = mo_cfg.enabled and mo_cfg.fragment_annotation.enabled
+        requires_fragment_labels = train_paths is not None or valid_paths is not None
 
-        if frag_enabled and self.config.data.dataset_type != "streaming":
+        if frag_enabled and requires_fragment_labels and self.config.data.dataset_type != "streaming":
             raise ValueError(
                 "fragment_annotation requires dataset_type='streaming'. "
                 "InMemoryDataset does not support peak field columns."
@@ -541,7 +550,7 @@ class TrainingMixin:
         """Load the model from the checkpoint."""
         check_point_path = self._get_latest_checkpoint(self.config.inference.model.checkpoint)
         logger.info(f"Loading model from {check_point_path}")
-        checkpoint = torch.load(check_point_path, weights_only=False)
+        checkpoint = torch.load(check_point_path, map_location="cpu", weights_only=False)
 
         state_dict = checkpoint["state_dict"]
         if self._is_compiled_checkpoint(checkpoint):
@@ -623,12 +632,15 @@ class InferenceMixin:
             predictions_df["beam_rank"] = 0
 
         if "peptide_prediction" in predictions_df.columns and "prec_charge" in predictions_df.columns:
+            predictions_df = canonicalize_predictions(predictions_df, beam_zero_only=False)
             predictions_df["predicted_mz"] = [
                 self.alphabet.get_sequence_mass(seq, int(charge))
                 for seq, charge in zip(
                     predictions_df["peptide_prediction"], predictions_df["prec_charge"], strict=False
                 )
             ]
+        else:
+            predictions_df = canonicalize_predictions(predictions_df, beam_zero_only=False)
 
         return predictions_df.map(_tensor_to_list)
 

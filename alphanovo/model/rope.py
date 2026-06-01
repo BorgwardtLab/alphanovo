@@ -80,6 +80,11 @@ def _build_ffn(dim_model: int, dim_feedforward: int, dropout: float, activation:
     )
 
 
+def _reshape_rope_for_broadcast(x: Tensor, sin_cos: Tensor) -> Tensor:
+    rotary_dim = sin_cos.shape[-1]
+    return sin_cos.reshape(*sin_cos.shape[:-1], *((1,) * (x.ndim - sin_cos.ndim)), rotary_dim)
+
+
 def apply_rope(x: Tensor, sin_cos: Tensor) -> Tensor:
     """Apply rotary positional embedding to queries or keys.
 
@@ -103,8 +108,8 @@ def apply_rope(x: Tensor, sin_cos: Tensor) -> Tensor:
         Rotated tensor, same shape as ``x``.
     """
     rotary_dim = sin_cos.shape[-1]
-    sin_cos = sin_cos.unsqueeze(2)  # (B, S, rotary_dim) -> (B, S, 1, rotary_dim)
-    sin, cos = sin_cos.chunk(2, dim=-1)  # each (B, S, 1, rotary_dim/2)
+    sin_cos = _reshape_rope_for_broadcast(x, sin_cos)
+    sin, cos = sin_cos.chunk(2, dim=-1)
 
     x_rot = x[..., :rotary_dim]
     x0 = x_rot[..., 0::2]
@@ -282,6 +287,48 @@ def build_retrieval_group_head_mask(
     return torch.stack([head_group_ids == group_idx for group_idx in range(4)], dim=0)
 
 
+def _validate_multislope_head_group_ids(q: Tensor, head_group_ids: Tensor) -> Tensor:
+    if head_group_ids.ndim != 1 or head_group_ids.shape[0] != q.shape[2]:
+        raise ValueError(f"head_group_ids must have shape ({q.shape[2]},), got {tuple(head_group_ids.shape)}")
+    return head_group_ids.to(device=q.device)
+
+
+def _head_group_ids_are_cyclic(head_group_ids: Tensor) -> bool:
+    expected = torch.arange(head_group_ids.shape[0], device=head_group_ids.device, dtype=head_group_ids.dtype) % 4
+    return torch.equal(head_group_ids, expected)
+
+
+def _apply_multislope_cross_attn_rope_cyclic(  # noqa: PLR0913
+    q: Tensor,
+    k: Tensor,
+    rope_q_pos: Tensor,
+    rope_q_neg: Tensor,
+    rope_k_pos: Tensor,
+    rope_k_pos_charge2: Tensor,
+) -> tuple[Tensor, Tensor]:
+    n_grouped_heads = q.shape[2] // 4
+    q_grouped = q.reshape(q.shape[0], q.shape[1], n_grouped_heads, 4, q.shape[3])
+    k_grouped = k.reshape(k.shape[0], k.shape[1], n_grouped_heads, 4, k.shape[3])
+
+    q_pos = apply_rope(q_grouped[:, :, :, 0:2, :], rope_q_pos)
+    q_neg = apply_rope(q_grouped[:, :, :, 2:4, :], rope_q_neg)
+    q_out = torch.cat((q_pos, q_neg), dim=3).reshape_as(q)
+
+    k_charge1 = apply_rope(k_grouped[:, :, :, 0::2, :], rope_k_pos)
+    k_charge2 = apply_rope(k_grouped[:, :, :, 1::2, :], rope_k_pos_charge2)
+    k_out = torch.stack(
+        (
+            k_charge1[:, :, :, 0, :],
+            k_charge2[:, :, :, 0, :],
+            k_charge1[:, :, :, 1, :],
+            k_charge2[:, :, :, 1, :],
+        ),
+        dim=3,
+    ).reshape_as(k)
+
+    return q_out, k_out
+
+
 def apply_multislope_cross_attn_rope(  # noqa: PLR0913
     q: Tensor,
     k: Tensor,
@@ -291,7 +338,7 @@ def apply_multislope_cross_attn_rope(  # noqa: PLR0913
     rope_k_pos_charge2: Tensor,
     head_group_ids: Tensor,
 ) -> tuple[Tensor, Tensor]:
-    """Apply grouped multislope RoPE to cross-attention queries and keys.
+    """Apply cyclic multislope RoPE to cross-attention queries and keys.
 
     Each group is a ``(query sign, key charge)`` pair, where the sign selects
     the ion series direction (``+`` N-terminal, ``-`` C-terminal) and the charge
@@ -299,7 +346,7 @@ def apply_multislope_cross_attn_rope(  # noqa: PLR0913
     ``2*mz`` (a doubly-charged peak's neutral fragment mass is ``~2*mz``, which
     matches the neutral cumulative mass the query is rotated by).
 
-    Group order is ``[N1, N2, C1, C2]``:
+    Group order is cyclic ``[N1, N2, C1, C2]`` across heads:
     - ``N1`` uses ``(+, charge 1)``
     - ``N2`` uses ``(+, charge 2)``
     - ``C1`` uses ``(-, charge 1)``
@@ -320,32 +367,26 @@ def apply_multislope_cross_attn_rope(  # noqa: PLR0913
     rope_k_pos_charge2 : Tensor
         ``[sin(+2*mz), cos(+2*mz)]`` for charge-2 key positions.
     head_group_ids : Tensor
-        Integer tensor of shape ``(H,)`` assigning each head to one of the 4
-        geometry groups.
+        Integer tensor of shape ``(H,)``. Values must match the cyclic pattern
+        produced by :func:`build_cross_attn_head_group_ids`.
 
     Returns
     -------
     tuple[Tensor, Tensor]
         Rotated ``(q, k)`` tensors with the same shapes as the inputs.
     """
-    if head_group_ids.ndim != 1 or head_group_ids.shape[0] != q.shape[2]:
-        raise ValueError(f"head_group_ids must have shape ({q.shape[2]},), got {tuple(head_group_ids.shape)}")
+    head_group_ids = _validate_multislope_head_group_ids(q, head_group_ids)
+    if not _head_group_ids_are_cyclic(head_group_ids):
+        raise ValueError("multislope cross-attention requires cyclic head groups from build_cross_attn_head_group_ids.")
 
-    q_out = torch.empty_like(q)
-    k_out = torch.empty_like(k)
-    head_group_ids = head_group_ids.to(device=q.device)
-
-    for group_idx in range(4):
-        head_mask = head_group_ids == group_idx
-        if not head_mask.any():
-            continue
-
-        q_rope = rope_q_pos if group_idx in (0, 1) else rope_q_neg
-        k_rope = rope_k_pos if group_idx in (0, 2) else rope_k_pos_charge2
-        q_out[:, :, head_mask, :] = apply_rope(q[:, :, head_mask, :], q_rope)
-        k_out[:, :, head_mask, :] = apply_rope(k[:, :, head_mask, :], k_rope)
-
-    return q_out, k_out
+    return _apply_multislope_cross_attn_rope_cyclic(
+        q,
+        k,
+        rope_q_pos,
+        rope_q_neg,
+        rope_k_pos,
+        rope_k_pos_charge2,
+    )
 
 
 def apply_multislope_cross_attn_rope_packed(  # noqa: PLR0913
