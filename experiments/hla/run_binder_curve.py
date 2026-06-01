@@ -29,7 +29,7 @@ import typer
 from loguru import logger
 from reference_binder_counts_data import DATA_DIR
 
-from alphanovo.utils.figures.visual_config import EDGE_COLORS, PLOT_RCPARAMS, apply_style
+from alphanovo.utils.figures.config import EDGE_COLORS, PLOT_RCPARAMS, apply_style
 
 app = typer.Typer()
 

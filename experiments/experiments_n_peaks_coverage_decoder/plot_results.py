@@ -3,7 +3,7 @@ import pandas as pd
 import seaborn as sns
 from pyprojroot import here
 
-from alphanovo.utils.figures.visual_config import BRIGHT_PALETTE
+from alphanovo.utils.figures.config import BRIGHT_PALETTE
 
 
 def load_default_casanovo_results() -> pd.DataFrame:
