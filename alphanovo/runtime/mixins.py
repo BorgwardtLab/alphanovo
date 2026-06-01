@@ -445,6 +445,7 @@ class TrainingMixin:
             hf_shuffle_buffer_size=hf_shuffle_buffer_size,
             augmentation_config=augmentation_config,
             train_peak_field_columns=train_peak_field_columns,
+            enable_peak_features=self.config.model.enable_peak_features,
         )
 
     def _get_strategy(self) -> str | DDPStrategy:

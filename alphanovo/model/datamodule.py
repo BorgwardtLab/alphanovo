@@ -84,6 +84,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         hf_shuffle_buffer_size: int,
         augmentation_config: AugmentationConfig | None = None,
         train_peak_field_columns: tuple[str, ...] = (),
+        enable_peak_features: bool = False,
     ) -> None:
         super().__init__()
         self.augmentation_config = augmentation_config
@@ -118,6 +119,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.include_rt = include_rt
         self.hf_shuffle_buffer_size = hf_shuffle_buffer_size
         self.train_peak_field_columns = train_peak_field_columns
+        self.enable_peak_features = enable_peak_features
 
         self._generator = torch.Generator()
         self._generator.manual_seed(seed)
@@ -162,6 +164,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             "min_sequence_coverage": self.min_sequence_coverage,
             "context_path": self.context_path,
             "context_dim": self.context_dim,
+            "enable_peak_features": self.enable_peak_features,
         }
         if self.dataset_type == "streaming":
             dataset_kwargs["shuffle_buffer_size"] = self.hf_shuffle_buffer_size

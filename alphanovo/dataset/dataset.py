@@ -30,6 +30,7 @@ class BaseSpectraDataset(Dataset):
         self._augmentation: SpectrumTransform | None = None
         self._precursor_mz_noise_ppm: float = 0.0
         self._precursor_mz_column: str = "precursor_mz"
+        self._enable_peak_features: bool = False
 
     def _validate_columns(self, available_columns: list[str]) -> None:
         missing_columns = set(self._columns) - set(available_columns)
@@ -75,7 +76,8 @@ class BaseSpectraDataset(Dataset):
             noisy = precursor_mz + rng.normal(loc=0.0, scale=sigma_abs)
             item["model_precursor_mz"] = np.float32(max(noisy, np.finfo(np.float32).tiny))
 
-        item["peak_features"] = compute_peak_features(mzs, intensities)
+        if self._enable_peak_features:
+            item["peak_features"] = compute_peak_features(mzs, intensities)
         item["context"] = self._lookup_context(item)
         return item
 
@@ -169,11 +171,13 @@ class InMemoryDataset(BaseSpectraDataset):
         min_sequence_coverage: float = 0.0,
         augmentation: SpectrumTransform | None = None,
         precursor_mz_noise_ppm: float = 0.0,
+        enable_peak_features: bool = False,
     ) -> None:
         super().__init__()
         self.root_dir = root_dir
         self._augmentation = augmentation
         self._precursor_mz_noise_ppm = precursor_mz_noise_ppm
+        self._enable_peak_features = enable_peak_features
 
         self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
 

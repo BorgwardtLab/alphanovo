@@ -176,6 +176,7 @@ def test_rank_invariance_to_scaling():
 def test_collator_pads_peak_features(alphabet):
     """Two items with different peak counts collate correctly."""
     ds = BaseSpectraDataset()
+    ds._enable_peak_features = True
     ds._columns = ["charge", "precursor_mz", "sequence", "mods", "mod_sites", "nAA", "spec_idx"]
     item_a = ds._build_item(
         {"charge": 2, "precursor_mz": 400.0, "sequence": "PEP", "mods": "", "mod_sites": "", "nAA": 3, "spec_idx": 0},
@@ -195,6 +196,19 @@ def test_collator_pads_peak_features(alphabet):
     assert pf.shape == (2, 3, 8)
     # Shorter item should be zero-padded in the last position
     assert (pf[1, 2, :] == 0.0).all()
+
+
+def test_build_item_skips_peak_features_when_disabled():
+    """Default-disabled datasets must not compute or emit peak features."""
+    ds = BaseSpectraDataset()
+    assert ds._enable_peak_features is False
+    ds._columns = ["charge", "precursor_mz", "sequence", "mods", "mod_sites", "nAA", "spec_idx"]
+    item = ds._build_item(
+        {"charge": 2, "precursor_mz": 400.0, "sequence": "PEP", "mods": "", "mod_sites": "", "nAA": 3, "spec_idx": 0},
+        np.array([100.0, 200.0, 300.0]),
+        np.array([1.0, 0.5, 0.25]),
+    )
+    assert "peak_features" not in item
 
 
 def test_encoder_with_peak_features():
@@ -262,7 +276,7 @@ def test_full_model_forward_with_features(tiny_model_kwargs, create_test_batch):
     model._trainer.precision = "32-true"
     model._trainer.world_size = 1
 
-    batch = create_test_batch(batch_size=2, n_peaks=50)
+    batch = create_test_batch(batch_size=2, n_peaks=50, enable_peak_features=True)
     assert "peak_features" in batch
 
     loss = model.training_step(batch)

@@ -787,7 +787,7 @@ def create_test_batch(alphabet):
     parameterization, since pytest fixtures can't accept parameters from test functions.
     """
 
-    def _create_test_batch(batch_size=2, n_peaks=100, seq_len=None) -> BatchDict:
+    def _create_test_batch(batch_size=2, n_peaks=100, seq_len=None, *, enable_peak_features=False) -> BatchDict:
         """Create a test batch using real data from HDF files.
 
         Parameters
@@ -799,6 +799,9 @@ def create_test_batch(alphabet):
         seq_len : int, optional
             Not used; kept for backward compatibility. Sequence length is
             determined by actual peptide sequences in the data.
+        enable_peak_features : bool, optional
+            Whether the dataset should compute engineered peak features
+            (default: False, matching the production default).
 
         Returns
         -------
@@ -811,6 +814,7 @@ def create_test_batch(alphabet):
             str(dataset_path),
             preprocessing=PreprocessingConfig(n_peaks=n_peaks),
             is_preprocessed=False,
+            enable_peak_features=enable_peak_features,
         )
 
         batch = [dataset[i] for i in range(min(batch_size, len(dataset)))]

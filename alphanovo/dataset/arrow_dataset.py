@@ -103,11 +103,13 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         augmentation: SpectrumTransform | None = None,
         precursor_mz_noise_ppm: float = 0.0,
         peak_field_columns: tuple[str, ...] = (),
+        enable_peak_features: bool = False,
     ) -> None:
         super().__init__()
         self.root_dir = Path(root_dir)
         self._augmentation = augmentation
         self._precursor_mz_noise_ppm = precursor_mz_noise_ppm
+        self._enable_peak_features = enable_peak_features
         self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
         self._peak_field_columns = peak_field_columns
 
