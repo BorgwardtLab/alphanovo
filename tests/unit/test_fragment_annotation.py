@@ -2,9 +2,13 @@
 
 import pytest
 import torch
+from alphabase.peptide.fragment import FRAGMENT_TYPES, SERIES_MAPPING
 from torch import nn
 
 from alphanovo.model.losses.fragment_annotation import (
+    C_TERM_ION_CLASSES,
+    ION_FAMILIES,
+    N_TERM_ION_CLASSES,
     RETRIEVAL_GROUP_NAMES,
     FragmentAnnotationHead,
     FragmentRetrievalInputs,
@@ -138,6 +142,65 @@ class TestFragmentAnnotationHead:
         assert "fragment_charge_2plus_recall_y" in head.last_metrics
         assert torch.isfinite(head.last_metrics["fragment_charge_2plus_recall_y"])
 
+
+class TestBuildGroupPriors:
+    def test_class_indices_track_direction_id(self):
+        expected_nterm = [idx for idx, fam in enumerate(ION_FAMILIES) if FRAGMENT_TYPES[fam].direction_id == 1]
+        expected_cterm = [idx for idx, fam in enumerate(ION_FAMILIES) if FRAGMENT_TYPES[fam].direction_id == -1]
+
+        assert expected_nterm == N_TERM_ION_CLASSES
+        assert expected_cterm == C_TERM_ION_CLASSES
+        assert sorted(N_TERM_ION_CLASSES + C_TERM_ION_CLASSES) == list(range(len(ION_FAMILIES)))
+        assert set(N_TERM_ION_CLASSES).isdisjoint(C_TERM_ION_CLASSES)
+
+    def test_priors_aggregate_by_direction_not_fixed_slice(self, head):
+        torch.manual_seed(0)
+        ion_logits = torch.randn(2, 4, len(ION_FAMILIES))
+        charge_logits = torch.randn(2, 4, 2)
+
+        priors = head._build_group_priors(ion_logits, charge_logits)
+
+        ion_log_probs = torch.log_softmax(ion_logits, dim=-1)
+        charge_log_probs = torch.log_softmax(charge_logits, dim=-1)
+        nterm_prior = torch.logsumexp(ion_log_probs[..., N_TERM_ION_CLASSES], dim=-1)
+        cterm_prior = torch.logsumexp(ion_log_probs[..., C_TERM_ION_CLASSES], dim=-1)
+        expected = torch.stack(
+            (
+                nterm_prior + charge_log_probs[..., 0],
+                nterm_prior + charge_log_probs[..., 1],
+                cterm_prior + charge_log_probs[..., 0],
+                cterm_prior + charge_log_probs[..., 1],
+            ),
+            dim=-1,
+        )
+
+        assert priors.shape == (2, 4, len(RETRIEVAL_GROUP_NAMES))
+        assert torch.allclose(priors, expected)
+
+    def test_nterm_prior_excludes_cterm_mass(self, head):
+        """A peak that is purely C-terminal must not leak probability into the N-term prior."""
+        cterm_family = next(fam for fam in ION_FAMILIES if FRAGMENT_TYPES[fam].direction_id == -1)
+        cterm_class = ION_FAMILIES.index(cterm_family)
+
+        ion_logits = torch.full((1, 1, len(ION_FAMILIES)), -20.0)
+        ion_logits[0, 0, cterm_class] = 20.0
+        charge_logits = torch.zeros(1, 1, 2)
+
+        priors = head._build_group_priors(ion_logits, charge_logits)
+        nterm_charge1 = priors[0, 0, RETRIEVAL_GROUP_NAMES.index("nterm_charge1")]
+        cterm_charge1 = priors[0, 0, RETRIEVAL_GROUP_NAMES.index("cterm_charge1")]
+
+        assert cterm_charge1 > nterm_charge1
+        assert nterm_charge1 < -10.0
+
+    def test_series_mapping_order_is_documented_assumption(self):
+        """Guards the historical contiguous a,b,c,x,y,z layout the fixed slice once relied on."""
+        assert tuple(SERIES_MAPPING.keys()) == ION_FAMILIES
+        assert N_TERM_ION_CLASSES == [0, 1, 2]
+        assert C_TERM_ION_CLASSES == [3, 4, 5]
+
+
+class TestFragmentRetrieval:
     def test_fragment_retrieval_matches_naive_loop(self):  # noqa: C901, PLR0915
         class DummyDecoderLayer(nn.Module):
             def __init__(self, dim_model: int, n_head: int) -> None:

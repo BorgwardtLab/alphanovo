@@ -164,8 +164,6 @@ def contrastive_routing_inputs(alphabet):
     pep_out[1, 3, :3] = torch.tensor([4.0, 4.0, 0.0])
     pep_out[1, 4, :3] = torch.tensor([101.0, 0.0, 0.0])  # EOS token, should be masked
     pep_out[1, 5, :3] = torch.tensor([201.0, 0.0, 0.0])  # PAD token, should be masked
-    logits = torch.zeros(2, gt_tokens.shape[1], 32)
-
     return {
         "batch": batch,
         "memories": memories,
@@ -174,7 +172,6 @@ def contrastive_routing_inputs(alphabet):
         "gt_tokens": gt_tokens,
         "precursors": precursors,
         "pep_out": pep_out,
-        "logits": logits,
     }
 
 
@@ -325,11 +322,7 @@ class TestMultiObjectiveEnabled:
         encoder_mz = torch.rand(2, 101) * 1000
         gt_tokens = batch["gt_tokens"]
         precursors = batch["precursors"]
-        logits = torch.randn(2, gt_tokens.shape[1], mo_model.decoder.aa_encoder.num_embeddings)
-
-        losses = mo_model._compute_multi_objective_losses(
-            batch, memories, mem_masks, encoder_mz, gt_tokens, precursors, logits
-        )
+        losses = mo_model._compute_multi_objective_losses(batch, memories, mem_masks, encoder_mz, gt_tokens, precursors)
         assert "fragment_ion" in losses
         assert "fragment_charge" in losses
         assert "fragment_open_set" in losses
@@ -431,7 +424,6 @@ class TestMultiObjectiveEnabled:
                 inputs["encoder_mz"],
                 inputs["gt_tokens"],
                 inputs["precursors"],
-                inputs["logits"],
             )
 
         assert "contrastive" in losses
@@ -519,7 +511,6 @@ class TestMultiObjectiveEnabled:
                 inputs["encoder_mz"],
                 inputs["gt_tokens"],
                 inputs["precursors"],
-                inputs["logits"],
             )
 
         assert len(encoder_calls) == 2
@@ -603,7 +594,6 @@ class TestMultiObjectiveEnabled:
                 inputs["encoder_mz"],
                 inputs["gt_tokens"],
                 inputs["precursors"],
-                inputs["logits"],
             )
 
         expected_spectrum = model.spectrum_pooler(inputs["memories"][:, 2:], inputs["mem_masks"][:, 2:])
@@ -655,7 +645,6 @@ class TestMultiObjectiveEnabled:
                 inputs["encoder_mz"],
                 inputs["gt_tokens"],
                 inputs["precursors"],
-                inputs["logits"],
             )
 
         expected_spectrum = model.spectrum_pooler(inputs["memories"][:, 3:], inputs["mem_masks"][:, 3:])

@@ -138,7 +138,6 @@ class MultiObjectiveMixin:
         encoder_mz: Tensor,
         gt_tokens: Tensor,
         precursors: Tensor,
-        logits: Tensor,
         decoder_aux_cache: DecoderAuxCache | None = None,
     ) -> dict[str, Tensor]:
         """Compute all enabled auxiliary losses.
@@ -157,8 +156,6 @@ class MultiObjectiveMixin:
             Ground-truth token indices of shape ``(B, L)``.
         precursors : Tensor
             Precursor info of shape ``(B, 3+)``.
-        logits : Tensor
-            Decoder logits of shape ``(B, L, V)``.
 
         Returns
         -------

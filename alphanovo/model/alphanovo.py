@@ -537,7 +537,6 @@ class AlphaNovo(
                 encoder_output.encoder_mz,
                 gt_tokens,
                 precursors,
-                logits,
                 decoder_aux_cache,
             )
             loss = self._combine_losses(ce_loss, aux_losses)
