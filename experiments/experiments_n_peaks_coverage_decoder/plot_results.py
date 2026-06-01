@@ -14,7 +14,6 @@ def load_default_casanovo_results() -> pd.DataFrame:
 
 
 def make_plot(dfs: list[pd.DataFrame]) -> None:
-    colors = BRIGHT_PALETTE
     # Create a new 'settings' column by concatenating coverage, n_peaks and model
     dfs["settings"] = dfs.apply(
         lambda row: f"{row['model']} (n_peaks={row['n_peaks']}, coverage={row['coverage']})",
@@ -37,7 +36,7 @@ def make_plot(dfs: list[pd.DataFrame]) -> None:
             y="value",
             hue="settings",
             errorbar=None,
-            palette=colors[: len(dfs["settings"].unique())],
+            palette=BRIGHT_PALETTE[: len(dfs["settings"].unique())],
             width=0.8,  # Increase bar width
         )
 
