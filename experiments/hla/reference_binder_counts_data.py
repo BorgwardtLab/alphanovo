@@ -5,8 +5,7 @@ from collections import defaultdict
 from pathlib import Path
 
 import pandas as pd
-
-from alphanovo.utils.figures.immunopeptidomics.motifs import (
+from motifs import (
     AMINO_ACIDS,
     find_reference_mat,
     load_reference_pssm,
