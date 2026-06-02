@@ -17,15 +17,28 @@ def _write_stream(path: Path, data: dict[str, list]) -> None:
         writer.write_table(table)
 
 
-@pytest.fixture
-def hf_split_with_metadata(tmp_path: Path) -> Path:
-    root = tmp_path / "hf_dataset"
+def _make_hf_split(tmp_path: Path, name: str, shards: list[dict[str, list]]) -> Path:
+    """Write ``shards`` as Arrow files under ``tmp_path/name/train`` with HF split metadata.
+
+    The written ``num_examples`` is the total row count across all shards. Returns the
+    split directory.
+    """
+    root = tmp_path / name
     split_dir = root / "train"
     split_dir.mkdir(parents=True)
-    _write_stream(split_dir / "data-00000-of-00001.arrow", _sample_shard_data())
-    dataset_info = DatasetInfo(splits={"train": {"name": "train", "num_examples": 2, "num_bytes": 0}})
-    dataset_info.write_to_directory(str(root))
+    n_shards = len(shards)
+    for i, shard in enumerate(shards):
+        _write_stream(split_dir / f"data-{i:05d}-of-{n_shards:05d}.arrow", shard)
+    num_examples = sum(len(shard["sequence"]) for shard in shards)
+    DatasetInfo(splits={"train": {"name": "train", "num_examples": num_examples, "num_bytes": 0}}).write_to_directory(
+        str(root)
+    )
     return split_dir
+
+
+@pytest.fixture
+def hf_split_with_metadata(tmp_path: Path) -> Path:
+    return _make_hf_split(tmp_path, "hf_dataset", [_sample_shard_data()])
 
 
 def _sample_shard_data() -> dict[str, list]:
@@ -64,19 +77,10 @@ def _sample_shard_data_many(n_rows: int = 10) -> dict[str, list]:
 
 @pytest.fixture
 def hf_split_with_metadata_many(tmp_path: Path) -> Path:
-    root = tmp_path / "hf_dataset_many"
-    split_dir = root / "train"
-    split_dir.mkdir(parents=True)
-
     data = _sample_shard_data_many(10)
     first_shard = {key: values[:5] for key, values in data.items()}
     second_shard = {key: values[5:] for key, values in data.items()}
-    _write_stream(split_dir / "data-00000-of-00002.arrow", first_shard)
-    _write_stream(split_dir / "data-00001-of-00002.arrow", second_shard)
-
-    dataset_info = DatasetInfo(splits={"train": {"name": "train", "num_examples": 10, "num_bytes": 0}})
-    dataset_info.write_to_directory(str(root))
-    return split_dir
+    return _make_hf_split(tmp_path, "hf_dataset_many", [first_shard, second_shard])
 
 
 def _sample_shard_data_coverage_and_overlength() -> dict[str, list]:
@@ -104,13 +108,7 @@ def _sample_shard_data_coverage_and_overlength() -> dict[str, list]:
 
 @pytest.fixture
 def hf_split_coverage_and_overlength(tmp_path: Path) -> Path:
-    root = tmp_path / "hf_dataset_cov_len"
-    split_dir = root / "train"
-    split_dir.mkdir(parents=True)
-    _write_stream(split_dir / "data-00000-of-00001.arrow", _sample_shard_data_coverage_and_overlength())
-    dataset_info = DatasetInfo(splits={"train": {"name": "train", "num_examples": 3, "num_bytes": 0}})
-    dataset_info.write_to_directory(str(root))
-    return split_dir
+    return _make_hf_split(tmp_path, "hf_dataset_cov_len", [_sample_shard_data_coverage_and_overlength()])
 
 
 def test_hf_streaming_dataset_yields_expected(hf_split_with_metadata: Path) -> None:
