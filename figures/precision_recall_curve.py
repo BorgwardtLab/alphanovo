@@ -40,7 +40,7 @@ from pyprojroot import here
 
 from alphanovo.constants import TOKENS
 from alphanovo.tokenizers.tokenizers import Alphabet
-from alphanovo.utils.figures.config import EDGE_COLORS, PLOT_RCPARAMS, apply_style
+from alphanovo.utils.figures.config import EDGE_COLORS, apply_style
 
 apply_style()
 
@@ -161,8 +161,6 @@ def plot_precision_recall_curves(
     merged_df: pd.DataFrame, models_config: dict[str, dict[str, str]], output_path: str | Path, plot_config: dict
 ) -> None:
     """Generate and save precision-recall curves plot."""
-
-    plt.rcParams.update(PLOT_RCPARAMS)
 
     fig, ax = plt.subplots(figsize=plot_config["figsize"])
 
