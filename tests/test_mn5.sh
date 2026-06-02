@@ -102,7 +102,7 @@ singularity exec \
         hostname; date
         echo \"CUDA_VISIBLE_DEVICES=\${CUDA_VISIBLE_DEVICES:-unset}\"
 
-        PYTHONUNBUFFERED=1 python -m pytest -sv --capture=no --durations=0 --run-integration ./tests/
+        PYTHONUNBUFFERED=1 python -m pytest -sv --capture=no --durations=0 ./tests/
     "
 
 echo "Job finished at $(date)"
