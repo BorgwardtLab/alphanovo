@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 
-from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
+from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 
 
 class ColumnConfig:
@@ -44,11 +44,7 @@ class ColumnConfig:
 
     @classmethod
     def validate_isolation_window_column_selection(cls, columns: Sequence[str]) -> None:
-        requested = set(columns) & set(cls.isolation_window_columns)
-        if requested and requested != set(cls.isolation_window_columns):
-            raise ValueError(
-                f"Isolation-window metadata columns must be requested together: {list(cls.isolation_window_columns)}"
-            )
+        validate_isolation_window_completeness(set(columns))
 
     @classmethod
     def append_isolation_window_columns_if_available(
@@ -56,13 +52,8 @@ class ColumnConfig:
         columns: list[str],
         available_columns: set[str],
     ) -> list[str]:
-        present = available_columns & set(cls.isolation_window_columns)
-        if not present:
+        if not validate_isolation_window_completeness(available_columns, where="materialized HF dataset"):
             return columns
-        if present != set(cls.isolation_window_columns):
-            raise ValueError(
-                f"Isolation-window metadata columns must be present together: {list(cls.isolation_window_columns)}"
-            )
 
         result = list(columns)
         for col in cls.isolation_window_columns:

@@ -23,6 +23,39 @@ def validate_precursor_match_mode(mode: str) -> PrecursorMatchMode:
     return cast("PrecursorMatchMode", mode)
 
 
+def validate_isolation_window_completeness(present: set[str], *, where: str = "") -> bool:
+    """Check that isolation-window metadata columns appear together.
+
+    Parameters
+    ----------
+    present : set[str]
+        Column names available in the source.
+    where : str, optional
+        Location description appended to the error message.
+
+    Returns
+    -------
+    bool
+        ``True`` when all three isolation-window columns are present, ``False``
+        when none are.
+
+    Raises
+    ------
+    ValueError
+        If only a strict, non-empty subset of the columns is present.
+    """
+    expected = set(ISOLATION_WINDOW_COLUMNS)
+    available = present & expected
+    if not available:
+        return False
+    if available != expected:
+        location = f" in {where}" if where else ""
+        raise ValueError(
+            f"Isolation-window metadata columns must be present together{location}: {list(ISOLATION_WINDOW_COLUMNS)}"
+        )
+    return True
+
+
 def _validate_common_inputs(
     precursors: torch.Tensor,
     isolation_window_width: float,
@@ -80,7 +113,7 @@ def _per_spectrum_window_centers_offsets(  # noqa: PLR0913
     if isolation_windows is None:
         return _fixed_window_centers_offsets(precursor_mzs, half_width)
 
-    if isolation_windows.dim() != 2 or isolation_windows.shape != (base_batch_size, 3):
+    if isolation_windows.shape != (base_batch_size, 3):
         raise ValueError(
             "isolation_windows must have shape (batch_size, 3) with [target_mz, lower_offset, upper_offset]."
         )

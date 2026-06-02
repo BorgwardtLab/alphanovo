@@ -19,7 +19,7 @@ from loguru import logger
 from pyarrow import ipc
 from tqdm import tqdm
 
-from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
+from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 from alphanovo.utils.logging import configure_logging
 
 _COLUMNS_EXCLUDED_FROM_ARROW = {
@@ -199,13 +199,7 @@ def hdf_to_arrow(
 
 def _normalize_arrow_precursor_df(precursor_df: pd.DataFrame) -> pd.DataFrame:
     isolation_columns = set(ISOLATION_WINDOW_COLUMNS)
-    present_isolation_columns = isolation_columns & set(precursor_df.columns)
-    if present_isolation_columns and present_isolation_columns != isolation_columns:
-        raise ValueError(
-            f"Isolation-window metadata columns must be present together: {list(ISOLATION_WINDOW_COLUMNS)}"
-        )
-
-    if present_isolation_columns:
+    if validate_isolation_window_completeness(set(precursor_df.columns)):
         for col in ISOLATION_WINDOW_COLUMNS:
             try:
                 precursor_df[col] = pd.to_numeric(precursor_df[col], errors="raise").astype(float)

@@ -19,6 +19,7 @@ from alphanovo.dataset.dataset import BaseSpectraDataset, decoder_position_count
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.transforms import SpectrumTransform
 from alphanovo.tokenizers import Alphabet
+from alphanovo.utils.isolation_windows import validate_isolation_window_completeness
 
 
 def _discover_shards(root: Path) -> list[str]:
@@ -118,8 +119,6 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         self._max_length = max_length
         self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
         self._peak_field_columns = peak_field_columns
-        self._auto_include_isolation_windows = columns is None
-
         self._preprocessing = preprocessing
         self._is_preprocessed = is_preprocessed
         self._min_sequence_coverage = min_sequence_coverage
@@ -146,19 +145,14 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
             include_fragment_indices=False,
         )
 
-        self._validate_schema()
+        self._validate_schema(auto_include_isolation_windows=columns is None)
 
-    def _validate_schema(self) -> None:
+    def _validate_schema(self, *, auto_include_isolation_windows: bool) -> None:
         available = set(self._base_iterable.column_names)
-        if self._auto_include_isolation_windows:
+        if auto_include_isolation_windows:
             self._columns = ColumnConfig.append_isolation_window_columns_if_available(self._columns, available)
         else:
-            present = available & set(ColumnConfig.isolation_window_columns)
-            if present and present != set(ColumnConfig.isolation_window_columns):
-                raise ValueError(
-                    "Isolation-window metadata columns must be present together in materialized HF dataset: "
-                    f"{list(ColumnConfig.isolation_window_columns)}"
-                )
+            validate_isolation_window_completeness(available, where="materialized HF dataset")
 
         required = set(self._columns) | {"mzs", "intensities"} | set(self._peak_field_columns)
         missing = sorted(required - available)

@@ -26,7 +26,7 @@ from rich.progress import (
 )
 
 from alphanovo.dataset.preprocessing import PreprocessingConfig
-from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
+from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 
 VALID_HDF_SUFFIXES = (".hdf", ".h5")
 
@@ -72,7 +72,6 @@ def scan_hdf_files(
     total_precursor_rows = 0
     total_fragment_rows = 0
     optional_columns = optional_columns or set()
-    isolation_columns = set(ISOLATION_WINDOW_COLUMNS)
 
     for p in paths:
         with h5py.File(p, "r") as f:
@@ -81,11 +80,7 @@ def scan_hdf_files(
             total_fragment_rows += f["library"]["fragment_df"]["mz"].shape[0]
 
             hdf_cols = set(precursor_df.keys())
-            present_isolation_columns = hdf_cols & isolation_columns
-            if present_isolation_columns and present_isolation_columns != isolation_columns:
-                raise ValueError(
-                    f"Isolation-window metadata columns must be present together in {p}: {sorted(isolation_columns)}"
-                )
+            validate_isolation_window_completeness(hdf_cols, where=str(p))
             missing = (required_columns - optional_columns) - hdf_cols
             if missing:
                 raise ValueError(f"Columns {missing} not found in {p}")
@@ -99,18 +94,12 @@ def append_available_hdf_isolation_window_columns(
 ) -> list[str]:
     """Append isolation-window columns when any HDF file provides the complete triple."""
     result = list(columns)
-    isolation_columns = set(ISOLATION_WINDOW_COLUMNS)
     include_isolation_columns = False
 
     for path in paths:
         with h5py.File(path, "r") as file_handler:
             precursor_columns = set(file_handler["library"]["precursor_df"].keys())
-        present = precursor_columns & isolation_columns
-        if present and present != isolation_columns:
-            raise ValueError(
-                f"Isolation-window metadata columns must be present together in {path}: {sorted(isolation_columns)}"
-            )
-        include_isolation_columns |= present == isolation_columns
+        include_isolation_columns |= validate_isolation_window_completeness(precursor_columns, where=str(path))
 
     if include_isolation_columns:
         for col in ISOLATION_WINDOW_COLUMNS:
