@@ -58,6 +58,9 @@ class DeNovoDataModule(pl.LightningDataModule):
         context vectors will be looked up and included in each batch.
     context_dim : int
         Dimension of the context vectors stored in the JSON file.
+    load_isolation_windows : bool
+        When True, load per-spectrum isolation-window columns in every split
+        (derived from precursor_match_mode == "window").
     """
 
     def __init__(  # noqa: PLR0913 # Too many arguments
@@ -86,6 +89,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         train_peak_field_columns: tuple[str, ...] = (),
         enable_peak_features: bool = False,
         max_length: int | None = None,
+        load_isolation_windows: bool = False,
     ) -> None:
         super().__init__()
         self.augmentation_config = augmentation_config
@@ -119,6 +123,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         )
         self.is_preprocessed = is_preprocessed
         self.min_sequence_coverage = min_sequence_coverage
+        self.load_isolation_windows = load_isolation_windows
         self.seed = seed
         self.include_rt = include_rt
         self.hf_shuffle_buffer_size = hf_shuffle_buffer_size
@@ -167,6 +172,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             "context_path": self.context_path,
             "context_dim": self.context_dim,
             "enable_peak_features": self.enable_peak_features,
+            "load_isolation_windows": self.load_isolation_windows,
         }
         if self.max_length is not None:
             dataset_kwargs["alphabet"] = self.alphabet

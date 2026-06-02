@@ -88,6 +88,9 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         Buffer size passed to HF ``IterableDataset.shuffle``.
     seed : int
         Base shuffle seed.
+    load_isolation_windows : bool
+        When True, include the isolation-window columns when the materialized
+        schema provides the complete triple. Defaults to False.
     """
 
     def __init__(  # noqa: PLR0913
@@ -109,6 +112,7 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         enable_peak_features: bool = False,
         alphabet: Alphabet | None = None,
         max_length: int | None = None,
+        load_isolation_windows: bool = False,
     ) -> None:
         super().__init__()
         self.root_dir = Path(root_dir)
@@ -145,14 +149,13 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
             include_fragment_indices=False,
         )
 
-        self._validate_schema(auto_include_isolation_windows=columns is None)
+        self._validate_schema(load_isolation_windows=load_isolation_windows)
 
-    def _validate_schema(self, *, auto_include_isolation_windows: bool) -> None:
+    def _validate_schema(self, *, load_isolation_windows: bool) -> None:
         available = set(self._base_iterable.column_names)
-        if auto_include_isolation_windows:
-            self._columns = ColumnConfig.append_isolation_window_columns_if_available(self._columns, available)
-        else:
-            validate_isolation_window_completeness(available, where="materialized HF dataset")
+        has_complete_triple = validate_isolation_window_completeness(available, where="materialized HF dataset")
+        if load_isolation_windows and has_complete_triple:
+            self._columns = ColumnConfig.with_isolation_window_columns(self._columns)
 
         required = set(self._columns) | {"mzs", "intensities"} | set(self._peak_field_columns)
         missing = sorted(required - available)

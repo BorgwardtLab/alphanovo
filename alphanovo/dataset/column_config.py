@@ -47,14 +47,8 @@ class ColumnConfig:
         validate_isolation_window_completeness(set(columns))
 
     @classmethod
-    def append_isolation_window_columns_if_available(
-        cls,
-        columns: list[str],
-        available_columns: set[str],
-    ) -> list[str]:
-        if not validate_isolation_window_completeness(available_columns, where="materialized HF dataset"):
-            return columns
-
+    def with_isolation_window_columns(cls, columns: list[str]) -> list[str]:
+        """Return ``columns`` with the isolation-window triple appended (deduped)."""
         result = list(columns)
         for col in cls.isolation_window_columns:
             if col not in result:

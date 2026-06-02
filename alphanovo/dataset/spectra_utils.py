@@ -26,7 +26,7 @@ from rich.progress import (
 )
 
 from alphanovo.dataset.preprocessing import PreprocessingConfig
-from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
+from alphanovo.utils.isolation_windows import validate_isolation_window_completeness
 
 VALID_HDF_SUFFIXES = (".hdf", ".h5")
 
@@ -86,27 +86,6 @@ def scan_hdf_files(
                 raise ValueError(f"Columns {missing} not found in {p}")
 
     return total_precursor_rows, total_fragment_rows
-
-
-def append_available_hdf_isolation_window_columns(
-    paths: Sequence[str | Path],
-    columns: Sequence[str],
-) -> list[str]:
-    """Append isolation-window columns when any HDF file provides the complete triple."""
-    result = list(columns)
-    include_isolation_columns = False
-
-    for path in paths:
-        with h5py.File(path, "r") as file_handler:
-            precursor_columns = set(file_handler["library"]["precursor_df"].keys())
-        include_isolation_columns |= validate_isolation_window_completeness(precursor_columns, where=str(path))
-
-    if include_isolation_columns:
-        for col in ISOLATION_WINDOW_COLUMNS:
-            if col not in result:
-                result.append(col)
-
-    return result
 
 
 def preallocate_arrays(

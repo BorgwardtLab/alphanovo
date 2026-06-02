@@ -148,6 +148,7 @@ def test_hf_streaming_dataset_includes_isolation_window_columns_when_available(t
         is_preprocessed=True,
         shuffle_buffer_size=100,
         seed=42,
+        load_isolation_windows=True,
     )
 
     items = list(itertools.islice(dataset, 2))

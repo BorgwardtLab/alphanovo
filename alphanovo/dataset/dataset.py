@@ -10,7 +10,6 @@ from alphanovo.dataset.context_lookup import ContextLookup
 from alphanovo.dataset.peak_features import compute_peak_features
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.spectra_utils import (
-    append_available_hdf_isolation_window_columns,
     apply_peak_selection,
     available_precursor_columns,
     get_spectrum_data,
@@ -159,6 +158,9 @@ class InMemoryDataset(BaseSpectraDataset):
         context vectors will be looked up and included in each item.
     context_dim : int, optional
         Dimension of the context vectors stored in the JSON file.
+    load_isolation_windows : bool, optional
+        When True, load the isolation-window columns as optional precursor
+        columns (NaN-filled where a source lacks them). Defaults to False.
 
     Attributes
     ----------
@@ -187,6 +189,7 @@ class InMemoryDataset(BaseSpectraDataset):
         enable_peak_features: bool = False,
         alphabet: Alphabet | None = None,
         max_length: int | None = None,
+        load_isolation_windows: bool = False,
     ) -> None:
         super().__init__()
         self.root_dir = root_dir
@@ -207,12 +210,9 @@ class InMemoryDataset(BaseSpectraDataset):
             include_context_metadata=context_path is not None,
         )
 
-        auto_include_isolation_windows = columns is None
-        if auto_include_isolation_windows:
-            self._columns = append_available_hdf_isolation_window_columns(files, self._columns)
-        optional_columns = (
-            set(ColumnConfig.isolation_window_columns) & set(self._columns) if auto_include_isolation_windows else set()
-        )
+        if load_isolation_windows:
+            self._columns = ColumnConfig.with_isolation_window_columns(self._columns)
+        optional_columns = set(ColumnConfig.isolation_window_columns) if load_isolation_windows else set()
         fragment_columns = ColumnConfig.build_fragment_columns()
         accumulated_precursors, accumulated_fragments = load_speclibs(
             files,

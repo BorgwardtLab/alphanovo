@@ -349,6 +349,7 @@ class TrainingMixin:
 
         train_peak_field_columns = ("fragment_types", "fragment_charges", "fragment_numbers") if frag_enabled else ()
 
+        load_isolation_windows = self.config.inference.precursor_match_mode == "window"
         self.datamodule = DeNovoDataModule(
             train_paths=train_paths,
             valid_paths=valid_paths,
@@ -373,6 +374,7 @@ class TrainingMixin:
             train_peak_field_columns=train_peak_field_columns,
             enable_peak_features=self.config.model.enable_peak_features,
             max_length=self.config.model.max_length,
+            load_isolation_windows=load_isolation_windows,
         )
 
     def _get_strategy(self) -> str | DDPStrategy:

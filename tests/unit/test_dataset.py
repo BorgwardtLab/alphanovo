@@ -300,7 +300,7 @@ def test_in_memory_dataset_loads_isolation_window_columns(tmp_path) -> None:
         },
     )
 
-    dataset = InMemoryDataset(str(hdf_path), is_preprocessed=True)
+    dataset = InMemoryDataset(str(hdf_path), is_preprocessed=True, load_isolation_windows=True)
     item = dataset[0]
 
     assert item["isolation_window_target_mz"] == 500.1
@@ -321,7 +321,7 @@ def test_in_memory_dataset_fills_missing_isolation_columns_for_mixed_hdfs(tmp_pa
         },
     )
 
-    dataset = InMemoryDataset([str(old_hdf), str(new_hdf)], is_preprocessed=True)
+    dataset = InMemoryDataset([str(old_hdf), str(new_hdf)], is_preprocessed=True, load_isolation_windows=True)
     items = [dataset[0], dataset[1]]
     missing_items = [item for item in items if np.isnan(item["isolation_window_target_mz"])]
     finite_items = [item for item in items if not np.isnan(item["isolation_window_target_mz"])]
