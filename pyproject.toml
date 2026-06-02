@@ -65,6 +65,7 @@ dev = [
     "matplotlib_venn",
     "textual>=6.2.1",
     "xdoctest>=1.1.0",
+    "plotly>=6.7.0",
 ]
 # Only required when building the HLA composite figure
 # (experiments/hla/plot_reference_binder_counts.py); scanpy is used to load
@@ -153,6 +154,17 @@ ignore = [
     "D",
     "ANN",
     "ARG"
+]
+"experiments/plasma_bcr/**.py" = [
+    "PLR0913",  # Typer CLIs and plot helpers take many parameters
+    "PLR0911",  # branchy origin-tree classification
+    "PLR0915",  # long analysis main functions
+    "C901",     # ditto complexity
+    "FBT001", "FBT002", "FBT003",  # boolean Typer flags
+    "B905",     # zip over equal-length DataFrame columns
+    "PD009", "PD010", "PD011",  # opinionated pandas style (cf. PD002/PD901 ignored globally)
+    "PERF401",  # manual list building kept for readability
+    "TRY300",   # return inside try is clearer here
 ]
 
 
