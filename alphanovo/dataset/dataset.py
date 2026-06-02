@@ -1,4 +1,4 @@
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from alphabase.spectral_library.flat import SpecLibFlat
@@ -12,6 +12,37 @@ from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.spectra_utils import get_spectrum_data, load_speclibs, preprocess_spectrum, resolve_hdf_paths
 from alphanovo.dataset.transforms import SpectrumTransform
 from alphanovo.utils.io import get_worker_rng
+
+if TYPE_CHECKING:
+    from alphanovo.tokenizers import Alphabet
+
+
+def decoder_position_count(alphabet: "Alphabet", sequence: str, mods: str, mod_sites: str) -> int:
+    """Number of decoder positions a peptide consumes.
+
+    Mirrors the collate/decoder bookkeeping exactly: the ``BatchConverter`` wraps the
+    encoded peptide in ``<cls>``/``<eos>`` (``+2``) and the decoder prepends one precursor
+    token (``+1``). A peptide encoding to ``E`` tokens therefore occupies ``E + 3`` slots in
+    the decoder's positional embedding, which provides ``max_length + 2`` slots.
+
+    Parameters
+    ----------
+    alphabet : Alphabet
+        Tokenizer used to encode the peptide (terminal modifications add tokens, so the
+        encoded length is not always the residue count).
+    sequence : str
+        Bare amino-acid sequence.
+    mods : str
+        Modification string in alphabase format.
+    mod_sites : str
+        Modification site string in alphabase format.
+
+    Returns
+    -------
+    int
+        The number of decoder positions the peptide occupies.
+    """
+    return len(alphabet.encode(sequence, mods, mod_sites)) + 3
 
 
 class BaseSpectraDataset(Dataset):
@@ -151,6 +182,8 @@ class InMemoryDataset(BaseSpectraDataset):
         min_sequence_coverage: float = 0.0,
         augmentation: SpectrumTransform | None = None,
         precursor_mz_noise_ppm: float = 0.0,
+        alphabet: "Alphabet | None" = None,
+        max_length: int | None = None,
     ) -> None:
         super().__init__()
         self.root_dir = root_dir
@@ -180,9 +213,40 @@ class InMemoryDataset(BaseSpectraDataset):
         self.speclib_flat._fragment_df = accumulated_fragments
 
         self._validate_columns(self.speclib_flat.precursor_df.columns)
+        if alphabet is not None and max_length is not None:
+            self._filter_by_max_length(alphabet, max_length)
         self._preprocessing = preprocessing
         logger.trace(f"InMemoryDataset initialized with {len(self)} items")
         self._is_preprocessed = is_preprocessed
+
+    def _filter_by_max_length(self, alphabet: "Alphabet", max_length: int) -> None:
+        """Drop peptides that do not fit the decoder's positional embedding.
+
+        Peptides consuming more than ``max_length + 2`` decoder positions (see
+        :func:`decoder_position_count`) would index past the positional embedding and crash
+        the model, so they are removed from the in-memory precursor table.
+        """
+        df = self.speclib_flat.precursor_df
+        budget = max_length + 2
+        keep = df.apply(
+            lambda r: (
+                decoder_position_count(
+                    alphabet,
+                    self._normalize_value(r["sequence"]),
+                    self._normalize_value(r["mods"]),
+                    self._normalize_value(r["mod_sites"]),
+                )
+                <= budget
+            ),
+            axis=1,
+        )
+        dropped = int((~keep).sum())
+        if dropped:
+            logger.info(
+                f"Filtered {dropped}/{len(df)} peptides exceeding max_length={max_length} "
+                f"(more than {budget} decoder positions)."
+            )
+            self.speclib_flat._precursor_df = df[keep].reset_index(drop=True)
 
     def __len__(self) -> int:
         return len(self.speclib_flat.precursor_df)

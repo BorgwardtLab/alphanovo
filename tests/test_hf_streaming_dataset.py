@@ -8,6 +8,7 @@ from datasets import DatasetInfo
 from pyarrow import ipc
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset, read_hf_split_num_examples
+from alphanovo.tokenizers import Alphabet
 
 
 def _write_stream(path: Path, data: dict[str, list]) -> None:
@@ -113,6 +114,26 @@ def test_hf_streaming_dataset_sequence_coverage_filter(hf_split_with_metadata: P
     items = list(dataset)
     assert len(items) == 1
     assert items[0]["sequence"] == "MPEPTIDE"
+
+
+def test_hf_streaming_dataset_max_length_filter(hf_split_with_metadata: Path) -> None:
+    """Peptides exceeding the decoder position budget are skipped while streaming.
+
+    With ``max_length=8`` the budget is ``10`` decoder positions. ``PEPTIDE`` (7 tokens ->
+    10 positions) fits; ``MPEPTIDE`` (8 tokens -> 11 positions) does not and is skipped.
+    """
+    dataset = StreamingDataset(
+        root_dir=hf_split_with_metadata,
+        is_preprocessed=True,
+        shuffle_buffer_size=100,
+        seed=42,
+        alphabet=Alphabet(),
+        max_length=8,
+    )
+
+    items = list(dataset)
+    assert len(items) == 1
+    assert items[0]["sequence"] == "PEPTIDE"
 
 
 def test_read_hf_split_num_examples_reads_dataset_metadata(hf_split_with_metadata: Path) -> None:

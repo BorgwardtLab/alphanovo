@@ -3,7 +3,7 @@
 import json
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import torch
@@ -14,9 +14,12 @@ from torch.utils.data import IterableDataset
 
 from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.context_lookup import ContextLookup
-from alphanovo.dataset.dataset import BaseSpectraDataset
+from alphanovo.dataset.dataset import BaseSpectraDataset, decoder_position_count
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.transforms import SpectrumTransform
+
+if TYPE_CHECKING:
+    from alphanovo.tokenizers import Alphabet
 
 
 def _discover_shards(root: Path) -> list[str]:
@@ -102,11 +105,15 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         shuffle: bool = False,
         augmentation: SpectrumTransform | None = None,
         precursor_mz_noise_ppm: float = 0.0,
+        alphabet: "Alphabet | None" = None,
+        max_length: int | None = None,
     ) -> None:
         super().__init__()
         self.root_dir = Path(root_dir)
         self._augmentation = augmentation
         self._precursor_mz_noise_ppm = precursor_mz_noise_ppm
+        self._alphabet = alphabet
+        self._max_length = max_length
         self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
         self._columns = ColumnConfig.build_precursor_columns(
             columns,
@@ -179,6 +186,16 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
                 and row[ColumnConfig.sequence_coverage_col] < self._min_sequence_coverage
             ):
                 continue
+
+            if self._alphabet is not None and self._max_length is not None:
+                positions = decoder_position_count(
+                    self._alphabet,
+                    self._normalize_value(row["sequence"]),
+                    self._normalize_value(row["mods"]),
+                    self._normalize_value(row["mod_sites"]),
+                )
+                if positions > self._max_length + 2:
+                    continue
 
             mzs = np.asarray(row["mzs"], dtype=np.float32)
             intensities = np.asarray(row["intensities"], dtype=np.float32)

@@ -82,6 +82,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         include_rt: bool = False,
         hf_shuffle_buffer_size: int,
         augmentation_config: AugmentationConfig | None = None,
+        max_length: int | None = None,
     ) -> None:
         super().__init__()
         self.augmentation_config = augmentation_config
@@ -103,6 +104,8 @@ class DeNovoDataModule(pl.LightningDataModule):
             raise ValueError(f"Unsupported dataset type: {self.dataset_type}, must be one of {sorted(DATASET_CLASSES)}")
         if alphabet is None:
             raise ValueError("Alphabet is required")
+        self.alphabet = alphabet
+        self.max_length = max_length
         self.context_path = context_path
         self.context_dim = context_dim
         self.collate_fn = Collator(
@@ -141,6 +144,9 @@ class DeNovoDataModule(pl.LightningDataModule):
             "context_path": self.context_path,
             "context_dim": self.context_dim,
         }
+        if self.max_length is not None:
+            dataset_kwargs["alphabet"] = self.alphabet
+            dataset_kwargs["max_length"] = self.max_length
         if self.dataset_type == "streaming":
             dataset_kwargs["shuffle_buffer_size"] = self.hf_shuffle_buffer_size
             dataset_kwargs["seed"] = self.seed

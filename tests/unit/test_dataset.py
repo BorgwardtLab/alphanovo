@@ -4,6 +4,7 @@ import torch
 from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.dataset.preprocessing import PreprocessingConfig
+from alphanovo.model.datamodule import DeNovoDataModule
 
 
 def _create_dataloader(dataset, batch_size=32, *, shuffle=True, alphabet=None, include_rt=False):
@@ -162,3 +163,51 @@ def test_spectra_dataset(test_data) -> None:
 
     assert found_match_vhkphk, "Failed to find VHKPHK sequence in InMemoryDataset"
     assert found_match_rpisadsaimnpask, "Failed to find RPISADSAIMNPASK sequence in InMemoryDataset"
+
+
+def test_in_memory_dataset_filters_peptides_exceeding_max_length(test_data) -> None:
+    """Peptides whose decoder length exceeds the max_length position budget are excluded.
+
+    The decoder prepends a precursor token and the BatchConverter wraps each peptide in
+    ``<cls>``/``<eos>``, so a peptide encoding to ``E`` tokens consumes ``E + 3`` decoder
+    positions. The positional embedding provides ``max_length + 2`` slots, so only peptides
+    with ``E + 3 <= max_length + 2`` fit; the rest must be filtered out of the dataset.
+    """
+    alphabet = test_data["alphabet"]
+    preprocessing = PreprocessingConfig(n_peaks=50)
+    max_length = 20
+
+    unfiltered = InMemoryDataset(test_data["dataset_path"], preprocessing=preprocessing)
+    filtered = InMemoryDataset(
+        test_data["dataset_path"],
+        preprocessing=preprocessing,
+        alphabet=alphabet,
+        max_length=max_length,
+    )
+
+    assert len(filtered) < len(unfiltered), "fixture should contain at least one over-length peptide"
+
+    df = filtered.speclib_flat.precursor_df
+    for i in range(len(filtered)):
+        row = df.iloc[i]
+        encoded_len = len(alphabet.encode(row["sequence"], row["mods"], row["mod_sites"]))
+        assert encoded_len + 3 <= max_length + 2
+
+
+def test_datamodule_filters_train_dataset_by_max_length(test_data) -> None:
+    """``DeNovoDataModule(max_length=...)`` propagates the filter to its map-style dataset."""
+    common = {
+        "train_paths": str(test_data["dataset_path"]),
+        "alphabet": test_data["alphabet"],
+        "preprocessing": PreprocessingConfig(n_peaks=50),
+        "n_workers": 0,
+        "hf_shuffle_buffer_size": 100,
+        "dataset_type": "in_memory",
+    }
+
+    dm_unfiltered = DeNovoDataModule(**common)
+    dm_unfiltered.setup("fit")
+    dm_filtered = DeNovoDataModule(**common, max_length=20)
+    dm_filtered.setup("fit")
+
+    assert len(dm_filtered.train_dataset) < len(dm_unfiltered.train_dataset)
