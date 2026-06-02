@@ -82,10 +82,11 @@ class AlphaNovo(
         Take into account the error introduced by choosing a non-monoisotopic
         peak for fragmentation by not penalizing predicted precursor m/z's that
         fit the specified isotope error inside the precursor matching bounds.
-    precursor_match_mode : {"ppm", "window"}
+    precursor_match_mode : {"ppm", "window", "no_penalty"}
         Precursor matching rule used for constrained decoding and beam confidence
         penalties. ``'window'`` uses the per-spectrum isolation window when present,
-        falling back to ``isolation_window_width``.
+        falling back to ``isolation_window_width``. ``'no_penalty'`` disables the
+        precursor penalty and generation pruning.
     min_peptide_len : int
         The minimum length of predicted peptides.
     n_beams : int

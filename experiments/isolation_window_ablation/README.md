@@ -4,6 +4,7 @@ This experiment compares precursor matching semantics for AlphaNovo inference.
 
 ## Modes
 
+- `no_penalty`: no precursor mass/window penalty and no mass/window generation pruning (baseline).
 - `ppm`: strict precursor neutral-mass tolerance using `inference.precursor_mass_tol`.
 - `window`: mzML isolation-window target/lower/upper offsets when present, with row-wise fallback to a symmetric `inference.isolation_window_width` window centered on `precursor_mz` when the metadata is missing.
 

@@ -237,6 +237,21 @@ class TestComputePrecursorMatchMask:
         assert global_mask[0, 0].item() is True
         assert per_spectrum_mask[0, 0].item() is False
 
+    def test_no_penalty_match_mode_accepts_all_predictions(self, alphanovo_model: AlphaNovo):
+        """No-penalty mode disables precursor mismatch penalties."""
+        alphabet = alphanovo_model.alphabet
+        alphanovo_model.precursor_match_mode = "no_penalty"
+        aa_indices = alphabet.vanilla_aa_indices[:3].tolist()
+        beam_seq = [alphabet.cls_idx, *aa_indices]
+
+        predictions = torch.tensor([[beam_seq]])
+        precursors = torch.tensor([[0.0, 2.0, 1.0]])
+        isolation_windows = torch.tensor([[1.0, 0.01, 0.01]])
+
+        mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors, isolation_windows)
+
+        assert mask[0, 0].item() is True
+
     def test_missing_per_spectrum_isolation_window_uses_global_fallback(self, alphanovo_model: AlphaNovo):
         """Rows with all missing isolation-window values should use the global window."""
         alphabet = alphanovo_model.alphabet

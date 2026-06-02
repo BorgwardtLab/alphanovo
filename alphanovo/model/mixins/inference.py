@@ -183,6 +183,9 @@ class InferenceHelpersMixin:
         """
         batch_size, num_return_sequences, _ = predictions.shape
         device = predictions.device
+        if self.precursor_match_mode == "no_penalty":
+            return torch.ones((batch_size, num_return_sequences), dtype=torch.bool, device=device)
+
         flat_predictions = predictions.view(batch_size * num_return_sequences, -1)
 
         charges = precursors[:, 1].to(device=device, dtype=torch.float32).repeat_interleave(num_return_sequences)
@@ -370,18 +373,19 @@ class InferenceHelpersMixin:
             ),
         ]
 
-        processors.append(
-            PrecursorMassLogitsProcessor(
-                precursors=precursors,
-                alphabet=self.alphabet,
-                precursor_mass_tol=self.precursor_mass_tol,
-                isolation_window_width=self.isolation_window_width,
-                isotope_error_range=self.isotope_error_range,
-                eos_token_id=self.alphabet.eos_idx,
-                isolation_windows=isolation_windows,
-                precursor_match_mode=self.precursor_match_mode,
+        if self.precursor_match_mode != "no_penalty":
+            processors.append(
+                PrecursorMassLogitsProcessor(
+                    precursors=precursors,
+                    alphabet=self.alphabet,
+                    precursor_mass_tol=self.precursor_mass_tol,
+                    isolation_window_width=self.isolation_window_width,
+                    isotope_error_range=self.isotope_error_range,
+                    eos_token_id=self.alphabet.eos_idx,
+                    isolation_windows=isolation_windows,
+                    precursor_match_mode=self.precursor_match_mode,
+                )
             )
-        )
 
         logits_processor = LogitsProcessorList(processors)
 

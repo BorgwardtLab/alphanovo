@@ -13,6 +13,7 @@ inference:
 
 isolation_window_ablation:
   modes:
+    - no_penalty
     - ppm
     - window
 

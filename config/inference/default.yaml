@@ -9,7 +9,7 @@ isolation_window_width: 1.4  # m/z
 # Precursor match mode for constrained decoding and beam confidence penalties.
 # window penalizes peptides outside the per-spectrum isolation window from the mzML;
 # rows without that metadata fall back to isolation_window_width.
-# Alternative mode: ppm (precursor neutral-mass tolerance).
+# Alternative modes: ppm (precursor neutral-mass tolerance), no_penalty (no precursor constraint).
 precursor_match_mode: window
 # Isotopes to consider when comparing predicted and observed precursor m/z's.
 isotope_error_range: [0, 1]

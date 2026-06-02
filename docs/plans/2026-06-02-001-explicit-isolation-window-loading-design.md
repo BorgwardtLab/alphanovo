@@ -21,7 +21,9 @@ fixed width**, and loading is driven explicitly by the mode rather than sniffed.
 
 ## Decisions (from brainstorming)
 
-- **Mode set collapses to `ppm | window`.** Drop `none` and `fixed_window`.
+- **Mode set is `ppm | window | no_penalty`.** Drop `fixed_window`. `no_penalty`
+  replaces the old `none` (re-added after initial removal): no precursor penalty and no
+  generation pruning.
 - **`window` resolution = 2 tiers:** per-spectrum mzML window if present, else config
   `isolation_window_width` (symmetric, centred on precursor m/z). No "run-level" tier —
   mzML carries no native run-level isolation window (verified against a Q Exactive HF-X
@@ -30,9 +32,11 @@ fixed width**, and loading is driven explicitly by the mode rather than sniffed.
   configured width. Isolation columns are therefore *optional* dataset inputs.
 - **Loading is explicit and intent-driven:** `load_isolation_windows = (precursor_match_mode == "window")`,
   derived once in the runtime and threaded to the data layer. No file-sniffing.
-- **Removing `none` means precursor matching is always applied.** Generation pruning
-  remains independently switchable via the existing `use_constraints` flag.
-- **The ablation experiment is reworked** to sweep `[ppm, window]`; its `none`-based
+- **`no_penalty` disables the precursor penalty and generation pruning** (the
+  unpenalized mode); `ppm`/`window` always apply matching. Generation pruning is also
+  independently switchable via the existing `use_constraints` flag.
+- **The ablation experiment is reworked** to sweep `[no_penalty, ppm, window]`; its old
+  `none`-based
   offline-rerank path is removed.
 
 ## mzML reality (verified)
@@ -58,12 +62,12 @@ fixed width**, and loading is driven explicitly by the mode rather than sniffed.
 
 ### 1. Config surface
 
-`precursor_match_mode` becomes a single string with values `ppm | window`,
+`precursor_match_mode` becomes a single string with values `ppm | window | no_penalty`,
 default `window`.
 
 - `alphanovo/utils/isolation_windows.py`:
-  - `PRECURSOR_MATCH_MODES = ("ppm", "window")`
-  - `PrecursorMatchMode = Literal["ppm", "window"]`
+  - `PRECURSOR_MATCH_MODES = ("ppm", "window", "no_penalty")`
+  - `PrecursorMatchMode = Literal["ppm", "window", "no_penalty"]`
   - `validate_precursor_match_mode` unchanged in logic; new value set.
 - Defaults updated: `alphanovo/model/alphanovo.py` and
   `alphanovo/model/constraints.py` (`precursor_match_mode: ... = "window"`).
@@ -72,30 +76,30 @@ default `window`.
 
 ### 2. Scoring — `compute_isotope_adjusted_precursor_bounds`
 
-Two branches only:
+Explicit dispatch:
 
 - `ppm`: unchanged (`_ppm_centers_offsets`).
 - `window`: the existing `_per_spectrum_window_centers_offsets` logic, which already
   implements the 2-tier resolution — per-row NaN → configured `half_width`, and full
   fallback to configured width when the `isolation_windows` tensor is `None`.
+- otherwise (`no_penalty`): raise — the function has no finite bounds for it, and
+  callers short-circuit before ever calling it.
 
 Delete the standalone `fixed_window` branch (`_fixed_window_centers_offsets` stays as a
-helper used by the `window` fallback). `_validate_common_inputs` no longer special-cases
-`mode == "none"`.
+helper used by the `window` fallback).
 
-### 3. Removing `none`
+### 3. `no_penalty` short-circuits
 
-Remove the `none` short-circuits so matching is always computed:
+`no_penalty` skips precursor matching entirely, via three short-circuits:
 
-- `alphanovo/model/mixins/inference.py:186` (`_compute_precursor_match_mask`) — drop the
-  early all-true return.
-- `alphanovo/model/mixins/inference.py:371` — always append
-  `PrecursorMassLogitsProcessor` (still inside the existing `if self.use_constraints:`
-  guard at `inference.py:441`).
-- `alphanovo/model/constraints.py:89` — drop the early `return scores`.
+- `_compute_precursor_match_mask` (inference.py) — return an all-true mask.
+- `_create_generation_constraints` (inference.py) — skip appending
+  `PrecursorMassLogitsProcessor` (the rest stays inside the existing
+  `if self.use_constraints:` guard).
+- `PrecursorMassLogitsProcessor.__call__` (constraints.py) — return `scores` unchanged.
 
-Net behavioural change: there is no longer an "unpenalized confidence" mode. Generation
-pruning is still disabled by `use_constraints=False`.
+For `ppm`/`window`, matching is always applied; generation pruning is additionally
+gated by `use_constraints`.
 
 ### 4. Explicit loading
 
@@ -156,13 +160,14 @@ user-supplied `columns`).
 
 `experiments/isolation_window_ablation`:
 
-- `default.yaml`: `modes: [ppm, window]`.
-- Remove the `offline_rerank` section (it requires `candidate_mode: none`).
-- `run_ablation.py`: remove `_run_offline_reranking` and the `none`-requirement check.
-- `README.md`: document the two surviving modes; remove `none`/`fixed_window` rows.
+- `default.yaml`: `modes: [no_penalty, ppm, window]`.
+- Remove the `offline_rerank` section (it was built on the old `candidate_mode: none`).
+- `run_ablation.py`: remove `_run_offline_reranking` and its now-dead helpers.
+- `README.md`: document the three modes; remove the `fixed_window`/`per_spectrum_window`
+  rows.
 
-(Note: an unpenalized candidate source can be rebuilt later on `use_constraints=False`
-if reranking is wanted again — out of scope here.)
+(Note: the offline-rerank candidate path can be rebuilt later on `no_penalty` or
+`use_constraints=False` if reranking is wanted again — out of scope here.)
 
 ## Error handling
 
@@ -180,8 +185,9 @@ if reranking is wanted again — out of scope here.)
 - Loading: `load_isolation_windows=True` over sources with / without / mixed windows →
   columns present with NaN where absent; collator builds the tensor when any present.
   `load_isolation_windows=False` → columns absent regardless of source.
-- Runtime derivation: `precursor_match_mode='window'` → flag `True`; `'ppm'` → `False`.
-- Mode validation: only `ppm`/`window` accepted; `none`/`fixed_window`/`per_spectrum_window`
+- Runtime derivation: `precursor_match_mode='window'` → flag `True`; `'ppm'`/`'no_penalty'` → `False`.
+- `no_penalty`: confidence mask all-true and `PrecursorMassLogitsProcessor` omitted.
+- Mode validation: `ppm`/`window`/`no_penalty` accepted; `none`/`fixed_window`/`per_spectrum_window`
   rejected.
 - Update/remove tests asserting old modes or the sniffing helpers
   (`tests/unit/test_constraints.py`, `test_confidence_scores.py`, `test_runtime.py`,

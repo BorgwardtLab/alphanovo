@@ -249,10 +249,18 @@ def test_ppm_mode_masks_token_inside_fixed_window_but_outside_ppm_tolerance(alph
 
 
 def test_generation_constraints_include_precursor_mass_processor(alphanovo_model):
-    """Precursor mass/window pruning is always part of the generation constraints."""
+    """Precursor mass/window pruning is part of the generation constraints for matching modes."""
     processors, _stopping = alphanovo_model._create_generation_constraints(torch.tensor([[100.0, 2.0, 50.0]]))
 
     assert any(isinstance(processor, PrecursorMassLogitsProcessor) for processor in processors)
+
+
+def test_no_penalty_mode_omits_precursor_mass_processor(alphanovo_model):
+    """No-penalty mode keeps non-mass constraints but skips precursor mass/window pruning."""
+    alphanovo_model.precursor_match_mode = "no_penalty"
+    processors, _stopping = alphanovo_model._create_generation_constraints(torch.tensor([[100.0, 2.0, 50.0]]))
+
+    assert not any(isinstance(processor, PrecursorMassLogitsProcessor) for processor in processors)
 
 
 def test_missing_per_spectrum_isolation_window_uses_global_constraint_window(alphabet):

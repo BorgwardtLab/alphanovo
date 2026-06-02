@@ -12,8 +12,8 @@ ISOLATION_WINDOW_COLUMNS: tuple[str, str, str] = (
     "isolation_window_lower_offset",
     "isolation_window_upper_offset",
 )
-PRECURSOR_MATCH_MODES: tuple[str, ...] = ("ppm", "window")
-PrecursorMatchMode = Literal["ppm", "window"]
+PRECURSOR_MATCH_MODES: tuple[str, ...] = ("ppm", "window", "no_penalty")
+PrecursorMatchMode = Literal["ppm", "window", "no_penalty"]
 
 
 def validate_precursor_match_mode(mode: str) -> PrecursorMatchMode:
@@ -189,7 +189,8 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
     precursor_match_mode : str
         One of ``'ppm'`` or ``'window'``. ``'window'`` uses the per-spectrum
         isolation window when provided, falling back to the configured
-        ``isolation_window_width``.
+        ``isolation_window_width``. ``'no_penalty'`` has no finite bounds and
+        must be handled by callers before calling this function.
     device : torch.device
         Device for returned tensors.
     dtype : torch.dtype
@@ -216,7 +217,7 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
 
     if mode == "ppm":
         center_mzs, lower_offsets, upper_offsets = _ppm_centers_offsets(precursor_mzs, precursor_mass_tol)
-    else:
+    elif mode == "window":
         center_mzs, lower_offsets, upper_offsets = _per_spectrum_window_centers_offsets(
             isolation_windows,
             precursor_mzs,
@@ -225,6 +226,8 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
             device=device,
             dtype=dtype,
         )
+    else:
+        raise ValueError(f"precursor_match_mode={mode!r} does not define precursor matching bounds.")
 
     return _isotope_adjusted_bounds(
         center_mzs,
