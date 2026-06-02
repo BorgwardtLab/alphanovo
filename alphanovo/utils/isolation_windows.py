@@ -85,19 +85,17 @@ def _fixed_window_centers_offsets(
     return center_mzs, lower_offsets, upper_offsets
 
 
-def _ppm_centers_offsets(  # noqa: PLR0913
-    precursors: torch.Tensor,
+def _ppm_centers_offsets(
     precursor_mzs: torch.Tensor,
-    charges: torch.Tensor,
     precursor_mass_tol: float,
-    *,
-    device: torch.device,
-    dtype: torch.dtype,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    precursor_masses = precursors[:, 0].to(device=device, dtype=dtype)
-    if (precursor_masses <= 0).any().item():
-        raise ValueError("precursor neutral masses must be positive for ppm precursor matching.")
-    tolerance_mz = precursor_masses * float(precursor_mass_tol) * 1e-6 / charges
+    """Symmetric ppm tolerance window centred on the precursor m/z.
+
+    The half-width is ``precursor_mass_tol`` ppm of the precursor m/z, matching
+    Casanovo's ``_calc_mass_error`` convention (tolerance relative to the
+    observed precursor m/z).
+    """
+    tolerance_mz = precursor_mzs * float(precursor_mass_tol) * 1e-6
     return precursor_mzs, tolerance_mz, tolerance_mz
 
 
@@ -219,14 +217,7 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
     half_width = float(isolation_window_width) / 2
 
     if mode == "ppm":
-        center_mzs, lower_offsets, upper_offsets = _ppm_centers_offsets(
-            precursors,
-            precursor_mzs,
-            charges,
-            precursor_mass_tol,
-            device=device,
-            dtype=dtype,
-        )
+        center_mzs, lower_offsets, upper_offsets = _ppm_centers_offsets(precursor_mzs, precursor_mass_tol)
     elif mode == "fixed_window":
         center_mzs, lower_offsets, upper_offsets = _fixed_window_centers_offsets(precursor_mzs, half_width)
     else:
