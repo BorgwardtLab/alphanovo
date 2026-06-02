@@ -12,7 +12,7 @@ from transformers.utils.generic import ModelOutput
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.context import ContextConfig, build_context_components, project_context
-from alphanovo.model.decoder import PeptideDecoder
+from alphanovo.model.decoder import PeptideDecoder, PrecursorEncodingMode
 from alphanovo.model.denovo import DeNovoModel
 from alphanovo.model.encoder import SpectrumEncoder
 from alphanovo.model.evaluate import get_batchable_metrics
@@ -150,7 +150,7 @@ class AlphaNovo(
         override_checkpoint_lr: bool = False,
         schedule_type: Literal["cosine", "linear", "polynomial", "inverse_sqrt"] = "cosine",
         warmup_iters: float = 0.1,
-        precursor_encoding_mode: Literal["sum", "concat"] = "sum",
+        precursor_encoding_mode: PrecursorEncodingMode = "sum",
         include_rt: bool = False,
         encoder_use_precursor_pseudo_peak: bool = False,
         encoder_pseudo_peak_charge2: bool = False,
