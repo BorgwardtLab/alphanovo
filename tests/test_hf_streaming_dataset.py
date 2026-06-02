@@ -9,6 +9,7 @@ from pyarrow import ipc
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset, read_hf_split_num_examples
 from alphanovo.tokenizers import Alphabet
+from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
 
 
 def _write_stream(path: Path, data: dict[str, list]) -> None:
@@ -128,6 +129,52 @@ def _sample_shard_data_coverage_and_overlength() -> dict[str, list]:
 @pytest.fixture
 def hf_split_coverage_and_overlength(tmp_path: Path) -> Path:
     return _make_hf_split(tmp_path, "hf_dataset_cov_len", [_sample_shard_data_coverage_and_overlength()])
+
+
+def test_hf_streaming_dataset_includes_isolation_window_columns_when_available(tmp_path: Path) -> None:
+    root = tmp_path / "hf_dataset_iso"
+    split_dir = root / "train"
+    split_dir.mkdir(parents=True)
+    data = _sample_shard_data()
+    data["isolation_window_target_mz"] = [500.1, None]
+    data["isolation_window_lower_offset"] = [0.4, None]
+    data["isolation_window_upper_offset"] = [0.6, None]
+    _write_stream(split_dir / "data-00000-of-00001.arrow", data)
+    dataset_info = DatasetInfo(splits={"train": {"name": "train", "num_examples": 2, "num_bytes": 0}})
+    dataset_info.write_to_directory(str(root))
+
+    dataset = StreamingDataset(
+        root_dir=split_dir,
+        is_preprocessed=True,
+        shuffle_buffer_size=100,
+        seed=42,
+    )
+
+    items = list(itertools.islice(dataset, 2))
+    assert items[0]["isolation_window_target_mz"] == 500.1
+    assert items[0]["isolation_window_lower_offset"] == 0.4
+    assert items[0]["isolation_window_upper_offset"] == 0.6
+    for col in ISOLATION_WINDOW_COLUMNS:
+        assert items[1][col] is None
+
+
+def test_hf_streaming_dataset_rejects_partial_isolation_window_schema(tmp_path: Path) -> None:
+    root = tmp_path / "hf_dataset_partial_iso"
+    split_dir = root / "train"
+    split_dir.mkdir(parents=True)
+    data = _sample_shard_data()
+    data["isolation_window_target_mz"] = [500.1, 600.1]
+    _write_stream(split_dir / "data-00000-of-00001.arrow", data)
+    dataset_info = DatasetInfo(splits={"train": {"name": "train", "num_examples": 2, "num_bytes": 0}})
+    dataset_info.write_to_directory(str(root))
+
+    with pytest.raises(ValueError, match="Isolation-window metadata columns must be present together"):
+        StreamingDataset(
+            root_dir=split_dir,
+            is_preprocessed=True,
+            shuffle_buffer_size=100,
+            seed=42,
+        )
 
 
 def test_hf_streaming_dataset_yields_expected(hf_split_with_metadata: Path) -> None:

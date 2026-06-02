@@ -115,6 +115,31 @@ class TestCollatorWithContext:
         assert "isolation_windows" in result
         assert torch.allclose(result["isolation_windows"], torch.tensor([[500.1, 0.4, 0.6]]))
 
+    def test_collator_converts_none_isolation_window_values_to_nan(self, alphabet):
+        """Collator should normalize missing isolation values before tensor construction."""
+        collator = Collator(alphabet)
+        batch = [
+            {
+                "charge": 2,
+                "precursor_mz": 500.0,
+                "rt_norm": 0.5,
+                "mods": "",
+                "mod_sites": "",
+                "sequence": "PEPTIDE",
+                "nAA": 7,
+                "spec_idx": 0,
+                "isolation_window_target_mz": None,
+                "isolation_window_lower_offset": None,
+                "isolation_window_upper_offset": None,
+                "mzs": np.array([100.0, 200.0, 300.0]),
+                "intensities": np.array([1.0, 0.5, 0.2]),
+            }
+        ]
+
+        result = collator(batch)
+
+        assert torch.isnan(result["isolation_windows"]).all()
+
     def test_collator_rejects_partial_isolation_window_columns(self, alphabet):
         """Isolation-window metadata must be complete when provided."""
         collator = Collator(alphabet)

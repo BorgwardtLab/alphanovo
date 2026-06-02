@@ -29,7 +29,7 @@ from pyprojroot import here
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from alphanovo.utils.converters.modification_parser import Modification, ModificationConfig, ModificationParser
-from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
+from alphanovo.utils.converters.mzml_to_speclib import IsolationWindowMetadataError, MzMLParser
 from alphanovo.utils.converters.speclib_to_mgf import convert_speclib_to_mgf, format_sequence_with_mods, process_folder
 
 # Test data paths
@@ -588,6 +588,163 @@ class TestMzMLParser:
         assert info["rt"] == 100.0
         assert info["spec_idx"] == 5
 
+    def test_extract_precursor_info_with_isolation_window(self):
+        """Test extracting precursor isolation-window metadata from spectrum dict."""
+        spectrum = {
+            "precursorList": {
+                "precursor": {
+                    "isolationWindow": {
+                        "isolation window target m/z": 501.0,
+                        "isolation window lower offset": 0.4,
+                        "isolation window upper offset": 0.6,
+                    },
+                    "selectedIonList": {
+                        "selectedIon": {
+                            "selected ion m/z": 500.0,
+                            "charge state": 2,
+                        }
+                    },
+                }
+            },
+            "scan start time": 100.0,
+            "ms level": 2,
+            "id": "scan=123",
+        }
+
+        info = MzMLParser._extract_precursor_info(spectrum, 0)
+
+        assert info["precursor_mz"] == 500.0
+        assert info["isolation_window_target_mz"] == 501.0
+        assert info["isolation_window_lower_offset"] == 0.4
+        assert info["isolation_window_upper_offset"] == 0.6
+
+    def test_extract_precursor_info_without_isolation_window_records_nan(self):
+        """Missing isolation-window metadata should be represented as float NaN."""
+        spectrum = {
+            "precursorList": {
+                "precursor": {
+                    "selectedIonList": {
+                        "selectedIon": {
+                            "selected ion m/z": 500.0,
+                            "charge state": 2,
+                        }
+                    }
+                }
+            },
+            "scan start time": 100.0,
+            "ms level": 2,
+            "id": "scan=123",
+        }
+
+        info = MzMLParser._extract_precursor_info(spectrum, 0)
+
+        assert np.isnan(info["isolation_window_target_mz"])
+        assert np.isnan(info["isolation_window_lower_offset"])
+        assert np.isnan(info["isolation_window_upper_offset"])
+
+    def test_extract_precursor_info_partial_isolation_window_raises(self):
+        """Partial isolation-window metadata should fail loudly."""
+        spectrum = {
+            "precursorList": {
+                "precursor": {
+                    "isolationWindow": {
+                        "isolation window target m/z": 501.0,
+                        "isolation window lower offset": 0.4,
+                    },
+                    "selectedIonList": {
+                        "selectedIon": {
+                            "selected ion m/z": 500.0,
+                            "charge state": 2,
+                        }
+                    },
+                }
+            },
+            "scan start time": 100.0,
+            "ms level": 2,
+            "id": "scan=123",
+        }
+
+        with pytest.raises(IsolationWindowMetadataError, match="Missing isolation-window field"):
+            MzMLParser._extract_precursor_info(spectrum, 0)
+
+    @pytest.mark.parametrize(
+        ("field", "value", "match"),
+        [
+            ("isolation window target m/z", float("inf"), "Invalid isolation-window value"),
+            ("isolation window lower offset", "bad", "Invalid isolation-window value"),
+            ("isolation window upper offset", -0.1, "offsets must be non-negative"),
+        ],
+    )
+    def test_extract_precursor_info_malformed_isolation_window_raises(self, field, value, match):
+        """Malformed isolation-window metadata should fail conversion."""
+        isolation_window = {
+            "isolation window target m/z": 501.0,
+            "isolation window lower offset": 0.4,
+            "isolation window upper offset": 0.6,
+        }
+        isolation_window[field] = value
+        spectrum = {
+            "precursorList": {
+                "precursor": {
+                    "isolationWindow": isolation_window,
+                    "selectedIonList": {
+                        "selectedIon": {
+                            "selected ion m/z": 500.0,
+                            "charge state": 2,
+                        }
+                    },
+                }
+            },
+            "scan start time": 100.0,
+            "ms level": 2,
+            "id": "scan=123",
+        }
+
+        with pytest.raises(IsolationWindowMetadataError, match=match):
+            MzMLParser._extract_precursor_info(spectrum, 0)
+
+    def test_process_single_file_propagates_malformed_isolation_window(self, tmp_path, monkeypatch):
+        """Malformed isolation metadata should not be swallowed as a skipped spectrum."""
+
+        class FakeMzML:
+            def __init__(self, spectra):
+                self.spectra = spectra
+
+            def __enter__(self):
+                return iter(self.spectra)
+
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                return False
+
+        spectrum = {
+            "precursorList": {
+                "precursor": {
+                    "isolationWindow": {
+                        "isolation window target m/z": 501.0,
+                        "isolation window lower offset": 0.4,
+                    },
+                    "selectedIonList": {
+                        "selectedIon": {
+                            "selected ion m/z": 500.0,
+                            "charge state": 2,
+                        }
+                    },
+                }
+            },
+            "scan start time": 100.0,
+            "ms level": 2,
+            "id": "scan=123",
+            "m/z array": [100.0, 200.0],
+            "intensity array": [10.0, 20.0],
+        }
+        monkeypatch.setattr(
+            "alphanovo.utils.converters.mzml_to_speclib.mzml.MzML",
+            lambda *args, **kwargs: FakeMzML([spectrum]),
+        )
+
+        with pytest.raises(IsolationWindowMetadataError, match="Missing isolation-window field"):
+            MzMLParser.process_single_file(tmp_path / "bad.mzML", tmp_path)
+
     def test_required_precursor_fields(self):
         """Test that required fields are defined."""
         assert "charge" in MzMLParser.REQUIRED_PRECURSOR_FIELDS
@@ -697,6 +854,19 @@ class TestIntegratedConversions:
             speclib = SpecLibFlat()
             speclib.load_hdf(str(output_file))
             assert len(speclib.precursor_df) == num_spectra
+            assert "isolation_window_target_mz" in speclib.precursor_df.columns
+            assert "isolation_window_lower_offset" in speclib.precursor_df.columns
+            assert "isolation_window_upper_offset" in speclib.precursor_df.columns
+            np.testing.assert_allclose(
+                speclib.precursor_df["isolation_window_lower_offset"].dropna().unique(),
+                [0.699999988079],
+                rtol=1e-6,
+            )
+            np.testing.assert_allclose(
+                speclib.precursor_df["isolation_window_upper_offset"].dropna().unique(),
+                [0.699999988079],
+                rtol=1e-6,
+            )
 
     def test_hdf_to_mgf_conversion(self):
         """Test complete HDF to MGF conversion."""

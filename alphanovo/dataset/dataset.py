@@ -10,6 +10,7 @@ from alphanovo.dataset.context_lookup import ContextLookup
 from alphanovo.dataset.peak_features import compute_peak_features
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.spectra_utils import (
+    append_available_hdf_isolation_window_columns,
     apply_peak_selection,
     available_precursor_columns,
     get_spectrum_data,
@@ -206,12 +207,19 @@ class InMemoryDataset(BaseSpectraDataset):
             include_context_metadata=context_path is not None,
         )
 
+        auto_include_isolation_windows = columns is None
+        if auto_include_isolation_windows:
+            self._columns = append_available_hdf_isolation_window_columns(files, self._columns)
+        optional_columns = (
+            set(ColumnConfig.isolation_window_columns) & set(self._columns) if auto_include_isolation_windows else set()
+        )
         fragment_columns = ColumnConfig.build_fragment_columns()
         accumulated_precursors, accumulated_fragments = load_speclibs(
             files,
             self._columns,
             fragment_columns,
             min_sequence_coverage=min_sequence_coverage,
+            optional_columns=optional_columns,
         )
         spec_col = accumulated_precursors["spec_idx"]
         if (spec_col == 0).all():

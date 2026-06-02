@@ -15,6 +15,7 @@ from datasets import DatasetInfo
 from pyarrow import ipc
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset
+from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
 from scripts.preprocessing.convert_hdf_arrow import arrow_to_hdf, hdf_to_arrow
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts" / "preprocessing"
@@ -94,6 +95,55 @@ def sample_hdf(tmp_path: Path, sample_data: dict[str, Any]) -> Path:
             "mod_sites": sample_data["mod_sites_list"],
             "nAA": sample_data["n_aas"],
             "spec_idx": sample_data["spec_idxs"],
+            "flat_frag_start_idx": starts,
+            "flat_frag_stop_idx": stops,
+        }
+    )
+
+    fragment_df = pd.DataFrame(
+        {
+            "mz": flat_mz,
+            "intensity": flat_int,
+        }
+    )
+
+    speclib = SpecLibFlat()
+    speclib._precursor_df = precursor_df
+    speclib._fragment_df = fragment_df
+    speclib._protein_df = pd.DataFrame()
+    speclib.save_hdf(str(hdf_path))
+    return hdf_path
+
+
+@pytest.fixture
+def sample_hdf_with_isolation_windows(tmp_path: Path, sample_data: dict[str, Any]) -> Path:
+    hdf_path = tmp_path / "test_speclib_isolation.hdf"
+
+    flat_mz = np.concatenate(sample_data["all_mzs"])
+    flat_int = np.concatenate(sample_data["all_intensities"])
+
+    starts = []
+    stops = []
+    offset = 0
+    for mzs in sample_data["all_mzs"]:
+        starts.append(offset)
+        offset += len(mzs)
+        stops.append(offset)
+
+    precursor_df = pd.DataFrame(
+        {
+            "sequence": sample_data["sequences"],
+            "charge": sample_data["charges"],
+            "precursor_mz": sample_data["precursor_mzs"],
+            "rt": sample_data["rts"],
+            "rt_norm": sample_data["rt_norms"],
+            "mods": sample_data["mods_list"],
+            "mod_sites": sample_data["mod_sites_list"],
+            "nAA": sample_data["n_aas"],
+            "spec_idx": sample_data["spec_idxs"],
+            "isolation_window_target_mz": [500.26, np.nan, 350.11, np.nan, 200.34],
+            "isolation_window_lower_offset": [0.4, np.nan, 0.5, np.nan, 0.6],
+            "isolation_window_upper_offset": [0.6, np.nan, 0.7, np.nan, 0.8],
             "flat_frag_start_idx": starts,
             "flat_frag_stop_idx": stops,
         }
@@ -212,6 +262,105 @@ def test_arrow_to_hdf_produces_loadable_speclib(
                 sample_data["all_intensities"][i],
                 atol=1e-6,
             )
+
+
+def test_isolation_window_columns_round_trip_hdf_arrow_hdf(
+    sample_hdf_with_isolation_windows: Path,
+    tmp_path: Path,
+) -> None:
+    arrow_dir = tmp_path / "arrow_iso"
+    hdf_to_arrow(sample_hdf_with_isolation_windows, arrow_dir, split_name="validation")
+
+    roundtrip_hdf = tmp_path / "roundtrip_iso.hdf"
+    arrow_to_hdf(arrow_dir / "validation", roundtrip_hdf)
+
+    with h5py.File(sample_hdf_with_isolation_windows, "r") as orig, h5py.File(roundtrip_hdf, "r") as rt:
+        orig_prec = orig["library"]["precursor_df"]
+        rt_prec = rt["library"]["precursor_df"]
+        for col in ISOLATION_WINDOW_COLUMNS:
+            assert col in rt_prec
+            np.testing.assert_allclose(rt_prec[col][:], orig_prec[col][:], equal_nan=True)
+
+
+def test_all_null_isolation_window_columns_are_preserved_in_arrow_to_hdf(tmp_path: Path) -> None:
+    root = tmp_path / "arrow_null_iso"
+    split_dir = root / "validation"
+    split_dir.mkdir(parents=True)
+    _write_stream(
+        split_dir / "data-00000-of-00001.arrow",
+        {
+            "sequence": ["PEPTIDE"],
+            "charge": [2],
+            "precursor_mz": [500.25],
+            "rt": [10.5],
+            "rt_norm": [0.1],
+            "mods": [""],
+            "mod_sites": [""],
+            "nAA": [7],
+            "spec_idx": [0],
+            "isolation_window_target_mz": [None],
+            "isolation_window_lower_offset": [None],
+            "isolation_window_upper_offset": [None],
+            "mzs": [[100.0, 200.0]],
+            "intensities": [[1.0, 0.5]],
+        },
+    )
+    hdf_path = tmp_path / "null_iso.hdf"
+    arrow_to_hdf(split_dir, hdf_path)
+
+    with h5py.File(hdf_path, "r") as file_handler:
+        precursor = file_handler["library"]["precursor_df"]
+        for col in ISOLATION_WINDOW_COLUMNS:
+            assert col in precursor
+            assert np.isnan(precursor[col][:]).all()
+
+
+@pytest.mark.parametrize(
+    "isolation_columns",
+    [
+        {
+            "isolation_window_target_mz": ["bad"],
+            "isolation_window_lower_offset": ["0.4"],
+            "isolation_window_upper_offset": ["0.6"],
+        },
+        {
+            "isolation_window_target_mz": [500.1],
+            "isolation_window_lower_offset": [None],
+            "isolation_window_upper_offset": [0.6],
+        },
+        {
+            "isolation_window_target_mz": [500.1],
+            "isolation_window_lower_offset": [-0.1],
+            "isolation_window_upper_offset": [0.6],
+        },
+    ],
+)
+def test_arrow_to_hdf_rejects_malformed_isolation_window_rows(
+    tmp_path: Path,
+    isolation_columns: dict[str, list],
+) -> None:
+    split_dir = tmp_path / "arrow_bad_iso" / "validation"
+    split_dir.mkdir(parents=True)
+    _write_stream(
+        split_dir / "data-00000-of-00001.arrow",
+        {
+            "sequence": ["PEPTIDE"],
+            "charge": [2],
+            "precursor_mz": [500.25],
+            "rt": [10.5],
+            "rt_norm": [0.1],
+            "mods": [""],
+            "mod_sites": [""],
+            "nAA": [7],
+            "spec_idx": [0],
+            **isolation_columns,
+            "mzs": [[100.0, 200.0]],
+            "intensities": [[1.0, 0.5]],
+        },
+    )
+
+    with pytest.raises(ValueError, match=r"Isolation-window|Invalid isolation-window"):
+        arrow_to_hdf(split_dir, tmp_path / "bad_iso.hdf")
 
 
 def test_hdf_arrow_hdf_round_trip(sample_hdf: Path, tmp_path: Path) -> None:

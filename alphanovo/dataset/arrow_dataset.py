@@ -118,6 +118,7 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         self._max_length = max_length
         self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
         self._peak_field_columns = peak_field_columns
+        self._auto_include_isolation_windows = columns is None
 
         self._preprocessing = preprocessing
         self._is_preprocessed = is_preprocessed
@@ -148,8 +149,18 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         self._validate_schema()
 
     def _validate_schema(self) -> None:
-        required = set(self._columns) | {"mzs", "intensities"} | set(self._peak_field_columns)
         available = set(self._base_iterable.column_names)
+        if self._auto_include_isolation_windows:
+            self._columns = ColumnConfig.append_isolation_window_columns_if_available(self._columns, available)
+        else:
+            present = available & set(ColumnConfig.isolation_window_columns)
+            if present and present != set(ColumnConfig.isolation_window_columns):
+                raise ValueError(
+                    "Isolation-window metadata columns must be present together in materialized HF dataset: "
+                    f"{list(ColumnConfig.isolation_window_columns)}"
+                )
+
+        required = set(self._columns) | {"mzs", "intensities"} | set(self._peak_field_columns)
         missing = sorted(required - available)
         if missing:
             raise ValueError(f"Columns {missing} not found in materialized HF dataset.")

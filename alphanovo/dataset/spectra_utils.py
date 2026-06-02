@@ -26,6 +26,7 @@ from rich.progress import (
 )
 
 from alphanovo.dataset.preprocessing import PreprocessingConfig
+from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
 
 VALID_HDF_SUFFIXES = (".hdf", ".h5")
 
@@ -42,6 +43,7 @@ def ensure_mandatory_columns(columns: Sequence[str], mandatory: Sequence[str]) -
 def scan_hdf_files(
     paths: Sequence[str | Path],
     required_columns: set[str],
+    optional_columns: set[str] | None = None,
 ) -> tuple[int, int]:
     """Scan HDF files: count rows and validate required columns exist.
 
@@ -50,7 +52,12 @@ def scan_hdf_files(
     paths
         HDF5 library paths to scan.
     required_columns
-        Precursor columns that must exist in each file.
+        Precursor columns that must exist in each file unless listed in
+        ``optional_columns``.
+    optional_columns
+        Precursor columns that may be absent from an entire file. If any
+        isolation-window metadata column is present in a file, all three must
+        be present.
 
     Returns
     -------
@@ -64,6 +71,9 @@ def scan_hdf_files(
     """
     total_precursor_rows = 0
     total_fragment_rows = 0
+    optional_columns = optional_columns or set()
+    isolation_columns = set(ISOLATION_WINDOW_COLUMNS)
+
     for p in paths:
         with h5py.File(p, "r") as f:
             precursor_df = f["library"]["precursor_df"]
@@ -71,11 +81,43 @@ def scan_hdf_files(
             total_fragment_rows += f["library"]["fragment_df"]["mz"].shape[0]
 
             hdf_cols = set(precursor_df.keys())
-            missing = required_columns - hdf_cols
+            present_isolation_columns = hdf_cols & isolation_columns
+            if present_isolation_columns and present_isolation_columns != isolation_columns:
+                raise ValueError(
+                    f"Isolation-window metadata columns must be present together in {p}: {sorted(isolation_columns)}"
+                )
+            missing = (required_columns - optional_columns) - hdf_cols
             if missing:
                 raise ValueError(f"Columns {missing} not found in {p}")
 
     return total_precursor_rows, total_fragment_rows
+
+
+def append_available_hdf_isolation_window_columns(
+    paths: Sequence[str | Path],
+    columns: Sequence[str],
+) -> list[str]:
+    """Append isolation-window columns when any HDF file provides the complete triple."""
+    result = list(columns)
+    isolation_columns = set(ISOLATION_WINDOW_COLUMNS)
+    include_isolation_columns = False
+
+    for path in paths:
+        with h5py.File(path, "r") as file_handler:
+            precursor_columns = set(file_handler["library"]["precursor_df"].keys())
+        present = precursor_columns & isolation_columns
+        if present and present != isolation_columns:
+            raise ValueError(
+                f"Isolation-window metadata columns must be present together in {path}: {sorted(isolation_columns)}"
+            )
+        include_isolation_columns |= present == isolation_columns
+
+    if include_isolation_columns:
+        for col in ISOLATION_WINDOW_COLUMNS:
+            if col not in result:
+                result.append(col)
+
+    return result
 
 
 def preallocate_arrays(
@@ -302,6 +344,7 @@ def load_precursors(  # noqa: PLR0913
     precursor_data: dict[str, np.ndarray],
     *,
     min_sequence_coverage: float = 0.0,
+    optional_columns: set[str] | None = None,
 ) -> tuple[int, int, dict[str, list[str]]]:
     """Copy precursor rows into the pre-allocated *precursor_data* arrays.
 
@@ -317,6 +360,9 @@ def load_precursors(  # noqa: PLR0913
         Buffer returned by `preallocate_arrays` - modified **in-place**.
     min_sequence_coverage
         Optional filter. Rows with coverage < threshold are skipped.
+    optional_columns
+        Columns that may be absent from an entire file. Missing optional float
+        columns are filled with NaN for the corresponding rows.
 
     Returns
     -------
@@ -336,10 +382,14 @@ def load_precursors(  # noqa: PLR0913
 
     n_precursors = len(valid_indices)
     missing_columns: dict[str, list[str]] = {"missing_columns": []}
+    optional_columns = optional_columns or set()
 
     for col in precursor_columns:
         if col not in precursor_df_current:
-            missing_columns["missing_columns"].append(col)
+            if col in optional_columns:
+                precursor_data[col][precursor_idx : precursor_idx + n_precursors] = np.nan
+            else:
+                missing_columns["missing_columns"].append(col)
             continue
 
         raw = precursor_df_current[col][:][valid_indices]
@@ -359,6 +409,7 @@ def load_speclibs(
     fragment_columns: Sequence[str],
     *,
     min_sequence_coverage: float = 0.0,
+    optional_columns: set[str] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Load and merge multiple flat spectral libraries.
 
@@ -371,13 +422,21 @@ def load_speclibs(
     min_sequence_coverage
         Optional filtering threshold - precursors with sequence coverage below
         the given value are skipped.
+    optional_columns
+        Columns that may be absent from an entire file and should be filled
+        with missing values when absent.
 
     Returns
     -------
     tuple[pd.DataFrame, pd.DataFrame]
         The merged precursor and fragment DataFrames.
     """
-    total_precursor_rows, total_fragment_rows = scan_hdf_files(paths, set(precursor_columns))
+    optional_columns = optional_columns or set()
+    total_precursor_rows, total_fragment_rows = scan_hdf_files(
+        paths,
+        set(precursor_columns),
+        optional_columns=optional_columns,
+    )
 
     precursor_data, fragment_data = preallocate_arrays(
         total_precursor_rows,
@@ -409,6 +468,7 @@ def load_speclibs(
                     precursor_columns,
                     precursor_data,
                     min_sequence_coverage=min_sequence_coverage,
+                    optional_columns=optional_columns,
                 )
                 for col in missing_columns["missing_columns"]:
                     missing_columns_all["path"].append(Path(p).name)

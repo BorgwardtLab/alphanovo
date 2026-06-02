@@ -1,5 +1,7 @@
 from collections.abc import Sequence
 
+from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
+
 
 class ColumnConfig:
     """Centralised definition of precursor/fragment column handling.
@@ -38,6 +40,36 @@ class ColumnConfig:
         "metadata_raw_name",
     )
 
+    isolation_window_columns: Sequence[str] = ISOLATION_WINDOW_COLUMNS
+
+    @classmethod
+    def validate_isolation_window_column_selection(cls, columns: Sequence[str]) -> None:
+        requested = set(columns) & set(cls.isolation_window_columns)
+        if requested and requested != set(cls.isolation_window_columns):
+            raise ValueError(
+                f"Isolation-window metadata columns must be requested together: {list(cls.isolation_window_columns)}"
+            )
+
+    @classmethod
+    def append_isolation_window_columns_if_available(
+        cls,
+        columns: list[str],
+        available_columns: set[str],
+    ) -> list[str]:
+        present = available_columns & set(cls.isolation_window_columns)
+        if not present:
+            return columns
+        if present != set(cls.isolation_window_columns):
+            raise ValueError(
+                f"Isolation-window metadata columns must be present together: {list(cls.isolation_window_columns)}"
+            )
+
+        result = list(columns)
+        for col in cls.isolation_window_columns:
+            if col not in result:
+                result.append(col)
+        return result
+
     @classmethod
     def build_precursor_columns(
         cls,
@@ -70,6 +102,7 @@ class ColumnConfig:
             Materialized datasets with embedded spectra don't need them.
         """
         cols: list[str] = list(custom) if custom is not None else list(cls.default_precursor)
+        cls.validate_isolation_window_column_selection(cols)
 
         if include_fragment_indices:
             for mandatory in cls.mandatory_precursor:

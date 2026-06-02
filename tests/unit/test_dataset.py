@@ -1,12 +1,47 @@
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 from alphabase.constants.atom import MASS_PROTON
+from alphabase.spectral_library.flat import SpecLibFlat
 
 from alphanovo.dataset.collate import Collator
+from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.dataset import BaseSpectraDataset, InMemoryDataset, decoder_position_count
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.model.datamodule import DeNovoDataModule
+from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
+
+
+def _write_minimal_hdf(path, precursor_extra: dict | None = None) -> None:
+    precursor_extra = precursor_extra or {}
+    precursor_df = pd.DataFrame(
+        {
+            "sequence": ["PEPTIDE"],
+            "charge": [2],
+            "precursor_mz": [500.0],
+            "rt": [10.0],
+            "rt_norm": [0.5],
+            "mods": [""],
+            "mod_sites": [""],
+            "nAA": [7],
+            "spec_idx": [0],
+            "flat_frag_start_idx": [0],
+            "flat_frag_stop_idx": [2],
+            **precursor_extra,
+        }
+    )
+    fragment_df = pd.DataFrame(
+        {
+            "mz": np.array([100.0, 200.0], dtype=np.float32),
+            "intensity": np.array([1.0, 0.5], dtype=np.float32),
+        }
+    )
+    speclib = SpecLibFlat()
+    speclib._precursor_df = precursor_df
+    speclib._fragment_df = fragment_df
+    speclib._protein_df = pd.DataFrame()
+    speclib.save_hdf(str(path))
 
 
 def _create_dataloader(dataset, batch_size=32, *, shuffle=True, alphabet=None, include_rt=False):
@@ -252,6 +287,69 @@ def test_in_memory_dataset_filters_encoded_length_boundary(test_data) -> None:
     assert len(filtered) == expected_kept
     assert all(positions <= budget for positions in decoder_positions(filtered))
     assert max(all_positions) > budget
+
+
+def test_in_memory_dataset_loads_isolation_window_columns(tmp_path) -> None:
+    hdf_path = tmp_path / "with_iso.hdf"
+    _write_minimal_hdf(
+        hdf_path,
+        {
+            "isolation_window_target_mz": [500.1],
+            "isolation_window_lower_offset": [0.4],
+            "isolation_window_upper_offset": [0.6],
+        },
+    )
+
+    dataset = InMemoryDataset(str(hdf_path), is_preprocessed=True)
+    item = dataset[0]
+
+    assert item["isolation_window_target_mz"] == 500.1
+    assert item["isolation_window_lower_offset"] == 0.4
+    assert item["isolation_window_upper_offset"] == 0.6
+
+
+def test_in_memory_dataset_fills_missing_isolation_columns_for_mixed_hdfs(tmp_path) -> None:
+    old_hdf = tmp_path / "old.hdf"
+    new_hdf = tmp_path / "new.hdf"
+    _write_minimal_hdf(old_hdf)
+    _write_minimal_hdf(
+        new_hdf,
+        {
+            "isolation_window_target_mz": [500.1],
+            "isolation_window_lower_offset": [0.4],
+            "isolation_window_upper_offset": [0.6],
+        },
+    )
+
+    dataset = InMemoryDataset([str(old_hdf), str(new_hdf)], is_preprocessed=True)
+    items = [dataset[0], dataset[1]]
+    missing_items = [item for item in items if np.isnan(item["isolation_window_target_mz"])]
+    finite_items = [item for item in items if not np.isnan(item["isolation_window_target_mz"])]
+
+    assert len(missing_items) == 1
+    assert len(finite_items) == 1
+    for col in ISOLATION_WINDOW_COLUMNS:
+        assert np.isnan(missing_items[0][col])
+    assert finite_items[0]["isolation_window_target_mz"] == 500.1
+    assert finite_items[0]["isolation_window_lower_offset"] == 0.4
+    assert finite_items[0]["isolation_window_upper_offset"] == 0.6
+
+
+def test_in_memory_dataset_rejects_partial_isolation_window_columns(tmp_path) -> None:
+    hdf_path = tmp_path / "partial_iso.hdf"
+    _write_minimal_hdf(hdf_path, {"isolation_window_target_mz": [500.1]})
+
+    with pytest.raises(ValueError, match="Isolation-window metadata columns must be present together"):
+        InMemoryDataset(str(hdf_path), is_preprocessed=True)
+
+
+def test_in_memory_dataset_requires_explicit_isolation_columns_when_requested(tmp_path) -> None:
+    hdf_path = tmp_path / "old.hdf"
+    _write_minimal_hdf(hdf_path)
+    columns = [*ColumnConfig.default_precursor, *ISOLATION_WINDOW_COLUMNS]
+
+    with pytest.raises(ValueError, match="not found"):
+        InMemoryDataset(str(hdf_path), columns=columns, is_preprocessed=True)
 
 
 def test_spectra_dataset(test_data) -> None:

@@ -19,6 +19,7 @@ from loguru import logger
 from pyarrow import ipc
 from tqdm import tqdm
 
+from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
 from alphanovo.utils.logging import configure_logging
 
 _COLUMNS_EXCLUDED_FROM_ARROW = {
@@ -196,6 +197,40 @@ def hdf_to_arrow(
     logger.info(f"Conversion complete: {total_written} rows across {total_shards} shards")
 
 
+def _normalize_arrow_precursor_df(precursor_df: pd.DataFrame) -> pd.DataFrame:
+    isolation_columns = set(ISOLATION_WINDOW_COLUMNS)
+    present_isolation_columns = isolation_columns & set(precursor_df.columns)
+    if present_isolation_columns and present_isolation_columns != isolation_columns:
+        raise ValueError(
+            f"Isolation-window metadata columns must be present together: {list(ISOLATION_WINDOW_COLUMNS)}"
+        )
+
+    if present_isolation_columns:
+        for col in ISOLATION_WINDOW_COLUMNS:
+            try:
+                precursor_df[col] = pd.to_numeric(precursor_df[col], errors="raise").astype(float)
+            except (TypeError, ValueError) as error:
+                raise ValueError(f"Invalid isolation-window value in column {col!r}.") from error
+
+        isolation_values = precursor_df[list(ISOLATION_WINDOW_COLUMNS)]
+        missing_mask = isolation_values.isna()
+        missing_rows = missing_mask.all(axis=1)
+        partial_rows = missing_mask.any(axis=1) & ~missing_rows
+        if partial_rows.any():
+            raise ValueError("Isolation-window rows must be fully specified or fully missing.")
+        if np.isinf(isolation_values.to_numpy()).any():
+            raise ValueError("Isolation-window values must not be infinite.")
+        finite_rows = ~missing_rows
+        if finite_rows.any() and (precursor_df.loc[finite_rows, list(ISOLATION_WINDOW_COLUMNS[1:])] < 0).any().any():
+            raise ValueError("Isolation-window offsets must be non-negative.")
+
+    all_null_cols = [c for c in precursor_df.columns if precursor_df[c].isna().all() and c not in isolation_columns]
+    if all_null_cols:
+        logger.warning(f"Dropping all-null columns (not in source HDF): {all_null_cols}")
+        precursor_df = precursor_df.drop(columns=all_null_cols)
+    return precursor_df
+
+
 def arrow_to_hdf(
     arrow_dir: Path,
     hdf_path: Path,
@@ -259,12 +294,7 @@ def arrow_to_hdf(
 
     logger.info(f"Read {len(precursor_rows)} precursors, {frag_offset} fragments total")
 
-    precursor_df = pd.DataFrame(precursor_rows)
-
-    all_null_cols = [c for c in precursor_df.columns if precursor_df[c].isna().all()]
-    if all_null_cols:
-        logger.warning(f"Dropping all-null columns (not in source HDF): {all_null_cols}")
-        precursor_df = precursor_df.drop(columns=all_null_cols)
+    precursor_df = _normalize_arrow_precursor_df(pd.DataFrame(precursor_rows))
 
     if flat_mz:
         concat_mz = np.concatenate(flat_mz)

@@ -5,6 +5,7 @@ This module provides functionality to parse mzML files using pyteomics
 and convert them into HDF spectral library format. It tracks spectrum indices.
 """
 
+import math
 import re
 import warnings
 from array import array
@@ -16,6 +17,11 @@ from tqdm import tqdm
 
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
 from alphanovo.utils.converters.modification_parser import ModificationParser
+from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
+
+
+class IsolationWindowMetadataError(Exception):
+    """Raised when mzML isolation-window metadata is present but invalid."""
 
 
 class MzMLParser(BaseSpectrumConverter):
@@ -46,6 +52,54 @@ class MzMLParser(BaseSpectrumConverter):
             return int(match.group(1))
 
         return index
+
+    @staticmethod
+    def _get_isolation_window_value(isolation_window: dict, name: str, accession: str) -> float:
+        if name in isolation_window:
+            value = isolation_window[name]
+        elif accession in isolation_window:
+            value = isolation_window[accession]
+        else:
+            raise IsolationWindowMetadataError(f"Missing isolation-window field: {name}")
+
+        try:
+            parsed_value = float(value)
+        except (TypeError, ValueError) as error:
+            raise IsolationWindowMetadataError(f"Invalid isolation-window value for {name}: {value!r}") from error
+
+        if not math.isfinite(parsed_value):
+            raise IsolationWindowMetadataError(f"Invalid isolation-window value for {name}: {value!r}")
+        return parsed_value
+
+    @staticmethod
+    def _extract_isolation_window_info(precursor_info: dict) -> dict[str, float]:
+        isolation_window = precursor_info.get("isolationWindow")
+        if isolation_window is None:
+            return {column: float("nan") for column in ISOLATION_WINDOW_COLUMNS}
+
+        target_mz = MzMLParser._get_isolation_window_value(
+            isolation_window,
+            "isolation window target m/z",
+            "MS:1000827",
+        )
+        lower_offset = MzMLParser._get_isolation_window_value(
+            isolation_window,
+            "isolation window lower offset",
+            "MS:1000828",
+        )
+        upper_offset = MzMLParser._get_isolation_window_value(
+            isolation_window,
+            "isolation window upper offset",
+            "MS:1000829",
+        )
+        if lower_offset < 0 or upper_offset < 0:
+            raise IsolationWindowMetadataError("Isolation-window offsets must be non-negative.")
+
+        return {
+            "isolation_window_target_mz": target_mz,
+            "isolation_window_lower_offset": lower_offset,
+            "isolation_window_upper_offset": upper_offset,
+        }
 
     @staticmethod
     def _extract_precursor_info(spectrum: dict, spectrum_index: int) -> dict:
@@ -93,6 +147,8 @@ class MzMLParser(BaseSpectrumConverter):
         except (KeyError, IndexError, TypeError, ValueError) as e:
             raise ValueError(f"Missing or invalid precursor field: {e!r}") from e
 
+        isolation_window_data = MzMLParser._extract_isolation_window_info(precursor_info)
+
         return {
             "precursor_mz": precursor_mz,
             "charge": charge,
@@ -100,6 +156,7 @@ class MzMLParser(BaseSpectrumConverter):
             "spec_idx": MzMLParser._parse_scan_number(spectrum.get("id", f"scan_{spectrum_index}"), spectrum_index),
             "ms_level": ms_level,
             "scan_id": MzMLParser._parse_scan_number(spectrum.get("id", f"scan_{spectrum_index}"), spectrum_index),
+            **isolation_window_data,
         }
 
     @classmethod
@@ -168,6 +225,8 @@ class MzMLParser(BaseSpectrumConverter):
 
                     precursor_list.append(precursor_data)
 
+                except IsolationWindowMetadataError:
+                    raise
                 except ValueError as e:
                     logger.warning(f"Skipping spectrum {spectrum_index} in {mzml_file.name}: {e}")
                     continue
