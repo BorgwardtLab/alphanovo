@@ -6,7 +6,6 @@ from alphabase.constants.atom import MASS_PROTON
 from alphabase.spectral_library.flat import SpecLibFlat
 
 from alphanovo.dataset.collate import Collator
-from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.dataset import BaseSpectraDataset, InMemoryDataset, decoder_position_count
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.model.datamodule import DeNovoDataModule
@@ -300,7 +299,7 @@ def test_in_memory_dataset_loads_isolation_window_columns(tmp_path) -> None:
         },
     )
 
-    dataset = InMemoryDataset(str(hdf_path), is_preprocessed=True, load_isolation_windows=True)
+    dataset = InMemoryDataset(str(hdf_path), is_preprocessed=True)
     item = dataset[0]
 
     assert item["isolation_window_target_mz"] == 500.1
@@ -321,7 +320,7 @@ def test_in_memory_dataset_fills_missing_isolation_columns_for_mixed_hdfs(tmp_pa
         },
     )
 
-    dataset = InMemoryDataset([str(old_hdf), str(new_hdf)], is_preprocessed=True, load_isolation_windows=True)
+    dataset = InMemoryDataset([str(old_hdf), str(new_hdf)], is_preprocessed=True)
     items = [dataset[0], dataset[1]]
     missing_items = [item for item in items if np.isnan(item["isolation_window_target_mz"])]
     finite_items = [item for item in items if not np.isnan(item["isolation_window_target_mz"])]
@@ -341,15 +340,6 @@ def test_in_memory_dataset_rejects_partial_isolation_window_columns(tmp_path) ->
 
     with pytest.raises(ValueError, match="Isolation-window metadata columns must be present together"):
         InMemoryDataset(str(hdf_path), is_preprocessed=True)
-
-
-def test_in_memory_dataset_requires_explicit_isolation_columns_when_requested(tmp_path) -> None:
-    hdf_path = tmp_path / "old.hdf"
-    _write_minimal_hdf(hdf_path)
-    columns = [*ColumnConfig.default_precursor, *ISOLATION_WINDOW_COLUMNS]
-
-    with pytest.raises(ValueError, match="not found"):
-        InMemoryDataset(str(hdf_path), columns=columns, is_preprocessed=True)
 
 
 def test_spectra_dataset(test_data) -> None:

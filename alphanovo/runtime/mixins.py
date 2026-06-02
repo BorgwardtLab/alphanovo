@@ -350,9 +350,6 @@ class TrainingMixin:
 
         train_peak_field_columns = ("fragment_types", "fragment_charges", "fragment_numbers") if frag_enabled else ()
 
-        # Isolation windows feed window-mode decoding AND the always-logged
-        # match_rate_window metric, so load them uniformly when the data provides them.
-        load_isolation_windows = True
         self.datamodule = DeNovoDataModule(
             train_paths=train_paths,
             valid_paths=valid_paths,
@@ -377,7 +374,6 @@ class TrainingMixin:
             train_peak_field_columns=train_peak_field_columns,
             enable_peak_features=self.config.model.enable_peak_features,
             max_length=self.config.model.max_length,
-            load_isolation_windows=load_isolation_windows,
         )
 
     def _get_strategy(self) -> str | DDPStrategy:

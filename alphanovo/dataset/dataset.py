@@ -158,9 +158,6 @@ class InMemoryDataset(BaseSpectraDataset):
         context vectors will be looked up and included in each item.
     context_dim : int, optional
         Dimension of the context vectors stored in the JSON file.
-    load_isolation_windows : bool, optional
-        When True, load the isolation-window columns as optional precursor
-        columns (NaN-filled where a source lacks them). Defaults to False.
 
     Attributes
     ----------
@@ -171,6 +168,15 @@ class InMemoryDataset(BaseSpectraDataset):
     _columns : list[str]
         List of column names included in the dataset.
 
+    Notes
+    -----
+    Isolation-window columns are always requested as optional precursor columns
+    (NaN-filled where a source lacks them). They are loaded unconditionally because
+    they feed both window-mode precursor matching during decoding and the
+    ``match_rate_window`` metric, which is logged on every evaluation regardless of
+    the active ``precursor_match_mode``. The columns are small, and harmless when a
+    source has no per-spectrum window: the scorer falls back to the configured
+    fixed width.
     """
 
     def __init__(  # noqa: PLR0913 # Too many arguments
@@ -189,7 +195,6 @@ class InMemoryDataset(BaseSpectraDataset):
         enable_peak_features: bool = False,
         alphabet: Alphabet | None = None,
         max_length: int | None = None,
-        load_isolation_windows: bool = False,
     ) -> None:
         super().__init__()
         self.root_dir = root_dir
@@ -210,9 +215,8 @@ class InMemoryDataset(BaseSpectraDataset):
             include_context_metadata=context_path is not None,
         )
 
-        if load_isolation_windows:
-            self._columns = ColumnConfig.with_isolation_window_columns(self._columns)
-        optional_columns = set(ColumnConfig.isolation_window_columns) if load_isolation_windows else set()
+        self._columns = ColumnConfig.with_isolation_window_columns(self._columns)
+        optional_columns = set(ColumnConfig.isolation_window_columns)
         fragment_columns = ColumnConfig.build_fragment_columns()
         accumulated_precursors, accumulated_fragments = load_speclibs(
             files,
