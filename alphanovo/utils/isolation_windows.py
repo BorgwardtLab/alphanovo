@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal, cast
+from typing import Literal, cast, get_args
 
 import torch
 from alphabase.constants.atom import MASS_ISOTOPE
@@ -12,14 +12,14 @@ ISOLATION_WINDOW_COLUMNS: tuple[str, str, str] = (
     "isolation_window_lower_offset",
     "isolation_window_upper_offset",
 )
-PRECURSOR_MATCH_MODES: tuple[str, ...] = ("ppm", "window", "no_penalty")
 PrecursorMatchMode = Literal["ppm", "window", "no_penalty"]
 
 
 def validate_precursor_match_mode(mode: str) -> PrecursorMatchMode:
     """Validate and normalize precursor matching mode names."""
-    if mode not in PRECURSOR_MATCH_MODES:
-        raise ValueError(f"precursor_match_mode must be one of {PRECURSOR_MATCH_MODES}, got {mode!r}.")
+    valid_modes = get_args(PrecursorMatchMode)
+    if mode not in valid_modes:
+        raise ValueError(f"precursor_match_mode must be one of {valid_modes}, got {mode!r}.")
     return cast("PrecursorMatchMode", mode)
 
 
