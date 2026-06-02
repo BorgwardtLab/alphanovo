@@ -1,8 +1,10 @@
 import numpy as np
+import pandas as pd
+import pytest
 import torch
 
 from alphanovo.dataset.collate import Collator
-from alphanovo.dataset.dataset import InMemoryDataset
+from alphanovo.dataset.dataset import InMemoryDataset, decoder_position_count
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.model.datamodule import DeNovoDataModule
 
@@ -139,6 +141,83 @@ def test_data_loader_and_collate_with_rt(test_data) -> None:
     rt_norm_values = precursors[:, 3]
     assert (rt_norm_values >= 0).all()
     assert (rt_norm_values <= 1).all()
+
+
+def _minimal_collator_item(sequence: str) -> dict:
+    return {
+        "charge": 2,
+        "precursor_mz": 500.0,
+        "rt": 10.0,
+        "rt_norm": 0.1,
+        "mods": "",
+        "mod_sites": "",
+        "sequence": sequence,
+        "nAA": len(sequence),
+        "spec_idx": 11,
+        "mzs": np.array([100.0, 101.0], dtype=np.float32),
+        "intensities": np.array([1.0, 0.5], dtype=np.float32),
+    }
+
+
+def test_collator_preserves_eos_at_max_length_boundary(test_data) -> None:
+    alphabet = test_data["alphabet"]
+    batch = Collator(alphabet, max_length=100)([_minimal_collator_item("A" * 99)])
+
+    assert batch["gt_tokens"].shape == (1, 101)
+    assert batch["gt_tokens"][0, -1] == alphabet.eos_idx
+
+
+def test_collator_raises_for_targets_exceeding_max_length(test_data) -> None:
+    with pytest.raises(ValueError, match="exceeding max_length=100"):
+        Collator(test_data["alphabet"], max_length=100)([_minimal_collator_item("A" * 100)])
+
+
+def test_in_memory_dataset_filters_encoded_length_boundary(monkeypatch: pytest.MonkeyPatch, test_data) -> None:
+    alphabet = test_data["alphabet"]
+    precursor_df = pd.DataFrame(
+        [
+            {
+                "charge": 2,
+                "precursor_mz": 500.0,
+                "rt": 10.0,
+                "rt_norm": 0.1,
+                "mods": "",
+                "mod_sites": "",
+                "sequence": "A" * 99,
+                "nAA": 99,
+                "spec_idx": 0,
+                "flat_frag_start_idx": 0,
+                "flat_frag_stop_idx": 1,
+            },
+            {
+                "charge": 2,
+                "precursor_mz": 500.0,
+                "rt": 10.0,
+                "rt_norm": 0.1,
+                "mods": "",
+                "mod_sites": "",
+                "sequence": "A" * 100,
+                "nAA": 100,
+                "spec_idx": 1,
+                "flat_frag_start_idx": 1,
+                "flat_frag_stop_idx": 2,
+            },
+        ]
+    )
+    fragment_df = pd.DataFrame({"mz": [100.0, 101.0], "intensity": [1.0, 0.5]})
+
+    monkeypatch.setattr("alphanovo.dataset.dataset.resolve_hdf_paths", lambda root_dir, limit=None: ["fake.hdf"])
+    monkeypatch.setattr(
+        "alphanovo.dataset.dataset.load_speclibs",
+        lambda *args, **kwargs: (precursor_df.copy(), fragment_df.copy()),
+    )
+
+    dataset = InMemoryDataset("unused", alphabet=alphabet, max_length=100)
+
+    assert len(dataset) == 1
+    row = dataset.speclib_flat.precursor_df.iloc[0]
+    assert row["sequence"] == "A" * 99
+    assert decoder_position_count(alphabet, row["sequence"], row["mods"], row["mod_sites"]) == 102
 
 
 def test_spectra_dataset(test_data) -> None:

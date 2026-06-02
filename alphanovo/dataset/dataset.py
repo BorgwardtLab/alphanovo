@@ -18,31 +18,14 @@ if TYPE_CHECKING:
 
 
 def decoder_position_count(alphabet: "Alphabet", sequence: str, mods: str, mod_sites: str) -> int:
-    """Number of decoder positions a peptide consumes.
+    """Return decoder positions needed by one annotated peptide.
 
-    Mirrors the collate/decoder bookkeeping exactly: the ``BatchConverter`` wraps the
-    encoded peptide in ``<cls>``/``<eos>`` (``+2``) and the decoder prepends one precursor
-    token (``+1``). A peptide encoding to ``E`` tokens therefore occupies ``E + 3`` slots in
-    the decoder's positional embedding, which provides ``max_length + 2`` slots.
-
-    Parameters
-    ----------
-    alphabet : Alphabet
-        Tokenizer used to encode the peptide (terminal modifications add tokens, so the
-        encoded length is not always the residue count).
-    sequence : str
-        Bare amino-acid sequence.
-    mods : str
-        Modification string in alphabase format.
-    mod_sites : str
-        Modification site string in alphabase format.
-
-    Returns
-    -------
-    int
-        The number of decoder positions the peptide occupies.
+    The encoded peptide contributes ``E`` tokens, ``BatchConverter`` adds
+    ``<cls>`` and ``<eos>``, and the decoder prepends one precursor position.
+    A peptide fits a model with ``max_length`` when ``E + 3 <= max_length + 2``
+    (equivalently, the collated target has at most ``max_length + 1`` tokens).
     """
-    return len(alphabet.encode(sequence, mods, mod_sites)) + 3
+    return alphabet.encoded_length(sequence, mods, mod_sites) + 3
 
 
 class BaseSpectraDataset(Dataset):
@@ -220,26 +203,19 @@ class InMemoryDataset(BaseSpectraDataset):
         self._is_preprocessed = is_preprocessed
 
     def _filter_by_max_length(self, alphabet: "Alphabet", max_length: int) -> None:
-        """Drop peptides that do not fit the decoder's positional embedding.
-
-        Peptides consuming more than ``max_length + 2`` decoder positions (see
-        :func:`decoder_position_count`) would index past the positional embedding and crash
-        the model, so they are removed from the in-memory precursor table.
-        """
+        """Drop peptides that exceed the decoder/collator position budget."""
         df = self.speclib_flat.precursor_df
         budget = max_length + 2
-        keep = df.apply(
-            lambda r: (
-                decoder_position_count(
-                    alphabet,
-                    self._normalize_value(r["sequence"]),
-                    self._normalize_value(r["mods"]),
-                    self._normalize_value(r["mod_sites"]),
-                )
-                <= budget
-            ),
-            axis=1,
-        )
+        positions = [
+            decoder_position_count(
+                alphabet,
+                self._normalize_value(sequence),
+                self._normalize_value(mods),
+                self._normalize_value(mod_sites),
+            )
+            for sequence, mods, mod_sites in zip(df["sequence"], df["mods"], df["mod_sites"], strict=True)
+        ]
+        keep = np.asarray(positions) <= budget
         dropped = int((~keep).sum())
         if dropped:
             logger.info(

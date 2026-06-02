@@ -427,6 +427,52 @@ class Alphabet:
             return final_tokens[::-1]
         return final_tokens
 
+    def encoded_length(self, sequence: str, mods: str, positions: str) -> int:
+        """Token count of :meth:`encode` without building the token list.
+
+        Mirrors :meth:`apply_modifications`: each residue contributes one token,
+        in-sequence modifications (``position >= 1``) replace a residue token, and
+        only terminal modifications (``position == 0`` for N-term, ``position < 0``
+        for C-term) add a token. The ``mods``/``positions`` pairing follows
+        :meth:`apply_modifications` exactly, including ``zip`` truncation to the
+        shorter of the two when their lengths disagree.
+
+        Parameters
+        ----------
+        sequence : str
+            The peptide sequence.
+        mods : str
+            String of modifications separated by semicolons.
+        positions : str
+            String of modification positions separated by semicolons.
+
+        Returns
+        -------
+        int
+            ``len(self.encode(sequence, mods, positions))``.
+
+        Example
+        -------
+        >>> from alphanovo.tokenizers import Alphabet
+        >>> a = Alphabet()
+        >>> a.encoded_length("PEPTIDE", "Acetyl@Any_N-term", "0")
+        8
+        >>> a.encoded_length("PEPTIDE", "Acetyl@Any_N-term", "0") == len(
+        ...     a.encode("PEPTIDE", "Acetyl@Any_N-term", "0")
+        ... )
+        True
+        """
+        if not mods:
+            return len(sequence)
+        terminal_mod_count = 0
+        for _mod, position in zip(mods.split(";"), positions.split(";"), strict=False):
+            index = int(position)
+            if index <= 0:
+                terminal_mod_count += 1
+            elif index > len(sequence):
+                raise IndexError("Modification position is outside the peptide sequence.")
+        return len(sequence) + terminal_mod_count
+
     def tokenize(self, sequence: str, mods: str, positions: str) -> list[str]:
         """
         Tokenize a peptide sequence with modifications.
