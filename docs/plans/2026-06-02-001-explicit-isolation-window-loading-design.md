@@ -30,8 +30,11 @@ fixed width**, and loading is driven explicitly by the mode rather than sniffed.
   file: `referenceableParamGroup` holds instrument identity, not isolation params).
 - **Missing per-spectrum data is NOT an error.** It is the documented fallback to the
   configured width. Isolation columns are therefore *optional* dataset inputs.
-- **Loading is explicit and intent-driven:** `load_isolation_windows = (precursor_match_mode == "window")`,
-  derived once in the runtime and threaded to the data layer. No file-sniffing.
+- **Loading is explicit and intent-driven:** `load_isolation_windows` is derived once in
+  the runtime and threaded to the data layer (no file-sniffing). Initially tied to
+  `precursor_match_mode == "window"`; later set always-on at eval so the
+  `match_rate_window` metric always sees real per-spectrum windows (see
+  `2026-06-02-feat-ppm-window-match-rate-metrics-plan.md`).
 - **`no_penalty` disables the precursor penalty and generation pruning** (the
   unpenalized mode); `ppm`/`window` always apply matching. Generation pruning is also
   independently switchable via the existing `use_constraints` flag.

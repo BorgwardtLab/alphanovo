@@ -25,6 +25,7 @@ from alphanovo.model.optimizers import AdamWConfig, MuonConfig
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SystemResourceLogger
 from alphanovo.utils.data import _tensor_to_list, canonicalize_predictions, coerce_token_sequences, flatten_lists
+from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
 from alphanovo.utils.progress import create_progress_bar
 
 
@@ -349,7 +350,9 @@ class TrainingMixin:
 
         train_peak_field_columns = ("fragment_types", "fragment_charges", "fragment_numbers") if frag_enabled else ()
 
-        load_isolation_windows = self.config.inference.precursor_match_mode == "window"
+        # Isolation windows feed window-mode decoding AND the always-logged
+        # match_rate_window metric, so load them uniformly when the data provides them.
+        load_isolation_windows = True
         self.datamodule = DeNovoDataModule(
             train_paths=train_paths,
             valid_paths=valid_paths,
@@ -574,7 +577,16 @@ class InferenceMixin:
             predictions_df = predictions_df[predictions_df["beam_rank"] == 0].reset_index(drop=True)
         metric_values = {}
         logger.info(f"Computing metrics for {len(predictions_df)} predictions")
-        batchable_metrics = get_batchable_metrics("test", self.alphabet)
+        batchable_metrics = get_batchable_metrics(
+            "test",
+            self.alphabet,
+            precursor_mass_tol=self.config.inference.precursor_mass_tol,
+            isolation_window_width=self.config.inference.isolation_window_width,
+            isotope_error_range=(
+                int(self.config.inference.isotope_error_range[0]),
+                int(self.config.inference.isotope_error_range[1]),
+            ),
+        )
         unbatchable_metrics = get_unbatchable_metrics("test", self.alphabet)
 
         pred_sequences = coerce_token_sequences(predictions_df["peptide_prediction"].tolist())
@@ -582,6 +594,12 @@ class InferenceMixin:
         prec_mz = torch.tensor(predictions_df["prec_mz"].values)
         prec_charge = torch.tensor(predictions_df["prec_charge"].values)
         scores = torch.as_tensor(pd.to_numeric(predictions_df["score"], errors="coerce").to_numpy())
+        iso_cols = list(ISOLATION_WINDOW_COLUMNS)
+        isolation_windows = (
+            torch.tensor(predictions_df[iso_cols].to_numpy(dtype=float))
+            if all(col in predictions_df.columns for col in iso_cols)
+            else None
+        )
 
         with create_progress_bar(show_progress=True) as progress:
             task = progress.add_task(
@@ -590,12 +608,18 @@ class InferenceMixin:
             )
             for metric in batchable_metrics:
                 progress.update(task, advance=1, description=f"[cyan]Computing {metric}...")
+                extra = (
+                    {"isolation_windows": isolation_windows}
+                    if batchable_metrics[metric].isolation_windows_required
+                    else {}
+                )
                 batchable_metrics[metric].update(
                     preds=pred_sequences,
                     targets=target_sequences,
                     prec_mz=prec_mz,
                     prec_charge=prec_charge,
                     conf=scores,
+                    **extra,
                 )
                 metric_values[metric] = batchable_metrics[metric].compute()
             for metric in unbatchable_metrics:

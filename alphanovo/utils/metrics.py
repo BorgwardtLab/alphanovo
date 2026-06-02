@@ -43,9 +43,13 @@ import jiwer
 import numpy as np
 import torch
 import torchmetrics
-from alphabase.constants.atom import MASS_ISOTOPE
+from alphabase.constants.atom import MASS_ISOTOPE, MASS_PROTON
 
 from alphanovo.tokenizers import Alphabet
+from alphanovo.utils.isolation_windows import (
+    compute_isotope_adjusted_precursor_bounds,
+    validate_precursor_match_mode,
+)
 
 # Set of metrics that cannot be processed in batches via the .update() method.
 UNBATCHABLE_METRICS = ["MassAUC", "MassPrecisionRecall", "MassRecallAtFDR"]
@@ -78,6 +82,11 @@ class AbstractPeptideMetric(torchmetrics.Metric, ABC):
     @property
     @abstractmethod
     def is_batchable(self) -> bool: ...
+
+    @property
+    def isolation_windows_required(self) -> bool:
+        """Whether ``update`` should receive per-spectrum isolation windows."""
+        return False
 
     @abstractmethod
     def update(
@@ -1364,6 +1373,127 @@ class MassMatchesPrecursor(MassMetrics):
     ) -> float:
         """Calculate the mass error between theoretical and actual mz in ppm."""
         return float((mz_theoretical - (mz_measured - isotope * MASS_ISOTOPE / charge)) / mz_measured * 10**6)
+
+
+class PrecursorMatchRate(MassMetrics):
+    """Fraction of predicted peptides whose theoretical m/z matches the precursor.
+
+    The match reuses :func:`compute_isotope_adjusted_precursor_bounds` in either
+    ``'ppm'`` or ``'window'`` mode, so it is identical to the precursor match applied
+    during decoding and beam-confidence scoring. Register two instances (one per mode)
+    to log ``match_rate_ppm`` and ``match_rate_window`` side by side.
+
+    Parameters
+    ----------
+    alphabet : Alphabet
+        Token-to-mass mapping.
+    match_mode : str
+        ``'ppm'`` or ``'window'``. ``'window'`` uses the per-spectrum isolation window
+        when provided, falling back to ``isolation_window_width``.
+    precursor_mass_tol : float
+        Ppm tolerance used in ``'ppm'`` mode.
+    isolation_window_width : float
+        Full fixed isolation-window width used as the ``'window'`` fallback.
+    isotope_error_range : tuple[int, int]
+        Inclusive isotope-error range to consider.
+
+    Notes
+    -----
+    State is reduced with ``dist_reduce_fx="sum"`` and kept on-device during ``update``,
+    so the metric aggregates correctly under distributed training.
+    """
+
+    def __init__(  # noqa: PLR0913
+        self,
+        alphabet: Alphabet,
+        *,
+        match_mode: str,
+        precursor_mass_tol: float,
+        isolation_window_width: float,
+        isotope_error_range: tuple[int, int],
+        max_len: int = 100,
+    ) -> None:
+        super().__init__(alphabet, isotope_error_range=list(isotope_error_range), max_len=max_len)
+        self.match_mode = validate_precursor_match_mode(match_mode)
+        if self.match_mode not in ("ppm", "window"):
+            raise ValueError(f"PrecursorMatchRate supports 'ppm' or 'window', got {match_mode!r}.")
+        self.precursor_mass_tol = precursor_mass_tol
+        self.isolation_window_width = isolation_window_width
+        self.add_state("matches_preds", default=torch.tensor(0.0), dist_reduce_fx="sum")
+        self.add_state("count", default=torch.tensor(0), dist_reduce_fx="sum")
+
+    @property
+    def conf_required(self) -> bool:
+        return False
+
+    @property
+    def prec_mz_required(self) -> bool:
+        return True
+
+    @property
+    def prec_charge_required(self) -> bool:
+        return True
+
+    @property
+    def isolation_windows_required(self) -> bool:
+        return self.match_mode == "window"
+
+    def update(  # noqa: PLR0913
+        self,
+        preds: torch.Tensor | list[torch.Tensor],
+        targets: torch.Tensor | list[torch.Tensor],
+        prec_mz: torch.Tensor | list[torch.Tensor] | None = None,
+        prec_charge: torch.Tensor | list[torch.Tensor] | None = None,
+        conf: torch.Tensor | list[float] | None = None,
+        isolation_windows: torch.Tensor | None = None,
+    ) -> None:
+        if prec_mz is None or prec_charge is None:
+            raise ValueError("Precursor mz and precursor charge are required")
+
+        if not isinstance(prec_mz, torch.Tensor):
+            prec_mz = torch.tensor(prec_mz)
+        if not isinstance(prec_charge, torch.Tensor):
+            prec_charge = torch.tensor(prec_charge)
+
+        if torch.any(torch.isnan(prec_mz)) or torch.any(torch.isinf(prec_mz)):
+            raise ValueError("Precursor mz contains NaN or Inf values")
+        if torch.any(prec_charge <= 0):
+            raise ValueError("Precursor charge must be positive")
+
+        preds, _ = self.pad_and_stack_sequences(preds, preds)
+        prec_mz = prec_mz.to(device=preds.device, dtype=torch.float32)
+        prec_charge = prec_charge.to(device=preds.device, dtype=torch.float32)
+
+        calc_mz = self.alphabet.calc_mass_batch_from_tokens(preds, prec_charge)
+        neutral_mass = (prec_mz - MASS_PROTON) * prec_charge
+        precursors = torch.stack([neutral_mass, prec_charge, prec_mz], dim=-1)
+        if isolation_windows is not None:
+            isolation_windows = isolation_windows.to(device=preds.device, dtype=torch.float32)
+
+        lower_bounds, upper_bounds = compute_isotope_adjusted_precursor_bounds(
+            precursors=precursors,
+            isolation_windows=isolation_windows,
+            isolation_window_width=self.isolation_window_width,
+            precursor_mass_tol=self.precursor_mass_tol,
+            isotope_error_range=(self.isotope_error_range[0], self.isotope_error_range[1]),
+            precursor_match_mode=self.match_mode,
+            device=calc_mz.device,
+            dtype=calc_mz.dtype,
+        )
+        matched = ((calc_mz[:, None] >= lower_bounds) & (calc_mz[:, None] <= upper_bounds)).any(dim=1)
+        self.matches_preds += matched.sum()
+        self.count += matched.shape[0]
+
+    def compute(self) -> torch.Tensor:
+        if int(self.count) == 0:
+            return torch.tensor(float("nan"), device=self.matches_preds.device)
+        return self.matches_preds.float() / self.count.float()
+
+    def reset(self) -> None:
+        """Reset the state of the metric."""
+        super().reset()
+        self.matches_preds = torch.tensor(0.0, device=self.matches_preds.device)
+        self.count = torch.tensor(0, device=self.count.device)
 
 
 class MassER(MassMetrics):
