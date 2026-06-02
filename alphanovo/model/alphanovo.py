@@ -27,6 +27,7 @@ from alphanovo.model.optimizers import AdamWConfig, OptimizerConfig, build_optim
 from alphanovo.model.outputs import InferenceOutput
 from alphanovo.model.schedulers import create_lr_scheduler
 from alphanovo.tokenizers import Alphabet
+from alphanovo.utils.isolation_windows import PrecursorMatchMode, validate_precursor_match_mode
 
 
 class AlphaNovo(
@@ -80,7 +81,10 @@ class AlphaNovo(
     isotope_error_range : Tuple[int, int]
         Take into account the error introduced by choosing a non-monoisotopic
         peak for fragmentation by not penalizing predicted precursor m/z's that
-        fit the specified isotope error inside the isolation window.
+        fit the specified isotope error inside the precursor matching bounds.
+    precursor_match_mode : {"none", "ppm", "fixed_window", "per_spectrum_window"}
+        Precursor matching rule used for constrained decoding and beam confidence
+        penalties.
     min_peptide_len : int
         The minimum length of predicted peptides.
     n_beams : int
@@ -127,6 +131,7 @@ class AlphaNovo(
         num_return_sequences: int = 1,
         precursor_mass_tol: float = 50,
         isolation_window_width: float = 1.4,
+        precursor_match_mode: PrecursorMatchMode = "per_spectrum_window",
         temperature: float = 1.0,
         top_k: int = 50,
         top_p: float | None = None,
@@ -216,6 +221,7 @@ class AlphaNovo(
         # Peptide validation and mass calculation.
         self.precursor_mass_tol = precursor_mass_tol
         self.isolation_window_width = isolation_window_width
+        self.precursor_match_mode = validate_precursor_match_mode(precursor_match_mode)
         self.isotope_error_range = isotope_error_range
         self.stop_token = self.alphabet.eos_idx
         self.padding_idx = self.alphabet.padding_idx

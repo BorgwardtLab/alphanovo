@@ -4,8 +4,13 @@ peak_path: null
 
 # Ppm tolerance retained for precursor mass metrics and compatibility.
 precursor_mass_tol: 50  # ppm
-# Full isolation window width used for precursor mismatch score penalties.
+# Fallback full isolation window width used when per-spectrum mzML metadata is absent.
 isolation_window_width: 1.4  # m/z
+# Precursor match mode for constrained decoding and beam confidence penalties.
+# per_spectrum_window penalizes only peptides outside the physical isolation window;
+# rows without mzML metadata use the fixed-window fallback.
+# Other modes are available for ablations: none, ppm, fixed_window.
+precursor_match_mode: per_spectrum_window
 # Isotopes to consider when comparing predicted and observed precursor m/z's.
 isotope_error_range: [0, 1]
 # The minimum length of predicted peptides.

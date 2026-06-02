@@ -248,6 +248,7 @@ class TrainingMixin:
             "max_charge": self.config.model.max_charge,
             "precursor_mass_tol": self.config.inference.precursor_mass_tol,
             "isolation_window_width": self.config.inference.isolation_window_width,
+            "precursor_match_mode": self.config.inference.precursor_match_mode,
             "isotope_error_range": tuple(self.config.inference.isotope_error_range),
             "min_peptide_len": self.config.inference.min_peptide_len,
             "train_label_smoothing": self.config.training.train_label_smoothing,

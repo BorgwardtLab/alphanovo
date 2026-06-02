@@ -16,7 +16,7 @@ import torch
 from transformers import LogitsProcessor
 
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.isolation_windows import compute_isotope_adjusted_isolation_bounds
+from alphanovo.utils.isolation_windows import compute_isotope_adjusted_precursor_bounds, validate_precursor_match_mode
 
 
 class PrecursorMassLogitsProcessor(LogitsProcessor):
@@ -33,12 +33,15 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
     alphabet : Alphabet
         The tokenizer/alphabet for mass calculations.
     precursor_mass_tol : float
-        Legacy precursor mass tolerance in ppm, retained for API compatibility.
+        Precursor mass tolerance in ppm, used when ``precursor_match_mode='ppm'``.
     isolation_window_width : float
         Full precursor isolation window width in m/z units.
     isolation_windows : torch.Tensor | None
         Optional per-spectrum window tensor with columns
         ``[target_mz, lower_offset, upper_offset]``.
+    precursor_match_mode : str
+        Precursor matching mode: ``'ppm'``, ``'fixed_window'``,
+        ``'per_spectrum_window'``, or ``'none'``.
     isotope_error_range : tuple[int, int]
         Range of isotope errors to consider (min, max).
     eos_token_id : int
@@ -54,12 +57,14 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
         isotope_error_range: tuple[int, int],
         eos_token_id: int,
         isolation_windows: torch.Tensor | None = None,
+        precursor_match_mode: str = "per_spectrum_window",
     ) -> None:
         self.precursors = precursors
         self.alphabet = alphabet
         self.precursor_mass_tol = precursor_mass_tol
         self.isolation_window_width = isolation_window_width
         self.isolation_windows = isolation_windows
+        self.precursor_match_mode = validate_precursor_match_mode(precursor_match_mode)
         self.isotope_error_range = isotope_error_range
         self.eos_token_id = eos_token_id
 
@@ -81,6 +86,9 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
         torch.Tensor
             Modified scores with invalid tokens masked to -inf.
         """
+        if self.precursor_match_mode == "none":
+            return scores
+
         device = scores.device
         base_batch_size = self.precursors.shape[0]
         batch_size_times_beams = input_ids.shape[0]
@@ -100,11 +108,13 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
         # Hypothetical m/z if we were to add each token next (broadcasted over beams and vocab).
         hypothetical_mz = current_mzs[:, None] + min_mass_increase.unsqueeze(0) / precursor_charges[:, None]
 
-        _lower_bound_mz, upper_bound_mz = compute_isotope_adjusted_isolation_bounds(
-            self.precursors,
-            self.isolation_windows,
-            self.isolation_window_width,
-            self.isotope_error_range,
+        _lower_bound_mz, upper_bound_mz = compute_isotope_adjusted_precursor_bounds(
+            precursors=self.precursors,
+            isolation_windows=self.isolation_windows,
+            isolation_window_width=self.isolation_window_width,
+            precursor_mass_tol=self.precursor_mass_tol,
+            isotope_error_range=self.isotope_error_range,
+            precursor_match_mode=self.precursor_match_mode,
             device=device,
             dtype=current_mzs.dtype,
             repeat_interleave=num_beams,

@@ -16,7 +16,7 @@ from alphanovo.model.constraints import (
     PrecursorMassLogitsProcessor,
 )
 from alphanovo.model.outputs import InferenceOutput
-from alphanovo.utils.isolation_windows import compute_isotope_adjusted_isolation_bounds
+from alphanovo.utils.isolation_windows import compute_isotope_adjusted_precursor_bounds
 
 
 class InferenceHelpersMixin:
@@ -42,6 +42,8 @@ class InferenceHelpersMixin:
         Precursor mass tolerance in ppm for legacy metrics and compatibility.
     - isolation_window_width : float
         Full precursor isolation window width in m/z units.
+    - precursor_match_mode : str
+        Precursor matching mode for confidence penalties and constrained generation.
     - isotope_error_range : tuple[int, int]
         Isotope error range tuple.
     - generation_config : GenerationConfig
@@ -182,16 +184,20 @@ class InferenceHelpersMixin:
         """
         batch_size, num_return_sequences, _ = predictions.shape
         device = predictions.device
+        if self.precursor_match_mode == "none":
+            return torch.ones((batch_size, num_return_sequences), dtype=torch.bool, device=device)
 
         flat_predictions = predictions.view(batch_size * num_return_sequences, -1)
 
         charges = precursors[:, 1].to(device=device, dtype=torch.float32).repeat_interleave(num_return_sequences)
         calc_mzs = self.alphabet.calc_mass_batch_from_tokens(flat_predictions, charges)
-        lower_bounds, upper_bounds = compute_isotope_adjusted_isolation_bounds(
-            precursors,
-            isolation_windows,
-            self.isolation_window_width,
-            self.isotope_error_range,
+        lower_bounds, upper_bounds = compute_isotope_adjusted_precursor_bounds(
+            precursors=precursors,
+            isolation_windows=isolation_windows,
+            isolation_window_width=self.isolation_window_width,
+            precursor_mass_tol=self.precursor_mass_tol,
+            isotope_error_range=self.isotope_error_range,
+            precursor_match_mode=self.precursor_match_mode,
             device=device,
             dtype=calc_mzs.dtype,
             repeat_interleave=num_return_sequences,
@@ -200,13 +206,76 @@ class InferenceHelpersMixin:
 
         return matches.view(batch_size, num_return_sequences)
 
-    def _compute_beam_confidence(
+    def _compute_raw_sequence_scores(  # noqa: PLR0913
+        self,
+        encoder_outputs: BaseModelOutput,
+        encoder_attention_mask: torch.Tensor,
+        precursors: torch.Tensor,
+        predictions: torch.Tensor,
+        context: torch.Tensor | None = None,
+        encoder_mz: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Score generated peptides with the unconstrained decoder distribution.
+
+        Generation logits can be modified by logits processors. This helper
+        recomputes token log-probabilities from the model's raw decoder logits so
+        confidence changes only through the explicit precursor-window penalty.
+        """
+        batch_size, num_return_sequences, _ = predictions.shape
+        device = self.device
+        flat_predictions = predictions.to(device=device).reshape(batch_size * num_return_sequences, -1)
+        if flat_predictions.size(1) == 0:
+            return flat_predictions.new_zeros((batch_size, num_return_sequences), dtype=torch.float32)
+
+        has_bos = torch.all(flat_predictions[:, 0] == self.alphabet.cls_idx).item()
+        if has_bos:
+            if flat_predictions.size(1) == 1:
+                return flat_predictions.new_zeros((batch_size, num_return_sequences), dtype=torch.float32)
+            decoder_input = flat_predictions[:, :-1]
+            target_tokens = flat_predictions[:, 1:]
+        else:
+            bos_tokens = flat_predictions.new_full((flat_predictions.size(0), 1), self.alphabet.cls_idx)
+            decoder_input = torch.cat([bos_tokens, flat_predictions[:, :-1]], dim=1)
+            target_tokens = flat_predictions
+
+        if encoder_mz is None:
+            raise ValueError("encoder_mz must be provided to score generated sequences.")
+
+        repeated_precursors = precursors.to(device=device).repeat_interleave(num_return_sequences, dim=0)
+        repeated_memory = encoder_outputs.last_hidden_state.to(device=device).repeat_interleave(
+            num_return_sequences,
+            dim=0,
+        )
+        repeated_mask = encoder_attention_mask.to(device=device).repeat_interleave(num_return_sequences, dim=0)
+        repeated_encoder_mz = encoder_mz.to(device=device).repeat_interleave(num_return_sequences, dim=0)
+        repeated_context = (
+            context.to(device=device).repeat_interleave(num_return_sequences, dim=0) if context is not None else None
+        )
+
+        logits, _ = self.decoder(
+            decoder_input,
+            repeated_precursors,
+            repeated_memory,
+            repeated_mask,
+            repeated_encoder_mz,
+            context=repeated_context,
+        )
+        step_logits = logits[:, 1:, :]
+        log_probs = functional.log_softmax(step_logits, dim=-1)
+        token_log_probs = log_probs.gather(-1, target_tokens.unsqueeze(-1)).squeeze(-1)
+        valid_mask = target_tokens != self.alphabet.padding_idx
+        token_log_probs = token_log_probs.masked_fill(~valid_mask, 0.0)
+        scores = token_log_probs.sum(dim=1)
+        return scores.view(batch_size, num_return_sequences)
+
+    def _compute_beam_confidence(  # noqa: PLR0913
         self,
         gen_output: Any,
         batch_size: int,
         precursors: torch.Tensor,
         predictions: torch.Tensor,
         isolation_windows: torch.Tensor | None = None,
+        sequence_scores: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Compute final beam confidence as the geometric mean of per-token probabilities.
 
@@ -218,7 +287,8 @@ class InferenceHelpersMixin:
         Parameters
         ----------
         gen_output : Any
-            Generation output from HuggingFace's generate() method.
+            Generation output from HuggingFace's generate() method. Used only
+            when ``sequence_scores`` is not provided.
         batch_size : int
             Batch size.
         precursors : torch.Tensor
@@ -227,6 +297,10 @@ class InferenceHelpersMixin:
             Generated predictions.
         isolation_windows : torch.Tensor | None, optional
             Optional per-spectrum isolation windows.
+        sequence_scores : torch.Tensor | None, optional
+            Raw sequence log-probabilities with shape
+            ``(batch_size, num_return_sequences)``. When omitted, scores are
+            reconstructed from ``gen_output``.
 
         Returns
         -------
@@ -234,16 +308,24 @@ class InferenceHelpersMixin:
             Confidence scores, shape (batch_size, num_return_sequences).
         """
         num_return_sequences = self.generation_config.num_return_sequences
-        scores_1d = self._compute_sequence_scores_from_token_scores(
-            gen_output=gen_output,
-            predictions=predictions,
-            batch_size=batch_size,
-        )
+        if sequence_scores is None:
+            scores_1d = self._compute_sequence_scores_from_token_scores(
+                gen_output=gen_output,
+                predictions=predictions,
+                batch_size=batch_size,
+            )
 
-        if num_return_sequences > 1:
-            scores = einops.rearrange(scores_1d, "(b n) -> b n", b=batch_size, n=num_return_sequences)
+            if num_return_sequences > 1:
+                scores = einops.rearrange(scores_1d, "(b n) -> b n", b=batch_size, n=num_return_sequences)
+            else:
+                scores = scores_1d[:batch_size].unsqueeze(1)
         else:
-            scores = scores_1d[:batch_size].unsqueeze(1)
+            expected_shape = (batch_size, num_return_sequences)
+            if sequence_scores.shape != expected_shape:
+                raise ValueError(
+                    f"sequence_scores must have shape {expected_shape}, got {tuple(sequence_scores.shape)}."
+                )
+            scores = sequence_scores
 
         conf = torch.exp(scores)
         matches_precursor = self._compute_precursor_match_mask(predictions, precursors, isolation_windows)
@@ -387,17 +469,19 @@ class InferenceHelpersMixin:
             ),
         ]
 
-        processors.append(
-            PrecursorMassLogitsProcessor(
-                precursors=precursors,
-                alphabet=self.alphabet,
-                precursor_mass_tol=self.precursor_mass_tol,
-                isolation_window_width=self.isolation_window_width,
-                isotope_error_range=self.isotope_error_range,
-                eos_token_id=self.alphabet.eos_idx,
-                isolation_windows=isolation_windows,
+        if self.precursor_match_mode != "none":
+            processors.append(
+                PrecursorMassLogitsProcessor(
+                    precursors=precursors,
+                    alphabet=self.alphabet,
+                    precursor_mass_tol=self.precursor_mass_tol,
+                    isolation_window_width=self.isolation_window_width,
+                    isotope_error_range=self.isotope_error_range,
+                    eos_token_id=self.alphabet.eos_idx,
+                    isolation_windows=isolation_windows,
+                    precursor_match_mode=self.precursor_match_mode,
+                )
             )
-        )
 
         logits_processor = LogitsProcessorList(processors)
 
@@ -479,13 +563,21 @@ class InferenceHelpersMixin:
 
         gen_ids, _ = self.alphabet.trim_after_eos(gen_ids)
 
-        # Extract final sequence scores for confidence
+        sequence_scores = self._compute_raw_sequence_scores(
+            encoder_outputs=encoder_outputs,
+            encoder_attention_mask=encoder_attention_mask,
+            precursors=precursors,
+            predictions=gen_ids,
+            context=context,
+            encoder_mz=encoder_mz,
+        )
         beam_conf = self._compute_beam_confidence(
             gen_output=gen_output,
             batch_size=batch_size,
             precursors=precursors,
             predictions=gen_ids,
             isolation_windows=isolation_windows,
+            sequence_scores=sequence_scores,
         )
         gen_ids, beam_conf = self._sort_predictions_by_confidence(gen_ids, beam_conf)
 
