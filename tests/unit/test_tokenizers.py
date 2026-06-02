@@ -274,6 +274,45 @@ class TestAlphabetTokenization:
         assert encoded[-1] == alphabet.unk_idx
         assert alphabet.unk_idx in encoded
 
+    @pytest.mark.parametrize(
+        ("sequence", "mods", "mod_sites"),
+        [
+            ("PEPTIDE", "", ""),
+            ("PEPTIDE", "Oxidation@M", "3"),
+            ("PEPTIDE", "Acetyl@Any_N-term", "0"),
+            ("PEPTIDE", "Glu->pyro-Glu@E^Any_N-term", "1"),
+            ("PEPTIDE", "Amidated@Protein_C-term", "-1"),
+            ("PEPTIDE", "Acetyl@Any_N-term;Oxidation@M;Amidated@Protein_C-term", "0;3;-1"),
+            ("PEPTIDE", "Acetyl@Any_N-term;Glu->pyro-Glu@E^Any_N-term", "0;1"),
+            ("PEPTIDE", "Acetyl@Any_N-term", "0;-1"),
+        ],
+        ids=[
+            "unmodified",
+            "in_sequence_replace",
+            "n_term_terminus_add",
+            "n_term_residue_replace",
+            "c_term_add",
+            "multi_mod",
+            "terminus_and_residue",
+            "zip_truncation",
+        ],
+    )
+    def test_encoded_length_matches_encode(self, alphabet, sequence, mods, mod_sites):
+        """``encoded_length`` must equal ``len(encode)`` for every mod placement.
+
+        Guards the closed-form length (used to filter over-length peptides) against
+        any future tokenizer change that would make a modification expand to a
+        different number of tokens.
+        """
+        assert alphabet.encoded_length(sequence, mods, mod_sites) == len(alphabet.encode(sequence, mods, mod_sites))
+
+    def test_encoded_length_rejects_out_of_range_mod_site(self, alphabet):
+        """Invalid positive mod sites fail before length filtering can mask them."""
+        with pytest.raises(IndexError):
+            alphabet.encoded_length("PEP", "Oxidation@M", "99")
+        with pytest.raises(IndexError):
+            alphabet.encode("PEP", "Oxidation@M", "99")
+
 
 class TestAlphabetDecoding:
     """Test suite for decode method and its variants."""

@@ -19,7 +19,6 @@ to compute fragment coverage, then exports results back to flat format for stora
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import pandas as pd
 import torch
@@ -29,11 +28,9 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
 from alphanovo.dataset.dataset import InMemoryDataset
+from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.anchor_bag import compute_anchor_bag_for_library
 from alphanovo.utils.data import Results
-
-if TYPE_CHECKING:
-    from alphanovo.tokenizers import Alphabet
 
 
 @dataclass(slots=True)
@@ -127,7 +124,7 @@ def _prepare_source_tables(speclib_flat: SpecLibFlat) -> tuple[pd.DataFrame, pd.
     return source_precursor, source_fragment
 
 
-def _prepare_predictions_table(results: Results, alphabet: "Alphabet") -> pd.DataFrame | None:
+def _prepare_predictions_table(results: Results, alphabet: Alphabet) -> pd.DataFrame | None:
     """Convert predictions to alphabase format with sequence/mods/mod_sites columns.
 
     Decodes token predictions to sequence strings and extracts modification
@@ -503,8 +500,8 @@ def _build_enriched_library(
 def export_predictions_as_speclib(
     *,
     results: Results,
-    alphabet: "Alphabet",
-    dataset: "InMemoryDataset",
+    alphabet: Alphabet,
+    dataset: InMemoryDataset,
     output_path: Path,
     fragment_config: FragmentConfig | None = None,
 ) -> tuple[Path, SpecLibFlat | None]:

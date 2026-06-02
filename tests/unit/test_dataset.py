@@ -1,9 +1,12 @@
 import numpy as np
+import pandas as pd
+import pytest
 import torch
 
 from alphanovo.dataset.collate import Collator
-from alphanovo.dataset.dataset import InMemoryDataset
+from alphanovo.dataset.dataset import InMemoryDataset, decoder_position_count
 from alphanovo.dataset.preprocessing import PreprocessingConfig
+from alphanovo.model.datamodule import DeNovoDataModule
 
 
 def _create_dataloader(dataset, batch_size=32, *, shuffle=True, alphabet=None, include_rt=False):
@@ -140,6 +143,83 @@ def test_data_loader_and_collate_with_rt(test_data) -> None:
     assert (rt_norm_values <= 1).all()
 
 
+def _minimal_collator_item(sequence: str) -> dict:
+    return {
+        "charge": 2,
+        "precursor_mz": 500.0,
+        "rt": 10.0,
+        "rt_norm": 0.1,
+        "mods": "",
+        "mod_sites": "",
+        "sequence": sequence,
+        "nAA": len(sequence),
+        "spec_idx": 11,
+        "mzs": np.array([100.0, 101.0], dtype=np.float32),
+        "intensities": np.array([1.0, 0.5], dtype=np.float32),
+    }
+
+
+def test_collator_preserves_eos_at_max_length_boundary(test_data) -> None:
+    alphabet = test_data["alphabet"]
+    batch = Collator(alphabet, max_length=100)([_minimal_collator_item("A" * 99)])
+
+    assert batch["gt_tokens"].shape == (1, 101)
+    assert batch["gt_tokens"][0, -1] == alphabet.eos_idx
+
+
+def test_collator_raises_for_targets_exceeding_max_length(test_data) -> None:
+    with pytest.raises(ValueError, match="exceeding max_length=100"):
+        Collator(test_data["alphabet"], max_length=100)([_minimal_collator_item("A" * 100)])
+
+
+def test_in_memory_dataset_filters_encoded_length_boundary(monkeypatch: pytest.MonkeyPatch, test_data) -> None:
+    alphabet = test_data["alphabet"]
+    precursor_df = pd.DataFrame(
+        [
+            {
+                "charge": 2,
+                "precursor_mz": 500.0,
+                "rt": 10.0,
+                "rt_norm": 0.1,
+                "mods": "",
+                "mod_sites": "",
+                "sequence": "A" * 99,
+                "nAA": 99,
+                "spec_idx": 0,
+                "flat_frag_start_idx": 0,
+                "flat_frag_stop_idx": 1,
+            },
+            {
+                "charge": 2,
+                "precursor_mz": 500.0,
+                "rt": 10.0,
+                "rt_norm": 0.1,
+                "mods": "",
+                "mod_sites": "",
+                "sequence": "A" * 100,
+                "nAA": 100,
+                "spec_idx": 1,
+                "flat_frag_start_idx": 1,
+                "flat_frag_stop_idx": 2,
+            },
+        ]
+    )
+    fragment_df = pd.DataFrame({"mz": [100.0, 101.0], "intensity": [1.0, 0.5]})
+
+    monkeypatch.setattr("alphanovo.dataset.dataset.resolve_hdf_paths", lambda root_dir, limit=None: ["fake.hdf"])
+    monkeypatch.setattr(
+        "alphanovo.dataset.dataset.load_speclibs",
+        lambda *args, **kwargs: (precursor_df.copy(), fragment_df.copy()),
+    )
+
+    dataset = InMemoryDataset("unused", alphabet=alphabet, max_length=100)
+
+    assert len(dataset) == 1
+    row = dataset.speclib_flat.precursor_df.iloc[0]
+    assert row["sequence"] == "A" * 99
+    assert decoder_position_count(alphabet, row["sequence"], row["mods"], row["mod_sites"]) == 102
+
+
 def test_spectra_dataset(test_data) -> None:
     dataset = InMemoryDataset(test_data["dataset_path"])
 
@@ -162,3 +242,51 @@ def test_spectra_dataset(test_data) -> None:
 
     assert found_match_vhkphk, "Failed to find VHKPHK sequence in InMemoryDataset"
     assert found_match_rpisadsaimnpask, "Failed to find RPISADSAIMNPASK sequence in InMemoryDataset"
+
+
+def test_in_memory_dataset_filters_peptides_exceeding_max_length(test_data) -> None:
+    """Peptides whose decoder length exceeds the max_length position budget are excluded.
+
+    The decoder prepends a precursor token and the BatchConverter wraps each peptide in
+    ``<cls>``/``<eos>``, so a peptide encoding to ``E`` tokens consumes ``E + 3`` decoder
+    positions. The positional embedding provides ``max_length + 2`` slots, so only peptides
+    with ``E + 3 <= max_length + 2`` fit; the rest must be filtered out of the dataset.
+    """
+    alphabet = test_data["alphabet"]
+    preprocessing = PreprocessingConfig(n_peaks=50)
+    max_length = 20
+
+    unfiltered = InMemoryDataset(test_data["dataset_path"], preprocessing=preprocessing)
+    filtered = InMemoryDataset(
+        test_data["dataset_path"],
+        preprocessing=preprocessing,
+        alphabet=alphabet,
+        max_length=max_length,
+    )
+
+    assert len(filtered) < len(unfiltered), "fixture should contain at least one over-length peptide"
+
+    df = filtered.speclib_flat.precursor_df
+    for i in range(len(filtered)):
+        row = df.iloc[i]
+        encoded_len = len(alphabet.encode(row["sequence"], row["mods"], row["mod_sites"]))
+        assert encoded_len + 3 <= max_length + 2
+
+
+def test_datamodule_filters_train_dataset_by_max_length(test_data) -> None:
+    """``DeNovoDataModule(max_length=...)`` propagates the filter to its map-style dataset."""
+    common = {
+        "train_paths": str(test_data["dataset_path"]),
+        "alphabet": test_data["alphabet"],
+        "preprocessing": PreprocessingConfig(n_peaks=50),
+        "n_workers": 0,
+        "hf_shuffle_buffer_size": 100,
+        "dataset_type": "in_memory",
+    }
+
+    dm_unfiltered = DeNovoDataModule(**common)
+    dm_unfiltered.setup("fit")
+    dm_filtered = DeNovoDataModule(**common, max_length=20)
+    dm_filtered.setup("fit")
+
+    assert len(dm_filtered.train_dataset) < len(dm_unfiltered.train_dataset)

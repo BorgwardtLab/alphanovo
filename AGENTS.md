@@ -83,6 +83,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 ## Code style
 
 - Imports belong at the top of the file. Use local imports only when strictly necessary to avoid circular dependencies or optional heavy imports.
+- Do not hide imports behind `if TYPE_CHECKING:` or similar type-only conditionals; import those dependencies normally at module import time.
 - Do not add comments that simply restate the code. Use comments only to explain non-obvious reasoning, constraints, or domain assumptions.
 - Do not use section-separator comments such as `# ------- section -------`.
 - Prefer clear, explicit code over clever abstractions.

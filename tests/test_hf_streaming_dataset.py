@@ -8,6 +8,7 @@ from datasets import DatasetInfo
 from pyarrow import ipc
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset, read_hf_split_num_examples
+from alphanovo.tokenizers import Alphabet
 
 
 def _write_stream(path: Path, data: dict[str, list]) -> None:
@@ -16,15 +17,28 @@ def _write_stream(path: Path, data: dict[str, list]) -> None:
         writer.write_table(table)
 
 
-@pytest.fixture
-def hf_split_with_metadata(tmp_path: Path) -> Path:
-    root = tmp_path / "hf_dataset"
+def _make_hf_split(tmp_path: Path, name: str, shards: list[dict[str, list]]) -> Path:
+    """Write ``shards`` as Arrow files under ``tmp_path/name/train`` with HF split metadata.
+
+    The written ``num_examples`` is the total row count across all shards. Returns the
+    split directory.
+    """
+    root = tmp_path / name
     split_dir = root / "train"
     split_dir.mkdir(parents=True)
-    _write_stream(split_dir / "data-00000-of-00001.arrow", _sample_shard_data())
-    dataset_info = DatasetInfo(splits={"train": {"name": "train", "num_examples": 2, "num_bytes": 0}})
-    dataset_info.write_to_directory(str(root))
+    n_shards = len(shards)
+    for i, shard in enumerate(shards):
+        _write_stream(split_dir / f"data-{i:05d}-of-{n_shards:05d}.arrow", shard)
+    num_examples = sum(len(shard["sequence"]) for shard in shards)
+    DatasetInfo(splits={"train": {"name": "train", "num_examples": num_examples, "num_bytes": 0}}).write_to_directory(
+        str(root)
+    )
     return split_dir
+
+
+@pytest.fixture
+def hf_split_with_metadata(tmp_path: Path) -> Path:
+    return _make_hf_split(tmp_path, "hf_dataset", [_sample_shard_data()])
 
 
 def _sample_shard_data() -> dict[str, list]:
@@ -63,19 +77,38 @@ def _sample_shard_data_many(n_rows: int = 10) -> dict[str, list]:
 
 @pytest.fixture
 def hf_split_with_metadata_many(tmp_path: Path) -> Path:
-    root = tmp_path / "hf_dataset_many"
-    split_dir = root / "train"
-    split_dir.mkdir(parents=True)
-
     data = _sample_shard_data_many(10)
     first_shard = {key: values[:5] for key, values in data.items()}
     second_shard = {key: values[5:] for key, values in data.items()}
-    _write_stream(split_dir / "data-00000-of-00002.arrow", first_shard)
-    _write_stream(split_dir / "data-00001-of-00002.arrow", second_shard)
+    return _make_hf_split(tmp_path, "hf_dataset_many", [first_shard, second_shard])
 
-    dataset_info = DatasetInfo(splits={"train": {"name": "train", "num_examples": 10, "num_bytes": 0}})
-    dataset_info.write_to_directory(str(root))
-    return split_dir
+
+def _sample_shard_data_coverage_and_overlength() -> dict[str, list]:
+    """Three rows: one below the coverage threshold, one over-length, one kept.
+
+    With ``min_sequence_coverage=0.5`` the low-coverage ``PEPTIDE`` is dropped before the
+    max_length check, so only ``MPEPTIDE`` (over-length) and the second ``PEPTIDE`` (kept)
+    are considered by the filter.
+    """
+    return {
+        "charge": [2, 3, 2],
+        "precursor_mz": [500.0, 600.0, 700.0],
+        "rt": [10.0, 20.0, 30.0],
+        "rt_norm": [0.1, 0.2, 0.3],
+        "mods": ["", "", ""],
+        "mod_sites": ["", "", ""],
+        "sequence": ["PEPTIDE", "MPEPTIDE", "PEPTIDE"],
+        "nAA": [7, 8, 7],
+        "spec_idx": [0, 1, 2],
+        "mzs": [[100.0, 200.0], [300.0, 400.0], [500.0, 600.0]],
+        "intensities": [[10.0, 20.0], [30.0, 40.0], [50.0, 60.0]],
+        "sequence_coverage": [0.2, 0.9, 0.9],
+    }
+
+
+@pytest.fixture
+def hf_split_coverage_and_overlength(tmp_path: Path) -> Path:
+    return _make_hf_split(tmp_path, "hf_dataset_cov_len", [_sample_shard_data_coverage_and_overlength()])
 
 
 def test_hf_streaming_dataset_yields_expected(hf_split_with_metadata: Path) -> None:
@@ -113,6 +146,54 @@ def test_hf_streaming_dataset_sequence_coverage_filter(hf_split_with_metadata: P
     items = list(dataset)
     assert len(items) == 1
     assert items[0]["sequence"] == "MPEPTIDE"
+
+
+def test_hf_streaming_dataset_max_length_filter(hf_split_with_metadata: Path, caplog) -> None:
+    """Over-length peptides are skipped while streaming and the drop is logged.
+
+    With ``max_length=8`` the budget is ``10`` decoder positions. ``PEPTIDE`` (7 tokens ->
+    10 positions) fits; ``MPEPTIDE`` (8 tokens -> 11 positions) does not, so it is skipped
+    from the output and reported in the summary as ``1/2``.
+    """
+    dataset = StreamingDataset(
+        root_dir=hf_split_with_metadata,
+        is_preprocessed=True,
+        shuffle_buffer_size=100,
+        seed=42,
+        alphabet=Alphabet(),
+        max_length=8,
+    )
+
+    items = list(dataset)
+
+    assert len(items) == 1
+    assert items[0]["sequence"] == "PEPTIDE"
+    assert "Filtered 1/2 streamed peptides exceeding max_length=8" in caplog.text
+
+
+def test_hf_streaming_dataset_max_length_log_excludes_coverage_filtered(
+    hf_split_coverage_and_overlength: Path, caplog
+) -> None:
+    """The max_length summary counts only peptides that passed the coverage filter.
+
+    This mirrors ``InMemoryDataset``, whose denominator is the post-coverage table. One
+    low-coverage row is dropped first, leaving two peptides considered, one of which is
+    over-length -> ``1/2`` (not ``1/3``).
+    """
+    dataset = StreamingDataset(
+        root_dir=hf_split_coverage_and_overlength,
+        is_preprocessed=True,
+        min_sequence_coverage=0.5,
+        shuffle_buffer_size=100,
+        seed=42,
+        alphabet=Alphabet(),
+        max_length=8,
+    )
+
+    items = list(dataset)
+
+    assert [item["sequence"] for item in items] == ["PEPTIDE"]
+    assert "Filtered 1/2 streamed peptides exceeding max_length=8" in caplog.text
 
 
 def test_read_hf_split_num_examples_reads_dataset_metadata(hf_split_with_metadata: Path) -> None:

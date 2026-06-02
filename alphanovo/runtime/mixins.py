@@ -420,6 +420,7 @@ class TrainingMixin:
             shuffle_val=self.config.loaders.val_shuffle,
             hf_shuffle_buffer_size=hf_shuffle_buffer_size,
             augmentation_config=augmentation_config,
+            max_length=self.config.model.max_length,
         )
 
     def _get_strategy(self) -> str | DDPStrategy:
