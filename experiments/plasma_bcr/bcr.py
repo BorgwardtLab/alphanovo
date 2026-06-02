@@ -179,6 +179,7 @@ def peptide_region_class(peptide: str, seq: str, labels: list[str]) -> dict | No
     for region in labels[start:end]:
         if not seen or seen[-1] != region:
             seen.append(region)
+    mapped = [r for r in seen if r != "?"]
     return {
         "start": start,
         "end": end,
@@ -187,5 +188,6 @@ def peptide_region_class(peptide: str, seq: str, labels: list[str]) -> dict | No
         "in_cdr2": "cdr2" in seen,
         "in_cdr3": "cdr3" in seen,
         "in_any_cdr": any(r in {"cdr1", "cdr2", "cdr3"} for r in seen),
-        "framework_only": all(r.startswith("fwr") for r in seen if r != "?"),
+        # A peptide with no mapped region is not "framework only" (it is uncertain).
+        "framework_only": bool(mapped) and all(r.startswith("fwr") for r in mapped),
     }

@@ -48,6 +48,7 @@ LEVEL_PALETTE = {
     "BLAST contradicted (non-Ig hit)": "#b71c1c",
     "BLAST ambiguous": "#827717",
     "BLAST pending": "#4e342e",
+    "Not submitted (length < 9)": "#8d6e63",
     "in CDR1/2/3": "#2e7d32",
     "framework only": "#558b2f",
 }
@@ -79,7 +80,7 @@ def classify_rows(df: pd.DataFrame, score_cutoff: float) -> pd.DataFrame:
 
     rows = []
     for _, r in df.iterrows():
-        ind, pep_il, cat = int(r["individual"]), r["peptide_il"], r["category"]
+        ind, pep_il, cat, pep_len = int(r["individual"]), r["peptide_il"], r["category"], int(r["pep_len"])
         level3 = level4 = level5 = ""
         if cat == "non_canonical":
             level2 = "Non-canonical (de novo)"
@@ -102,8 +103,10 @@ def classify_rows(df: pd.DataFrame, score_cutoff: float) -> pd.DataFrame:
                     level4 = "BLAST contradicted (non-Ig hit)"
                 elif outcome == "no_full_match_no_ig":
                     level4 = "BLAST ambiguous"
-                else:
+                elif pep_len >= 9:
                     level4 = "BLAST pending"
+                else:
+                    level4 = "Not submitted (length < 9)"
             elif in_own and in_others:
                 level3 = "BCR-supported: public (own + others)"
             elif (not in_own) and pep_il in bcr_found_pep_il:
@@ -231,7 +234,9 @@ def main(
     df = pd.read_parquet(results_dir / "peptides_classified.parquet")
     df = df[(df["score"] >= score_cutoff) & (df["pep_len"] >= min_len)].copy()
     df["peptide_il"] = df["peptide"].map(il)
-    logger.info(f"  {len(df):,} (ind, peptide) rows")
+    # Collapse I/L variants so every unit is a distinct (individual, peptide_il).
+    df = df.drop_duplicates(["individual", "peptide_il"]).reset_index(drop=True)
+    logger.info(f"  {len(df):,} distinct (individual, peptide_il) rows")
 
     h = classify_rows(df, score_cutoff)
     logger.info(f"\n{h['level2'].value_counts().to_string()}")

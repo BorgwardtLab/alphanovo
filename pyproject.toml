@@ -158,6 +158,7 @@ ignore = [
 "experiments/plasma_bcr/**.py" = [
     "PLR0913",  # Typer CLIs and plot helpers take many parameters
     "PLR0911",  # branchy origin-tree classification
+    "PLR0912",  # ditto: many branches in origin-tree classification
     "PLR0915",  # long analysis main functions
     "C901",     # ditto complexity
     "FBT001", "FBT002", "FBT003",  # boolean Typer flags
