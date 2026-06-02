@@ -18,12 +18,14 @@ import glob
 import os
 import pickle
 
-import matplotlib
+import matplotlib as mpl
 
-matplotlib.use("Agg")
+mpl.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from matplotlib.axes import Axes
+from matplotlib.figure import Figure
 
 from alphanovo.tokenizers import Alphabet
 
@@ -41,36 +43,38 @@ AB = Alphabet()
 SPECIAL = set(AB.special_indices)
 MEQ = AB.mass_equivalences_idx
 
+Cache = dict[str, tuple[str, np.ndarray, np.ndarray, np.ndarray]]
 
-def _ids(s):
+
+def _ids(s: str) -> np.ndarray:
     inner = s[s.index("[") + 1 : s.rindex("]")]
     return np.fromstring(inner, dtype=int, sep=",") if inner.strip() else np.empty(0, int)
 
 
-def _clean(ids, mass_equiv):
+def _clean(ids: np.ndarray, *, mass_equiv: bool) -> tuple[int, ...]:
     if mass_equiv:
         return tuple(MEQ.get(int(x), int(x)) for x in ids if x not in SPECIAL)
     return tuple(int(x) for x in ids if x not in SPECIAL)
 
 
-def parse_file(path):
+def parse_file(path: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     df = pd.read_csv(path)
     scores = df["score"].to_numpy(dtype=float)
     ce = np.empty(len(df), bool)
     cm = np.empty(len(df), bool)
     for i, (tr, pr) in enumerate(zip(df["truth"].values, df["peptide_prediction"].values, strict=False)):
         t, p = _ids(tr), _ids(pr)
-        ce[i] = _clean(t, False) == _clean(p, False)
-        cm[i] = _clean(t, True) == _clean(p, True)
+        ce[i] = _clean(t, mass_equiv=False) == _clean(p, mass_equiv=False)
+        cm[i] = _clean(t, mass_equiv=True) == _clean(p, mass_equiv=True)
     return scores, ce, cm
 
 
-def build_cache():
+def build_cache() -> Cache:
     files = sorted(glob.glob(f"{BASE}/**/full_decoding/*/*_predictions.csv", recursive=True))
     cache = {}
     if os.path.exists(CACHE):
         with open(CACHE, "rb") as fh:
-            cache = pickle.load(fh)
+            cache = pickle.load(fh)  # noqa: S301
     new = 0
     for f in files:
         if f in cache:
@@ -85,7 +89,7 @@ def build_cache():
     return {f: cache[f] for f in files}
 
 
-def thr_curve(scores, correct, grid):
+def thr_curve(scores: np.ndarray, correct: np.ndarray, grid: np.ndarray) -> np.ndarray:
     order = np.argsort(scores)
     s = scores[order]
     tail = np.cumsum(correct[order][::-1])[::-1]
@@ -94,7 +98,7 @@ def thr_curve(scores, correct, grid):
     return np.where(idx < n, tail[np.clip(idx, 0, n - 1)], 0) / n
 
 
-def cov_curve(scores, correct, cov):
+def cov_curve(scores: np.ndarray, correct: np.ndarray, cov: np.ndarray) -> np.ndarray:
     order = np.argsort(-scores)
     cum = np.cumsum(correct[order])
     n = len(scores)
@@ -102,7 +106,7 @@ def cov_curve(scores, correct, cov):
     return cum[ks - 1] / n
 
 
-def gather(cache, needle, mass_equiv):
+def gather(cache: Cache, needle: str, *, mass_equiv: bool) -> dict[str, tuple[np.ndarray, np.ndarray]]:
     per = {m: ([], []) for m in MODES}
     for f, (mode, sc, ce, cm) in cache.items():
         if needle in f:
@@ -115,10 +119,10 @@ def gather(cache, needle, mass_equiv):
     return out
 
 
-def facet_species(cache, dataset, kind):
+def facet_species(cache: Cache, dataset: str, kind: str) -> str | None:
     """Small-multiples grid: one panel per species, 3 mode curves each."""
     sp = {}
-    for f, (mode, sc, ce, cm) in cache.items():
+    for f, (mode, sc, ce, _cm) in cache.items():
         parts = f.split(os.sep)
         if parts[-6] != dataset:
             continue
@@ -162,7 +166,7 @@ def facet_species(cache, dataset, kind):
     return png
 
 
-def _save(fig, ax, title, xlabel, png):
+def _save(fig: Figure, ax: Axes, title: str, xlabel: str, png: str) -> None:
     ax.set_title(title)
     ax.set_xlabel(xlabel)
     ax.set_ylabel("peptide recovery (correct / all spectra)")
@@ -173,10 +177,10 @@ def _save(fig, ax, title, xlabel, png):
     plt.close(fig)
 
 
-def main():
+def main() -> None:
     cache = build_cache()
     for scope, needle in SCOPES.items():
-        ex = gather(cache, needle, False)
+        ex = gather(cache, needle, mass_equiv=False)
         if not ex:
             continue
         n = len(next(iter(ex.values()))[0])
@@ -203,8 +207,10 @@ def main():
         for m, (s, c) in ex.items():
             rc = cov_curve(s, c, cov)
             ax.plot(cov, rc, STYLE[m][1], color=STYLE[m][0], lw=2.2, label=f"{m} (max={rc.max():.3f})")
-            for q in (0.25, 0.5, 0.75, 1.0):
-                rows.append({"mode": m, "coverage": q, "recovery": round(float(cov_curve(s, c, np.array([q]))[0]), 4)})
+            rows.extend(
+                {"mode": m, "coverage": q, "recovery": round(float(cov_curve(s, c, np.array([q]))[0]), 4)}
+                for q in (0.25, 0.5, 0.75, 1.0)
+            )
         _save(
             fig,
             ax,
@@ -215,7 +221,7 @@ def main():
         pd.DataFrame(rows).to_csv(f"{FIG}/recovery_{scope}_coverage_table.csv", index=False)
 
         # mass-equiv raw threshold
-        me = gather(cache, needle, True)
+        me = gather(cache, needle, mass_equiv=True)
         fig, ax = plt.subplots(figsize=(7.4, 5))
         for m, (s, c) in me.items():
             ax.plot(grid, thr_curve(s, c, grid), STYLE[m][1], color=STYLE[m][0], lw=2.2, label=m)
@@ -227,7 +233,7 @@ def main():
             f"{FIG}/recovery_{scope}_masseq.png",
         )
 
-        piv = pd.DataFrame(rows).pivot(index="coverage", columns="mode", values="recovery")
+        piv = pd.DataFrame(rows).pivot_table(index="coverage", columns="mode", values="recovery")
         print(f"### {scope} — recovery vs coverage (n={n:,})")
         print(piv[[m for m in MODES if m in piv.columns]].to_string(), "\n")
 

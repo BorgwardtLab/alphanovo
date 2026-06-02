@@ -9,14 +9,14 @@ import sys
 import pandas as pd
 
 
-def _f(x):
+def _f(x: object) -> float:
     """Coerce a possibly-``tensor(...)``-wrapped scalar to float."""
     if isinstance(x, (int, float)):
         return float(x)
     return float(eval(str(x), {"tensor": float, "__builtins__": {}}))  # noqa: S307
 
 
-def _dict(x):
+def _dict(x: object) -> dict:
     if isinstance(x, dict):
         return x
     return eval(str(x), {"tensor": float, "__builtins__": {}})  # noqa: S307
