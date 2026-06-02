@@ -21,42 +21,32 @@ from pathlib import Path
 import pandas as pd
 import typer
 from loguru import logger
-from plasma_bcr_data import BCR_MATCH_DIR, BLAST_DIR, RESULTS_DIR
+from plasma_bcr_data import BCR_MATCH_DIR, BLAST_DIR, N_INDIVIDUALS, RESULTS_DIR
 
 app = typer.Typer(add_completion=False)
-
-# Upstream funnel counts are frozen from the original pipeline run. They are NOT
-# recomputed here and can drift from the data if upstream steps are re-run; see
-# docs/REVIEW.md (section A) for the verified discrepancies. The BLAST outcomes,
-# per-individual table, and pending count below ARE computed from the data.
-FUNNEL_CANDIDATES = "79 041"
-FUNNEL_SELF_HITS = "19 472"
-FUNNEL_INDIVIDUAL_SPECIFIC = "459"
-FUNNEL_SUBMITTED = "391"
 
 MARKER = "\n## Final validated BCR-variable-region peptides"
 
 
-def build_section(final: pd.DataFrame, per_ind: pd.DataFrame, outcome: pd.Series, n_pending: int) -> str:
-    """Render the final-validated markdown section."""
+def build_section(final: pd.DataFrame, per_ind: pd.Series, funnel: dict[str, int]) -> str:
+    """Render the final-validated markdown section. All counts are computed from data."""
     md = [
         "\n## Final validated BCR-variable-region peptides\n",
-        "Pipeline summary:\n"
-        "1. AlphaNovo de novo predictions: 18 individuals x ~45k spectra ~ 870k predictions\n"
-        f"2. Unique peptides (score >= 0.9, length >= 7): aggregated -> {FUNNEL_CANDIDATES} (ind, peptide) candidates\n"
-        f"3. Non-canonical (no UniProt human substring match, I=L collapsed): {FUNNEL_CANDIDATES} retained\n"
-        f"4. BCR-seq match in own individual repertoire (IgBLAST AIRR): {FUNNEL_SELF_HITS} (ind, peptide) self-hits\n"
-        f"5. Present ONLY in own repertoire among the 18 sequenced individuals -> {FUNNEL_INDIVIDUAL_SPECIFIC} unique peptides\n"
-        f"6. Length >= 9 and I/L deduplicated -> {FUNNEL_SUBMITTED} unique peptides submitted to NCBI BLASTp short / nr\n"
-        f"7. **{outcome.get('ig_match_only', 0)} validated** as immunoglobulin (top hit Ig/antibody, no non-Ig 100%/100% hit)\n"
-        f"   - {outcome.get('non_ig_full_match', 0)} invalidated by full-length 100% match to a non-Ig protein\n"
-        f"   - {outcome.get('no_full_match_no_ig', 0)} ambiguous (no full match anywhere; no Ig hint)\n"
-        f"   - {n_pending} still pending (NCBI queue congestion - resubmit later)\n",
+        "Pipeline summary (all peptide counts are I/L-collapsed unique peptides):\n"
+        f"1. Candidate non-canonical peptides (score >= 0.9, length >= 7): {funnel['candidates']:,}\n"
+        f"2. Found in own individual BCR repertoire (IgBLAST AIRR): {funnel['self_hits']:,}\n"
+        f"3. Present ONLY in own repertoire among the 18 sequenced individuals: {funnel['individual_specific']:,}\n"
+        f"4. Length >= 9 and submitted to NCBI BLASTp short / nr: {funnel['submitted']:,}\n"
+        f"5. **{funnel['validated']} validated** as immunoglobulin (top hit Ig/antibody, no non-Ig 100%/100% hit)\n"
+        f"   - {funnel['invalidated']} invalidated by full-length 100% match to a non-Ig protein\n"
+        f"   - {funnel['ambiguous']} ambiguous (no full match anywhere; no Ig hint)\n"
+        f"   - {funnel['pending']} submitted but still pending (NCBI queue)\n"
+        f"   - {funnel['not_submitted']} not submitted (length < 9)\n",
         "\n### Per-individual validated counts\n",
         "| Ind | validated peptides |\n|---:|---:|\n",
     ]
-    for _, r in per_ind.iterrows():
-        md.append(f"| {int(r['individual'])} | {int(r['n_validated'])} |\n")
+    for ind, n in per_ind.items():
+        md.append(f"| {int(ind)} | {int(n)} |\n")
     md.append(f"| **Total** | **{len(final)}** |\n")
 
     md.append("\n### Outputs\n")
@@ -98,18 +88,33 @@ def main(
     )
     final.to_csv(results_dir / "validated_candidates.tsv", sep="\t", index=False)
 
-    per_ind = final.groupby("individual").agg(n_validated=("peptide", "nunique")).reset_index()
-    n_in = bcr_in[bcr_in["peptide"].str.len() >= 9].drop_duplicates("peptide_il").shape[0]
-    n_pending = n_in - len(blast)
-    outcome = blast["validation"].value_counts()
+    # Per-individual validated counts over ALL individuals (0 for any with none).
+    per_ind = final.groupby("individual")["peptide"].nunique().reindex(range(1, N_INDIVIDUALS + 1), fill_value=0)
 
-    section = build_section(final, per_ind, outcome, n_pending)
+    # Funnel computed from data, I/L-collapsed throughout.
+    match_summary = pd.read_csv(BCR_MATCH_DIR / "peptide_match_summary.tsv", sep="\t")
+    outcome = blast["validation"].value_counts()
+    n_individual_specific = int(bcr_in["peptide_il"].nunique())
+    n_submitted = int(bcr_in[bcr_in["peptide"].str.len() >= 9]["peptide_il"].nunique())
+    funnel = {
+        "candidates": int(match_summary["n_candidate_peptides"].sum()),
+        "self_hits": int(match_summary["n_with_self_BCR_hit"].sum()),
+        "individual_specific": n_individual_specific,
+        "submitted": n_submitted,
+        "validated": int(outcome.get("ig_match_only", 0)),
+        "invalidated": int(outcome.get("non_ig_full_match", 0)),
+        "ambiguous": int(outcome.get("no_full_match_no_ig", 0)),
+        "pending": n_submitted - len(blast),
+        "not_submitted": n_individual_specific - n_submitted,
+    }
+
+    section = build_section(final, per_ind, funnel)
     rep_path = results_dir / "REPORT.md"
     rep_text = rep_path.read_text(encoding="utf-8")
     if MARKER in rep_text:
         rep_text = rep_text.split(MARKER)[0]
     rep_path.write_text(rep_text + section, encoding="utf-8")
-    logger.info(f"Wrote {rep_path}; validated peptides: {len(final)}; pending: {n_pending}")
+    logger.info(f"Wrote {rep_path}; validated peptides: {len(final)}; funnel: {funnel}")
 
 
 if __name__ == "__main__":
