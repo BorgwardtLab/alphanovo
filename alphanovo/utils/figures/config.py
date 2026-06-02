@@ -1,19 +1,10 @@
 """Visual configuration for consistent matplotlib styling across figures."""
 
-import json
 from pathlib import Path
 
 import matplotlib as mpl
 from matplotlib import font_manager
 from matplotlib.colors import to_hex, to_rgb
-
-RC_PARAMS_PATH = Path(__file__).with_name("rcparams.json")
-
-
-def load_rcparams() -> dict[str, object]:
-    """Load rcParams configuration from the bundled JSON file."""
-    with RC_PARAMS_PATH.open() as f:
-        return json.load(f)
 
 
 def setup_fonts() -> None:
@@ -30,12 +21,41 @@ def setup_fonts() -> None:
             font_manager.fontManager.addfont(str(p))
 
 
+FONT_SIZES = {
+    "title": 20,
+    "axes_label": 22,
+    "tick_label": 14,
+    "legend": 20,
+    "axes_title": 18,
+    "species_label": 20,
+    "bar_annotation": 17,
+}
+
+RCPARAMS = {
+    "font.family": "Roboto",
+    "font.sans-serif": ["Roboto", "DejaVu Sans"],
+    "pdf.fonttype": 42,
+    "ps.fonttype": 42,
+    "text.color": "#505153",
+    "axes.labelcolor": "#505153",
+    "axes.edgecolor": "#505153",
+    "axes.titlecolor": "#505153",
+    "xtick.color": "#505153",
+    "ytick.color": "#505153",
+    "grid.color": "#505153",
+    "axes.linewidth": 1.5,
+    "axes.labelsize": FONT_SIZES["axes_label"],
+    "xtick.labelsize": FONT_SIZES["tick_label"],
+    "ytick.labelsize": FONT_SIZES["tick_label"],
+    "legend.fontsize": FONT_SIZES["legend"],
+    "axes.titlesize": FONT_SIZES["title"],
+}
+
+
 def apply_style() -> None:
     """Apply consistent matplotlib rcParams styling."""
     setup_fonts()
-
-    rc_config = load_rcparams()
-    mpl.rcParams.update(rc_config)
+    mpl.rcParams.update(RCPARAMS)
 
 
 def lighten_color(color: str, amount: float = 0.25) -> str:
@@ -71,21 +91,3 @@ EDGE_COLORS = {
 }
 
 FACE_COLORS = EDGE_COLORS.copy()
-
-FONT_SIZES = {
-    "title": 20,
-    "axes_label": 22,
-    "tick_label": 14,
-    "legend": 20,
-    "axes_title": 18,
-    "species_label": 20,
-    "bar_annotation": 17,
-}
-
-PLOT_RCPARAMS = {
-    "axes.labelsize": FONT_SIZES["axes_label"],
-    "xtick.labelsize": FONT_SIZES["tick_label"],
-    "ytick.labelsize": FONT_SIZES["tick_label"],
-    "legend.fontsize": FONT_SIZES["legend"],
-    "axes.titlesize": FONT_SIZES["title"],
-}

@@ -37,7 +37,7 @@ from matplotlib.gridspec import GridSpec
 
 from alphanovo.constants import TOKENS
 from alphanovo.tokenizers.tokenizers import Alphabet
-from alphanovo.utils.figures.config import EDGE_COLORS, FONT_SIZES, PLOT_RCPARAMS, apply_style, lighten_color
+from alphanovo.utils.figures.config import EDGE_COLORS, FONT_SIZES, apply_style, lighten_color
 
 apply_style()
 
@@ -111,8 +111,6 @@ def create_sliding_animation(  # noqa: PLR0913
     tuple[plt.Figure, callable]
         Figure object and update function for animation
     """
-    plt.rcParams.update(PLOT_RCPARAMS)
-
     edge_color = EDGE_COLORS.get(model_name, EDGE_COLORS["AlphaNovo"])
     light_color = lighten_color(edge_color, 0.6)
 

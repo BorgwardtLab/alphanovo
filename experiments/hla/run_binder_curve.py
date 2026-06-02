@@ -29,7 +29,7 @@ import typer
 from loguru import logger
 from reference_binder_counts_data import DATA_DIR
 
-from alphanovo.utils.figures.config import EDGE_COLORS, PLOT_RCPARAMS, apply_style
+from alphanovo.utils.figures.config import EDGE_COLORS, apply_style
 
 app = typer.Typer()
 
@@ -50,7 +50,6 @@ PLOT_COLORS = {
     "PiPrimeNovo": EDGE_COLORS["PiPrimeNovo"],
 }
 BINDER_PLOT_RCPARAMS = {
-    **PLOT_RCPARAMS,
     "axes.labelsize": 12,
     "axes.titlesize": 14,
     "xtick.labelsize": 10,
