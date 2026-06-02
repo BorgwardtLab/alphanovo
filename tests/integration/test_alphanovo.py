@@ -12,7 +12,7 @@ Tests verify:
 from __future__ import annotations
 
 import contextlib
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import lightning.pytorch as pl
 import pytest
@@ -23,9 +23,6 @@ from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.tokenizers import Alphabet
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 # Configure multiprocessing sharing strategy to avoid shared memory issues
 with contextlib.suppress(RuntimeError):

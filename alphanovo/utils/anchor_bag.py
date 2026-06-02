@@ -21,12 +21,9 @@ Result: ['P', 'E', Counter({P:1,T:1,I:1}), 'D', 'E']
 
 from collections import Counter
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
 import numpy as np
-
-if TYPE_CHECKING:
-    from alphabase.spectral_library.flat import SpecLibFlat
+from alphabase.spectral_library.flat import SpecLibFlat
 
 
 @dataclass
@@ -245,7 +242,7 @@ def compute_anchor_bag(
 
 
 def compute_anchor_bag_for_library(
-    speclib: "SpecLibFlat",
+    speclib: SpecLibFlat,
     *,
     intensity_threshold: float = 0.0,
 ) -> list[PartiallyResolvedSequence]:

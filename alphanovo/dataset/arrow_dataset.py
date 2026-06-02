@@ -3,7 +3,7 @@
 import json
 from collections.abc import Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 import numpy as np
 import torch
@@ -18,9 +18,7 @@ from alphanovo.dataset.context_lookup import ContextLookup
 from alphanovo.dataset.dataset import BaseSpectraDataset, decoder_position_count
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.transforms import SpectrumTransform
-
-if TYPE_CHECKING:
-    from alphanovo.tokenizers import Alphabet
+from alphanovo.tokenizers import Alphabet
 
 
 def _discover_shards(root: Path) -> list[str]:
@@ -106,7 +104,7 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         shuffle: bool = False,
         augmentation: SpectrumTransform | None = None,
         precursor_mz_noise_ppm: float = 0.0,
-        alphabet: "Alphabet | None" = None,
+        alphabet: Alphabet | None = None,
         max_length: int | None = None,
     ) -> None:
         super().__init__()

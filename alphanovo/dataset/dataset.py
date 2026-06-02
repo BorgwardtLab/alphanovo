@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 from alphabase.spectral_library.flat import SpecLibFlat
@@ -11,13 +11,11 @@ from alphanovo.dataset.peak_features import compute_peak_features
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.spectra_utils import get_spectrum_data, load_speclibs, preprocess_spectrum, resolve_hdf_paths
 from alphanovo.dataset.transforms import SpectrumTransform
+from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.io import get_worker_rng
 
-if TYPE_CHECKING:
-    from alphanovo.tokenizers import Alphabet
 
-
-def decoder_position_count(alphabet: "Alphabet", sequence: str, mods: str, mod_sites: str) -> int:
+def decoder_position_count(alphabet: Alphabet, sequence: str, mods: str, mod_sites: str) -> int:
     """Return decoder positions needed by one annotated peptide.
 
     The encoded peptide contributes ``E`` tokens, ``BatchConverter`` adds
@@ -165,7 +163,7 @@ class InMemoryDataset(BaseSpectraDataset):
         min_sequence_coverage: float = 0.0,
         augmentation: SpectrumTransform | None = None,
         precursor_mz_noise_ppm: float = 0.0,
-        alphabet: "Alphabet | None" = None,
+        alphabet: Alphabet | None = None,
         max_length: int | None = None,
     ) -> None:
         super().__init__()
@@ -202,7 +200,7 @@ class InMemoryDataset(BaseSpectraDataset):
         logger.trace(f"InMemoryDataset initialized with {len(self)} items")
         self._is_preprocessed = is_preprocessed
 
-    def _filter_by_max_length(self, alphabet: "Alphabet", max_length: int) -> None:
+    def _filter_by_max_length(self, alphabet: Alphabet, max_length: int) -> None:
         """Drop peptides that exceed the decoder/collator position budget."""
         df = self.speclib_flat.precursor_df
         budget = max_length + 2
