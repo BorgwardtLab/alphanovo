@@ -14,9 +14,6 @@ casanovo/
 tests/test_data/alphanovo_checkpoint.ckpt
 worktrees/
 
-# Local data working copy for experiments/plasma_bcr (collaborator data + outputs)
-/Plasma_BCR/
-
 ### Hydra ###
 .hydra/
 

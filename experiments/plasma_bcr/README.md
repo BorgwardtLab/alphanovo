@@ -44,23 +44,26 @@ All scripts are Typer CLIs; run them from the repo root.
 
 ## Data layout
 
-Paths are resolved in `plasma_bcr_data.py` and split into a read-only source and a
-writable working copy (both overridable with environment variables):
+Paths are resolved in `plasma_bcr_data.py` and split into a read-only source (read
+in place, never copied) and a writable output root (both overridable with
+environment variables):
 
 ```text
 PLASMA_BCR_SOURCE  (read-only)  default /fs/pool/pool-mann-projects/Johannes/Plasma_BCR
 ├── alphanovo/*_predictions.csv          # AlphaNovo DDA predictions
+├── analysis/refs/                       # UniProt + IMGT references, germline DBs
+├── analysis/tools/                      # IgBLAST install (Windows build; see below)
 └── P1045_BCR_TCR/
     ├── conc.fastq/                       # raw 2x300 BCR/TCR amplicon FASTQs
     └── igblast/sample_S*/airr.tsv        # IgBLAST AIRR output
 
-PLASMA_BCR_DATA  (writable)  default <repo>/Plasma_BCR/analysis
-├── refs/                                 # UniProt + IMGT references, germline DBs
-├── tools/                                # IgBLAST install (Windows build; see below)
-└── results/                              # all pipeline outputs + figures/
+PLASMA_BCR_OUTPUT  (writable)  default /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr
+├── results/                             # all pipeline outputs (tables, REPORT.md)
+│   └── figures/
+└── igblast_germline/                    # germline DBs built by `04 build-db`
 ```
 
-Large source data is never copied into the working copy; it is read in place.
+Nothing is written into the source; all outputs go under `PLASMA_BCR_OUTPUT`.
 
 ## Usage
 

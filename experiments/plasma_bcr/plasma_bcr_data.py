@@ -4,11 +4,12 @@ This module is the single source of truth for every filesystem location the
 pipeline reads or writes. Two roots are kept deliberately separate:
 
 - ``SOURCE_DIR`` — the collaborator's read-only inputs (AlphaNovo predictions,
-  raw BCR-seq FASTQs, IgBLAST AIRR output). Never written to.
-- ``DATA_DIR`` — writable analysis artifacts (references, results, figures).
-  Defaults to the worktree copy and is kept out of git.
+  raw BCR-seq FASTQs, IgBLAST AIRR output, and the UniProt/IMGT references).
+  Never written to.
+- ``OUTPUT_DIR`` — our writable analysis artifacts (results, figures), under the
+  shared ``alphanovo/figure_data`` area, like the other experiment pipelines.
 
-Both roots can be overridden with the ``PLASMA_BCR_SOURCE`` and ``PLASMA_BCR_DATA``
+Both roots can be overridden with the ``PLASMA_BCR_SOURCE`` and ``PLASMA_BCR_OUTPUT``
 environment variables.
 """
 
@@ -23,19 +24,20 @@ SOURCE_DIR = Path(os.environ.get("PLASMA_BCR_SOURCE", "/fs/pool/pool-mann-projec
 ALPHANOVO_DIR = SOURCE_DIR / "alphanovo"
 IGBLAST_DIR = SOURCE_DIR / "P1045_BCR_TCR" / "igblast"
 FASTQ_DIR = SOURCE_DIR / "P1045_BCR_TCR" / "conc.fastq"
+REFS_DIR = SOURCE_DIR / "analysis" / "refs"
+TOOLS_DIR = SOURCE_DIR / "analysis" / "tools"
+UNIPROT_FASTAS = (REFS_DIR / "UP000005640_9606.fasta", REFS_DIR / "UP000005640_9606_additional.fasta")
+IMGT_FASTA = REFS_DIR / "IMGT_GENE-DB.fasta"
 
-DATA_DIR = Path(os.environ.get("PLASMA_BCR_DATA", Path(__file__).resolve().parents[2] / "Plasma_BCR" / "analysis"))
-REFS_DIR = DATA_DIR / "refs"
-TOOLS_DIR = DATA_DIR / "tools"
-RESULTS_DIR = DATA_DIR / "results"
+OUTPUT_DIR = Path(os.environ.get("PLASMA_BCR_OUTPUT", "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr"))
+RESULTS_DIR = OUTPUT_DIR / "results"
 FIGURES_DIR = RESULTS_DIR / "figures"
 BCR_MATCH_DIR = RESULTS_DIR / "05_bcr_matches"
 BLAST_DIR = RESULTS_DIR / "06_blast"
 IGBLAST_LOG_DIR = RESULTS_DIR / "04_igblast"
-
-UNIPROT_FASTAS = (REFS_DIR / "UP000005640_9606.fasta", REFS_DIR / "UP000005640_9606_additional.fasta")
-IMGT_FASTA = REFS_DIR / "IMGT_GENE-DB.fasta"
-GERMLINE_DIR = REFS_DIR / "igblast_germline"
+# Germline BLAST DBs are written by 04 build-db and read by 04 run-sample; kept in
+# OUTPUT_DIR so building never writes into the read-only source.
+GERMLINE_DIR = OUTPUT_DIR / "igblast_germline"
 
 N_INDIVIDUALS = 18
 DEFAULT_SCORE_CUTOFF = 0.9
