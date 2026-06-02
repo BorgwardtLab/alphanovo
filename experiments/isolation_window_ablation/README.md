@@ -31,3 +31,53 @@ Use the full decoding output to measure search-pruning and runtime effects per m
 Beam confidence is computed from the raw decoder likelihood of the generated peptide, then adjusted by a binary penalty only when the final peptide m/z falls outside the active matching bounds. Logits processors can still affect which candidates are generated in full decoding, but they do not renormalize the final confidence score.
 
 Note: `ppm` mode uses AlphaNovo's HuggingFace logits-processor path, not InstaNovo's knapsack reachability chart. During generation it prunes candidates above the isotope-adjusted upper ppm bound; final beam confidence applies the full lower/upper ppm match penalty.
+
+## Observed-mz fan-out workflow
+
+The `run_ablation.py` harness is single-GPU and loops the modes sequentially. The
+helpers below fan the ablation across species/modes (one SLURM job each) on
+**observed** precursor masses, then aggregate and plot.
+
+Directory layout (this experiment):
+
+- `run_ablation.py`, `default.yaml` — the per-run ablation harness.
+- `prepare_data.py` — build the derived validation HDFs (see below).
+- `submit_ablation.sh` — SLURM launcher: `sbatch submit_ablation.sh <mode> <peak_hdf_or_dir> <out_dir>`
+  (resolves the repo root from its own path; checkpoint via `$CKPT`).
+- `analysis/aggregate_observed.py <fanout_dir>` — tidy metrics table across species × mode.
+- `analysis/build_curves.py` — recovery-vs-threshold and recovery-vs-coverage curves
+  (pooled per scope + per-species facets). Reads/writes under `$ABLATION_OUTPUT`
+  (default: the on-pool `observed_fanout/` dir); caches parsed predictions to
+  `parse_cache.pkl` so re-plots are seconds.
+
+### 1. Derive datasets (observed mz / schema fix)
+
+```bash
+python experiments/isolation_window_ablation/prepare_data.py
+```
+
+`metaptcm` carries both `precursor_mz` (back-calculated monoisotopic) and
+`precursor_mz_observed`; only the observed column exposes real precursor-mass
+error. The casanovo nine-species HDFs lack `rt_norm`/`spec_idx`, added here
+(`include_rt=false`, so the values are inert — only presence matters).
+
+### 2. Fan out across species × modes
+
+```bash
+for sp in /path/to/derived/*/validation.hdf; do
+  out=$FANOUT/<dataset>/$(basename "$(dirname "$sp")")
+  for mode in no_penalty ppm window; do
+    sbatch submit_ablation.sh "$mode" "$sp" "$out"
+  done
+done
+```
+
+### 3. Aggregate + plot
+
+```bash
+python experiments/isolation_window_ablation/analysis/aggregate_observed.py "$FANOUT"
+python experiments/isolation_window_ablation/analysis/build_curves.py   # honors $ABLATION_OUTPUT
+```
+
+Data, predictions, and figures live on the data pool (not in git); only code
+lives here.
