@@ -10,6 +10,7 @@ import torch
 from datasets import IterableDataset as HFIterableDataset
 from datasets import load_dataset
 from datasets.distributed import split_dataset_by_node
+from loguru import logger
 from torch.utils.data import IterableDataset
 
 from alphanovo.dataset.column_config import ColumnConfig
@@ -180,30 +181,43 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
 
     def __iter__(self) -> Iterator[dict[str, Any]]:
         iterable = self._build_epoch_iterable()
-        for row in iterable:
-            if (
-                self._min_sequence_coverage > 0
-                and row[ColumnConfig.sequence_coverage_col] < self._min_sequence_coverage
-            ):
-                continue
-
-            if self._alphabet is not None and self._max_length is not None:
-                positions = decoder_position_count(
-                    self._alphabet,
-                    self._normalize_value(row["sequence"]),
-                    self._normalize_value(row["mods"]),
-                    self._normalize_value(row["mod_sites"]),
-                )
-                if positions > self._max_length + 2:
+        seen = 0
+        skipped_max_length = 0
+        budget = self._max_length + 2 if self._max_length is not None else None
+        try:
+            for row in iterable:
+                if (
+                    self._min_sequence_coverage > 0
+                    and row[ColumnConfig.sequence_coverage_col] < self._min_sequence_coverage
+                ):
                     continue
 
-            mzs = np.asarray(row["mzs"], dtype=np.float32)
-            intensities = np.asarray(row["intensities"], dtype=np.float32)
-            mzs, intensities = self._preprocess_if_needed(
-                mzs,
-                intensities,
-                float(row["precursor_mz"]),
-                int(row["charge"]),
-            )
+                seen += 1
 
-            yield self._build_item(row, mzs, intensities)
+                if self._alphabet is not None and budget is not None:
+                    positions = decoder_position_count(
+                        self._alphabet,
+                        self._normalize_value(row["sequence"]),
+                        self._normalize_value(row["mods"]),
+                        self._normalize_value(row["mod_sites"]),
+                    )
+                    if positions > budget:
+                        skipped_max_length += 1
+                        continue
+
+                mzs = np.asarray(row["mzs"], dtype=np.float32)
+                intensities = np.asarray(row["intensities"], dtype=np.float32)
+                mzs, intensities = self._preprocess_if_needed(
+                    mzs,
+                    intensities,
+                    float(row["precursor_mz"]),
+                    int(row["charge"]),
+                )
+
+                yield self._build_item(row, mzs, intensities)
+        finally:
+            if skipped_max_length:
+                logger.info(
+                    f"Filtered {skipped_max_length}/{seen} streamed peptides exceeding "
+                    f"max_length={self._max_length} (more than {budget} decoder positions)."
+                )
