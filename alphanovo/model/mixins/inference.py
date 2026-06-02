@@ -1,9 +1,8 @@
 """Mixin class providing helper methods for inference and generation."""
 
-from typing import Any
-
 import einops
 import torch
+from torch.nn import functional
 from transformers.generation.logits_process import LogitsProcessorList
 from transformers.generation.stopping_criteria import StoppingCriteriaList
 from transformers.modeling_outputs import BaseModelOutput
@@ -224,19 +223,11 @@ class InferenceHelpersMixin:
         batch_size, num_return_sequences, _ = predictions.shape
         device = self.device
         flat_predictions = predictions.to(device=device).reshape(batch_size * num_return_sequences, -1)
-        if flat_predictions.size(1) == 0:
+        # Generated sequences always start with the CLS token; score each token given its prefix.
+        if flat_predictions.size(1) <= 1:
             return flat_predictions.new_zeros((batch_size, num_return_sequences), dtype=torch.float32)
-
-        has_bos = torch.all(flat_predictions[:, 0] == self.alphabet.cls_idx).item()
-        if has_bos:
-            if flat_predictions.size(1) == 1:
-                return flat_predictions.new_zeros((batch_size, num_return_sequences), dtype=torch.float32)
-            decoder_input = flat_predictions[:, :-1]
-            target_tokens = flat_predictions[:, 1:]
-        else:
-            bos_tokens = flat_predictions.new_full((flat_predictions.size(0), 1), self.alphabet.cls_idx)
-            decoder_input = torch.cat([bos_tokens, flat_predictions[:, :-1]], dim=1)
-            target_tokens = flat_predictions
+        decoder_input = flat_predictions[:, :-1]
+        target_tokens = flat_predictions[:, 1:]
 
         if encoder_mz is None:
             raise ValueError("encoder_mz must be provided to score generated sequences.")
@@ -268,14 +259,13 @@ class InferenceHelpersMixin:
         scores = token_log_probs.sum(dim=1)
         return scores.view(batch_size, num_return_sequences)
 
-    def _compute_beam_confidence(  # noqa: PLR0913
+    def _compute_beam_confidence(
         self,
-        gen_output: Any,
         batch_size: int,
         precursors: torch.Tensor,
         predictions: torch.Tensor,
+        sequence_scores: torch.Tensor,
         isolation_windows: torch.Tensor | None = None,
-        sequence_scores: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Compute final beam confidence as the geometric mean of per-token probabilities.
 
@@ -286,21 +276,17 @@ class InferenceHelpersMixin:
 
         Parameters
         ----------
-        gen_output : Any
-            Generation output from HuggingFace's generate() method. Used only
-            when ``sequence_scores`` is not provided.
         batch_size : int
             Batch size.
         precursors : torch.Tensor
             Precursor information tensor.
         predictions : torch.Tensor
             Generated predictions.
+        sequence_scores : torch.Tensor
+            Raw sequence log-probabilities with shape
+            ``(batch_size, num_return_sequences)``.
         isolation_windows : torch.Tensor | None, optional
             Optional per-spectrum isolation windows.
-        sequence_scores : torch.Tensor | None, optional
-            Raw sequence log-probabilities with shape
-            ``(batch_size, num_return_sequences)``. When omitted, scores are
-            reconstructed from ``gen_output``.
 
         Returns
         -------
@@ -308,96 +294,14 @@ class InferenceHelpersMixin:
             Confidence scores, shape (batch_size, num_return_sequences).
         """
         num_return_sequences = self.generation_config.num_return_sequences
-        if sequence_scores is None:
-            scores_1d = self._compute_sequence_scores_from_token_scores(
-                gen_output=gen_output,
-                predictions=predictions,
-                batch_size=batch_size,
-            )
+        expected_shape = (batch_size, num_return_sequences)
+        if sequence_scores.shape != expected_shape:
+            raise ValueError(f"sequence_scores must have shape {expected_shape}, got {tuple(sequence_scores.shape)}.")
 
-            if num_return_sequences > 1:
-                scores = einops.rearrange(scores_1d, "(b n) -> b n", b=batch_size, n=num_return_sequences)
-            else:
-                scores = scores_1d[:batch_size].unsqueeze(1)
-        else:
-            expected_shape = (batch_size, num_return_sequences)
-            if sequence_scores.shape != expected_shape:
-                raise ValueError(
-                    f"sequence_scores must have shape {expected_shape}, got {tuple(sequence_scores.shape)}."
-                )
-            scores = sequence_scores
-
-        conf = torch.exp(scores)
+        conf = torch.exp(sequence_scores)
         matches_precursor = self._compute_precursor_match_mask(predictions, precursors, isolation_windows)
         penalty = (~matches_precursor).to(dtype=conf.dtype)
         return conf - penalty
-
-    def _compute_sequence_scores_from_token_scores(
-        self,
-        gen_output: Any,
-        predictions: torch.Tensor,
-        batch_size: int,
-    ) -> torch.Tensor:
-        """Compute sequence-level mean log-probability from generation outputs.
-
-        The log-probability of the actually-selected token at every decoding step
-        is recovered with HuggingFace's ``compute_transition_scores`` (which follows
-        ``beam_indices`` for beam search), then averaged over the non-pad positions.
-        Exponentiating this mean in ``_compute_beam_confidence`` yields the geometric
-        mean of per-token probabilities. We do not use HuggingFace's
-        ``sequences_scores`` directly so the same code path serves both beam and
-        single-beam generation.
-
-        Parameters
-        ----------
-        gen_output : Any
-            Generation output from HuggingFace's ``generate()`` method. Must contain
-            ``scores`` (per-step logits) and ``sequences``; ``beam_indices`` is used
-            when present.
-        predictions : torch.Tensor
-            Generated token IDs, shape ``(batch_size, num_return_sequences, seq_len)``.
-        batch_size : int
-            Number of spectra in the batch.
-
-        Returns
-        -------
-        torch.Tensor
-            Mean log-probability for each sequence, shape
-            ``(batch_size * num_return_sequences,)``.
-        """
-        num_return_sequences = self.generation_config.num_return_sequences
-        flat_predictions = einops.rearrange(predictions, "b n l -> (b n) l")
-
-        token_scores = gen_output.get("scores", None)
-        if token_scores is None or len(token_scores) == 0:
-            raise ValueError("generation output does not contain token-level scores.")
-
-        sequences = gen_output.get("sequences", None)
-        if sequences is None:
-            raise ValueError("generation output does not contain sequences needed to compute transition scores.")
-
-        beam_indices = gen_output.get("beam_indices", None)
-
-        transition_scores = self.compute_transition_scores(
-            sequences=sequences,
-            scores=token_scores,
-            beam_indices=beam_indices,
-            normalize_logits=True,
-        )
-
-        if transition_scores.size(0) != flat_predictions.size(0):
-            raise ValueError(
-                "sequence score count does not match flattened predictions: "
-                f"{transition_scores.size(0)} != {flat_predictions.size(0)}"
-            )
-
-        generated_tokens = sequences[:, -transition_scores.size(1) :]
-        valid_mask = generated_tokens != self.alphabet.padding_idx
-        transition_scores = transition_scores.masked_fill(~valid_mask, 0.0)
-        token_counts = valid_mask.sum(dim=1).clamp_min(1)
-        sequence_scores = transition_scores.sum(dim=1) / token_counts
-
-        return sequence_scores[: batch_size * num_return_sequences]
 
     @staticmethod
     def _sort_predictions_by_confidence(
@@ -547,9 +451,8 @@ class InferenceHelpersMixin:
             gen_kwargs["logits_processor"] = logits_processor
             gen_kwargs["stopping_criteria"] = stopping_criteria
 
-        # Request HuggingFace to return sequence-level log-probabilities.
+        # Return a dict so we can read gen_output.sequences; confidences are scored separately.
         gen_kwargs["return_dict_in_generate"] = True
-        gen_kwargs.setdefault("output_scores", True)
 
         gen_output = self.generate(**gen_kwargs)
 
@@ -572,12 +475,11 @@ class InferenceHelpersMixin:
             encoder_mz=encoder_mz,
         )
         beam_conf = self._compute_beam_confidence(
-            gen_output=gen_output,
             batch_size=batch_size,
             precursors=precursors,
             predictions=gen_ids,
-            isolation_windows=isolation_windows,
             sequence_scores=sequence_scores,
+            isolation_windows=isolation_windows,
         )
         gen_ids, beam_conf = self._sort_predictions_by_confidence(gen_ids, beam_conf)
 

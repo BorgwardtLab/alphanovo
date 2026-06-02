@@ -1,13 +1,8 @@
 """Tests for sequence-level confidence score computation.
 
-The constrained/beam path computes confidence as the **geometric mean** of
-per-token probabilities: ``_compute_sequence_scores_from_token_scores`` recovers
-the selected-token log-probabilities via ``compute_transition_scores`` and returns
-their mean over non-pad positions, and ``_compute_beam_confidence`` exponentiates
-that mean (``exp(mean log p) = (∏ p)^(1/L)``) before subtracting a penalty of 1.0
-for any beam whose mass does not match the precursor. The greedy path
-(``_autoregressive_greedy_decode``) deliberately uses the arithmetic mean instead
-and is covered elsewhere.
+Verifies that ``_compute_raw_sequence_scores`` sums per-token log-probabilities
+from the unconstrained decoder and that ``_compute_beam_confidence`` converts
+these into the product of per-token probabilities with the precursor-window penalty.
 """
 
 import pytest
@@ -18,205 +13,36 @@ from torch.nn import functional
 from alphanovo.model.alphanovo import AlphaNovo
 
 
-def _onehot_logits(vocab_size: int, token_id: int, n_rows: int = 1) -> torch.Tensor:
-    """Logits that place almost all probability mass on ``token_id``."""
-    logits = torch.full((n_rows, vocab_size), -10.0)
-    logits[:, token_id] = 5.0
-    return logits
-
-
-def _expected_mean_log_prob(logits_per_step: list[torch.Tensor], token_ids: list[int]) -> float:
-    """Arithmetic mean of the selected tokens' log-probabilities under log_softmax."""
-    log_probs = []
-    for logits, token_id in zip(logits_per_step, token_ids, strict=True):
-        lp = functional.log_softmax(logits, dim=-1)
-        log_probs.append(lp[0, token_id].item())
-    return sum(log_probs) / len(log_probs)
-
-
-class TestComputeSequenceScoresFromTokenScores:
-    """Tests for the mean-log-probability computation."""
-
-    def test_returns_mean_log_prob(self, greedy_alphanovo_model: AlphaNovo):
-        """Score equals the mean of the selected tokens' log-probabilities."""
-        model = greedy_alphanovo_model
-        alphabet = model.alphabet
-        aa_indices = alphabet.vanilla_aa_indices[:3].tolist()
-
-        sequences = torch.tensor([[alphabet.cls_idx, *aa_indices]])
-        predictions = sequences.unsqueeze(1)  # (batch=1, beams=1, seq_len)
-
-        logits_per_step = [_onehot_logits(alphabet.vocab_size, token_id) for token_id in aa_indices]
-        gen_output = {"scores": tuple(logits_per_step), "sequences": sequences}
-
-        scores = model._compute_sequence_scores_from_token_scores(
-            gen_output=gen_output,
-            predictions=predictions,
-            batch_size=1,
-        )
-
-        expected = _expected_mean_log_prob(logits_per_step, aa_indices)
-        assert scores.shape == (1,)
-        assert abs(scores[0].item() - expected) < 1e-5
-
-    def test_ignores_padding(self, greedy_alphanovo_model: AlphaNovo):
-        """Padding tokens are excluded from both the sum and the token count."""
-        model = greedy_alphanovo_model
-        alphabet = model.alphabet
-        aa = alphabet.vanilla_aa_indices[:2].tolist()
-
-        sequences = torch.tensor([[alphabet.cls_idx, aa[0], aa[1], alphabet.padding_idx]])
-        predictions = sequences.unsqueeze(1)
-        logits_per_step = [
-            _onehot_logits(alphabet.vocab_size, aa[0]),
-            _onehot_logits(alphabet.vocab_size, aa[1]),
-            _onehot_logits(alphabet.vocab_size, alphabet.padding_idx),
-        ]
-        gen_output = {"scores": tuple(logits_per_step), "sequences": sequences}
-        score_with_pad = model._compute_sequence_scores_from_token_scores(
-            gen_output=gen_output,
-            predictions=predictions,
-            batch_size=1,
-        )
-
-        sequences_no_pad = torch.tensor([[alphabet.cls_idx, aa[0], aa[1]]])
-        gen_output_no_pad = {"scores": tuple(logits_per_step[:2]), "sequences": sequences_no_pad}
-        score_no_pad = model._compute_sequence_scores_from_token_scores(
-            gen_output=gen_output_no_pad,
-            predictions=sequences_no_pad.unsqueeze(1),
-            batch_size=1,
-        )
-
-        assert abs(score_with_pad[0].item() - score_no_pad[0].item()) < 1e-5
-
-    def test_independent_per_row_scores(self, alphanovo_model: AlphaNovo):
-        """Each beam's score is gathered from its own row with its own probabilities.
-
-        Uses the two-beam ``alphanovo_model`` fixture. Beam 0 confidently picks
-        ``token_a`` while beam 1 picks a different ``token_b`` at a lower confidence,
-        so distinct tokens and distinct per-row logits would yield wrong scores under
-        any cross-row gathering or broadcasting bug.
-        """
-        alphabet = alphanovo_model.alphabet
-        token_a, token_b = alphabet.vanilla_aa_indices[:2].tolist()
-
-        n_steps = 2
-        seq_a = [alphabet.cls_idx] + [token_a] * n_steps
-        seq_b = [alphabet.cls_idx] + [token_b] * n_steps
-        sequences = torch.tensor([seq_a, seq_b])
-        predictions = sequences.unsqueeze(0)  # (batch=1, n=2, seq_len)
-
-        logits_per_step = []
-        for _ in range(n_steps):
-            logits = torch.zeros(2, alphabet.vocab_size)
-            logits[0, token_a] = 4.0  # beam 0: high confidence
-            logits[1, token_b] = 1.0  # beam 1: lower confidence
-            logits_per_step.append(logits)
-        gen_output = {"scores": tuple(logits_per_step), "sequences": sequences}
-
-        scores = alphanovo_model._compute_sequence_scores_from_token_scores(
-            gen_output=gen_output,
-            predictions=predictions,
-            batch_size=1,
-        )
-
-        expected = []
-        for row, token_id in ((0, token_a), (1, token_b)):
-            step_log_probs = [functional.log_softmax(step[row], dim=-1)[token_id].item() for step in logits_per_step]
-            expected.append(sum(step_log_probs) / len(step_log_probs))
-
-        assert scores.shape == (2,)
-        assert abs(scores[0].item() - expected[0]) < 1e-5
-        assert abs(scores[1].item() - expected[1]) < 1e-5
-        # Confidences genuinely differ -- this is not merely a shape check.
-        assert abs(scores[0].item() - scores[1].item()) > 1e-2
-
-    def test_raises_without_token_scores(self, greedy_alphanovo_model: AlphaNovo):
-        """Raises when gen_output has no token-level scores."""
-        model = greedy_alphanovo_model
-        predictions = torch.tensor([[[model.alphabet.cls_idx, 5]]])
-        sequences = torch.tensor([[model.alphabet.cls_idx, 5]])
-
-        for token_scores in (None, ()):
-            with pytest.raises(ValueError, match="token-level scores"):
-                model._compute_sequence_scores_from_token_scores(
-                    gen_output={"scores": token_scores, "sequences": sequences},
-                    predictions=predictions,
-                    batch_size=1,
-                )
-
-    def test_raises_without_sequences(self, greedy_alphanovo_model: AlphaNovo):
-        """Raises when gen_output has scores but no sequences."""
-        model = greedy_alphanovo_model
-        predictions = torch.tensor([[[model.alphabet.cls_idx, 5]]])
-        gen_output = {"scores": (torch.zeros(1, model.alphabet.vocab_size),), "sequences": None}
-
-        with pytest.raises(ValueError, match="sequences"):
-            model._compute_sequence_scores_from_token_scores(
-                gen_output=gen_output, predictions=predictions, batch_size=1
-            )
-
-
 class TestComputeBeamConfidence:
-    """Tests for the full confidence pipeline (geometric mean -> precursor penalty)."""
-
-    def test_confidence_is_geometric_mean_without_penalty(self, alphanovo_model: AlphaNovo):
-        """Confidence equals exp(mean log p), the geometric mean, when the precursor matches."""
-        alphabet = alphanovo_model.alphabet
-        num_return_sequences = alphanovo_model.generation_config.num_return_sequences
-        aa_indices = alphabet.vanilla_aa_indices[:3].tolist()
-        beam_seq = [alphabet.cls_idx, *aa_indices]
-
-        sequences = torch.tensor([beam_seq] * num_return_sequences)
-        predictions = sequences.unsqueeze(0)
-        logits_per_step = [
-            _onehot_logits(alphabet.vocab_size, token_id, n_rows=num_return_sequences) for token_id in aa_indices
-        ]
-        gen_output = {"scores": tuple(logits_per_step), "sequences": sequences}
-
-        # Matching precursor m/z for every beam so no penalty is applied.
-        charge = 2.0
-        calc_mz = alphabet.calc_mass_batch_from_tokens(torch.tensor([beam_seq]), torch.tensor([charge]))
-        precursors = torch.tensor([[calc_mz.item() * charge, charge, calc_mz.item()]])
-
-        conf = alphanovo_model._compute_beam_confidence(
-            gen_output=gen_output,
-            batch_size=1,
-            precursors=precursors,
-            predictions=predictions,
-        )
-
-        expected = torch.tensor(_expected_mean_log_prob(logits_per_step, aa_indices)).exp().item()
-        assert conf.shape == (1, num_return_sequences)
-        assert abs(conf[0, 0].item() - expected) < 1e-5
+    """Tests for the full confidence pipeline (log-prob sum -> exp -> penalty)."""
 
     def test_precursor_mismatch_applies_penalty(self, alphanovo_model: AlphaNovo):
-        """Confidence is penalized by 1.0 when the precursor mass does not match."""
+        """Confidence is penalized by 1.0 when precursor mass doesn't match."""
         alphabet = alphanovo_model.alphabet
-        num_return_sequences = alphanovo_model.generation_config.num_return_sequences
+        num_beams = alphanovo_model.generation_config.num_return_sequences
         aa_indices = alphabet.vanilla_aa_indices[:3].tolist()
+
         beam_seq = [alphabet.cls_idx, *aa_indices]
+        predictions = torch.tensor([[beam_seq] * num_beams])
 
-        sequences = torch.tensor([beam_seq] * num_return_sequences)
-        predictions = sequences.unsqueeze(0)
-        logits_per_step = [
-            _onehot_logits(alphabet.vocab_size, token_id, n_rows=num_return_sequences) for token_id in aa_indices
-        ]
-        gen_output = {"scores": tuple(logits_per_step), "sequences": sequences}
-
-        # Deliberately wrong precursor mass for every beam.
+        # Deliberately wrong precursor mass
         precursors = torch.tensor([[99999.0, 1.0, 99999.0]])
 
+        raw_conf = (1.0 / alphabet.vocab_size) ** len(aa_indices)
+        sequence_scores = torch.log(torch.full((1, num_beams), raw_conf))
+
         conf = alphanovo_model._compute_beam_confidence(
-            gen_output=gen_output,
             batch_size=1,
             precursors=precursors,
             predictions=predictions,
+            sequence_scores=sequence_scores,
         )
 
-        expected = torch.tensor(_expected_mean_log_prob(logits_per_step, aa_indices)).exp().item() - 1.0
-        assert conf.shape == (1, num_return_sequences)
-        assert abs(conf[0, 0].item() - expected) < 1e-5
+        # exp(sum_log_probs) - 1.0 penalty
+        expected_conf = raw_conf - 1.0
+
+        assert conf.shape == (1, num_beams)
+        assert abs(conf[0, 0].item() - expected_conf) < 1e-5
 
     def test_raw_sequence_scores_match_unconstrained_decoder(self, alphanovo_model: AlphaNovo, create_test_batch):
         """Raw scoring gathers log-probabilities from decoder logits before generation processors."""
@@ -270,20 +96,12 @@ class TestComputeBeamConfidence:
         beam_seq = [alphabet.cls_idx, *aa_indices]
         predictions = torch.tensor([[beam_seq] * num_beams])
 
-        logits_per_step = []
-        for _ in aa_indices:
-            logits = torch.full((num_beams, alphabet.vocab_size), -100.0)
-            logits[:, alphabet.padding_idx] = 100.0
-            logits_per_step.append(logits)
-        gen_output = {"scores": tuple(logits_per_step)}
-
         charge = 2.0
         calc_mz = alphabet.calc_mass_batch_from_tokens(torch.tensor([beam_seq]), torch.tensor([charge]))
         precursors = torch.tensor([[0.0, charge, calc_mz.item()]])
         sequence_scores = torch.full((1, num_beams), torch.log(torch.tensor(0.25)).item())
 
         conf = alphanovo_model._compute_beam_confidence(
-            gen_output=gen_output,
             batch_size=1,
             precursors=precursors,
             predictions=predictions,
@@ -298,12 +116,10 @@ class TestComputeBeamConfidence:
         aa_indices = alphabet.vanilla_aa_indices[:3].tolist()
         beam_seq = [alphabet.cls_idx, *aa_indices]
         predictions = torch.tensor([[beam_seq] * alphanovo_model.generation_config.num_return_sequences])
-        gen_output = {"scores": tuple(torch.zeros(2, alphabet.vocab_size) for _ in aa_indices)}
         precursors = torch.tensor([[0.0, 2.0, 500.0]])
 
         with pytest.raises(ValueError, match="sequence_scores must have shape"):
             alphanovo_model._compute_beam_confidence(
-                gen_output=gen_output,
                 batch_size=1,
                 precursors=precursors,
                 predictions=predictions,
