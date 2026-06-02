@@ -858,3 +858,16 @@ def tiny_alphanovo_model(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> Al
     model = AlphaNovo(**{**tiny_model_kwargs, "dim_feedforward": 16, "num_return_sequences": 2, "n_beams": 2})
     model._trainer = mock_trainer
     return model
+
+
+@pytest.fixture(name="greedy_alphanovo_model")
+def greedy_alphanovo_model(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> AlphaNovo:
+    """Create a tiny AlphaNovo model configured for greedy (single-beam) decoding.
+
+    With ``beam_indices`` absent, ``compute_transition_scores`` traces each row
+    independently, exercising ``_compute_sequence_scores_from_token_scores``
+    without beam reshuffling.
+    """
+    model = AlphaNovo(**{**tiny_model_kwargs, "dim_feedforward": 16, "num_return_sequences": 1, "n_beams": 1})
+    model._trainer = mock_trainer
+    return model
