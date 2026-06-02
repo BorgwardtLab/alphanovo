@@ -230,28 +230,12 @@ class TestComputePrecursorMatchMask:
         precursors = torch.tensor([[0.0, charge, calc_mz.item() + 0.8]])
         isolation_windows = torch.tensor([[calc_mz.item() + 0.8, 0.1, 0.1]])
 
-        alphanovo_model.precursor_match_mode = "fixed_window"
-        global_mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors, isolation_windows)
-        alphanovo_model.precursor_match_mode = "per_spectrum_window"
+        alphanovo_model.precursor_match_mode = "window"
+        global_mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors, None)
         per_spectrum_mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors, isolation_windows)
 
         assert global_mask[0, 0].item() is True
         assert per_spectrum_mask[0, 0].item() is False
-
-    def test_none_match_mode_accepts_all_predictions(self, alphanovo_model: AlphaNovo):
-        """None mode should disable precursor mismatch penalties."""
-        alphabet = alphanovo_model.alphabet
-        alphanovo_model.precursor_match_mode = "none"
-        aa_indices = alphabet.vanilla_aa_indices[:3].tolist()
-        beam_seq = [alphabet.cls_idx, *aa_indices]
-
-        predictions = torch.tensor([[beam_seq]])
-        precursors = torch.tensor([[0.0, 2.0, 1.0]])
-        isolation_windows = torch.tensor([[1.0, 0.01, 0.01]])
-
-        mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors, isolation_windows)
-
-        assert mask[0, 0].item() is True
 
     def test_missing_per_spectrum_isolation_window_uses_global_fallback(self, alphanovo_model: AlphaNovo):
         """Rows with all missing isolation-window values should use the global window."""

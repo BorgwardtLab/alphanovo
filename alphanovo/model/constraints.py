@@ -40,8 +40,9 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
         Optional per-spectrum window tensor with columns
         ``[target_mz, lower_offset, upper_offset]``.
     precursor_match_mode : str
-        Precursor matching mode: ``'ppm'``, ``'fixed_window'``,
-        ``'per_spectrum_window'``, or ``'none'``.
+        Precursor matching mode: ``'ppm'`` or ``'window'``. ``'window'`` uses the
+        per-spectrum isolation window when present, falling back to
+        ``isolation_window_width``.
     isotope_error_range : tuple[int, int]
         Range of isotope errors to consider (min, max).
     eos_token_id : int
@@ -57,7 +58,7 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
         isotope_error_range: tuple[int, int],
         eos_token_id: int,
         isolation_windows: torch.Tensor | None = None,
-        precursor_match_mode: str = "per_spectrum_window",
+        precursor_match_mode: str = "window",
     ) -> None:
         self.precursors = precursors
         self.alphabet = alphabet
@@ -86,9 +87,6 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
         torch.Tensor
             Modified scores with invalid tokens masked to -inf.
         """
-        if self.precursor_match_mode == "none":
-            return scores
-
         device = scores.device
         base_batch_size = self.precursors.shape[0]
         batch_size_times_beams = input_ids.shape[0]

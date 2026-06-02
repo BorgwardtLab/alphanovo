@@ -12,8 +12,8 @@ ISOLATION_WINDOW_COLUMNS: tuple[str, str, str] = (
     "isolation_window_lower_offset",
     "isolation_window_upper_offset",
 )
-PRECURSOR_MATCH_MODES: tuple[str, ...] = ("none", "ppm", "fixed_window", "per_spectrum_window")
-PrecursorMatchMode = Literal["none", "ppm", "fixed_window", "per_spectrum_window"]
+PRECURSOR_MATCH_MODES: tuple[str, ...] = ("ppm", "window")
+PrecursorMatchMode = Literal["ppm", "window"]
 
 
 def validate_precursor_match_mode(mode: str) -> PrecursorMatchMode:
@@ -61,10 +61,7 @@ def _validate_common_inputs(
     isolation_window_width: float,
     precursor_mass_tol: float,
     repeat_interleave: int,
-    mode: PrecursorMatchMode,
 ) -> None:
-    if mode == "none":
-        raise ValueError("precursor_match_mode='none' does not define precursor matching bounds.")
     if precursors.dim() != 2 or precursors.size(1) < 3:
         raise ValueError("precursors must have shape (batch_size, >=3).")
     if repeat_interleave < 1:
@@ -190,8 +187,9 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
     isotope_error_range : tuple[int, int]
         Inclusive isotope-error range to consider.
     precursor_match_mode : str
-        One of ``'ppm'``, ``'fixed_window'``, or ``'per_spectrum_window'``.
-        ``'none'`` has no finite bounds and should be handled by callers.
+        One of ``'ppm'`` or ``'window'``. ``'window'`` uses the per-spectrum
+        isolation window when provided, falling back to the configured
+        ``isolation_window_width``.
     device : torch.device
         Device for returned tensors.
     dtype : torch.dtype
@@ -206,7 +204,7 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
         ``(batch_size * repeat_interleave, num_isotope_errors)``.
     """
     mode = validate_precursor_match_mode(precursor_match_mode)
-    _validate_common_inputs(precursors, isolation_window_width, precursor_mass_tol, repeat_interleave, mode)
+    _validate_common_inputs(precursors, isolation_window_width, precursor_mass_tol, repeat_interleave)
 
     base_batch_size = precursors.size(0)
     charges = precursors[:, 1].to(device=device, dtype=dtype)
@@ -218,8 +216,6 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
 
     if mode == "ppm":
         center_mzs, lower_offsets, upper_offsets = _ppm_centers_offsets(precursor_mzs, precursor_mass_tol)
-    elif mode == "fixed_window":
-        center_mzs, lower_offsets, upper_offsets = _fixed_window_centers_offsets(precursor_mzs, half_width)
     else:
         center_mzs, lower_offsets, upper_offsets = _per_spectrum_window_centers_offsets(
             isolation_windows,
