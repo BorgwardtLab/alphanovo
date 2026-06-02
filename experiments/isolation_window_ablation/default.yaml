@@ -13,10 +13,8 @@ inference:
 
 isolation_window_ablation:
   modes:
-    - none
     - ppm
-    - fixed_window
-    - per_spectrum_window
+    - window
 
   # If null, writes under ${inference.output_path}/isolation_window_ablation.
   output_dir: null
@@ -27,12 +25,3 @@ isolation_window_ablation:
     use_constraints: true
     n_beams: 5
     num_return_sequences: 5
-
-  offline_rerank:
-    enabled: true
-    # Must remain none so per-mode reranking starts from unpenalized confidence scores.
-    candidate_mode: none
-    prediction_method: constrained
-    use_constraints: true
-    n_beams: 10
-    num_return_sequences: 10

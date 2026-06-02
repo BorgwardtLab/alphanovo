@@ -4,10 +4,8 @@ This experiment compares precursor matching semantics for AlphaNovo inference.
 
 ## Modes
 
-- `none`: no precursor mass/window penalty and no mass/window generation pruning.
 - `ppm`: strict precursor neutral-mass tolerance using `inference.precursor_mass_tol`.
-- `fixed_window`: symmetric m/z window centered on `precursor_mz` using `inference.isolation_window_width`.
-- `per_spectrum_window`: mzML isolation-window target/lower/upper offsets when present, with row-wise fallback to `fixed_window` when all three metadata values are missing.
+- `window`: mzML isolation-window target/lower/upper offsets when present, with row-wise fallback to a symmetric `inference.isolation_window_width` window centered on `precursor_mz` when the metadata is missing.
 
 ## Run
 
@@ -26,12 +24,8 @@ Outputs are written to `inference.output_path/isolation_window_ablation/` unless
 
 - `full_decoding/<mode>/`: independent full decoding run per mode.
 - `full_decoding_summary.csv`: runtime and metrics for full decoding modes.
-- `offline_rerank/candidates.csv`: one broad candidate set generated once.
-- `offline_rerank/scored_candidates.csv`: candidate scores after each matching rule.
-- `offline_rerank/reranked_top1.csv`: top candidate per spectrum after each rule.
-- `offline_rerank/rerank_summary.csv`: top-1/oracle/match-rate summary.
 
-Use the offline reranking output to isolate scoring effects. Use full decoding output to measure search-pruning and runtime effects.
+Use the full decoding output to measure search-pruning and runtime effects per matching rule.
 
 Beam confidence is computed from the raw decoder likelihood of the generated peptide, then adjusted by a binary penalty only when the final peptide m/z falls outside the active matching bounds. Logits processors can still affect which candidates are generated in full decoding, but they do not renormalize the final confidence score.
 
