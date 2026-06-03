@@ -1,118 +1,144 @@
-"""Classify which FR/CDR region(s) each validated BCR-V peptide spans.
+"""Region (FR/CDR) distribution of each retained BCR-V peptide across all matches.
 
-For every validated peptide the matched AIRR record is looked up, a per-position
-FR/CDR label array is built, and the peptide is located within it.
+A peptide is usually a substring of many of the individual's antibody records, and
+because clonotypes differ in CDR3 length the FR/CDR boundaries shift between records.
+Labelling from a single arbitrary record is therefore unreliable. Instead, for every
+retained peptide this locates it in *all* its matched records (sampled up to a cap)
+and reports the **fraction of records in each region** plus a consensus call and an
+ambiguity flag.
 
 Pipeline
 --------
 ::
 
-    results/validated_candidates.tsv  +  results/05_bcr_matches/peptides_for_blast.tsv
+    results/validated_candidates.tsv  +  results/05_bcr_matches/peptide_matches.tsv
            |
            v
-    results/cdr_overlap.tsv
-    results/cdr_overlap_summary.tsv
+    results/cdr_overlap.tsv          per-peptide region fractions + consensus
+    results/cdr_overlap_summary.tsv  per-locus aggregate
 """
 
 from __future__ import annotations
 
+import random
+from collections import Counter
 from pathlib import Path
 
 import pandas as pd
+import pipeline_core as pc
 import typer
-from bcr import REGIONS, peptide_region_class, region_labels
+from bcr import peptide_region_class, region_labels
 from loguru import logger
-from plasma_bcr_data import BCR_MATCH_DIR, RESULTS_DIR, load_productive_airr
+from plasma_bcr_data import BCR_MATCH_DIR, RESULTS_DIR
 
 app = typer.Typer(add_completion=False)
 
-AIRR_COLS = ["sequence_id", "sequence_alignment_aa", *[f"{r}_aa" for r in REGIONS]]
+REGION_CLASSES = ["framework", "cdr1", "cdr2", "cdr3", "uncertain"]
 
 
-def airr_lookup(ind: int) -> dict[str, dict]:
-    """Return ``sequence_id -> record`` for an individual's productive records."""
-    df = load_productive_airr(ind, usecols=[*AIRR_COLS, "productive"])
-    return df.set_index("sequence_id").to_dict("index")
+def airr_lookup(ind: int, needed_ids: set[str]) -> dict[str, dict]:
+    """Return ``sequence_id -> record`` for the matched records only.
+
+    Reads from the pool artifact metadata (FR/CDR columns), which avoids re-parsing
+    the multi-GB AIRR table; at full depth the full productive set is millions of
+    records per individual.
+    """
+    meta = pc.get_pool(ind).load_meta()
+    meta = meta[meta["sequence_id"].isin(needed_ids)]
+    return meta.set_index("sequence_id").to_dict("index")
+
+
+def record_region(peptide: str, rec: dict) -> str:
+    """Single region label for ``peptide`` within one record (most variable wins)."""
+    seq, labels = region_labels(rec)
+    cls = peptide_region_class(peptide, seq, labels)
+    if cls is None:
+        return "uncertain"
+    if cls["in_cdr3"]:
+        return "cdr3"
+    if cls["in_cdr2"]:
+        return "cdr2"
+    if cls["in_cdr1"]:
+        return "cdr1"
+    if cls["framework_only"]:
+        return "framework"
+    return "uncertain"
 
 
 @app.command()
 def main(
     results_dir: Path = typer.Option(RESULTS_DIR, "--results-dir", help="Results directory (input and output)"),
+    max_records: int = typer.Option(500, "--max-records", help="Max matched records sampled per peptide"),
+    seed: int = typer.Option(0, "--seed", help="RNG seed for record sub-sampling"),
 ) -> None:
-    """Annotate validated peptides with their FR/CDR region membership."""
+    """Annotate retained peptides with their FR/CDR region distribution over all matches."""
     val = pd.read_csv(results_dir / "validated_candidates.tsv", sep="\t")
-    matches = pd.read_csv(BCR_MATCH_DIR / "peptides_for_blast.tsv", sep="\t")[
-        ["individual", "peptide", "peptide_il", "sequence_id"]
-    ]
-    joined = val.merge(matches, on=["individual", "peptide"], how="left")
+    matches = pd.read_csv(BCR_MATCH_DIR / "peptide_matches.tsv", sep="\t")[["individual", "peptide", "sequence_id"]]
 
-    rows = []
+    # All matched record ids per (individual, peptide), then sub-sample per peptide.
+    rng = random.Random(seed)  # noqa: S311 - sub-sampling records, not cryptographic
+    sids_by_pep = matches.groupby(["individual", "peptide"])["sequence_id"].apply(list).to_dict()
+    sampled: dict[tuple, list[str]] = {}
+    needed_by_ind: dict[int, set[str]] = {}
+    for _, r in val.iterrows():
+        key = (int(r["individual"]), r["peptide"])
+        all_sids = [s for s in sids_by_pep.get(key, []) if isinstance(s, str)]
+        pick = all_sids if len(all_sids) <= max_records else rng.sample(all_sids, max_records)
+        sampled[key] = pick
+        needed_by_ind.setdefault(key[0], set()).update(pick)
+
     cache: dict[int, dict] = {}
-    for _, r in joined.iterrows():
-        ind = int(r["individual"])
+    rows = []
+    for _, r in val.iterrows():
+        ind, pep = int(r["individual"]), r["peptide"]
         if ind not in cache:
-            cache[ind] = airr_lookup(ind)
-        rec = cache[ind].get(r["sequence_id"])
-        base = {
-            **r.to_dict(),
-            "in_any_cdr": False,
-            "in_cdr1": False,
-            "in_cdr2": False,
-            "in_cdr3": False,
-            "framework_only": False,
+            cache[ind] = airr_lookup(ind, needed_by_ind.get(ind, set()))
+        labels = [record_region(pep, cache[ind][s]) for s in sampled[(ind, pep)] if s in cache[ind]]
+        counts = Counter(labels)
+        n = len(labels)
+        observed = {c for c in REGION_CLASSES if counts.get(c, 0)}
+        row = {
+            "individual": ind,
+            "peptide": pep,
+            "locus": r.get("locus", ""),
+            "v_call": r.get("v_call", ""),
+            "n_records_matched": len(sids_by_pep.get((ind, pep), [])),
+            "n_records_scored": n,
+            "consensus_region": counts.most_common(1)[0][0] if n else "no_record",
+            "ever_cdr3": counts.get("cdr3", 0) > 0,
+            "ambiguous": len(observed - {"uncertain"}) > 1,
         }
-        if rec is None:
-            rows.append({**base, "regions": "no_record"})
-            continue
-        seq, labels = region_labels(rec)
-        cls = peptide_region_class(r["peptide"], seq, labels)
-        rows.append({**base, "regions": "not_found"} if cls is None else {**r.to_dict(), **cls})
+        for c in REGION_CLASSES:
+            row[f"n_{c}"] = counts.get(c, 0)
+            row[f"frac_{c}"] = round(counts.get(c, 0) / n, 4) if n else 0.0
+        rows.append(row)
 
     out = pd.DataFrame(rows)
     out.to_csv(results_dir / "cdr_overlap.tsv", sep="\t", index=False)
 
-    n = len(out)
-    n_any_cdr = int(out["in_any_cdr"].sum())
-    summ = pd.DataFrame(
-        [
-            {"category": "any_hypervariable_CDR", "n_peptides": n_any_cdr, "pct": round(n_any_cdr / n * 100, 1)},
+    # Per-locus aggregate: consensus composition, CDR3 reach, and ambiguity.
+    agg_rows = []
+    for locus, sub in [*out.groupby("locus"), ("ALL", out)]:
+        n = len(sub)
+        agg_rows.append(
             {
-                "category": "  in_CDR1",
-                "n_peptides": int(out["in_cdr1"].sum()),
-                "pct": round(out["in_cdr1"].sum() / n * 100, 1),
-            },
-            {
-                "category": "  in_CDR2",
-                "n_peptides": int(out["in_cdr2"].sum()),
-                "pct": round(out["in_cdr2"].sum() / n * 100, 1),
-            },
-            {
-                "category": "  in_CDR3 (highly variable)",
-                "n_peptides": int(out["in_cdr3"].sum()),
-                "pct": round(out["in_cdr3"].sum() / n * 100, 1),
-            },
-            {
-                "category": "framework_only",
-                "n_peptides": int(out["framework_only"].sum()),
-                "pct": round(out["framework_only"].sum() / n * 100, 1),
-            },
-            {
-                "category": "no_record / not_found",
-                "n_peptides": int(((~out["in_any_cdr"]) & (~out["framework_only"])).sum()),
-                "pct": round(((~out["in_any_cdr"]) & (~out["framework_only"])).sum() / n * 100, 1),
-            },
-            {"category": "TOTAL", "n_peptides": n, "pct": 100.0},
-        ]
-    )
+                "locus": locus,
+                "n_peptides": n,
+                "consensus_framework": int((sub["consensus_region"] == "framework").sum()),
+                "consensus_cdr1": int((sub["consensus_region"] == "cdr1").sum()),
+                "consensus_cdr2": int((sub["consensus_region"] == "cdr2").sum()),
+                "consensus_cdr3": int((sub["consensus_region"] == "cdr3").sum()),
+                "ever_cdr3": int(sub["ever_cdr3"].sum()),
+                "ambiguous": int(sub["ambiguous"].sum()),
+                "mean_frac_cdr3": round(float(sub["frac_cdr3"].mean()), 4) if n else 0.0,
+            }
+        )
+    summ = pd.DataFrame(agg_rows)
     summ.to_csv(results_dir / "cdr_overlap_summary.tsv", sep="\t", index=False)
-    logger.info(f"Total validated peptides: {n}\n{summ.to_string(index=False)}")
-
-    by_locus = (
-        out.groupby("locus")
-        .agg(n=("peptide", "count"), in_cdr=("in_any_cdr", "sum"), in_cdr3=("in_cdr3", "sum"))
-        .reset_index()
+    logger.info(
+        f"Retained peptides: {len(out)}; ambiguous (region varies across records): {int(out['ambiguous'].sum())}"
     )
-    logger.info(f"By locus:\n{by_locus.to_string(index=False)}")
+    logger.info(f"Per-locus region distribution:\n{summ.to_string(index=False)}")
 
 
 if __name__ == "__main__":

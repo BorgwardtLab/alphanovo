@@ -15,9 +15,9 @@ directory is read-only).
 
 from __future__ import annotations
 
-import gzip
 import os
 import re
+import shlex
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
@@ -102,18 +102,21 @@ def build_db(
 
 
 def _subsample_fastq(src: Path, dst: Path, n_reads: int | None) -> int:
-    """Decompress and optionally truncate a gzipped FASTQ to ``n_reads`` reads."""
-    with gzip.open(src, "rt") as ih, open(dst, "w") as oh:
-        kept, block = 0, []
-        for ln in ih:
-            block.append(ln)
-            if len(block) == 4:
-                oh.writelines(block)
-                kept += 1
-                block = []
-                if n_reads is not None and kept >= n_reads:
-                    break
-    return kept
+    """Decompress and optionally truncate a gzipped FASTQ to ``n_reads`` reads.
+
+    Uses shell ``gunzip``/``head`` (C-speed) rather than a Python read loop, which
+    matters at full depth where a single library holds millions of reads.
+    """
+    q_src, q_dst = shlex.quote(str(src)), shlex.quote(str(dst))
+    if n_reads is None:
+        cmd = f"gunzip -c {q_src} > {q_dst}"
+    else:
+        cmd = f"gunzip -c {q_src} | head -n {4 * n_reads} > {q_dst}"
+    subprocess.run(["bash", "-c", cmd], check=True)  # noqa: S603, S607
+    n_lines = int(
+        subprocess.run(["wc", "-l", str(dst)], capture_output=True, text=True, check=True).stdout.split()[0]  # noqa: S603, S607
+    )
+    return n_lines // 4
 
 
 def _fastq_to_fasta(fq: Path, fa: Path) -> int:
