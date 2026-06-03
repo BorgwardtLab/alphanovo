@@ -3,7 +3,7 @@
 Run steps 14 and 15 first so their component figures exist. This script creates
 four high-level outputs under ``results/figures``:
 
-- ``main_panel.png``: copy of the A-D discovery main figure.
+- ``main_panel.png``: compact A-D discovery figure assembled from trimmed panels.
 - ``story_panel.png``: uneven, higher-readability discovery variant with an extra
   donor-coverage panel.
 - ``supplement_panel.png``: null, UpSet, and rarefaction evidence combined.
@@ -14,7 +14,6 @@ four high-level outputs under ``results/figures``:
 from __future__ import annotations
 
 from pathlib import Path
-from shutil import copyfile
 
 import typer
 from loguru import logger
@@ -97,51 +96,88 @@ def _caption(draw: ImageDraw.ImageDraw, text: str, xy: tuple[int, int]) -> None:
     draw.text(xy, text, fill=MUTED_TEXT, font=_font(25))
 
 
-def _supplement_panel(figures_dir: Path, outpath: Path) -> None:
-    """Combine null, UpSet, and rarefaction figures into one supplement panel."""
-    null_img = _load_image(figures_dir / "supp_null.png")
-    upset_img = _load_image(figures_dir / "supp_upset_bcr_supported.png")
-    rarefaction_img = _load_image(figures_dir / "supp_rarefaction.png")
+def _main_panel(figures_dir: Path, outpath: Path) -> None:
+    """Create a compact A-D discovery panel without copying the roomy matplotlib layout."""
+    gap = 38
+    label_gap = 50
+    top_y = TITLE_PAD + 68
 
-    top_w = (PANEL_WIDTH - GAP) // 2
-    null_img = _resize_width(null_img, top_w)
-    rarefaction_img = _resize_width(rarefaction_img, top_w)
-    upset_img = _resize_width(upset_img, PANEL_WIDTH)
+    funnel = _resize_width(_load_image(figures_dir / "panel_A_funnel.png"), 1300)
+    circle = _resize_width(
+        _load_image(figures_dir / "panel_D_individual_common_circle.png"), PANEL_WIDTH - funnel.width - gap
+    )
+    tracks = _resize_width(_load_image(figures_dir / "panel_B_track_gallery.png"), 1850)
+    region = _resize_width(_load_image(figures_dir / "panel_C_region.png"), PANEL_WIDTH - tracks.width - gap)
+
+    row1_h = max(funnel.height, circle.height)
+    row2_h = max(tracks.height, region.height)
+    y1 = top_y
+    y2 = y1 + row1_h + gap + label_gap
+    height = y2 + row2_h + 24
+    canvas = Image.new("RGB", (PANEL_WIDTH, height), BACKGROUND)
+    draw = ImageDraw.Draw(canvas)
+    _title(draw, "De novo MS sequencing reveals personal antibody variable-region peptides in plasma", (0, 0))
+
+    canvas.paste(funnel, (0, y1))
+    canvas.paste(circle, (funnel.width + gap, y1))
+    _label(draw, "A", (0, y1 - label_gap))
+    _label(draw, "D", (funnel.width + gap, y1 - label_gap))
+
+    canvas.paste(tracks, (0, y2))
+    canvas.paste(region, (tracks.width + gap, y2))
+    _label(draw, "B", (0, y2 - label_gap))
+    _label(draw, "C", (tracks.width + gap, y2 - label_gap))
+    canvas.save(outpath)
+    logger.info(f"saved {outpath}")
+
+
+def _supplement_panel(figures_dir: Path, outpath: Path) -> None:
+    """Combine null, UpSet, and rarefaction figures into one compact supplement panel."""
+    rare_w = 1380
+    null_w = PANEL_WIDTH - GAP - rare_w
+    null_img = _resize_width(_load_image(figures_dir / "supp_null.png"), null_w)
+    rarefaction_img = _resize_width(_load_image(figures_dir / "supp_rarefaction.png"), rare_w)
+    upset_img = _resize_width(_load_image(figures_dir / "supp_upset_bcr_supported.png"), 2850)
 
     top_h = max(null_img.height, rarefaction_img.height)
-    y_top = TITLE_PAD + 80
-    y_upset = y_top + top_h + GAP + 60
-    height = y_upset + upset_img.height
+    y_top = TITLE_PAD + 68
+    y_upset = y_top + top_h + GAP + 50
+    height = y_upset + upset_img.height + 24
     canvas = Image.new("RGB", (PANEL_WIDTH, height), BACKGROUND)
     draw = ImageDraw.Draw(canvas)
     _title(draw, "Supplementary statistical evidence", (0, 0))
 
     canvas.paste(null_img, (0, y_top))
-    canvas.paste(rarefaction_img, (top_w + GAP, y_top))
-    canvas.paste(upset_img, (0, y_upset))
+    canvas.paste(rarefaction_img, (null_w + GAP, y_top))
+    canvas.paste(upset_img, ((PANEL_WIDTH - upset_img.width) // 2, y_upset))
 
     _label(draw, "S1", (0, y_top - 52))
-    _label(draw, "S2", (top_w + GAP, y_top - 52))
-    _label(draw, "S3", (0, y_upset - 52))
+    _label(draw, "S2", (null_w + GAP, y_top - 52))
+    _label(draw, "S3", ((PANEL_WIDTH - upset_img.width) // 2, y_upset - 52))
     canvas.save(outpath)
     logger.info(f"saved {outpath}")
 
 
 def _story_panel(figures_dir: Path, outpath: Path) -> None:
-    """Create an uneven, story-first discovery panel from the component figures."""
-    funnel = _fit_box(_load_image(figures_dir / "panel_A_funnel.png"), (1350, 760))
-    circle = _fit_box(_load_image(figures_dir / "panel_D_individual_common_circle.png"), (1480, 760))
-    tracks = _resize_width(_load_image(figures_dir / "panel_B_track_gallery.png"), 2620)
-    region = _fit_box(_load_image(figures_dir / "panel_C_region.png"), (1450, 850))
-    donors = _fit_box(_load_image(figures_dir / "panel_D_retained_by_donor.png"), (1450, 850))
+    """Create a dense story-first discovery panel from the component figures."""
+    gap = 38
+    label_gap = 50
+    top_y = TITLE_PAD + 68
 
-    top_h = max(funnel.height, circle.height)
-    middle_h = tracks.height
-    bottom_h = max(region.height, donors.height)
-    y_top = TITLE_PAD + 92
-    y_mid = y_top + top_h + GAP + 60
-    y_bottom = y_mid + middle_h + GAP + 60
-    height = y_bottom + bottom_h + 28
+    funnel = _resize_width(_load_image(figures_dir / "panel_A_funnel.png"), 1320)
+    circle = _resize_width(
+        _load_image(figures_dir / "panel_D_individual_common_circle.png"), PANEL_WIDTH - funnel.width - gap
+    )
+    tracks = _resize_width(_load_image(figures_dir / "panel_B_track_gallery.png"), 1850)
+    right_w = PANEL_WIDTH - tracks.width - gap
+    region = _resize_width(_load_image(figures_dir / "panel_C_region.png"), right_w)
+    donors = _resize_width(_load_image(figures_dir / "panel_D_retained_by_donor.png"), right_w)
+
+    row1_h = max(funnel.height, circle.height)
+    row2_h = max(tracks.height, region.height + gap + donors.height)
+    y1 = top_y
+    y2 = y1 + row1_h + gap + label_gap
+    height = y2 + row2_h + 24
     canvas = Image.new("RGB", (PANEL_WIDTH, height), BACKGROUND)
     draw = ImageDraw.Draw(canvas)
     _title(draw, "A powerful de novo plasma antibody variable-region signal", (0, 0))
@@ -151,18 +187,18 @@ def _story_panel(figures_dir: Path, outpath: Path) -> None:
         (0, 42),
     )
 
-    canvas.paste(funnel, (0, y_top))
-    canvas.paste(circle, (PANEL_WIDTH - circle.width, y_top))
-    _label(draw, "A", (0, y_top - 52))
-    _label(draw, "B", (PANEL_WIDTH - circle.width, y_top - 52))
+    canvas.paste(funnel, (0, y1))
+    canvas.paste(circle, (funnel.width + gap, y1))
+    _label(draw, "A", (0, y1 - label_gap))
+    _label(draw, "B", (funnel.width + gap, y1 - label_gap))
 
-    canvas.paste(tracks, ((PANEL_WIDTH - tracks.width) // 2, y_mid))
-    _label(draw, "C", ((PANEL_WIDTH - tracks.width) // 2, y_mid - 52))
-
-    canvas.paste(region, (0, y_bottom))
-    canvas.paste(donors, (PANEL_WIDTH - donors.width, y_bottom))
-    _label(draw, "D", (0, y_bottom - 52))
-    _label(draw, "E", (PANEL_WIDTH - donors.width, y_bottom - 52))
+    canvas.paste(tracks, (0, y2))
+    x_right = tracks.width + gap
+    canvas.paste(region, (x_right, y2))
+    canvas.paste(donors, (x_right, y2 + region.height + gap))
+    _label(draw, "C", (0, y2 - label_gap))
+    _label(draw, "D", (x_right, y2 - label_gap))
+    _label(draw, "E", (x_right, y2 + region.height + gap - label_gap))
     canvas.save(outpath)
     logger.info(f"saved {outpath}")
 
@@ -251,12 +287,8 @@ def main(
     """Create main, story, supplement, and all-in-one panel composites."""
     figures_dir.mkdir(parents=True, exist_ok=True)
 
-    main_source = figures_dir / "main_figure.png"
     main_panel = figures_dir / "main_panel.png"
-    if not main_source.exists():
-        raise FileNotFoundError(f"Missing {main_source}; run 14_main_figure.py first.")
-    copyfile(main_source, main_panel)
-    logger.info(f"saved {main_panel}")
+    _main_panel(figures_dir, main_panel)
 
     story_panel = figures_dir / "story_panel.png"
     _story_panel(figures_dir, story_panel)
