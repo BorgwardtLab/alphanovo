@@ -490,6 +490,43 @@ def _region_rank(region: str) -> int:
     return {"cdr3": 0, "cdr2": 1, "cdr1": 2, "framework": 3, "uncertain": 4, "": 5}.get(region, 5)
 
 
+def _peptide_region_counts(row: Track) -> dict[str, int]:
+    """Count peptide-overlapped positions by antibody region family."""
+    counts: dict[str, int] = {}
+    for start, end, region in row.spans:
+        overlap = max(0, min(end, row.pep_end) - max(start, row.pep_start))
+        if overlap == 0:
+            continue
+        region_family = "framework" if region.startswith("fwr") else region
+        counts[region_family] = counts.get(region_family, 0) + overlap
+    return counts
+
+
+def _track_region_summary(row: Track) -> str:
+    """Short region summary for a retained-peptide track."""
+    counts = _peptide_region_counts(row)
+    cdrs = [region for region in ("cdr1", "cdr2", "cdr3") if counts.get(region, 0) > 0]
+    if len(cdrs) >= 2:
+        return "→".join(REGION_LABEL[region] for region in cdrs)
+    if cdrs:
+        return REGION_LABEL[cdrs[0]]
+    return REGION_LABEL.get(row.consensus_region, row.consensus_region.upper() if row.consensus_region else "region")
+
+
+def _track_message(row: Track) -> str:
+    """Narrative message for one sequence-gallery row."""
+    counts = _peptide_region_counts(row)
+    if counts.get("cdr1", 0) and counts.get("cdr2", 0):
+        return "CDR1→CDR2 span (yellow→orange)"
+    if counts.get("cdr3", 0) or row.consensus_region == "cdr3":
+        return "CDR3 / V-J junction (red)"
+    if counts.get("cdr2", 0) or row.consensus_region == "cdr2":
+        return "CDR2 variable segment (orange)"
+    if counts.get("cdr1", 0) or row.consensus_region == "cdr1":
+        return "CDR1 variable segment (yellow)"
+    return "framework hit retained by donor filter"
+
+
 def select_tracks(tracks: list[Track], max_tracks: int = 54) -> list[Track]:
     """Choose a locus-balanced, CDR-forward subset for the dense standalone panel."""
     if len(tracks) <= max_tracks:
@@ -515,35 +552,48 @@ def select_tracks(tracks: list[Track], max_tracks: int = 54) -> list[Track]:
 
 
 def select_track_gallery(tracks: list[Track], max_tracks: int = 12) -> tuple[list[Track], list[Track]]:
-    """Select three featured examples plus a small supporting gallery."""
+    """Select clear sequence-gallery examples covering CDR1, CDR2, and CDR3."""
     if not tracks:
         return [], []
 
-    def best(candidates: list[Track]) -> Track | None:
-        if not candidates:
+    def best(candidates: list[Track], seen: set[int]) -> Track | None:
+        available = [t for t in candidates if id(t) not in seen]
+        if not available:
             return None
-        return sorted(candidates, key=lambda t: (_region_rank(t.consensus_region), -len(t.peptide), t.individual))[0]
+        return sorted(
+            available,
+            key=lambda t: (
+                -sum(_peptide_region_counts(t).get(region, 0) for region in ("cdr1", "cdr2", "cdr3")),
+                _region_rank(t.consensus_region),
+                -len(t.peptide),
+                t.individual,
+            ),
+        )[0]
 
-    featured: list[Track] = []
-    seen: set[int] = set()
-    preferred = [("IGH", "cdr2"), ("IGK", "cdr3"), ("IGL", "cdr3")]
-    for locus, region in preferred:
-        pick = best([t for t in tracks if t.locus == locus and t.consensus_region == region and id(t) not in seen])
-        if pick is None:
-            pick = best(
-                [t for t in tracks if t.locus == locus and _region_rank(t.consensus_region) <= 2 and id(t) not in seen]
-            )
+    def add_feature(candidates: list[Track], featured: list[Track], seen: set[int]) -> None:
+        pick = best(candidates, seen)
         if pick is not None:
             featured.append(pick)
             seen.add(id(pick))
 
-    if len(featured) < 3:
+    featured: list[Track] = []
+    seen: set[int] = set()
+    add_feature(
+        [t for t in tracks if _peptide_region_counts(t).get("cdr1", 0) and _peptide_region_counts(t).get("cdr2", 0)],
+        featured,
+        seen,
+    )
+    add_feature([t for t in tracks if t.consensus_region == "cdr3"], featured, seen)
+    add_feature([t for t in tracks if t.consensus_region == "cdr2"], featured, seen)
+    add_feature([t for t in tracks if t.consensus_region == "cdr1"], featured, seen)
+
+    if len(featured) < 4:
         for pick in sorted(tracks, key=lambda t: (_region_rank(t.consensus_region), -len(t.peptide), t.locus)):
             if id(pick) in seen:
                 continue
             featured.append(pick)
             seen.add(id(pick))
-            if len(featured) == 3:
+            if len(featured) == min(4, max_tracks):
                 break
 
     support: list[Track] = []
@@ -562,7 +612,7 @@ def select_track_gallery(tracks: list[Track], max_tracks: int = 12) -> tuple[lis
         key=lambda t: (_region_rank(t.consensus_region), -len(t.peptide), t.locus, t.individual),
     )
     support.extend(extras[: max(0, max_tracks - len(featured) - len(support))])
-    return featured, support[: max(0, max_tracks - len(featured))]
+    return featured[:max_tracks], support[: max(0, max_tracks - len(featured))]
 
 
 def select_examples(aligns: list[Alignment]) -> tuple[list[Alignment], list[Alignment]]:
@@ -875,7 +925,7 @@ def _draw_gallery_track(
         family="monospace",
         color=LOCUS_COLOR.get(row.locus, "#333333"),
     )
-    region = REGION_LABEL.get(row.consensus_region, row.consensus_region.upper() if row.consensus_region else "region")
+    region = _track_region_summary(row)
     ax.text(
         -2,
         y - 0.20 * scale,
@@ -887,7 +937,7 @@ def _draw_gallery_track(
     )
     ax.text(
         right_label_x,
-        y + (0.11 * scale if featured else 0.0),
+        y + (0.12 * scale if featured else 0.08 * scale),
         _short_peptide(row.peptide, 34 if featured else 24),
         ha="left",
         va="center",
@@ -899,8 +949,8 @@ def _draw_gallery_track(
     if featured:
         ax.text(
             right_label_x,
-            y - 0.23 * scale,
-            "de novo peptide highlighted on donor AIRR read",
+            y - 0.24 * scale,
+            _track_message(row),
             ha="left",
             va="center",
             fontsize=5.4,
