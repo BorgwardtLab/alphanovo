@@ -18,7 +18,19 @@ from alphanovo.dataset.spectra_utils import (
     select_peak_indices,
 )
 from alphanovo.dataset.transforms import SpectrumTransform
+from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.io import get_worker_rng
+
+
+def decoder_position_count(alphabet: Alphabet, sequence: str, mods: str, mod_sites: str) -> int:
+    """Return decoder positions needed by one annotated peptide.
+
+    The encoded peptide contributes ``E`` tokens, ``BatchConverter`` adds
+    ``<cls>`` and ``<eos>``, and the decoder prepends one precursor position.
+    A peptide fits a model with ``max_length`` when ``E + 3 <= max_length + 2``
+    (equivalently, the collated target has at most ``max_length + 1`` tokens).
+    """
+    return alphabet.encoded_length(sequence, mods, mod_sites) + 3
 
 
 class BaseSpectraDataset(Dataset):
@@ -172,6 +184,8 @@ class InMemoryDataset(BaseSpectraDataset):
         augmentation: SpectrumTransform | None = None,
         precursor_mz_noise_ppm: float = 0.0,
         enable_peak_features: bool = False,
+        alphabet: Alphabet | None = None,
+        max_length: int | None = None,
     ) -> None:
         super().__init__()
         self.root_dir = root_dir
@@ -207,9 +221,33 @@ class InMemoryDataset(BaseSpectraDataset):
         self.speclib_flat._fragment_df = accumulated_fragments
 
         self._validate_columns(self.speclib_flat.precursor_df.columns)
+        if alphabet is not None and max_length is not None:
+            self._filter_by_max_length(alphabet, max_length)
         self._preprocessing = preprocessing
         logger.trace(f"InMemoryDataset initialized with {len(self)} items")
         self._is_preprocessed = is_preprocessed
+
+    def _filter_by_max_length(self, alphabet: Alphabet, max_length: int) -> None:
+        """Drop peptides that exceed the decoder/collator position budget."""
+        df = self.speclib_flat.precursor_df
+        budget = max_length + 2
+        positions = [
+            decoder_position_count(
+                alphabet,
+                self._normalize_value(sequence),
+                self._normalize_value(mods),
+                self._normalize_value(mod_sites),
+            )
+            for sequence, mods, mod_sites in zip(df["sequence"], df["mods"], df["mod_sites"], strict=True)
+        ]
+        keep = np.asarray(positions) <= budget
+        dropped = int((~keep).sum())
+        if dropped:
+            logger.info(
+                f"Filtered {dropped}/{len(df)} peptides exceeding max_length={max_length} "
+                f"(more than {budget} decoder positions)."
+            )
+            self.speclib_flat._precursor_df = df[keep].reset_index(drop=True)
 
     def __len__(self) -> int:
         return len(self.speclib_flat.precursor_df)

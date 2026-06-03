@@ -34,11 +34,13 @@ class Collator:
         *,
         include_rt: bool = False,
         include_context: bool = False,
+        max_length: int | None = None,
     ) -> None:
         self.alphabet = alphabet
         self.include_rt = include_rt
         self.include_context = include_context
-        self.batch_converter = BatchConverter(alphabet, truncation_seq_length=100)
+        self.max_length = max_length
+        self.batch_converter = BatchConverter(alphabet)
 
     def __call__(self, batch: list[dict[str, Any]]) -> BatchDict:
         """Collate a batch of spectra items into tensors.
@@ -133,6 +135,7 @@ class Collator:
 
         precursors = torch.stack(precursor_features, dim=-1)
         _sequences, tokenized_sequence = self.batch_converter.process_batch(precursor_fields)
+        self._validate_target_length(tokenized_sequence)
 
         result: dict[str, Any] = {
             "spectra": mzs_intensities,
@@ -156,4 +159,14 @@ class Collator:
         if self.include_context:
             result["context"] = torch.from_numpy(np.stack([item["context"] for item in batch]))
 
-        return result
+        return cast("BatchDict", result)
+
+    def _validate_target_length(self, tokenized_sequence: torch.Tensor) -> None:
+        """Fail loudly when unfiltered targets exceed the decoder budget."""
+        if self.max_length is None or tokenized_sequence.shape[1] <= self.max_length + 1:
+            return
+        raise ValueError(
+            "Batch contains peptide targets exceeding max_length="
+            f"{self.max_length}: got {tokenized_sequence.shape[1]} target tokens, "
+            f"expected at most {self.max_length + 1}. Filter over-length peptides before collation."
+        )

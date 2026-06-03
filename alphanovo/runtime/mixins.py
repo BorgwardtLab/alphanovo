@@ -446,6 +446,7 @@ class TrainingMixin:
             augmentation_config=augmentation_config,
             train_peak_field_columns=train_peak_field_columns,
             enable_peak_features=self.config.model.enable_peak_features,
+            max_length=self.config.model.max_length,
         )
 
     def _get_strategy(self) -> str | DDPStrategy:

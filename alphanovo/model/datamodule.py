@@ -85,6 +85,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         augmentation_config: AugmentationConfig | None = None,
         train_peak_field_columns: tuple[str, ...] = (),
         enable_peak_features: bool = False,
+        max_length: int | None = None,
     ) -> None:
         super().__init__()
         self.augmentation_config = augmentation_config
@@ -106,12 +107,15 @@ class DeNovoDataModule(pl.LightningDataModule):
             raise ValueError(f"Unsupported dataset type: {self.dataset_type}, must be one of {sorted(DATASET_CLASSES)}")
         if alphabet is None:
             raise ValueError("Alphabet is required")
+        self.alphabet = alphabet
+        self.max_length = max_length
         self.context_path = context_path
         self.context_dim = context_dim
         self.collate_fn = Collator(
             alphabet=alphabet,
             include_rt=include_rt,
             include_context=context_path is not None,
+            max_length=max_length,
         )
         self.is_preprocessed = is_preprocessed
         self.min_sequence_coverage = min_sequence_coverage
@@ -143,7 +147,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             raise ValueError("Streaming datasets require exactly one split directory path.")
         return normalized[0]
 
-    def setup(self, stage: str | None = None, *, annotated: bool = True) -> None:  # noqa: C901, PLR0912
+    def setup(self, stage: str | None = None, *, annotated: bool = True) -> None:  # noqa: C901, PLR0912, PLR0915
         """
         Set up the PyTorch Datasets.
 
@@ -166,6 +170,9 @@ class DeNovoDataModule(pl.LightningDataModule):
             "context_dim": self.context_dim,
             "enable_peak_features": self.enable_peak_features,
         }
+        if self.max_length is not None:
+            dataset_kwargs["alphabet"] = self.alphabet
+            dataset_kwargs["max_length"] = self.max_length
         if self.dataset_type == "streaming":
             dataset_kwargs["shuffle_buffer_size"] = self.hf_shuffle_buffer_size
             dataset_kwargs["seed"] = self.seed

@@ -1,82 +1,106 @@
-# Agents Markdown specification.
+# Agents Markdown specification
 
-This a file intended for AI coding agents to instruct them how to interact with this codebase.
+This file is intended for AI coding agents working in this repository.
 
-## SLURM Jobs
+If the user makes a comment that may affect agent behavior across future conversations, update this `AGENTS.md` file so the instruction persists.
 
-- **Never cancel or modify jobs you did not submit.** Only cancel jobs that you explicitly started in the current session. Other running jobs belong to the user or other processes.
+Always take time to ask precise, thought-through questions before implementing ambiguous or high-impact changes. Clarify design choices and make sure the user has a clear picture of the change being made. Do this without being naggy: use concrete trade-offs and targeted questions to surface important decisions.
 
-## Git Commits and Pull Requests
+Focus on technical implementation, not on owning product decisions. Surface relevant trade-offs and constraints clearly, but leave final calls to the user.
 
-- **No co-authorship**: Do not add yourself as a co-author on commits or PR descriptions.
-- **Commit message format**: Use conventional commit syntax — `feat:`, `fix:`, `chore:`, `docs:`, `test:`, `refactor:`, etc. followed by a lowercase description. Example: `fix: use product for peptide confidence score`.
-- **PR descriptions**: Keep them minimal—include only a summary of the changes and the motivation for the PR. Nothing else.
+## Thinking instructions
 
-## Project management
-We are using `uv` for managing dependencies.
+Spend reasoning effort on pragmatic, logical analysis: constraints, trade-offs, failure modes, implementation details, and concrete next steps. Do not spend thinking tokens on emotional self-talk, self-reassurance, or performative empathy.
+
+## Project overview
+
+This repository contains `alphanovo`, a deep learning project for de novo peptide sequencing.
+
+Main paths:
+
+- `alphanovo/dataset/`: dataset loading, transforms, collate logic, preprocessing, peak features, and context lookups.
+- `alphanovo/model/`: model components, Lightning modules, training/evaluation logic, distributed helpers, and decoding.
+- `alphanovo/tokenizers/`: peptide tokenizers and sequence converters.
+- `alphanovo/utils/`: metrics, callbacks, spectrum processing, FASTA helpers, plotting, IO, and shared utilities.
+- `alphanovo/runtime/`: runtime controllers and mixins.
+- `config/`: Hydra defaults for model, data, preprocessing, training, inference, logging, compute, loaders, and Submitit launchers.
+- `experiments/`: Hydra experiment overrides and experiment-specific scripts.
+- `scripts/`: training, inference, and preprocessing entry points.
+- `external_model_evals/`: external model evaluation helpers and CLIs.
+- `tests/`: pytest test suite and small committed fixtures under `tests/test_data/`.
+- `nbs/`, `figures/`, `docs/`: notebooks, figure scripts, and project documentation.
+
+When changing repository organization, public workflows, training/inference entry points, or major data/model flow, update the relevant documentation in the same change so docs do not drift.
+
+Brainstorm, plan, review, and similar working documents under `docs/` are local planning artifacts unless the user explicitly asks to version them.
+
+## Environment and project management
+
+Use `uv` for dependency management.
+
+Common commands:
+
+```bash
+uv sync --extra dev
+uv run pytest
+uv run ruff check .
+uv run ruff format .
+uv run ty check
+```
+
+Avoid adding ad hoc virtualenv, conda, or pip workflows unless explicitly requested. Keep `pyproject.toml` and `uv.lock` in sync when changing dependencies.
+
+Run Hydra commands from the project root. The `experiments/` directory is added to Hydra's config search path via the `searchpath` directive in `config/config.yaml`, so the relative path `file://experiments` must resolve from the repository root.
+
+## SLURM jobs
+
+- Never cancel or modify jobs you did not submit.
+- Only cancel jobs that you explicitly started in the current session.
+- Always use `sbatch` to submit jobs. Never SSH to partition names.
+- Submit jobs in parallel unless explicitly told to run them sequentially.
+- Be conservative with resources (workers, memory) while avoiding OOM; estimate usage before submitting jobs, and start small when uncertain.
+- Prefer Hydra experiment entry points under `experiments/` with launchers from `config/hydra/launcher/` for cluster training/evaluation workflows.
+- Keep generated logs, checkpoints, and run outputs out of git unless the user explicitly asks to version a small artifact.
+
+## Git commits and pull requests
+
+- No co-authorship: do not add yourself as a co-author on commits or PR descriptions.
+- Use conventional commit syntax: `feat:`, `fix:`, `chore:`, `docs:`, `test:`, `refactor:`, etc., followed by a lowercase description.
+  - Example: `fix: use product for peptide confidence score`.
+- Stage only files that belong to the requested change. Do not include unrelated local modifications.
+- PR descriptions should be minimal: include only a summary of the changes and the motivation for the PR.
+- During rebases/merges, do not regenerate or modify `uv.lock` unless explicitly asked. Restore the original version or leave it unchanged.
+- Do not include image shields, badges, or similar visual markers advertising specific skills, workflows, agents, or tools used to produce the PR.
 
 ## Worktrees
 
-All git worktrees should be created in the `worktrees/` directory:
+All git worktrees should be created in the `worktrees/` directory and based on `main` unless explicitly specified otherwise:
 
 ```bash
-git worktree add worktrees/<branch-name> <branch>
+git worktree add worktrees/<branch-name> -b <branch-name> main
 ```
 
 ## Code style
 
-- **No useless comments**: Do not add comments that merely restate what the code does. Do not use section-separator comments (e.g. `# ------- section -------`).
-- **Imports at the top**: All imports belong at the top of the file. Do not use inline/local imports unless strictly necessary to avoid circular dependencies.
+- Imports belong at the top of the file. Use local imports only when strictly necessary to avoid circular dependencies or optional heavy imports.
+- Do not hide imports behind `if TYPE_CHECKING:` or similar type-only conditionals; import those dependencies normally at module import time.
+- Do not add comments that simply restate the code. Use comments only to explain non-obvious reasoning, constraints, or domain assumptions.
+- Do not use section-separator comments such as `# ------- section -------`.
+- Prefer clear, explicit code over clever abstractions.
+- Do not preserve backwards compatibility unless the user explicitly asks for it. Prefer clean renames, direct migrations, and removing old paths or shims over compatibility layers.
+- Do not introduce silent fallbacks for required configuration. Access required config values directly so misconfiguration fails loudly.
+- Avoid defensive defaults that hide data, model, or training problems.
+- Avoid using `getattr` to access required attributes. Fail loudly when required state is missing.
+- Use Typer for new package CLIs and experiment entry points. Do not add new argparse-based CLIs; migrate existing CLI surfaces to Typer when refactoring them.
 
 ## Docstrings
 
-I want to use `numpy`-style docstrings.
+Use NumPy-style docstrings for public functions, classes, and methods.
 
-## Testing
+If a docstring includes examples, make them complete and runnable. Include all required imports and expected output.
 
-Use a `pytest`-based test suite. Make extensive use of fixtures, instead of setup and teardowns and variables created
-locally. If you see the same types of variables created in different tests, make a fixture.
+Example:
 
-### Dead test code
-
-When modifying or reviewing the test suite, check for dead test code and remove it:
-
-- **Unused fixtures**: fixtures defined but never requested by any test function.
-- **Duplicate fixtures**: fixtures that shadow a broader-scoped fixture in `conftest.py` with identical logic.
-- **Unused imports**: imports only referenced by removed fixtures or tests.
-- **Cosmetic tests**: tests that only produce visual output (e.g. plots) with no assertions.
-- **Permanently skipped tests**: tests marked with `@pytest.mark.skip` that are never intended to run.
-- **Dead data**: variables or dict keys computed in fixtures but never accessed by any test.
-
-Every test should assert something meaningful about production behavior. If it doesn't, remove it.
-
-### Docstring Testing
-
-Docstring examples are automatically tested when running `pytest`. The test suite uses both `xdoctest` and Python's built-in `doctest` to verify examples.
-
-**Requirements for testable docstring examples:**
-
-1. **Include all necessary imports**:
-   ```python
-   Example
-   -------
-   >>> import torch
-   >>> from alphanovo.model.encoder import SpectrumEncoder
-   >>> encoder = SpectrumEncoder(dim_model=128)
-   ```
-
-2. **Show expected output**:
-   ```python
-   >>> x = torch.tensor([1, 2, 3])
-   >>> x.sum()
-   tensor(6)
-   ```
-
-3. **Keep examples simple and focused** on demonstrating core functionality
-
-4. **Use complete, runnable code** - avoid placeholder comments like `# code here`
-
-**Example template:**
 ```python
 def my_function(x: torch.Tensor) -> torch.Tensor:
     """Process input tensor.
@@ -103,73 +127,58 @@ def my_function(x: torch.Tensor) -> torch.Tensor:
     return x * 2
 ```
 
-**Running docstring tests:**
-```bash
-# Run all tests including docstring examples
-pytest
+Docstring examples are automatically tested when running `pytest`. The test suite uses both `xdoctest` and Python's built-in `doctest` to verify examples.
 
-# Run docstring tests for specific module
-pytest alphanovo/tokenizers/tokenizers.py --xdoctest-modules -v
+## Testing
+
+Use the pytest-based test suite. Prefer focused pytest runs while iterating, then run broader checks before finishing changes that affect imports, CLIs, data contracts, or training behavior.
+
+```bash
+uv run pytest <tests-or-files>
+uv run pytest
 ```
 
-## Hydra Configuration
+Testing guidelines:
 
-The `experiments/` directory is added to Hydra's config search path via the
-`searchpath` directive in `config/config.yaml` (not a Python plugin). This
-requires that all Hydra commands are run from the **project root** so the
-relative path `file://experiments` resolves correctly.
+- Make extensive use of fixtures instead of setup/teardown blocks or repeated local setup.
+- Every test should assert meaningful production behavior.
+- Remove dead test code when you encounter it:
+  - unused fixtures
+  - duplicate fixtures shadowing equivalent broader fixtures in `conftest.py`
+  - unused imports
+  - cosmetic tests with no assertions
+  - permanently skipped tests with no realistic path to running
+  - dead fixture data that tests never access
+- Keep tests deterministic and avoid relying on local large datasets unless explicitly marked/skipped.
+
+### Real-hardware distributed testing
+
+When adding or debugging distributed logic such as DDP, NCCL collectives, or `sync_dist=True` logging, prefer tests that run on real GPUs and skip automatically when the required hardware/backends are not available.
+
+- How to run on the cluster: submit `tests/test.sh`; it requests 2 GPUs and runs `pytest`.
+- How tests should behave on non-GPU machines/CI: use `pytest.mark.skipif(...)` to skip when:
+  - `torch.cuda.is_available()` is false, or `torch.cuda.device_count() < 2`
+  - `torch.distributed` is unavailable, or `torch.distributed.is_nccl_available()` is false
+- `tests/test.sh` exports `DDP_TIMEOUT_SECONDS=300` to fail fast on distributed deadlocks/timeouts during hardware runs.
+
+## Metrics and multi-GPU support
+
+All metrics inherit from `torchmetrics.Metric` and must work correctly in distributed training environments.
+
+- Use `self.add_state(name, default=..., dist_reduce_fx="sum"|"cat")` for all state variables.
+- Keep tensors on their original device during metric updates. Do not move tensors to CPU before updating metrics, because that breaks distributed synchronization.
+- Use `sync_dist=True` in PyTorch Lightning logging when metrics must synchronize across processes.
+- Add corresponding multi-GPU consistency tests for new metrics.
+- Document distributed training behavior in the metric docstring.
+
+## Data and artifacts
+
+- Do not modify any file outside this repository unless explicitly instructed to do so and, in those cases, ask for confirmation before writing. External paths may be read for reference when explicitly requested.
+- Treat raw data, materialized datasets, model checkpoints, TensorBoard logs, W&B outputs, Comet outputs, and run outputs as local artifacts by default.
+- Do not commit files from `data/`, `.venv/`, `.ruff_cache/`, `logs/`, `runs/`, `output/`, `outputs/`, `multirun/`, `wandb/`, or `results/` unless explicitly requested and appropriate.
+- When adding scripts that produce artifacts, make output paths configurable and default to ignored directories.
+- Test fixtures derived from real data must remain tiny, portable files committed under `tests/test_data/`; aggressively subsample them so tests run quickly and never depend on large local or cluster-only paths.
 
 ## Logging
 
-Use `loguru` for logging. I want the logs in the standard output and a file.
-
-## Multi-GPU Support
-
-The pipeline is designed to run on multiple GPUs using PyTorch Lightning's distributed training capabilities.
-
-### Real-hardware distributed testing (preferred)
-
-When adding or debugging distributed logic (DDP, NCCL collectives, `sync_dist=True` logging), prefer tests that run
-on **real GPUs** and **skip automatically** when the required hardware/backends are not available.
-
-- **How to run on the cluster**: submit `tests/test.sh` (it requests 2 GPUs and runs `pytest` there).
-- **How tests should behave on non-GPU machines/CI**: use `pytest.mark.skipif(...)` to skip when:
-  - `torch.cuda.is_available()` is false, or `torch.cuda.device_count() < 2`
-  - `torch.distributed` is unavailable, or `torch.distributed.is_nccl_available()` is false
-- **Why**: Many distributed deadlocks only reproduce under NCCL on real hardware; skipping keeps local runs fast.
-
-Note
-----
-`tests/test.sh` exports `DDP_TIMEOUT_SECONDS=300` to fail fast on distributed deadlocks/timeouts during
-hardware runs.
-
-### Metrics
-
-All metrics inherit from `torchmetrics.Metric` and are designed to work correctly in distributed training environments:
-
-- **Distributed Reduction**: Each metric's state variables use the `dist_reduce_fx` parameter to specify how values should be aggregated across GPUs:
-  - `sum`: Aggregates counts, distances, and error rates (e.g., `PeptideRecovery`, `MassER`)
-  - `cat`: Concatenates per-sequence results before computing final metrics (e.g., `AminoAcidMetric`)
-
-- **Device Placement**: Tensors are kept on their original device (GPU) during metric updates. Do NOT move tensors to CPU before updating metrics, as this breaks distributed synchronization.
-
-- **Synchronization**: The `sync_dist=True` flag in PyTorch Lightning's `self.log()` ensures metrics are properly synchronized across all processes.
-
-### Testing Multi-GPU Consistency
-
-The test suite includes comprehensive multi-GPU tests (in `tests/test_metrics.py`) that verify:
-1. Metrics return identical values when run on a single GPU vs split across multiple GPUs
-2. The `dist_reduce_fx` parameter correctly aggregates state across devices
-3. Device placement is handled correctly
-
-These tests are automatically skipped if fewer than 2 GPUs are available.
-
-### Best Practices
-
-When implementing new metrics:
-1. Use `self.add_state(name, default=..., dist_reduce_fx="sum"|"cat")` for all state variables
-2. Keep tensors on their original device during `update()` - don't move to CPU
-3. Add corresponding multi-GPU consistency tests
-4. Document the distributed training behavior in the metric's docstring
-5. Avoid using `getattr` to access attributes. We want things to fail if they are not accessible, we don't want it to go on without knowing something is misconfigured.
-6. No silent fallbacks or defensive defaults. If a config value is required, access it directly (`self.config.model.x`) rather than `.get("x", default)`. Misconfiguration should crash, not silently degrade.
+Use `loguru` for logging. Logs should go to standard output and to a file when adding or changing logging setup.
