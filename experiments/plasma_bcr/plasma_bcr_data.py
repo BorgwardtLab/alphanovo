@@ -22,7 +22,10 @@ import pandas as pd
 
 SOURCE_DIR = Path(os.environ.get("PLASMA_BCR_SOURCE", "/fs/pool/pool-mann-projects/Johannes/Plasma_BCR"))
 ALPHANOVO_DIR = SOURCE_DIR / "alphanovo"
-IGBLAST_DIR = SOURCE_DIR / "P1045_BCR_TCR" / "igblast"
+# IgBLAST AIRR output. Defaults to the collaborator's 50k-read subsample under the
+# read-only source; override with PLASMA_BCR_IGBLAST_DIR to point matching at a
+# re-run at a different depth (e.g. the full-depth output root from 04 run-all).
+IGBLAST_DIR = Path(os.environ.get("PLASMA_BCR_IGBLAST_DIR", str(SOURCE_DIR / "P1045_BCR_TCR" / "igblast")))
 FASTQ_DIR = SOURCE_DIR / "P1045_BCR_TCR" / "conc.fastq"
 REFS_DIR = SOURCE_DIR / "analysis" / "refs"
 TOOLS_DIR = SOURCE_DIR / "analysis" / "tools"
@@ -30,7 +33,10 @@ UNIPROT_FASTAS = (REFS_DIR / "UP000005640_9606.fasta", REFS_DIR / "UP000005640_9
 IMGT_FASTA = REFS_DIR / "IMGT_GENE-DB.fasta"
 
 OUTPUT_DIR = Path(os.environ.get("PLASMA_BCR_OUTPUT", "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr"))
-RESULTS_DIR = OUTPUT_DIR / "results"
+# Results root, overridable independently of OUTPUT_DIR so a re-run at a different
+# IgBLAST depth can write to its own results dir without clobbering the canonical
+# 50k outputs (set PLASMA_BCR_RESULTS_DIR alongside PLASMA_BCR_IGBLAST_DIR).
+RESULTS_DIR = Path(os.environ.get("PLASMA_BCR_RESULTS_DIR", str(OUTPUT_DIR / "results")))
 FIGURES_DIR = RESULTS_DIR / "figures"
 BCR_MATCH_DIR = RESULTS_DIR / "05_bcr_matches"
 BLAST_DIR = RESULTS_DIR / "06_blast"
@@ -42,6 +48,13 @@ GERMLINE_DIR = OUTPUT_DIR / "igblast_germline"
 N_INDIVIDUALS = 18
 DEFAULT_SCORE_CUTOFF = 0.9
 DEFAULT_MIN_LEN = 7
+
+# Shared, versioned local BLAST databases (see download_nr_blastdb.sbatch and the
+# human/cRAP build). Invalidation BLAST runs against human + cRAP contaminants; a
+# 100%/full-length match to a non-Ig protein there invalidates a BCR-peptide claim.
+BLASTDB_DIR = Path(os.environ.get("PLASMA_BCR_BLASTDB", "/fs/pool/pool-mlsb/blastdb"))
+HUMAN_BLAST_DB = BLASTDB_DIR / "human" / "latest" / "human"
+CRAP_BLAST_DB = BLASTDB_DIR / "crap" / "latest" / "crap"
 
 
 def airr_path(ind: int) -> Path:

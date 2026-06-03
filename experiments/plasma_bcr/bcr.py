@@ -10,6 +10,7 @@ import bisect
 from collections.abc import Callable, Mapping
 
 import ahocorasick
+import numpy as np
 import pandas as pd
 
 REGIONS = ("fwr1", "cdr1", "fwr2", "cdr2", "fwr3", "cdr3", "fwr4")
@@ -40,29 +41,39 @@ def build_pool(df: pd.DataFrame) -> tuple[str, list[RecordOffset]]:
         The joined amino-acid pool and a list of per-record offsets
         ``(start, length, sequence_id, locus, v_call, j_call, cdr3_aa, aa)``.
     """
-    parts: list[str] = []
-    offsets: list[RecordOffset] = []
-    pos = 0
-    for _, r in df.iterrows():
-        aa = r["sequence_alignment_aa"]
-        if not isinstance(aa, str) or len(aa) < 5:
-            continue
-        offsets.append(
-            (
-                pos,
-                len(aa),
-                r["sequence_id"],
-                r.get("locus", ""),
-                r.get("v_call", ""),
-                r.get("j_call", ""),
-                r.get("cdr3_aa", ""),
-                aa,
-            )
+    aa_col = df["sequence_alignment_aa"]
+    mask = aa_col.notna() & (aa_col.str.len() >= 5)
+    sub = df[mask]
+    aas = sub["sequence_alignment_aa"].tolist()
+    if not aas:
+        return "", []
+
+    # Record i starts after all earlier records and their "*" separators:
+    # start_i = sum_{j<i}(len_j + 1). cumsum gives this without a Python loop.
+    lens = np.fromiter((len(a) for a in aas), dtype=np.int64, count=len(aas))
+    starts = np.empty(len(aas), dtype=np.int64)
+    starts[0] = 0
+    np.cumsum(lens[:-1] + 1, out=starts[1:])
+
+    def col(name: str) -> list:
+        return sub[name].tolist() if name in sub.columns else [""] * len(aas)
+
+    offsets: list[RecordOffset] = [
+        (int(s), int(length), sid, locus, v_call, j_call, cdr3, aa)
+        for s, length, sid, locus, v_call, j_call, cdr3, aa in zip(
+            starts.tolist(),
+            lens.tolist(),
+            col("sequence_id"),
+            col("locus"),
+            col("v_call"),
+            col("j_call"),
+            col("cdr3_aa"),
+            aas,
         )
-        parts.append(aa)
-        parts.append("*")
-        pos += len(aa) + 1
-    return "".join(parts), offsets
+    ]
+    # "*".join places one separator between adjacent records, matching the offsets
+    # above so no scanned substring can span a record boundary.
+    return "*".join(aas), offsets
 
 
 def scan_pool(

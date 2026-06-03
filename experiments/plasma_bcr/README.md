@@ -1,9 +1,10 @@
 # Plasma BCR-V Peptide Pipeline
 
 Pipeline for matching AlphaNovo de novo plasma peptides to each individual's own
-BCR-seq repertoire and validating the individual-specific, non-canonical hits as
-immunoglobulin variable-region peptides. The cohort is 18 individuals with paired
-plasma DDA proteomics and BCR/TCR amplicon (AIRR-seq) data.
+BCR-seq repertoire and retaining the individual-specific, non-canonical hits as
+candidate antibody variable-region peptides after screening out contaminants. The
+cohort is 18 individuals with paired plasma DDA proteomics and BCR/TCR amplicon
+(AIRR-seq) data.
 
 ## Pipeline overview
 
@@ -22,7 +23,7 @@ flowchart TD
     G --> J[05_match_peptides_to_bcr.py]
     I --> J
     J --> K[peptides_for_blast.tsv]
-    K --> L[06_remote_blast.py]
+    K --> L[06_local_blast.py]
     L --> M[blast_summary.tsv]
     M --> N[07_final_report.py]
     N --> O[validated_candidates.tsv]
@@ -36,9 +37,11 @@ flowchart TD
 |--------|------|
 | `plasma_bcr_data.py` | Single source of truth for all paths plus thin data loaders. |
 | `bcr.py` | I=L collapse, AIRR pool building/scanning, FR/CDR region helpers. |
-| `01`–`08` | Aggregation, categorisation, reporting, IgBLAST, BCR matching, BLAST validation, final report, CDR overlap. |
+| `01`–`08` | Aggregation, categorisation, reporting, IgBLAST, BCR matching, contaminant screen, final report, CDR overlap. |
 | `09`–`11` | Track plots, cross-individual overlap, origin-tree figures. |
-| `docs/REVIEW.md` | Independent correctness review of the original analysis and its caveats. |
+| `12`/`13` | Depth rarefaction and matching null (caveat quantification). |
+| `panels.py` | Shared figure styling and panel-drawing functions (read tables, draw onto axes). |
+| `14`/`15` | Main biological-validation figure and the null/rarefaction supplements. |
 
 All scripts are Typer CLIs; run them from the repo root.
 
@@ -72,13 +75,33 @@ uv run python experiments/plasma_bcr/01_aggregate_alphanovo.py
 uv run python experiments/plasma_bcr/02_categorise_peptides.py
 uv run python experiments/plasma_bcr/03_per_individual_report.py
 uv run python experiments/plasma_bcr/05_match_peptides_to_bcr.py
-uv run python experiments/plasma_bcr/06_remote_blast.py        # hits NCBI; run on a login node
+uv run python experiments/plasma_bcr/06_local_blast.py         # local blastp vs cRAP (needs blastp on PATH)
 uv run python experiments/plasma_bcr/07_final_report.py
 uv run python experiments/plasma_bcr/08_cdr_overlap.py
 uv run python experiments/plasma_bcr/09_visualize_peptide_tracks.py
 uv run python experiments/plasma_bcr/10_visualize_overlaps.py
 uv run python experiments/plasma_bcr/11_origin_tree.py
+uv run python experiments/plasma_bcr/12_depth_rarefaction.py --depths 2000,5000,10000,20000,34000,50000,100000,200000,500000,1000000,2000000
+uv run python experiments/plasma_bcr/13_matching_null.py --n-shuffles 100 --workers 8
+FULL=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results_fulldepth
+uv run python experiments/plasma_bcr/14_main_figure.py --results-dir "$FULL" --figures-dir "$FULL/figures"
+uv run python experiments/plasma_bcr/15_supplement.py --results-dir "$FULL" --figures-dir "$FULL/figures" --rarefaction-results-dir "$FULL"
+uv run python experiments/plasma_bcr/16_assemble_panel_set.py --figures-dir "$FULL/figures"
 ```
+
+The manuscript-facing figures are now generated from the full-depth AIRR results under
+`results_fulldepth/figures/`. `main_figure.png` is a discovery-forward four-panel
+figure: (A) de novo → donor-specific antibody-V flow, (B) an asymmetric 12-peptide
+V(D)J gallery showing retained de novo peptides on donor AIRR reads, (C) region
+localization (framework/CDR1/CDR2/CDR3 per locus), and (D) a circular common/public
+vs donor-specific BCR-supported peptide summary. `story_panel.png` is a larger,
+uneven-layout variant with an extra donor-coverage panel for readability and content
+density. `supplement_panel.png` combines the null, depth, and UpSet evidence, and
+`everything_panel.png` stacks the discovery and statistical panels. Panel B is also
+emitted as a dense track map (`panel_B_tracks.png`) plus detailed alignment and
+mini-gallery variants (`panel_B_examples.png`, `panel_B_gallery.png`); the former
+per-donor Panel D remains available as `panel_D_retained_by_donor.png`. Steps `14`–`16`
+read existing result tables and never recompute matching.
 
 Each script accepts `--help`. Re-running IgBLAST (step 04) requires a Linux IgBLAST
 1.22 and pRESTO on `PATH` and a writable `--out-root` (the default AIRR directory is
@@ -86,8 +109,13 @@ read-only); the committed `tools/` IgBLAST is a Windows build.
 
 ```bash
 uv run python experiments/plasma_bcr/04_igblast.py build-db
-uv run python experiments/plasma_bcr/04_igblast.py run-all --samples 1-18 --n-reads 50000 --out-root <writable>
+uv run python experiments/plasma_bcr/04_igblast.py run-all --samples 1-18 --n-reads 0 --out-root <writable>
 ```
+
+Step 06 runs a local `blastp` (BLAST+ ≥ 2.16, e.g. the `blast+` module or the
+experiment `pixi` env) against a cRAP contaminants database. The shared, versioned
+BLAST databases live under `PLASMA_BCR_BLASTDB` (default
+`/fs/pool/pool-mlsb/blastdb`), with `crap/latest/crap` used by step 06.
 
 ## CLI options
 
@@ -96,15 +124,68 @@ uv run python experiments/plasma_bcr/04_igblast.py run-all --samples 1-18 --n-re
 | all data scripts | `--results-dir` | `<DATA>/results` | Results directory (input and output) |
 | `03`/`05`/`10`/`11` | `--score-cutoff` | 0.9 | AlphaNovo high-confidence score cutoff |
 | `03`/`05`/`10`/`11` | `--min-len` | 7 | Minimum candidate peptide length |
-| `06_remote_blast.py` | `--batch-size` | 50 | Peptides per NCBI QBlast job |
-| `06_remote_blast.py` | `--min-len` | 9 | Minimum peptide length to BLAST |
+| `06_local_blast.py` | `--min-len` | 9 | Minimum peptide length to BLAST |
+| `06_local_blast.py` | `--threads` | 8 | blastp threads |
 | `04_igblast.py run-all` | `--samples` | `1-18` | Inclusive sample range |
 | `04_igblast.py run-all` | `--n-reads` | 50000 | Reads to subsample per sample (0 = all) |
+| `15_supplement.py` | `--rarefaction-results-dir` | sibling `results_fulldepth` when present | Results directory used for the depth-caveat plot |
+| `16_assemble_panel_set.py` | `--figures-dir` | `<DATA>/results/figures` | Directory containing generated panel PNGs to combine |
 
 ## Caveats
 
 This pipeline reproduces the collaborator's original analysis with idiomatic
-structure; the analytical logic is unchanged. Known correctness and interpretation
-issues — stale funnel numbers in step 07, I/L counting, subsample-limited
-specificity, and the largely circular BLAST validation — are documented in
-[`docs/REVIEW.md`](docs/REVIEW.md) and were **not** silently altered here.
+structure. Correctness fixes have been applied (funnel numbers in step 07 are
+computed from data, all counts are I/L-collapsed, all 18 individuals are shown),
+and the original circular nr BLAST "validation" has been replaced by a local
+contaminant screen (see *BLAST validation* below). The full-depth figure set uses all
+available productive AIRR records rather than the historical 50k-read subset: 24,892
+candidate donor-peptide pairs match the owner repertoire, 272 remain donor-specific
+within the 18-person full-depth panel, and 252 are retained after the contaminant/
+length filter. The matching null (`13_matching_null.py`, Fig. S1) remains supportive
+but more conservative at full depth: observed 272 donor-specific pairs vs a
+shuffled-peptide null mean of 3.29 (p=0.005, FDR=0.012) and a shuffled-repertoire null
+mean of 135.42 (p=0.005, empirical FDR≈0.498). The retained peptides are also not
+ordinary reference-proteome peptides: they are non-canonical by UniProt search and
+localize to antibody variable-region reads, with most retained peptides overlapping
+CDR regions. The following interpretation caveats remain open by design and bound how
+strongly the results can be claimed:
+
+- **Specificity depends on repertoire depth.** The full-depth analysis is the primary
+  figure set. The rarefaction panel retains the historical 50k point only as a depth
+  sensitivity comparison, showing how deeper repertoires make more public matches
+  visible and shrink the donor-specific set.
+- **No peptide-level de novo FDR.** There is no peptide-level FDR for the AlphaNovo
+  score ≥ 0.9 cutoff. The matching step now has empirical nulls (`13_matching_null.py`,
+  Fig. S1: shuffled-peptide and shuffled-repertoire) that bound the background rate of
+  donor-specific self-hits, but the de novo calling FDR itself is still not characterised.
+- **CDR3 is present but not dominant.** The most clonotype-specific region contributes
+  24 retained peptides at full depth (5 IGH, 14 IGK, 5 IGL); the set is dominated by
+  framework + CDR1/CDR2 peptides, which supports an antibody-variable-region narrative
+  more strongly than a unique-clonotype narrative.
+- **Region assignment uses one representative record.** `08_cdr_overlap.py` locates
+  each peptide in the first matched record, so the hypervariable/framework split is
+  somewhat arbitrary for peptides spanning multiple clonotypes.
+
+### BLAST validation (addressed)
+
+The original step BLASTed candidates against NCBI nr and called a peptide
+"validated" when its top hit was an immunoglobulin. That is circular: candidates are
+selected *because* they match the individual's antibody repertoire, and nr is
+saturated with antibody sequences, so an Ig top hit is near-guaranteed and carries
+no independent information (`HITLIST_SIZE=10` also risked hiding the only informative
+outcome — a non-Ig match).
+
+This is replaced by a local contaminant screen (`06_local_blast.py`). Candidates are
+already non-canonical (no human-proteome match, step 02) and repertoire-matched (step
+05), so their antibody origin is established upstream and is not re-asserted. The only
+residual failure mode — that a peptide is actually a lab contaminant — is checked with
+a local `blastp` against cRAP (all hits, no HITLIST truncation); peptides that match a
+contaminant exactly (100% identity, full length) are removed, the rest are retained.
+
+Residual limitation: this does not exclude a novel, uncharacterized non-antibody
+protein absent from both the human proteome and cRAP. nr is deliberately not used for
+invalidation, because short peptides hit unrelated cross-species proteins in nr by
+chance, which would produce false invalidations.
+
+A residual harmless detail: the score-cutoff sweep grids differ between `01`
+(`-1, -0.5, 0, 0.5, 0.9`) and `03` (`-1, 0, 0.5, 0.9`).
