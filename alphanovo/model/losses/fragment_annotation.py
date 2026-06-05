@@ -194,7 +194,6 @@ class FragmentAnnotationHead(nn.Module):
         self.retrieval_enabled = retrieval_enabled
         self.retrieval_temperature = retrieval_temperature
         self.retrieval_prior_scale = retrieval_prior_scale
-        self.last_metrics: dict[str, Tensor] = {}
 
     def forward(
         self,
@@ -204,7 +203,7 @@ class FragmentAnnotationHead(nn.Module):
         raw_numbers: Tensor | None = None,
         *,
         retrieval_inputs: FragmentRetrievalInputs | None = None,
-    ) -> dict[str, Tensor]:
+    ) -> tuple[dict[str, Tensor], dict[str, Tensor]]:
         """Compute factorized fragment-annotation losses.
 
         Parameters
@@ -222,9 +221,10 @@ class FragmentAnnotationHead(nn.Module):
 
         Returns
         -------
-        dict[str, Tensor]
+        tuple[dict[str, Tensor], dict[str, Tensor]]
             Scalar losses keyed as ``fragment_ion``, ``fragment_charge``, and
-            ``fragment_open_set``.
+            ``fragment_open_set`` (plus ``fragment_retrieval`` when enabled), and
+            a dict of per-step diagnostics (un-prefixed keys).
         """
         features = self.trunk(peak_embeddings)
         ion_logits = self.ion_head(features)
@@ -255,7 +255,7 @@ class FragmentAnnotationHead(nn.Module):
                 raw_numbers=raw_numbers,
                 retrieval_inputs=retrieval_inputs,
             )
-        self.last_metrics = self._compute_metrics(
+        metrics = self._compute_metrics(
             ion_logits,
             charge_logits,
             open_set_logits,
@@ -266,7 +266,7 @@ class FragmentAnnotationHead(nn.Module):
             lab_max,
             unl_max,
         )
-        return losses
+        return losses, metrics
 
     @staticmethod
     def _zero_like(*tensors: Tensor) -> Tensor:
@@ -387,15 +387,13 @@ class FragmentAnnotationHead(nn.Module):
         if lab_max > 0:
             ion_pred = ion_logits.argmax(dim=-1)
             charge_pred = charge_logits.argmax(dim=-1)
-            metrics["fragment_ion_accuracy"] = self._masked_mean((ion_pred == ion_targets).float(), labeled_mask)
-            metrics["fragment_charge_accuracy"] = self._masked_mean(
-                (charge_pred == charge_targets).float(), labeled_mask
-            )
+            metrics["ion_accuracy"] = self._masked_mean((ion_pred == ion_targets).float(), labeled_mask)
+            metrics["charge_accuracy"] = self._masked_mean((charge_pred == charge_targets).float(), labeled_mask)
 
         if lab_max > 0 and unl_max > 0:
-            metrics["fragment_open_set_support_gap"] = self._masked_mean(
-                open_set_logits, labeled_mask
-            ) - self._masked_mean(open_set_logits, open_set_mask)
+            metrics["open_set_support_gap"] = self._masked_mean(open_set_logits, labeled_mask) - self._masked_mean(
+                open_set_logits, open_set_mask
+            )
 
         return metrics
 

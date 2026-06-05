@@ -16,16 +16,17 @@ class MaskedMeanPooler(nn.Module):
 
     Returns
     -------
-    Tensor
-        Pooled embeddings of shape ``(B, D)``.
+    tuple[Tensor, dict[str, Tensor]]
+        Pooled embeddings of shape ``(B, D)`` and an empty metrics dict (mean
+        pooling exposes no attention diagnostics).
     """
 
-    def forward(self, x: Tensor, pad_mask: Tensor) -> Tensor:
+    def forward(self, x: Tensor, pad_mask: Tensor) -> tuple[Tensor, dict[str, Tensor]]:
         """Pool non-masked positions by arithmetic mean."""
         valid = (~pad_mask).unsqueeze(-1).to(x.dtype)
         summed = (x * valid).sum(dim=1)
         denom = valid.sum(dim=1).clamp(min=1.0)
-        return summed / denom
+        return summed / denom, {}
 
 
 class QueryPooler(nn.Module):
@@ -40,11 +41,8 @@ class QueryPooler(nn.Module):
     def __init__(self, dim_model: int) -> None:
         super().__init__()
         self.query = nn.Parameter(torch.randn(dim_model))
-        nan = torch.tensor(float("nan"))
-        self.attention_entropy = nan.clone()
-        self.attention_max_weight = nan.clone()
 
-    def forward(self, x: Tensor, pad_mask: Tensor) -> Tensor:
+    def forward(self, x: Tensor, pad_mask: Tensor) -> tuple[Tensor, dict[str, Tensor]]:
         """Pool non-masked positions with learned-query attention.
 
         Parameters
@@ -56,8 +54,9 @@ class QueryPooler(nn.Module):
 
         Returns
         -------
-        Tensor
-            Pooled embeddings of shape ``(B, D)``.
+        tuple[Tensor, dict[str, Tensor]]
+            Pooled embeddings of shape ``(B, D)`` and a metrics dict with the
+            mean attention ``entropy`` and ``max_weight``.
 
         Raises
         ------
@@ -73,7 +72,10 @@ class QueryPooler(nn.Module):
 
         with torch.no_grad():
             attn_safe = attn.clamp_min(torch.finfo(attn.dtype).tiny)
-            self.attention_entropy = -(attn * attn_safe.log()).sum(dim=1).mean()
-            self.attention_max_weight = attn.max(dim=1).values.mean()
+            metrics = {
+                "entropy": -(attn * attn_safe.log()).sum(dim=1).mean(),
+                "max_weight": attn.max(dim=1).values.mean(),
+            }
 
-        return (attn.unsqueeze(-1) * x).sum(dim=1)
+        pooled = (attn.unsqueeze(-1) * x).sum(dim=1)
+        return pooled, metrics

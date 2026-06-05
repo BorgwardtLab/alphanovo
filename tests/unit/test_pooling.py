@@ -32,7 +32,7 @@ class TestMaskedMeanPooler:
     def test_ignores_masked_positions(self, sequence_embeddings: torch.Tensor, sequence_mask: torch.Tensor) -> None:
         pooler = MaskedMeanPooler()
 
-        pooled = pooler(sequence_embeddings, sequence_mask)
+        pooled, _ = pooler(sequence_embeddings, sequence_mask)
 
         expected = torch.tensor(
             [
@@ -52,7 +52,7 @@ class TestQueryPooler:
         embeddings = torch.tensor([[[10.0, 0.0], [1.0, 0.0], [0.0, 1.0]]])
         mask = torch.tensor([[True, False, False]])
 
-        pooled = pooler(embeddings, mask)
+        pooled, _ = pooler(embeddings, mask)
 
         weights = torch.softmax(torch.tensor([1.0, 0.0]), dim=0)
         expected = weights[0] * embeddings[0, 1] + weights[1] * embeddings[0, 2]
@@ -61,11 +61,11 @@ class TestQueryPooler:
     def test_reports_finite_diagnostics(self, sequence_embeddings: torch.Tensor, sequence_mask: torch.Tensor) -> None:
         pooler = QueryPooler(dim_model=2)
 
-        pooled = pooler(sequence_embeddings, sequence_mask)
+        pooled, metrics = pooler(sequence_embeddings, sequence_mask)
 
         assert pooled.shape == (2, 2)
-        assert torch.isfinite(pooler.attention_entropy)
-        assert torch.isfinite(pooler.attention_max_weight)
+        assert torch.isfinite(metrics["entropy"])
+        assert torch.isfinite(metrics["max_weight"])
 
     def test_raises_on_all_masked_row(self) -> None:
         pooler = QueryPooler(dim_model=2)

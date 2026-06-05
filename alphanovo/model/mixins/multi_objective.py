@@ -43,8 +43,6 @@ class MultiObjectiveMixin:
         self._validate_multi_objective_config(config)
         self._mo_enabled = True
         self._mo_config = config
-        self._fragment_annotation_metrics: dict[str, Tensor] = {}
-        self._composition_metrics: dict[str, Tensor] = {}
         logger.info("Multi-objective training enabled (fixed loss weights)")
 
         if config["contrastive"]["enabled"]:
@@ -139,7 +137,7 @@ class MultiObjectiveMixin:
         gt_tokens: Tensor,
         precursors: Tensor,
         decoder_aux_cache: DecoderAuxCache | None = None,
-    ) -> dict[str, Tensor]:
+    ) -> tuple[dict[str, Tensor], dict[str, Tensor]]:
         """Compute all enabled auxiliary losses.
 
         Parameters
@@ -159,24 +157,26 @@ class MultiObjectiveMixin:
 
         Returns
         -------
-        dict[str, Tensor]
-            Mapping of loss name to scalar tensor.
+        tuple[dict[str, Tensor], dict[str, Tensor]]
+            Mapping of loss name to scalar tensor, and a dict of per-step
+            metrics namespaced as ``<loss>/<metric>``.
         """
         config = self._mo_config
         losses: dict[str, Tensor] = {}
-        self._fragment_annotation_metrics = {}
-        self._composition_metrics = {}
+        metrics: dict[str, Tensor] = {}
         spectrum_embed = memories[:, 0]
         peak_memory, peak_mask, _peak_mz = self._real_peak_memory(memories, mem_masks, encoder_mz)
 
         if config["contrastive"]["enabled"]:
-            losses["contrastive"] = self._compute_contrastive_loss(
+            contrastive_loss, contrastive_metrics = self._compute_contrastive_loss(
                 spectrum_embed,
                 peak_memory,
                 peak_mask,
                 gt_tokens,
                 precursors,
             )
+            losses["contrastive"] = contrastive_loss
+            metrics.update({f"contrastive/{k}": v for k, v in contrastive_metrics.items()})
 
         if config["fragment_annotation"]["enabled"]:
             retrieval_inputs = None
@@ -199,7 +199,7 @@ class MultiObjectiveMixin:
                     eos_idx=self.alphabet.eos_idx,
                     reverse=self.decoder.reverse,
                 )
-            fragment_losses = self.fragment_annotation_head(
+            fragment_losses, fragment_metrics = self.fragment_annotation_head(
                 peak_memory,
                 batch["fragment_types"],
                 batch["fragment_charges"],
@@ -207,17 +207,19 @@ class MultiObjectiveMixin:
                 retrieval_inputs=retrieval_inputs,
             )
             losses.update(fragment_losses)
-            self._fragment_annotation_metrics = self.fragment_annotation_head.last_metrics
+            metrics.update({f"fragment/{k}": v for k, v in fragment_metrics.items()})
 
         if config["composition"]["enabled"]:
-            losses["composition"] = self._compute_composition_loss(
+            composition_loss, composition_metrics = self._compute_composition_loss(
                 memories,
                 mem_masks,
                 gt_tokens,
                 decoder_aux_cache,
             )
+            losses["composition"] = composition_loss
+            metrics.update({f"composition/{k}": v for k, v in composition_metrics.items()})
 
-        return losses
+        return losses, metrics
 
     def _compute_contrastive_loss(
         self,
@@ -226,43 +228,37 @@ class MultiObjectiveMixin:
         peak_mask: Tensor,
         gt_tokens: Tensor,
         precursors: Tensor,
-    ) -> Tensor:
+    ) -> tuple[Tensor, dict[str, Tensor]]:
         """Compute contrastive loss with optional peptide corruptions."""
         cont_cfg = self._mo_config["contrastive"]
         pep_out = self.peptide_encoder(gt_tokens, precursors)
-        peptide_pool_metrics = None
+        pool_metrics: dict[str, Tensor] = {}
 
         if cont_cfg["pooling"] == "cls":
             contrastive_spectrum_embed = spectrum_embed
             peptide_embed = pep_out[:, 0]
         else:
             peptide_mask = self._build_peptide_pool_mask(gt_tokens)
-            contrastive_spectrum_embed = self._pool_contrastive_sequence(
+            contrastive_spectrum_embed, spectrum_pool_metrics = self._pool_contrastive_sequence(
                 peak_memory,
                 peak_mask,
                 self.spectrum_pooler,
             )
-            peptide_embed = self._pool_contrastive_sequence(
+            peptide_embed, peptide_pool_metrics = self._pool_contrastive_sequence(
                 pep_out[:, 1:],
                 peptide_mask,
                 self.peptide_pooler,
             )
-            if cont_cfg["pooling"] == "query":
-                peptide_pool_metrics = (
-                    self.peptide_pooler.attention_entropy,
-                    self.peptide_pooler.attention_max_weight,
-                )
+            pool_metrics = {
+                **{f"spectrum_pool_{k}": v for k, v in spectrum_pool_metrics.items()},
+                **{f"peptide_pool_{k}": v for k, v in peptide_pool_metrics.items()},
+            }
 
         contrastive_tokens = self._pad_contrastive_tokens(gt_tokens)
         corruptions = None
         corrupt_cfg = cont_cfg["corruptions"]
         if corrupt_cfg["enabled"] and corrupt_cfg["k"] > 0:
-            corruptions = self._encode_contrastive_corruptions(
-                gt_tokens,
-                precursors,
-                cont_cfg,
-                peptide_pool_metrics,
-            )
+            corruptions = self._encode_contrastive_corruptions(gt_tokens, precursors, cont_cfg)
             corruptions = ContrastiveCorruptionBatch(
                 peptide_embed=corruptions.peptide_embed,
                 tokens=self._pad_contrastive_tokens(corruptions.tokens),
@@ -270,16 +266,18 @@ class MultiObjectiveMixin:
                 fallback=corruptions.fallback,
             )
         if corruptions is None:
-            return self.contrastive_loss(
+            loss, metrics = self.contrastive_loss(
                 contrastive_spectrum_embed, peptide_embed, contrastive_tokens, precursors[:, 1]
             )
-        return self.contrastive_loss(
-            contrastive_spectrum_embed,
-            peptide_embed,
-            contrastive_tokens,
-            precursors[:, 1],
-            corruptions=corruptions,
-        )
+        else:
+            loss, metrics = self.contrastive_loss(
+                contrastive_spectrum_embed,
+                peptide_embed,
+                contrastive_tokens,
+                precursors[:, 1],
+                corruptions=corruptions,
+            )
+        return loss, {**metrics, **pool_metrics}
 
     def _pad_contrastive_tokens(self, tokens: Tensor) -> Tensor:
         """Pad contrastive token labels to the model maximum sequence length."""
@@ -290,7 +288,6 @@ class MultiObjectiveMixin:
         gt_tokens: Tensor,
         precursors: Tensor,
         cont_cfg: dict,
-        peptide_pool_metrics: tuple[Tensor, Tensor] | None,
     ) -> ContrastiveCorruptionBatch:
         """Generate and encode corrupted peptides for contrastive negatives."""
         corrupt_cfg = cont_cfg["corruptions"]
@@ -312,16 +309,11 @@ class MultiObjectiveMixin:
         if cont_cfg["pooling"] == "cls":
             peptide_embed = corrupted_pep_out[:, 0]
         else:
-            peptide_embed = self._pool_contrastive_sequence(
+            peptide_embed, _ = self._pool_contrastive_sequence(
                 corrupted_pep_out[:, 1:],
                 self._build_peptide_pool_mask(flat_tokens),
                 self.peptide_pooler,
             )
-            if cont_cfg["pooling"] == "query":
-                if peptide_pool_metrics is None:
-                    raise ValueError("query pooling metrics must be cached before encoding corruptions.")
-                self.peptide_pooler.attention_entropy = peptide_pool_metrics[0]
-                self.peptide_pooler.attention_max_weight = peptide_pool_metrics[1]
         return ContrastiveCorruptionBatch(
             peptide_embed=peptide_embed,
             tokens=corruptions.tokens,
@@ -372,71 +364,9 @@ class MultiObjectiveMixin:
             | (gt_tokens == self.alphabet.eos_idx)
         )
 
-    def _log_contrastive_diagnostics(self) -> None:
-        """Log scalar contrastive diagnostics from the latest forward pass."""
-        cl = self.contrastive_loss
-        self.log("train/contrastive_logit_scale", cl.logit_scale.exp().detach(), on_step=True, sync_dist=True)
-        self.log("train/contrastive_logit_bias", cl.logit_bias.detach(), on_step=True, sync_dist=True)
-        self.log("train/contrastive_pos_cosine", cl.mean_positive_cosine, on_step=True, sync_dist=True)
-        self.log("train/contrastive_mean_pos_per_row", cl.mean_positives_per_row, on_step=True, sync_dist=True)
-        self.log("train/contrastive_frac_multi_pos", cl.frac_multi_positive_rows, on_step=True, sync_dist=True)
-        self.log("train/contrastive_pos_logit_mean", cl.pos_logit_mean, on_step=True, sync_dist=True)
-        self.log("train/contrastive_neg_logit_mean", cl.neg_logit_mean, on_step=True, sync_dist=True)
-        self.log("train/contrastive_regular_neg_logit_mean", cl.regular_neg_logit_mean, on_step=True, sync_dist=True)
-        self.log(
-            "train/contrastive_corrupted_neg_logit_mean", cl.corrupted_neg_logit_mean, on_step=True, sync_dist=True
-        )
-        self.log("train/contrastive_corrupted_neg_loss_mean", cl.corrupted_neg_loss_mean, on_step=True, sync_dist=True)
-        self.log("train/contrastive_corruptions_used", cl.corruptions_used, on_step=True, sync_dist=True)
-        self.log(
-            "train/contrastive_corruption_unchanged_fraction",
-            cl.corruption_unchanged_fraction,
-            on_step=True,
-            sync_dist=True,
-        )
-        self.log(
-            "train/contrastive_corruption_fallback_fraction",
-            cl.corruption_fallback_fraction,
-            on_step=True,
-            sync_dist=True,
-        )
-        self.log(
-            "train/contrastive_corruption_accidental_match_fraction",
-            cl.corruption_accidental_match_fraction,
-            on_step=True,
-            sync_dist=True,
-        )
-        if self._mo_config["contrastive"]["pooling"] == "query":
-            self._log_contrastive_query_pool_diagnostics()
-
-    def _log_contrastive_query_pool_diagnostics(self) -> None:
-        """Log query-pooler diagnostics for contrastive pooling."""
-        self.log(
-            "train/contrastive_spectrum_pool_entropy",
-            self.spectrum_pooler.attention_entropy,
-            on_step=True,
-            sync_dist=True,
-        )
-        self.log(
-            "train/contrastive_spectrum_pool_max_weight",
-            self.spectrum_pooler.attention_max_weight,
-            on_step=True,
-            sync_dist=True,
-        )
-        self.log(
-            "train/contrastive_peptide_pool_entropy",
-            self.peptide_pooler.attention_entropy,
-            on_step=True,
-            sync_dist=True,
-        )
-        self.log(
-            "train/contrastive_peptide_pool_max_weight",
-            self.peptide_pooler.attention_max_weight,
-            on_step=True,
-            sync_dist=True,
-        )
-
-    def _pool_contrastive_sequence(self, sequence: Tensor, pad_mask: Tensor, pooler: nn.Module) -> Tensor:
+    def _pool_contrastive_sequence(
+        self, sequence: Tensor, pad_mask: Tensor, pooler: nn.Module
+    ) -> tuple[Tensor, dict[str, Tensor]]:
         """Pool a token sequence into one contrastive embedding.
 
         Parameters
@@ -451,8 +381,8 @@ class MultiObjectiveMixin:
 
         Returns
         -------
-        Tensor
-            Pooled embeddings of shape ``(B, D)``.
+        tuple[Tensor, dict[str, Tensor]]
+            Pooled embeddings of shape ``(B, D)`` and the pooler's metrics dict.
         """
         return pooler(sequence, pad_mask)
 
@@ -474,7 +404,8 @@ class MultiObjectiveMixin:
         if pooling == "cls":
             return memories[:, 0]
         if pooling in ("mean", "query"):
-            return self.composition_pooler(memories, mem_masks)
+            pooled, _ = self.composition_pooler(memories, mem_masks)
+            return pooled
         raise ValueError(f"Unknown composition pooling mode: {pooling}")
 
     def _compute_composition_loss(
@@ -483,7 +414,7 @@ class MultiObjectiveMixin:
         mem_masks: Tensor,
         gt_tokens: Tensor,
         decoder_aux_cache: DecoderAuxCache | None,
-    ) -> Tensor:
+    ) -> tuple[Tensor, dict[str, Tensor]]:
         """Compute encoder total-composition and decoder remaining-composition loss."""
         config = self._mo_config["composition"]
         beta = float(config["smooth_l1_beta"])
@@ -528,11 +459,8 @@ class MultiObjectiveMixin:
             position_mask=position_mask,
         )
 
-        self._composition_metrics = {
-            "composition_encoder": encoder_loss,
-            "composition_decoder": decoder_loss,
-        }
-        return encoder_loss + decoder_loss
+        metrics = {"encoder": encoder_loss, "decoder": decoder_loss}
+        return encoder_loss + decoder_loss, metrics
 
     def _combine_losses(
         self,

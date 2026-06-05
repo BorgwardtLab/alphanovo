@@ -97,7 +97,7 @@ class TestContrastiveLoss:
         loss_fn = ContrastiveLoss(dim_model=32, proj_dim=16)
         tokens = torch.randint(1, 20, (8, 10))
         charge = torch.randint(1, 5, (8,))
-        loss = loss_fn(torch.randn(8, 32), torch.randn(8, 32), tokens, charge)
+        loss, _ = loss_fn(torch.randn(8, 32), torch.randn(8, 32), tokens, charge)
         assert loss.dim() == 0
 
     def test_gradients_flow(self):
@@ -106,7 +106,7 @@ class TestContrastiveLoss:
         p = torch.randn(4, 16)
         tokens = torch.randint(1, 20, (4, 10))
         charge = torch.randint(1, 5, (4,))
-        loss = loss_fn(s, p, tokens, charge)
+        loss, _ = loss_fn(s, p, tokens, charge)
         loss.backward()
         assert loss_fn.spectrum_proj.weight.grad is not None
         assert loss_fn.peptide_proj.weight.grad is not None
@@ -131,10 +131,10 @@ class TestContrastiveLoss:
         embeds = torch.randn(8, 16)
         tokens = torch.randint(1, 20, (8, 10))
         charge = torch.randint(1, 5, (8,))
-        loss_aligned = loss_fn(embeds, embeds, tokens, charge)
+        loss_aligned, _ = loss_fn(embeds, embeds, tokens, charge)
 
         perm = torch.tensor([3, 0, 5, 2, 7, 4, 1, 6])
-        loss_shuffled = loss_fn(embeds, embeds[perm], tokens, charge)
+        loss_shuffled, _ = loss_fn(embeds, embeds[perm], tokens, charge)
 
         assert loss_aligned < loss_shuffled
 
@@ -153,12 +153,12 @@ class TestContrastiveLoss:
         tokens_with_dup[1] = tokens_with_dup[0]
         charge = torch.tensor([2, 2, 3, 3])
 
-        loss_naive = loss_fn(spec, pep, tokens_no_dup, charge)
+        loss_naive, _ = loss_fn(spec, pep, tokens_no_dup, charge)
         loss_naive.backward()
         grad_naive = spec.grad.clone()
 
         spec.grad = None
-        loss_aware = loss_fn(spec, pep, tokens_with_dup, charge)
+        loss_aware, _ = loss_fn(spec, pep, tokens_with_dup, charge)
         loss_aware.backward()
         grad_aware = spec.grad.clone()
 
@@ -185,7 +185,7 @@ class TestContrastiveLoss:
         )
         charge = torch.ones(4, dtype=torch.long)
 
-        _ = loss_fn(s, p, tokens, charge)
+        _, _ = loss_fn(s, p, tokens, charge)
 
         with torch.no_grad():
             s_proj = F.normalize(loss_fn.spectrum_proj(s), dim=-1)
@@ -234,7 +234,7 @@ class TestContrastiveLoss:
         tokens = torch.arange(4).unsqueeze(1).expand(-1, 5)
         charge = torch.ones(4, dtype=torch.long)
 
-        loss = loss_fn(s, p, tokens, charge)
+        loss, _ = loss_fn(s, p, tokens, charge)
 
         with torch.no_grad():
             s_proj = F.normalize(loss_fn.spectrum_proj(s), dim=-1)
@@ -249,20 +249,20 @@ class TestContrastiveLoss:
         loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8)
         tokens = torch.randint(1, 20, (4, 10))
         charge = torch.randint(1, 5, (4,))
-        _ = loss_fn(torch.randn(4, 16), torch.randn(4, 16), tokens, charge)
+        _, metrics = loss_fn(torch.randn(4, 16), torch.randn(4, 16), tokens, charge)
 
-        assert torch.isfinite(loss_fn.mean_positive_cosine)
-        assert torch.isfinite(loss_fn.mean_positives_per_row)
-        assert torch.isfinite(loss_fn.frac_multi_positive_rows)
-        assert torch.isfinite(loss_fn.pos_logit_mean)
-        assert torch.isfinite(loss_fn.neg_logit_mean)
+        assert torch.isfinite(metrics["pos_cosine"])
+        assert torch.isfinite(metrics["mean_pos_per_row"])
+        assert torch.isfinite(metrics["frac_multi_pos"])
+        assert torch.isfinite(metrics["pos_logit_mean"])
+        assert torch.isfinite(metrics["neg_logit_mean"])
 
     def test_variable_length_tokens_padded(self):
         """Tokens shorter than max_length are padded before mask building."""
         loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8, max_length=20)
         tokens = torch.randint(1, 20, (4, 7))
         charge = torch.randint(1, 5, (4,))
-        loss = loss_fn(torch.randn(4, 16), torch.randn(4, 16), tokens, charge)
+        loss, _ = loss_fn(torch.randn(4, 16), torch.randn(4, 16), tokens, charge)
         assert loss.dim() == 0
         loss.backward()
 
@@ -282,7 +282,7 @@ class TestContrastiveLoss:
         fallback = torch.tensor([[False, False], [False, True]])
         charge = torch.tensor([2, 3])
 
-        loss = loss_fn(
+        loss, metrics = loss_fn(
             spectrum_embed,
             peptide_embed,
             tokens,
@@ -296,11 +296,11 @@ class TestContrastiveLoss:
         )
 
         assert loss.dim() == 0
-        assert loss_fn.mean_positives_per_row.item() == pytest.approx(1.0)
-        assert loss_fn.corruptions_used.item() == pytest.approx(2.0)
-        assert loss_fn.corruption_unchanged_fraction.item() == pytest.approx(0.25)
-        assert loss_fn.corruption_fallback_fraction.item() == pytest.approx(0.25)
-        assert loss_fn.corruption_accidental_match_fraction.item() == pytest.approx(0.125)
+        assert metrics["mean_pos_per_row"].item() == pytest.approx(1.0)
+        assert metrics["corruptions_used"].item() == pytest.approx(2.0)
+        assert metrics["corruption_unchanged_fraction"].item() == pytest.approx(0.25)
+        assert metrics["corruption_fallback_fraction"].item() == pytest.approx(0.25)
+        assert metrics["corruption_accidental_match_fraction"].item() == pytest.approx(0.125)
 
 
 def _init_dist(rank, world_size):
@@ -319,7 +319,7 @@ def _worker_gradient(rank, world_size, results, shared_state_dict):
         p = torch.randn(4, 16, requires_grad=True)
         tokens = torch.randint(1, 20, (4, 10))
         charge = torch.randint(1, 5, (4,))
-        loss = loss_fn(s, p, tokens, charge)
+        loss, _ = loss_fn(s, p, tokens, charge)
         loss.backward()
         results[f"grad_{rank}"] = p.grad.clone()
         results[f"loss_{rank}"] = loss.item()
@@ -341,7 +341,7 @@ def _worker_loss_match(rank, world_size, results, shared_state_dict):
         p_local = p_full[rank * 4 : (rank + 1) * 4]
         tokens_local = tokens_full[rank * 4 : (rank + 1) * 4]
         charge_local = charge_full[rank * 4 : (rank + 1) * 4]
-        loss = loss_fn(s_local, p_local, tokens_local, charge_local)
+        loss, _ = loss_fn(s_local, p_local, tokens_local, charge_local)
         results[f"loss_{rank}"] = loss.item()
     finally:
         dist.destroy_process_group()
@@ -358,7 +358,7 @@ def _worker_variable_length(rank, world_size, results, shared_state_dict):
         tokens = torch.randint(1, 20, (4, seq_len))
         tokens = F.pad(tokens, (0, loss_fn.max_length - tokens.shape[1]), value=0)
         charge = torch.randint(1, 5, (4,))
-        loss = loss_fn(s, p, tokens, charge)
+        loss, _ = loss_fn(s, p, tokens, charge)
         results[f"loss_{rank}"] = loss.item()
     finally:
         dist.destroy_process_group()
@@ -397,7 +397,7 @@ class TestDistributedContrastiveLoss:
         p_full = torch.randn(8, 16)
         tokens_full = torch.randint(1, 20, (8, 10))
         charge_full = torch.randint(1, 5, (8,))
-        loss_single = loss_fn(s_full, p_full, tokens_full, charge_full)
+        loss_single, _ = loss_fn(s_full, p_full, tokens_full, charge_full)
 
         results = _spawn_test(_worker_loss_match, loss_fn)
         dist_loss = (results["loss_0"] + results["loss_1"]) / 2

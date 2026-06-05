@@ -74,7 +74,7 @@ class TestFragmentAnnotationHead:
         raw_types[:, 3:6] = 121
         raw_charges[:, 3:6] = 2
 
-        losses = head(embeds, raw_types, raw_charges)
+        losses, _ = head(embeds, raw_types, raw_charges)
 
         assert set(losses) == {"fragment_ion", "fragment_charge", "fragment_open_set"}
         total = sum(losses.values())
@@ -88,8 +88,8 @@ class TestFragmentAnnotationHead:
         raw_types = torch.tensor([[98, 121, -100, -100, -100]])
         raw_charges = torch.tensor([[1, 2, -100, -100, -100]])
 
-        losses_with_padding = head(embeds, raw_types, raw_charges)
-        losses_no_padding = head(embeds[:, :2], raw_types[:, :2], raw_charges[:, :2])
+        losses_with_padding, _ = head(embeds, raw_types, raw_charges)
+        losses_no_padding, _ = head(embeds[:, :2], raw_types[:, :2], raw_charges[:, :2])
 
         for key in losses_with_padding:
             assert torch.allclose(losses_with_padding[key], losses_no_padding[key], atol=1e-5)
@@ -110,14 +110,14 @@ class TestFragmentAnnotationHead:
         raw_types = torch.tensor([[98, 121, 255, -100]])
         raw_charges = torch.tensor([[1, 2, 255, -100]])
 
-        head(embeds, raw_types, raw_charges)
+        _, metrics = head(embeds, raw_types, raw_charges)
 
-        assert set(head.last_metrics) == {
-            "fragment_ion_accuracy",
-            "fragment_charge_accuracy",
-            "fragment_open_set_support_gap",
+        assert set(metrics) == {
+            "ion_accuracy",
+            "charge_accuracy",
+            "open_set_support_gap",
         }
-        assert all(torch.isfinite(value) for value in head.last_metrics.values())
+        assert all(torch.isfinite(value) for value in metrics.values())
 
 
 class TestBuildGroupPriors:

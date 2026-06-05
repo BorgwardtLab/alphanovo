@@ -322,7 +322,9 @@ class TestMultiObjectiveEnabled:
         encoder_mz = torch.rand(2, 101) * 1000
         gt_tokens = batch["gt_tokens"]
         precursors = batch["precursors"]
-        losses = mo_model._compute_multi_objective_losses(batch, memories, mem_masks, encoder_mz, gt_tokens, precursors)
+        losses, _ = mo_model._compute_multi_objective_losses(
+            batch, memories, mem_masks, encoder_mz, gt_tokens, precursors
+        )
         assert "fragment_ion" in losses
         assert "fragment_charge" in losses
         assert "fragment_open_set" in losses
@@ -371,11 +373,11 @@ class TestMultiObjectiveEnabled:
         model.training_step(batch)
 
         assert "train/composition" in logged
-        assert "train/composition_encoder" in logged
-        assert "train/composition_decoder" in logged
+        assert "train/composition/encoder" in logged
+        assert "train/composition/decoder" in logged
         assert torch.isfinite(logged["train/composition"])
-        assert torch.isfinite(logged["train/composition_encoder"])
-        assert torch.isfinite(logged["train/composition_decoder"])
+        assert torch.isfinite(logged["train/composition/encoder"])
+        assert torch.isfinite(logged["train/composition/decoder"])
 
     @pytest.mark.parametrize("pooling", ["cls", "mean", "query"])
     def test_contrastive_pooling_routes_expected_embeddings(
@@ -406,18 +408,18 @@ class TestMultiObjectiveEnabled:
             peptide_embed: torch.Tensor,
             gt_tokens: torch.Tensor,
             charge: torch.Tensor,
-        ) -> torch.Tensor:
+        ) -> tuple[torch.Tensor, dict]:
             captured["spectrum_embed"] = spectrum_embed.detach().clone()
             captured["peptide_embed"] = peptide_embed.detach().clone()
             captured["gt_tokens"] = gt_tokens.detach().clone()
             captured["charge"] = charge.detach().clone()
-            return spectrum_embed.sum() * 0.0
+            return spectrum_embed.sum() * 0.0, {}
 
         with (
             patch.object(model.peptide_encoder, "forward", return_value=inputs["pep_out"]),
             patch.object(model.contrastive_loss, "forward", side_effect=capture_forward),
         ):
-            losses = model._compute_multi_objective_losses(
+            losses, _ = model._compute_multi_objective_losses(
                 inputs["batch"],
                 inputs["memories"],
                 inputs["mem_masks"],
@@ -436,8 +438,8 @@ class TestMultiObjectiveEnabled:
             expected_peptide = inputs["pep_out"][:, 0]
         else:
             peptide_mask = model._build_peptide_pool_mask(inputs["gt_tokens"])
-            expected_spectrum = model.spectrum_pooler(inputs["memories"][:, 1:], inputs["mem_masks"][:, 1:])
-            expected_peptide = model.peptide_pooler(inputs["pep_out"][:, 1:], peptide_mask)
+            expected_spectrum, _ = model.spectrum_pooler(inputs["memories"][:, 1:], inputs["mem_masks"][:, 1:])
+            expected_peptide, _ = model.peptide_pooler(inputs["pep_out"][:, 1:], peptide_mask)
 
         assert torch.allclose(captured["spectrum_embed"], expected_spectrum)
         assert torch.allclose(captured["peptide_embed"], expected_peptide)
@@ -488,13 +490,13 @@ class TestMultiObjectiveEnabled:
             gt_tokens: torch.Tensor,
             charge: torch.Tensor,
             **kwargs,
-        ) -> torch.Tensor:
+        ) -> tuple[torch.Tensor, dict]:
             corruptions = kwargs["corruptions"]
             captured["corrupted_peptide_embed"] = corruptions.peptide_embed.detach().clone()
             captured["corrupted_tokens"] = corruptions.tokens.detach().clone()
             captured["corruption_changed"] = corruptions.changed.detach().clone()
             captured["corruption_fallback"] = corruptions.fallback.detach().clone()
-            return spectrum_embed.sum() * 0.0
+            return spectrum_embed.sum() * 0.0, {}
 
         with (
             patch(
@@ -542,10 +544,10 @@ class TestMultiObjectiveEnabled:
         model.training_step(batch)
 
         expected_keys = {
-            "train/contrastive_spectrum_pool_entropy",
-            "train/contrastive_spectrum_pool_max_weight",
-            "train/contrastive_peptide_pool_entropy",
-            "train/contrastive_peptide_pool_max_weight",
+            "train/contrastive/spectrum_pool_entropy",
+            "train/contrastive/spectrum_pool_max_weight",
+            "train/contrastive/peptide_pool_entropy",
+            "train/contrastive/peptide_pool_max_weight",
         }
         assert expected_keys.issubset(logged)
         for key in expected_keys:
@@ -579,9 +581,9 @@ class TestMultiObjectiveEnabled:
             peptide_embed: torch.Tensor,
             gt_tokens: torch.Tensor,
             charge: torch.Tensor,
-        ) -> torch.Tensor:
+        ) -> tuple[torch.Tensor, dict]:
             captured["spectrum_embed"] = spectrum_embed.detach().clone()
-            return spectrum_embed.sum() * 0.0
+            return spectrum_embed.sum() * 0.0, {}
 
         with (
             patch.object(model.peptide_encoder, "forward", return_value=inputs["pep_out"]),
@@ -596,7 +598,7 @@ class TestMultiObjectiveEnabled:
                 inputs["precursors"],
             )
 
-        expected_spectrum = model.spectrum_pooler(inputs["memories"][:, 2:], inputs["mem_masks"][:, 2:])
+        expected_spectrum, _ = model.spectrum_pooler(inputs["memories"][:, 2:], inputs["mem_masks"][:, 2:])
         assert torch.allclose(captured["spectrum_embed"], expected_spectrum)
 
     def test_contrastive_pooling_skips_all_encoder_precursor_pseudo_peaks(
@@ -630,9 +632,9 @@ class TestMultiObjectiveEnabled:
             peptide_embed: torch.Tensor,
             gt_tokens: torch.Tensor,
             charge: torch.Tensor,
-        ) -> torch.Tensor:
+        ) -> tuple[torch.Tensor, dict]:
             captured["spectrum_embed"] = spectrum_embed.detach().clone()
-            return spectrum_embed.sum() * 0.0
+            return spectrum_embed.sum() * 0.0, {}
 
         with (
             patch.object(model.peptide_encoder, "forward", return_value=inputs["pep_out"]),
@@ -647,7 +649,7 @@ class TestMultiObjectiveEnabled:
                 inputs["precursors"],
             )
 
-        expected_spectrum = model.spectrum_pooler(inputs["memories"][:, 3:], inputs["mem_masks"][:, 3:])
+        expected_spectrum, _ = model.spectrum_pooler(inputs["memories"][:, 3:], inputs["mem_masks"][:, 3:])
         assert torch.allclose(captured["spectrum_embed"], expected_spectrum)
 
     def test_peptide_pool_mask_excludes_special_tokens(

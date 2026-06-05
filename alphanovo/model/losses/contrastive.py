@@ -210,19 +210,6 @@ class ContrastiveLoss(nn.Module):
         self.logit_scale = nn.Parameter(torch.tensor(math.log(10.0)))
         self.logit_bias = nn.Parameter(torch.tensor([logit_bias_init]))
         self.max_length = max_length
-        nan = torch.tensor(float("nan"))
-        self.register_buffer("mean_positive_cosine", nan.clone(), persistent=False)
-        self.register_buffer("mean_positives_per_row", nan.clone(), persistent=False)
-        self.register_buffer("frac_multi_positive_rows", nan.clone(), persistent=False)
-        self.register_buffer("pos_logit_mean", nan.clone(), persistent=False)
-        self.register_buffer("neg_logit_mean", nan.clone(), persistent=False)
-        self.register_buffer("regular_neg_logit_mean", nan.clone(), persistent=False)
-        self.register_buffer("corrupted_neg_logit_mean", nan.clone(), persistent=False)
-        self.register_buffer("corrupted_neg_loss_mean", nan.clone(), persistent=False)
-        self.register_buffer("corruptions_used", torch.tensor(0.0), persistent=False)
-        self.register_buffer("corruption_unchanged_fraction", torch.tensor(0.0), persistent=False)
-        self.register_buffer("corruption_fallback_fraction", torch.tensor(0.0), persistent=False)
-        self.register_buffer("corruption_accidental_match_fraction", torch.tensor(0.0), persistent=False)
 
     def forward(
         self,
@@ -231,7 +218,7 @@ class ContrastiveLoss(nn.Module):
         gt_tokens: Tensor,
         charge: Tensor,
         corruptions: ContrastiveCorruptionBatch | None = None,
-    ) -> Tensor:
+    ) -> tuple[Tensor, dict[str, Tensor]]:
         """Compute the distributed SigLIP contrastive loss.
 
         Parameters
@@ -252,8 +239,8 @@ class ContrastiveLoss(nn.Module):
 
         Returns
         -------
-        Tensor
-            Scalar loss.
+        tuple[Tensor, dict[str, Tensor]]
+            Scalar loss and a dict of per-step diagnostics (un-prefixed keys).
         """
         prepared_corruptions = self._prepare_corruptions(corruptions, peptide_embed.shape[0])
         s, p_local = self._project_local_embeddings(spectrum_embed, peptide_embed, prepared_corruptions)
@@ -285,7 +272,7 @@ class ContrastiveLoss(nn.Module):
         loss_neg = (neg_loss_terms * neg.float()).sum(dim=1)
         loss = (loss_pos + loss_neg).mean()
 
-        self._update_diagnostics(
+        metrics = self._update_diagnostics(
             _DiagnosticInputs(
                 cos_sim=cos_sim,
                 logits=z,
@@ -300,7 +287,9 @@ class ContrastiveLoss(nn.Module):
                 corruptions=prepared_corruptions,
             )
         )
-        return loss
+        metrics["logit_scale"] = self.logit_scale.exp()
+        metrics["logit_bias"] = self.logit_bias
+        return loss, metrics
 
     def _validate_token_width(self, tokens: Tensor, name: str) -> None:
         """Validate token columns before distributed all-gather."""
@@ -394,42 +383,49 @@ class ContrastiveLoss(nn.Module):
             ),
         )
 
-    def _update_diagnostics(self, inputs: _DiagnosticInputs) -> None:
-        """Populate scalar diagnostics from the current forward pass."""
+    def _update_diagnostics(self, inputs: _DiagnosticInputs) -> dict[str, Tensor]:
+        """Compute scalar diagnostics from the current forward pass."""
         with torch.no_grad():
             pos_float = inputs.pos.float()
             neg_float = inputs.neg.float()
             regular_neg_float = inputs.regular_neg.float()
             corrupted_neg_float = inputs.corrupted_neg.float()
-            self.mean_positive_cosine = (inputs.cos_sim * pos_float).sum() / pos_float.sum().clamp(min=1.0)
-            self.mean_positives_per_row = inputs.pos_counts.float().mean()
-            self.frac_multi_positive_rows = (inputs.pos_counts > 1).float().mean()
-            self.pos_logit_mean = (inputs.logits * pos_float).sum() / pos_float.sum().clamp(min=1.0)
-            self.neg_logit_mean = (inputs.logits * neg_float).sum() / neg_float.sum().clamp(min=1.0)
-            self.regular_neg_logit_mean = (inputs.logits * regular_neg_float).sum() / regular_neg_float.sum().clamp(
-                min=1.0
-            )
-            self.corrupted_neg_logit_mean = (
-                inputs.logits * corrupted_neg_float
-            ).sum() / corrupted_neg_float.sum().clamp(min=1.0)
-            self.corrupted_neg_loss_mean = (inputs.neg_loss_terms * corrupted_neg_float).sum(dim=1).mean()
-            self._update_corruption_diagnostics(inputs)
+            metrics = {
+                "pos_cosine": (inputs.cos_sim * pos_float).sum() / pos_float.sum().clamp(min=1.0),
+                "mean_pos_per_row": inputs.pos_counts.float().mean(),
+                "frac_multi_pos": (inputs.pos_counts > 1).float().mean(),
+                "pos_logit_mean": (inputs.logits * pos_float).sum() / pos_float.sum().clamp(min=1.0),
+                "neg_logit_mean": (inputs.logits * neg_float).sum() / neg_float.sum().clamp(min=1.0),
+                "regular_neg_logit_mean": (inputs.logits * regular_neg_float).sum()
+                / regular_neg_float.sum().clamp(min=1.0),
+                "corrupted_neg_logit_mean": (inputs.logits * corrupted_neg_float).sum()
+                / corrupted_neg_float.sum().clamp(min=1.0),
+                "corrupted_neg_loss_mean": (inputs.neg_loss_terms * corrupted_neg_float).sum(dim=1).mean(),
+            }
+            metrics.update(self._update_corruption_diagnostics(inputs))
+            return metrics
 
-    def _update_corruption_diagnostics(self, inputs: _DiagnosticInputs) -> None:
-        """Populate corruption-specific diagnostics."""
+    def _update_corruption_diagnostics(self, inputs: _DiagnosticInputs) -> dict[str, Tensor]:
+        """Compute corruption-specific diagnostics."""
+        device = inputs.logits.device
         if inputs.corruptions is None:
-            self.corruptions_used = torch.tensor(0.0, device=inputs.logits.device)
-            self.corruption_unchanged_fraction = torch.tensor(0.0, device=inputs.logits.device)
-            self.corruption_fallback_fraction = torch.tensor(0.0, device=inputs.logits.device)
+            corruptions_used = torch.tensor(0.0, device=device)
+            unchanged_fraction = torch.tensor(0.0, device=device)
+            fallback_fraction = torch.tensor(0.0, device=device)
         else:
-            self.corruptions_used = torch.tensor(float(inputs.corruptions.k), device=inputs.logits.device)
+            corruptions_used = torch.tensor(float(inputs.corruptions.k), device=device)
             if inputs.corruptions.changed is None:
-                self.corruption_unchanged_fraction = torch.tensor(0.0, device=inputs.logits.device)
+                unchanged_fraction = torch.tensor(0.0, device=device)
             else:
-                self.corruption_unchanged_fraction = 1.0 - inputs.corruptions.changed.float().mean()
+                unchanged_fraction = 1.0 - inputs.corruptions.changed.float().mean()
             if inputs.corruptions.fallback is None:
-                self.corruption_fallback_fraction = torch.tensor(0.0, device=inputs.logits.device)
+                fallback_fraction = torch.tensor(0.0, device=device)
             else:
-                self.corruption_fallback_fraction = inputs.corruptions.fallback.float().mean()
+                fallback_fraction = inputs.corruptions.fallback.float().mean()
         corrupted_pair_count = inputs.column_is_corrupted.float().sum().mul(inputs.logits.shape[0]).clamp(min=1.0)
-        self.corruption_accidental_match_fraction = inputs.filtered_corrupt.float().sum() / corrupted_pair_count
+        return {
+            "corruptions_used": corruptions_used,
+            "corruption_unchanged_fraction": unchanged_fraction,
+            "corruption_fallback_fraction": fallback_fraction,
+            "corruption_accidental_match_fraction": inputs.filtered_corrupt.float().sum() / corrupted_pair_count,
+        }

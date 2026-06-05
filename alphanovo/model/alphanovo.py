@@ -530,7 +530,7 @@ class AlphaNovo(
         )
 
         if self._mo_enabled:
-            aux_losses = self._compute_multi_objective_losses(
+            aux_losses, mo_metrics = self._compute_multi_objective_losses(
                 batch,
                 encoder_output.last_hidden_state,
                 encoder_output.attention_mask,
@@ -540,17 +540,9 @@ class AlphaNovo(
                 decoder_aux_cache,
             )
             loss = self._combine_losses(ce_loss, aux_losses)
-            for name, val in aux_losses.items():
+            for name, val in {**aux_losses, **mo_metrics}.items():
                 self.log(f"train/{name}", val.detach(), on_step=True, sync_dist=True)
-            if self._mo_config["fragment_annotation"]["enabled"]:
-                for name, val in self._fragment_annotation_metrics.items():
-                    self.log(f"train/{name}", val.detach(), on_step=True, sync_dist=True)
-            if self._mo_config["composition"]["enabled"]:
-                for name, val in self._composition_metrics.items():
-                    self.log(f"train/{name}", val.detach(), on_step=True, sync_dist=True)
             self.log("train/ce_loss", ce_loss.detach(), on_step=True, sync_dist=True)
-            if self._mo_config["contrastive"]["enabled"]:
-                self._log_contrastive_diagnostics()
         else:
             loss = ce_loss
 
