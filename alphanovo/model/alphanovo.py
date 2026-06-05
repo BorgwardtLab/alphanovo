@@ -1,6 +1,6 @@
 """AlphaNovo model implementation."""
 
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import einops
 import lightning.pytorch as pl
@@ -460,7 +460,7 @@ class AlphaNovo(
         """
         self._validate_forward_inputs(encoder_outputs, precursors)
 
-        memory: torch.Tensor = encoder_outputs.last_hidden_state  # type: ignore[attr-defined]
+        memory: torch.Tensor = cast("torch.Tensor", encoder_outputs.last_hidden_state)
         memory_key_padding_mask = encoder_attention_mask
 
         logits = self.decoder(
@@ -575,7 +575,7 @@ class AlphaNovo(
     """
 
     @torch.inference_mode()
-    def validation_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> dict[str, torch.Tensor]:
+    def validation_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> dict[str, torch.Tensor | None]:
         """
         A single validation step.
 

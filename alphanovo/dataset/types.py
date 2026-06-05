@@ -39,7 +39,7 @@ class BatchDict(TypedDict, total=False):
 
     spectra: Required[torch.Tensor]
     precursors: Required[torch.Tensor]
-    gt_tokens: Required[torch.Tensor]
+    gt_tokens: Required[torch.Tensor | None]
     spec_idx: Required[torch.Tensor]
     context: torch.Tensor
     peak_features: torch.Tensor

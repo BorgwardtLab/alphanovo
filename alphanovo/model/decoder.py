@@ -568,15 +568,3 @@ class PeptideDecoder(nn.Module):
     def device(self) -> torch.device:
         """The current device for the model."""
         return next(self.parameters()).device
-
-    def tokenize(self, sequence: str) -> torch.Tensor:
-        """Transform a peptide sequence into tokens."""
-        return self.alphabet.encode(sequence)
-
-    def detokenize(self, tokens: torch.Tensor) -> str:
-        """Transform tokens back into a peptide sequence."""
-        if self.reverse:
-            tokens = tokens.flip(dims=[0])
-        if tokens.dim() == 0:
-            tokens = tokens.unsqueeze(0)
-        return self.alphabet.decode(tokens)

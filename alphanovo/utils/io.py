@@ -234,7 +234,7 @@ def make_dir(
         if isinstance(directory, str):
             directory = Path(directory)
 
-        directory.mkdir(parents=True)  # type: ignore
+        directory.mkdir(parents=True)
     except OSError:
         msg = f"Creation of the directory {directory} failed, probably already exists"
 

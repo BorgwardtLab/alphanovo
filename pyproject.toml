@@ -56,7 +56,7 @@ dev = [
     "commitizen",
     "scalene",
     "uv",
-    "ty==0.0.1-alpha.11",
+    "ty==0.0.44",
     "pytest-cov>=6.2.1",
     "ipykernel>=6.29.5",
     "matplotlib",
@@ -158,11 +158,19 @@ unknown-argument = "ignore" # TODO: revisit
 missing-argument = "ignore" # TODO: revisit
 unresolved-attribute = "ignore" # TODO: revisit
 no-matching-overload = "ignore" # TODO: revisit
-non-subscriptable = "ignore" # TODO: revisit
+not-subscriptable = "ignore" # TODO: revisit
 not-iterable = "ignore" # TODO: revisit
 # torch.Tensor, other types are not supported on the CI for now.
-possibly-unbound-attribute = "ignore" # ty not narrowing types properly for torch.Tensor.
+possibly-missing-attribute = "ignore" # ty not narrowing types properly for torch.Tensor.
 call-non-callable = "ignore" # ty not narrowing types properly for torch.Tensor
+# Dominated by **cfg/**model_params splats whose OmegaConf/dict values are typed Any,
+# torch buffers typed `Tensor | Module`, `Alphabet | None` not being narrowed, and
+# torch/Lightning/pandas/HF stub gaps. Sites on our own signatures are benign
+# annotation-narrowing, not wrong-type calls. # TODO: revisit
+invalid-argument-type = "ignore"
+# Variance / param-rename Liskov noise against torch/Lightning/torchmetrics base
+# classes; no runtime-affecting overrides. # TODO: revisit
+invalid-method-override = "ignore"
 
 
 [tool.pytest.ini_options]

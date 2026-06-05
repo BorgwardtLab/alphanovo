@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import lightning.pytorch as pl
 import omegaconf
@@ -42,10 +42,13 @@ class SetupMixin:
 
     def _resolve_config_container(self) -> dict[str, Any]:
         """Resolve the config to a plain dict for hyperparameter logging."""
-        return omegaconf.OmegaConf.to_container(
-            self.config,
-            resolve=True,
-            throw_on_missing=False,
+        return cast(
+            "dict[str, Any]",
+            omegaconf.OmegaConf.to_container(
+                self.config,
+                resolve=True,
+                throw_on_missing=False,
+            ),
         )
 
     def _setup_loggers(self) -> None:
@@ -593,26 +596,20 @@ class InferenceMixin:
             Processed predictions with predicted_mz and tensors converted to lists
         """
         if self.config.model.name == "alphanovo":
-            predictions = InferenceOutput.concat(predictions, self.model.alphabet)
-            if predictions.prediction.dim() == 2:
-                predictions.prediction = predictions.prediction.unsqueeze(1)
-            if predictions.conf is not None and predictions.conf.dim() == 1:
-                predictions.conf = predictions.conf.unsqueeze(1)
+            output = InferenceOutput.concat(predictions, self.model.alphabet)
+            if output.prediction.dim() == 2:
+                output.prediction = output.prediction.unsqueeze(1)
+            if output.conf is not None and output.conf.dim() == 1:
+                output.conf = output.conf.unsqueeze(1)
 
-            num_beams = predictions.prediction.shape[1]
-            batch_size = predictions.prediction.shape[0]
+            num_beams = output.prediction.shape[1]
+            batch_size = output.prediction.shape[0]
 
-            pred_flat = predictions.prediction.reshape(batch_size * num_beams, -1)
-            conf_flat = predictions.conf.reshape(batch_size * num_beams) if predictions.conf is not None else None
-            spec_idx_flat = predictions.spec_idx.repeat_interleave(num_beams)
-            gt_flat = (
-                predictions.gt_tokens.repeat_interleave(num_beams, dim=0) if predictions.gt_tokens is not None else None
-            )
-            prec_flat = (
-                predictions.precursors.repeat_interleave(num_beams, dim=0)
-                if predictions.precursors is not None
-                else None
-            )
+            pred_flat = output.prediction.reshape(batch_size * num_beams, -1)
+            conf_flat = output.conf.reshape(batch_size * num_beams) if output.conf is not None else None
+            spec_idx_flat = output.spec_idx.repeat_interleave(num_beams)
+            gt_flat = output.gt_tokens.repeat_interleave(num_beams, dim=0) if output.gt_tokens is not None else None
+            prec_flat = output.precursors.repeat_interleave(num_beams, dim=0) if output.precursors is not None else None
             beam_ranks = torch.arange(num_beams).repeat(batch_size)
 
             flat_output = InferenceOutput(

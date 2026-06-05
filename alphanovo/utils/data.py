@@ -74,7 +74,7 @@ def canonicalize_predictions(
 
 
 def _tensor_to_list(val: torch.Tensor | list) -> list:
-    return val.tolist() if isinstance(val, torch.Tensor) else val  # type: ignore possibly-unbound-attribute
+    return val.tolist() if isinstance(val, torch.Tensor) else val
 
 
 def coerce_token_sequences(values: Iterable[Any], *, dtype: torch.dtype = torch.long) -> list[torch.Tensor]:
@@ -193,7 +193,7 @@ def tqdm_joblib(tqdm_object: tqdm) -> Generator[tqdm]:
             return super().__call__(*args, **kwargs)
 
     old_batch_callback = joblib.parallel.BatchCompletionCallBack
-    joblib.parallel.BatchCompletionCallBack = TqdmBatchCompletionCallback
+    joblib.parallel.BatchCompletionCallBack = TqdmBatchCompletionCallback  # ty: ignore[invalid-assignment]
     try:
         yield tqdm_object
     finally:
@@ -236,7 +236,7 @@ def distribute_function(  # noqa: PLR0913 # Too many arguments
         Result of the `func` applied to `X`.
     """
     if total == 1:
-        total = len(X)  # type: ignore
+        total = len(X)
 
     with tqdm_joblib(tqdm(desc=description, total=total)):
         if use_enumerate:

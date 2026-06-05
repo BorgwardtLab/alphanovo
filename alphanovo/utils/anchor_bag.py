@@ -109,7 +109,7 @@ def bond_coverage_from_dense(
     """
     frag_slice = fragment_matrix[frag_start_idx:frag_stop_idx]
     # A cleavage site is observed if ANY fragment type has intensity > threshold
-    return (frag_slice > intensity_threshold).any(axis=1)
+    return np.asarray((frag_slice > intensity_threshold).any(axis=1))
 
 
 def resolved_mask_from_bonds(bond_coverage: np.ndarray) -> np.ndarray:

@@ -412,7 +412,7 @@ class _CombinedState(MutableMapping[nn.Parameter, StateValue]):
     def __contains__(self, key: object) -> bool:
         return key in self._muon.state or key in self._adamw.state
 
-    def __iter__(self) -> Iterator[nn.Parameter]:
+    def __iter__(self) -> Iterator[torch.Tensor]:
         yield from self._muon.state
         yield from self._adamw.state
 

@@ -3,7 +3,7 @@
 import json
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import numpy as np
 import torch
@@ -173,13 +173,10 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
             )
 
         if torch.distributed.is_available() and torch.distributed.is_initialized():
-            iterable = cast(
-                "HFIterableDataset",
-                split_dataset_by_node(
-                    iterable,
-                    rank=torch.distributed.get_rank(),
-                    world_size=torch.distributed.get_world_size(),
-                ),
+            iterable = split_dataset_by_node(
+                iterable,
+                rank=torch.distributed.get_rank(),
+                world_size=torch.distributed.get_world_size(),
             )
 
         if self._shuffle:

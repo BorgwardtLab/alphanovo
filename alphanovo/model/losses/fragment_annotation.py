@@ -491,7 +491,7 @@ class FragmentAnnotationHead(nn.Module):
         cand_charges = raw_charges.gather(1, candidate_idx)
         cand_numbers = raw_numbers.gather(1, candidate_idx)
 
-        head_scores = torch.einsum("bqhd,bahd->bqah", q_spec, k_spec) / (layer.head_dim**0.5)
+        head_scores = torch.einsum("bqhd,bahd->bqah", q_spec, k_spec) / (cast("int", layer.head_dim) ** 0.5)
         group_head_mask = cast("Tensor", layer.retrieval_group_head_mask)
         content_scores = aggregate_grouped_head_scores(head_scores, group_head_mask)
         group_scores = (
