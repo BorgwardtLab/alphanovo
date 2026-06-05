@@ -506,10 +506,10 @@ class AlphaNovo(
         )
         need_fragment_retrieval_aux = (
             self._multi_objective_enabled
-            and self._mo_config["fragment_annotation"]["enabled"]
-            and self._mo_config["fragment_annotation"]["retrieval_enabled"]
+            and self._multi_objective_config["fragment_annotation"]["enabled"]
+            and self._multi_objective_config["fragment_annotation"]["retrieval_enabled"]
         )
-        need_composition_aux = self._multi_objective_enabled and self._mo_config["composition"]["enabled"]
+        need_composition_aux = self._multi_objective_enabled and self._multi_objective_config["composition"]["enabled"]
         need_decoder_aux = need_fragment_retrieval_aux or need_composition_aux
         decoder_output = self.decoder(
             gt_tokens,

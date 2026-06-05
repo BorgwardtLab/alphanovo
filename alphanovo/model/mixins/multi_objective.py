@@ -42,7 +42,7 @@ class MultiObjectiveMixin:
 
         self._validate_multi_objective_config(config)
         self._multi_objective_enabled = True
-        self._mo_config = config
+        self._multi_objective_config = config
         logger.info("Multi-objective training enabled (fixed loss weights)")
 
         if config["contrastive"]["enabled"]:
@@ -161,7 +161,7 @@ class MultiObjectiveMixin:
             Mapping of loss name to scalar tensor, and a dict of per-step
             metrics namespaced as ``<loss>/<metric>``.
         """
-        config = self._mo_config
+        config = self._multi_objective_config
         losses: dict[str, Tensor] = {}
         metrics: dict[str, Tensor] = {}
         spectrum_embed = memories[:, 0]
@@ -230,7 +230,7 @@ class MultiObjectiveMixin:
         precursors: Tensor,
     ) -> tuple[Tensor, dict[str, Tensor]]:
         """Compute contrastive loss with optional peptide corruptions."""
-        cont_cfg = self._mo_config["contrastive"]
+        cont_cfg = self._multi_objective_config["contrastive"]
         pep_out = self.peptide_encoder(gt_tokens, precursors)
         pool_metrics: dict[str, Tensor] = {}
 
@@ -416,7 +416,7 @@ class MultiObjectiveMixin:
         decoder_aux_cache: DecoderAuxCache | None,
     ) -> tuple[Tensor, dict[str, Tensor]]:
         """Compute encoder total-composition and decoder remaining-composition loss."""
-        config = self._mo_config["composition"]
+        config = self._multi_objective_config["composition"]
         beta = float(config["smooth_l1_beta"])
 
         pooled_memory = self._pool_composition_memory(memories, mem_masks, config["pooling"])
@@ -499,7 +499,7 @@ class MultiObjectiveMixin:
             "fragment_retrieval": "retrieval_weight",
         }
         if name in fragment_weights:
-            frag_cfg = self._mo_config["fragment_annotation"]
+            frag_cfg = self._multi_objective_config["fragment_annotation"]
             active_fragment_weights = {
                 loss_name: cfg_key
                 for loss_name, cfg_key in fragment_weights.items()
@@ -511,4 +511,4 @@ class MultiObjectiveMixin:
             component_weight = float(frag_cfg[fragment_weights[name]])
             return float(frag_cfg["weight"]) * component_weight / total_component_weight
 
-        return float(self._mo_config[name]["weight"])
+        return float(self._multi_objective_config[name]["weight"])
