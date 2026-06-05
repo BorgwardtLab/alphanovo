@@ -68,10 +68,9 @@ class Collator:
         """
         spectra, peak_fields = self._collect_per_item(batch)
         precursor_fields = self._tensorize_precursor_fields(spectra["precursor_fields"])
-        result = self._build_result(spectra, precursor_fields, peak_fields, batch)
-        return cast("BatchDict", result)
+        return self._build_result(spectra, precursor_fields, peak_fields, batch)
 
-    def _collect_per_item(self, batch: list[dict[str, Any]]) -> tuple[dict[str, list], dict[str, list[torch.Tensor]]]:
+    def _collect_per_item(self, batch: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, list[torch.Tensor]]]:
         """First pass: split each item into spectra lists and peak-field lists."""
         peak_field_names = {"fragment_types", "fragment_charges", "fragment_numbers"}
         excluded = {"mzs", "intensities", "context", "peak_features"} | peak_field_names
@@ -103,7 +102,7 @@ class Collator:
         return spectra, peak_field_lists
 
     @staticmethod
-    def _tensorize_precursor_fields(precursor_fields: dict[str, list]) -> dict[str, Any]:
+    def _tensorize_precursor_fields(precursor_fields: dict[str, Any]) -> dict[str, Any]:
         """Convert collected precursor lists to tensors with stable numeric dtypes."""
         for key, values in list(precursor_fields.items()):
             if isinstance(values[0], str):
@@ -117,7 +116,7 @@ class Collator:
         precursor_fields: dict[str, Any],
         peak_field_lists: dict[str, list[torch.Tensor]],
         batch: list[dict[str, Any]],
-    ) -> dict[str, Any]:
+    ) -> BatchDict:
         """Assemble the final batch dict from collected data."""
         mzs_padded = pad_sequence(spectra["mzs"], batch_first=True)
         intensities_padded = pad_sequence(spectra["intensities"], batch_first=True)
