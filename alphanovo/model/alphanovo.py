@@ -504,11 +504,11 @@ class AlphaNovo(
             peak_features=peak_features,
         )
         need_fragment_retrieval_aux = (
-            self._mo_enabled
+            self._multi_objective_enabled
             and self._mo_config["fragment_annotation"]["enabled"]
             and self._mo_config["fragment_annotation"]["retrieval_enabled"]
         )
-        need_composition_aux = self._mo_enabled and self._mo_config["composition"]["enabled"]
+        need_composition_aux = self._multi_objective_enabled and self._mo_config["composition"]["enabled"]
         need_decoder_aux = need_fragment_retrieval_aux or need_composition_aux
         decoder_output = self.decoder(
             gt_tokens,
@@ -529,7 +529,7 @@ class AlphaNovo(
             einops.rearrange(gt_tokens, "b t -> (b t)"),
         )
 
-        if self._mo_enabled:
+        if self._multi_objective_enabled:
             aux_losses, mo_metrics = self._compute_multi_objective_losses(
                 batch,
                 encoder_output.last_hidden_state,

@@ -37,11 +37,11 @@ class MultiObjectiveMixin:
             plain dict, or None to disable.
         """
         if config is None or not config["enabled"]:
-            self._mo_enabled = False
+            self._multi_objective_enabled = False
             return
 
         self._validate_multi_objective_config(config)
-        self._mo_enabled = True
+        self._multi_objective_enabled = True
         self._mo_config = config
         logger.info("Multi-objective training enabled (fixed loss weights)")
 

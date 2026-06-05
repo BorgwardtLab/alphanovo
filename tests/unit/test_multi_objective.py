@@ -179,13 +179,13 @@ class TestMultiObjectiveDisabled:
     def test_no_extra_modules(self, tiny_model_kwargs, mock_trainer):
         model = AlphaNovo(**{**tiny_model_kwargs, "multi_objective_config": None})
         model._trainer = mock_trainer
-        assert not model._mo_enabled
+        assert not model._multi_objective_enabled
         assert not hasattr(model, "peptide_encoder")
 
     def test_disabled_flag(self, tiny_model_kwargs, mock_trainer):
         model = AlphaNovo(**{**tiny_model_kwargs, "multi_objective_config": _mo_config(enabled=False)})
         model._trainer = mock_trainer
-        assert not model._mo_enabled
+        assert not model._multi_objective_enabled
 
     def test_training_step_returns_ce_loss(self, tiny_model_kwargs, mock_trainer, create_test_batch):
         model = AlphaNovo(**{**tiny_model_kwargs, "multi_objective_config": None})
@@ -198,7 +198,7 @@ class TestMultiObjectiveDisabled:
 
 class TestMultiObjectiveEnabled:
     def test_modules_created(self, mo_model):
-        assert mo_model._mo_enabled
+        assert mo_model._multi_objective_enabled
         assert hasattr(mo_model, "peptide_encoder")
         assert hasattr(mo_model, "contrastive_loss")
         assert hasattr(mo_model, "fragment_annotation_head")
