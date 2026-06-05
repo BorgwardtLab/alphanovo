@@ -1,9 +1,9 @@
 # HLA Immunopeptidome Figure Pipeline
 
-Pipeline for generating the HLA-I benchmark inputs and final composite figure for
-A375 de novo peptide predictions. The final matplotlib figure combines DTU
-reference motifs, per-allele binder counts, binder recovery curves, peptide
-sharing, and IFN-gamma hydrophobic-shift panels.
+Pipeline for generating the HLA-I benchmark inputs and standalone figure panels for
+A375 de novo peptide predictions. The panel renderer emits individual DTU reference
+motifs, per-allele binder counts, binder recovery curves, peptide sharing, and
+IFN-gamma hydrophobic-shift panels for manual downstream assembly.
 
 ## Pipeline overview
 
@@ -19,7 +19,7 @@ flowchart TD
     E --> H
     G --> H
     I[IFN-gamma peptide reports] --> H
-    H --> J[reference_binder_counts_unfiltered.pdf]
+    H --> J[reference_binder_counts_unfiltered_panels/*.pdf and *.png]
 ```
 
 `run_binder_curve.py` supports AlphaNovo, InstaNovo, PiPrimeNovo, and staged
@@ -35,8 +35,8 @@ inputs:
 uv pip install -e ".[hla]"
 ```
 
-The figure renders with matplotlib (no LaTeX/PGFPlots, SciPy, or logomaker). The
-`hla` extra adds the IFN-gamma/AnnData dependencies used by the bottom panels.
+The panels render with matplotlib (no LaTeX/PGFPlots, SciPy, or logomaker). The
+`hla` extra adds the IFN-gamma/AnnData dependencies used by the IFN-gamma panels.
 
 **NetMHCpan 4.2** is a licensed binary from DTU and must be installed separately
 when generating new binding predictions. Use `--reuse-binding-predictions` when a
@@ -70,7 +70,7 @@ Available subsets:
 | `controls` | files containing `_wt_` |
 | `treated` | files containing `_TYW2_` |
 
-### Regenerate the final composite figure from controls-only outputs
+### Regenerate standalone panels from controls-only outputs
 
 ```bash
 uv run python experiments/hla/plot_reference_binder_counts.py \
@@ -78,11 +78,14 @@ uv run python experiments/hla/plot_reference_binder_counts.py \
     --curve-input /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/logo_binder_pipeline/data/binder_recovery/controls/binder_curve.tsv
 ```
 
-The default output is:
+The default output directory is:
 
 ```text
-/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/reference_binder_counts_unfiltered.pdf
+/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/reference_binder_counts_unfiltered_panels/
 ```
+
+It is cleaned before each render and then populated with one PDF and one PNG per
+standalone panel.
 
 In the generated per-allele tables, the binder-count column highlights the best
 value in bold and the runner-up in italic; the binder-ratio column is
@@ -111,8 +114,8 @@ worktree under `/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/`:
 
 ```text
 /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/
-├── reference_binder_counts_unfiltered.pdf   # composite figure output
-├── ifngamma_hydrophobic.tsv                 # IFN-gamma panel data
+├── reference_binder_counts_unfiltered_panels/  # standalone panel PDFs/PNGs
+├── ifngamma_hydrophobic.tsv                    # IFN-gamma panel data
 └── logo_binder_pipeline/data/
     ├── reference/                  # DTU .mat files
     ├── binder_recovery/            # all-sample binder recovery outputs
@@ -150,6 +153,7 @@ A375 melanoma HLA class I genotype (Cellosaurus CVCL_0132):
 | `predict_binding.py` | `--netmhcpan-home` | project path | NetMHCpan 4.2 path |
 | `run_binder_curve.py` | `--sample-subset` | `all` | Prediction files to include: `all`, `controls` (`*_wt_*`), or `treated` (`*_TYW2_*`) |
 | `run_binder_curve.py` | `--reuse-binding-predictions` | disabled | Filter existing all-sample binding predictions locally instead of submitting NetMHCpan jobs |
+| `plot_reference_binder_counts.py` | `--output-dir` | `<FIGURE_DATA_DIR>/reference_binder_counts_unfiltered_panels` | Directory for standalone panel PDFs/PNGs |
 | `plot_reference_binder_counts.py` | `--root` | `data/binder_recovery` | Binder recovery output root |
 | `plot_reference_binder_counts.py` | `--curve-input` | `<root>/binder_curve.tsv` | Combined binder-curve TSV |
 

@@ -1,4 +1,4 @@
-"""Render the HLA composite figure (logos, binder curves, IFN-gamma, Jaccard) with matplotlib."""
+"""Render standalone HLA figure panels (logos, binder curves, IFN-gamma, Jaccard)."""
 
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ import typer
 import yaml
 from loguru import logger
 from matplotlib.font_manager import FontProperties
-from matplotlib.gridspec import GridSpec
 from matplotlib.patches import PathPatch
 from matplotlib.text import TextPath
 from matplotlib.transforms import Affine2D
@@ -965,8 +964,27 @@ def plot_jaccard(ax: plt.Axes, jaccard_data: JaccardPlotData) -> None:
     style_axes(ax)
 
 
-def render_composite_figure(  # noqa: PLR0913
-    output_path: Path,
+def _save_panel(fig: plt.Figure, output_dir: Path, stem: str) -> None:
+    """Save one standalone panel as PDF and PNG."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    fig.tight_layout(pad=0.15)
+    for suffix in (".pdf", ".png"):
+        rendered_path = output_dir / f"{stem}{suffix}"
+        fig.savefig(rendered_path, dpi=400, bbox_inches="tight", pad_inches=0.02)
+        logger.info(f"Saved {rendered_path}")
+    plt.close(fig)
+
+
+def _clean_panel_outputs(output_dir: Path) -> None:
+    """Remove previous standalone panel image files from ``output_dir``."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for suffix in ("*.pdf", "*.png"):
+        for old_path in output_dir.glob(suffix):
+            old_path.unlink()
+
+
+def render_individual_panels(  # noqa: PLR0913
+    output_dir: Path,
     models: list[str],
     datasets: list[str],
     counts: pd.DataFrame,
@@ -975,68 +993,53 @@ def render_composite_figure(  # noqa: PLR0913
     ifngamma_data: IFNgammaPanelData,
     jaccard_data: JaccardPlotData,
 ) -> None:
-    """Assemble the multi-panel composite figure and save as PDF."""
+    """Render compact standalone panels for manual downstream assembly."""
     apply_style()
+    _clean_panel_outputs(output_dir)
 
-    fig = plt.figure(figsize=(6.2, 8.4))
-    outer = GridSpec(
-        nrows=3,
-        ncols=3,
-        figure=fig,
-        height_ratios=[2.70, 1.55, 1.65],
-        hspace=0.55,
-        wspace=0.55,
-        left=0.12,
-        right=0.98,
-        top=0.97,
-        bottom=0.05,
-    )
-
-    logo_block = outer[0, :].subgridspec(2, 3, hspace=0.55, wspace=0.25)
-    for index, allele in enumerate(A375_ALLELES):
-        block_row, block_col = divmod(index, 3)
-        sub = logo_block[block_row, block_col].subgridspec(2, 1, height_ratios=[2.0, 1.3], hspace=0.45)
-        logo_ax = fig.add_subplot(sub[0])
-        table_ax = fig.add_subplot(sub[1])
+    for allele in A375_ALLELES:
+        fig = plt.figure(figsize=(2.15, 1.85))
+        grid = fig.add_gridspec(2, 1, height_ratios=[2.0, 1.15], hspace=0.35)
+        logo_ax = fig.add_subplot(grid[0])
+        table_ax = fig.add_subplot(grid[1])
         logo_ax.set_title(display_allele(allele), fontsize=FONT_TITLE, weight="bold", pad=2)
-        plot_logo(logo_ax, reference_information_matrix(allele, reference_dir), show_ylabel=block_col == 0)
+        plot_logo(logo_ax, reference_information_matrix(allele, reference_dir), show_ylabel=True)
         plot_counts_table(table_ax, counts[counts["allele"] == allele], models)
+        _save_panel(fig, output_dir, f"panel_logo_{safe_allele_name(allele)}")
 
-    curve_row = outer[1, :].subgridspec(2, 3, hspace=0.30, wspace=0.30, width_ratios=[1.0, 1.0, 0.95])
-    for dataset_index, dataset in enumerate(datasets[:2]):
-        n_ax = fig.add_subplot(curve_row[0, dataset_index])
+    for dataset in datasets[:2]:
+        fig, axes = plt.subplots(2, 1, figsize=(2.45, 2.30), sharex=False)
         plot_curve_axis(
-            n_ax,
+            axes[0],
             curves,
             models,
             dataset,
             "n_binders",
             "",
-            show_ylabel=dataset_index == 0,
+            show_ylabel=True,
             show_xlabel=False,
             show_title=True,
         )
-        r_ax = fig.add_subplot(curve_row[1, dataset_index])
         plot_curve_axis(
-            r_ax,
+            axes[1],
             curves,
             models,
             dataset,
             "binder_ratio",
             "Binder ratio",
-            show_ylabel=dataset_index == 0,
+            show_ylabel=True,
             show_xlabel=True,
             show_title=False,
         )
+        _save_panel(fig, output_dir, f"panel_binder_curves_{safe_plot_name(dataset)}")
 
-    legend_ax = fig.add_subplot(curve_row[:, 2])
-    plot_model_legend(legend_ax, models)
+    fig, ax = plt.subplots(figsize=(1.25, 1.35))
+    plot_model_legend(ax, models)
+    _save_panel(fig, output_dir, "panel_model_legend")
 
-    ifng_grid = outer[2, :2].subgridspec(len(ifngamma_data.rows), 2, hspace=0.55, wspace=0.10)
-    last_row = ifngamma_data.rows[-1]
-    for row_index, row_name in enumerate(ifngamma_data.rows):
-        for terminus_index, terminus in enumerate(("N", "C")):
-            ax = fig.add_subplot(ifng_grid[row_index, terminus_index])
+    for row_name in ifngamma_data.rows:
+        for terminus in ("N", "C"):
+            fig, ax = plt.subplots(figsize=(2.15, 1.75))
             panel = ifngamma_data.records[
                 (ifngamma_data.records["row"] == row_name) & (ifngamma_data.records["terminus"] == terminus)
             ]
@@ -1046,29 +1049,30 @@ def render_composite_figure(  # noqa: PLR0913
                 terminus,
                 IFNGAMMA_ROW_LABELS[row_name],
                 ifngamma_data,
-                show_xlabel=row_name == last_row,
-                show_ylabel=terminus_index == 0,
-                show_title=row_index == 0,
-                show_row_label=terminus_index == 0,
+                show_xlabel=True,
+                show_ylabel=True,
+                show_title=False,
+                show_row_label=False,
             )
+            ax.set_title(
+                f"{IFNGAMMA_ROW_LABELS[row_name]} · {terminus}-terminus",
+                fontsize=FONT_TITLE,
+                weight="bold",
+                pad=2,
+            )
+            _save_panel(fig, output_dir, f"panel_ifngamma_{safe_plot_name(row_name)}_{terminus.lower()}")
 
-    jaccard_ax = fig.add_subplot(outer[2, 2])
-    plot_jaccard(jaccard_ax, jaccard_data)
-
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    for suffix in (".pdf", ".png"):
-        rendered_path = output_path.with_suffix(suffix)
-        fig.savefig(rendered_path, dpi=400, bbox_inches="tight")
-        logger.info(f"Saved {rendered_path}")
-    plt.close(fig)
+    fig, ax = plt.subplots(figsize=(2.20, 1.85))
+    plot_jaccard(ax, jaccard_data)
+    _save_panel(fig, output_dir, "panel_jaccard")
 
 
 @app.command()
 def main(  # noqa: PLR0913
-    output: Path = typer.Option(
-        FIGURE_DATA_DIR / "reference_binder_counts_unfiltered.pdf",
-        "--output",
-        help="Output PDF path.",
+    output_dir: Path = typer.Option(
+        FIGURE_DATA_DIR / "reference_binder_counts_unfiltered_panels",
+        "--output-dir",
+        help="Directory for standalone panel PDF/PNG files.",
     ),
     counts_output: Path | None = typer.Option(None, "--counts-output", help="Optional combined counts TSV path."),
     data_dir: Path | None = typer.Option(None, "--data-dir", help="Directory for intermediate CSV/TSV files."),
@@ -1118,15 +1122,16 @@ def main(  # noqa: PLR0913
     dataset: list[str] | None = typer.Option(None, "--dataset", help="Dataset(s) to include."),
     model: list[str] | None = typer.Option(None, "--model", help="Model(s) to include."),
 ) -> None:
-    """Render the composite HLA figure with matplotlib."""
+    """Render standalone HLA panels with no composite figure assembly."""
     datasets = dataset or list(DEFAULT_DATASETS)
     models = model or list(DEFAULT_MODELS)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    csv_dir = data_dir or output.parent / "data"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    csv_dir = data_dir or output_dir.parent / "data"
 
     counts = load_binder_counts(root, models, datasets, A375_ALLELES, None)
-    (counts_output or output.with_suffix(".tsv")).parent.mkdir(parents=True, exist_ok=True)
-    counts.to_csv(counts_output or output.with_suffix(".tsv"), sep="\t", index=False)
+    counts_path = counts_output or output_dir.parent / "reference_binder_counts_unfiltered.tsv"
+    counts_path.parent.mkdir(parents=True, exist_ok=True)
+    counts.to_csv(counts_path, sep="\t", index=False)
     write_count_csvs(counts, models, csv_dir)
 
     curves = load_curve_data(curve_input or root / "binder_curve.tsv", models, datasets)
@@ -1154,7 +1159,7 @@ def main(  # noqa: PLR0913
         csv_dir,
     )
 
-    render_composite_figure(output, models, datasets, counts, curves, reference_dir, ifngamma_data, jaccard_data)
+    render_individual_panels(output_dir, models, datasets, counts, curves, reference_dir, ifngamma_data, jaccard_data)
 
 
 if __name__ == "__main__":
