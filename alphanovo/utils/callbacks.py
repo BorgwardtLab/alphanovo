@@ -31,7 +31,7 @@ class SetEpoch(pl.Callback):
 
     def on_train_epoch_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
         epoch = trainer.current_epoch
-        dataset = trainer.train_dataloader.dataset  # type: ignore[attr-defined]
+        dataset = trainer.train_dataloader.dataset
         if hasattr(dataset, "set_epoch"):
             dataset.set_epoch(epoch)
 
@@ -273,7 +273,7 @@ class LogDecodedPeptides(pl.Callback):
             seq_len = truth.shape[1]
             pred = outputs["pred"]
 
-            eos_idx = pl_module.alphabet.eos_idx  # type: ignore[attr-defined]
+            eos_idx = pl_module.alphabet.eos_idx
             seq_len = pred.shape[1]
             batch_size = pred.shape[0]
 
@@ -292,15 +292,15 @@ class LogDecodedPeptides(pl.Callback):
 
             valid_mask = positions <= first_eos_positions.unsqueeze(1)
 
-            pred_masked = pred.masked_fill(~valid_mask, pl_module.alphabet.padding_idx)  # type: ignore[attr-defined]
+            pred_masked = pred.masked_fill(~valid_mask, pl_module.alphabet.padding_idx)
 
             predictions = []
             for seq in pred_masked:
                 peptide = "".join(
                     [
-                        pl_module.alphabet.idx_to_tok[idx.item()]  # type: ignore[attr-defined]
+                        pl_module.alphabet.idx_to_tok[idx.item()]
                         for idx in seq
-                        if idx.item() != pl_module.alphabet.padding_idx  # type: ignore[attr-defined]
+                        if idx.item() != pl_module.alphabet.padding_idx
                     ]
                 )
                 predictions.append(peptide)
@@ -309,9 +309,9 @@ class LogDecodedPeptides(pl.Callback):
             for seq in truth:
                 peptide = "".join(
                     [
-                        pl_module.alphabet.idx_to_tok[idx.item()]  # type: ignore[attr-defined]
+                        pl_module.alphabet.idx_to_tok[idx.item()]
                         for idx in seq
-                        if idx.item() != pl_module.alphabet.padding_idx  # type: ignore[attr-defined]
+                        if idx.item() != pl_module.alphabet.padding_idx
                     ]
                 )
                 truths.append(peptide)

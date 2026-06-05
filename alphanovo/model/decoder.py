@@ -362,7 +362,7 @@ class PeptideDecoder(nn.Module):
         assert isinstance(tokens, torch.Tensor)
 
         if self.reverse:
-            tokens = tokens.flip(dims=[1])  # type: ignore[attr-defined]
+            tokens = tokens.flip(dims=[1])
 
         embed_tokens = tokens
         if self.training and self.token_dropout > 0 and sequences is not None:

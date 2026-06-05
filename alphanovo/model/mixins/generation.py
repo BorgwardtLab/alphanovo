@@ -53,7 +53,7 @@ class EncoderDecoderGenerationMixin:
         Any
             The encoder model component.
         """
-        return self.encoder  # type: ignore[attr-defined]
+        return self.encoder
 
     def get_decoder(self) -> Any:
         """Get the decoder component.
@@ -65,7 +65,7 @@ class EncoderDecoderGenerationMixin:
         Any
             The decoder model component.
         """
-        return self.decoder  # type: ignore[attr-defined]
+        return self.decoder
 
     def encode_inputs(
         self,
@@ -97,7 +97,7 @@ class EncoderDecoderGenerationMixin:
         encoder_mz : torch.Tensor
             Encoder m/z values for cross-attention RoPE.
         """
-        encoder_output = self.encoder(  # type: ignore[attr-defined]
+        encoder_output = self.encoder(
             spectra,
             precursors=precursors,
             context=context,
@@ -179,11 +179,11 @@ class EncoderDecoderGenerationMixin:
         expanded_model_kwargs : dict[str, Any]
             Dictionary with expanded model kwargs.
         """
-        config = self.config  # type: ignore[attr-defined]
+        config = self.config
         if config.is_encoder_decoder:
             enc_out = model_kwargs.get("encoder_outputs")
             model_kwargs["encoder_outputs"] = BaseModelOutput(
-                last_hidden_state=enc_out.last_hidden_state.repeat_interleave(expand_size, dim=0)  # type: ignore[possibly-unbound]
+                last_hidden_state=enc_out.last_hidden_state.repeat_interleave(expand_size, dim=0)
             )
 
         if model_kwargs.get("encoder_attention_mask") is not None:

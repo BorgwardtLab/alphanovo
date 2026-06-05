@@ -226,7 +226,7 @@ class InferenceHelpersMixin:
         torch.Tensor
             Confidence scores, shape (batch_size, num_return_sequences).
         """
-        num_return_sequences = self.generation_config.num_return_sequences  # type: ignore[attr-defined]
+        num_return_sequences = self.generation_config.num_return_sequences
         scores_1d = self._compute_sequence_scores_from_token_scores(
             gen_output=gen_output,
             predictions=predictions,

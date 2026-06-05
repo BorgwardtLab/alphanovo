@@ -31,5 +31,5 @@ def setup_annotations(
     p.set_ylabel(y_label)
     p.legend(title=legend_title, loc="best")
     p.set_title(title)
-    p.figure.tight_layout()  # type: ignore[attr-defined]
+    p.figure.tight_layout()
     return p

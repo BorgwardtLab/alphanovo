@@ -553,8 +553,10 @@ class Alphabet:
             return "".join([self.idx_to_tok[i.item()] for i in indices])
 
         if isinstance(indices, list) or indices.dim() == 2:
-            return [_decode(seq) for seq in indices]  # type: ignore[invalid-argument-type] TODO (types): seq can be int when indices is list[int], but _decode expects Tensor
-        return _decode(indices)  # type: ignore[invalid-argument-type] # TODO: stick to one method signature, e.g. by adding ,{"missing_columns": []}
+            return [
+                _decode(seq) for seq in indices
+            ]  # TODO (types): seq can be int when indices is list[int], but _decode expects Tensor
+        return _decode(indices)  # TODO: stick to one method signature, e.g. by adding ,{"missing_columns": []}
 
     def tokens_to_mod_annotations(self, indices: torch.Tensor | list[int]) -> tuple[str, str, str]:
         """

@@ -330,7 +330,7 @@ class CombinedMuonAdamW(torch.optim.Optimizer):
         # attributes that Lightning and LR schedulers expect.
         self.defaults: dict[str, object] = {}
         self.state: _CombinedState = _CombinedState(muon, adamw)
-        self.param_groups: list[ParamGroup] = muon.param_groups + adamw.param_groups  # type: ignore[assignment]
+        self.param_groups: list[ParamGroup] = muon.param_groups + adamw.param_groups
 
     @override
     def step(self, closure: Closure | None = None) -> float | None:

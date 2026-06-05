@@ -59,7 +59,7 @@ class TrainingStepLoggingMixin:
         - samples_seen: Total samples processed = forward_step * batch_size * world_size.
           This accounts for all GPUs processing data in parallel.
         """
-        trainer: Trainer = self.trainer  # type: ignore[attr-defined]
+        trainer: Trainer = self.trainer
 
         forward_step = trainer.fit_loop.total_batch_idx
         backward_step = forward_step  # One backward pass per forward pass
@@ -67,7 +67,7 @@ class TrainingStepLoggingMixin:
         world_size = trainer.world_size
         samples_seen = forward_step * batch_size * world_size
 
-        self.log_dict(  # type: ignore[attr-defined]
+        self.log_dict(
             {
                 "train/forward_step": float(forward_step),
                 "train/backward_step": float(backward_step),

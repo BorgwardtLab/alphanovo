@@ -42,7 +42,7 @@ def filter_and_preprocess_spectral_library(  # noqa: C901, PLR0912, PLR0915  # t
     processed_lib = SpecLibFlat()
     processed_lib._precursor_df = spectra.precursor_df.copy()
     processed_lib._fragment_df = spectra._fragment_df.copy()
-    processed_lib._protein_df = spectra._protein_df.copy()  # type: ignore[unresolved-attribute]
+    processed_lib._protein_df = spectra._protein_df.copy()
 
     if activations_to_exclude:
         if "activation" not in processed_lib.precursor_df.columns:

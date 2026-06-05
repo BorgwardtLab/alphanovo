@@ -37,7 +37,7 @@ class AlphaNovo(
     InferenceHelpersMixin,
     MultiObjectiveMixin,
     TrainingStepLoggingMixin,
-    GenerationMixin,  # type: ignore[reportUnsupportedBase]
+    GenerationMixin,
 ):
     """
     A Transformer model for de novo peptide sequencing.
