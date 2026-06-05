@@ -86,22 +86,18 @@ uv run python experiments/plasma_bcr/13_matching_null.py --n-shuffles 100 --work
 FULL=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results_fulldepth
 uv run python experiments/plasma_bcr/14_main_figure.py --results-dir "$FULL" --figures-dir "$FULL/figures"
 uv run python experiments/plasma_bcr/15_supplement.py --results-dir "$FULL" --figures-dir "$FULL/figures" --rarefaction-results-dir "$FULL"
-uv run python experiments/plasma_bcr/16_assemble_panel_set.py --figures-dir "$FULL/figures"
 ```
 
-The manuscript-facing figures are now generated from the full-depth AIRR results under
-`results_fulldepth/figures/`. `main_figure.png` is a discovery-forward four-panel
-figure: (A) de novo → donor-specific antibody-V flow, (B) an asymmetric 12-peptide
-V(D)J gallery showing retained de novo peptides on donor AIRR reads, (C) region
-localization (framework/CDR1/CDR2/CDR3 per locus), and (D) a circular common/public
-vs donor-specific BCR-supported peptide summary. `story_panel.png` is a larger,
-uneven-layout variant with an extra donor-coverage panel for readability and content
-density. `supplement_panel.png` combines the null, depth, and UpSet evidence, and
-`everything_panel.png` stacks the discovery and statistical panels. Panel B is also
-emitted as a dense track map (`panel_B_tracks.png`) plus detailed alignment and
-mini-gallery variants (`panel_B_examples.png`, `panel_B_gallery.png`); the former
-per-donor Panel D remains available as `panel_D_retained_by_donor.png`. Steps `14`–`16`
-read existing result tables and never recompute matching.
+The manuscript-facing figures are now a compact set of standalone PNG panels generated
+from the full-depth AIRR results under `results_fulldepth/figures/`: `panel_A_funnel.png`,
+`panel_B_track_gallery.png`, `panel_C_region.png`, `panel_D_individual_common_circle.png`,
+`panel_E_retained_by_donor.png`, `supp_null.png`, `supp_rarefaction.png`, and
+`supp_upset_bcr_supported.png`. Panel A is a Sankey-style AlphaNovo peptide-disposition
+summary that splits the other peptide calls into reference-proteome matches,
+lower-confidence/short non-canonical calls, and BCR-supported candidate outcomes. Panel B
+is a focused three-example V(D)J gallery showing one clear retained peptide each for
+CDR1, CDR2, and CDR3. Steps `14`–`15` read existing result tables and never recompute
+matching.
 
 Each script accepts `--help`. Re-running IgBLAST (step 04) requires a Linux IgBLAST
 1.22 and pRESTO on `PATH` and a writable `--out-root` (the default AIRR directory is
@@ -129,7 +125,6 @@ BLAST databases live under `PLASMA_BCR_BLASTDB` (default
 | `04_igblast.py run-all` | `--samples` | `1-18` | Inclusive sample range |
 | `04_igblast.py run-all` | `--n-reads` | 50000 | Reads to subsample per sample (0 = all) |
 | `15_supplement.py` | `--rarefaction-results-dir` | sibling `results_fulldepth` when present | Results directory used for the depth-caveat plot |
-| `16_assemble_panel_set.py` | `--figures-dir` | `<DATA>/results/figures` | Directory containing generated panel PNGs to combine |
 
 ## Caveats
 

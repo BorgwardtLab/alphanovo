@@ -95,7 +95,7 @@ GAP = {".", "-", "X", "*", "", None}
 POOL_RECORD_COLS = [c for c in AIRR_ALIGN_COLS if c not in {"productive", "germline_alignment_aa"}]
 
 
-TEXT_SCALE = 1.25
+TEXT_SCALE = 0.88
 
 
 def apply_style() -> None:
@@ -103,25 +103,25 @@ def apply_style() -> None:
     mpl.rcParams.update(
         {
             "font.family": "DejaVu Sans",
-            "font.size": 7.6,
+            "font.size": 6.8,
             "text.color": TEXT,
             "axes.labelcolor": TEXT,
             "axes.edgecolor": AXIS,
-            "axes.linewidth": 0.75,
-            "axes.titlesize": 8.6,
+            "axes.linewidth": 0.65,
+            "axes.titlesize": 7.4,
             "axes.titleweight": "semibold",
-            "axes.labelsize": 8.0,
+            "axes.labelsize": 7.0,
             "axes.spines.top": False,
             "axes.spines.right": False,
             "xtick.color": TEXT,
             "ytick.color": TEXT,
-            "xtick.labelsize": 7.0,
-            "ytick.labelsize": 7.0,
-            "xtick.major.size": 2.4,
-            "ytick.major.size": 2.4,
-            "xtick.major.width": 0.65,
-            "ytick.major.width": 0.65,
-            "legend.fontsize": 7.0,
+            "xtick.labelsize": 6.2,
+            "ytick.labelsize": 6.2,
+            "xtick.major.size": 2.0,
+            "ytick.major.size": 2.0,
+            "xtick.major.width": 0.55,
+            "ytick.major.width": 0.55,
+            "legend.fontsize": 6.2,
             "legend.frameon": False,
             "figure.dpi": 150,
             "savefig.dpi": 300,
@@ -146,45 +146,219 @@ def short_v(v_call: str) -> str:
     return v_call.split(",", 1)[0]
 
 
-def load_funnel(results_dir: Path = RESULTS_DIR) -> pd.DataFrame:
-    """Compute the discovery funnel as I/L-collapsed donor-peptide pairs.
+def load_alphanovo_flow(results_dir: Path = RESULTS_DIR) -> FlowDiagram:
+    """Build a detailed AlphaNovo peptide-disposition flow.
 
-    Returns
-    -------
-    pd.DataFrame
-        Columns ``stage``, ``label``, ``count``; rows ordered widest to narrowest.
+    Counts are I/L-collapsed donor-peptide pairs. The flow starts with all AlphaNovo
+    peptide calls, explains which calls are already reference-proteome peptides, and
+    then follows the high-confidence non-canonical branch through BCR support and
+    contaminant filtering.
     """
     clf_path = results_dir / "peptides_classified.parquet"
     if not clf_path.exists():
         raise FileNotFoundError(f"Missing {clf_path}; run 03_per_individual_report.py first.")
     clf = pd.read_parquet(clf_path)
     clf = clf.assign(peptide_il=clf["peptide"].map(il))
-    total = int(clf[["individual", "peptide_il"]].drop_duplicates().shape[0])
-    cand_mask = (
-        (clf["score"] >= DEFAULT_SCORE_CUTOFF)
-        & (clf["category"] == "non_canonical")
-        & (clf["pep_len"] >= DEFAULT_MIN_LEN)
+    pairs = clf.sort_values("score").drop_duplicates(["individual", "peptide_il"], keep="last")
+
+    total = len(pairs)
+    category_counts = pairs["category"].value_counts()
+    noncanonical = int(category_counts.get("non_canonical", 0))
+    canonical_other = int(category_counts.get("canonical_other", 0))
+    canonical_ig_variable = int(category_counts.get("canonical_ig_variable", 0))
+    canonical_ig_other = int(
+        category_counts.get("canonical_ig_constant", 0) + category_counts.get("canonical_ig_other", 0)
     )
-    candidates = int(clf.loc[cand_mask, ["individual", "peptide_il"]].drop_duplicates().shape[0])
+    reference = canonical_other + canonical_ig_variable + canonical_ig_other
+
+    candidate_mask = (
+        (pairs["score"] >= DEFAULT_SCORE_CUTOFF)
+        & (pairs["category"] == "non_canonical")
+        & (pairs["pep_len"] >= DEFAULT_MIN_LEN)
+    )
+    candidates = int(candidate_mask.sum())
+    lower_confidence = noncanonical - candidates
 
     match_summary = pd.read_csv(results_dir / "05_bcr_matches" / "peptide_match_summary.tsv", sep="\t")
     self_matched = int(match_summary["n_with_self_BCR_hit"].sum())
-    individual_specific = int(match_summary["n_individual_specific_BCR_hit"].sum())
+    donor_specific = int(match_summary["n_individual_specific_BCR_hit"].sum())
+    shared = self_matched - donor_specific
+    no_same_donor = candidates - self_matched
 
     val = pd.read_csv(results_dir / "validated_candidates.tsv", sep="\t", usecols=["individual", "peptide"])
     val = val.assign(peptide_il=val["peptide"].map(il))
     retained = int(val[["individual", "peptide_il"]].drop_duplicates().shape[0])
+    filtered = donor_specific - retained
 
-    rows = [
-        ("total", "De novo\ndonor-peptide\npairs", total),
-        ("candidates", "High-confidence\nnon-canonical\n(score ≥0.9, ≥7 aa)", candidates),
-        ("self_matched", "Matched to own\nBCR repertoire", self_matched),
-        ("specific", "Donor-specific\n(absent from 17 others)", individual_specific),
-        ("retained", "Retained\nantibody-V peptides", retained),
+    if reference + noncanonical != total:
+        raise ValueError("Reference and non-canonical counts do not sum to total AlphaNovo pairs.")
+    if lower_confidence < 0 or no_same_donor < 0 or shared < 0 or filtered < 0:
+        raise ValueError("AlphaNovo flow counts are inconsistent; cannot draw disposition panel.")
+    if shared + donor_specific != self_matched:
+        raise ValueError("BCR summary counts are inconsistent; shared + donor-specific must equal self hits.")
+
+    panel_depth = "full-depth" if "fulldepth" in results_dir.name else "50k-read"
+    caption = (
+        "High-conf = score ≥0.9 and length ≥7 aa; I/L-collapsed donor-peptide pairs. "
+        f"BCR matching within the 18-donor {panel_depth} panel.\n"
+        "Ribbon widths use sqrt(count) for readability; labels show counts."
+    )
+    nodes = {
+        "total": FlowNode(
+            "total",
+            "all AlphaNovo\ndonor-peptide\npairs",
+            total,
+            0.075,
+            0.50,
+            FLOW_COLOR["total"],
+            width=0.145,
+            height=0.24,
+        ),
+        "reference": FlowNode(
+            "reference",
+            "reference-proteome\nmatch",
+            reference,
+            0.255,
+            0.30,
+            "#7c8b96",
+            width=0.150,
+            height=0.135,
+        ),
+        "noncanonical": FlowNode(
+            "noncanonical",
+            "non-canonical",
+            noncanonical,
+            0.255,
+            0.70,
+            DE_NOVO,
+            width=0.150,
+            height=0.135,
+        ),
+        "canonical_other": FlowNode(
+            "canonical_other",
+            "non-Ig\nhuman",
+            canonical_other,
+            0.455,
+            0.17,
+            "#d8dde1",
+            TEXT,
+            width=0.130,
+            height=0.105,
+        ),
+        "canonical_ig_variable": FlowNode(
+            "canonical_ig_variable",
+            "germline\nIg V/D/J",
+            canonical_ig_variable,
+            0.455,
+            0.30,
+            "#cbd4dc",
+            TEXT,
+            width=0.130,
+            height=0.105,
+        ),
+        "canonical_ig_other": FlowNode(
+            "canonical_ig_other",
+            "Ig constant\n/ other",
+            canonical_ig_other,
+            0.455,
+            0.47,
+            "#bcc9d2",
+            TEXT,
+            width=0.130,
+            height=0.105,
+        ),
+        "lower_confidence": FlowNode(
+            "lower_confidence",
+            "lower score\nor <7 aa",
+            lower_confidence,
+            0.455,
+            0.64,
+            "#f7c37a",
+            TEXT,
+            width=0.135,
+            height=0.110,
+        ),
+        "candidates": FlowNode(
+            "candidates",
+            "high-conf\nnon-canonical",
+            candidates,
+            0.455,
+            0.82,
+            DE_NOVO,
+            width=0.145,
+            height=0.120,
+        ),
+        "no_same_donor": FlowNode(
+            "no_same_donor",
+            "no same-donor\nBCR hit",
+            no_same_donor,
+            0.665,
+            0.55,
+            "#aeb8bf",
+            TEXT,
+            width=0.150,
+            height=0.115,
+        ),
+        "shared": FlowNode(
+            "shared",
+            "own BCR hit\n+ also other donors",
+            shared,
+            0.665,
+            0.71,
+            PUBLIC,
+            TEXT,
+            width=0.155,
+            height=0.120,
+        ),
+        "specific": FlowNode(
+            "specific",
+            "donor-specific\nBCR hit",
+            donor_specific,
+            0.665,
+            0.86,
+            DONOR_SPECIFIC,
+            width=0.145,
+            height=0.115,
+        ),
+        "retained": FlowNode(
+            "retained",
+            "retained\nantibody-V",
+            retained,
+            0.895,
+            0.76,
+            RETAINED,
+            width=0.135,
+            height=0.115,
+        ),
+        "filtered": FlowNode(
+            "filtered",
+            "short /\ncontaminant",
+            filtered,
+            0.895,
+            0.89,
+            "#e7b1a8",
+            TEXT,
+            width=0.135,
+            height=0.105,
+        ),
+    }
+    links = [
+        FlowLink("total", "reference", reference, FLOW_COLOR["total"], 0.22),
+        FlowLink("total", "noncanonical", noncanonical, DE_NOVO, 0.25),
+        FlowLink("reference", "canonical_other", canonical_other, "#a4b0b8", 0.34),
+        FlowLink("reference", "canonical_ig_variable", canonical_ig_variable, OWN_BCR, 0.28),
+        FlowLink("reference", "canonical_ig_other", canonical_ig_other, "#8fa5b1", 0.28),
+        FlowLink("noncanonical", "lower_confidence", lower_confidence, "#f6ad4b", 0.28),
+        FlowLink("noncanonical", "candidates", candidates, DE_NOVO, 0.42),
+        FlowLink("candidates", "no_same_donor", no_same_donor, "#93a1aa", 0.34),
+        FlowLink("candidates", "shared", shared, PUBLIC, 0.48),
+        FlowLink("candidates", "specific", donor_specific, DONOR_SPECIFIC, 0.58),
+        FlowLink("specific", "retained", retained, RETAINED, 0.78),
+        FlowLink("specific", "filtered", filtered, "#d9968b", 0.64),
     ]
-    df = pd.DataFrame(rows, columns=["stage", "label", "count"])
-    logger.info(f"Funnel (I/L donor-peptide pairs): {dict(zip(df['stage'], df['count']))}")
-    return df
+    counts = {node_id: node.count for node_id, node in nodes.items()}
+    logger.info(f"AlphaNovo disposition flow (I/L donor-peptide pairs): {counts}")
+    return FlowDiagram(nodes=nodes, links=links, caption=caption)
 
 
 def load_region_matrix(results_dir: Path = RESULTS_DIR) -> pd.DataFrame:
@@ -275,6 +449,41 @@ def load_null(results_dir: Path = RESULTS_DIR) -> tuple[dict[str, list[int]], pd
 def load_rarefaction(results_dir: Path = RESULTS_DIR) -> pd.DataFrame:
     """Load the per-depth rarefaction totals written by ``12_depth_rarefaction.py``."""
     return pd.read_csv(results_dir / "12_depth_rarefaction" / "rarefaction_by_depth.tsv", sep="\t")
+
+
+@dataclass(frozen=True)
+class FlowNode:
+    """A manually positioned node in the AlphaNovo disposition diagram."""
+
+    node_id: str
+    label: str
+    count: int
+    x: float
+    y: float
+    color: str
+    text_color: str = "white"
+    width: float = 0.135
+    height: float = 0.115
+
+
+@dataclass(frozen=True)
+class FlowLink:
+    """A count-bearing transition between two disposition nodes."""
+
+    source: str
+    target: str
+    count: int
+    color: str
+    alpha: float = 0.32
+
+
+@dataclass(frozen=True)
+class FlowDiagram:
+    """Counts and layout for the AlphaNovo peptide-disposition panel."""
+
+    nodes: dict[str, FlowNode]
+    links: list[FlowLink]
+    caption: str
 
 
 @dataclass
@@ -551,8 +760,8 @@ def select_tracks(tracks: list[Track], max_tracks: int = 54) -> list[Track]:
     return sorted(selected[:max_tracks], key=lambda t: (t.locus, t.v_call, t.individual, t.peptide))
 
 
-def select_track_gallery(tracks: list[Track], max_tracks: int = 12) -> tuple[list[Track], list[Track]]:
-    """Select clear sequence-gallery examples covering CDR1, CDR2, and CDR3."""
+def select_track_gallery(tracks: list[Track], max_tracks: int = 3) -> tuple[list[Track], list[Track]]:
+    """Select one clear sequence-gallery example each for CDR1, CDR2, and CDR3."""
     if not tracks:
         return [], []
 
@@ -578,41 +787,20 @@ def select_track_gallery(tracks: list[Track], max_tracks: int = 12) -> tuple[lis
 
     featured: list[Track] = []
     seen: set[int] = set()
-    add_feature(
-        [t for t in tracks if _peptide_region_counts(t).get("cdr1", 0) and _peptide_region_counts(t).get("cdr2", 0)],
-        featured,
-        seen,
-    )
-    add_feature([t for t in tracks if t.consensus_region == "cdr3"], featured, seen)
-    add_feature([t for t in tracks if t.consensus_region == "cdr2"], featured, seen)
-    add_feature([t for t in tracks if t.consensus_region == "cdr1"], featured, seen)
+    add_feature([t for t in tracks if _peptide_region_counts(t).get("cdr1", 0)], featured, seen)
+    add_feature([t for t in tracks if _peptide_region_counts(t).get("cdr2", 0)], featured, seen)
+    add_feature([t for t in tracks if _peptide_region_counts(t).get("cdr3", 0)], featured, seen)
 
-    if len(featured) < 4:
+    if len(featured) < min(3, max_tracks):
         for pick in sorted(tracks, key=lambda t: (_region_rank(t.consensus_region), -len(t.peptide), t.locus)):
             if id(pick) in seen:
                 continue
             featured.append(pick)
             seen.add(id(pick))
-            if len(featured) == min(4, max_tracks):
+            if len(featured) == min(3, max_tracks):
                 break
 
-    support: list[Track] = []
-    for locus in ("IGH", "IGK", "IGL"):
-        for region in ("cdr2", "cdr1", "cdr3", "framework"):
-            picks = sorted(
-                [t for t in tracks if t.locus == locus and t.consensus_region == region and id(t) not in seen],
-                key=lambda t: (-len(t.peptide), t.individual, t.v_call),
-            )
-            if picks:
-                support.append(picks[0])
-                seen.add(id(picks[0]))
-                break
-    extras = sorted(
-        [t for t in tracks if id(t) not in seen],
-        key=lambda t: (_region_rank(t.consensus_region), -len(t.peptide), t.locus, t.individual),
-    )
-    support.extend(extras[: max(0, max_tracks - len(featured) - len(support))])
-    return featured[:max_tracks], support[: max(0, max_tracks - len(featured))]
+    return featured[:max_tracks], []
 
 
 def select_examples(aligns: list[Alignment]) -> tuple[list[Alignment], list[Alignment]]:
@@ -670,68 +858,94 @@ def select_examples(aligns: list[Alignment]) -> tuple[list[Alignment], list[Alig
     return detailed, gallery[:6]
 
 
-def draw_funnel(ax: mpl.axes.Axes, funnel: pd.DataFrame) -> None:
-    """Discovery-forward flow panel with the key peptide-count gates."""
+def _draw_flow_link(ax: mpl.axes.Axes, nodes: dict[str, FlowNode], link: FlowLink) -> None:
+    """Draw one curved Sankey-style ribbon with a readable nonlinear width."""
+    if link.count <= 0:
+        return
+    source = nodes[link.source]
+    target = nodes[link.target]
+    x0 = source.x + source.width / 2 - 0.003
+    x1 = target.x - target.width / 2 + 0.003
+    y0 = source.y
+    y1 = target.y
+    t = np.linspace(0.0, 1.0, 80)
+    c0 = x0 + (x1 - x0) * 0.52
+    c1 = x1 - (x1 - x0) * 0.52
+    xs = (1 - t) ** 3 * x0 + 3 * (1 - t) ** 2 * t * c0 + 3 * (1 - t) * t**2 * c1 + t**3 * x1
+    ys = (1 - t) ** 3 * y0 + 3 * (1 - t) ** 2 * t * y0 + 3 * (1 - t) * t**2 * y1 + t**3 * y1
+    linewidth = max(1.5, np.sqrt(link.count) * 0.030)
+    ax.plot(xs, ys, color=link.color, alpha=link.alpha, lw=linewidth, solid_capstyle="round", zorder=1)
+
+
+def _draw_flow_node(ax: mpl.axes.Axes, node: FlowNode) -> None:
+    """Draw one labeled node box for the AlphaNovo disposition panel."""
+    ax.add_patch(
+        mpl.patches.FancyBboxPatch(
+            (node.x - node.width / 2, node.y - node.height / 2),
+            node.width,
+            node.height,
+            boxstyle="round,pad=0.012,rounding_size=0.018",
+            facecolor=node.color,
+            edgecolor="white",
+            linewidth=0.85,
+            zorder=3,
+        )
+    )
+    count_size = 9.8 if node.count >= 10_000 else 8.5
+    label_size = 5.6 if node.height <= 0.12 else 6.0
+    ax.text(
+        node.x,
+        node.y + node.height * 0.15,
+        f"{node.count:,}",
+        ha="center",
+        va="center",
+        fontsize=count_size,
+        fontweight="bold",
+        color=node.text_color,
+        zorder=4,
+    )
+    ax.text(
+        node.x,
+        node.y - node.height * 0.23,
+        node.label,
+        ha="center",
+        va="center",
+        fontsize=label_size,
+        color=node.text_color,
+        linespacing=0.92,
+        zorder=4,
+    )
+
+
+def draw_alphanovo_flow(ax: mpl.axes.Axes, flow: FlowDiagram) -> None:
+    """Sankey-style panel explaining the disposition of all AlphaNovo peptide calls."""
     ax.set_xlim(0, 1)
     ax.set_ylim(0, 1)
     ax.axis("off")
-    ax.set_title("From de novo spectra to personal antibody-V peptides", loc="left")
+    ax.set_title("AlphaNovo peptide disposition", loc="left")
 
-    stages = ["total", "candidates", "self_matched", "specific", "retained"]
-    stage_df = funnel.set_index("stage").loc[stages]
-    labels = {
-        "total": "all de novo\npeptides",
-        "candidates": "high-conf\nnon-canonical",
-        "self_matched": "same-donor\nBCR-seq hit",
-        "specific": "absent from\n17 other donors",
-        "retained": "retained\nantibody-V",
-    }
-    xs = np.linspace(0.08, 0.92, len(stages))
-    box_w, box_h = 0.155, 0.34
-    y0 = 0.43
-    prev_count = None
-    for x, stage in zip(xs, stages):
-        count = int(stage_df.loc[stage, "count"])
-        color = FLOW_COLOR[stage]
-        ax.add_patch(
-            mpl.patches.FancyBboxPatch(
-                (x - box_w / 2, y0 - box_h / 2),
-                box_w,
-                box_h,
-                boxstyle="round,pad=0.018,rounding_size=0.02",
-                facecolor=color,
-                edgecolor="white",
-                linewidth=0.9,
-            )
-        )
-        ax.text(x, y0 + 0.055, f"{count:,}", ha="center", va="center", fontsize=11, fontweight="bold", color="white")
-        ax.text(x, y0 - 0.055, labels[stage], ha="center", va="center", fontsize=6.2, color="white", linespacing=1.0)
-        if prev_count is not None:
-            pct = 100 * count / prev_count
-            ax.annotate(
-                "",
-                xy=(x - box_w / 2 - 0.01, y0),
-                xytext=(x - (xs[1] - xs[0]) + box_w / 2 + 0.01, y0),
-                arrowprops={"arrowstyle": "-|>", "lw": 0.9, "color": AXIS},
-            )
-            ax.text(
-                x - (xs[1] - xs[0]) / 2,
-                y0 - 0.24,
-                f"{pct:.1f}%",
-                ha="center",
-                va="center",
-                fontsize=6.5,
-                color=MUTED_TEXT,
-            )
-        prev_count = count
+    for x, label in [
+        (0.255, "proteome origin"),
+        (0.455, "candidate filter"),
+        (0.665, "BCR evidence"),
+        (0.895, "final set"),
+    ]:
+        ax.text(x, 0.985, label, ha="center", va="top", fontsize=5.9, color=MUTED_TEXT)
+
+    for link in flow.links:
+        _draw_flow_link(ax, flow.nodes, link)
+    for node in flow.nodes.values():
+        _draw_flow_node(ax, node)
+
     ax.text(
-        0.02,
-        0.13,
-        "I/L-collapsed donor-peptide pairs; donor-specificity is within the 18-donor full-depth BCR panel.",
-        fontsize=6.6,
-        color=MUTED_TEXT,
+        0.01,
+        0.015,
+        flow.caption,
         ha="left",
-        va="center",
+        va="bottom",
+        fontsize=5.9,
+        color=MUTED_TEXT,
+        linespacing=1.05,
     )
 
 
@@ -760,17 +974,18 @@ def draw_region(ax: mpl.axes.Axes, mat: pd.DataFrame) -> None:
     ax.set_yticks(y)
     ax.set_yticklabels([f"{loc}  n={int(totals.loc[loc])}" for loc in loci])
     ax.set_xlabel("Retained peptides")
-    ax.set_title("Recovered peptides concentrate in antibody variable-region geography", loc="left")
+    ax.set_title("Retained peptides localize to CDRs", loc="left")
     handles, labels = ax.get_legend_handles_labels()
     shown = [(h, label) for h, label in zip(handles, labels) if label != "Uncertain" or mat["uncertain"].sum() > 0]
     ax.legend(
         [h for h, _ in shown],
         [label for _, label in shown],
         ncol=5,
-        loc="lower right",
-        fontsize=6.5,
-        handlelength=1.4,
-        columnspacing=0.8,
+        loc="lower center",
+        bbox_to_anchor=(0.55, -0.36),
+        fontsize=6.3,
+        handlelength=1.2,
+        columnspacing=0.7,
     )
     cdr_total = int(mat[["cdr1", "cdr2", "cdr3"]].sum().sum())
     total = int(mat.sum().sum())
@@ -801,7 +1016,7 @@ def draw_track_map(ax: mpl.axes.Axes, tracks: list[Track], max_tracks: int = 54)
     ax.set_xlim(label_x, max_len + 3)
     ax.set_ylim(-0.8, n - 0.2)
     ax.set_yticks([])
-    ax.set_xlabel("AA position along V(D)J alignment")
+    ax.set_xlabel("AA position in V(D)J alignment")
     ax.set_title("Retained de novo peptides sit on donor antibody V(D)J reads", loc="left")
     label_fs = 4.8 if n > 40 else 5.8
     for i, row in enumerate(rows):
@@ -863,7 +1078,7 @@ def draw_track_map(ax: mpl.axes.Axes, tracks: list[Track], max_tracks: int = 54)
 
 def _short_peptide(peptide: str, max_len: int = 28) -> str:
     """Truncate long peptide labels for in-panel annotations."""
-    return peptide if len(peptide) <= max_len else f"{peptide[: max_len - 1]}…"
+    return peptide if len(peptide) <= max_len else f"{peptide[: max_len - 1]}..."
 
 
 def _draw_gallery_track(
@@ -958,7 +1173,7 @@ def _draw_gallery_track(
         )
 
 
-def draw_track_gallery(ax: mpl.axes.Axes, tracks: list[Track], max_tracks: int = 12) -> None:
+def draw_track_gallery(ax: mpl.axes.Axes, tracks: list[Track], max_tracks: int = 3) -> None:
     """Asymmetric, lower-density track gallery for the discovery main figure."""
     featured, support = select_track_gallery(tracks, max_tracks=max_tracks)
     rows = featured + support
@@ -979,19 +1194,21 @@ def draw_track_gallery(ax: mpl.axes.Axes, tracks: list[Track], max_tracks: int =
 
     max_len = max(len(r.seq) for r in rows)
     right_label_x = max_len + 4
-    ax.set_xlim(-38, max_len + 67)
+    x_min = -38
+    x_max = max_len + 67
+    ax.set_xlim(x_min, x_max)
     ax.set_ylim(y + 0.30, 1.36)
     ax.set_yticks([])
-    ax.set_xlabel("AA position along V(D)J alignment")
-    ax.set_title("Representative de novo peptides on donor antibody V(D)J reads", loc="left")
+    ax.set_xticks(np.arange(0, max_len + 1, 50))
+    ax.tick_params(axis="y", left=False)
+    ax.spines["left"].set_visible(False)
+    ax.spines["bottom"].set_bounds(0, max_len)
+    label_x = (max_len / 2 - x_min) / (x_max - x_min)
+    ax.set_xlabel("AA position in V(D)J alignment", x=label_x)
+    ax.set_title("Representative peptides on antibody V(D)J reads", loc="left")
 
     for idx, (row, ypos, scale) in enumerate(zip(rows, y_positions, scales)):
         _draw_gallery_track(ax, row, ypos, scale, right_label_x, featured=idx < len(featured))
-
-    if support:
-        sep_y = (y_positions[len(featured) - 1] + y_positions[len(featured)]) / 2
-        ax.plot([-34, max_len + 58], [sep_y, sep_y], color=GRID, lw=0.6)
-        ax.text(-34, sep_y + 0.08, "supporting examples", ha="left", va="bottom", fontsize=5.8, color=MUTED_TEXT)
 
     handles = [
         mpl.patches.Patch(color=REGION_COLOR["framework"], label="FWR"),
@@ -1003,23 +1220,12 @@ def draw_track_gallery(ax: mpl.axes.Axes, tracks: list[Track], max_tracks: int =
     ax.legend(
         handles=handles,
         loc="upper center",
-        bbox_to_anchor=(0.58, 1.0),
+        bbox_to_anchor=(0.60, 0.99),
         ncol=5,
         fontsize=6.0,
         frameon=False,
         handlelength=1.7,
         columnspacing=1.0,
-    )
-    ax.text(
-        0.99,
-        -0.12,
-        f"{len(rows)} representative peptides from {len(tracks)} retained",
-        transform=ax.transAxes,
-        ha="right",
-        va="top",
-        fontsize=6.6,
-        color=MUTED_TEXT,
-        clip_on=False,
     )
 
 
@@ -1070,9 +1276,9 @@ def draw_individual_common_circle(ax: mpl.axes.Axes, summary: dict[str, object])
 
     ax.set_aspect("equal")
     ax.axis("off")
-    ax.set_xlim(-1.55, 1.95)
+    ax.set_xlim(-1.55, 2.12)
     ax.set_ylim(-1.22, 1.22)
-    ax.set_title("Most BCR-supported de novo peptides are common; the retained set is donor-specific", loc="left")
+    ax.set_title("Common BCR hits; donor-specific retained set", loc="left")
 
     main_center = (-0.52, 0.03)
     main_radius = 0.82
@@ -1117,7 +1323,7 @@ def draw_individual_common_circle(ax: mpl.axes.Axes, summary: dict[str, object])
         arrowprops={"arrowstyle": "->", "color": DONOR_SPECIFIC, "lw": 0.9},
     )
 
-    inset_center = (0.97, -0.03)
+    inset_center = (1.18, -0.03)
     inset_radius = 0.64
     inset_width = 0.22
     retained_span = 360 * retained / donor_specific if donor_specific else 0
@@ -1138,7 +1344,7 @@ def draw_individual_common_circle(ax: mpl.axes.Axes, summary: dict[str, object])
     ax.text(
         inset_center[0],
         inset_center[1] + 0.04,
-        f"{retained:,}\nretained\nantibody-V",
+        f"{retained:,}\nretained\nAb-V",
         ha="center",
         va="center",
         fontsize=9.2,
@@ -1149,7 +1355,7 @@ def draw_individual_common_circle(ax: mpl.axes.Axes, summary: dict[str, object])
     ax.text(
         inset_center[0],
         inset_center[1] - 0.39,
-        f"{not_retained:,} shorter / filtered",
+        f"{not_retained:,} filtered",
         ha="center",
         va="center",
         fontsize=6.4,
@@ -1193,9 +1399,9 @@ def draw_bcr_supported_upset(
     x = np.arange(len(patterns))
     y_lookup = {donor: i for i, donor in enumerate(donors)}
 
-    top_ax = fig.add_axes((0.24, 0.62, 0.72, 0.27))
-    matrix_ax = fig.add_axes((0.24, 0.13, 0.72, 0.42), sharex=top_ax)
-    left_ax = fig.add_axes((0.05, 0.13, 0.11, 0.42))
+    top_ax = fig.add_axes((0.24, 0.68, 0.72, 0.22))
+    matrix_ax = fig.add_axes((0.24, 0.12, 0.72, 0.50), sharex=top_ax)
+    left_ax = fig.add_axes((0.05, 0.12, 0.11, 0.50))
 
     top_ax.bar(x, patterns["size"], color="black", width=0.52)
     for xi, count in zip(x, patterns["size"]):
@@ -1211,10 +1417,10 @@ def draw_bcr_supported_upset(
             matrix_ax.axhspan(yi - 0.45, yi + 0.45, color="#f4f4f4", zorder=0)
     for xi, members in zip(x, patterns["members"]):
         member_y = [y_lookup[int(donor)] for donor in members]
-        matrix_ax.scatter([xi] * len(donors), range(len(donors)), s=74, color="#cfcfcf", zorder=1)
+        matrix_ax.scatter([xi] * len(donors), range(len(donors)), s=20, color="#cfcfcf", zorder=1)
         if len(member_y) > 1:
-            matrix_ax.plot([xi, xi], [min(member_y), max(member_y)], color="black", lw=0.9, zorder=2)
-        matrix_ax.scatter([xi] * len(member_y), member_y, s=88, color="black", zorder=3)
+            matrix_ax.plot([xi, xi], [min(member_y), max(member_y)], color="black", lw=0.65, zorder=2)
+        matrix_ax.scatter([xi] * len(member_y), member_y, s=28, color="black", zorder=3)
     matrix_ax.set_yticks(range(len(donors)))
     matrix_ax.set_yticklabels([f"Ind{int(d):02d}" for d in donors])
     matrix_ax.tick_params(axis="x", bottom=False, labelbottom=False)
@@ -1227,9 +1433,7 @@ def draw_bcr_supported_upset(
     ordered_sizes = set_sizes.loc[donors]
     left_ax.barh(range(len(donors)), ordered_sizes, color="black", height=0.55)
     max_set_size = max(ordered_sizes)
-    for yi, val in enumerate(ordered_sizes):
-        left_ax.text(-max_set_size * 0.035, yi, int(val), ha="right", va="center", fontsize=6.2, color=TEXT)
-    left_ax.set_xlim(max_set_size * 1.08, -max_set_size * 0.18)
+    left_ax.set_xlim(max_set_size * 1.08, -max_set_size * 0.08)
     left_ax.set_ylim(matrix_ax.get_ylim())
     left_ax.set_xlabel("Set size")
     left_ax.set_yticks([])
@@ -1237,12 +1441,11 @@ def draw_bcr_supported_upset(
     left_ax.spines["right"].set_visible(False)
 
     n_peptides = int(patterns["size"].sum())
-    fig.suptitle("Shared patterns of BCR-supported non-canonical peptides", y=0.98, fontsize=10.5, fontweight="bold")
+    fig.suptitle("BCR-supported peptide sharing", y=0.98, fontsize=8.0, fontweight="bold")
     fig.text(
         0.24,
         0.055,
-        f"Top {len(patterns)} intersections shown; bars count unique I/L-collapsed peptide sequences "
-        f"({n_peptides:,} peptides in shown intersections).",
+        f"Top {len(patterns)} intersections; {n_peptides:,} I/L-collapsed peptides shown.",
         fontsize=7.0,
         color=MUTED_TEXT,
     )
@@ -1261,9 +1464,9 @@ def draw_retained_by_donor(ax: mpl.axes.Axes, df: pd.DataFrame) -> None:
     ax.set_xticks(x)
     ax.set_xticklabels([str(int(i)) for i in df["individual"]], fontsize=7)
     ax.set_xlabel("Donor")
-    ax.set_ylabel("Retained antibody-V peptides")
+    ax.set_ylabel("Retained peptides")
     ax.set_ylim(0, max(df["total"].max() * 1.24, 1))
-    ax.set_title("Personal antibody-V peptides are recovered across all donors", loc="left")
+    ax.set_title("Retained antibody-V peptides by donor", loc="left")
     ax.legend(ncol=3, loc="upper right", fontsize=6.5, handlelength=1.2, columnspacing=0.9)
     ax.text(
         0.02,
@@ -1433,47 +1636,117 @@ def draw_gallery(ax: mpl.axes.Axes, gallery: list[Alignment]) -> None:
 def draw_null(ax: mpl.axes.Axes, draws: dict[str, list[int]], summ: pd.DataFrame) -> None:
     """Permutation null tests as effect-size and p-value evidence (supplement S1)."""
 
-    def xform(values: np.ndarray | list[float]) -> np.ndarray:
-        return np.log10(np.asarray(values, dtype=float) + 1)
-
     labels = {"decoy": "shuffled peptide", "repertoire": "shuffled repertoire"}
     kinds = [k for k in ("decoy", "repertoire") if k in draws]
     y_pos = np.arange(len(kinds))[::-1]
+    rows = []
     max_obs = 1
+    max_null = 0.0
     for y, kind in zip(y_pos, kinds):
         row = summ[summ["null_type"] == kind].iloc[0]
         obs = int(row["observed"])
-        max_obs = max(max_obs, obs)
         vals = np.asarray(sorted(draws[kind]), dtype=float)
+        rows.append((y, kind, row, obs, vals))
+        max_obs = max(max_obs, obs)
+        max_null = max(max_null, float(vals.max()) if vals.size else 0.0)
+
+    if not rows:
+        ax.text(0.5, 0.5, "No null draws", ha="center", va="center", transform=ax.transAxes, color=MUTED_TEXT)
+        ax.axis("off")
+        return
+
+    left_limit = max(10.0, float(np.ceil((max_null + 2.0) / 5.0) * 5.0))
+    use_break = max_obs > left_limit * 1.6
+    break_gap = max(3.0, left_limit * 0.12)
+    right_span = max(6.0, left_limit * 0.22)
+    right_start = left_limit + break_gap
+
+    def xform(values: np.ndarray | list[float]) -> np.ndarray:
+        arr = np.asarray(values, dtype=float)
+        if not use_break:
+            return arr
+        scale = right_span / max(max_obs - left_limit, 1.0)
+        right_values = right_start + np.maximum(arr - left_limit, 0.0) * scale
+        return np.where(arr <= left_limit, arr, right_values)
+
+    for y, _kind, row, obs, vals in rows:
         xs = xform(vals)
         jitter = np.linspace(-0.10, 0.10, len(vals)) if len(vals) > 1 else np.array([0.0])
         ax.scatter(
             xs, y + jitter, s=18, color=PUBLIC, alpha=0.72, edgecolor="white", linewidth=0.25, label="null draws"
         )
-        q1, med, q3 = np.percentile(xs, [25, 50, 75])
-        ax.plot([q1, q3], [y, y], color=MUTED_TEXT, lw=5.4, solid_capstyle="round")
-        ax.plot(med, y, marker="|", color="white", markersize=10, markeredgewidth=1.4)
-        ax.scatter(xform([obs]), [y], s=68, marker="D", color=RETAINED, edgecolor="white", linewidth=0.5, zorder=5)
+        q1, med, q3 = np.percentile(vals, [25, 50, 75])
+        ax.plot(xform([q1, q3]), [y, y], color=MUTED_TEXT, lw=5.4, solid_capstyle="round")
+        ax.plot(xform([med])[0], y, marker="|", color="white", markersize=10, markeredgewidth=1.4)
+        obs_x = xform([obs])[0]
+        ax.scatter([obs_x], [y], s=68, marker="D", color=RETAINED, edgecolor="white", linewidth=0.5, zorder=5)
+
         null_mean = float(row["null_mean"])
         enrichment = obs / null_mean if null_mean else np.inf
+        null_max = float(vals.max()) if vals.size else 0.0
+        null_range = f"null {int(vals.min())}-{int(vals.max())}, mean {null_mean:.1f}" if vals.size else "null empty"
+        null_label_x = min(left_limit - 0.7, xform([max(null_max, null_mean)])[0] + 1.0)
         ax.text(
-            xform([obs])[0] + 0.04,
+            null_label_x,
+            y + 0.18,
+            null_range,
+            ha="right",
+            va="bottom",
+            fontsize=6.1,
+            color=MUTED_TEXT,
+        )
+        obs_label = (
+            f"observed {obs:,}\n"
+            f"p={float(row['p_value']):.3g}, FDR={float(row['empirical_fdr']):.3g}\n"
+            f"{enrichment:.0f}x null mean"
+        )
+        ax.text(
+            obs_x + 0.85,
             y,
-            f"observed {obs:,}\np={float(row['p_value']):.3g}, FDR={float(row['empirical_fdr']):.3g}\n{enrichment:.0f}x null mean",
+            obs_label,
             ha="left",
             va="center",
-            fontsize=7.2,
+            fontsize=7.0,
             color=TEXT,
         )
-    tick_counts = [0, 1, 2, 5, 10, 20, 50, 100, max_obs]
-    tick_counts = sorted({t for t in tick_counts if t <= max_obs})
-    ax.set_xticks(xform(tick_counts))
-    ax.set_xticklabels([str(t) for t in tick_counts])
-    ax.set_xlim(-0.05, xform([max_obs])[0] + 0.75)
+
+    if use_break:
+        left_ticks = [0, 5, 10, 20, 30, 40, 50]
+        left_ticks = [t for t in left_ticks if t <= left_limit]
+        if int(left_limit) not in left_ticks:
+            left_ticks.append(int(left_limit))
+        tick_counts = [*left_ticks, max_obs]
+        ax.set_xticks(xform(tick_counts))
+        ax.set_xticklabels([str(t) for t in tick_counts])
+        obs_x = xform([max_obs])[0]
+        label_pad = max(8.0, left_limit * 0.42)
+        ax.set_xlim(-0.7, obs_x + label_pad)
+
+        trans = mpl.transforms.blended_transform_factory(ax.transData, ax.transAxes)
+        break_x = left_limit + break_gap / 2
+        ax.text(break_x, -0.04, "//", ha="center", va="top", fontsize=9.0, color=AXIS, transform=trans, clip_on=False)
+        ax.text(
+            break_x,
+            0.98,
+            f"{int(left_limit) + 1}-{max_obs - 1} omitted",
+            ha="center",
+            va="top",
+            fontsize=5.6,
+            color=MUTED_TEXT,
+            transform=trans,
+        )
+    else:
+        tick_counts = [0, 1, 2, 5, 10, 20, 50, 100, max_obs]
+        tick_counts = sorted({t for t in tick_counts if t <= max_obs})
+        ax.set_xticks(xform(tick_counts))
+        ax.set_xticklabels([str(t) for t in tick_counts])
+        ax.set_xlim(-0.7, max_obs * 1.08)
+
     ax.set_yticks(y_pos)
     ax.set_yticklabels([labels.get(k, k) for k in kinds])
-    ax.set_xlabel("Donor-specific (donor, peptide) pairs; log10(count + 1) axis")
-    ax.set_title("Permutation nulls: the own-donor signal is far outside chance", loc="left")
+    ax.set_ylim(float(y_pos.min()) - 0.32, float(y_pos.max()) + 0.32)
+    ax.set_xlabel("Donor-specific pairs (count; broken x-axis)")
+    ax.set_title(f"Observed {max_obs:,} pairs; permutation nulls peak at {int(max_null)}", loc="left")
     ax.grid(axis="x", alpha=0.45)
 
 
@@ -1485,14 +1758,14 @@ def draw_rarefaction(ax: mpl.axes.Axes, df: pd.DataFrame, baseline_records: int 
     public = df["total_also_in_other_individuals"]
     (l1,) = ax.plot(x, spec, "o-", color=OWN, lw=1.1, ms=4.0, label="donor-specific (left)")
     ax.set_xscale("log")
-    ax.set_xlabel("Productive repertoire records per donor (mean, log scale)")
+    ax.set_xlabel("Productive BCR records/donor (mean; log)")
     ax.set_ylabel("Donor-specific peptides", color=OWN)
     ax.tick_params(axis="y", labelcolor=OWN)
     ax.set_ylim(0, spec.max() * 1.18)
 
     ax2 = ax.twinx()
     (l2,) = ax2.plot(x, public, "s--", color="#8fa5b1", lw=1.1, ms=3.8, label="public/shared (right)")
-    ax2.set_ylabel("Peptides also in ≥1 other donor", color=PUBLIC)
+    ax2.set_ylabel("Peptides in ≥1 other donor", color=PUBLIC)
     ax2.tick_params(axis="y", labelcolor=PUBLIC)
     ax2.spines["right"].set_visible(True)
 
@@ -1507,9 +1780,12 @@ def draw_rarefaction(ax: mpl.axes.Axes, df: pd.DataFrame, baseline_records: int 
     ax.annotate(
         f"50k panel\n{int(spec.iloc[baseline_i])} own-only",
         xy=(x.iloc[baseline_i], spec.iloc[baseline_i]),
-        xytext=(0.36, 0.78),
+        xytext=(0.42, 0.90),
         textcoords="axes fraction",
+        ha="left",
+        va="bottom",
         fontsize=6.9,
+        bbox={"boxstyle": "round,pad=0.12", "fc": "white", "ec": "none", "alpha": 0.82},
         arrowprops={"arrowstyle": "->", "color": TEXT, "lw": 0.75},
     )
     ax.annotate(
@@ -1521,15 +1797,15 @@ def draw_rarefaction(ax: mpl.axes.Axes, df: pd.DataFrame, baseline_records: int 
         arrowprops={"arrowstyle": "->", "color": TEXT, "lw": 0.75},
     )
     ax.text(
-        0.02,
+        0.98,
         0.05,
         f"peak = {int(spec.iloc[peak_i])} donor-specific pairs",
         transform=ax.transAxes,
-        ha="left",
+        ha="right",
         va="bottom",
         fontsize=7.0,
         bbox={"boxstyle": "round,pad=0.22", "fc": "white", "ec": GRID, "alpha": 0.96, "lw": 0.6},
     )
-    ax.set_title("Depth caveat: specificity is bounded by repertoire sampling", loc="left")
+    ax.set_title("Depth sensitivity", loc="left")
     ax.grid(True, which="both", alpha=0.38)
     ax.legend(handles=[l1, l2], loc="upper left")
