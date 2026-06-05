@@ -397,6 +397,7 @@ class FragmentAnnotationHead(nn.Module):
 
         return metrics
 
+    # TODO: Extract retrieval scoring helpers so the PLR0915 suppression can be removed.
     def _fragment_retrieval_loss(  # noqa: PLR0913, PLR0915
         self,
         *,

@@ -285,6 +285,7 @@ class PeptideDecoder(nn.Module):
         tokens[eligible & drop] = self.alphabet.mask_idx
         return tokens
 
+    # TODO: Split decoder forward into smaller helpers so PLR0912, PLR0915, and C901 suppressions can be removed.
     def forward(  # noqa: PLR0913, PLR0912, PLR0915, C901
         self,
         sequences: list[str] | torch.Tensor | None,

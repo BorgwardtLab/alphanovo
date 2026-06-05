@@ -178,6 +178,7 @@ class TestBuildGroupPriors:
 
 
 class TestFragmentRetrieval:
+    # TODO: Extract focused fixtures/helpers so the PLR0915 suppression can be removed.
     def test_fragment_retrieval_matches_naive_loop(self):  # noqa: PLR0915
         class DummyDecoderLayer(nn.Module):
             def __init__(self, dim_model: int, n_head: int) -> None:
@@ -197,6 +198,7 @@ class TestFragmentRetrieval:
                     self.cross_q.weight.copy_(torch.eye(dim_model))
                     self.cross_k.weight.copy_(torch.eye(dim_model))
 
+        # TODO: Break the naive reference implementation into helpers so the PLR0915 suppression can be removed.
         def naive_retrieval_loss(  # noqa: PLR0915
             head: FragmentAnnotationHead,
             *,
