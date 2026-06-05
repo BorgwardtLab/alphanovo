@@ -103,6 +103,7 @@ class AlphaNovo(
 
     call_super_init = True
 
+    # TODO: Split model initialization into smaller helpers so the PLR0915 suppression can be removed.
     def __init__(  # noqa: PLR0913, PLR0915 # Too many arguments, too many statements
         self,
         activation: str = "gelu",
