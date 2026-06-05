@@ -147,6 +147,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             raise ValueError("Streaming datasets require exactly one split directory path.")
         return normalized[0]
 
+    # TODO: Refactor setup into smaller helpers so C901, PLR0912, and PLR0915 suppressions can be removed.
     def setup(self, stage: str | None = None, *, annotated: bool = True) -> None:  # noqa: C901, PLR0912, PLR0915
         """
         Set up the PyTorch Datasets.
