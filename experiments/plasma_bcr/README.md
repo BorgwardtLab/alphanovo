@@ -113,6 +113,35 @@ experiment `pixi` env) against a cRAP contaminants database. The shared, version
 BLAST databases live under `PLASMA_BCR_BLASTDB` (default
 `/fs/pool/pool-mlsb/blastdb`), with `crap/latest/crap` used by step 06.
 
+## Running via Snakemake
+
+The canonical way to run the full-depth pipeline across one or more AlphaNovo model
+variants is the Snakemake workflow (`Snakefile` + `config.yaml` + `profiles/slurm/`). It
+wraps the same `01`–`15` scripts (no script changes), runs the whole DAG per variant via
+a `{variant}` wildcard into `results_fulldepth_<variant>/`, and reuses the shared
+full-depth pools/IgBLAST. Snakemake (`workflow` dependency group) handles SLURM
+submission and inter-step dependencies, replacing the hand-wired `submit_lab_cohort.sh`.
+
+```bash
+# Dry-run the whole DAG for every variant in config.yaml (read-only):
+uv run --group workflow snakemake -n --forceall
+
+# Lint the workflow:
+uv run --group workflow snakemake --lint
+
+# Run on the cluster (keep the controller alive, e.g. under tmux):
+uv run --group workflow snakemake --workflow-profile experiments/plasma_bcr/profiles/slurm
+```
+
+Paths, variants, and parameters live in `config.yaml` — it is the only thing to edit.
+Adding or removing a model variant is a `config.yaml` change only; collapsing to a single
+run later means trimming `variants`, with no rule changes. SLURM defaults (partition
+`p.hpcl94c`, `mem_mb_per_cpu: 5900`) are in `profiles/slurm/config.yaml`; per-rule
+`cpus_per_task`/`runtime` override them in the `Snakefile`. Steps `05`–`08` are grouped
+(`group: "chain"`) into one SLURM job per variant; drop that directive to run them
+separately. `blastp` (step 06) is taken from the experiment `.pixi` env via the
+`pixi_bin` config key.
+
 ## CLI options
 
 | Script | Flag | Default | Description |
