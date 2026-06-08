@@ -154,6 +154,12 @@ separately. `blastp` (step 06) is taken from the experiment `.pixi` env via the
 | `04_igblast.py run-all` | `--samples` | `1-18` | Inclusive sample range |
 | `04_igblast.py run-all` | `--n-reads` | 50000 | Reads to subsample per sample (0 = all) |
 | `15_supplement.py` | `--rarefaction-results-dir` | sibling `results_fulldepth` when present | Results directory used for the depth-caveat plot |
+| `14`/`15` | `--formats` | `png` | Output formats (comma list, e.g. `png,pdf,svg`) |
+| `14`/`15` | `--panels` | `all` | Render only a subset (14: `A,B,C,D,E`; 15: `null,rarefaction,upset`) |
+
+`make_figure_bundle.py` (+ `.sbatch`) assembles a self-contained, downloadable figure
+bundle per variant (vector panels + the tables and a minimal repertoire subset needed to
+re-render them locally); the bundle's `README.md` documents single-panel recompiles.
 
 ## Caveats
 

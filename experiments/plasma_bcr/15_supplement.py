@@ -29,52 +29,65 @@ def main(
         "--rarefaction-results-dir",
         help="Results directory containing 12_depth_rarefaction; default uses sibling results_fulldepth when present.",
     ),
+    formats: str = typer.Option("png", "--formats", help="Comma-separated output formats (e.g. png,pdf,svg)"),
+    only: str = typer.Option(
+        "all", "--panels", help="Subset to render: comma list of null,rarefaction,upset (default all)"
+    ),
 ) -> None:
     """Render compact standalone null, depth-rarefaction, and sharing panels."""
     figures_dir.mkdir(parents=True, exist_ok=True)
+    fmts = [f.strip() for f in formats.split(",") if f.strip()]
+    wanted = (
+        {"null", "rarefaction", "upset"}
+        if only.strip().lower() == "all"
+        else {p.strip().lower() for p in only.split(",") if p.strip()}
+    )
     panels.apply_style()
 
-    try:
-        draws, summ = panels.load_null(results_dir)
-        fig, ax = plt.subplots(figsize=(4.55, 1.55))
-        panels.draw_null(ax, draws, summ)
-        panels.scale_figure_text(fig)
-        fig.tight_layout(pad=0.02)
-        fig.savefig(figures_dir / "supp_null.png", bbox_inches="tight", pad_inches=0.01)
+    def save(fig: plt.Figure, stem: str) -> None:
+        for fmt in fmts:
+            out = figures_dir / f"{stem}.{fmt}"
+            fig.savefig(out, bbox_inches="tight", pad_inches=0.01)
+            logger.info(f"saved {out}")
         plt.close(fig)
-        logger.info(f"saved {figures_dir / 'supp_null.png'}")
-    except FileNotFoundError as e:
-        logger.warning(f"Skipping null figure: {e}. Run 13_matching_null.py first.")
 
-    if rarefaction_results_dir is None:
-        sibling_full_depth = results_dir.parent / "results_fulldepth"
-        rarefaction_results_dir = (
-            sibling_full_depth if (sibling_full_depth / "12_depth_rarefaction").exists() else results_dir
-        )
-    logger.info(f"Using rarefaction results from {rarefaction_results_dir}")
+    if "null" in wanted:
+        try:
+            draws, summ = panels.load_null(results_dir)
+            fig, ax = plt.subplots(figsize=(4.55, 1.55))
+            panels.draw_null(ax, draws, summ)
+            panels.scale_figure_text(fig)
+            fig.tight_layout(pad=0.02)
+            save(fig, "supp_null")
+        except FileNotFoundError as e:
+            logger.warning(f"Skipping null figure: {e}. Run 13_matching_null.py first.")
 
-    try:
-        rare = panels.load_rarefaction(rarefaction_results_dir)
-        fig, ax = plt.subplots(figsize=(4.6, 2.35))
-        panels.draw_rarefaction(ax, rare)
-        panels.scale_figure_text(fig)
-        fig.tight_layout(pad=0.02)
-        fig.savefig(figures_dir / "supp_rarefaction.png", bbox_inches="tight", pad_inches=0.01)
-        plt.close(fig)
-        logger.info(f"saved {figures_dir / 'supp_rarefaction.png'}")
-    except FileNotFoundError as e:
-        logger.warning(f"Skipping rarefaction figure: {e}. Run 12_depth_rarefaction.py first.")
+    if "rarefaction" in wanted:
+        if rarefaction_results_dir is None:
+            sibling_full_depth = results_dir.parent / "results_fulldepth"
+            rarefaction_results_dir = (
+                sibling_full_depth if (sibling_full_depth / "12_depth_rarefaction").exists() else results_dir
+            )
+        logger.info(f"Using rarefaction results from {rarefaction_results_dir}")
+        try:
+            rare = panels.load_rarefaction(rarefaction_results_dir)
+            fig, ax = plt.subplots(figsize=(4.6, 2.35))
+            panels.draw_rarefaction(ax, rare)
+            panels.scale_figure_text(fig)
+            fig.tight_layout(pad=0.02)
+            save(fig, "supp_rarefaction")
+        except FileNotFoundError as e:
+            logger.warning(f"Skipping rarefaction figure: {e}. Run 12_depth_rarefaction.py first.")
 
-    try:
-        memberships = panels.load_bcr_supported_memberships(results_dir)
-        fig = plt.figure(figsize=(5.1, 4.4))
-        panels.draw_bcr_supported_upset(fig, memberships, top_n=12)
-        panels.scale_figure_text(fig)
-        fig.savefig(figures_dir / "supp_upset_bcr_supported.png", bbox_inches="tight", pad_inches=0.01)
-        plt.close(fig)
-        logger.info(f"saved {figures_dir / 'supp_upset_bcr_supported.png'}")
-    except FileNotFoundError as e:
-        logger.warning(f"Skipping UpSet figure: {e}. Run 05_match_peptides_to_bcr.py first.")
+    if "upset" in wanted:
+        try:
+            memberships = panels.load_bcr_supported_memberships(results_dir)
+            fig = plt.figure(figsize=(5.1, 4.4))
+            panels.draw_bcr_supported_upset(fig, memberships, top_n=12)
+            panels.scale_figure_text(fig)
+            save(fig, "supp_upset_bcr_supported")
+        except FileNotFoundError as e:
+            logger.warning(f"Skipping UpSet figure: {e}. Run 05_match_peptides_to_bcr.py first.")
 
 
 if __name__ == "__main__":
