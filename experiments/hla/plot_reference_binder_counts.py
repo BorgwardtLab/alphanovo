@@ -7,9 +7,8 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-import anndata as ad
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -36,6 +35,9 @@ from reference_binder_counts_data import (
 from scipy.stats import pearsonr
 
 from alphanovo.utils.figures.config import EDGE_COLORS, apply_style
+
+if TYPE_CHECKING:
+    import anndata as ad
 
 app = typer.Typer()
 
@@ -188,6 +190,15 @@ def load_curve_data(
                 raise ValueError(f"No binder-curve rows for {source_model}/{dataset} in {curve_input}")
             out[(model, dataset)] = sub[["percentile", "n_binders", "binder_ratio"]].reset_index(drop=True)
     return out
+
+
+def load_cached_counts(cached_dir: Path) -> pd.DataFrame:
+    """Load precomputed per-allele binder counts from the cached stage-2 TSV.
+
+    Mirrors the schema returned by :func:`load_binder_counts` so the logo panels can
+    render from the cached aggregate instead of re-reading the raw peptide tables.
+    """
+    return pd.read_csv(cached_dir / "reference_binder_counts_unfiltered.tsv", sep="\t")
 
 
 def deterministic_jitter(count: int, width: float, seed: int) -> list[float]:
@@ -488,6 +499,20 @@ def build_ifngamma_jaccard_data(  # noqa: C901, PLR0913
     summary.to_csv(data_dir / f"{output_prefix}_summary.tsv", sep="\t", index=False)
     paired_wide.to_csv(data_dir / f"{output_prefix}_paired_summary.tsv", sep="\t", index=False)
 
+    return _jaccard_plot_data(
+        pairwise, summary, peptide_subset, score_column, score_threshold, format_p_value(permutation_p_value)
+    )
+
+
+def _jaccard_plot_data(  # noqa: PLR0913
+    pairwise: pd.DataFrame,
+    summary: pd.DataFrame,
+    peptide_subset: str,
+    score_column: str,
+    score_threshold: float | None,
+    p_value_label: str,
+) -> JaccardPlotData:
+    """Assemble the Jaccard panel with its shared render parameters."""
     return JaccardPlotData(
         pairwise=pairwise,
         summary=summary,
@@ -502,8 +527,30 @@ def build_ifngamma_jaccard_data(  # noqa: C901, PLR0913
         draw_y_break=True,
         within_opacity=0.85,
         across_opacity=0.45,
-        p_value_label=format_p_value(permutation_p_value),
+        p_value_label=p_value_label,
     )
+
+
+def load_ifngamma_jaccard_data(
+    cached_dir: Path,
+    peptide_subset: str,
+    score_column: str,
+    score_threshold: float | None,
+) -> JaccardPlotData:
+    """Load the Jaccard panel from cached stage-2 TSVs instead of the AnnData.
+
+    Reads the ``*_pairwise.tsv`` and ``*_summary.tsv`` written by
+    :func:`build_ifngamma_jaccard_data` and recomputes the (cheap, deterministic)
+    paired sign-flip permutation p-value from the cached ``*_paired_summary.tsv``.
+    """
+    subset_label = safe_plot_name(peptide_subset)
+    filter_label = score_filter_label(score_threshold)
+    prefix = f"ifngamma_{subset_label}_{filter_label}_technical_vs_case_control_pool_b"
+    pairwise = pd.read_csv(cached_dir / f"{prefix}_pairwise.tsv", sep="\t")
+    summary = pd.read_csv(cached_dir / f"{prefix}_summary.tsv", sep="\t")
+    paired = pd.read_csv(cached_dir / f"{prefix}_paired_summary.tsv", sep="\t")
+    p_value = paired_sign_flip_permutation_p_value(paired["delta_technical_minus_case_control"])
+    return _jaccard_plot_data(pairwise, summary, peptide_subset, score_column, score_threshold, format_p_value(p_value))
 
 
 def sample_vector(values: object) -> np.ndarray:
@@ -656,6 +703,32 @@ def build_ifngamma_panel_data(  # noqa: PLR0913
     records_df = pd.DataFrame(records)
     data_dir.mkdir(parents=True, exist_ok=True)
     records_df.to_csv(data_dir / "ifngamma_hydrophobic.tsv", sep="\t", index=False)
+    return IFNgammaPanelData(
+        records=records_df,
+        rows=rows,
+        fit_terminus=fit_terminus,
+        x_min=x_min,
+        x_max=x_max,
+        y_min=y_min,
+        y_max=y_max,
+    )
+
+
+def load_ifngamma_panel_data(  # noqa: PLR0913
+    cached_dir: Path,
+    rows: tuple[str, ...],
+    fit_terminus: FitTerminus,
+    x_min: float,
+    x_max: float,
+    y_min: float,
+    y_max: float,
+) -> IFNgammaPanelData:
+    """Load IFN-gamma panel data from the cached hydrophobic TSV instead of the h5ad.
+
+    The records carry the per-pair coordinates; the axis bounds and fit terminus are
+    render parameters passed through from the CLI, exactly as in the build path.
+    """
+    records_df = pd.read_csv(cached_dir / "ifngamma_hydrophobic.tsv", sep="\t")
     return IFNgammaPanelData(
         records=records_df,
         rows=rows,
@@ -964,12 +1037,15 @@ def plot_jaccard(ax: plt.Axes, jaccard_data: JaccardPlotData) -> None:
     style_axes(ax)
 
 
-def _save_panel(fig: plt.Figure, output_dir: Path, stem: str) -> None:
-    """Save one standalone panel as PDF and PNG."""
+ALL_PANELS = ("logos", "curves", "legend", "ifngamma", "jaccard")
+
+
+def _save_panel(fig: plt.Figure, output_dir: Path, stem: str, formats: tuple[str, ...]) -> None:
+    """Save one standalone panel in each requested vector/raster format."""
     output_dir.mkdir(parents=True, exist_ok=True)
     fig.tight_layout(pad=0.15)
-    for suffix in (".pdf", ".png"):
-        rendered_path = output_dir / f"{stem}{suffix}"
+    for fmt in formats:
+        rendered_path = output_dir / f"{stem}.{fmt}"
         fig.savefig(rendered_path, dpi=400, bbox_inches="tight", pad_inches=0.02)
         logger.info(f"Saved {rendered_path}")
     plt.close(fig)
@@ -978,93 +1054,101 @@ def _save_panel(fig: plt.Figure, output_dir: Path, stem: str) -> None:
 def _clean_panel_outputs(output_dir: Path) -> None:
     """Remove previous standalone panel image files from ``output_dir``."""
     output_dir.mkdir(parents=True, exist_ok=True)
-    for suffix in ("*.pdf", "*.png"):
+    for suffix in ("*.pdf", "*.png", "*.svg"):
         for old_path in output_dir.glob(suffix):
             old_path.unlink()
 
 
-def render_individual_panels(  # noqa: PLR0913
+def render_individual_panels(  # noqa: C901, PLR0913
     output_dir: Path,
     models: list[str],
     datasets: list[str],
-    counts: pd.DataFrame,
-    curves: dict[tuple[str, str], pd.DataFrame],
+    counts: pd.DataFrame | None,
+    curves: dict[tuple[str, str], pd.DataFrame] | None,
     reference_dir: Path,
-    ifngamma_data: IFNgammaPanelData,
-    jaccard_data: JaccardPlotData,
+    ifngamma_data: IFNgammaPanelData | None,
+    jaccard_data: JaccardPlotData | None,
+    wanted: set[str],
+    formats: tuple[str, ...],
 ) -> None:
-    """Render compact standalone panels for manual downstream assembly."""
+    """Render the requested standalone panels for manual downstream assembly."""
     apply_style()
-    _clean_panel_outputs(output_dir)
+    if set(wanted) == set(ALL_PANELS):
+        _clean_panel_outputs(output_dir)
 
-    for allele in A375_ALLELES:
-        fig = plt.figure(figsize=(2.15, 1.85))
-        grid = fig.add_gridspec(2, 1, height_ratios=[2.0, 1.15], hspace=0.35)
-        logo_ax = fig.add_subplot(grid[0])
-        table_ax = fig.add_subplot(grid[1])
-        logo_ax.set_title(display_allele(allele), fontsize=FONT_TITLE, weight="bold", pad=2)
-        plot_logo(logo_ax, reference_information_matrix(allele, reference_dir), show_ylabel=True)
-        plot_counts_table(table_ax, counts[counts["allele"] == allele], models)
-        _save_panel(fig, output_dir, f"panel_logo_{safe_allele_name(allele)}")
+    if "logos" in wanted:
+        for allele in A375_ALLELES:
+            fig = plt.figure(figsize=(2.15, 1.85))
+            grid = fig.add_gridspec(2, 1, height_ratios=[2.0, 1.15], hspace=0.35)
+            logo_ax = fig.add_subplot(grid[0])
+            table_ax = fig.add_subplot(grid[1])
+            logo_ax.set_title(display_allele(allele), fontsize=FONT_TITLE, weight="bold", pad=2)
+            plot_logo(logo_ax, reference_information_matrix(allele, reference_dir), show_ylabel=True)
+            plot_counts_table(table_ax, counts[counts["allele"] == allele], models)
+            _save_panel(fig, output_dir, f"panel_logo_{safe_allele_name(allele)}", formats)
 
-    for dataset in datasets[:2]:
-        fig, axes = plt.subplots(2, 1, figsize=(2.45, 2.30), sharex=False)
-        plot_curve_axis(
-            axes[0],
-            curves,
-            models,
-            dataset,
-            "n_binders",
-            "",
-            show_ylabel=True,
-            show_xlabel=False,
-            show_title=True,
-        )
-        plot_curve_axis(
-            axes[1],
-            curves,
-            models,
-            dataset,
-            "binder_ratio",
-            "Binder ratio",
-            show_ylabel=True,
-            show_xlabel=True,
-            show_title=False,
-        )
-        _save_panel(fig, output_dir, f"panel_binder_curves_{safe_plot_name(dataset)}")
-
-    fig, ax = plt.subplots(figsize=(1.25, 1.35))
-    plot_model_legend(ax, models)
-    _save_panel(fig, output_dir, "panel_model_legend")
-
-    for row_name in ifngamma_data.rows:
-        for terminus in ("N", "C"):
-            fig, ax = plt.subplots(figsize=(2.15, 1.75))
-            panel = ifngamma_data.records[
-                (ifngamma_data.records["row"] == row_name) & (ifngamma_data.records["terminus"] == terminus)
-            ]
-            plot_ifngamma_panel(
-                ax,
-                panel,
-                terminus,
-                IFNGAMMA_ROW_LABELS[row_name],
-                ifngamma_data,
-                show_xlabel=True,
+    if "curves" in wanted:
+        for dataset in datasets[:2]:
+            fig, axes = plt.subplots(2, 1, figsize=(2.45, 2.30), sharex=False)
+            plot_curve_axis(
+                axes[0],
+                curves,
+                models,
+                dataset,
+                "n_binders",
+                "",
                 show_ylabel=True,
+                show_xlabel=False,
+                show_title=True,
+            )
+            plot_curve_axis(
+                axes[1],
+                curves,
+                models,
+                dataset,
+                "binder_ratio",
+                "Binder ratio",
+                show_ylabel=True,
+                show_xlabel=True,
                 show_title=False,
-                show_row_label=False,
             )
-            ax.set_title(
-                f"{IFNGAMMA_ROW_LABELS[row_name]} · {terminus}-terminus",
-                fontsize=FONT_TITLE,
-                weight="bold",
-                pad=2,
-            )
-            _save_panel(fig, output_dir, f"panel_ifngamma_{safe_plot_name(row_name)}_{terminus.lower()}")
+            _save_panel(fig, output_dir, f"panel_binder_curves_{safe_plot_name(dataset)}", formats)
 
-    fig, ax = plt.subplots(figsize=(2.20, 1.85))
-    plot_jaccard(ax, jaccard_data)
-    _save_panel(fig, output_dir, "panel_jaccard")
+    if "legend" in wanted:
+        fig, ax = plt.subplots(figsize=(1.25, 1.35))
+        plot_model_legend(ax, models)
+        _save_panel(fig, output_dir, "panel_model_legend", formats)
+
+    if "ifngamma" in wanted:
+        for row_name in ifngamma_data.rows:
+            for terminus in ("N", "C"):
+                fig, ax = plt.subplots(figsize=(2.15, 1.75))
+                panel = ifngamma_data.records[
+                    (ifngamma_data.records["row"] == row_name) & (ifngamma_data.records["terminus"] == terminus)
+                ]
+                plot_ifngamma_panel(
+                    ax,
+                    panel,
+                    terminus,
+                    IFNGAMMA_ROW_LABELS[row_name],
+                    ifngamma_data,
+                    show_xlabel=True,
+                    show_ylabel=True,
+                    show_title=False,
+                    show_row_label=False,
+                )
+                ax.set_title(
+                    f"{IFNGAMMA_ROW_LABELS[row_name]} · {terminus}-terminus",
+                    fontsize=FONT_TITLE,
+                    weight="bold",
+                    pad=2,
+                )
+                _save_panel(fig, output_dir, f"panel_ifngamma_{safe_plot_name(row_name)}_{terminus.lower()}", formats)
+
+    if "jaccard" in wanted:
+        fig, ax = plt.subplots(figsize=(2.20, 1.85))
+        plot_jaccard(ax, jaccard_data)
+        _save_panel(fig, output_dir, "panel_jaccard", formats)
 
 
 @app.command()
@@ -1121,45 +1205,94 @@ def main(  # noqa: PLR0913
     ),
     dataset: list[str] | None = typer.Option(None, "--dataset", help="Dataset(s) to include."),
     model: list[str] | None = typer.Option(None, "--model", help="Model(s) to include."),
+    cached_dir: Path | None = typer.Option(
+        None,
+        "--cached-dir",
+        help="Render from cached stage-2 TSVs in this directory (counts, IFN-gamma, Jaccard, binder curve) "
+        "instead of rebuilding from the upstream h5ad/peptide tables. Enables offline recompilation.",
+    ),
+    formats: str = typer.Option("pdf,png", "--formats", help="Comma-separated output formats (e.g. pdf,svg,png)."),
+    only: str = typer.Option(
+        "all", "--panels", help=f"Subset to render: comma list of {','.join(ALL_PANELS)} (default all)."
+    ),
 ) -> None:
     """Render standalone HLA panels with no composite figure assembly."""
     datasets = dataset or list(DEFAULT_DATASETS)
     models = model or list(DEFAULT_MODELS)
     output_dir.mkdir(parents=True, exist_ok=True)
     csv_dir = data_dir or output_dir.parent / "data"
-
-    counts = load_binder_counts(root, models, datasets, A375_ALLELES, None)
-    counts_path = counts_output or output_dir.parent / "reference_binder_counts_unfiltered.tsv"
-    counts_path.parent.mkdir(parents=True, exist_ok=True)
-    counts.to_csv(counts_path, sep="\t", index=False)
-    write_count_csvs(counts, models, csv_dir)
-
-    curves = load_curve_data(curve_input or root / "binder_curve.tsv", models, datasets)
-    jaccard_data = build_ifngamma_jaccard_data(
-        jaccard_h5ad,
-        jaccard_score_report,
-        jaccard_peptide_report,
-        jaccard_peptide_subset,
-        jaccard_score_column,
-        jaccard_score_threshold,
-        csv_dir,
+    fmts = tuple(f.strip().lstrip(".") for f in formats.split(",") if f.strip())
+    wanted = (
+        set(ALL_PANELS)
+        if only.strip().lower() == "all"
+        else {panel.strip().lower() for panel in only.split(",") if panel.strip()}
     )
-    ifngamma_data = build_ifngamma_panel_data(
-        ifngamma_h5ad,
-        ifngamma_peptide_report,
-        ifngamma_proteome_report,
-        ifngamma_proteome_metadata,
-        IFNGAMMA_ROW_ORDER,
-        ifngamma_x_source,
-        ifngamma_fit_terminus,
-        ifngamma_x_min,
-        ifngamma_x_max,
-        ifngamma_y_min,
-        ifngamma_y_max,
-        csv_dir,
-    )
+    unknown = wanted - set(ALL_PANELS)
+    if unknown:
+        raise typer.BadParameter(f"Unknown panel(s) {sorted(unknown)}; choose from {list(ALL_PANELS)}.")
 
-    render_individual_panels(output_dir, models, datasets, counts, curves, reference_dir, ifngamma_data, jaccard_data)
+    counts = curves = ifngamma_data = jaccard_data = None
+
+    if "logos" in wanted:
+        if cached_dir is not None:
+            counts = load_cached_counts(cached_dir)
+        else:
+            counts = load_binder_counts(root, models, datasets, A375_ALLELES, None)
+            counts_path = counts_output or output_dir.parent / "reference_binder_counts_unfiltered.tsv"
+            counts_path.parent.mkdir(parents=True, exist_ok=True)
+            counts.to_csv(counts_path, sep="\t", index=False)
+            write_count_csvs(counts, models, csv_dir)
+
+    if "curves" in wanted:
+        curve_source = curve_input or (cached_dir or root) / "binder_curve.tsv"
+        curves = load_curve_data(curve_source, models, datasets)
+
+    if "jaccard" in wanted:
+        if cached_dir is not None:
+            jaccard_data = load_ifngamma_jaccard_data(
+                cached_dir, jaccard_peptide_subset, jaccard_score_column, jaccard_score_threshold
+            )
+        else:
+            jaccard_data = build_ifngamma_jaccard_data(
+                jaccard_h5ad,
+                jaccard_score_report,
+                jaccard_peptide_report,
+                jaccard_peptide_subset,
+                jaccard_score_column,
+                jaccard_score_threshold,
+                csv_dir,
+            )
+
+    if "ifngamma" in wanted:
+        if cached_dir is not None:
+            ifngamma_data = load_ifngamma_panel_data(
+                cached_dir,
+                IFNGAMMA_ROW_ORDER,
+                ifngamma_fit_terminus,
+                ifngamma_x_min,
+                ifngamma_x_max,
+                ifngamma_y_min,
+                ifngamma_y_max,
+            )
+        else:
+            ifngamma_data = build_ifngamma_panel_data(
+                ifngamma_h5ad,
+                ifngamma_peptide_report,
+                ifngamma_proteome_report,
+                ifngamma_proteome_metadata,
+                IFNGAMMA_ROW_ORDER,
+                ifngamma_x_source,
+                ifngamma_fit_terminus,
+                ifngamma_x_min,
+                ifngamma_x_max,
+                ifngamma_y_min,
+                ifngamma_y_max,
+                csv_dir,
+            )
+
+    render_individual_panels(
+        output_dir, models, datasets, counts, curves, reference_dir, ifngamma_data, jaccard_data, wanted, fmts
+    )
 
 
 if __name__ == "__main__":
