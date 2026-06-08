@@ -1,0 +1,12 @@
+# Snakemake workflow profile for the local SLURM cluster.
+#   uv run --group workflow snakemake --workflow-profile experiments/plasma_bcr/profiles/slurm
+# default-resources match the proven sbatch envelope (partition p.hpcl94c, 5900 MB/cpu).
+# Per-rule cpus_per_task/runtime in the Snakefile override these defaults.
+executor: slurm
+jobs: 20
+default-resources:
+  slurm_partition: p.hpcl94c
+  mem_mb_per_cpu: 5900
+  runtime: 480
+  cpus_per_task: 4
+restart-times: 1

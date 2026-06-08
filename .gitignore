@@ -10,6 +10,7 @@ test
 cache
 multirun/
 .submitit/
+.snakemake/
 casanovo/
 tests/test_data/alphanovo_checkpoint.ckpt
 worktrees/

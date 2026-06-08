@@ -1,0 +1,313 @@
+# Snakemake workflow for the Plasma BCR proteome-panel pipeline.
+#
+# One rule per existing Typer script (01-08, 12-15); the {variant} wildcard runs the
+# whole DAG per AlphaNovo model variant into its own results dir. The shared full-depth
+# AIRR pools/IgBLAST are pre-existing inputs, never rebuilt. Rules are thin wrappers:
+# they export the PLASMA_BCR_* env vars and call `uv run python experiments/plasma_bcr/NN_*.py`.
+# No script is modified.
+#
+# Run from the repo root:
+#   uv run --group workflow snakemake -n                       # dry-run (whole DAG)
+#   uv run --group workflow snakemake --workflow-profile experiments/plasma_bcr/profiles/slurm
+#
+# Adding/removing a variant is a config.yaml edit only.
+
+import glob
+import os
+import re
+
+configfile: "experiments/plasma_bcr/config.yaml"
+
+REPO_ROOT = config["repo_root"]
+OUTPUT_ROOT = config["output_root"]
+RESULTS_PREFIX = config["results_prefix"]
+SOURCE_DIR = config["source_dir"]
+POOL_DIR = config["pool_dir"]
+IGBLAST_DIR = config["igblast_dir"]
+PIXI_BIN = os.path.join(REPO_ROOT, config["pixi_bin"])
+VARIANTS = config["variants"]
+P = config["params"]
+
+# Per-variant results dir (wildcard form for rule input/output) and the shared,
+# pre-existing pool artifacts (declared as inputs so a missing pool fails loudly).
+RD = OUTPUT_ROOT + "/" + RESULTS_PREFIX + "_{variant}"
+POOLS = [POOL_DIR + "/pool_S%02d.seq.npy" % i for i in range(1, 19)]
+
+PANELS = [
+    "panel_A_funnel",
+    "panel_B_track_gallery",
+    "panel_C_region",
+    "panel_D_individual_common_circle",
+    "panel_E_retained_by_donor",
+    "supp_null",
+    "supp_rarefaction",
+    "supp_upset_bcr_supported",
+]
+
+
+wildcard_constraints:
+    variant="|".join(re.escape(v) for v in VARIANTS),
+
+
+def rd_of(wildcards):
+    """Concrete results dir for one variant."""
+    return OUTPUT_ROOT + "/" + RESULTS_PREFIX + "_" + wildcards.variant
+
+
+def env_prefix(rd):
+    """Env-var prefix exported to every rule's shell.
+
+    Superset of every PLASMA_BCR_* var the scripts read; exporting all of them
+    uniformly avoids per-rule omissions and the silent pool/rarefaction fallbacks.
+    """
+    return (
+        'PLASMA_BCR_RESULTS_DIR="%s" '
+        'PLASMA_BCR_OUTPUT="%s" '
+        'PLASMA_BCR_POOL_DIR="%s" '
+        'PLASMA_BCR_IGBLAST_DIR="%s" '
+        'PLASMA_BCR_SOURCE="%s"'
+    ) % (rd, OUTPUT_ROOT, POOL_DIR, IGBLAST_DIR, SOURCE_DIR)
+
+
+def env_of(wildcards):
+    return env_prefix(rd_of(wildcards))
+
+
+def predictions(wildcards):
+    """The 18 *_predictions.csv inputs for one variant."""
+    return sorted(glob.glob(VARIANTS[wildcards.variant] + "/*_predictions.csv"))
+
+
+rule all:
+    input:
+        [
+            OUTPUT_ROOT + "/" + RESULTS_PREFIX + "_" + v + "/figures/" + p + ".png"
+            for v in VARIANTS
+            for p in PANELS
+        ],
+
+
+rule aggregate:
+    input:
+        predictions,
+    output:
+        RD + "/peptides_all.parquet",
+        RD + "/peptides_spectrum_level.parquet",
+        RD + "/peptide_summary.tsv",
+    params:
+        env=env_of,
+        rd=rd_of,
+        adir=lambda wc: VARIANTS[wc.variant],
+    resources:
+        cpus_per_task=8,
+        runtime=60,
+    shell:
+        "cd " + REPO_ROOT + " && {params.env} "
+        "uv run python experiments/plasma_bcr/01_aggregate_alphanovo.py "
+        "--alphanovo-dir {params.adir} --results-dir {params.rd}"
+
+
+rule categorise:
+    input:
+        RD + "/peptides_all.parquet",
+    output:
+        RD + "/peptide_categories.parquet",
+    params:
+        env=env_of,
+        rd=rd_of,
+    resources:
+        cpus_per_task=8,
+        runtime=120,
+    shell:
+        "cd " + REPO_ROOT + " && {params.env} "
+        "uv run python experiments/plasma_bcr/02_categorise_peptides.py --results-dir {params.rd}"
+
+
+rule report:
+    input:
+        RD + "/peptides_all.parquet",
+        RD + "/peptide_categories.parquet",
+    output:
+        RD + "/peptides_classified.parquet",
+        RD + "/non_canonical_candidates.tsv",
+    params:
+        env=env_of,
+        rd=rd_of,
+    resources:
+        cpus_per_task=8,
+        runtime=30,
+    shell:
+        "cd " + REPO_ROOT + " && {params.env} "
+        "uv run python experiments/plasma_bcr/03_per_individual_report.py "
+        "--results-dir {params.rd} "
+        "--score-cutoff " + str(P["score_cutoff"]) + " --min-len " + str(P["min_len"])
+
+
+# Steps 05-08 form a linear sub-DAG; group them so the SLURM executor submits them as
+# one job per variant (mirrors the historical `chain` stage). Drop `group: "chain"` from
+# the four rules to run them as separate jobs instead (finer incrementality).
+rule match:
+    input:
+        RD + "/peptides_classified.parquet",
+        POOLS,
+    output:
+        RD + "/05_bcr_matches/peptides_for_blast.tsv",
+        RD + "/05_bcr_matches/peptide_match_summary.tsv",
+        RD + "/05_bcr_matches/peptide_matches.tsv",
+    params:
+        env=env_of,
+        rd=rd_of,
+    resources:
+        cpus_per_task=32,
+        runtime=120,
+    group:
+        "chain"
+    shell:
+        "cd " + REPO_ROOT + " && {params.env} "
+        "uv run python experiments/plasma_bcr/05_match_peptides_to_bcr.py "
+        "--score-cutoff " + str(P["score_cutoff"]) + " --min-len " + str(P["min_len"])
+
+
+rule blast:
+    input:
+        RD + "/05_bcr_matches/peptides_for_blast.tsv",
+    output:
+        RD + "/06_blast/blast_summary.tsv",
+        RD + "/06_blast/retained.tsv",
+    params:
+        env=env_of,
+        rd=rd_of,
+    resources:
+        cpus_per_task=32,
+        runtime=120,
+    group:
+        "chain"
+    shell:
+        "cd " + REPO_ROOT + " && {params.env} PATH=" + PIXI_BIN + ":$PATH "
+        "uv run python experiments/plasma_bcr/06_local_blast.py "
+        "--threads {resources.cpus_per_task} --min-len " + str(P["blast_min_len"])
+
+
+rule final_report:
+    input:
+        RD + "/06_blast/blast_summary.tsv",
+        RD + "/05_bcr_matches/peptide_match_summary.tsv",
+        RD + "/05_bcr_matches/peptides_for_blast.tsv",
+    output:
+        RD + "/validated_candidates.tsv",
+    params:
+        env=env_of,
+        rd=rd_of,
+    resources:
+        cpus_per_task=8,
+        runtime=30,
+    group:
+        "chain"
+    shell:
+        "cd " + REPO_ROOT + " && {params.env} "
+        "uv run python experiments/plasma_bcr/07_final_report.py --results-dir {params.rd}"
+
+
+rule cdr_overlap:
+    input:
+        RD + "/validated_candidates.tsv",
+        RD + "/05_bcr_matches/peptide_matches.tsv",
+        POOLS,
+    output:
+        RD + "/cdr_overlap.tsv",
+        RD + "/cdr_overlap_summary.tsv",
+    params:
+        env=env_of,
+        rd=rd_of,
+    resources:
+        cpus_per_task=8,
+        runtime=60,
+    group:
+        "chain"
+    shell:
+        "cd " + REPO_ROOT + " && {params.env} "
+        "uv run python experiments/plasma_bcr/08_cdr_overlap.py --results-dir {params.rd}"
+
+
+rule rarefaction:
+    input:
+        RD + "/peptides_classified.parquet",
+        POOLS,
+    output:
+        RD + "/12_depth_rarefaction/rarefaction_by_depth.tsv",
+    params:
+        env=env_of,
+        rd=rd_of,
+    resources:
+        cpus_per_task=4,
+        runtime=240,
+    shell:
+        "cd " + REPO_ROOT + " && {params.env} "
+        "uv run python experiments/plasma_bcr/12_depth_rarefaction.py --depths '" + P["depths"] + "'"
+
+
+rule nulls:
+    input:
+        RD + "/peptides_classified.parquet",
+        POOLS,
+    output:
+        RD + "/13_matching_null/null_summary.tsv",
+    params:
+        env=env_of,
+        rd=rd_of,
+    resources:
+        cpus_per_task=32,
+        runtime=240,
+    shell:
+        "cd " + REPO_ROOT + " && {params.env} "
+        "uv run python experiments/plasma_bcr/13_matching_null.py "
+        "--n-shuffles " + str(P["n_shuffles"]) + " --workers {resources.cpus_per_task} "
+        "--out-dir {params.rd}/13_matching_null"
+
+
+rule main_figure:
+    input:
+        RD + "/peptides_classified.parquet",
+        RD + "/05_bcr_matches/peptide_match_summary.tsv",
+        RD + "/validated_candidates.tsv",
+        RD + "/cdr_overlap_summary.tsv",
+        RD + "/cdr_overlap.tsv",
+        RD + "/05_bcr_matches/peptide_matches.tsv",
+        POOLS,
+    output:
+        RD + "/figures/panel_A_funnel.png",
+        RD + "/figures/panel_B_track_gallery.png",
+        RD + "/figures/panel_C_region.png",
+        RD + "/figures/panel_D_individual_common_circle.png",
+        RD + "/figures/panel_E_retained_by_donor.png",
+    params:
+        env=env_of,
+        rd=rd_of,
+    resources:
+        cpus_per_task=2,
+        runtime=30,
+    shell:
+        "cd " + REPO_ROOT + " && {params.env} "
+        "uv run python experiments/plasma_bcr/14_main_figure.py "
+        "--results-dir {params.rd} --figures-dir {params.rd}/figures"
+
+
+rule supplement:
+    input:
+        RD + "/13_matching_null/null_summary.tsv",
+        RD + "/12_depth_rarefaction/rarefaction_by_depth.tsv",
+        RD + "/05_bcr_matches/peptide_matches.tsv",
+    output:
+        RD + "/figures/supp_null.png",
+        RD + "/figures/supp_rarefaction.png",
+        RD + "/figures/supp_upset_bcr_supported.png",
+    params:
+        env=env_of,
+        rd=rd_of,
+    resources:
+        cpus_per_task=2,
+        runtime=30,
+    shell:
+        "cd " + REPO_ROOT + " && {params.env} "
+        "uv run python experiments/plasma_bcr/15_supplement.py "
+        "--results-dir {params.rd} --figures-dir {params.rd}/figures --rarefaction-results-dir {params.rd}"
