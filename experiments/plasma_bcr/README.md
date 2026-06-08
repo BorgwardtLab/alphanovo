@@ -42,6 +42,9 @@ flowchart TD
 | `12`/`13` | Depth rarefaction and matching null (caveat quantification). |
 | `panels.py` | Shared figure styling and panel-drawing functions (read tables, draw onto axes). |
 | `14`/`15` | Main biological-validation figure and the null/rarefaction supplements. |
+| `06b` | Confirmatory human-proteome contaminant screen (E5). |
+| `16`/`17`/`18` | Claim-strengthening add-ons: IMGT germline/SHM partition (E2), MS fragment-ion evidence (E3), clonal-lineage check (E4). |
+| `collect_claim_results.py` | Consolidate the E1–E5 result tables across all model variants into one markdown summary. |
 
 All scripts are Typer CLIs; run them from the repo root.
 
@@ -160,6 +163,38 @@ separately. `blastp` (step 06) is taken from the experiment `.pixi` env via the
 `make_figure_bundle.py` (+ `.sbatch`) assembles a self-contained, downloadable figure
 bundle per variant (vector panels + the tables and a minimal repertoire subset needed to
 re-render them locally); the bundle's `README.md` documents single-panel recompiles.
+
+## Claim-strengthening experiments (E1–E6)
+
+A set of add-on analyses that quantify how strongly the figure's claims can be made
+(see `EXPERIMENTS_hyde.md` at the repo root for the claim/decision-rule rationale).
+They run on the existing full-depth results (`results_fulldepth_<variant>/`), reusing
+the shared pools/IgBLAST, and write self-contained result tables next to them.
+
+| # | What | Script(s) | Output (under `results_fulldepth_<variant>/`) |
+|---|------|-----------|-----------------------------------------------|
+| E1 | Full-depth donor-specificity null | `13` (len≥9) | `13_matching_null_len9/null_summary.tsv` |
+| E2 | Germline vs SHM partition + per-stratum null | `16_imgt_partition.py` | `16_imgt_partition/{peptide_strata,stratum_null_summary}.tsv` |
+| E3 | MS fragment-ion evidence | `17_fragment_evidence.py` | `17_fragment_evidence/{fragment_evidence.tsv,hero_*.png/svg}` |
+| E4 | Clonal-lineage check | `18_clonal_lineage.py` | `19_clonal_lineage/clonal_lineage{,_summary}.tsv` |
+| E5 | Human contaminant screen (confirmatory) | `06b_human_screen.py` | `06_blast/human_screen.tsv` |
+| E6 | WGS personalized-proteome panel | — | blocked: needs per-donor WGS VCFs + multi-fluid de novo predictions (absent under `$SOURCE`) |
+
+E2 uses IgBLAST's per-read `germline_alignment_aa` (pulled for matched reads with a
+streaming `awk` pass over the multi-GB AIRR) to count somatic substitutions; E3 reads
+the per-run alphabase `*_fragann_*.hdf` SpecLibs (`--hdf-dir`), whose fragment stores
+hold the **observed** annotated spectrum (coverage / ions / explained intensity), so no
+raw `.raw`/`.d` is needed.
+
+Run across all four variants with the two SLURM arrays (one task per variant; the heavy
+per-stratum null is separate so it can take a big-memory slice):
+
+```bash
+mkdir -p /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/logs
+sbatch experiments/plasma_bcr/run_claim_experiments.sbatch   # E3 + E4 + E5, 4 variants
+sbatch experiments/plasma_bcr/run_imgt_null.sbatch           # E2 (germline/SHM null), 4 variants
+uv run python experiments/plasma_bcr/collect_claim_results.py # consolidate E1–E5 -> claim_experiments_summary.md
+```
 
 ## Caveats
 

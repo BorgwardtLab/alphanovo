@@ -29,7 +29,8 @@ results/figures/matching_null.png            null distributions vs observed
 from __future__ import annotations
 
 import multiprocessing as mp
-from concurrent.futures import ProcessPoolExecutor
+import time
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -153,16 +154,33 @@ def main(
         ]
 
     jobs = [(kind, seed_base + i) for kind in kinds for i in range(n_shuffles)]
+    total = len(jobs)
+    log_every = max(1, total // 20)
+    draws_by_kind: dict[str, list[int]] = {k: [] for k in kinds}
+
+    def _log_progress(done: int, start: float) -> None:
+        elapsed = time.perf_counter() - start
+        rate = done / elapsed if elapsed > 0 else 0.0
+        eta = (total - done) / rate if rate > 0 else float("nan")
+        logger.info(
+            f"draws {done}/{total} ({100 * done / total:.0f}%) | {rate:.2f}/s | elapsed {elapsed:.0f}s | ETA {eta:.0f}s"
+        )
+
+    logger.info(f"Running {total} draws ({n_shuffles} x {len(kinds)} nulls) on {workers} workers ...")
+    start = time.perf_counter()
     if workers > 1:
         ctx = mp.get_context("fork")  # share large pools via copy-on-write, no pickling
         with ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as ex:
-            results = list(ex.map(_draw, jobs))
+            futures = {ex.submit(_draw, job): job[0] for job in jobs}
+            for done, fut in enumerate(as_completed(futures), start=1):
+                draws_by_kind[futures[fut]].append(fut.result())
+                if done % log_every == 0 or done == total:
+                    _log_progress(done, start)
     else:
-        results = [_draw(j) for j in jobs]
-
-    draws_by_kind: dict[str, list[int]] = {k: [] for k in kinds}
-    for (kind, _seed), val in zip(jobs, results):
-        draws_by_kind[kind].append(val)
+        for done, job in enumerate(jobs, start=1):
+            draws_by_kind[job[0]].append(_draw(job))
+            if done % log_every == 0 or done == total:
+                _log_progress(done, start)
 
     summary = pd.DataFrame([summarize(k, observed, draws_by_kind[k]) for k in kinds])
     summary.to_csv(out_dir / "null_summary.tsv", sep="\t", index=False)
