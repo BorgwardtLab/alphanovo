@@ -33,48 +33,67 @@ app = typer.Typer(add_completion=False)
 def main(
     results_dir: Path = typer.Option(RESULTS_DIR, "--results-dir", help="Results directory (input)"),
     figures_dir: Path = typer.Option(FIGURES_DIR, "--figures-dir", help="Output figures directory"),
+    formats: str = typer.Option("png", "--formats", help="Comma-separated output formats (e.g. png,pdf,svg)"),
+    only: str = typer.Option("all", "--panels", help="Subset to render: comma list of A,B,C,D,E (default all)"),
 ) -> None:
     """Render small, compact standalone discovery panels."""
     figures_dir.mkdir(parents=True, exist_ok=True)
+    fmts = [f.strip() for f in formats.split(",") if f.strip()]
+    wanted = (
+        {"A", "B", "C", "D", "E"}
+        if only.strip().lower() == "all"
+        else {p.strip().upper() for p in only.split(",") if p.strip()}
+    )
     panels.apply_style()
-
-    alphanovo_flow = panels.load_alphanovo_flow(results_dir)
-    region = panels.load_region_matrix(results_dir)
-    retained_by_donor = panels.load_retained_by_donor(results_dir)
-    individual_common = panels.load_individual_common_summary(results_dir)
-
-    logger.info("Building representative AIRR tracks ...")
-    tracks = panels.representative_tracks(results_dir)
 
     def save_panel(draw: Callable, *args, name: str, figsize: tuple[float, float]) -> None:
         fig, ax = plt.subplots(figsize=figsize)
         draw(ax, *args)
         panels.scale_figure_text(fig)
         fig.tight_layout(pad=0.02)
-        fig.savefig(figures_dir / name, bbox_inches="tight", pad_inches=0.01)
+        for fmt in fmts:
+            out = figures_dir / f"{Path(name).stem}.{fmt}"
+            fig.savefig(out, bbox_inches="tight", pad_inches=0.01)
+            logger.info(f"saved {out}")
         plt.close(fig)
-        logger.info(f"saved {figures_dir / name}")
 
-    save_panel(panels.draw_alphanovo_flow, alphanovo_flow, name="panel_A_funnel.png", figsize=(7.2, 2.55))
-    save_panel(
-        lambda ax, rows: panels.draw_track_gallery(ax, rows, max_tracks=3),
-        tracks,
-        name="panel_B_track_gallery.png",
-        figsize=(5.9, 1.85),
-    )
-    save_panel(panels.draw_region, region, name="panel_C_region.png", figsize=(3.95, 1.95))
-    save_panel(
-        panels.draw_individual_common_circle,
-        individual_common,
-        name="panel_D_individual_common_circle.png",
-        figsize=(3.7, 2.0),
-    )
-    save_panel(
-        panels.draw_retained_by_donor,
-        retained_by_donor,
-        name="panel_E_retained_by_donor.png",
-        figsize=(4.25, 2.05),
-    )
+    if "A" in wanted:
+        save_panel(
+            panels.draw_alphanovo_flow,
+            panels.load_alphanovo_flow(results_dir),
+            name="panel_A_funnel.png",
+            figsize=(7.2, 2.55),
+        )
+    if "B" in wanted:
+        logger.info("Building representative AIRR tracks ...")
+        tracks = panels.representative_tracks(results_dir)
+        save_panel(
+            lambda ax, rows: panels.draw_track_gallery(ax, rows, max_tracks=3),
+            tracks,
+            name="panel_B_track_gallery.png",
+            figsize=(5.9, 1.85),
+        )
+    if "C" in wanted:
+        save_panel(
+            panels.draw_region,
+            panels.load_region_matrix(results_dir),
+            name="panel_C_region.png",
+            figsize=(3.95, 1.95),
+        )
+    if "D" in wanted:
+        save_panel(
+            panels.draw_individual_common_circle,
+            panels.load_individual_common_summary(results_dir),
+            name="panel_D_individual_common_circle.png",
+            figsize=(3.7, 2.0),
+        )
+    if "E" in wanted:
+        save_panel(
+            panels.draw_retained_by_donor,
+            panels.load_retained_by_donor(results_dir),
+            name="panel_E_retained_by_donor.png",
+            figsize=(4.25, 2.05),
+        )
 
 
 if __name__ == "__main__":
