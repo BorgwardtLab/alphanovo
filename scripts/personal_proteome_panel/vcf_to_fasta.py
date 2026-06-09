@@ -28,6 +28,7 @@ import os
 import re
 import time
 
+import numpy as np
 import pandas as pd
 from Bio import Entrez, SeqIO
 from Bio.Seq import Seq
@@ -81,14 +82,12 @@ POP_AF_COLS = [
 ]
 
 
-def max_population_af(df):
+def max_population_af(df: pd.DataFrame) -> tuple[np.ndarray, list[str]]:
     """Row-wise max population allele frequency across all present POP_AF_COLS.
 
     Multi-allele fields (rare after vcf2maf's allele pick) are reduced to their
     first value; empty/non-numeric entries count as 0.
     """
-    import numpy as np
-
     present = [c for c in POP_AF_COLS if c in df.columns]
     out = np.zeros(len(df), dtype=float)
     for c in present:
@@ -97,7 +96,7 @@ def max_population_af(df):
     return out, present
 
 
-def create_mutation(gene, mutation):
+def create_mutation(gene: Seq | str, mutation: str) -> tuple[Seq, int]:  # noqa: C901, PLR0912
     """Apply an HGVS_C nucleotide change to a coding sequence.
 
     Algorithmically identical to the lab script (same 1-based indexing, same
@@ -153,7 +152,7 @@ def create_mutation(gene, mutation):
     return Seq(new_sequence), start
 
 
-def load_maf(path):
+def load_maf(path: str) -> pd.DataFrame:
     """Read a vcf2maf MAF, skipping the leading ``#version`` comment line."""
     with open(path) as fh:
         first = fh.readline()
@@ -161,7 +160,7 @@ def load_maf(path):
     return pd.read_csv(path, sep="\t", skiprows=skip, keep_default_na=False, low_memory=False)
 
 
-def index_fasta_headers(path):
+def index_fasta_headers(path: str) -> tuple[dict[str, str], dict[str, list[str]], dict[str, list[str]]]:
     """Index a UniProt header file (lines like ``>sp|ACC|NAME ... GN=GENE ...``).
 
     Returns (by_accession, sp_by_gene, tr_by_gene). The leading ``>`` is kept on
@@ -172,10 +171,10 @@ def index_fasta_headers(path):
     tr_by_gene = {}
     gn_re = re.compile(r"GN=(\S+)")
     with open(path) as fh:
-        for line in fh:
-            if not line.startswith(">"):
+        for raw in fh:
+            if not raw.startswith(">"):
                 continue
-            line = line.rstrip("\n")
+            line = raw.rstrip("\n")
             try:
                 db, acc, _ = line.split(" ", 1)[0].split("|", 2)
             except ValueError:
@@ -192,7 +191,13 @@ def index_fasta_headers(path):
     return by_acc, sp_by_gene, tr_by_gene
 
 
-def pick_header(protein_id, gene_name, by_acc, sp_by_gene, tr_by_gene):
+def pick_header(
+    protein_id: str,
+    gene_name: str,
+    by_acc: dict[str, str],
+    sp_by_gene: dict[str, list[str]],
+    tr_by_gene: dict[str, list[str]],
+) -> str | None:
     """Reproduce the lab script's header selection.
 
     1. exact accession match; else
@@ -210,7 +215,13 @@ def pick_header(protein_id, gene_name, by_acc, sp_by_gene, tr_by_gene):
     return None
 
 
-def fetch_records(ids, cache_dir, email, api_key=None, batch_size=100):
+def fetch_records(
+    ids: list[str],
+    cache_dir: str,
+    email: str,
+    api_key: str | None = None,
+    batch_size: int = 100,
+) -> dict[str, SeqRecord]:
     """Fetch GenBank records for RefSeq transcript ids, with an on-disk cache.
 
     Records are cached one-per-file under ``<cache_dir>/genbank/<id>.gb`` and
@@ -226,7 +237,8 @@ def fetch_records(ids, cache_dir, email, api_key=None, batch_size=100):
 
     attempted = set()
     if os.path.exists(attempted_path):
-        attempted = set(open(attempted_path).read().split())
+        with open(attempted_path) as af:
+            attempted = set(af.read().split())
 
     unique_ids = list(dict.fromkeys(ids))
     todo = [i for i in unique_ids if i not in attempted]
@@ -255,37 +267,19 @@ def fetch_records(ids, cache_dir, email, api_key=None, batch_size=100):
     return records
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("-i", "--inputFile", required=True, help="vcf2maf VEP MAF")
-    ap.add_argument("-o", "--outputFile", default="mutated_peptide_sequences.fasta", help="output FASTA")
-    ap.add_argument(
-        "--headers",
-        default="/fs/pool/pool-mann-projects/MaxZ/MoCaSeq/data/fasta_headers.txt",
-        help="UniProt fasta header list used by the lab pipeline",
-    )
-    ap.add_argument("--cache-dir", required=True, help="GenBank cache dir (shared across samples)")
-    ap.add_argument("--email", default="philip.hartout@protonmail.com", help="NCBI Entrez email")
-    ap.add_argument("--api-key", default=os.environ.get("NCBI_API_KEY"), help="NCBI Entrez API key (optional)")
-    ap.add_argument(
-        "--max-pop-af",
-        type=float,
-        default=None,
-        help="tumor-only germline filter: drop variants with population AF above this "
-        "(e.g. 0.001). Off by default (keep all variants).",
-    )
-    args = ap.parse_args()
-
-    # ---- Stage 1: load + filter the MAF (verbatim logic from the lab script)
-    vcf = load_maf(args.inputFile)
+def prepare_variant_table(maf_path: str, max_pop_af: float | None) -> pd.DataFrame:
+    """Load the MAF and reduce it to one row per (gene, transcript) carrying the
+    coding variants to apply, optionally dropping common (germline) variants.
+    """
+    vcf = load_maf(maf_path)
     vcf = vcf.sort_values(by=["Hugo_Symbol"])
 
-    if args.max_pop_af is not None:
+    if max_pop_af is not None:
         n0 = len(vcf)
         maxaf, used = max_population_af(vcf)
-        vcf = vcf[maxaf <= args.max_pop_af]
+        vcf = vcf[maxaf <= max_pop_af]
         print(
-            f"germline filter: kept {len(vcf)}/{n0} variants with pop AF <= {args.max_pop_af} "
+            f"germline filter: kept {len(vcf)}/{n0} variants with pop AF <= {max_pop_af} "
             f"(using {len(used)} AF columns)\n",
             flush=True,
         )
@@ -319,20 +313,20 @@ def main():
         }
     )
     vcf["Gene ID"] = vcf["Gene ID"].str.split(",").str[0]
-    vcf = vcf[vcf["Gene ID"] != ""]
+    return vcf[vcf["Gene ID"] != ""]
 
-    gene_ids = vcf["Gene ID"].to_list()
-    print(f"\n{len(gene_ids)} relevant entries found in {os.path.basename(args.inputFile)}.\n", flush=True)
 
-    # ---- Stage 2: fetch transcript GenBank records (cached)
-    records = fetch_records(gene_ids, args.cache_dir, args.email, args.api_key)
-    print(f"\n{len(records)}/{len(set(gene_ids))} transcripts available from cache/NCBI.\n", flush=True)
-
-    # ---- Stage 3: build mutated protein sequences + UniProt headers
-    by_acc, sp_by_gene, tr_by_gene = index_fasta_headers(args.headers)
-
-    fasta_records = []
-    n_written = 0
+def build_mutated_records(
+    records: dict[str, SeqRecord],
+    vcf: pd.DataFrame,
+    by_acc: dict[str, str],
+    sp_by_gene: dict[str, list[str]],
+    tr_by_gene: dict[str, list[str]],
+) -> list[SeqRecord]:
+    """Translate each variant transcript into a mutated-protein SeqRecord with a
+    UniProt-style header (mutated entries only, as in the lab script).
+    """
+    fasta_records: list[SeqRecord] = []
     for gene_id, record in records.items():
         current = vcf[vcf["Gene ID"] == gene_id]
         if current.empty:
@@ -351,8 +345,8 @@ def main():
         gene_seq = gene_seq[coding_start:]
         gene_seq = gene_seq[: len(gene_seq) // 3 * 3]
 
-        gene_name = current["Gene Name"].values[0]
-        protein_id = current["Swissprot ID"].values[0] or current["Trembl ID"].values[0]
+        gene_name = current["Gene Name"].iloc[0]
+        protein_id = current["Swissprot ID"].iloc[0] or current["Trembl ID"].iloc[0]
         header = pick_header(protein_id, gene_name, by_acc, sp_by_gene, tr_by_gene)
         if header is None:
             print(f"  {gene_name} could not be matched to a UniProt header, skipping", flush=True)
@@ -363,17 +357,17 @@ def main():
         name_parts = parts[0].lstrip(">").split("|", 2)  # ['sp', ACC, NAME]
         desc_parts = parts[1].split("OS=", 1)  # [protein desc, 'Homo sapiens OX=...']
 
-        for mutG, mutP, mutPS, _mutT in zip(
-            current["Mut Gene"].values[0],
-            current["Mut Prot"].values[0],
-            current["Mut Prot Short"].values[0],
-            current["Mut Type"].values[0],
+        for mut_g, mut_p, mut_ps, _mut_t in zip(
+            current["Mut Gene"].iloc[0],
+            current["Mut Prot"].iloc[0],
+            current["Mut Prot Short"].iloc[0],
+            current["Mut Type"].iloc[0],
             strict=False,
         ):
             try:
-                mutated_sequence, _pos = create_mutation(gene_seq, mutG)
-                custom_id = f"{name_parts[0]}|{name_parts[1]}_{mutPS}|{name_parts[2]}"
-                custom_description = f"{desc_parts[0]}{mutP} OS={desc_parts[1]}"
+                mutated_sequence, _pos = create_mutation(gene_seq, mut_g)
+                custom_id = f"{name_parts[0]}|{name_parts[1]}_{mut_ps}|{name_parts[2]}"
+                custom_description = f"{desc_parts[0]}{mut_p} OS={desc_parts[1]}"
                 fasta_records.append(
                     SeqRecord(
                         Seq(str(mutated_sequence.translate(to_stop=True))),
@@ -381,12 +375,44 @@ def main():
                         description=custom_description,
                     )
                 )
-                n_written += 1
             except Exception as e:  # noqa: BLE001 - mirror lab script: log + skip bad variant
-                print(f"  exception on {gene_name} {mutG}: {e}", flush=True)
+                print(f"  exception on {gene_name} {mut_g}: {e}", flush=True)
+    return fasta_records
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("-i", "--inputFile", required=True, help="vcf2maf VEP MAF")
+    ap.add_argument("-o", "--outputFile", default="mutated_peptide_sequences.fasta", help="output FASTA")
+    ap.add_argument(
+        "--headers",
+        default="/fs/pool/pool-mann-projects/MaxZ/MoCaSeq/data/fasta_headers.txt",
+        help="UniProt fasta header list used by the lab pipeline",
+    )
+    ap.add_argument("--cache-dir", required=True, help="GenBank cache dir (shared across samples)")
+    ap.add_argument("--email", default="philip.hartout@protonmail.com", help="NCBI Entrez email")
+    ap.add_argument("--api-key", default=os.environ.get("NCBI_API_KEY"), help="NCBI Entrez API key (optional)")
+    ap.add_argument(
+        "--max-pop-af",
+        type=float,
+        default=None,
+        help="tumor-only germline filter: drop variants with population AF above this "
+        "(e.g. 0.001). Off by default (keep all variants).",
+    )
+    args = ap.parse_args()
+
+    vcf = prepare_variant_table(args.inputFile, args.max_pop_af)
+    gene_ids = vcf["Gene ID"].to_list()
+    print(f"\n{len(gene_ids)} relevant entries found in {os.path.basename(args.inputFile)}.\n", flush=True)
+
+    records = fetch_records(gene_ids, args.cache_dir, args.email, args.api_key)
+    print(f"\n{len(records)}/{len(set(gene_ids))} transcripts available from cache/NCBI.\n", flush=True)
+
+    by_acc, sp_by_gene, tr_by_gene = index_fasta_headers(args.headers)
+    fasta_records = build_mutated_records(records, vcf, by_acc, sp_by_gene, tr_by_gene)
 
     SeqIO.write(fasta_records, args.outputFile, "fasta")
-    print(f"\nWrote {n_written} mutated sequences to {args.outputFile}\n", flush=True)
+    print(f"\nWrote {len(fasta_records)} mutated sequences to {args.outputFile}\n", flush=True)
 
 
 if __name__ == "__main__":

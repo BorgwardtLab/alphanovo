@@ -13,7 +13,7 @@ import os
 from Bio import SeqIO
 
 
-def main():
+def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--in-dir", required=True, help="dir of per-sample FASTAs")
     ap.add_argument("--out", required=True, help="merged cohort FASTA")
