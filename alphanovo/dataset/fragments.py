@@ -41,8 +41,9 @@ def validate_fragment_annotation_fields(
     Raises
     ------
     ValueError
-        If any type or charge code is outside the known set, or if the type,
-        charge, and number padding masks disagree.
+        If any type or charge code is outside the known set, if type and charge
+        annotation masks disagree, or if the type, charge, and number padding
+        masks disagree.
     """
     allowed_types = torch.tensor(ALLOWED_FRAGMENT_TYPES, dtype=fragment_types.dtype, device=fragment_types.device)
     bad_types = ~torch.isin(fragment_types, allowed_types)
@@ -61,6 +62,11 @@ def validate_fragment_annotation_fields(
             f"Unknown fragment charge codes: {fragment_charges[bad_charges].unique().tolist()}. "
             f"Valid: {list(ALLOWED_FRAGMENT_CHARGES)}"
         )
+
+    type_unannotated = fragment_types == UNANNOTATED_TYPE
+    charge_unannotated = fragment_charges == UNANNOTATED_TYPE
+    if not torch.equal(type_unannotated, charge_unannotated):
+        raise ValueError("Fragment type and charge annotation masks must match.")
 
     type_padding = fragment_types == FRAGMENT_PAD_VALUE
     if not torch.equal(type_padding, fragment_charges == FRAGMENT_PAD_VALUE) or not torch.equal(

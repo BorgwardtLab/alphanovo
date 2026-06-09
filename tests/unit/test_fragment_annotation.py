@@ -50,8 +50,8 @@ class TestMapFragmentCharges:
 
 class TestBuildFragmentAnnotationTargets:
     def test_only_supervises_labeled_one_plus_and_two_plus(self):
-        raw_types = torch.tensor([[98, 121, 255, 98]])
-        raw_charges = torch.tensor([[1, 2, 255, 255]])
+        raw_types = torch.tensor([[98, 121, 255, -100]])
+        raw_charges = torch.tensor([[1, 2, 255, -100]])
 
         ion_targets, charge_targets, labeled_mask, open_set_mask = build_fragment_annotation_targets(
             raw_types,

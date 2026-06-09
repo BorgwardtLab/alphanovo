@@ -17,6 +17,19 @@ class TestValidateFragmentAnnotationFields:
 
         validate_fragment_annotation_fields(types, charges, numbers)
 
+    @pytest.mark.parametrize(
+        ("types", "charges"),
+        [
+            (torch.tensor([[98, 255]]), torch.tensor([[1, 1]])),
+            (torch.tensor([[255, 98]]), torch.tensor([[1, 255]])),
+        ],
+    )
+    def test_mismatched_annotation_masks_raise(self, types, charges):
+        numbers = torch.tensor([[1, 1]])
+
+        with pytest.raises(ValueError, match="annotation masks must match"):
+            validate_fragment_annotation_fields(types, charges, numbers)
+
     def test_unknown_type_code_raises(self):
         types = torch.tensor([[98, 42]])
         charges = torch.tensor([[1, 1]])
@@ -35,7 +48,7 @@ class TestValidateFragmentAnnotationFields:
 
     def test_mismatched_padding_masks_raise(self):
         types = torch.tensor([[98, -100]])
-        charges = torch.tensor([[1, 255]])
+        charges = torch.tensor([[1, -100]])
         numbers = torch.tensor([[1, 255]])
 
         with pytest.raises(ValueError, match="padding masks must match"):
