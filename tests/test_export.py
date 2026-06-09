@@ -42,6 +42,17 @@ def test_tokens_to_mod_annotations_terminal_mods(alphabet, encode_tokens):
     assert mod_sites_out.split(";") == ["0", "-1"]
 
 
+def test_tokens_to_mod_annotations_residue_specific_nterm_mod(alphabet, encode_tokens):
+    sequence = "QPEPTIDE"
+    mods = "Gln->pyro-Glu@Q^Any_N-term"
+    mod_sites = "1"
+    tokens = torch.tensor([alphabet.cls_idx, *encode_tokens(sequence, mods, mod_sites), alphabet.eos_idx])
+    seq_out, mods_out, mod_sites_out = alphabet.tokens_to_mod_annotations(tokens)
+    assert seq_out == sequence
+    assert mods_out == mods
+    assert mod_sites_out == mod_sites
+
+
 def test_tokens_to_mod_annotations_no_mods(alphabet, encode_tokens):
     sequence = "TEST"
     tokens = torch.tensor([alphabet.cls_idx, *encode_tokens(sequence), alphabet.eos_idx])
@@ -166,8 +177,8 @@ def test_export_predictions_as_speclib(tmp_path, alphabet, encode_tokens):
     prec_df = exported.precursor_df
     assert len(prec_df) == 1
     assert prec_df.iloc[0]["sequence"] == base_sequence
-    assert prec_df.iloc[0]["mods"] == (mods if mods else "")
-    assert prec_df.iloc[0]["mod_sites"] == (mod_sites if mod_sites else "")
+    assert prec_df.iloc[0]["mods"] == (mods or "")
+    assert prec_df.iloc[0]["mod_sites"] == (mod_sites or "")
     assert prec_df.iloc[0]["source_spec_idx"] == spec_idx
     assert "sequence_coverage" in prec_df.columns
     assert "sequence_gini" in prec_df.columns

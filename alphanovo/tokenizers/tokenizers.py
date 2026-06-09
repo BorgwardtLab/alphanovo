@@ -147,17 +147,14 @@ class Alphabet:
 
         parsed_locations = [(mod, mass, mod[1:-1].split("@", 1)[1]) for mod, mass in modifications.items()]
 
-        residue_mods = [
-            (mod, mass, location.split("^", 1)[0] if "^" in location else location)
-            for mod, mass, location in parsed_locations
-            if location in amino_acids or ("^" in location and "Any_N-term" not in location)
-        ]
-
-        terminal_mods = [
-            (mod, mass)
-            for mod, mass, location in parsed_locations
-            if location not in amino_acids and ("^" not in location or "Any_N-term" in location)
-        ]
+        residue_mods = []
+        terminal_mods = []
+        for mod, mass, location in parsed_locations:
+            base_aa = location.split("^", 1)[0]
+            if base_aa in amino_acids:
+                residue_mods.append((mod, mass, base_aa))
+            else:
+                terminal_mods.append((mod, mass))
 
         for mod, mass, base_aa in residue_mods:
             if base_aa not in masses_dict:
@@ -318,8 +315,8 @@ class Alphabet:
             if token in smiles_equivalences:
                 continue
             if "@" in token:
-                parts = token.split("@")
-                unmod_token = parts[-1].strip("]")
+                location = token.rsplit("@", 1)[-1].strip("]")
+                unmod_token = location.split("^", 1)[0]
                 if len(unmod_token) == 1 and mod_idx not in smiles_equivalences:
                     unmod_idx = tok_to_idx[unmod_token]
                     mod_to_unmod_idx[mod_idx] = unmod_idx
@@ -357,6 +354,7 @@ class Alphabet:
             if (chr(i).isalnum() and not chr(i).isupper()) or chr(i) in "!@#$%^&*()_+-=[]{}|;:,.<>/?"
         ]
         char_idx = 0
+        private_use_idx = 0xE000
 
         for i, tok in idx_to_tok.items():
             if len(tok) == 1:
@@ -365,17 +363,21 @@ class Alphabet:
                 idx_to_single_char[i] = tok
                 used_chars.add(tok)
             else:
-                # For longer tokens, assign next available character
-                while char_idx < len(available_chars):
-                    next_char = available_chars[char_idx]
-                    char_idx += 1
+                while True:
+                    if char_idx < len(available_chars):
+                        next_char = available_chars[char_idx]
+                        char_idx += 1
+                    elif private_use_idx <= 0xF8FF:
+                        next_char = chr(private_use_idx)
+                        private_use_idx += 1
+                    else:
+                        raise ValueError(
+                            f"Ran out of available characters. Need more characters to represent token: {tok}"
+                        )
                     if next_char not in used_chars:
                         idx_to_single_char[i] = next_char
                         used_chars.add(next_char)
                         break
-                else:
-                    # If we've exhausted all available characters
-                    raise ValueError(f"Ran out of available characters. Need more characters to represent token: {tok}")
 
         return idx_to_single_char
 
@@ -591,6 +593,13 @@ class Alphabet:
             token_str = self.idx_to_tok[int(idx)]
             if "@" in token_str:
                 mod_name = token_str.strip("[]")
+                location = mod_name.rsplit("@", 1)[-1]
+                residue_location = location.split("^", 1)[0]
+                if len(residue_location) == 1:
+                    position += 1
+                    mods.append(mod_name)
+                    mod_sites.append(str(position))
+                    continue
                 if "N-term" in mod_name:
                     mods.append(mod_name)
                     mod_sites.append("0")

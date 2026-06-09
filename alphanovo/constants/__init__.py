@@ -1,5 +1,6 @@
 from alphanovo.constants.constants import (
     AMINO_ACIDS,
+    METAPTCM_MODIFICATIONS,
     MODIFICATIONS,
     SMILES_EQUIVALENCES,
     VOCABULARY,
@@ -7,6 +8,7 @@ from alphanovo.constants.constants import (
 
 __all__ = [
     "AMINO_ACIDS",
+    "METAPTCM_MODIFICATIONS",
     "MODIFICATIONS",
     "SMILES_EQUIVALENCES",
     "VOCABULARY",
