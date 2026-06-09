@@ -12,11 +12,13 @@ from typing import TYPE_CHECKING, Literal
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import seaborn as sns
 import typer
 import yaml
 from loguru import logger
+from matplotlib.figure import SubFigure
 from matplotlib.font_manager import FontProperties
-from matplotlib.patches import PathPatch
+from matplotlib.patches import PathPatch, Rectangle
 from matplotlib.text import TextPath
 from matplotlib.transforms import Affine2D
 from motifs import AMINO_ACIDS
@@ -88,7 +90,6 @@ IFNGAMMA_ROW_ORDER: tuple[str, ...] = ("no_alphanovo", "alphanovo")
 FONT_TICK = 6
 FONT_LABEL = 7
 FONT_TITLE = 7
-FONT_LEGEND = 7
 FONT_TABLE = 6
 AXIS_LINE_COLOR = "#888888"
 AXIS_LINE_WIDTH = 0.4
@@ -105,17 +106,17 @@ class JaccardPlotData:
     pairwise: pd.DataFrame
     summary: pd.DataFrame
     title: str
-    xticklabels: tuple[str, str]
+    xticklabels: tuple[str, ...]
     ymin: float
     ymax: float
     yticks: tuple[float, ...]
     yticklabels: tuple[str, ...]
-    comparison_order: tuple[str, str]
+    comparison_order: tuple[str, ...]
     jitter_widths: dict[str, float]
+    palette: dict[str, tuple[str, str]]
+    point_opacities: dict[str, float]
+    brackets: tuple[tuple[int, int, str], ...] = ()
     draw_y_break: bool = False
-    within_opacity: float = 0.85
-    across_opacity: float = 0.85
-    p_value_label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -342,11 +343,26 @@ def jaccard_title(peptide_subset: str, score_column: str, score_threshold: float
     return f"{title} {score_label}>{score_threshold:g}"
 
 
+def significance_stars(p_value: float) -> str:
+    """Return GraphPad-style significance notation for a p-value."""
+    if p_value < 1e-4:
+        return "****"
+    if p_value < 1e-3:
+        return "***"
+    if p_value < 1e-2:
+        return "**"
+    if p_value < 5e-2:
+        return "*"
+    return "n.s."
+
+
 def format_p_value(p_value: float) -> str:
-    """Return a compact p-value label."""
+    """Return a compact p-value label with a trailing significance marker."""
     if p_value >= 0.001:
-        return f"p = {p_value:.3f}"
-    return f"p = {p_value:.1e}".replace("e-0", "e-").replace("e+0", "e+")
+        base = f"p = {p_value:.3f}"
+    else:
+        base = f"p = {p_value:.1e}".replace("e-0", "e-").replace("e+0", "e+")
+    return f"{base} {significance_stars(p_value)}"
 
 
 def paired_sign_flip_permutation_p_value(
@@ -512,22 +528,47 @@ def _jaccard_plot_data(  # noqa: PLR0913
     score_threshold: float | None,
     p_value_label: str,
 ) -> JaccardPlotData:
-    """Assemble the Jaccard panel with its shared render parameters."""
+    """Assemble the Jaccard panel, splitting technical replicates by treatment condition."""
+    del p_value_label  # superseded by per-stratum brackets computed below
+    pairwise = pairwise.copy()
+    pairwise["subcomparison"] = [
+        ("technical_untreated" if condition == "baseline" else "technical_ifng")
+        if comparison == "technical"
+        else "case_control"
+        for comparison, condition in zip(pairwise["comparison"], pairwise["condition_a"], strict=False)
+    ]
+    order = ("technical_untreated", "technical_ifng", "case_control")
+    sub_summary = (
+        pairwise.groupby("subcomparison", as_index=False)["jaccard"]
+        .mean()
+        .rename(columns={"subcomparison": "comparison", "jaccard": "mean_jaccard"})
+    )
+    # paired (per cell-line) sign-flip p-value for each technical stratum vs case-control
+    per_pair = pairwise.pivot_table(index="pair_a", columns="subcomparison", values="jaccard", aggfunc="mean")
+    p_untreated = paired_sign_flip_permutation_p_value(
+        (per_pair["technical_untreated"] - per_pair["case_control"]).dropna()
+    )
+    p_ifng = paired_sign_flip_permutation_p_value((per_pair["technical_ifng"] - per_pair["case_control"]).dropna())
+    teal_light, teal, gray = "#7cc4cc", "#308b95", "#666666"
     return JaccardPlotData(
         pairwise=pairwise,
-        summary=summary,
+        summary=sub_summary,
         title=jaccard_title(peptide_subset, score_column, score_threshold),
-        xticklabels=("Technical", "Case-ctrl"),
+        xticklabels=("Technical\nuntreated", "Technical\nIFN-$\\gamma$", "Case-\ncontrol"),
         ymin=0.15,
-        ymax=0.70,
+        ymax=0.90,
         yticks=(0.15, 0.3, 0.4, 0.5, 0.6, 0.7),
         yticklabels=("0", "0.3", "0.4", "0.5", "0.6", "0.7"),
-        comparison_order=("technical", "case_control"),
-        jitter_widths={"technical": 0.075, "case_control": 0.110},
+        comparison_order=order,
+        jitter_widths={"technical_untreated": 0.085, "technical_ifng": 0.085, "case_control": 0.11},
+        palette={
+            "technical_untreated": (teal_light, teal_light),
+            "technical_ifng": (teal, teal),
+            "case_control": (gray, gray),
+        },
+        point_opacities={"technical_untreated": 0.8, "technical_ifng": 0.8, "case_control": 0.45},
+        brackets=((1, 2, significance_stars(p_ifng)), (0, 2, significance_stars(p_untreated))),
         draw_y_break=True,
-        within_opacity=0.85,
-        across_opacity=0.45,
-        p_value_label=p_value_label,
     )
 
 
@@ -761,7 +802,9 @@ def draw_logo_letter(  # noqa: PLR0913
     ax.add_patch(PathPatch(transform.transform_path(text_path), facecolor=color, edgecolor="none", linewidth=0))
 
 
-def plot_logo(ax: plt.Axes, info: pd.DataFrame, *, show_ylabel: bool) -> None:
+def plot_logo(
+    ax: plt.Axes, info: pd.DataFrame, *, show_ylabel: bool, label_fs: float = FONT_LABEL, tick_fs: float = FONT_TICK
+) -> None:
     """Render a sequence logo on `ax` from an information matrix."""
     positions = list(range(1, len(info) + 1))
     for position in positions:
@@ -788,54 +831,54 @@ def plot_logo(ax: plt.Axes, info: pd.DataFrame, *, show_ylabel: bool) -> None:
     ax.set_yticks([0, 2, 4])
     if show_ylabel:
         ax.set_yticklabels(["0", "2", "4"])
-        ax.set_ylabel("bits", fontsize=FONT_LABEL)
+        ax.set_ylabel("bits", fontsize=label_fs)
     else:
         ax.set_yticklabels([])
     style_axes(ax)
+    ax.tick_params(axis="both", labelsize=tick_fs)
 
 
-def plot_counts_table(ax: plt.Axes, counts: pd.DataFrame, models: list[str]) -> None:
-    """Render the per-allele binder-count table beneath one logo."""
+def plot_counts_table(ax: plt.Axes, counts: pd.DataFrame, models: list[str], table_fs: float = FONT_TABLE) -> None:
+    """Render the per-allele binder-count table beneath one logo.
+
+    Model identity is a colour swatch (matching the binder-curve legend) instead of a wide
+    name column, so the counts and ratios stay legible at the small on-page size.
+    """
     ordered = counts.set_index("model").loc[models].reset_index()
     binder_counts = ordered["n_binders"].astype(int)
     best_count_idx = binder_counts.idxmax()
     runner_up_count_idx = binder_counts.drop(best_count_idx).idxmax()
 
-    cell_text = [
-        [row.model, f"{int(row.n_binders):,}", f"{row.binder_ratio:.1%}"] for row in ordered.itertuples(index=False)
-    ]
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1)
     ax.axis("off")
-    table = ax.table(
-        cellText=cell_text,
-        colLabels=["Model", "Binders", "Ratio"],
-        colLoc="center",
-        cellLoc="center",
-        bbox=(0.0, 0.0, 1.0, 1.0),
-        edges="open",
-    )
-    table.auto_set_font_size(False)  # noqa: FBT003
-    table.set_fontsize(FONT_TABLE)
-    for (row_idx, column), cell in table.get_celld().items():
-        cell.set_linewidth(0.0)
-        if row_idx == 0:
-            cell.set_text_props(weight="bold", color="#333333")
-            cell.visible_edges = "B"
-            cell.set_linewidth(AXIS_LINE_WIDTH)
-            cell.set_edgecolor(AXIS_LINE_COLOR)
-            continue
-        data_idx = row_idx - 1
-        if column == 0:
-            model = ordered.iloc[data_idx]["model"]
-            cell.set_text_props(color=EDGE_COLORS[model])
-        elif column == 1:
-            if data_idx == best_count_idx:
-                cell.set_text_props(weight="bold")
-            elif data_idx == runner_up_count_idx:
-                cell.set_text_props(style="italic")
-        if row_idx == len(cell_text):
-            cell.visible_edges = "B"
-            cell.set_linewidth(AXIS_LINE_WIDTH)
-            cell.set_edgecolor(AXIS_LINE_COLOR)
+    n_rows = len(ordered)
+    # One "count (ratio)" string per row, swatch keyed to the shared legend. Rows are spread
+    # evenly across the cell so the line spacing scales with the (variable) cell height -- no
+    # overlap however short the cell gets. No header: the caption gives "per-model binder
+    # counts and ratios".
+    top, bottom = 0.74, 0.26  # rows span a smaller band -> less whitespace between lines
+    row_ys = [top - (top - bottom) * i / (n_rows - 1) for i in range(n_rows)] if n_rows > 1 else [0.5]
+    swatch_h = (top - bottom) / n_rows * 0.55
+    swatch_x, swatch_w = 0.03, 0.10  # swatch occupies x in [0.03, 0.13]
+    x_text = 0.18  # number is LEFT-aligned starting past the swatch -> can never overlap it
+    for i, row in enumerate(ordered.itertuples(index=False)):
+        y = row_ys[i]
+        ax.add_patch(
+            Rectangle(
+                (swatch_x, y - swatch_h / 2), swatch_w, swatch_h, facecolor=EDGE_COLORS[row.model], edgecolor="none"
+            )
+        )
+        ax.text(
+            x_text,
+            y,
+            f"{int(row.n_binders):,} ({row.binder_ratio:.1%})",
+            ha="left",
+            va="center",
+            fontsize=table_fs,
+            fontweight="bold" if i == best_count_idx else "normal",
+            fontstyle="italic" if i == runner_up_count_idx else "normal",
+        )
 
 
 def plot_curve_axis(  # noqa: PLR0913
@@ -849,51 +892,42 @@ def plot_curve_axis(  # noqa: PLR0913
     show_ylabel: bool,
     show_xlabel: bool,
     show_title: bool,
+    show_xticklabels: bool = True,
+    label_fs: float = FONT_LABEL,
+    title_fs: float = FONT_TITLE,
+    tick_fs: float = FONT_TICK,
 ) -> None:
     """Plot one binder-curve axis (one metric for one dataset)."""
     for model in models:
         sub = curves[(model, dataset)]
-        ax.plot(sub["percentile"], sub[metric], color=EDGE_COLORS[model], linewidth=0.9)
+        sns.lineplot(data=sub, x="percentile", y=metric, color=EDGE_COLORS[model], linewidth=0.9, ax=ax, legend=False)
+    ax.set_xlabel("")  # seaborn auto-labels the axes; clear and set explicitly below
+    ax.set_ylabel("")
     ax.set_xlim(0, 100)
     ax.invert_xaxis()
-    ax.set_xticks([100, 80, 60, 40, 20, 0])
+    ax.set_xticks([100, 50, 0])
     if metric == "n_binders":
         ax.set_ylim(0, 65000)
         ax.set_yticks([0, 20000, 40000, 60000])
         ax.set_yticklabels(["0", "2", "4", "6"] if show_ylabel else [])
         if show_ylabel:
-            ax.set_ylabel("Number of binders ($10^4$)", fontsize=FONT_LABEL)
+            ax.set_ylabel("Binder count ($10^4$)", fontsize=label_fs)
     else:
         ax.set_ylim(0, 0.9)
         ax.set_yticks([0, 0.3, 0.6, 0.9])
         ax.set_yticklabels(["0", "0.3", "0.6", "0.9"] if show_ylabel else [])
         if show_ylabel:
-            ax.set_ylabel(ylabel, fontsize=FONT_LABEL)
+            ax.set_ylabel(ylabel, fontsize=label_fs)
     if show_xlabel:
-        ax.set_xlabel("Confidence percentile cutoff", fontsize=FONT_LABEL)
-    else:
+        ax.set_xlabel("Confidence percentile cutoff", fontsize=label_fs)
+    if not show_xticklabels:
         ax.set_xticklabels([])
     if show_title:
-        ax.set_title(dataset, fontsize=FONT_TITLE, weight="bold", pad=2)
+        ax.set_title(dataset, fontsize=title_fs, weight="bold", pad=2)
     ax.grid(visible=True, which="major", color="#dddddd", linewidth=0.3)
     ax.set_axisbelow(True)
     style_axes(ax)
-
-
-def plot_model_legend(ax: plt.Axes, models: list[str]) -> None:
-    """Render a vertical model-color legend."""
-    ax.axis("off")
-    handles = [plt.Line2D([0], [0], color=EDGE_COLORS[model], linewidth=1.2, label=model) for model in models]
-    ax.legend(
-        handles=handles,
-        loc="center",
-        ncols=1,
-        frameon=False,
-        fontsize=FONT_LEGEND,
-        handlelength=1.5,
-        handletextpad=0.4,
-        labelspacing=0.6,
-    )
+    ax.tick_params(axis="both", labelsize=tick_fs)
 
 
 def pearson_correlation(x: pd.Series, y: pd.Series) -> tuple[float, float]:
@@ -913,6 +947,10 @@ def plot_ifngamma_panel(  # noqa: PLR0913
     show_ylabel: bool,
     show_title: bool,
     show_row_label: bool,
+    label_fs: float = FONT_LABEL,
+    tick_fs: float = FONT_TICK,
+    annot_fs: float = FONT_TICK,
+    title_fs: float = FONT_TITLE,
 ) -> None:
     """Plot one IFN-gamma scatter panel (one terminus x one row)."""
     ax.scatter(
@@ -937,7 +975,7 @@ def plot_ifngamma_panel(  # noqa: PLR0913
         transform=ax.transAxes,
         ha="left",
         va="top",
-        fontsize=FONT_TICK,
+        fontsize=annot_fs,
         bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.78, "pad": 1.2},
     )
     ax.set_xlim(panel_data.x_min, panel_data.x_max)
@@ -945,9 +983,9 @@ def plot_ifngamma_panel(  # noqa: PLR0913
     ax.set_xticks([-0.5, 0, 0.5, 1.0, 1.5, 2.0, 2.5])
     ax.set_yticks([-10, -5, 0, 5, 10, 15, 20])
     if show_title:
-        ax.set_title(f"{terminus}-terminus, Hydrophobic", fontsize=FONT_TITLE, weight="bold", pad=2)
+        ax.set_title(f"{terminus}-terminus,\nHydrophobic", fontsize=title_fs, weight="bold", pad=2, linespacing=0.95)
     if show_xlabel:
-        ax.set_xlabel("HLA upregulation (log2 FC)", fontsize=FONT_LABEL)
+        ax.set_xlabel("HLA upregulation (log2 FC)", fontsize=label_fs)
     else:
         ax.set_xticklabels([])
     if not show_ylabel:
@@ -961,26 +999,19 @@ def plot_ifngamma_panel(  # noqa: PLR0913
             rotation=90,
             ha="center",
             va="center",
-            fontsize=FONT_LABEL,
+            fontsize=label_fs,
         )
     style_axes(ax)
+    ax.tick_params(axis="both", labelsize=tick_fs)
 
 
 def plot_jaccard(ax: plt.Axes, jaccard_data: JaccardPlotData) -> None:
     """Plot the bottom-right pairwise-Jaccard panel."""
     x_positions = {comparison: float(index) for index, comparison in enumerate(jaccard_data.comparison_order)}
-    opacities = {
-        jaccard_data.comparison_order[0]: jaccard_data.within_opacity,
-        jaccard_data.comparison_order[1]: jaccard_data.across_opacity,
-    }
-    point_colors = {
-        jaccard_data.comparison_order[0]: ("#308b95", "#308b95"),
-        jaccard_data.comparison_order[1]: ("#404040", "#666666"),
-    }
     for seed, (comparison, x_center) in enumerate(x_positions.items()):
-        subset = jaccard_data.pairwise[jaccard_data.pairwise["comparison"] == comparison]
+        subset = jaccard_data.pairwise[jaccard_data.pairwise["subcomparison"] == comparison]
         offsets = deterministic_jitter(len(subset), jaccard_data.jitter_widths[comparison], seed)
-        face, edge = point_colors[comparison]
+        face, edge = jaccard_data.palette[comparison]
         ax.scatter(
             [x_center + offset for offset in offsets],
             subset["jaccard"].to_numpy(),
@@ -988,7 +1019,7 @@ def plot_jaccard(ax: plt.Axes, jaccard_data: JaccardPlotData) -> None:
             facecolor=face,
             edgecolor=edge,
             linewidth=0.3,
-            alpha=opacities[comparison],
+            alpha=jaccard_data.point_opacities[comparison],
         )
     for row in jaccard_data.summary.itertuples(index=False):
         if row.comparison not in x_positions:
@@ -1000,15 +1031,16 @@ def plot_jaccard(ax: plt.Axes, jaccard_data: JaccardPlotData) -> None:
             color="black",
             linewidth=0.9,
         )
-    if jaccard_data.p_value_label is not None:
-        y_range = jaccard_data.ymax - jaccard_data.ymin
-        bracket_y = jaccard_data.ymax - 0.105 * y_range
-        tip_y = jaccard_data.ymax - 0.060 * y_range
-        ax.plot([0, 0, 1, 1], [bracket_y, tip_y, tip_y, bracket_y], color="#999999", linewidth=0.4)
+    y_range = jaccard_data.ymax - jaccard_data.ymin
+    data_top = max(jaccard_data.yticks)
+    for level, (left_idx, right_idx, label) in enumerate(jaccard_data.brackets):
+        base = data_top + (0.03 + 0.09 * level) * y_range
+        bar = base + 0.04 * y_range
+        ax.plot([left_idx, left_idx, right_idx, right_idx], [base, bar, bar, base], color="#999999", linewidth=0.4)
         ax.text(
-            0.5,
-            jaccard_data.ymax - 0.04 * y_range,
-            jaccard_data.p_value_label,
+            (left_idx + right_idx) / 2.0,
+            bar + 0.004 * y_range,
+            label,
             ha="center",
             va="bottom",
             fontsize=FONT_TICK,
@@ -1020,15 +1052,15 @@ def plot_jaccard(ax: plt.Axes, jaccard_data: JaccardPlotData) -> None:
             y0 = jaccard_data.ymin + break_offset * y_range
             y1 = jaccard_data.ymin + (break_offset + 0.040) * y_range
             ax.plot(
-                [-0.305, -0.255],
+                [-0.625, -0.575],
                 [y0, y1],
                 color="#a0a0a0",
                 linewidth=0.45,
                 clip_on=False,
             )
-    ax.set_xlim(-0.28, 1.28)
+    ax.set_xlim(-0.6, 2.6)
     ax.set_ylim(jaccard_data.ymin, jaccard_data.ymax)
-    ax.set_xticks([0, 1])
+    ax.set_xticks(list(range(len(jaccard_data.comparison_order))))
     ax.set_xticklabels(list(jaccard_data.xticklabels))
     ax.set_yticks(list(jaccard_data.yticks))
     ax.set_yticklabels(list(jaccard_data.yticklabels))
@@ -1037,7 +1069,7 @@ def plot_jaccard(ax: plt.Axes, jaccard_data: JaccardPlotData) -> None:
     style_axes(ax)
 
 
-ALL_PANELS = ("logos", "curves", "legend", "ifngamma", "jaccard")
+ALL_PANELS = ("combined", "ifngamma", "jaccard")
 
 
 def _save_panel(fig: plt.Figure, output_dir: Path, stem: str, formats: tuple[str, ...]) -> None:
@@ -1059,6 +1091,30 @@ def _clean_panel_outputs(output_dir: Path) -> None:
             old_path.unlink()
 
 
+def _render_logo_grid(parent: SubFigure, counts: pd.DataFrame | None, models: list[str], reference_dir: Path) -> None:
+    """Panel a: a 2x3 grid of per-allele sequence logos above their binder-count tables."""
+    # One sub-figure per allele; logo plot and table share the same x-extent (equal width),
+    # at fixed positions so editing the table never reflows the logos. The logo sits slightly
+    # below the cell top so the bold panel letter "a" clears the first logo's top y-tick.
+    logo_x, logo_w = 0.18, 0.80
+    logo_cells = parent.subfigures(2, 3, wspace=0.01, hspace=0.02)
+    for idx, allele in enumerate(A375_ALLELES):
+        block, col = divmod(idx, 3)
+        cell = logo_cells[block, col]
+        logo_ax = cell.add_axes((logo_x, 0.46, logo_w, 0.45))
+        table_ax = cell.add_axes((logo_x, 0.02, logo_w, 0.40))
+        logo_ax.set_title(display_allele(allele), fontsize=6, weight="bold", pad=1.5)
+        plot_logo(
+            logo_ax,
+            reference_information_matrix(allele, reference_dir),
+            show_ylabel=(col == 0),
+            label_fs=5.5,
+            tick_fs=5,
+        )
+        plot_counts_table(table_ax, counts[counts["allele"] == allele], models, table_fs=6.5)
+    parent.text(0.0, 1.0, "a", fontsize=9, fontweight="bold", va="top", ha="left")
+
+
 def render_individual_panels(  # noqa: C901, PLR0913
     output_dir: Path,
     models: list[str],
@@ -1075,49 +1131,6 @@ def render_individual_panels(  # noqa: C901, PLR0913
     apply_style()
     if set(wanted) == set(ALL_PANELS):
         _clean_panel_outputs(output_dir)
-
-    if "logos" in wanted:
-        for allele in A375_ALLELES:
-            fig = plt.figure(figsize=(2.15, 1.85))
-            grid = fig.add_gridspec(2, 1, height_ratios=[2.0, 1.15], hspace=0.35)
-            logo_ax = fig.add_subplot(grid[0])
-            table_ax = fig.add_subplot(grid[1])
-            logo_ax.set_title(display_allele(allele), fontsize=FONT_TITLE, weight="bold", pad=2)
-            plot_logo(logo_ax, reference_information_matrix(allele, reference_dir), show_ylabel=True)
-            plot_counts_table(table_ax, counts[counts["allele"] == allele], models)
-            _save_panel(fig, output_dir, f"panel_logo_{safe_allele_name(allele)}", formats)
-
-    if "curves" in wanted:
-        for dataset in datasets[:2]:
-            fig, axes = plt.subplots(2, 1, figsize=(2.45, 2.30), sharex=False)
-            plot_curve_axis(
-                axes[0],
-                curves,
-                models,
-                dataset,
-                "n_binders",
-                "",
-                show_ylabel=True,
-                show_xlabel=False,
-                show_title=True,
-            )
-            plot_curve_axis(
-                axes[1],
-                curves,
-                models,
-                dataset,
-                "binder_ratio",
-                "Binder ratio",
-                show_ylabel=True,
-                show_xlabel=True,
-                show_title=False,
-            )
-            _save_panel(fig, output_dir, f"panel_binder_curves_{safe_plot_name(dataset)}", formats)
-
-    if "legend" in wanted:
-        fig, ax = plt.subplots(figsize=(1.25, 1.35))
-        plot_model_legend(ax, models)
-        _save_panel(fig, output_dir, "panel_model_legend", formats)
 
     if "ifngamma" in wanted:
         for row_name in ifngamma_data.rows:
@@ -1136,10 +1149,13 @@ def render_individual_panels(  # noqa: C901, PLR0913
                     show_ylabel=True,
                     show_title=False,
                     show_row_label=False,
+                    label_fs=9,
+                    tick_fs=8,
+                    annot_fs=9,  # larger than the 7/6 default (panel is ~0.5x scaled in LaTeX)
                 )
                 ax.set_title(
                     f"{IFNGAMMA_ROW_LABELS[row_name]} · {terminus}-terminus",
-                    fontsize=FONT_TITLE,
+                    fontsize=8,
                     weight="bold",
                     pad=2,
                 )
@@ -1149,6 +1165,142 @@ def render_individual_panels(  # noqa: C901, PLR0913
         fig, ax = plt.subplots(figsize=(2.20, 1.85))
         plot_jaccard(ax, jaccard_data)
         _save_panel(fig, output_dir, "panel_jaccard", formats)
+
+    if "combined" in wanted:
+        # The WHOLE of Fig 2 as one figure, rendered 1:1 at ~\textwidth (\includegraphics unscaled)
+        # so every panel's fonts share one scale. Stacked rows: a (placeholder), b|c (logos / binder
+        # curves), shared model legend, d|e (IFN-gamma / Jaccard).
+        fig_w = (
+            0.965 * 372.0 / 72.27
+        )  # slightly under \textwidth so the tight-bbox export (which adds the edge labels) still fits
+        fig = plt.figure(figsize=(fig_w, fig_w * 1.10), layout="constrained")
+        sf_bc, sf_leg, sf_dark, sf_de = fig.subfigures(4, 1, height_ratios=[2.75, 0.12, 0.8, 2.75], hspace=0.0)
+
+        # a | b -- benchmark: sequence logos (a) and binder-recovery curves (b)
+        sf_b, sf_c = sf_bc.subfigures(1, 2, width_ratios=[0.60, 0.40], wspace=0.0)
+
+        # a -- per-allele sequence logos with binder-count tables
+        _render_logo_grid(sf_b, counts, models, reference_dir)
+
+        # b -- binder-recovery curves (count / ratio x 10ms / 3ms)
+        grid_curves = sf_c.add_gridspec(2, 2, hspace=0.05, wspace=0.0375)
+        curve_axes = [[sf_c.add_subplot(grid_curves[r, c]) for c in range(2)] for r in range(2)]
+        for col, dataset in enumerate(datasets[:2]):
+            plot_curve_axis(
+                curve_axes[0][col],
+                curves,
+                models,
+                dataset,
+                "n_binders",
+                "",
+                show_ylabel=(col == 0),
+                show_xlabel=False,
+                show_xticklabels=False,
+                show_title=True,
+                label_fs=7,
+                title_fs=7,
+                tick_fs=6,
+            )
+            plot_curve_axis(
+                curve_axes[1][col],
+                curves,
+                models,
+                dataset,
+                "binder_ratio",
+                "Binder ratio",
+                show_ylabel=(col == 0),
+                show_xlabel=False,
+                show_xticklabels=True,
+                show_title=False,
+                label_fs=7,
+                title_fs=7,
+                tick_fs=6,
+            )
+        sf_c.supxlabel("Confidence percentile cutoff", fontsize=7)
+        sf_c.align_ylabels([curve_axes[0][0], curve_axes[1][0]])
+        sf_c.text(0.14, 0.99, "b", fontsize=9, fontweight="bold", va="top", ha="left")
+
+        # shared model legend (keys both the curve colours and the table swatches)
+        legend_handles = [plt.Line2D([0], [0], color=EDGE_COLORS[m], linewidth=1.6, label=m) for m in models]
+        sf_leg.legend(
+            handles=legend_handles,
+            loc="center",
+            ncol=len(models),
+            frameon=False,
+            fontsize=6.5,
+            handlelength=1.4,
+            handletextpad=0.5,
+            columnspacing=1.8,
+        )
+
+        # c -- dark-proteome discovery placeholder (gray box), directly below the benchmark
+        ax_c = sf_dark.add_axes((0.0, 0.0, 1.0, 1.0))
+        ax_c.axis("off")
+        ax_c.add_patch(
+            Rectangle(
+                (0.015, 0.08), 0.97, 0.84, facecolor="#f2f2f2", edgecolor="#c0c0c0", lw=0.5, transform=ax_c.transAxes
+            )
+        )
+        ax_c.text(
+            0.5,
+            0.5,
+            "Dark-proteome HLA ligand discovery (placeholder).\n"
+            "1,069 AlphaNovo/Peptide-PRISM ligands (1% FDR, 3 cell lines)\n"
+            "across sORF, 5'/3' UTR, ncRNA, off-frame and intergenic categories.\n"
+            "Panel to be added.",
+            transform=ax_c.transAxes,
+            ha="center",
+            va="center",
+            fontsize=6,
+            style="italic",
+            color="#666666",
+            linespacing=1.35,
+        )
+        sf_dark.text(0.005, 0.99, "c", fontsize=9, fontweight="bold", va="top", ha="left")
+
+        # d | e
+        sf_d, sf_e = sf_de.subfigures(1, 2, width_ratios=[0.58, 0.42], wspace=0.02)
+
+        # d -- IFN-gamma hydrophobic-shift 2x2 (rows = reference / AlphaNovo, cols = N / C terminus)
+        grid_ifn = sf_d.add_gridspec(2, 2, hspace=0.0, wspace=0.02)
+        ifn_rows = list(ifngamma_data.rows)
+        for r, row_name in enumerate(ifn_rows):
+            for c, terminus in enumerate(("N", "C")):
+                ax_ifn = sf_d.add_subplot(grid_ifn[r, c])
+                panel = ifngamma_data.records[
+                    (ifngamma_data.records["row"] == row_name) & (ifngamma_data.records["terminus"] == terminus)
+                ]
+                plot_ifngamma_panel(
+                    ax_ifn,
+                    panel,
+                    terminus,
+                    IFNGAMMA_ROW_LABELS[row_name],
+                    ifngamma_data,
+                    show_xlabel=(r == len(ifn_rows) - 1),
+                    show_ylabel=(c == 0),
+                    show_title=(r == 0),
+                    show_row_label=(c == 0),
+                    label_fs=7,
+                    tick_fs=6,
+                    annot_fs=6.5,
+                    title_fs=7,
+                )
+        sf_d.text(0.0, 0.99, "d", fontsize=9, fontweight="bold", va="top", ha="left")
+
+        # e -- pairwise Jaccard
+        ax_e = sf_e.add_subplot(1, 1, 1)
+        plot_jaccard(ax_e, jaccard_data)
+        sf_e.text(0.0, 0.99, "e", fontsize=9, fontweight="bold", va="top", ha="left")
+
+        output_dir.mkdir(parents=True, exist_ok=True)
+        for fmt in formats:
+            out_path = output_dir / f"panel_fig2.{fmt}"
+            # bbox_inches="tight" keeps the manually-placed edge labels (logo titles, "Bits",
+            # IFN-gamma row labels) from being clipped; fonts stay at their absolute pt size,
+            # so the natural-size \includegraphics in LaTeX preserves the 1:1 sizing.
+            fig.savefig(out_path, dpi=400, bbox_inches="tight", pad_inches=0.02)
+            logger.info(f"Saved {out_path}")
+        plt.close(fig)
 
 
 @app.command()
@@ -1233,7 +1385,7 @@ def main(  # noqa: PLR0913
 
     counts = curves = ifngamma_data = jaccard_data = None
 
-    if "logos" in wanted:
+    if "combined" in wanted:
         if cached_dir is not None:
             counts = load_cached_counts(cached_dir)
         else:
@@ -1243,11 +1395,11 @@ def main(  # noqa: PLR0913
             counts.to_csv(counts_path, sep="\t", index=False)
             write_count_csvs(counts, models, csv_dir)
 
-    if "curves" in wanted:
+    if "combined" in wanted:
         curve_source = curve_input or (cached_dir or root) / "binder_curve.tsv"
         curves = load_curve_data(curve_source, models, datasets)
 
-    if "jaccard" in wanted:
+    if "jaccard" in wanted or "combined" in wanted:
         if cached_dir is not None:
             jaccard_data = load_ifngamma_jaccard_data(
                 cached_dir, jaccard_peptide_subset, jaccard_score_column, jaccard_score_threshold
@@ -1263,7 +1415,7 @@ def main(  # noqa: PLR0913
                 csv_dir,
             )
 
-    if "ifngamma" in wanted:
+    if "ifngamma" in wanted or "combined" in wanted:
         if cached_dir is not None:
             ifngamma_data = load_ifngamma_panel_data(
                 cached_dir,

@@ -1,9 +1,11 @@
 # HLA Immunopeptidome Figure Pipeline
 
-Pipeline for generating the HLA-I benchmark inputs and standalone figure panels for
-A375 de novo peptide predictions. The panel renderer emits individual DTU reference
-motifs, per-allele binder counts, binder recovery curves, peptide sharing, and
-IFN-gamma hydrophobic-shift panels for manual downstream assembly.
+Pipeline for generating the HLA-I benchmark inputs and the combined Figure 2 panel for
+A375 de novo peptide predictions. The panel renderer assembles the whole figure as a
+single `panel_fig2` file -- reference motifs and per-allele binder counts, binder
+recovery curves, the dark-proteome placeholder, the IFN-gamma hydrophobic-shift grid,
+and the peptide-sharing Jaccard panel, with one shared model legend. The `ifngamma`
+and `jaccard` panels can still be rendered standalone via `--panels`.
 
 ## Pipeline overview
 
@@ -19,7 +21,7 @@ flowchart TD
     E --> H
     G --> H
     I[IFN-gamma peptide reports] --> H
-    H --> J[reference_binder_counts_unfiltered_panels/*.pdf and *.png]
+    H --> J[panel_fig2.pdf / panel_fig2.png -- combined Figure 2]
 ```
 
 `run_binder_curve.py` supports AlphaNovo, InstaNovo, PiPrimeNovo, and staged
@@ -70,7 +72,7 @@ Available subsets:
 | `controls` | files containing `_wt_` |
 | `treated` | files containing `_TYW2_` |
 
-### Regenerate standalone panels from controls-only outputs
+### Regenerate the combined Figure 2 panel from controls-only outputs
 
 ```bash
 uv run python experiments/hla/plot_reference_binder_counts.py \
@@ -84,12 +86,12 @@ The default output directory is:
 /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/reference_binder_counts_unfiltered_panels/
 ```
 
-It is cleaned before each render and then populated with one PDF and one PNG per
-standalone panel.
+It is populated with the combined `panel_fig2.{pdf,png}` (output formats are
+configurable with `--formats`). Pass `--panels ifngamma,jaccard` to additionally
+emit those two panels standalone.
 
-In the generated per-allele tables, the binder-count column highlights the best
-value in bold and the runner-up in italic; the binder-ratio column is
-unstyled.
+In the per-allele count tables, each model's `count (ratio)` text is keyed by colour
+to the shared model legend.
 
 ### Running external model inference
 
@@ -153,9 +155,11 @@ A375 melanoma HLA class I genotype (Cellosaurus CVCL_0132):
 | `predict_binding.py` | `--netmhcpan-home` | project path | NetMHCpan 4.2 path |
 | `run_binder_curve.py` | `--sample-subset` | `all` | Prediction files to include: `all`, `controls` (`*_wt_*`), or `treated` (`*_TYW2_*`) |
 | `run_binder_curve.py` | `--reuse-binding-predictions` | disabled | Filter existing all-sample binding predictions locally instead of submitting NetMHCpan jobs |
-| `plot_reference_binder_counts.py` | `--output-dir` | `<FIGURE_DATA_DIR>/reference_binder_counts_unfiltered_panels` | Directory for standalone panel PDFs/PNGs |
+| `plot_reference_binder_counts.py` | `--output-dir` | `<FIGURE_DATA_DIR>/reference_binder_counts_unfiltered_panels` | Output directory for `panel_fig2` (and standalone `ifngamma`/`jaccard` panels) |
 | `plot_reference_binder_counts.py` | `--root` | `data/binder_recovery` | Binder recovery output root |
 | `plot_reference_binder_counts.py` | `--curve-input` | `<root>/binder_curve.tsv` | Combined binder-curve TSV |
+| `plot_reference_binder_counts.py` | `--formats` | `pdf,png` | Comma-separated output formats (e.g. `pdf,svg,png`) |
+| `plot_reference_binder_counts.py` | `--panels` | `all` | Subset to render: comma list of `combined,ifngamma,jaccard` |
 
 ## Future directions
 
