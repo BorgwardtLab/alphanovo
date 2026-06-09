@@ -15,12 +15,10 @@ import pandas as pd
 import seaborn as sns
 import typer
 import yaml
+from logo import FONT_LABEL, FONT_TICK, plot_logo, style_axes
 from loguru import logger
 from matplotlib.figure import SubFigure
-from matplotlib.font_manager import FontProperties
-from matplotlib.patches import PathPatch, Rectangle
-from matplotlib.text import TextPath
-from matplotlib.transforms import Affine2D
+from matplotlib.patches import Rectangle
 from motifs import AMINO_ACIDS
 from reference_binder_counts_data import (
     A375_ALLELES,
@@ -42,24 +40,6 @@ if TYPE_CHECKING:
     import anndata as ad
 
 app = typer.Typer()
-
-AA_COLORS = {
-    aa: color
-    for aas, color in [
-        ("AFILMVWY", "#555555"),  # hydrophobic
-        ("NQST", "#2CA02C"),  # polar uncharged
-        ("HKR", "#1F77B4"),  # basic
-        ("DE", "#D62728"),  # acidic
-        ("C", "#B8860B"),  # cysteine
-        ("G", "#FF7F0E"),  # glycine
-        ("P", "#8C564B"),  # proline
-    ]
-    for aa in aas
-}
-
-Y_MAX_BITS = 4.4
-MIN_LETTER_HEIGHT_BITS = 0.04
-LETTER_WIDTH = 0.86
 
 IFNGAMMA_POINT_COLOR = "#67B7C0"
 IFNGAMMA_POINT_EDGE_COLOR = "#3E8F97"
@@ -87,12 +67,8 @@ IFNGAMMA_ROW_LABELS = {
 }
 IFNGAMMA_ROW_ORDER: tuple[str, ...] = ("no_alphanovo", "alphanovo")
 
-FONT_TICK = 6
-FONT_LABEL = 7
 FONT_TITLE = 7
 FONT_TABLE = 6
-AXIS_LINE_COLOR = "#888888"
-AXIS_LINE_WIDTH = 0.4
 
 XSource = Literal["proteome_hla_class_i", "norm_factor"]
 RowName = Literal["all", "no_alphanovo", "alphanovo"]
@@ -140,16 +116,6 @@ def safe_allele_name(allele: str) -> str:
 def safe_plot_name(value: str) -> str:
     """Return a filesystem-safe identifier."""
     return "".join(char if char.isalnum() else "_" for char in value)
-
-
-def style_axes(ax: plt.Axes) -> None:
-    """Apply the figure-wide thin axis style."""
-    for spine in ("top", "right"):
-        ax.spines[spine].set_visible(False)
-    for spine in ("left", "bottom"):
-        ax.spines[spine].set_color(AXIS_LINE_COLOR)
-        ax.spines[spine].set_linewidth(AXIS_LINE_WIDTH)
-    ax.tick_params(axis="both", which="both", length=2, width=AXIS_LINE_WIDTH, pad=1.5, labelsize=FONT_TICK)
 
 
 def write_count_csvs(counts: pd.DataFrame, models: list[str], data_dir: Path) -> None:
@@ -781,63 +747,6 @@ def load_ifngamma_panel_data(  # noqa: PLR0913
     )
 
 
-LOGO_LETTER_FONT = FontProperties(family="sans-serif", weight="bold")
-
-
-def draw_logo_letter(  # noqa: PLR0913
-    ax: plt.Axes,
-    letter: str,
-    x: float,
-    y: float,
-    width: float,
-    height: float,
-    color: str,
-) -> None:
-    """Render one amino-acid letter scaled to (width, height) at (x, y)."""
-    text_path = TextPath((0, 0), letter, size=1, prop=LOGO_LETTER_FONT)
-    bbox = text_path.get_extents()
-    if bbox.width <= 0 or bbox.height <= 0:
-        return
-    transform = Affine2D().translate(-bbox.x0, -bbox.y0).scale(width / bbox.width, height / bbox.height).translate(x, y)
-    ax.add_patch(PathPatch(transform.transform_path(text_path), facecolor=color, edgecolor="none", linewidth=0))
-
-
-def plot_logo(
-    ax: plt.Axes, info: pd.DataFrame, *, show_ylabel: bool, label_fs: float = FONT_LABEL, tick_fs: float = FONT_TICK
-) -> None:
-    """Render a sequence logo on `ax` from an information matrix."""
-    positions = list(range(1, len(info) + 1))
-    for position in positions:
-        cumulative = 0.0
-        ordered_aas = sorted(AMINO_ACIDS, key=lambda aa: info.iloc[position - 1][aa])
-        for amino_acid in ordered_aas:
-            height_bits = float(info.iloc[position - 1][amino_acid])
-            if height_bits < MIN_LETTER_HEIGHT_BITS:
-                continue
-            draw_logo_letter(
-                ax,
-                amino_acid,
-                position - LETTER_WIDTH / 2,
-                cumulative,
-                LETTER_WIDTH,
-                height_bits,
-                AA_COLORS[amino_acid],
-            )
-            cumulative += height_bits
-    ax.set_xlim(0.5, 9.5)
-    ax.set_ylim(0, Y_MAX_BITS)
-    ax.set_xticks(positions)
-    ax.set_xticklabels([str(position) for position in positions])
-    ax.set_yticks([0, 2, 4])
-    if show_ylabel:
-        ax.set_yticklabels(["0", "2", "4"])
-        ax.set_ylabel("bits", fontsize=label_fs)
-    else:
-        ax.set_yticklabels([])
-    style_axes(ax)
-    ax.tick_params(axis="both", labelsize=tick_fs)
-
-
 def plot_counts_table(ax: plt.Axes, counts: pd.DataFrame, models: list[str], table_fs: float = FONT_TABLE) -> None:
     """Render the per-allele binder-count table beneath one logo.
 
@@ -944,6 +853,7 @@ def plot_ifngamma_panel(  # noqa: PLR0913
     panel_data: IFNgammaPanelData,
     *,
     show_xlabel: bool,
+    show_xticklabels: bool = True,
     show_ylabel: bool,
     show_title: bool,
     show_row_label: bool,
@@ -986,7 +896,7 @@ def plot_ifngamma_panel(  # noqa: PLR0913
         ax.set_title(f"{terminus}-terminus,\nHydrophobic", fontsize=title_fs, weight="bold", pad=2, linespacing=0.95)
     if show_xlabel:
         ax.set_xlabel("HLA upregulation (log2 FC)", fontsize=label_fs)
-    else:
+    if not show_xticklabels:
         ax.set_xticklabels([])
     if not show_ylabel:
         ax.set_yticklabels([])
@@ -1115,7 +1025,7 @@ def _render_logo_grid(parent: SubFigure, counts: pd.DataFrame | None, models: li
     parent.text(0.0, 1.0, "a", fontsize=9, fontweight="bold", va="top", ha="left")
 
 
-def render_individual_panels(  # noqa: C901, PLR0913
+def render_individual_panels(  # noqa: C901, PLR0913, PLR0915
     output_dir: Path,
     models: list[str],
     datasets: list[str],
@@ -1173,8 +1083,8 @@ def render_individual_panels(  # noqa: C901, PLR0913
         fig_w = (
             0.965 * 372.0 / 72.27
         )  # slightly under \textwidth so the tight-bbox export (which adds the edge labels) still fits
-        fig = plt.figure(figsize=(fig_w, fig_w * 1.10), layout="constrained")
-        sf_bc, sf_leg, sf_dark, sf_de = fig.subfigures(4, 1, height_ratios=[2.75, 0.12, 0.8, 2.75], hspace=0.0)
+        fig = plt.figure(figsize=(fig_w, fig_w * 1.42), layout="constrained")
+        sf_bc, sf_leg, sf_dark, sf_de = fig.subfigures(4, 1, height_ratios=[2.75, 0.12, 2.0, 2.75], hspace=0.0)
 
         # a | b -- benchmark: sequence logos (a) and binder-recovery curves (b)
         sf_b, sf_c = sf_bc.subfigures(1, 2, width_ratios=[0.60, 0.40], wspace=0.0)
@@ -1233,29 +1143,38 @@ def render_individual_panels(  # noqa: C901, PLR0913
             columnspacing=1.8,
         )
 
-        # c -- dark-proteome discovery placeholder (gray box), directly below the benchmark
+        # c -- dark-proteome discovery Sankey (rasterised plotly panel from the
+        # peptide-prism pipeline, embedded as a high-DPI image)
         ax_c = sf_dark.add_axes((0.0, 0.0, 1.0, 1.0))
         ax_c.axis("off")
-        ax_c.add_patch(
-            Rectangle(
-                (0.015, 0.08), 0.97, 0.84, facecolor="#f2f2f2", edgecolor="#c0c0c0", lw=0.5, transform=ax_c.transAxes
+        dark_png = Path(
+            "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/peptide_prism/tables/panel_dark_proteome_wide.png"
+        )
+        if dark_png.exists():
+            ax_c.imshow(plt.imread(str(dark_png)))
+        else:
+            ax_c.add_patch(
+                Rectangle(
+                    (0.015, 0.08),
+                    0.97,
+                    0.84,
+                    facecolor="#f2f2f2",
+                    edgecolor="#c0c0c0",
+                    lw=0.5,
+                    transform=ax_c.transAxes,
+                )
             )
-        )
-        ax_c.text(
-            0.5,
-            0.5,
-            "Dark-proteome HLA ligand discovery (placeholder).\n"
-            "1,069 AlphaNovo/Peptide-PRISM ligands (1% FDR, 3 cell lines)\n"
-            "across sORF, 5'/3' UTR, ncRNA, off-frame and intergenic categories.\n"
-            "Panel to be added.",
-            transform=ax_c.transAxes,
-            ha="center",
-            va="center",
-            fontsize=6,
-            style="italic",
-            color="#666666",
-            linespacing=1.35,
-        )
+            ax_c.text(
+                0.5,
+                0.5,
+                "Dark-proteome Sankey pending render.",
+                transform=ax_c.transAxes,
+                ha="center",
+                va="center",
+                fontsize=6,
+                style="italic",
+                color="#666666",
+            )
         sf_dark.text(0.005, 0.99, "c", fontsize=9, fontweight="bold", va="top", ha="left")
 
         # d | e
@@ -1276,7 +1195,8 @@ def render_individual_panels(  # noqa: C901, PLR0913
                     terminus,
                     IFNGAMMA_ROW_LABELS[row_name],
                     ifngamma_data,
-                    show_xlabel=(r == len(ifn_rows) - 1),
+                    show_xlabel=False,  # single shared x-label below the grid (see supxlabel) avoids the per-column label collision
+                    show_xticklabels=(r == len(ifn_rows) - 1),  # tick numbers stay on the bottom row only
                     show_ylabel=(c == 0),
                     show_title=(r == 0),
                     show_row_label=(c == 0),
@@ -1285,6 +1205,7 @@ def render_individual_panels(  # noqa: C901, PLR0913
                     annot_fs=6.5,
                     title_fs=7,
                 )
+        sf_d.supxlabel("HLA upregulation (log2 FC)", fontsize=7)
         sf_d.text(0.0, 0.99, "d", fontsize=9, fontweight="bold", va="top", ha="left")
 
         # e -- pairwise Jaccard
