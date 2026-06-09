@@ -152,8 +152,8 @@ def test_collate_precursor_values_are_type_stable(test_data) -> None:
 
     def build(float_cast, int_cast) -> dict:
         row = {
-            "charge": int_cast(2),
-            "precursor_mz": float_cast(643.3114),
+            "charge": int_cast(4),
+            "precursor_mz": float_cast(1628.708),
             "rt": float_cast(10.0),
             "rt_norm": float_cast(0.1),
             "mods": "",

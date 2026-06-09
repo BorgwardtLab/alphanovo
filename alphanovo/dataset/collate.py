@@ -103,7 +103,7 @@ class Collator:
 
     @staticmethod
     def _tensorize_precursor_fields(precursor_fields: dict[str, Any]) -> dict[str, Any]:
-        """Convert collected precursor lists to tensors with stable numeric dtypes."""
+        """Convert non-string precursor fields to tensors with NumPy-inferred dtypes."""
         for key, values in list(precursor_fields.items()):
             if isinstance(values[0], str):
                 continue
@@ -122,7 +122,7 @@ class Collator:
         intensities_padded = pad_sequence(spectra["intensities"], batch_first=True)
         mzs_intensities = torch.stack([mzs_padded, intensities_padded], dim=-1)
 
-        model_precursor_mz = precursor_fields["model_precursor_mz"]
+        model_precursor_mz = precursor_fields["model_precursor_mz"].double()
         neutral_mass = (model_precursor_mz - MASS_PROTON) * precursor_fields["charge"]
         precursor_features = [
             neutral_mass.float(),
