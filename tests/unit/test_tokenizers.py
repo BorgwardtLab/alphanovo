@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from alphanovo.constants import SMILES_EQUIVALENCES
+from alphanovo.constants import METAPTCM_MODIFICATIONS, SMILES_EQUIVALENCES
 
 
 class TestAlphabetTokenMapping:
@@ -49,6 +49,11 @@ class TestAlphabetTokenMapping:
         assert alphabet.vocab_size == len(alphabet.idx_to_tok)
         # Should be less than or equal to number of tokens due to equivalences
         assert alphabet.vocab_size <= len(alphabet.tokens)
+
+    def test_metaptcm_modifications_are_tokens(self, alphabet):
+        """All observed MetaPTM modification names are part of the default alphabet."""
+        missing = [f"[{mod}]" for mod in METAPTCM_MODIFICATIONS if f"[{mod}]" not in alphabet.tok_to_idx]
+        assert missing == []
 
     def test_contiguous_indices_after_all_equivalences(self, alphabet):
         """Test that indices remain contiguous after applying all equivalences."""
@@ -146,10 +151,9 @@ class TestAlphabetModifications:
             (
                 "QKPHPSMEKHPPRTT",
                 "Gln->pyro-Glu@Q^Any_N-term;Oxidation@M",
-                "0;7",
+                "1;7",
                 [
                     "[Gln->pyro-Glu@Q^Any_N-term]",
-                    "Q",
                     "K",
                     "P",
                     "H",

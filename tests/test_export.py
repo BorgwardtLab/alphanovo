@@ -42,6 +42,17 @@ def test_tokens_to_mod_annotations_terminal_mods(alphabet, encode_tokens):
     assert mod_sites_out.split(";") == ["0", "-1"]
 
 
+def test_tokens_to_mod_annotations_residue_specific_nterm_mod(alphabet, encode_tokens):
+    sequence = "QPEPTIDE"
+    mods = "Gln->pyro-Glu@Q^Any_N-term"
+    mod_sites = "1"
+    tokens = torch.tensor([alphabet.cls_idx, *encode_tokens(sequence, mods, mod_sites), alphabet.eos_idx])
+    seq_out, mods_out, mod_sites_out = alphabet.tokens_to_mod_annotations(tokens)
+    assert seq_out == sequence
+    assert mods_out == mods
+    assert mod_sites_out == mod_sites
+
+
 def test_tokens_to_mod_annotations_no_mods(alphabet, encode_tokens):
     sequence = "TEST"
     tokens = torch.tensor([alphabet.cls_idx, *encode_tokens(sequence), alphabet.eos_idx])
