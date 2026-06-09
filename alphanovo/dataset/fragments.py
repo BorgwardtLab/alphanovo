@@ -18,11 +18,8 @@ from torch import Tensor
 FRAGMENT_PAD_VALUE = -100
 """Padding fill for the variable-length per-peak fragment fields in collation."""
 
-UNLABELED_FRAGMENT_VALUE = UNANNOTATED_TYPE
-"""Code for a real peak that carries no fragment annotation (open-set), from alphabase."""
-
-ALLOWED_FRAGMENT_TYPES = (*sorted(SERIES_MAPPING.values()), UNLABELED_FRAGMENT_VALUE, FRAGMENT_PAD_VALUE)
-ALLOWED_FRAGMENT_CHARGES = (1, 2, UNLABELED_FRAGMENT_VALUE, FRAGMENT_PAD_VALUE)
+ALLOWED_FRAGMENT_TYPES = (*sorted(SERIES_MAPPING.values()), UNANNOTATED_TYPE, FRAGMENT_PAD_VALUE)
+ALLOWED_FRAGMENT_CHARGES = (1, 2, UNANNOTATED_TYPE, FRAGMENT_PAD_VALUE)
 
 
 def validate_fragment_annotation_fields(
