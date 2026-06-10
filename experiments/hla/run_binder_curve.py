@@ -361,18 +361,7 @@ def write_combined_outputs(rows: list[dict[str, object]], output_dir: Path, samp
     curve_path = output_dir / "binder_curve.tsv"
     curve_df.to_csv(curve_path, sep="\t", index=False)
 
-    _plot_metric_curve(
-        curve_df,
-        [output_dir / "binder_curve.pdf", output_dir / "binder_curve.png"],
-        "binder_ratio",
-        "Binder ratio (binders / peptides)",
-    )
-    _plot_metric_curve(
-        curve_df,
-        [output_dir / "binder_count_curve.pdf", output_dir / "binder_count_curve.png"],
-        "n_binders",
-        "Number of binders",
-    )
+    _plot_curve_grid(curve_df, [output_dir / "binder_curve.pdf", output_dir / "binder_curve.png"])
 
     markdown_path = output_dir / "binder_curve.md"
     timestamp = datetime.now(tz=UTC).strftime("%Y-%m-%d %H:%M UTC")
@@ -388,10 +377,6 @@ def write_combined_outputs(rows: list[dict[str, object]], output_dir: Path, samp
         "Binder ratios at confidence thresholds are computed by post-processing `scored_peptides.tsv` against `binding_predictions.tsv`.",
         "",
         "![Binder recovery curves](binder_curve.png)",
-        "",
-        "## Absolute binder counts",
-        "",
-        "![Absolute binder count curves](binder_count_curve.png)",
         "",
         "## Full-set summary",
         "",
@@ -428,39 +413,58 @@ def _selected_plot_models(curve_df: pd.DataFrame) -> list[str]:
     return selected
 
 
-def _plot_metric_curve(curve_df: pd.DataFrame, output_paths: list[Path], metric: str, ylabel: str) -> None:
-    """Plot a binder-curve metric and save the same figure to one or more paths."""
+CURVE_METRICS = (
+    ("n_binders", "Number of binders"),
+    ("binder_ratio", "Binder ratio (binders / peptides)"),
+)
+
+
+def _plot_curve_grid(curve_df: pd.DataFrame, output_paths: list[Path]) -> None:
+    """Plot every binder-recovery metric x dataset as one grid figure.
+
+    Rows are the recovery metrics (binder count, then binder ratio) and columns are the
+    acquisition datasets; per-model curves are overlaid within each axis under one shared
+    legend. The same figure is saved to each path in ``output_paths``.
+    """
     datasets = sorted(curve_df["dataset"].unique())
     selected = _selected_plot_models(curve_df)
 
     apply_style()
     plt.rcParams.update(BINDER_PLOT_RCPARAMS)
 
-    fig, axes = plt.subplots(1, len(datasets), figsize=(5.8 * len(datasets), 4.2), sharey=True)
-    axes = np.atleast_1d(axes)
-    legend_handles = {}
-    for ax, dataset in zip(axes, datasets, strict=True):
-        for model in selected:
-            sub = curve_df[(curve_df["dataset"] == dataset) & (curve_df["model"] == model)].sort_values("percentile")
-            if sub.empty:
-                continue
-            label = PLOT_LABELS.get(model, model)
-            (line,) = ax.plot(sub["percentile"], sub[metric], label=label, color=PLOT_COLORS[model])
-            legend_handles.setdefault(label, line)
-        ax.invert_xaxis()
-        ax.set_title(dataset)
-        ax.set_xlabel("Confidence percentile cutoff")
-        ax.grid(visible=True, alpha=0.3)
-    axes[0].set_ylabel(ylabel)
+    n_rows, n_cols = len(CURVE_METRICS), len(datasets)
+    fig, axes = plt.subplots(
+        n_rows, n_cols, figsize=(5.8 * n_cols, 4.2 * n_rows), sharex=True, sharey="row", squeeze=False
+    )
+    legend_handles: dict[str, plt.Line2D] = {}
+    for row, (metric, ylabel) in enumerate(CURVE_METRICS):
+        for col, dataset in enumerate(datasets):
+            ax = axes[row][col]
+            for model in selected:
+                sub = curve_df[(curve_df["dataset"] == dataset) & (curve_df["model"] == model)].sort_values(
+                    "percentile"
+                )
+                if sub.empty:
+                    continue
+                label = PLOT_LABELS.get(model, model)
+                (line,) = ax.plot(sub["percentile"], sub[metric], label=label, color=PLOT_COLORS[model])
+                legend_handles.setdefault(label, line)
+            ax.invert_xaxis()
+            ax.grid(visible=True, alpha=0.3)
+            if row == 0:
+                ax.set_title(dataset)
+            if row == n_rows - 1:
+                ax.set_xlabel("Confidence percentile cutoff")
+        axes[row][0].set_ylabel(ylabel)
     fig.legend(
         legend_handles.values(),
         legend_handles.keys(),
         loc="lower center",
-        bbox_to_anchor=(0.5, 0.02),
+        bbox_to_anchor=(0.5, 0.01),
         ncols=len(legend_handles),
         frameon=True,
     )
-    fig.tight_layout(rect=(0, 0.14, 1, 1))
+    fig.tight_layout(rect=(0, 0.07, 1, 1))
     for output_path in output_paths:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         fig.savefig(output_path, dpi=300, bbox_inches="tight")
