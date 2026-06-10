@@ -25,7 +25,7 @@ repos:
   hooks:
     - id: ty
       name: ty
-      entry: uvx ty==0.0.44 check --project .
+      entry: uvx ty==0.0.46 check --project .
       language: system
       files: ^alphanovo/.*\.py$
       pass_filenames: true
