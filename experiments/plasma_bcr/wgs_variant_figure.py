@@ -42,12 +42,14 @@ def main(
     mat = pd.read_csv(d / "recovery_matrix.tsv", sep="\t", index_col=0)
     rec = pd.read_csv(d / "recovered_variants.tsv", sep="\t")
     mapping = pd.read_csv(d / "donor_mapping.tsv", sep="\t").set_index("plasma")
-    plasma = list(mat.index)
-    cols = [mapping.loc[p, "wgs"] if p in mapping.index else mat.columns[0] for p in plasma]
-    # reorder columns so the mapped WGS donor sits on the diagonal
-    rest = [c for c in mat.columns if c not in cols]
-    order = cols + rest
-    heat = mat[order]
+    # Strict identity pairing: rows = matched plasma donors (form the diagonal) then any
+    # unmatched one (e.g. Ind4, no s04); columns = their WGS sample then the rest (e.g.
+    # unmatched s19). Only the matched cells get outlined below.
+    matched = [(p, mapping.loc[p, "wgs"]) for p in mat.index if p in mapping.index]
+    plasma = [p for p, _ in matched] + [p for p in mat.index if p not in mapping.index]
+    matched_cols = [s for _, s in matched]
+    order = matched_cols + [c for c in mat.columns if c not in matched_cols]
+    heat = mat.loc[plasma, order]
 
     fig, (axh, axb) = plt.subplots(1, 2, figsize=(11.5, 5.2), gridspec_kw={"width_ratios": [3.0, 1.4]})
     im = axh.imshow(heat.to_numpy(), cmap="Blues", aspect="auto")
@@ -58,7 +60,7 @@ def main(
     axh.set_xlabel("WGS donor (mapped first)")
     axh.set_ylabel("plasma donor (de novo)")
     axh.set_title("AlphaNovo recovery of WGS variants (count)", fontsize=9)
-    for i in range(len(plasma)):  # outline the matched (diagonal) cells
+    for i in range(len(matched)):  # outline only the identity-matched (Ind_i = s_i) diagonal cells
         axh.add_patch(Rectangle((i - 0.5, i - 0.5), 1, 1, fill=False, edgecolor="#d62728", lw=1.4))
     fig.colorbar(im, ax=axh, fraction=0.046, pad=0.04, label="recovered variants")
 
