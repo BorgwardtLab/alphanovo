@@ -200,7 +200,6 @@ class FragmentAnnotationHead(nn.Module):
         peak_embeddings: Tensor,
         raw_types: Tensor,
         raw_charges: Tensor,
-        raw_numbers: Tensor | None = None,
         *,
         retrieval_inputs: FragmentRetrievalInputs | None = None,
     ) -> tuple[dict[str, Tensor], dict[str, Tensor]]:
@@ -214,8 +213,6 @@ class FragmentAnnotationHead(nn.Module):
             Raw fragment type codes of shape ``(B, P)``.
         raw_charges : Tensor
             Raw fragment charge codes of shape ``(B, P)``.
-        raw_numbers : Tensor or None
-            Raw fragment ordinal numbers of shape ``(B, P)``.
         retrieval_inputs : FragmentRetrievalInputs or None
             Optional inputs for the fragment-retrieval auxiliary loss.
 
@@ -245,14 +242,11 @@ class FragmentAnnotationHead(nn.Module):
             ),
         }
         if self.retrieval_enabled and retrieval_inputs is not None:
-            if raw_numbers is None:
-                raise ValueError("fragment retrieval requires raw fragment_numbers.")
             losses["fragment_retrieval"] = self._fragment_retrieval_loss(
                 ion_logits=ion_logits,
                 charge_logits=charge_logits,
                 raw_types=raw_types,
                 raw_charges=raw_charges,
-                raw_numbers=raw_numbers,
                 retrieval_inputs=retrieval_inputs,
             )
         metrics = self._compute_metrics(
@@ -397,48 +391,112 @@ class FragmentAnnotationHead(nn.Module):
 
         return metrics
 
-    # TODO: Extract retrieval scoring helpers so the PLR0915 suppression can be removed.
-    def _fragment_retrieval_loss(  # noqa: PLR0913, PLR0915
+    def _fragment_retrieval_loss(
         self,
         *,
         ion_logits: Tensor,
         charge_logits: Tensor,
         raw_types: Tensor,
         raw_charges: Tensor,
-        raw_numbers: Tensor,
         retrieval_inputs: FragmentRetrievalInputs,
     ) -> Tensor:
         """Compute grouped bag-of-positives retrieval loss from real cross-attention scores."""
         if retrieval_inputs.reverse:
             raise NotImplementedError("fragment retrieval currently supports forward decoding only.")
 
+        raw_numbers = retrieval_inputs.fragment_numbers
         cross_tgt = retrieval_inputs.cross_tgt
-        peak_memory = retrieval_inputs.memory[:, retrieval_inputs.peak_token_start_idx :]
-        peak_mask = retrieval_inputs.memory_padding_mask[:, retrieval_inputs.peak_token_start_idx :]
-        peak_mz = retrieval_inputs.encoder_mz[:, retrieval_inputs.peak_token_start_idx :]
-        if peak_memory.shape[:2] != raw_types.shape:
+        peak_memory, peak_mask, peak_mz = self._retrieval_peak_inputs(retrieval_inputs)
+        self._validate_retrieval_alignment(peak_memory, raw_types, raw_charges, raw_numbers)
+
+        q, k = self._project_retrieval_qk(retrieval_inputs, peak_memory, peak_mz)
+        prior_scores = self._build_group_priors(ion_logits, charge_logits)
+        residue_counts = self._retrieval_residue_counts(retrieval_inputs)
+        annotated_peak_mask = self._annotated_peak_mask(peak_mask, raw_types, raw_charges, raw_numbers)
+
+        max_cleavage_steps, max_candidates = torch.stack(
+            [
+                (residue_counts - 1).clamp_min(0).max().long(),
+                annotated_peak_mask.sum(dim=1).max().long(),
+            ]
+        ).tolist()
+        max_cleavage_steps = int(max_cleavage_steps)
+        max_candidates = int(max_candidates)
+        if max_cleavage_steps == 0 or max_candidates == 0:
+            return self._zero_like(cross_tgt, peak_memory)
+
+        candidate_idx, candidate_valid = self._compact_candidate_indices(annotated_peak_mask, max_candidates)
+        q_spec, k_spec = self._gather_retrieval_qk(
+            q, k, candidate_idx, max_cleavage_steps, retrieval_inputs.decoder_layer
+        )
+        prior_spec, cand_types, cand_charges, cand_numbers = self._gather_retrieval_candidates(
+            raw_types, raw_charges, raw_numbers, prior_scores, candidate_idx
+        )
+
+        group_scores = self._retrieval_group_scores(
+            q_spec, k_spec, prior_spec, candidate_valid, retrieval_inputs.decoder_layer
+        )
+        positive_masks, supervised = self._retrieval_positive_masks(
+            cand_types, cand_charges, cand_numbers, residue_counts, max_cleavage_steps
+        )
+        if not supervised.any():
+            return self._zero_like(cross_tgt, peak_memory)
+
+        return self._bag_of_positives_loss(group_scores, positive_masks, supervised)
+
+    @staticmethod
+    def _retrieval_peak_inputs(retrieval_inputs: FragmentRetrievalInputs) -> tuple[Tensor, Tensor, Tensor]:
+        """Slice decoder memory inputs down to real peak positions."""
+        peak_start = retrieval_inputs.peak_token_start_idx
+        return (
+            retrieval_inputs.memory[:, peak_start:],
+            retrieval_inputs.memory_padding_mask[:, peak_start:],
+            retrieval_inputs.encoder_mz[:, peak_start:],
+        )
+
+    @staticmethod
+    def _validate_retrieval_alignment(
+        peak_memory: Tensor,
+        raw_types: Tensor,
+        raw_charges: Tensor,
+        raw_numbers: Tensor,
+    ) -> None:
+        """Validate that per-peak annotations align with real-peak decoder memory."""
+        peak_shape = peak_memory.shape[:2]
+        if peak_shape != raw_types.shape or peak_shape != raw_charges.shape or peak_shape != raw_numbers.shape:
             raise ValueError(
                 "Fragment retrieval expects real-peak annotations aligned with decoder memory, "
-                f"got peak_memory {tuple(peak_memory.shape)} and raw_types {tuple(raw_types.shape)}."
+                f"got peak_memory {tuple(peak_memory.shape)}, raw_types {tuple(raw_types.shape)}, "
+                f"raw_charges {tuple(raw_charges.shape)}, and raw_numbers {tuple(raw_numbers.shape)}."
             )
 
+    @staticmethod
+    def _project_retrieval_qk(
+        retrieval_inputs: FragmentRetrievalInputs,
+        peak_memory: Tensor,
+        peak_mz: Tensor,
+    ) -> tuple[Tensor, Tensor]:
+        """Project decoder queries and peak keys, then apply retrieval RoPE geometry."""
+        cross_tgt = retrieval_inputs.cross_tgt
         layer = retrieval_inputs.decoder_layer
         projection_dtype = layer.cross_q.weight.dtype
         if layer.cross_k.weight.dtype != projection_dtype:
             raise RuntimeError("Fragment retrieval expects cross_q and cross_k to share the same dtype.")
+
         q_input = cross_tgt.to(dtype=projection_dtype)
         k_input = peak_memory.to(dtype=projection_dtype)
         q = layer.cross_q(q_input).view(cross_tgt.shape[0], cross_tgt.shape[1], layer.n_head, layer.head_dim)
         k = layer.cross_k(k_input).view(peak_memory.shape[0], peak_memory.shape[1], layer.n_head, layer.head_dim)
+
         rope_q = retrieval_inputs.mass_basis(retrieval_inputs.step_mass)
         rope_q_neg = negate_rope(rope_q)
         rope_k = retrieval_inputs.mass_basis(peak_mz)
         if layer.cross_attn_geometry_mode == "parity":
-            q, k = apply_rope_split(q, k, rope_q, rope_q_neg, rope_k_pos=rope_k)
-        elif layer.cross_attn_geometry_mode == "multislope":
+            return apply_rope_split(q, k, rope_q, rope_q_neg, rope_k_pos=rope_k)
+        if layer.cross_attn_geometry_mode == "multislope":
             rope_k_charge2 = retrieval_inputs.mass_basis(2.0 * peak_mz)
             head_group_ids = cast("Tensor", layer.cross_attn_head_group_ids)
-            q, k = apply_multislope_cross_attn_rope(
+            return apply_multislope_cross_attn_rope(
                 q,
                 k,
                 rope_q,
@@ -447,16 +505,21 @@ class FragmentAnnotationHead(nn.Module):
                 rope_k_charge2,
                 head_group_ids,
             )
-        else:
-            raise ValueError(f"Unknown cross-attention geometry mode: {layer.cross_attn_geometry_mode}")
+        raise ValueError(f"Unknown cross-attention geometry mode: {layer.cross_attn_geometry_mode}")
 
-        prior_scores = self._build_group_priors(ion_logits, charge_logits)
-        residue_counts = (
+    @staticmethod
+    def _retrieval_residue_counts(retrieval_inputs: FragmentRetrievalInputs) -> Tensor:
+        """Count non-special peptide tokens for each spectrum."""
+        return (
             (retrieval_inputs.gt_tokens != retrieval_inputs.padding_idx)
             & (retrieval_inputs.gt_tokens != retrieval_inputs.cls_idx)
             & (retrieval_inputs.gt_tokens != retrieval_inputs.eos_idx)
         ).sum(dim=1)
-        annotated_peak_mask = (
+
+    @staticmethod
+    def _annotated_peak_mask(peak_mask: Tensor, raw_types: Tensor, raw_charges: Tensor, raw_numbers: Tensor) -> Tensor:
+        """Return real peaks with complete fragment type, charge, and number annotations."""
+        return (
             ~peak_mask
             & (raw_types != IGNORE_INDEX)
             & (raw_charges != IGNORE_INDEX)
@@ -465,23 +528,32 @@ class FragmentAnnotationHead(nn.Module):
             & (raw_charges != UNANNOTATED_TYPE)
             & (raw_numbers != UNANNOTATED_TYPE)
         )
-        retrieval_host = torch.stack(
-            [
-                (residue_counts - 1).clamp_min(0).max().long(),
-                annotated_peak_mask.any().long(),
-                annotated_peak_mask.sum(dim=1).max().long(),
-            ]
-        ).tolist()
-        max_cleavage_steps = int(retrieval_host[0])
-        if max_cleavage_steps == 0 or not bool(retrieval_host[1]):
-            return self._zero_like(cross_tgt, peak_memory)
 
-        candidate_idx, candidate_valid = self._compact_candidate_indices(annotated_peak_mask, int(retrieval_host[2]))
+    @staticmethod
+    def _gather_retrieval_qk(
+        q: Tensor,
+        k: Tensor,
+        candidate_idx: Tensor,
+        max_cleavage_steps: int,
+        layer: nn.Module,
+    ) -> tuple[Tensor, Tensor]:
+        """Gather supervised decoder queries and candidate peak keys."""
         q_spec = q[:, 2 : 2 + max_cleavage_steps]
         k_spec = k.gather(
             1,
             candidate_idx.unsqueeze(-1).unsqueeze(-1).expand(-1, -1, layer.n_head, layer.head_dim),
         )
+        return q_spec, k_spec
+
+    @staticmethod
+    def _gather_retrieval_candidates(
+        raw_types: Tensor,
+        raw_charges: Tensor,
+        raw_numbers: Tensor,
+        prior_scores: Tensor,
+        candidate_idx: Tensor,
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+        """Gather per-candidate priors and raw annotations."""
         prior_spec = prior_scores.gather(
             1,
             candidate_idx.unsqueeze(-1).expand(-1, -1, prior_scores.shape[-1]),
@@ -489,18 +561,40 @@ class FragmentAnnotationHead(nn.Module):
         cand_types = raw_types.gather(1, candidate_idx)
         cand_charges = raw_charges.gather(1, candidate_idx)
         cand_numbers = raw_numbers.gather(1, candidate_idx)
+        return prior_spec, cand_types, cand_charges, cand_numbers
 
+    def _retrieval_group_scores(
+        self,
+        q_spec: Tensor,
+        k_spec: Tensor,
+        prior_spec: Tensor,
+        candidate_valid: Tensor,
+        layer: nn.Module,
+    ) -> Tensor:
+        """Combine grouped content scores with fragment annotation priors."""
         head_scores = torch.einsum("bqhd,bahd->bqah", q_spec, k_spec) / (cast("int", layer.head_dim) ** 0.5)
         group_head_mask = cast("Tensor", layer.retrieval_group_head_mask)
         content_scores = aggregate_grouped_head_scores(head_scores, group_head_mask)
         group_scores = (
             content_scores + self.retrieval_prior_scale * prior_spec[:, None, :, :]
         ) / self.retrieval_temperature
-        group_scores = group_scores.masked_fill(~candidate_valid[:, None, :, None], float("-inf"))
+        return group_scores.masked_fill(~candidate_valid[:, None, :, None], float("-inf"))
 
-        cleavage_steps = torch.arange(1, max_cleavage_steps + 1, device=cross_tgt.device, dtype=raw_numbers.dtype).view(
-            1, max_cleavage_steps, 1
-        )
+    def _retrieval_positive_masks(
+        self,
+        cand_types: Tensor,
+        cand_charges: Tensor,
+        cand_numbers: Tensor,
+        residue_counts: Tensor,
+        max_cleavage_steps: int,
+    ) -> tuple[Tensor, Tensor]:
+        """Build per-query positive candidate masks for each retrieval group."""
+        cleavage_steps = torch.arange(
+            1,
+            max_cleavage_steps + 1,
+            device=cand_numbers.device,
+            dtype=cand_numbers.dtype,
+        ).view(1, max_cleavage_steps, 1)
         valid_queries = cleavage_steps.squeeze(-1) <= (residue_counts - 1).unsqueeze(1)
         complement_steps = residue_counts.view(-1, 1, 1) - cleavage_steps
         nterm_mask = self._is_nterm_type(cand_types)
@@ -519,9 +613,11 @@ class FragmentAnnotationHead(nn.Module):
             dim=-1,
         )
         supervised = positive_masks.any(dim=2) & valid_queries.unsqueeze(-1)
-        if not supervised.any():
-            return self._zero_like(cross_tgt, peak_memory)
+        return positive_masks, supervised
 
+    @staticmethod
+    def _bag_of_positives_loss(group_scores: Tensor, positive_masks: Tensor, supervised: Tensor) -> Tensor:
+        """Reduce grouped bag-of-positives retrieval scores to a scalar loss."""
         positive_scores = group_scores.masked_fill(~positive_masks, float("-inf"))
         pos_logsumexp = torch.logsumexp(positive_scores, dim=2)
         denom_logsumexp = torch.logsumexp(group_scores, dim=2)

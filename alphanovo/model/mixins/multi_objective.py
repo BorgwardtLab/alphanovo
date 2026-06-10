@@ -203,7 +203,6 @@ class MultiObjectiveMixin:
                 peak_memory,
                 batch["fragment_types"],
                 batch["fragment_charges"],
-                batch["fragment_numbers"],
                 retrieval_inputs=retrieval_inputs,
             )
             losses.update(fragment_losses)

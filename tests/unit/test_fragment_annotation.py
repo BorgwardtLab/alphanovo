@@ -206,9 +206,9 @@ class TestFragmentRetrieval:
             charge_logits: torch.Tensor,
             raw_types: torch.Tensor,
             raw_charges: torch.Tensor,
-            raw_numbers: torch.Tensor,
             retrieval_inputs: FragmentRetrievalInputs,
         ) -> torch.Tensor:
+            raw_numbers = retrieval_inputs.fragment_numbers
             cross_tgt = retrieval_inputs.cross_tgt
             peak_memory = retrieval_inputs.memory[:, retrieval_inputs.peak_token_start_idx :]
             peak_mask = retrieval_inputs.memory_padding_mask[:, retrieval_inputs.peak_token_start_idx :]
@@ -390,7 +390,6 @@ class TestFragmentRetrieval:
             charge_logits=charge_logits,
             raw_types=raw_types,
             raw_charges=raw_charges,
-            raw_numbers=raw_numbers,
             retrieval_inputs=retrieval_inputs,
         )
         naive_loss = naive_retrieval_loss(
@@ -399,7 +398,6 @@ class TestFragmentRetrieval:
             charge_logits=charge_logits,
             raw_types=raw_types,
             raw_charges=raw_charges,
-            raw_numbers=raw_numbers,
             retrieval_inputs=retrieval_inputs,
         )
 
@@ -478,7 +476,6 @@ class TestFragmentRetrieval:
             charge_logits=charge_logits,
             raw_types=raw_types,
             raw_charges=raw_charges,
-            raw_numbers=raw_numbers,
             retrieval_inputs=retrieval_inputs,
         )
 
