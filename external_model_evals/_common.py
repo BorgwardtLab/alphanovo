@@ -1,11 +1,8 @@
 """Shared helpers for the external model evaluation CLIs."""
 
-import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
-
-from loguru import logger
 
 LOG_LEVELS: Final[tuple[str, ...]] = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 
@@ -29,12 +26,6 @@ def normalize_log_level(level: str) -> str:
     if normalized not in LOG_LEVELS:
         raise ValueError(f"Invalid log level '{level}'. Choose one of: {', '.join(LOG_LEVELS)}")
     return normalized
-
-
-def configure_logger(level: str) -> None:
-    """Configure loguru to respect the requested log level."""
-    logger.remove()
-    logger.add(sys.stderr, level=level)
 
 
 def require_tokenized_output(

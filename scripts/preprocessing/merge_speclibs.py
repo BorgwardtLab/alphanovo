@@ -1,5 +1,4 @@
 import glob
-import sys
 from pathlib import Path
 
 import h5py
@@ -11,6 +10,7 @@ from loguru import logger
 
 from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.spectra_utils import load_speclibs
+from alphanovo.utils.logging import configure_logging
 
 
 def discover_all_precursor_columns(hdf_files: list[str]) -> list[str]:
@@ -51,12 +51,7 @@ def main(
     ),
 ) -> None:
     """Merges spectral libraries from specified HDF files/patterns into a single output HDF file."""
-    logger.remove()
-    logger.add(
-        sys.stderr,
-        level="INFO",
-        format="<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <level>{message}</level>",
-    )
+    configure_logging()
 
     actual_hdf_files: list[str] = []
     for pattern in input_patterns:

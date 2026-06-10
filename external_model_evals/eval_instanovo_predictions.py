@@ -13,9 +13,9 @@ import pandas as pd
 import torch
 from loguru import logger
 
+from alphanovo.utils.logging import configure_logging
 from external_model_evals._common import (
     EvalRunConfig,
-    configure_logger,
     normalize_log_level,
 )
 from external_model_evals.external_model_helpers import (
@@ -265,7 +265,7 @@ def _load_instanovo_predictions_helper(
 def run(config: EvalRunConfig, instanovo_column: str = DEFAULT_INSTANOVO_COLUMN) -> None:
     """Execute the InstaNovo evaluation workflow."""
     normalized_level = normalize_log_level(config.log_level)
-    configure_logger(normalized_level)
+    configure_logging(level=normalized_level)
 
     def load_predictions_func(pred_path: str) -> tuple[list[str], list[str], list[str], torch.Tensor | None] | None:
         return _load_instanovo_predictions_helper(pred_path, instanovo_column)
