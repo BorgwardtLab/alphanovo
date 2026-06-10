@@ -41,9 +41,17 @@ if TYPE_CHECKING:
 
 app = typer.Typer()
 
-IFNGAMMA_POINT_COLOR = "#67B7C0"
+IFNGAMMA_POINT_COLOR = "#67B7C0"  # DIA-NN-validated AlphaNovo peptides
 IFNGAMMA_POINT_EDGE_COLOR = "#3E8F97"
+IFNGAMMA_REF_COLOR = "#b4bbbf"  # reference (canonical) peptides -- neutral grey
+IFNGAMMA_REF_EDGE_COLOR = "#7c8589"
 IFNGAMMA_FIT_COLOR = "#555555"
+# Map each IFN-gamma row (peptide source) to its point + label colour so the lower half of
+# Fig 2 reads at a glance as "DIA-NN-validated AlphaNovo" vs "reference".
+IFNGAMMA_ROW_COLORS = {
+    "alphanovo": (IFNGAMMA_POINT_COLOR, IFNGAMMA_POINT_EDGE_COLOR),
+    "no_alphanovo": (IFNGAMMA_REF_COLOR, IFNGAMMA_REF_EDGE_COLOR),
+}
 
 _IFNGAMMA_CONFIG_PATH = Path(__file__).parent / "ifngamma_config.yaml"
 with _IFNGAMMA_CONFIG_PATH.open() as _fh:
@@ -861,14 +869,21 @@ def plot_ifngamma_panel(  # noqa: PLR0913
     tick_fs: float = FONT_TICK,
     annot_fs: float = FONT_TICK,
     title_fs: float = FONT_TITLE,
+    point_color: str = IFNGAMMA_POINT_COLOR,
+    point_edge: str = IFNGAMMA_POINT_EDGE_COLOR,
+    label_color: str = "#000000",
 ) -> None:
-    """Plot one IFN-gamma scatter panel (one terminus x one row)."""
+    """Plot one IFN-gamma scatter panel (one terminus x one row).
+
+    ``point_color``/``point_edge`` colour-code the peptide source (DIA-NN-validated AlphaNovo
+    vs reference), and ``label_color`` tints the rotated row label to match.
+    """
     ax.scatter(
         panel["hla_upregulation"],
         panel["aa_class_shift"],
         s=8,
-        facecolor=IFNGAMMA_POINT_COLOR,
-        edgecolor=IFNGAMMA_POINT_EDGE_COLOR,
+        facecolor=point_color,
+        edgecolor=point_edge,
         linewidth=0.4,
         alpha=0.85,
     )
@@ -910,6 +925,8 @@ def plot_ifngamma_panel(  # noqa: PLR0913
             ha="center",
             va="center",
             fontsize=label_fs,
+            color=label_color,
+            fontweight="bold",
         )
     style_axes(ax)
     ax.tick_params(axis="both", labelsize=tick_fs)
@@ -1025,7 +1042,47 @@ def _render_logo_grid(parent: SubFigure, counts: pd.DataFrame | None, models: li
     parent.text(0.0, 1.0, "a", fontsize=9, fontweight="bold", va="top", ha="left")
 
 
-def render_individual_panels(  # noqa: C901, PLR0913, PLR0915
+def _stamp_combined_sankeys(
+    fig: plt.Figure, ax_slots: list[plt.Axes], output_dir: Path, sankey_pdfs: list[Path]
+) -> None:
+    """Save the combined Fig 2 and stamp each dark-proteome Sankey (vector PDF) into its slot.
+
+    Each panel-c slot's window extent is mapped into the saved PDF frame (the figure is
+    cropped to its padded tight bbox); PyMuPDF places each Sankey there with
+    ``keep_proportion`` (no distortion), so panel c stays vector in one ``panel_fig2.pdf``.
+    """
+    import fitz
+
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    tb = fig.get_tightbbox(renderer).padded(0.02)  # inches, figure frame (matches savefig tight+pad)
+    dpi = fig.get_dpi()
+    page_h = tb.height * 72.0
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    base_pdf = output_dir / "_panel_fig2_base.pdf"
+    fig.savefig(base_pdf, bbox_inches=tb, pad_inches=0.0)
+    doc = fitz.open(base_pdf)
+    for ax_slot, sankey_pdf in zip(ax_slots, sankey_pdfs, strict=False):
+        ext = ax_slot.get_window_extent(renderer)
+        rx0 = (ext.x0 / dpi - tb.x0) * 72.0
+        ry0 = (ext.y0 / dpi - tb.y0) * 72.0
+        rw = ext.width / dpi * 72.0
+        rh = ext.height / dpi * 72.0
+        rect = fitz.Rect(rx0, page_h - (ry0 + rh), rx0 + rw, page_h - ry0)  # fitz: top-left origin
+        logger.info(f"  panel-c slot for {Path(sankey_pdf).name}: {rw:.1f} x {rh:.1f} pt")
+        with fitz.open(sankey_pdf) as src:
+            doc[0].show_pdf_page(rect, src, 0)
+    out_pdf = output_dir / "panel_fig2.pdf"
+    doc.save(out_pdf, garbage=4, deflate=True)
+    doc.close()
+    with fitz.open(out_pdf) as composite:
+        composite[0].get_pixmap(matrix=fitz.Matrix(3, 3)).save(output_dir / "panel_fig2.png")
+    base_pdf.unlink(missing_ok=True)
+    logger.info(f"Saved {out_pdf} ({len(sankey_pdfs)} dark-proteome Sankey(s) stamped into panel c)")
+
+
+def render_individual_panels(  # noqa: C901, PLR0912, PLR0913, PLR0915
     output_dir: Path,
     models: list[str],
     datasets: list[str],
@@ -1036,6 +1093,7 @@ def render_individual_panels(  # noqa: C901, PLR0913, PLR0915
     jaccard_data: JaccardPlotData | None,
     wanted: set[str],
     formats: tuple[str, ...],
+    dark_sankeys: list[Path] | None = None,
 ) -> None:
     """Render the requested standalone panels for manual downstream assembly."""
     apply_style()
@@ -1083,8 +1141,19 @@ def render_individual_panels(  # noqa: C901, PLR0913, PLR0915
         fig_w = (
             0.965 * 372.0 / 72.27
         )  # slightly under \textwidth so the tight-bbox export (which adds the edge labels) still fits
-        fig = plt.figure(figsize=(fig_w, fig_w * 1.42), layout="constrained")
-        sf_bc, sf_leg, sf_dark, sf_de = fig.subfigures(4, 1, height_ratios=[2.75, 0.12, 2.0, 2.75], hspace=0.0)
+        # panel c gets the dark-proteome Sankey(s) (taller) when supplied, a short placeholder
+        # otherwise. One *wide* Sankey -> tall row; N *square* (h/w~0.785) Sankeys side by side ->
+        # each is width/N wide, so the row needs ~ (width/N)*0.785 of height (4.56/N units here).
+        # The benchmark / IFN-gamma / Jaccard rows keep their physical size: only row c grows and
+        # the figure height grows with it (sum/6.42 keeps the per-unit height of the 0.8 layout).
+        dark_paths = [p for p in (dark_sankeys or []) if p.exists()]
+        n_dark = len(dark_paths)
+        dark_ratio = 2.0 if n_dark == 1 else round(4.56 / n_dark, 2) if n_dark else 0.8
+        # Row order (top -> bottom): a logos | b curves, shared legend, c IFN-gamma grid |
+        # d Jaccard, then the dark-proteome Sankey(s) as a full-width bottom row (panel e).
+        h_ratios = [2.75, 0.12, 2.75, dark_ratio]
+        fig = plt.figure(figsize=(fig_w, fig_w * 1.10 * sum(h_ratios) / 6.42), layout="constrained")
+        sf_bc, sf_leg, sf_de, sf_dark = fig.subfigures(4, 1, height_ratios=h_ratios, hspace=0.0)
 
         # a | b -- benchmark: sequence logos (a) and binder-recovery curves (b)
         sf_b, sf_c = sf_bc.subfigures(1, 2, width_ratios=[0.60, 0.40], wspace=0.0)
@@ -1128,7 +1197,7 @@ def render_individual_panels(  # noqa: C901, PLR0913, PLR0915
             )
         sf_c.supxlabel("Confidence percentile cutoff", fontsize=7)
         sf_c.align_ylabels([curve_axes[0][0], curve_axes[1][0]])
-        sf_c.text(0.14, 0.99, "b", fontsize=9, fontweight="bold", va="top", ha="left")
+        sf_c.text(0.14, 0.99, "b", fontsize=8, fontweight="bold", va="top", ha="left")
 
         # shared model legend (keys both the curve colours and the table swatches)
         legend_handles = [plt.Line2D([0], [0], color=EDGE_COLORS[m], linewidth=1.6, label=m) for m in models]
@@ -1143,16 +1212,13 @@ def render_individual_panels(  # noqa: C901, PLR0913, PLR0915
             columnspacing=1.8,
         )
 
-        # c -- dark-proteome discovery Sankey (rasterised plotly panel from the
-        # peptide-prism pipeline, embedded as a high-DPI image)
-        ax_c = sf_dark.add_axes((0.0, 0.0, 1.0, 1.0))
-        ax_c.axis("off")
-        dark_png = Path(
-            "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/peptide_prism/tables/panel_dark_proteome_wide.png"
-        )
-        if dark_png.exists():
-            ax_c.imshow(plt.imread(str(dark_png)))
-        else:
+        # e -- dark-proteome discovery (full-width bottom row). With Sankey(s) supplied these are
+        # empty reserved slots (one per Sankey, side by side; the vector PDFs are stamped here
+        # after savefig); otherwise a gray placeholder.
+        dark_slots: list[plt.Axes] = []
+        if n_dark == 0:
+            ax_c = sf_dark.add_axes((0.0, 0.0, 1.0, 1.0))
+            ax_c.axis("off")
             ax_c.add_patch(
                 Rectangle(
                     (0.015, 0.08),
@@ -1167,23 +1233,33 @@ def render_individual_panels(  # noqa: C901, PLR0913, PLR0915
             ax_c.text(
                 0.5,
                 0.5,
-                "Dark-proteome Sankey pending render.",
+                "Dark-proteome HLA ligand discovery (placeholder).\nPanel to be added.",
                 transform=ax_c.transAxes,
                 ha="center",
                 va="center",
                 fontsize=6,
                 style="italic",
                 color="#666666",
+                linespacing=1.35,
             )
-        sf_dark.text(0.005, 0.99, "c", fontsize=9, fontweight="bold", va="top", ha="left")
+        else:
+            gs_c = sf_dark.add_gridspec(1, n_dark, wspace=0.02)
+            for i in range(n_dark):
+                ax_slot = sf_dark.add_subplot(gs_c[0, i])
+                ax_slot.axis("off")
+                dark_slots.append(ax_slot)
+        sf_dark.text(0.005, 0.99, "e", fontsize=8, fontweight="bold", va="top", ha="left")
 
-        # d | e
+        # c | d
         sf_d, sf_e = sf_de.subfigures(1, 2, width_ratios=[0.58, 0.42], wspace=0.02)
 
-        # d -- IFN-gamma hydrophobic-shift 2x2 (rows = reference / AlphaNovo, cols = N / C terminus)
+        # c -- IFN-gamma hydrophobic-shift 2x2 (rows = reference / AlphaNovo, cols = N / C terminus).
+        # Rows are colour-coded by peptide source so the lower half reads as a DIA-NN comparison of
+        # DIA-NN-validated AlphaNovo peptides vs reference; a small legend keys the colours.
         grid_ifn = sf_d.add_gridspec(2, 2, hspace=0.0, wspace=0.02)
         ifn_rows = list(ifngamma_data.rows)
         for r, row_name in enumerate(ifn_rows):
+            face, edge = IFNGAMMA_ROW_COLORS.get(row_name, (IFNGAMMA_POINT_COLOR, IFNGAMMA_POINT_EDGE_COLOR))
             for c, terminus in enumerate(("N", "C")):
                 ax_ifn = sf_d.add_subplot(grid_ifn[r, c])
                 panel = ifngamma_data.records[
@@ -1204,23 +1280,63 @@ def render_individual_panels(  # noqa: C901, PLR0913, PLR0915
                     tick_fs=6,
                     annot_fs=6.5,
                     title_fs=7,
+                    point_color=face,
+                    point_edge=edge,
+                    label_color=edge,
                 )
         sf_d.supxlabel("HLA upregulation (log2 FC)", fontsize=7)
-        sf_d.text(0.0, 0.99, "d", fontsize=9, fontweight="bold", va="top", ha="left")
+        sf_d.text(0.0, 0.99, "c", fontsize=8, fontweight="bold", va="top", ha="left")
+        # provenance legend for the whole lower half: the analyses below use DIA-NN-validated peptides
+        source_handles = [
+            plt.Line2D(
+                [0],
+                [0],
+                marker="o",
+                linestyle="none",
+                markersize=4,
+                markerfacecolor=IFNGAMMA_POINT_COLOR,
+                markeredgecolor=IFNGAMMA_POINT_EDGE_COLOR,
+                label="DIA-NN-validated AlphaNovo",
+            ),
+            plt.Line2D(
+                [0],
+                [0],
+                marker="o",
+                linestyle="none",
+                markersize=4,
+                markerfacecolor=IFNGAMMA_REF_COLOR,
+                markeredgecolor=IFNGAMMA_REF_EDGE_COLOR,
+                label="Reference",
+            ),
+        ]
+        sf_de.legend(
+            handles=source_handles,
+            loc="lower center",
+            bbox_to_anchor=(0.5, 0.995),
+            ncol=2,
+            frameon=False,
+            fontsize=6.5,
+            handletextpad=0.3,
+            columnspacing=1.4,
+        )
 
-        # e -- pairwise Jaccard
+        # d -- pairwise Jaccard
         ax_e = sf_e.add_subplot(1, 1, 1)
         plot_jaccard(ax_e, jaccard_data)
-        sf_e.text(0.0, 0.99, "e", fontsize=9, fontweight="bold", va="top", ha="left")
+        sf_e.text(0.0, 0.99, "d", fontsize=8, fontweight="bold", va="top", ha="left")
 
         output_dir.mkdir(parents=True, exist_ok=True)
-        for fmt in formats:
-            out_path = output_dir / f"panel_fig2.{fmt}"
-            # bbox_inches="tight" keeps the manually-placed edge labels (logo titles, "Bits",
-            # IFN-gamma row labels) from being clipped; fonts stay at their absolute pt size,
-            # so the natural-size \includegraphics in LaTeX preserves the 1:1 sizing.
-            fig.savefig(out_path, dpi=400, bbox_inches="tight", pad_inches=0.02)
-            logger.info(f"Saved {out_path}")
+        if n_dark:
+            # vector-composite the dark-proteome Sankey(s) into panel e -> panel_fig2.{pdf,png}
+            _stamp_combined_sankeys(fig, dark_slots, output_dir, dark_paths)
+        else:
+            for fmt in formats:
+                out_path = output_dir / f"panel_fig2.{fmt}"
+                # bbox_inches="tight" keeps the manually-placed edge labels (logo titles, "Bits",
+                # IFN-gamma row labels) from being clipped; fonts stay at their absolute pt size,
+                # so the natural-size \includegraphics in LaTeX preserves the 1:1 sizing.
+                fig.savefig(out_path, dpi=400, bbox_inches="tight", pad_inches=0.02)
+                logger.info(f"Saved {out_path}")
         plt.close(fig)
 
 
@@ -1232,6 +1348,11 @@ def main(  # noqa: PLR0913
         help="Directory for standalone panel PDF/PNG files.",
     ),
     counts_output: Path | None = typer.Option(None, "--counts-output", help="Optional combined counts TSV path."),
+    dark_sankey: str | None = typer.Option(
+        None,
+        "--dark-sankey",
+        help="Comma-separated vector Sankey PDF(s) for Fig 2 panel c (1 wide, or N square side-by-side).",
+    ),
     data_dir: Path | None = typer.Option(None, "--data-dir", help="Directory for intermediate CSV/TSV files."),
     root: Path = typer.Option(BINDER_RECOVERY_DIR, "--root", help="Root directory with per-model binder outputs."),
     curve_input: Path | None = typer.Option(None, "--curve-input", help="Optional combined binder-curve TSV path."),
@@ -1363,8 +1484,19 @@ def main(  # noqa: PLR0913
                 csv_dir,
             )
 
+    dark_paths = [Path(p.strip()) for p in dark_sankey.split(",") if p.strip()] if dark_sankey else None
     render_individual_panels(
-        output_dir, models, datasets, counts, curves, reference_dir, ifngamma_data, jaccard_data, wanted, fmts
+        output_dir,
+        models,
+        datasets,
+        counts,
+        curves,
+        reference_dir,
+        ifngamma_data,
+        jaccard_data,
+        wanted,
+        fmts,
+        dark_sankeys=dark_paths,
     )
 
 
