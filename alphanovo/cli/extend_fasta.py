@@ -11,6 +11,7 @@ which the tool expands internally.
 
 import gzip
 import re
+import sys
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -34,6 +35,19 @@ PREDICTION_COLUMNS = ["peptide_prediction_detokenized_unmodified", "score"]
 PREDICTION_COLUMNS_WITH_BAGS = [*PREDICTION_COLUMNS, "sequence_with_bags"]
 
 WELL_POSITION_PATTERN = re.compile(r"_([A-H]\d{1,2})(?:_|$)")
+
+
+def _configure_logging() -> None:
+    """Route loguru output to stdout with a consistent format."""
+    logger.remove()
+    logger.add(
+        sys.stdout,
+        level="INFO",
+        format=(
+            "<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level: <8}</level> | "
+            "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <level>{message}</level>"
+        ),
+    )
 
 
 def _extract_sample_id(path: Path) -> str:
@@ -503,10 +517,10 @@ def filter_novel_peptides(
 
 
 def _print_filter_summary(result: FilterResult, output_path: Path) -> None:
-    """Print the filtering summary report."""
-    print("Summary:")
+    """Log the filtering summary report."""
+    logger.info("Summary:")
     for line in result.summary_entries:
-        print(line)
+        logger.info(line)
 
     stats = result.stats
     if result.options.require_full_coverage:
@@ -515,7 +529,7 @@ def _print_filter_summary(result: FilterResult, output_path: Path) -> None:
         filter_str = f"total={stats.total_rows:,} | score_pass={stats.total_passed_score:,}"
 
     if result.options.use_anchor_bags:
-        print(
+        logger.info(
             f"Overall: {filter_str} | unique_after_filters={stats.unique_count:,} | "
             f"collapsed={stats.collapsed_count:,} | "
             f"exact_match={stats.exact_match:,} | bag_match={stats.bag_match:,} (of {stats.bag_patterns_searched:,} searched) | "
@@ -523,13 +537,13 @@ def _print_filter_summary(result: FilterResult, output_path: Path) -> None:
             f"appended={stats.appended:,}"
         )
     else:
-        print(
+        logger.info(
             f"Overall: {filter_str} | unique_after_filters={stats.unique_count:,} | "
             f"collapsed={stats.collapsed_count:,} | "
             f"existing_in_fasta={stats.exact_match:,} | mass_equiv={stats.mass_equiv_match:,} | "
             f"appended={stats.appended:,}"
         )
-    print(f"Wrote augmented FASTA to {output_path}")
+    logger.info(f"Wrote augmented FASTA to {output_path}")
 
 
 app = typer.Typer()
@@ -570,6 +584,7 @@ def main(  # noqa: PLR0913
     ),
 ) -> None:
     """Filter high-confidence peptides, collapse substrings, and append novel sequences to a FASTA."""
+    _configure_logging()
     prediction_paths = _resolve_prediction_paths(predictions)
     if not prediction_paths:
         logger.error("No prediction files found. Aborting.")
