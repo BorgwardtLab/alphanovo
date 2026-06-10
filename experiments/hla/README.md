@@ -39,8 +39,8 @@ uv pip install -e ".[hla]"
 The panels render with matplotlib and never use LaTeX/PGFPlots or logomaker;
 sequence logos are drawn with the shared pure-matplotlib primitives in `logo.py`.
 The supplementary motif-logo figure (`plot_motif_logos.py`) additionally uses
-SciPy for the similarity statistics. The `hla` extra provides SciPy and seaborn
-plus the IFN-gamma/AnnData dependencies used by the IFN-gamma panels.
+SciPy for the similarity statistics. The `hla` extra provides SciPy plus the
+IFN-gamma/AnnData dependencies used by the IFN-gamma panels.
 
 **NetMHCpan 4.2** is a licensed binary from DTU and must be installed separately
 when generating new binding predictions. Use `--reuse-binding-predictions` when a
@@ -143,12 +143,14 @@ worktree under `/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/`:
 
 ```text
 /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/
-├── reference_binder_counts_unfiltered_panels/  # standalone panel PDFs/PNGs
-├── ifngamma_hydrophobic.tsv                    # IFN-gamma panel data
+├── README.md                                   # manifest of the figure output files
+├── reference_binder_counts_unfiltered_panels/  # IFN-gamma + Jaccard panel PDFs/PNGs
+├── motif_logos/{10ms,3ms}/                      # motif-logo grids + motif_comparison.tsv, caption
+├── data/                                        # intermediate IFN-gamma/Jaccard TSVs (read by --cached-dir)
 └── logo_binder_pipeline/data/
     ├── reference/                  # DTU .mat files
-    ├── binder_recovery/            # all-sample binder recovery outputs
-    ├── binder_recovery/controls/   # controls-only binder recovery outputs
+    ├── binder_recovery/            # all-sample binder-recovery outputs + binder_curve.{pdf,png}
+    ├── binder_recovery/controls/   # controls-only binder-recovery outputs
     ├── bench/                      # staged AlphaNovo benchmark prediction symlinks
     ├── instanovo/{10ms,3ms}/       # InstaNovo predictions and outputs
     └── piprimenovo/{10ms,3ms}/     # PiPrimeNovo predictions and outputs
