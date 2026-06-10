@@ -1,7 +1,7 @@
 """Plotly Sankey renderer for the AlphaNovo peptide-disposition funnel (Fig 3b).
 
 Data-driven from ``panels.load_alphanovo_flow`` so counts/colours stay in sync with the
-pipeline. Link widths use ``sqrt(count)``: the 719,546 -> 294 dynamic range makes a
+pipeline. Link widths use ``sqrt(count)``: the 741,867 -> 391 dynamic range makes a
 linear Sankey hide the branches that carry the story (donor-specific 340 -> retained
 294), so every node is annotated with its exact count and the panel states the sqrt
 scaling -- the visual is transparent rather than misleading.
@@ -22,7 +22,7 @@ import plotly.graph_objects as go
 from panels import FlowDiagram, load_alphanovo_flow
 from plasma_bcr_data import RESULTS_DIR
 
-NOTE = "Ribbon width ∝ √count (719,546→294 spans ~2,400×); node labels show exact counts."  # noqa: RUF001
+NOTE = "Ribbon width ∝ √count (741,867→391 spans ~1,900×); node labels show exact counts."  # noqa: RUF001
 
 # Short labels for the tight panel slot (the FlowDiagram labels are multi-line, sized for
 # the standalone matplotlib panel). Exact counts are appended at render time.
