@@ -3,9 +3,12 @@
 The script aggregates peptide prediction CSV files, filters entries by a minimum
 score, collapses substrings to representative sequences, and appends novel
 peptides to an existing FASTA while printing a summary report.
+
+Pass multiple prediction files by repeating ``--predictions`` once per file, or by
+giving a single quoted glob pattern (e.g. ``--predictions "results/*/predictions.csv"``)
+which the tool expands internally.
 """
 
-import argparse
 import gzip
 import re
 from collections import defaultdict
@@ -15,6 +18,7 @@ from glob import glob
 from pathlib import Path
 
 import pandas as pd
+import typer
 from loguru import logger
 
 from alphanovo.utils.anchor_bag_matcher import (
@@ -528,109 +532,76 @@ def _print_filter_summary(result: FilterResult, output_path: Path) -> None:
     print(f"Wrote augmented FASTA to {output_path}")
 
 
-def _create_argument_parser() -> argparse.ArgumentParser:
-    """Create and configure the argument parser."""
-    parser = argparse.ArgumentParser(
-        description="Filter high-confidence peptides, collapse substrings, and append novel sequences to a FASTA."
-    )
-    parser.add_argument(
-        "--predictions",
-        nargs="+",
-        required=True,
-        help="Paths or glob patterns to predictions.csv files.",
-    )
-    parser.add_argument(
-        "--fasta",
-        required=True,
-        help="Reference FASTA file to extend.",
-    )
-    parser.add_argument(
-        "--output-fasta",
-        required=True,
-        help="Destination FASTA file with appended peptides.",
-    )
-    parser.add_argument(
-        "--min-score",
-        type=float,
-        required=True,
-        help="Minimum prediction score to consider.",
-    )
-    parser.add_argument(
-        "--use-anchor-bags",
-        action=argparse.BooleanOptionalAction,
+app = typer.Typer()
+
+
+@app.command()
+def main(  # noqa: PLR0913
+    predictions: list[str] = typer.Option(
+        ...,
+        help="Paths or glob patterns to predictions.csv files. Repeat the flag for "
+        "multiple files, or pass a single quoted glob pattern.",
+    ),
+    fasta: Path = typer.Option(..., help="Reference FASTA file to extend."),
+    output_fasta: Path = typer.Option(..., help="Destination FASTA file with appended peptides."),
+    min_score: float = typer.Option(..., help="Minimum prediction score to consider."),
+    use_anchor_bags: bool = typer.Option(  # noqa: FBT001
         default=True,
         help="Use anchor-bag matching to find partial matches in FASTA. "
-        "Requires sequence_with_bags column in predictions CSV. (default: enabled)",
-    )
-    parser.add_argument(
-        "--require-full-coverage",
-        action="store_true",
+        "Requires sequence_with_bags column in predictions CSV.",
+    ),
+    require_full_coverage: bool = typer.Option(  # noqa: FBT001
         default=False,
         help="Only include peptides with full sequence coverage (no brackets in sequence_with_bags). "
         "Implies loading the sequence_with_bags column.",
-    )
-    parser.add_argument(
-        "--prefix",
-        default="alphanovo",
-        help="Prefix for FASTA header identifiers (default: alphanovo). "
-        "Headers are written as >a|{prefix}_{n}|{prefix}_{n}.",
-    )
-    parser.add_argument(
-        "--mass-equiv",
-        action=argparse.BooleanOptionalAction,
+    ),
+    prefix: str = typer.Option(
+        "alphanovo",
+        help="Prefix for FASTA header identifiers. Headers are written as >a|{prefix}_{n}|{prefix}_{n}.",
+    ),
+    mass_equiv: bool = typer.Option(  # noqa: FBT001
         default=True,
-        help="Remove peptides whose mass-equivalent variant is a subsequence "
-        "of the reference FASTA (default: enabled).",
-    )
-    parser.add_argument(
-        "--remove-precursor-penalty",
-        action="store_true",
+        help="Remove peptides whose mass-equivalent variant is a subsequence of the reference FASTA.",
+    ),
+    remove_precursor_penalty: bool = typer.Option(  # noqa: FBT001
         default=False,
-        help="Add +1 to negative scores before filtering (removes the precursor-mass "
-        "mismatch penalty). Spectra penalised for precursor disagreement are treated "
-        "by their underlying confidence instead.",
-    )
-    return parser
-
-
-def main(argv: list[str] | None = None) -> int:
-    """Entry point for filtering predictions and appending novel peptides to a FASTA."""
-    parser = _create_argument_parser()
-    args = parser.parse_args(argv)
-
-    prediction_paths = _resolve_prediction_paths(args.predictions)
+        help="Add +1 to negative scores before filtering (removes the precursor-mass mismatch penalty). "
+        "Spectra penalised for precursor disagreement are treated by their underlying confidence instead.",
+    ),
+) -> None:
+    """Filter high-confidence peptides, collapse substrings, and append novel sequences to a FASTA."""
+    prediction_paths = _resolve_prediction_paths(predictions)
     if not prediction_paths:
         logger.error("No prediction files found. Aborting.")
-        return 1
+        raise typer.Exit(code=1)
 
-    input_fasta_path = Path(args.fasta).resolve()
+    input_fasta_path = fasta.resolve()
     if not input_fasta_path.is_file():
         logger.error(f"FASTA file not found: {input_fasta_path}")
-        return 1
+        raise typer.Exit(code=1)
 
     is_valid, validation_msg = validate_fasta_format(input_fasta_path)
     if not is_valid:
         logger.error(f"FASTA validation failed: {validation_msg}")
-        return 1
+        raise typer.Exit(code=1)
 
-    fasta = parse_fasta(input_fasta_path)
-    output_fasta_path = Path(args.output_fasta).resolve()
+    parsed_fasta = parse_fasta(input_fasta_path)
+    output_fasta_path = output_fasta.resolve()
 
     options = FilterOptions(
-        use_anchor_bags=args.use_anchor_bags,
-        mass_equiv=args.mass_equiv,
-        require_full_coverage=args.require_full_coverage,
-        remove_precursor_penalty=args.remove_precursor_penalty,
+        use_anchor_bags=use_anchor_bags,
+        mass_equiv=mass_equiv,
+        require_full_coverage=require_full_coverage,
+        remove_precursor_penalty=remove_precursor_penalty,
     )
 
-    result = filter_novel_peptides(prediction_paths, fasta, args.min_score, options)
+    result = filter_novel_peptides(prediction_paths, parsed_fasta, min_score, options)
 
     _append_to_fasta(
-        input_fasta_path, output_fasta_path, result.novel_peptides, result.peptide_to_samples, prefix=args.prefix
+        input_fasta_path, output_fasta_path, result.novel_peptides, result.peptide_to_samples, prefix=prefix
     )
     _print_filter_summary(result, output_fasta_path)
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    app()

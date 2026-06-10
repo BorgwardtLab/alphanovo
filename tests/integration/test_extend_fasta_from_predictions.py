@@ -3,11 +3,13 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+from typer.testing import CliRunner
 
-from alphanovo.cli.extend_fasta import _perform_anchor_bag_search
-from alphanovo.cli.extend_fasta import main as extend_main
+from alphanovo.cli.extend_fasta import _perform_anchor_bag_search, app
 from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern
 from alphanovo.utils.fasta_mapping import parse_fasta
+
+runner = CliRunner()
 
 
 def write_fasta(path: Path, entries: dict[str, str]) -> None:
@@ -54,7 +56,8 @@ def test_extend_fasta_appends_only_novel_peptides(
 
     output_path = tmp_path / "extended.fasta"
 
-    exit_code = extend_main(
+    result = runner.invoke(
+        app,
         [
             "--predictions",
             str(predictions_path),
@@ -66,9 +69,9 @@ def test_extend_fasta_appends_only_novel_peptides(
             str(min_score),
             "--no-use-anchor-bags",
             "--no-mass-equiv",
-        ]
+        ],
     )
-    assert exit_code == 0
+    assert result.exit_code == 0
 
     entries = read_fasta_entries(output_path)
     assert entries["prot1"] == test_peptide_with_k
@@ -79,9 +82,7 @@ def test_extend_fasta_appends_only_novel_peptides(
     assert len(entries) == 3
 
 
-def test_extend_fasta_no_peptides_pass_filter(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], test_peptide_with_k
-) -> None:
+def test_extend_fasta_no_peptides_pass_filter(tmp_path: Path, test_peptide_with_k) -> None:
     fasta_path = tmp_path / "reference.fasta"
     write_fasta(fasta_path, {"prot1": test_peptide_with_k})
 
@@ -95,7 +96,8 @@ def test_extend_fasta_no_peptides_pass_filter(
 
     output_path = tmp_path / "extended.fasta"
 
-    exit_code = extend_main(
+    result = runner.invoke(
+        app,
         [
             "--predictions",
             str(predictions_path),
@@ -107,16 +109,15 @@ def test_extend_fasta_no_peptides_pass_filter(
             "0.8",
             "--no-use-anchor-bags",
             "--no-mass-equiv",
-        ]
+        ],
     )
-    assert exit_code == 0
+    assert result.exit_code == 0
 
     entries = read_fasta_entries(output_path)
     assert entries == {"prot1": test_peptide_with_k}
 
-    captured = capsys.readouterr()
-    assert "unique_after_filters=0" in captured.out
-    assert "appended=0" in captured.out
+    assert "unique_after_filters=0" in result.stdout
+    assert "appended=0" in result.stdout
 
 
 class TestHasSearchableAnchor:
@@ -178,7 +179,8 @@ class TestSearchBeforeCollapse:
 
         output_path = tmp_path / "extended.fasta"
 
-        exit_code = extend_main(
+        result = runner.invoke(
+            app,
             [
                 "--predictions",
                 str(predictions_path),
@@ -189,9 +191,9 @@ class TestSearchBeforeCollapse:
                 "--min-score",
                 "0.9",
                 "--use-anchor-bags",
-            ]
+            ],
         )
-        assert exit_code == 0
+        assert result.exit_code == 0
 
         entries = read_fasta_entries(output_path)
         novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
@@ -218,7 +220,8 @@ class TestSearchBeforeCollapse:
 
         output_path = tmp_path / "extended.fasta"
 
-        exit_code = extend_main(
+        result = runner.invoke(
+            app,
             [
                 "--predictions",
                 str(predictions_path),
@@ -229,9 +232,9 @@ class TestSearchBeforeCollapse:
                 "--min-score",
                 "0.9",
                 "--use-anchor-bags",
-            ]
+            ],
         )
-        assert exit_code == 0
+        assert result.exit_code == 0
 
         entries = read_fasta_entries(output_path)
         novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
@@ -255,7 +258,8 @@ class TestSearchBeforeCollapse:
 
         output_path = tmp_path / "extended.fasta"
 
-        exit_code = extend_main(
+        result = runner.invoke(
+            app,
             [
                 "--predictions",
                 str(predictions_path),
@@ -267,9 +271,9 @@ class TestSearchBeforeCollapse:
                 "0.9",
                 "--no-use-anchor-bags",
                 "--no-mass-equiv",
-            ]
+            ],
         )
-        assert exit_code == 0
+        assert result.exit_code == 0
 
         entries = read_fasta_entries(output_path)
         novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
@@ -295,7 +299,8 @@ class TestSearchBeforeCollapse:
 
         output_path = tmp_path / "extended.fasta"
 
-        exit_code = extend_main(
+        result = runner.invoke(
+            app,
             [
                 "--predictions",
                 str(predictions_path),
@@ -307,9 +312,9 @@ class TestSearchBeforeCollapse:
                 "0.9",
                 "--no-use-anchor-bags",
                 "--no-mass-equiv",
-            ]
+            ],
         )
-        assert exit_code == 0
+        assert result.exit_code == 0
 
         entries = read_fasta_entries(output_path)
         novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
@@ -318,7 +323,7 @@ class TestSearchBeforeCollapse:
         assert len(novel_entries) == 1
         assert next(iter(novel_entries.values())) == "TOTAIIYNOVEI"
 
-    def test_mass_equivalent_substring_match_covers_superstring(self, tmp_path, capsys):
+    def test_mass_equivalent_substring_match_covers_superstring(self, tmp_path):
         """Mass-equivalent matches from originals should cover collapsed representatives."""
         fasta_path = tmp_path / "reference.fasta"
         write_fasta(fasta_path, {"prot1": "XYZPEGGTIDEXYZ"})
@@ -333,7 +338,8 @@ class TestSearchBeforeCollapse:
 
         output_path = tmp_path / "extended.fasta"
 
-        exit_code = extend_main(
+        result = runner.invoke(
+            app,
             [
                 "--predictions",
                 str(predictions_path),
@@ -344,16 +350,15 @@ class TestSearchBeforeCollapse:
                 "--min-score",
                 "0.9",
                 "--no-use-anchor-bags",
-            ]
+            ],
         )
-        assert exit_code == 0
+        assert result.exit_code == 0
 
         entries = read_fasta_entries(output_path)
         novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
         assert novel_entries == {}
 
-        captured = capsys.readouterr()
-        assert "mass_equiv=1" in captured.out
+        assert "mass_equiv=1" in result.stdout
 
 
 def test_extend_fasta_copies_gzipped_input_fasta(tmp_path):
@@ -372,7 +377,8 @@ def test_extend_fasta_copies_gzipped_input_fasta(tmp_path):
 
     output_path = tmp_path / "extended.fasta"
 
-    exit_code = extend_main(
+    result = runner.invoke(
+        app,
         [
             "--predictions",
             str(predictions_path),
@@ -384,9 +390,9 @@ def test_extend_fasta_copies_gzipped_input_fasta(tmp_path):
             "0.9",
             "--no-use-anchor-bags",
             "--no-mass-equiv",
-        ]
+        ],
     )
-    assert exit_code == 0
+    assert result.exit_code == 0
 
     entries = read_fasta_entries(output_path)
     assert entries["prot1"] == "PEPTIDEK"
