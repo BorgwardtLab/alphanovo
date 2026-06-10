@@ -11,7 +11,6 @@ which the tool expands internally.
 
 import gzip
 import re
-import sys
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -29,25 +28,13 @@ from alphanovo.utils.anchor_bag_matcher import (
 )
 from alphanovo.utils.collapse_substring_peptides import map_substrings_to_superstrings
 from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search, validate_fasta_format
+from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
 
 PREDICTION_COLUMNS = ["peptide_prediction_detokenized_unmodified", "score"]
 PREDICTION_COLUMNS_WITH_BAGS = [*PREDICTION_COLUMNS, "sequence_with_bags"]
 
 WELL_POSITION_PATTERN = re.compile(r"_([A-H]\d{1,2})(?:_|$)")
-
-
-def _configure_logging() -> None:
-    """Route loguru output to stdout with a consistent format."""
-    logger.remove()
-    logger.add(
-        sys.stdout,
-        level="INFO",
-        format=(
-            "<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level: <8}</level> | "
-            "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <level>{message}</level>"
-        ),
-    )
 
 
 def _extract_sample_id(path: Path) -> str:
@@ -584,7 +571,7 @@ def main(  # noqa: PLR0913
     ),
 ) -> None:
     """Filter high-confidence peptides, collapse substrings, and append novel sequences to a FASTA."""
-    _configure_logging()
+    configure_logging()
     prediction_paths = _resolve_prediction_paths(predictions)
     if not prediction_paths:
         logger.error("No prediction files found. Aborting.")

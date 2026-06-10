@@ -13,7 +13,6 @@ import argparse
 import dataclasses
 import json
 import multiprocessing
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -25,19 +24,7 @@ from loguru import logger
 from pyarrow import ipc
 from tqdm import tqdm
 
-
-def _configure_logging(log_path: Path) -> None:
-    """Configure structured logging to stdout and file."""
-    logger.remove()
-    logger.add(
-        sys.stdout,
-        level="INFO",
-        format=(
-            "<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level: <8}</level> | "
-            "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <level>{message}</level>"
-        ),
-    )
-    logger.add(log_path, level="INFO", rotation="50 MB")
+from alphanovo.utils.logging import configure_logging
 
 
 def _normalize_text(value: Any) -> str:
@@ -559,7 +546,7 @@ def split_materialized_hf_dataset(  # noqa: PLR0913
     validation_keys = _load_validation_keys(validation_hdf_dir)
     split_dirs = _prepare_output_dirs(output_dir, overwrite=overwrite)
 
-    _configure_logging(output_dir / "split_materialized_hf_dataset.log")
+    configure_logging(output_dir / "split_materialized_hf_dataset.log")
     logger.info(f"Input precursor shards: {len(precursor_paths)}")
     logger.info(f"Validation keys loaded: {len(validation_keys)}")
     logger.info(f"Output directory: {output_dir}")

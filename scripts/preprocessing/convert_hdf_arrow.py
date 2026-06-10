@@ -6,7 +6,6 @@ converts Arrow datasets back to HDF for tools that require SpeclibFlat.
 
 import argparse
 import json
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +18,8 @@ from datasets import DatasetInfo
 from loguru import logger
 from pyarrow import ipc
 from tqdm import tqdm
+
+from alphanovo.utils.logging import configure_logging
 
 _COLUMNS_EXCLUDED_FROM_ARROW = {
     "flat_frag_start_idx",
@@ -46,20 +47,6 @@ _INTEGER_COLUMNS = {
     "nAA",
     "charge",
 }
-
-
-def _configure_logging(log_path: Path | None = None) -> None:
-    logger.remove()
-    logger.add(
-        sys.stdout,
-        level="INFO",
-        format=(
-            "<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level: <8}</level> | "
-            "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <level>{message}</level>"
-        ),
-    )
-    if log_path is not None:
-        logger.add(log_path, level="INFO", rotation="50 MB")
 
 
 def _pa_type_for_column(col_name: str, hdf_dtype: np.dtype) -> pa.DataType:
@@ -329,7 +316,7 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.command == "hdf-to-arrow":
-        _configure_logging(args.output / "convert_hdf_to_arrow.log")
+        configure_logging(args.output / "convert_hdf_to_arrow.log")
         hdf_to_arrow(
             args.input,
             args.output,
@@ -338,7 +325,7 @@ def main() -> None:
             overwrite=args.overwrite,
         )
     elif args.command == "arrow-to-hdf":
-        _configure_logging()
+        configure_logging()
         arrow_to_hdf(
             args.input,
             args.output,
