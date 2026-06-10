@@ -71,20 +71,18 @@ def recoveries_against(
 
 
 def derive_mapping(matrix: pd.DataFrame, plasma: list[int], wgs: list[str], mode: str) -> dict[int, str]:
-    """``plasma Ind -> WGS sample``. ``positional``: Ind{N}<->s{N} with leftovers matched by
-    best mutual recovery; ``hungarian``: fit the whole matrix."""
+    """``plasma Ind -> WGS sample``.
+
+    ``positional`` (default): the **explicit cohort pairing, strict identity Ind{N} = s{N}**
+    (plasma donor Ind_i and WGS sample s_i are the same individual). A plasma donor with no
+    same-number WGS (e.g. Ind4, since s04 is absent) is left **unmatched** -- not
+    force-paired to a leftover sample (e.g. s19, which has no plasma). ``hungarian``: fit the
+    whole matrix (over-fits the sparse off-diagonal; kept only for comparison).
+    """
     if mode == "hungarian":
         r, c = linear_sum_assignment(-matrix.to_numpy())
         return {plasma[i]: wgs[j] for i, j in zip(r, c)}
-    mapping = {p: f"s{p:02d}" for p in plasma if f"s{p:02d}" in wgs}
-    rem_p = [p for p in plasma if p not in mapping]
-    rem_s = [s for s in wgs if s not in set(mapping.values())]
-    if rem_p and rem_s:
-        sub = matrix.loc[[f"Ind{p}" for p in rem_p], rem_s].to_numpy()
-        r, c = linear_sum_assignment(-sub)
-        for i, j in zip(r, c):
-            mapping[rem_p[i]] = rem_s[j]
-    return mapping
+    return {p: f"s{p:02d}" for p in plasma if f"s{p:02d}" in wgs}
 
 
 @app.command()
