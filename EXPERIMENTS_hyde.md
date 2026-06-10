@@ -11,7 +11,7 @@ have no internet).
 
 ## 0. Where we are (context for whoever runs this)
 
-The figure bundle was regenerated 2026-06-08. The matching **null test** changed: it now
+The figures were regenerated 2026-06-08. The matching **null test** changed: it now
 runs on the **294 retained antibody-variable peptides** (not the old 340 owner-only set).
 Current numbers (peptdeep_2pp; consistent across all 4 model variants, 282–294):
 
@@ -59,7 +59,7 @@ E4**. **E6** is a separate, larger track that can run in parallel from day one.
 
 ## 2. Verified paths & environment
 
-From `figures/bundles/plasma_bcr/code/plasma_bcr_data.py` (authoritative — these are the
+From `experiments/plasma_bcr/plasma_bcr_data.py` (authoritative — these are the
 real env-var names and defaults; everything is overridable):
 
 ```bash
@@ -88,11 +88,9 @@ PLASMA_BCR_BLASTDB=/fs/pool/pool-mlsb/blastdb
 # Matching constants: N_INDIVIDUALS=18, DEFAULT_SCORE_CUTOFF=0.9, DEFAULT_MIN_LEN=7
 ```
 
-**Pipeline stages.** The compute stages that produced the current bundle are referenced by
-name in the `plasma_bcr_data.py` / `pipeline_core.py` docstrings but are **not in the paper
-repo** — locate them in the Plasma_BCR analysis pipeline this bundle's `code/` was
-snapshotted from (likely under `$SOURCE/analysis/` or the alphanovo repo's plasma-BCR
-experiment dir):
+**Pipeline stages.** The compute stages that produced the current figures live in
+`experiments/plasma_bcr/` (referenced by name in the `plasma_bcr_data.py` /
+`pipeline_core.py` docstrings):
 
 - `03_per_individual_report.py` → `peptides_classified.parquet`
 - stage **04** IgBLAST driver: `build-db` (germline DBs, login node) / `run-sample` / `run-all`
