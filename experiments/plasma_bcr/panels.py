@@ -129,6 +129,9 @@ def apply_style() -> None:
             "savefig.pad_inches": 0.035,
             "grid.color": GRID,
             "grid.linewidth": 0.5,
+            "pdf.fonttype": 42,
+            "ps.fonttype": 42,
+            "svg.fonttype": "none",
         }
     )
 
@@ -293,7 +296,7 @@ def load_alphanovo_flow(results_dir: Path = RESULTS_DIR) -> FlowDiagram:
             "no same-donor\nBCR hit",
             no_same_donor,
             0.665,
-            0.55,
+            0.44,
             "#aeb8bf",
             TEXT,
             width=0.150,
@@ -304,7 +307,7 @@ def load_alphanovo_flow(results_dir: Path = RESULTS_DIR) -> FlowDiagram:
             "own BCR hit\n+ also other donors",
             shared,
             0.665,
-            0.71,
+            0.69,
             PUBLIC,
             TEXT,
             width=0.155,
@@ -315,7 +318,7 @@ def load_alphanovo_flow(results_dir: Path = RESULTS_DIR) -> FlowDiagram:
             "donor-specific\nBCR hit",
             donor_specific,
             0.665,
-            0.86,
+            0.92,
             DONOR_SPECIFIC,
             width=0.145,
             height=0.115,
@@ -325,7 +328,7 @@ def load_alphanovo_flow(results_dir: Path = RESULTS_DIR) -> FlowDiagram:
             "retained\nantibody-V",
             retained,
             0.895,
-            0.76,
+            0.78,
             RETAINED,
             width=0.135,
             height=0.115,
@@ -335,7 +338,7 @@ def load_alphanovo_flow(results_dir: Path = RESULTS_DIR) -> FlowDiagram:
             "short /\ncontaminant",
             filtered,
             0.895,
-            0.89,
+            0.98,
             "#e7b1a8",
             TEXT,
             width=0.135,
@@ -726,14 +729,14 @@ def _track_message(row: Track) -> str:
     """Narrative message for one sequence-gallery row."""
     counts = _peptide_region_counts(row)
     if counts.get("cdr1", 0) and counts.get("cdr2", 0):
-        return "CDR1→CDR2 span (yellow→orange)"
+        return "CDR1→CDR2 (yellow→orange)"
     if counts.get("cdr3", 0) or row.consensus_region == "cdr3":
         return "CDR3 / V-J junction (red)"
     if counts.get("cdr2", 0) or row.consensus_region == "cdr2":
-        return "CDR2 variable segment (orange)"
+        return "CDR2 segment (orange)"
     if counts.get("cdr1", 0) or row.consensus_region == "cdr1":
-        return "CDR1 variable segment (yellow)"
-    return "framework hit retained by donor filter"
+        return "CDR1 segment (yellow)"
+    return "framework hit"
 
 
 def select_tracks(tracks: list[Track], max_tracks: int = 54) -> list[Track]:
@@ -962,15 +965,16 @@ def draw_region(ax: mpl.axes.Axes, mat: pd.DataFrame) -> None:
             left=left,
             color=REGION_COLOR[region],
             edgecolor="white",
-            linewidth=0.55,
-            height=0.64,
+            linewidth=0.6,
+            height=0.86,
             label=REGION_LABEL[region],
         )
         for yi, v, lft in zip(y, vals, left):
-            if v >= 8:
-                ax.text(lft + v / 2, yi, int(v), ha="center", va="center", fontsize=6.4, color=TEXT)
+            if v >= 10:  # only label segments wide enough to hold the number without colliding
+                ax.text(lft + v / 2, yi, int(v), ha="center", va="center", fontsize=5.8, color=TEXT)
         left += vals
     totals = mat.sum(axis=1)
+    ax.set_ylim(len(loci) - 0.5, -1.15)  # thicker bars fill the height; top headroom clears the % box
     ax.set_yticks(y)
     ax.set_yticklabels([f"{loc}  n={int(totals.loc[loc])}" for loc in loci])
     ax.set_xlabel("Retained peptides")
@@ -1095,8 +1099,8 @@ def _draw_gallery_track(
     region_alpha = 1.0 if featured else 0.86
     line_w = 0.52 if featured else 0.32
     peptide_lw = 1.55 if featured else 1.15
-    label_fs = 6.7 if featured else 5.3
-    peptide_fs = 6.6 if featured else 5.2
+    label_fs = 6.2 if featured else 5.0
+    peptide_fs = 5.7 if featured else 4.8
 
     for start, end, region in row.spans:
         ax.add_patch(
@@ -1168,7 +1172,7 @@ def _draw_gallery_track(
             _track_message(row),
             ha="left",
             va="center",
-            fontsize=5.4,
+            fontsize=5.0,
             color=MUTED_TEXT,
         )
 
@@ -1195,9 +1199,9 @@ def draw_track_gallery(ax: mpl.axes.Axes, tracks: list[Track], max_tracks: int =
     max_len = max(len(r.seq) for r in rows)
     right_label_x = max_len + 4
     x_min = -38
-    x_max = max_len + 67
+    x_max = max_len + 95  # wide right margin so the (long) peptide labels stay inside panel c, not in d
     ax.set_xlim(x_min, x_max)
-    ax.set_ylim(y + 0.30, 1.36)
+    ax.set_ylim(y + 0.30, 1.72)  # extra headroom so the region legend clears the first track
     ax.set_yticks([])
     ax.set_xticks(np.arange(0, max_len + 1, 50))
     ax.tick_params(axis="y", left=False)
@@ -1220,7 +1224,7 @@ def draw_track_gallery(ax: mpl.axes.Axes, tracks: list[Track], max_tracks: int =
     ax.legend(
         handles=handles,
         loc="upper center",
-        bbox_to_anchor=(0.60, 0.99),
+        bbox_to_anchor=(0.55, 1.03),
         ncol=5,
         fontsize=6.0,
         frameon=False,
@@ -1367,21 +1371,22 @@ def draw_individual_common_circle(ax: mpl.axes.Axes, summary: dict[str, object])
     ):
         ax.plot([x0, inset_center[0] - 0.60], [y0, inset_center[1] + 0.50], color="#b8c2c8", lw=0.65, zorder=0)
 
-    handles = [
-        mpl.patches.Patch(color=PUBLIC, label="common/public"),
-        mpl.patches.Patch(color=DONOR_SPECIFIC, label="donor-specific"),
-        mpl.patches.Patch(color=RETAINED, label="retained"),
-        *[mpl.patches.Patch(color=LOCUS_COLOR[locus], label=locus) for locus in ("IGH", "IGK", "IGL")],
-    ]
+    # common/public, donor-specific and retained are all labelled inline on the donuts, so the
+    # legend only needs to key the inset ring's locus sub-arcs (IGH/IGK/IGL); a single compact
+    # row under the inset keeps it clear of the "common/public" percentage callout on the left.
+    handles = [mpl.patches.Patch(color=LOCUS_COLOR[locus], label=locus) for locus in ("IGH", "IGK", "IGL")]
     ax.legend(
         handles=handles,
         loc="lower center",
-        bbox_to_anchor=(0.5, -0.04),
+        bbox_to_anchor=(0.74, -0.05),
         ncol=3,
-        fontsize=6.5,
+        fontsize=6.4,
         frameon=False,
-        handlelength=1.2,
-        columnspacing=0.9,
+        handlelength=1.1,
+        handletextpad=0.4,
+        columnspacing=0.8,
+        title="retained, by locus",
+        title_fontsize=6.4,
     )
 
 
