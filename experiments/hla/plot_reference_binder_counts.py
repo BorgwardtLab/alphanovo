@@ -1,4 +1,4 @@
-"""Render standalone HLA figure panels (logos, binder curves, IFN-gamma, Jaccard)."""
+"""Render standalone HLA figure panels (IFN-gamma, Jaccard)."""
 
 from __future__ import annotations
 
@@ -12,29 +12,15 @@ from typing import TYPE_CHECKING, Literal
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import seaborn as sns
 import typer
 import yaml
-from logo import FONT_LABEL, FONT_TICK, plot_logo, style_axes
+from logo import FONT_LABEL, FONT_TICK, style_axes
 from loguru import logger
-from matplotlib.figure import SubFigure
-from matplotlib.patches import Rectangle
 from motifs import AMINO_ACIDS
-from reference_binder_counts_data import (
-    A375_ALLELES,
-    BINDER_RECOVERY_DIR,
-    DEFAULT_DATASETS,
-    DEFAULT_MODELS,
-    FIGURE_DATA_DIR,
-    MODEL_DIRS,
-    REFERENCE_DIR,
-    display_allele,
-    load_binder_counts,
-    reference_information_matrix,
-)
+from reference_binder_counts_data import FIGURE_DATA_DIR
 from scipy.stats import pearsonr
 
-from alphanovo.utils.figures.config import EDGE_COLORS, apply_style
+from alphanovo.utils.figures.config import apply_style
 
 if TYPE_CHECKING:
     import anndata as ad
@@ -76,7 +62,6 @@ IFNGAMMA_ROW_LABELS = {
 IFNGAMMA_ROW_ORDER: tuple[str, ...] = ("no_alphanovo", "alphanovo")
 
 FONT_TITLE = 7
-FONT_TABLE = 6
 
 XSource = Literal["proteome_hla_class_i", "norm_factor"]
 RowName = Literal["all", "no_alphanovo", "alphanovo"]
@@ -116,64 +101,9 @@ class IFNgammaPanelData:
     y_max: float
 
 
-def safe_allele_name(allele: str) -> str:
-    """Return a filesystem-safe allele name."""
-    return allele.replace("*", "").replace(":", "_")
-
-
 def safe_plot_name(value: str) -> str:
     """Return a filesystem-safe identifier."""
     return "".join(char if char.isalnum() else "_" for char in value)
-
-
-def write_count_csvs(counts: pd.DataFrame, models: list[str], data_dir: Path) -> None:
-    """Write one binder-count CSV per allele."""
-    data_dir.mkdir(parents=True, exist_ok=True)
-    for allele in A375_ALLELES:
-        ordered = counts[counts["allele"] == allele].set_index("model").loc[models].reset_index()
-        table = pd.DataFrame(
-            {
-                "Model": ordered["model"],
-                "Binders": [str(int(value)) for value in ordered["n_binders"]],
-                "Ratio": [f"{value:.1%}" for value in ordered["binder_ratio"]],
-            }
-        )
-        table.to_csv(data_dir / f"{safe_allele_name(allele)}_counts.csv", index=False)
-
-
-ALPHANOVO_CURVE_SOURCE_MODELS = {
-    "10ms": "ms5_2207_e13",
-    "3ms": MODEL_DIRS["AlphaNovo"].removeprefix("bench/"),
-}
-
-
-def load_curve_data(
-    curve_input: Path,
-    models: list[str],
-    datasets: list[str],
-) -> dict[tuple[str, str], pd.DataFrame]:
-    """Load per-(model, dataset) binder-curve data from the combined TSV."""
-    curve_df = pd.read_csv(curve_input, sep="\t")
-    out: dict[tuple[str, str], pd.DataFrame] = {}
-    for dataset in datasets:
-        for model in models:
-            source_model = ALPHANOVO_CURVE_SOURCE_MODELS[dataset] if model == "AlphaNovo" else model
-            sub = curve_df[(curve_df["dataset"] == dataset) & (curve_df["model"] == source_model)].sort_values(
-                "percentile"
-            )
-            if sub.empty:
-                raise ValueError(f"No binder-curve rows for {source_model}/{dataset} in {curve_input}")
-            out[(model, dataset)] = sub[["percentile", "n_binders", "binder_ratio"]].reset_index(drop=True)
-    return out
-
-
-def load_cached_counts(cached_dir: Path) -> pd.DataFrame:
-    """Load precomputed per-allele binder counts from the cached stage-2 TSV.
-
-    Mirrors the schema returned by :func:`load_binder_counts` so the logo panels can
-    render from the cached aggregate instead of re-reading the raw peptide tables.
-    """
-    return pd.read_csv(cached_dir / "reference_binder_counts_unfiltered.tsv", sep="\t")
 
 
 def deterministic_jitter(count: int, width: float, seed: int) -> list[float]:
@@ -755,98 +685,6 @@ def load_ifngamma_panel_data(  # noqa: PLR0913
     )
 
 
-def plot_counts_table(ax: plt.Axes, counts: pd.DataFrame, models: list[str], table_fs: float = FONT_TABLE) -> None:
-    """Render the per-allele binder-count table beneath one logo.
-
-    Model identity is a colour swatch (matching the binder-curve legend) instead of a wide
-    name column, so the counts and ratios stay legible at the small on-page size.
-    """
-    ordered = counts.set_index("model").loc[models].reset_index()
-    binder_counts = ordered["n_binders"].astype(int)
-    best_count_idx = binder_counts.idxmax()
-    runner_up_count_idx = binder_counts.drop(best_count_idx).idxmax()
-
-    ax.set_xlim(0, 1)
-    ax.set_ylim(0, 1)
-    ax.axis("off")
-    n_rows = len(ordered)
-    # One "count (ratio)" string per row, swatch keyed to the shared legend. Rows are spread
-    # evenly across the cell so the line spacing scales with the (variable) cell height -- no
-    # overlap however short the cell gets. No header: the caption gives "per-model binder
-    # counts and ratios".
-    top, bottom = 0.74, 0.26  # rows span a smaller band -> less whitespace between lines
-    row_ys = [top - (top - bottom) * i / (n_rows - 1) for i in range(n_rows)] if n_rows > 1 else [0.5]
-    swatch_h = (top - bottom) / n_rows * 0.55
-    swatch_x, swatch_w = 0.03, 0.10  # swatch occupies x in [0.03, 0.13]
-    x_text = 0.18  # number is LEFT-aligned starting past the swatch -> can never overlap it
-    for i, row in enumerate(ordered.itertuples(index=False)):
-        y = row_ys[i]
-        ax.add_patch(
-            Rectangle(
-                (swatch_x, y - swatch_h / 2), swatch_w, swatch_h, facecolor=EDGE_COLORS[row.model], edgecolor="none"
-            )
-        )
-        ax.text(
-            x_text,
-            y,
-            f"{int(row.n_binders):,} ({row.binder_ratio:.1%})",
-            ha="left",
-            va="center",
-            fontsize=table_fs,
-            fontweight="bold" if i == best_count_idx else "normal",
-            fontstyle="italic" if i == runner_up_count_idx else "normal",
-        )
-
-
-def plot_curve_axis(  # noqa: PLR0913
-    ax: plt.Axes,
-    curves: dict[tuple[str, str], pd.DataFrame],
-    models: list[str],
-    dataset: str,
-    metric: str,
-    ylabel: str,
-    *,
-    show_ylabel: bool,
-    show_xlabel: bool,
-    show_title: bool,
-    show_xticklabels: bool = True,
-    label_fs: float = FONT_LABEL,
-    title_fs: float = FONT_TITLE,
-    tick_fs: float = FONT_TICK,
-) -> None:
-    """Plot one binder-curve axis (one metric for one dataset)."""
-    for model in models:
-        sub = curves[(model, dataset)]
-        sns.lineplot(data=sub, x="percentile", y=metric, color=EDGE_COLORS[model], linewidth=0.9, ax=ax, legend=False)
-    ax.set_xlabel("")  # seaborn auto-labels the axes; clear and set explicitly below
-    ax.set_ylabel("")
-    ax.set_xlim(0, 100)
-    ax.invert_xaxis()
-    ax.set_xticks([100, 50, 0])
-    if metric == "n_binders":
-        ax.set_ylim(0, 65000)
-        ax.set_yticks([0, 20000, 40000, 60000])
-        ax.set_yticklabels(["0", "2", "4", "6"] if show_ylabel else [])
-        if show_ylabel:
-            ax.set_ylabel("Binder count ($10^4$)", fontsize=label_fs)
-    else:
-        ax.set_ylim(0, 0.9)
-        ax.set_yticks([0, 0.3, 0.6, 0.9])
-        ax.set_yticklabels(["0", "0.3", "0.6", "0.9"] if show_ylabel else [])
-        if show_ylabel:
-            ax.set_ylabel(ylabel, fontsize=label_fs)
-    if show_xlabel:
-        ax.set_xlabel("Confidence percentile cutoff", fontsize=label_fs)
-    if not show_xticklabels:
-        ax.set_xticklabels([])
-    if show_title:
-        ax.set_title(dataset, fontsize=title_fs, weight="bold", pad=2)
-    ax.grid(visible=True, which="major", color="#dddddd", linewidth=0.3)
-    ax.set_axisbelow(True)
-    style_axes(ax)
-    ax.tick_params(axis="both", labelsize=tick_fs)
-
-
 def pearson_correlation(x: pd.Series, y: pd.Series) -> tuple[float, float]:
     """Return the Pearson correlation coefficient and two-sided p-value."""
     result = pearsonr(x.to_numpy(dtype=float), y.to_numpy(dtype=float))
@@ -996,7 +834,7 @@ def plot_jaccard(ax: plt.Axes, jaccard_data: JaccardPlotData) -> None:
     style_axes(ax)
 
 
-ALL_PANELS = ("combined", "ifngamma", "jaccard")
+ALL_PANELS = ("ifngamma", "jaccard")
 
 
 def _save_panel(fig: plt.Figure, output_dir: Path, stem: str, formats: tuple[str, ...]) -> None:
@@ -1018,82 +856,12 @@ def _clean_panel_outputs(output_dir: Path) -> None:
             old_path.unlink()
 
 
-def _render_logo_grid(parent: SubFigure, counts: pd.DataFrame | None, models: list[str], reference_dir: Path) -> None:
-    """Panel a: a 2x3 grid of per-allele sequence logos above their binder-count tables."""
-    # One sub-figure per allele; logo plot and table share the same x-extent (equal width),
-    # at fixed positions so editing the table never reflows the logos. The logo sits slightly
-    # below the cell top so the bold panel letter "a" clears the first logo's top y-tick.
-    logo_x, logo_w = 0.18, 0.80
-    logo_cells = parent.subfigures(2, 3, wspace=0.01, hspace=0.02)
-    for idx, allele in enumerate(A375_ALLELES):
-        block, col = divmod(idx, 3)
-        cell = logo_cells[block, col]
-        logo_ax = cell.add_axes((logo_x, 0.46, logo_w, 0.45))
-        table_ax = cell.add_axes((logo_x, 0.02, logo_w, 0.40))
-        logo_ax.set_title(display_allele(allele), fontsize=6, weight="bold", pad=1.5)
-        plot_logo(
-            logo_ax,
-            reference_information_matrix(allele, reference_dir),
-            show_ylabel=(col == 0),
-            label_fs=5.5,
-            tick_fs=5,
-        )
-        plot_counts_table(table_ax, counts[counts["allele"] == allele], models, table_fs=6.5)
-    parent.text(0.0, 1.0, "a", fontsize=9, fontweight="bold", va="top", ha="left")
-
-
-def _stamp_combined_sankeys(
-    fig: plt.Figure, ax_slots: list[plt.Axes], output_dir: Path, sankey_pdfs: list[Path]
-) -> None:
-    """Save the combined Fig 2 and stamp each dark-proteome Sankey (vector PDF) into its slot.
-
-    Each panel-c slot's window extent is mapped into the saved PDF frame (the figure is
-    cropped to its padded tight bbox); PyMuPDF places each Sankey there with
-    ``keep_proportion`` (no distortion), so panel c stays vector in one ``panel_fig2.pdf``.
-    """
-    import fitz
-
-    fig.canvas.draw()
-    renderer = fig.canvas.get_renderer()
-    tb = fig.get_tightbbox(renderer).padded(0.02)  # inches, figure frame (matches savefig tight+pad)
-    dpi = fig.get_dpi()
-    page_h = tb.height * 72.0
-
-    output_dir.mkdir(parents=True, exist_ok=True)
-    base_pdf = output_dir / "_panel_fig2_base.pdf"
-    fig.savefig(base_pdf, bbox_inches=tb, pad_inches=0.0)
-    doc = fitz.open(base_pdf)
-    for ax_slot, sankey_pdf in zip(ax_slots, sankey_pdfs, strict=False):
-        ext = ax_slot.get_window_extent(renderer)
-        rx0 = (ext.x0 / dpi - tb.x0) * 72.0
-        ry0 = (ext.y0 / dpi - tb.y0) * 72.0
-        rw = ext.width / dpi * 72.0
-        rh = ext.height / dpi * 72.0
-        rect = fitz.Rect(rx0, page_h - (ry0 + rh), rx0 + rw, page_h - ry0)  # fitz: top-left origin
-        logger.info(f"  panel-c slot for {Path(sankey_pdf).name}: {rw:.1f} x {rh:.1f} pt")
-        with fitz.open(sankey_pdf) as src:
-            doc[0].show_pdf_page(rect, src, 0)
-    out_pdf = output_dir / "panel_fig2.pdf"
-    doc.save(out_pdf, garbage=4, deflate=True)
-    doc.close()
-    with fitz.open(out_pdf) as composite:
-        composite[0].get_pixmap(matrix=fitz.Matrix(3, 3)).save(output_dir / "panel_fig2.png")
-    base_pdf.unlink(missing_ok=True)
-    logger.info(f"Saved {out_pdf} ({len(sankey_pdfs)} dark-proteome Sankey(s) stamped into panel c)")
-
-
-def render_individual_panels(  # noqa: C901, PLR0912, PLR0913, PLR0915
+def render_individual_panels(
     output_dir: Path,
-    models: list[str],
-    datasets: list[str],
-    counts: pd.DataFrame | None,
-    curves: dict[tuple[str, str], pd.DataFrame] | None,
-    reference_dir: Path,
     ifngamma_data: IFNgammaPanelData | None,
     jaccard_data: JaccardPlotData | None,
     wanted: set[str],
     formats: tuple[str, ...],
-    dark_sankeys: list[Path] | None = None,
 ) -> None:
     """Render the requested standalone panels for manual downstream assembly."""
     apply_style()
@@ -1134,211 +902,6 @@ def render_individual_panels(  # noqa: C901, PLR0912, PLR0913, PLR0915
         plot_jaccard(ax, jaccard_data)
         _save_panel(fig, output_dir, "panel_jaccard", formats)
 
-    if "combined" in wanted:
-        # The WHOLE of Fig 2 as one figure, rendered 1:1 at ~\textwidth (\includegraphics unscaled)
-        # so every panel's fonts share one scale. Stacked rows: a (placeholder), b|c (logos / binder
-        # curves), shared model legend, d|e (IFN-gamma / Jaccard).
-        fig_w = (
-            0.965 * 372.0 / 72.27
-        )  # slightly under \textwidth so the tight-bbox export (which adds the edge labels) still fits
-        # panel c gets the dark-proteome Sankey(s) (taller) when supplied, a short placeholder
-        # otherwise. One *wide* Sankey -> tall row; N *square* (h/w~0.785) Sankeys side by side ->
-        # each is width/N wide, so the row needs ~ (width/N)*0.785 of height (4.56/N units here).
-        # The benchmark / IFN-gamma / Jaccard rows keep their physical size: only row c grows and
-        # the figure height grows with it (sum/6.42 keeps the per-unit height of the 0.8 layout).
-        dark_paths = [p for p in (dark_sankeys or []) if p.exists()]
-        n_dark = len(dark_paths)
-        dark_ratio = 2.0 if n_dark == 1 else round(4.56 / n_dark, 2) if n_dark else 0.8
-        # Row order (top -> bottom): a logos | b curves, shared legend, c IFN-gamma grid |
-        # d Jaccard, then the dark-proteome Sankey(s) as a full-width bottom row (panel e).
-        h_ratios = [2.75, 0.12, 2.75, dark_ratio]
-        fig = plt.figure(figsize=(fig_w, fig_w * 1.10 * sum(h_ratios) / 6.42), layout="constrained")
-        sf_bc, sf_leg, sf_de, sf_dark = fig.subfigures(4, 1, height_ratios=h_ratios, hspace=0.0)
-
-        # a | b -- benchmark: sequence logos (a) and binder-recovery curves (b)
-        sf_b, sf_c = sf_bc.subfigures(1, 2, width_ratios=[0.60, 0.40], wspace=0.0)
-
-        # a -- per-allele sequence logos with binder-count tables
-        _render_logo_grid(sf_b, counts, models, reference_dir)
-
-        # b -- binder-recovery curves (count / ratio x 10ms / 3ms)
-        grid_curves = sf_c.add_gridspec(2, 2, hspace=0.05, wspace=0.0375)
-        curve_axes = [[sf_c.add_subplot(grid_curves[r, c]) for c in range(2)] for r in range(2)]
-        for col, dataset in enumerate(datasets[:2]):
-            plot_curve_axis(
-                curve_axes[0][col],
-                curves,
-                models,
-                dataset,
-                "n_binders",
-                "",
-                show_ylabel=(col == 0),
-                show_xlabel=False,
-                show_xticklabels=False,
-                show_title=True,
-                label_fs=7,
-                title_fs=7,
-                tick_fs=6,
-            )
-            plot_curve_axis(
-                curve_axes[1][col],
-                curves,
-                models,
-                dataset,
-                "binder_ratio",
-                "Binder ratio",
-                show_ylabel=(col == 0),
-                show_xlabel=False,
-                show_xticklabels=True,
-                show_title=False,
-                label_fs=7,
-                title_fs=7,
-                tick_fs=6,
-            )
-        sf_c.supxlabel("Confidence percentile cutoff", fontsize=7)
-        sf_c.align_ylabels([curve_axes[0][0], curve_axes[1][0]])
-        sf_c.text(0.14, 0.99, "b", fontsize=8, fontweight="bold", va="top", ha="left")
-
-        # shared model legend (keys both the curve colours and the table swatches)
-        legend_handles = [plt.Line2D([0], [0], color=EDGE_COLORS[m], linewidth=1.6, label=m) for m in models]
-        sf_leg.legend(
-            handles=legend_handles,
-            loc="center",
-            ncol=len(models),
-            frameon=False,
-            fontsize=6.5,
-            handlelength=1.4,
-            handletextpad=0.5,
-            columnspacing=1.8,
-        )
-
-        # e -- dark-proteome discovery (full-width bottom row). With Sankey(s) supplied these are
-        # empty reserved slots (one per Sankey, side by side; the vector PDFs are stamped here
-        # after savefig); otherwise a gray placeholder.
-        dark_slots: list[plt.Axes] = []
-        if n_dark == 0:
-            ax_c = sf_dark.add_axes((0.0, 0.0, 1.0, 1.0))
-            ax_c.axis("off")
-            ax_c.add_patch(
-                Rectangle(
-                    (0.015, 0.08),
-                    0.97,
-                    0.84,
-                    facecolor="#f2f2f2",
-                    edgecolor="#c0c0c0",
-                    lw=0.5,
-                    transform=ax_c.transAxes,
-                )
-            )
-            ax_c.text(
-                0.5,
-                0.5,
-                "Dark-proteome HLA ligand discovery (placeholder).\nPanel to be added.",
-                transform=ax_c.transAxes,
-                ha="center",
-                va="center",
-                fontsize=6,
-                style="italic",
-                color="#666666",
-                linespacing=1.35,
-            )
-        else:
-            gs_c = sf_dark.add_gridspec(1, n_dark, wspace=0.02)
-            for i in range(n_dark):
-                ax_slot = sf_dark.add_subplot(gs_c[0, i])
-                ax_slot.axis("off")
-                dark_slots.append(ax_slot)
-        sf_dark.text(0.005, 0.99, "e", fontsize=8, fontweight="bold", va="top", ha="left")
-
-        # c | d
-        sf_d, sf_e = sf_de.subfigures(1, 2, width_ratios=[0.58, 0.42], wspace=0.02)
-
-        # c -- IFN-gamma hydrophobic-shift 2x2 (rows = reference / AlphaNovo, cols = N / C terminus).
-        # Rows are colour-coded by peptide source so the lower half reads as a DIA-NN comparison of
-        # DIA-NN-validated AlphaNovo peptides vs reference; a small legend keys the colours.
-        grid_ifn = sf_d.add_gridspec(2, 2, hspace=0.0, wspace=0.02)
-        ifn_rows = list(ifngamma_data.rows)
-        for r, row_name in enumerate(ifn_rows):
-            face, edge = IFNGAMMA_ROW_COLORS.get(row_name, (IFNGAMMA_POINT_COLOR, IFNGAMMA_POINT_EDGE_COLOR))
-            for c, terminus in enumerate(("N", "C")):
-                ax_ifn = sf_d.add_subplot(grid_ifn[r, c])
-                panel = ifngamma_data.records[
-                    (ifngamma_data.records["row"] == row_name) & (ifngamma_data.records["terminus"] == terminus)
-                ]
-                plot_ifngamma_panel(
-                    ax_ifn,
-                    panel,
-                    terminus,
-                    IFNGAMMA_ROW_LABELS[row_name],
-                    ifngamma_data,
-                    show_xlabel=False,  # single shared x-label below the grid (see supxlabel) avoids the per-column label collision
-                    show_xticklabels=(r == len(ifn_rows) - 1),  # tick numbers stay on the bottom row only
-                    show_ylabel=(c == 0),
-                    show_title=(r == 0),
-                    show_row_label=(c == 0),
-                    label_fs=7,
-                    tick_fs=6,
-                    annot_fs=6.5,
-                    title_fs=7,
-                    point_color=face,
-                    point_edge=edge,
-                    label_color=edge,
-                )
-        sf_d.supxlabel("HLA upregulation (log2 FC)", fontsize=7)
-        sf_d.text(0.0, 0.99, "c", fontsize=8, fontweight="bold", va="top", ha="left")
-        # provenance legend for the whole lower half: the analyses below use DIA-NN-validated peptides
-        source_handles = [
-            plt.Line2D(
-                [0],
-                [0],
-                marker="o",
-                linestyle="none",
-                markersize=4,
-                markerfacecolor=IFNGAMMA_POINT_COLOR,
-                markeredgecolor=IFNGAMMA_POINT_EDGE_COLOR,
-                label="DIA-NN-validated AlphaNovo",
-            ),
-            plt.Line2D(
-                [0],
-                [0],
-                marker="o",
-                linestyle="none",
-                markersize=4,
-                markerfacecolor=IFNGAMMA_REF_COLOR,
-                markeredgecolor=IFNGAMMA_REF_EDGE_COLOR,
-                label="Reference",
-            ),
-        ]
-        sf_de.legend(
-            handles=source_handles,
-            loc="lower center",
-            bbox_to_anchor=(0.5, 0.995),
-            ncol=2,
-            frameon=False,
-            fontsize=6.5,
-            handletextpad=0.3,
-            columnspacing=1.4,
-        )
-
-        # d -- pairwise Jaccard
-        ax_e = sf_e.add_subplot(1, 1, 1)
-        plot_jaccard(ax_e, jaccard_data)
-        sf_e.text(0.0, 0.99, "d", fontsize=8, fontweight="bold", va="top", ha="left")
-
-        output_dir.mkdir(parents=True, exist_ok=True)
-        if n_dark:
-            # vector-composite the dark-proteome Sankey(s) into panel e -> panel_fig2.{pdf,png}
-            _stamp_combined_sankeys(fig, dark_slots, output_dir, dark_paths)
-        else:
-            for fmt in formats:
-                out_path = output_dir / f"panel_fig2.{fmt}"
-                # bbox_inches="tight" keeps the manually-placed edge labels (logo titles, "Bits",
-                # IFN-gamma row labels) from being clipped; fonts stay at their absolute pt size,
-                # so the natural-size \includegraphics in LaTeX preserves the 1:1 sizing.
-                fig.savefig(out_path, dpi=400, bbox_inches="tight", pad_inches=0.02)
-                logger.info(f"Saved {out_path}")
-        plt.close(fig)
-
 
 @app.command()
 def main(  # noqa: PLR0913
@@ -1347,15 +910,7 @@ def main(  # noqa: PLR0913
         "--output-dir",
         help="Directory for standalone panel PDF/PNG files.",
     ),
-    counts_output: Path | None = typer.Option(None, "--counts-output", help="Optional combined counts TSV path."),
-    dark_sankey: str | None = typer.Option(
-        None,
-        "--dark-sankey",
-        help="Comma-separated vector Sankey PDF(s) for Fig 2 panel c (1 wide, or N square side-by-side).",
-    ),
     data_dir: Path | None = typer.Option(None, "--data-dir", help="Directory for intermediate CSV/TSV files."),
-    root: Path = typer.Option(BINDER_RECOVERY_DIR, "--root", help="Root directory with per-model binder outputs."),
-    curve_input: Path | None = typer.Option(None, "--curve-input", help="Optional combined binder-curve TSV path."),
     jaccard_h5ad: Path = typer.Option(IFNGAMMA_H5AD, "--jaccard-h5ad", help="IFN-gamma AnnData for Jaccard analysis."),
     jaccard_score_report: Path = typer.Option(
         IFNGAMMA_REPORT_PARQUET, "--jaccard-score-report", help="DIA-NN report.parquet for IFN-gamma Jaccard filtering."
@@ -1394,15 +949,10 @@ def main(  # noqa: PLR0913
     ifngamma_x_max: float = typer.Option(2.50, "--ifngamma-x-max"),
     ifngamma_y_min: float = typer.Option(-12.0, "--ifngamma-y-min"),
     ifngamma_y_max: float = typer.Option(20.0, "--ifngamma-y-max"),
-    reference_dir: Path = typer.Option(
-        REFERENCE_DIR, "--reference-dir", help="Directory with DTU reference .mat files."
-    ),
-    dataset: list[str] | None = typer.Option(None, "--dataset", help="Dataset(s) to include."),
-    model: list[str] | None = typer.Option(None, "--model", help="Model(s) to include."),
     cached_dir: Path | None = typer.Option(
         None,
         "--cached-dir",
-        help="Render from cached stage-2 TSVs in this directory (counts, IFN-gamma, Jaccard, binder curve) "
+        help="Render from cached stage-2 TSVs in this directory (IFN-gamma, Jaccard) "
         "instead of rebuilding from the upstream h5ad/peptide tables. Enables offline recompilation.",
     ),
     formats: str = typer.Option("pdf,png", "--formats", help="Comma-separated output formats (e.g. pdf,svg,png)."),
@@ -1411,8 +961,6 @@ def main(  # noqa: PLR0913
     ),
 ) -> None:
     """Render standalone HLA panels with no composite figure assembly."""
-    datasets = dataset or list(DEFAULT_DATASETS)
-    models = model or list(DEFAULT_MODELS)
     output_dir.mkdir(parents=True, exist_ok=True)
     csv_dir = data_dir or output_dir.parent / "data"
     fmts = tuple(f.strip().lstrip(".") for f in formats.split(",") if f.strip())
@@ -1425,23 +973,9 @@ def main(  # noqa: PLR0913
     if unknown:
         raise typer.BadParameter(f"Unknown panel(s) {sorted(unknown)}; choose from {list(ALL_PANELS)}.")
 
-    counts = curves = ifngamma_data = jaccard_data = None
+    ifngamma_data = jaccard_data = None
 
-    if "combined" in wanted:
-        if cached_dir is not None:
-            counts = load_cached_counts(cached_dir)
-        else:
-            counts = load_binder_counts(root, models, datasets, A375_ALLELES, None)
-            counts_path = counts_output or output_dir.parent / "reference_binder_counts_unfiltered.tsv"
-            counts_path.parent.mkdir(parents=True, exist_ok=True)
-            counts.to_csv(counts_path, sep="\t", index=False)
-            write_count_csvs(counts, models, csv_dir)
-
-    if "combined" in wanted:
-        curve_source = curve_input or (cached_dir or root) / "binder_curve.tsv"
-        curves = load_curve_data(curve_source, models, datasets)
-
-    if "jaccard" in wanted or "combined" in wanted:
+    if "jaccard" in wanted:
         if cached_dir is not None:
             jaccard_data = load_ifngamma_jaccard_data(
                 cached_dir, jaccard_peptide_subset, jaccard_score_column, jaccard_score_threshold
@@ -1457,7 +991,7 @@ def main(  # noqa: PLR0913
                 csv_dir,
             )
 
-    if "ifngamma" in wanted or "combined" in wanted:
+    if "ifngamma" in wanted:
         if cached_dir is not None:
             ifngamma_data = load_ifngamma_panel_data(
                 cached_dir,
@@ -1484,20 +1018,7 @@ def main(  # noqa: PLR0913
                 csv_dir,
             )
 
-    dark_paths = [Path(p.strip()) for p in dark_sankey.split(",") if p.strip()] if dark_sankey else None
-    render_individual_panels(
-        output_dir,
-        models,
-        datasets,
-        counts,
-        curves,
-        reference_dir,
-        ifngamma_data,
-        jaccard_data,
-        wanted,
-        fmts,
-        dark_sankeys=dark_paths,
-    )
+    render_individual_panels(output_dir, ifngamma_data, jaccard_data, wanted, fmts)
 
 
 if __name__ == "__main__":

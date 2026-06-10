@@ -194,6 +194,8 @@ flash = [
 ]
 hla = [
     { name = "scanpy" },
+    { name = "scipy" },
+    { name = "seaborn" },
 ]
 
 [package.metadata]
@@ -232,7 +234,9 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'" },
     { name = "scalene", marker = "extra == 'dev'" },
     { name = "scanpy", marker = "extra == 'hla'", specifier = ">=1.12.1" },
+    { name = "scipy", marker = "extra == 'hla'" },
     { name = "seaborn", marker = "extra == 'dev'" },
+    { name = "seaborn", marker = "extra == 'hla'" },
     { name = "spectrum-utils" },
     { name = "submitit" },
     { name = "tensorboard" },

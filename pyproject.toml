@@ -72,6 +72,8 @@ dev = [
 # the IFN-gamma AnnData.
 hla = [
     "scanpy>=1.12.1",
+    "scipy",
+    "seaborn",
 ]
 
 
