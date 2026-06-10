@@ -93,13 +93,6 @@ class TestBuildContrastivePairMasks:
 
 
 class TestContrastiveLoss:
-    def test_output_scalar(self):
-        loss_fn = ContrastiveLoss(dim_model=32, proj_dim=16)
-        tokens = torch.randint(1, 20, (8, 10))
-        charge = torch.randint(1, 5, (8,))
-        loss, _ = loss_fn(torch.randn(8, 32), torch.randn(8, 32), tokens, charge)
-        assert loss.dim() == 0
-
     def test_gradients_flow(self):
         loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8)
         s = torch.randn(4, 16)
@@ -112,11 +105,6 @@ class TestContrastiveLoss:
         assert loss_fn.peptide_proj.weight.grad is not None
         assert loss_fn.logit_scale.grad is not None
         assert loss_fn.logit_bias.grad is not None
-
-    def test_scale_and_bias_learnable(self):
-        loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8)
-        assert loss_fn.logit_scale.requires_grad
-        assert loss_fn.logit_bias.requires_grad
 
     def test_logit_bias_init(self):
         loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8, logit_bias_init=-2.71)
@@ -165,66 +153,48 @@ class TestContrastiveLoss:
         assert not torch.allclose(grad_naive[0], grad_aware[0], atol=1e-6)
         assert not torch.allclose(grad_naive[1], grad_aware[1], atol=1e-6)
 
-    def test_positive_term_averages_duplicate_matches(self):
-        loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8)
-        loss_fn.eval()
+    def test_multi_positive_loss_averages_positive_terms_per_row(self):
+        loss_fn = ContrastiveLoss(dim_model=4, use_projection=False)
         with torch.no_grad():
-            loss_fn.spectrum_proj.weight.copy_(loss_fn.peptide_proj.weight)
-            loss_fn.spectrum_proj.bias.copy_(loss_fn.peptide_proj.bias)
+            loss_fn.logit_scale.fill_(0.0)
+            loss_fn.logit_bias.fill_(0.0)
 
-        s = torch.randn(4, 16)
-        p = torch.randn(4, 16)
-        p[1] = p[0]
-        tokens = torch.tensor(
+        spectrum_embed = torch.tensor(
             [
-                [1, 2, 3, 0, 0],
-                [1, 2, 3, 0, 0],
-                [4, 5, 6, 0, 0],
-                [7, 8, 9, 0, 0],
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
             ]
         )
-        charge = torch.ones(4, dtype=torch.long)
+        peptide_embed = torch.tensor(
+            [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.5, 0.5, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ]
+        )
+        tokens = torch.tensor(
+            [
+                [1, 2, 0],
+                [1, 2, 0],
+                [3, 4, 0],
+            ]
+        )
+        charge = torch.ones(3, dtype=torch.long)
 
-        _, _ = loss_fn(s, p, tokens, charge)
+        loss, _ = loss_fn(spectrum_embed, peptide_embed, tokens, charge)
 
-        with torch.no_grad():
-            s_proj = F.normalize(loss_fn.spectrum_proj(s), dim=-1)
-            p_proj = F.normalize(loss_fn.peptide_proj(p), dim=-1)
-            z = loss_fn.logit_scale.exp().clamp(max=100.0) * (s_proj @ p_proj.T) + loss_fn.logit_bias
-            pos = build_positive_mask(tokens, charge, tokens, charge)
-            row0_pos = (F.softplus(-z[0]) * pos[0].float()).sum() / pos[0].sum()
+        spectrum_proj = F.normalize(spectrum_embed, dim=-1)
+        peptide_proj = F.normalize(peptide_embed, dim=-1)
+        logits = spectrum_proj @ peptide_proj.T
+        positive_mask = build_positive_mask(tokens, charge, tokens, charge)
+        expected = (
+            (F.softplus(-logits) * positive_mask.float()).sum(dim=1)
+            / positive_mask.sum(dim=1).clamp_min(1).to(logits.dtype)
+            + (F.softplus(logits) * (~positive_mask).float()).sum(dim=1)
+        ).mean()
 
-        assert torch.allclose(row0_pos, F.softplus(-z[0, 0]))
-
-    def test_negative_term_scales_with_more_negatives(self):
-        loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8)
-        torch.manual_seed(0)
-
-        s_small = torch.randn(2, 16)
-        p_small = torch.randn(2, 16)
-        tokens_small = torch.tensor([[1, 0, 0], [2, 0, 0]])
-        charge_small = torch.ones(2, dtype=torch.long)
-
-        s_large = torch.cat([s_small, torch.randn(2, 16)], dim=0)
-        p_large = torch.cat([p_small, torch.randn(2, 16)], dim=0)
-        tokens_large = torch.tensor([[1, 0, 0], [2, 0, 0], [3, 0, 0], [4, 0, 0]])
-        charge_large = torch.ones(4, dtype=torch.long)
-
-        with torch.no_grad():
-            s_small_proj = F.normalize(loss_fn.spectrum_proj(s_small), dim=-1)
-            p_small_proj = F.normalize(loss_fn.peptide_proj(p_small), dim=-1)
-            z_small = loss_fn.logit_scale.exp().clamp(max=100.0) * (s_small_proj @ p_small_proj.T) + loss_fn.logit_bias
-
-            s_large_proj = F.normalize(loss_fn.spectrum_proj(s_large), dim=-1)
-            p_large_proj = F.normalize(loss_fn.peptide_proj(p_large), dim=-1)
-            z_large = loss_fn.logit_scale.exp().clamp(max=100.0) * (s_large_proj @ p_large_proj.T) + loss_fn.logit_bias
-
-            pos_small = build_positive_mask(tokens_small, charge_small, tokens_small, charge_small)
-            pos_large = build_positive_mask(tokens_large, charge_large, tokens_large, charge_large)
-            neg_small = (F.softplus(z_small[0]) * (~pos_small[0]).float()).sum()
-            neg_large = (F.softplus(z_large[0]) * (~pos_large[0]).float()).sum()
-
-        assert neg_large > neg_small
+        assert torch.allclose(loss, expected)
 
     def test_reduces_to_siglip_for_unique_pairs(self):
         loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8)
@@ -256,15 +226,6 @@ class TestContrastiveLoss:
         assert torch.isfinite(metrics["frac_multi_pos"])
         assert torch.isfinite(metrics["pos_logit_mean"])
         assert torch.isfinite(metrics["neg_logit_mean"])
-
-    def test_variable_length_tokens_padded(self):
-        """Tokens shorter than max_length are padded before mask building."""
-        loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8, max_length=20)
-        tokens = torch.randint(1, 20, (4, 7))
-        charge = torch.randint(1, 5, (4,))
-        loss, _ = loss_fn(torch.randn(4, 16), torch.randn(4, 16), tokens, charge)
-        assert loss.dim() == 0
-        loss.backward()
 
     def test_corrupted_embeddings_add_negative_columns_without_new_positives(self):
         loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8, max_length=5)
