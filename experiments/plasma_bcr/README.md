@@ -160,6 +160,46 @@ separately. `blastp` (step 06) is taken from the experiment `.pixi` env via the
 | `14`/`15` | `--formats` | `png` | Output formats (comma list, e.g. `png,pdf,svg`) |
 | `14`/`15` | `--panels` | `all` | Render only a subset (14: `A,B,C,D,E`; 15: `null,rarefaction,upset`) |
 
+## Figures
+
+Every plot-producing script in this experiment with its exact output path. Paths
+resolve from `RESULTS_DIR` (`plasma_bcr_data.py`): `RESULTS_DIR` = `$PLASMA_BCR_RESULTS_DIR`
+or `<OUTPUT_DIR>/results` (override per re-run tag, e.g. `results_fulldepth_peptdeep_2pp`),
+and `FIGURES_DIR` = `<RESULTS_DIR>/figures`. Most scripts also accept `--results-dir` /
+`--figures-dir` to redirect.
+
+### Manuscript panels
+
+| Plot | Script | Output path |
+|------|--------|-------------|
+| Panel A — peptide-disposition funnel | `14_main_figure.py` | `<FIGURES_DIR>/panel_A_funnel.{png,…}` |
+| Panel B — V(D)J track gallery | `14_main_figure.py` | `<FIGURES_DIR>/panel_B_track_gallery.{png,…}` |
+| Panel C — CDR region composition | `14_main_figure.py` | `<FIGURES_DIR>/panel_C_region.{png,…}` |
+| Panel D — individual/common circle | `14_main_figure.py` | `<FIGURES_DIR>/panel_D_individual_common_circle.{png,…}` |
+| Panel E — retained by donor | `14_main_figure.py` | `<FIGURES_DIR>/panel_E_retained_by_donor.{png,…}` |
+| Panel F — WGS variant recovery | `wgs_variant_figure.py` | `<RESULTS_DIR>/figures/panel_F_wgs_variant_recovery.{png,pdf,svg}` |
+| Supp — matching null | `15_supplement.py` | `<FIGURES_DIR>/supp_null.{png,…}` |
+| Supp — depth rarefaction | `15_supplement.py` | `<FIGURES_DIR>/supp_rarefaction.{png,…}` |
+| Supp — BCR-supported UpSet | `15_supplement.py` | `<FIGURES_DIR>/supp_upset_bcr_supported.{png,…}` |
+
+`14_main_figure.py` defaults to `--formats png`; `wgs_variant_figure.py` to `png,pdf,svg`.
+
+### Analysis / exploratory plots
+
+| Plot | Script | Output path |
+|------|--------|-------------|
+| Peptide tracks (per region) | `09_visualize_peptide_tracks.py` | `<FIGURES_DIR>/fig_tracks_{loc}.png`, `fig_tracks_CDR3.png`, `fig_position_density.png` |
+| Sharing distribution / Jaccard / UpSets | `10_visualize_overlaps.py` | `<FIGURES_DIR>/fig_share_distribution.png`, `fig_pairwise_jaccard.png`, `fig_upset_validated.png`, `fig_upset_noncanonical.png` |
+| Origin tree (static + interactive) | `11_origin_tree.py` | `<FIGURES_DIR>/fig_origin_tree_static.png`, `fig_origin_{sunburst,icicle,treemap,sankey}.{html,png}` |
+| Depth rarefaction | `12_depth_rarefaction.py` | `<RESULTS_DIR>/12_depth_rarefaction/depth_rarefaction.png` |
+| Matching null | `13_matching_null.py` | `<RESULTS_DIR>/13_matching_null/matching_null.png` |
+| Hero annotated spectra (E3) | `17_fragment_evidence.py` | `<RESULTS_DIR>/17_fragment_evidence/hero_{n}_Ind{NN}_{pep}.{png,svg}` |
+| Clonotype-sharing comparison | `clonotype_sharing_explore.py` | `/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/clonotype_sharing_explore/clonotype_sharing_compare.png` (hardcoded) |
+
+`panels.py` holds the shared `draw_*`/`load_*` functions for these panels and produces no
+output of its own. Figure scripts for other experiments live with their own code
+(`experiments/hla/`, top-level `figures/`).
+
 ## Claim-strengthening experiments (E1–E6)
 
 A set of add-on analyses that quantify how strongly the figure's claims can be made
