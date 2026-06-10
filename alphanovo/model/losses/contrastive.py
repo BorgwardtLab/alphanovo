@@ -1,8 +1,14 @@
 """Distributed multi-positive SigLIP-style sigmoid contrastive loss.
 
-Positive pairs are averaged per row so duplicate peptide matches do not
-scale the positive signal. Negative pairs are summed per row, matching
-the original SigLIP treatment of in-batch negatives.
+Positive pairs are exact token-sequence and charge-state matches. Positive
+terms are averaged per row so duplicate peptide matches do not scale the
+positive signal; negative terms are summed per row, matching the original
+SigLIP treatment of in-batch negatives.
+
+Optional peptide corruptions add extra peptide columns to the contrastive table.
+They are treated as negatives unless their token sequence and charge match the
+row's ground-truth peptide, in which case they are filtered out as accidental
+false negatives rather than counted as either positives or negatives.
 """
 
 import math
@@ -126,7 +132,23 @@ def build_contrastive_pair_masks(
 
 @dataclass(frozen=True)
 class ContrastiveCorruptionBatch:
-    """Corrupted peptide columns for SigLIP negatives."""
+    """Corrupted peptide columns for contrastive negatives.
+
+    Attributes
+    ----------
+    peptide_embed : Tensor
+        Encoded corrupted peptide representations. Shape is either
+        ``(B, k, D)`` or flattened ``(B * k, D)``.
+    tokens : Tensor
+        Corrupted peptide token ids. Shape is either ``(B, k, L)`` or
+        flattened ``(B * k, L)``.
+    changed : Tensor or None
+        Optional ``(B, k)`` mask indicating corruptions that differ from the
+        source peptide.
+    fallback : Tensor or None
+        Optional ``(B, k)`` mask indicating corruptions produced by a fallback
+        corruption type after the requested type left a row unchanged.
+    """
 
     peptide_embed: Tensor
     tokens: Tensor
@@ -234,8 +256,10 @@ class ContrastiveLoss(nn.Module):
         charge : Tensor
             Local charge states of shape ``(B,)``, integer-valued.
         corruptions : ContrastiveCorruptionBatch, optional
-            Local corrupted peptide embeddings, token indices, and
-            generation diagnostics.
+            Local corrupted peptide embeddings, token indices, and generation
+            diagnostics. Corrupted columns are appended to the peptide table as
+            negatives, except accidental token+charge matches to a ground-truth
+            row are filtered as false negatives.
 
         Returns
         -------
@@ -306,7 +330,7 @@ class ContrastiveLoss(nn.Module):
         corruptions: ContrastiveCorruptionBatch | None,
         batch_size: int,
     ) -> _PreparedCorruptions | None:
-        """Flatten corrupted peptide tensors to column-major local rows."""
+        """Flatten corrupted peptide tensors to local peptide-table columns."""
         if corruptions is None:
             return None
 

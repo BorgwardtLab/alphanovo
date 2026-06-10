@@ -1,4 +1,16 @@
-"""Token-level peptide corruptions for contrastive negatives."""
+"""Token-level peptide corruptions for contrastive negatives.
+
+The contrastive objective can add corrupted versions of each ground-truth
+peptide as extra peptide columns. Corruptions are generated at token level while
+preserving special tokens such as padding, class, and end-of-sequence markers.
+Each configured corruption type attempts one edit per row: swapping two eligible
+tokens, substituting one token with another candidate, or substituting one token
+with a near-isobaric candidate. When ``ensure_changed`` is enabled and the
+requested type cannot change a row, later configured corruption types may be used
+as fallbacks. The result records which corruptions changed and which used a
+fallback so contrastive diagnostics can report how often synthetic negatives were
+actually produced.
+"""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -31,7 +43,27 @@ class PeptideCorruptionResult:
 
 @dataclass(frozen=True)
 class PeptideCorruptionOptions:
-    """Options for generating peptide corruptions."""
+    """Options for generating peptide corruptions.
+
+    Attributes
+    ----------
+    k : int
+        Number of corruptions to generate per peptide.
+    types : Sequence[str]
+        Ordered corruption types to try. Supported values are ``"swap"``,
+        ``"substitute"``, and ``"mass_substitute"``.
+    special_token_ids : Tensor or sequence of int
+        Token ids that must not be edited.
+    candidate_token_ids : Tensor or sequence of int, optional
+        Valid replacement token ids for substitution-based corruptions.
+    token_masses : Tensor, optional
+        Token mass lookup used by ``"mass_substitute"``.
+    mass_tolerance_da : float
+        Maximum absolute mass difference for mass-preserving substitutions.
+    ensure_changed : bool
+        If True, prefer edits that actually change the peptide and use later
+        configured corruption types as fallbacks when needed.
+    """
 
     k: int
     types: Sequence[str]
