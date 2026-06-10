@@ -1,4 +1,11 @@
-"""Composition supervision heads and target builders."""
+"""Composition supervision heads and target builders.
+
+Composition targets are token-count vectors: they represent the multiset of
+non-special peptide tokens and intentionally ignore sequence order. Encoder
+composition supervision predicts the full peptide multiset from pooled encoder
+state, while decoder composition supervision predicts the remaining multiset at
+each decoder prefix position.
+"""
 
 import torch
 import torch.nn.functional as F  # noqa: N812
@@ -6,7 +13,10 @@ from torch import Tensor, nn
 
 
 class CompositionHead(nn.Module):
-    """Predict peptide token composition from hidden states.
+    """Predict peptide token-count vectors from hidden states.
+
+    The output is a count vector over vocabulary tokens, not an ordered peptide
+    sequence. Special-token dimensions can be masked out by the loss.
 
     Parameters
     ----------
@@ -45,7 +55,10 @@ def build_composition_targets(
     vocab_size: int,
     special_token_ids: Tensor,
 ) -> Tensor:
-    """Build strict full-sequence token-count targets.
+    """Build full-peptide multiset targets as token-count vectors.
+
+    The target counts non-special token occurrences across the whole sequence;
+    token order does not affect the result.
 
     Parameters
     ----------
@@ -76,10 +89,12 @@ def build_remaining_composition_targets(
     special_token_ids: Tensor,
     padding_idx: int,
 ) -> tuple[Tensor, Tensor]:
-    """Build remaining-composition targets at each decoder prefix position.
+    """Build remaining-multiset targets at each decoder prefix position.
 
-    Target at decoder position ``t`` is the total peptide composition minus
-    non-special tokens consumed in ``tokens[:, :t]``.
+    Target at decoder position ``t`` is the full non-special token-count vector
+    minus the non-special token counts already consumed in ``tokens[:, :t]``.
+    This supervises which residue multiset remains to be generated, not the
+    order of those residues.
 
     Parameters
     ----------
@@ -122,7 +137,10 @@ def masked_smooth_l1_composition_loss(
     beta: float,
     position_mask: Tensor | None = None,
 ) -> Tensor:
-    """Compute SmoothL1 composition loss over selected dimensions/positions.
+    """Compute SmoothL1 loss between predicted and target count vectors.
+
+    The loss is applied only on selected vocabulary dimensions and, for decoder
+    composition supervision, selected prefix positions.
 
     Parameters
     ----------
