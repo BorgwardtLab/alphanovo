@@ -160,10 +160,6 @@ separately. `blastp` (step 06) is taken from the experiment `.pixi` env via the
 | `14`/`15` | `--formats` | `png` | Output formats (comma list, e.g. `png,pdf,svg`) |
 | `14`/`15` | `--panels` | `all` | Render only a subset (14: `A,B,C,D,E`; 15: `null,rarefaction,upset`) |
 
-`make_figure_bundle.py` (+ `.sbatch`) assembles a self-contained, downloadable figure
-bundle per variant (vector panels + the tables and a minimal repertoire subset needed to
-re-render them locally); the bundle's `README.md` documents single-panel recompiles.
-
 ## Claim-strengthening experiments (E1–E6)
 
 A set of add-on analyses that quantify how strongly the figure's claims can be made
