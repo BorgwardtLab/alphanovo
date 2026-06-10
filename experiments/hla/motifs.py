@@ -4,6 +4,8 @@ import re
 from pathlib import Path
 
 import numpy as np
+from scipy.spatial.distance import jensenshannon
+from scipy.stats import spearmanr
 
 AMINO_ACIDS = tuple("ACDEFGHIKLMNPQRSTVWY")
 AA_TO_IDX = {aa: i for i, aa in enumerate(AMINO_ACIDS)}
@@ -162,3 +164,322 @@ def probability_to_information_matrix(probabilities: np.ndarray) -> np.ndarray:
     entropy = -entropy_terms.sum(axis=1)
     information_content = np.log2(len(AMINO_ACIDS)) - entropy
     return probs * information_content[:, None]
+
+
+DEFAULT_PSEUDOCOUNT = 0.5
+
+_BG_VECTOR = np.array([PROTEOME_BG[aa] for aa in AMINO_ACIDS], dtype=float)
+_BG_VECTOR = _BG_VECTOR / _BG_VECTOR.sum()
+_L_IDX = AA_TO_IDX["L"]
+_I_IDX = AA_TO_IDX["I"]
+_NON_L_IDX = [i for i in range(len(AMINO_ACIDS)) if i != _L_IDX]
+
+
+def merge_il(matrix: np.ndarray) -> np.ndarray:
+    """Fold leucine mass into isoleucine, zeroing the L column.
+
+    Mass spectrometry cannot distinguish isobaric I and L, the upstream pipeline
+    relabels L as I, and the reference PSSM (:func:`load_reference_pssm`) folds L
+    into I. Apply this to any observed or background matrix so all three share
+    the convention before comparison.
+
+    Parameters
+    ----------
+    matrix : np.ndarray
+        Position matrix of shape ``(length, 20)`` with amino acids ordered as
+        :data:`AMINO_ACIDS`.
+
+    Returns
+    -------
+    np.ndarray
+        A copy with the L column added into I and then set to zero.
+
+    Example
+    -------
+    >>> import numpy as np
+    >>> from motifs import merge_il, AA_TO_IDX
+    >>> m = np.zeros((1, 20))
+    >>> m[0, AA_TO_IDX["L"]] = 0.3
+    >>> m[0, AA_TO_IDX["I"]] = 0.1
+    >>> merged = merge_il(m)
+    >>> bool(merged[0, AA_TO_IDX["L"]] == 0.0), round(float(merged[0, AA_TO_IDX["I"]]), 3)
+    (True, 0.4)
+    """
+    merged = np.array(matrix, dtype=float, copy=True)
+    merged[:, _I_IDX] += merged[:, _L_IDX]
+    merged[:, _L_IDX] = 0.0
+    return merged
+
+
+def peptides_to_index_array(peptides: list[str]) -> np.ndarray:
+    """Encode equal-length peptides as an integer amino-acid index array.
+
+    Parameters
+    ----------
+    peptides : list of str
+        Equal-length peptides over the standard 20 amino acids.
+
+    Returns
+    -------
+    np.ndarray
+        Integer array of shape ``(n_peptides, length)``.
+
+    Raises
+    ------
+    ValueError
+        If ``peptides`` is empty or peptides differ in length.
+    KeyError
+        If a peptide contains a non-standard amino acid.
+    """
+    if not peptides:
+        raise ValueError("peptides is empty")
+    length = len(peptides[0])
+    indices = np.empty((len(peptides), length), dtype=np.int64)
+    for i, peptide in enumerate(peptides):
+        if len(peptide) != length:
+            raise ValueError(f"ragged peptide lengths: expected {length}, got {len(peptide)} for {peptide!r}")
+        for j, amino_acid in enumerate(peptide):
+            indices[i, j] = AA_TO_IDX[amino_acid]
+    return indices
+
+
+def _counts_from_index_array(index_array: np.ndarray) -> np.ndarray:
+    length = index_array.shape[1]
+    counts = np.zeros((length, len(AMINO_ACIDS)))
+    for position in range(length):
+        counts[position] = np.bincount(index_array[:, position], minlength=len(AMINO_ACIDS))
+    return counts
+
+
+def _counts_to_probabilities(counts: np.ndarray, pseudocount: float) -> np.ndarray:
+    smoothed = counts + pseudocount * _BG_VECTOR[None, :]
+    probabilities = smoothed / smoothed.sum(axis=1, keepdims=True)
+    return merge_il(probabilities)
+
+
+def observed_probability_matrix(peptides: list[str], *, pseudocount: float = DEFAULT_PSEUDOCOUNT) -> np.ndarray:
+    """Build a position probability matrix from peptides, L folded into I.
+
+    A background-proportional Dirichlet pseudocount (proportional to
+    :data:`PROTEOME_BG`) is added to the counts before normalizing so unobserved
+    amino acids stay distinguishable rather than collapsing to a single floor.
+
+    Parameters
+    ----------
+    peptides : list of str
+        Equal-length peptides over the standard 20 amino acids.
+    pseudocount : float, optional
+        Strength of the background-proportional pseudocount.
+
+    Returns
+    -------
+    np.ndarray
+        Probability matrix of shape ``(length, 20)``; rows sum to 1, L column 0.
+    """
+    counts = _counts_from_index_array(peptides_to_index_array(peptides))
+    return _counts_to_probabilities(counts, pseudocount)
+
+
+def _position_information(reference_row: np.ndarray) -> float:
+    positive = reference_row > 0
+    return float(np.log2(len(AMINO_ACIDS)) + np.sum(reference_row[positive] * np.log2(reference_row[positive])))
+
+
+def _position_similarity(observed_row: np.ndarray, reference_row: np.ndarray) -> tuple[float, float]:
+    observed = observed_row[_NON_L_IDX]
+    reference = reference_row[_NON_L_IDX]
+    rho, _pvalue = spearmanr(observed, reference)
+    if not np.isfinite(rho):
+        # spearmanr returns NaN when a 19-vector is constant (no rank variation). With the
+        # background-proportional pseudocount this should not occur for real data; treat a
+        # degenerate position as "no monotonic agreement" rather than poisoning the aggregate.
+        rho = 0.0
+    jsd = jensenshannon(observed, reference, base=2)
+    return float(rho), float(jsd)
+
+
+def compare_pfms(observed: np.ndarray, reference: np.ndarray) -> dict:
+    """Compare two probability matrices (L folded into I) position by position.
+
+    Per-position Spearman correlation and Jensen-Shannon distance (base 2, in
+    ``[0, 1]``) are computed over the 19 mass-bearing amino-acid classes (the
+    structurally-zero L column is dropped). Aggregates are reported both
+    unweighted and weighted by the reference position information content so
+    anchor positions dominate.
+
+    Parameters
+    ----------
+    observed, reference : np.ndarray
+        Probability matrices of shape ``(length, 20)``, amino acids ordered as
+        :data:`AMINO_ACIDS`, L column zero.
+
+    Returns
+    -------
+    dict
+        ``spearman_unweighted``, ``spearman_ic``, ``jsd_unweighted``, ``jsd_ic``
+        (scalars), plus ``spearman_per_position`` and ``jsd_per_position`` lists.
+
+    Raises
+    ------
+    ValueError
+        If the two matrices have different numbers of positions.
+    """
+    n_positions = observed.shape[0]
+    if reference.shape[0] != n_positions:
+        raise ValueError(f"position mismatch: observed {n_positions} vs reference {reference.shape[0]}")
+    spearmans = np.empty(n_positions)
+    jsds = np.empty(n_positions)
+    information = np.empty(n_positions)
+    for position in range(n_positions):
+        rho, jsd = _position_similarity(observed[position], reference[position])
+        spearmans[position] = rho
+        jsds[position] = jsd
+        information[position] = _position_information(reference[position])
+    weights = information / information.sum() if information.sum() > 0 else np.full(n_positions, 1 / n_positions)
+    return {
+        "spearman_unweighted": float(spearmans.mean()),
+        "spearman_ic": float(np.sum(weights * spearmans)),
+        "jsd_unweighted": float(jsds.mean()),
+        "jsd_ic": float(np.sum(weights * jsds)),
+        "spearman_per_position": spearmans.tolist(),
+        "jsd_per_position": jsds.tolist(),
+    }
+
+
+def ic_weighted_similarity(observed: np.ndarray, reference: np.ndarray) -> tuple[float, float]:
+    """Return the IC-weighted (Spearman r, JS distance) between two matrices.
+
+    Lightweight inner-loop version of :func:`compare_pfms` returning only the
+    information-content-weighted aggregates, used in the bootstrap and null loops.
+
+    Parameters
+    ----------
+    observed, reference : np.ndarray
+        Probability matrices of shape ``(length, 20)``.
+
+    Returns
+    -------
+    tuple of float
+        ``(spearman_ic, jsd_ic)``.
+    """
+    n_positions = observed.shape[0]
+    spearmans = np.empty(n_positions)
+    jsds = np.empty(n_positions)
+    information = np.empty(n_positions)
+    for position in range(n_positions):
+        rho, jsd = _position_similarity(observed[position], reference[position])
+        spearmans[position] = rho
+        jsds[position] = jsd
+        information[position] = _position_information(reference[position])
+    if information.sum() > 0:
+        weights = information / information.sum()
+        return float(np.sum(weights * spearmans)), float(np.sum(weights * jsds))
+    return float(spearmans.mean()), float(jsds.mean())
+
+
+def bootstrap_similarity_ci(  # noqa: PLR0913
+    peptides: list[str],
+    reference: np.ndarray,
+    *,
+    rng: np.random.Generator,
+    n_boot: int = 1000,
+    pseudocount: float = DEFAULT_PSEUDOCOUNT,
+    ci: float = 0.95,
+) -> dict:
+    """Bootstrap a confidence interval for the IC-weighted similarity.
+
+    Resamples peptides with replacement and recomputes the IC-weighted Spearman r
+    and JS distance.
+
+    Parameters
+    ----------
+    peptides : list of str
+        The allele's equal-length peptides.
+    reference : np.ndarray
+        Reference probability matrix of shape ``(length, 20)``.
+    rng : np.random.Generator
+        Random generator (pass a seeded one for reproducibility).
+    n_boot : int, optional
+        Number of bootstrap resamples.
+    pseudocount : float, optional
+        Background-proportional pseudocount passed to the PFM builder.
+    ci : float, optional
+        Central interval mass (default 0.95).
+
+    Returns
+    -------
+    dict
+        ``spearman_ic_lo``/``spearman_ic_hi`` and ``jsd_ic_lo``/``jsd_ic_hi``.
+
+    Notes
+    -----
+    Peptides are treated as independent. They are not (shared source proteins,
+    overlapping windows), so this interval is anti-conservative (too narrow);
+    disclose this where the interval is reported.
+    """
+    index_array = peptides_to_index_array(peptides)
+    n_peptides = index_array.shape[0]
+    spearmans = np.empty(n_boot)
+    jsds = np.empty(n_boot)
+    for b in range(n_boot):
+        sample = index_array[rng.integers(0, n_peptides, n_peptides)]
+        probabilities = _counts_to_probabilities(_counts_from_index_array(sample), pseudocount)
+        spearmans[b], jsds[b] = ic_weighted_similarity(probabilities, reference)
+    lo = (1 - ci) / 2 * 100
+    hi = (1 + ci) / 2 * 100
+    return {
+        "spearman_ic_lo": float(np.percentile(spearmans, lo)),
+        "spearman_ic_hi": float(np.percentile(spearmans, hi)),
+        "jsd_ic_lo": float(np.percentile(jsds, lo)),
+        "jsd_ic_hi": float(np.percentile(jsds, hi)),
+    }
+
+
+def background_null_sanity(
+    reference: np.ndarray,
+    n_peptides: int,
+    *,
+    rng: np.random.Generator,
+    n_null: int = 1000,
+    pseudocount: float = DEFAULT_PSEUDOCOUNT,
+) -> dict:
+    """Background-null sanity check for the IC-weighted Spearman similarity.
+
+    Draws ``n_peptides`` position-i.i.d. peptides from the :data:`PROTEOME_BG`
+    composition and measures their IC-weighted Spearman r against the reference.
+
+    This is a labelled floor diagnostic only, **not** a significance test: at the
+    binder counts seen here (thousands per allele) the null distribution collapses
+    (sd shrinks as ``1/sqrt(n)``), so a permutation p-value would floor at
+    ``1/(n_null + 1)`` and a z-score would grow with ``sqrt(n)`` -- tracking sample
+    size, not effect. Report the null mean/sd and an observed-minus-null effect
+    size instead.
+
+    Parameters
+    ----------
+    reference : np.ndarray
+        Reference probability matrix of shape ``(length, 20)``.
+    n_peptides : int
+        Peptides per null replicate (match the observed count).
+    rng : np.random.Generator
+        Random generator.
+    n_null : int, optional
+        Number of null replicates.
+    pseudocount : float, optional
+        Background-proportional pseudocount passed to the PFM builder.
+
+    Returns
+    -------
+    dict
+        ``null_mean_r`` and ``null_sd_r`` of the IC-weighted Spearman r.
+    """
+    length = reference.shape[0]
+    null_spearmans = np.empty(n_null)
+    for k in range(n_null):
+        counts = rng.multinomial(n_peptides, _BG_VECTOR, size=length).astype(float)
+        probabilities = _counts_to_probabilities(counts, pseudocount)
+        null_spearmans[k], _ = ic_weighted_similarity(probabilities, reference)
+    return {
+        "null_mean_r": float(null_spearmans.mean()),
+        "null_sd_r": float(null_spearmans.std(ddof=1)),
+    }
