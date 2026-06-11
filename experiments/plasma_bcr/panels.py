@@ -42,7 +42,9 @@ OWN_BCR = "#2f6fb0"
 DONOR_SPECIFIC = "#4b9e4d"
 PEPTIDE_OUTLINE = "#225aa5"
 
-LOCUS_COLOR = {"IGH": "#2f6fb0", "IGK": "#4b9e4d", "IGL": "#e4572e"}
+# No AIRR/IMGT community color standard exists for Ig loci; use the colorblind-safe
+# Okabe-Ito palette (Wong 2011, Nat. Methods) so IGK/IGL stay separable under deuteranopia.
+LOCUS_COLOR = {"IGH": "#0072B2", "IGK": "#009E73", "IGL": "#D55E00"}
 REGION_COLOR = {
     "framework": "#c6d1d8",
     "fwr1": "#d9e1e5",
@@ -1358,7 +1360,7 @@ def draw_individual_common_circle(ax: mpl.axes.Axes, summary: dict[str, object])
     )
     ax.text(
         inset_center[0],
-        inset_center[1] - 0.39,
+        inset_center[1] - inset_radius - 0.24,  # below the inset donut, clear of the locus ring and center label
         f"{not_retained:,} filtered",
         ha="center",
         va="center",

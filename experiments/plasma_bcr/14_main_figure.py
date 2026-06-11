@@ -33,7 +33,7 @@ app = typer.Typer(add_completion=False)
 def main(
     results_dir: Path = typer.Option(RESULTS_DIR, "--results-dir", help="Results directory (input)"),
     figures_dir: Path = typer.Option(FIGURES_DIR, "--figures-dir", help="Output figures directory"),
-    formats: str = typer.Option("png", "--formats", help="Comma-separated output formats (e.g. png,pdf,svg)"),
+    formats: str = typer.Option("png,pdf,svg", "--formats", help="Comma-separated output formats (e.g. png,pdf,svg)"),
     only: str = typer.Option("all", "--panels", help="Subset to render: comma list of A,B,C,D,E (default all)"),
 ) -> None:
     """Render small, compact standalone discovery panels."""

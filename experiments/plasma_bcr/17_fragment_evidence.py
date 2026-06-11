@@ -27,7 +27,7 @@ Pipeline
            |
            v
     results/17_fragment_evidence/fragment_evidence.tsv   per-peptide coverage / ions / explained
-    results/17_fragment_evidence/hero_*.png|svg          annotated observed spectra
+    results/figures/hero_*.png|svg                       annotated observed spectra
 """
 
 from __future__ import annotations
@@ -43,6 +43,7 @@ mpl.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import panels
 import typer
 from bcr import il
 from loguru import logger
@@ -159,7 +160,7 @@ def draw_hero(
     ax.legend(handles, ["b ions", "y ions"], frameon=False, fontsize=8, loc="upper right")
     fig.tight_layout()
     for fmt in formats:
-        fig.savefig(f"{out_base}.{fmt}", dpi=220)
+        fig.savefig(f"{out_base}.{fmt}", dpi=300, bbox_inches="tight", pad_inches=0.02)
     plt.close(fig)
 
 
@@ -168,11 +169,14 @@ def main(
     results_dir: Path = typer.Option(RESULTS_DIR, "--results-dir", help="Results directory (input and output)"),
     hdf_dir: Path = typer.Option(ALPHANOVO_DIR, "--hdf-dir", help="Directory of per-run SpecLib .hdf files"),
     n_hero: int = typer.Option(2, "--n-hero", help="Number of annotated hero spectra to render"),
-    formats: str = typer.Option("png,svg", "--formats", help="Hero-spectrum output formats (comma list)"),
+    formats: str = typer.Option("png,pdf,svg", "--formats", help="Hero-spectrum output formats (comma list)"),
 ) -> None:
     """Measure fragment-ion evidence for each retained peptide from the per-run SpecLibs."""
+    panels.apply_style()  # match the A-E figure style (fonts, thin spines, pdf.fonttype 42 for vector output)
     out_dir = results_dir / "17_fragment_evidence"
     out_dir.mkdir(parents=True, exist_ok=True)
+    fig_dir = results_dir / "figures"  # hero spectra live with the other figures, not next to the TSV
+    fig_dir.mkdir(parents=True, exist_ok=True)
     fmts = [f.strip() for f in formats.split(",") if f.strip()]
 
     val = pd.read_csv(results_dir / "validated_candidates.tsv", sep="\t")
@@ -278,7 +282,7 @@ def main(
             f"by-cov={r['by_coverage']:.2f}  ions={int(r['n_annotated_by'])}  expl={r['explained_intensity']:.2f}"
         )
         with h5py.File(hdf_path, "r") as f:
-            draw_hero(pep, f["library"], ms, me, fs, fe, title, out_dir / f"hero_{n}_Ind{ind:02d}_{pep}", fmts)
+            draw_hero(pep, f["library"], ms, me, fs, fe, title, fig_dir / f"hero_{n}_Ind{ind:02d}_{pep}", fmts)
         logger.info(f"  hero {n}: Ind{ind:02d} {pep} ({reg})")
 
     logger.info(f"Wrote {out_dir / 'fragment_evidence.tsv'} ({len(ev)} peptides)")
