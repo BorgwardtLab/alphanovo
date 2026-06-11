@@ -20,6 +20,7 @@ from motifs import AMINO_ACIDS
 from reference_binder_counts_data import FIGURE_DATA_DIR
 
 from alphanovo.utils.figures.config import apply_style
+from alphanovo.utils.figures.stats import format_p_value, significance_stars
 
 if TYPE_CHECKING:
     import anndata as ad
@@ -232,28 +233,6 @@ def jaccard_title(peptide_subset: str, score_column: str, score_threshold: float
         return f"{title} sharing"
     score_label = "Q" if score_column == "Quantity.Quality" else score_column
     return f"{title} {score_label}>{score_threshold:g}"
-
-
-def significance_stars(p_value: float) -> str:
-    """Return GraphPad-style significance notation for a p-value."""
-    if p_value < 1e-4:
-        return "****"
-    if p_value < 1e-3:
-        return "***"
-    if p_value < 1e-2:
-        return "**"
-    if p_value < 5e-2:
-        return "*"
-    return "n.s."
-
-
-def format_p_value(p_value: float) -> str:
-    """Return a compact p-value label with a trailing significance marker."""
-    if p_value >= 0.001:
-        base = f"p = {p_value:.3f}"
-    else:
-        base = f"p = {p_value:.1e}".replace("e-0", "e-").replace("e+0", "e+")
-    return f"{base} {significance_stars(p_value)}"
 
 
 def paired_sign_flip_permutation_p_value(
