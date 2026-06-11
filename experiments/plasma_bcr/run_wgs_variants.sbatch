@@ -8,17 +8,17 @@
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=32G
 #SBATCH --time=00:30:00
-#SBATCH --output=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/logs/wgs_%j.out
-#SBATCH --error=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/logs/wgs_%j.err
+#SBATCH --output=/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/logs/wgs_%j.out
+#SBATCH --error=/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/logs/wgs_%j.err
 set -euo pipefail
 
 REPO=/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/personal_proteome_panel
-OUT=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr
+OUT=/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr
 VARIANTS=(peptdeep_1pp peptdeep_2pp peptdeep_retrained_1pp peptdeep_retrained_2pp)
 cd "$REPO"
 export PYTHONUNBUFFERED=1
 export PLASMA_BCR_SOURCE=/fs/pool/pool-mann-projects/Johannes/Plasma_BCR
-export PLASMA_BCR_WGS=/fs/pool/pool-mann-borgwardt/alphanovo/wgs
+export PLASMA_BCR_WGS=/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/wgs
 echo "start=$(date -Is) host=$(hostname)"
 
 for v in "${VARIANTS[@]}"; do

@@ -10,12 +10,12 @@
 #SBATCH --cpus-per-task=72
 #SBATCH --mem=500G
 #SBATCH --time=00:40:00
-#SBATCH --output=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/logs/bench_%j.out
-#SBATCH --error=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/logs/bench_%j.err
+#SBATCH --output=/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/logs/bench_%j.out
+#SBATCH --error=/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/logs/bench_%j.err
 set -euo pipefail
 
 REPO=/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/personal_proteome_panel
-OUT=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr
+OUT=/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr
 cd "$REPO"
 export PLASMA_BCR_SOURCE=/fs/pool/pool-mann-projects/Johannes/Plasma_BCR
 export PLASMA_BCR_POOL_DIR=$OUT/pools_fulldepth

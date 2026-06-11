@@ -9,14 +9,14 @@
 #SBATCH --cpus-per-task=32
 #SBATCH --mem-per-cpu=5900M
 #SBATCH --time=12:00:00
-#SBATCH --output=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results_fulldepth/caveat_fulldepth_%j.out
-#SBATCH --error=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results_fulldepth/caveat_fulldepth_%j.err
+#SBATCH --output=/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results_fulldepth/caveat_fulldepth_%j.out
+#SBATCH --error=/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results_fulldepth/caveat_fulldepth_%j.err
 
 set -euo pipefail
 
 REPO=/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/personal_proteome_panel
 EXP="$REPO/experiments/plasma_bcr"
-OUT=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr
+OUT=/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr
 RESULTS_CANON="$OUT/results"
 RESULTS_FD="$OUT/results_fulldepth"
 

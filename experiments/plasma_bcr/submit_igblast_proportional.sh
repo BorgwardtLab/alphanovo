@@ -7,7 +7,7 @@ set -euo pipefail
 REPO=/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/personal_proteome_panel
 EXP="$REPO/experiments/plasma_bcr"
 FASTQ_DIR=/fs/pool/pool-mann-projects/Johannes/Plasma_BCR/P1045_BCR_TCR/conc.fastq
-LOG_DIR=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results/04_igblast
+LOG_DIR=/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results/04_igblast
 MAP="$LOG_DIR/job_cores.tsv"
 
 TARGET_CORES=${TARGET_CORES:-360}   # total physical cores to spread across all samples (<=384 on 2 nodes)

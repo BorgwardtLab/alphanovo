@@ -32,7 +32,11 @@ TOOLS_DIR = SOURCE_DIR / "analysis" / "tools"
 UNIPROT_FASTAS = (REFS_DIR / "UP000005640_9606.fasta", REFS_DIR / "UP000005640_9606_additional.fasta")
 IMGT_FASTA = REFS_DIR / "IMGT_GENE-DB.fasta"
 
-OUTPUT_DIR = Path(os.environ.get("PLASMA_BCR_OUTPUT", "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr"))
+OUTPUT_DIR = Path(
+    os.environ.get(
+        "PLASMA_BCR_OUTPUT", "/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr"
+    )
+)
 # Results root, overridable independently of OUTPUT_DIR so a re-run at a different
 # IgBLAST depth can write to its own results dir without clobbering the canonical
 # 50k outputs (set PLASMA_BCR_RESULTS_DIR alongside PLASMA_BCR_IGBLAST_DIR).
