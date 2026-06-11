@@ -2,10 +2,13 @@
 
 Pipeline for generating the HLA-I benchmark inputs and the individual Figure 2 panels for
 A375 de novo peptide predictions. Panels are rendered as standalone figures for manual
-downstream assembly rather than composited into a single file: `plot_reference_binder_counts.py`
-emits the IFN-gamma hydrophobic-shift grid and the peptide-sharing Jaccard panel
-(`--panels ifngamma,jaccard`), `plot_motif_logos.py` renders the per-allele sequence-logo
-grids, and `run_binder_curve.py` produces the binder-recovery curves.
+downstream assembly rather than composited into a single file, and every figure lands under
+one `figures/` directory (`panels/`, `motif_logos/`, `binder_curves/`):
+`plot_reference_binder_counts.py` builds the IFN-gamma hydrophobic-shift table and renders the
+peptide-sharing Jaccard panel, `plot_ifngamma_grid.py` renders the IFN-gamma data as one
+shared-axis 2x2 seaborn grid, `plot_logo_binder_counts.py` renders the per-allele reference
+logos with binder-count tables, `plot_motif_logos.py` renders the per-allele sequence-logo
+grids, and `run_binder_curve.py` produces the binder-recovery curve grid.
 
 ## Pipeline overview
 
@@ -20,7 +23,10 @@ flowchart TD
     D --> L
     L --> M[motif_logo_grid.pdf / .png -- per-allele logos]
     I[IFN-gamma peptide reports] --> H[plot_reference_binder_counts.py]
-    H --> N[panel_ifngamma_*.{pdf,png} + panel_jaccard.{pdf,png} -- standalone panels]
+    H --> N[panel_jaccard.{pdf,png}]
+    H --> P[ifngamma_hydrophobic.tsv]
+    P --> Q[plot_ifngamma_grid.py]
+    Q --> R[ifngamma_grid.{pdf,png}]
 ```
 
 `run_binder_curve.py` supports AlphaNovo, InstaNovo, PiPrimeNovo, and staged
@@ -38,9 +44,9 @@ uv pip install -e ".[hla]"
 
 The panels render with matplotlib and never use LaTeX/PGFPlots or logomaker;
 sequence logos are drawn with the shared pure-matplotlib primitives in `logo.py`.
-The supplementary motif-logo figure (`plot_motif_logos.py`) additionally uses
-SciPy for the similarity statistics. The `hla` extra provides SciPy plus the
-IFN-gamma/AnnData dependencies used by the IFN-gamma panels.
+The supplementary motif-logo figure (`plot_motif_logos.py`) additionally uses SciPy for the
+similarity statistics, and `plot_ifngamma_grid.py` uses seaborn. The `hla` extra provides
+SciPy and seaborn plus the IFN-gamma/AnnData dependencies used by the IFN-gamma panels.
 
 **NetMHCpan 4.2** is a licensed binary from DTU and must be installed separately
 when generating new binding predictions. Use `--reuse-binding-predictions` when a
@@ -60,11 +66,9 @@ uv run python experiments/hla/run_binder_curve.py \
     --reuse-binding-predictions
 ```
 
-This writes controls-only outputs under:
-
-```text
-/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/logo_binder_pipeline/data/binder_recovery/controls/
-```
+This writes controls-only curve data under
+`.../logo_binder_pipeline/data/binder_recovery/controls/` and the curve-grid figure to
+`<FIGURE_DATA_DIR>/figures/binder_curves/binder_curve_controls.{pdf,png}`.
 
 Available subsets:
 
@@ -74,21 +78,41 @@ Available subsets:
 | `controls` | files containing `_wt_` |
 | `treated` | files containing `_TYW2_` |
 
-### Render the IFN-gamma and Jaccard panels
+### Build the IFN-gamma table and render the Jaccard panel
 
 ```bash
 uv run python experiments/hla/plot_reference_binder_counts.py
 ```
 
-The default output directory is:
+This renders `panel_jaccard.{pdf,png}` into `<FIGURE_DATA_DIR>/figures/panels/` and (re)builds
+the IFN-gamma hydrophobic-shift table `data/ifngamma_hydrophobic.tsv` that
+`plot_ifngamma_grid.py` turns into the IFN-gamma figure (no individual IFN-gamma panels are
+produced). `--panels jaccard` renders only the Jaccard panel; `--panels ifngamma` only
+rebuilds the table. Output formats are configurable with `--formats`.
 
-```text
-/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/reference_binder_counts_unfiltered_panels/
+### Combined IFN-gamma grid
+
+`plot_ifngamma_grid.py` combines the four IFN-gamma panels into a single 2x2 seaborn grid
+(rows = peptide source, columns = terminus) with shared axes and minimal inter-panel spacing:
+
+```bash
+uv run python experiments/hla/plot_ifngamma_grid.py
 ```
 
-It is populated with the standalone `panel_ifngamma_*.{pdf,png}` and `panel_jaccard.{pdf,png}`
-panels (output formats are configurable with `--formats`). Pass `--panels ifngamma` or
-`--panels jaccard` to emit just one.
+It writes `<FIGURE_DATA_DIR>/figures/panels/ifngamma_grid.{pdf,png}`.
+
+### Reference logos with binder-count tables
+
+`plot_logo_binder_counts.py` renders a single 2x3 figure over the A375 alleles: each cell is
+the NetMHCpan/DTU reference motif logo (bits) with a per-model binder-count table (count and
+ratio) beneath it, models keyed by colour to a shared legend.
+
+```bash
+uv run python experiments/hla/plot_logo_binder_counts.py
+```
+
+It reads the cached per-allele counts (`<FIGURE_DATA_DIR>/reference_binder_counts_unfiltered.tsv`)
+and writes `<FIGURE_DATA_DIR>/figures/panels/logo_binder_counts.{pdf,png}`.
 
 ### Supplementary motif logos (AlphaNovo vs NetMHCpan reference)
 
@@ -102,12 +126,12 @@ uv run python experiments/hla/plot_motif_logos.py --gradient all
 # or submit: sbatch experiments/hla/plot_motif_logos.sbatch
 ```
 
-Outputs (default `<FIGURE_DATA_DIR>/motif_logos/`):
+Outputs (default `<FIGURE_DATA_DIR>/figures/motif_logos/`):
 
 ```text
-motif_logos/{10ms,3ms}/motif_logo_grid.{pdf,png}
-motif_logos/motif_comparison.tsv      # per gradient x allele similarity + bootstrap CI + null diagnostic
-motif_logos/motif_logo_caption.txt    # suggested caption with the consistency-check caveats
+figures/motif_logos/{10ms,3ms}/motif_logo_grid.{pdf,png}
+figures/motif_logos/motif_comparison.tsv   # per gradient x allele similarity + bootstrap CI + null diagnostic
+figures/motif_logos/motif_logo_caption.txt # suggested caption with the consistency-check caveats
 ```
 
 **Framing (important).** The observed motif is built only from AlphaNovo peptides
@@ -143,14 +167,16 @@ worktree under `/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/`:
 
 ```text
 /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/
-├── README.md                                   # manifest of the figure output files
-├── reference_binder_counts_unfiltered_panels/  # IFN-gamma + Jaccard panel PDFs/PNGs
-├── motif_logos/{10ms,3ms}/                      # motif-logo grids + motif_comparison.tsv, caption
-├── data/                                        # intermediate IFN-gamma/Jaccard TSVs (read by --cached-dir)
+├── README.md                       # manifest of the figure output files
+├── figures/                        # all figure outputs (one place)
+│   ├── panels/                     # panel_ifngamma_*, panel_jaccard, ifngamma_grid
+│   ├── motif_logos/{10ms,3ms}/     # motif-logo grids + motif_comparison.tsv, caption
+│   └── binder_curves/              # binder_curve_<subset>.{pdf,png}
+├── data/                           # intermediate IFN-gamma/Jaccard TSVs (read by --cached-dir)
 └── logo_binder_pipeline/data/
     ├── reference/                  # DTU .mat files
-    ├── binder_recovery/            # all-sample binder-recovery outputs + binder_curve.{pdf,png}
-    ├── binder_recovery/controls/   # controls-only binder-recovery outputs
+    ├── binder_recovery/            # all-sample binder-recovery data (curve TSV, summary, report)
+    ├── binder_recovery/controls/   # controls-only binder-recovery data
     ├── bench/                      # staged AlphaNovo benchmark prediction symlinks
     ├── instanovo/{10ms,3ms}/       # InstaNovo predictions and outputs
     └── piprimenovo/{10ms,3ms}/     # PiPrimeNovo predictions and outputs
@@ -184,16 +210,23 @@ A375 melanoma HLA class I genotype (Cellosaurus CVCL_0132):
 | `predict_binding.py` | `--netmhcpan-home` | project path | NetMHCpan 4.2 path |
 | `run_binder_curve.py` | `--sample-subset` | `all` | Prediction files to include: `all`, `controls` (`*_wt_*`), or `treated` (`*_TYW2_*`) |
 | `run_binder_curve.py` | `--reuse-binding-predictions` | disabled | Filter existing all-sample binding predictions locally instead of submitting NetMHCpan jobs |
-| `plot_reference_binder_counts.py` | `--output-dir` | `<FIGURE_DATA_DIR>/reference_binder_counts_unfiltered_panels` | Output directory for the standalone `ifngamma`/`jaccard` panels |
+| `run_binder_curve.py` | `--figure-dir` | `<FIGURE_DATA_DIR>/figures/binder_curves` | Directory for the curve-grid figure (curve data stays under the binder-recovery root) |
+| `plot_reference_binder_counts.py` | `--output-dir` | `<FIGURE_DATA_DIR>/figures/panels` | Output directory for the standalone `ifngamma`/`jaccard` panels |
 | `plot_reference_binder_counts.py` | `--formats` | `pdf,png` | Comma-separated output formats (e.g. `pdf,svg,png`) |
-| `plot_reference_binder_counts.py` | `--panels` | `all` | Subset to render: comma list of `ifngamma,jaccard` |
+| `plot_reference_binder_counts.py` | `--panels` | `all` | comma list of `ifngamma,jaccard` (`ifngamma` rebuilds the hydrophobic-shift table; `jaccard` renders the panel) |
+| `plot_ifngamma_grid.py` | `--output-dir` | `<FIGURE_DATA_DIR>/figures/panels` | Output directory for the combined `ifngamma_grid` |
+| `plot_ifngamma_grid.py` | `--data` | `<FIGURE_DATA_DIR>/data/ifngamma_hydrophobic.tsv` | Long-form IFN-gamma hydrophobic-shift TSV |
+| `plot_ifngamma_grid.py` | `--formats` | `pdf,png` | Comma-separated output formats |
+| `plot_logo_binder_counts.py` | `--counts-input` | `<FIGURE_DATA_DIR>/reference_binder_counts_unfiltered.tsv` | Per-allele × model binder-count TSV |
+| `plot_logo_binder_counts.py` | `--reference-dir` | `<DATA_DIR>/reference` | DTU reference `.mat` PSSMs |
+| `plot_logo_binder_counts.py` | `--output-dir` | `<FIGURE_DATA_DIR>/figures/panels` | Output directory for `logo_binder_counts` |
 | `plot_motif_logos.py` | `--gradient` | `all` | Gradient to render: `10ms`, `3ms`, or `all` (two figures + one shared TSV) |
 | `plot_motif_logos.py` | `--n-bootstrap` | 1000 | Bootstrap resamples for the similarity CI |
 | `plot_motif_logos.py` | `--n-null` | 1000 | Background-null replicates for the floor diagnostic |
 | `plot_motif_logos.py` | `--min-peptides` | 20 | Raise (not skip) if any allele has fewer 9-mer binders |
 | `plot_motif_logos.py` | `--seed` | 42 | Base seed; one independent stream is spawned per `(gradient, allele)` cell |
 | `plot_motif_logos.py` | `--jobs` | 1 | Worker processes over the 12 cells (sbatch passes `$SLURM_CPUS_PER_TASK`) |
-| `plot_motif_logos.py` | `--output-dir` | `<FIGURE_DATA_DIR>/motif_logos` | Output directory for the grids, TSV, and caption |
+| `plot_motif_logos.py` | `--output-dir` | `<FIGURE_DATA_DIR>/figures/motif_logos` | Output directory for the grids, TSV, and caption |
 
 ## Future directions
 

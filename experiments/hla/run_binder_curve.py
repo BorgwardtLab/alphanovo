@@ -27,7 +27,7 @@ import pandas as pd
 import submitit
 import typer
 from loguru import logger
-from reference_binder_counts_data import DATA_DIR
+from reference_binder_counts_data import DATA_DIR, FIGURE_DATA_DIR
 
 from alphanovo.utils.figures.config import EDGE_COLORS, apply_style
 
@@ -343,9 +343,16 @@ def build_specs(curve_percentiles: list[float], sample_subset: str) -> list[JobS
     return specs
 
 
-def write_combined_outputs(rows: list[dict[str, object]], output_dir: Path, sample_subset: str) -> None:
-    """Write combined summary, curve table, markdown report, and PDF plot."""
+def write_combined_outputs(
+    rows: list[dict[str, object]], output_dir: Path, figure_dir: Path, sample_subset: str
+) -> None:
+    """Write combined summary, curve table, markdown report, and the curve-grid figure.
+
+    Data artifacts (summary, curve table, report) go to ``output_dir``; the curve-grid
+    figure goes to ``figure_dir`` as ``binder_curve_<sample_subset>.{pdf,png}``.
+    """
     output_dir.mkdir(parents=True, exist_ok=True)
+    figure_dir.mkdir(parents=True, exist_ok=True)
     summary = pd.DataFrame(rows).sort_values(["dataset", "n_binders", "binder_ratio"], ascending=[True, False, False])
     summary_path = output_dir / "binder_summary.tsv"
     summary.to_csv(summary_path, sep="\t", index=False)
@@ -361,7 +368,11 @@ def write_combined_outputs(rows: list[dict[str, object]], output_dir: Path, samp
     curve_path = output_dir / "binder_curve.tsv"
     curve_df.to_csv(curve_path, sep="\t", index=False)
 
-    _plot_curve_grid(curve_df, [output_dir / "binder_curve.pdf", output_dir / "binder_curve.png"])
+    figure_paths = [
+        figure_dir / f"binder_curve_{sample_subset}.pdf",
+        figure_dir / f"binder_curve_{sample_subset}.png",
+    ]
+    _plot_curve_grid(curve_df, figure_paths)
 
     markdown_path = output_dir / "binder_curve.md"
     timestamp = datetime.now(tz=UTC).strftime("%Y-%m-%d %H:%M UTC")
@@ -376,7 +387,7 @@ def write_combined_outputs(rows: list[dict[str, object]], output_dir: Path, samp
         "Each model/dataset cell was scored once on the selected unique supported peptides (8-14 aa).",
         "Binder ratios at confidence thresholds are computed by post-processing `scored_peptides.tsv` against `binding_predictions.tsv`.",
         "",
-        "![Binder recovery curves](binder_curve.png)",
+        f"Curve-grid figure: `{figure_paths[1]}`",
         "",
         "## Full-set summary",
         "",
@@ -434,7 +445,7 @@ def _plot_curve_grid(curve_df: pd.DataFrame, output_paths: list[Path]) -> None:
 
     n_rows, n_cols = len(CURVE_METRICS), len(datasets)
     fig, axes = plt.subplots(
-        n_rows, n_cols, figsize=(5.8 * n_cols, 4.2 * n_rows), sharex=True, sharey="row", squeeze=False
+        n_rows, n_cols, figsize=(2.6 * n_cols, 2.1 * n_rows), sharex=True, sharey="row", squeeze=False
     )
     legend_handles: dict[str, plt.Line2D] = {}
     for row, (metric, ylabel) in enumerate(CURVE_METRICS):
@@ -453,18 +464,17 @@ def _plot_curve_grid(curve_df: pd.DataFrame, output_paths: list[Path]) -> None:
             ax.grid(visible=True, alpha=0.3)
             if row == 0:
                 ax.set_title(dataset)
-            if row == n_rows - 1:
-                ax.set_xlabel("Confidence percentile cutoff")
         axes[row][0].set_ylabel(ylabel)
+    fig.supxlabel("Confidence percentile cutoff", y=0.1)
     fig.legend(
         legend_handles.values(),
         legend_handles.keys(),
         loc="lower center",
-        bbox_to_anchor=(0.5, 0.01),
+        bbox_to_anchor=(0.5, 0.0),
         ncols=len(legend_handles),
         frameon=True,
     )
-    fig.tight_layout(rect=(0, 0.07, 1, 1))
+    fig.tight_layout(pad=0.5, w_pad=0.3, h_pad=0.5, rect=(0, 0.14, 1, 1))
     for output_path in output_paths:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         fig.savefig(output_path, dpi=300, bbox_inches="tight")
@@ -482,6 +492,11 @@ def main(  # noqa: PLR0913
         "all",
         "--sample-subset",
         help="Prediction files to include: all, controls (_wt_), or treated (_TYW2_).",
+    ),
+    figure_dir: Path = typer.Option(
+        FIGURE_DATA_DIR / "figures" / "binder_curves",
+        "--figure-dir",
+        help="Directory for the binder-curve figure (data artifacts stay under the binder-recovery root).",
     ),
     partition: str = typer.Option("p.hpcl94c", "--partition", help="SLURM partition"),
     cpus_per_task: int = typer.Option(8, "--cpus-per-task", help="CPUs per submitit job"),
@@ -513,7 +528,7 @@ def main(  # noqa: PLR0913
 
     if reuse_binding_predictions:
         rows = [run_one(spec, reuse_root=output_root) for spec in specs]
-        write_combined_outputs(rows, output_root, sample_subset)
+        write_combined_outputs(rows, output_root, figure_dir, sample_subset)
         return
 
     submitit_dir = output_root / "bench" / "_submitit_curve"
@@ -542,7 +557,7 @@ def main(  # noqa: PLR0913
             failed.append((spec, str(exc)))
 
     if rows:
-        write_combined_outputs(rows, output_root, sample_subset)
+        write_combined_outputs(rows, output_root, figure_dir, sample_subset)
 
     if failed:
         logger.error(f"{len(failed)} jobs failed")
