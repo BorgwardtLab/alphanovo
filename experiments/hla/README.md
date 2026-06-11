@@ -58,6 +58,10 @@ automatically when loading.
 
 ## Usage
 
+Shorthands for regenerating figures live in `experiments/hla/Makefile` — run
+`make -C experiments/hla help` to list targets (e.g. `make -C experiments/hla ifngamma-grid`,
+`make -C experiments/hla figures`).
+
 ### Generate controls-only binder recovery outputs without resubmitting NetMHCpan
 
 ```bash
