@@ -18,7 +18,6 @@ from logo import FONT_LABEL, FONT_TICK, style_axes
 from loguru import logger
 from motifs import AMINO_ACIDS
 from reference_binder_counts_data import FIGURE_DATA_DIR
-from scipy.stats import pearsonr
 
 from alphanovo.utils.figures.config import apply_style
 
@@ -26,18 +25,6 @@ if TYPE_CHECKING:
     import anndata as ad
 
 app = typer.Typer()
-
-IFNGAMMA_POINT_COLOR = "#67B7C0"  # DIA-NN-validated AlphaNovo peptides
-IFNGAMMA_POINT_EDGE_COLOR = "#3E8F97"
-IFNGAMMA_REF_COLOR = "#b4bbbf"  # reference (canonical) peptides -- neutral grey
-IFNGAMMA_REF_EDGE_COLOR = "#7c8589"
-IFNGAMMA_FIT_COLOR = "#555555"
-# Map each IFN-gamma row (peptide source) to its point + label colour so the lower half of
-# Fig 2 reads at a glance as "DIA-NN-validated AlphaNovo" vs "reference".
-IFNGAMMA_ROW_COLORS = {
-    "alphanovo": (IFNGAMMA_POINT_COLOR, IFNGAMMA_POINT_EDGE_COLOR),
-    "no_alphanovo": (IFNGAMMA_REF_COLOR, IFNGAMMA_REF_EDGE_COLOR),
-}
 
 _IFNGAMMA_CONFIG_PATH = Path(__file__).parent / "ifngamma_config.yaml"
 with _IFNGAMMA_CONFIG_PATH.open() as _fh:
@@ -659,117 +646,6 @@ def build_ifngamma_panel_data(  # noqa: PLR0913
     )
 
 
-def load_ifngamma_panel_data(  # noqa: PLR0913
-    cached_dir: Path,
-    rows: tuple[str, ...],
-    fit_terminus: FitTerminus,
-    x_min: float,
-    x_max: float,
-    y_min: float,
-    y_max: float,
-) -> IFNgammaPanelData:
-    """Load IFN-gamma panel data from the cached hydrophobic TSV instead of the h5ad.
-
-    The records carry the per-pair coordinates; the axis bounds and fit terminus are
-    render parameters passed through from the CLI, exactly as in the build path.
-    """
-    records_df = pd.read_csv(cached_dir / "ifngamma_hydrophobic.tsv", sep="\t")
-    return IFNgammaPanelData(
-        records=records_df,
-        rows=rows,
-        fit_terminus=fit_terminus,
-        x_min=x_min,
-        x_max=x_max,
-        y_min=y_min,
-        y_max=y_max,
-    )
-
-
-def pearson_correlation(x: pd.Series, y: pd.Series) -> tuple[float, float]:
-    """Return the Pearson correlation coefficient and two-sided p-value."""
-    result = pearsonr(x.to_numpy(dtype=float), y.to_numpy(dtype=float))
-    return float(result.statistic), float(result.pvalue)
-
-
-def plot_ifngamma_panel(  # noqa: PLR0913
-    ax: plt.Axes,
-    panel: pd.DataFrame,
-    terminus: str,
-    row_label: str,
-    panel_data: IFNgammaPanelData,
-    *,
-    show_xlabel: bool,
-    show_xticklabels: bool = True,
-    show_ylabel: bool,
-    show_title: bool,
-    show_row_label: bool,
-    label_fs: float = FONT_LABEL,
-    tick_fs: float = FONT_TICK,
-    annot_fs: float = FONT_TICK,
-    title_fs: float = FONT_TITLE,
-    point_color: str = IFNGAMMA_POINT_COLOR,
-    point_edge: str = IFNGAMMA_POINT_EDGE_COLOR,
-    label_color: str = "#000000",
-) -> None:
-    """Plot one IFN-gamma scatter panel (one terminus x one row).
-
-    ``point_color``/``point_edge`` colour-code the peptide source (DIA-NN-validated AlphaNovo
-    vs reference), and ``label_color`` tints the rotated row label to match.
-    """
-    ax.scatter(
-        panel["hla_upregulation"],
-        panel["aa_class_shift"],
-        s=8,
-        facecolor=point_color,
-        edgecolor=point_edge,
-        linewidth=0.4,
-        alpha=0.85,
-    )
-    ax.axhline(0, color="#cccccc", linewidth=0.4, zorder=0)
-    if panel_data.fit_terminus in ("both", terminus):
-        slope, intercept = np.polyfit(panel["hla_upregulation"], panel["aa_class_shift"], deg=1)
-        domain = np.array([panel["hla_upregulation"].min(), panel["hla_upregulation"].max()])
-        ax.plot(domain, slope * domain + intercept, color=IFNGAMMA_FIT_COLOR, linewidth=0.6, linestyle="--")
-    correlation, p_value = pearson_correlation(panel["hla_upregulation"], panel["aa_class_shift"])
-    ax.text(
-        0.04,
-        0.96,
-        f"r = {correlation:.2f}\n{format_p_value(p_value)}",
-        transform=ax.transAxes,
-        ha="left",
-        va="top",
-        fontsize=annot_fs,
-        bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.78, "pad": 1.2},
-    )
-    ax.set_xlim(panel_data.x_min, panel_data.x_max)
-    ax.set_ylim(panel_data.y_min, panel_data.y_max)
-    ax.set_xticks([-0.5, 0, 0.5, 1.0, 1.5, 2.0, 2.5])
-    ax.set_yticks([-10, -5, 0, 5, 10, 15, 20])
-    if show_title:
-        ax.set_title(f"{terminus}-terminus,\nHydrophobic", fontsize=title_fs, weight="bold", pad=2, linespacing=0.95)
-    if show_xlabel:
-        ax.set_xlabel("HLA upregulation (log2 FC)", fontsize=label_fs)
-    if not show_xticklabels:
-        ax.set_xticklabels([])
-    if not show_ylabel:
-        ax.set_yticklabels([])
-    if show_row_label:
-        ax.text(
-            -0.32,
-            0.5,
-            row_label,
-            transform=ax.transAxes,
-            rotation=90,
-            ha="center",
-            va="center",
-            fontsize=label_fs,
-            color=label_color,
-            fontweight="bold",
-        )
-    style_axes(ax)
-    ax.tick_params(axis="both", labelsize=tick_fs)
-
-
 def plot_jaccard(ax: plt.Axes, jaccard_data: JaccardPlotData) -> None:
     """Plot the bottom-right pairwise-Jaccard panel."""
     x_positions = {comparison: float(index) for index, comparison in enumerate(jaccard_data.comparison_order)}
@@ -849,53 +725,32 @@ def _save_panel(fig: plt.Figure, output_dir: Path, stem: str, formats: tuple[str
 
 
 def _clean_panel_outputs(output_dir: Path) -> None:
-    """Remove previous standalone panel image files from ``output_dir``."""
+    """Remove this script's previously rendered panels from ``output_dir``.
+
+    Only the panels this script owns (``panel_ifngamma_*`` and ``panel_jaccard``) are
+    cleared, so a shared figures directory keeps other figures (e.g. the IFN-gamma grid).
+    """
     output_dir.mkdir(parents=True, exist_ok=True)
-    for suffix in ("*.pdf", "*.png", "*.svg"):
-        for old_path in output_dir.glob(suffix):
+    for pattern in ("panel_ifngamma_*.pdf", "panel_ifngamma_*.png", "panel_ifngamma_*.svg", "panel_jaccard.*"):
+        for old_path in output_dir.glob(pattern):
             old_path.unlink()
 
 
 def render_individual_panels(
     output_dir: Path,
-    ifngamma_data: IFNgammaPanelData | None,
     jaccard_data: JaccardPlotData | None,
     wanted: set[str],
     formats: tuple[str, ...],
 ) -> None:
-    """Render the requested standalone panels for manual downstream assembly."""
+    """Render the standalone Jaccard panel.
+
+    The IFN-gamma figure is rendered separately as a 2x2 grid by ``plot_ifngamma_grid.py``;
+    selecting ``ifngamma`` in ``main`` only (re)builds the hydrophobic-shift table that grid
+    consumes, so no individual IFN-gamma panels are produced here.
+    """
     apply_style()
     if set(wanted) == set(ALL_PANELS):
         _clean_panel_outputs(output_dir)
-
-    if "ifngamma" in wanted:
-        for row_name in ifngamma_data.rows:
-            for terminus in ("N", "C"):
-                fig, ax = plt.subplots(figsize=(2.15, 1.75))
-                panel = ifngamma_data.records[
-                    (ifngamma_data.records["row"] == row_name) & (ifngamma_data.records["terminus"] == terminus)
-                ]
-                plot_ifngamma_panel(
-                    ax,
-                    panel,
-                    terminus,
-                    IFNGAMMA_ROW_LABELS[row_name],
-                    ifngamma_data,
-                    show_xlabel=True,
-                    show_ylabel=True,
-                    show_title=False,
-                    show_row_label=False,
-                    label_fs=9,
-                    tick_fs=8,
-                    annot_fs=9,  # larger than the 7/6 default (panel is ~0.5x scaled in LaTeX)
-                )
-                ax.set_title(
-                    f"{IFNGAMMA_ROW_LABELS[row_name]} · {terminus}-terminus",
-                    fontsize=8,
-                    weight="bold",
-                    pad=2,
-                )
-                _save_panel(fig, output_dir, f"panel_ifngamma_{safe_plot_name(row_name)}_{terminus.lower()}", formats)
 
     if "jaccard" in wanted:
         fig, ax = plt.subplots(figsize=(2.20, 1.85))
@@ -906,7 +761,7 @@ def render_individual_panels(
 @app.command()
 def main(  # noqa: PLR0913
     output_dir: Path = typer.Option(
-        FIGURE_DATA_DIR / "reference_binder_counts_unfiltered_panels",
+        FIGURE_DATA_DIR / "figures" / "panels",
         "--output-dir",
         help="Directory for standalone panel PDF/PNG files.",
     ),
@@ -962,7 +817,7 @@ def main(  # noqa: PLR0913
 ) -> None:
     """Render standalone HLA panels with no composite figure assembly."""
     output_dir.mkdir(parents=True, exist_ok=True)
-    csv_dir = data_dir or output_dir.parent / "data"
+    csv_dir = data_dir or FIGURE_DATA_DIR / "data"
     fmts = tuple(f.strip().lstrip(".") for f in formats.split(",") if f.strip())
     wanted = (
         set(ALL_PANELS)
@@ -973,7 +828,7 @@ def main(  # noqa: PLR0913
     if unknown:
         raise typer.BadParameter(f"Unknown panel(s) {sorted(unknown)}; choose from {list(ALL_PANELS)}.")
 
-    ifngamma_data = jaccard_data = None
+    jaccard_data = None
 
     if "jaccard" in wanted:
         if cached_dir is not None:
@@ -991,34 +846,26 @@ def main(  # noqa: PLR0913
                 csv_dir,
             )
 
-    if "ifngamma" in wanted:
-        if cached_dir is not None:
-            ifngamma_data = load_ifngamma_panel_data(
-                cached_dir,
-                IFNGAMMA_ROW_ORDER,
-                ifngamma_fit_terminus,
-                ifngamma_x_min,
-                ifngamma_x_max,
-                ifngamma_y_min,
-                ifngamma_y_max,
-            )
-        else:
-            ifngamma_data = build_ifngamma_panel_data(
-                ifngamma_h5ad,
-                ifngamma_peptide_report,
-                ifngamma_proteome_report,
-                ifngamma_proteome_metadata,
-                IFNGAMMA_ROW_ORDER,
-                ifngamma_x_source,
-                ifngamma_fit_terminus,
-                ifngamma_x_min,
-                ifngamma_x_max,
-                ifngamma_y_min,
-                ifngamma_y_max,
-                csv_dir,
-            )
+    # Selecting "ifngamma" (re)builds the hydrophobic-shift table consumed by
+    # plot_ifngamma_grid.py; the figure itself is rendered there, not here. Cached mode
+    # assumes the table already exists.
+    if "ifngamma" in wanted and cached_dir is None:
+        build_ifngamma_panel_data(
+            ifngamma_h5ad,
+            ifngamma_peptide_report,
+            ifngamma_proteome_report,
+            ifngamma_proteome_metadata,
+            IFNGAMMA_ROW_ORDER,
+            ifngamma_x_source,
+            ifngamma_fit_terminus,
+            ifngamma_x_min,
+            ifngamma_x_max,
+            ifngamma_y_min,
+            ifngamma_y_max,
+            csv_dir,
+        )
 
-    render_individual_panels(output_dir, ifngamma_data, jaccard_data, wanted, fmts)
+    render_individual_panels(output_dir, jaccard_data, wanted, fmts)
 
 
 if __name__ == "__main__":
