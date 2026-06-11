@@ -29,7 +29,7 @@ def main(
         "--rarefaction-results-dir",
         help="Results directory containing 12_depth_rarefaction; default uses sibling results_fulldepth when present.",
     ),
-    formats: str = typer.Option("png", "--formats", help="Comma-separated output formats (e.g. png,pdf,svg)"),
+    formats: str = typer.Option("png,pdf,svg", "--formats", help="Comma-separated output formats (e.g. png,pdf,svg)"),
     only: str = typer.Option(
         "all", "--panels", help="Subset to render: comma list of null,rarefaction,upset (default all)"
     ),
