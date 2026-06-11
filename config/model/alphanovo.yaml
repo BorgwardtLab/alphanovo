@@ -16,9 +16,9 @@ n_layers: 9
 encoder_n_layers: 9
 decoder_n_layers: 9
 dropout: 0.1
-token_dropout: 0.0
+token_dropout: 0.2
 activation: swiglu
-varlen: false
+varlen: true
 enable_peak_features: false
 transparent_attention: false
 transparent_attention_dropout: 0.1
@@ -55,8 +55,8 @@ max_charge: 10
 precursor_encoding:
   include_rt: false      # Include retention time feature (requires rt_norm in data)
   mode: sum              # "sum" (sum embeddings) or "concat" (concat + project)
-  encoder_pseudo_peak: false  # Add a precursor pseudo-peak after CLS
-  encoder_pseudo_peak_charge2: false  # Add a synthetic z=2 precursor pseudo-peak after the z=1 anchor
+  encoder_pseudo_peak: true  # Add a precursor pseudo-peak after CLS
+  encoder_pseudo_peak_charge2: true  # Add a synthetic z=2 precursor pseudo-peak after the z=1 anchor
 
 # Context conditioning configuration
 context_conditioning:
