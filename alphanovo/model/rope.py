@@ -1,18 +1,23 @@
 """Rotary Positional Embeddings (RoPE) for continuous mass values.
 
-This module implements RoPE adapted for mass spectrometry, where positions
-are continuous mass values rather than integer indices. When Q is rotated by
-mass m and K by mass n, their dot product naturally encodes the mass
-difference (m - n), giving the encoder awareness of peak spacing and the
-decoder cross-attention a direct signal about which peaks are relevant at
-each decoding step.
+This module adapts RoPE to mass spectrometry, where positions are continuous
+masses rather than integer token indices. Rotating a query by mass ``m`` and a
+key by mass ``n`` makes their dot product depend on mass offsets, giving the
+encoder a direct representation of fragment spacing.
 
-Even-indexed attention heads are rotated by ``+mass`` (encoding mass
-differences ``m_i - m_j``), while odd-indexed heads are rotated by
-``-mass`` (encoding mass sums ``m_i + m_j``).  The difference signal lets
-the model read amino-acid-sized gaps between fragment ions; the sum signal
-lets it detect complementary b/y ion pairs whose masses add up to the
-precursor mass.
+The default encoder and cross-attention geometry uses a parity split. Even heads
+rotate with ``+mass`` and encode differences such as ``m_i - m_j``; odd heads
+rotate with ``-mass`` and encode sums such as ``m_i + m_j``. The difference heads
+help read amino-acid-sized gaps between fragments, while the sum heads can detect
+complementary ion pairs whose masses add to the precursor mass.
+
+The optional multislope cross-attention geometry keeps the same mass-RoPE idea
+but assigns heads cyclically to four retrieval groups: N-terminal charge 1,
+N-terminal charge 2, C-terminal charge 1, and C-terminal charge 2. Query heads
+select the ion direction via ``+mass`` or ``-mass``; key heads select whether peak
+``m/z`` is interpreted as charge 1 or approximately doubled for charge 2. The
+fragment-retrieval auxiliary loss aggregates attention scores with the same group
+layout, so the geometry and retrieval labels stay aligned.
 
 References
 ----------
@@ -37,7 +42,7 @@ except ImportError:
     index_first_axis: None = None
     pad_input: None = None
 
-_FLASH_ATTN_ERR = "flash_attn is required for varlen attention (pip install flash-attn)"
+_FLASH_ATTN_ERR = "flash_attn is required for varlen attention (uv sync --extra flash)"
 
 
 class SwiGLUFFN(nn.Module):

@@ -1,4 +1,14 @@
-"""Multi-objective training mixin for AlphaNovo."""
+"""Auxiliary objectives for AlphaNovo training.
+
+The mixin adds optional fixed-weight losses beside the autoregressive peptide
+loss: a SigLIP-style spectrum/peptide contrastive objective, per-peak fragment
+annotation objectives, and amino-acid composition supervision. The contrastive
+branch follows the sigmoid in-batch contrastive formulation from SigLIP, adapted
+to peptide identity plus charge as the positive-pair key; the fragment branch
+uses alphabase fragment taxonomy to supervise ion family, charge, open-set peaks,
+and optional retrieval from decoder cross-attention; the composition branch adds
+encoder-level total composition and decoder-level remaining composition targets.
+"""
 
 from typing import cast
 
@@ -21,10 +31,12 @@ from alphanovo.model.pooling import MaskedMeanPooler, QueryPooler
 
 
 class MultiObjectiveMixin:
-    """Mixin that adds multi-objective auxiliary losses to the training loop.
+    """Mixin that wires auxiliary objective heads into the training loop.
 
-    Call :meth:`_init_multi_objective` at the end of ``__init__`` and
-    :meth:`_compute_multi_objective_losses` inside ``training_step``.
+    Call `_init_multi_objective` at the end of `__init__` and
+    `_compute_multi_objective_losses` inside `training_step`. The owning module is
+    responsible for adding the weighted auxiliary losses to the main CE loss and
+    logging the returned diagnostics.
     """
 
     def _init_multi_objective(self, config: dict | None) -> None:
@@ -476,7 +488,7 @@ class MultiObjectiveMixin:
         ce_loss : Tensor
             Cross-entropy decoder loss (scalar).
         aux_losses : dict[str, Tensor]
-            Auxiliary losses from :meth:`_compute_multi_objective_losses`.
+            Auxiliary losses from `_compute_multi_objective_losses`.
 
         Returns
         -------

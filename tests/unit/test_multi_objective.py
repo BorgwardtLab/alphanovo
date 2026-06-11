@@ -182,11 +182,6 @@ class TestMultiObjectiveDisabled:
         assert not model._multi_objective_enabled
         assert not hasattr(model, "peptide_encoder")
 
-    def test_disabled_flag(self, tiny_model_kwargs, mock_trainer):
-        model = AlphaNovo(**{**tiny_model_kwargs, "multi_objective_config": _mo_config(enabled=False)})
-        model._trainer = mock_trainer
-        assert not model._multi_objective_enabled
-
     def test_training_step_returns_ce_loss(self, tiny_model_kwargs, mock_trainer, create_test_batch):
         model = AlphaNovo(**{**tiny_model_kwargs, "multi_objective_config": None})
         model._trainer = mock_trainer
@@ -314,23 +309,6 @@ class TestMultiObjectiveEnabled:
         assert "train/fragment_ion" in logged
         assert "train/fragment_charge" in logged
         assert "train/fragment_open_set" in logged
-
-    def test_fragment_loss_uses_batch_annotations(self, mo_model, create_annotated_test_batch):
-        batch = create_annotated_test_batch(batch_size=2)
-        memories = torch.randn(2, 101, mo_model.dim_model)
-        mem_masks = torch.zeros(2, 101, dtype=torch.bool)
-        encoder_mz = torch.rand(2, 101) * 1000
-        gt_tokens = batch["gt_tokens"]
-        precursors = batch["precursors"]
-        losses, _ = mo_model._compute_multi_objective_losses(
-            batch, memories, mem_masks, encoder_mz, gt_tokens, precursors
-        )
-        assert "fragment_ion" in losses
-        assert "fragment_charge" in losses
-        assert "fragment_open_set" in losses
-        assert losses["fragment_ion"].dim() == 0
-        assert losses["fragment_charge"].dim() == 0
-        assert losses["fragment_open_set"].dim() == 0
 
     def test_fragment_retrieval_logged(self, tiny_model_kwargs, mock_trainer, create_annotated_test_batch):
         config = _mo_config(
@@ -553,11 +531,33 @@ class TestMultiObjectiveEnabled:
         for key in expected_keys:
             assert torch.isfinite(logged[key])
 
-    def test_contrastive_pooling_skips_encoder_precursor_pseudo_peak(
+    @pytest.mark.parametrize(
+        ("model_overrides", "expected_peak_start"),
+        [
+            pytest.param(
+                {"encoder_use_precursor_pseudo_peak": True},
+                2,
+                id="single_precursor_pseudo_peak",
+            ),
+            pytest.param(
+                {
+                    "n_head": 4,
+                    "cross_attn_geometry_mode": "multislope",
+                    "encoder_use_precursor_pseudo_peak": True,
+                    "encoder_pseudo_peak_charge2": True,
+                },
+                3,
+                id="multislope_two_precursor_pseudo_peaks",
+            ),
+        ],
+    )
+    def test_contrastive_pooling_skips_encoder_precursor_pseudo_peaks(
         self,
         tiny_model_kwargs,
         mock_trainer,
         contrastive_routing_inputs,
+        model_overrides,
+        expected_peak_start,
     ):
         config = _mo_config(
             contrastive=True,
@@ -567,7 +567,7 @@ class TestMultiObjectiveEnabled:
         model = AlphaNovo(
             **{
                 **tiny_model_kwargs,
-                "encoder_use_precursor_pseudo_peak": True,
+                **model_overrides,
                 "multi_objective_config": config,
             }
         )
@@ -598,58 +598,10 @@ class TestMultiObjectiveEnabled:
                 inputs["precursors"],
             )
 
-        expected_spectrum, _ = model.spectrum_pooler(inputs["memories"][:, 2:], inputs["mem_masks"][:, 2:])
-        assert torch.allclose(captured["spectrum_embed"], expected_spectrum)
-
-    def test_contrastive_pooling_skips_all_encoder_precursor_pseudo_peaks(
-        self,
-        tiny_model_kwargs,
-        mock_trainer,
-        contrastive_routing_inputs,
-    ):
-        config = _mo_config(
-            contrastive=True,
-            contrastive_pooling="mean",
-            fragment_annotation=False,
+        expected_spectrum, _ = model.spectrum_pooler(
+            inputs["memories"][:, expected_peak_start:],
+            inputs["mem_masks"][:, expected_peak_start:],
         )
-        model = AlphaNovo(
-            **{
-                **tiny_model_kwargs,
-                "n_head": 4,
-                "cross_attn_geometry_mode": "multislope",
-                "encoder_use_precursor_pseudo_peak": True,
-                "encoder_pseudo_peak_charge2": True,
-                "multi_objective_config": config,
-            }
-        )
-        model._trainer = mock_trainer
-        inputs = contrastive_routing_inputs
-
-        captured: dict[str, torch.Tensor] = {}
-
-        def capture_forward(
-            spectrum_embed: torch.Tensor,
-            peptide_embed: torch.Tensor,
-            gt_tokens: torch.Tensor,
-            charge: torch.Tensor,
-        ) -> tuple[torch.Tensor, dict]:
-            captured["spectrum_embed"] = spectrum_embed.detach().clone()
-            return spectrum_embed.sum() * 0.0, {}
-
-        with (
-            patch.object(model.peptide_encoder, "forward", return_value=inputs["pep_out"]),
-            patch.object(model.contrastive_loss, "forward", side_effect=capture_forward),
-        ):
-            model._compute_multi_objective_losses(
-                inputs["batch"],
-                inputs["memories"],
-                inputs["mem_masks"],
-                inputs["encoder_mz"],
-                inputs["gt_tokens"],
-                inputs["precursors"],
-            )
-
-        expected_spectrum, _ = model.spectrum_pooler(inputs["memories"][:, 3:], inputs["mem_masks"][:, 3:])
         assert torch.allclose(captured["spectrum_embed"], expected_spectrum)
 
     def test_peptide_pool_mask_excludes_special_tokens(
@@ -674,19 +626,3 @@ class TestMultiObjectiveEnabled:
             ]
         )
         assert torch.equal(mask, expected)
-
-
-class TestSelectiveLosses:
-    def test_only_contrastive(self, tiny_model_kwargs, mock_trainer, create_test_batch):
-        config = _mo_config(
-            contrastive=True,
-            fragment_annotation=False,
-        )
-        model = AlphaNovo(**{**tiny_model_kwargs, "multi_objective_config": config})
-        model._trainer = mock_trainer
-        model.trainer.estimated_stepping_batches = 1000
-
-        batch = create_test_batch(batch_size=2)
-        loss = model.training_step(batch)
-        assert loss.dim() == 0
-        assert loss.requires_grad

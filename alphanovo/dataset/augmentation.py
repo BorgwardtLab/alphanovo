@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from alphanovo.dataset.transforms import Compose, IntensityNoise, L2Normalize, MzJitter, PeakMask, SpectrumTransform
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class AugmentationConfig:
     """Top-level augmentation configuration.
 

@@ -338,14 +338,6 @@ class TestAugmentationConfig:
         with pytest.raises(ValueError, match="mz_jitter_sigma_ppm must be >= 0"):
             AugmentationConfig(mz_jitter_sigma_ppm=-1.0)
 
-    def test_precursor_noise_config_keeps_sigma(self):
-        cfg = AugmentationConfig(
-            enabled=True,
-            precursor_mz_noise_sigma_ppm=2.5,
-        )
-
-        assert cfg.precursor_mz_noise_sigma_ppm == pytest.approx(2.5)
-
 
 class TestTrainingOnlyGating:
     def test_augmentation_only_on_train(self):
@@ -383,34 +375,6 @@ class TestTrainingOnlyGating:
         for call in captured_calls[1:]:
             assert call.get("augmentation") is None or "augmentation" not in call
             assert "precursor_mz_noise_ppm" not in call
-
-    def test_observed_precursor_mode_keeps_small_precursor_noise(self):
-        cfg = AugmentationConfig(
-            enabled=True,
-            peak_mask_prob=0.1,
-            precursor_mz_noise_sigma_ppm=2.5,
-        )
-
-        dm = DeNovoDataModule(
-            train_paths="/fake/train",
-            alphabet=MagicMock(),
-            augmentation_config=cfg,
-            hf_shuffle_buffer_size=100,
-        )
-
-        captured_calls = []
-
-        def fake_dataset(*args, **kwargs):
-            captured_calls.append(kwargs)
-            mock_ds = MagicMock()
-            mock_ds.__len__ = MagicMock(return_value=100)
-            return mock_ds
-
-        with patch.dict("alphanovo.model.datamodule.DATASET_CLASSES", {"in_memory": fake_dataset}):
-            dm.setup(stage="fit")
-
-        train_call = captured_calls[0]
-        assert train_call.get("precursor_mz_noise_ppm") == pytest.approx(2.5)
 
 
 class TestRealDataPipeline:

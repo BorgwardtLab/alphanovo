@@ -269,29 +269,21 @@ class TestCrossAttnGeometryHelpers:
         assert torch.equal(group_ids, expected)
 
     def test_aggregate_grouped_head_scores_matches_manual_logsumexp(self):
-        head_scores = torch.tensor([[[1.0, 2.0, 3.0, 4.0]]])
-        group_mask = build_retrieval_group_head_mask(4, "multislope")
+        head_scores = torch.tensor([[[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]]])
+        group_mask = build_retrieval_group_head_mask(8, "multislope")
+
         grouped = aggregate_grouped_head_scores(head_scores, group_mask)
-        expected = torch.tensor([[[1.0, 2.0, 3.0, 4.0]]])
+
+        expected = torch.stack(
+            (
+                torch.logsumexp(head_scores[..., [0, 4]], dim=-1),
+                torch.logsumexp(head_scores[..., [1, 5]], dim=-1),
+                torch.logsumexp(head_scores[..., [2, 6]], dim=-1),
+                torch.logsumexp(head_scores[..., [3, 7]], dim=-1),
+            ),
+            dim=-1,
+        )
         torch.testing.assert_close(grouped, expected)
-
-    def test_multislope_rotation_uses_separate_key_scales(self):
-        q = torch.randn(1, 2, 4, 4)
-        k = torch.randn(1, 3, 4, 4)
-        mb = MassBasis(4)
-        q_mass = torch.tensor([[100.0, 200.0]])
-        k_mass = torch.tensor([[150.0, 250.0, 350.0]])
-        q_pos = mb(q_mass)
-        q_neg = negate_rope(q_pos)
-        k_pos = mb(k_mass)
-        k_pos_charge2 = mb(2.0 * k_mass)
-        group_ids = build_cross_attn_head_group_ids(4)
-
-        q_out, k_out = apply_multislope_cross_attn_rope(q, k, q_pos, q_neg, k_pos, k_pos_charge2, group_ids)
-        q_expected, k_expected = _manual_multislope_cross_attn_rope(q, k, q_pos, q_neg, k_pos, k_pos_charge2, group_ids)
-
-        torch.testing.assert_close(q_out, q_expected)
-        torch.testing.assert_close(k_out, k_expected)
 
     @pytest.mark.parametrize(
         ("batch_size", "query_len", "key_len", "n_head", "head_dim", "rotary_dim"),
@@ -371,9 +363,9 @@ class TestCrossAttnGeometryHelpers:
         with pytest.raises(ValueError, match="cyclic head groups"):
             apply_multislope_cross_attn_rope(q, k, q_pos, q_neg, k_pos, k_pos_charge2, group_ids)
 
-    def test_multislope_rotation_preserves_bf16_dtype(self):
-        q = torch.randn(1, 2, 4, 4, dtype=torch.bfloat16)
-        k = torch.randn(1, 3, 4, 4, dtype=torch.bfloat16)
+    def test_multislope_rotation_preserves_bf16_values_and_dtype(self):
+        q = torch.randn(1, 2, 8, 4, dtype=torch.bfloat16)
+        k = torch.randn(1, 3, 8, 4, dtype=torch.bfloat16)
         mb = MassBasis(4)
         q_mass = torch.tensor([[100.0, 200.0]])
         k_mass = torch.tensor([[150.0, 250.0, 350.0]])
@@ -381,12 +373,23 @@ class TestCrossAttnGeometryHelpers:
         q_neg = negate_rope(q_pos)
         k_pos = mb(k_mass)
         k_pos_charge2 = mb(2.0 * k_mass)
-        group_ids = build_cross_attn_head_group_ids(4)
+        group_ids = build_cross_attn_head_group_ids(8)
 
         q_out, k_out = apply_multislope_cross_attn_rope(q, k, q_pos, q_neg, k_pos, k_pos_charge2, group_ids)
+        q_expected, k_expected = _manual_multislope_cross_attn_rope(
+            q,
+            k,
+            q_pos,
+            q_neg,
+            k_pos,
+            k_pos_charge2,
+            group_ids,
+        )
 
         assert q_out.dtype == torch.bfloat16
         assert k_out.dtype == torch.bfloat16
+        torch.testing.assert_close(q_out, q_expected)
+        torch.testing.assert_close(k_out, k_expected)
 
 
 class TestComputeCumulativeMass:

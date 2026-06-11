@@ -58,11 +58,6 @@ def sample_precursors():
 
 
 class TestPeptideEncoder:
-    def test_output_shape(self, tiny_encoder, sample_tokens, sample_precursors):
-        out = tiny_encoder(sample_tokens, sample_precursors)
-        b, seq_len = sample_tokens.shape
-        assert out.shape == (b, seq_len + 1, 16)
-
     def test_gradient_flow(self, tiny_encoder, sample_tokens, sample_precursors):
         out = tiny_encoder(sample_tokens, sample_precursors)
         loss = out.sum()

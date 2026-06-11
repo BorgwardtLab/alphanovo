@@ -58,14 +58,27 @@ class TestQueryPooler:
         expected = weights[0] * embeddings[0, 1] + weights[1] * embeddings[0, 2]
         assert torch.allclose(pooled[0], expected)
 
-    def test_reports_finite_diagnostics(self, sequence_embeddings: torch.Tensor, sequence_mask: torch.Tensor) -> None:
+    def test_reports_attention_diagnostics(
+        self, sequence_embeddings: torch.Tensor, sequence_mask: torch.Tensor
+    ) -> None:
         pooler = QueryPooler(dim_model=2)
+        with torch.no_grad():
+            pooler.query.copy_(torch.tensor([1.0, 0.0]))
 
-        pooled, metrics = pooler(sequence_embeddings, sequence_mask)
+        _, metrics = pooler(sequence_embeddings, sequence_mask)
 
-        assert pooled.shape == (2, 2)
-        assert torch.isfinite(metrics["entropy"])
-        assert torch.isfinite(metrics["max_weight"])
+        row0_weights = torch.softmax(torch.tensor([1.0, 3.0]), dim=0)
+        row1_weights = torch.softmax(torch.tensor([2.0, 6.0]), dim=0)
+        expected_entropy = torch.stack(
+            [
+                -(row0_weights * row0_weights.log()).sum(),
+                -(row1_weights * row1_weights.log()).sum(),
+            ]
+        ).mean()
+        expected_max_weight = torch.stack([row0_weights.max(), row1_weights.max()]).mean()
+
+        assert torch.allclose(metrics["entropy"], expected_entropy)
+        assert torch.allclose(metrics["max_weight"], expected_max_weight)
 
     def test_raises_on_all_masked_row(self) -> None:
         pooler = QueryPooler(dim_model=2)

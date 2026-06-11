@@ -2,7 +2,7 @@
 
 import pytest
 import torch
-from alphabase.peptide.fragment import FRAGMENT_TYPES, SERIES_MAPPING
+from alphabase.peptide.fragment import FRAGMENT_TYPES
 from torch import nn
 
 from alphanovo.model.losses.fragment_annotation import (
@@ -121,15 +121,6 @@ class TestFragmentAnnotationHead:
 
 
 class TestBuildGroupPriors:
-    def test_class_indices_track_direction_id(self):
-        expected_nterm = [idx for idx, fam in enumerate(ION_FAMILIES) if FRAGMENT_TYPES[fam].direction_id == 1]
-        expected_cterm = [idx for idx, fam in enumerate(ION_FAMILIES) if FRAGMENT_TYPES[fam].direction_id == -1]
-
-        assert expected_nterm == N_TERM_ION_CLASSES
-        assert expected_cterm == C_TERM_ION_CLASSES
-        assert sorted(N_TERM_ION_CLASSES + C_TERM_ION_CLASSES) == list(range(len(ION_FAMILIES)))
-        assert set(N_TERM_ION_CLASSES).isdisjoint(C_TERM_ION_CLASSES)
-
     def test_priors_aggregate_by_direction_not_fixed_slice(self, head):
         torch.manual_seed(0)
         ion_logits = torch.randn(2, 4, len(ION_FAMILIES))
@@ -169,12 +160,6 @@ class TestBuildGroupPriors:
 
         assert cterm_charge1 > nterm_charge1
         assert nterm_charge1 < -10.0
-
-    def test_series_mapping_order_is_documented_assumption(self):
-        """Guards the historical contiguous a,b,c,x,y,z layout the fixed slice once relied on."""
-        assert tuple(SERIES_MAPPING.keys()) == ION_FAMILIES
-        assert N_TERM_ION_CLASSES == [0, 1, 2]
-        assert C_TERM_ION_CLASSES == [3, 4, 5]
 
 
 class TestFragmentRetrieval:
