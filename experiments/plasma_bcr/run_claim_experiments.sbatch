@@ -9,12 +9,12 @@
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=48G
 #SBATCH --time=01:30:00
-#SBATCH --output=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/logs/claim_%A_%a.out
-#SBATCH --error=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/logs/claim_%A_%a.err
+#SBATCH --output=/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/logs/claim_%A_%a.out
+#SBATCH --error=/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/logs/claim_%A_%a.err
 set -euo pipefail
 
 REPO=/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/personal_proteome_panel
-OUT=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr
+OUT=/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr
 HDFBASE=/fs/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort/02_raw_data/DDA
 VARIANTS=(peptdeep_1pp peptdeep_2pp peptdeep_retrained_1pp peptdeep_retrained_2pp)
 V=${VARIANTS[$SLURM_ARRAY_TASK_ID]}

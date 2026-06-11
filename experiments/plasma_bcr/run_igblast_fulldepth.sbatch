@@ -10,14 +10,14 @@
 # fills the node proportionally (384 cpus x 5900 MB < 2.3 TB) and tracks cpus-per-task.
 #SBATCH --mem-per-cpu=5900M
 #SBATCH --time=24:00:00
-#SBATCH --output=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results/04_igblast/slurm_S%a_%A.out
-#SBATCH --error=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results/04_igblast/slurm_S%a_%A.err
+#SBATCH --output=/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results/04_igblast/slurm_S%a_%A.out
+#SBATCH --error=/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results/04_igblast/slurm_S%a_%A.err
 
 set -euo pipefail
 
 REPO=/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/personal_proteome_panel
 EXP="$REPO/experiments/plasma_bcr"
-OUT_ROOT=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/igblast_fulldepth
+OUT_ROOT=/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/igblast_fulldepth
 
 cd "$EXP"
 export PATH="$EXP/.pixi/envs/default/bin:$PATH"

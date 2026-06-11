@@ -63,7 +63,7 @@ PLASMA_BCR_SOURCE  (read-only)  default /fs/pool/pool-mann-projects/Johannes/Pla
     ├── conc.fastq/                       # raw 2x300 BCR/TCR amplicon FASTQs
     └── igblast/sample_S*/airr.tsv        # IgBLAST AIRR output
 
-PLASMA_BCR_OUTPUT  (writable)  default /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr
+PLASMA_BCR_OUTPUT  (writable)  default /fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr
 ├── results/                             # all pipeline outputs (tables, REPORT.md)
 │   └── figures/
 └── igblast_germline/                    # germline DBs built by `04 build-db`
@@ -86,13 +86,13 @@ uv run python experiments/plasma_bcr/10_visualize_overlaps.py
 uv run python experiments/plasma_bcr/11_origin_tree.py
 uv run python experiments/plasma_bcr/12_depth_rarefaction.py --depths 2000,5000,10000,20000,34000,50000,100000,200000,500000,1000000,2000000
 uv run python experiments/plasma_bcr/13_matching_null.py --n-shuffles 100 --workers 8
-FULL=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results_fulldepth
+FULL=/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results_fulldepth_peptdeep_retrained_2pp
 uv run python experiments/plasma_bcr/14_main_figure.py --results-dir "$FULL" --figures-dir "$FULL/figures"
 uv run python experiments/plasma_bcr/15_supplement.py --results-dir "$FULL" --figures-dir "$FULL/figures" --rarefaction-results-dir "$FULL"
 ```
 
 The manuscript-facing figures are now a compact set of standalone PNG panels generated
-from the full-depth AIRR results under `results_fulldepth/figures/`: `panel_A_funnel.png`,
+from the full-depth AIRR results under `results_fulldepth_peptdeep_retrained_2pp/figures/`: `panel_A_funnel.png`,
 `panel_B_track_gallery.png`, `panel_C_region.png`, `panel_D_individual_common_circle.png`,
 `panel_E_retained_by_donor.png`, `supp_null.png`, `supp_rarefaction.png`, and
 `supp_upset_bcr_supported.png`. Panel A is a Sankey-style AlphaNovo peptide-disposition
@@ -164,7 +164,7 @@ separately. `blastp` (step 06) is taken from the experiment `.pixi` env via the
 
 Every plot-producing script in this experiment with its exact output path. Paths
 resolve from `RESULTS_DIR` (`plasma_bcr_data.py`): `RESULTS_DIR` = `$PLASMA_BCR_RESULTS_DIR`
-or `<OUTPUT_DIR>/results` (override per re-run tag, e.g. `results_fulldepth_peptdeep_2pp`),
+or `<OUTPUT_DIR>/results` (override per re-run tag, e.g. `results_fulldepth_peptdeep_retrained_2pp`),
 and `FIGURES_DIR` = `<RESULTS_DIR>/figures`. Most scripts also accept `--results-dir` /
 `--figures-dir` to redirect.
 
@@ -194,7 +194,7 @@ and `FIGURES_DIR` = `<RESULTS_DIR>/figures`. Most scripts also accept `--results
 | Depth rarefaction | `12_depth_rarefaction.py` | `<RESULTS_DIR>/12_depth_rarefaction/depth_rarefaction.png` |
 | Matching null | `13_matching_null.py` | `<RESULTS_DIR>/13_matching_null/matching_null.png` |
 | Hero annotated spectra (E3) | `17_fragment_evidence.py` | `<RESULTS_DIR>/17_fragment_evidence/hero_{n}_Ind{NN}_{pep}.{png,svg}` |
-| Clonotype-sharing comparison | `clonotype_sharing_explore.py` | `/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/clonotype_sharing_explore/clonotype_sharing_compare.png` (hardcoded) |
+| Clonotype-sharing comparison | `clonotype_sharing_explore.py` | `/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/clonotype_sharing_explore/clonotype_sharing_compare.png` (hardcoded) |
 
 `panels.py` holds the shared `draw_*`/`load_*` functions for these panels and produces no
 output of its own. Figure scripts for other experiments live with their own code
@@ -226,7 +226,7 @@ Run across all four variants with the two SLURM arrays (one task per variant; th
 per-stratum null is separate so it can take a big-memory slice):
 
 ```bash
-mkdir -p /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/logs
+mkdir -p /fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/logs
 sbatch experiments/plasma_bcr/run_claim_experiments.sbatch   # E3 + E4 + E5, 4 variants
 sbatch experiments/plasma_bcr/run_imgt_null.sbatch           # E2 (germline/SHM null), 4 variants
 uv run python experiments/plasma_bcr/collect_claim_results.py # consolidate E1–E5 -> claim_experiments_summary.md

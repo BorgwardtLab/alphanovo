@@ -9,15 +9,15 @@
 #SBATCH --cpus-per-task=32
 #SBATCH --mem-per-cpu=5900M
 #SBATCH --time=06:00:00
-#SBATCH --output=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results_fulldepth/analysis_%x_%j.out
-#SBATCH --error=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results_fulldepth/analysis_%x_%j.err
+#SBATCH --output=/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results_fulldepth/analysis_%x_%j.out
+#SBATCH --error=/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results_fulldepth/analysis_%x_%j.err
 
 set -euo pipefail
 : "${STAGE:?set STAGE via --export (chain|rarefaction|nulls)}"
 
 REPO=/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/personal_proteome_panel
 EXP="$REPO/experiments/plasma_bcr"
-OUT=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr
+OUT=/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr
 export PLASMA_BCR_IGBLAST_DIR="$OUT/igblast_fulldepth"
 export PLASMA_BCR_POOL_DIR="$OUT/pools_fulldepth"
 export PLASMA_BCR_RESULTS_DIR="$OUT/results_fulldepth"

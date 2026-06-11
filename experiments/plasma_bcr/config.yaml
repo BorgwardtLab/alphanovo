@@ -3,21 +3,18 @@
 # Collapsing to a single run later = trim `variants`; no rule changes needed.
 
 repo_root: /fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/personal_proteome_panel
-output_root: /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr
+output_root: /fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr
 results_prefix: results_fulldepth
 
 source_dir: /fs/pool/pool-mann-projects/Johannes/Plasma_BCR
-pool_dir: /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/pools_fulldepth
-igblast_dir: /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/igblast_fulldepth
+pool_dir: /fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/pools_fulldepth
+igblast_dir: /fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/igblast_fulldepth
 
 # blastp (BLAST+) for step 06, relative to repo_root.
 pixi_bin: experiments/plasma_bcr/.pixi/envs/default/bin
 
 # tag -> directory of *_predictions.csv (one per individual, 18 total).
 variants:
-  peptdeep_1pp: /fs/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort/02_raw_data/DDA/alphanovo_multislope_fragann_comp02_peptdeep_1pp
-  peptdeep_2pp: /fs/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort/02_raw_data/DDA/alphanovo_multislope_fragann_comp02_peptdeep_2pp
-  peptdeep_retrained_1pp: /fs/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort/02_raw_data/DDA/alphanovo_multislope_fragann_comp02_peptdeep_retrained_1pp
   peptdeep_retrained_2pp: /fs/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort/02_raw_data/DDA/alphanovo_multislope_fragann_comp02_peptdeep_retrained_2pp
 
 params:

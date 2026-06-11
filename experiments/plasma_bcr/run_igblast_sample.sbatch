@@ -12,7 +12,7 @@ set -euo pipefail
 
 REPO=/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/personal_proteome_panel
 EXP="$REPO/experiments/plasma_bcr"
-OUT_ROOT=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/igblast_fulldepth
+OUT_ROOT=/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/igblast_fulldepth
 
 : "${SAMPLE:?set SAMPLE via --export}"
 

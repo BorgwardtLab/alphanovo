@@ -25,10 +25,13 @@ from loguru import logger
 
 POOL_DIR = Path(
     os.environ.get(
-        "PLASMA_BCR_POOL_DIR", "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/pools_fulldepth"
+        "PLASMA_BCR_POOL_DIR",
+        "/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/pools_fulldepth",
     )
 )
-OUT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/clonotype_sharing_explore")
+OUT = Path(
+    "/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/clonotype_sharing_explore"
+)
 N = 18
 DEPTHS = [2000, 5000, 10000, 20000, 34000, 50000, 100000, 200000, 500000, 1000000, 2000000, 3000000, 5000000]
 KEYDEFS = ["cdr3", "v+cdr3", "v+j+cdr3"]

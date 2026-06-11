@@ -29,7 +29,7 @@ from pathlib import Path
 import pandas as pd
 from bcr import il
 
-WGS_DIR = Path(os.environ.get("PLASMA_BCR_WGS", "/fs/pool/pool-mann-borgwardt/alphanovo/wgs"))
+WGS_DIR = Path(os.environ.get("PLASMA_BCR_WGS", "/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/wgs"))
 FASTA_DIR = WGS_DIR / "fasta"
 MAF_DIR = WGS_DIR / "maf"
 
