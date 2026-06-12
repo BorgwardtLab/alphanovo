@@ -29,12 +29,16 @@ class _CollectedSpectra:
     peak_features : list[torch.Tensor] | None
         Per-item engineered peak-feature tensors, unpadded. ``None`` when the
         batch does not carry engineered peak features.
+    contexts : list[np.ndarray] | None
+        Per-item instrument context vectors. ``None`` when context is not
+        included in the batch.
     """
 
     precursor_fields: dict[str, list[Any]]
     mzs: list[torch.Tensor]
     intensities: list[torch.Tensor]
     peak_features: list[torch.Tensor] | None
+    contexts: list[np.ndarray] | None
 
 
 class Collator:
@@ -93,7 +97,7 @@ class Collator:
         """
         spectra, peak_fields = self._collect_per_item(batch)
         precursor_fields = self._tensorize_precursor_fields(spectra.precursor_fields)
-        return self._build_result(spectra, precursor_fields, peak_fields, batch)
+        return self._build_result(spectra, precursor_fields, peak_fields)
 
     def _collect_per_item(self, batch: list[dict[str, Any]]) -> tuple[_CollectedSpectra, dict[str, list[torch.Tensor]]]:
         """First pass: split each item into spectra lists and peak-field lists."""
@@ -104,6 +108,7 @@ class Collator:
         mzs: list[torch.Tensor] = []
         intensities: list[torch.Tensor] = []
         peak_features: list[torch.Tensor] | None = [] if "peak_features" in batch[0] else None
+        contexts: list[np.ndarray] | None = [] if self.include_context else None
         peak_field_lists: dict[str, list[torch.Tensor]] = {name: [] for name in peak_field_names if name in batch[0]}
 
         for item in batch:
@@ -113,6 +118,8 @@ class Collator:
             intensities.append(torch.tensor(item["intensities"], dtype=torch.float32))
             if peak_features is not None:
                 peak_features.append(torch.tensor(item["peak_features"], dtype=torch.float32))
+            if contexts is not None:
+                contexts.append(item["context"])
             for name, lst in peak_field_lists.items():
                 lst.append(torch.tensor(item[name], dtype=torch.long))
 
@@ -121,6 +128,7 @@ class Collator:
             mzs=mzs,
             intensities=intensities,
             peak_features=peak_features,
+            contexts=contexts,
         )
         return spectra, peak_field_lists
 
@@ -146,7 +154,6 @@ class Collator:
         spectra: _CollectedSpectra,
         precursor_fields: dict[str, Any],
         peak_field_lists: dict[str, list[torch.Tensor]],
-        batch: list[dict[str, Any]],
     ) -> BatchDict:
         """Assemble the final batch dict from collected data."""
         mzs_padded = pad_sequence(spectra.mzs, batch_first=True)
@@ -186,8 +193,8 @@ class Collator:
                 result["fragment_numbers"],
             )
 
-        if self.include_context:
-            result["context"] = torch.from_numpy(np.stack([item["context"] for item in batch]))
+        if spectra.contexts is not None:
+            result["context"] = torch.from_numpy(np.stack(spectra.contexts))
 
         return cast("BatchDict", result)
 
