@@ -101,6 +101,10 @@ def main(
         if text_obj.get_text() in EDGE:
             text_obj.set_color(EDGE[text_obj.get_text()])
     grid.set(xlim=(-0.15, 2.50), ylim=(-12.0, 20.0))
+    # colour each row's y-axis tick labels to match its source (left column carries the shared y ticks)
+    for (row_label, terminus), ax in grid.axes_dict.items():
+        if terminus == COL_ORDER[0]:
+            ax.tick_params(axis="y", labelcolor=EDGE[row_label])
     for ax in grid.axes.flat:
         ax.set_xlabel("")
         ax.set_ylabel("")

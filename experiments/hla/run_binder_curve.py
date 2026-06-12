@@ -426,7 +426,7 @@ def _selected_plot_models(curve_df: pd.DataFrame) -> list[str]:
 
 CURVE_METRICS = (
     ("n_binders", "Number of binders"),
-    ("binder_ratio", "Binder ratio (binders / peptides)"),
+    ("binder_ratio", "Binder ratio \n (binders / peptides)"),
 )
 
 
