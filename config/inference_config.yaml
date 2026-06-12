@@ -1,0 +1,34 @@
+# Default config for offline inference through scripts/inference.py.
+defaults:
+  - data: mpib_metaptcm_v08_hf
+  - model: alphanovo
+  - preprocessing: default
+  - training: default
+  - optimizer: muon
+  - inference: default
+  - logs: inference
+  - loaders: h100
+  - compute: default
+  - debug: default
+  - augmentation: noise
+  - _self_
+
+model:
+  n_beams: 5
+  prediction_method: constrained
+
+preprocessing:
+  min_intensity: 0.0
+
+training:
+  multi_objective:
+    enabled: false
+
+hydra:
+  searchpath:
+    - file://experiments
+  run:
+    dir: ${logs.path}
+  sweep:
+    dir: ${logs.path}/sweep
+    subdir: ${logs.path}/sweep/${now:%Y-%m-%d_%H-%M-%S}

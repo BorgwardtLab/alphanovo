@@ -13,8 +13,10 @@ from lightning.pytorch.strategies import DDPStrategy
 from pyprojroot import here
 
 from alphanovo.model.alphanovo import InferenceOutput
+from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.runtime.controller import ModelController
 from alphanovo.tokenizers import Alphabet
+from alphanovo.utils.external_eval import ExternalEvalCallback
 
 
 @pytest.fixture
@@ -49,6 +51,20 @@ def controller(minimal_config):
     checkpoint_path = here() / "tests/test_data/tiny_alphanovo.ckpt"
     minimal_config.inference.model.checkpoint = str(checkpoint_path)
     return ModelController(minimal_config)
+
+
+class TestInferenceConfig:
+    """Test offline inference config defaults."""
+
+    def test_inference_config_defaults_to_constrained_profile(self):
+        config_dir = str(here() / "config")
+        with initialize_config_dir(version_base="1.3", config_dir=config_dir):
+            cfg = compose(config_name="inference_config")
+
+        assert cfg.model.n_beams == 5
+        assert cfg.model.prediction_method == "constrained"
+        assert cfg.preprocessing.min_intensity == 0.0
+        assert cfg.training.multi_objective.enabled is False
 
 
 class TestModelControllerInit:
@@ -109,6 +125,24 @@ class TestModelControllerInit:
         controller = ModelController(minimal_config)
         callback_types = [type(cb).__name__ for cb in controller.callbacks]
         assert "MemoryUsage" in callback_types
+
+    def test_init_with_external_eval_callback(self, minimal_config):
+        """Test initialization with the external eval callback."""
+        minimal_config.training.external_eval.enabled = True
+        minimal_config.training.external_eval.datasets = [
+            {
+                "name": "Eclipse",
+                "peak_path": str(here() / "tests/test_data/Homo_sapiens.hdf"),
+                "score_threshold": 0.9,
+                "primary_label": "synthetic",
+                "primary_fastas": [str(here() / "tests/test_data/toy_proteome.fasta")],
+                "any_db_fastas": [str(here() / "tests/test_data/toy_proteome.fasta")],
+            }
+        ]
+
+        controller = ModelController(minimal_config)
+
+        assert any(isinstance(callback, ExternalEvalCallback) for callback in controller.callbacks)
 
     @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
     def test_init_tensor_cores_detection(self, minimal_config):
@@ -228,6 +262,18 @@ class TestModelInitialization:
 
 class TestDataModuleInitialization:
     """Test data module initialization."""
+
+    def test_streaming_datamodule_normalizes_singleton_test_path(self):
+        """Streaming datamodules should unwrap singleton split-path lists."""
+        datamodule = DeNovoDataModule(
+            test_paths=["validation"],
+            dataset_type="streaming",
+            preprocessing=MagicMock(),
+            alphabet=Alphabet(),
+            hf_shuffle_buffer_size=1,
+        )
+
+        assert datamodule.test_paths == "validation"
 
     def test_initialize_data_module_train(self, controller):
         """Test data module initialization for training."""

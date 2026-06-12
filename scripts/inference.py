@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""
-Minimal working example for inference.
-
-"""
+"""Run offline inference/evaluation from a checkpoint."""
 
 from pathlib import Path
 
@@ -32,22 +29,39 @@ def _validate_config(config: DictConfig) -> None:
         )
 
 
-@hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="config")
+def _resolve_peak_paths(peak_path: str) -> tuple[list[Path], str]:
+    """Resolve inference inputs from either HDF files or Arrow split directories."""
+    path = Path(peak_path)
+    if path.is_dir():
+        hdf_files = sorted(path.glob("*.hdf"))
+        if hdf_files:
+            return hdf_files, path.stem
+
+        arrow_shards = sorted(path.glob("data-*-of-*.arrow"))
+        if arrow_shards:
+            return [path], path.stem
+
+        for split_name in ("validation", "test", "train"):
+            split_dir = path / split_name
+            split_arrows = sorted(split_dir.glob("data-*-of-*.arrow"))
+            if split_arrows:
+                return [split_dir], path.stem
+
+        raise FileNotFoundError(f"No HDF files or Arrow shards found in {path}")
+
+    return [path], path.stem
+
+
+@hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="inference_config")
 def main(config: DictConfig) -> None:
     """
     Main function to run inference.
     """
     logger.info(f"Config: {OmegaConf.to_yaml(config)}")
     _validate_config(config)
-
     model_controller = ModelController(config)
-    if Path(config.inference.peak_path).is_dir():
-        hdf_files = sorted(Path(config.inference.peak_path).glob("*.hdf"))
-    else:
-        hdf_files = [Path(config.inference.peak_path)]
-
-    name = Path(config.inference.peak_path).stem
-    results = model_controller.evaluate(hdf_files, name=name)
+    peak_paths, name = _resolve_peak_paths(config.inference.peak_path)
+    results = model_controller.evaluate(peak_paths, name=name)
     teardown_distributed()
 
     # Only rank 0 receives results; other ranks exit after prediction gathering.
