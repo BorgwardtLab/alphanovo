@@ -52,11 +52,24 @@ def _resolve_peak_paths(peak_path: str) -> tuple[list[Path], str]:
     return [path], path.stem
 
 
-@hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="inference_config")
+def _apply_inference_run_config(config: DictConfig) -> None:
+    """Apply inference-only runtime overrides from the inference config group."""
+    run_config = OmegaConf.select(config, "inference.run")
+    if run_config is None:
+        return
+    if not isinstance(run_config, DictConfig):
+        raise TypeError("inference.run must be a mapping of top-level config overrides.")
+
+    for key, value in run_config.items():
+        OmegaConf.update(config, key, value, merge=True)
+
+
+@hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="config")
 def main(config: DictConfig) -> None:
     """
     Main function to run inference.
     """
+    _apply_inference_run_config(config)
     logger.info(f"Config: {OmegaConf.to_yaml(config)}")
     _validate_config(config)
     model_controller = ModelController(config)

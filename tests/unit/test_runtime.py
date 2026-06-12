@@ -17,6 +17,7 @@ from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.runtime.controller import ModelController
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.external_eval import ExternalEvalCallback
+from scripts.inference import _apply_inference_run_config
 
 
 @pytest.fixture
@@ -54,17 +55,28 @@ def controller(minimal_config):
 
 
 class TestInferenceConfig:
-    """Test offline inference config defaults."""
+    """Test offline inference runtime overrides."""
 
-    def test_inference_config_defaults_to_constrained_profile(self):
+    def test_inference_run_overrides_default_config(self):
         config_dir = str(here() / "config")
         with initialize_config_dir(version_base="1.3", config_dir=config_dir):
-            cfg = compose(config_name="inference_config")
+            cfg = compose(config_name="config")
+
+        assert cfg.model.n_beams != 5
+        assert cfg.model.prediction_method != "constrained"
+        assert cfg.preprocessing.min_intensity != 0.0
+        assert cfg.training.multi_objective.enabled is True
+        assert cfg.logs.wandb.enable is True
+        assert cfg.logs.comet.enable is True
+
+        _apply_inference_run_config(cfg)
 
         assert cfg.model.n_beams == 5
         assert cfg.model.prediction_method == "constrained"
         assert cfg.preprocessing.min_intensity == 0.0
         assert cfg.training.multi_objective.enabled is False
+        assert cfg.logs.wandb.enable is False
+        assert cfg.logs.comet.enable is False
 
 
 class TestModelControllerInit:
