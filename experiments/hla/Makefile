@@ -11,12 +11,12 @@ export MPLBACKEND := Agg
 PY := uv run python
 
 .DEFAULT_GOAL := help
-.PHONY: help figures ifngamma-grid logo-binder-counts jaccard motif-logos binder-curve
+.PHONY: help figures ifngamma-grid logo-binder-counts jaccard motif-logos binder-curve cv
 
 help:  ## List the available targets
 	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed -E 's/:.*## /\t/' | sort
 
-figures: jaccard ifngamma-grid logo-binder-counts motif-logos binder-curve  ## Rebuild every HLA figure
+figures: jaccard ifngamma-grid logo-binder-counts motif-logos binder-curve cv  ## Rebuild every HLA figure
 
 ifngamma-grid:  ## IFN-gamma 2x2 shared-axis grid -> figures/panels/ifngamma_grid (fast)
 	$(PY) plot_ifngamma_grid.py
@@ -32,3 +32,6 @@ motif-logos:  ## motif-logo grids (10ms, 3ms) -> figures/motif_logos
 
 binder-curve:  ## binder-recovery curve grid (controls) -> figures/binder_curves (slow; rescores)
 	$(PY) run_binder_curve.py --sample-subset controls --reuse-binding-predictions
+
+cv:  ## precursor CV% split violins (AN vs canonical) -> figures/panels/cv_precursors (cached; auto-recomputes if report.parquet mtime changed, --rebuild forces)
+	$(PY) plot_cv.py
