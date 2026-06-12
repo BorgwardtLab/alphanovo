@@ -174,6 +174,7 @@ def test_model_controller_initializes_hf_schedule_from_world_size(test_config, m
     config.loaders.train_batch_size = 128
     config.training.accumulate_grad_batches = 8
     config.training.max_epochs = 10
+    config.training.max_steps = -1
     config.training.val_check_interval = 0.25
     config.logs.wandb.enable = False
     config.logs.comet.enable = False
@@ -210,6 +211,7 @@ def test_model_controller_hf_initialize_trainer_is_idempotent(test_config, monke
     config.loaders.train_batch_size = 128
     config.training.accumulate_grad_batches = 8
     config.training.max_epochs = 10
+    config.training.max_steps = -1
     config.training.val_check_interval = 0.25
     config.logs.wandb.enable = False
     config.logs.comet.enable = False
