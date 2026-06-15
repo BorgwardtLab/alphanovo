@@ -2,10 +2,14 @@
 
 Each peak is supervised to recover its fragment-ion identity, predicted
 independently as an ion family (``a/b/c``/``x/y/z``) and a fragment charge
-(``1+`` or ``2+``). The label set is open: peaks
-that are noise or otherwise unexplained are not forced into a class, and a
-separate support score is trained to rank annotated peaks above unannotated ones
-within each spectrum.
+(``1+`` or ``2+``). The label set is open: peaks that are noise or otherwise
+unexplained are dropped from the family/charge losses (via ``ignore_index``)
+rather than forced into a "noise" class.
+
+A separate **support score** -- a learned scalar per peak (the ``open_set_head``
+output, not the peak intensity) -- ranks annotated peaks above unannotated ones.
+It is trained by a pairwise margin loss that compares peaks only within the same
+spectrum, so the score is a spectrum-local ordering and needs no global threshold.
 
 An optional retrieval objective links these per-peak predictions to the decoder's
 cross-attention: at each cleavage step its attention should score the peaks
@@ -323,6 +327,13 @@ class FragmentAnnotationHead(nn.Module):
         unl_max: int,
     ) -> Tensor:
         """Rank labeled peaks above unlabeled peaks within each spectrum.
+
+        For every (labeled, unlabeled) peak pair *inside the same spectrum*, apply
+        ``softplus(margin + neg_score - pos_score)`` to the support scores in
+        ``open_set_logits``; minimizing it drives each labeled peak's score above each
+        unlabeled peak's. Pairs never cross the batch dimension, so the head learns a
+        spectrum-local ordering rather than a globally calibrated threshold. This is a
+        ranking objective, not a binary annotated/noise classifier.
 
         ``lab_max`` and ``unl_max`` are the maximum per-spectrum labeled and
         open-set candidate counts, supplied by the caller's single coalesced host
