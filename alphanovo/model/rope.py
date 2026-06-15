@@ -1,18 +1,23 @@
 """Rotary Positional Embeddings (RoPE) for continuous mass values.
 
-This module implements RoPE adapted for mass spectrometry, where positions
-are continuous mass values rather than integer indices. When Q is rotated by
-mass m and K by mass n, their dot product naturally encodes the mass
-difference (m - n), giving the encoder awareness of peak spacing and the
-decoder cross-attention a direct signal about which peaks are relevant at
-each decoding step.
+This module adapts RoPE to mass spectrometry, where positions are continuous
+masses rather than integer token indices. Rotating a query by mass ``m`` and a
+key by mass ``n`` makes their dot product depend on mass offsets, giving the
+encoder a direct representation of fragment spacing.
 
-Even-indexed attention heads are rotated by ``+mass`` (encoding mass
-differences ``m_i - m_j``), while odd-indexed heads are rotated by
-``-mass`` (encoding mass sums ``m_i + m_j``).  The difference signal lets
-the model read amino-acid-sized gaps between fragment ions; the sum signal
-lets it detect complementary b/y ion pairs whose masses add up to the
-precursor mass.
+The default encoder and cross-attention geometry uses a parity split. Even heads
+rotate with ``+mass`` and encode differences such as ``m_i - m_j``; odd heads
+rotate with ``-mass`` and encode sums such as ``m_i + m_j``. The difference heads
+help read amino-acid-sized gaps between fragments, while the sum heads can detect
+complementary ion pairs whose masses add to the precursor mass.
+
+The optional multislope cross-attention geometry keeps the same mass-RoPE idea
+but assigns heads cyclically to four retrieval groups: N-terminal charge 1,
+N-terminal charge 2, C-terminal charge 1, and C-terminal charge 2. Query heads
+select the ion direction via ``+mass`` or ``-mass``; key heads select whether peak
+``m/z`` is interpreted as charge 1 or approximately doubled for charge 2. The
+fragment-retrieval auxiliary loss aggregates attention scores with the same group
+layout, so the geometry and retrieval labels stay aligned.
 
 References
 ----------
@@ -23,6 +28,7 @@ References
 """
 
 import math
+from typing import Literal
 
 import torch
 import torch.nn.functional as F  # noqa: N812
@@ -32,7 +38,11 @@ try:
     from flash_attn import flash_attn_varlen_func
     from flash_attn.bert_padding import index_first_axis, pad_input
 except ImportError:
-    pass
+    flash_attn_varlen_func: None = None
+    index_first_axis: None = None
+    pad_input: None = None
+
+_FLASH_ATTN_ERR = "flash_attn is required for varlen attention (uv sync --extra flash)"
 
 
 class SwiGLUFFN(nn.Module):
@@ -79,6 +89,11 @@ def _build_ffn(dim_model: int, dim_feedforward: int, dropout: float, activation:
     )
 
 
+def _reshape_rope_for_broadcast(x: Tensor, sin_cos: Tensor) -> Tensor:
+    rotary_dim = sin_cos.shape[-1]
+    return sin_cos.reshape(*sin_cos.shape[:-1], *((1,) * (x.ndim - sin_cos.ndim)), rotary_dim)
+
+
 def apply_rope(x: Tensor, sin_cos: Tensor) -> Tensor:
     """Apply rotary positional embedding to queries or keys.
 
@@ -102,8 +117,8 @@ def apply_rope(x: Tensor, sin_cos: Tensor) -> Tensor:
         Rotated tensor, same shape as ``x``.
     """
     rotary_dim = sin_cos.shape[-1]
-    sin_cos = sin_cos.unsqueeze(2)  # (B, S, rotary_dim) -> (B, S, 1, rotary_dim)
-    sin, cos = sin_cos.chunk(2, dim=-1)  # each (B, S, 1, rotary_dim/2)
+    sin_cos = _reshape_rope_for_broadcast(x, sin_cos)
+    sin, cos = sin_cos.chunk(2, dim=-1)
 
     x_rot = x[..., :rotary_dim]
     x0 = x_rot[..., 0::2]
@@ -111,8 +126,8 @@ def apply_rope(x: Tensor, sin_cos: Tensor) -> Tensor:
     x_rotated = torch.stack([x0 * cos - x1 * sin, x1 * cos + x0 * sin], dim=-1).flatten(-2)
 
     if rotary_dim < x.shape[-1]:
-        return torch.cat([x_rotated, x[..., rotary_dim:]], dim=-1)
-    return x_rotated
+        return torch.cat([x_rotated, x[..., rotary_dim:]], dim=-1).to(dtype=x.dtype)
+    return x_rotated.to(dtype=x.dtype)
 
 
 def negate_rope(sin_cos: Tensor) -> Tensor:
@@ -222,6 +237,215 @@ def apply_rope_split_packed(
         rope_k_pos.unsqueeze(0) if rope_k_pos is not None else None,
     )
     return q_out.squeeze(0), k_out.squeeze(0)
+
+
+def build_cross_attn_head_group_ids(n_head: int) -> Tensor:
+    """Build balanced 4-way cross-attention head groups for multislope mode.
+
+    Groups follow the retrieval order ``[N1, N2, C1, C2]`` and repeat
+    cyclically across heads.
+
+    Parameters
+    ----------
+    n_head : int
+        Number of decoder cross-attention heads.
+
+    Returns
+    -------
+    Tensor
+        Integer tensor of shape ``(n_head,)`` with values in ``[0, 3]``.
+
+    Raises
+    ------
+    ValueError
+        If ``n_head`` is not divisible by 4.
+    """
+    if n_head % 4 != 0:
+        raise ValueError(f"multislope cross-attention requires n_head divisible by 4, got {n_head}")
+    return torch.arange(n_head, dtype=torch.long) % 4
+
+
+def build_retrieval_group_head_mask(
+    n_head: int,
+    geometry_mode: Literal["parity", "multislope"],
+) -> Tensor:
+    """Build retrieval head masks for ``[N1, N2, C1, C2]`` group scoring.
+
+    Parameters
+    ----------
+    n_head : int
+        Number of attention heads.
+    geometry_mode : {"parity", "multislope"}
+        Decoder cross-attention geometry mode.
+
+    Returns
+    -------
+    Tensor
+        Boolean mask of shape ``(4, n_head)``. Row order is
+        ``[N1, N2, C1, C2]``.
+    """
+    head_idx = torch.arange(n_head, dtype=torch.long)
+    if geometry_mode == "parity":
+        even = (head_idx % 2) == 0
+        odd = ~even
+        return torch.stack((even, even, odd, odd), dim=0)
+    if geometry_mode != "multislope":
+        raise ValueError(f"Unknown cross-attention geometry mode: {geometry_mode}")
+
+    head_group_ids = build_cross_attn_head_group_ids(n_head)
+    return torch.stack([head_group_ids == group_idx for group_idx in range(4)], dim=0)
+
+
+def _validate_multislope_head_group_ids(q: Tensor, head_group_ids: Tensor) -> Tensor:
+    if head_group_ids.ndim != 1 or head_group_ids.shape[0] != q.shape[2]:
+        raise ValueError(f"head_group_ids must have shape ({q.shape[2]},), got {tuple(head_group_ids.shape)}")
+    return head_group_ids.to(device=q.device)
+
+
+def _head_group_ids_are_cyclic(head_group_ids: Tensor) -> bool:
+    expected = torch.arange(head_group_ids.shape[0], device=head_group_ids.device, dtype=head_group_ids.dtype) % 4
+    return torch.equal(head_group_ids, expected)
+
+
+def _apply_multislope_cross_attn_rope_cyclic(  # noqa: PLR0913
+    q: Tensor,
+    k: Tensor,
+    rope_q_pos: Tensor,
+    rope_q_neg: Tensor,
+    rope_k_pos: Tensor,
+    rope_k_pos_charge2: Tensor,
+) -> tuple[Tensor, Tensor]:
+    n_grouped_heads = q.shape[2] // 4
+    q_grouped = q.reshape(q.shape[0], q.shape[1], n_grouped_heads, 4, q.shape[3])
+    k_grouped = k.reshape(k.shape[0], k.shape[1], n_grouped_heads, 4, k.shape[3])
+
+    q_pos = apply_rope(q_grouped[:, :, :, 0:2, :], rope_q_pos)
+    q_neg = apply_rope(q_grouped[:, :, :, 2:4, :], rope_q_neg)
+    q_out = torch.cat((q_pos, q_neg), dim=3).reshape_as(q)
+
+    k_charge1 = apply_rope(k_grouped[:, :, :, 0::2, :], rope_k_pos)
+    k_charge2 = apply_rope(k_grouped[:, :, :, 1::2, :], rope_k_pos_charge2)
+    k_out = torch.stack(
+        (
+            k_charge1[:, :, :, 0, :],
+            k_charge2[:, :, :, 0, :],
+            k_charge1[:, :, :, 1, :],
+            k_charge2[:, :, :, 1, :],
+        ),
+        dim=3,
+    ).reshape_as(k)
+
+    return q_out, k_out
+
+
+def apply_multislope_cross_attn_rope(  # noqa: PLR0913
+    q: Tensor,
+    k: Tensor,
+    rope_q_pos: Tensor,
+    rope_q_neg: Tensor,
+    rope_k_pos: Tensor,
+    rope_k_pos_charge2: Tensor,
+    head_group_ids: Tensor,
+) -> tuple[Tensor, Tensor]:
+    """Apply cyclic multislope RoPE to cross-attention queries and keys.
+
+    Each group is a ``(query sign, key charge)`` pair, where the sign selects
+    the ion series direction (``+`` N-terminal, ``-`` C-terminal) and the charge
+    selects the key rotation: charge 1 rotates keys by ``mz``, charge 2 by
+    ``2*mz`` (a doubly-charged peak's neutral fragment mass is ``~2*mz``, which
+    matches the neutral cumulative mass the query is rotated by).
+
+    Group order is cyclic ``[N1, N2, C1, C2]`` across heads:
+    - ``N1`` uses ``(+, charge 1)``
+    - ``N2`` uses ``(+, charge 2)``
+    - ``C1`` uses ``(-, charge 1)``
+    - ``C2`` uses ``(-, charge 2)``
+
+    Parameters
+    ----------
+    q : Tensor
+        Query tensor of shape ``(B, S_q, H, D)``.
+    k : Tensor
+        Key tensor of shape ``(B, S_k, H, D)``.
+    rope_q_pos : Tensor
+        ``[sin(+mass), cos(+mass)]`` for query positions.
+    rope_q_neg : Tensor
+        ``[sin(-mass), cos(-mass)]`` for query positions.
+    rope_k_pos : Tensor
+        ``[sin(+mz), cos(+mz)]`` for charge-1 key positions.
+    rope_k_pos_charge2 : Tensor
+        ``[sin(+2*mz), cos(+2*mz)]`` for charge-2 key positions.
+    head_group_ids : Tensor
+        Integer tensor of shape ``(H,)``. Values must match the cyclic pattern
+        produced by :func:`build_cross_attn_head_group_ids`.
+
+    Returns
+    -------
+    tuple[Tensor, Tensor]
+        Rotated ``(q, k)`` tensors with the same shapes as the inputs.
+    """
+    head_group_ids = _validate_multislope_head_group_ids(q, head_group_ids)
+    if not _head_group_ids_are_cyclic(head_group_ids):
+        raise ValueError("multislope cross-attention requires cyclic head groups from build_cross_attn_head_group_ids.")
+
+    return _apply_multislope_cross_attn_rope_cyclic(
+        q,
+        k,
+        rope_q_pos,
+        rope_q_neg,
+        rope_k_pos,
+        rope_k_pos_charge2,
+    )
+
+
+def apply_multislope_cross_attn_rope_packed(  # noqa: PLR0913
+    q: Tensor,
+    k: Tensor,
+    rope_q_pos: Tensor,
+    rope_q_neg: Tensor,
+    rope_k_pos: Tensor,
+    rope_k_pos_charge2: Tensor,
+    head_group_ids: Tensor,
+) -> tuple[Tensor, Tensor]:
+    """Packed wrapper around :func:`apply_multislope_cross_attn_rope`."""
+    q_out, k_out = apply_multislope_cross_attn_rope(
+        q.unsqueeze(0),
+        k.unsqueeze(0),
+        rope_q_pos.unsqueeze(0),
+        rope_q_neg.unsqueeze(0),
+        rope_k_pos.unsqueeze(0),
+        rope_k_pos_charge2.unsqueeze(0),
+        head_group_ids,
+    )
+    return q_out.squeeze(0), k_out.squeeze(0)
+
+
+def aggregate_grouped_head_scores(head_scores: Tensor, group_head_mask: Tensor) -> Tensor:
+    """Aggregate per-head compatibility scores into retrieval group scores.
+
+    Parameters
+    ----------
+    head_scores : Tensor
+        Score tensor of shape ``(..., H)``.
+    group_head_mask : Tensor
+        Boolean tensor of shape ``(4, H)``. Row order is
+        ``[N1, N2, C1, C2]``.
+
+    Returns
+    -------
+    Tensor
+        Grouped scores of shape ``(..., 4)`` obtained via ``logsumexp`` over
+        the head axis within each group.
+    """
+    if group_head_mask.shape != (4, head_scores.shape[-1]):
+        raise ValueError(
+            f"group_head_mask must have shape (4, {head_scores.shape[-1]}), got {tuple(group_head_mask.shape)}"
+        )
+
+    mask = group_head_mask.to(device=head_scores.device, dtype=torch.bool)
+    view_shape = (1,) * (head_scores.ndim - 1) + mask.shape
+    masked_scores = head_scores.unsqueeze(-2).masked_fill(~mask.view(view_shape), float("-inf"))
+    return torch.logsumexp(masked_scores, dim=-1)
 
 
 def compute_cumulative_mass(tokens: Tensor, token_masses: Tensor) -> Tensor:
@@ -446,6 +670,8 @@ class RoPEEncoderLayer(nn.Module):
         cu_seqlens: Tensor,
         max_seqlen: int,
     ) -> Tensor:
+        if flash_attn_varlen_func is None:
+            raise ImportError(_FLASH_ATTN_ERR)
         q = self.w_q(x).view(-1, self.n_head, self.head_dim)
         k = self.w_k(x).view(-1, self.n_head, self.head_dim)
         v = self.w_v(x).view(-1, self.n_head, self.head_dim)
@@ -485,17 +711,20 @@ class RoPEDecoderLayer(nn.Module):
         Activation function name (``"gelu"`` or ``"relu"``).
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         dim_model: int,
         n_head: int,
         dim_feedforward: int,
         dropout: float,
         activation: str,
+        *,
+        cross_attn_geometry_mode: Literal["parity", "multislope"] = "parity",
     ) -> None:
         super().__init__()
         self.n_head = n_head
         self.head_dim = dim_model // n_head
+        self.cross_attn_geometry_mode = cross_attn_geometry_mode
 
         self.self_q = nn.Linear(dim_model, dim_model)
         self.self_k = nn.Linear(dim_model, dim_model)
@@ -515,6 +744,17 @@ class RoPEDecoderLayer(nn.Module):
         self.attn_dropout_p = dropout
         self.dropout1 = nn.Dropout(dropout)
         self.dropout2 = nn.Dropout(dropout)
+        head_group_ids = (
+            build_cross_attn_head_group_ids(n_head)
+            if cross_attn_geometry_mode == "multislope"
+            else torch.empty(0, dtype=torch.long)
+        )
+        self.register_buffer("cross_attn_head_group_ids", head_group_ids, persistent=False)
+        self.register_buffer(
+            "retrieval_group_head_mask",
+            build_retrieval_group_head_mask(n_head, cross_attn_geometry_mode),
+            persistent=False,
+        )
 
     def forward(  # noqa: PLR0913
         self,
@@ -526,7 +766,10 @@ class RoPEDecoderLayer(nn.Module):
         cross_rope_q_neg: Tensor,
         cross_rope_k: Tensor,
         memory_padding_mask: Tensor | None = None,
-    ) -> Tensor:
+        cross_rope_k_charge2: Tensor | None = None,
+        *,
+        return_cross_inputs: bool = False,
+    ) -> Tensor | tuple[Tensor, Tensor]:
         """Forward pass.
 
         Parameters
@@ -554,10 +797,20 @@ class RoPEDecoderLayer(nn.Module):
             Output of shape ``(B, T, D)``.
         """
         tgt = tgt + self._self_attn_block(self.norm1(tgt), self_rope, self_rope_neg)
+        cross_tgt = self.norm2(tgt)
         tgt = tgt + self._cross_attn_block(
-            self.norm2(tgt), memory, cross_rope_q, cross_rope_q_neg, cross_rope_k, memory_padding_mask
+            cross_tgt,
+            memory,
+            cross_rope_q,
+            cross_rope_q_neg,
+            cross_rope_k,
+            memory_padding_mask,
+            cross_rope_k_charge2=cross_rope_k_charge2,
         )
-        return tgt + self.ffn(self.norm3(tgt))
+        tgt = tgt + self.ffn(self.norm3(tgt))
+        if return_cross_inputs:
+            return tgt, cross_tgt
+        return tgt
 
     def forward_varlen_cross(  # noqa: PLR0913
         self,
@@ -574,7 +827,10 @@ class RoPEDecoderLayer(nn.Module):
         max_seqlen_k: int,
         indices_q: Tensor,
         seq_len_q: int,
-    ) -> Tensor:
+        cross_rope_k_packed_charge2: Tensor | None = None,
+        *,
+        return_cross_inputs: bool = False,
+    ) -> Tensor | tuple[Tensor, Tensor]:
         """Forward pass with padded self-attention and varlen cross-attention.
 
         Self-attention uses the existing padded ``is_causal=True`` SDPA path.
@@ -615,8 +871,9 @@ class RoPEDecoderLayer(nn.Module):
             Output of shape ``(B, T, D)``.
         """
         tgt = tgt + self._self_attn_block(self.norm1(tgt), self_rope, self_rope_neg)
+        cross_tgt = self.norm2(tgt)
         tgt = tgt + self._cross_attn_block_varlen(
-            self.norm2(tgt),
+            cross_tgt,
             memory_packed,
             cross_rope_q_packed,
             cross_rope_q_neg_packed,
@@ -627,8 +884,12 @@ class RoPEDecoderLayer(nn.Module):
             max_seqlen_k,
             indices_q,
             seq_len_q,
+            cross_rope_k_packed_charge2=cross_rope_k_packed_charge2,
         )
-        return tgt + self.ffn(self.norm3(tgt))
+        tgt = tgt + self.ffn(self.norm3(tgt))
+        if return_cross_inputs:
+            return tgt, cross_tgt
+        return tgt
 
     def _self_attn_block(self, tgt: Tensor, self_rope: Tensor, self_rope_neg: Tensor) -> Tensor:
         b, t, _ = tgt.shape
@@ -656,6 +917,8 @@ class RoPEDecoderLayer(nn.Module):
         cross_rope_q_neg: Tensor,
         cross_rope_k: Tensor,
         memory_padding_mask: Tensor | None,
+        *,
+        cross_rope_k_charge2: Tensor | None = None,
     ) -> Tensor:
         b, t, _ = tgt.shape
         s = memory.shape[1]
@@ -664,7 +927,22 @@ class RoPEDecoderLayer(nn.Module):
         k = self.cross_k(memory).view(b, s, self.n_head, self.head_dim)
         v = self.cross_v(memory).view(b, s, self.n_head, self.head_dim)
 
-        q, k = apply_rope_split(q, k, cross_rope_q, cross_rope_q_neg, rope_k_pos=cross_rope_k)
+        if self.cross_attn_geometry_mode == "parity":
+            q, k = apply_rope_split(q, k, cross_rope_q, cross_rope_q_neg, rope_k_pos=cross_rope_k)
+        elif self.cross_attn_geometry_mode == "multislope":
+            if cross_rope_k_charge2 is None:
+                raise ValueError("multislope cross-attention requires cross_rope_k_charge2.")
+            q, k = apply_multislope_cross_attn_rope(
+                q,
+                k,
+                cross_rope_q,
+                cross_rope_q_neg,
+                cross_rope_k,
+                cross_rope_k_charge2,
+                self.cross_attn_head_group_ids,
+            )
+        else:
+            raise ValueError(f"Unknown cross-attention geometry mode: {self.cross_attn_geometry_mode}")
 
         q = q.transpose(1, 2)
         k = k.transpose(1, 2)
@@ -692,7 +970,11 @@ class RoPEDecoderLayer(nn.Module):
         max_seqlen_k: int,
         indices_q: Tensor,
         seq_len_q: int,
+        *,
+        cross_rope_k_packed_charge2: Tensor | None = None,
     ) -> Tensor:
+        if flash_attn_varlen_func is None:
+            raise ImportError(_FLASH_ATTN_ERR)
         b = tgt.shape[0]
 
         q = self.cross_q(tgt).view(b * seq_len_q, self.n_head, self.head_dim)
@@ -702,9 +984,24 @@ class RoPEDecoderLayer(nn.Module):
         v = self.cross_v(memory_packed).view(-1, self.n_head, self.head_dim)
 
         input_dtype = q.dtype
-        q, k = apply_rope_split_packed(
-            q, k, cross_rope_q_packed, cross_rope_q_neg_packed, rope_k_pos=cross_rope_k_packed
-        )
+        if self.cross_attn_geometry_mode == "parity":
+            q, k = apply_rope_split_packed(
+                q, k, cross_rope_q_packed, cross_rope_q_neg_packed, rope_k_pos=cross_rope_k_packed
+            )
+        elif self.cross_attn_geometry_mode == "multislope":
+            if cross_rope_k_packed_charge2 is None:
+                raise ValueError("multislope varlen cross-attention requires cross_rope_k_packed_charge2.")
+            q, k = apply_multislope_cross_attn_rope_packed(
+                q,
+                k,
+                cross_rope_q_packed,
+                cross_rope_q_neg_packed,
+                cross_rope_k_packed,
+                cross_rope_k_packed_charge2,
+                self.cross_attn_head_group_ids,
+            )
+        else:
+            raise ValueError(f"Unknown cross-attention geometry mode: {self.cross_attn_geometry_mode}")
 
         compute_dtype = torch.bfloat16 if input_dtype == torch.float32 else input_dtype
         q, k, v = q.to(compute_dtype), k.to(compute_dtype), v.to(compute_dtype)

@@ -24,7 +24,6 @@ import argparse
 import dataclasses
 import json
 import multiprocessing
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -34,19 +33,7 @@ from loguru import logger
 from pyarrow import ipc
 from tqdm import tqdm
 
-
-def _configure_logging(log_path: Path) -> None:
-    """Configure structured logging to stdout and file."""
-    logger.remove()
-    logger.add(
-        sys.stdout,
-        level="INFO",
-        format=(
-            "<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level: <8}</level> | "
-            "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <level>{message}</level>"
-        ),
-    )
-    logger.add(log_path, level="INFO", rotation="50 MB")
+from alphanovo.utils.logging import configure_logging
 
 
 def _list_train_shards(input_dir: Path) -> list[Path]:
@@ -521,7 +508,7 @@ def cap_psm_per_group(
         for path in sorted(train_out.glob("*.arrow")):
             path.unlink()
 
-    _configure_logging(output_dir / "cap_psm_per_group.log")
+    configure_logging(output_dir / "cap_psm_per_group.log")
     logger.info(f"Input directory: {input_dir}")
     logger.info(f"Output directory: {output_dir}")
     logger.info(f"Max PSMs per group: {max_psms_per_group}")

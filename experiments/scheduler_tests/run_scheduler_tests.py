@@ -107,7 +107,7 @@ if not OmegaConf.has_resolver("comet_key"):
 @hydra.main(
     version_base="1.3",
     config_path=str(here() / "config"),
-    config_name="config",
+    config_name="train",
 )
 def main(config: DictConfig) -> None:
     """Run scheduler test training.

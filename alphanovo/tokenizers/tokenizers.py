@@ -541,7 +541,7 @@ class Alphabet:
             The decoded peptide sequence as a string.
         """
         if remove_special_tokens:
-            indices = self.remove_special_tokens(indices)
+            indices = cast("torch.Tensor", self.remove_special_tokens(indices))
         if to_mass_equivalent:
             indices = self._decode_to_mass_equivalent(indices)
         if remove_modifications:
@@ -553,8 +553,10 @@ class Alphabet:
             return "".join([self.idx_to_tok[i.item()] for i in indices])
 
         if isinstance(indices, list) or indices.dim() == 2:
-            return [_decode(seq) for seq in indices]  # type: ignore[invalid-argument-type] TODO (types): seq can be int when indices is list[int], but _decode expects Tensor
-        return _decode(indices)  # type: ignore[invalid-argument-type] # TODO: stick to one method signature, e.g. by adding ,{"missing_columns": []}
+            return [
+                _decode(seq) for seq in indices
+            ]  # TODO (types): seq can be int when indices is list[int], but _decode expects Tensor
+        return _decode(indices)  # TODO: stick to one method signature, e.g. by adding ,{"missing_columns": []}
 
     def tokens_to_mod_annotations(self, indices: torch.Tensor | list[int]) -> tuple[str, str, str]:
         """
@@ -869,9 +871,8 @@ class Alphabet:
             token_sequence = torch.tensor(token_sequence, dtype=torch.long)
         device = token_sequence.device
 
-        valid_mask = cast(
-            "torch.Tensor",
-            (token_sequence != self.padding_idx) & (token_sequence != self.cls_idx) & (token_sequence != self.eos_idx),
+        valid_mask = (
+            (token_sequence != self.padding_idx) & (token_sequence != self.cls_idx) & (token_sequence != self.eos_idx)
         )
 
         per_token_mass = self.token_masses.to(device)[token_sequence] * valid_mask.float()

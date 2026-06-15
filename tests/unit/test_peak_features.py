@@ -9,6 +9,7 @@ import torch
 from pyprojroot import here
 
 from alphanovo.dataset.collate import Collator
+from alphanovo.dataset.dataset import BaseSpectraDataset
 from alphanovo.dataset.peak_features import NUM_PEAK_FEATURES, compute_peak_features
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.encoder import SpectrumEncoder
@@ -174,36 +175,19 @@ def test_rank_invariance_to_scaling():
 
 def test_collator_pads_peak_features(alphabet):
     """Two items with different peak counts collate correctly."""
-    item_a = {
-        "mzs": np.array([100.0, 200.0, 300.0]),
-        "intensities": np.array([1.0, 0.5, 0.25]),
-        "peak_features": compute_peak_features(
-            np.array([100.0, 200.0, 300.0]),
-            np.array([1.0, 0.5, 0.25]),
-        ),
-        "charge": 2,
-        "precursor_mz": 400.0,
-        "sequence": "PEP",
-        "mods": "",
-        "mod_sites": "",
-        "nAA": 3,
-        "spec_idx": 0,
-    }
-    item_b = {
-        "mzs": np.array([100.0, 200.0]),
-        "intensities": np.array([1.0, 0.5]),
-        "peak_features": compute_peak_features(
-            np.array([100.0, 200.0]),
-            np.array([1.0, 0.5]),
-        ),
-        "charge": 2,
-        "precursor_mz": 500.0,
-        "sequence": "PE",
-        "mods": "",
-        "mod_sites": "",
-        "nAA": 2,
-        "spec_idx": 1,
-    }
+    ds = BaseSpectraDataset()
+    ds._enable_peak_features = True
+    ds._columns = ["charge", "precursor_mz", "sequence", "mods", "mod_sites", "nAA", "spec_idx"]
+    item_a = ds._build_item(
+        {"charge": 2, "precursor_mz": 400.0, "sequence": "PEP", "mods": "", "mod_sites": "", "nAA": 3, "spec_idx": 0},
+        np.array([100.0, 200.0, 300.0]),
+        np.array([1.0, 0.5, 0.25]),
+    )
+    item_b = ds._build_item(
+        {"charge": 2, "precursor_mz": 500.0, "sequence": "PE", "mods": "", "mod_sites": "", "nAA": 2, "spec_idx": 1},
+        np.array([100.0, 200.0]),
+        np.array([1.0, 0.5]),
+    )
     collator = Collator(alphabet)
     batch = collator([item_a, item_b])
 
@@ -212,6 +196,19 @@ def test_collator_pads_peak_features(alphabet):
     assert pf.shape == (2, 3, 8)
     # Shorter item should be zero-padded in the last position
     assert (pf[1, 2, :] == 0.0).all()
+
+
+def test_build_item_skips_peak_features_when_disabled():
+    """Default-disabled datasets must not compute or emit peak features."""
+    ds = BaseSpectraDataset()
+    assert ds._enable_peak_features is False
+    ds._columns = ["charge", "precursor_mz", "sequence", "mods", "mod_sites", "nAA", "spec_idx"]
+    item = ds._build_item(
+        {"charge": 2, "precursor_mz": 400.0, "sequence": "PEP", "mods": "", "mod_sites": "", "nAA": 3, "spec_idx": 0},
+        np.array([100.0, 200.0, 300.0]),
+        np.array([1.0, 0.5, 0.25]),
+    )
+    assert "peak_features" not in item
 
 
 def test_encoder_with_peak_features():
@@ -238,6 +235,26 @@ def test_encoder_without_peak_features():
     assert encoder.peak_feature_proj is None
 
 
+def test_encoder_with_peak_features_and_precursor_pseudo_peak():
+    batch, n_peaks, dim = 2, 10, 32
+    encoder = SpectrumEncoder(
+        dim_model=dim,
+        n_layers=1,
+        n_head=2,
+        enable_peak_features=True,
+        use_precursor_pseudo_peak=True,
+    )
+
+    spectra = torch.rand(batch, n_peaks, 2)
+    peak_features = torch.rand(batch, n_peaks, NUM_PEAK_FEATURES)
+    precursors = torch.tensor([[500.0, 2.0, 250.0], [600.0, 3.0, 200.0]])
+    latent, mask, encoder_mz, _ = encoder(spectra, precursors=precursors, peak_features=peak_features)
+
+    assert latent.shape == (batch, n_peaks + 2, dim)
+    assert mask.shape == (batch, n_peaks + 2)
+    assert encoder_mz.shape == (batch, n_peaks + 2)
+
+
 def test_encoder_disabled_ignores_features():
     batch, n_peaks, dim = 2, 10, 32
     encoder = SpectrumEncoder(dim_model=dim, n_layers=1, n_head=2, enable_peak_features=False)
@@ -259,7 +276,7 @@ def test_full_model_forward_with_features(tiny_model_kwargs, create_test_batch):
     model._trainer.precision = "32-true"
     model._trainer.world_size = 1
 
-    batch = create_test_batch(batch_size=2, n_peaks=50)
+    batch = create_test_batch(batch_size=2, n_peaks=50, enable_peak_features=True)
     assert "peak_features" in batch
 
     loss = model.training_step(batch)

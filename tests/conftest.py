@@ -668,7 +668,7 @@ def empty_peptides_with_mass_data():
 def hydra_config():
     """Fixture to provide Hydra config with customizable overrides."""
 
-    def _get_config(config_name="config", overrides=None):
+    def _get_config(config_name="train", overrides=None):
         with initialize(version_base="1.3", config_path="../config"):
             return compose(config_name=config_name, overrides=overrides or [])
 
@@ -679,7 +679,7 @@ def hydra_config():
 def test_config(hydra_config):
     """Fixture providing common test config settings with override capability."""
 
-    def _get_test_config(config_name="config", overrides=None):
+    def _get_test_config(config_name="train", overrides=None):
         config = hydra_config(config_name=config_name, overrides=overrides)
 
         config.training.warmup_iters = 0.05
@@ -787,7 +787,7 @@ def create_test_batch(alphabet):
     parameterization, since pytest fixtures can't accept parameters from test functions.
     """
 
-    def _create_test_batch(batch_size=2, n_peaks=100, seq_len=None) -> BatchDict:
+    def _create_test_batch(batch_size=2, n_peaks=100, seq_len=None, *, enable_peak_features=False) -> BatchDict:
         """Create a test batch using real data from HDF files.
 
         Parameters
@@ -799,6 +799,9 @@ def create_test_batch(alphabet):
         seq_len : int, optional
             Not used; kept for backward compatibility. Sequence length is
             determined by actual peptide sequences in the data.
+        enable_peak_features : bool, optional
+            Whether the dataset should compute engineered peak features
+            (default: False, matching the production default).
 
         Returns
         -------
@@ -811,6 +814,7 @@ def create_test_batch(alphabet):
             str(dataset_path),
             preprocessing=PreprocessingConfig(n_peaks=n_peaks),
             is_preprocessed=False,
+            enable_peak_features=enable_peak_features,
         )
 
         batch = [dataset[i] for i in range(min(batch_size, len(dataset)))]
@@ -852,5 +856,18 @@ def tiny_model_kwargs(alphabet: Alphabet) -> dict:
 def tiny_alphanovo_model(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> AlphaNovo:
     """Create a tiny AlphaNovo model for testing."""
     model = AlphaNovo(**{**tiny_model_kwargs, "dim_feedforward": 16, "num_return_sequences": 2, "n_beams": 2})
+    model._trainer = mock_trainer
+    return model
+
+
+@pytest.fixture(name="greedy_alphanovo_model")
+def greedy_alphanovo_model(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> AlphaNovo:
+    """Create a tiny AlphaNovo model configured for greedy (single-beam) decoding.
+
+    With ``beam_indices`` absent, ``compute_transition_scores`` traces each row
+    independently, exercising ``_compute_sequence_scores_from_token_scores``
+    without beam reshuffling.
+    """
+    model = AlphaNovo(**{**tiny_model_kwargs, "dim_feedforward": 16, "num_return_sequences": 1, "n_beams": 1})
     model._trainer = mock_trainer
     return model

@@ -139,7 +139,7 @@ class LinearWarmupScheduler(torch.optim.lr_scheduler._LRScheduler):
         self.start_factor = start_factor
         super().__init__(optimizer)
 
-    def get_lr(self) -> list[float]:
+    def get_lr(self) -> list[float | torch.Tensor]:
         lr_factor = self.get_lr_factor(epoch=self.last_epoch)
         return [base_lr * lr_factor for base_lr in self.base_lrs]
 
@@ -187,7 +187,7 @@ class CosineWarmupScheduler(torch.optim.lr_scheduler._LRScheduler):
         self.end_lr_factor = end_lr_factor
         super().__init__(optimizer)
 
-    def get_lr(self) -> list[float]:
+    def get_lr(self) -> list[float | torch.Tensor]:
         lr_factor = self.get_lr_factor(epoch=self.last_epoch)
         return [base_lr * lr_factor for base_lr in self.base_lrs]
 
@@ -245,7 +245,7 @@ class PolynomialWarmupScheduler(torch.optim.lr_scheduler._LRScheduler):
         self.end_lr_factor = end_lr_factor
         super().__init__(optimizer)
 
-    def get_lr(self) -> list[float]:
+    def get_lr(self) -> list[float | torch.Tensor]:
         lr_factor = self.get_lr_factor(epoch=self.last_epoch)
         return [base_lr * lr_factor for base_lr in self.base_lrs]
 
@@ -297,7 +297,7 @@ class InverseSqrtWarmupScheduler(torch.optim.lr_scheduler._LRScheduler):
         self.timescale = timescale
         super().__init__(optimizer)
 
-    def get_lr(self) -> list[float]:
+    def get_lr(self) -> list[float | torch.Tensor]:
         lr_factor = self.get_lr_factor(epoch=self.last_epoch)
         return [base_lr * lr_factor for base_lr in self.base_lrs]
 

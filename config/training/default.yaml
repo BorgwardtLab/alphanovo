@@ -5,8 +5,8 @@ seed:
   random_seed: 3407
   workers: true
 deterministic: true
-max_epochs: 10
-max_steps: -1
+max_epochs: 15
+max_steps: 58020
 num_sanity_val_steps: 0
 schedule_type: "cosine"
 polynomial_power: 1.0  # Power for polynomial decay schedule (1.0 = linear, BART default)
@@ -21,7 +21,7 @@ init_std: null
 train_label_smoothing: 0.01
 gradient_clip_val: null
 gradient_clip_algorithm: "norm"
-accumulate_grad_batches: 8
+accumulate_grad_batches: 2
 precision: bf16-mixed
 val_check_interval: 0.25
 check_val_every_n_epoch: 1
@@ -31,7 +31,40 @@ resume_from_checkpoint: null
 override_checkpoint_lr: false
 reload_dataloaders_every_n_epochs: 1
 checkpoint:
-  save_top_k: 5
+  save_top_k: 10
   model_save_folder_path: ${logs.path}/checkpoints/
   every_n_train_steps: null
   save_on_train_epoch_end: true
+
+multi_objective:
+  enabled: true
+  contrastive:
+    enabled: false
+    weight: 1.0
+    proj_dim: 128
+    peptide_encoder_layers: 3
+    pooling: cls
+    logit_bias_init: -2.71
+    use_projection: true
+    corruptions:
+      enabled: false
+      k: 1
+      types: [swap, substitution, mass_preserving, local_shuffle, shuffle]
+      ensure_changed: true
+      mass_tolerance_da: 0.01
+  fragment_annotation:
+    enabled: true
+    weight: 0.2
+    ion_weight: 1.0
+    charge_weight: 1.0
+    open_set_weight: 1.0
+    retrieval_enabled: true
+    retrieval_weight: 1.0
+    retrieval_temperature: 1.0
+    retrieval_prior_scale: 1.0
+    open_set_margin: 0.0
+  composition:
+    enabled: true
+    weight: 0.2
+    pooling: mean
+    smooth_l1_beta: 1.0

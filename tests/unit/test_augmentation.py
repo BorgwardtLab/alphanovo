@@ -43,7 +43,7 @@ class TestPeakMask:
     def test_output_has_fewer_or_equal_peaks(self, sample_spectrum):
         mzs, intensities = sample_spectrum
         transform = PeakMask(prob=0.5, min_peaks=3)
-        out_mzs, out_int = transform(mzs, intensities)
+        out_mzs, out_int, _ = transform(mzs, intensities, {})
         assert len(out_mzs) <= len(mzs)
         assert len(out_mzs) == len(out_int)
 
@@ -51,13 +51,13 @@ class TestPeakMask:
         mzs, intensities = sample_spectrum
         transform = PeakMask(prob=0.99, min_peaks=5)
         for _ in range(50):
-            out_mzs, _ = transform(mzs, intensities)
+            out_mzs, _, _ = transform(mzs, intensities, {})
             assert len(out_mzs) >= 5
 
     def test_surviving_values_from_original(self, sample_spectrum):
         mzs, intensities = sample_spectrum
         transform = PeakMask(prob=0.3, min_peaks=3)
-        out_mzs, out_int = transform(mzs, intensities)
+        out_mzs, out_int, _ = transform(mzs, intensities, {})
         for mz in out_mzs:
             assert mz in mzs
         for inten in out_int:
@@ -66,7 +66,7 @@ class TestPeakMask:
     def test_no_drop_when_at_min_peaks(self, small_spectrum):
         mzs, intensities = small_spectrum
         transform = PeakMask(prob=0.9, min_peaks=5)
-        out_mzs, out_int = transform(mzs, intensities)
+        out_mzs, out_int, _ = transform(mzs, intensities, {})
         assert len(out_mzs) == 5
         np.testing.assert_array_equal(out_mzs, mzs)
         np.testing.assert_array_equal(out_int, intensities)
@@ -74,7 +74,7 @@ class TestPeakMask:
     def test_prob_zero_keeps_all(self, sample_spectrum):
         mzs, intensities = sample_spectrum
         transform = PeakMask(prob=0.0, min_peaks=3)
-        out_mzs, out_int = transform(mzs, intensities)
+        out_mzs, out_int, _ = transform(mzs, intensities, {})
         np.testing.assert_array_equal(out_mzs, mzs)
         np.testing.assert_array_equal(out_int, intensities)
 
@@ -91,7 +91,7 @@ class TestPeakMask:
         top5_mzs = set(mzs[top5_idx].tolist())
 
         for _ in range(200):
-            out_mzs, _ = transform(mzs, intensities)
+            out_mzs, _, _ = transform(mzs, intensities, {})
             assert len(out_mzs) >= 5
             if not set(out_mzs.tolist()).issubset(top5_mzs):
                 found_non_top5 = True
@@ -99,31 +99,38 @@ class TestPeakMask:
 
         assert found_non_top5, "Fallback should preserve random survivors, not always return top-K"
 
+    def test_peak_fields_sliced_consistently(self, sample_spectrum):
+        mzs, intensities = sample_spectrum
+        frag_types = np.arange(len(mzs), dtype=np.int64)
+        transform = PeakMask(prob=0.5, min_peaks=3)
+        out_mzs, _, out_fields = transform(mzs, intensities, {"fragment_types": frag_types})
+        assert len(out_fields["fragment_types"]) == len(out_mzs)
+
 
 class TestIntensityNoise:
     def test_same_peak_count(self, sample_spectrum):
         mzs, intensities = sample_spectrum
         transform = IntensityNoise(sigma=0.1)
-        out_mzs, out_int = transform(mzs, intensities)
+        out_mzs, out_int, _ = transform(mzs, intensities, {})
         assert len(out_int) == len(intensities)
         np.testing.assert_array_equal(out_mzs, mzs)
 
     def test_intensities_differ(self, sample_spectrum):
         mzs, intensities = sample_spectrum
         transform = IntensityNoise(sigma=0.1)
-        _, out_int = transform(mzs, intensities)
+        _, out_int, _ = transform(mzs, intensities, {})
         assert not np.allclose(out_int, intensities)
 
     def test_does_not_renormalize(self, sample_spectrum):
         mzs, intensities = sample_spectrum
         transform = IntensityNoise(sigma=0.3)
-        _, out_int = transform(mzs, intensities)
+        _, out_int, _ = transform(mzs, intensities, {})
         assert np.linalg.norm(out_int) != pytest.approx(1.0, abs=1e-6)
 
     def test_sigma_zero_preserves_intensities(self, sample_spectrum):
         mzs, intensities = sample_spectrum
         transform = IntensityNoise(sigma=0.0)
-        _, out_int = transform(mzs, intensities)
+        _, out_int, _ = transform(mzs, intensities, {})
         np.testing.assert_allclose(out_int, intensities, atol=1e-6)
 
 
@@ -131,20 +138,20 @@ class TestMzJitter:
     def test_same_peak_count(self, sample_spectrum):
         mzs, intensities = sample_spectrum
         transform = MzJitter(sigma_ppm=10.0)
-        out_mzs, out_int = transform(mzs, intensities)
+        out_mzs, out_int, _ = transform(mzs, intensities, {})
         assert len(out_mzs) == len(mzs)
         np.testing.assert_array_equal(out_int, intensities)
 
     def test_mz_values_differ(self, sample_spectrum):
         mzs, intensities = sample_spectrum
         transform = MzJitter(sigma_ppm=10.0)
-        out_mzs, _ = transform(mzs, intensities)
+        out_mzs, _, _ = transform(mzs, intensities, {})
         assert not np.allclose(out_mzs, mzs)
 
     def test_all_positive_float32(self, sample_spectrum):
         mzs, intensities = sample_spectrum
         transform = MzJitter(sigma_ppm=10.0)
-        out_mzs, _ = transform(mzs, intensities)
+        out_mzs, _, _ = transform(mzs, intensities, {})
         assert out_mzs.dtype == np.float32
         assert (out_mzs > 0).all()
 
@@ -156,7 +163,7 @@ class TestMzJitter:
 
         max_delta_ppm = 0.0
         for _ in range(100):
-            out_mzs, _ = transform(mzs, intensities)
+            out_mzs, _, _ = transform(mzs, intensities, {})
             delta_ppm = np.abs(out_mzs - mzs) / mzs * 1e6
             max_delta_ppm = max(max_delta_ppm, delta_ppm.max())
 
@@ -165,7 +172,7 @@ class TestMzJitter:
 
 class TestPrecursorMzNoise:
     def test_noise_applied(self):
-        """Precursor noise should alter precursor_mz within ppm range."""
+        """Precursor noise should alter the model precursor m/z within ppm range."""
         ds = BaseSpectraDataset()
         ds._columns = ["precursor_mz", "charge"]
         ds._precursor_mz_noise_ppm = 5.0
@@ -177,7 +184,7 @@ class TestPrecursorMzNoise:
         intensities /= np.linalg.norm(intensities)
 
         item = ds._build_item(row, mzs, intensities)
-        noisy_pmz = float(item["precursor_mz"])
+        noisy_pmz = float(item["model_precursor_mz"])
 
         assert noisy_pmz > 0
         delta_ppm = abs(noisy_pmz - float(original_pmz)) / float(original_pmz) * 1e6
@@ -195,19 +202,64 @@ class TestPrecursorMzNoise:
         intensities /= np.linalg.norm(intensities)
 
         item = ds._build_item(row, mzs, intensities)
-        assert item["precursor_mz"] == original_pmz
+        assert item["model_precursor_mz"] == original_pmz
+
+
+class TestObservedPrecursorMz:
+    def test_dataset_item_keeps_raw_precursor_fields_when_observed_is_canonical(self):
+        ds = BaseSpectraDataset()
+        ds._columns = ["precursor_mz", "precursor_mz_observed", "charge"]
+        ds._precursor_mz_column = "precursor_mz_observed"
+        ds._precursor_mz_noise_ppm = 2.5
+
+        row = {
+            "precursor_mz": np.float32(500.0),
+            "precursor_mz_observed": np.float32(501.0),
+            "charge": 2,
+        }
+        mzs = np.array([200.0, 400.0], dtype=np.float32)
+        intensities = np.array([0.6, 0.8], dtype=np.float32)
+        intensities /= np.linalg.norm(intensities)
+
+        item = ds._build_item(row, mzs, intensities)
+
+        assert float(item["precursor_mz"]) == pytest.approx(500.0)
+        assert float(item["precursor_mz_observed"]) == pytest.approx(501.0)
+        assert float(item["model_precursor_mz"]) != float(item["precursor_mz"])
+        assert float(item["model_precursor_mz"]) != float(item["precursor_mz_observed"])
+
+    def test_dataset_item_uses_observed_precursor_without_noise(self):
+        ds = BaseSpectraDataset()
+        ds._columns = ["precursor_mz", "precursor_mz_observed", "charge"]
+        ds._precursor_mz_column = "precursor_mz_observed"
+        ds._precursor_mz_noise_ppm = 0.0
+
+        row = {
+            "precursor_mz": np.float32(500.0),
+            "precursor_mz_observed": np.float32(501.0),
+            "charge": 2,
+        }
+        mzs = np.array([200.0, 400.0], dtype=np.float32)
+        intensities = np.array([0.6, 0.8], dtype=np.float32)
+        intensities /= np.linalg.norm(intensities)
+
+        item = ds._build_item(row, mzs, intensities)
+
+        assert float(item["precursor_mz"]) == pytest.approx(500.0)
+        assert float(item["precursor_mz_observed"]) == pytest.approx(501.0)
+        assert float(item["model_precursor_mz"]) == pytest.approx(501.0)
 
 
 class TestL2Normalize:
     def test_restores_unit_norm(self, sample_spectrum):
         mzs, intensities = sample_spectrum
         intensities_scaled = intensities * 2.0
-        _, out_int = L2Normalize()(mzs, intensities_scaled)
+        _, out_int, _ = L2Normalize()(mzs, intensities_scaled, {})
         np.testing.assert_allclose(np.linalg.norm(out_int), 1.0, atol=1e-6)
 
     def test_noop_on_already_normalized(self, sample_spectrum):
         mzs, intensities = sample_spectrum
-        _, out_int = L2Normalize()(mzs, intensities)
+        _, out_int, _ = L2Normalize()(mzs, intensities, {})
         np.testing.assert_allclose(out_int, intensities, atol=1e-6)
 
 
@@ -222,7 +274,7 @@ class TestComposePipeline:
                 L2Normalize(),
             ]
         )
-        out_mzs, out_int = pipeline(mzs, intensities)
+        out_mzs, out_int, _ = pipeline(mzs, intensities, {})
         assert len(out_mzs) == len(out_int)
         assert len(out_mzs) >= 5
         assert (out_mzs > 0).all()
@@ -293,6 +345,7 @@ class TestTrainingOnlyGating:
         cfg = AugmentationConfig(
             enabled=True,
             peak_mask_prob=0.1,
+            precursor_mz_noise_sigma_ppm=2.5,
         )
 
         dm = DeNovoDataModule(
@@ -317,10 +370,11 @@ class TestTrainingOnlyGating:
 
         train_call = captured_calls[0]
         assert train_call.get("augmentation") is not None
-        assert train_call.get("precursor_mz_noise_ppm", 0.0) == 0.0
+        assert train_call.get("precursor_mz_noise_ppm") == pytest.approx(2.5)
 
         for call in captured_calls[1:]:
             assert call.get("augmentation") is None or "augmentation" not in call
+            assert "precursor_mz_noise_ppm" not in call
 
 
 class TestRealDataPipeline:
@@ -378,7 +432,7 @@ class TestRealDataPipeline:
                 aug["intensities"], clean["intensities"]
             ):
                 any_int_diff = True
-            if float(aug["precursor_mz"]) != float(clean["precursor_mz"]):
+            if float(aug["model_precursor_mz"]) != float(clean["model_precursor_mz"]):
                 any_pmz_diff = True
         assert any_mz_diff
         assert any_int_diff

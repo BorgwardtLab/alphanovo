@@ -37,7 +37,7 @@ import inspect
 import warnings
 from abc import ABC, abstractmethod
 from collections import Counter
-from typing import Any
+from typing import Any, cast
 
 import jiwer
 import numpy as np
@@ -114,11 +114,11 @@ class AbstractPeptideMetric(torchmetrics.Metric, ABC):
                         flattened.append(item)
                     else:
                         flattened.extend(list(item.unbind(dim=0)))
-                return self.alphabet.pad_to_length(flattened, self.max_len)
+                return cast("torch.Tensor", self.alphabet.pad_to_length(flattened, self.max_len))
             tensor = tensor_like
             if tensor.dim() == 1:
                 tensor = tensor.unsqueeze(0)
-            return self.alphabet.pad_to_length(tensor, self.max_len)
+            return cast("torch.Tensor", self.alphabet.pad_to_length(tensor, self.max_len))
 
         preds_is_list = isinstance(preds, list)
         targets_is_list = isinstance(targets, list)
@@ -760,7 +760,7 @@ class MassMetrics(AbstractPeptideMetric):
         for i in range(len(targets)):
             targ = targets[i]
             pred = preds[i].unsqueeze(0) if preds[i].dim() == 0 else preds[i]
-            conf_i = conf[i]  # type: ignore
+            conf_i = conf[i]
 
             masses_targ = [
                 self.alphabet.idx_to_mass[x.item()] for x in targ if x.item() not in self.alphabet.special_indices
@@ -979,11 +979,11 @@ class MassRecallAtFDR(MassMetrics):
         fdr: float = 0.05,
     ) -> tuple[float, float]:
         """Get model recall and threshold for specified FDR."""
-        conf = np.array(conf)
-        order = conf.argsort()[::-1]
+        conf_arr = np.array(conf)
+        order = conf_arr.argsort()[::-1]
         matches = np.array(self._get_peptide_matches(targs, preds))
         matches = matches[order]
-        conf = conf[order]
+        conf_arr = conf_arr[order]
 
         csum = np.cumsum(matches)
         precision = csum / (np.arange(len(matches)) + 1)
@@ -996,7 +996,7 @@ class MassRecallAtFDR(MassMetrics):
 
         # bisect requires ascending order
         idx = len(precision) - bisect.bisect_right(precision[::-1], 1 - fdr) - 1
-        return recall[idx], conf[idx]
+        return recall[idx], conf_arr[idx]
 
     def _get_peptide_matches(
         self,
@@ -1158,7 +1158,7 @@ class MassPrecisionRecallBatched(MassMetrics):
 
     def compute(
         self,
-    ) -> dict[str, torch.Tensor]:
+    ) -> dict[str, torch.Tensor | float]:
         pep_recall = self.n_match_pep.float() / self.n_targ_pep.float()
         aa_recall = self.n_match_aa.float() / self.n_targ_aa.float()
 
@@ -1258,8 +1258,8 @@ class MassMatchesPrecursor(MassMetrics):
         if torch.any(torch.isnan(prec_mz)) or torch.any(torch.isinf(prec_mz)):
             raise ValueError("Precursor mz contains NaN or Inf values")
 
-        if torch.any(prec_charge <= 0):  # type: ignore[unsupported-operator]
-            raise ValueError(f"Precursor charge must be positive, got values: {prec_charge[prec_charge <= 0].tolist()}")  # type: ignore[unsupported-operator]
+        if torch.any(prec_charge <= 0):
+            raise ValueError(f"Precursor charge must be positive, got values: {prec_charge[prec_charge <= 0].tolist()}")
 
         preds, targets = self.pad_and_stack_sequences(preds, targets)
 

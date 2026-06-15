@@ -4,18 +4,22 @@ import numpy as np
 
 from alphanovo.utils.io import get_worker_rng
 
+PeakFields = dict[str, np.ndarray]
+
 
 @runtime_checkable
 class SpectrumTransform(Protocol):
     """Protocol for spectrum augmentation transforms.
 
-    Any callable that takes ``(mzs, intensities)`` arrays and returns a
-    transformed ``(mzs, intensities)`` tuple satisfies this protocol.
-    Both individual transforms (e.g. :class:`PeakMask`) and composed
-    pipelines (:class:`Compose`) implement it.
+    Any callable that takes ``(mzs, intensities, peak_fields)`` arrays and
+    returns a transformed ``(mzs, intensities, peak_fields)`` tuple satisfies
+    this protocol. Both individual transforms (e.g. :class:`PeakMask`) and
+    composed pipelines (:class:`Compose`) implement it.
     """
 
-    def __call__(self, mzs: np.ndarray, intensities: np.ndarray) -> tuple[np.ndarray, np.ndarray]: ...
+    def __call__(
+        self, mzs: np.ndarray, intensities: np.ndarray, peak_fields: PeakFields
+    ) -> tuple[np.ndarray, np.ndarray, PeakFields]: ...
 
 
 class Compose:
@@ -24,10 +28,12 @@ class Compose:
     def __init__(self, transforms: list[SpectrumTransform]) -> None:
         self.transforms = transforms
 
-    def __call__(self, mzs: np.ndarray, intensities: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def __call__(
+        self, mzs: np.ndarray, intensities: np.ndarray, peak_fields: PeakFields
+    ) -> tuple[np.ndarray, np.ndarray, PeakFields]:
         for transform in self.transforms:
-            mzs, intensities = transform(mzs, intensities)
-        return mzs, intensities
+            mzs, intensities, peak_fields = transform(mzs, intensities, peak_fields)
+        return mzs, intensities, peak_fields
 
 
 class PeakMask:
@@ -47,11 +53,13 @@ class PeakMask:
         self.prob = prob
         self.min_peaks = min_peaks
 
-    def __call__(self, mzs: np.ndarray, intensities: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def __call__(
+        self, mzs: np.ndarray, intensities: np.ndarray, peak_fields: PeakFields
+    ) -> tuple[np.ndarray, np.ndarray, PeakFields]:
         rng = get_worker_rng()
         n = len(mzs)
         if n <= self.min_peaks:
-            return mzs, intensities
+            return mzs, intensities, peak_fields
 
         keep = rng.random(n) >= self.prob
         if keep.sum() < self.min_peaks:
@@ -60,7 +68,8 @@ class PeakMask:
             fill = candidates[np.argpartition(intensities[candidates], -missing)[-missing:]]
             keep[fill] = True
 
-        return mzs[keep], intensities[keep]
+        filtered_fields = {k: v[keep] for k, v in peak_fields.items()}
+        return mzs[keep], intensities[keep], filtered_fields
 
 
 class IntensityNoise:
@@ -81,11 +90,13 @@ class IntensityNoise:
     def __init__(self, sigma: float = 0.1) -> None:
         self.sigma = sigma
 
-    def __call__(self, mzs: np.ndarray, intensities: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def __call__(
+        self, mzs: np.ndarray, intensities: np.ndarray, peak_fields: PeakFields
+    ) -> tuple[np.ndarray, np.ndarray, PeakFields]:
         rng = get_worker_rng()
         multipliers = rng.lognormal(mean=0.0, sigma=self.sigma, size=intensities.shape)
         noisy = intensities * multipliers
-        return mzs, noisy
+        return mzs, noisy, peak_fields
 
 
 class L2Normalize:
@@ -96,11 +107,13 @@ class L2Normalize:
     intensity noise, etc.).
     """
 
-    def __call__(self, mzs: np.ndarray, intensities: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def __call__(
+        self, mzs: np.ndarray, intensities: np.ndarray, peak_fields: PeakFields
+    ) -> tuple[np.ndarray, np.ndarray, PeakFields]:
         norm = np.linalg.norm(intensities)
         if norm > 0:
             intensities = intensities / norm
-        return mzs, intensities
+        return mzs, intensities, peak_fields
 
 
 class MzJitter:
@@ -117,9 +130,11 @@ class MzJitter:
     def __init__(self, sigma_ppm: float = 10.0) -> None:
         self.sigma_ppm = sigma_ppm
 
-    def __call__(self, mzs: np.ndarray, intensities: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def __call__(
+        self, mzs: np.ndarray, intensities: np.ndarray, peak_fields: PeakFields
+    ) -> tuple[np.ndarray, np.ndarray, PeakFields]:
         rng = get_worker_rng()
         sigma_abs = mzs * (self.sigma_ppm * 1e-6)
         noise = rng.normal(loc=0.0, scale=sigma_abs)
         jittered = np.maximum(mzs + noise, np.finfo(np.float32).tiny).astype(np.float32)
-        return jittered, intensities
+        return jittered, intensities, peak_fields

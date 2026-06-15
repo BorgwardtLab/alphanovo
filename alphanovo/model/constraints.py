@@ -19,7 +19,7 @@ from transformers import LogitsProcessor
 from alphanovo.tokenizers import Alphabet
 
 
-class PrecursorMassLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported-base]
+class PrecursorMassLogitsProcessor(LogitsProcessor):
     """Constrains generation by setting logits to -inf for tokens that would exceed precursor m/z.
 
     This processor checks during each generation step whether adding each
@@ -112,7 +112,7 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported
         return scores
 
 
-class PadTokenLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported-base]
+class PadTokenLogitsProcessor(LogitsProcessor):
     """Prevent generation of the padding token."""
 
     def __init__(self, pad_token_id: int, eos_token_id: int) -> None:
@@ -125,7 +125,7 @@ class PadTokenLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported-base
         return scores
 
 
-class NTerminalModificationLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported-base]
+class NTerminalModificationLogitsProcessor(LogitsProcessor):
     """Prevents invalid N-terminal modifications during generation.
 
     Rules:
@@ -188,7 +188,7 @@ class NTerminalModificationLogitsProcessor(LogitsProcessor):  # type: ignore[uns
         return scores
 
 
-class MinimumLengthLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported-base]
+class MinimumLengthLogitsProcessor(LogitsProcessor):
     """Prevents EOS token generation before minimum peptide length is reached.
 
     Parameters

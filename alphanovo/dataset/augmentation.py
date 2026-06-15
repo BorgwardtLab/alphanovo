@@ -1,9 +1,4 @@
-"""Spectrum augmentation configuration and factory.
-
-Defines a flat configuration dataclass that mirrors the Hydra YAML structure
-(``config/augmentation/*.yaml``) and a factory function that builds a
-:class:`~alphanovo.dataset.transforms.Compose` pipeline from a config.
-"""
+"""Spectrum augmentation configuration and factory."""
 
 from dataclasses import dataclass
 

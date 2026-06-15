@@ -236,6 +236,92 @@ class TestDecoderCrossAttnEquivalence:
                 out[i, :n], ref[i, :n], atol=2e-2, rtol=2e-2, msg=f"Mismatch at batch {i} (valid positions [:n={n}])"
             )
 
+    def test_single_layer_cross_attn_multislope_matches_padded(self, device, mass_basis):
+        layer = (
+            RoPEDecoderLayer(
+                DIM_MODEL,
+                N_HEAD,
+                DIM_FF,
+                DROPOUT,
+                ACTIVATION,
+                cross_attn_geometry_mode="multislope",
+            )
+            .to(device)
+            .eval()
+        )
+
+        B, T, S = 2, 12, 20  # noqa: N806
+        dec_n = [8, 5]
+        tgt = torch.randn(B, T, DIM_MODEL, device=device)
+        memory = torch.randn(B, S, DIM_MODEL, device=device)
+
+        enc_mask = torch.ones(B, S, dtype=torch.bool, device=device)
+        enc_n = [15, 10]
+        for i, n in enumerate(enc_n):
+            enc_mask[i, :n] = False
+        memory[enc_mask] = 0.0
+
+        dec_mask = torch.zeros(B, T, dtype=torch.bool, device=device)
+        for i, n in enumerate(dec_n):
+            dec_mask[i, :n] = True
+        tgt[~dec_mask] = 0.0
+
+        dec_mz = torch.rand(B, T, device=device) * 500.0
+        dec_mz[~dec_mask] = 0.0
+        enc_mz = torch.rand(B, S, device=device) * 2000.0
+        enc_mz[enc_mask] = 0.0
+
+        self_rope = mass_basis(dec_mz)
+        self_rope_neg = negate_rope(self_rope)
+        cross_rope_q = self_rope
+        cross_rope_q_neg = self_rope_neg
+        cross_rope_k = mass_basis(enc_mz)
+        cross_rope_k_charge2 = mass_basis(2.0 * enc_mz)
+
+        ref = layer(
+            tgt.clone(),
+            memory,
+            self_rope,
+            self_rope_neg,
+            cross_rope_q,
+            cross_rope_q_neg,
+            cross_rope_k,
+            memory_padding_mask=enc_mask,
+            cross_rope_k_charge2=cross_rope_k_charge2,
+        )
+
+        valid_enc = ~enc_mask
+        mem_packed, indices_k, cu_seqlens_k, max_seqlen_k, _ = unpad_input(memory, valid_enc)
+        enc_mz_packed = enc_mz.reshape(-1)[indices_k]
+        rope_k_packed = mass_basis(enc_mz_packed)
+        rope_k_packed_charge2 = mass_basis(2.0 * enc_mz_packed)
+
+        _, indices_q, cu_seqlens_q, max_seqlen_q, _ = unpad_input(tgt, dec_mask)
+
+        dec_mz_packed = dec_mz.reshape(-1)[indices_q]
+        cross_rope_q_packed = mass_basis(dec_mz_packed)
+        cross_rope_q_neg_packed = negate_rope(cross_rope_q_packed)
+
+        out = layer.forward_varlen_cross(
+            tgt.clone(),
+            mem_packed,
+            self_rope,
+            self_rope_neg,
+            cross_rope_q_packed,
+            cross_rope_q_neg_packed,
+            rope_k_packed,
+            cu_seqlens_q,
+            cu_seqlens_k,
+            max_seqlen_q,
+            max_seqlen_k,
+            indices_q,
+            T,
+            cross_rope_k_packed_charge2=rope_k_packed_charge2,
+        )
+
+        for i, n in enumerate(dec_n):
+            torch.testing.assert_close(out[i, :n], ref[i, :n], atol=2e-2, rtol=2e-2)
+
 
 @requires_cuda
 class TestFullModelEquivalence:
@@ -246,6 +332,8 @@ class TestFullModelEquivalence:
             "dim_model": DIM_MODEL,
             "n_head": N_HEAD,
             "n_layers": 2,
+            "encoder_n_layers": 2,
+            "decoder_n_layers": 2,
             "dim_feedforward": DIM_FF,
             "dropout": 0.0,
             "max_length": 20,
@@ -266,16 +354,16 @@ class TestFullModelEquivalence:
         gt_tokens = batch["gt_tokens"]
 
         memories_v, masks_v, enc_mz_v, packed_enc = model.encoder(spectra)
-        logits_varlen, _ = model.decoder(
+        logits_varlen = model.decoder(
             gt_tokens, precursors, memories_v, masks_v, enc_mz_v, packed_encoder=packed_enc
-        )
+        ).logits
         loss_varlen = logits_varlen.sum()
         loss_varlen.backward()
         grads_varlen = {n: p.grad.clone() for n, p in model.named_parameters() if p.grad is not None}
 
         model.zero_grad()
 
-        logits_padded, _ = model.decoder(gt_tokens, precursors, memories_v.detach(), masks_v, enc_mz_v)
+        logits_padded = model.decoder(gt_tokens, precursors, memories_v.detach(), masks_v, enc_mz_v).logits
         loss_padded = logits_padded.sum()
         loss_padded.backward()
         grads_padded = {n: p.grad.clone() for n, p in model.named_parameters() if p.grad is not None}
@@ -305,8 +393,8 @@ class TestFullModelEquivalence:
         with torch.no_grad():
             memories, masks, enc_mz, packed = model.encoder(spectra)
 
-            logits_v, _ = model.decoder(gt_tokens, precursors, memories, masks, enc_mz, packed_encoder=packed)
-            logits_p, _ = model.decoder(gt_tokens, precursors, memories, masks, enc_mz)
+            logits_v = model.decoder(gt_tokens, precursors, memories, masks, enc_mz, packed_encoder=packed).logits
+            logits_p = model.decoder(gt_tokens, precursors, memories, masks, enc_mz).logits
 
         loss_v = loss_fn(
             einops.rearrange(logits_v[:, :-1, :], "b t v -> (b t) v"),

@@ -3,8 +3,6 @@ from typing import Any
 import torch
 from loguru import logger
 
-from alphanovo.dataset.types import BatchDict
-
 
 class DeNovoModel:
     def __init__(self, *args, **kwargs) -> None:
@@ -107,26 +105,3 @@ class DeNovoModel:
                 )
             else:
                 raise ValueError(f"Unknown metric value type: {type(value)} for metric {name}")
-
-    def _post_process_predictions(
-        self, batch: BatchDict, outputs: Any, spectra_embeds_mask: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Post-process model outputs to obtain decoded tokens and logits.
-
-        Parameters
-        ----------
-        batch : BatchDict
-            The batched inputs produced by `Collator` containing the keys specified in BatchDict.
-        outputs : Any
-            The raw outputs returned by the underlying HF model.
-        spectra_embeds_mask : torch.Tensor
-            Boolean mask indicating which positions correspond to the spectral
-            embeddings (i.e. non-peptide tokens).
-        """
-
-        peptides = batch["gt_tokens"]
-        tokens = outputs.logits[:, spectra_embeds_mask.shape[1] :, :].argmax(dim=-1)
-        # Create logits and set all spectral logits to -100
-        logits = torch.full_like(outputs.logits[:, spectra_embeds_mask.shape[1] :, :], -100)
-        logits = outputs.logits[:, spectra_embeds_mask.shape[1] :, :]
-        return tokens, peptides, logits

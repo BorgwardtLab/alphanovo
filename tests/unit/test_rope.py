@@ -5,6 +5,7 @@ import math
 import pytest
 import torch
 
+import alphanovo.model.rope as rope_module
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.decoder import PeptideDecoder
 from alphanovo.model.encoder import SpectrumEncoder
@@ -12,10 +13,34 @@ from alphanovo.model.rope import (
     MassBasis,
     RoPEDecoderLayer,
     RoPEEncoderLayer,
+    aggregate_grouped_head_scores,
+    apply_multislope_cross_attn_rope,
     apply_rope,
+    build_cross_attn_head_group_ids,
+    build_retrieval_group_head_mask,
     compute_cumulative_mass,
     negate_rope,
 )
+
+
+def _manual_multislope_cross_attn_rope(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    rope_q_pos: torch.Tensor,
+    rope_q_neg: torch.Tensor,
+    rope_k_pos: torch.Tensor,
+    rope_k_pos_charge2: torch.Tensor,
+    group_ids: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    q_expected = torch.empty_like(q)
+    k_expected = torch.empty_like(k)
+    for group_idx in range(4):
+        head_mask = group_ids == group_idx
+        q_rope = rope_q_pos if group_idx in (0, 1) else rope_q_neg
+        k_rope = rope_k_pos if group_idx in (0, 2) else rope_k_pos_charge2
+        q_expected[:, :, head_mask, :] = apply_rope(q[:, :, head_mask, :], q_rope)
+        k_expected[:, :, head_mask, :] = apply_rope(k[:, :, head_mask, :], k_rope)
+    return q_expected, k_expected
 
 
 @pytest.fixture(scope="session")
@@ -223,6 +248,148 @@ class TestRelativePositionProperty:
             atol=1e-4,
             rtol=1e-4,
         )
+
+
+class TestCrossAttnGeometryHelpers:
+    def test_parity_retrieval_masks_duplicate_even_odd_groups(self):
+        mask = build_retrieval_group_head_mask(8, "parity")
+        expected = torch.tensor(
+            [
+                [True, False, True, False, True, False, True, False],
+                [True, False, True, False, True, False, True, False],
+                [False, True, False, True, False, True, False, True],
+                [False, True, False, True, False, True, False, True],
+            ]
+        )
+        assert torch.equal(mask, expected)
+
+    def test_multislope_group_ids_repeat_four_way_pattern(self):
+        group_ids = build_cross_attn_head_group_ids(8)
+        expected = torch.tensor([0, 1, 2, 3, 0, 1, 2, 3])
+        assert torch.equal(group_ids, expected)
+
+    def test_aggregate_grouped_head_scores_matches_manual_logsumexp(self):
+        head_scores = torch.tensor([[[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]]])
+        group_mask = build_retrieval_group_head_mask(8, "multislope")
+
+        grouped = aggregate_grouped_head_scores(head_scores, group_mask)
+
+        expected = torch.stack(
+            (
+                torch.logsumexp(head_scores[..., [0, 4]], dim=-1),
+                torch.logsumexp(head_scores[..., [1, 5]], dim=-1),
+                torch.logsumexp(head_scores[..., [2, 6]], dim=-1),
+                torch.logsumexp(head_scores[..., [3, 7]], dim=-1),
+            ),
+            dim=-1,
+        )
+        torch.testing.assert_close(grouped, expected)
+
+    @pytest.mark.parametrize(
+        ("batch_size", "query_len", "key_len", "n_head", "head_dim", "rotary_dim"),
+        [(2, 3, 5, 8, 8, 8), (1, 1, 257, 16, 64, 32)],
+    )
+    def test_multislope_cyclic_path_matches_manual_rotation(
+        self, batch_size, query_len, key_len, n_head, head_dim, rotary_dim
+    ):
+        q = torch.randn(batch_size, query_len, n_head, head_dim)
+        k = torch.randn(batch_size, key_len, n_head, head_dim)
+        mb = MassBasis(rotary_dim)
+        q_mass = torch.rand(batch_size, query_len) * 500.0
+        k_mass = torch.rand(batch_size, key_len) * 2000.0
+        q_pos = mb(q_mass)
+        q_neg = negate_rope(q_pos)
+        k_pos = mb(k_mass)
+        k_pos_charge2 = mb(2.0 * k_mass)
+        group_ids = build_cross_attn_head_group_ids(n_head)
+
+        q_out, k_out = apply_multislope_cross_attn_rope(q, k, q_pos, q_neg, k_pos, k_pos_charge2, group_ids)
+        q_expected, k_expected = _manual_multislope_cross_attn_rope(q, k, q_pos, q_neg, k_pos, k_pos_charge2, group_ids)
+
+        torch.testing.assert_close(q_out, q_expected)
+        torch.testing.assert_close(k_out, k_expected)
+
+    def test_multislope_backward_matches_manual_rotation(self):
+        torch.manual_seed(7)
+        batch_size, query_len, key_len, n_head, head_dim, rotary_dim = 2, 2, 3, 8, 8, 4
+        q = torch.randn(batch_size, query_len, n_head, head_dim, requires_grad=True)
+        k = torch.randn(batch_size, key_len, n_head, head_dim, requires_grad=True)
+        q_ref = q.detach().clone().requires_grad_()
+        k_ref = k.detach().clone().requires_grad_()
+        q_weight = torch.randn_like(q)
+        k_weight = torch.randn_like(k)
+        q_mass = torch.rand(batch_size, query_len) * 500.0
+        k_mass = torch.rand(batch_size, key_len) * 2000.0
+        mb = MassBasis(rotary_dim)
+        mb_ref = MassBasis(rotary_dim)
+        with torch.no_grad():
+            mb_ref.log_div_term.copy_(mb.log_div_term)
+        group_ids = build_cross_attn_head_group_ids(n_head)
+
+        q_pos = mb(q_mass)
+        q_neg = negate_rope(q_pos)
+        k_pos = mb(k_mass)
+        k_pos_charge2 = mb(2.0 * k_mass)
+        q_out, k_out = apply_multislope_cross_attn_rope(q, k, q_pos, q_neg, k_pos, k_pos_charge2, group_ids)
+        loss = (q_out * q_weight).sum() + (k_out * k_weight).sum()
+        loss.backward()
+
+        q_pos_ref = mb_ref(q_mass)
+        q_neg_ref = negate_rope(q_pos_ref)
+        k_pos_ref = mb_ref(k_mass)
+        k_pos_charge2_ref = mb_ref(2.0 * k_mass)
+        q_expected, k_expected = _manual_multislope_cross_attn_rope(
+            q_ref, k_ref, q_pos_ref, q_neg_ref, k_pos_ref, k_pos_charge2_ref, group_ids
+        )
+        ref_loss = (q_expected * q_weight).sum() + (k_expected * k_weight).sum()
+        ref_loss.backward()
+
+        torch.testing.assert_close(q.grad, q_ref.grad)
+        torch.testing.assert_close(k.grad, k_ref.grad)
+        torch.testing.assert_close(mb.log_div_term.grad, mb_ref.log_div_term.grad)
+
+    def test_multislope_rejects_noncyclic_head_groups(self):
+        q = torch.randn(1, 2, 4, 4)
+        k = torch.randn(1, 3, 4, 4)
+        mb = MassBasis(4)
+        q_mass = torch.tensor([[100.0, 200.0]])
+        k_mass = torch.tensor([[150.0, 250.0, 350.0]])
+        q_pos = mb(q_mass)
+        q_neg = negate_rope(q_pos)
+        k_pos = mb(k_mass)
+        k_pos_charge2 = mb(2.0 * k_mass)
+        group_ids = torch.tensor([0, 0, 1, 1])
+
+        with pytest.raises(ValueError, match="cyclic head groups"):
+            apply_multislope_cross_attn_rope(q, k, q_pos, q_neg, k_pos, k_pos_charge2, group_ids)
+
+    def test_multislope_rotation_preserves_bf16_values_and_dtype(self):
+        q = torch.randn(1, 2, 8, 4, dtype=torch.bfloat16)
+        k = torch.randn(1, 3, 8, 4, dtype=torch.bfloat16)
+        mb = MassBasis(4)
+        q_mass = torch.tensor([[100.0, 200.0]])
+        k_mass = torch.tensor([[150.0, 250.0, 350.0]])
+        q_pos = mb(q_mass)
+        q_neg = negate_rope(q_pos)
+        k_pos = mb(k_mass)
+        k_pos_charge2 = mb(2.0 * k_mass)
+        group_ids = build_cross_attn_head_group_ids(8)
+
+        q_out, k_out = apply_multislope_cross_attn_rope(q, k, q_pos, q_neg, k_pos, k_pos_charge2, group_ids)
+        q_expected, k_expected = _manual_multislope_cross_attn_rope(
+            q,
+            k,
+            q_pos,
+            q_neg,
+            k_pos,
+            k_pos_charge2,
+            group_ids,
+        )
+
+        assert q_out.dtype == torch.bfloat16
+        assert k_out.dtype == torch.bfloat16
+        torch.testing.assert_close(q_out, q_expected)
+        torch.testing.assert_close(k_out, k_expected)
 
 
 class TestComputeCumulativeMass:
@@ -482,7 +649,7 @@ class TestDecoderIntegration:
 
         batch = create_test_batch(batch_size=2, n_peaks=10)
         memory, mem_mask, enc_mz, _ = encoder(batch["spectra"])
-        logits, _tokens = decoder(batch["gt_tokens"], batch["precursors"], memory, mem_mask, enc_mz)
+        logits = decoder(batch["gt_tokens"], batch["precursors"], memory, mem_mask, enc_mz).logits
 
         b = batch["gt_tokens"].shape[0]
         seq_len = batch["gt_tokens"].shape[1]
@@ -506,7 +673,7 @@ class TestDecoderIntegration:
 
         batch = create_test_batch(batch_size=2, n_peaks=10)
         memory, mem_mask, enc_mz, _ = encoder(batch["spectra"])
-        logits, _ = decoder(batch["gt_tokens"], batch["precursors"], memory, mem_mask, enc_mz)
+        logits = decoder(batch["gt_tokens"], batch["precursors"], memory, mem_mask, enc_mz).logits
 
         assert torch.isfinite(logits).all(), "Logits contain non-finite values"
 
@@ -528,6 +695,61 @@ class TestEndToEnd:
         assert loss.dim() == 0, "Loss should be scalar"
         assert torch.isfinite(loss), "Loss should be finite"
         loss.backward()
+
+    def test_varlen_multislope_pseudo_peak_decoder_wiring(
+        self,
+        tiny_model_kwargs,
+        mock_trainer,
+        create_test_batch,
+        monkeypatch,
+    ):
+        pytest.importorskip("flash_attn", reason="flash_attn not installed")
+
+        def fake_flash_attn_varlen_func(
+            q,
+            _k,
+            _v,
+            _cu_seqlens_q,
+            _cu_seqlens_k,
+            _max_seqlen_q,
+            _max_seqlen_k,
+            dropout_p=0.0,
+            **_kwargs,
+        ):
+            return torch.zeros_like(q)
+
+        monkeypatch.setattr(rope_module, "flash_attn_varlen_func", fake_flash_attn_varlen_func)
+        model = AlphaNovo(
+            **{
+                **tiny_model_kwargs,
+                "dim_model": 32,
+                "n_head": 4,
+                "dim_feedforward": 64,
+                "varlen": True,
+                "cross_attn_geometry_mode": "multislope",
+                "encoder_use_precursor_pseudo_peak": True,
+                "encoder_pseudo_peak_charge2": True,
+            }
+        )
+        model._trainer = mock_trainer
+
+        batch = create_test_batch(batch_size=2, n_peaks=10)
+        encoder_output = model.encoder(batch["spectra"], precursors=batch["precursors"])
+        decoder_output = model.decoder(
+            batch["gt_tokens"],
+            batch["precursors"],
+            encoder_output.last_hidden_state,
+            encoder_output.attention_mask,
+            encoder_output.encoder_mz,
+            packed_encoder=encoder_output.packed_encoder,
+            return_aux_cache=True,
+        )
+        logits = decoder_output.logits
+        aux_cache = decoder_output.aux
+
+        assert torch.isfinite(logits).all()
+        assert aux_cache.cross_tgt.shape[:2] == logits.shape[:2]
+        assert aux_cache.memory.shape == encoder_output.last_hidden_state.shape
 
     def test_overfit_tiny_batch(self, tiny_model_kwargs, mock_trainer, create_test_batch):
         torch.manual_seed(42)

@@ -85,6 +85,7 @@ class ModificationConfig:
 class ModificationParser:
     """Class for parsing and validating peptide modifications."""
 
+    # TODO: Split ProForma tag handling into helpers so the C901 suppression can be removed.
     @staticmethod
     def _parse_proforma(seq: str) -> tuple[str, list[str], list[int]] | None:  # noqa: C901
         """

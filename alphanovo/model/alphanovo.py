@@ -1,6 +1,6 @@
 """AlphaNovo model implementation."""
 
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import einops
 import lightning.pytorch as pl
@@ -20,6 +20,7 @@ from alphanovo.model.mixins import (
     DistributedEvalMixin,
     EncoderDecoderGenerationMixin,
     InferenceHelpersMixin,
+    MultiObjectiveMixin,
     TrainingStepLoggingMixin,
 )
 from alphanovo.model.optimizers import AdamWConfig, OptimizerConfig, build_optimizer
@@ -34,8 +35,9 @@ class AlphaNovo(
     DistributedEvalMixin,
     EncoderDecoderGenerationMixin,
     InferenceHelpersMixin,
+    MultiObjectiveMixin,
     TrainingStepLoggingMixin,
-    GenerationMixin,  # type: ignore[reportUnsupportedBase]
+    GenerationMixin,
 ):
     """
     A Transformer model for de novo peptide sequencing.
@@ -101,6 +103,7 @@ class AlphaNovo(
 
     call_super_init = True
 
+    # TODO: Split model initialization into smaller helpers so the PLR0915 suppression can be removed.
     def __init__(  # noqa: PLR0913, PLR0915 # Too many arguments, too many statements
         self,
         activation: str = "gelu",
@@ -116,6 +119,8 @@ class AlphaNovo(
         n_beams: int = 1,
         n_head: int = 8,
         n_layers: int = 9,
+        encoder_n_layers: int | None = None,
+        decoder_n_layers: int | None = None,
         num_return_sequences: int = 1,
         precursor_mass_tol: float = 50,
         temperature: float = 1.0,
@@ -133,6 +138,7 @@ class AlphaNovo(
         do_sample: bool = False,
         varlen: bool = False,
         enable_peak_features: bool = False,
+        cross_attn_geometry_mode: Literal["parity", "multislope"] = "parity",
         final_layer_norm: bool = False,
         init_std: float | None = None,
         lr_scaling: bool = False,
@@ -146,6 +152,9 @@ class AlphaNovo(
         warmup_iters: float = 0.1,
         precursor_encoding_mode: Literal["sum", "concat"] = "sum",
         include_rt: bool = False,
+        encoder_use_precursor_pseudo_peak: bool = False,
+        encoder_pseudo_peak_charge2: bool = False,
+        multi_objective_config: dict | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__()
@@ -157,6 +166,8 @@ class AlphaNovo(
         self.n_head = n_head
         self.dim_feedforward = dim_feedforward
         self.n_layers = n_layers
+        self.encoder_n_layers = n_layers if encoder_n_layers is None else encoder_n_layers
+        self.decoder_n_layers = n_layers if decoder_n_layers is None else decoder_n_layers
         self.activation = activation
         self.dropout = dropout
         self.token_dropout = token_dropout
@@ -164,8 +175,13 @@ class AlphaNovo(
         self.max_charge = max_charge
         self.precursor_encoding_mode = precursor_encoding_mode
         self.include_rt = include_rt
+        self.encoder_use_precursor_pseudo_peak = encoder_use_precursor_pseudo_peak
+        self.encoder_pseudo_peak_charge2 = encoder_pseudo_peak_charge2
         self.varlen = varlen
         self.enable_peak_features = enable_peak_features
+        self.cross_attn_geometry_mode = cross_attn_geometry_mode
+        if self.encoder_pseudo_peak_charge2 and self.cross_attn_geometry_mode != "multislope":
+            raise ValueError("encoder_pseudo_peak_charge2 requires cross_attn_geometry_mode='multislope'.")
 
         # Context conditioning hyperparameters.
         self.context_config = context_config
@@ -182,6 +198,7 @@ class AlphaNovo(
         self.temperature = temperature
         self.num_return_sequences = num_return_sequences
         self.use_constraints = use_constraints
+        self.train_label_smoothing = train_label_smoothing
 
         # Optimizer and scheduler hyperparameters.
         self.optimizer_config = optimizer_config
@@ -213,11 +230,13 @@ class AlphaNovo(
             dim_model=self.dim_model,
             n_head=self.n_head,
             dim_feedforward=self.dim_feedforward,
-            n_layers=self.n_layers,
+            n_layers=self.encoder_n_layers,
             activation=self.activation,
             dropout=self.dropout,
             dim_intensity=self.dim_intensity,
             use_context=use_context_encoder,
+            use_precursor_pseudo_peak=self.encoder_use_precursor_pseudo_peak,
+            use_precursor_pseudo_peak_charge2=self.encoder_pseudo_peak_charge2,
             varlen=self.varlen,
             enable_peak_features=self.enable_peak_features,
             final_layer_norm=final_layer_norm,
@@ -229,7 +248,7 @@ class AlphaNovo(
             dim_model=self.dim_model,
             n_head=self.n_head,
             dim_feedforward=self.dim_feedforward,
-            n_layers=self.n_layers,
+            n_layers=self.decoder_n_layers,
             activation=self.activation,
             dropout=self.dropout,
             max_charge=self.max_charge,
@@ -246,6 +265,7 @@ class AlphaNovo(
             rope_lambda_min=rope_lambda_min,
             partial_rotary_factor=partial_rotary_factor,
             token_dropout=self.token_dropout,
+            cross_attn_geometry_mode=self.cross_attn_geometry_mode,
         )
         self.softmax = torch.nn.Softmax(2)
         self.train_teacher_forcing_loss = torch.nn.CrossEntropyLoss(
@@ -289,6 +309,8 @@ class AlphaNovo(
         if init_std is not None:
             self.apply(self._init_weights)
             logger.info(f"Applied custom weight initialization with std={init_std}")
+
+        self._init_multi_objective(multi_objective_config)
 
     def _init_weights(self, module: torch.nn.Module) -> None:
         """Initialize weights using BART-style initialization.
@@ -386,6 +408,7 @@ class AlphaNovo(
 
         encoder_outputs, encoder_attention_mask, encoder_mz = self.encode_inputs(
             batch["spectra"],
+            precursors=batch["precursors"],
             context=context,
             peak_features=peak_features,
         )
@@ -438,10 +461,17 @@ class AlphaNovo(
         """
         self._validate_forward_inputs(encoder_outputs, precursors)
 
-        memory: torch.Tensor = encoder_outputs.last_hidden_state  # type: ignore[attr-defined]
+        memory: torch.Tensor = cast("torch.Tensor", encoder_outputs.last_hidden_state)
         memory_key_padding_mask = encoder_attention_mask
 
-        logits, _ = self.decoder(input_ids, precursors, memory, memory_key_padding_mask, encoder_mz, context=context)
+        logits = self.decoder(
+            input_ids,
+            precursors,
+            memory,
+            memory_key_padding_mask,
+            encoder_mz,
+            context=context,
+        ).logits
         return ModelOutput(logits=logits)
 
     def training_step(
@@ -468,18 +498,54 @@ class AlphaNovo(
 
         context = self._get_context(batch)
         peak_features = batch.get("peak_features")
-
-        memories, mem_masks, encoder_mz, packed_encoder = self.encoder(
-            spectra, context=context, peak_features=peak_features
+        encoder_output = self.encoder(
+            spectra,
+            precursors=precursors,
+            context=context,
+            peak_features=peak_features,
         )
-        logits, _ = self.decoder(
-            gt_tokens, precursors, memories, mem_masks, encoder_mz, context=context, packed_encoder=packed_encoder
+        need_fragment_retrieval_aux = (
+            self._multi_objective_enabled
+            and self._multi_objective_config["fragment_annotation"]["enabled"]
+            and self._multi_objective_config["fragment_annotation"]["retrieval_enabled"]
         )
+        need_composition_aux = self._multi_objective_enabled and self._multi_objective_config["composition"]["enabled"]
+        need_decoder_aux = need_fragment_retrieval_aux or need_composition_aux
+        decoder_output = self.decoder(
+            gt_tokens,
+            precursors,
+            encoder_output.last_hidden_state,
+            encoder_output.attention_mask,
+            encoder_output.encoder_mz,
+            context=context,
+            packed_encoder=encoder_output.packed_encoder,
+            return_aux_cache=need_decoder_aux,
+        )
+        logits = decoder_output.logits
+        decoder_aux_cache = decoder_output.aux
 
-        loss = self.train_teacher_forcing_loss(
-            einops.rearrange(logits[:, :-1, :], "b t v -> (b t) v"),
+        train_logits = logits[:, :-1, :]
+        ce_loss = self.train_teacher_forcing_loss(
+            einops.rearrange(train_logits, "b t v -> (b t) v"),
             einops.rearrange(gt_tokens, "b t -> (b t)"),
         )
+
+        if self._multi_objective_enabled:
+            aux_losses, mo_metrics = self._compute_multi_objective_losses(
+                batch,
+                encoder_output.last_hidden_state,
+                encoder_output.attention_mask,
+                encoder_output.encoder_mz,
+                gt_tokens,
+                precursors,
+                decoder_aux_cache,
+            )
+            loss = self._combine_losses(ce_loss, aux_losses)
+            for name, val in {**aux_losses, **mo_metrics}.items():
+                self.log(f"train/{name}", val.detach(), on_step=True, sync_dist=True)
+            self.log("train/ce_loss", ce_loss.detach(), on_step=True, sync_dist=True)
+        else:
+            loss = ce_loss
 
         self.log(
             "train/train_teacher_forcing_loss",
@@ -502,7 +568,7 @@ class AlphaNovo(
     """
 
     @torch.inference_mode()
-    def validation_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> dict[str, torch.Tensor]:
+    def validation_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> dict[str, torch.Tensor | None]:
         """
         A single validation step.
 
@@ -568,7 +634,11 @@ class AlphaNovo(
         batch: BatchDict,
         *_args: Any,
     ) -> InferenceOutput:
-        return self.inference_step(batch, prediction_method=self.prediction_method)
+        gt_tokens = batch.get("gt_tokens")
+        batch["gt_tokens"] = None
+        output = self.inference_step(batch, prediction_method=self.prediction_method)
+        output.gt_tokens = gt_tokens
+        return output
 
     def on_train_epoch_end(self) -> None:
         """Hook called at the end of each training epoch.

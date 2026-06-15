@@ -17,6 +17,13 @@ from alphanovo.model.mixins.evaluation import DistributedEvalMixin
 from alphanovo.tokenizers import Alphabet
 
 
+class _DummyIterableDataset(torch.utils.data.IterableDataset):
+    """Minimal iterable dataset used to test DataLoader policy."""
+
+    def __iter__(self):
+        yield from range(8)
+
+
 def _count_native_train_samples(n_samples: int, world_size: int, batch_size: int) -> int:
     """Count total training samples consumed across ranks.
 
@@ -193,3 +200,25 @@ def test_datamodule_distributed_sampler_policy(monkeypatch: pytest.MonkeyPatch) 
     assert test_loader.sampler.drop_last is False
 
     assert isinstance(predict_loader.sampler, SequentialSampler)
+
+
+def test_datamodule_iterable_eval_loaders_use_configured_workers() -> None:
+    """Iterable eval loaders should keep the configured worker count."""
+    datamodule = DeNovoDataModule(
+        alphabet=Alphabet(),
+        train_batch_size=4,
+        eval_batch_size=4,
+        n_workers=2,
+        hf_shuffle_buffer_size=100_000,
+    )
+
+    datamodule.valid_dataset = _DummyIterableDataset()
+    datamodule.test_dataset = _DummyIterableDataset()
+
+    val_loader = datamodule.val_dataloader()
+    test_loader = datamodule.test_dataloader()
+    predict_loader = datamodule.predict_dataloader()
+
+    assert val_loader.num_workers == 2
+    assert test_loader.num_workers == 2
+    assert predict_loader.num_workers == 2

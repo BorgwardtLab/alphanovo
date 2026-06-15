@@ -213,7 +213,7 @@ class DistributedEvalMixin:
             Metric name prefix ("val" or "test").
         """
         if isinstance(value, float) or (isinstance(value, torch.Tensor) and value.numel() == 1):
-            self.log(  # type: ignore[attr-defined]
+            self.log(
                 name,
                 value,
                 on_step=False,
@@ -223,7 +223,7 @@ class DistributedEvalMixin:
             )
         elif isinstance(value, dict):
             prefixed_value = {f"{prefix}/{k}": v for k, v in value.items()}
-            self.log_dict(  # type: ignore[attr-defined]
+            self.log_dict(
                 prefixed_value,
                 on_step=False,
                 on_epoch=True,

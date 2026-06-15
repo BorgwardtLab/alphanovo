@@ -36,3 +36,36 @@ checkpoint:
   model_save_folder_path: ${logs.path}/checkpoints/
   every_n_train_steps: null
   save_on_train_epoch_end: true
+
+multi_objective:
+  enabled: false
+  contrastive:
+    enabled: false
+    weight: 1.0
+    proj_dim: 128
+    peptide_encoder_layers: 3
+    pooling: cls
+    logit_bias_init: -2.71
+    use_projection: true
+    corruptions:
+      enabled: false
+      k: 1
+      types: [swap, substitution, mass_preserving, local_shuffle, shuffle]
+      ensure_changed: true
+      mass_tolerance_da: 0.01
+  fragment_annotation:
+    enabled: false
+    weight: 1.0
+    ion_weight: 1.0
+    charge_weight: 1.0
+    open_set_weight: 1.0
+    retrieval_enabled: false
+    retrieval_weight: 1.0
+    retrieval_temperature: 1.0
+    retrieval_prior_scale: 1.0
+    open_set_margin: 0.0
+  composition:
+    enabled: false
+    weight: 0.1
+    pooling: mean
+    smooth_l1_beta: 1.0

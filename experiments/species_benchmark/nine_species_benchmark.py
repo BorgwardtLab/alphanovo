@@ -68,7 +68,7 @@ def save_results(results_by_species: list[Results], config: DictConfig) -> None:
 @hydra.main(
     version_base="1.3",
     config_path=str(here() / "config"),
-    config_name="config",
+    config_name="train",
 )
 def main(config: DictConfig) -> None:
     """Main function to run the nine species benchmark."""

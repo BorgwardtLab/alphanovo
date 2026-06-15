@@ -3,7 +3,7 @@
 import json
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import numpy as np
 import torch
@@ -104,6 +104,8 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         shuffle: bool = False,
         augmentation: SpectrumTransform | None = None,
         precursor_mz_noise_ppm: float = 0.0,
+        peak_field_columns: tuple[str, ...] = (),
+        enable_peak_features: bool = False,
         alphabet: Alphabet | None = None,
         max_length: int | None = None,
     ) -> None:
@@ -111,15 +113,11 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         self.root_dir = Path(root_dir)
         self._augmentation = augmentation
         self._precursor_mz_noise_ppm = precursor_mz_noise_ppm
+        self._enable_peak_features = enable_peak_features
         self._alphabet = alphabet
         self._max_length = max_length
         self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
-        self._columns = ColumnConfig.build_precursor_columns(
-            columns,
-            include_sequence_coverage=min_sequence_coverage > 0,
-            include_context_metadata=context_path is not None,
-            include_fragment_indices=False,
-        )
+        self._peak_field_columns = peak_field_columns
 
         self._preprocessing = preprocessing
         self._is_preprocessed = is_preprocessed
@@ -137,10 +135,20 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
             split="train",
             streaming=True,
         )
+
+        self._precursor_mz_column = ColumnConfig.resolve_precursor_mz_column(self._base_iterable.column_names)
+        self._columns = ColumnConfig.build_precursor_columns(
+            columns,
+            precursor_mz_column=self._precursor_mz_column,
+            include_sequence_coverage=min_sequence_coverage > 0,
+            include_context_metadata=context_path is not None,
+            include_fragment_indices=False,
+        )
+
         self._validate_schema()
 
     def _validate_schema(self) -> None:
-        required = set(self._columns) | {"mzs", "intensities"}
+        required = set(self._columns) | {"mzs", "intensities"} | set(self._peak_field_columns)
         available = set(self._base_iterable.column_names)
         missing = sorted(required - available)
         if missing:
@@ -163,17 +171,16 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
                 seed=self._seed,
                 buffer_size=self._shuffle_buffer_size,
             )
-            iterable.set_epoch(self._epoch)
 
         if torch.distributed.is_available() and torch.distributed.is_initialized():
-            iterable = cast(
-                "HFIterableDataset",
-                split_dataset_by_node(
-                    iterable,
-                    rank=torch.distributed.get_rank(),
-                    world_size=torch.distributed.get_world_size(),
-                ),
+            iterable = split_dataset_by_node(
+                iterable,
+                rank=torch.distributed.get_rank(),
+                world_size=torch.distributed.get_world_size(),
             )
+
+        if self._shuffle:
+            iterable.set_epoch(self._epoch)
 
         return iterable
 
@@ -205,14 +212,21 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
 
                 mzs = np.asarray(row["mzs"], dtype=np.float32)
                 intensities = np.asarray(row["intensities"], dtype=np.float32)
-                mzs, intensities = self._preprocess_if_needed(
+                peak_fields = {col: np.asarray(row[col], dtype=np.int64) for col in self._peak_field_columns}
+                mzs, intensities, peak_fields = self._preprocess_if_needed(
                     mzs,
                     intensities,
-                    float(row["precursor_mz"]),
+                    float(row[self._precursor_mz_column]),
                     int(row["charge"]),
+                    peak_fields,
                 )
-
-                yield self._build_item(row, mzs, intensities)
+                row = dict(row)  # noqa: PLW2901
+                # Match the in-memory HDF path by quantizing raw precursor m/z fields
+                # to float32 before building the per-item model precursor value.
+                for precursor_col in ("precursor_mz", "precursor_mz_observed"):
+                    if precursor_col in row:
+                        row[precursor_col] = float(np.float32(row[precursor_col]))
+                yield self._build_item(row, mzs, intensities, peak_fields)
         finally:
             if skipped_max_length:
                 logger.info(

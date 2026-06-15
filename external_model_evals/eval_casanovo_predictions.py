@@ -12,7 +12,8 @@ import pandas as pd
 import torch
 from loguru import logger
 
-from external_model_evals._common import EvalRunConfig, configure_logger, normalize_log_level
+from alphanovo.utils.logging import configure_logging
+from external_model_evals._common import EvalRunConfig, normalize_log_level
 from external_model_evals.external_model_helpers import (
     export_prediction_folder,
     extract_aa_sequence_and_mod_details,
@@ -218,7 +219,7 @@ def _load_casanovo_predictions_helper(
 def run(config: EvalRunConfig) -> None:
     """Execute the Casanovo evaluation workflow."""
     normalized_level = normalize_log_level(config.log_level)
-    configure_logger(normalized_level)
+    configure_logging(level=normalized_level)
 
     if config.export_tokenized_only:
         export_prediction_folder(

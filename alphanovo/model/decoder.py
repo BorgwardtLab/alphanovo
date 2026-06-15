@@ -1,6 +1,7 @@
 """Decoder module."""
 
 import math
+from dataclasses import dataclass
 from typing import Literal
 
 import torch
@@ -11,12 +12,62 @@ from torch import nn
 from alphanovo.model.packing import PackedEncoderOutput
 
 try:  # noqa: SIM105
-    from flash_attn.bert_padding import unpad_input
+    from flash_attn.bert_padding import pad_input, unpad_input
 except ImportError:
     pass
 from alphanovo.model.rope import MassBasis, RoPEDecoderLayer, compute_cumulative_mass, negate_rope
 from alphanovo.tokenizers.converters import BatchConverter
 from alphanovo.tokenizers.tokenizers import Alphabet
+
+
+@dataclass
+class DecoderAuxCache:
+    """Cached last-layer activations for auxiliary supervision.
+
+    Captured only when ``return_aux_cache=True`` is passed to
+    :meth:`PeptideDecoder.forward`. All fields are populated together in a
+    single construction, so none are optional.
+
+    Attributes
+    ----------
+    cross_tgt : torch.Tensor
+        Normalized decoder states fed into the last cross-attention block,
+        shape ``(B, T, D)``.
+    memory : torch.Tensor
+        Encoder memory used by the last decoder layer, shape ``(B, S, D)``.
+    step_mass : torch.Tensor
+        Cumulative decoder mass at each position, shape ``(B, T)``.
+    hidden_states : torch.Tensor
+        Final decoder hidden states before vocabulary projection, shape ``(B, T, D)``.
+    tokens : torch.Tensor
+        Decoder token ids in the decoder's actual order, shape ``(B, L)``.
+    """
+
+    cross_tgt: torch.Tensor
+    memory: torch.Tensor
+    step_mass: torch.Tensor
+    hidden_states: torch.Tensor
+    tokens: torch.Tensor
+
+
+@dataclass
+class DecoderOutput:
+    """Output of :meth:`PeptideDecoder.forward`.
+
+    Attributes
+    ----------
+    logits : torch.Tensor
+        Raw vocabulary logits before softmax, shape ``(B, T, V)``.
+    tokens : torch.Tensor
+        Decoder input token ids used to produce the logits, shape ``(B, L)``.
+    aux : DecoderAuxCache, optional
+        Cached last-layer activations for auxiliary supervision. ``None`` unless
+        ``return_aux_cache=True`` was passed to :meth:`PeptideDecoder.forward`.
+    """
+
+    logits: torch.Tensor
+    tokens: torch.Tensor
+    aux: DecoderAuxCache | None = None
 
 
 class PeptideDecoder(nn.Module):
@@ -83,6 +134,7 @@ class PeptideDecoder(nn.Module):
         rope_lambda_min: float = 1e-5,
         partial_rotary_factor: float = 1.0,
         token_dropout: float = 0.0,
+        cross_attn_geometry_mode: Literal["parity", "multislope"] = "parity",
     ) -> None:
         super().__init__()
         self.alphabet = alphabet
@@ -90,6 +142,7 @@ class PeptideDecoder(nn.Module):
         self.token_dropout = token_dropout
         self.use_context = use_context
         self.scale_embeddings = scale_embeddings
+        self.cross_attn_geometry_mode = cross_attn_geometry_mode
         self.embed_scale = math.sqrt(dim_model) if scale_embeddings else 1.0
         self.batch_converter = BatchConverter(self.alphabet)
 
@@ -104,6 +157,12 @@ class PeptideDecoder(nn.Module):
 
         self.precursor_encoding_mode = precursor_encoding_mode
         self.include_rt = include_rt
+        valid_geometry_modes = {"parity", "multislope"}
+        if self.cross_attn_geometry_mode not in valid_geometry_modes:
+            raise ValueError(
+                "cross_attn_geometry_mode must be one of "
+                f"{sorted(valid_geometry_modes)}, got '{self.cross_attn_geometry_mode}'"
+            )
         valid_modes = {"sum", "concat"}
         if self.precursor_encoding_mode not in valid_modes:
             raise ValueError(
@@ -155,11 +214,11 @@ class PeptideDecoder(nn.Module):
                     dim_feedforward=dim_feedforward,
                     dropout=dropout,
                     activation=activation,
+                    cross_attn_geometry_mode=self.cross_attn_geometry_mode,
                 )
                 for _ in range(n_layers)
             ]
         )
-
         self.final_norm = nn.LayerNorm(dim_model) if final_layer_norm else None
 
         self.final = nn.Linear(dim_model, self.alphabet.vocab_size)
@@ -167,7 +226,10 @@ class PeptideDecoder(nn.Module):
         if tie_embeddings:
             self.final.weight = self.aa_encoder.weight
 
-    def _encode_precursors(self, precursors: torch.Tensor) -> torch.Tensor:
+    def _encode_precursors(
+        self,
+        precursors: torch.Tensor,
+    ) -> torch.Tensor:
         """Encode precursor features into embeddings.
 
         Parameters
@@ -223,7 +285,8 @@ class PeptideDecoder(nn.Module):
         tokens[eligible & drop] = self.alphabet.mask_idx
         return tokens
 
-    def forward(  # noqa: PLR0913, PLR0912, C901
+    # TODO: Split decoder forward into smaller helpers so PLR0912, PLR0915, and C901 suppressions can be removed.
+    def forward(  # noqa: PLR0913, PLR0912, PLR0915, C901
         self,
         sequences: list[str] | torch.Tensor | None,
         precursors: torch.Tensor,
@@ -232,7 +295,9 @@ class PeptideDecoder(nn.Module):
         encoder_mz: torch.Tensor,
         context: torch.Tensor | None = None,
         packed_encoder: PackedEncoderOutput | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+        *,
+        return_aux_cache: bool = False,
+    ) -> DecoderOutput:
         """
         Generate amino acid predictions for all positions in the sequences.
 
@@ -274,16 +339,18 @@ class PeptideDecoder(nn.Module):
 
         Returns
         -------
-        scores : torch.Tensor
-            Raw logits before softmax over the vocabulary, shape (V,).
-            - If ``sequences`` is provided: (B, L+1, V) where:
-              - position 0: precursor embedding
-              - positions 1 to L: sequence positions
-            - If ``sequences`` is None: (B, 1, V) for the precursor step only.
-        tokens : torch.Tensor
-            The input token tensor used by the decoder:
-            - If ``sequences`` is provided: shape (B, L)
-            - If ``sequences`` is None: shape (1, 0) - empty batch with no sequence
+        DecoderOutput
+            Structured output with:
+
+            - ``logits``: raw logits before softmax over the vocabulary.
+              - If ``sequences`` is provided: (B, L+1, V) where position 0 is the
+                precursor embedding and positions 1 to L are sequence positions.
+              - If ``sequences`` is None: (B, 1, V) for the precursor step only.
+            - ``tokens``: the input token tensor used by the decoder.
+              - If ``sequences`` is provided: shape (B, L)
+              - If ``sequences`` is None: shape (1, 0) - empty batch with no sequence
+            - ``aux``: a :class:`DecoderAuxCache` when ``return_aux_cache=True``,
+              otherwise ``None``.
         """
         if sequences is None:
             tokens = torch.tensor([[]]).to(self.device)
@@ -296,7 +363,7 @@ class PeptideDecoder(nn.Module):
         assert isinstance(tokens, torch.Tensor)
 
         if self.reverse:
-            tokens = tokens.flip(dims=[1])  # type: ignore[attr-defined]
+            tokens = tokens.flip(dims=[1])
 
         embed_tokens = tokens
         if self.training and self.token_dropout > 0 and sequences is not None:
@@ -324,36 +391,77 @@ class PeptideDecoder(nn.Module):
         self_rope = self.mass_basis(step_mass)
         self_rope_neg = negate_rope(self_rope)
 
+        aux_cross_tgt: torch.Tensor | None = None
+        aux_memory: torch.Tensor | None = None
+
         if packed_encoder is not None:
-            tgt = self._forward_varlen_cross(
+            tgt, aux_cross_tgt, aux_memory = self._forward_varlen_cross(
                 tgt,
                 packed_encoder,
                 self_rope,
                 self_rope_neg,
                 step_mass,
                 tokens,
+                return_aux_cache=return_aux_cache,
             )
         else:
             cross_rope_q = self_rope
             cross_rope_q_neg = self_rope_neg
             cross_rope_k = self.mass_basis(encoder_mz)
+            cross_rope_k_charge2 = (
+                self.mass_basis(2.0 * encoder_mz) if self.cross_attn_geometry_mode == "multislope" else None
+            )
 
-            for layer in self.layers:
-                tgt = layer(
-                    tgt,
-                    memory,
-                    self_rope,
-                    self_rope_neg,
-                    cross_rope_q,
-                    cross_rope_q_neg,
-                    cross_rope_k,
-                    memory_padding_mask=memory_key_padding_mask,
-                )
+            for layer_idx, layer in enumerate(self.layers):
+                if return_aux_cache and layer_idx == len(self.layers) - 1:
+                    tgt, cross_tgt = layer(
+                        tgt,
+                        memory,
+                        self_rope,
+                        self_rope_neg,
+                        cross_rope_q,
+                        cross_rope_q_neg,
+                        cross_rope_k,
+                        memory_padding_mask=memory_key_padding_mask,
+                        cross_rope_k_charge2=cross_rope_k_charge2,
+                        return_cross_inputs=True,
+                    )
+                    aux_cross_tgt = cross_tgt
+                    aux_memory = memory
+                else:
+                    tgt = layer(
+                        tgt,
+                        memory,
+                        self_rope,
+                        self_rope_neg,
+                        cross_rope_q,
+                        cross_rope_q_neg,
+                        cross_rope_k,
+                        memory_padding_mask=memory_key_padding_mask,
+                        cross_rope_k_charge2=cross_rope_k_charge2,
+                    )
 
         if self.final_norm is not None:
             tgt = self.final_norm(tgt)
 
-        return self.final(tgt), tokens  # type: ignore[invalid-return-type] # TODO: fix
+        logits = self.final(tgt)
+
+        aux_cache = None
+        if return_aux_cache:
+            if aux_cross_tgt is None or aux_memory is None:
+                raise RuntimeError(
+                    "Decoder aux cache requested but last-layer activations were not captured "
+                    "(the decoder must have at least one layer)."
+                )
+            aux_cache = DecoderAuxCache(
+                cross_tgt=aux_cross_tgt,
+                memory=aux_memory,
+                step_mass=step_mass,
+                hidden_states=tgt,
+                tokens=tokens,
+            )
+
+        return DecoderOutput(logits=logits, tokens=tokens, aux=aux_cache)
 
     def _forward_varlen_cross(  # noqa: PLR0913
         self,
@@ -363,7 +471,9 @@ class PeptideDecoder(nn.Module):
         self_rope_neg: torch.Tensor,
         step_mass: torch.Tensor,
         tokens: torch.Tensor,
-    ) -> torch.Tensor:
+        *,
+        return_aux_cache: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
         """Run decoder layers with varlen cross-attention.
 
         Parameters
@@ -383,8 +493,14 @@ class PeptideDecoder(nn.Module):
 
         Returns
         -------
-        torch.Tensor
+        tgt : torch.Tensor
             Decoder output, shape ``(B, T, D)``.
+        aux_cross_tgt : torch.Tensor or None
+            Normalized last-layer cross-attention input, shape ``(B, T, D)``;
+            ``None`` unless ``return_aux_cache`` is set.
+        aux_memory : torch.Tensor or None
+            Last-layer encoder memory padded to ``(B, S, D)``; ``None`` unless
+            ``return_aux_cache`` is set.
         """
         b, t = tgt.shape[0], tgt.shape[1]
 
@@ -398,39 +514,58 @@ class PeptideDecoder(nn.Module):
         step_mass_packed = step_mass.reshape(-1)[indices_q]
         cross_rope_q_packed = self.mass_basis(step_mass_packed)
         cross_rope_q_neg_packed = negate_rope(cross_rope_q_packed)
+        cross_rope_k_packed_charge2 = (
+            self.mass_basis(2.0 * packed_encoder.mz_k_packed) if self.cross_attn_geometry_mode == "multislope" else None
+        )
+        aux_cross_tgt = None
+        aux_memory = None
+        for layer_idx, layer in enumerate(self.layers):
+            if return_aux_cache and layer_idx == len(self.layers) - 1:
+                tgt, cross_tgt = layer.forward_varlen_cross(
+                    tgt,
+                    packed_encoder.memory_packed,
+                    self_rope,
+                    self_rope_neg,
+                    cross_rope_q_packed,
+                    cross_rope_q_neg_packed,
+                    packed_encoder.rope_k_packed,
+                    cu_seqlens_q,
+                    packed_encoder.cu_seqlens_k,
+                    max_seqlen_q,
+                    packed_encoder.max_seqlen_k,
+                    indices_q,
+                    t,
+                    cross_rope_k_packed_charge2=cross_rope_k_packed_charge2,
+                    return_cross_inputs=True,
+                )
+                aux_cross_tgt = cross_tgt
+                aux_memory = pad_input(
+                    packed_encoder.memory_packed,
+                    packed_encoder.indices_k,
+                    b,
+                    packed_encoder.seq_len_k,
+                )
+            else:
+                tgt = layer.forward_varlen_cross(
+                    tgt,
+                    packed_encoder.memory_packed,
+                    self_rope,
+                    self_rope_neg,
+                    cross_rope_q_packed,
+                    cross_rope_q_neg_packed,
+                    packed_encoder.rope_k_packed,
+                    cu_seqlens_q,
+                    packed_encoder.cu_seqlens_k,
+                    max_seqlen_q,
+                    packed_encoder.max_seqlen_k,
+                    indices_q,
+                    t,
+                    cross_rope_k_packed_charge2=cross_rope_k_packed_charge2,
+                )
 
-        for layer in self.layers:
-            tgt = layer.forward_varlen_cross(
-                tgt,
-                packed_encoder.memory_packed,
-                self_rope,
-                self_rope_neg,
-                cross_rope_q_packed,
-                cross_rope_q_neg_packed,
-                packed_encoder.rope_k_packed,
-                cu_seqlens_q,
-                packed_encoder.cu_seqlens_k,
-                max_seqlen_q,
-                packed_encoder.max_seqlen_k,
-                indices_q,
-                t,
-            )
-
-        return tgt
+        return tgt, aux_cross_tgt, aux_memory
 
     @property
     def device(self) -> torch.device:
         """The current device for the model."""
         return next(self.parameters()).device
-
-    def tokenize(self, sequence: str) -> torch.Tensor:
-        """Transform a peptide sequence into tokens."""
-        return self.alphabet.encode(sequence)
-
-    def detokenize(self, tokens: torch.Tensor) -> str:
-        """Transform tokens back into a peptide sequence."""
-        if self.reverse:
-            tokens = tokens.flip(dims=[0])
-        if tokens.dim() == 0:
-            tokens = tokens.unsqueeze(0)
-        return self.alphabet.decode(tokens)

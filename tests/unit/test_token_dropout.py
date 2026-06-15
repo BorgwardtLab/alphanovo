@@ -109,7 +109,8 @@ class TestTokenDropoutForward:
         decoder = decoder_factory(token_dropout=0.5)
         decoder.train()
         precursors, memory, memory_mask, encoder_mz = forward_inputs
-        logits, tokens_out = decoder(sample_tokens, precursors, memory, memory_mask, encoder_mz)
+        decoder_output = decoder(sample_tokens, precursors, memory, memory_mask, encoder_mz)
+        logits, tokens_out = decoder_output.logits, decoder_output.tokens
         b, seq_len = sample_tokens.shape
         v = decoder.alphabet.vocab_size
         assert logits.shape == (b, seq_len + 1, v)
@@ -122,7 +123,7 @@ class TestTokenDropoutForward:
 
         logits_list = []
         for _ in range(3):
-            logits, _ = decoder(sample_tokens, precursors, memory, memory_mask, encoder_mz)
+            logits = decoder(sample_tokens, precursors, memory, memory_mask, encoder_mz).logits
             logits_list.append(logits)
 
         assert torch.equal(logits_list[0], logits_list[1])
@@ -132,7 +133,7 @@ class TestTokenDropoutForward:
         decoder = decoder_factory(token_dropout=1.0)
         decoder.train()
         precursors, memory, memory_mask, encoder_mz = forward_inputs
-        _, tokens_out = decoder(sample_tokens, precursors, memory, memory_mask, encoder_mz)
+        tokens_out = decoder(sample_tokens, precursors, memory, memory_mask, encoder_mz).tokens
         assert torch.equal(tokens_out, sample_tokens)
 
 

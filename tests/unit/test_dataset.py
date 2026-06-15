@@ -1,10 +1,10 @@
 import numpy as np
-import pandas as pd
 import pytest
 import torch
+from alphabase.constants.atom import MASS_PROTON
 
 from alphanovo.dataset.collate import Collator
-from alphanovo.dataset.dataset import InMemoryDataset, decoder_position_count
+from alphanovo.dataset.dataset import BaseSpectraDataset, InMemoryDataset, decoder_position_count
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.model.datamodule import DeNovoDataModule
 
@@ -143,10 +143,66 @@ def test_data_loader_and_collate_with_rt(test_data) -> None:
     assert (rt_norm_values <= 1).all()
 
 
+def test_collate_precursor_values_are_type_stable(test_data) -> None:
+    """Collation should produce identical precursor tensors for equivalent float inputs."""
+    ds = BaseSpectraDataset()
+    ds._columns = ["charge", "precursor_mz", "rt", "rt_norm", "mods", "mod_sites", "sequence", "nAA", "spec_idx"]
+    mzs = np.array([100.0, 101.0], dtype=np.float32)
+    intensities = np.array([1.0, 0.5], dtype=np.float32)
+
+    def build(float_cast, int_cast) -> dict:
+        row = {
+            "charge": int_cast(4),
+            "precursor_mz": float_cast(1628.708),
+            "rt": float_cast(10.0),
+            "rt_norm": float_cast(0.1),
+            "mods": "",
+            "mod_sites": "",
+            "sequence": "PEPTIDE",
+            "nAA": int_cast(7),
+            "spec_idx": int_cast(11),
+        }
+        return ds._build_item(row, mzs.copy(), intensities.copy())
+
+    collator = Collator(test_data["alphabet"], include_rt=True)
+    numpy_precursors = collator([build(np.float64, np.int64)])["precursors"]
+    python_precursors = collator([build(float, int)])["precursors"]
+
+    assert torch.equal(numpy_precursors, python_precursors)
+    assert numpy_precursors.dtype == torch.float32
+
+
+def test_collate_prefers_model_precursor_mz_for_precursor_tensor(test_data) -> None:
+    batch = [
+        {
+            "charge": 2,
+            "precursor_mz": 500.0,
+            "precursor_mz_observed": 501.25,
+            "model_precursor_mz": 501.25,
+            "rt": 10.0,
+            "rt_norm": 0.1,
+            "mods": "",
+            "mod_sites": "",
+            "sequence": "PEPTIDE",
+            "nAA": 7,
+            "spec_idx": 11,
+            "mzs": np.array([100.0, 101.0], dtype=np.float32),
+            "intensities": np.array([1.0, 0.5], dtype=np.float32),
+        }
+    ]
+
+    precursors = Collator(test_data["alphabet"], include_rt=True)(batch)["precursors"]
+
+    assert precursors[0, 2] == pytest.approx(501.25)
+    assert precursors[0, 0] == pytest.approx((501.25 - MASS_PROTON) * 2.0)
+    assert precursors[0, 3] == pytest.approx(0.1)
+
+
 def _minimal_collator_item(sequence: str) -> dict:
     return {
         "charge": 2,
         "precursor_mz": 500.0,
+        "model_precursor_mz": 500.0,
         "rt": 10.0,
         "rt_norm": 0.1,
         "mods": "",
@@ -172,52 +228,30 @@ def test_collator_raises_for_targets_exceeding_max_length(test_data) -> None:
         Collator(test_data["alphabet"], max_length=100)([_minimal_collator_item("A" * 100)])
 
 
-def test_in_memory_dataset_filters_encoded_length_boundary(monkeypatch: pytest.MonkeyPatch, test_data) -> None:
+def test_in_memory_dataset_filters_encoded_length_boundary(test_data) -> None:
+    """InMemoryDataset drops peptides whose decoder position count exceeds ``max_length + 2``."""
     alphabet = test_data["alphabet"]
-    precursor_df = pd.DataFrame(
-        [
-            {
-                "charge": 2,
-                "precursor_mz": 500.0,
-                "rt": 10.0,
-                "rt_norm": 0.1,
-                "mods": "",
-                "mod_sites": "",
-                "sequence": "A" * 99,
-                "nAA": 99,
-                "spec_idx": 0,
-                "flat_frag_start_idx": 0,
-                "flat_frag_stop_idx": 1,
-            },
-            {
-                "charge": 2,
-                "precursor_mz": 500.0,
-                "rt": 10.0,
-                "rt_norm": 0.1,
-                "mods": "",
-                "mod_sites": "",
-                "sequence": "A" * 100,
-                "nAA": 100,
-                "spec_idx": 1,
-                "flat_frag_start_idx": 1,
-                "flat_frag_stop_idx": 2,
-            },
+    dataset_path = str(test_data["dataset_path"] / "Homo_sapiens.hdf")
+
+    def decoder_positions(dataset: InMemoryDataset) -> list[int]:
+        df = dataset.speclib_flat.precursor_df
+        return [
+            decoder_position_count(alphabet, str(sequence), str(mods), str(mod_sites))
+            for sequence, mods, mod_sites in zip(df["sequence"], df["mods"], df["mod_sites"], strict=True)
         ]
-    )
-    fragment_df = pd.DataFrame({"mz": [100.0, 101.0], "intensity": [1.0, 0.5]})
 
-    monkeypatch.setattr("alphanovo.dataset.dataset.resolve_hdf_paths", lambda root_dir, limit=None: ["fake.hdf"])
-    monkeypatch.setattr(
-        "alphanovo.dataset.dataset.load_speclibs",
-        lambda *args, **kwargs: (precursor_df.copy(), fragment_df.copy()),
-    )
+    all_positions = decoder_positions(InMemoryDataset(dataset_path, is_preprocessed=True))
 
-    dataset = InMemoryDataset("unused", alphabet=alphabet, max_length=100)
+    max_length = 25
+    budget = max_length + 2
+    expected_kept = sum(positions <= budget for positions in all_positions)
+    assert 0 < expected_kept < len(all_positions), "fixture must contain peptides on both sides of the budget"
 
-    assert len(dataset) == 1
-    row = dataset.speclib_flat.precursor_df.iloc[0]
-    assert row["sequence"] == "A" * 99
-    assert decoder_position_count(alphabet, row["sequence"], row["mods"], row["mod_sites"]) == 102
+    filtered = InMemoryDataset(dataset_path, alphabet=alphabet, max_length=max_length, is_preprocessed=True)
+
+    assert len(filtered) == expected_kept
+    assert all(positions <= budget for positions in decoder_positions(filtered))
+    assert max(all_positions) > budget
 
 
 def test_spectra_dataset(test_data) -> None:

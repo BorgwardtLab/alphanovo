@@ -2,6 +2,7 @@
 
 from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 from datasets import DatasetInfo
 
@@ -173,6 +174,7 @@ def test_model_controller_initializes_hf_schedule_from_world_size(test_config, m
     config.loaders.train_batch_size = 128
     config.training.accumulate_grad_batches = 8
     config.training.max_epochs = 10
+    config.training.max_steps = -1
     config.training.val_check_interval = 0.25
     config.logs.wandb.enable = False
     config.logs.comet.enable = False
@@ -194,9 +196,10 @@ def test_model_controller_initializes_hf_schedule_from_world_size(test_config, m
 
     controller = ModelController(config)
 
-    controller.initialize_trainer()
+    controller._initialize_training_trainer()
 
     assert config.training.val_check_interval == 0.25
+    assert config.training.max_steps == -1
     assert int(captured_kwargs["max_epochs"]) == 10
     assert int(captured_kwargs["val_check_interval"]) == 23_352
 
@@ -208,6 +211,7 @@ def test_model_controller_hf_initialize_trainer_is_idempotent(test_config, monke
     config.loaders.train_batch_size = 128
     config.training.accumulate_grad_batches = 8
     config.training.max_epochs = 10
+    config.training.max_steps = -1
     config.training.val_check_interval = 0.25
     config.logs.wandb.enable = False
     config.logs.comet.enable = False
@@ -229,13 +233,78 @@ def test_model_controller_hf_initialize_trainer_is_idempotent(test_config, monke
 
     controller = ModelController(config)
 
-    controller.initialize_trainer()
+    controller._initialize_training_trainer()
     controller.initialize_trainer()
 
     assert config.training.val_check_interval == 0.25
+    assert config.training.max_steps == -1
     assert len(captured_kwargs) == 2
     assert int(captured_kwargs[0]["val_check_interval"]) == 23_352
     assert int(captured_kwargs[1]["val_check_interval"]) == 23_352
+
+
+def test_initialize_trainer_does_not_resolve_hf_training_schedule(test_config, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=default"])
+    config.data.training_data_path = "/definitely/missing/train"
+    config.compute.accelerator = "gpu"
+    config.compute.devices = 2
+    config.logs.wandb.enable = False
+    config.logs.comet.enable = False
+
+    def _unexpected_schedule_read(_path: str) -> int:
+        raise AssertionError("Standalone inference should not read the HF training split metadata.")
+
+    captured_kwargs: dict = {}
+
+    def _trainer_stub(**kwargs):
+        captured_kwargs.update(kwargs)
+        return SimpleNamespace(num_devices=kwargs["devices"], num_nodes=1, world_size=kwargs["devices"])
+
+    monkeypatch.setattr("alphanovo.runtime.controller.read_hf_split_num_examples", _unexpected_schedule_read)
+    monkeypatch.setattr("alphanovo.runtime.controller.pl.Trainer", _trainer_stub)
+
+    controller = ModelController(config)
+    controller.initialize_trainer()
+
+    assert captured_kwargs["devices"] == 2
+    assert captured_kwargs["val_check_interval"] == 0.25
+
+
+def test_evaluate_does_not_resolve_hf_training_schedule(test_config, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=default"])
+    config.data.training_data_path = "/definitely/missing/train"
+    config.compute.accelerator = "gpu"
+    config.compute.devices = 2
+    config.logs.wandb.enable = False
+    config.logs.comet.enable = False
+
+    def _unexpected_schedule_read(_path: str) -> int:
+        raise AssertionError("Evaluation should not read the HF training split metadata.")
+
+    class _TrainerStub:
+        def predict(self, model, datamodule):
+            return ["batch"]
+
+    class _DataModuleStub:
+        def setup(self, stage: str | None = None, *, annotated: bool = True) -> None:
+            assert stage == "test"
+            assert annotated is True
+
+    def _trainer_stub(**kwargs):
+        return _TrainerStub()
+
+    monkeypatch.setattr("alphanovo.runtime.controller.read_hf_split_num_examples", _unexpected_schedule_read)
+    monkeypatch.setattr("alphanovo.runtime.controller.pl.Trainer", _trainer_stub)
+
+    controller = ModelController(config)
+    controller.initialize_model = lambda *, load_weights: setattr(controller, "model", object())
+    controller.initialize_data_module = lambda test_paths: setattr(controller, "datamodule", _DataModuleStub())
+    controller._process_predictions = lambda predictions: pd.DataFrame({"spec_idx": [0]})
+
+    result = controller.evaluate(["/test/split"], name="test")
+
+    assert result is not None
+    assert result.name == "test"
 
 
 def test_model_controller_hf_schedule_uses_devices_and_num_nodes(test_config, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -269,7 +338,7 @@ def test_model_controller_hf_schedule_uses_devices_and_num_nodes(test_config, mo
     monkeypatch.setattr("alphanovo.runtime.controller.pl.Trainer", _trainer_stub)
 
     controller = ModelController(config)
-    controller.initialize_trainer()
+    controller._initialize_training_trainer()
 
     assert int(captured_kwargs["val_check_interval"]) == 11_676
 
@@ -306,7 +375,7 @@ def test_model_controller_hf_schedule_ignores_slurm_ntasks_for_planning(
     monkeypatch.setattr("alphanovo.runtime.controller.pl.Trainer", _trainer_stub)
 
     controller = ModelController(config)
-    controller.initialize_trainer()
+    controller._initialize_training_trainer()
 
     # world_size=8 => train_batches_per_epoch=46_704 => 0.25 interval => 11_676
     assert int(captured_kwargs["val_check_interval"]) == 11_676
@@ -321,7 +390,7 @@ def test_planned_world_size_guard_raises_on_runtime_mismatch() -> None:
     trainer = SimpleNamespace(world_size=2)
     pl_module = SimpleNamespace()
 
-    with pytest.raises(RuntimeError, match="planned_world_size=8.*runtime_world_size=2"):
+    with pytest.raises(RuntimeError, match=r"planned_world_size=8.*runtime_world_size=2"):
         guard.on_fit_start(trainer=trainer, pl_module=pl_module)  # type: ignore[arg-type]
 
 
@@ -366,6 +435,6 @@ def test_model_controller_reads_hf_train_examples_from_metadata(
     monkeypatch.setattr("alphanovo.runtime.controller.pl.Trainer", _trainer_stub)
 
     controller = ModelController(config)
-    controller.initialize_trainer()
+    controller._initialize_training_trainer()
 
     assert int(captured_kwargs["val_check_interval"]) == 1234

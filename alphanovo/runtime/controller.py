@@ -12,11 +12,12 @@ import torch
 from lightning.pytorch.callbacks import LearningRateMonitor
 from lightning.pytorch.plugins.environments import SLURMEnvironment
 from loguru import logger
-from omegaconf import DictConfig, open_dict
+from omegaconf import DictConfig
 
 from alphanovo.dataset.arrow_dataset import read_hf_split_num_examples
 from alphanovo.model.distributed import gather_all_predictions, log_rank_zero
 from alphanovo.runtime.mixins import InferenceMixin, SetupMixin, TrainingMixin
+from alphanovo.runtime.schedule import TrainingSchedule
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import SetEpoch
 from alphanovo.utils.data import Results
@@ -234,6 +235,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         self.datamodule = None
         self.writer = None
         self.planned_world_size = self._resolve_planned_world_size()
+        self.resolved_training_schedule: TrainingSchedule | None = None
 
         # Configure loggers
         self.loggers = []
@@ -330,7 +332,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         """
         ckpt_path = self._resolve_checkpoint_path(resume_from_checkpoint)
 
-        self.initialize_trainer()
+        self._initialize_training_trainer()
         self.initialize_data_module(train_peak_path, valid_peak_path)
         self.datamodule.setup()
 
@@ -384,7 +386,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         --------
         predict : For making predictions on unannotated data without computing metrics.
         """
-        self.initialize_trainer()
+        self._initialize_inference_trainer()
         self.initialize_model(load_weights=True)
         self.initialize_data_module(test_paths=peak_path)
 
@@ -437,7 +439,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         --------
         evaluate : For evaluating model performance on annotated data with metrics.
         """
-        self.initialize_trainer()
+        self._initialize_inference_trainer()
         self.initialize_model(load_weights=True)
         self.initialize_data_module(test_paths=peak_path)
         self.datamodule.setup(stage="test", annotated=False)
@@ -449,37 +451,56 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             predictions_df = self._process_predictions(predictions)
             predictions_df.to_csv(output, index=False)
 
+    def _initialize_training_trainer(self) -> None:
+        """Resolve training-only schedule values and initialize the trainer."""
+        self.resolved_training_schedule = self._resolve_training_schedule()
+        self.initialize_trainer()
+
+    def _initialize_inference_trainer(self) -> None:
+        """Initialize an inference trainer without any fit-time schedule state."""
+        self.resolved_training_schedule = None
+        self.initialize_trainer()
+
+    def _resolve_training_schedule(self) -> TrainingSchedule | None:
+        """Resolve runtime-only training schedule values."""
+        if self.config.data.dataset_type != "streaming":
+            return None
+
+        world_size = self.planned_world_size
+        train_examples = read_hf_split_num_examples(self.config.data.training_data_path)
+        limit_train_batches = self.config.debug.limit_train_batches if self.config.debug.enable else None
+        steps_per_epoch, val_check_interval = resolve_hf_training_schedule(
+            train_examples=train_examples,
+            max_epochs=int(self.config.training.max_epochs),
+            val_check_interval=self.config.training.val_check_interval,
+            train_batch_size=int(self.config.loaders.train_batch_size),
+            accumulate_grad_batches=int(self.config.training.accumulate_grad_batches),
+            world_size=world_size,
+            limit_train_batches=limit_train_batches,
+        )
+        computed_max_steps = int(steps_per_epoch * self.config.training.max_epochs)
+        cfg_max_steps = int(self.config.training.max_steps)
+        max_steps = min(cfg_max_steps, computed_max_steps) if cfg_max_steps > 0 else computed_max_steps
+        schedule = TrainingSchedule(
+            max_steps=max_steps,
+            val_check_interval=int(val_check_interval),
+        )
+        logger.info(
+            "Resolved HF schedule: "
+            f"train_examples={train_examples}, world_size={world_size}, "
+            f"steps_per_epoch={steps_per_epoch}, max_epochs={self.config.training.max_epochs}, "
+            f"max_steps={schedule.max_steps}, "
+            f"val_check_interval={schedule.val_check_interval} (train batches)"
+        )
+        return schedule
+
     def initialize_trainer(self) -> None:
         """Initialize the lightning Trainer."""
         trainer_val_check_interval = self.config.training.val_check_interval
-        if self.config.data.dataset_type == "streaming":
-            world_size = self.planned_world_size
-            train_examples = read_hf_split_num_examples(self.config.data.training_data_path)
-            limit_train_batches = self.config.debug.limit_train_batches if self.config.debug.enable else None
-            steps_per_epoch, val_check_interval = resolve_hf_training_schedule(
-                train_examples=train_examples,
-                max_epochs=int(self.config.training.max_epochs),
-                val_check_interval=self.config.training.val_check_interval,
-                train_batch_size=int(self.config.loaders.train_batch_size),
-                accumulate_grad_batches=int(self.config.training.accumulate_grad_batches),
-                world_size=world_size,
-                limit_train_batches=limit_train_batches,
-            )
-            trainer_val_check_interval = int(val_check_interval)
-            computed_max_steps = int(steps_per_epoch * self.config.training.max_epochs)
-            with open_dict(self.config.training):
-                cfg_max_steps = int(self.config.training.max_steps)
-                if cfg_max_steps > 0:
-                    self.config.training.max_steps = min(cfg_max_steps, computed_max_steps)
-                else:
-                    self.config.training.max_steps = computed_max_steps
-            logger.info(
-                "Resolved HF schedule: "
-                f"train_examples={train_examples}, world_size={world_size}, "
-                f"steps_per_epoch={steps_per_epoch}, max_epochs={self.config.training.max_epochs}, "
-                f"max_steps={self.config.training.max_steps}, "
-                f"val_check_interval={trainer_val_check_interval} (train batches)"
-            )
+        trainer_max_steps = self.config.training.max_steps
+        if self.resolved_training_schedule is not None:
+            trainer_val_check_interval = self.resolved_training_schedule.val_check_interval
+            trainer_max_steps = self.resolved_training_schedule.max_steps
 
         trainer_cfg = {
             "accelerator": self.config.compute.accelerator,
@@ -501,7 +522,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             "limit_test_batches": self.config.debug.limit_test_batches if self.config.debug.enable else None,
             "limit_predict_batches": self.config.debug.limit_predict_batches if self.config.debug.enable else None,
             "enable_checkpointing": self.config.training.checkpoint.save_top_k is not None,
-            "max_steps": self.config.training.max_steps,
+            "max_steps": trainer_max_steps,
             "max_epochs": self.config.training.max_epochs,
             "num_sanity_val_steps": self.config.training.num_sanity_val_steps,
             "strategy": self._get_strategy(),

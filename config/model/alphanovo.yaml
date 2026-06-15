@@ -10,14 +10,25 @@ n_beams: 1
 
 # Model architecture (matching Casanovo defaults)
 dim_model: 512
-n_head: 4
+n_head: 8
 dim_feedforward: 2048
 n_layers: 9
+encoder_n_layers: 9
+decoder_n_layers: 9
 dropout: 0.1
-token_dropout: 0.0
+token_dropout: 0.2
 activation: swiglu
-varlen: false
+varlen: true
 enable_peak_features: false
+transparent_attention: false
+transparent_attention_dropout: 0.1
+encoder_locality:
+  mode: none
+  local_layers: 0
+  alibi:
+    slope_mode: standard
+    strength: 1.0
+    bias_max: 8.0
 
 # Transformer architecture options (BART/T5 style)
 # final_layer_norm: Apply LayerNorm after all encoder/decoder layers (BART, T5)
@@ -31,6 +42,7 @@ tie_embeddings: false
 rope_lambda_max: 1.0e+4
 rope_lambda_min: 1.0e-5
 partial_rotary_factor: 0.5
+cross_attn_geometry_mode: multislope
 
 # Number of dimensions to use for encoding peak intensity.
 # Projected up to `dim_model` by default and summed with the peak m/z encoding.
@@ -43,6 +55,8 @@ max_charge: 10
 precursor_encoding:
   include_rt: false      # Include retention time feature (requires rt_norm in data)
   mode: sum              # "sum" (sum embeddings) or "concat" (concat + project)
+  encoder_pseudo_peak: true  # Add a precursor pseudo-peak after CLS
+  encoder_pseudo_peak_charge2: true  # Add a synthetic z=2 precursor pseudo-peak after the z=1 anchor
 
 # Context conditioning configuration
 context_conditioning:
@@ -58,3 +72,8 @@ top_k: 50
 top_p:
 temperature: 1.0
 num_return_sequences: 1
+
+# Weight initialization / optimizer-side flags kept here so the inference script's
+# checkpoint-hparams sync (scripts/inference.py) can write them without struct errors.
+init_std:
+lr_scaling: false

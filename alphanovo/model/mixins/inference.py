@@ -5,7 +5,6 @@ from typing import Any
 import einops
 import torch
 from alphabase.constants.atom import MASS_ISOTOPE
-from torch.nn import functional
 from transformers.generation.logits_process import LogitsProcessorList
 from transformers.generation.stopping_criteria import StoppingCriteriaList
 from transformers.modeling_outputs import BaseModelOutput
@@ -94,14 +93,14 @@ class InferenceHelpersMixin:
         # Decode autoregressively
         for _ in range(self.max_length):
             # Get logits for current sequence
-            logits, _ = self.decoder(
+            logits = self.decoder(
                 decoder_input,
                 precursors,
                 encoder_outputs.last_hidden_state,
                 encoder_attention_mask,
                 encoder_mz,
                 context=context,
-            )
+            ).logits
 
             # Get logits and probs for the last position only
             current_logits = logits[:, -1, :]  # (batch_size, vocab_size)
@@ -204,7 +203,12 @@ class InferenceHelpersMixin:
         precursors: torch.Tensor,
         predictions: torch.Tensor,
     ) -> torch.Tensor:
-        """Compute final beam confidence from HuggingFace sequence scores.
+        """Compute final beam confidence as the geometric mean of per-token probabilities.
+
+        The sequence-level mean log-probability is exponentiated, yielding the
+        geometric mean of per-token probabilities (length-invariant, in ``(0, 1]``).
+        A penalty of 1.0 is then subtracted for any beam whose mass does not match
+        the precursor.
 
         Parameters
         ----------
@@ -222,7 +226,7 @@ class InferenceHelpersMixin:
         torch.Tensor
             Confidence scores, shape (batch_size, num_return_sequences).
         """
-        num_return_sequences = self.generation_config.num_return_sequences  # type: ignore[attr-defined]
+        num_return_sequences = self.generation_config.num_return_sequences
         scores_1d = self._compute_sequence_scores_from_token_scores(
             gen_output=gen_output,
             predictions=predictions,
@@ -245,18 +249,22 @@ class InferenceHelpersMixin:
         predictions: torch.Tensor,
         batch_size: int,
     ) -> torch.Tensor:
-        """Compute sequence-level log-probabilities as the sum of per-token log-probs.
+        """Compute sequence-level mean log-probability from generation outputs.
 
-        Unlike HuggingFace's ``sequences_scores`` (which divides by sequence length
-        when ``length_penalty=1``), this returns the **raw sum** of token-level
-        log-probabilities.  After exponentiation this gives the product of per-token
-        probabilities, used as the peptide confidence score.
+        The log-probability of the actually-selected token at every decoding step
+        is recovered with HuggingFace's ``compute_transition_scores`` (which follows
+        ``beam_indices`` for beam search), then averaged over the non-pad positions.
+        Exponentiating this mean in ``_compute_beam_confidence`` yields the geometric
+        mean of per-token probabilities. We do not use HuggingFace's
+        ``sequences_scores`` directly so the same code path serves both beam and
+        single-beam generation.
 
         Parameters
         ----------
         gen_output : Any
-            Generation output from HuggingFace's ``generate()`` method.
-            Must contain a ``scores`` key with per-step logit tensors.
+            Generation output from HuggingFace's ``generate()`` method. Must contain
+            ``scores`` (per-step logits) and ``sequences``; ``beam_indices`` is used
+            when present.
         predictions : torch.Tensor
             Generated token IDs, shape ``(batch_size, num_return_sequences, seq_len)``.
         batch_size : int
@@ -265,44 +273,41 @@ class InferenceHelpersMixin:
         Returns
         -------
         torch.Tensor
-            Sum of log-probabilities for each sequence, shape
+            Mean log-probability for each sequence, shape
             ``(batch_size * num_return_sequences,)``.
         """
-        token_scores = gen_output.get("scores", None)
-        if token_scores is None or len(token_scores) == 0:
-            raise ValueError(
-                "sequence scores are unavailable and generation output does not contain token-level scores."
-            )
-
         num_return_sequences = self.generation_config.num_return_sequences
         flat_predictions = einops.rearrange(predictions, "b n l -> (b n) l")
 
-        # Drop the explicit BOS token if present - generate() prepends it to every sequence.
-        if torch.all(flat_predictions[:, 0] == self.alphabet.cls_idx):
-            flat_predictions = flat_predictions[:, 1:]
+        token_scores = gen_output.get("scores", None)
+        if token_scores is None or len(token_scores) == 0:
+            raise ValueError("generation output does not contain token-level scores.")
 
-        max_generated_steps = len(token_scores)
-        if flat_predictions.size(1) < max_generated_steps:
-            pad_width = max_generated_steps - flat_predictions.size(1)
-            pad_tokens = flat_predictions.new_full(
-                (flat_predictions.size(0), pad_width),
-                self.alphabet.padding_idx,
+        sequences = gen_output.get("sequences", None)
+        if sequences is None:
+            raise ValueError("generation output does not contain sequences needed to compute transition scores.")
+
+        beam_indices = gen_output.get("beam_indices", None)
+
+        transition_scores = self.compute_transition_scores(
+            sequences=sequences,
+            scores=token_scores,
+            beam_indices=beam_indices,
+            normalize_logits=True,
+        )
+
+        if transition_scores.size(0) != flat_predictions.size(0):
+            raise ValueError(
+                "sequence score count does not match flattened predictions: "
+                f"{transition_scores.size(0)} != {flat_predictions.size(0)}"
             )
-            flat_predictions = torch.cat([flat_predictions, pad_tokens], dim=1)
-        elif flat_predictions.size(1) > max_generated_steps:
-            flat_predictions = flat_predictions[:, :max_generated_steps]
 
-        log_probs_per_step = []
-        for step_idx, step_scores in enumerate(token_scores):
-            log_probs = functional.log_softmax(step_scores, dim=-1)
-            step_tokens = flat_predictions[:, step_idx].unsqueeze(-1)
-            log_probs_per_step.append(log_probs.gather(-1, step_tokens).squeeze(-1))
+        generated_tokens = sequences[:, -transition_scores.size(1) :]
+        valid_mask = generated_tokens != self.alphabet.padding_idx
+        transition_scores = transition_scores.masked_fill(~valid_mask, 0.0)
+        token_counts = valid_mask.sum(dim=1).clamp_min(1)
+        sequence_scores = transition_scores.sum(dim=1) / token_counts
 
-        stacked_log_probs = torch.stack(log_probs_per_step, dim=1)
-        valid_mask = flat_predictions != self.alphabet.padding_idx
-        stacked_log_probs = stacked_log_probs.masked_fill(~valid_mask, 0.0)
-
-        sequence_scores = stacked_log_probs.sum(dim=1)
         return sequence_scores[: batch_size * num_return_sequences]
 
     def _create_generation_constraints(

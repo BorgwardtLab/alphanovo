@@ -1,4 +1,3 @@
-import sys
 import time
 from pathlib import Path
 
@@ -11,9 +10,10 @@ from pyprojroot import here
 import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.model.distributed import get_rank
 from alphanovo.runtime import ModelController
+from alphanovo.utils.logging import configure_logging
 
 
-@hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="config")
+@hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="train")
 def main(config: DictConfig) -> None:
     """Main training function for the model.
 
@@ -24,17 +24,11 @@ def main(config: DictConfig) -> None:
     Args:
         config (DictConfig): Configuration object containing model, training, and logging parameters.
     """
-    logger.remove()
-
     rank = get_rank()
 
     Path(config.logs.path).mkdir(parents=True, exist_ok=True)
 
-    logger.add(
-        sys.stdout,
-        format="<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <level>{message}</level>",
-        level=config.logs.level,
-    )
+    configure_logging(level=config.logs.level)
 
     # Only add file sink on rank 0 to avoid race conditions in multi-GPU training
     # when log rotation triggers (multiple processes would try to rename the same file)

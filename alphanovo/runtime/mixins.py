@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import lightning.pytorch as pl
 import omegaconf
@@ -29,7 +29,7 @@ from alphanovo.model.optimizers import AdamWConfig, MuonConfig
 from alphanovo.model.schedulers import CosineWarmupScheduler, LinearWarmupScheduler
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SystemResourceLogger
-from alphanovo.utils.data import _tensor_to_list, coerce_token_sequences, flatten_lists
+from alphanovo.utils.data import _tensor_to_list, canonicalize_predictions, coerce_token_sequences, flatten_lists
 from alphanovo.utils.progress import create_progress_bar
 
 
@@ -42,10 +42,13 @@ class SetupMixin:
 
     def _resolve_config_container(self) -> dict[str, Any]:
         """Resolve the config to a plain dict for hyperparameter logging."""
-        return omegaconf.OmegaConf.to_container(
-            self.config,
-            resolve=True,
-            throw_on_missing=False,
+        return cast(
+            "dict[str, Any]",
+            omegaconf.OmegaConf.to_container(
+                self.config,
+                resolve=True,
+                throw_on_missing=False,
+            ),
         )
 
     def _setup_loggers(self) -> None:
@@ -185,6 +188,7 @@ class TrainingMixin:
     model: Any
     datamodule: Any
     alphabet: "Alphabet"
+    resolved_training_schedule: Any = None
 
     @property
     def effective_batch_size(self) -> int:
@@ -214,7 +218,11 @@ class TrainingMixin:
             (warmup_iters, non_warmup_iters)
         """
         # Determine total iterations: max_steps takes precedence if positive
-        max_steps = self.config.training.max_steps
+        max_steps = (
+            self.resolved_training_schedule.max_steps
+            if self.resolved_training_schedule is not None
+            else self.config.training.max_steps
+        )
         if max_steps > 0:
             total_iters = max_steps
             logger.info(f"Using max_steps={max_steps} to determine total iterations")
@@ -280,7 +288,6 @@ class TrainingMixin:
             location=self.config.model.context_conditioning.location,
             dropout=self.config.model.context_conditioning.dropout,
         )
-
         opt_cfg = self.config.optimizer
         if opt_cfg.type == "adamw":
             optimizer_config = AdamWConfig(
@@ -311,6 +318,8 @@ class TrainingMixin:
             "n_head": self.config.model.n_head,
             "dim_feedforward": self.config.model.dim_feedforward,
             "n_layers": self.config.model.n_layers,
+            "encoder_n_layers": self.config.model.encoder_n_layers,
+            "decoder_n_layers": self.config.model.decoder_n_layers,
             "activation": self.config.model.activation,
             "dropout": self.config.model.dropout,
             "dim_intensity": self.config.model.dim_intensity,
@@ -336,6 +345,8 @@ class TrainingMixin:
             "prediction_method": self.config.model.prediction_method,
             "precursor_encoding_mode": self.config.model.precursor_encoding.mode,
             "include_rt": self.config.model.precursor_encoding.include_rt,
+            "encoder_use_precursor_pseudo_peak": self.config.model.precursor_encoding.encoder_pseudo_peak,
+            "encoder_pseudo_peak_charge2": self.config.model.precursor_encoding.encoder_pseudo_peak_charge2,
             "rope_lambda_max": self.config.model.rope_lambda_max,
             "rope_lambda_min": self.config.model.rope_lambda_min,
             "partial_rotary_factor": self.config.model.partial_rotary_factor,
@@ -343,6 +354,10 @@ class TrainingMixin:
             "token_dropout": self.config.model.token_dropout,
             "varlen": self.config.model.varlen,
             "enable_peak_features": self.config.model.enable_peak_features,
+            "cross_attn_geometry_mode": self.config.model.cross_attn_geometry_mode,
+            "multi_objective_config": omegaconf.OmegaConf.to_container(
+                self.config.training.multi_objective, resolve=True
+            ),
         }
         return AlphaNovo(**model_params)
 
@@ -399,6 +414,18 @@ class TrainingMixin:
             precursor_mz_noise_sigma_ppm=float(self.config.augmentation.precursor_mz_noise_sigma_ppm),
         )
 
+        mo_cfg = self.config.training.multi_objective
+        frag_enabled = mo_cfg.enabled and mo_cfg.fragment_annotation.enabled
+        requires_fragment_labels = train_paths is not None or valid_paths is not None
+
+        if frag_enabled and requires_fragment_labels and self.config.data.dataset_type != "streaming":
+            raise ValueError(
+                "fragment_annotation requires dataset_type='streaming'. "
+                "InMemoryDataset does not support peak field columns."
+            )
+
+        train_peak_field_columns = ("fragment_types", "fragment_charges", "fragment_numbers") if frag_enabled else ()
+
         self.datamodule = DeNovoDataModule(
             train_paths=train_paths,
             valid_paths=valid_paths,
@@ -420,6 +447,8 @@ class TrainingMixin:
             shuffle_val=self.config.loaders.val_shuffle,
             hf_shuffle_buffer_size=hf_shuffle_buffer_size,
             augmentation_config=augmentation_config,
+            train_peak_field_columns=train_peak_field_columns,
+            enable_peak_features=self.config.model.enable_peak_features,
             max_length=self.config.model.max_length,
         )
 
@@ -526,7 +555,7 @@ class TrainingMixin:
         """Load the model from the checkpoint."""
         check_point_path = self._get_latest_checkpoint(self.config.inference.model.checkpoint)
         logger.info(f"Loading model from {check_point_path}")
-        checkpoint = torch.load(check_point_path, weights_only=False)
+        checkpoint = torch.load(check_point_path, map_location="cpu", weights_only=False)
 
         state_dict = checkpoint["state_dict"]
         if self._is_compiled_checkpoint(checkpoint):
@@ -552,6 +581,10 @@ class InferenceMixin:
     def _process_predictions(self, predictions: list) -> pd.DataFrame:
         """Process raw predictions into a DataFrame.
 
+        Beam-search outputs are expanded so that each beam becomes a separate
+        row. A ``beam_rank`` column (0 = best) identifies the beam within each
+        spectrum.
+
         Parameters
         ----------
         predictions : list
@@ -563,14 +596,31 @@ class InferenceMixin:
             Processed predictions with predicted_mz and tensors converted to lists
         """
         if self.config.model.name == "alphanovo":
-            predictions = InferenceOutput.concat(predictions, self.model.alphabet)
-            if predictions.prediction.dim() == 2:
-                predictions.prediction = predictions.prediction.unsqueeze(1)
-            # Take the first sequence for each spectrum for now
-            predictions.prediction = predictions.prediction[:, 0, :]
-            if predictions.conf is not None and predictions.conf.dim() > 1:
-                predictions.conf = predictions.conf[:, 0]
-            predictions_df = InferenceOutput.to_df(predictions)
+            output = InferenceOutput.concat(predictions, self.model.alphabet)
+            if output.prediction.dim() == 2:
+                output.prediction = output.prediction.unsqueeze(1)
+            if output.conf is not None and output.conf.dim() == 1:
+                output.conf = output.conf.unsqueeze(1)
+
+            num_beams = output.prediction.shape[1]
+            batch_size = output.prediction.shape[0]
+
+            pred_flat = output.prediction.reshape(batch_size * num_beams, -1)
+            conf_flat = output.conf.reshape(batch_size * num_beams) if output.conf is not None else None
+            spec_idx_flat = output.spec_idx.repeat_interleave(num_beams)
+            gt_flat = output.gt_tokens.repeat_interleave(num_beams, dim=0) if output.gt_tokens is not None else None
+            prec_flat = output.precursors.repeat_interleave(num_beams, dim=0) if output.precursors is not None else None
+            beam_ranks = torch.arange(num_beams).repeat(batch_size)
+
+            flat_output = InferenceOutput(
+                prediction=pred_flat,
+                conf=conf_flat,
+                spec_idx=spec_idx_flat,
+                gt_tokens=gt_flat,
+                precursors=prec_flat,
+            )
+            predictions_df = InferenceOutput.to_df(flat_output)
+            predictions_df["beam_rank"] = beam_ranks.tolist()
             predictions_df.rename(columns={"conf": "score"}, inplace=True)
         else:
             predictions = flatten_lists(predictions)
@@ -578,19 +628,25 @@ class InferenceMixin:
                 predictions,
                 columns=["truth", "prec_charge", "prec_mz", "peptide_prediction", "score", "aa_scores", "spec_idx"],
             )
+            predictions_df["beam_rank"] = 0
 
         if "peptide_prediction" in predictions_df.columns and "prec_charge" in predictions_df.columns:
+            predictions_df = canonicalize_predictions(predictions_df, beam_zero_only=False)
             predictions_df["predicted_mz"] = [
                 self.alphabet.get_sequence_mass(seq, int(charge))
                 for seq, charge in zip(
                     predictions_df["peptide_prediction"], predictions_df["prec_charge"], strict=False
                 )
             ]
+        else:
+            predictions_df = canonicalize_predictions(predictions_df, beam_zero_only=False)
 
         return predictions_df.map(_tensor_to_list)
 
     def _compute_dataset_metrics(self, predictions_df: pd.DataFrame) -> dict[str, float]:
         """Compute metrics for the dataset predictions."""
+        if "beam_rank" in predictions_df.columns:
+            predictions_df = predictions_df[predictions_df["beam_rank"] == 0].reset_index(drop=True)
         metric_values = {}
         logger.info(f"Computing metrics for {len(predictions_df)} predictions")
         batchable_metrics = get_batchable_metrics("test", self.alphabet)
