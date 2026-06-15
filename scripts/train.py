@@ -13,7 +13,7 @@ from alphanovo.runtime import ModelController
 from alphanovo.utils.logging import configure_logging
 
 
-@hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="config")
+@hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="train")
 def main(config: DictConfig) -> None:
     """Main training function for the model.
 

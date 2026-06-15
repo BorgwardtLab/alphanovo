@@ -17,7 +17,7 @@ from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
 
-@hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="config")
+@hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="train")
 def main(config: DictConfig) -> None:
     """
     Main function to benchmark inference on a single species.

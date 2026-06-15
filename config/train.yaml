@@ -1,0 +1,8 @@
+# Training entry-point root (scripts/train.py).
+defaults:
+  - base
+  - _self_
+
+hydra:
+  searchpath:
+    - file://experiments

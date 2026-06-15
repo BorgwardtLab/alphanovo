@@ -50,7 +50,7 @@ uv run ty check
 
 Avoid adding ad hoc virtualenv, conda, or pip workflows unless explicitly requested. Keep `pyproject.toml` and `uv.lock` in sync when changing dependencies.
 
-Run Hydra commands from the project root. The `experiments/` directory is added to Hydra's config search path via the `searchpath` directive in `config/config.yaml`, so the relative path `file://experiments` must resolve from the repository root.
+Run Hydra commands from the project root. The `experiments/` directory is added to Hydra's config search path via the `searchpath` directive in each entry-point root (`config/train.yaml`, `config/inference.yaml`), so the relative path `file://experiments` must resolve from the repository root.
 
 ## SLURM jobs
 

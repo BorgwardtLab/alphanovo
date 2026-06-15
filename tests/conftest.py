@@ -668,7 +668,7 @@ def empty_peptides_with_mass_data():
 def hydra_config():
     """Fixture to provide Hydra config with customizable overrides."""
 
-    def _get_config(config_name="config", overrides=None):
+    def _get_config(config_name="train", overrides=None):
         with initialize(version_base="1.3", config_path="../config"):
             return compose(config_name=config_name, overrides=overrides or [])
 
@@ -679,7 +679,7 @@ def hydra_config():
 def test_config(hydra_config):
     """Fixture providing common test config settings with override capability."""
 
-    def _get_test_config(config_name="config", overrides=None):
+    def _get_test_config(config_name="train", overrides=None):
         config = hydra_config(config_name=config_name, overrides=overrides)
 
         config.training.warmup_iters = 0.05

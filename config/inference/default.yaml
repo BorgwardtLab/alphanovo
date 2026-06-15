@@ -16,19 +16,3 @@ save_speclib: true
 
 # Context path for inference (overrides data config context_path when set)
 context_path: null
-
-# Runtime overrides applied only by scripts/inference.py.
-run:
-  model:
-    n_beams: 5
-    prediction_method: constrained
-  preprocessing:
-    min_intensity: 0.0
-  training:
-    multi_objective:
-      enabled: false
-  logs:
-    comet:
-      enable: false
-    wandb:
-      enable: false
