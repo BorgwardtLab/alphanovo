@@ -1,6 +1,6 @@
 """Auxiliary objectives for AlphaNovo training.
 
-The mixin adds optional fixed-weight losses beside the autoregressive peptide
+The mixin adds fixed-weight losses alongside the autoregressive peptide
 loss: a SigLIP-style spectrum/peptide contrastive objective, per-peak fragment
 annotation objectives, and amino-acid composition supervision. The contrastive
 branch follows the sigmoid in-batch contrastive formulation from SigLIP, adapted
