@@ -1,4 +1,17 @@
-"""Open-set fragment annotation head for labeled ion-family and charge supervision."""
+"""Open-set, factorized fragment-annotation supervision for encoder peak embeddings.
+
+Each peak is supervised to recover its fragment-ion identity, predicted
+independently as an ion family (``a/b/c``/``x/y/z``) and a fragment charge
+(``1+`` or ``2+``). The label set is open: peaks
+that are noise or otherwise unexplained are not forced into a class, and a
+separate support score is trained to rank annotated peaks above unannotated ones
+within each spectrum.
+
+An optional retrieval objective links these per-peak predictions to the decoder's
+cross-attention: at each cleavage step its attention should score the peaks
+matching that prefix's fragment ions above the rest, grouped by terminus and
+charge.
+"""
 
 from dataclasses import dataclass
 from typing import cast
