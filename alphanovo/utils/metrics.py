@@ -43,13 +43,10 @@ import jiwer
 import numpy as np
 import torch
 import torchmetrics
-from alphabase.constants.atom import MASS_ISOTOPE, MASS_PROTON
+from alphabase.constants.atom import MASS_ISOTOPE
 
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.isolation_windows import (
-    compute_isotope_adjusted_precursor_bounds,
-    validate_precursor_match_mode,
-)
+from alphanovo.utils.isolation_windows import compute_isotope_adjusted_precursor_bounds
 
 # Set of metrics that cannot be processed in batches via the .update() method.
 UNBATCHABLE_METRICS = ["MassAUC", "MassPrecisionRecall", "MassRecallAtFDR"]
@@ -1380,8 +1377,7 @@ class PrecursorMatchRate(MassMetrics):
 
     The match reuses :func:`compute_isotope_adjusted_precursor_bounds` in either
     ``'ppm'`` or ``'window'`` mode, so it is identical to the precursor match applied
-    during decoding and beam-confidence scoring. Register two instances (one per mode)
-    to log ``match_rate_ppm`` and ``match_rate_window`` side by side.
+    during decoding and beam-confidence scoring.
 
     Parameters
     ----------
@@ -1414,9 +1410,9 @@ class PrecursorMatchRate(MassMetrics):
         max_len: int = 100,
     ) -> None:
         super().__init__(alphabet, isotope_error_range=list(isotope_error_range), max_len=max_len)
-        self.match_mode = validate_precursor_match_mode(match_mode)
-        if self.match_mode not in ("ppm", "window"):
+        if match_mode not in ("ppm", "window"):
             raise ValueError(f"PrecursorMatchRate supports 'ppm' or 'window', got {match_mode!r}.")
+        self.match_mode = match_mode
         self.precursor_mass_tol = precursor_mass_tol
         self.isolation_window_width = isolation_window_width
         self.add_state("matches_preds", default=torch.tensor(0.0), dist_reduce_fx="sum")
@@ -1465,8 +1461,7 @@ class PrecursorMatchRate(MassMetrics):
         prec_charge = prec_charge.to(device=preds.device, dtype=torch.float32)
 
         calc_mz = self.alphabet.calc_mass_batch_from_tokens(preds, prec_charge)
-        neutral_mass = (prec_mz - MASS_PROTON) * prec_charge
-        precursors = torch.stack([neutral_mass, prec_charge, prec_mz], dim=-1)
+        precursors = torch.stack([torch.zeros_like(prec_mz), prec_charge, prec_mz], dim=-1)
         if isolation_windows is not None:
             isolation_windows = isolation_windows.to(device=preds.device, dtype=torch.float32)
 

@@ -198,7 +198,6 @@ def hdf_to_arrow(
 
 
 def _normalize_arrow_precursor_df(precursor_df: pd.DataFrame) -> pd.DataFrame:
-    isolation_columns = set(ISOLATION_WINDOW_COLUMNS)
     if validate_isolation_window_completeness(set(precursor_df.columns)):
         for col in ISOLATION_WINDOW_COLUMNS:
             try:
@@ -218,7 +217,9 @@ def _normalize_arrow_precursor_df(precursor_df: pd.DataFrame) -> pd.DataFrame:
         if finite_rows.any() and (precursor_df.loc[finite_rows, list(ISOLATION_WINDOW_COLUMNS[1:])] < 0).any().any():
             raise ValueError("Isolation-window offsets must be non-negative.")
 
-    all_null_cols = [c for c in precursor_df.columns if precursor_df[c].isna().all() and c not in isolation_columns]
+    all_null_cols = [
+        c for c in precursor_df.columns if precursor_df[c].isna().all() and c not in ISOLATION_WINDOW_COLUMNS
+    ]
     if all_null_cols:
         logger.warning(f"Dropping all-null columns (not in source HDF): {all_null_cols}")
         precursor_df = precursor_df.drop(columns=all_null_cols)

@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 
-from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
+from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
 
 
 class ColumnConfig:
@@ -43,10 +43,6 @@ class ColumnConfig:
     isolation_window_columns: Sequence[str] = ISOLATION_WINDOW_COLUMNS
 
     @classmethod
-    def validate_isolation_window_column_selection(cls, columns: Sequence[str]) -> None:
-        validate_isolation_window_completeness(set(columns))
-
-    @classmethod
     def with_isolation_window_columns(cls, columns: list[str]) -> list[str]:
         """Return ``columns`` with the isolation-window triple appended (deduped)."""
         result = list(columns)
@@ -87,7 +83,6 @@ class ColumnConfig:
             Materialized datasets with embedded spectra don't need them.
         """
         cols: list[str] = list(custom) if custom is not None else list(cls.default_precursor)
-        cls.validate_isolation_window_column_selection(cols)
 
         if include_fragment_indices:
             for mandatory in cls.mandatory_precursor:

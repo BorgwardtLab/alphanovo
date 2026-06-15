@@ -12,13 +12,6 @@ from alphanovo.model.constraints import (
     NTerminalModificationLogitsProcessor,
     PrecursorMassLogitsProcessor,
 )
-from alphanovo.tokenizers import Alphabet
-
-
-@pytest.fixture
-def alphabet():
-    """Create a test alphabet."""
-    return Alphabet()
 
 
 @pytest.fixture
@@ -137,15 +130,16 @@ def test_masks_tokens_exceeding_mass(alphabet, precursors):
     assert processed_scores[0, alphabet.eos_idx] != float("-inf")
 
 
-def test_token_inside_isolation_window_not_masked(alphabet):
-    """A token above the ppm tolerance but inside the isolation window should remain available."""
+@pytest.mark.parametrize(("offset", "masked"), [(0.6, False), (0.8, True)])
+def test_isolation_window_upper_bound_masks_tokens(alphabet, offset, masked):
+    """A token inside the isolation window stays available; one above the upper bound is masked."""
     charge = 2.0
     input_ids = torch.tensor([[alphabet.cls_idx]])
     token_id = alphabet.vanilla_aa_indices[0].item()
     current_mz = alphabet.calc_mass_batch_from_tokens(input_ids, torch.tensor([charge]))
     min_mass_correction = sum(alphabet.masses[aa] for aa in alphabet.aa_neg_mass[1:])
     hypothetical_mz = current_mz.item() + (alphabet.token_masses[token_id].item() + min_mass_correction) / charge
-    precursors = torch.tensor([[0.0, charge, hypothetical_mz - 0.6]])
+    precursors = torch.tensor([[0.0, charge, hypothetical_mz - offset]])
     processor = PrecursorMassLogitsProcessor(
         precursors=precursors,
         alphabet=alphabet,
@@ -158,31 +152,7 @@ def test_token_inside_isolation_window_not_masked(alphabet):
 
     processed_scores = processor(input_ids, scores)
 
-    assert processed_scores[0, token_id] != float("-inf")
-
-
-def test_token_above_isolation_window_masked(alphabet):
-    """A token above every isotope-adjusted isolation window upper bound should be masked."""
-    charge = 2.0
-    input_ids = torch.tensor([[alphabet.cls_idx]])
-    token_id = alphabet.vanilla_aa_indices[0].item()
-    current_mz = alphabet.calc_mass_batch_from_tokens(input_ids, torch.tensor([charge]))
-    min_mass_correction = sum(alphabet.masses[aa] for aa in alphabet.aa_neg_mass[1:])
-    hypothetical_mz = current_mz.item() + (alphabet.token_masses[token_id].item() + min_mass_correction) / charge
-    precursors = torch.tensor([[0.0, charge, hypothetical_mz - 0.8]])
-    processor = PrecursorMassLogitsProcessor(
-        precursors=precursors,
-        alphabet=alphabet,
-        precursor_mass_tol=10.0,
-        isolation_window_width=1.4,
-        isotope_error_range=(0, 1),
-        eos_token_id=alphabet.eos_idx,
-    )
-    scores = torch.zeros(1, alphabet.vocab_size)
-
-    processed_scores = processor(input_ids, scores)
-
-    assert processed_scores[0, token_id] == float("-inf")
+    assert bool(processed_scores[0, token_id] == float("-inf")) is masked
 
 
 def test_per_spectrum_isolation_window_controls_masking(alphabet):
@@ -253,14 +223,6 @@ def test_generation_constraints_include_precursor_mass_processor(alphanovo_model
     processors, _stopping = alphanovo_model._create_generation_constraints(torch.tensor([[100.0, 2.0, 50.0]]))
 
     assert any(isinstance(processor, PrecursorMassLogitsProcessor) for processor in processors)
-
-
-def test_no_penalty_mode_omits_precursor_mass_processor(alphanovo_model):
-    """No-penalty mode keeps non-mass constraints but skips precursor mass/window pruning."""
-    alphanovo_model.precursor_match_mode = "no_penalty"
-    processors, _stopping = alphanovo_model._create_generation_constraints(torch.tensor([[100.0, 2.0, 50.0]]))
-
-    assert not any(isinstance(processor, PrecursorMassLogitsProcessor) for processor in processors)
 
 
 def test_missing_per_spectrum_isolation_window_uses_global_constraint_window(alphabet):

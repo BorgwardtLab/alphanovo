@@ -54,13 +54,10 @@ class MzMLParser(BaseSpectrumConverter):
         return index
 
     @staticmethod
-    def _get_isolation_window_value(isolation_window: dict, name: str, accession: str) -> float:
-        if name in isolation_window:
-            value = isolation_window[name]
-        elif accession in isolation_window:
-            value = isolation_window[accession]
-        else:
+    def _get_isolation_window_value(isolation_window: dict, name: str) -> float:
+        if name not in isolation_window:
             raise IsolationWindowMetadataError(f"Missing isolation-window field: {name}")
+        value = isolation_window[name]
 
         try:
             parsed_value = float(value)
@@ -77,21 +74,9 @@ class MzMLParser(BaseSpectrumConverter):
         if isolation_window is None:
             return {column: float("nan") for column in ISOLATION_WINDOW_COLUMNS}
 
-        target_mz = MzMLParser._get_isolation_window_value(
-            isolation_window,
-            "isolation window target m/z",
-            "MS:1000827",
-        )
-        lower_offset = MzMLParser._get_isolation_window_value(
-            isolation_window,
-            "isolation window lower offset",
-            "MS:1000828",
-        )
-        upper_offset = MzMLParser._get_isolation_window_value(
-            isolation_window,
-            "isolation window upper offset",
-            "MS:1000829",
-        )
+        target_mz = MzMLParser._get_isolation_window_value(isolation_window, "isolation window target m/z")
+        lower_offset = MzMLParser._get_isolation_window_value(isolation_window, "isolation window lower offset")
+        upper_offset = MzMLParser._get_isolation_window_value(isolation_window, "isolation window upper offset")
         if lower_offset < 0 or upper_offset < 0:
             raise IsolationWindowMetadataError("Isolation-window offsets must be non-negative.")
 

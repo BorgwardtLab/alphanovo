@@ -642,31 +642,6 @@ class TestMzMLParser:
         assert np.isnan(info["isolation_window_lower_offset"])
         assert np.isnan(info["isolation_window_upper_offset"])
 
-    def test_extract_precursor_info_partial_isolation_window_raises(self):
-        """Partial isolation-window metadata should fail loudly."""
-        spectrum = {
-            "precursorList": {
-                "precursor": {
-                    "isolationWindow": {
-                        "isolation window target m/z": 501.0,
-                        "isolation window lower offset": 0.4,
-                    },
-                    "selectedIonList": {
-                        "selectedIon": {
-                            "selected ion m/z": 500.0,
-                            "charge state": 2,
-                        }
-                    },
-                }
-            },
-            "scan start time": 100.0,
-            "ms level": 2,
-            "id": "scan=123",
-        }
-
-        with pytest.raises(IsolationWindowMetadataError, match="Missing isolation-window field"):
-            MzMLParser._extract_precursor_info(spectrum, 0)
-
     @pytest.mark.parametrize(
         ("field", "value", "match"),
         [

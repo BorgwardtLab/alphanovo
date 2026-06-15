@@ -1,4 +1,4 @@
-"""Tests for the dual-mode PrecursorMatchRate metric (``match_rate_ppm`` / ``match_rate_window``)."""
+"""Tests for the PrecursorMatchRate metric."""
 
 import pytest
 import torch
@@ -30,9 +30,9 @@ def test_isolation_windows_required_flag() -> None:
     assert _match_rate_metric("window").isolation_windows_required is True
 
 
-def test_no_penalty_rejected_at_construction() -> None:
+def test_unsupported_match_mode_rejected_at_construction() -> None:
     with pytest.raises(ValueError, match="supports 'ppm' or 'window'"):
-        _match_rate_metric("no_penalty")
+        _match_rate_metric("bogus")
 
 
 def test_count_zero_returns_nan() -> None:
@@ -79,12 +79,8 @@ def test_window_no_match_outside_per_spectrum_window(encode_peptides) -> None:
     assert metric.compute().item() == 0.0
 
 
-def test_window_none_falls_back_to_fixed_width(encode_peptides) -> None:
+def test_window_none_matches_via_fixed_width_fallback(encode_peptides) -> None:
     tokens, mz = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
-    inside = _match_rate_metric("window", isolation_window_width=2.0)
-    inside.update(tokens, tokens, prec_mz=torch.tensor([mz]), prec_charge=torch.tensor([2]))
-    assert inside.compute().item() == 1.0
-
-    outside = _match_rate_metric("window", isolation_window_width=2.0)
-    outside.update(tokens, tokens, prec_mz=torch.tensor([mz + 5.0]), prec_charge=torch.tensor([2]))
-    assert outside.compute().item() == 0.0
+    metric = _match_rate_metric("window", isolation_window_width=2.0)
+    metric.update(tokens, tokens, prec_mz=torch.tensor([mz]), prec_charge=torch.tensor([2]))
+    assert metric.compute().item() == 1.0

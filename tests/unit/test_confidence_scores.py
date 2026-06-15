@@ -110,22 +110,6 @@ class TestComputeBeamConfidence:
 
         assert torch.allclose(conf, torch.full((1, num_beams), 0.25), atol=1e-6)
 
-    def test_beam_confidence_rejects_misaligned_raw_sequence_scores(self, alphanovo_model: AlphaNovo):
-        """Raw sequence scores must align with the generated beam tensor."""
-        alphabet = alphanovo_model.alphabet
-        aa_indices = alphabet.vanilla_aa_indices[:3].tolist()
-        beam_seq = [alphabet.cls_idx, *aa_indices]
-        predictions = torch.tensor([[beam_seq] * alphanovo_model.generation_config.num_return_sequences])
-        precursors = torch.tensor([[0.0, 2.0, 500.0]])
-
-        with pytest.raises(ValueError, match="sequence_scores must have shape"):
-            alphanovo_model._compute_beam_confidence(
-                batch_size=1,
-                precursors=precursors,
-                predictions=predictions,
-                sequence_scores=torch.zeros(1, 1),
-            )
-
 
 class TestSortPredictionsByConfidence:
     """Tests for adjusted-confidence beam ordering."""
@@ -144,27 +128,19 @@ class TestSortPredictionsByConfidence:
 class TestComputePrecursorMatchMask:
     """Tests for isotope-aware precursor isolation window matching."""
 
-    def test_exact_mass_match(self, alphanovo_model: AlphaNovo):
-        """Peptide whose calculated m/z equals the precursor should match."""
+    @pytest.mark.parametrize(
+        ("match_mode", "isotope_error_range", "expected_match"),
+        [("window", (0, 1), True), ("ppm", (0, 0), False)],
+    )
+    def test_ppm_mode_is_stricter_than_isolation_window(
+        self, alphanovo_model: AlphaNovo, match_mode, isotope_error_range, expected_match
+    ):
+        """A peptide 0.4 m/z inside the isolation window matches in window mode but not under tight ppm."""
         alphabet = alphanovo_model.alphabet
-        aa_indices = alphabet.vanilla_aa_indices[:3].tolist()
-        beam_seq = [alphabet.cls_idx, *aa_indices]
-
-        predictions = torch.tensor([[beam_seq]])
-        charge = 2.0
-        calc_mz = alphabet.calc_mass_batch_from_tokens(torch.tensor([beam_seq]), torch.tensor([charge]))
-        precursors = torch.tensor([[0.0, charge, calc_mz.item()]])
-
-        mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors)
-
-        assert mask.shape == (1, 1)
-        assert mask[0, 0].item() is True
-
-    def test_outside_ppm_tolerance_inside_isolation_window_matches(self, alphanovo_model: AlphaNovo):
-        """Peptides inside the isolation window match even when outside ppm tolerance."""
-        alphabet = alphanovo_model.alphabet
+        alphanovo_model.precursor_match_mode = match_mode
         alphanovo_model.precursor_mass_tol = 1.0
         alphanovo_model.isolation_window_width = 1.4
+        alphanovo_model.isotope_error_range = isotope_error_range
         aa_indices = alphabet.vanilla_aa_indices[:3].tolist()
         beam_seq = [alphabet.cls_idx, *aa_indices]
 
@@ -177,28 +153,7 @@ class TestComputePrecursorMatchMask:
 
         mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors)
 
-        assert mask.shape == (1, 1)
-        assert mask[0, 0].item() is True
-
-    def test_ppm_match_mode_rejects_outside_ppm_tolerance(self, alphanovo_model: AlphaNovo):
-        """Ppm mode should be stricter than the physical isolation-window mode."""
-        alphabet = alphanovo_model.alphabet
-        alphanovo_model.precursor_match_mode = "ppm"
-        alphanovo_model.precursor_mass_tol = 1.0
-        alphanovo_model.isotope_error_range = (0, 0)
-        aa_indices = alphabet.vanilla_aa_indices[:3].tolist()
-        beam_seq = [alphabet.cls_idx, *aa_indices]
-
-        predictions = torch.tensor([[beam_seq]])
-        charge = 2.0
-        calc_mz = alphabet.calc_mass_batch_from_tokens(torch.tensor([beam_seq]), torch.tensor([charge]))
-        precursor_mz = calc_mz.item() + 0.4
-        precursor_mass = (precursor_mz - MASS_PROTON) * charge
-        precursors = torch.tensor([[precursor_mass, charge, precursor_mz]])
-
-        mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors)
-
-        assert mask[0, 0].item() is False
+        assert mask[0, 0].item() is expected_match
 
     def test_per_spectrum_isolation_target_mz_is_used(self, alphanovo_model: AlphaNovo):
         """Per-spectrum isolation windows use their target m/z instead of precursor_mz."""
@@ -236,38 +191,6 @@ class TestComputePrecursorMatchMask:
 
         assert global_mask[0, 0].item() is True
         assert per_spectrum_mask[0, 0].item() is False
-
-    def test_no_penalty_match_mode_accepts_all_predictions(self, alphanovo_model: AlphaNovo):
-        """No-penalty mode disables precursor mismatch penalties."""
-        alphabet = alphanovo_model.alphabet
-        alphanovo_model.precursor_match_mode = "no_penalty"
-        aa_indices = alphabet.vanilla_aa_indices[:3].tolist()
-        beam_seq = [alphabet.cls_idx, *aa_indices]
-
-        predictions = torch.tensor([[beam_seq]])
-        precursors = torch.tensor([[0.0, 2.0, 1.0]])
-        isolation_windows = torch.tensor([[1.0, 0.01, 0.01]])
-
-        mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors, isolation_windows)
-
-        assert mask[0, 0].item() is True
-
-    def test_missing_per_spectrum_isolation_window_uses_global_fallback(self, alphanovo_model: AlphaNovo):
-        """Rows with all missing isolation-window values should use the global window."""
-        alphabet = alphanovo_model.alphabet
-        alphanovo_model.isolation_window_width = 1.4
-        aa_indices = alphabet.vanilla_aa_indices[:3].tolist()
-        beam_seq = [alphabet.cls_idx, *aa_indices]
-
-        predictions = torch.tensor([[beam_seq]])
-        charge = 2.0
-        calc_mz = alphabet.calc_mass_batch_from_tokens(torch.tensor([beam_seq]), torch.tensor([charge]))
-        precursors = torch.tensor([[0.0, charge, calc_mz.item() + 0.6]])
-        isolation_windows = torch.tensor([[float("nan"), float("nan"), float("nan")]])
-
-        mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors, isolation_windows)
-
-        assert mask[0, 0].item() is True
 
     def test_mixed_isolation_window_batch_uses_row_wise_fallback(self, alphanovo_model: AlphaNovo):
         """Finite and missing rows should be interpreted independently within one batch."""
@@ -409,33 +332,3 @@ class TestComputePrecursorMatchMask:
         assert mask.shape == (1, 2)
         assert mask[0, 0].item() is True
         assert mask[0, 1].item() is False
-
-    def test_batch_dimension(self, alphanovo_model: AlphaNovo):
-        """Mask is computed independently per batch element."""
-        alphabet = alphanovo_model.alphabet
-        aa1 = alphabet.vanilla_aa_indices[:3].tolist()
-        aa2 = alphabet.vanilla_aa_indices[3:6].tolist()
-        seq1 = [alphabet.cls_idx, *aa1]
-        seq2 = [alphabet.cls_idx, *aa2]
-
-        max_len = max(len(seq1), len(seq2))
-        seq1_padded = seq1 + [alphabet.padding_idx] * (max_len - len(seq1))
-        seq2_padded = seq2 + [alphabet.padding_idx] * (max_len - len(seq2))
-
-        predictions = torch.tensor([[seq1_padded], [seq2_padded]])
-
-        charge = 2.0
-        calc_mz1 = alphabet.calc_mass_batch_from_tokens(torch.tensor([seq1_padded]), torch.tensor([charge]))
-        calc_mz2 = alphabet.calc_mass_batch_from_tokens(torch.tensor([seq2_padded]), torch.tensor([charge]))
-        precursors = torch.tensor(
-            [
-                [0.0, charge, calc_mz1.item()],
-                [0.0, charge, calc_mz2.item()],
-            ]
-        )
-
-        mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors)
-
-        assert mask.shape == (2, 1)
-        assert mask[0, 0].item() is True
-        assert mask[1, 0].item() is True

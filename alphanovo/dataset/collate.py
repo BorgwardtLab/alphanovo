@@ -76,12 +76,6 @@ class Collator:
         self.batch_converter = BatchConverter(alphabet)
 
     @staticmethod
-    def _optional_float(value: Any) -> float:
-        if value is None:
-            return float("nan")
-        return float(value)
-
-    @staticmethod
     def _build_isolation_windows(batch: list[dict[str, Any]]) -> torch.Tensor | None:
         has_isolation_windows = any(any(col in item for col in ISOLATION_WINDOW_COLUMNS) for item in batch)
         if not has_isolation_windows:
@@ -93,7 +87,10 @@ class Collator:
                 raise ValueError(f"Missing isolation window columns in batch item: {sorted(missing_columns)}")
 
         return torch.tensor(
-            [[Collator._optional_float(item[col]) for col in ISOLATION_WINDOW_COLUMNS] for item in batch],
+            [
+                [float("nan") if item[col] is None else float(item[col]) for col in ISOLATION_WINDOW_COLUMNS]
+                for item in batch
+            ],
             dtype=torch.float32,
         )
 

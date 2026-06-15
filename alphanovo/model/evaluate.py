@@ -45,11 +45,11 @@ def get_batchable_metrics(  # noqa: PLR0913
     max_len : int
         Maximum sequence length for padding.
     precursor_mass_tol : float
-        Ppm tolerance used by ``match_rate_ppm``.
+        Ppm tolerance for ppm-mode precursor matching.
     isolation_window_width : float
         Fixed isolation-window width used as the ``match_rate_window`` fallback.
     isotope_error_range : tuple[int, int]
-        Inclusive isotope-error range used by both match-rate metrics.
+        Inclusive isotope-error range used by the match-rate metric.
 
     Returns
     -------
@@ -93,14 +93,6 @@ def get_batchable_metrics(  # noqa: PLR0913
         f"{prefix}/mass_er": MassER(alphabet=alphabet, max_len=max_len),
         f"{prefix}/mass_matches_precursor": MassMatchesPrecursor(alphabet=alphabet, max_len=max_len),
         f"{prefix}/mass_precision_recall_batched": MassPrecisionRecallBatched(alphabet=alphabet, max_len=max_len),
-        f"{prefix}/match_rate_ppm": PrecursorMatchRate(
-            alphabet,
-            match_mode="ppm",
-            precursor_mass_tol=precursor_mass_tol,
-            isolation_window_width=isolation_window_width,
-            isotope_error_range=isotope_error_range,
-            max_len=max_len,
-        ),
         f"{prefix}/match_rate_window": PrecursorMatchRate(
             alphabet,
             match_mode="window",

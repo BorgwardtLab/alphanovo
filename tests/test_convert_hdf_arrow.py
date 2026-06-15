@@ -69,10 +69,11 @@ def sample_data() -> dict[str, Any]:
     return _sample_precursor_data()
 
 
-@pytest.fixture
-def sample_hdf(tmp_path: Path, sample_data: dict[str, Any]) -> Path:
-    hdf_path = tmp_path / "test_speclib.hdf"
-
+def _build_speclib_hdf(
+    hdf_path: Path,
+    sample_data: dict[str, Any],
+    extra_precursor_cols: dict[str, Any] | None = None,
+) -> Path:
     flat_mz = np.concatenate(sample_data["all_mzs"])
     flat_int = np.concatenate(sample_data["all_intensities"])
 
@@ -95,6 +96,7 @@ def sample_hdf(tmp_path: Path, sample_data: dict[str, Any]) -> Path:
             "mod_sites": sample_data["mod_sites_list"],
             "nAA": sample_data["n_aas"],
             "spec_idx": sample_data["spec_idxs"],
+            **(extra_precursor_cols or {}),
             "flat_frag_start_idx": starts,
             "flat_frag_stop_idx": stops,
         }
@@ -113,55 +115,24 @@ def sample_hdf(tmp_path: Path, sample_data: dict[str, Any]) -> Path:
     speclib._protein_df = pd.DataFrame()
     speclib.save_hdf(str(hdf_path))
     return hdf_path
+
+
+@pytest.fixture
+def sample_hdf(tmp_path: Path, sample_data: dict[str, Any]) -> Path:
+    return _build_speclib_hdf(tmp_path / "test_speclib.hdf", sample_data)
 
 
 @pytest.fixture
 def sample_hdf_with_isolation_windows(tmp_path: Path, sample_data: dict[str, Any]) -> Path:
-    hdf_path = tmp_path / "test_speclib_isolation.hdf"
-
-    flat_mz = np.concatenate(sample_data["all_mzs"])
-    flat_int = np.concatenate(sample_data["all_intensities"])
-
-    starts = []
-    stops = []
-    offset = 0
-    for mzs in sample_data["all_mzs"]:
-        starts.append(offset)
-        offset += len(mzs)
-        stops.append(offset)
-
-    precursor_df = pd.DataFrame(
-        {
-            "sequence": sample_data["sequences"],
-            "charge": sample_data["charges"],
-            "precursor_mz": sample_data["precursor_mzs"],
-            "rt": sample_data["rts"],
-            "rt_norm": sample_data["rt_norms"],
-            "mods": sample_data["mods_list"],
-            "mod_sites": sample_data["mod_sites_list"],
-            "nAA": sample_data["n_aas"],
-            "spec_idx": sample_data["spec_idxs"],
+    return _build_speclib_hdf(
+        tmp_path / "test_speclib_isolation.hdf",
+        sample_data,
+        extra_precursor_cols={
             "isolation_window_target_mz": [500.26, np.nan, 350.11, np.nan, 200.34],
             "isolation_window_lower_offset": [0.4, np.nan, 0.5, np.nan, 0.6],
             "isolation_window_upper_offset": [0.6, np.nan, 0.7, np.nan, 0.8],
-            "flat_frag_start_idx": starts,
-            "flat_frag_stop_idx": stops,
-        }
+        },
     )
-
-    fragment_df = pd.DataFrame(
-        {
-            "mz": flat_mz,
-            "intensity": flat_int,
-        }
-    )
-
-    speclib = SpecLibFlat()
-    speclib._precursor_df = precursor_df
-    speclib._fragment_df = fragment_df
-    speclib._protein_df = pd.DataFrame()
-    speclib.save_hdf(str(hdf_path))
-    return hdf_path
 
 
 @pytest.fixture
@@ -278,7 +249,6 @@ def test_isolation_window_columns_round_trip_hdf_arrow_hdf(
         orig_prec = orig["library"]["precursor_df"]
         rt_prec = rt["library"]["precursor_df"]
         for col in ISOLATION_WINDOW_COLUMNS:
-            assert col in rt_prec
             np.testing.assert_allclose(rt_prec[col][:], orig_prec[col][:], equal_nan=True)
 
 

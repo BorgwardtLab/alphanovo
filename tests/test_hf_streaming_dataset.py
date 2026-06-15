@@ -158,25 +158,6 @@ def test_hf_streaming_dataset_includes_isolation_window_columns_when_available(t
         assert items[1][col] is None
 
 
-def test_hf_streaming_dataset_rejects_partial_isolation_window_schema(tmp_path: Path) -> None:
-    root = tmp_path / "hf_dataset_partial_iso"
-    split_dir = root / "train"
-    split_dir.mkdir(parents=True)
-    data = _sample_shard_data()
-    data["isolation_window_target_mz"] = [500.1, 600.1]
-    _write_stream(split_dir / "data-00000-of-00001.arrow", data)
-    dataset_info = DatasetInfo(splits={"train": {"name": "train", "num_examples": 2, "num_bytes": 0}})
-    dataset_info.write_to_directory(str(root))
-
-    with pytest.raises(ValueError, match="Isolation-window metadata columns must be present together"):
-        StreamingDataset(
-            root_dir=split_dir,
-            is_preprocessed=True,
-            shuffle_buffer_size=100,
-            seed=42,
-        )
-
-
 def test_hf_streaming_dataset_yields_expected(hf_split_with_metadata: Path) -> None:
     dataset = StreamingDataset(
         root_dir=hf_split_with_metadata,

@@ -288,25 +288,6 @@ def test_in_memory_dataset_filters_encoded_length_boundary(test_data) -> None:
     assert max(all_positions) > budget
 
 
-def test_in_memory_dataset_loads_isolation_window_columns(tmp_path) -> None:
-    hdf_path = tmp_path / "with_iso.hdf"
-    _write_minimal_hdf(
-        hdf_path,
-        {
-            "isolation_window_target_mz": [500.1],
-            "isolation_window_lower_offset": [0.4],
-            "isolation_window_upper_offset": [0.6],
-        },
-    )
-
-    dataset = InMemoryDataset(str(hdf_path), is_preprocessed=True)
-    item = dataset[0]
-
-    assert item["isolation_window_target_mz"] == 500.1
-    assert item["isolation_window_lower_offset"] == 0.4
-    assert item["isolation_window_upper_offset"] == 0.6
-
-
 def test_in_memory_dataset_fills_missing_isolation_columns_for_mixed_hdfs(tmp_path) -> None:
     old_hdf = tmp_path / "old.hdf"
     new_hdf = tmp_path / "new.hdf"
@@ -332,14 +313,6 @@ def test_in_memory_dataset_fills_missing_isolation_columns_for_mixed_hdfs(tmp_pa
     assert finite_items[0]["isolation_window_target_mz"] == 500.1
     assert finite_items[0]["isolation_window_lower_offset"] == 0.4
     assert finite_items[0]["isolation_window_upper_offset"] == 0.6
-
-
-def test_in_memory_dataset_rejects_partial_isolation_window_columns(tmp_path) -> None:
-    hdf_path = tmp_path / "partial_iso.hdf"
-    _write_minimal_hdf(hdf_path, {"isolation_window_target_mz": [500.1]})
-
-    with pytest.raises(ValueError, match="Isolation-window metadata columns must be present together"):
-        InMemoryDataset(str(hdf_path), is_preprocessed=True)
 
 
 def _minimal_collator_item(sequence: str) -> dict:

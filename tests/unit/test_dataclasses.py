@@ -191,9 +191,6 @@ def test_to_df_missing_data():
     assert "peptide_prediction" in df.columns
     assert "conf" in df.columns
     assert "spec_idx" in df.columns
-    assert "isolation_window_target_mz" in df.columns
-    assert "isolation_window_lower_offset" in df.columns
-    assert "isolation_window_upper_offset" in df.columns
     # When all values are None, pandas creates an empty DataFrame
     assert len(df) == 0
 

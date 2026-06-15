@@ -16,7 +16,7 @@ import torch
 from transformers import LogitsProcessor
 
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.isolation_windows import compute_isotope_adjusted_precursor_bounds, validate_precursor_match_mode
+from alphanovo.utils.isolation_windows import compute_isotope_adjusted_precursor_bounds
 
 
 class PrecursorMassLogitsProcessor(LogitsProcessor):
@@ -40,9 +40,9 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
         Optional per-spectrum window tensor with columns
         ``[target_mz, lower_offset, upper_offset]``.
     precursor_match_mode : str
-        Precursor matching mode: ``'ppm'``, ``'window'``, or ``'no_penalty'``.
-        ``'window'`` uses the per-spectrum isolation window when present, falling
-        back to ``isolation_window_width``; ``'no_penalty'`` disables pruning.
+        Precursor matching mode: ``'ppm'`` or ``'window'``. ``'window'`` uses the
+        per-spectrum isolation window when present, falling back to
+        ``isolation_window_width``.
     isotope_error_range : tuple[int, int]
         Range of isotope errors to consider (min, max).
     eos_token_id : int
@@ -65,7 +65,7 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
         self.precursor_mass_tol = precursor_mass_tol
         self.isolation_window_width = isolation_window_width
         self.isolation_windows = isolation_windows
-        self.precursor_match_mode = validate_precursor_match_mode(precursor_match_mode)
+        self.precursor_match_mode = precursor_match_mode
         self.isotope_error_range = isotope_error_range
         self.eos_token_id = eos_token_id
 
@@ -87,9 +87,6 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
         torch.Tensor
             Modified scores with invalid tokens masked to -inf.
         """
-        if self.precursor_match_mode == "no_penalty":
-            return scores
-
         device = scores.device
         base_batch_size = self.precursors.shape[0]
         batch_size_times_beams = input_ids.shape[0]
