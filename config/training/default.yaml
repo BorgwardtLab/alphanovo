@@ -36,15 +36,6 @@ checkpoint:
   every_n_train_steps: null
   save_on_train_epoch_end: true
 
-external_eval:
-  enabled: false
-  every_n_epochs: 1
-  output_dir: ${logs.path}/external_eval
-  save_predictions: false
-  single_rank: true
-  top_k_prediction_counts: [500, 1000, 2000]
-  datasets: []
-
 multi_objective:
   enabled: true
   contrastive:
