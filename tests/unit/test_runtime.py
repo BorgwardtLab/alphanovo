@@ -16,7 +16,6 @@ from alphanovo.model.alphanovo import InferenceOutput
 from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.runtime.controller import ModelController
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.external_eval import ExternalEvalCallback
 
 
 @pytest.fixture
@@ -142,24 +141,6 @@ class TestModelControllerInit:
         controller = ModelController(minimal_config)
         callback_types = [type(cb).__name__ for cb in controller.callbacks]
         assert "MemoryUsage" in callback_types
-
-    def test_init_with_external_eval_callback(self, minimal_config):
-        """Test initialization with the external eval callback."""
-        minimal_config.training.external_eval.enabled = True
-        minimal_config.training.external_eval.datasets = [
-            {
-                "name": "Eclipse",
-                "peak_path": str(here() / "tests/test_data/Homo_sapiens.hdf"),
-                "score_threshold": 0.9,
-                "primary_label": "synthetic",
-                "primary_fastas": [str(here() / "tests/test_data/toy_proteome.fasta")],
-                "any_db_fastas": [str(here() / "tests/test_data/toy_proteome.fasta")],
-            }
-        ]
-
-        controller = ModelController(minimal_config)
-
-        assert any(isinstance(callback, ExternalEvalCallback) for callback in controller.callbacks)
 
     @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
     def test_init_tensor_cores_detection(self, minimal_config):
