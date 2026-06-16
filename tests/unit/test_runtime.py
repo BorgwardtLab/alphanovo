@@ -611,3 +611,14 @@ class TestLoadModel:
 
         controller.config.inference.model.checkpoint = str(checkpoint_path)
         controller._load_model()
+
+
+def test_committed_checkpoint_loads_into_current_model(controller) -> None:
+    """Committed ``tiny_alphanovo.ckpt`` must load into the config-built model on CPU.
+
+    Catches vocabulary or architecture drift that the GPU-gated workflow tests (skipped on CI)
+    would miss. If it fails, regenerate via ``tests/test_data/create_tiny_alphanovo.py``.
+    """
+    controller.initialize_model(load_weights=True)
+
+    assert controller.model.decoder.token_masses.shape[0] == controller.alphabet.vocab_size
