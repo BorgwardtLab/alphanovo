@@ -32,17 +32,12 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
         Precursor information: [mass, charge, m/z] for each spectrum.
     alphabet : Alphabet
         The tokenizer/alphabet for mass calculations.
-    precursor_mass_tol : float
-        Precursor mass tolerance in ppm, used when ``precursor_match_mode='ppm'``.
     isolation_window_width : float
-        Full precursor isolation window width in m/z units.
+        Full precursor isolation window width in m/z units, used as the fallback window when
+        per-spectrum metadata is absent.
     isolation_windows : torch.Tensor | None
         Optional per-spectrum window tensor with columns
         ``[target_mz, lower_offset, upper_offset]``.
-    precursor_match_mode : str
-        Precursor matching mode: ``'ppm'`` or ``'window'``. ``'window'`` uses the
-        per-spectrum isolation window when present, falling back to
-        ``isolation_window_width``.
     isotope_error_range : tuple[int, int]
         Range of isotope errors to consider (min, max).
     eos_token_id : int
@@ -53,19 +48,15 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
         self,
         precursors: torch.Tensor,
         alphabet: Alphabet,
-        precursor_mass_tol: float,
         isolation_window_width: float,
         isotope_error_range: tuple[int, int],
         eos_token_id: int,
         isolation_windows: torch.Tensor | None = None,
-        precursor_match_mode: str = "window",
     ) -> None:
         self.precursors = precursors
         self.alphabet = alphabet
-        self.precursor_mass_tol = precursor_mass_tol
         self.isolation_window_width = isolation_window_width
         self.isolation_windows = isolation_windows
-        self.precursor_match_mode = precursor_match_mode
         self.isotope_error_range = isotope_error_range
         self.eos_token_id = eos_token_id
 
@@ -110,9 +101,7 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
             precursors=self.precursors,
             isolation_windows=self.isolation_windows,
             isolation_window_width=self.isolation_window_width,
-            precursor_mass_tol=self.precursor_mass_tol,
             isotope_error_range=self.isotope_error_range,
-            precursor_match_mode=self.precursor_match_mode,
             device=device,
             dtype=current_mzs.dtype,
             repeat_interleave=num_beams,

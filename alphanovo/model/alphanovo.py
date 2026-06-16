@@ -27,7 +27,6 @@ from alphanovo.model.optimizers import AdamWConfig, OptimizerConfig, build_optim
 from alphanovo.model.outputs import InferenceOutput
 from alphanovo.model.schedulers import create_lr_scheduler
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.isolation_windows import PrecursorMatchMode, validate_precursor_match_mode
 
 
 class AlphaNovo(
@@ -70,22 +69,16 @@ class AlphaNovo(
         The maximum peptide length to decode.
     max_charge : int
         The maximum precursor charge to consider.
-    precursor_mass_tol : float, optional
-        The maximum allowable precursor mass tolerance (in ppm) for ppm-based
-        precursor metrics and legacy compatibility.
     isolation_window_width : float, optional
         Full precursor isolation window width in m/z units. Constrained beam
         confidence is penalized only when the predicted precursor m/z falls
         outside every isotope-adjusted window centered on the observed precursor
-        m/z.
+        m/z. The per-spectrum isolation window is used when present, falling back
+        to this fixed width.
     isotope_error_range : Tuple[int, int]
         Take into account the error introduced by choosing a non-monoisotopic
         peak for fragmentation by not penalizing predicted precursor m/z's that
         fit the specified isotope error inside the precursor matching bounds.
-    precursor_match_mode : {"ppm", "window"}
-        Precursor matching rule used for constrained decoding and beam confidence
-        penalties. ``'window'`` uses the per-spectrum isolation window when present,
-        falling back to ``isolation_window_width``.
     min_peptide_len : int
         The minimum length of predicted peptides.
     n_beams : int
@@ -130,9 +123,7 @@ class AlphaNovo(
         encoder_n_layers: int | None = None,
         decoder_n_layers: int | None = None,
         num_return_sequences: int = 1,
-        precursor_mass_tol: float = 50,
         isolation_window_width: float = 1.4,
-        precursor_match_mode: PrecursorMatchMode = "window",
         temperature: float = 1.0,
         top_k: int = 50,
         top_p: float | None = None,
@@ -220,9 +211,7 @@ class AlphaNovo(
         self.polynomial_power = polynomial_power
 
         # Peptide validation and mass calculation.
-        self.precursor_mass_tol = precursor_mass_tol
         self.isolation_window_width = isolation_window_width
-        self.precursor_match_mode = validate_precursor_match_mode(precursor_match_mode)
         self.isotope_error_range = isotope_error_range
         self.stop_token = self.alphabet.eos_idx
         self.padding_idx = self.alphabet.padding_idx
@@ -290,7 +279,6 @@ class AlphaNovo(
         # Evaluation metrics.
         # Wrap in ModuleDict so metrics are properly moved to device with the model
         metric_match_kwargs = {
-            "precursor_mass_tol": self.precursor_mass_tol,
             "isolation_window_width": self.isolation_window_width,
             "isotope_error_range": self.isotope_error_range,
         }

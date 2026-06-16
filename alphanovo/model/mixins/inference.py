@@ -38,12 +38,9 @@ class InferenceHelpersMixin:
         Maximum sequence length.
     - min_peptide_len : int
         Minimum peptide length.
-    - precursor_mass_tol : float
-        Precursor mass tolerance in ppm for legacy metrics and compatibility.
     - isolation_window_width : float
-        Full precursor isolation window width in m/z units.
-    - precursor_match_mode : str
-        Precursor matching mode for confidence penalties and constrained generation.
+        Full precursor isolation window width in m/z units, used as the fallback when
+        per-spectrum metadata is absent.
     - isotope_error_range : tuple[int, int]
         Isotope error range tuple.
     - generation_config : GenerationConfig
@@ -192,9 +189,7 @@ class InferenceHelpersMixin:
             precursors=precursors,
             isolation_windows=isolation_windows,
             isolation_window_width=self.isolation_window_width,
-            precursor_mass_tol=self.precursor_mass_tol,
             isotope_error_range=self.isotope_error_range,
-            precursor_match_mode=self.precursor_match_mode,
             device=device,
             dtype=calc_mzs.dtype,
             repeat_interleave=num_return_sequences,
@@ -394,12 +389,10 @@ class InferenceHelpersMixin:
             PrecursorMassLogitsProcessor(
                 precursors=precursors,
                 alphabet=self.alphabet,
-                precursor_mass_tol=self.precursor_mass_tol,
                 isolation_window_width=self.isolation_window_width,
                 isotope_error_range=self.isotope_error_range,
                 eos_token_id=self.alphabet.eos_idx,
                 isolation_windows=isolation_windows,
-                precursor_match_mode=self.precursor_match_mode,
             )
         )
 
