@@ -1,7 +1,5 @@
 from collections.abc import Sequence
 
-from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
-
 
 class ColumnConfig:
     """Centralised definition of precursor/fragment column handling.
@@ -39,17 +37,6 @@ class ColumnConfig:
         "metadata_partition_name",
         "metadata_raw_name",
     )
-
-    isolation_window_columns: Sequence[str] = ISOLATION_WINDOW_COLUMNS
-
-    @classmethod
-    def with_isolation_window_columns(cls, columns: list[str]) -> list[str]:
-        """Return ``columns`` with the isolation-window triple appended (deduped)."""
-        result = list(columns)
-        for col in cls.isolation_window_columns:
-            if col not in result:
-                result.append(col)
-        return result
 
     @classmethod
     def build_precursor_columns(

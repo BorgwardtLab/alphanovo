@@ -20,6 +20,7 @@ from alphanovo.dataset.spectra_utils import (
 from alphanovo.dataset.transforms import SpectrumTransform
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.io import get_worker_rng
+from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
 
 
 def decoder_position_count(alphabet: Alphabet, sequence: str, mods: str, mod_sites: str) -> int:
@@ -172,9 +173,9 @@ class InMemoryDataset(BaseSpectraDataset):
     -----
     Isolation-window columns are always requested as optional precursor columns
     (NaN-filled where a source lacks them). They are loaded unconditionally because
-    they feed both window-mode precursor matching during decoding and the
-    ``match_rate_window`` metric, which is logged on every evaluation regardless of
-    the active ``precursor_match_mode``. The columns are small, and harmless when a
+    they feed both isolation-window precursor matching during decoding and the
+    ``match_rate_window`` metric, which is logged on every evaluation. The columns
+    are small, and harmless when a
     source has no per-spectrum window: the scorer falls back to the configured
     fixed width.
     """
@@ -215,8 +216,8 @@ class InMemoryDataset(BaseSpectraDataset):
             include_context_metadata=context_path is not None,
         )
 
-        self._columns = ColumnConfig.with_isolation_window_columns(self._columns)
-        optional_columns = set(ColumnConfig.isolation_window_columns)
+        self._columns = list(dict.fromkeys([*self._columns, *ISOLATION_WINDOW_COLUMNS]))
+        optional_columns = set(ISOLATION_WINDOW_COLUMNS)
         fragment_columns = ColumnConfig.build_fragment_columns()
         accumulated_precursors, accumulated_fragments = load_speclibs(
             files,

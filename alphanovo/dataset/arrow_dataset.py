@@ -19,7 +19,7 @@ from alphanovo.dataset.dataset import BaseSpectraDataset, decoder_position_count
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.transforms import SpectrumTransform
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.isolation_windows import validate_isolation_window_completeness
+from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 
 
 def _discover_shards(root: Path) -> list[str]:
@@ -93,9 +93,9 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
     -----
     Isolation-window columns are always included when the materialized schema provides
     the complete triple. They are loaded unconditionally because they feed both
-    window-mode precursor matching during decoding and the ``match_rate_window`` metric,
-    which is logged on every evaluation regardless of the active ``precursor_match_mode``.
-    When the schema lacks them, matching falls back to the configured fixed width.
+    isolation-window precursor matching during decoding and the ``match_rate_window`` metric,
+    which is logged on every evaluation. When the schema lacks them, matching falls back to
+    the configured fixed width.
     """
 
     def __init__(  # noqa: PLR0913
@@ -159,7 +159,7 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         available = set(self._base_iterable.column_names)
         has_complete_triple = validate_isolation_window_completeness(available, where="materialized HF dataset")
         if has_complete_triple:
-            self._columns = ColumnConfig.with_isolation_window_columns(self._columns)
+            self._columns = list(dict.fromkeys([*self._columns, *ISOLATION_WINDOW_COLUMNS]))
 
         required = set(self._columns) | {"mzs", "intensities"} | set(self._peak_field_columns)
         missing = sorted(required - available)

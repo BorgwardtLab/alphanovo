@@ -10,6 +10,7 @@ import torch
 from transformers.utils.generic import ModelOutput
 
 from alphanovo.tokenizers import Alphabet
+from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
 
 
 @dataclass
@@ -215,15 +216,10 @@ class InferenceOutput(ModelOutput):
             "peptide_prediction": self.prediction.tolist() if self.prediction is not None else None,
             "conf": self.conf.tolist() if self.conf is not None else None,
             "spec_idx": self.spec_idx.tolist() if self.spec_idx is not None else None,
-            "isolation_window_target_mz": self.isolation_windows[:, 0].tolist()
-            if self.isolation_windows is not None
-            else None,
-            "isolation_window_lower_offset": self.isolation_windows[:, 1].tolist()
-            if self.isolation_windows is not None
-            else None,
-            "isolation_window_upper_offset": self.isolation_windows[:, 2].tolist()
-            if self.isolation_windows is not None
-            else None,
+            **{
+                name: self.isolation_windows[:, i].tolist() if self.isolation_windows is not None else None
+                for i, name in enumerate(ISOLATION_WINDOW_COLUMNS)
+            },
         }
 
         # Find length from first non-None value, or use empty list if all None

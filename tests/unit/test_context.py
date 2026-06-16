@@ -54,25 +54,6 @@ class TestContextLookup:
         assert context.shape == (32,)
 
 
-def _collator_item(**overrides):
-    """Build a minimal collator batch item, overriding any keys (e.g. isolation-window columns)."""
-    item = {
-        "charge": 2,
-        "precursor_mz": 500.0,
-        "model_precursor_mz": 500.0,
-        "rt_norm": 0.5,
-        "mods": "",
-        "mod_sites": "",
-        "sequence": "PEPTIDE",
-        "nAA": 7,
-        "spec_idx": 0,
-        "mzs": np.array([100.0, 200.0, 300.0]),
-        "intensities": np.array([1.0, 0.5, 0.2]),
-    }
-    item.update(overrides)
-    return item
-
-
 class TestCollatorWithContext:
     """Tests for Collator class with context support."""
 
@@ -112,7 +93,7 @@ class TestCollatorWithContext:
         """Collator should expose per-spectrum isolation windows as a separate tensor."""
         collator = Collator(alphabet)
         batch = [
-            _collator_item(
+            self._build_item(
                 isolation_window_target_mz=500.1,
                 isolation_window_lower_offset=0.4,
                 isolation_window_upper_offset=0.6,
@@ -128,7 +109,7 @@ class TestCollatorWithContext:
         """Collator should normalize missing isolation values before tensor construction."""
         collator = Collator(alphabet)
         batch = [
-            _collator_item(
+            self._build_item(
                 isolation_window_target_mz=None,
                 isolation_window_lower_offset=None,
                 isolation_window_upper_offset=None,
@@ -142,7 +123,7 @@ class TestCollatorWithContext:
     def test_collator_rejects_partial_isolation_window_columns(self, alphabet):
         """Isolation-window metadata must be complete when provided."""
         collator = Collator(alphabet)
-        batch = [_collator_item(isolation_window_target_mz=500.1)]
+        batch = [self._build_item(isolation_window_target_mz=500.1)]
 
         with pytest.raises(ValueError, match="Missing isolation window columns"):
             collator(batch)
