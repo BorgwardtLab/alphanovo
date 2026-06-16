@@ -2,7 +2,7 @@
 
 import math
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, get_args
 
 import torch
 import torch.nn.functional as F  # noqa: N812
@@ -18,6 +18,8 @@ except ImportError:
 from alphanovo.model.rope import MassBasis, RoPEDecoderLayer, compute_cumulative_mass, negate_rope
 from alphanovo.tokenizers.converters import BatchConverter
 from alphanovo.tokenizers.tokenizers import Alphabet
+
+PrecursorEncodingMode = Literal["sum", "concat"]
 
 
 @dataclass
@@ -124,7 +126,7 @@ class PeptideDecoder(nn.Module):
         *,
         pos_encoder: bool = True,
         reverse: bool = False,
-        precursor_encoding_mode: Literal["sum", "concat"] = "sum",
+        precursor_encoding_mode: PrecursorEncodingMode = "sum",
         include_rt: bool = False,
         use_context: bool = False,
         final_layer_norm: bool = False,
@@ -163,7 +165,7 @@ class PeptideDecoder(nn.Module):
                 "cross_attn_geometry_mode must be one of "
                 f"{sorted(valid_geometry_modes)}, got '{self.cross_attn_geometry_mode}'"
             )
-        valid_modes = {"sum", "concat"}
+        valid_modes = get_args(PrecursorEncodingMode)
         if self.precursor_encoding_mode not in valid_modes:
             raise ValueError(
                 f"precursor_encoding_mode must be one of {sorted(valid_modes)}, got '{self.precursor_encoding_mode}'"
