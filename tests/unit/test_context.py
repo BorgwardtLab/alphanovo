@@ -59,6 +59,7 @@ def _collator_item(**overrides):
     item = {
         "charge": 2,
         "precursor_mz": 500.0,
+        "model_precursor_mz": 500.0,
         "rt_norm": 0.5,
         "mods": "",
         "mod_sites": "",

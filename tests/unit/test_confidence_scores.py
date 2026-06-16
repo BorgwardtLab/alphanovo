@@ -73,14 +73,14 @@ class TestComputeBeamConfidence:
 
             decoder_input = prediction.reshape(1, -1)[:, :-1]
             target_tokens = prediction.reshape(1, -1)[:, 1:]
-            logits, _ = alphanovo_model.decoder(
+            logits = alphanovo_model.decoder(
                 decoder_input,
                 batch["precursors"],
                 encoder_outputs.last_hidden_state,
                 encoder_attention_mask,
                 encoder_mz,
                 context=context,
-            )
+            ).logits
             log_probs = functional.log_softmax(logits[:, 1:, :], dim=-1)
             expected = log_probs.gather(-1, target_tokens.unsqueeze(-1)).squeeze(-1)
             expected = expected.masked_fill(target_tokens == alphabet.padding_idx, 0.0).sum(dim=1)

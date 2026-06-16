@@ -240,14 +240,14 @@ class InferenceHelpersMixin:
             context.to(device=device).repeat_interleave(num_return_sequences, dim=0) if context is not None else None
         )
 
-        logits, _ = self.decoder(
+        logits = self.decoder(
             decoder_input,
             repeated_precursors,
             repeated_memory,
             repeated_mask,
             repeated_encoder_mz,
             context=repeated_context,
-        )
+        ).logits
         step_logits = logits[:, 1:, :]
         log_probs = functional.log_softmax(step_logits, dim=-1)
         token_log_probs = log_probs.gather(-1, target_tokens.unsqueeze(-1)).squeeze(-1)
