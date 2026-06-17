@@ -37,6 +37,7 @@ dependencies = [
     "pyahocorasick",
     "hydra-submitit-launcher",
     "alphapepttools @ git+https://github.com/pjhartout/alphapepttools.git@lazy-imports",
+    "scipy>=1.17.1",
 ]
 readme = "README.md"
 license = {file = "LICENSE"}
@@ -157,6 +158,13 @@ ignore = [
     "D",
     "ANN",
     "ARG"
+]
+"tests/proteogenomics/**.py" = [
+    "PT018",   # multi-part asserts are fine in tests
+    "PLC0415", # local imports inside test functions are intentional
+    "PERF401", # explicit loops in test data builders read clearer
+    "FBT003",  # positional booleans in RefPos assertions/fixtures
+    "N802",    # test name encodes the "X" unknown-codon case
 ]
 "nbs/**.ipynb" = [
     "D",
