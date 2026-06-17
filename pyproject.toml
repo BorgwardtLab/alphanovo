@@ -13,6 +13,8 @@ dependencies = [
     "pyyaml",
     "colorama",
     "alphabase @ git+https://github.com/MannLabs/alphabase.git@main",
+    "peptdeep",
+    "spectrum_utils",
     "torch>=2.10.0",
     "lightning",
     "depthcharge-ms==0.2.3",
@@ -42,6 +44,12 @@ license = {file = "LICENSE"}
 
 [tool.setuptools.dynamic]
 version = {attr = "alphanovo.__version__"}
+
+[tool.uv]
+# peptdeep declares numpy<2, but it runs correctly against our numpy 2.x. Override the
+# bound so resolution keeps the existing numpy instead of source-building 1.26, which
+# fails on this toolchain's GCC.
+override-dependencies = ["numpy>=2.4"]
 
 [project.optional-dependencies]
 flash = [
