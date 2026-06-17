@@ -61,3 +61,13 @@ def test_ins_without_svinsseq_is_skipped():
     ref = {"1": "ACGT" * 60}
     sv = StructuralVariant("1", 200, "INSx", "INS", 200, "<INS>", None, None, ins_seq=None)
     assert build_junction_orfs([sv], ref, window=6, min_len=2) == []
+
+
+def test_dup_second_copy_starts_at_pos_plus_one():
+    from alphanovo.proteogenomics.sv_junctions import _junction_parts
+
+    # pos0=100, end0=119: duplicated span is [101,119]; second copy must start at 101 (pos+1).
+    sv = StructuralVariant("1", 100, "DUP0", "DUP", 119, "<DUP>", None, None)
+    (_lseq, left_pos), (_rseq, right_pos) = _junction_parts(sv, {"1": "ACGT" * 40}, 6)
+    assert right_pos[0] == ("1", 101)  # not ("1", 100)
+    assert left_pos[-1] == ("1", 119)  # first copy ends at the duplicated span's end

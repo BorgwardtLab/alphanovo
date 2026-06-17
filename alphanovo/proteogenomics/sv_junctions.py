@@ -103,8 +103,10 @@ def _junction_parts(sv: StructuralVariant, ref: dict[str, str], window: int) -> 
     if sv.svtype == "DEL" and sv.end is not None:
         return _window(seq, sv.chrom, sv.pos - window + 1, window), _window(seq, sv.chrom, sv.end + 1, window)
     if sv.svtype == "DUP" and sv.end is not None:
-        # tandem head-to-tail: end of the duplicated span joined to its start
-        return _window(seq, sv.chrom, sv.end - window + 1, window), _window(seq, sv.chrom, sv.pos, window)
+        # Tandem head-to-tail: end of the duplicated span joined to its start. Symbolic-SV anchor
+        # convention (same as the DEL branch): POS is the base before the event, so the duplicated
+        # span is [pos+1, end] and the second copy starts at pos+1 (not pos).
+        return _window(seq, sv.chrom, sv.end - window + 1, window), _window(seq, sv.chrom, sv.pos + 1, window)
     if sv.svtype == "INS":
         if not sv.ins_seq:
             logger.warning("INS {} has no SVINSSEQ; skipping (no inserted sequence to search)", sv.sv_id)
