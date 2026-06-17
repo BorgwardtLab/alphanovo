@@ -20,6 +20,15 @@ def test_category_summary_counts():
     assert int(cds["count"].sum()) == 2
 
 
+def test_provenance_table_empty_keeps_schema():
+    # a peptide that matches only decoys is dropped; the table must still carry its columns
+    cm = CoordinateMap("1", [Block(0, 30, "1", 0, "match", None)])
+    by_pep = {"MK": [Hit("MK", Orf("MK", 0, OrfLocus("genome", "+", 0, 30, cm, is_decoy=True)), 0)]}
+    t = build_provenance_table(by_pep, {"MK": 0.5}, GtfIndex(), {}, donor="d")
+    assert len(t) == 0
+    assert {"peptide", "category", "variant_supported"} <= set(t.columns)
+
+
 def test_bnd_fusion_span_stays_on_one_chromosome(tmp_path):
     g = tmp_path / "g.gtf"
     g.write_text('1\ts\tgene\t1\t10\t.\t+\t.\tgene_biotype "protein_coding";\n')

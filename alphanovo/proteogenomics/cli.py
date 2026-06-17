@@ -24,6 +24,11 @@ from alphanovo.utils.fasta_mapping import parse_fasta
 app = typer.Typer(add_completion=False)
 
 
+@app.callback()
+def _main() -> None:
+    """Per-donor proteogenomic mapping (forces ``run-donor`` to be an explicit subcommand)."""
+
+
 def load_psms(path: str, min_len: int, max_len: int) -> pd.DataFrame:
     """PSM-level table (one row per spectrum match): I/L-normalized `Sequence`, `Score = exp(score)`."""
     df = pd.read_csv(path, usecols=["peptide_prediction_detokenized_unmodified", "score"])

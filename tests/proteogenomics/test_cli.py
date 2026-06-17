@@ -3,9 +3,10 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+from typer.testing import CliRunner
 
 from alphanovo.proteogenomics.annotate import GtfIndex
-from alphanovo.proteogenomics.cli import build_fdr_input, load_peptides, run_donor
+from alphanovo.proteogenomics.cli import app, build_fdr_input, load_peptides, run_donor
 from alphanovo.proteogenomics.coordinate_map import Block, CoordinateMap
 from alphanovo.proteogenomics.orf import Orf, OrfLocus
 from alphanovo.proteogenomics.search import Hit
@@ -19,6 +20,13 @@ def test_load_peptides_dedup_and_filter():
     assert "MACKDEFGHIK" not in peps  # I -> L normalized
     # dedup keeps the max Score (exp(-0.2) > exp(-0.5))
     assert peps["MACKDEFGHLK"] == pytest.approx(math.exp(-0.2))
+
+
+def test_run_donor_subcommand_is_invokable_by_name():
+    # guards the Typer single-command collapse: `cli run-donor ...` (used by the sbatch) must work
+    result = CliRunner().invoke(app, ["run-donor", "--help"])
+    assert result.exit_code == 0
+    assert "--predictions" in result.output
 
 
 def test_build_fdr_input_materializes_decoy_rows(tmp_path):
