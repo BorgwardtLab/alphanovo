@@ -6,6 +6,49 @@ candidate antibody variable-region peptides after screening out contaminants. Th
 cohort is 18 individuals with paired plasma DDA proteomics and BCR/TCR amplicon
 (AIRR-seq) data.
 
+## Figure narrative
+
+**The pitch.** De novo sequencing with AlphaNovo reads peptides straight from
+spectra, so it recovers parts of the plasma proteome a reference-database search
+structurally cannot — most importantly the *personalized* proteome. The single most
+personalized compartment of plasma is the antibody (BCR) repertoire: every
+individual's B cells generate immunoglobulin variable-region sequences by V(D)J
+recombination and somatic hypermutation, so those peptides exist in no reference
+database and are unique to that person. This figure investigates whether AlphaNovo's
+de novo plasma peptides actually capture that personalized compartment — and shows
+that they do.
+
+**End to end.** Starting from every high-confidence AlphaNovo call (score ≥ 0.9)
+across the 18 donors with paired plasma DDA and BCR-seq (AIRR):
+
+1. **Reference vs de novo.** Most calls match the human UniProt proteome (canonical);
+   the rest are non-canonical — candidates for personalized sequence.
+2. **Map to own repertoire.** Non-canonical peptides are matched against each donor's
+   *own* IgBLAST AIRR repertoire: 24,892 donor–peptide pairs land in the owner's
+   repertoire.
+3. **Filter to personalized.** Pairs also present in *other* donors' repertoires
+   (public) are dropped, leaving 272 donor-specific pairs within the 18-person panel;
+   a local cRAP contaminant screen and a length ≥ 9 cut leave **252 retained**
+   personalized peptides.
+4. **Where they map.** Retained peptides localize to antibody variable-region reads —
+   by Ig locus (IGH/IGK/IGL) and by CDR vs framework position. They are dominated by
+   framework + CDR1/CDR2, with 24 in the hypervariable CDR3 (5 IGH, 14 IGK, 5 IGL).
+
+The point is the demonstration, not the absolute count: AlphaNovo recovers an
+individual-specific slice of the proteome — the antibody variable regions — that no
+reference search would return. That is the personalized-proteome argument for de novo,
+and this figure is one panel of the broader case for de novo sequencing.
+
+**One sankey.** The target figure is a *single* sankey carrying the whole story above:
+the original peptide set on the left, the filters that *discard* peptides at each step
+(canonical, public, contaminant, too short) draining off, and the retained peptides
+resolving on the right into where they map (locus, CDR/framework). Today the repo
+renders the two halves as two diagrams — the origin sankey (`11_origin_tree.py`, where
+retained peptides map) and the disposition funnel (panel A of `14_main_figure.py`,
+what gets discarded). Merging them into the one sankey is the next refinement; the
+node definitions and counts for both halves already exist. Statistical support and
+interpretation limits for the claims above are in [Caveats](#caveats).
+
 ## Pipeline overview
 
 ```mermaid
