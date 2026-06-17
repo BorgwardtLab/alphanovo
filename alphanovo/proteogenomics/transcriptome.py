@@ -91,13 +91,20 @@ def build_transcript_orfs(
         if chrom not in personalized:
             continue
         seq, gmap = personalized[chrom]
-        # collect exon bases + personalized-genome positions in ascending genome order
+        # collect exon bases + personalized-genome positions in ascending genome order.
+        # Exon coordinates are REFERENCE (GTF) positions; map each through ref_to_personalized
+        # so the personalized sequence is indexed by personalized positions (an upstream indel
+        # shifts them) and gpos holds personalized indices for _TranscriptMap. Reference bases
+        # deleted in this donor have no personalized index and are skipped.
         bases: list[str] = []
         gpos: list[int] = []
         for ex in exons:  # exons already sorted ascending by start in read_exons
-            for p in range(ex.start, ex.end):
-                bases.append(seq[p])
-                gpos.append(p)
+            for ref_p in range(ex.start, ex.end):
+                pp = gmap.ref_to_personalized(ref_p)
+                if pp is None:
+                    continue
+                bases.append(seq[pp])
+                gpos.append(pp)
         if strand == "+":
             tx_seq = "".join(bases)
         else:
