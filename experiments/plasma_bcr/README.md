@@ -38,7 +38,7 @@ flowchart TD
 | `plasma_bcr_data.py` | Single source of truth for all paths plus thin data loaders. |
 | `bcr.py` | I=L collapse, AIRR pool building/scanning, FR/CDR region helpers. |
 | `01`–`08` | Aggregation, categorisation, reporting, IgBLAST, BCR matching, contaminant screen, final report, CDR overlap. |
-| `09`–`11` | Track plots, cross-individual overlap, origin-tree figures. |
+| `09`–`11` | Track plots, cross-individual overlap, origin sankey. |
 | `12`/`13` | Depth rarefaction and matching null (caveat quantification). |
 | `panels.py` | Shared figure styling and panel-drawing functions (read tables, draw onto axes). |
 | `14`/`15` | Main biological-validation figure and the null/rarefaction supplements. |
@@ -191,7 +191,7 @@ and `FIGURES_DIR` = `<RESULTS_DIR>/figures`. Most scripts also accept `--results
 |------|--------|-------------|
 | Peptide tracks (per region) | `09_visualize_peptide_tracks.py` | `<FIGURES_DIR>/fig_tracks_{loc}.png`, `fig_tracks_CDR3.png`, `fig_position_density.png` |
 | Sharing distribution / Jaccard / UpSets | `10_visualize_overlaps.py` | `<FIGURES_DIR>/fig_share_distribution.png`, `fig_pairwise_jaccard.png`, `fig_upset_validated.png`, `fig_upset_noncanonical.png` |
-| Origin tree (static + interactive) | `11_origin_tree.py` | `<FIGURES_DIR>/fig_origin_tree_static.png`, `fig_origin_{sunburst,icicle,treemap,sankey}.{html,png}` |
+| Origin sankey | `11_origin_tree.py` | `<FIGURES_DIR>/fig_origin_sankey.{html,png}` |
 | Depth rarefaction | `12_depth_rarefaction.py` | `<RESULTS_DIR>/12_depth_rarefaction/depth_rarefaction.png` |
 | Matching null | `13_matching_null.py` | `<RESULTS_DIR>/13_matching_null/matching_null.png` |
 | Hero / median mirror spectra (E3) | `17_fragment_evidence.py` | `<FIGURES_DIR>/hero_{n}_Ind{NN}_{pep}.{png,pdf,svg}`, `median_{n}_Ind{NN}_{pep}.{png,pdf,svg}` |
