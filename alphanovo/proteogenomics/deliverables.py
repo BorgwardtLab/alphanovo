@@ -28,6 +28,21 @@ def _best_locus(hits: list[Hit], gtf: GtfIndex) -> tuple[str, Hit, list[RefPos]]
     return next(t for t in scored if t[0] == best_cat)
 
 
+def best_category(hits: list[Hit], gtf: GtfIndex) -> str:
+    """Top-priority genomic category over a list of hits (works for target or decoy loci).
+
+    Used by the FDR input builder to label decoy-only peptides with a category so the
+    target-decoy competition (including the CDS-decoy subtraction) has decoy rows.
+    """
+    cats: list[str] = []
+    for h in hits:
+        abs_start = h.orf.aa_offset + h.aa_start
+        first = h.orf.locus.resolve(abs_start, len(h.peptide))[0]
+        gstrand = h.orf.locus.extra.get("genomic_strand", h.orf.locus.strand)
+        cats.append(gtf.categorize_locus(first, gstrand, h.orf.locus.track))
+    return collapse_priority(cats)
+
+
 def _variant_supported(pep: str, rp: list[RefPos], ref: dict[str, str], gstrand: str, track: str) -> bool:
     """Spec §6: True iff the personalized translation differs from the reference here.
 
@@ -66,7 +81,10 @@ def build_provenance_table(
         cat, h, rp = _best_locus(target_hits, gtf)
         variant_ids = sorted({r.variant_id for r in rp if r.variant_id})
         gstrand = h.orf.locus.extra.get("genomic_strand", h.orf.locus.strand)
-        valid = [r.pos for r in rp if not r.is_inserted and r.pos >= 0]
+        # For a cross-chromosome BND fusion, rp mixes coordinates from two chromosomes; restrict
+        # start/end to the reported chrom (rp[0].chrom) so they form a real genomic interval.
+        ref_chrom = rp[0].chrom
+        valid = [r.pos for r in rp if not r.is_inserted and r.pos >= 0 and r.chrom == ref_chrom]
         rows.append(
             {
                 "donor": donor,

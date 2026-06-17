@@ -12,7 +12,7 @@ from loguru import logger
 from alphanovo.proteogenomics.annotate import GtfIndex
 from alphanovo.proteogenomics.coordinate_map import Block, CoordinateMap, build_personalized_chromosome
 from alphanovo.proteogenomics.decoy import reverse_sequence
-from alphanovo.proteogenomics.deliverables import build_provenance_table, category_summary, sankey
+from alphanovo.proteogenomics.deliverables import best_category, build_provenance_table, category_summary, sankey
 from alphanovo.proteogenomics.fdr import ecdf_fdr
 from alphanovo.proteogenomics.orf import six_frame_orfs
 from alphanovo.proteogenomics.search import Hit, PeptideSearcher, decoy_class, normalize_il
@@ -37,6 +37,50 @@ def load_psms(path: str, min_len: int, max_len: int) -> pd.DataFrame:
 def load_peptides(path: str, min_len: int, max_len: int) -> dict[str, float]:
     """Unique peptides for the search, each keyed to its max PSM `Score`."""
     return load_psms(path, min_len, max_len).groupby("Sequence")["Score"].max().to_dict()
+
+
+def build_fdr_input(
+    by_pep: dict[str, list[Hit]],
+    psms: pd.DataFrame,
+    table: pd.DataFrame,
+    gtf: GtfIndex,
+) -> pd.DataFrame:
+    """Assemble the PSM-level FDR input with genuine target-decoy competition.
+
+    Target peptides (any target hit) reuse their provenance category and are labelled
+    ``Decoy="T"``; decoy-only peptides become ``Decoy="D"`` rows carrying the category of
+    their best decoy locus, so ``ecdf_fdr`` has the decoy rows its model requires (otherwise
+    ``is_d`` is always empty and it raises). Grouped by length only via ``UniqueGenome="All"``
+    (the spec removed the track axis), so targets and decoys of a length share one group.
+
+    Parameters
+    ----------
+    by_pep : dict[str, list[Hit]]
+        All hits (target and decoy) per peptide.
+    psms : pd.DataFrame
+        PSM-level ``Sequence``/``Score`` table.
+    table : pd.DataFrame
+        Target-peptide provenance (supplies each target peptide's category).
+    gtf : GtfIndex
+        Annotation, used to categorize decoy-only peptides' loci.
+
+    Returns
+    -------
+    pd.DataFrame
+        PSM-level ``Sequence, Score, Annotation, Decoy, UniqueGenome`` for ``ecdf_fdr``.
+    """
+    target_cat = dict(zip(table["peptide"], table["category"], strict=True))
+    pep_ann: list[tuple[str, str, str]] = []
+    for pep, hits in by_pep.items():
+        if pep in target_cat:
+            pep_ann.append((pep, target_cat[pep], "T"))
+        else:
+            decoy_hits = [h for h in hits if h.orf.locus.is_decoy]
+            pep_ann.append((pep, best_category(decoy_hits, gtf), "D"))
+    ann_df = pd.DataFrame(pep_ann, columns=["Sequence", "Annotation", "Decoy"])
+    fdr_in = psms.merge(ann_df, on="Sequence", how="inner")
+    fdr_in["UniqueGenome"] = "All"
+    return fdr_in
 
 
 def run_donor(  # noqa: PLR0913
@@ -111,13 +155,11 @@ def run_donor(  # noqa: PLR0913
     table = build_provenance_table(by_pep, peptides, gtf_idx, ref, donor=Path(predictions).stem)
     table["Decoy"] = [decoy_class(p, by_pep[p]) for p in table["peptide"]]
 
-    # FDR runs at PSM level: expand each peptide's annotation back onto all its PSMs so the
-    # (UniqueGenome=track, length) strata are populated, then take each peptide's best (min) Q.
+    # FDR runs at PSM level with genuine target-decoy competition: decoy-only peptides become
+    # Decoy="D" rows (the null), grouped by length only (UniqueGenome="All"). Take each target
+    # peptide's best (min) Q.
     psms = load_psms(predictions, min_len, max_len)
-    ann = table.set_index("peptide")[["category", "Decoy", "locus_type"]]
-    fdr_in = psms.merge(ann, left_on="Sequence", right_index=True, how="inner").rename(
-        columns={"category": "Annotation", "locus_type": "UniqueGenome"}
-    )
+    fdr_in = build_fdr_input(by_pep, psms, table, gtf_idx)
     try:
         fdr_out = ecdf_fdr(fdr_in)
         table["Q"] = table["peptide"].map(fdr_out.groupby("Sequence")["Q"].min()).fillna(1.0)
