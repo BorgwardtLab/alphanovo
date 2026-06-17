@@ -1,0 +1,8 @@
+##fileformat=VCFv4.2
+##FILTER=<ID=PASS,Description="passing">
+#CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO
+1	4	rs_snv	A	G	.	PASS	.
+1	7	rs_ins	C	CTT	.	PASS	.
+1	10	rs_del	GAA	G	.	PASS	.
+1	20	rs_fail	A	T	.	weak	.
+1	2	rs_multi	A	C,T	.	PASS	.
