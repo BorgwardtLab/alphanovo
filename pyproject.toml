@@ -38,6 +38,7 @@ dependencies = [
     "hydra-submitit-launcher",
     "alphapepttools @ git+https://github.com/pjhartout/alphapepttools.git@lazy-imports",
     "scipy>=1.17.1",
+    "kaleido>=1.3.0",
 ]
 readme = "README.md"
 license = {file = "LICENSE"}
