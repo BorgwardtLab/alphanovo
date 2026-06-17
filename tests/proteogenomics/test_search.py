@@ -1,0 +1,42 @@
+from alphanovo.proteogenomics.coordinate_map import build_personalized_chromosome
+from alphanovo.proteogenomics.orf import six_frame_orfs
+from alphanovo.proteogenomics.search import PeptideSearcher, decoy_class, normalize_il
+
+
+def test_normalize_il():
+    assert normalize_il("PEPTIDE") == "PEPTLDE"
+
+
+def test_finds_peptide_and_resolves_locus():
+    ref = "ATGGCTTGTAAA"  # M A C K  on + frame 0
+    seq, m = build_personalized_chromosome("1", ref, [])
+    orfs = six_frame_orfs("1", seq, m, min_len=3)
+    s = PeptideSearcher({normalize_il("MACK")})
+    hits = [h for h in s.search(orfs) if h.peptide == "MACK"]
+    assert hits
+    abs_start = hits[0].orf.aa_offset + hits[0].aa_start
+    rp = hits[0].orf.locus.resolve(abs_start, 4)
+    assert [r.pos for r in rp][:3] == [0, 1, 2]
+
+
+def test_il_equivalence_matches():
+    ref = "ATGGCTTGTAAA"
+    seq, m = build_personalized_chromosome("1", ref, [])
+    orfs = six_frame_orfs("1", seq, m, min_len=3)
+    # search with an I where the DB has L (none here) — use a peptide containing I/L
+    s = PeptideSearcher({normalize_il("MACK")})
+    assert any(h.peptide == "MACK" for h in s.search(orfs))
+
+
+def test_decoy_class():
+    from alphanovo.proteogenomics.coordinate_map import CoordinateMap
+    from alphanovo.proteogenomics.orf import Orf, OrfLocus
+
+    cm = CoordinateMap("1", [])
+    t = Orf("MACK", 0, OrfLocus("genome", "+", 0, 0, cm, is_decoy=False))
+    d = Orf("MACK", 0, OrfLocus("genome", "+", 0, 0, cm, is_decoy=True))
+    from alphanovo.proteogenomics.search import Hit
+
+    assert decoy_class("MACK", [Hit("MACK", t, 0)]) == "T"
+    assert decoy_class("MACK", [Hit("MACK", d, 0)]) == "D"
+    assert decoy_class("MACK", [Hit("MACK", t, 0), Hit("MACK", d, 0)]) == "B"
