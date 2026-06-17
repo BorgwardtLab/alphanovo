@@ -44,6 +44,7 @@ flowchart TD
 | `14`/`15` | Main biological-validation figure and the null/rarefaction supplements. |
 | `06b` | Confirmatory human-proteome contaminant screen (E5). |
 | `16`/`17`/`18` | Claim-strengthening add-ons: IMGT germline/SHM partition (E2), MS fragment-ion evidence (E3), clonal-lineage check (E4). |
+| `peptdeep_predict.py` | AlphaPeptDeep MS2 prediction + per-peptide NCE calibration for the E3 mirror spectra. |
 | `collect_claim_results.py` | Consolidate the E1–E5 result tables across all model variants into one markdown summary. |
 
 All scripts are Typer CLIs; run them from the repo root.
@@ -193,7 +194,7 @@ and `FIGURES_DIR` = `<RESULTS_DIR>/figures`. Most scripts also accept `--results
 | Origin tree (static + interactive) | `11_origin_tree.py` | `<FIGURES_DIR>/fig_origin_tree_static.png`, `fig_origin_{sunburst,icicle,treemap,sankey}.{html,png}` |
 | Depth rarefaction | `12_depth_rarefaction.py` | `<RESULTS_DIR>/12_depth_rarefaction/depth_rarefaction.png` |
 | Matching null | `13_matching_null.py` | `<RESULTS_DIR>/13_matching_null/matching_null.png` |
-| Hero annotated spectra (E3) | `17_fragment_evidence.py` | `<RESULTS_DIR>/17_fragment_evidence/hero_{n}_Ind{NN}_{pep}.{png,svg}` |
+| Hero / median mirror spectra (E3) | `17_fragment_evidence.py` | `<FIGURES_DIR>/hero_{n}_Ind{NN}_{pep}.{png,pdf,svg}`, `median_{n}_Ind{NN}_{pep}.{png,pdf,svg}` |
 | Clonotype-sharing comparison | `clonotype_sharing_explore.py` | `/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/clonotype_sharing_explore/clonotype_sharing_compare.png` (hardcoded) |
 
 `panels.py` holds the shared `draw_*`/`load_*` functions for these panels and produces no
@@ -211,7 +212,7 @@ the shared pools/IgBLAST, and write self-contained result tables next to them.
 |---|------|-----------|-----------------------------------------------|
 | E1 | Full-depth donor-specificity null | `13` (len≥9) | `13_matching_null_len9/null_summary.tsv` |
 | E2 | Germline vs SHM partition + per-stratum null | `16_imgt_partition.py` | `16_imgt_partition/{peptide_strata,stratum_null_summary}.tsv` |
-| E3 | MS fragment-ion evidence | `17_fragment_evidence.py` | `17_fragment_evidence/{fragment_evidence.tsv,hero_*.png/svg}` |
+| E3 | MS fragment-ion evidence | `17_fragment_evidence.py` | `17_fragment_evidence/fragment_evidence.tsv`, `figures/{hero,median}_*.{png,pdf,svg}` |
 | E4 | Clonal-lineage check | `18_clonal_lineage.py` | `19_clonal_lineage/clonal_lineage{,_summary}.tsv` |
 | E5 | Human contaminant screen (confirmatory) | `06b_human_screen.py` | `06_blast/human_screen.tsv` |
 | E6 | WGS personalized-proteome panel | — | blocked: needs per-donor WGS VCFs + multi-fluid de novo predictions (absent under `$SOURCE`) |
@@ -221,6 +222,17 @@ streaming `awk` pass over the multi-GB AIRR) to count somatic substitutions; E3 
 the per-run alphabase `*_fragann_*.hdf` SpecLibs (`--hdf-dir`), whose fragment stores
 hold the **observed** annotated spectrum (coverage / ions / explained intensity), so no
 raw `.raw`/`.d` is needed.
+
+E3 also renders mirror spectra: the observed spectrum upward against the AlphaPeptDeep
+(`peptdeep`) predicted b/y spectrum downward, on the shared fragment grid. The SpecLibs
+store `nce=0`, so `peptdeep_predict.py` calibrates the collision energy per peptide over
+`--nce-grid` (default `20,45,2.5`, instrument `--instrument Lumos`), keeping the value
+that maximizes spectral-contrast-angle similarity (`SA` in the title). Two sets are
+written: `hero_*` (best b/y coverage, region-diverse) and `median_*` (`--n-median`, the
+middle of the composite evidence distribution — representative rather than best, since de
+novo score is ~0.99 for every retained peptide and cannot rank them). The pretrained
+weights download to `~/peptdeep` on first use, so the first run must be on a login node
+(compute nodes have no internet).
 
 Run across all four variants with the two SLURM arrays (one task per variant; the heavy
 per-stratum null is separate so it can take a big-memory slice):
