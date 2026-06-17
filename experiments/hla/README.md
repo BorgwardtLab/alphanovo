@@ -33,6 +33,65 @@ flowchart TD
 AlphaNovo benchmark variants. Binding prediction can either submit NetMHCpan jobs
 or reuse existing all-sample `binding_predictions.tsv` files for subset outputs.
 
+## Figure narrative
+
+The panels make two separate arguments on two separate datasets — keep them
+distinct when reading the figure:
+
+- **A375 binder recovery** — one melanoma line (CVCL_0132, genotype below).
+  *Do de novo predictions recover genuine HLA-I ligands, and is AlphaNovo
+  competitive with other de novo models?*
+- **IFN-γ immunopeptidome** — 29 paired baseline/IFN-γ cell lines (in-house
+  Mann-lab "DARK"/Elledge data; provenance and citations in
+  `IFNg_panel_citations.md`). *Does IFN-γ reshape the presented repertoire the
+  way the biology predicts, and is that visible in de novo as well as reference
+  peptides?*
+
+### A375 binder recovery
+
+- **Binder-recovery curve** (`run_binder_curve.py`). x-axis: confidence
+  percentile cutoff on each model's native score; y-axis: cumulative fraction of
+  retained peptides that NetMHCpan calls A375 binders (EL %rank ≤ 2). A curve
+  that stays high toward the high-confidence end means the model's score is
+  informative about true presentation; AlphaNovo is plotted against InstaNovo and
+  π-PrimeNovo on the same files. "Binder" is defined by NetMHCpan over its
+  supported lengths (8–14, I/L-merged), so this is recovery *relative to
+  NetMHCpan*, not ground truth.
+- **Reference logos + binder counts** (`plot_logo_binder_counts.py`). Per A375
+  allele, the DTU/NetMHCpan reference motif (bits) with each model's binder count
+  and binder ratio beneath it. This reports per-allele coverage and yield (how
+  many of each model's calls land on each allele), not motif quality.
+- **Motif logos** (`plot_motif_logos.py`, supplementary). AlphaNovo's observed
+  binder motif mirrored against the reference PSSM per allele. This is an
+  **internal consistency check, not independent motif recovery** — the observed
+  motif is built only from peptides NetMHCpan already accepted as binders, so
+  agreement is largely guaranteed by construction. Full caveats (null floor,
+  anti-conservative bootstrap) are in the "Framing (important)" note under
+  [Supplementary motif logos](#supplementary-motif-logos-alphanovo-vs-netmhcpan-reference).
+
+### IFN-γ immunopeptidome
+
+IFN-γ up-regulates MHC-I and switches the constitutive proteasome for the
+immunoproteasome, changing C-terminal cleavage chemistry and the set of peptides
+presented (Zhou 2009). The two IFN-γ panels probe both halves of that.
+
+- **Hydrophobic-shift grid** (`plot_ifngamma_grid.py`; the table is built by
+  `plot_reference_binder_counts.py --panels ifngamma`). Per paired cell line:
+  y-axis = treated − baseline shift (percentage points) in the frequency of
+  hydrophobic residues (`LFYWMIVA`) at the peptide terminus; x-axis = log2
+  fold-change of summed HLA-A/B/C proteome signal (how strongly that line
+  up-regulates MHC-I). The 2×2 grid is rows = peptide source (reference vs
+  AlphaNovo peptides) × columns = N- vs C-terminus, with the dashed linear fit on
+  the C-terminus. The intended reading: lines that up-regulate MHC-I more show a
+  larger terminal hydrophobicity shift, and the trend holds for de novo
+  (AlphaNovo) peptides, not just reference ones.
+- **Peptide-sharing Jaccard** (`plot_reference_binder_counts.py`). Pairwise
+  Jaccard of reproducibly-detected peptide sets in three strata: technical
+  replicates (untreated), technical replicates (IFN-γ), and case-control
+  (baseline vs treated). Treatment-driven reshaping shows up as case-control
+  overlap sitting below technical overlap; significance on the brackets is a
+  per-cell-line paired sign-flip permutation test.
+
 ## Dependencies
 
 Install the HLA optional dependency group when regenerating the IFN-gamma panel
