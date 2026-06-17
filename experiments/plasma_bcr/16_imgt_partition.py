@@ -40,7 +40,7 @@ Pipeline
     <pools>                               (repertoire null)
            |
            v
-    results/16_imgt_partition/peptide_strata.tsv        per-peptide germline/SHM + region
+    results/16_imgt_partition/peptide_strata.tsv        per-peptide germline/SHM + region + nearest-germline allele
     results/16_imgt_partition/stratum_null_summary.tsv  per-stratum observed + null stats
 """
 
@@ -69,8 +69,8 @@ STD_AA = set("ACDEFGHIKLMNPQRSTVWY")
 _G: dict = {}
 
 
-def extract_germline(ind: int, needed_ids: set[str]) -> dict[str, tuple[str, str]]:
-    """Pull ``sequence_id -> (sequence_alignment_aa, germline_alignment_aa)`` from AIRR.
+def extract_germline(ind: int, needed_ids: set[str]) -> dict[str, tuple[str, str, str, str]]:
+    """Pull ``sequence_id -> (sequence_alignment_aa, germline_alignment_aa, v_call, j_call)``.
 
     A single streaming ``awk`` pass over the donor's multi-GB AIRR keeps only the
     matched ``sequence_id``s; columns are located by name from the header so the
@@ -85,8 +85,9 @@ def extract_germline(ind: int, needed_ids: set[str]) -> dict[str, tuple[str, str
 
     Returns
     -------
-    dict[str, tuple[str, str]]
-        Matched ``sequence_id`` to its ``(sequence_alignment_aa, germline_alignment_aa)``.
+    dict[str, tuple[str, str, str, str]]
+        Matched ``sequence_id`` to its ``(sequence_alignment_aa, germline_alignment_aa,
+        v_call, j_call)``.
     """
     fp = airr_path(ind)
     if not fp.exists():
@@ -99,8 +100,9 @@ def extract_germline(ind: int, needed_ids: set[str]) -> dict[str, tuple[str, str
     prog = (
         r"BEGIN{while((getline l < idf)>0) want[l]=1}"
         r'FNR==1{for(i=1;i<=NF;i++){if($i=="sequence_id")s=i;'
-        r'if($i=="sequence_alignment_aa")a=i;if($i=="germline_alignment_aa")g=i}next}'
-        r'($s in want){print $s"\t"$a"\t"$g}'
+        r'if($i=="sequence_alignment_aa")a=i;if($i=="germline_alignment_aa")g=i;'
+        r'if($i=="v_call")v=i;if($i=="j_call")j=i}next}'
+        r'($s in want){print $s"\t"$a"\t"$g"\t"$v"\t"$j}'
     )
     try:
         out = subprocess.run(  # noqa: S603
@@ -111,33 +113,35 @@ def extract_germline(ind: int, needed_ids: set[str]) -> dict[str, tuple[str, str
         ).stdout
     finally:
         Path(ids_file).unlink(missing_ok=True)
-    rec: dict[str, tuple[str, str]] = {}
+    rec: dict[str, tuple[str, str, str, str]] = {}
     for line in out.splitlines():
         parts = line.split("\t")
-        if len(parts) == 3:
-            rec[parts[0]] = (parts[1], parts[2])
+        if len(parts) == 5:
+            rec[parts[0]] = (parts[1], parts[2], parts[3], parts[4])
     return rec
 
 
-def nearest_germline(peptide: str, records: list[tuple[str, str]]) -> dict:
+def nearest_germline(peptide: str, records: list[tuple[str, str, str, str]]) -> dict:
     """Minimum somatic-substitution count of ``peptide`` over its matched reads.
 
     Parameters
     ----------
     peptide : str
         The retained peptide.
-    records : list[tuple[str, str]]
-        ``(sequence_alignment_aa, germline_alignment_aa)`` for each matched read.
+    records : list[tuple[str, str, str, str]]
+        ``(sequence_alignment_aa, germline_alignment_aa, v_call, j_call)`` for each
+        matched read.
 
     Returns
     -------
     dict
         ``min_subs`` (nearest-germline substitutions), ``junctional`` (peptide span
-        overlaps an N-region position in its nearest read), and ``n_scored`` reads.
+        overlaps an N-region position in its nearest read), ``n_scored`` reads, and
+        ``v_call``/``j_call`` (the IgBLAST allele calls of the nearest-germline read).
     """
     pep_il = il(peptide)
-    best_subs, best_junc, n_scored = None, False, 0
-    for seq_aa, germ_aa in records:
+    best_subs, best_junc, best_v, best_j, n_scored = None, False, "", "", 0
+    for seq_aa, germ_aa, v_call, j_call in records:
         if not isinstance(seq_aa, str) or not isinstance(germ_aa, str):
             continue
         loc = locate_peptide(peptide, seq_aa)
@@ -151,8 +155,14 @@ def nearest_germline(peptide: str, records: list[tuple[str, str]]) -> dict:
         subs = sum(1 for o, g in zip(pep_il, germ_span) if g in STD_AA and o != g)
         junc = any(g not in STD_AA for g in germ_span)
         if best_subs is None or subs < best_subs:
-            best_subs, best_junc = subs, junc
-    return {"min_subs": best_subs if best_subs is not None else -1, "junctional": best_junc, "n_scored": n_scored}
+            best_subs, best_junc, best_v, best_j = subs, junc, v_call, j_call
+    return {
+        "min_subs": best_subs if best_subs is not None else -1,
+        "junctional": best_junc,
+        "n_scored": n_scored,
+        "v_call": best_v,
+        "j_call": best_j,
+    }
 
 
 def _specific_by_stratum(hits: dict[str, set[int]]) -> dict[str, int]:
@@ -236,7 +246,7 @@ def main(
     # Fetch germline for the matched reads, donors scanned concurrently.
     ids_by_ind = {int(i): set(sub["sequence_id"].astype(str)) for i, sub in matches.groupby("individual")}
     logger.info(f"Pulling germline_alignment_aa for {sum(len(s) for s in ids_by_ind.values()):,} matched reads ...")
-    germ: dict[int, dict[str, tuple[str, str]]] = {}
+    germ: dict[int, dict[str, tuple[str, str, str, str]]] = {}
     with ThreadPoolExecutor(max_workers=min(N_INDIVIDUALS, 18)) as ex:
         futs = {ex.submit(extract_germline, ind, ids): ind for ind, ids in ids_by_ind.items()}
         for fut in as_completed(futs):
@@ -245,7 +255,7 @@ def main(
             logger.info(f"  Ind{ind:02d}: germline for {len(germ[ind]):,}/{len(ids_by_ind[ind]):,} matched reads")
 
     # Per-peptide nearest-germline classification.
-    recs_by_pep: dict[tuple[int, str], list[tuple[str, str]]] = {}
+    recs_by_pep: dict[tuple[int, str], list[tuple[str, str, str, str]]] = {}
     for ind, sub in matches.groupby("individual"):
         gmap = germ.get(int(ind), {})
         for pep, g in sub.groupby("peptide"):
@@ -274,6 +284,8 @@ def main(
                 "nearest_germline_subs": subs,
                 "junctional": ng["junctional"],
                 "n_reads_scored": ng["n_scored"],
+                "germline_v_call": ng["v_call"],
+                "germline_j_call": ng["j_call"],
                 "germline_status": germline_status,
             }
         )
