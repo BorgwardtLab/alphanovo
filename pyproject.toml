@@ -38,6 +38,7 @@ dependencies = [
     "watchdog>=6.0.0",
     "pyahocorasick",
     "hydra-submitit-launcher",
+    "kaleido>=1.3.0",
 ]
 readme = "README.md"
 license = {file = "LICENSE"}
