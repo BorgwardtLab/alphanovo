@@ -69,6 +69,52 @@ def test_utr_is_per_gene_not_chromosome_wide(tmp_path):
     assert idx.categorize("1", 210, "+") == "5'UTR"
 
 
+def test_utr_per_transcript_ignores_noncoding_tightest_gene(tmp_path):
+    p = tmp_path / "t.gtf"
+    p.write_text(
+        '1\ts\tgene\t1\t1000\t.\t+\t.\tgene_biotype "protein_coding";\n'
+        '1\ts\texon\t1\t1000\t.\t+\t.\ttranscript_id "txC"; gene_biotype "protein_coding";\n'
+        '1\ts\tCDS\t500\t600\t.\t+\t0\ttranscript_id "txC"; gene_biotype "protein_coding";\n'
+        '1\ts\tgene\t1\t100\t.\t+\t.\tgene_biotype "lincRNA";\n'
+        '1\ts\texon\t1\t100\t.\t+\t.\ttranscript_id "txL"; gene_biotype "lincRNA";\n'
+    )
+    idx = GtfIndex.from_file(str(p))
+    # pos 49 is txC's 5'UTR (before CDS at 0-based 499); the short lincRNA must not flip it to 3'UTR
+    assert idx.categorize("1", 49, "+") == "5'UTR"
+
+
+def test_utr_per_transcript_ignores_nested_gene_cds(tmp_path):
+    p = tmp_path / "n.gtf"
+    p.write_text(
+        '1\ts\tgene\t1\t5000\t.\t+\t.\tgene_biotype "protein_coding";\n'
+        '1\ts\texon\t1\t5000\t.\t+\t.\ttranscript_id "txO"; gene_biotype "protein_coding";\n'
+        '1\ts\tCDS\t2001\t3000\t.\t+\t0\ttranscript_id "txO"; gene_biotype "protein_coding";\n'
+        '1\ts\tgene\t101\t900\t.\t+\t.\tgene_biotype "protein_coding";\n'
+        '1\ts\texon\t101\t900\t.\t+\t.\ttranscript_id "txN"; gene_biotype "protein_coding";\n'
+        '1\ts\tCDS\t201\t800\t.\t+\t0\ttranscript_id "txN"; gene_biotype "protein_coding";\n'
+    )
+    idx = GtfIndex.from_file(str(p))
+    # pos 1500 is txO's 5'UTR (before txO CDS at 0-based 2000); the nested gene's CDS must not contaminate
+    assert idx.categorize("1", 1500, "+") == "5'UTR"
+
+
+def test_utr_in_envelope_alt_exon_uses_own_transcript(tmp_path):
+    p = tmp_path / "a.gtf"
+    p.write_text(
+        '1\ts\tgene\t1\t6000\t.\t+\t.\tgene_biotype "protein_coding";\n'
+        '1\ts\texon\t1001\t1400\t.\t+\t.\ttranscript_id "tx1"; gene_biotype "protein_coding";\n'
+        '1\ts\texon\t1701\t2000\t.\t+\t.\ttranscript_id "tx1"; gene_biotype "protein_coding";\n'
+        '1\ts\tCDS\t1001\t1400\t.\t+\t0\ttranscript_id "tx1"; gene_biotype "protein_coding";\n'
+        '1\ts\tCDS\t1701\t2000\t.\t+\t0\ttranscript_id "tx1"; gene_biotype "protein_coding";\n'
+        '1\ts\texon\t1501\t1600\t.\t+\t.\ttranscript_id "tx2"; gene_biotype "protein_coding";\n'
+        '1\ts\texon\t5001\t5100\t.\t+\t.\ttranscript_id "tx2"; gene_biotype "protein_coding";\n'
+        '1\ts\tCDS\t5001\t5100\t.\t+\t0\ttranscript_id "tx2"; gene_biotype "protein_coding";\n'
+    )
+    idx = GtfIndex.from_file(str(p))
+    # pos 1549 sits inside tx1's CDS envelope but is tx2's 5'UTR exon -> per-transcript must win
+    assert idx.categorize("1", 1549, "+") == "5'UTR"
+
+
 def test_collapse_priority():
     assert collapse_priority(["intronic", "CDS", "intergenic"]) == "CDS"
     assert collapse_priority(["intergenic", "antisense"]) == "intergenic"

@@ -12,6 +12,7 @@ from alphanovo.proteogenomics.coordinate_map import RefPos
 CATEGORY_PRIORITY = ["CDS", "5'UTR", "3'UTR", "off-frame-CDS", "ncRNA", "intronic", "intergenic", "antisense", "fusion"]
 _RANK = {c: i for i, c in enumerate(CATEGORY_PRIORITY)}
 _BIOTYPE = re.compile(r'gene_biotype "([^"]+)"')
+_TXID = re.compile(r'transcript_id "([^"]+)"')
 _CODING = {"protein_coding"}
 
 
@@ -22,6 +23,7 @@ class _Feat:
     strand: str
     coding: bool
     frame: int = 0  # GTF phase, CDS only
+    transcript_id: str | None = None
 
 
 @dataclass
@@ -29,6 +31,7 @@ class GtfIndex:
     genes: dict[str, list[_Feat]] = field(default_factory=dict)
     exons: dict[str, list[_Feat]] = field(default_factory=dict)
     cds: dict[str, list[_Feat]] = field(default_factory=dict)
+    cds_by_tx: dict[str, list[_Feat]] = field(default_factory=dict)
 
     @classmethod
     def from_file(cls, path: str) -> GtfIndex:
@@ -44,11 +47,16 @@ class GtfIndex:
                 bt = _BIOTYPE.search(f[8])
                 coding = bool(bt and bt.group(1) in _CODING)
                 frame = int(f[7]) if f[2] == "CDS" and f[7] in {"0", "1", "2"} else 0
-                feat = _Feat(int(f[3]) - 1, int(f[4]), f[6], coding, frame)
+                tid = _TXID.search(f[8])
+                feat = _Feat(int(f[3]) - 1, int(f[4]), f[6], coding, frame, tid.group(1) if tid else None)
                 buckets[f[2]].setdefault(f[0], []).append(feat)
         for d in (idx.genes, idx.exons, idx.cds):
             for chrom in d:
                 d[chrom].sort(key=lambda x: x.start)
+        for chrom_cds in idx.cds.values():
+            for c in chrom_cds:
+                if c.transcript_id:
+                    idx.cds_by_tx.setdefault(c.transcript_id, []).append(c)
         return idx
 
     @staticmethod
@@ -95,15 +103,35 @@ class GtfIndex:
         if in_exon:
             if not any(g.coding for g in same_genes):
                 return "ncRNA"
-            gene = min(same_genes, key=lambda g: g.end - g.start)  # tightest containing gene
+            return self._utr_category(chrom, pos, strand, in_exon, same_genes)
+        return "intronic"
+
+    def _utr_category(self, chrom: str, pos: int, strand: str, exon_hits: list[_Feat], same_genes: list[_Feat]) -> str:
+        """Decide 5'/3'UTR against the containing transcript's CDS extent (plan P1 fix #6).
+
+        Iterates the exons overlapping ``pos`` and uses the CDS extent of the first coding
+        transcript among them, so a non-coding or nested gene's CDS cannot mislabel the locus.
+        Falls back to the tightest *coding* gene's CDS span only when features carry no
+        ``transcript_id`` (minimal GTFs).
+        """
+        for ex in exon_hits:
+            tcds = self.cds_by_tx.get(ex.transcript_id) if ex.transcript_id else None
+            if not tcds:
+                continue
+            if pos < min(c.start for c in tcds):
+                return "5'UTR" if strand == "+" else "3'UTR"
+            if pos >= max(c.end for c in tcds):
+                return "3'UTR" if strand == "+" else "5'UTR"
+        coding_genes = [g for g in same_genes if g.coding]
+        if coding_genes:
+            gene = min(coding_genes, key=lambda g: g.end - g.start)
             gene_cds = [c for c in self.cds.get(chrom, []) if c.strand == strand and gene.start <= c.start < gene.end]
             if gene_cds:
                 if pos < min(c.start for c in gene_cds):
                     return "5'UTR" if strand == "+" else "3'UTR"
                 if pos >= max(c.end for c in gene_cds):
                     return "3'UTR" if strand == "+" else "5'UTR"
-            return "3'UTR" if strand == "+" else "5'UTR"
-        return "intronic"
+        return "3'UTR" if strand == "+" else "5'UTR"
 
     def categorize_locus(self, refpos: RefPos, strand: str, track: str) -> str:
         if track == "junction":
