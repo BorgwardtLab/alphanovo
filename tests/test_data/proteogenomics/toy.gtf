@@ -1,0 +1,2 @@
+1	src	exon	1	6	.	+	.	transcript_id "tx1"; gene_biotype "protein_coding";
+1	src	exon	13	18	.	+	.	transcript_id "tx1"; gene_biotype "protein_coding";
