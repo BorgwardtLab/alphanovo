@@ -1,7 +1,7 @@
 """Data layer for the WGS personalized-proteome variant-recovery analysis (E6).
 
 Each WGS donor (``s01`` ... ``s19``, no ``s04``; 18 total) has a personalised
-mutated-protein FASTA (``fasta/<sample>_mutated_peptide_sequences.fasta``): one entry
+mutated-protein FASTA (``<sample>.mutated_peptide_sequences.fasta``): one entry
 per germline missense variant, the reference UniProt protein with that single amino-acid
 change applied. Headers carry the gene and the change, e.g.
 
@@ -29,9 +29,7 @@ from pathlib import Path
 import pandas as pd
 from bcr import il
 
-WGS_DIR = Path(os.environ.get("PLASMA_BCR_WGS", "/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/wgs"))
-FASTA_DIR = WGS_DIR / "fasta"
-MAF_DIR = WGS_DIR / "maf"
+FASTA_DIR = Path(os.environ.get("PLASMA_BCR_WGS_FASTA", "/fs/pool/pool-mann-projects/MaxZ/alternate fasta files"))
 
 _HEADER_RE = re.compile(
     r">sp\|(?P<acc>[A-Za-z0-9]+)_(?P<ref>[A-Z])(?P<pos>\d+)(?P<var>[A-Z*])\|(?P<name>\S+).*?GN=(?P<gene>\S+)"
@@ -39,8 +37,8 @@ _HEADER_RE = re.compile(
 
 
 def samples() -> list[str]:
-    """WGS sample ids from ``samples.txt`` (e.g. ``['s01', 's02', ..., 's19']``)."""
-    return [s.strip() for s in (WGS_DIR / "samples.txt").read_text().splitlines() if s.strip()]
+    """WGS sample ids discovered from the FASTA dir (e.g. ``['s01', 's02', ..., 's19']``)."""
+    return sorted(p.name.split(".", 1)[0] for p in FASTA_DIR.glob("s*.mutated_peptide_sequences.fasta"))
 
 
 @dataclass(frozen=True)
@@ -72,7 +70,7 @@ def parse_mutated_proteins(sample: str) -> list[Variant]:
     indels, encoded differently) are skipped and counted by the caller via the returned
     list length vs. the raw entry count.
     """
-    fp = FASTA_DIR / f"{sample}_mutated_peptide_sequences.fasta"
+    fp = FASTA_DIR / f"{sample}.mutated_peptide_sequences.fasta"
     if not fp.exists():
         raise FileNotFoundError(f"Missing mutated-protein FASTA for {sample}: {fp}")
     out: list[Variant] = []

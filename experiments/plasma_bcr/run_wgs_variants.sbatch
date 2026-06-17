@@ -18,7 +18,7 @@ VARIANTS=(peptdeep_1pp peptdeep_2pp peptdeep_retrained_1pp peptdeep_retrained_2p
 cd "$REPO"
 export PYTHONUNBUFFERED=1
 export PLASMA_BCR_SOURCE=/fs/pool/pool-mann-projects/Johannes/Plasma_BCR
-export PLASMA_BCR_WGS=/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/wgs
+export PLASMA_BCR_WGS_FASTA="/fs/pool/pool-mann-projects/MaxZ/alternate fasta files"
 echo "start=$(date -Is) host=$(hostname)"
 
 for v in "${VARIANTS[@]}"; do
