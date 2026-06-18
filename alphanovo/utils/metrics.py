@@ -1373,17 +1373,23 @@ class MassMatchesPrecursor(MassMetrics):
 
 
 class PrecursorMatchRate(MassMetrics):
-    """Fraction of predicted peptides whose theoretical m/z falls inside the precursor isolation window.
+    """Fraction of predicted peptides whose theoretical m/z matches the precursor.
 
-    The match reuses :func:`compute_isotope_adjusted_precursor_bounds`, so it is identical to the
-    precursor match applied during decoding and beam-confidence scoring.
+    The match reuses :func:`compute_isotope_adjusted_precursor_bounds` in either
+    ``'ppm'`` or ``'window'`` mode, so it is identical to the precursor match applied
+    during decoding and beam-confidence scoring.
 
     Parameters
     ----------
     alphabet : Alphabet
         Token-to-mass mapping.
+    match_mode : str
+        ``'ppm'`` or ``'window'``. ``'window'`` uses the per-spectrum isolation window
+        when provided, falling back to ``isolation_window_width``.
+    precursor_mass_tol : float
+        Ppm tolerance used in ``'ppm'`` mode.
     isolation_window_width : float
-        Full fixed isolation-window width used as the fallback when per-spectrum metadata is absent.
+        Full fixed isolation-window width used as the ``'window'`` fallback.
     isotope_error_range : tuple[int, int]
         Inclusive isotope-error range to consider.
 
@@ -1393,15 +1399,21 @@ class PrecursorMatchRate(MassMetrics):
     so the metric aggregates correctly under distributed training.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         alphabet: Alphabet,
         *,
+        match_mode: str,
+        precursor_mass_tol: float,
         isolation_window_width: float,
         isotope_error_range: tuple[int, int],
         max_len: int = 100,
     ) -> None:
         super().__init__(alphabet, isotope_error_range=list(isotope_error_range), max_len=max_len)
+        if match_mode not in ("ppm", "window"):
+            raise ValueError(f"PrecursorMatchRate supports 'ppm' or 'window', got {match_mode!r}.")
+        self.match_mode = match_mode
+        self.precursor_mass_tol = precursor_mass_tol
         self.isolation_window_width = isolation_window_width
         self.add_state("matches_preds", default=torch.tensor(0.0), dist_reduce_fx="sum")
         self.add_state("count", default=torch.tensor(0), dist_reduce_fx="sum")
@@ -1420,7 +1432,7 @@ class PrecursorMatchRate(MassMetrics):
 
     @property
     def isolation_windows_required(self) -> bool:
-        return True
+        return self.match_mode == "window"
 
     def update(  # noqa: PLR0913
         self,
@@ -1457,7 +1469,9 @@ class PrecursorMatchRate(MassMetrics):
             precursors=precursors,
             isolation_windows=isolation_windows,
             isolation_window_width=self.isolation_window_width,
+            precursor_mass_tol=self.precursor_mass_tol,
             isotope_error_range=(self.isotope_error_range[0], self.isotope_error_range[1]),
+            precursor_match_mode=self.match_mode,
             device=calc_mz.device,
             dtype=calc_mz.dtype,
         )

@@ -12,7 +12,7 @@ instead and is covered elsewhere.
 
 import pytest
 import torch
-from alphabase.constants.atom import MASS_ISOTOPE
+from alphabase.constants.atom import MASS_ISOTOPE, MASS_PROTON
 from torch.nn import functional
 
 from alphanovo.model.alphanovo import AlphaNovo
@@ -235,6 +235,33 @@ class TestSortPredictionsByConfidence:
 
 class TestComputePrecursorMatchMask:
     """Tests for isotope-aware precursor isolation window matching."""
+
+    @pytest.mark.parametrize(
+        ("match_mode", "isotope_error_range", "expected_match"),
+        [("window", (0, 1), True), ("ppm", (0, 0), False)],
+    )
+    def test_ppm_mode_is_stricter_than_isolation_window(
+        self, alphanovo_model: AlphaNovo, match_mode, isotope_error_range, expected_match
+    ):
+        """A peptide 0.4 m/z inside the isolation window matches in window mode but not under tight ppm."""
+        alphabet = alphanovo_model.alphabet
+        alphanovo_model.precursor_match_mode = match_mode
+        alphanovo_model.precursor_mass_tol = 1.0
+        alphanovo_model.isolation_window_width = 1.4
+        alphanovo_model.isotope_error_range = isotope_error_range
+        aa_indices = alphabet.vanilla_aa_indices[:3].tolist()
+        beam_seq = [alphabet.cls_idx, *aa_indices]
+
+        predictions = torch.tensor([[beam_seq]])
+        charge = 2.0
+        calc_mz = alphabet.calc_mass_batch_from_tokens(torch.tensor([beam_seq]), torch.tensor([charge]))
+        precursor_mz = calc_mz.item() + 0.4
+        precursor_mass = (precursor_mz - MASS_PROTON) * charge
+        precursors = torch.tensor([[precursor_mass, charge, precursor_mz]])
+
+        mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors)
+
+        assert mask[0, 0].item() is expected_match
 
     def test_per_spectrum_window_overrides_precursor_mz_and_global_width(self, alphanovo_model: AlphaNovo):
         """A per-spectrum window supplies both the center (target m/z) and the offsets, overriding

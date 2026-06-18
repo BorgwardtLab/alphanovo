@@ -240,6 +240,7 @@ def calculate_metrics(  # noqa: PLR0913 # Too many arguments
     batchable_metrics = get_batchable_metrics(
         "test",
         alphabet,
+        precursor_mass_tol=50.0,
         isolation_window_width=1.4,
         isotope_error_range=(0, 1),
     )

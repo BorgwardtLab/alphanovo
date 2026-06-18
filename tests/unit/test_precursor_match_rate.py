@@ -1,5 +1,6 @@
 """Tests for the PrecursorMatchRate metric."""
 
+import pytest
 import torch
 
 from alphanovo.tokenizers import Alphabet
@@ -8,9 +9,11 @@ from alphanovo.utils.metrics import PrecursorMatchRate
 alphabet = Alphabet()
 
 
-def _match_rate_metric(*, isolation_window_width: float = 1.4) -> PrecursorMatchRate:
+def _match_rate_metric(match_mode: str, *, isolation_window_width: float = 1.4) -> PrecursorMatchRate:
     return PrecursorMatchRate(
         alphabet,
+        match_mode=match_mode,
+        precursor_mass_tol=50.0,
         isolation_window_width=isolation_window_width,
         isotope_error_range=(0, 1),
     )
@@ -23,16 +26,36 @@ def _peptide_tokens_and_mz(encode_peptides, peptide: str, charge: int) -> tuple[
 
 
 def test_isolation_windows_required_flag() -> None:
-    assert _match_rate_metric().isolation_windows_required is True
+    assert _match_rate_metric("ppm").isolation_windows_required is False
+    assert _match_rate_metric("window").isolation_windows_required is True
+
+
+def test_unsupported_match_mode_rejected_at_construction() -> None:
+    with pytest.raises(ValueError, match="supports 'ppm' or 'window'"):
+        _match_rate_metric("bogus")
 
 
 def test_count_zero_returns_nan() -> None:
-    assert torch.isnan(_match_rate_metric().compute())
+    assert torch.isnan(_match_rate_metric("ppm").compute())
+
+
+def test_ppm_match_within_tolerance(encode_peptides) -> None:
+    tokens, mz = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
+    metric = _match_rate_metric("ppm")
+    metric.update(tokens, tokens, prec_mz=torch.tensor([mz]), prec_charge=torch.tensor([2]))
+    assert metric.compute().item() == 1.0
+
+
+def test_ppm_no_match_outside_tolerance(encode_peptides) -> None:
+    tokens, mz = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
+    metric = _match_rate_metric("ppm")
+    metric.update(tokens, tokens, prec_mz=torch.tensor([mz + 5.0]), prec_charge=torch.tensor([2]))
+    assert metric.compute().item() == 0.0
 
 
 def test_window_match_with_per_spectrum_window(encode_peptides) -> None:
     tokens, mz = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
-    metric = _match_rate_metric()
+    metric = _match_rate_metric("window")
     metric.update(
         tokens,
         tokens,
@@ -45,7 +68,7 @@ def test_window_match_with_per_spectrum_window(encode_peptides) -> None:
 
 def test_window_no_match_outside_per_spectrum_window(encode_peptides) -> None:
     tokens, mz = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
-    metric = _match_rate_metric()
+    metric = _match_rate_metric("window")
     metric.update(
         tokens,
         tokens,
@@ -58,6 +81,6 @@ def test_window_no_match_outside_per_spectrum_window(encode_peptides) -> None:
 
 def test_window_none_matches_via_fixed_width_fallback(encode_peptides) -> None:
     tokens, mz = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
-    metric = _match_rate_metric(isolation_window_width=2.0)
+    metric = _match_rate_metric("window", isolation_window_width=2.0)
     metric.update(tokens, tokens, prec_mz=torch.tensor([mz]), prec_charge=torch.tensor([2]))
     assert metric.compute().item() == 1.0

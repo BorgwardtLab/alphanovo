@@ -25,11 +25,12 @@ from alphanovo.utils.metrics import (
 )
 
 
-def get_batchable_metrics(
+def get_batchable_metrics(  # noqa: PLR0913
     prefix: str,
     alphabet: Alphabet,
     max_len: int = 100,
     *,
+    precursor_mass_tol: float,
     isolation_window_width: float,
     isotope_error_range: tuple[int, int],
 ) -> dict[str, torchmetrics.Metric]:
@@ -43,6 +44,8 @@ def get_batchable_metrics(
         The alphabet object containing the mapping between tokens and indices.
     max_len : int
         Maximum sequence length for padding.
+    precursor_mass_tol : float
+        Ppm tolerance for ppm-mode precursor matching.
     isolation_window_width : float
         Fixed isolation-window width used as the ``match_rate_window`` fallback.
     isotope_error_range : tuple[int, int]
@@ -92,6 +95,8 @@ def get_batchable_metrics(
         f"{prefix}/mass_precision_recall_batched": MassPrecisionRecallBatched(alphabet=alphabet, max_len=max_len),
         f"{prefix}/match_rate_window": PrecursorMatchRate(
             alphabet,
+            match_mode="window",
+            precursor_mass_tol=precursor_mass_tol,
             isolation_window_width=isolation_window_width,
             isotope_error_range=isotope_error_range,
             max_len=max_len,

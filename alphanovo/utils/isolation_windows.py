@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal, cast, get_args
+
 import torch
 from alphabase.constants.atom import MASS_ISOTOPE
 
@@ -10,6 +12,15 @@ ISOLATION_WINDOW_COLUMNS: tuple[str, str, str] = (
     "isolation_window_lower_offset",
     "isolation_window_upper_offset",
 )
+PrecursorMatchMode = Literal["ppm", "window"]
+
+
+def validate_precursor_match_mode(mode: str) -> PrecursorMatchMode:
+    """Validate and normalize precursor matching mode names."""
+    valid_modes = get_args(PrecursorMatchMode)
+    if mode not in valid_modes:
+        raise ValueError(f"precursor_match_mode must be one of {valid_modes}, got {mode!r}.")
+    return cast("PrecursorMatchMode", mode)
 
 
 def validate_isolation_window_completeness(present: set[str], *, where: str = "") -> bool:
@@ -113,13 +124,15 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
     precursors: torch.Tensor,
     isolation_windows: torch.Tensor | None,
     isolation_window_width: float,
+    precursor_mass_tol: float,
     isotope_error_range: tuple[int, int],
+    precursor_match_mode: str,
     *,
     device: torch.device,
     dtype: torch.dtype,
     repeat_interleave: int = 1,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute isotope-adjusted precursor isolation-window bounds.
+    """Compute isotope-adjusted precursor matching bounds for an ablation mode.
 
     Parameters
     ----------
@@ -127,12 +140,17 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
         Precursor tensor with at least ``[neutral_mass, charge, precursor_mz]``.
     isolation_windows : torch.Tensor | None
         Optional per-spectrum window tensor with columns
-        ``[target_mz, lower_offset, upper_offset]``. ``None`` or NaN rows fall back to the
-        fixed ``isolation_window_width`` window centred on the precursor m/z.
+        ``[target_mz, lower_offset, upper_offset]``.
     isolation_window_width : float
         Full fixed isolation-window width in m/z units.
+    precursor_mass_tol : float
+        Ppm tolerance used by ``precursor_match_mode='ppm'``.
     isotope_error_range : tuple[int, int]
         Inclusive isotope-error range to consider.
+    precursor_match_mode : str
+        One of ``'ppm'`` or ``'window'``. ``'window'`` uses the per-spectrum
+        isolation window when provided, falling back to the configured
+        ``isolation_window_width``.
     device : torch.device
         Device for returned tensors.
     dtype : torch.dtype
@@ -152,6 +170,8 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
         raise ValueError("repeat_interleave must be at least 1.")
     if isolation_window_width < 0:
         raise ValueError("isolation_window_width must be non-negative.")
+    if precursor_mass_tol < 0:
+        raise ValueError("precursor_mass_tol must be non-negative.")
 
     base_batch_size = precursors.size(0)
     charges = precursors[:, 1].to(device=device, dtype=dtype)
@@ -160,14 +180,23 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
 
     precursor_mzs = precursors[:, 2].to(device=device, dtype=dtype)
     half_width = float(isolation_window_width) / 2
-    center_mzs, lower_offsets, upper_offsets = _per_spectrum_window_centers_offsets(
-        isolation_windows,
-        precursor_mzs,
-        half_width,
-        base_batch_size,
-        device=device,
-        dtype=dtype,
-    )
+
+    if precursor_match_mode == "ppm":
+        # Symmetric ppm tolerance centred on the precursor m/z, matching Casanovo's
+        # ``_calc_mass_error`` convention (tolerance relative to the observed precursor m/z).
+        tolerance_mz = precursor_mzs * float(precursor_mass_tol) * 1e-6
+        center_mzs, lower_offsets, upper_offsets = precursor_mzs, tolerance_mz, tolerance_mz
+    elif precursor_match_mode == "window":
+        center_mzs, lower_offsets, upper_offsets = _per_spectrum_window_centers_offsets(
+            isolation_windows,
+            precursor_mzs,
+            half_width,
+            base_batch_size,
+            device=device,
+            dtype=dtype,
+        )
+    else:
+        raise ValueError(f"precursor_match_mode must be one of ('ppm', 'window'), got {precursor_match_mode!r}.")
 
     return _isotope_adjusted_bounds(
         center_mzs,
