@@ -4,7 +4,9 @@ from alphanovo.proteogenomics.search import PeptideSearcher, decoy_class, normal
 
 
 def test_normalize_il():
-    assert normalize_il("PEPTIDE") == "PEPTLDE"
+    # package source of truth: I/L collapse to canonical I (plus strip/upper)
+    assert normalize_il("PEPTLDE") == "PEPTIDE"
+    assert normalize_il(" peptlde ") == "PEPTIDE"
 
 
 def test_finds_peptide_and_resolves_locus():

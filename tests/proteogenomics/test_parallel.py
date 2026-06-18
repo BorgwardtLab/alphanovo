@@ -39,8 +39,9 @@ def _coding_gtf(tmp_path, n: int) -> GtfIndex:
 def test_windowing_and_worker_count_are_equivalent(tmp_path):
     ref = {"1": _ref_with_peptide_at_codon_50()}
     gtf = _coding_gtf(tmp_path, len(ref["1"]))
-    searcher = PeptideSearcher({normalize_il("MACKDEFGHLK")})
-    scores = {"MACKDEFGHLK": 0.9}
+    pep = normalize_il("MACKDEFGHLK")  # canonical I form, as the pipeline stores it
+    searcher = PeptideSearcher({pep})
+    scores = {pep: 0.9}
 
     def prov(window_size, n_workers):
         table, _, _ = map_peptides(
@@ -52,9 +53,9 @@ def test_windowing_and_worker_count_are_equivalent(tmp_path):
     many_windows = prov(100, 1)  # peptide (nt 150) owned by a non-zero window
     forked = prov(100, 2)  # multi-window across a fork pool
 
-    assert list(one_window["peptide"]) == ["MACKDEFGHLK"]
+    assert list(one_window["peptide"]) == [pep]
     for other in (many_windows, forked):
-        assert list(other["peptide"]) == ["MACKDEFGHLK"]
+        assert list(other["peptide"]) == [pep]
         assert other.iloc[0]["category"] == one_window.iloc[0]["category"] == "CDS"
         assert int(other.iloc[0]["start"]) == int(one_window.iloc[0]["start"]) == 150
 

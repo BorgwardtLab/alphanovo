@@ -36,7 +36,7 @@ def _best_locus(hits: list[Hit], gtf: GtfIndex) -> tuple[str, Hit, list[RefPos]]
     scored: list[tuple[str, Hit, list[RefPos]]] = []
     for h in hits:
         abs_start = h.orf.aa_offset + h.aa_start
-        rp = h.orf.locus.resolve(abs_start, len(h.peptide))
+        rp = h.orf.locus.resolve(abs_start, h.matched_len())
         first = rp[0]
         gstrand = h.orf.locus.extra.get("genomic_strand", h.orf.locus.strand)
         cat = gtf.categorize_locus(first, gstrand, h.orf.locus.track)
@@ -54,19 +54,20 @@ def best_category(hits: list[Hit], gtf: GtfIndex) -> str:
     cats: list[str] = []
     for h in hits:
         abs_start = h.orf.aa_offset + h.aa_start
-        first = h.orf.locus.resolve(abs_start, len(h.peptide))[0]
+        first = h.orf.locus.resolve(abs_start, h.matched_len())[0]
         gstrand = h.orf.locus.extra.get("genomic_strand", h.orf.locus.strand)
         cats.append(gtf.categorize_locus(first, gstrand, h.orf.locus.track))
     return collapse_priority(cats)
 
 
-def _variant_supported(pep: str, rp: list[RefPos], ref: dict[str, str], gstrand: str, track: str) -> bool:
+def _variant_supported(matched_aa: str, rp: list[RefPos], ref: dict[str, str], gstrand: str, track: str) -> bool:
     """Spec §6: True iff the personalized translation differs from the reference here.
 
-    Junctions and any inserted/frameshift base (no reference codon) are variant-supported
-    by construction; otherwise translate the reference allele over the same codons and
-    compare to the (I/L-normalized) peptide. ``rp`` is in 5'->3' read order, so a minus
-    strand needs the bases complemented (not reversed).
+    Compares the reference-allele translation over these codons to the matched **personalized**
+    ORF residues (``matched_aa``), both I/L-normalized — so an isobaric reading of a reference
+    residue is not counted as variant-supported, only a genuine personalized != reference change.
+    Junctions and any inserted/frameshift base (no reference codon) are variant-supported by
+    construction. ``rp`` is in 5'->3' read order, so a minus strand needs the bases complemented.
     """
     if track == "junction":
         return True
@@ -79,7 +80,7 @@ def _variant_supported(pep: str, rp: list[RefPos], ref: dict[str, str], gstrand:
     if gstrand == "-":
         nt = nt.translate(_COMP)
     ref_aa = "".join(CODON_TABLE.get(nt[i : i + 3], "X") for i in range(0, len(nt) - len(nt) % 3, 3))
-    return normalize_il(ref_aa) != pep
+    return normalize_il(ref_aa) != normalize_il(matched_aa)
 
 
 def build_provenance_table(
@@ -96,6 +97,7 @@ def build_provenance_table(
         if not target_hits:
             continue
         cat, h, rp = _best_locus(target_hits, gtf)
+        matched_aa = h.orf.seq[h.aa_start : h.aa_start + h.matched_len()]
         variant_ids = sorted({r.variant_id for r in rp if r.variant_id})
         gstrand = h.orf.locus.extra.get("genomic_strand", h.orf.locus.strand)
         # For a cross-chromosome BND fusion, rp mixes coordinates from two chromosomes; restrict
@@ -117,7 +119,7 @@ def build_provenance_table(
                 "category": cat,
                 "variant_ids": ";".join(variant_ids),
                 "sv_id": h.orf.locus.extra.get("sv_id", ""),
-                "variant_supported": _variant_supported(pep, rp, ref, gstrand, h.orf.locus.track),
+                "variant_supported": _variant_supported(matched_aa, rp, ref, gstrand, h.orf.locus.track),
             }
         )
     # keep the schema even with zero mapped peptides so downstream column access never KeyErrors

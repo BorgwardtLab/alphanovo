@@ -55,7 +55,7 @@ def _shift_map_to_global(local_map: CoordinateMap, offset: int) -> CoordinateMap
 
 def _lo(hit: Hit) -> int | None:
     """Lowest reference position a hit covers (``None`` if it touches only inserted bases)."""
-    rp = hit.orf.locus.resolve(hit.orf.aa_offset + hit.aa_start, len(hit.peptide))
+    rp = hit.orf.locus.resolve(hit.orf.aa_offset + hit.aa_start, hit.matched_len())
     valid = [r.pos for r in rp if not r.is_inserted and r.pos >= 0]
     return min(valid) if valid else None
 

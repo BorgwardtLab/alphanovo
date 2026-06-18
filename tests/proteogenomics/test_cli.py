@@ -12,9 +12,9 @@ DATA = Path(__file__).parents[1] / "test_data" / "proteogenomics"
 def test_load_peptides_dedup_and_filter():
     peps = load_peptides(str(DATA / "toy_predictions.csv"), min_len=9, max_len=40)
     assert "SHORT" not in peps  # too short
-    assert "MACKDEFGHIK" not in peps  # I -> L normalized
+    assert "MACKDEFGHLK" not in peps  # package normalize_il collapses L -> I
     # negative scores clamp to 0; dedup keeps the max (max(0.3, 0) == 0.3)
-    assert peps["MACKDEFGHLK"] == pytest.approx(0.3)
+    assert peps["MACKDEFGHIK"] == pytest.approx(0.3)
 
 
 def test_run_donor_subcommand_is_invokable_by_name():
@@ -49,5 +49,5 @@ def test_run_donor_end_to_end(tmp_path):
         n_workers=1,  # serial path; avoid spawning a fork pool inside pytest
     )
     table = pd.read_parquet(Path(out) / "provenance.parquet")
-    assert (table["peptide"] == "MACKDEFGHLK").any()
-    assert table.loc[table["peptide"] == "MACKDEFGHLK", "category"].iloc[0] == "CDS"
+    assert (table["peptide"] == "MACKDEFGHIK").any()  # L->I canonical
+    assert table.loc[table["peptide"] == "MACKDEFGHIK", "category"].iloc[0] == "CDS"
