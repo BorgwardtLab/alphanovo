@@ -32,6 +32,7 @@ class GtfIndex:
     exons: dict[str, list[_Feat]] = field(default_factory=dict)
     cds: dict[str, list[_Feat]] = field(default_factory=dict)
     cds_by_tx: dict[str, list[_Feat]] = field(default_factory=dict)
+    ig: dict[str, list[_Feat]] = field(default_factory=dict)  # immunoglobulin (IG_*) gene spans
 
     @classmethod
     def from_file(cls, path: str) -> GtfIndex:
@@ -45,12 +46,15 @@ class GtfIndex:
                 if len(f) < 9 or f[2] not in buckets:
                     continue
                 bt = _BIOTYPE.search(f[8])
-                coding = bool(bt and bt.group(1) in _CODING)
+                biotype = bt.group(1) if bt else ""
+                coding = biotype in _CODING
                 frame = int(f[7]) if f[2] == "CDS" and f[7] in {"0", "1", "2"} else 0
                 tid = _TXID.search(f[8])
                 feat = _Feat(int(f[3]) - 1, int(f[4]), f[6], coding, frame, tid.group(1) if tid else None)
                 buckets[f[2]].setdefault(f[0], []).append(feat)
-        for d in (idx.genes, idx.exons, idx.cds):
+                if f[2] == "gene" and biotype.startswith("IG_"):
+                    idx.ig.setdefault(f[0], []).append(feat)
+        for d in (idx.genes, idx.exons, idx.cds, idx.ig):
             for chrom in d:
                 d[chrom].sort(key=lambda x: x.start)
         for chrom_cds in idx.cds.values():
@@ -132,6 +136,12 @@ class GtfIndex:
                 if pos >= max(c.end for c in gene_cds):
                     return "3'UTR" if strand == "+" else "5'UTR"
         return "3'UTR" if strand == "+" else "5'UTR"
+
+    def is_ig(self, chrom: str, pos: int, strand: str) -> bool:
+        """True if ``pos`` falls in an immunoglobulin (IG_*) gene on the same strand (BCR locus)."""
+        if pos < 0:
+            return False
+        return bool(self._overlaps(self.ig.get(chrom, []), pos, strand))
 
     def categorize_locus(self, refpos: RefPos, strand: str, track: str) -> str:
         if track == "junction":

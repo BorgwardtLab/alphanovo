@@ -134,15 +134,23 @@ def _merge(
     """Combine per-unit reductions: best target locus per peptide, FDR annotation, decoy class."""
     best: dict[str, dict] = {}
     decoy_cat: dict[str, str] = {}
+    ig_any: dict[str, bool] = {}
+    nonig_any: dict[str, bool] = {}
     for records, decoy_cats, _with_target in results:
         for rec in records:
             pep = rec["peptide"]
+            ig_any[pep] = ig_any.get(pep, False) or bool(rec["maps_ig"])
+            nonig_any[pep] = nonig_any.get(pep, False) or bool(rec["maps_nonig"])
             if pep not in best or _RANK[rec["category"]] < _RANK[best[pep]["category"]]:
                 best[pep] = rec
         for pep, cat in decoy_cats.items():
             if pep not in decoy_cat or _RANK[cat] < _RANK[decoy_cat[pep]]:
                 decoy_cat[pep] = cat
-    provenance = pd.DataFrame(list(best.values()), columns=PROVENANCE_COLUMNS)
+    for pep, rec in best.items():  # OR Ig flags across units; "uniquely BCR" = Ig and no non-Ig locus
+        rec["maps_ig"] = ig_any[pep]
+        rec["maps_nonig"] = nonig_any[pep]
+        rec["bcr_unique"] = ig_any[pep] and not nonig_any[pep]
+    provenance = pd.DataFrame(list(best.values()), columns=[*PROVENANCE_COLUMNS, "bcr_unique"])
     fdr_annotation: dict[str, tuple[str, str]] = {pep: (best[pep]["category"], "T") for pep in best}
     for pep, cat in decoy_cat.items():
         if pep not in best:  # decoy-only peptide -> a decoy row for the FDR null

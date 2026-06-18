@@ -29,20 +29,33 @@ PROVENANCE_COLUMNS = [
     "variant_ids",
     "sv_id",
     "variant_supported",
+    "maps_ig",
+    "maps_nonig",
 ]
 
 
-def _best_locus(hits: list[Hit], gtf: GtfIndex) -> tuple[str, Hit, list[RefPos]]:
+def _best_locus(hits: list[Hit], gtf: GtfIndex) -> tuple[str, Hit, list[RefPos], bool, bool]:
+    """Return (best category, hit, refpos) plus whether the peptide maps to any Ig / any non-Ig locus.
+
+    ``maps_ig``/``maps_nonig`` are over *all* the peptide's target hits, so a caller can decide
+    "uniquely BCR" = ``maps_ig and not maps_nonig`` after OR-ing across search units.
+    """
     scored: list[tuple[str, Hit, list[RefPos]]] = []
+    maps_ig = maps_nonig = False
     for h in hits:
         abs_start = h.orf.aa_offset + h.aa_start
         rp = h.orf.locus.resolve(abs_start, h.matched_len())
         first = rp[0]
         gstrand = h.orf.locus.extra.get("genomic_strand", h.orf.locus.strand)
         cat = gtf.categorize_locus(first, gstrand, h.orf.locus.track)
+        if not first.is_inserted and first.pos >= 0 and gtf.is_ig(first.chrom, first.pos, gstrand):
+            maps_ig = True
+        else:
+            maps_nonig = True
         scored.append((cat, h, rp))
     best_cat = collapse_priority(c for c, _, _ in scored)
-    return next(t for t in scored if t[0] == best_cat)
+    cat, h, rp = next(t for t in scored if t[0] == best_cat)
+    return cat, h, rp, maps_ig, maps_nonig
 
 
 def best_category(hits: list[Hit], gtf: GtfIndex) -> str:
@@ -96,7 +109,7 @@ def build_provenance_table(
         target_hits = [h for h in hits if not h.orf.locus.is_decoy]
         if not target_hits:
             continue
-        cat, h, rp = _best_locus(target_hits, gtf)
+        cat, h, rp, maps_ig, maps_nonig = _best_locus(target_hits, gtf)
         matched_aa = h.orf.seq[h.aa_start : h.aa_start + h.matched_len()]
         variant_ids = sorted({r.variant_id for r in rp if r.variant_id})
         gstrand = h.orf.locus.extra.get("genomic_strand", h.orf.locus.strand)
@@ -120,6 +133,8 @@ def build_provenance_table(
                 "variant_ids": ";".join(variant_ids),
                 "sv_id": h.orf.locus.extra.get("sv_id", ""),
                 "variant_supported": _variant_supported(matched_aa, rp, ref, gstrand, h.orf.locus.track),
+                "maps_ig": maps_ig,
+                "maps_nonig": maps_nonig,
             }
         )
     # keep the schema even with zero mapped peptides so downstream column access never KeyErrors
@@ -143,3 +158,58 @@ def sankey(table: pd.DataFrame, out_html: str) -> None:
         val.append(math.sqrt(int(grp["count"].sum())))
     fig = go.Figure(go.Sankey(node={"label": labels}, link={"source": src, "target": dst, "value": val}))
     fig.write_html(out_html)
+
+
+def sankey_funnel(edges: list[tuple[str, str, float]], out_html: str, *, title: str = "") -> None:
+    """Write a multi-stage Sankey from ``(source, target, count)`` edges (linear widths).
+
+    Node order follows first appearance in ``edges`` (list them in funnel order: acquired ->
+    QC gate -> search gate -> origins). Zero-count edges are dropped.
+    """
+    edges = [(s, t, c) for s, t, c in edges if c > 0]
+    labels: list[str] = []
+    idx: dict[str, int] = {}
+    for s, t, _ in edges:
+        for lab in (s, t):
+            if lab not in idx:
+                idx[lab] = len(labels)
+                labels.append(lab)
+    link = {
+        "source": [idx[s] for s, _, _ in edges],
+        "target": [idx[t] for _, t, _ in edges],
+        "value": [int(c) for _, _, c in edges],
+    }
+    fig = go.Figure(go.Sankey(node={"label": labels}, link=link))
+    if title:
+        fig.update_layout(title_text=title)
+    fig.write_html(out_html)
+
+
+def spectrum_funnel_edges(
+    psms: pd.DataFrame, prov: pd.DataFrame, raw_n: int, q_cutoff: float
+) -> list[tuple[str, str, int]]:
+    """Per-donor spectrum funnel: acquired -> QC gate -> search gate -> origin.
+
+    ``raw_n`` is all acquired spectra; ``psms`` are the QC-passing (length-valid) spectra; ``prov``
+    is the per-peptide provenance carrying ``Q``, ``category`` and ``bcr_unique``. Origins are the
+    genomic categories with immunoglobulin pulled out as a dedicated ``BCR`` origin (a confident
+    spectrum is ``BCR`` iff its peptide is Ig-exclusive). Counts are spectra (PSMs).
+    """
+    qc_pass = len(psms)
+    ann = prov.set_index("peptide")
+    seq = psms["Sequence"]
+    mapped = seq.isin(ann.index)
+    q = seq.map(ann["Q"]) if "Q" in ann.columns else pd.Series(float("nan"), index=seq.index)
+    bu = seq.map(ann["bcr_unique"]).fillna(value=False) if "bcr_unique" in ann.columns else False
+    catg = seq.map(ann["category"]) if "category" in ann.columns else seq
+    conf = mapped & (q <= q_cutoff)
+    edges: list[tuple[str, str, int]] = [
+        ("acquired", "QC pass", qc_pass),
+        ("acquired", "QC filtered", max(raw_n - qc_pass, 0)),
+        ("QC pass", "search hit", int(conf.sum())),
+        ("QC pass", "unmapped", int((~mapped).sum())),
+        ("QC pass", "FDR filtered", int((mapped & ~conf).sum())),
+    ]
+    origin = catg.where(~bu, "BCR")
+    edges.extend(("search hit", str(o), int(n)) for o, n in origin[conf].value_counts().items())
+    return edges

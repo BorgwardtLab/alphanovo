@@ -60,6 +60,36 @@ def test_windowing_and_worker_count_are_equivalent(tmp_path):
         assert int(other.iloc[0]["start"]) == int(one_window.iloc[0]["start"]) == 150
 
 
+def _biotype_gtf(tmp_path, spans) -> GtfIndex:
+    lines = []
+    for s, e, bt in spans:  # spans: (start1, end, biotype)
+        lines.append(f'1\ts\tgene\t{s}\t{e}\t.\t+\t.\tgene_biotype "{bt}";')
+        lines.append(f'1\ts\tCDS\t{s}\t{e}\t.\t+\t0\tgene_biotype "{bt}";')
+    p = tmp_path / "b.gtf"
+    p.write_text("\n".join(lines) + "\n")
+    return GtfIndex.from_file(str(p))
+
+
+def test_bcr_unique_when_peptide_maps_only_to_ig(tmp_path):
+    pep = normalize_il("ACDEFGHIK")
+    ref = {"1": "GGG" * 5 + "".join(_INV[a] for a in "ACDEFGHIK") + "TAA"}
+    gtf = _biotype_gtf(tmp_path, [(1, len(ref["1"]), "IG_C_gene")])
+    prov, _, _ = map_peptides(ref, {}, {}, [], gtf, PeptideSearcher({pep}), {pep: 0.9}, "d", n_workers=1)
+    row = prov[prov["peptide"] == pep].iloc[0]
+    assert bool(row["maps_ig"]) and not bool(row["maps_nonig"]) and bool(row["bcr_unique"])
+
+
+def test_not_bcr_unique_when_peptide_also_maps_outside_ig(tmp_path):
+    block = "GGG" * 5 + "".join(_INV[a] for a in "ACDEFGHIK") + "TAA"
+    ref = {"1": block + block}  # same peptide in both halves
+    h = len(block)
+    gtf = _biotype_gtf(tmp_path, [(1, h, "IG_C_gene"), (h + 1, 2 * h, "protein_coding")])
+    pep = normalize_il("ACDEFGHIK")
+    prov, _, _ = map_peptides(ref, {}, {}, [], gtf, PeptideSearcher({pep}), {pep: 0.9}, "d", n_workers=1)
+    row = prov[prov["peptide"] == pep].iloc[0]
+    assert bool(row["maps_ig"]) and bool(row["maps_nonig"]) and not bool(row["bcr_unique"])
+
+
 def test_decoy_only_peptide_becomes_a_decoy_fdr_row(tmp_path):
     # Pick a 9-mer present in the decoy DB (reverse of the genome) but absent from the target DB
     # (forward + reverse-complement); it must surface as a Decoy="D" FDR row, not in provenance.

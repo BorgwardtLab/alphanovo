@@ -9,7 +9,7 @@ import typer
 from loguru import logger
 
 from alphanovo.proteogenomics.annotate import GtfIndex
-from alphanovo.proteogenomics.deliverables import category_summary, sankey
+from alphanovo.proteogenomics.deliverables import category_summary, sankey_funnel, spectrum_funnel_edges
 from alphanovo.proteogenomics.fdr import ecdf_fdr
 from alphanovo.proteogenomics.parallel import default_workers, map_peptides
 from alphanovo.proteogenomics.search import PeptideSearcher, normalize_il
@@ -139,12 +139,37 @@ def run_donor(  # noqa: PLR0913
         logger.warning("FDR not computed ({}); keeping mapped peptides with Q=NaN", exc)
         prov["Q"] = float("nan")
 
+    # Spectrum-level funnel (acquired -> QC gate -> search gate -> origin), built from the full
+    # provenance (mapped + FDR-failed) so the gates are visible. `funnel.csv` is summed across
+    # donors by `cohort-sankey` into one figure.
+    raw_n = len(pd.read_csv(predictions, usecols=["score"]))
+    edges = spectrum_funnel_edges(psms, prov, raw_n, q_cutoff)
+    pd.DataFrame(edges, columns=["source", "target", "count"]).to_csv(out / "funnel.csv", index=False)
+    sankey_funnel(
+        edges, str(out / "sankey.html"), title=f"{Path(predictions).stem}: acquired -> QC -> search -> origin"
+    )
+
     accepted = prov if q_cutoff >= 1.0 else prov[prov["Q"] <= q_cutoff].copy()
     accepted.to_parquet(out / "provenance.parquet")
     category_summary(accepted).to_csv(out / "category_summary.csv", index=False)
-    sankey(accepted, str(out / "sankey.html"))
     logger.info("wrote {} accepted peptides to {}", len(accepted), out)
     return out
+
+
+@app.command("cohort-sankey")
+def cohort_sankey_cmd(
+    runs: str = typer.Option(..., help="root dir with per-donor subdirs each containing funnel.csv"),
+    out_html: str = typer.Option(...),
+) -> None:
+    """Sum every donor's spectrum funnel into one cohort Sankey (spectra don't overlap across donors)."""
+    files = sorted(Path(runs).glob("*/funnel.csv"))
+    if not files:
+        raise typer.BadParameter(f"no */funnel.csv under {runs}")
+    allf = pd.concat([pd.read_csv(f) for f in files], ignore_index=True)
+    summed = allf.groupby(["source", "target"], sort=False)["count"].sum().reset_index()
+    edges = [(str(s), str(t), int(c)) for s, t, c in summed.itertuples(index=False, name=None)]
+    sankey_funnel(edges, out_html, title=f"cohort ({len(files)} donors): acquired -> QC -> search -> origin")
+    logger.info("wrote cohort Sankey from {} donors to {}", len(files), out_html)
 
 
 @app.command("run-donor")
