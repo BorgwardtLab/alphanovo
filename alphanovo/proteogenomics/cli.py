@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from pathlib import Path
 
 import pandas as pd
@@ -10,14 +9,12 @@ import typer
 from loguru import logger
 
 from alphanovo.proteogenomics.annotate import GtfIndex
-from alphanovo.proteogenomics.coordinate_map import Block, CoordinateMap, build_personalized_chromosome
-from alphanovo.proteogenomics.decoy import reverse_sequence
-from alphanovo.proteogenomics.deliverables import best_category, build_provenance_table, category_summary, sankey
+from alphanovo.proteogenomics.deliverables import category_summary, sankey
 from alphanovo.proteogenomics.fdr import ecdf_fdr
-from alphanovo.proteogenomics.orf import six_frame_orfs
-from alphanovo.proteogenomics.search import Hit, PeptideSearcher, decoy_class, normalize_il
-from alphanovo.proteogenomics.sv_junctions import build_junction_orfs, read_manta_svs
-from alphanovo.proteogenomics.transcriptome import build_transcript_orfs, read_exons
+from alphanovo.proteogenomics.parallel import default_workers, map_peptides
+from alphanovo.proteogenomics.search import PeptideSearcher, normalize_il
+from alphanovo.proteogenomics.sv_junctions import read_manta_svs
+from alphanovo.proteogenomics.transcriptome import read_exons
 from alphanovo.proteogenomics.variants import read_small_variants
 from alphanovo.utils.fasta_mapping import parse_fasta
 
@@ -30,62 +27,22 @@ def _main() -> None:
 
 
 def load_psms(path: str, min_len: int, max_len: int) -> pd.DataFrame:
-    """PSM-level table (one row per spectrum match): I/L-normalized `Sequence`, `Score = exp(score)`."""
+    """PSM-level table (one row per spectrum match): I/L-normalized `Sequence`, `Score = max(score, 0)`.
+
+    The AlphaNovo ``score`` is used directly as the confidence, clamped to ``[0, 1]`` by flooring
+    negatives at 0 (negative scores carry no positive evidence), so it sits in the FDR's [0,1] ECDF grid.
+    """
     df = pd.read_csv(path, usecols=["peptide_prediction_detokenized_unmodified", "score"])
     df = df.rename(columns={"peptide_prediction_detokenized_unmodified": "Sequence"})
     df = df[df["Sequence"].str.len().between(min_len, max_len)].copy()
     df["Sequence"] = df["Sequence"].map(normalize_il)
-    df["Score"] = df["score"].map(lambda s: math.exp(float(s)))
+    df["Score"] = df["score"].astype(float).clip(lower=0.0)
     return df[["Sequence", "Score"]]
 
 
 def load_peptides(path: str, min_len: int, max_len: int) -> dict[str, float]:
     """Unique peptides for the search, each keyed to its max PSM `Score`."""
     return load_psms(path, min_len, max_len).groupby("Sequence")["Score"].max().to_dict()
-
-
-def build_fdr_input(
-    by_pep: dict[str, list[Hit]],
-    psms: pd.DataFrame,
-    table: pd.DataFrame,
-    gtf: GtfIndex,
-) -> pd.DataFrame:
-    """Assemble the PSM-level FDR input with genuine target-decoy competition.
-
-    Target peptides (any target hit) reuse their provenance category and are labelled
-    ``Decoy="T"``; decoy-only peptides become ``Decoy="D"`` rows carrying the category of
-    their best decoy locus, so ``ecdf_fdr`` has the decoy rows its model requires (otherwise
-    ``is_d`` is always empty and it raises). Grouped by length only via ``UniqueGenome="All"``
-    (the spec removed the track axis), so targets and decoys of a length share one group.
-
-    Parameters
-    ----------
-    by_pep : dict[str, list[Hit]]
-        All hits (target and decoy) per peptide.
-    psms : pd.DataFrame
-        PSM-level ``Sequence``/``Score`` table.
-    table : pd.DataFrame
-        Target-peptide provenance (supplies each target peptide's category).
-    gtf : GtfIndex
-        Annotation, used to categorize decoy-only peptides' loci.
-
-    Returns
-    -------
-    pd.DataFrame
-        PSM-level ``Sequence, Score, Annotation, Decoy, UniqueGenome`` for ``ecdf_fdr``.
-    """
-    target_cat = dict(zip(table["peptide"], table["category"], strict=True))
-    pep_ann: list[tuple[str, str, str]] = []
-    for pep, hits in by_pep.items():
-        if pep in target_cat:
-            pep_ann.append((pep, target_cat[pep], "T"))
-        else:
-            decoy_hits = [h for h in hits if h.orf.locus.is_decoy]
-            pep_ann.append((pep, best_category(decoy_hits, gtf), "D"))
-    ann_df = pd.DataFrame(pep_ann, columns=["Sequence", "Annotation", "Decoy"])
-    fdr_in = psms.merge(ann_df, on="Sequence", how="inner")
-    fdr_in["UniqueGenome"] = "All"
-    return fdr_in
 
 
 def run_donor(  # noqa: PLR0913
@@ -100,6 +57,8 @@ def run_donor(  # noqa: PLR0913
     max_len: int = 40,
     window: int = 120,
     q_cutoff: float = 0.01,
+    window_size: int = 20_000_000,
+    n_workers: int | None = None,
 ) -> Path:
     """Run the end-to-end per-donor proteogenomic mapping and write deliverables.
 
@@ -123,6 +82,10 @@ def run_donor(  # noqa: PLR0913
         SV-junction flank window in nucleotides.
     q_cutoff : float
         FDR Q-value cutoff; ``>= 1.0`` accepts all mapped peptides.
+    window_size : int
+        Genomic window (bp) per parallel work unit (within-chromosome parallelism).
+    n_workers : int | None
+        Worker processes; ``None``/0 uses ``$SLURM_CPUS_PER_TASK`` or all local CPUs.
 
     Returns
     -------
@@ -131,6 +94,7 @@ def run_donor(  # noqa: PLR0913
     """
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    workers = n_workers or default_workers()
     logger.info("loading reference + annotation")
     # Ensembl FASTA is soft-masked (lowercase) -> uppercase so repeat regions translate normally.
     ref = {c: s.upper() for c, s in parse_fasta(ref_fasta).items()}
@@ -141,39 +105,41 @@ def run_donor(  # noqa: PLR0913
     peptides = load_peptides(predictions, min_len, max_len)
     searcher = PeptideSearcher(set(peptides))
 
-    # Stream per chromosome: build personalized seq, search target + decoy + transcripts, keep only
-    # hits. ORFs are never accumulated across chromosomes, so peak memory ~= reference + one chromosome.
-    hits: list[Hit] = []
-    for chrom, seq in ref.items():
-        pseq, cmap = build_personalized_chromosome(chrom, seq, small.get(chrom, []))
-        hits += searcher.search(six_frame_orfs(chrom, pseq, cmap, min_len))
-        decoy_map = CoordinateMap(chrom, [Block(0, len(pseq), chrom, 0, "match", None)])
-        hits += searcher.search(six_frame_orfs(chrom, reverse_sequence(pseq), decoy_map, min_len, is_decoy=True))
-        hits += searcher.search(build_transcript_orfs(exons, {chrom: (pseq, cmap)}, min_len))
-    # SV junctions span chromosomes; built from reference windows (Manta coordinates are reference).
-    hits += searcher.search(build_junction_orfs(svs, ref, window, min_len))
+    logger.info("searching {} peptides across the genome with {} workers", len(peptides), workers)
+    prov, fdr_annotation, decoy_class_by_pep = map_peptides(
+        ref,
+        small,
+        exons,
+        svs,
+        gtf_idx,
+        searcher,
+        peptides,
+        donor=Path(predictions).stem,
+        min_len=min_len,
+        max_len=max_len,
+        sv_window=window,
+        window_size=window_size,
+        n_workers=workers,
+    )
+    prov["decoy_class"] = prov["peptide"].map(decoy_class_by_pep)
 
-    by_pep: dict[str, list[Hit]] = {}
-    for h in hits:
-        by_pep.setdefault(h.peptide, []).append(h)
-
-    table = build_provenance_table(by_pep, peptides, gtf_idx, ref, donor=Path(predictions).stem)
-    table["Decoy"] = [decoy_class(p, by_pep[p]) for p in table["peptide"]]
-
-    # FDR runs at PSM level with genuine target-decoy competition: decoy-only peptides become
-    # Decoy="D" rows (the null), grouped by length only (UniqueGenome="All"). Take each target
-    # peptide's best (min) Q.
+    # FDR at PSM level with target-decoy competition, grouped by length only (UniqueGenome="All");
+    # take each target peptide's best (min) Q.
     psms = load_psms(predictions, min_len, max_len)
-    fdr_in = build_fdr_input(by_pep, psms, table, gtf_idx)
+    ann_df = pd.DataFrame(
+        [(pep, cat, dec) for pep, (cat, dec) in fdr_annotation.items()],
+        columns=["Sequence", "Annotation", "Decoy"],
+    )
+    fdr_in = psms.merge(ann_df, on="Sequence", how="inner")
+    fdr_in["UniqueGenome"] = "All"
     try:
         fdr_out = ecdf_fdr(fdr_in)
-        table["Q"] = table["peptide"].map(fdr_out.groupby("Sequence")["Q"].min()).fillna(1.0)
+        prov["Q"] = prov["peptide"].map(fdr_out.groupby("Sequence")["Q"].min()).fillna(1.0)
     except ValueError as exc:
         logger.warning("FDR not computed ({}); keeping mapped peptides with Q=NaN", exc)
-        table["Q"] = float("nan")
+        prov["Q"] = float("nan")
 
-    accepted = table if q_cutoff >= 1.0 else table[table["Q"] <= q_cutoff].copy()
-    accepted = accepted.rename(columns={"Decoy": "decoy_class"})
+    accepted = prov if q_cutoff >= 1.0 else prov[prov["Q"] <= q_cutoff].copy()
     accepted.to_parquet(out / "provenance.parquet")
     category_summary(accepted).to_csv(out / "category_summary.csv", index=False)
     sankey(accepted, str(out / "sankey.html"))
@@ -193,6 +159,8 @@ def run_donor_cmd(  # noqa: PLR0913
     max_len: int = typer.Option(40),
     window: int = typer.Option(120),
     q_cutoff: float = typer.Option(0.01),
+    window_size: int = typer.Option(20_000_000),
+    n_workers: int = typer.Option(0, help="0 = $SLURM_CPUS_PER_TASK or all local CPUs"),
 ) -> None:
     run_donor(
         predictions,
@@ -205,6 +173,8 @@ def run_donor_cmd(  # noqa: PLR0913
         max_len=max_len,
         window=window,
         q_cutoff=q_cutoff,
+        window_size=window_size,
+        n_workers=n_workers or None,
     )
 
 

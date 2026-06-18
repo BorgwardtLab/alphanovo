@@ -2,10 +2,15 @@
 #SBATCH --job-name=proteogen
 #SBATCH --partition=p.hpcl94c
 #SBATCH --array=1-18%4
-#SBATCH --cpus-per-task=8
-#SBATCH --mem=48G
+#SBATCH --cpus-per-task=32
+#SBATCH --mem=72G
 #SBATCH --time=08:00:00
 #SBATCH --output=logs/proteogen_%A_%a.out
+
+# The pipeline parallelizes within and across chromosomes over a copy-on-write fork pool;
+# it auto-detects $SLURM_CPUS_PER_TASK workers. Override --partition / --cpus-per-task to
+# scale to whatever hardware is free (the reference is shared read-only, so memory is roughly
+# constant in the worker count: ~ref + GTF + a small per-worker window working set).
 
 set -euo pipefail
 i=${SLURM_ARRAY_TASK_ID}

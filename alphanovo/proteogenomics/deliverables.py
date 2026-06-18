@@ -14,6 +14,23 @@ from alphanovo.proteogenomics.translate import CODON_TABLE
 
 _COMP = str.maketrans("ACGTN", "TGCAN")
 
+PROVENANCE_COLUMNS = [
+    "donor",
+    "peptide",
+    "length",
+    "score",
+    "locus_type",
+    "chrom",
+    "start",
+    "end",
+    "strand",
+    "frame",
+    "category",
+    "variant_ids",
+    "sv_id",
+    "variant_supported",
+]
+
 
 def _best_locus(hits: list[Hit], gtf: GtfIndex) -> tuple[str, Hit, list[RefPos]]:
     scored: list[tuple[str, Hit, list[RefPos]]] = []
@@ -73,22 +90,6 @@ def build_provenance_table(
     donor: str,
 ) -> pd.DataFrame:
     """Build the §6 per-peptide provenance table (one row per peptide, top-priority locus)."""
-    columns = [
-        "donor",
-        "peptide",
-        "length",
-        "score",
-        "locus_type",
-        "chrom",
-        "start",
-        "end",
-        "strand",
-        "frame",
-        "category",
-        "variant_ids",
-        "sv_id",
-        "variant_supported",
-    ]
     rows = []
     for pep, hits in hits_by_peptide.items():
         target_hits = [h for h in hits if not h.orf.locus.is_decoy]
@@ -120,7 +121,7 @@ def build_provenance_table(
             }
         )
     # keep the schema even with zero mapped peptides so downstream column access never KeyErrors
-    return pd.DataFrame(rows, columns=columns)
+    return pd.DataFrame(rows, columns=PROVENANCE_COLUMNS)
 
 
 def category_summary(table: pd.DataFrame) -> pd.DataFrame:
