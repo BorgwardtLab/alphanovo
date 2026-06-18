@@ -3,8 +3,10 @@ import pandas as pd
 from alphanovo.proteogenomics.annotate import GtfIndex
 from alphanovo.proteogenomics.coordinate_map import Block, CoordinateMap
 from alphanovo.proteogenomics.deliverables import (
+    bcr_peptide_counts,
     build_provenance_table,
     category_summary,
+    cohort_funnel_edges,
     sankey_funnel,
     spectrum_funnel_edges,
 )
@@ -46,6 +48,33 @@ def test_spectrum_funnel_edges_counts():
     assert edges[("QC pass", "unmapped")] == 1  # C
     assert edges[("QC pass", "FDR filtered")] == 1  # B, Q>0.01
     assert edges[("search hit", "BCR")] == 2  # A is bcr_unique -> BCR origin
+
+
+def test_bcr_peptide_counts_confident_only():
+    psms = pd.DataFrame({"Sequence": ["A", "A", "B", "C"], "Score": [0.9, 0.8, 0.5, 0.2]})
+    prov = pd.DataFrame({"peptide": ["A", "B", "C"], "bcr_unique": [True, False, True], "Q": [0.001, 0.001, 0.5]})
+    out = bcr_peptide_counts(psms, prov, q_cutoff=0.01)
+    # A is BCR-unique & Q<=0.01 -> 2 spectra; B not BCR; C BCR but Q>0.01 (excluded)
+    assert dict(zip(out["peptide"], out["n_spectra"], strict=True)) == {"A": 2}
+
+
+def test_cohort_funnel_edges_splits_public_private():
+    f = pd.DataFrame(
+        {
+            "source": ["acquired", "QC pass", "search hit"],
+            "target": ["QC pass", "search hit", "BCR"],
+            "count": [10, 5, 5],
+        }
+    )
+    b1 = pd.DataFrame({"peptide": ["P", "X"], "n_spectra": [3, 2]})  # P shared, X private
+    b2 = pd.DataFrame({"peptide": ["P", "Y"], "n_spectra": [1, 3]})  # P shared, Y private
+    edges = {}
+    for s, t, c in cohort_funnel_edges([f, f], [b1, b2]):
+        edges[s, t] = c
+    assert edges[("search hit", "BCR public")] == 4  # P: 3 + 1 (in >=2 donors)
+    assert edges[("search hit", "BCR private")] == 5  # X (2) + Y (3), single-donor
+    assert ("search hit", "BCR") not in edges  # the merged BCR edge is replaced by the split
+    assert edges[("acquired", "QC pass")] == 20  # non-BCR edges summed across donors
 
 
 def test_sankey_funnel_writes_html(tmp_path):

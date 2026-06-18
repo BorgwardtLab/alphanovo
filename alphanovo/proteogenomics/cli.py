@@ -9,7 +9,13 @@ import typer
 from loguru import logger
 
 from alphanovo.proteogenomics.annotate import GtfIndex
-from alphanovo.proteogenomics.deliverables import category_summary, sankey_funnel, spectrum_funnel_edges
+from alphanovo.proteogenomics.deliverables import (
+    bcr_peptide_counts,
+    category_summary,
+    cohort_funnel_edges,
+    sankey_funnel,
+    spectrum_funnel_edges,
+)
 from alphanovo.proteogenomics.fdr import ecdf_fdr
 from alphanovo.proteogenomics.parallel import default_workers, map_peptides
 from alphanovo.proteogenomics.search import PeptideSearcher, normalize_il
@@ -148,6 +154,8 @@ def run_donor(  # noqa: PLR0913
     sankey_funnel(
         edges, str(out / "sankey.html"), title=f"{Path(predictions).stem}: acquired -> QC -> search -> origin"
     )
+    # per-peptide BCR spectrum counts so cohort-sankey can split public (>=2 donors) vs private
+    bcr_peptide_counts(psms, prov, q_cutoff).to_csv(out / "bcr_peptides.csv", index=False)
 
     accepted = prov if q_cutoff >= 1.0 else prov[prov["Q"] <= q_cutoff].copy()
     accepted.to_parquet(out / "provenance.parquet")
@@ -165,9 +173,12 @@ def cohort_sankey_cmd(
     files = sorted(Path(runs).glob("*/funnel.csv"))
     if not files:
         raise typer.BadParameter(f"no */funnel.csv under {runs}")
-    allf = pd.concat([pd.read_csv(f) for f in files], ignore_index=True)
-    summed = allf.groupby(["source", "target"], sort=False)["count"].sum().reset_index()
-    edges = [(str(s), str(t), int(c)) for s, t, c in summed.itertuples(index=False, name=None)]
+    funnels = [pd.read_csv(f) for f in files]
+    empty = pd.DataFrame(columns=["peptide", "n_spectra"])
+    bcr = [
+        pd.read_csv(f.parent / "bcr_peptides.csv") if (f.parent / "bcr_peptides.csv").exists() else empty for f in files
+    ]
+    edges = cohort_funnel_edges(funnels, bcr)
     sankey_funnel(edges, out_html, title=f"cohort ({len(files)} donors): acquired -> QC -> search -> origin")
     logger.info("wrote cohort Sankey from {} donors to {}", len(files), out_html)
 

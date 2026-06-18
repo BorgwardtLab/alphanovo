@@ -213,3 +213,38 @@ def spectrum_funnel_edges(
     origin = catg.where(~bu, "BCR")
     edges.extend(("search hit", str(o), int(n)) for o, n in origin[conf].value_counts().items())
     return edges
+
+
+def bcr_peptide_counts(psms: pd.DataFrame, prov: pd.DataFrame, q_cutoff: float) -> pd.DataFrame:
+    """Confident BCR-unique peptides and their acquired-spectrum counts (for the cohort split).
+
+    Written per donor so the cohort step can decide public (peptide in >=2 donors) vs private
+    (single donor) and re-split the BCR spectra accordingly.
+    """
+    if "bcr_unique" not in prov.columns or len(prov) == 0:
+        return pd.DataFrame(columns=["peptide", "n_spectra"])
+    bcr = prov.loc[prov["bcr_unique"].fillna(value=False) & (prov["Q"] <= q_cutoff), "peptide"]
+    counts = psms["Sequence"].value_counts()
+    return pd.DataFrame({"peptide": bcr.to_numpy(), "n_spectra": [int(counts.get(p, 0)) for p in bcr]})
+
+
+def cohort_funnel_edges(funnels: list[pd.DataFrame], bcr_tables: list[pd.DataFrame]) -> list[tuple[str, str, int]]:
+    """Sum per-donor funnels and split the BCR origin into public/private spectra.
+
+    A BCR-unique peptide is *public* if it is a confident BCR hit in >=2 donors, else *private*;
+    each donor's spectra for that peptide flow to the matching node. Spectra are donor-private,
+    so summing the non-BCR funnel edges across donors is exact.
+    """
+    summed = pd.concat(funnels, ignore_index=True).groupby(["source", "target"], sort=False)["count"].sum()
+    edges = [(s, t, int(c)) for (s, t), c in summed.items() if not (s == "search hit" and t == "BCR")]
+    tagged = [tab.assign(donor=i) for i, tab in enumerate(bcr_tables) if len(tab)]
+    if tagged:
+        allb = pd.concat(tagged, ignore_index=True)
+        is_public = allb["peptide"].map(allb.groupby("peptide")["donor"].nunique()) >= 2
+        private = int(allb.loc[~is_public, "n_spectra"].sum())
+        public = int(allb.loc[is_public, "n_spectra"].sum())
+        if private:
+            edges.append(("search hit", "BCR private", private))
+        if public:
+            edges.append(("search hit", "BCR public", public))
+    return edges
