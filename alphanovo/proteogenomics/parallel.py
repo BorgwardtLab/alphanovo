@@ -161,7 +161,7 @@ def map_peptides(  # noqa: PLR0913  (search entry point: one parameter per data 
     scores: dict[str, float],
     donor: str,
     *,
-    min_len: int = 9,
+    min_len: int = 8,
     max_len: int = 40,
     sv_window: int = 120,
     window_size: int = 20_000_000,
