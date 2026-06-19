@@ -1,12 +1,16 @@
-"""Aho-Corasick search of de novo peptides against translated ORFs.
+"""Aho-Corasick search of anchor-bag patterns against translated ORFs.
 
 Isobaric matching reuses the package's equivalence definitions as the source of truth:
 ``alphanovo.utils.anchor_bag_matcher.normalize_il`` (I/L collapse, canonical residue ``I``)
 and ``alphanovo.utils.mass_equivalent`` (mass-equivalent substitutions, e.g. ``N<->GG``,
-``Q<->AG``). Each de novo peptide is expanded to its normalized form plus all single
-mass-equivalent variants; every variant key maps back to the original peptide. Because a
-variant can differ in length from the peptide, each hit records ``match_len`` (the number of
-residues actually matched in the ORF) so coordinate resolution uses the matched span.
+``Q<->AG``). Each pattern is classified and searched as one of three types:
+
+- **no-bag** (no ``[...]``): exact I/L-normalized string plus every full-swap-table
+  mass-equivalent variant; ``resolved_seq`` is set from ``orf.seq``.
+- **searchable-bag**: the longest anchor is used as the AC seed; on hit the full pattern
+  is verified with :func:`verify_pattern`; ``resolved_seq`` reflects genome order.
+- **sub-floor** (anchors too short to seed reliably): bracket-stripped literal is registered
+  as exact variants, ``order_unverified=True`` on every hit.
 """
 
 from __future__ import annotations
@@ -18,10 +22,17 @@ from dataclasses import dataclass
 import ahocorasick
 
 from alphanovo.proteogenomics.orf import Orf
-from alphanovo.utils.anchor_bag_matcher import normalize_il
+from alphanovo.utils.anchor_bag_matcher import (
+    _compute_element_lengths,
+    _select_seed_anchor,
+    _select_seed_anchors_spaced,
+    is_searchable_pattern,
+    normalize_il,
+    parse_pattern,
+)
 from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
 
-__all__ = ["Hit", "PeptideSearcher", "decoy_class", "normalize_il"]
+__all__ = ["Hit", "PeptideSearcher", "bag_variants", "normalize_il", "normalized_swaps", "verify_pattern"]
 
 
 def normalized_swaps() -> list[tuple[str, str]]:
@@ -73,57 +84,122 @@ def verify_pattern(elements: list[str | Counter], seq: str, start: int, swaps: l
 
 @dataclass(frozen=True)
 class Hit:
-    peptide: str
+    pattern: str  # the de novo Pattern (sequence_with_bags key) that matched
     orf: Orf
     aa_start: int
-    match_len: int | None = None  # residues matched in the ORF; None means len(peptide)
+    match_len: int  # residues matched in the ORF (the realized window length)
+    resolved_seq: str = ""  # orf.seq[aa_start : aa_start + match_len] — the genome-supported ordering
+    order_unverified: bool = False  # True for sub-floor fallback patterns (literal order only)
 
     def matched_len(self) -> int:
-        """Number of ORF residues this hit spans (the matched variant's length)."""
-        return self.match_len if self.match_len is not None else len(self.peptide)
+        """Number of ORF residues this hit spans (the realized window length)."""
+        return self.match_len
+
+
+@dataclass(frozen=True)
+class _Exact:
+    pattern: str
+    klen: int
+    order_unverified: bool
+
+
+@dataclass(frozen=True)
+class _Seed:
+    pattern: str
+    anchor_len: int
+    seed_offset: int
+    elements: tuple
 
 
 class PeptideSearcher:
-    """Aho-Corasick matcher with package-sourced isobaric expansion.
+    """Aho-Corasick matcher over anchor-bag patterns with full-swap-table isobaric expansion.
+
+    Three pattern classes share one automaton:
+
+    - **no-bag** (no ``[...]``): registered as exact I/L-normalized strings plus every
+      full-swap-table mass-equivalent variant — identical to the pre-anchor-bag behavior.
+    - **searchable bagged**: the longest anchor (>= 4, or >= 3 spaced) is the AC seed; each
+      seed hit triggers :func:`verify_pattern` over the candidate window.
+    - **sub-floor bagged** (anchors too short to seed): the bracket-stripped literal ordering
+      is registered as exact variants, tagged ``order_unverified``.
 
     Parameters
     ----------
-    peptides : set[str]
-        De novo peptides (already I/L-normalized by the caller is fine; they are
-        re-normalized here for safety).
+    patterns : set[str]
+        De novo patterns (``sequence_with_bags`` values; a no-bag pattern is just the sequence).
     isobaric : bool, optional
-        Expand each peptide to its mass-equivalent variants (default ``True``).
+        Expand mass-equivalent variants (default ``True``); ``False`` matches exact only.
     """
 
-    def __init__(self, peptides: set[str], *, isobaric: bool = True) -> None:
-        swaps = build_swap_table() if isobaric else []
-        keymap: dict[str, set[str]] = {}
-        for pep in peptides:
-            norm = normalize_il(pep)
+    def __init__(self, patterns: set[str], *, isobaric: bool = True) -> None:
+        self._swaps = normalized_swaps() if isobaric else []
+        string_swaps = build_swap_table() if isobaric else []
+        entries: dict[str, list] = {}
+
+        def add_exact(literal: str, pattern: str, *, order_unverified: bool) -> None:
+            norm = normalize_il(literal)
             keys = {norm}
             if isobaric:
-                keys |= {normalize_il(v) for v in generate_variants(norm, swaps)}
+                keys |= {normalize_il(v) for v in generate_variants(norm, string_swaps)}
             for k in keys:
-                keymap.setdefault(k, set()).add(pep)
+                entries.setdefault(k, []).append(_Exact(pattern, len(k), order_unverified))
+
+        for pat in patterns:
+            elements = parse_pattern(pat)
+            has_bag = any(isinstance(e, Counter) for e in elements)
+            if not has_bag:
+                add_exact(pat, pat, order_unverified=False)
+            elif is_searchable_pattern(pat):
+                lengths = _compute_element_lengths(elements)
+                seed = _select_seed_anchor(elements)
+                if seed is not None:
+                    seed_idx, anchor = seed
+                    seed_offset = sum(lengths[:seed_idx])
+                else:
+                    seed_idx, anchor, seed_offset = _select_seed_anchors_spaced(elements, lengths)[0]
+                key = normalize_il(anchor)
+                entries.setdefault(key, []).append(_Seed(pat, len(key), seed_offset, tuple(elements)))
+            else:
+                add_exact(pat.replace("[", "").replace("]", ""), pat, order_unverified=True)
+
         self._auto = ahocorasick.Automaton()
-        for k, peps in keymap.items():
-            self._auto.add_word(k, (len(k), tuple(sorted(peps))))
+        for key, value in entries.items():
+            self._auto.add_word(key, value)
         self._auto.make_automaton()
 
     def search(self, orfs: Iterable[Orf]) -> list[Hit]:
         hits: list[Hit] = []
         for orf in orfs:
             text = normalize_il(orf.seq)
-            for end_idx, (klen, peps) in self._auto.iter(text):
-                start = end_idx - klen + 1
-                hits.extend(Hit(pep, orf, start, klen) for pep in peps)
+            for end_idx, value in self._auto.iter(text):
+                for entry in value:
+                    if isinstance(entry, _Exact):
+                        start = end_idx - entry.klen + 1
+                        hits.append(
+                            Hit(
+                                entry.pattern,
+                                orf,
+                                start,
+                                entry.klen,
+                                orf.seq[start : start + entry.klen],
+                                entry.order_unverified,
+                            )
+                        )
+                    else:
+                        seed_start = end_idx - entry.anchor_len + 1
+                        pstart = seed_start - entry.seed_offset
+                        if pstart < 0:
+                            continue
+                        end = verify_pattern(list(entry.elements), text, pstart, self._swaps)
+                        if end is not None:
+                            hits.append(
+                                Hit(
+                                    entry.pattern,
+                                    orf,
+                                    pstart,
+                                    end - pstart,
+                                    orf.seq[pstart:end],
+                                    order_unverified=False,
+                                )
+                            )
         return hits
-
-
-def decoy_class(peptide: str, hits: list[Hit]) -> str:
-    """Classify a peptide as target ``"T"``, decoy ``"D"``, or both ``"B"``."""
-    t = any(not h.orf.locus.is_decoy for h in hits)
-    d = any(h.orf.locus.is_decoy for h in hits)
-    if t and d:
-        return "B"
-    return "T" if t else "D"

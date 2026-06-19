@@ -5,12 +5,20 @@ from alphanovo.proteogenomics.orf import six_frame_orfs
 from alphanovo.proteogenomics.search import (
     PeptideSearcher,
     bag_variants,
-    decoy_class,
     normalize_il,
     normalized_swaps,
     verify_pattern,
 )
 from alphanovo.utils.anchor_bag_matcher import parse_pattern
+
+
+def _orfs_for(aa: str):
+    from alphanovo.proteogenomics.translate import CODON_TABLE
+
+    inv = {v: k for k, v in CODON_TABLE.items()}
+    ref = "".join(inv[a] for a in aa) + "TAA"
+    seq, m = build_personalized_chromosome("1", ref, [])
+    return list(six_frame_orfs("1", seq, m, min_len=3))
 
 
 def test_normalize_il():
@@ -24,7 +32,7 @@ def test_finds_peptide_and_resolves_locus():
     seq, m = build_personalized_chromosome("1", ref, [])
     orfs = six_frame_orfs("1", seq, m, min_len=3)
     s = PeptideSearcher({normalize_il("MACK")})
-    hits = [h for h in s.search(orfs) if h.peptide == "MACK"]
+    hits = [h for h in s.search(orfs) if h.pattern == "MACK"]
     assert hits
     abs_start = hits[0].orf.aa_offset + hits[0].aa_start
     rp = hits[0].orf.locus.resolve(abs_start, 4)
@@ -37,21 +45,38 @@ def test_il_equivalence_matches():
     orfs = six_frame_orfs("1", seq, m, min_len=3)
     # search with an I where the DB has L (none here) — use a peptide containing I/L
     s = PeptideSearcher({normalize_il("MACK")})
-    assert any(h.peptide == "MACK" for h in s.search(orfs))
+    assert any(h.pattern == "MACK" for h in s.search(orfs))
 
 
-def test_decoy_class():
-    from alphanovo.proteogenomics.coordinate_map import CoordinateMap
-    from alphanovo.proteogenomics.orf import Orf, OrfLocus
+def test_no_bag_pattern_matches_like_today_and_sets_resolved_seq():
+    orfs = _orfs_for("MACKDEFGHIK")
+    s = PeptideSearcher({"MACKDEFGHIK"})
+    hits = [h for h in s.search(orfs) if h.resolved_seq == "MACKDEFGHIK"]
+    assert hits and hits[0].pattern == "MACKDEFGHIK" and not hits[0].order_unverified
 
-    cm = CoordinateMap("1", [])
-    t = Orf("MACK", 0, OrfLocus("genome", "+", 0, 0, cm, is_decoy=False))
-    d = Orf("MACK", 0, OrfLocus("genome", "+", 0, 0, cm, is_decoy=True))
-    from alphanovo.proteogenomics.search import Hit
 
-    assert decoy_class("MACK", [Hit("MACK", t, 0)]) == "T"
-    assert decoy_class("MACK", [Hit("MACK", d, 0)]) == "D"
-    assert decoy_class("MACK", [Hit("MACK", t, 0), Hit("MACK", d, 0)]) == "B"
+def test_bag_pattern_resolves_to_genome_order():
+    orfs = _orfs_for("MACKPEPTIDEK")
+    s = PeptideSearcher({"MACKPE[IPT]DEK"})  # bag {I,P,T}; genome spells PTI -> resolved PEPTIDE...
+    hits = [h for h in s.search(orfs) if h.pattern == "MACKPE[IPT]DEK"]
+    assert hits
+    assert "PEPTIDE" in hits[0].resolved_seq
+    assert not hits[0].order_unverified
+
+
+def test_sub_floor_pattern_falls_back_flagged():
+    # short anchors around a bag -> not searchable -> literal-order fallback, flagged
+    orfs = _orfs_for("MACKADNCEK")
+    s = PeptideSearcher({"AD[N]CE"})  # anchors "AD","CE" len 2: longest < 4 and < 3 spaced -> sub-floor
+    hits = [h for h in s.search(orfs) if h.pattern == "AD[N]CE"]
+    assert hits and hits[0].order_unverified
+
+
+def test_no_bag_isobaric_uses_full_swap_table():
+    # AD <-> EG is a di-AA mass equivalence absent from the narrow N/Q set; the no-bag path must find it.
+    orfs = _orfs_for("MACKEGFHIK")  # genome has EG where the prediction said AD
+    s = PeptideSearcher({"MACKADFHIK"})
+    assert any(h.pattern == "MACKADFHIK" and "EG" in h.resolved_seq for h in s.search(orfs))
 
 
 def test_bag_variants_includes_identity_and_mass_equivalents():
