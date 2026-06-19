@@ -49,12 +49,51 @@ def test_provenance_fans_out_one_row_per_locus(tmp_path):
     assert (t["pattern"] == "PEP[TI]DE").all()
 
 
+def test_provenance_maps_ig_broadcast(tmp_path):
+    # One pattern, two target hits: hit 1 inside an IG gene, hit 2 inside a protein_coding gene.
+    # Both rows must carry maps_ig=True AND maps_nonig=True after the second-pass broadcast.
+    # Without the broadcast the first hit (IG) would have maps_nonig=False.
+    g = tmp_path / "g.gtf"
+    g.write_text(
+        '1\ts\tgene\t1\t30\t.\t+\t.\tgene_biotype "IG_C_gene";\n'
+        '1\ts\tCDS\t1\t30\t.\t+\t0\tgene_biotype "IG_C_gene";\n'
+        '1\ts\tgene\t31\t90\t.\t+\t.\tgene_biotype "protein_coding";\n'
+        '1\ts\tCDS\t31\t90\t.\t+\t0\tgene_biotype "protein_coding";\n'
+    )
+    gtf = GtfIndex.from_file(str(g))
+
+    # Hit 1: ref_offset=0 → first genomic ref pos = 0 + 1*3 = 3 (inside IG [0,30))
+    cm_ig = CoordinateMap("1", [Block(0, 90, "1", 0, "match", None)])
+    locus_ig = OrfLocus("genome", "+", 0, 90, cm_ig, is_decoy=False)
+
+    # Hit 2: ref_offset=60 → first genomic ref pos = 60 + 1*3 = 63 (inside protein_coding [30,90))
+    cm_pc = CoordinateMap("1", [Block(0, 90, "1", 60, "match", None)])
+    locus_pc = OrfLocus("genome", "+", 0, 90, cm_pc, is_decoy=False)
+
+    # Verify placement before asserting
+    first_ig = locus_ig.resolve(1, 7)[0]
+    assert gtf.is_ig(first_ig.chrom, first_ig.pos, "+"), f"hit 1 not IG: pos={first_ig.pos}"
+    first_pc = locus_pc.resolve(1, 7)[0]
+    assert not gtf.is_ig(first_pc.chrom, first_pc.pos, "+"), f"hit 2 unexpectedly IG: pos={first_pc.pos}"
+
+    hits = [
+        Hit("PEP[TI]DE", Orf("XPEPTIDEY", 0, locus_ig), 1, 7, "PEPTIDE", False),
+        Hit("PEP[TI]DE", Orf("XPEPTIDEY", 0, locus_pc), 1, 7, "PEPTIDE", False),
+    ]
+    t = build_provenance_table(
+        {"PEP[TI]DE": hits}, {"PEP[TI]DE": 0.7}, {"PEP[TI]DE": "PEPTIDE"}, gtf, {"1": "A" * 120}, donor="d"
+    )
+    assert len(t) == 2
+    assert bool(t["maps_ig"].all()), "maps_ig broadcast failed: not all rows carry maps_ig=True"
+    assert bool(t["maps_nonig"].all()), "maps_nonig broadcast failed: not all rows carry maps_nonig=True"
+
+
 def test_provenance_table_empty_keeps_schema():
     cm = CoordinateMap("1", [Block(0, 30, "1", 0, "match", None)])
     by_pat = {"MK": [Hit("MK", Orf("MK", 0, OrfLocus("genome", "+", 0, 30, cm, is_decoy=True)), 0, 2, "MK", False)]}
     t = build_provenance_table(by_pat, {"MK": 0.5}, {"MK": "MK"}, GtfIndex(), {}, donor="d")
     assert len(t) == 0
-    assert {"peptide", "pattern", "resolved_seq", "order_unverified", "category"} <= set(t.columns)
+    assert {"peptide", "pattern", "resolved_seq", "order_unverified", "category", "variant_supported"} <= set(t.columns)
 
 
 def test_spectrum_funnel_edges_counts():
