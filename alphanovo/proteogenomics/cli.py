@@ -194,7 +194,9 @@ def run_donor(  # noqa: PLR0913
     # decoy class per de novo Sequence; agg on the is_decoy column always yields a Series (robust to
     # an empty no-hit donor, where groupby(...).apply would return a DataFrame and break .map).
     if len(seq_real):
-        decoy_by_seq = seq_real.groupby("Sequence")["is_decoy"].agg(lambda d: "B" if d.any() and (~d).any() else "T")
+        decoy_by_seq = seq_real.groupby("Sequence")["is_decoy"].agg(
+            lambda d: "B" if d.any() and (~d).any() else ("D" if d.all() else "T")
+        )
     else:
         decoy_by_seq = pd.Series(dtype="object")
     prov["decoy_class"] = prov["peptide"].map(decoy_by_seq).fillna("T")

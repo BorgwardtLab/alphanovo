@@ -83,3 +83,7 @@ def test_run_donor_dual_fdr_and_fanout(tmp_path):
     assert {"Q_prediction", "Q_realization", "accepted"} <= set(table.columns)
     assert (table["resolved_seq"] == "MACKPEPTIDEKR").any()  # genome-resolved order recovered
     assert (table["pattern"] == "MACKPE[IPT]DEKR").any()
+    assert ((table["Q_realization"] >= 0) & (table["Q_realization"] <= 1)).all()
+    assert ((table["Q_prediction"] >= 0) & (table["Q_prediction"] <= 1)).all()
+    assert bool(table["accepted"].all())  # q_cutoff=1.0 accepts every realization
+    assert set(table["decoy_class"]) <= {"T", "B"}  # provenance holds only target-hit peptides
