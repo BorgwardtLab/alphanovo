@@ -129,7 +129,7 @@ def build_provenance_table(  # noqa: PLR0913
 
 
 def category_summary(table: pd.DataFrame) -> pd.DataFrame:
-    """Count peptides per ``category`` x ``variant_supported``."""
+    """Count provenance rows (per locus) per category x ``variant_supported``."""
     return table.groupby(["category", "variant_supported"]).size().reset_index(name="count")
 
 
@@ -223,7 +223,7 @@ def bcr_peptide_counts(
     if "bcr_unique" not in prov.columns or len(prov) == 0:
         return pd.DataFrame(columns=["peptide", "n_spectra"])
     per_pep = prov.groupby("peptide").agg(bcr_unique=("bcr_unique", "any"), Q=(q_col, "min"))
-    bcr = per_pep.index[per_pep["bcr_unique"].fillna(value=False) & (per_pep["Q"] <= q_cutoff)]
+    bcr = per_pep.index[per_pep["bcr_unique"] & (per_pep["Q"] <= q_cutoff)]
     counts = psms["Sequence"].value_counts()
     return pd.DataFrame({"peptide": list(bcr), "n_spectra": [int(counts.get(p, 0)) for p in bcr]})
 

@@ -54,7 +54,7 @@ def ecdf_fdr(  # noqa: PLR0915
     Parameters
     ----------
     df : pd.DataFrame
-        PSM-level table with sequence, Score, Annotation, Decoy and optional
+        PSM-level table with ``Sequence``, Score, Annotation, Decoy and optional
         ``UniqueGenome`` (defaults to ``"All"``).
     grid : int, optional
         Number of ECDF grid points on [0, 1], by default 100.
@@ -68,7 +68,7 @@ def ecdf_fdr(  # noqa: PLR0915
     Returns
     -------
     pd.DataFrame
-        ``df`` with added ``pi``, ``PEP``, and ``out_col`` columns.
+        ``df`` with added ``pi``, ``PEP``, and the column named by ``out_col``.
 
     Raises
     ------

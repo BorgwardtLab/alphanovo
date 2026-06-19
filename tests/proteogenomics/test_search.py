@@ -70,6 +70,7 @@ def test_sub_floor_pattern_falls_back_flagged():
     s = PeptideSearcher({"AD[N]CE"})  # anchors "AD","CE" len 2: longest < 4 and < 3 spaced -> sub-floor
     hits = [h for h in s.search(orfs) if h.pattern == "AD[N]CE"]
     assert hits and hits[0].order_unverified
+    assert "ADNCE" in hits[0].resolved_seq
 
 
 def test_no_bag_isobaric_uses_full_swap_table():
@@ -113,3 +114,13 @@ def test_verify_matches_via_longer_swap_variant_when_identity_fails():
     # bag {N}: identity window "G" (len 1) fails composition; the N->GG variant matches "GG" (len 2)
     elements = parse_pattern("A[N]K")
     assert verify_pattern(elements, "AGGK", 0, normalized_swaps()) == 4
+
+
+def test_search_variable_length_bag_before_seed_anchor():
+    # bag {N} BEFORE the seed anchor; genome spells it GG (N->GG, +1 length) -> must still match
+    orfs = _orfs_for("MGGACDEFHIK")
+    s = PeptideSearcher({"M[N]ACDEFHIK"})
+    hits = [h for h in s.search(orfs) if h.pattern == "M[N]ACDEFHIK"]
+    assert hits
+    assert "GGACDEFHIK" in hits[0].resolved_seq
+    assert not hits[0].order_unverified

@@ -32,11 +32,26 @@ from alphanovo.utils.anchor_bag_matcher import (
 )
 from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
 
-__all__ = ["Hit", "PeptideSearcher", "bag_variants", "normalize_il", "normalized_swaps", "verify_pattern"]
+__all__ = [
+    "Hit",
+    "PeptideSearcher",
+    "bag_variants",
+    "normalize_il",
+    "normalized_swaps",
+    "verify_pattern",
+    "verify_prefix_backward",
+]
 
 
 def normalized_swaps() -> list[tuple[str, str]]:
-    """The full di-AA mass-equivalent swap table with both fragments I/L-collapsed."""
+    """The full di-AA mass-equivalent swap table with both fragments I/L-collapsed.
+
+    Returns
+    -------
+    list[tuple[str, str]]
+        Each element is ``(orig, repl)`` with both strings I/L-normalized via
+        :func:`~alphanovo.utils.anchor_bag_matcher.normalize_il`.
+    """
     return [(normalize_il(o), normalize_il(r)) for o, r in build_swap_table()]
 
 
@@ -46,6 +61,18 @@ def bag_variants(bag: Counter, swaps: list[tuple[str, str]]) -> list[Counter]:
     A swap ``(orig, repl)`` applies when ``Counter(orig)`` is a sub-multiset of ``bag``;
     the variant is ``bag - Counter(orig) + Counter(repl)``. Single substitution per bag
     bounds the fan-out; the identity is always included first.
+
+    Parameters
+    ----------
+    bag : Counter
+        The amino-acid multiset of a single bag element.
+    swaps : list[tuple[str, str]]
+        The mass-equivalent swap table from :func:`normalized_swaps`.
+
+    Returns
+    -------
+    list[Counter]
+        All realizable multisets: identity first, then each single-swap variant.
     """
     variants: list[Counter] = [bag]
     for orig, repl in swaps:
@@ -64,6 +91,22 @@ def verify_pattern(elements: list[str | Counter], seq: str, start: int, swaps: l
     Anchors match exactly; bags match a contiguous window whose multiset equals the bag's
     multiset or a single-substitution mass-equivalent (variable length). Backtracks across
     bag length choices because a later anchor can rule out a greedy bag read.
+
+    Parameters
+    ----------
+    elements : list[str | Counter]
+        Pattern elements (anchors as strings, bags as Counters) to match in order.
+    seq : str
+        The I/L-normalized ORF sequence to search within.
+    start : int
+        Position in ``seq`` where matching should begin.
+    swaps : list[tuple[str, str]]
+        The mass-equivalent swap table from :func:`normalized_swaps`.
+
+    Returns
+    -------
+    int | None
+        The exclusive end index of the match, or ``None`` if no match begins at ``start``.
     """
     if not elements:
         return start
@@ -77,6 +120,49 @@ def verify_pattern(elements: list[str | Counter], seq: str, start: int, swaps: l
         end = start + sum(variant.values())
         if end <= len(seq) and Counter(seq[start:end]) == variant:
             resolved = verify_pattern(rest, seq, end, swaps)
+            if resolved is not None:
+                return resolved
+    return None
+
+
+def verify_prefix_backward(
+    elements: list[str | Counter], seq: str, end: int, swaps: list[tuple[str, str]]
+) -> int | None:
+    """Start index of the first full match of ``elements`` ENDING at ``end`` in ``seq``.
+
+    Mirror of :func:`verify_pattern` consuming elements right-to-left, so a variable-length
+    bag *before* the seed anchor (a length-changing isobaric swap) is matched at its realized
+    length. Anchors match exactly; bags by ``bag_variants`` composition; backtracks across bag
+    length choices.
+
+    Parameters
+    ----------
+    elements : list[str | Counter]
+        The pattern elements that precede the seed anchor, in forward order.
+    seq : str
+        The I/L-normalized ORF sequence.
+    end : int
+        The position the prefix must end at (the seed anchor's start).
+    swaps : list[tuple[str, str]]
+        The mass-equivalent swap table from :func:`normalized_swaps`.
+
+    Returns
+    -------
+    int | None
+        The start index of the matched prefix, or ``None`` if no match ends at ``end``.
+    """
+    if not elements:
+        return end
+    elem, rest = elements[-1], elements[:-1]
+    if isinstance(elem, str):
+        start = end - len(elem)
+        if start >= 0 and seq[start:end] == elem:
+            return verify_prefix_backward(rest, seq, start, swaps)
+        return None
+    for variant in bag_variants(elem, swaps):
+        start = end - sum(variant.values())
+        if start >= 0 and Counter(seq[start:end]) == variant:
+            resolved = verify_prefix_backward(rest, seq, start, swaps)
             if resolved is not None:
                 return resolved
     return None
@@ -107,7 +193,7 @@ class _Exact:
 class _Seed:
     pattern: str
     anchor_len: int
-    seed_offset: int
+    seed_idx: int
     elements: tuple
 
 
@@ -154,11 +240,10 @@ class PeptideSearcher:
                 seed = _select_seed_anchor(elements)
                 if seed is not None:
                     seed_idx, anchor = seed
-                    seed_offset = sum(lengths[:seed_idx])
                 else:
-                    seed_idx, anchor, seed_offset = _select_seed_anchors_spaced(elements, lengths)[0]
+                    seed_idx, anchor, _offset = _select_seed_anchors_spaced(elements, lengths)[0]
                 key = normalize_il(anchor)
-                entries.setdefault(key, []).append(_Seed(pat, len(key), seed_offset, tuple(elements)))
+                entries.setdefault(key, []).append(_Seed(pat, len(key), seed_idx, tuple(elements)))
             else:
                 add_exact(pat.replace("[", "").replace("]", ""), pat, order_unverified=True)
 
@@ -187,19 +272,14 @@ class PeptideSearcher:
                         )
                     else:
                         seed_start = end_idx - entry.anchor_len + 1
-                        pstart = seed_start - entry.seed_offset
-                        if pstart < 0:
+                        elements = list(entry.elements)
+                        end = verify_pattern(elements[entry.seed_idx :], text, seed_start, self._swaps)
+                        if end is None:
                             continue
-                        end = verify_pattern(list(entry.elements), text, pstart, self._swaps)
-                        if end is not None:
-                            hits.append(
-                                Hit(
-                                    entry.pattern,
-                                    orf,
-                                    pstart,
-                                    end - pstart,
-                                    orf.seq[pstart:end],
-                                    order_unverified=False,
-                                )
-                            )
+                        start = verify_prefix_backward(elements[: entry.seed_idx], text, seed_start, self._swaps)
+                        if start is None:
+                            continue
+                        hits.append(
+                            Hit(entry.pattern, orf, start, end - start, orf.seq[start:end], order_unverified=False)
+                        )
         return hits

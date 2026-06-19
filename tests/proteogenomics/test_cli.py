@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 from typer.testing import CliRunner
 
-from alphanovo.proteogenomics.cli import app, load_peptides, run_donor
+from alphanovo.proteogenomics.cli import _annotate_per_key, app, load_peptides, run_donor
 
 DATA = Path(__file__).parents[1] / "test_data" / "proteogenomics"
 
@@ -87,3 +87,18 @@ def test_run_donor_dual_fdr_and_fanout(tmp_path):
     assert ((table["Q_prediction"] >= 0) & (table["Q_prediction"] <= 1)).all()
     assert bool(table["accepted"].all())  # q_cutoff=1.0 accepts every realization
     assert set(table["decoy_class"]) <= {"T", "B"}  # provenance holds only target-hit peptides
+
+
+def test_annotate_per_key_target_wins():
+    realizations = pd.DataFrame(
+        {
+            "pattern": ["p1", "p1", "p2"],
+            "resolved_seq": ["AAA", "AAA", "BBB"],  # AAA on both target and decoy; BBB decoy-only
+            "category": ["CDS", "intronic", "intronic"],
+            "is_decoy": [False, True, True],
+        }
+    )
+    ann = _annotate_per_key(realizations, "resolved_seq").set_index("resolved_seq")
+    assert ann.loc["AAA", "Decoy"] == "T"  # target-wins
+    assert ann.loc["AAA", "Annotation"] == "CDS"  # top-priority target category
+    assert ann.loc["BBB", "Decoy"] == "D"  # decoy-only
