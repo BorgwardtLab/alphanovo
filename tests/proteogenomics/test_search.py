@@ -78,7 +78,13 @@ def test_verify_variable_length_bag_under_swap():
     assert verify_pattern(elements, seq, 0, normalized_swaps()) == len(seq)
 
 
-def test_verify_backtracks_when_greedy_bag_length_fails():
-    # bag {N} matches "N" (len 1) or "GG" (len 2). Anchor after the bag forces the len-1 read.
+def test_verify_uses_identity_bag_read_when_it_matches():
+    # bag {N} identity read matches "N" (len 1) directly in the window
     elements = parse_pattern("A[N]K")
     assert verify_pattern(elements, "ANK", 0, normalized_swaps()) == 3
+
+
+def test_verify_matches_via_longer_swap_variant_when_identity_fails():
+    # bag {N}: identity window "G" (len 1) fails composition; the N->GG variant matches "GG" (len 2)
+    elements = parse_pattern("A[N]K")
+    assert verify_pattern(elements, "AGGK", 0, normalized_swaps()) == 4
