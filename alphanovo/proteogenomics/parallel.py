@@ -6,10 +6,11 @@ processed by a ``multiprocessing`` fork pool. The reference genome, annotation, 
 Aho-Corasick automaton are loaded once in the parent and inherited read-only by every worker
 (copy-on-write), so memory stays ~constant in the worker count rather than multiplying.
 
-Each worker reduces its unit to lightweight per-peptide records (best target locus, decoy-locus
-category, target/decoy presence); the parent merges them. Because "best of per-unit bests" equals
-the global best under the total category-priority order, the merged result is identical to a
-single-threaded pass regardless of how the genome is windowed or how many workers run.
+Each worker reduces its unit to lightweight per-locus records and realization annotations; the
+parent merges them into a per-locus provenance table and a deduped realizations frame. Because
+per-locus rows are deduplicated on the (peptide, resolved_seq, locus) grain, the merged result
+is identical to a single-threaded pass regardless of how the genome is windowed or how many
+workers run.
 """
 
 from __future__ import annotations
@@ -20,17 +21,15 @@ from dataclasses import dataclass
 
 import pandas as pd
 
-from alphanovo.proteogenomics.annotate import CATEGORY_PRIORITY, GtfIndex
+from alphanovo.proteogenomics.annotate import GtfIndex
 from alphanovo.proteogenomics.coordinate_map import Block, CoordinateMap, build_personalized_chromosome
 from alphanovo.proteogenomics.decoy import reverse_sequence
-from alphanovo.proteogenomics.deliverables import PROVENANCE_COLUMNS, best_category, build_provenance_table
+from alphanovo.proteogenomics.deliverables import PROVENANCE_COLUMNS, build_provenance_table
 from alphanovo.proteogenomics.orf import six_frame_orfs
-from alphanovo.proteogenomics.search import Hit, PeptideSearcher
+from alphanovo.proteogenomics.search import Hit, PeptideSearcher, normalize_il
 from alphanovo.proteogenomics.sv_junctions import StructuralVariant, build_junction_orfs
 from alphanovo.proteogenomics.transcriptome import Exon, build_transcript_orfs
 from alphanovo.proteogenomics.variants import SmallVariant
-
-_RANK = {c: i for i, c in enumerate(CATEGORY_PRIORITY)}
 
 # Read-only state shared with fork-pool workers (set in the parent before the pool is created).
 _STATE: dict = {}
@@ -60,25 +59,32 @@ def _lo(hit: Hit) -> int | None:
     return min(valid) if valid else None
 
 
-def _reduce(hits: list[Hit]) -> tuple[list[dict], dict[str, str], list[str]]:
-    """Reduce a unit's hits to (target provenance records, decoy-locus categories, target peptides)."""
+def _reduce(hits: list[Hit]) -> tuple[list[dict], list[dict]]:
+    """Reduce a unit's hits to (per-locus target provenance records, realization records)."""
     gtf: GtfIndex = _STATE["gtf"]
-    by_pep: dict[str, list[Hit]] = {}
+    by_pat: dict[str, list[Hit]] = {}
     for h in hits:
-        by_pep.setdefault(h.peptide, []).append(h)
-    records = build_provenance_table(by_pep, _STATE["scores"], gtf, _STATE["ref"], _STATE["donor"]).to_dict("records")
-    decoy_cats: dict[str, str] = {}
-    with_target: list[str] = []
-    for pep, hs in by_pep.items():
-        if any(not h.orf.locus.is_decoy for h in hs):
-            with_target.append(pep)
-        decoy_hits = [h for h in hs if h.orf.locus.is_decoy]
-        if decoy_hits:
-            decoy_cats[pep] = best_category(decoy_hits, gtf)
-    return records, decoy_cats, with_target
+        by_pat.setdefault(h.pattern, []).append(h)
+    records = build_provenance_table(
+        by_pat, _STATE["scores"], _STATE["seqmap"], gtf, _STATE["ref"], _STATE["donor"]
+    ).to_dict("records")
+    realizations: list[dict] = []
+    for h in hits:
+        abs_start = h.orf.aa_offset + h.aa_start
+        first = h.orf.locus.resolve(abs_start, h.matched_len())[0]
+        gstrand = h.orf.locus.extra.get("genomic_strand", h.orf.locus.strand)
+        realizations.append(
+            {
+                "pattern": h.pattern,
+                "resolved_seq": normalize_il(h.resolved_seq),
+                "category": gtf.categorize_locus(first, gstrand, h.orf.locus.track),
+                "is_decoy": h.orf.locus.is_decoy,
+            }
+        )
+    return records, realizations
 
 
-def _genome_unit(unit: _Unit) -> tuple[list[dict], dict[str, str], list[str]]:
+def _genome_unit(unit: _Unit) -> tuple[list[dict], list[dict]]:
     ref: dict[str, str] = _STATE["ref"]
     variants: dict[str, list[SmallVariant]] = _STATE["variants"]
     searcher: PeptideSearcher = _STATE["searcher"]
@@ -104,7 +110,7 @@ def _genome_unit(unit: _Unit) -> tuple[list[dict], dict[str, str], list[str]]:
     return _reduce(owned)
 
 
-def _transcript_unit(unit: _Unit) -> tuple[list[dict], dict[str, str], list[str]]:
+def _transcript_unit(unit: _Unit) -> tuple[list[dict], list[dict]]:
     ref: dict[str, str] = _STATE["ref"]
     variants: dict[str, list[SmallVariant]] = _STATE["variants"]
     exons: dict[str, list[Exon]] = _STATE["exons"]
@@ -117,46 +123,46 @@ def _transcript_unit(unit: _Unit) -> tuple[list[dict], dict[str, str], list[str]
     return _reduce(hits)
 
 
-def _sv_unit(unit: _Unit) -> tuple[list[dict], dict[str, str], list[str]]:
+def _sv_unit(unit: _Unit) -> tuple[list[dict], list[dict]]:
     svs: list[StructuralVariant] = _STATE["svs"]
     searcher: PeptideSearcher = _STATE["searcher"]
     hits = searcher.search(build_junction_orfs(svs, _STATE["ref"], _STATE["sv_window"], _STATE["min_len"]))
     return _reduce(hits)
 
 
-def _run_unit(unit: _Unit) -> tuple[list[dict], dict[str, str], list[str]]:
+def _run_unit(unit: _Unit) -> tuple[list[dict], list[dict]]:
     return {"genome": _genome_unit, "transcript": _transcript_unit, "sv": _sv_unit}[unit.kind](unit)
 
 
-def _merge(
-    results: list[tuple[list[dict], dict[str, str], list[str]]],
-) -> tuple[pd.DataFrame, dict[str, tuple[str, str]], dict[str, str]]:
-    """Combine per-unit reductions: best target locus per peptide, FDR annotation, decoy class."""
-    best: dict[str, dict] = {}
-    decoy_cat: dict[str, str] = {}
-    ig_any: dict[str, bool] = {}
-    nonig_any: dict[str, bool] = {}
-    for records, decoy_cats, _with_target in results:
-        for rec in records:
-            pep = rec["peptide"]
-            ig_any[pep] = ig_any.get(pep, False) or bool(rec["maps_ig"])
-            nonig_any[pep] = nonig_any.get(pep, False) or bool(rec["maps_nonig"])
-            if pep not in best or _RANK[rec["category"]] < _RANK[best[pep]["category"]]:
-                best[pep] = rec
-        for pep, cat in decoy_cats.items():
-            if pep not in decoy_cat or _RANK[cat] < _RANK[decoy_cat[pep]]:
-                decoy_cat[pep] = cat
-    for pep, rec in best.items():  # OR Ig flags across units; "uniquely BCR" = Ig and no non-Ig locus
-        rec["maps_ig"] = ig_any[pep]
-        rec["maps_nonig"] = nonig_any[pep]
-        rec["bcr_unique"] = ig_any[pep] and not nonig_any[pep]
-    provenance = pd.DataFrame(list(best.values()), columns=[*PROVENANCE_COLUMNS, "bcr_unique"])
-    fdr_annotation: dict[str, tuple[str, str]] = {pep: (best[pep]["category"], "T") for pep in best}
-    for pep, cat in decoy_cat.items():
-        if pep not in best:  # decoy-only peptide -> a decoy row for the FDR null
-            fdr_annotation[pep] = (cat, "D")
-    decoy_class_by_pep = {pep: ("B" if pep in decoy_cat else "T") for pep in best}
-    return provenance, fdr_annotation, decoy_class_by_pep
+def _merge(results: list[tuple[list[dict], list[dict]]]) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Combine per-unit reductions: deduped per-locus provenance + deduped realizations.
+
+    Provenance rows are deduped on (peptide, resolved_seq, locus) so genome-window/cross-track
+    overlap does not double-count (decision 6). ``maps_ig``/``maps_nonig`` are OR-ed across units
+    per de novo peptide and broadcast; ``bcr_unique`` = Ig and no non-Ig locus.
+    """
+    prov_rows: list[dict] = []
+    real_rows: list[dict] = []
+    for records, realizations in results:
+        prov_rows.extend(records)
+        real_rows.extend(realizations)
+    prov = pd.DataFrame(prov_rows, columns=PROVENANCE_COLUMNS)
+    grain = ["peptide", "resolved_seq", "chrom", "start", "end", "strand", "frame", "locus_type"]
+    if len(prov):
+        ig_any = prov.groupby("peptide")["maps_ig"].transform("any")
+        nonig_any = prov.groupby("peptide")["maps_nonig"].transform("any")
+        prov["maps_ig"] = ig_any
+        prov["maps_nonig"] = nonig_any
+        prov["bcr_unique"] = ig_any & ~nonig_any
+        prov = prov.drop_duplicates(subset=grain).reset_index(drop=True)
+    else:
+        prov["bcr_unique"] = pd.Series(dtype=bool)
+    realizations = pd.DataFrame(real_rows, columns=["pattern", "resolved_seq", "category", "is_decoy"])
+    if len(realizations):
+        realizations = realizations.drop_duplicates(
+            subset=["pattern", "resolved_seq", "category", "is_decoy"]
+        ).reset_index(drop=True)
+    return prov, realizations
 
 
 def map_peptides(  # noqa: PLR0913  (search entry point: one parameter per data source)
@@ -167,6 +173,7 @@ def map_peptides(  # noqa: PLR0913  (search entry point: one parameter per data 
     gtf: GtfIndex,
     searcher: PeptideSearcher,
     scores: dict[str, float],
+    seqmap: dict[str, str],
     donor: str,
     *,
     min_len: int = 8,
@@ -174,14 +181,15 @@ def map_peptides(  # noqa: PLR0913  (search entry point: one parameter per data 
     sv_window: int = 120,
     window_size: int = 20_000_000,
     n_workers: int | None = None,
-) -> tuple[pd.DataFrame, dict[str, tuple[str, str]], dict[str, str]]:
-    """Search all peptides against every track in parallel and merge to per-peptide results.
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Search all peptides against every track in parallel and merge to per-locus results.
 
     Parameters
     ----------
-    ref, variants, exons, svs, gtf, searcher, scores, donor
+    ref, variants, exons, svs, gtf, searcher, scores, seqmap, donor
         Reference genome, per-chrom small variants, exons by transcript, structural variants,
-        GTF index, the Aho-Corasick searcher, per-peptide scores, and the donor label.
+        GTF index, the Aho-Corasick searcher, per-peptide scores, pattern-to-sequence map,
+        and the donor label.
     min_len, max_len : int
         Peptide length bounds; ``max_len`` sets the window overlap (``max_len * 3`` nt).
     sv_window : int
@@ -194,9 +202,10 @@ def map_peptides(  # noqa: PLR0913  (search entry point: one parameter per data 
 
     Returns
     -------
-    tuple[pd.DataFrame, dict[str, tuple[str, str]], dict[str, str]]
-        (provenance table of target peptides, FDR annotation ``peptide -> (category, "T"|"D")``
-        for every mapped peptide, decoy-class ``peptide -> "T"|"B"`` for target peptides).
+    tuple[pd.DataFrame, pd.DataFrame]
+        (per-locus provenance table of target peptides,
+         realization records with columns [pattern, resolved_seq, category, is_decoy]
+         covering every hit — target and decoy — deduped).
     """
     n_workers = n_workers or 1
     units: list[_Unit] = [
@@ -218,6 +227,7 @@ def map_peptides(  # noqa: PLR0913  (search entry point: one parameter per data 
         gtf=gtf,
         searcher=searcher,
         scores=scores,
+        seqmap=seqmap,
         donor=donor,
         min_len=min_len,
         overlap=max_len * 3,
