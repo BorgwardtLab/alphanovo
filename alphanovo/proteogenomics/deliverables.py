@@ -101,7 +101,8 @@ def build_provenance_table(  # noqa: PLR0913
                     "donor": donor,
                     "peptide": seqmap.get(pat, normalize_il(h.resolved_seq)),
                     "pattern": pat,
-                    "resolved_seq": h.resolved_seq,
+                    # I/L-canonical so this is a stable Q_realization join key consistent with parallel._reduce.
+                    "resolved_seq": normalize_il(h.resolved_seq),
                     "order_unverified": h.order_unverified,
                     "length": len(h.resolved_seq),
                     "score": scores.get(pat, float("nan")),

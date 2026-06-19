@@ -150,6 +150,23 @@ def test_sankey_funnel_writes_html(tmp_path):
     assert out.exists() and out.stat().st_size > 0
 
 
+def test_build_provenance_table_resolved_seq_il_canonical(tmp_path):
+    # resolved_seq must be I/L-canonical so it is a stable Q_realization join key consistent with
+    # parallel._reduce which also stores normalize_il(h.resolved_seq).
+    g = tmp_path / "g.gtf"
+    g.write_text('1\ts\tgene\t1\t100\t.\t+\t.\tgene_biotype "protein_coding";\n')
+    gtf = GtfIndex.from_file(str(g))
+    cm = CoordinateMap("1", [Block(0, 90, "1", 0, "match", None)])
+    locus = OrfLocus("genome", "+", 0, 90, cm, is_decoy=False)
+    # resolved_seq contains "L" — provenance row must store the I/L-normalized form ("I")
+    hits = [Hit("PEPTLDE", Orf("XPEPTLDEY", 0, locus), 1, 7, "PEPTLDE", False)]
+    t = build_provenance_table(
+        {"PEPTLDE": hits}, {"PEPTLDE": 0.8}, {"PEPTLDE": "PEPTLDE"}, gtf, {"1": "A" * 90}, donor="d"
+    )
+    assert len(t) == 1
+    assert t.iloc[0]["resolved_seq"] == "PEPTIDE"
+
+
 def test_bnd_fusion_span_stays_on_one_chromosome(tmp_path):
     g = tmp_path / "g.gtf"
     g.write_text('1\ts\tgene\t1\t10\t.\t+\t.\tgene_biotype "protein_coding";\n')
