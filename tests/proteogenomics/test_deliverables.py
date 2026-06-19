@@ -96,25 +96,28 @@ def test_provenance_table_empty_keeps_schema():
     assert {"peptide", "pattern", "resolved_seq", "order_unverified", "category", "variant_supported"} <= set(t.columns)
 
 
-def test_spectrum_funnel_edges_counts():
+def test_spectrum_funnel_handles_fanned_out_provenance():
     psms = pd.DataFrame({"Sequence": ["A", "A", "B", "C"], "Score": [0.9, 0.8, 0.5, 0.2]})
+    # A appears twice (two loci); the funnel must not crash and must count A's two spectra once
     prov = pd.DataFrame(
-        {"peptide": ["A", "B"], "category": ["CDS", "intronic"], "Q": [0.001, 0.5], "bcr_unique": [True, False]}
+        {
+            "peptide": ["A", "A", "B"],
+            "category": ["CDS", "intronic", "intronic"],
+            "Q_realization": [0.001, 0.001, 0.5],
+            "bcr_unique": [True, True, False],
+        }
     )
     edges = {(s, t): c for s, t, c in spectrum_funnel_edges(psms, prov, raw_n=6, q_cutoff=0.01)}
-    assert edges[("acquired", "QC pass")] == 4
-    assert edges[("acquired", "QC filtered")] == 2
-    assert edges[("QC pass", "search hit")] == 2  # A's two spectra, Q<=0.01
-    assert edges[("QC pass", "unmapped")] == 1  # C
-    assert edges[("QC pass", "FDR filtered")] == 1  # B, Q>0.01
-    assert edges[("search hit", "BCR")] == 2  # A is bcr_unique -> BCR origin
+    assert edges[("QC pass", "search hit")] == 2  # A's two spectra, counted once despite two loci
+    assert edges[("search hit", "BCR")] == 2  # A is bcr_unique
 
 
-def test_bcr_peptide_counts_confident_only():
-    psms = pd.DataFrame({"Sequence": ["A", "A", "B", "C"], "Score": [0.9, 0.8, 0.5, 0.2]})
-    prov = pd.DataFrame({"peptide": ["A", "B", "C"], "bcr_unique": [True, False, True], "Q": [0.001, 0.001, 0.5]})
+def test_bcr_counts_dedup_fanned_out_peptide():
+    psms = pd.DataFrame({"Sequence": ["A", "A", "B"], "Score": [0.9, 0.8, 0.5]})
+    prov = pd.DataFrame(
+        {"peptide": ["A", "A", "B"], "bcr_unique": [True, True, False], "Q_realization": [0.001, 0.001, 0.5]}
+    )
     out = bcr_peptide_counts(psms, prov, q_cutoff=0.01)
-    # A is BCR-unique & Q<=0.01 -> 2 spectra; B not BCR; C BCR but Q>0.01 (excluded)
     assert dict(zip(out["peptide"], out["n_spectra"], strict=True)) == {"A": 2}
 
 

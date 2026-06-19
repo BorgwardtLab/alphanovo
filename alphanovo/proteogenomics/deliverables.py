@@ -7,7 +7,7 @@ import math
 import pandas as pd
 import plotly.graph_objects as go
 
-from alphanovo.proteogenomics.annotate import GtfIndex
+from alphanovo.proteogenomics.annotate import GtfIndex, collapse_priority
 from alphanovo.proteogenomics.coordinate_map import RefPos
 from alphanovo.proteogenomics.search import Hit, normalize_il
 from alphanovo.proteogenomics.translate import CODON_TABLE
@@ -172,22 +172,32 @@ def sankey_funnel(edges: list[tuple[str, str, float]], out_html: str, *, title: 
 
 
 def spectrum_funnel_edges(
-    psms: pd.DataFrame, prov: pd.DataFrame, raw_n: int, q_cutoff: float
+    psms: pd.DataFrame, prov: pd.DataFrame, raw_n: int, q_cutoff: float, *, q_col: str = "Q_realization"
 ) -> list[tuple[str, str, int]]:
     """Per-donor spectrum funnel: acquired -> QC gate -> search gate -> origin.
 
-    ``raw_n`` is all acquired spectra; ``psms`` are the QC-passing (length-valid) spectra; ``prov``
-    is the per-peptide provenance carrying ``Q``, ``category`` and ``bcr_unique``. Origins are the
-    genomic categories with immunoglobulin pulled out as a dedicated ``BCR`` origin (a confident
-    spectrum is ``BCR`` iff its peptide is Ig-exclusive). Counts are spectra (PSMs).
+    ``prov`` is the per-locus provenance (duplicate ``peptide`` rows allowed); it is collapsed to
+    one row per de novo ``peptide`` here — best (min) ``q_col`` and top-priority ``category`` —
+    before each QC-passing spectrum is joined on ``Sequence``. Counts are spectra (PSMs); a peptide
+    with several loci is therefore counted once. ``q_col`` selects which FDR gate drives the funnel.
     """
     qc_pass = len(psms)
-    ann = prov.set_index("peptide")
+    if len(prov) and q_col not in prov.columns:
+        raise KeyError(f"provenance is missing the FDR column {q_col!r}")
+    per_pep = (
+        prov.groupby("peptide").agg(
+            Q=(q_col, "min"),
+            category=("category", collapse_priority),
+            bcr_unique=("bcr_unique", "any"),
+        )
+        if len(prov)
+        else pd.DataFrame(columns=["Q", "category", "bcr_unique"])
+    )
     seq = psms["Sequence"]
-    mapped = seq.isin(ann.index)
-    q = seq.map(ann["Q"]) if "Q" in ann.columns else pd.Series(float("nan"), index=seq.index)
-    bu = seq.map(ann["bcr_unique"]).fillna(value=False) if "bcr_unique" in ann.columns else False
-    catg = seq.map(ann["category"]) if "category" in ann.columns else seq
+    mapped = seq.isin(per_pep.index)
+    q = seq.map(per_pep["Q"]) if len(per_pep) else pd.Series(float("nan"), index=seq.index)
+    bu = seq.isin(per_pep.index[per_pep["bcr_unique"]]) if len(per_pep) else pd.Series(data=False, index=seq.index)
+    catg = seq.map(per_pep["category"]) if len(per_pep) else seq
     conf = mapped & (q <= q_cutoff)
     edges: list[tuple[str, str, int]] = [
         ("acquired", "QC pass", qc_pass),
@@ -201,17 +211,16 @@ def spectrum_funnel_edges(
     return edges
 
 
-def bcr_peptide_counts(psms: pd.DataFrame, prov: pd.DataFrame, q_cutoff: float) -> pd.DataFrame:
-    """Confident BCR-unique peptides and their acquired-spectrum counts (for the cohort split).
-
-    Written per donor so the cohort step can decide public (peptide in >=2 donors) vs private
-    (single donor) and re-split the BCR spectra accordingly.
-    """
+def bcr_peptide_counts(
+    psms: pd.DataFrame, prov: pd.DataFrame, q_cutoff: float, *, q_col: str = "Q_realization"
+) -> pd.DataFrame:
+    """Confident BCR-unique de novo peptides and their acquired-spectrum counts (cohort split)."""
     if "bcr_unique" not in prov.columns or len(prov) == 0:
         return pd.DataFrame(columns=["peptide", "n_spectra"])
-    bcr = prov.loc[prov["bcr_unique"].fillna(value=False) & (prov["Q"] <= q_cutoff), "peptide"]
+    per_pep = prov.groupby("peptide").agg(bcr_unique=("bcr_unique", "any"), Q=(q_col, "min"))
+    bcr = per_pep.index[per_pep["bcr_unique"].fillna(value=False) & (per_pep["Q"] <= q_cutoff)]
     counts = psms["Sequence"].value_counts()
-    return pd.DataFrame({"peptide": bcr.to_numpy(), "n_spectra": [int(counts.get(p, 0)) for p in bcr]})
+    return pd.DataFrame({"peptide": list(bcr), "n_spectra": [int(counts.get(p, 0)) for p in bcr]})
 
 
 def cohort_funnel_edges(funnels: list[pd.DataFrame], bcr_tables: list[pd.DataFrame]) -> list[tuple[str, str, int]]:
