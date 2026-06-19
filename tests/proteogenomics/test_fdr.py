@@ -50,6 +50,21 @@ def test_raises_when_no_valid_group():
         ecdf_fdr(df)
 
 
+def test_seq_col_and_out_col_are_configurable():
+    df = make_df().rename(columns={"Sequence": "resolved_seq"})
+    out = ecdf_fdr(df, seq_col="resolved_seq", out_col="Q_realization")
+    assert "Q_realization" in out.columns and "Q" not in out.columns
+    # length stratum now comes from resolved_seq (all length 10 here) -> still a valid group
+    assert out["Q_realization"].notna().any()
+
+
+def test_default_signature_unchanged():
+    # regression: defaults must equal the pre-change behavior (group by Sequence, output "Q")
+    out = ecdf_fdr(make_df())
+    assert {"pi", "PEP", "Q"} <= set(out.columns)
+    assert "Q_realization" not in out.columns
+
+
 def test_numeric_parity_with_r_fixture():
     # fdr_fixture.csv carries Sequence,Score,Annotation,Decoy,UniqueGenome plus a Q_ref column.
     # Provenance: Rscript was unavailable on this box, so Q_ref was frozen from this verified

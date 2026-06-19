@@ -45,24 +45,30 @@ class _GroupStat:
         return self.n_t >= 100 and self.n_d >= 100
 
 
-def ecdf_fdr(df: pd.DataFrame, *, grid: int = 100, eps: float = 0.05) -> pd.DataFrame:  # noqa: PLR0915
+def ecdf_fdr(  # noqa: PLR0915
+    df: pd.DataFrame, *, grid: int = 100, eps: float = 0.05, seq_col: str = "Sequence", out_col: str = "Q"
+) -> pd.DataFrame:
     # kept long to stay line-aligned with the faithful ecdf_fdr.R port.
-    """Compute CDS-anchored ECDF mixture-model FDR columns ``pi``, ``PEP``, ``Q``.
+    """Compute CDS-anchored ECDF mixture-model FDR columns ``pi``, ``PEP``, and output column.
 
     Parameters
     ----------
     df : pd.DataFrame
-        PSM-level table with ``Sequence, Score, Annotation, Decoy`` and optional
+        PSM-level table with sequence, Score, Annotation, Decoy and optional
         ``UniqueGenome`` (defaults to ``"All"``).
     grid : int, optional
         Number of ECDF grid points on [0, 1], by default 100.
     eps : float, optional
         Half-width for the local PEP mass window, by default 0.05.
+    seq_col : str, optional
+        Name of the sequence column, by default "Sequence".
+    out_col : str, optional
+        Name of the output FDR column, by default "Q".
 
     Returns
     -------
     pd.DataFrame
-        ``df`` with added ``pi``, ``PEP``, and ``Q`` columns.
+        ``df`` with added ``pi``, ``PEP``, and ``out_col`` columns.
 
     Raises
     ------
@@ -72,7 +78,7 @@ def ecdf_fdr(df: pd.DataFrame, *, grid: int = 100, eps: float = 0.05) -> pd.Data
     df = df.copy().reset_index(drop=True)
     if "UniqueGenome" not in df.columns:
         df["UniqueGenome"] = "All"
-    df["Len"] = df["Sequence"].str.len()
+    df["Len"] = df[seq_col].str.len()
     df["Group"] = df["UniqueGenome"].astype(str) + "_" + df["Len"].astype(str)
     g = np.linspace(0, 1, grid)
 
@@ -111,7 +117,7 @@ def ecdf_fdr(df: pd.DataFrame, *, grid: int = 100, eps: float = 0.05) -> pd.Data
 
     df["pi"] = np.nan
     df["PEP"] = np.nan
-    df["Q"] = np.nan
+    df[out_col] = np.nan
 
     for (grp, _ann), idx_df in df.groupby(["Group", "Annotation"]):
         mapped = fallback_map[grp]
@@ -138,7 +144,7 @@ def ecdf_fdr(df: pd.DataFrame, *, grid: int = 100, eps: float = 0.05) -> pd.Data
         mass_d = np.array([np.mean(np.abs(s_d - s) <= eps) for s in s_m]) if len(s_d) else np.zeros_like(s_m)
         pep = np.minimum(1.0, (1 - pi) * mass_d / np.maximum(mass_m, 1e-12))
         df.loc[idx_df.index, "pi"] = pi
-        df.loc[idx_df.index, "Q"] = q
+        df.loc[idx_df.index, out_col] = q
         df.loc[idx_df.index, "PEP"] = pep
 
     return df.drop(columns=["Len", "Group"])
