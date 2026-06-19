@@ -22,7 +22,7 @@ python -m alphanovo.proteogenomics.cli cohort-sankey \
 
 | file | contents |
 |---|---|
-| `provenance.parquet` | one row per (peptide, resolved_seq, locus) realization: `pattern`, `resolved_seq`, `order_unverified`, `Q_prediction`, `Q_realization`, `accepted`; `maps_ig`/`maps_nonig`/`bcr_unique`, `variant_supported`, `decoy_class` |
+| `provenance.parquet` | one row per (peptide, resolved_seq, locus) realization: `pattern`, `resolved_seq`, `order_unverified`, `Q_prediction`, `Q_realization`, `accepted`; locus coordinates (`locus_type`, `chrom`, `start`, `end`, `strand`, `frame`, `category`); variant info (`variant_ids`, `sv_id`, `variant_supported`); `maps_ig`/`maps_nonig`/`bcr_unique`, `decoy_class` |
 | `category_summary.csv` | accepted realizations per locus × category × `variant_supported` |
 | `funnel.csv` | spectrum-funnel edges `(source, target, count)` — the input to `cohort-sankey` |
 | `sankey.html` | the donor's funnel figure |
@@ -35,8 +35,8 @@ genomic origin (link width = number of spectra):
 ```
 acquired ─▶ QC gate ─▶ search gate ─▶ origin
             (length-     (mapped &      CDS / 5'UTR / 3'UTR / ncRNA /
-             valid)       FDR Q≤cutoff)  intronic / intergenic / antisense /
-                                         off-frame-CDS / fusion / BCR
+             valid)       Q_realization   intronic / intergenic / antisense /
+                          ≤cutoff)        off-frame-CDS / fusion / BCR
 ```
 
 - **QC gate** — spectra whose de novo peptide is length-valid (8–40 aa) enter the search; the rest are *QC filtered*.
