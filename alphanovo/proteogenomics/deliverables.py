@@ -7,7 +7,7 @@ import math
 import pandas as pd
 import plotly.graph_objects as go
 
-from alphanovo.proteogenomics.annotate import GtfIndex, collapse_priority
+from alphanovo.proteogenomics.annotate import GtfIndex
 from alphanovo.proteogenomics.coordinate_map import RefPos
 from alphanovo.proteogenomics.search import Hit, normalize_il
 from alphanovo.proteogenomics.translate import CODON_TABLE
@@ -17,6 +17,9 @@ _COMP = str.maketrans("ACGTN", "TGCAN")
 PROVENANCE_COLUMNS = [
     "donor",
     "peptide",
+    "pattern",
+    "resolved_seq",
+    "order_unverified",
     "length",
     "score",
     "locus_type",
@@ -32,45 +35,6 @@ PROVENANCE_COLUMNS = [
     "maps_ig",
     "maps_nonig",
 ]
-
-
-def _best_locus(hits: list[Hit], gtf: GtfIndex) -> tuple[str, Hit, list[RefPos], bool, bool]:
-    """Return (best category, hit, refpos) plus whether the peptide maps to any Ig / any non-Ig locus.
-
-    ``maps_ig``/``maps_nonig`` are over *all* the peptide's target hits, so a caller can decide
-    "uniquely BCR" = ``maps_ig and not maps_nonig`` after OR-ing across search units.
-    """
-    scored: list[tuple[str, Hit, list[RefPos]]] = []
-    maps_ig = maps_nonig = False
-    for h in hits:
-        abs_start = h.orf.aa_offset + h.aa_start
-        rp = h.orf.locus.resolve(abs_start, h.matched_len())
-        first = rp[0]
-        gstrand = h.orf.locus.extra.get("genomic_strand", h.orf.locus.strand)
-        cat = gtf.categorize_locus(first, gstrand, h.orf.locus.track)
-        if not first.is_inserted and first.pos >= 0 and gtf.is_ig(first.chrom, first.pos, gstrand):
-            maps_ig = True
-        else:
-            maps_nonig = True
-        scored.append((cat, h, rp))
-    best_cat = collapse_priority(c for c, _, _ in scored)
-    cat, h, rp = next(t for t in scored if t[0] == best_cat)
-    return cat, h, rp, maps_ig, maps_nonig
-
-
-def best_category(hits: list[Hit], gtf: GtfIndex) -> str:
-    """Top-priority genomic category over a list of hits (works for target or decoy loci).
-
-    Used by the FDR input builder to label decoy-only peptides with a category so the
-    target-decoy competition (including the CDS-decoy subtraction) has decoy rows.
-    """
-    cats: list[str] = []
-    for h in hits:
-        abs_start = h.orf.aa_offset + h.aa_start
-        first = h.orf.locus.resolve(abs_start, h.matched_len())[0]
-        gstrand = h.orf.locus.extra.get("genomic_strand", h.orf.locus.strand)
-        cats.append(gtf.categorize_locus(first, gstrand, h.orf.locus.track))
-    return collapse_priority(cats)
 
 
 def _variant_supported(matched_aa: str, rp: list[RefPos], ref: dict[str, str], gstrand: str, track: str) -> bool:
@@ -96,47 +60,69 @@ def _variant_supported(matched_aa: str, rp: list[RefPos], ref: dict[str, str], g
     return normalize_il(ref_aa) != normalize_il(matched_aa)
 
 
-def build_provenance_table(
-    hits_by_peptide: dict[str, list[Hit]],
+def build_provenance_table(  # noqa: PLR0913
+    hits_by_pattern: dict[str, list[Hit]],
     scores: dict[str, float],
+    seqmap: dict[str, str],
     gtf: GtfIndex,
     ref: dict[str, str],
     donor: str,
 ) -> pd.DataFrame:
-    """Build the §6 per-peptide provenance table (one row per peptide, top-priority locus)."""
+    """Per-locus provenance: one row per target hit, no best-category collapse (spec §6 + decision 6).
+
+    ``maps_ig``/``maps_nonig`` are computed over all of a pattern's target hits and broadcast to
+    every row of that pattern; ``bcr_unique`` is added later in ``parallel._merge`` after OR-ing
+    flags across search units. ``seqmap`` maps the search ``pattern`` to the de novo ``Sequence``
+    used as the ``peptide`` key.
+    """
     rows = []
-    for pep, hits in hits_by_peptide.items():
+    for pat, hits in hits_by_pattern.items():
         target_hits = [h for h in hits if not h.orf.locus.is_decoy]
         if not target_hits:
             continue
-        cat, h, rp, maps_ig, maps_nonig = _best_locus(target_hits, gtf)
-        matched_aa = h.orf.seq[h.aa_start : h.aa_start + h.matched_len()]
-        variant_ids = sorted({r.variant_id for r in rp if r.variant_id})
-        gstrand = h.orf.locus.extra.get("genomic_strand", h.orf.locus.strand)
-        # For a cross-chromosome BND fusion, rp mixes coordinates from two chromosomes; restrict
-        # start/end to the reported chrom (rp[0].chrom) so they form a real genomic interval.
-        ref_chrom = rp[0].chrom
-        valid = [r.pos for r in rp if not r.is_inserted and r.pos >= 0 and r.chrom == ref_chrom]
-        rows.append(
-            {
-                "donor": donor,
-                "peptide": pep,
-                "length": len(pep),
-                "score": scores.get(pep, float("nan")),
-                "locus_type": h.orf.locus.track,
-                "chrom": rp[0].chrom,
-                "start": min(valid) if valid else -1,
-                "end": max(valid) if valid else -1,
-                "strand": gstrand,
-                "frame": h.orf.locus.frame,
-                "category": cat,
-                "variant_ids": ";".join(variant_ids),
-                "sv_id": h.orf.locus.extra.get("sv_id", ""),
-                "variant_supported": _variant_supported(matched_aa, rp, ref, gstrand, h.orf.locus.track),
-                "maps_ig": maps_ig,
-                "maps_nonig": maps_nonig,
-            }
-        )
+        maps_ig = maps_nonig = False
+        per_locus: list[dict] = []
+        for h in target_hits:
+            abs_start = h.orf.aa_offset + h.aa_start
+            rp = h.orf.locus.resolve(abs_start, h.matched_len())
+            first = rp[0]
+            gstrand = h.orf.locus.extra.get("genomic_strand", h.orf.locus.strand)
+            cat = gtf.categorize_locus(first, gstrand, h.orf.locus.track)
+            if not first.is_inserted and first.pos >= 0 and gtf.is_ig(first.chrom, first.pos, gstrand):
+                maps_ig = True
+            else:
+                maps_nonig = True
+            matched_aa = h.orf.seq[h.aa_start : h.aa_start + h.matched_len()]
+            variant_ids = sorted({r.variant_id for r in rp if r.variant_id})
+            ref_chrom = first.chrom
+            valid = [r.pos for r in rp if not r.is_inserted and r.pos >= 0 and r.chrom == ref_chrom]
+            per_locus.append(
+                {
+                    "donor": donor,
+                    "peptide": seqmap.get(pat, normalize_il(h.resolved_seq)),
+                    "pattern": pat,
+                    "resolved_seq": h.resolved_seq,
+                    "order_unverified": h.order_unverified,
+                    "length": len(h.resolved_seq),
+                    "score": scores.get(pat, float("nan")),
+                    "locus_type": h.orf.locus.track,
+                    "chrom": first.chrom,
+                    "start": min(valid) if valid else -1,
+                    "end": max(valid) if valid else -1,
+                    "strand": gstrand,
+                    "frame": h.orf.locus.frame,
+                    "category": cat,
+                    "variant_ids": ";".join(variant_ids),
+                    "sv_id": h.orf.locus.extra.get("sv_id", ""),
+                    "variant_supported": _variant_supported(matched_aa, rp, ref, gstrand, h.orf.locus.track),
+                    "maps_ig": maps_ig,
+                    "maps_nonig": maps_nonig,
+                }
+            )
+        for row in per_locus:
+            row["maps_ig"] = maps_ig
+            row["maps_nonig"] = maps_nonig
+        rows.extend(per_locus)
     # keep the schema even with zero mapped peptides so downstream column access never KeyErrors
     return pd.DataFrame(rows, columns=PROVENANCE_COLUMNS)
 

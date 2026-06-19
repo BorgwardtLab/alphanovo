@@ -27,13 +27,34 @@ def test_category_summary_counts():
     assert int(cds["count"].sum()) == 2
 
 
+def test_provenance_fans_out_one_row_per_locus(tmp_path):
+    # one pattern, two target loci (same resolved_seq at two positions) -> two rows, copied score
+    g = tmp_path / "g.gtf"
+    g.write_text('1\ts\tgene\t1\t100\t.\t+\t.\tgene_biotype "protein_coding";\n')
+    gtf = GtfIndex.from_file(str(g))
+    cm = CoordinateMap("1", [Block(0, 90, "1", 0, "match", None)])
+    locus = OrfLocus("genome", "+", 0, 90, cm, is_decoy=False)
+    hits = [
+        Hit("PEP[TI]DE", Orf("XPEPTIDEY", 0, locus), 1, 7, "PEPTIDE", False),
+        Hit("PEP[TI]DE", Orf("ZPEPTIDEW", 0, locus), 1, 7, "PEPTIDE", False),
+    ]
+    # ref must cover the resolved coords: _variant_supported reads ref[chrom][pos]
+    t = build_provenance_table(
+        {"PEP[TI]DE": hits}, {"PEP[TI]DE": 0.7}, {"PEP[TI]DE": "PEPTIDE"}, gtf, {"1": "A" * 90}, donor="d"
+    )
+    assert len(t) == 2
+    assert set(t["resolved_seq"]) == {"PEPTIDE"}
+    assert (t["score"] == 0.7).all()
+    assert (t["peptide"] == "PEPTIDE").all()
+    assert (t["pattern"] == "PEP[TI]DE").all()
+
+
 def test_provenance_table_empty_keeps_schema():
-    # a peptide that matches only decoys is dropped; the table must still carry its columns
     cm = CoordinateMap("1", [Block(0, 30, "1", 0, "match", None)])
-    by_pep = {"MK": [Hit("MK", Orf("MK", 0, OrfLocus("genome", "+", 0, 30, cm, is_decoy=True)), 0)]}
-    t = build_provenance_table(by_pep, {"MK": 0.5}, GtfIndex(), {}, donor="d")
+    by_pat = {"MK": [Hit("MK", Orf("MK", 0, OrfLocus("genome", "+", 0, 30, cm, is_decoy=True)), 0, 2, "MK", False)]}
+    t = build_provenance_table(by_pat, {"MK": 0.5}, {"MK": "MK"}, GtfIndex(), {}, donor="d")
     assert len(t) == 0
-    assert {"peptide", "category", "variant_supported"} <= set(t.columns)
+    assert {"peptide", "pattern", "resolved_seq", "order_unverified", "category"} <= set(t.columns)
 
 
 def test_spectrum_funnel_edges_counts():
@@ -91,8 +112,8 @@ def test_bnd_fusion_span_stays_on_one_chromosome(tmp_path):
     blocks = [Block(i, 1, "1" if i < 3 else "2", (100 + i) if i < 3 else (50 + i - 3), "match", None) for i in range(6)]
     cmap = CoordinateMap("1", blocks)
     locus = OrfLocus("junction", "+", 0, 6, cmap, is_decoy=False, extra={"sv_id": "BND0", "svtype": "BND"})
-    by_pep = {"MK": [Hit("MK", Orf("MK", 0, locus), 0)]}
-    table = build_provenance_table(by_pep, {"MK": 0.5}, gtf, {}, donor="d")
+    by_pep = {"MK": [Hit("MK", Orf("MK", 0, locus), 0, 2, "MK", False)]}
+    table = build_provenance_table(by_pep, {"MK": 0.5}, {"MK": "MK"}, gtf, {}, donor="d")
     row = table.iloc[0]
     assert row["chrom"] == "1"
     # start/end form a real interval on chrom 1 only (100..102), not min/max across both chromosomes
