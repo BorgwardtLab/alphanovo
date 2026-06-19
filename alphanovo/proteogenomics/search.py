@@ -11,6 +11,7 @@ residues actually matched in the ORF) so coordinate resolution uses the matched 
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -21,6 +22,53 @@ from alphanovo.utils.anchor_bag_matcher import normalize_il
 from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
 
 __all__ = ["Hit", "PeptideSearcher", "decoy_class", "normalize_il"]
+
+
+def normalized_swaps() -> list[tuple[str, str]]:
+    """The full di-AA mass-equivalent swap table with both fragments I/L-collapsed."""
+    return [(normalize_il(o), normalize_il(r)) for o, r in build_swap_table()]
+
+
+def bag_variants(bag: Counter, swaps: list[tuple[str, str]]) -> list[Counter]:
+    """Bag multiset plus every single-substitution mass-equivalent multiset.
+
+    A swap ``(orig, repl)`` applies when ``Counter(orig)`` is a sub-multiset of ``bag``;
+    the variant is ``bag - Counter(orig) + Counter(repl)``. Single substitution per bag
+    bounds the fan-out; the identity is always included first.
+    """
+    variants: list[Counter] = [bag]
+    for orig, repl in swaps:
+        need = Counter(orig)
+        if all(bag[a] >= n for a, n in need.items()):
+            v = bag.copy()
+            v.subtract(need)
+            v += Counter(repl)
+            variants.append(+v)  # drop zero/negative counts
+    return variants
+
+
+def verify_pattern(elements: list[str | Counter], seq: str, start: int, swaps: list[tuple[str, str]]) -> int | None:
+    """End index of the first full match of ``elements`` at ``start`` in ``seq`` (I/L-normalized).
+
+    Anchors match exactly; bags match a contiguous window whose multiset equals the bag's
+    multiset or a single-substitution mass-equivalent (variable length). Backtracks across
+    bag length choices because a later anchor can rule out a greedy bag read.
+    """
+    if not elements:
+        return start
+    elem, rest = elements[0], elements[1:]
+    if isinstance(elem, str):
+        end = start + len(elem)
+        if end <= len(seq) and seq[start:end] == elem:
+            return verify_pattern(rest, seq, end, swaps)
+        return None
+    for variant in bag_variants(elem, swaps):
+        end = start + sum(variant.values())
+        if end <= len(seq) and Counter(seq[start:end]) == variant:
+            resolved = verify_pattern(rest, seq, end, swaps)
+            if resolved is not None:
+                return resolved
+    return None
 
 
 @dataclass(frozen=True)

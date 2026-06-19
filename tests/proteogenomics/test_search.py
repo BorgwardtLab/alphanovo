@@ -1,6 +1,16 @@
+from collections import Counter
+
 from alphanovo.proteogenomics.coordinate_map import build_personalized_chromosome
 from alphanovo.proteogenomics.orf import six_frame_orfs
-from alphanovo.proteogenomics.search import PeptideSearcher, decoy_class, normalize_il
+from alphanovo.proteogenomics.search import (
+    PeptideSearcher,
+    bag_variants,
+    decoy_class,
+    normalize_il,
+    normalized_swaps,
+    verify_pattern,
+)
+from alphanovo.utils.anchor_bag_matcher import parse_pattern
 
 
 def test_normalize_il():
@@ -42,3 +52,33 @@ def test_decoy_class():
     assert decoy_class("MACK", [Hit("MACK", t, 0)]) == "T"
     assert decoy_class("MACK", [Hit("MACK", d, 0)]) == "D"
     assert decoy_class("MACK", [Hit("MACK", t, 0), Hit("MACK", d, 0)]) == "B"
+
+
+def test_bag_variants_includes_identity_and_mass_equivalents():
+    swaps = normalized_swaps()
+    variants = bag_variants(Counter("NPT"), swaps)  # N == GG by mass
+    assert Counter("NPT") in variants
+    assert Counter("GGPT") in variants  # N -> GG expands the multiset by one residue
+
+
+def test_verify_matches_bag_in_genome_order():
+    elements = parse_pattern("PE[IPT]DE")  # bag {I,P,T} in any order
+    seq = "PEPTIDE"  # genome order P,T,I inside the bag window
+    assert verify_pattern(elements, seq, 0, normalized_swaps()) == len(seq)
+
+
+def test_verify_rejects_wrong_composition():
+    elements = parse_pattern("PE[IPT]DE")
+    assert verify_pattern(elements, "PEXYZDE", 0, normalized_swaps()) is None
+
+
+def test_verify_variable_length_bag_under_swap():
+    elements = parse_pattern("A[NPT]K")  # bag {N,P,T}; genome spells it GGPT (N->GG)
+    seq = "AGGPTK"
+    assert verify_pattern(elements, seq, 0, normalized_swaps()) == len(seq)
+
+
+def test_verify_backtracks_when_greedy_bag_length_fails():
+    # bag {N} matches "N" (len 1) or "GG" (len 2). Anchor after the bag forces the len-1 read.
+    elements = parse_pattern("A[N]K")
+    assert verify_pattern(elements, "ANK", 0, normalized_swaps()) == 3
