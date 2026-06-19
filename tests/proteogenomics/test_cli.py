@@ -51,3 +51,35 @@ def test_run_donor_end_to_end(tmp_path):
     table = pd.read_parquet(Path(out) / "provenance.parquet")
     assert (table["peptide"] == "MACKDEFGHIK").any()  # L->I canonical
     assert table.loc[table["peptide"] == "MACKDEFGHIK", "category"].iloc[0] == "CDS"
+    assert {"Q_prediction", "Q_realization", "accepted"} <= set(table.columns)
+
+
+def test_run_donor_dual_fdr_and_fanout(tmp_path):
+    from alphanovo.proteogenomics.translate import CODON_TABLE
+
+    aa = "MACKPEPTIDEKR"  # the reference ORF; the bag pattern below resolves into PEPTIDE
+    inv = {v: k for k, v in CODON_TABLE.items()}
+    ref_seq = "".join(inv[a] for a in aa) + "TAA"
+    (tmp_path / "ref.fa").write_text(">1\n" + ref_seq + "\n")
+    for name in ("m.vcf", "sv.vcf"):
+        (tmp_path / name).write_text("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
+    preds = tmp_path / "preds.csv"
+    preds.write_text(
+        "peptide_prediction_detokenized_unmodified,sequence_with_bags,score\n"
+        "MACKPETPIDEKR,MACKPE[IPT]DEKR,0.95\n"  # de novo guessed PETP order; genome resolves PEPT
+    )
+    out = run_donor(
+        predictions=str(preds),
+        ref_fasta=str(tmp_path / "ref.fa"),
+        gtf=str(DATA / "toy_features.gtf"),
+        mutect2_vcf=str(tmp_path / "m.vcf"),
+        manta_vcf=str(tmp_path / "sv.vcf"),
+        out_dir=str(tmp_path / "out"),
+        min_len=9,
+        q_cutoff=1.0,
+        n_workers=1,
+    )
+    table = pd.read_parquet(Path(out) / "provenance.parquet")
+    assert {"Q_prediction", "Q_realization", "accepted"} <= set(table.columns)
+    assert (table["resolved_seq"] == "MACKPEPTIDEKR").any()  # genome-resolved order recovered
+    assert (table["pattern"] == "MACKPE[IPT]DEKR").any()

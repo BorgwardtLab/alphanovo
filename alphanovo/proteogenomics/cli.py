@@ -8,7 +8,7 @@ import pandas as pd
 import typer
 from loguru import logger
 
-from alphanovo.proteogenomics.annotate import GtfIndex
+from alphanovo.proteogenomics.annotate import GtfIndex, collapse_priority
 from alphanovo.proteogenomics.deliverables import (
     bcr_peptide_counts,
     category_summary,
@@ -33,22 +33,71 @@ def _main() -> None:
 
 
 def load_psms(path: str, min_len: int, max_len: int) -> pd.DataFrame:
-    """PSM-level table (one row per spectrum match): I/L-normalized `Sequence`, `Score = max(score, 0)`.
+    """PSM-level table (one row per spectrum match): `Sequence`, `Pattern`, `Score`.
 
-    The AlphaNovo ``score`` is used directly as the confidence, clamped to ``[0, 1]`` by flooring
-    negatives at 0 (negative scores carry no positive evidence), so it sits in the FDR's [0,1] ECDF grid.
+    `Sequence` is the I/L-normalized resolved de novo prediction; `Pattern` is the
+    `sequence_with_bags` anchor-bag string (null/missing -> the resolved `Sequence`, i.e. fully
+    resolved). `Score` is the AlphaNovo confidence clamped to [0, 1] (negatives floored at 0).
+    The length filter is applied on the resolved `Sequence`.
     """
-    df = pd.read_csv(path, usecols=["peptide_prediction_detokenized_unmodified", "score"])
+    cols = pd.read_csv(path, nrows=0).columns
+    usecols = ["peptide_prediction_detokenized_unmodified", "score"]
+    has_bags = "sequence_with_bags" in cols
+    if has_bags:
+        usecols.append("sequence_with_bags")
+    df = pd.read_csv(path, usecols=usecols)
     df = df.rename(columns={"peptide_prediction_detokenized_unmodified": "Sequence"})
     df = df[df["Sequence"].str.len().between(min_len, max_len)].copy()
     df["Sequence"] = df["Sequence"].map(normalize_il)
+    if has_bags:
+        bags = df["sequence_with_bags"].astype("string")
+        df["Pattern"] = bags.where(bags.notna() & (bags.str.len() > 0), df["Sequence"])
+    else:
+        df["Pattern"] = df["Sequence"]
     df["Score"] = df["score"].astype(float).clip(lower=0.0)
-    return df[["Sequence", "Score"]]
+    return df[["Sequence", "Pattern", "Score"]]
 
 
 def load_peptides(path: str, min_len: int, max_len: int) -> dict[str, float]:
-    """Unique peptides for the search, each keyed to its max PSM `Score`."""
-    return load_psms(path, min_len, max_len).groupby("Sequence")["Score"].max().to_dict()
+    """Unique search patterns, each keyed to its max PSM `Score`."""
+    return load_psms(path, min_len, max_len).groupby("Pattern")["Score"].max().to_dict()
+
+
+def pattern_seqmap(psms: pd.DataFrame) -> dict[str, str]:
+    """Map each search `Pattern` to its de novo `Sequence` (max-score row wins on conflict)."""
+    ranked = psms.sort_values("Score", ascending=False).drop_duplicates("Pattern")
+    conflicts = psms.groupby("Pattern")["Sequence"].nunique()
+    for pat in conflicts.index[conflicts > 1]:
+        logger.warning("pattern {} maps to multiple sequences; using the max-score one", pat)
+    return dict(zip(ranked["Pattern"], ranked["Sequence"], strict=True))
+
+
+def _annotate_per_key(realizations: pd.DataFrame, key: str) -> pd.DataFrame:
+    """Collapse realizations to one (Annotation, Decoy) per `key`, target-wins.
+
+    Returns a frame with columns [key, "Annotation", "Decoy"]: "T" with the top-priority target
+    category if the key has any target realization, else "D" with the top-priority decoy category.
+    """
+    rows = []
+    for k, g in realizations.groupby(key):
+        tgt = g[~g["is_decoy"]]
+        if len(tgt):
+            rows.append((k, collapse_priority(tgt["category"]), "T"))
+        else:
+            rows.append((k, collapse_priority(g["category"]), "D"))
+    return pd.DataFrame(rows, columns=[key, "Annotation", "Decoy"])
+
+
+def _run_fdr(psms: pd.DataFrame, ann: pd.DataFrame, *, key: str, out_col: str, on: str) -> pd.Series:
+    """Run PSM-level `ecdf_fdr` keyed by `key`; return `key -> min Q` (empty Series if no valid group)."""
+    fdr_in = psms.merge(ann, on=on, how="inner")
+    fdr_in["UniqueGenome"] = "All"
+    try:
+        fdr_out = ecdf_fdr(fdr_in, seq_col=key, out_col=out_col)
+    except ValueError as exc:
+        logger.warning("{} not computed ({}); keeping Q=1.0", out_col, exc)
+        return pd.Series(dtype=float)
+    return fdr_out.groupby(key)[out_col].min()
 
 
 def run_donor(  # noqa: PLR0913
@@ -108,18 +157,21 @@ def run_donor(  # noqa: PLR0913
     exons = read_exons(gtf)
     small = read_small_variants(mutect2_vcf)
     svs = read_manta_svs(manta_vcf)
-    peptides = load_peptides(predictions, min_len, max_len)
-    searcher = PeptideSearcher(set(peptides))
+    psms = load_psms(predictions, min_len, max_len)
+    patterns = load_peptides(predictions, min_len, max_len)
+    seqmap = pattern_seqmap(psms)
+    searcher = PeptideSearcher(set(patterns))
 
-    logger.info("searching {} peptides across the genome with {} workers", len(peptides), workers)
-    prov, fdr_annotation, decoy_class_by_pep = map_peptides(
+    logger.info("searching {} patterns across the genome with {} workers", len(patterns), workers)
+    prov, realizations = map_peptides(
         ref,
         small,
         exons,
         svs,
         gtf_idx,
         searcher,
-        peptides,
+        patterns,
+        seqmap,
         donor=Path(predictions).stem,
         min_len=min_len,
         max_len=max_len,
@@ -127,40 +179,40 @@ def run_donor(  # noqa: PLR0913
         window_size=window_size,
         n_workers=workers,
     )
-    prov["decoy_class"] = prov["peptide"].map(decoy_class_by_pep)
 
-    # FDR at PSM level with target-decoy competition, grouped by length only (UniqueGenome="All");
-    # take each target peptide's best (min) Q.
-    psms = load_psms(predictions, min_len, max_len)
-    ann_df = pd.DataFrame(
-        [(pep, cat, dec) for pep, (cat, dec) in fdr_annotation.items()],
-        columns=["Sequence", "Annotation", "Decoy"],
-    )
-    fdr_in = psms.merge(ann_df, on="Sequence", how="inner")
-    fdr_in["UniqueGenome"] = "All"
-    try:
-        fdr_out = ecdf_fdr(fdr_in)
-        prov["Q"] = prov["peptide"].map(fdr_out.groupby("Sequence")["Q"].min()).fillna(1.0)
-    except ValueError as exc:
-        logger.warning("FDR not computed ({}); keeping mapped peptides with Q=NaN", exc)
-        prov["Q"] = float("nan")
+    # Q_prediction: today's scheme — PSM-level FDR keyed by the de novo Sequence, min Q per Sequence.
+    seq_real = realizations.assign(Sequence=realizations["pattern"].map(seqmap))
+    pred_ann = _annotate_per_key(seq_real, "Sequence")  # Sequence -> (category, "T"/"D")
+    qpred = _run_fdr(psms, pred_ann, key="Sequence", out_col="Q_prediction", on="Sequence")
 
-    # Spectrum-level funnel (acquired -> QC gate -> search gate -> origin), built from the full
-    # provenance (mapped + FDR-failed) so the gates are visible. `funnel.csv` is summed across
-    # donors by `cohort-sankey` into one figure.
+    # Q_realization: PSM x realization rows keyed by resolved_seq; target-wins target/decoy label.
+    real_ann = _annotate_per_key(realizations, "resolved_seq")  # resolved_seq -> (category, "T"/"D")
+    pat2real = realizations[["pattern", "resolved_seq"]].drop_duplicates().rename(columns={"pattern": "Pattern"})
+    real_psms = psms.merge(pat2real, on="Pattern", how="inner")
+    qreal = _run_fdr(real_psms, real_ann, key="resolved_seq", out_col="Q_realization", on="resolved_seq")
+
+    # decoy class per de novo Sequence; agg on the is_decoy column always yields a Series (robust to
+    # an empty no-hit donor, where groupby(...).apply would return a DataFrame and break .map).
+    if len(seq_real):
+        decoy_by_seq = seq_real.groupby("Sequence")["is_decoy"].agg(lambda d: "B" if d.any() and (~d).any() else "T")
+    else:
+        decoy_by_seq = pd.Series(dtype="object")
+    prov["decoy_class"] = prov["peptide"].map(decoy_by_seq).fillna("T")
+    prov["Q_prediction"] = prov["peptide"].map(qpred).fillna(1.0)
+    prov["Q_realization"] = prov["resolved_seq"].map(qreal).fillna(1.0)
+    prov["accepted"] = prov["Q_realization"] <= q_cutoff
+
     raw_n = len(pd.read_csv(predictions, usecols=["score"]))
-    edges = spectrum_funnel_edges(psms, prov, raw_n, q_cutoff)
+    edges = spectrum_funnel_edges(psms, prov, raw_n, q_cutoff, q_col="Q_realization")
     pd.DataFrame(edges, columns=["source", "target", "count"]).to_csv(out / "funnel.csv", index=False)
     sankey_funnel(
         edges, str(out / "sankey.html"), title=f"{Path(predictions).stem}: acquired -> QC -> search -> origin"
     )
-    # per-peptide BCR spectrum counts so cohort-sankey can split public (>=2 donors) vs private
-    bcr_peptide_counts(psms, prov, q_cutoff).to_csv(out / "bcr_peptides.csv", index=False)
+    bcr_peptide_counts(psms, prov, q_cutoff, q_col="Q_realization").to_csv(out / "bcr_peptides.csv", index=False)
 
-    accepted = prov if q_cutoff >= 1.0 else prov[prov["Q"] <= q_cutoff].copy()
-    accepted.to_parquet(out / "provenance.parquet")
-    category_summary(accepted).to_csv(out / "category_summary.csv", index=False)
-    logger.info("wrote {} accepted peptides to {}", len(accepted), out)
+    prov.to_parquet(out / "provenance.parquet")  # all fan-out rows; `accepted` flags the gate
+    category_summary(prov[prov["accepted"]]).to_csv(out / "category_summary.csv", index=False)
+    logger.info("wrote {} provenance rows ({} accepted) to {}", len(prov), int(prov["accepted"].sum()), out)
     return out
 
 
