@@ -214,7 +214,11 @@ def spectrum_funnel_edges(
 def bcr_peptide_counts(
     psms: pd.DataFrame, prov: pd.DataFrame, q_cutoff: float, *, q_col: str = "Q_realization"
 ) -> pd.DataFrame:
-    """Confident BCR-unique de novo peptides and their acquired-spectrum counts (cohort split)."""
+    """Confident BCR-unique de novo peptides and their acquired-spectrum counts.
+
+    Written per donor so the cohort step can decide public (peptide in >=2 donors) vs
+    private (single donor) and re-split the BCR spectra accordingly.
+    """
     if "bcr_unique" not in prov.columns or len(prov) == 0:
         return pd.DataFrame(columns=["peptide", "n_spectra"])
     per_pep = prov.groupby("peptide").agg(bcr_unique=("bcr_unique", "any"), Q=(q_col, "min"))

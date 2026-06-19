@@ -108,6 +108,10 @@ def test_spectrum_funnel_handles_fanned_out_provenance():
         }
     )
     edges = {(s, t): c for s, t, c in spectrum_funnel_edges(psms, prov, raw_n=6, q_cutoff=0.01)}
+    assert edges[("acquired", "QC pass")] == 4
+    assert edges[("acquired", "QC filtered")] == 2
+    assert edges[("QC pass", "unmapped")] == 1  # C is unmapped
+    assert edges[("QC pass", "FDR filtered")] == 1  # B mapped but Q>0.01
     assert edges[("QC pass", "search hit")] == 2  # A's two spectra, counted once despite two loci
     assert edges[("search hit", "BCR")] == 2  # A is bcr_unique
 
