@@ -124,3 +124,22 @@ def test_search_variable_length_bag_before_seed_anchor():
     assert hits
     assert "GGACDEFHIK" in hits[0].resolved_seq
     assert not hits[0].order_unverified
+
+
+def test_min_seed_routes_short_anchor_patterns_to_fallback():
+    # genome spells the bag as PTN (NOT the literal NPT), so only seed-based genome-order
+    # resolution can find it; the literal-order fallback (NPT) cannot.
+    orfs6 = _orfs_for("MACDEFGPTNYK")  # longest anchor "ACDEFG" == 6
+    s6 = PeptideSearcher({"ACDEFG[NPT]YK"}, min_seed=6)
+    h6 = [h for h in s6.search(orfs6) if h.pattern == "ACDEFG[NPT]YK"]
+    assert h6 and not h6[0].order_unverified and "PTN" in h6[0].resolved_seq
+
+    # longest anchor "ACDEF" == 5 < min_seed=6 -> not seedable -> literal-"NPT" fallback -> misses PTN
+    orfs5 = _orfs_for("MACDEFPTNYK")
+    s5 = PeptideSearcher({"ACDEF[NPT]YK"}, min_seed=6)
+    assert not [h for h in s5.search(orfs5) if h.pattern == "ACDEF[NPT]YK"]
+
+    # default floor (4): the 5-mer anchor IS seedable -> genome-order resolution recovers it
+    sdef = PeptideSearcher({"ACDEF[NPT]YK"})
+    hdef = [h for h in sdef.search(orfs5) if h.pattern == "ACDEF[NPT]YK"]
+    assert hdef and not hdef[0].order_unverified

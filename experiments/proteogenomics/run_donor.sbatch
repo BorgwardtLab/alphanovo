@@ -35,5 +35,6 @@ uv run python -m alphanovo.proteogenomics.cli run-donor \
   --mutect2-vcf "$MUT" \
   --manta-vcf "$MAN" \
   --out-dir "$OUT" \
-  --q-cutoff 0.01
+  --q-cutoff 0.01 \
+  --min-seed "${MIN_SEED:-6}"
 rm -f "$EMPTY"

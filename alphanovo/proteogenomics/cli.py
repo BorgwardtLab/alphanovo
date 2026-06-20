@@ -114,6 +114,7 @@ def run_donor(  # noqa: PLR0913
     q_cutoff: float = 0.01,
     window_size: int = 20_000_000,
     n_workers: int | None = None,
+    min_seed: int | None = None,
 ) -> Path:
     """Run the end-to-end per-donor proteogenomic mapping and write deliverables.
 
@@ -141,6 +142,11 @@ def run_donor(  # noqa: PLR0913
         Genomic window (bp) per parallel work unit (within-chromosome parallelism).
     n_workers : int | None
         Worker processes; ``None``/0 uses ``$SLURM_CPUS_PER_TASK`` or all local CPUs.
+    min_seed : int | None
+        Minimum seed-anchor length for genome-order resolution of bagged patterns. ``None``
+        keeps the matcher's built-in floor (4); set higher (e.g. 6) at genome scale so short
+        seeds do not explode ``verify_pattern`` cost. Shorter-anchor bagged patterns fall to
+        the literal-order + isobaric fallback (``order_unverified``); no spectrum is dropped.
 
     Returns
     -------
@@ -160,7 +166,7 @@ def run_donor(  # noqa: PLR0913
     psms = load_psms(predictions, min_len, max_len)
     patterns = load_peptides(predictions, min_len, max_len)
     seqmap = pattern_seqmap(psms)
-    searcher = PeptideSearcher(set(patterns))
+    searcher = PeptideSearcher(set(patterns), min_seed=min_seed)
 
     logger.info("searching {} patterns across the genome with {} workers", len(patterns), workers)
     prov, realizations = map_peptides(
@@ -251,6 +257,7 @@ def run_donor_cmd(  # noqa: PLR0913
     q_cutoff: float = typer.Option(0.01),
     window_size: int = typer.Option(20_000_000),
     n_workers: int = typer.Option(0, help="0 = $SLURM_CPUS_PER_TASK or all local CPUs"),
+    min_seed: int = typer.Option(0, help="0 = matcher default (4); set 6 for genome-scale speed"),
 ) -> None:
     run_donor(
         predictions,
@@ -265,6 +272,7 @@ def run_donor_cmd(  # noqa: PLR0913
         q_cutoff=q_cutoff,
         window_size=window_size,
         n_workers=n_workers or None,
+        min_seed=min_seed or None,
     )
 
 

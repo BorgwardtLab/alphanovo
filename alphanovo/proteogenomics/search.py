@@ -215,9 +215,17 @@ class PeptideSearcher:
         De novo patterns (``sequence_with_bags`` values; a no-bag pattern is just the sequence).
     isobaric : bool, optional
         Expand mass-equivalent variants (default ``True``); ``False`` matches exact only.
+    min_seed : int | None, optional
+        Minimum length of the seed anchor a bagged pattern needs to get genome-order
+        resolution. ``None`` (default) keeps the matcher's built-in floors (longest anchor
+        >= 4, or spaced primary >= 3). Set higher (e.g. 6) for genome-scale search: a longer
+        seed matches the 6-frame genome far less often, so the per-window ``verify_pattern``
+        cost drops by orders of magnitude. Bagged patterns whose longest anchor is below
+        ``min_seed`` fall to the literal-order + isobaric fallback (tagged ``order_unverified``);
+        no spectrum is dropped, only its bag order goes unverified.
     """
 
-    def __init__(self, patterns: set[str], *, isobaric: bool = True) -> None:
+    def __init__(self, patterns: set[str], *, isobaric: bool = True, min_seed: int | None = None) -> None:  # noqa: C901
         self._swaps = normalized_swaps() if isobaric else []
         string_swaps = build_swap_table() if isobaric else []
         entries: dict[str, list] = {}
@@ -230,12 +238,22 @@ class PeptideSearcher:
             for k in keys:
                 entries.setdefault(k, []).append(_Exact(pattern, len(k), order_unverified))
 
+        def seedable(pat: str, elements: list) -> bool:
+            if not is_searchable_pattern(pat):
+                return False
+            if min_seed is None:
+                return True
+            # genome-scale floor: only seed on a long-enough exact anchor; shorter-anchor
+            # bagged patterns drop to the literal-order fallback below (order_unverified).
+            longest = max((len(e) for e in elements if isinstance(e, str)), default=0)
+            return longest >= min_seed
+
         for pat in patterns:
             elements = parse_pattern(pat)
             has_bag = any(isinstance(e, Counter) for e in elements)
             if not has_bag:
                 add_exact(pat, pat, order_unverified=False)
-            elif is_searchable_pattern(pat):
+            elif seedable(pat, elements):
                 lengths = _compute_element_lengths(elements)
                 seed = _select_seed_anchor(elements)
                 if seed is not None:
