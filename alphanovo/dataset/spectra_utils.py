@@ -5,8 +5,6 @@ that way they are import-light and can be re-used by preprocessing scripts or
 interactive notebooks without pulling the full training stack.
 """
 
-from __future__ import annotations
-
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any

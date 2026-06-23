@@ -5,8 +5,6 @@ This module provides common functionality for converting various spectrum file f
 (MGF, mzML, etc.) to HDF spectral library format.
 """
 
-from __future__ import annotations
-
 from abc import ABC, abstractmethod
 from array import array
 from pathlib import Path
@@ -233,7 +231,7 @@ class BaseSpectrumConverter(ABC):
             )
 
     @staticmethod
-    def process_file_worker(files: list[Path], output_folder: Path, cls: type[BaseSpectrumConverter]) -> None:
+    def process_file_worker(files: list[Path], output_folder: Path, cls: type["BaseSpectrumConverter"]) -> None:
         """
         Process a batch of files and convert them to HDF format.
 
@@ -293,7 +291,7 @@ class BaseSpectrumConverter(ABC):
     def process_file_patterns(
         file_patterns: list[str],
         output_folder: Path,
-        converter_class: type[BaseSpectrumConverter],
+        converter_class: type["BaseSpectrumConverter"],
         n_jobs: int = 1,
         description: str = "Processing files",
     ) -> None:
@@ -331,7 +329,7 @@ class BaseSpectrumConverter(ABC):
     def create_cli_app(
         file_type: str,
         file_extension: str,
-        converter_class: type[BaseSpectrumConverter],
+        converter_class: type["BaseSpectrumConverter"],
     ) -> typer.Typer:
         """
         Create a standardized CLI application for file conversion.

@@ -1,7 +1,5 @@
 """Dataclasses for the de novo peptide sequencing model."""
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 from typing import Any
 
@@ -51,7 +49,7 @@ class InferenceOutput(ModelOutput):
     precursors: torch.Tensor | None = None
     isolation_windows: torch.Tensor | None = None
 
-    def to_cpu(self) -> InferenceOutput:
+    def to_cpu(self) -> "InferenceOutput":
         def _cpu(x: torch.Tensor | None) -> torch.Tensor | None:
             if x is None:
                 return None
@@ -69,7 +67,7 @@ class InferenceOutput(ModelOutput):
         )
 
     @staticmethod
-    def _gather_attribute(outputs_cpu: list[InferenceOutput], attr: str) -> torch.Tensor | None:
+    def _gather_attribute(outputs_cpu: list["InferenceOutput"], attr: str) -> torch.Tensor | None:
         """Helper to gather and concatenate attributes (works for 1D, 2D, etc.)."""
         vals = [getattr(o, attr) for o in outputs_cpu]
         present = [v for v in vals if v is not None]
@@ -81,7 +79,7 @@ class InferenceOutput(ModelOutput):
 
     @staticmethod
     def _gather_attribute_unequal_shape(
-        outputs_cpu: list[InferenceOutput], alphabet: Alphabet, attr: str
+        outputs_cpu: list["InferenceOutput"], alphabet: Alphabet, attr: str
     ) -> torch.Tensor | None:
         """Helper to gather and pad sequences with potentially unequal lengths."""
         vals = [getattr(o, attr) for o in outputs_cpu]
@@ -112,7 +110,7 @@ class InferenceOutput(ModelOutput):
         return torch.cat(padded_tensors, dim=0)
 
     @staticmethod
-    def concat(outputs: list[InferenceOutput] | None, alphabet: Alphabet) -> InferenceOutput:
+    def concat(outputs: list["InferenceOutput"] | None, alphabet: Alphabet) -> "InferenceOutput":
         """Concatenate multiple InferenceOutput instances into a single instance.
 
         This method combines multiple InferenceOutput instances by concatenating
@@ -123,7 +121,7 @@ class InferenceOutput(ModelOutput):
 
         Parameters
         ----------
-        outputs : list[InferenceOutput] | None
+        outputs : list["InferenceOutput"] | None
             List of InferenceOutput instances to concatenate. Must not be None
             or empty.
         alphabet : Alphabet
