@@ -1,10 +1,8 @@
 """Mixin classes for the ModelController."""
 
-import math
 import os
 from collections.abc import Callable, Sequence
 from datetime import timedelta
-from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
@@ -16,8 +14,6 @@ from lightning.pytorch.callbacks import ModelCheckpoint, RichModelSummary, RichP
 from lightning.pytorch.loggers import CometLogger, CSVLogger, TensorBoardLogger, WandbLogger
 from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
-from torch.optim import Optimizer
-from torch.optim.lr_scheduler import LRScheduler
 
 from alphanovo.dataset.augmentation import AugmentationConfig
 from alphanovo.dataset.preprocessing import PreprocessingConfig
@@ -26,7 +22,6 @@ from alphanovo.model.context import ContextConfig
 from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
 from alphanovo.model.optimizers import AdamWConfig, MuonConfig
-from alphanovo.model.schedulers import CosineWarmupScheduler, LinearWarmupScheduler
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SystemResourceLogger
 from alphanovo.utils.data import _tensor_to_list, canonicalize_predictions, coerce_token_sequences, flatten_lists
@@ -202,77 +197,6 @@ class TrainingMixin:
             * self.trainer.num_devices
             * self.trainer.num_nodes
         )
-
-    def _get_schedule_params(self) -> tuple[float, float]:
-        """Compute warmup iterations and decay iterations.
-
-        Computes warmup iterations and decay (non-warmup) iterations for both
-        cosine and linear schedules.
-
-        If max_steps > 0, it takes precedence over max_epochs for determining
-        total training iterations.
-
-        Returns
-        -------
-        tuple[float, float]
-            (warmup_iters, non_warmup_iters)
-        """
-        # Determine total iterations: max_steps takes precedence if positive
-        max_steps = (
-            self.resolved_training_schedule.max_steps
-            if self.resolved_training_schedule is not None
-            else self.config.training.max_steps
-        )
-        if max_steps > 0:
-            total_iters = max_steps
-            logger.info(f"Using max_steps={max_steps} to determine total iterations")
-        elif self.datamodule is not None and self.datamodule.train_dataset is not None:
-            total_iters = math.ceil(
-                len(self.datamodule.train_dataset) * self.config.training.max_epochs / self.effective_batch_size
-            )
-        else:
-            total_iters = 1.0
-
-        if self.config.training.warmup_iters < 1.0:
-            warmup_iters = self.config.training.warmup_iters * total_iters
-        else:
-            warmup_iters = self.config.training.warmup_iters
-            if warmup_iters > total_iters:
-                raise ValueError(
-                    f"Warmup iterations ({warmup_iters}) cannot exceed total iterations ({total_iters}). "
-                    f"Adjust warmup_iters in config or increase dataset size/max_steps."
-                )
-
-        non_warmup_iters = total_iters - warmup_iters
-        logger.info(f"Total iterations: {total_iters}, Warmup: {warmup_iters}, Decay: {non_warmup_iters}")
-        return warmup_iters, non_warmup_iters
-
-    def _compute_training_schedule(self) -> Callable[[Optimizer], LRScheduler]:
-        """Compute the learning rate scheduler factory.
-
-        Returns
-        -------
-        Callable[[Optimizer], LRScheduler]
-            scheduler_factory
-        """
-        warmup_iters, non_warmup_iters = self._get_schedule_params()
-
-        logger.info(f"Schedule type: {self.config.training.schedule_type}")
-        logger.info(f"Warmup iterations: {warmup_iters}")
-        if self.config.training.schedule_type == "cosine":
-            return partial(
-                CosineWarmupScheduler,
-                warmup_iters=warmup_iters,
-                decay_iters=non_warmup_iters,
-            )
-        if self.config.training.schedule_type == "linear":
-            return partial(
-                LinearWarmupScheduler,
-                warmup_iters=warmup_iters,
-                start_factor=self.config.training.linear.start_factor,
-            )
-
-        raise ValueError(f"Invalid schedule type: {self.config.training.schedule_type}")
 
     def _initialize_alphanovo_model(self) -> AlphaNovo:
         """Initialize AlphaNovo model with configuration.

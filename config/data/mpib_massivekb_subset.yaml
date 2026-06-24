@@ -1,6 +1,6 @@
 mpib_prefix: /fs/pool/pool-mann-borgwardt/alphanovo/
-training_data_path: ${mpib_prefix}casanovo/massive_hdf
-validation_data_path: ${mpib_prefix}casanovo/ninespecies/validation/
+training_data_path: ${data.mpib_prefix}casanovo/massive_hdf
+validation_data_path: ${data.mpib_prefix}casanovo/ninespecies/validation/
 limit_loaded_files: null
 dataset_type: in_memory
 context_path: null

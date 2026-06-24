@@ -127,11 +127,6 @@ def test_model_init_params_structure_compliance():
     Tests the model initialization methods to ensure scheduler factory
     is correctly passed.
     """
-    # Check that scheduler parameters are computed in _compute_training_schedule
-    schedule_source = inspect.getsource(ModelController._compute_training_schedule)
-    assert "warmup_iters" in schedule_source, "warmup_iters should be computed in _compute_training_schedule"
-    assert "decay_iters" in schedule_source, "decay_iters should be computed in _compute_training_schedule"
-
     # Check that initialization methods receive scheduler_factory parameter
     for method_name in ["_initialize_alphanovo_model"]:
         method = getattr(ModelController, method_name)
