@@ -184,6 +184,7 @@ class TestComputeBeamConfidence:
             batch_size=1,
             precursors=precursors,
             predictions=predictions,
+            isolation_windows=torch.tensor([[calc_mz.item(), 0.1, 0.1]]),
         )
 
         expected = torch.tensor(_expected_mean_log_prob(logits_per_step, aa_indices)).exp().item()
@@ -212,6 +213,7 @@ class TestComputeBeamConfidence:
             batch_size=1,
             precursors=precursors,
             predictions=predictions,
+            isolation_windows=torch.tensor([[99999.0, 0.1, 0.1]]),
         )
 
         expected = torch.tensor(_expected_mean_log_prob(logits_per_step, aa_indices)).exp().item() - 1.0
@@ -247,7 +249,6 @@ class TestComputePrecursorMatchMask:
         alphabet = alphanovo_model.alphabet
         alphanovo_model.precursor_match_mode = match_mode
         alphanovo_model.precursor_mass_tol = 1.0
-        alphanovo_model.isolation_window_width = 1.4
         alphanovo_model.isotope_error_range = isotope_error_range
         aa_indices = alphabet.vanilla_aa_indices[:3].tolist()
         beam_seq = [alphabet.cls_idx, *aa_indices]
@@ -259,15 +260,16 @@ class TestComputePrecursorMatchMask:
         precursor_mass = (precursor_mz - MASS_PROTON) * charge
         precursors = torch.tensor([[precursor_mass, charge, precursor_mz]])
 
-        mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors)
+        mask = alphanovo_model._compute_precursor_match_mask(
+            predictions, precursors, torch.tensor([[precursor_mz, 0.7, 0.7]])
+        )
 
         assert mask[0, 0].item() is expected_match
 
-    def test_per_spectrum_window_overrides_precursor_mz_and_global_width(self, alphanovo_model: AlphaNovo):
-        """A per-spectrum window supplies both the center (target m/z) and the offsets, overriding
-        the precursor m/z and the fixed ``isolation_window_width`` fallback."""
+    def test_per_spectrum_window_overrides_precursor_mz(self, alphanovo_model: AlphaNovo):
+        """A per-spectrum window supplies both the center (target m/z) and the offsets, so it can
+        match a peptide the (bogus) precursor m/z alone would not, and reject one outside it."""
         alphabet = alphanovo_model.alphabet
-        alphanovo_model.isolation_window_width = 2.0
         aa_indices = alphabet.vanilla_aa_indices[:3].tolist()
         beam_seq = [alphabet.cls_idx, *aa_indices]
         predictions = torch.tensor([[beam_seq]])
@@ -278,84 +280,13 @@ class TestComputePrecursorMatchMask:
         # Per-spectrum target m/z is used in place of the (bogus) precursor m/z.
         on_target = torch.tensor([[calc_mz, 0.05, 0.05]])
         assert match(predictions, torch.tensor([[0.0, charge, 99999.0]]), on_target)[0, 0].item() is True
-        # Without a per-spectrum window the fixed fallback centers on the bogus precursor m/z -> no match.
-        assert match(predictions, torch.tensor([[0.0, charge, 99999.0]]), None)[0, 0].item() is False
-        # Tight per-spectrum offsets reject a precursor the wide global window would accept.
+        # Tight per-spectrum offsets reject a peptide just outside the window.
         near = torch.tensor([[0.0, charge, calc_mz + 0.8]])
-        assert match(predictions, near, None)[0, 0].item() is True
         assert match(predictions, near, torch.tensor([[calc_mz + 0.8, 0.1, 0.1]]))[0, 0].item() is False
-
-    def test_mixed_isolation_window_batch_uses_row_wise_fallback(self, alphanovo_model: AlphaNovo):
-        """Finite and missing rows should be interpreted independently within one batch."""
-        alphabet = alphanovo_model.alphabet
-        alphanovo_model.isolation_window_width = 1.4
-        alphanovo_model.isotope_error_range = (0, 0)
-        aa_indices = alphabet.vanilla_aa_indices[:3].tolist()
-        beam_seq = [alphabet.cls_idx, *aa_indices]
-
-        predictions = torch.tensor([[beam_seq], [beam_seq]])
-        charges = torch.tensor([2.0, 2.0])
-        calc_mzs = alphabet.calc_mass_batch_from_tokens(torch.tensor([beam_seq, beam_seq]), charges)
-        precursors = torch.tensor(
-            [
-                [0.0, charges[0].item(), calc_mzs[0].item() + 0.6],
-                [0.0, charges[1].item(), calc_mzs[1].item() + 0.6],
-            ]
-        )
-        isolation_windows = torch.tensor(
-            [
-                [calc_mzs[0].item() + 0.6, 0.1, 0.1],
-                [float("nan"), float("nan"), float("nan")],
-            ]
-        )
-
-        mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors, isolation_windows)
-
-        assert mask[0, 0].item() is False
-        assert mask[1, 0].item() is True
-
-    @pytest.mark.parametrize(
-        ("isolation_windows", "match"),
-        [
-            (torch.tensor([[500.0, float("nan"), 0.7]]), "fully specified or fully missing"),
-            (torch.tensor([[500.0, float("inf"), 0.7]]), "must not contain infinite values"),
-            (torch.tensor([[500.0, -0.1, 0.7]]), "offsets must be non-negative"),
-        ],
-    )
-    def test_malformed_isolation_window_raises(
-        self, alphanovo_model: AlphaNovo, isolation_windows: torch.Tensor, match: str
-    ):
-        """Partial, infinite, or negative isolation-window rows fail loudly before scoring."""
-        alphabet = alphanovo_model.alphabet
-        beam_seq = [alphabet.cls_idx, *alphabet.vanilla_aa_indices[:3].tolist()]
-        predictions = torch.tensor([[beam_seq]])
-        precursors = torch.tensor([[0.0, 2.0, 500.0]])
-
-        with pytest.raises(ValueError, match=match):
-            alphanovo_model._compute_precursor_match_mask(predictions, precursors, isolation_windows)
-
-    @pytest.mark.parametrize("mz_shift", [0.0, 0.7, -0.7, 0.8, 50.0])
-    def test_fixed_window_match_classification(self, alphanovo_model: AlphaNovo, mz_shift: float):
-        """calc m/z within the fixed +/-0.7 window (width 1.4) matches; on the boundary is inclusive, outside is not."""
-        alphabet = alphanovo_model.alphabet
-        alphanovo_model.isolation_window_width = 1.4
-        alphanovo_model.isotope_error_range = (0, 0)
-        beam_seq = [alphabet.cls_idx, *alphabet.vanilla_aa_indices[:3].tolist()]
-        predictions = torch.tensor([[beam_seq]])
-        charge = 2.0
-        calc_mz = alphabet.calc_mass_batch_from_tokens(torch.tensor([beam_seq]), torch.tensor([charge])).item()
-        precursors = torch.tensor([[0.0, charge, calc_mz - mz_shift]])
-
-        mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors)
-
-        expected = abs(mz_shift) <= 0.7  # window half-width (1.4 / 2)
-        assert mask.shape == (1, 1)
-        assert mask[0, 0].item() is expected
 
     def test_isotope_adjusted_isolation_window_matches(self, alphanovo_model: AlphaNovo):
         """A peptide inside an isotope-shifted isolation window should match."""
         alphabet = alphanovo_model.alphabet
-        alphanovo_model.isolation_window_width = 0.2
         alphanovo_model.isotope_error_range = (0, 1)
         aa_indices = alphabet.vanilla_aa_indices[:3].tolist()
         beam_seq = [alphabet.cls_idx, *aa_indices]
@@ -366,7 +297,9 @@ class TestComputePrecursorMatchMask:
         precursor_mz = calc_mz.item() + float(MASS_ISOTOPE) / charge
         precursors = torch.tensor([[0.0, charge, precursor_mz]])
 
-        mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors)
+        mask = alphanovo_model._compute_precursor_match_mask(
+            predictions, precursors, torch.tensor([[precursor_mz, 0.1, 0.1]])
+        )
 
         assert mask.shape == (1, 1)
         assert mask[0, 0].item() is True
@@ -389,7 +322,9 @@ class TestComputePrecursorMatchMask:
         calc_mz_seq1 = alphabet.calc_mass_batch_from_tokens(torch.tensor([seq1_padded]), torch.tensor([charge]))
         precursors = torch.tensor([[0.0, charge, calc_mz_seq1.item()]])
 
-        mask = alphanovo_model._compute_precursor_match_mask(predictions, precursors)
+        mask = alphanovo_model._compute_precursor_match_mask(
+            predictions, precursors, torch.tensor([[calc_mz_seq1.item(), 0.1, 0.1]])
+        )
 
         assert mask.shape == (1, 2)
         assert mask[0, 0].item() is True

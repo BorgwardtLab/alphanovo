@@ -112,9 +112,9 @@ def test_masks_tokens_exceeding_mass(alphabet, precursors):
         precursors=precursors[:1],  # Single precursor
         alphabet=alphabet,
         precursor_mass_tol=10.0,  # 10 ppm
-        isolation_window_width=1.4,
         isotope_error_range=(0, 1),
         eos_token_id=alphabet.eos_idx,
+        precursor_match_mode="ppm",
     )
 
     # Create a sequence that's close to the precursor mass
@@ -142,9 +142,9 @@ def test_isolation_window_upper_bound_masks_tokens(alphabet, offset, masked):
         precursors=precursors,
         alphabet=alphabet,
         precursor_mass_tol=10.0,
-        isolation_window_width=1.4,
         isotope_error_range=(0, 1),
         eos_token_id=alphabet.eos_idx,
+        isolation_windows=torch.tensor([[hypothetical_mz - offset, 0.7, 0.7]]),
     )
     scores = torch.zeros(1, alphabet.vocab_size)
 
@@ -154,7 +154,7 @@ def test_isolation_window_upper_bound_masks_tokens(alphabet, offset, masked):
 
 
 def test_per_spectrum_isolation_window_controls_masking(alphabet):
-    """Per-spectrum offsets override the fixed isolation-window width."""
+    """The per-spectrum upper offset determines the masking bound."""
     charge = 2.0
     input_ids = torch.tensor([[alphabet.cls_idx]])
     token_id = alphabet.vanilla_aa_indices[0].item()
@@ -162,35 +162,35 @@ def test_per_spectrum_isolation_window_controls_masking(alphabet):
     min_mass_correction = sum(alphabet.masses[aa] for aa in alphabet.aa_neg_mass[1:])
     hypothetical_mz = current_mz.item() + (alphabet.token_masses[token_id].item() + min_mass_correction) / charge
     precursors = torch.tensor([[0.0, charge, hypothetical_mz - 0.6]])
-    isolation_windows = torch.tensor([[hypothetical_mz - 0.6, 0.1, 0.5]])
-    global_processor = PrecursorMassLogitsProcessor(
+    wide_window = torch.tensor([[hypothetical_mz - 0.6, 0.1, 0.7]])
+    tight_window = torch.tensor([[hypothetical_mz - 0.6, 0.1, 0.5]])
+    wide_processor = PrecursorMassLogitsProcessor(
         precursors=precursors,
         alphabet=alphabet,
         precursor_mass_tol=10.0,
-        isolation_window_width=1.4,
         isotope_error_range=(0, 0),
         eos_token_id=alphabet.eos_idx,
+        isolation_windows=wide_window,
     )
-    per_spectrum_processor = PrecursorMassLogitsProcessor(
+    tight_processor = PrecursorMassLogitsProcessor(
         precursors=precursors,
         alphabet=alphabet,
         precursor_mass_tol=10.0,
-        isolation_window_width=1.4,
         isotope_error_range=(0, 0),
         eos_token_id=alphabet.eos_idx,
-        isolation_windows=isolation_windows,
+        isolation_windows=tight_window,
     )
     scores = torch.zeros(1, alphabet.vocab_size)
 
-    global_scores = global_processor(input_ids, scores.clone())
-    per_spectrum_scores = per_spectrum_processor(input_ids, scores.clone())
+    wide_scores = wide_processor(input_ids, scores.clone())
+    tight_scores = tight_processor(input_ids, scores.clone())
 
-    assert global_scores[0, token_id] != float("-inf")
-    assert per_spectrum_scores[0, token_id] == float("-inf")
+    assert wide_scores[0, token_id] != float("-inf")
+    assert tight_scores[0, token_id] == float("-inf")
 
 
-def test_ppm_mode_masks_token_inside_fixed_window_but_outside_ppm_tolerance(alphabet):
-    """Ppm mode should be stricter than fixed-window mode for generation pruning."""
+def test_ppm_mode_masks_token_inside_window_but_outside_ppm_tolerance(alphabet):
+    """Ppm mode should be stricter than window mode for generation pruning."""
     charge = 2.0
     input_ids = torch.tensor([[alphabet.cls_idx]])
     token_id = alphabet.vanilla_aa_indices[0].item()
@@ -204,7 +204,6 @@ def test_ppm_mode_masks_token_inside_fixed_window_but_outside_ppm_tolerance(alph
         precursors=precursors,
         alphabet=alphabet,
         precursor_mass_tol=10.0,
-        isolation_window_width=1.4,
         isotope_error_range=(0, 0),
         eos_token_id=alphabet.eos_idx,
         precursor_match_mode="ppm",
@@ -223,32 +222,6 @@ def test_generation_constraints_include_precursor_mass_processor(alphanovo_model
     assert any(isinstance(processor, PrecursorMassLogitsProcessor) for processor in processors)
 
 
-def test_missing_per_spectrum_isolation_window_uses_global_constraint_window(alphabet):
-    """Rows with all missing isolation-window values should use the fixed-width upper bound."""
-    charge = 2.0
-    input_ids = torch.tensor([[alphabet.cls_idx]])
-    token_id = alphabet.vanilla_aa_indices[0].item()
-    current_mz = alphabet.calc_mass_batch_from_tokens(input_ids, torch.tensor([charge]))
-    min_mass_correction = sum(alphabet.masses[aa] for aa in alphabet.aa_neg_mass[1:])
-    hypothetical_mz = current_mz.item() + (alphabet.token_masses[token_id].item() + min_mass_correction) / charge
-    precursors = torch.tensor([[0.0, charge, hypothetical_mz - 0.6]])
-    isolation_windows = torch.tensor([[float("nan"), float("nan"), float("nan")]])
-    processor = PrecursorMassLogitsProcessor(
-        precursors=precursors,
-        alphabet=alphabet,
-        precursor_mass_tol=10.0,
-        isolation_window_width=1.4,
-        isotope_error_range=(0, 0),
-        eos_token_id=alphabet.eos_idx,
-        isolation_windows=isolation_windows,
-    )
-    scores = torch.zeros(1, alphabet.vocab_size)
-
-    processed_scores = processor(input_ids, scores)
-
-    assert processed_scores[0, token_id] != float("-inf")
-
-
 def test_batch_processing(alphabet):
     """Test that processor handles batched inputs and masks tokens exceeding precursor mass."""
     # Use a small precursor mass so the processor actually masks heavy amino acids
@@ -257,9 +230,9 @@ def test_batch_processing(alphabet):
         precursors=precursors,
         alphabet=alphabet,
         precursor_mass_tol=10.0,
-        isolation_window_width=1.4,
         isotope_error_range=(0, 1),
         eos_token_id=alphabet.eos_idx,
+        precursor_match_mode="ppm",
     )
 
     aa_indices = alphabet.vanilla_aa_indices[:2].tolist()
@@ -302,9 +275,9 @@ def test_joint_constraints_work_together(alphabet, precursors):
                 precursors=precursors[:1],
                 alphabet=alphabet,
                 precursor_mass_tol=10.0,
-                isolation_window_width=1.4,
                 isotope_error_range=(0, 1),
                 eos_token_id=alphabet.eos_idx,
+                precursor_match_mode="ppm",
             ),
         ]
     )

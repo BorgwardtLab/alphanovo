@@ -14,6 +14,21 @@ from alphanovo.tokenizers import Alphabet, BatchConverter
 from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
 
 
+def _validate_isolation_window_tensor(windows: torch.Tensor) -> None:
+    """Validate per-spectrum isolation-window rows once, at batch construction.
+
+    A fully-missing row (all NaN) is allowed here: it carries no per-spectrum window and
+    either uses the opt-in fallback width or raises ``NoIsolationWindowError`` downstream
+    (in window mode). Genuinely corrupt values still fail loudly. Runs on the CPU collate
+    tensor so the decode-time bound computation can trust its input and skip per-step device syncs.
+    """
+    if torch.isinf(windows).any():
+        raise ValueError("isolation_windows must not contain infinite values.")
+    # NaN offsets compare False here, so only genuinely-negative finite offsets raise.
+    if (windows[:, 1:] < 0).any():
+        raise ValueError("isolation window offsets must be non-negative.")
+
+
 @dataclass(frozen=True, slots=True)
 class _CollectedSpectra:
     """First-pass per-item collection prior to padding and tensorization.
@@ -77,8 +92,7 @@ class Collator:
 
     @staticmethod
     def _build_isolation_windows(batch: list[dict[str, Any]]) -> torch.Tensor | None:
-        has_isolation_windows = any(any(col in item for col in ISOLATION_WINDOW_COLUMNS) for item in batch)
-        if not has_isolation_windows:
+        if not any(col in batch[0] for col in ISOLATION_WINDOW_COLUMNS):
             return None
 
         for item in batch:
@@ -86,13 +100,15 @@ class Collator:
             if missing_columns:
                 raise ValueError(f"Missing isolation window columns in batch item: {sorted(missing_columns)}")
 
-        return torch.tensor(
+        windows = torch.tensor(
             [
                 [float("nan") if item[col] is None else float(item[col]) for col in ISOLATION_WINDOW_COLUMNS]
                 for item in batch
             ],
             dtype=torch.float32,
         )
+        _validate_isolation_window_tensor(windows)
+        return windows
 
     def __call__(self, batch: list[dict[str, Any]]) -> BatchDict:
         """Collate a batch of spectra items into tensors.

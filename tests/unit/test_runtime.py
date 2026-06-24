@@ -256,7 +256,6 @@ class TestModelInitialization:
         call_kwargs = mock_alphanovo.call_args.kwargs
         assert call_kwargs["schedule_type"] == "cosine"
         assert call_kwargs["warmup_iters"] == 0.1
-        assert call_kwargs["isolation_window_width"] == controller.config.inference.isolation_window_width
         assert call_kwargs["precursor_match_mode"] == controller.config.inference.precursor_match_mode
 
 

@@ -9,6 +9,7 @@ from transformers.generation.stopping_criteria import StoppingCriteriaList
 from transformers.modeling_outputs import BaseModelOutput
 
 from alphanovo.dataset.types import BatchDict
+from alphanovo.errors import NoIsolationWindowError
 from alphanovo.model.constraints import (
     MinimumLengthLogitsProcessor,
     NTerminalModificationLogitsProcessor,
@@ -40,8 +41,6 @@ class InferenceHelpersMixin:
         Minimum peptide length.
     - precursor_mass_tol : float
         Precursor mass tolerance in ppm for legacy metrics and compatibility.
-    - isolation_window_width : float
-        Full precursor isolation window width in m/z units.
     - precursor_match_mode : str
         Precursor matching mode for confidence penalties and constrained generation.
     - isotope_error_range : tuple[int, int]
@@ -395,9 +394,9 @@ class InferenceHelpersMixin:
                 precursors=precursors,
                 alphabet=self.alphabet,
                 precursor_mass_tol=self.precursor_mass_tol,
-                isolation_window_width=self.isolation_window_width,
                 isotope_error_range=self.isotope_error_range,
                 eos_token_id=self.alphabet.eos_idx,
+                isolation_window_width=self.isolation_window_width,
                 isolation_windows=isolation_windows,
                 precursor_match_mode=self.precursor_match_mode,
             )
@@ -442,7 +441,16 @@ class InferenceHelpersMixin:
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]
         spec_idx = batch["spec_idx"]
+        # Optional, unlike the keys above: absent for non-iso datasets and in ppm mode.
         isolation_windows = batch.get("isolation_windows")
+        if self.precursor_match_mode == "window" and isolation_windows is None and self.isolation_window_width is None:
+            # Fail before the (expensive) generation pass; per-spectrum gaps are caught at
+            # bound computation. Strict: window mode requires a window source for every batch.
+            raise NoIsolationWindowError(
+                "precursor_match_mode='window' but this batch carries no isolation windows and no "
+                "isolation_window_width fallback is configured. Provide isolation windows, set "
+                "inference.isolation_window_width, or use precursor_match_mode='ppm'."
+            )
 
         # Start the generation with the CLS token
         decoder_start = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=self.device)

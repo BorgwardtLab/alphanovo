@@ -31,8 +31,8 @@ def get_batchable_metrics(  # noqa: PLR0913
     max_len: int = 100,
     *,
     precursor_mass_tol: float,
-    isolation_window_width: float,
     isotope_error_range: tuple[int, int],
+    isolation_window_width: float | None = None,
 ) -> dict[str, torchmetrics.Metric]:
     """Get a dictionary of metrics for evaluating peptide sequence predictions.
 
@@ -46,10 +46,10 @@ def get_batchable_metrics(  # noqa: PLR0913
         Maximum sequence length for padding.
     precursor_mass_tol : float
         Ppm tolerance for ppm-mode precursor matching.
-    isolation_window_width : float
-        Fixed isolation-window width used as the ``match_rate_window`` fallback.
     isotope_error_range : tuple[int, int]
         Inclusive isotope-error range used by the match-rate metric.
+    isolation_window_width : float | None
+        Optional user-specified fallback window width for the ``match_rate_window`` metric.
 
     Returns
     -------

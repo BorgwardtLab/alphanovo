@@ -14,8 +14,8 @@ model:
 
 # Ppm tolerance for ppm-mode precursor matching.
 precursor_mass_tol: 50  # ppm
-# Precursor isolation-window scoring; see config/inference/default.yaml for mode docs.
-isolation_window_width: 1.4  # m/z
+# Optional fallback window width (m/z); null = no fallback (skip constraint when iso missing).
+isolation_window_width: null
 precursor_match_mode: window
 # Isotopes to consider when comparing predicted and observed precursor m/z's.
 isotope_error_range: [0, 1]

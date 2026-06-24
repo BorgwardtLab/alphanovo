@@ -105,8 +105,8 @@ class TestCollatorWithContext:
         assert "isolation_windows" in result
         assert torch.allclose(result["isolation_windows"], torch.tensor([[500.1, 0.4, 0.6]]))
 
-    def test_collator_converts_none_isolation_window_values_to_nan(self, alphabet):
-        """Collator should normalize missing isolation values before tensor construction."""
+    def test_collator_allows_all_missing_isolation_window_values(self, alphabet):
+        """A spectrum with no isolation window is kept as NaN (skipped downstream, no fabrication)."""
         collator = Collator(alphabet)
         batch = [
             self._build_item(
@@ -126,6 +126,27 @@ class TestCollatorWithContext:
         batch = [self._build_item(isolation_window_target_mz=500.1)]
 
         with pytest.raises(ValueError, match="Missing isolation window columns"):
+            collator(batch)
+
+    @pytest.mark.parametrize(
+        ("lower_offset", "match"),
+        [
+            (float("inf"), "must not contain infinite values"),
+            (-0.1, "offsets must be non-negative"),
+        ],
+    )
+    def test_collator_rejects_malformed_isolation_window_values(self, alphabet, lower_offset, match):
+        """Infinite or negative window values fail loudly at batch construction."""
+        collator = Collator(alphabet)
+        batch = [
+            self._build_item(
+                isolation_window_target_mz=500.0,
+                isolation_window_lower_offset=lower_offset,
+                isolation_window_upper_offset=0.7,
+            )
+        ]
+
+        with pytest.raises(ValueError, match=match):
             collator(batch)
 
 

@@ -1384,14 +1384,15 @@ class PrecursorMatchRate(MassMetrics):
     alphabet : Alphabet
         Token-to-mass mapping.
     match_mode : str
-        ``'ppm'`` or ``'window'``. ``'window'`` uses the per-spectrum isolation window
-        when provided, falling back to ``isolation_window_width``.
+        ``'ppm'`` or ``'window'``. ``'window'`` uses the per-spectrum isolation window.
     precursor_mass_tol : float
         Ppm tolerance used in ``'ppm'`` mode.
-    isolation_window_width : float
-        Full fixed isolation-window width used as the ``'window'`` fallback.
     isotope_error_range : tuple[int, int]
         Inclusive isotope-error range to consider.
+    isolation_window_width : float | None
+        Optional user-specified fallback window width (m/z). ``None`` (default) means
+        spectra without a per-spectrum window raise ``NoIsolationWindowError`` rather
+        than being skipped.
 
     Notes
     -----
@@ -1405,8 +1406,8 @@ class PrecursorMatchRate(MassMetrics):
         *,
         match_mode: str,
         precursor_mass_tol: float,
-        isolation_window_width: float,
         isotope_error_range: tuple[int, int],
+        isolation_window_width: float | None = None,
         max_len: int = 100,
     ) -> None:
         super().__init__(alphabet, isotope_error_range=list(isotope_error_range), max_len=max_len)
@@ -1456,6 +1457,8 @@ class PrecursorMatchRate(MassMetrics):
         if torch.any(prec_charge <= 0):  # type: ignore[unsupported-operator]
             raise ValueError("Precursor charge must be positive")
 
+        # Strict window mode: a missing window with no fallback raises in
+        # ``compute_isotope_adjusted_precursor_bounds`` below rather than being skipped.
         preds, _ = self.pad_and_stack_sequences(preds, preds)
         prec_mz = prec_mz.to(device=preds.device, dtype=torch.float32)
         prec_charge = prec_charge.to(device=preds.device, dtype=torch.float32)

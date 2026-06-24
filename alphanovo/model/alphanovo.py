@@ -73,19 +73,18 @@ class AlphaNovo(
     precursor_mass_tol : float, optional
         The maximum allowable precursor mass tolerance (in ppm) for ppm-based
         precursor metrics and legacy compatibility.
-    isolation_window_width : float, optional
-        Full precursor isolation window width in m/z units. Constrained beam
-        confidence is penalized only when the predicted precursor m/z falls
-        outside every isotope-adjusted window centered on the observed precursor
-        m/z.
     isotope_error_range : Tuple[int, int]
         Take into account the error introduced by choosing a non-monoisotopic
         peak for fragmentation by not penalizing predicted precursor m/z's that
         fit the specified isotope error inside the precursor matching bounds.
     precursor_match_mode : {"ppm", "window"}
         Precursor matching rule used for constrained decoding and beam confidence
-        penalties. ``'window'`` uses the per-spectrum isolation window when present,
-        falling back to ``isolation_window_width``.
+        penalties. ``'window'`` uses the per-spectrum isolation window.
+    isolation_window_width : float | None, optional
+        Optional, user-specified full window width (m/z) used as a fallback for
+        spectra that lack a per-spectrum isolation window in ``'window'`` mode.
+        ``None`` (the default) means no fallback: any spectrum lacking a per-spectrum
+        window raises ``NoIsolationWindowError`` instead of being skipped.
     min_peptide_len : int
         The minimum length of predicted peptides.
     n_beams : int
@@ -131,8 +130,8 @@ class AlphaNovo(
         decoder_n_layers: int | None = None,
         num_return_sequences: int = 1,
         precursor_mass_tol: float = 50,
-        isolation_window_width: float = 1.4,
         precursor_match_mode: PrecursorMatchMode = "window",
+        isolation_window_width: float | None = None,
         temperature: float = 1.0,
         top_k: int = 50,
         top_p: float | None = None,

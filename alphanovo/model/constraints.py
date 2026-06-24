@@ -34,15 +34,15 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
         The tokenizer/alphabet for mass calculations.
     precursor_mass_tol : float
         Precursor mass tolerance in ppm, used when ``precursor_match_mode='ppm'``.
-    isolation_window_width : float
-        Full precursor isolation window width in m/z units.
     isolation_windows : torch.Tensor | None
-        Optional per-spectrum window tensor with columns
-        ``[target_mz, lower_offset, upper_offset]``.
+        Per-spectrum window tensor with columns
+        ``[target_mz, lower_offset, upper_offset]`` for ``'window'`` mode.
     precursor_match_mode : str
         Precursor matching mode: ``'ppm'`` or ``'window'``. ``'window'`` uses the
-        per-spectrum isolation window when present, falling back to
-        ``isolation_window_width``.
+        per-spectrum isolation window.
+    isolation_window_width : float | None
+        Optional user-specified fallback window width (m/z) for spectra without a
+        per-spectrum window. ``None`` raises ``NoIsolationWindowError`` for those spectra.
     isotope_error_range : tuple[int, int]
         Range of isotope errors to consider (min, max).
     eos_token_id : int
@@ -54,23 +54,30 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
         precursors: torch.Tensor,
         alphabet: Alphabet,
         precursor_mass_tol: float,
-        isolation_window_width: float,
         isotope_error_range: tuple[int, int],
         eos_token_id: int,
         isolation_windows: torch.Tensor | None = None,
         precursor_match_mode: str = "window",
+        isolation_window_width: float | None = None,
     ) -> None:
         self.precursors = precursors
         self.alphabet = alphabet
         self.precursor_mass_tol = precursor_mass_tol
-        self.isolation_window_width = isolation_window_width
         self.isolation_windows = isolation_windows
         self.precursor_match_mode = precursor_match_mode
+        self.isolation_window_width = isolation_window_width
         self.isotope_error_range = isotope_error_range
         self.eos_token_id = eos_token_id
 
         # Precompute minimum mass correction
         self.min_mass_correction = sum(self.alphabet.masses[aa] for aa in self.alphabet.aa_neg_mass[1:])
+
+        # The isotope-adjusted upper bound depends only on precursors, isolation
+        # windows, and the beam count, all fixed for the whole decode. Cache it so
+        # the per-step path avoids the repeated arange/broadcast and the device
+        # syncs inside the bound computation.
+        self._cached_upper_bound_mz: torch.Tensor | None = None
+        self._cached_bound_key: tuple[int, torch.device, torch.dtype] | None = None
 
     def __call__(self, input_ids: torch.Tensor, scores: torch.Tensor) -> torch.Tensor:
         """Modify scores to -inf for tokens that exceed the isolation window upper bound.
@@ -106,17 +113,22 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
         # Hypothetical m/z if we were to add each token next (broadcasted over beams and vocab).
         hypothetical_mz = current_mzs[:, None] + min_mass_increase.unsqueeze(0) / precursor_charges[:, None]
 
-        _lower_bound_mz, upper_bound_mz = compute_isotope_adjusted_precursor_bounds(
-            precursors=self.precursors,
-            isolation_windows=self.isolation_windows,
-            isolation_window_width=self.isolation_window_width,
-            precursor_mass_tol=self.precursor_mass_tol,
-            isotope_error_range=self.isotope_error_range,
-            precursor_match_mode=self.precursor_match_mode,
-            device=device,
-            dtype=current_mzs.dtype,
-            repeat_interleave=num_beams,
-        )
+        bound_key = (num_beams, device, current_mzs.dtype)
+        if self._cached_upper_bound_mz is None or self._cached_bound_key != bound_key:
+            _lower_bound_mz, upper_bound_mz = compute_isotope_adjusted_precursor_bounds(
+                precursors=self.precursors,
+                isolation_windows=self.isolation_windows,
+                isolation_window_width=self.isolation_window_width,
+                precursor_mass_tol=self.precursor_mass_tol,
+                isotope_error_range=self.isotope_error_range,
+                precursor_match_mode=self.precursor_match_mode,
+                device=device,
+                dtype=current_mzs.dtype,
+                repeat_interleave=num_beams,
+            )
+            self._cached_upper_bound_mz = upper_bound_mz
+            self._cached_bound_key = bound_key
+        upper_bound_mz = self._cached_upper_bound_mz
 
         mask = (hypothetical_mz[:, None, :] > upper_bound_mz[:, :, None]).all(dim=1)
         mask[:, self.eos_token_id] = False
