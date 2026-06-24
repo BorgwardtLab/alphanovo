@@ -91,11 +91,12 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
 
     Notes
     -----
-    Isolation-window columns are always included when the materialized schema provides
-    the complete triple. They are loaded unconditionally because they feed both
-    isolation-window precursor matching during decoding and the ``match_rate_window`` metric,
-    which is logged on every evaluation. When the schema lacks them, matching falls back to
-    the configured fixed width.
+    Isolation-window columns are included when ``load_isolation_windows`` is set (the
+    default) and the materialized schema provides the complete triple. They are
+    inference-only -- feeding isolation-window precursor matching during decoding and
+    the ``match_rate_window`` metric -- so the datamodule disables loading for the
+    training split. When the schema lacks them, matching falls back to the configured
+    fixed width.
     """
 
     def __init__(  # noqa: PLR0913
@@ -115,6 +116,7 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         precursor_mz_noise_ppm: float = 0.0,
         peak_field_columns: tuple[str, ...] = (),
         enable_peak_features: bool = False,
+        load_isolation_windows: bool = True,
         alphabet: Alphabet | None = None,
         max_length: int | None = None,
     ) -> None:
@@ -123,6 +125,7 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         self._augmentation = augmentation
         self._precursor_mz_noise_ppm = precursor_mz_noise_ppm
         self._enable_peak_features = enable_peak_features
+        self._load_isolation_windows = load_isolation_windows
         self._alphabet = alphabet
         self._max_length = max_length
         self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
@@ -157,8 +160,9 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
 
     def _validate_schema(self) -> None:
         available = set(self._base_iterable.column_names)
-        has_complete_triple = validate_isolation_window_completeness(available, where="materialized HF dataset")
-        if has_complete_triple:
+        if self._load_isolation_windows and validate_isolation_window_completeness(
+            available, where="materialized HF dataset"
+        ):
             self._columns = list(dict.fromkeys([*self._columns, *ISOLATION_WINDOW_COLUMNS]))
 
         required = set(self._columns) | {"mzs", "intensities"} | set(self._peak_field_columns)

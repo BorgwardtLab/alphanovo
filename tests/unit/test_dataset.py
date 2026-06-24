@@ -9,7 +9,6 @@ from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import BaseSpectraDataset, InMemoryDataset, decoder_position_count
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.model.datamodule import DeNovoDataModule
-from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
 
 
 def _write_minimal_hdf(path, precursor_extra: dict | None = None) -> None:
@@ -288,12 +287,13 @@ def test_in_memory_dataset_filters_encoded_length_boundary(test_data) -> None:
     assert max(all_positions) > budget
 
 
-def test_in_memory_dataset_fills_missing_isolation_columns_for_mixed_hdfs(tmp_path) -> None:
-    old_hdf = tmp_path / "old.hdf"
-    new_hdf = tmp_path / "new.hdf"
-    _write_minimal_hdf(old_hdf)
+def test_in_memory_dataset_loads_isolation_windows_without_fallback(tmp_path) -> None:
+    """Iso columns load from sources that have them; sources without them get no NaN-filled columns."""
+    no_iso = tmp_path / "no_iso.hdf"
+    with_iso = tmp_path / "with_iso.hdf"
+    _write_minimal_hdf(no_iso)
     _write_minimal_hdf(
-        new_hdf,
+        with_iso,
         {
             "isolation_window_target_mz": [500.1],
             "isolation_window_lower_offset": [0.4],
@@ -301,18 +301,30 @@ def test_in_memory_dataset_fills_missing_isolation_columns_for_mixed_hdfs(tmp_pa
         },
     )
 
-    dataset = InMemoryDataset([str(old_hdf), str(new_hdf)], is_preprocessed=True)
-    items = [dataset[0], dataset[1]]
-    missing_items = [item for item in items if np.isnan(item["isolation_window_target_mz"])]
-    finite_items = [item for item in items if not np.isnan(item["isolation_window_target_mz"])]
+    with_iso_ds = InMemoryDataset([str(with_iso)], is_preprocessed=True)
+    assert with_iso_ds[0]["isolation_window_target_mz"] == 500.1
+    assert with_iso_ds[0]["isolation_window_lower_offset"] == 0.4
+    assert with_iso_ds[0]["isolation_window_upper_offset"] == 0.6
 
-    assert len(missing_items) == 1
-    assert len(finite_items) == 1
-    for col in ISOLATION_WINDOW_COLUMNS:
-        assert np.isnan(missing_items[0][col])
-    assert finite_items[0]["isolation_window_target_mz"] == 500.1
-    assert finite_items[0]["isolation_window_lower_offset"] == 0.4
-    assert finite_items[0]["isolation_window_upper_offset"] == 0.6
+    # No fixed-width fallback: a source without isolation windows yields no iso columns at all.
+    no_iso_ds = InMemoryDataset([str(no_iso)], is_preprocessed=True)
+    assert "isolation_window_target_mz" not in no_iso_ds[0]
+
+
+def test_in_memory_dataset_skips_isolation_windows_when_disabled(tmp_path) -> None:
+    """Training datasets opt out of iso columns even when the source carries them."""
+    with_iso = tmp_path / "with_iso.hdf"
+    _write_minimal_hdf(
+        with_iso,
+        {
+            "isolation_window_target_mz": [500.1],
+            "isolation_window_lower_offset": [0.4],
+            "isolation_window_upper_offset": [0.6],
+        },
+    )
+
+    ds = InMemoryDataset([str(with_iso)], is_preprocessed=True, load_isolation_windows=False)
+    assert "isolation_window_target_mz" not in ds[0]
 
 
 def test_spectra_dataset(test_data) -> None:

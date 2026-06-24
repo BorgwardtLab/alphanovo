@@ -20,7 +20,7 @@ from alphanovo.dataset.spectra_utils import (
 from alphanovo.dataset.transforms import SpectrumTransform
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.io import get_worker_rng
-from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
+from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 
 
 def decoder_position_count(alphabet: Alphabet, sequence: str, mods: str, mod_sites: str) -> int:
@@ -171,13 +171,14 @@ class InMemoryDataset(BaseSpectraDataset):
 
     Notes
     -----
-    Isolation-window columns are always requested as optional precursor columns
-    (NaN-filled where a source lacks them). They are loaded unconditionally because
-    they feed both isolation-window precursor matching during decoding and the
-    ``match_rate_window`` metric, which is logged on every evaluation. The columns
-    are small, and harmless when a
-    source has no per-spectrum window: the scorer falls back to the configured
-    fixed width.
+    Isolation-window columns are loaded only when ``load_isolation_windows`` is set
+    (the default) and the source files carry them; they are inference-only, so the
+    datamodule disables loading for the training split. They are never NaN-filled into
+    a fabricated window. They feed isolation-window precursor
+    matching during decoding and the ``match_rate_window`` metric. In ``window`` mode a
+    spectrum that lacks a per-spectrum window raises ``NoIsolationWindowError`` unless an
+    optional ``isolation_window_width`` fallback is configured; ``ppm`` mode needs no
+    isolation windows.
     """
 
     def __init__(  # noqa: PLR0913 # Too many arguments
@@ -194,6 +195,7 @@ class InMemoryDataset(BaseSpectraDataset):
         augmentation: SpectrumTransform | None = None,
         precursor_mz_noise_ppm: float = 0.0,
         enable_peak_features: bool = False,
+        load_isolation_windows: bool = True,
         alphabet: Alphabet | None = None,
         max_length: int | None = None,
     ) -> None:
@@ -202,6 +204,7 @@ class InMemoryDataset(BaseSpectraDataset):
         self._augmentation = augmentation
         self._precursor_mz_noise_ppm = precursor_mz_noise_ppm
         self._enable_peak_features = enable_peak_features
+        self._load_isolation_windows = load_isolation_windows
 
         self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
 
@@ -216,15 +219,17 @@ class InMemoryDataset(BaseSpectraDataset):
             include_context_metadata=context_path is not None,
         )
 
-        self._columns = list(dict.fromkeys([*self._columns, *ISOLATION_WINDOW_COLUMNS]))
-        optional_columns = set(ISOLATION_WINDOW_COLUMNS)
+        if self._load_isolation_windows and validate_isolation_window_completeness(
+            set(available_precursor_columns(files[0]))
+        ):
+            self._columns = list(dict.fromkeys([*self._columns, *ISOLATION_WINDOW_COLUMNS]))
         fragment_columns = ColumnConfig.build_fragment_columns()
         accumulated_precursors, accumulated_fragments = load_speclibs(
             files,
             self._columns,
             fragment_columns,
             min_sequence_coverage=min_sequence_coverage,
-            optional_columns=optional_columns,
+            optional_columns=set(),
         )
         spec_col = accumulated_precursors["spec_idx"]
         if (spec_col == 0).all():
