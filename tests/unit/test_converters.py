@@ -26,10 +26,11 @@ import typer
 from alphabase.spectral_library.flat import SpecLibFlat
 from pyprojroot import here
 
+from alphanovo.errors import IsolationWindowMetadataError, NoIsolationWindowError
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from alphanovo.utils.converters.modification_parser import Modification, ModificationConfig, ModificationParser
-from alphanovo.utils.converters.mzml_to_speclib import IsolationWindowMetadataError, MzMLParser
+from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
 from alphanovo.utils.converters.speclib_to_mgf import convert_speclib_to_mgf, format_sequence_with_mods, process_folder
 
 # Test data paths
@@ -542,12 +543,17 @@ class TestMzMLParser:
         spectrum = {
             "precursorList": {
                 "precursor": {
+                    "isolationWindow": {
+                        "isolation window target m/z": 500.0,
+                        "isolation window lower offset": 0.7,
+                        "isolation window upper offset": 0.7,
+                    },
                     "selectedIonList": {
                         "selectedIon": {
                             "selected ion m/z": 500.0,
                             "charge state": 2,
                         }
-                    }
+                    },
                 }
             },
             "scan start time": 100.0,
@@ -568,12 +574,17 @@ class TestMzMLParser:
         spectrum = {
             "precursorList": {
                 "precursor": {
+                    "isolationWindow": {
+                        "isolation window target m/z": 500.0,
+                        "isolation window lower offset": 0.7,
+                        "isolation window upper offset": 0.7,
+                    },
                     "selectedIonList": {
                         "selectedIon": {
                             "selected ion m/z": 500.0,
                             "charge state": 2,
                         }
-                    }
+                    },
                 }
             },
             "scan start time": 100.0,
@@ -618,8 +629,8 @@ class TestMzMLParser:
         assert info["isolation_window_lower_offset"] == 0.4
         assert info["isolation_window_upper_offset"] == 0.6
 
-    def test_extract_precursor_info_without_isolation_window_records_nan(self):
-        """Missing isolation-window metadata should be represented as float NaN."""
+    def test_extract_precursor_info_without_isolation_window_raises(self):
+        """Missing isolation-window metadata fails loudly: window-mode scoring needs a window."""
         spectrum = {
             "precursorList": {
                 "precursor": {
@@ -636,11 +647,8 @@ class TestMzMLParser:
             "id": "scan=123",
         }
 
-        info = MzMLParser._extract_precursor_info(spectrum, 0)
-
-        assert np.isnan(info["isolation_window_target_mz"])
-        assert np.isnan(info["isolation_window_lower_offset"])
-        assert np.isnan(info["isolation_window_upper_offset"])
+        with pytest.raises(NoIsolationWindowError, match="no isolation window"):
+            MzMLParser._extract_precursor_info(spectrum, 0)
 
     @pytest.mark.parametrize(
         ("field", "value", "match"),

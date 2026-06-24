@@ -15,13 +15,9 @@ from loguru import logger
 from pyteomics import mzml
 from tqdm import tqdm
 
+from alphanovo.errors import IsolationWindowError, IsolationWindowMetadataError, NoIsolationWindowError
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
 from alphanovo.utils.converters.modification_parser import ModificationParser
-from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
-
-
-class IsolationWindowMetadataError(Exception):
-    """Raised when mzML isolation-window metadata is present but invalid."""
 
 
 class MzMLParser(BaseSpectrumConverter):
@@ -72,7 +68,10 @@ class MzMLParser(BaseSpectrumConverter):
     def _extract_isolation_window_info(precursor_info: dict) -> dict[str, float]:
         isolation_window = precursor_info.get("isolationWindow")
         if isolation_window is None:
-            return {column: float("nan") for column in ISOLATION_WINDOW_COLUMNS}
+            raise NoIsolationWindowError(
+                "Spectrum has no isolation window in the mzML; window-mode precursor scoring "
+                "requires one for every spectrum."
+            )
 
         target_mz = MzMLParser._get_isolation_window_value(isolation_window, "isolation window target m/z")
         lower_offset = MzMLParser._get_isolation_window_value(isolation_window, "isolation window lower offset")
@@ -210,7 +209,7 @@ class MzMLParser(BaseSpectrumConverter):
 
                     precursor_list.append(precursor_data)
 
-                except IsolationWindowMetadataError:
+                except IsolationWindowError:
                     raise
                 except ValueError as e:
                     logger.warning(f"Skipping spectrum {spectrum_index} in {mzml_file.name}: {e}")

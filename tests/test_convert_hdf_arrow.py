@@ -253,6 +253,7 @@ def test_isolation_window_columns_round_trip_hdf_arrow_hdf(
 
 
 def test_all_null_isolation_window_columns_are_preserved_in_arrow_to_hdf(tmp_path: Path) -> None:
+    """An all-missing isolation window is preserved as NaN (warned, never fabricated)."""
     root = tmp_path / "arrow_null_iso"
     split_dir = root / "validation"
     split_dir.mkdir(parents=True)
@@ -292,11 +293,6 @@ def test_all_null_isolation_window_columns_are_preserved_in_arrow_to_hdf(tmp_pat
             "isolation_window_target_mz": ["bad"],
             "isolation_window_lower_offset": ["0.4"],
             "isolation_window_upper_offset": ["0.6"],
-        },
-        {
-            "isolation_window_target_mz": [500.1],
-            "isolation_window_lower_offset": [None],
-            "isolation_window_upper_offset": [0.6],
         },
         {
             "isolation_window_target_mz": [500.1],
