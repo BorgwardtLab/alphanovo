@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -18,10 +19,14 @@ def test_load_peptides_dedup_and_filter():
 
 
 def test_run_donor_subcommand_is_invokable_by_name():
-    # guards the Typer single-command collapse: `cli run-donor ...` (used by the sbatch) must work
-    result = CliRunner().invoke(app, ["run-donor", "--help"])
+    # guards the Typer single-command collapse: `cli run-donor ...` (used by the sbatch) must work.
+    # exit_code==0 is the real guard (a missing subcommand exits 2). COLUMNS pins the Rich help
+    # width so the option name is never truncated: CI renders help at a narrower width than a dev
+    # shell, which silently truncated `--predictions` -> `--predict…` and failed the substring check.
+    result = CliRunner().invoke(app, ["run-donor", "--help"], env={"COLUMNS": "200"})
     assert result.exit_code == 0
-    assert "--predictions" in result.output
+    help_text = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    assert "--predictions" in help_text
 
 
 def test_run_donor_end_to_end(tmp_path):
