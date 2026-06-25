@@ -1,5 +1,10 @@
 name: Main workflow
 
+# Action versions are pinned to releases that run on the Node 24 runtime. GitHub
+# deprecated the Node 20 runtime used by the older majors (checkout@v4, setup-python@v5,
+# setup-uv@v6, cache@v4, upload-artifact@v4), which were being force-migrated to Node 24:
+# https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
+
 on:
   pull_request:
   push:
@@ -10,28 +15,29 @@ jobs:
     name: Run pre-commit hooks
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
-    - uses: actions/setup-python@v5
+    - uses: actions/setup-python@v6
       with:
         python-version: "3.13"
 
     - name: Install uv
-      uses: astral-sh/setup-uv@v6
+      uses: astral-sh/setup-uv@v8.2.0
       with:
         version: "latest"
         enable-cache: true
 
     # Cache pre-commit hooks
     - name: Cache pre-commit hooks
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: ~/.cache/pre-commit
         key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
         restore-keys: |
           pre-commit-${{ runner.os }}-
 
-    - uses: pre-commit/action@v3.0.1
+    - name: Run pre-commit
+      run: uvx pre-commit run --all-files --show-diff-on-failure --color=always
 
     - name: Run ty check
       run: |
@@ -45,10 +51,10 @@ jobs:
       matrix:
         python-version: ["3.13"]
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Install uv
-      uses: astral-sh/setup-uv@v6
+      uses: astral-sh/setup-uv@v8.2.0
       with:
         version: "latest"
         enable-cache: true
@@ -56,7 +62,7 @@ jobs:
 
     # Cache the virtual environment
     - name: Cache virtual environment
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: |
           misc/.venv
@@ -82,14 +88,14 @@ jobs:
           --cov-report=html
 
     - name: Upload coverage report
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: coverage-report
         path: htmlcov/
         retention-days: 5
 
     - name: Cache Python installation
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: ~/.local/share/uv/python
         key: python-${{ runner.os }}-${{ matrix.python-version }}
