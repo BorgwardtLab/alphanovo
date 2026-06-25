@@ -214,7 +214,9 @@ def run_donor(  # noqa: PLR0913
     edges = spectrum_funnel_edges(psms, prov, raw_n, q_cutoff, q_col="Q_realization")
     pd.DataFrame(edges, columns=["source", "target", "count"]).to_csv(out / "funnel.csv", index=False)
     sankey_funnel(
-        edges, str(out / "sankey.html"), title=f"{Path(predictions).stem}: acquired -> QC -> search -> origin"
+        edges,
+        str(out / "sankey.html"),
+        title=f"{Path(predictions).stem}: acquired -> length -> search -> FDR -> origin",
     )
     bcr_peptide_counts(psms, prov, q_cutoff, q_col="Q_realization").to_csv(out / "bcr_peptides.csv", index=False)
 
@@ -239,7 +241,7 @@ def cohort_sankey_cmd(
         pd.read_csv(f.parent / "bcr_peptides.csv") if (f.parent / "bcr_peptides.csv").exists() else empty for f in files
     ]
     edges = cohort_funnel_edges(funnels, bcr)
-    sankey_funnel(edges, out_html, title=f"cohort ({len(files)} donors): acquired -> QC -> search -> origin")
+    sankey_funnel(edges, out_html, title=f"cohort ({len(files)} donors): acquired -> length -> search -> FDR -> origin")
     logger.info("wrote cohort Sankey from {} donors to {}", len(files), out_html)
 
 

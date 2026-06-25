@@ -147,11 +147,66 @@ def sankey(table: pd.DataFrame, out_html: str) -> None:
     fig.write_html(out_html)
 
 
-def sankey_funnel(edges: list[tuple[str, str, float]], out_html: str, *, title: str = "") -> None:
-    """Write a multi-stage Sankey from ``(source, target, count)`` edges (linear widths).
+def _funnel_layout(
+    edges: list[tuple[str, str, float]], labels: list[str], idx: dict[str, int]
+) -> tuple[list[float], list[float], list[str]]:
+    """Node ``(x, y, label-with-count)`` for a funnel DAG.
 
-    Node order follows first appearance in ``edges`` (list them in funnel order: acquired ->
-    QC gate -> search gate -> origins). Zero-count edges are dropped.
+    ``x`` is pinned to the funnel stage (longest-path depth from a source) so a terminal
+    branch such as ``length filtered`` stops at its own stage instead of being snapped to the
+    right edge; ``y`` stacks each stage column by node value; the label carries the count.
+    """
+    n = len(labels)
+    incoming = [0.0] * n
+    outgoing = [0.0] * n
+    children: dict[int, list[int]] = {}
+    indeg = [0] * n
+    for s, t, c in edges:
+        si, ti = idx[s], idx[t]
+        outgoing[si] += c
+        incoming[ti] += c
+        children.setdefault(si, []).append(ti)
+        indeg[ti] += 1
+    value = [incoming[i] if incoming[i] > 0 else outgoing[i] for i in range(n)]
+
+    depth = [0] * n
+    pending = indeg[:]
+    queue = [i for i in range(n) if pending[i] == 0]
+    head = 0
+    while head < len(queue):
+        u = queue[head]
+        head += 1
+        for v in children.get(u, []):
+            depth[v] = max(depth[v], depth[u] + 1)
+            pending[v] -= 1
+            if pending[v] == 0:
+                queue.append(v)
+    max_depth = max(depth) or 1
+
+    columns: dict[int, list[int]] = {}
+    for i in range(n):
+        columns.setdefault(depth[i], []).append(i)
+    xs = [0.0] * n
+    ys = [0.0] * n
+    for d, nodes in columns.items():
+        total = sum(value[i] for i in nodes) or 1.0
+        pad = 0.04
+        avail = max(1.0 - pad * (len(nodes) + 1), 0.1)
+        cursor = pad
+        for i in nodes:
+            band = avail * (value[i] / total)
+            xs[i] = min(0.985, max(0.015, d / max_depth))
+            ys[i] = min(0.985, max(0.015, cursor + band / 2))
+            cursor += band + pad
+    text = [f"{labels[i]}  {int(value[i]):,}" for i in range(n)]
+    return xs, ys, text
+
+
+def sankey_figure(edges: list[tuple[str, str, float]], *, title: str = "") -> go.Figure:
+    """Funnel Sankey from ``(source, target, count)`` edges (linear widths).
+
+    Node x is pinned to the funnel stage so terminal branches stop where they end; each node
+    label carries its count. Node order follows first appearance; zero-count edges are dropped.
     """
     edges = [(s, t, c) for s, t, c in edges if c > 0]
     labels: list[str] = []
@@ -166,23 +221,37 @@ def sankey_funnel(edges: list[tuple[str, str, float]], out_html: str, *, title: 
         "target": [idx[t] for _, t, _ in edges],
         "value": [int(c) for _, _, c in edges],
     }
-    fig = go.Figure(go.Sankey(node={"label": labels}, link=link))
+    xs, ys, text = _funnel_layout(edges, labels, idx)
+    fig = go.Figure(
+        go.Sankey(arrangement="snap", node={"label": text, "x": xs, "y": ys, "pad": 16, "thickness": 16}, link=link)
+    )
     if title:
         fig.update_layout(title_text=title)
-    fig.write_html(out_html)
+    return fig
+
+
+def sankey_funnel(edges: list[tuple[str, str, float]], out_html: str, *, title: str = "") -> None:
+    """Write :func:`sankey_figure` to ``out_html``."""
+    sankey_figure(edges, title=title).write_html(out_html)
 
 
 def spectrum_funnel_edges(
     psms: pd.DataFrame, prov: pd.DataFrame, raw_n: int, q_cutoff: float, *, q_col: str = "Q_realization"
 ) -> list[tuple[str, str, int]]:
-    """Per-donor spectrum funnel: acquired -> QC gate -> search gate -> origin.
+    """Per-donor spectrum funnel: acquired -> length gate -> search (mapped/unmapped) -> FDR
+    (accepted/filtered) -> origin.
 
+    FDR is a stage *after* search: ``length pass`` splits into ``search hit`` (mapped to any
+    reference locus) and ``unmapped``; ``search hit`` then splits into ``accepted`` (``q_col`` <=
+    cutoff) and ``FDR filtered``; only ``accepted`` spectra flow on to origins.
+    The length gate keeps only predictions whose de novo ``Sequence`` length is within the
+    ``[min_len, max_len]`` window applied in ``load_psms``; it is not a spectral-quality filter.
     ``prov`` is the per-locus provenance (duplicate ``peptide`` rows allowed); it is collapsed to
     one row per de novo ``peptide`` here — best (min) ``q_col`` and top-priority ``category`` —
-    before each QC-passing spectrum is joined on ``Sequence``. Counts are spectra (PSMs); a peptide
+    before each length-passing spectrum is joined on ``Sequence``. Counts are spectra (PSMs); a peptide
     with several loci is therefore counted once. ``q_col`` selects which FDR gate drives the funnel.
     """
-    qc_pass = len(psms)
+    length_pass = len(psms)
     if len(prov) and q_col not in prov.columns:
         raise KeyError(f"provenance is missing the FDR column {q_col!r}")
     per_pep = (
@@ -201,14 +270,15 @@ def spectrum_funnel_edges(
     catg = seq.map(per_pep["category"]) if len(per_pep) else seq
     conf = mapped & (q <= q_cutoff)
     edges: list[tuple[str, str, int]] = [
-        ("acquired", "QC pass", qc_pass),
-        ("acquired", "QC filtered", max(raw_n - qc_pass, 0)),
-        ("QC pass", "search hit", int(conf.sum())),
-        ("QC pass", "unmapped", int((~mapped).sum())),
-        ("QC pass", "FDR filtered", int((mapped & ~conf).sum())),
+        ("acquired", "length pass", length_pass),
+        ("acquired", "length filtered", max(raw_n - length_pass, 0)),
+        ("length pass", "search hit", int(mapped.sum())),
+        ("length pass", "unmapped", int((~mapped).sum())),
+        ("search hit", "accepted", int(conf.sum())),
+        ("search hit", "FDR filtered", int((mapped & ~conf).sum())),
     ]
     origin = catg.where(~bu, "BCR")
-    edges.extend(("search hit", str(o), int(n)) for o, n in origin[conf].value_counts().items())
+    edges.extend(("accepted", str(o), int(n)) for o, n in origin[conf].value_counts().items())
     return edges
 
 
@@ -236,7 +306,7 @@ def cohort_funnel_edges(funnels: list[pd.DataFrame], bcr_tables: list[pd.DataFra
     so summing the non-BCR funnel edges across donors is exact.
     """
     summed = pd.concat(funnels, ignore_index=True).groupby(["source", "target"], sort=False)["count"].sum()
-    edges = [(s, t, int(c)) for (s, t), c in summed.items() if not (s == "search hit" and t == "BCR")]
+    edges = [(s, t, int(c)) for (s, t), c in summed.items() if not (s == "accepted" and t == "BCR")]
     tagged = [tab.assign(donor=i) for i, tab in enumerate(bcr_tables) if len(tab)]
     if tagged:
         allb = pd.concat(tagged, ignore_index=True)
@@ -244,7 +314,7 @@ def cohort_funnel_edges(funnels: list[pd.DataFrame], bcr_tables: list[pd.DataFra
         private = int(allb.loc[~is_public, "n_spectra"].sum())
         public = int(allb.loc[is_public, "n_spectra"].sum())
         if private:
-            edges.append(("search hit", "BCR private", private))
+            edges.append(("accepted", "BCR private", private))
         if public:
-            edges.append(("search hit", "BCR public", public))
+            edges.append(("accepted", "BCR public", public))
     return edges

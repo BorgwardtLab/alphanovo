@@ -108,12 +108,13 @@ def test_spectrum_funnel_handles_fanned_out_provenance():
         }
     )
     edges = {(s, t): c for s, t, c in spectrum_funnel_edges(psms, prov, raw_n=6, q_cutoff=0.01)}
-    assert edges[("acquired", "QC pass")] == 4
-    assert edges[("acquired", "QC filtered")] == 2
-    assert edges[("QC pass", "unmapped")] == 1  # C is unmapped
-    assert edges[("QC pass", "FDR filtered")] == 1  # B mapped but Q>0.01
-    assert edges[("QC pass", "search hit")] == 2  # A's two spectra, counted once despite two loci
-    assert edges[("search hit", "BCR")] == 2  # A is bcr_unique
+    assert edges[("acquired", "length pass")] == 4
+    assert edges[("acquired", "length filtered")] == 2
+    assert edges[("length pass", "unmapped")] == 1  # C is unmapped
+    assert edges[("length pass", "search hit")] == 3  # A's two spectra + B all mapped
+    assert edges[("search hit", "accepted")] == 2  # A's two spectra pass FDR (FDR is after search)
+    assert edges[("search hit", "FDR filtered")] == 1  # B mapped but Q>0.01
+    assert edges[("accepted", "BCR")] == 2  # A is bcr_unique, flows from accepted
 
 
 def test_bcr_counts_dedup_fanned_out_peptide():
@@ -128,8 +129,8 @@ def test_bcr_counts_dedup_fanned_out_peptide():
 def test_cohort_funnel_edges_splits_public_private():
     f = pd.DataFrame(
         {
-            "source": ["acquired", "QC pass", "search hit"],
-            "target": ["QC pass", "search hit", "BCR"],
+            "source": ["acquired", "length pass", "accepted"],
+            "target": ["length pass", "accepted", "BCR"],
             "count": [10, 5, 5],
         }
     )
@@ -138,15 +139,17 @@ def test_cohort_funnel_edges_splits_public_private():
     edges = {}
     for s, t, c in cohort_funnel_edges([f, f], [b1, b2]):
         edges[s, t] = c
-    assert edges[("search hit", "BCR public")] == 4  # P: 3 + 1 (in >=2 donors)
-    assert edges[("search hit", "BCR private")] == 5  # X (2) + Y (3), single-donor
-    assert ("search hit", "BCR") not in edges  # the merged BCR edge is replaced by the split
-    assert edges[("acquired", "QC pass")] == 20  # non-BCR edges summed across donors
+    assert edges[("accepted", "BCR public")] == 4  # P: 3 + 1 (in >=2 donors)
+    assert edges[("accepted", "BCR private")] == 5  # X (2) + Y (3), single-donor
+    assert ("accepted", "BCR") not in edges  # the merged BCR edge is replaced by the split
+    assert edges[("acquired", "length pass")] == 20  # non-BCR edges summed across donors
 
 
 def test_sankey_funnel_writes_html(tmp_path):
     out = tmp_path / "f.html"
-    sankey_funnel([("acquired", "QC pass", 4), ("QC pass", "search hit", 2), ("QC pass", "drop", 0)], str(out))
+    sankey_funnel(
+        [("acquired", "length pass", 4), ("length pass", "search hit", 2), ("length pass", "drop", 0)], str(out)
+    )
     assert out.exists() and out.stat().st_size > 0
 
 
