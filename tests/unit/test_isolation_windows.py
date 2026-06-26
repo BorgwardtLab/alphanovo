@@ -11,7 +11,7 @@ from alphanovo.utils.isolation_windows import (
 )
 
 
-def _bounds(isolation_windows: torch.Tensor | None, isolation_window_width: float | None):
+def _bounds(isolation_windows: torch.Tensor | None):
     precursors = torch.tensor([[1000.0, 2.0, 501.0]])  # [neutral_mass, charge, precursor_mz]
     return compute_isotope_adjusted_precursor_bounds(
         precursors=precursors,
@@ -19,28 +19,26 @@ def _bounds(isolation_windows: torch.Tensor | None, isolation_window_width: floa
         precursor_mass_tol=50.0,
         isotope_error_range=(0, 1),
         precursor_match_mode="window",
-        isolation_window_width=isolation_window_width,
         device=torch.device("cpu"),
         dtype=torch.float32,
     )
 
 
-def test_window_bounds_raise_without_window_or_fallback() -> None:
+def test_window_bounds_raise_without_windows() -> None:
     with pytest.raises(NoIsolationWindowError):
-        _bounds(isolation_windows=None, isolation_window_width=None)
+        _bounds(isolation_windows=None)
 
 
 def test_window_bounds_raise_on_missing_per_spectrum_window() -> None:
     windows = torch.tensor([[float("nan"), float("nan"), float("nan")]])
     with pytest.raises(NoIsolationWindowError):
-        _bounds(isolation_windows=windows, isolation_window_width=None)
+        _bounds(isolation_windows=windows)
 
 
-def test_window_bounds_fill_missing_window_with_fallback_width() -> None:
-    windows = torch.tensor([[float("nan"), float("nan"), float("nan")]])
-    lower, upper = _bounds(isolation_windows=windows, isolation_window_width=2.0)
-    assert torch.isfinite(lower).all()
-    assert torch.isfinite(upper).all()
+def test_window_bounds_raise_on_partial_per_spectrum_window() -> None:
+    windows = torch.tensor([[500.0, float("nan"), 0.6]])
+    with pytest.raises(NoIsolationWindowError):
+        _bounds(isolation_windows=windows)
 
 
 def test_completeness_false_when_no_columns_present() -> None:

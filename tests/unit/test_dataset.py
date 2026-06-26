@@ -8,6 +8,7 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import BaseSpectraDataset, InMemoryDataset, decoder_position_count
 from alphanovo.dataset.preprocessing import PreprocessingConfig
+from alphanovo.errors import IsolationWindowMetadataError
 from alphanovo.model.datamodule import DeNovoDataModule
 
 
@@ -287,8 +288,8 @@ def test_in_memory_dataset_filters_encoded_length_boundary(test_data) -> None:
     assert max(all_positions) > budget
 
 
-def test_in_memory_dataset_loads_isolation_windows_without_fallback(tmp_path) -> None:
-    """Iso columns load from sources that have them; sources without them get no NaN-filled columns."""
+def test_in_memory_dataset_loads_isolation_windows_when_requested(tmp_path) -> None:
+    """Requested iso loading reads windows when present and fails loudly when absent (no NaN fill)."""
     no_iso = tmp_path / "no_iso.hdf"
     with_iso = tmp_path / "with_iso.hdf"
     _write_minimal_hdf(no_iso)
@@ -301,14 +302,18 @@ def test_in_memory_dataset_loads_isolation_windows_without_fallback(tmp_path) ->
         },
     )
 
-    with_iso_ds = InMemoryDataset([str(with_iso)], is_preprocessed=True)
+    with_iso_ds = InMemoryDataset([str(with_iso)], is_preprocessed=True, load_isolation_windows=True)
     assert with_iso_ds[0]["isolation_window_target_mz"] == 500.1
     assert with_iso_ds[0]["isolation_window_lower_offset"] == 0.4
     assert with_iso_ds[0]["isolation_window_upper_offset"] == 0.6
 
-    # No fixed-width fallback: a source without isolation windows yields no iso columns at all.
-    no_iso_ds = InMemoryDataset([str(no_iso)], is_preprocessed=True)
-    assert "isolation_window_target_mz" not in no_iso_ds[0]
+    # Loading is opt-in: the default does not load iso columns even when the source has them.
+    default_ds = InMemoryDataset([str(with_iso)], is_preprocessed=True)
+    assert "isolation_window_target_mz" not in default_ds[0]
+
+    # No fabrication: requesting iso loading on a source without the columns fails loudly.
+    with pytest.raises(IsolationWindowMetadataError):
+        InMemoryDataset([str(no_iso)], is_preprocessed=True, load_isolation_windows=True)
 
 
 def test_in_memory_dataset_skips_isolation_windows_when_disabled(tmp_path) -> None:
@@ -389,6 +394,7 @@ def test_datamodule_filters_train_dataset_by_max_length(test_data) -> None:
         "n_workers": 0,
         "hf_shuffle_buffer_size": 100,
         "dataset_type": "in_memory",
+        "precursor_match_mode": "window",
     }
 
     dm_unfiltered = DeNovoDataModule(**common)

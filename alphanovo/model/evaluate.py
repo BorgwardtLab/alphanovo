@@ -32,7 +32,7 @@ def get_batchable_metrics(  # noqa: PLR0913
     *,
     precursor_mass_tol: float,
     isotope_error_range: tuple[int, int],
-    isolation_window_width: float | None = None,
+    precursor_match_mode: str,
 ) -> dict[str, torchmetrics.Metric]:
     """Get a dictionary of metrics for evaluating peptide sequence predictions.
 
@@ -48,8 +48,10 @@ def get_batchable_metrics(  # noqa: PLR0913
         Ppm tolerance for ppm-mode precursor matching.
     isotope_error_range : tuple[int, int]
         Inclusive isotope-error range used by the match-rate metric.
-    isolation_window_width : float | None
-        Optional user-specified fallback window width for the ``match_rate_window`` metric.
+    precursor_match_mode : str
+        Precursor matching mode. The ``match_rate_window`` metric is only emitted in
+        ``'window'`` mode, since it requires a per-spectrum isolation window for every
+        spectrum and would otherwise raise ``NoIsolationWindowError``.
 
     Returns
     -------
@@ -57,7 +59,7 @@ def get_batchable_metrics(  # noqa: PLR0913
         Dictionary mapping metric names to metric objects. Includes all metrics
         that are batchable.
     """
-    return {
+    metrics: dict[str, torchmetrics.Metric] = {
         f"{prefix}/f1": AminoAcidMetric(
             metric_class=MulticlassF1Score,
             alphabet=alphabet,
@@ -93,15 +95,18 @@ def get_batchable_metrics(  # noqa: PLR0913
         f"{prefix}/mass_er": MassER(alphabet=alphabet, max_len=max_len),
         f"{prefix}/mass_matches_precursor": MassMatchesPrecursor(alphabet=alphabet, max_len=max_len),
         f"{prefix}/mass_precision_recall_batched": MassPrecisionRecallBatched(alphabet=alphabet, max_len=max_len),
-        f"{prefix}/match_rate_window": PrecursorMatchRate(
+    }
+    # Window match-rate requires a complete per-spectrum isolation window for every spectrum;
+    # only emit it in window mode so ppm-mode validation/eval never requires windows.
+    if precursor_match_mode == "window":
+        metrics[f"{prefix}/match_rate_window"] = PrecursorMatchRate(
             alphabet,
             match_mode="window",
             precursor_mass_tol=precursor_mass_tol,
-            isolation_window_width=isolation_window_width,
             isotope_error_range=isotope_error_range,
             max_len=max_len,
-        ),
-    }
+        )
+    return metrics
 
 
 def get_unbatchable_metrics(prefix: str, alphabet: Alphabet, max_len: int = 100) -> dict[str, torchmetrics.Metric]:

@@ -130,26 +130,12 @@ def test_window_no_match_outside_per_spectrum_window(encode_peptides) -> None:
     assert metric.compute().item() == 0.0
 
 
-def test_window_mode_without_windows_raises_when_no_fallback(encode_peptides) -> None:
-    """Window mode with no per-spectrum windows and no fallback width fails loudly (no fabrication)."""
+def test_window_mode_without_windows_raises(encode_peptides) -> None:
+    """Window mode with no per-spectrum windows fails loudly (no fabrication)."""
     tokens, mz = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
     metric = _match_rate_metric("window")
     with pytest.raises(NoIsolationWindowError):
         metric.update(tokens, tokens, prec_mz=torch.tensor([mz]), prec_charge=torch.tensor([2]))
-
-
-def test_window_mode_uses_optional_fixed_width_fallback(encode_peptides) -> None:
-    """A user-specified isolation_window_width is used when per-spectrum windows are absent."""
-    tokens, mz = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
-    metric = PrecursorMatchRate(
-        alphabet,
-        match_mode="window",
-        precursor_mass_tol=50.0,
-        isolation_window_width=2.0,
-        isotope_error_range=(0, 1),
-    )
-    metric.update(tokens, tokens, prec_mz=torch.tensor([mz]), prec_charge=torch.tensor([2]))
-    assert metric.compute().item() == 1.0
 
 
 @pytest.mark.skipif(

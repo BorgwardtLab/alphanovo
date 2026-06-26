@@ -79,12 +79,8 @@ class AlphaNovo(
         fit the specified isotope error inside the precursor matching bounds.
     precursor_match_mode : {"ppm", "window"}
         Precursor matching rule used for constrained decoding and beam confidence
-        penalties. ``'window'`` uses the per-spectrum isolation window.
-    isolation_window_width : float | None, optional
-        Optional, user-specified full window width (m/z) used as a fallback for
-        spectra that lack a per-spectrum isolation window in ``'window'`` mode.
-        ``None`` (the default) means no fallback: any spectrum lacking a per-spectrum
-        window raises ``NoIsolationWindowError`` instead of being skipped.
+        penalties. ``'window'`` uses the per-spectrum isolation window and requires
+        a complete window for every spectrum.
     min_peptide_len : int
         The minimum length of predicted peptides.
     n_beams : int
@@ -131,7 +127,6 @@ class AlphaNovo(
         num_return_sequences: int = 1,
         precursor_mass_tol: float = 50,
         precursor_match_mode: PrecursorMatchMode = "window",
-        isolation_window_width: float | None = None,
         temperature: float = 1.0,
         top_k: int = 50,
         top_p: float | None = None,
@@ -220,7 +215,6 @@ class AlphaNovo(
 
         # Peptide validation and mass calculation.
         self.precursor_mass_tol = precursor_mass_tol
-        self.isolation_window_width = isolation_window_width
         self.precursor_match_mode = validate_precursor_match_mode(precursor_match_mode)
         self.isotope_error_range = isotope_error_range
         self.stop_token = self.alphabet.eos_idx
@@ -290,7 +284,7 @@ class AlphaNovo(
         # Wrap in ModuleDict so metrics are properly moved to device with the model
         metric_match_kwargs = {
             "precursor_mass_tol": self.precursor_mass_tol,
-            "isolation_window_width": self.isolation_window_width,
+            "precursor_match_mode": self.precursor_match_mode,
             "isotope_error_range": self.isotope_error_range,
         }
         self.val_metrics = torch.nn.ModuleDict(

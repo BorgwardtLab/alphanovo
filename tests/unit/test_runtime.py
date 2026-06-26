@@ -270,6 +270,7 @@ class TestDataModuleInitialization:
             preprocessing=MagicMock(),
             alphabet=Alphabet(),
             hf_shuffle_buffer_size=1,
+            precursor_match_mode="window",
         )
 
         assert datamodule.test_paths == "validation"

@@ -6,8 +6,6 @@ peak_path: null
 
 # Ppm tolerance for ppm-mode precursor matching
 precursor_mass_tol: 50  # ppm
-# Optional fallback window width (m/z); null = no fallback (skip constraint when iso missing).
-isolation_window_width: null
 
 precursor_match_mode: window
 # Isotopes to consider when comparing predicted and observed precursor m/z's

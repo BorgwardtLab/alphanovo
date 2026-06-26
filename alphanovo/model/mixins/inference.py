@@ -190,7 +190,6 @@ class InferenceHelpersMixin:
         lower_bounds, upper_bounds = compute_isotope_adjusted_precursor_bounds(
             precursors=precursors,
             isolation_windows=isolation_windows,
-            isolation_window_width=self.isolation_window_width,
             precursor_mass_tol=self.precursor_mass_tol,
             isotope_error_range=self.isotope_error_range,
             precursor_match_mode=self.precursor_match_mode,
@@ -396,7 +395,6 @@ class InferenceHelpersMixin:
                 precursor_mass_tol=self.precursor_mass_tol,
                 isotope_error_range=self.isotope_error_range,
                 eos_token_id=self.alphabet.eos_idx,
-                isolation_window_width=self.isolation_window_width,
                 isolation_windows=isolation_windows,
                 precursor_match_mode=self.precursor_match_mode,
             )
@@ -445,11 +443,10 @@ class InferenceHelpersMixin:
             isolation_windows = batch["isolation_windows"]
         else:
             isolation_windows = None
-            if self.precursor_match_mode == "window" and self.isolation_window_width is None:
+            if self.precursor_match_mode == "window":
                 raise NoIsolationWindowError(
-                    "precursor_match_mode='window' but this batch carries no isolation windows and no "
-                    "isolation_window_width fallback is configured. Provide isolation windows, set "
-                    "inference.isolation_window_width, or use precursor_match_mode='ppm'."
+                    "precursor_match_mode='window' but this batch carries no isolation windows. "
+                    "Provide isolation windows or use precursor_match_mode='ppm'."
                 )
 
         decoder_start = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=self.device)

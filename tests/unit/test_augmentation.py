@@ -355,6 +355,7 @@ class TestTrainingOnlyGating:
             alphabet=MagicMock(),
             augmentation_config=cfg,
             hf_shuffle_buffer_size=100,
+            precursor_match_mode="window",
         )
 
         captured_calls = []

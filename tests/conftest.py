@@ -793,6 +793,7 @@ def create_test_batch(alphabet):
             preprocessing=PreprocessingConfig(n_peaks=n_peaks),
             is_preprocessed=False,
             enable_peak_features=enable_peak_features,
+            load_isolation_windows=True,
         )
 
         batch = [dataset[i] for i in range(min(batch_size, len(dataset)))]

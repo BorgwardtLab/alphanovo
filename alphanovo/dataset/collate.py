@@ -18,9 +18,9 @@ from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
 def _validate_isolation_window_tensor(windows: torch.Tensor) -> None:
     """Validate per-spectrum isolation-window rows.
 
-    A fully-missing row (all NaN) is allowed here: it carries no per-spectrum window and
-    either uses the opt-in fallback width or raises ``NoIsolationWindowError`` downstream
-    (in window mode).
+    Rows with any NaN (a missing or partial per-spectrum window) are allowed through here
+    so they reach the runtime strict check, which raises ``NoIsolationWindowError`` in
+    window mode. Only non-finite (inf) values or negative offsets fail at collate time.
     """
     if torch.isinf(windows).any():
         raise IsolationWindowMetadataError("isolation_windows must not contain infinite values.")

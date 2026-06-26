@@ -107,7 +107,7 @@ class TestCollatorWithContext:
         assert torch.allclose(result["isolation_windows"], torch.tensor([[500.1, 0.4, 0.6]]))
 
     def test_collator_allows_all_missing_isolation_window_values(self, alphabet):
-        """A spectrum with no isolation window is kept as NaN (skipped downstream, no fabrication)."""
+        """A spectrum with no isolation window is kept as NaN (raises in window mode, no fabrication)."""
         collator = Collator(alphabet)
         batch = [
             self._build_item(

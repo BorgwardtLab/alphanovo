@@ -18,6 +18,7 @@ from alphanovo.dataset.context_lookup import ContextLookup
 from alphanovo.dataset.dataset import BaseSpectraDataset, decoder_position_count
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.transforms import SpectrumTransform
+from alphanovo.errors import IsolationWindowMetadataError
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 
@@ -91,11 +92,11 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
 
     Notes
     -----
-    Isolation window columns load only when ``load_isolation_windows`` is set (the
-    default) and the schema has all of ``ISOLATION_WINDOW_COLUMNS``. They are
-    inference-only, so the datamodule disables loading for the training split;
-    without them, isolation window-precursor matching during decoding falls back
-    to the configured fixed window width.
+    Isolation window columns are inference-only, so loading is opt-in
+    (``load_isolation_windows``, default off) and the datamodule enables it for the
+    validation/test splits only in window mode. When loading is requested the schema
+    must contain all of ``ISOLATION_WINDOW_COLUMNS`` or construction fails loudly; no
+    window is ever fabricated.
     """
 
     def __init__(  # noqa: PLR0913
@@ -115,7 +116,7 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         precursor_mz_noise_ppm: float = 0.0,
         peak_field_columns: tuple[str, ...] = (),
         enable_peak_features: bool = False,
-        load_isolation_windows: bool = True,
+        load_isolation_windows: bool = False,
         alphabet: Alphabet | None = None,
         max_length: int | None = None,
     ) -> None:
@@ -159,9 +160,12 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
 
     def _validate_schema(self) -> None:
         available = set(self._base_iterable.column_names)
-        if self._load_isolation_windows and validate_isolation_window_completeness(
-            available, where="materialized HF dataset"
-        ):
+        if self._load_isolation_windows:
+            if not validate_isolation_window_completeness(available, where="materialized HF dataset"):
+                raise IsolationWindowMetadataError(
+                    "Isolation-window loading was requested but the materialized HF dataset has none of "
+                    f"{list(ISOLATION_WINDOW_COLUMNS)}. Provide isolation windows or use precursor_match_mode='ppm'."
+                )
             self._columns = list(dict.fromkeys([*self._columns, *ISOLATION_WINDOW_COLUMNS]))
 
         required = set(self._columns) | {"mzs", "intensities"} | set(self._peak_field_columns)

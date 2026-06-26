@@ -8,6 +8,7 @@ from datasets import DatasetInfo
 from pyarrow import ipc
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset, read_hf_split_num_examples
+from alphanovo.errors import IsolationWindowMetadataError
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
 
@@ -148,6 +149,7 @@ def test_hf_streaming_dataset_includes_isolation_window_columns_when_available(t
         is_preprocessed=True,
         shuffle_buffer_size=100,
         seed=42,
+        load_isolation_windows=True,
     )
 
     items = list(itertools.islice(dataset, 2))
@@ -181,6 +183,24 @@ def test_hf_streaming_dataset_skips_isolation_window_columns_when_disabled(tmp_p
     items = list(itertools.islice(dataset, 2))
     for col in ISOLATION_WINDOW_COLUMNS:
         assert col not in items[0]
+
+
+def test_hf_streaming_dataset_raises_when_iso_requested_but_absent(tmp_path: Path) -> None:
+    root = tmp_path / "hf_dataset_no_iso"
+    split_dir = root / "train"
+    split_dir.mkdir(parents=True)
+    _write_stream(split_dir / "data-00000-of-00001.arrow", _sample_shard_data())
+    dataset_info = DatasetInfo(splits={"train": {"name": "train", "num_examples": 2, "num_bytes": 0}})
+    dataset_info.write_to_directory(str(root))
+
+    with pytest.raises(IsolationWindowMetadataError):
+        StreamingDataset(
+            root_dir=split_dir,
+            is_preprocessed=True,
+            shuffle_buffer_size=100,
+            seed=42,
+            load_isolation_windows=True,
+        )
 
 
 def test_hf_streaming_dataset_yields_expected(hf_split_with_metadata: Path) -> None:

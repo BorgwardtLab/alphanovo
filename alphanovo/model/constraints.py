@@ -39,10 +39,7 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
         ``[target_mz, lower_offset, upper_offset]`` for ``'window'`` mode.
     precursor_match_mode : str
         Precursor matching mode: ``'ppm'`` or ``'window'``. ``'window'`` uses the
-        per-spectrum isolation window.
-    isolation_window_width : float | None
-        Optional user-specified fallback window width (m/z) for spectra without a
-        per-spectrum window. ``None`` raises ``NoIsolationWindowError`` for those spectra.
+        per-spectrum isolation window and requires a complete window for every spectrum.
     isotope_error_range : tuple[int, int]
         Range of isotope errors to consider (min, max).
     eos_token_id : int
@@ -58,14 +55,12 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
         eos_token_id: int,
         isolation_windows: torch.Tensor | None = None,
         precursor_match_mode: str = "window",
-        isolation_window_width: float | None = None,
     ) -> None:
         self.precursors = precursors
         self.alphabet = alphabet
         self.precursor_mass_tol = precursor_mass_tol
         self.isolation_windows = isolation_windows
         self.precursor_match_mode = precursor_match_mode
-        self.isolation_window_width = isolation_window_width
         self.isotope_error_range = isotope_error_range
         self.eos_token_id = eos_token_id
 
@@ -118,7 +113,6 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
             _lower_bound_mz, upper_bound_mz = compute_isotope_adjusted_precursor_bounds(
                 precursors=self.precursors,
                 isolation_windows=self.isolation_windows,
-                isolation_window_width=self.isolation_window_width,
                 precursor_mass_tol=self.precursor_mass_tol,
                 isotope_error_range=self.isotope_error_range,
                 precursor_match_mode=self.precursor_match_mode,

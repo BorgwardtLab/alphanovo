@@ -56,10 +56,8 @@ def validate_isolation_window_completeness(present: set[str], *, where: str = ""
     return True
 
 
-def _per_spectrum_window_centers_offsets(  # noqa: PLR0913
+def _per_spectrum_window_centers_offsets(
     isolation_windows: torch.Tensor,
-    precursor_mzs: torch.Tensor,
-    half_width: float | None,
     base_batch_size: int,
     *,
     device: torch.device,
@@ -70,24 +68,16 @@ def _per_spectrum_window_centers_offsets(  # noqa: PLR0913
             "isolation_windows must have shape (batch_size, 3) with [target_mz, lower_offset, upper_offset]."
         )
     windows = isolation_windows.to(device=device, dtype=dtype)
-    if half_width is None:
-        # Strict: every spectrum must carry a per-spectrum window when no fallback width
-        # is configured. A missing (NaN) window fails loudly rather than being skipped.
-        missing = torch.isnan(windows).any(dim=1)
-        if missing.any():
-            raise NoIsolationWindowError(
-                f"{int(missing.sum())} of {base_batch_size} spectra have no isolation window and no "
-                "isolation_window_width fallback is configured. Provide isolation windows, set "
-                "inference.isolation_window_width, or use precursor_match_mode='ppm'."
-            )
-        return windows[:, 0], windows[:, 1], windows[:, 2]
-    # Opt-in fixed-width fallback for spectra whose per-spectrum window is missing.
-    missing_rows = torch.isnan(windows).all(dim=1)
-    fallback_offsets = torch.full_like(precursor_mzs, half_width)
-    center_mzs = torch.where(missing_rows, precursor_mzs, windows[:, 0])
-    lower_offsets = torch.where(missing_rows, fallback_offsets, windows[:, 1])
-    upper_offsets = torch.where(missing_rows, fallback_offsets, windows[:, 2])
-    return center_mzs, lower_offsets, upper_offsets
+    # Strict: every spectrum must carry a complete per-spectrum window. A missing or partial
+    # (NaN) window fails loudly rather than being fabricated.
+    missing = torch.isnan(windows).any(dim=1)
+    if missing.any():
+        raise NoIsolationWindowError(
+            f"{int(missing.sum())} of {base_batch_size} spectra have a missing or partial isolation "
+            "window. window-mode precursor scoring requires a complete per-spectrum window; provide "
+            "isolation windows or use precursor_match_mode='ppm'."
+        )
+    return windows[:, 0], windows[:, 1], windows[:, 2]
 
 
 def _isotope_adjusted_bounds(  # noqa: PLR0913
@@ -124,7 +114,6 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
     isotope_error_range: tuple[int, int],
     precursor_match_mode: str,
     *,
-    isolation_window_width: float | None = None,
     device: torch.device,
     dtype: torch.dtype,
     repeat_interleave: int = 1,
@@ -144,18 +133,7 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
         Inclusive isotope-error range to consider.
     precursor_match_mode : str
         One of ``'ppm'`` or ``'window'``. ``'window'`` uses the per-spectrum
-        isolation window.
-    isolation_window_width : float | None, optional
-        Optional, user-specified full window width (m/z) used as a fallback for
-        spectra whose per-spectrum window is missing. ``None`` (the default) means
-        no fallback: any spectrum lacking a per-spectrum window raises
-        ``NoIsolationWindowError`` rather than being skipped.
-
-    Raises
-    ------
-    NoIsolationWindowError
-        In ``'window'`` mode, when a spectrum has no per-spectrum window and no
-        ``isolation_window_width`` fallback is configured.
+        isolation window and requires a complete window for every spectrum.
     device : torch.device
         Device for returned tensors.
     dtype : torch.dtype
@@ -168,6 +146,13 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
     tuple[torch.Tensor, torch.Tensor]
         Lower and upper m/z bounds with shape
         ``(batch_size * repeat_interleave, num_isotope_errors)``.
+
+    Raises
+    ------
+    NoIsolationWindowError
+        In ``'window'`` mode, when no isolation windows are available or any
+        spectrum has a missing or partial (NaN) per-spectrum window. No window
+        is ever fabricated; use ``precursor_match_mode='ppm'`` instead.
     """
     if precursors.dim() != 2 or precursors.size(1) < 3:
         raise ValueError("precursors must have shape (batch_size, >=3).")
@@ -175,8 +160,6 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
         raise ValueError("repeat_interleave must be at least 1.")
     if precursor_mass_tol < 0:
         raise ValueError("precursor_mass_tol must be non-negative.")
-    if isolation_window_width is not None and isolation_window_width < 0:
-        raise ValueError("isolation_window_width must be non-negative.")
 
     base_batch_size = precursors.size(0)
     charges = precursors[:, 1].to(device=device, dtype=dtype)
@@ -184,7 +167,6 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
         raise ValueError("precursor charges must be positive.")
 
     precursor_mzs = precursors[:, 2].to(device=device, dtype=dtype)
-    half_width = None if isolation_window_width is None else float(isolation_window_width) / 2
 
     if precursor_match_mode == "ppm":
         # Symmetric ppm tolerance centred on the precursor m/z, matching Casanovo's
@@ -192,28 +174,19 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
         tolerance_mz = precursor_mzs * float(precursor_mass_tol) * 1e-6
         center_mzs, lower_offsets, upper_offsets = precursor_mzs, tolerance_mz, tolerance_mz
     elif precursor_match_mode == "window":
-        if isolation_windows is None and half_width is None:
-            # Strict: window mode needs a window source. With neither per-spectrum windows
-            # nor a user-specified fallback width, fail loudly instead of silently skipping
-            # the precursor constraint. Never fabricate a window.
-            raise NoIsolationWindowError(
-                "precursor_match_mode='window' but no isolation windows are available and no "
-                "isolation_window_width fallback is configured. Provide isolation windows, set "
-                "inference.isolation_window_width, or use precursor_match_mode='ppm'."
-            )
         if isolation_windows is None:
-            # User-specified fallback width centred on the precursor m/z.
-            fixed_offsets = torch.full_like(precursor_mzs, half_width)
-            center_mzs, lower_offsets, upper_offsets = precursor_mzs, fixed_offsets, fixed_offsets
-        else:
-            center_mzs, lower_offsets, upper_offsets = _per_spectrum_window_centers_offsets(
-                isolation_windows,
-                precursor_mzs,
-                half_width,
-                base_batch_size,
-                device=device,
-                dtype=dtype,
+            # Strict: window mode needs per-spectrum windows. Fail loudly instead of
+            # silently skipping the precursor constraint; never fabricate a window.
+            raise NoIsolationWindowError(
+                "precursor_match_mode='window' but no isolation windows are available. "
+                "Provide per-spectrum isolation windows or use precursor_match_mode='ppm'."
             )
+        center_mzs, lower_offsets, upper_offsets = _per_spectrum_window_centers_offsets(
+            isolation_windows,
+            base_batch_size,
+            device=device,
+            dtype=dtype,
+        )
     else:
         raise ValueError(f"precursor_match_mode must be one of ('ppm', 'window'), got {precursor_match_mode!r}.")
 

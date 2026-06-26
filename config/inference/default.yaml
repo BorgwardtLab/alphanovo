@@ -4,11 +4,6 @@ peak_path: null
 
 # Ppm tolerance for ppm-mode precursor matching.
 precursor_mass_tol: 50  # ppm
-# Optional fallback full isolation-window width (m/z) for spectra that lack a
-# per-spectrum window. null (default) = no fallback: any spectrum lacking a window in
-# window mode raises NoIsolationWindowError. Set a float to opt into a fixed window
-# (precursor_mz +/- width/2), or use precursor_match_mode=ppm.
-isolation_window_width: null
 # Precursor match mode for constrained decoding and beam confidence penalties.
 # window uses the per-spectrum isolation window from the mzML; ppm uses the
 # precursor neutral-mass tolerance.

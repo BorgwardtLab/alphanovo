@@ -1389,10 +1389,6 @@ class PrecursorMatchRate(MassMetrics):
         Ppm tolerance used in ``'ppm'`` mode.
     isotope_error_range : tuple[int, int]
         Inclusive isotope-error range to consider.
-    isolation_window_width : float | None
-        Optional user-specified fallback window width (m/z). ``None`` (default) means
-        spectra without a per-spectrum window raise ``NoIsolationWindowError`` rather
-        than being skipped.
 
     Notes
     -----
@@ -1400,14 +1396,13 @@ class PrecursorMatchRate(MassMetrics):
     so the metric aggregates correctly under distributed training.
     """
 
-    def __init__(  # noqa: PLR0913
+    def __init__(
         self,
         alphabet: Alphabet,
         *,
         match_mode: str,
         precursor_mass_tol: float,
         isotope_error_range: tuple[int, int],
-        isolation_window_width: float | None = None,
         max_len: int = 100,
     ) -> None:
         super().__init__(alphabet, isotope_error_range=list(isotope_error_range), max_len=max_len)
@@ -1415,7 +1410,6 @@ class PrecursorMatchRate(MassMetrics):
             raise ValueError(f"PrecursorMatchRate supports 'ppm' or 'window', got {match_mode!r}.")
         self.match_mode = match_mode
         self.precursor_mass_tol = precursor_mass_tol
-        self.isolation_window_width = isolation_window_width
         self.add_state("matches_preds", default=torch.tensor(0.0), dist_reduce_fx="sum")
         self.add_state("count", default=torch.tensor(0), dist_reduce_fx="sum")
 
@@ -1457,7 +1451,7 @@ class PrecursorMatchRate(MassMetrics):
         if torch.any(prec_charge <= 0):  # type: ignore[unsupported-operator]
             raise ValueError("Precursor charge must be positive")
 
-        # Strict window mode: a missing window with no fallback raises in
+        # Strict window mode: any missing/NaN window raises NoIsolationWindowError in
         # ``compute_isotope_adjusted_precursor_bounds`` below rather than being skipped.
         preds, _ = self.pad_and_stack_sequences(preds, preds)
         prec_mz = prec_mz.to(device=preds.device, dtype=torch.float32)
@@ -1471,7 +1465,6 @@ class PrecursorMatchRate(MassMetrics):
         lower_bounds, upper_bounds = compute_isotope_adjusted_precursor_bounds(
             precursors=precursors,
             isolation_windows=isolation_windows,
-            isolation_window_width=self.isolation_window_width,
             precursor_mass_tol=self.precursor_mass_tol,
             isotope_error_range=(self.isotope_error_range[0], self.isotope_error_range[1]),
             precursor_match_mode=self.match_mode,

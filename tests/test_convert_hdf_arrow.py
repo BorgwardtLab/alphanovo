@@ -15,6 +15,7 @@ from datasets import DatasetInfo
 from pyarrow import ipc
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset
+from alphanovo.errors import IsolationWindowMetadataError
 from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
 from scripts.preprocessing.convert_hdf_arrow import arrow_to_hdf, hdf_to_arrow
 
@@ -325,7 +326,7 @@ def test_arrow_to_hdf_rejects_malformed_isolation_window_rows(
         },
     )
 
-    with pytest.raises(ValueError, match=r"Isolation-window|Invalid isolation-window"):
+    with pytest.raises(IsolationWindowMetadataError, match=r"Isolation-window|Invalid isolation-window"):
         arrow_to_hdf(split_dir, tmp_path / "bad_iso.hdf")
 
 

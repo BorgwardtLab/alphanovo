@@ -214,6 +214,7 @@ def calculate_metrics(  # noqa: PLR0913 # Too many arguments
     prec_mz: torch.Tensor | None = None,
     prec_charge: torch.Tensor | None = None,
     conf: torch.Tensor | None = None,
+    precursor_match_mode: str = "window",
 ) -> dict[str, Any]:
     """Calculate various peptide and amino acid level metrics.
 
@@ -229,6 +230,10 @@ def calculate_metrics(  # noqa: PLR0913 # Too many arguments
         Precursor m/z values
     prec_charge : torch.Tensor | None
         Precursor charge values
+    precursor_match_mode : str
+        Precursor matching mode. Defaults to ``'window'``, which emits the
+        ``match_rate_window`` metric and fails loudly when isolation windows are
+        absent. Pass ``'ppm'`` to score inputs that carry no per-spectrum windows.
     conf : torch.Tensor | None, optional
         Peptide-level confidence scores. Defaults to None.
 
@@ -241,7 +246,7 @@ def calculate_metrics(  # noqa: PLR0913 # Too many arguments
         "test",
         alphabet,
         precursor_mass_tol=50.0,
-        isolation_window_width=1.4,
+        precursor_match_mode=precursor_match_mode,
         isotope_error_range=(0, 1),
     )
     unbatchable_metrics = get_unbatchable_metrics("test", alphabet)

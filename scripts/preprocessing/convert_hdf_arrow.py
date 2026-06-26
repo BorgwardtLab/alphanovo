@@ -199,9 +199,10 @@ def hdf_to_arrow(
 
 
 def _normalize_arrow_precursor_df(precursor_df: pd.DataFrame) -> pd.DataFrame:
-    # Isolation windows are preserved when present and then required to be complete
-    # and finite for every spectrum (no per-spectrum NaN fallback). A source without
-    # the columns is left as-is (ppm-mode data); it cannot be synthesised here.
+    # Isolation windows are preserved when present; values must be finite and non-negative
+    # (enforced below). Spectra with a missing/partial window are kept as NaN with a warning,
+    # never dropped and never fabricated. A source without the columns is left as-is
+    # (ppm-mode data); windows cannot be synthesised here.
     if validate_isolation_window_completeness(set(precursor_df.columns)):
         for col in ISOLATION_WINDOW_COLUMNS:
             try:
@@ -213,8 +214,9 @@ def _normalize_arrow_precursor_df(precursor_df: pd.DataFrame) -> pd.DataFrame:
         missing_rows = isolation_values.isna().any(axis=1)
         if missing_rows.any():
             logger.warning(
-                f"{int(missing_rows.sum())}/{len(precursor_df)} spectra have a missing isolation window; "
-                "kept as NaN and skipped by window-mode precursor scoring (no fabricated fallback)."
+                f"{int(missing_rows.sum())}/{len(precursor_df)} spectra have a missing or partial isolation "
+                "window; kept as NaN (no fabricated fallback). These raise NoIsolationWindowError under "
+                "precursor_match_mode='window'; they are usable only with precursor_match_mode='ppm'."
             )
         if np.isinf(isolation_values.to_numpy()).any():
             raise IsolationWindowMetadataError("Isolation-window values must not be infinite.")
