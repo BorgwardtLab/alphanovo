@@ -26,4 +26,4 @@ class NoIsolationWindowError(IsolationWindowError):
 
 
 class IsolationWindowMetadataError(IsolationWindowError):
-    """Raised when isolation-window metadata is present but invalid (non-finite, negative, ...)."""
+    """Raised when isolation-window metadata is incomplete or invalid (missing columns, non-finite, negative, ...)."""

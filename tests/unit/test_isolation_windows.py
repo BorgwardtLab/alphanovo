@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from alphanovo.errors import NoIsolationWindowError
+from alphanovo.errors import IsolationWindowMetadataError, NoIsolationWindowError
 from alphanovo.utils.isolation_windows import (
     ISOLATION_WINDOW_COLUMNS,
     compute_isotope_adjusted_precursor_bounds,
@@ -53,5 +53,7 @@ def test_completeness_true_when_full_triple_present() -> None:
 
 def test_completeness_raises_on_partial_triple() -> None:
     partial = {ISOLATION_WINDOW_COLUMNS[0], ISOLATION_WINDOW_COLUMNS[1]}
-    with pytest.raises(ValueError, match="Isolation-window metadata columns must be present together"):
+    with pytest.raises(
+        IsolationWindowMetadataError, match="Isolation-window metadata columns must be present together"
+    ):
         validate_isolation_window_completeness(partial)

@@ -19,6 +19,7 @@ from loguru import logger
 from pyarrow import ipc
 from tqdm import tqdm
 
+from alphanovo.errors import IsolationWindowMetadataError
 from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 from alphanovo.utils.logging import configure_logging
 
@@ -206,7 +207,7 @@ def _normalize_arrow_precursor_df(precursor_df: pd.DataFrame) -> pd.DataFrame:
             try:
                 precursor_df[col] = pd.to_numeric(precursor_df[col], errors="raise").astype(float)
             except (TypeError, ValueError) as error:
-                raise ValueError(f"Invalid isolation-window value in column {col!r}.") from error
+                raise IsolationWindowMetadataError(f"Invalid isolation-window value in column {col!r}.") from error
 
         isolation_values = precursor_df[list(ISOLATION_WINDOW_COLUMNS)]
         missing_rows = isolation_values.isna().any(axis=1)
@@ -216,10 +217,10 @@ def _normalize_arrow_precursor_df(precursor_df: pd.DataFrame) -> pd.DataFrame:
                 "kept as NaN and skipped by window-mode precursor scoring (no fabricated fallback)."
             )
         if np.isinf(isolation_values.to_numpy()).any():
-            raise ValueError("Isolation-window values must not be infinite.")
+            raise IsolationWindowMetadataError("Isolation-window values must not be infinite.")
         # Negative offsets are corrupt values (NaN rows compare False and are ignored here).
         if (precursor_df[list(ISOLATION_WINDOW_COLUMNS[1:])] < 0).to_numpy().any():
-            raise ValueError("Isolation-window offsets must be non-negative.")
+            raise IsolationWindowMetadataError("Isolation-window offsets must be non-negative.")
 
     all_null_cols = [
         c for c in precursor_df.columns if precursor_df[c].isna().all() and c not in ISOLATION_WINDOW_COLUMNS

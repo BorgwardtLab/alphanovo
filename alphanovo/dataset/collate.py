@@ -10,23 +10,23 @@ from torch.nn.utils.rnn import pad_sequence
 
 from alphanovo.dataset.fragments import FRAGMENT_PAD_VALUE, validate_fragment_annotation_fields
 from alphanovo.dataset.types import BatchDict
+from alphanovo.errors import IsolationWindowMetadataError
 from alphanovo.tokenizers import Alphabet, BatchConverter
 from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
 
 
 def _validate_isolation_window_tensor(windows: torch.Tensor) -> None:
-    """Validate per-spectrum isolation-window rows once, at batch construction.
+    """Validate per-spectrum isolation-window rows.
 
     A fully-missing row (all NaN) is allowed here: it carries no per-spectrum window and
     either uses the opt-in fallback width or raises ``NoIsolationWindowError`` downstream
-    (in window mode). Genuinely corrupt values still fail loudly. Runs on the CPU collate
-    tensor so the decode-time bound computation can trust its input and skip per-step device syncs.
+    (in window mode).
     """
     if torch.isinf(windows).any():
-        raise ValueError("isolation_windows must not contain infinite values.")
+        raise IsolationWindowMetadataError("isolation_windows must not contain infinite values.")
     # NaN offsets compare False here, so only genuinely-negative finite offsets raise.
     if (windows[:, 1:] < 0).any():
-        raise ValueError("isolation window offsets must be non-negative.")
+        raise IsolationWindowMetadataError("isolation window offsets must be non-negative.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,13 +92,20 @@ class Collator:
 
     @staticmethod
     def _build_isolation_windows(batch: list[dict[str, Any]]) -> torch.Tensor | None:
+        """Stack per-item isolation windows into a ``(batch, 3)`` tensor, or ``None`` if absent.
+
+        Missing per-item values become ``NaN`` rows; validation is delegated to
+        ``_validate_isolation_window_tensor``.
+        """
         if not any(col in batch[0] for col in ISOLATION_WINDOW_COLUMNS):
             return None
 
         for item in batch:
             missing_columns = set(ISOLATION_WINDOW_COLUMNS) - set(item)
             if missing_columns:
-                raise ValueError(f"Missing isolation window columns in batch item: {sorted(missing_columns)}")
+                raise IsolationWindowMetadataError(
+                    f"Missing isolation window columns in batch item: {sorted(missing_columns)}"
+                )
 
         windows = torch.tensor(
             [

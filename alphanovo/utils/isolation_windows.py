@@ -5,7 +5,7 @@ from typing import Literal, cast, get_args
 import torch
 from alphabase.constants.atom import MASS_ISOTOPE
 
-from alphanovo.errors import NoIsolationWindowError
+from alphanovo.errors import IsolationWindowMetadataError, NoIsolationWindowError
 
 ISOLATION_WINDOW_COLUMNS: tuple[str, str, str] = (
     "isolation_window_target_mz",
@@ -41,7 +41,7 @@ def validate_isolation_window_completeness(present: set[str], *, where: str = ""
 
     Raises
     ------
-    ValueError
+    IsolationWindowMetadataError
         If only a strict, non-empty subset of the columns is present.
     """
     expected = set(ISOLATION_WINDOW_COLUMNS)
@@ -50,7 +50,7 @@ def validate_isolation_window_completeness(present: set[str], *, where: str = ""
         return False
     if available != expected:
         location = f" in {where}" if where else ""
-        raise ValueError(
+        raise IsolationWindowMetadataError(
             f"Isolation-window metadata columns must be present together{location}: {list(ISOLATION_WINDOW_COLUMNS)}"
         )
     return True
