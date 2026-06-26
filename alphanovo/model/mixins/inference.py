@@ -441,21 +441,19 @@ class InferenceHelpersMixin:
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]
         spec_idx = batch["spec_idx"]
-        # Optional, unlike the keys above: absent for non-iso datasets and in ppm mode.
-        isolation_windows = batch.get("isolation_windows")
-        if self.precursor_match_mode == "window" and isolation_windows is None and self.isolation_window_width is None:
-            # Fail before the (expensive) generation pass; per-spectrum gaps are caught at
-            # bound computation. Strict: window mode requires a window source for every batch.
-            raise NoIsolationWindowError(
-                "precursor_match_mode='window' but this batch carries no isolation windows and no "
-                "isolation_window_width fallback is configured. Provide isolation windows, set "
-                "inference.isolation_window_width, or use precursor_match_mode='ppm'."
-            )
+        if "isolation_windows" in batch:
+            isolation_windows = batch["isolation_windows"]
+        else:
+            isolation_windows = None
+            if self.precursor_match_mode == "window" and self.isolation_window_width is None:
+                raise NoIsolationWindowError(
+                    "precursor_match_mode='window' but this batch carries no isolation windows and no "
+                    "isolation_window_width fallback is configured. Provide isolation windows, set "
+                    "inference.isolation_window_width, or use precursor_match_mode='ppm'."
+                )
 
-        # Start the generation with the CLS token
         decoder_start = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=self.device)
 
-        # Prepare generation arguments
         gen_kwargs = {
             "decoder_input_ids": decoder_start,
             "encoder_outputs": encoder_outputs,
@@ -466,7 +464,6 @@ class InferenceHelpersMixin:
             "generation_config": self.generation_config,
         }
 
-        # Add min length, N-terminal modification, m/z constraints if enabled
         if self.use_constraints:
             logits_processor, stopping_criteria = self._create_generation_constraints(
                 precursors=precursors,
@@ -475,13 +472,11 @@ class InferenceHelpersMixin:
             gen_kwargs["logits_processor"] = logits_processor
             gen_kwargs["stopping_criteria"] = stopping_criteria
 
-        # Request HuggingFace to return sequence-level log-probabilities.
         gen_kwargs["return_dict_in_generate"] = True
         gen_kwargs.setdefault("output_scores", True)
 
         gen_output = self.generate(**gen_kwargs)
 
-        # Extract sequences
         gen_ids = gen_output.sequences
 
         if self.generation_config.num_return_sequences > 1:

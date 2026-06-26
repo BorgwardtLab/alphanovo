@@ -91,14 +91,11 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
 
     Notes
     -----
-    Isolation-window columns are included when ``load_isolation_windows`` is set (the
-    default) and the materialized schema provides the complete triple -- all three
-    ``ISOLATION_WINDOW_COLUMNS`` (``isolation_window_target_mz``,
-    ``isolation_window_lower_offset``, ``isolation_window_upper_offset``) present
-    together. They are inference-only -- feeding isolation-window precursor matching
-    during decoding and the ``match_rate_window`` metric -- so the datamodule disables
-    loading for the training split. When the schema lacks them, matching falls back to
-    the configured fixed width.
+    Isolation window columns load only when ``load_isolation_windows`` is set (the
+    default) and the schema has all of ``ISOLATION_WINDOW_COLUMNS``. They are
+    inference-only, so the datamodule disables loading for the training split;
+    without them, isolation window-precursor matching during decoding falls back
+    to the configured fixed window width.
     """
 
     def __init__(  # noqa: PLR0913
