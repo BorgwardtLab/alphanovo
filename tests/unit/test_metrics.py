@@ -1123,64 +1123,27 @@ def test_peptide_jaccard_symmetric(test_peptide_base, encode_peptides):
     logger.info(f"Jaccard symmetry test passed: {score1} == {score2}")
 
 
-def test_mass_matches_precursor_zero_charge(test_peptide_base, encode_peptides):
-    """Test that zero charge raises appropriate error."""
-    peptide = test_peptide_base
-    truth = encode_peptides([peptide])
-    pred = encode_peptides([peptide])
-
-    prec_mz = torch.tensor([500.0])
-    prec_charge = torch.tensor([0])  # Invalid!
-
+@pytest.mark.parametrize("prec_charge", [torch.tensor([0]), torch.tensor([-2])])
+def test_mass_matches_precursor_rejects_non_positive_charge(test_peptide_base, encode_peptides, prec_charge):
+    pep = encode_peptides([test_peptide_base])
     metric = MassMatchesPrecursor(alphabet=alphabet)
+    with pytest.raises(ValueError, match="Precursor charge must be finite and positive"):
+        metric.update(pep, pep, prec_mz=torch.tensor([500.0]), prec_charge=prec_charge)
 
-    with pytest.raises(ValueError, match="Precursor charge must be positive"):
-        metric.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge)
 
-
-def test_mass_matches_precursor_nan_mz(test_peptide_base, encode_peptides):
-    """Test that NaN m/z raises appropriate error."""
-    peptide = test_peptide_base
-    truth = encode_peptides([peptide])
-    pred = encode_peptides([peptide])
-
-    prec_mz = torch.tensor([float("nan")])
-    prec_charge = torch.tensor([2])
-
+@pytest.mark.parametrize("prec_mz", [torch.tensor([float("nan")]), torch.tensor([float("inf")]), torch.tensor([0.0])])
+def test_mass_matches_precursor_rejects_bad_mz(test_peptide_base, encode_peptides, prec_mz):
+    pep = encode_peptides([test_peptide_base])
     metric = MassMatchesPrecursor(alphabet=alphabet)
+    with pytest.raises(ValueError, match="Precursor mz must be finite and positive"):
+        metric.update(pep, pep, prec_mz=prec_mz, prec_charge=torch.tensor([2]))
 
-    with pytest.raises(ValueError, match="Precursor mz contains NaN or Inf values"):
-        metric.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge)
 
-
-def test_mass_matches_precursor_inf_mz(test_peptide_base, encode_peptides):
-    """Test that Inf m/z raises appropriate error."""
-    peptide = test_peptide_base
-    truth = encode_peptides([peptide])
-    pred = encode_peptides([peptide])
-
-    prec_mz = torch.tensor([float("inf")])
-    prec_charge = torch.tensor([2])
-
+def test_mass_matches_precursor_rejects_missing_inputs(test_peptide_base, encode_peptides):
+    pep = encode_peptides([test_peptide_base])
     metric = MassMatchesPrecursor(alphabet=alphabet)
-
-    with pytest.raises(ValueError, match="Precursor mz contains NaN or Inf values"):
-        metric.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge)
-
-
-def test_mass_matches_precursor_negative_charge(test_peptide_base, encode_peptides):
-    """Test that negative charge raises appropriate error."""
-    peptide = test_peptide_base
-    truth = encode_peptides([peptide])
-    pred = encode_peptides([peptide])
-
-    prec_mz = torch.tensor([500.0])
-    prec_charge = torch.tensor([-2])  # Invalid!
-
-    metric = MassMatchesPrecursor(alphabet=alphabet)
-
-    with pytest.raises(ValueError, match="Precursor charge must be positive"):
-        metric.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge)
+    with pytest.raises(ValueError, match="Precursor charge is required"):
+        metric.update(pep, pep, prec_mz=torch.tensor([500.0]), prec_charge=None)
 
 
 def test_all_metrics_device_consistency(test_peptide_base, encode_peptides):

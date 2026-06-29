@@ -738,6 +738,56 @@ class MassMetrics(AbstractPeptideMetric):
     def reset(self) -> None:
         """Reset metric state."""
 
+    def _validate_precursor_inputs(
+        self,
+        prec_mz: torch.Tensor | list[torch.Tensor] | None,
+        prec_charge: torch.Tensor | list[torch.Tensor] | None,
+        isolation_windows: torch.Tensor | None = None,
+    ) -> None:
+        """Validate precursor inputs supplied to ``update``.
+
+        Centralizes the precursor-input contract for all precursor-consuming metrics so it
+        holds for every caller, including paths that bypass the dataset collator (external
+        model evaluation, direct ``update`` calls in tests). Checks are keyed on the metric's
+        ``*_required`` flags. These values are the divisors in the mass/ppm computations, so a
+        non-positive or non-finite value would silently produce garbage rather than fail.
+
+        Parameters
+        ----------
+        prec_mz : torch.Tensor | list[torch.Tensor] | None
+            Precursor m/z values.
+        prec_charge : torch.Tensor | list[torch.Tensor] | None
+            Precursor charges.
+        isolation_windows : torch.Tensor | None, optional
+            Per-spectrum windows ``[target_mz, lower_offset, upper_offset]``; validated only
+            when the metric requires them. Missing/NaN rows are left to the strict window-mode
+            check, which raises ``NoIsolationWindowError`` downstream.
+
+        Raises
+        ------
+        ValueError
+            If a required precursor input is missing, non-finite, or non-positive, or if
+            supplied isolation windows contain infinite values or negative offsets.
+        """
+        if self.prec_charge_required:
+            if prec_charge is None:
+                raise ValueError("Precursor charge is required but was not provided")
+            charge = torch.as_tensor(prec_charge)
+            if not torch.isfinite(charge).all() or (charge <= 0).any():
+                raise ValueError("Precursor charge must be finite and positive")
+        if self.prec_mz_required:
+            if prec_mz is None:
+                raise ValueError("Precursor mz is required but was not provided")
+            mz = torch.as_tensor(prec_mz)
+            if not torch.isfinite(mz).all() or (mz <= 0).any():
+                raise ValueError("Precursor mz must be finite and positive")
+        if self.isolation_windows_required and isolation_windows is not None:
+            windows = torch.as_tensor(isolation_windows)
+            if torch.isinf(windows).any():
+                raise ValueError("isolation_windows must not contain infinite values")
+            if (windows[:, 1:] < 0).any():
+                raise ValueError("isolation window offsets must be non-negative")
+
     def aa_pep_matching(
         self,
         preds: torch.Tensor | list[torch.Tensor],
@@ -1253,19 +1303,12 @@ class MassMatchesPrecursor(MassMetrics):
         prec_charge: torch.Tensor | list[torch.Tensor] | None = None,
         conf: torch.Tensor | list[float] | None = None,
     ) -> None:
-        if prec_mz is None or prec_charge is None:
-            raise ValueError("Precursor mz and precursor charge are not provided")
+        self._validate_precursor_inputs(prec_mz, prec_charge)
 
         if not isinstance(prec_mz, torch.Tensor):
             prec_mz = torch.tensor(prec_mz)
         if not isinstance(prec_charge, torch.Tensor):
             prec_charge = torch.tensor(prec_charge)
-
-        if torch.any(torch.isnan(prec_mz)) or torch.any(torch.isinf(prec_mz)):
-            raise ValueError("Precursor mz contains NaN or Inf values")
-
-        if torch.any(prec_charge <= 0):
-            raise ValueError(f"Precursor charge must be positive, got values: {prec_charge[prec_charge <= 0].tolist()}")
 
         preds, targets = self.pad_and_stack_sequences(preds, targets)
 
@@ -1352,9 +1395,6 @@ class MassMatchesPrecursor(MassMetrics):
 
     def _mass(self, gt_tokens: torch.Tensor, charge: int) -> float:
         """Calculate a peptide's m/z from a 1D tensor of token indices."""
-        if charge <= 0:
-            raise ValueError(f"Charge must be positive to calculate m/z. Received: {charge}")
-
         gt_tokens_batch = gt_tokens.unsqueeze(0)
         charges_tensor = torch.tensor([charge], dtype=torch.long, device=gt_tokens.device)
 
@@ -1438,18 +1478,12 @@ class PrecursorMatchRate(MassMetrics):
         conf: torch.Tensor | list[float] | None = None,
         isolation_windows: torch.Tensor | None = None,
     ) -> None:
-        if prec_mz is None or prec_charge is None:
-            raise ValueError("Precursor mz and precursor charge are required")
+        self._validate_precursor_inputs(prec_mz, prec_charge, isolation_windows)
 
         if not isinstance(prec_mz, torch.Tensor):
             prec_mz = torch.tensor(prec_mz)
         if not isinstance(prec_charge, torch.Tensor):
             prec_charge = torch.tensor(prec_charge)
-
-        if torch.any(torch.isnan(prec_mz)) or torch.any(torch.isinf(prec_mz)):
-            raise ValueError("Precursor mz contains NaN or Inf values")
-        if torch.any(prec_charge <= 0):  # type: ignore[unsupported-operator]
-            raise ValueError("Precursor charge must be positive")
 
         # Strict window mode: any missing/NaN window raises NoIsolationWindowError in
         # ``compute_isotope_adjusted_precursor_bounds`` below rather than being skipped.
