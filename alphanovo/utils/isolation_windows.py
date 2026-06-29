@@ -63,20 +63,13 @@ def _per_spectrum_window_centers_offsets(
     device: torch.device,
     dtype: torch.dtype,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    # Per-spectrum window completeness (no missing/partial NaN rows) is validated at collate
+    # time, so the scoring path trusts it here and only checks the structural shape contract.
     if isolation_windows.shape != (base_batch_size, 3):
         raise ValueError(
             "isolation_windows must have shape (batch_size, 3) with [target_mz, lower_offset, upper_offset]."
         )
     windows = isolation_windows.to(device=device, dtype=dtype)
-    # Strict: every spectrum must carry a complete per-spectrum window. A missing or partial
-    # (NaN) window fails loudly rather than being fabricated.
-    missing = torch.isnan(windows).any(dim=1)
-    if missing.any():
-        raise NoIsolationWindowError(
-            f"{int(missing.sum())} of {base_batch_size} spectra have a missing or partial isolation "
-            "window. window-mode precursor scoring requires a complete per-spectrum window; provide "
-            "isolation windows or use precursor_match_mode='ppm'."
-        )
     return windows[:, 0], windows[:, 1], windows[:, 2]
 
 
@@ -150,9 +143,10 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
     Raises
     ------
     NoIsolationWindowError
-        In ``'window'`` mode, when no isolation windows are available or any
-        spectrum has a missing or partial (NaN) per-spectrum window. No window
-        is ever fabricated; use ``precursor_match_mode='ppm'`` instead.
+        In ``'window'`` mode, when no isolation windows are available. Per-spectrum
+        window completeness is validated at collate time; no window is ever
+        fabricated, so use ``precursor_match_mode='ppm'`` instead of supplying
+        incomplete windows.
     """
     if precursors.dim() != 2 or precursors.size(1) < 3:
         raise ValueError("precursors must have shape (batch_size, >=3).")
@@ -162,21 +156,16 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
         raise ValueError("precursor_mass_tol must be non-negative.")
 
     base_batch_size = precursors.size(0)
-    charges = precursors[:, 1].to(device=device, dtype=dtype)
-    if (charges <= 0).any().item():
-        raise ValueError("precursor charges must be positive.")
 
+    charges = precursors[:, 1].to(device=device, dtype=dtype)
     precursor_mzs = precursors[:, 2].to(device=device, dtype=dtype)
 
     if precursor_match_mode == "ppm":
-        # Symmetric ppm tolerance centred on the precursor m/z, matching Casanovo's
-        # ``_calc_mass_error`` convention (tolerance relative to the observed precursor m/z).
         tolerance_mz = precursor_mzs * float(precursor_mass_tol) * 1e-6
         center_mzs, lower_offsets, upper_offsets = precursor_mzs, tolerance_mz, tolerance_mz
+
     elif precursor_match_mode == "window":
         if isolation_windows is None:
-            # Strict: window mode needs per-spectrum windows. Fail loudly instead of
-            # silently skipping the precursor constraint; never fabricate a window.
             raise NoIsolationWindowError(
                 "precursor_match_mode='window' but no isolation windows are available. "
                 "Provide per-spectrum isolation windows or use precursor_match_mode='ppm'."

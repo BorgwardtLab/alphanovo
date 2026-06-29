@@ -29,18 +29,6 @@ def test_window_bounds_raise_without_windows() -> None:
         _bounds(isolation_windows=None)
 
 
-def test_window_bounds_raise_on_missing_per_spectrum_window() -> None:
-    windows = torch.tensor([[float("nan"), float("nan"), float("nan")]])
-    with pytest.raises(NoIsolationWindowError):
-        _bounds(isolation_windows=windows)
-
-
-def test_window_bounds_raise_on_partial_per_spectrum_window() -> None:
-    windows = torch.tensor([[500.0, float("nan"), 0.6]])
-    with pytest.raises(NoIsolationWindowError):
-        _bounds(isolation_windows=windows)
-
-
 def test_completeness_false_when_no_columns_present() -> None:
     assert validate_isolation_window_completeness({"charge", "precursor_mz"}) is False
 

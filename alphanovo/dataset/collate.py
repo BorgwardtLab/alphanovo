@@ -10,7 +10,7 @@ from torch.nn.utils.rnn import pad_sequence
 
 from alphanovo.dataset.fragments import FRAGMENT_PAD_VALUE, validate_fragment_annotation_fields
 from alphanovo.dataset.types import BatchDict
-from alphanovo.errors import IsolationWindowMetadataError
+from alphanovo.errors import IsolationWindowMetadataError, NoIsolationWindowError
 from alphanovo.tokenizers import Alphabet, BatchConverter
 from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
 
@@ -18,15 +18,58 @@ from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
 def _validate_isolation_window_tensor(windows: torch.Tensor) -> None:
     """Validate per-spectrum isolation-window rows.
 
-    Rows with any NaN (a missing or partial per-spectrum window) are allowed through here
-    so they reach the runtime strict check, which raises ``NoIsolationWindowError`` in
-    window mode. Only non-finite (inf) values or negative offsets fail at collate time.
+    Isolation windows are loaded only in window mode, so every row must be a complete,
+    finite, non-negative-offset window. A missing or partial (NaN) row fails loudly with
+    ``NoIsolationWindowError`` rather than being fabricated; inf values or negative offsets
+    raise ``IsolationWindowMetadataError``.
     """
+    missing = torch.isnan(windows).any(dim=1)
+    if missing.any():
+        raise NoIsolationWindowError(
+            f"{int(missing.sum())} of {len(windows)} spectra have a missing or partial isolation "
+            "window. window-mode precursor scoring requires a complete per-spectrum window; provide "
+            "isolation windows or use precursor_match_mode='ppm'."
+        )
     if torch.isinf(windows).any():
         raise IsolationWindowMetadataError("isolation_windows must not contain infinite values.")
-    # NaN offsets compare False here, so only genuinely-negative finite offsets raise.
     if (windows[:, 1:] < 0).any():
         raise IsolationWindowMetadataError("isolation window offsets must be non-negative.")
+
+
+def _validate_spectra(spectra: torch.Tensor, intensities: torch.Tensor) -> None:
+    """Validate fragment spectra values.
+
+    Zero-padding is finite and non-negative, so it never trips these checks; only real peak
+    values can. Validating here keeps NaN/Inf out of the encoder and loss.
+    """
+    if torch.isnan(spectra).any() or torch.isinf(spectra).any():
+        raise ValueError("Spectra contain NaN or Inf values")
+    if (intensities < 0).any():
+        raise ValueError("Spectra intensities must be non-negative")
+
+
+def _validate_precursors(model_precursor_mz: torch.Tensor, charge: torch.Tensor) -> None:
+    """Validate precursor m/z and charge as load-time data invariants."""
+    if torch.isnan(model_precursor_mz).any() or torch.isinf(model_precursor_mz).any():
+        raise ValueError("Precursor mz contains NaN or Inf values")
+    if (model_precursor_mz <= 0).any():
+        raise ValueError("Precursor mz must be positive")
+    if (charge <= 0).any():
+        raise ValueError(f"Precursor charge must be positive, got values: {charge[charge <= 0].tolist()}")
+
+
+def _validate_rt_norm(rt_norm: torch.Tensor) -> None:
+    """Validate normalized retention time (``rt = rt / rt_max`` is bounded to ``[0, 1]``)."""
+    if torch.isnan(rt_norm).any() or torch.isinf(rt_norm).any():
+        raise ValueError("rt_norm contains NaN or Inf values")
+    if ((rt_norm < 0) | (rt_norm > 1)).any():
+        raise ValueError("rt_norm must be in [0, 1]")
+
+
+def _validate_context(context: torch.Tensor) -> None:
+    """Validate instrument context vectors."""
+    if torch.isnan(context).any() or torch.isinf(context).any():
+        raise ValueError("context contains NaN or Inf values")
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,16 +252,22 @@ class Collator:
         mzs_padded = pad_sequence(spectra.mzs, batch_first=True)
         intensities_padded = pad_sequence(spectra.intensities, batch_first=True)
         mzs_intensities = torch.stack([mzs_padded, intensities_padded], dim=-1)
+        _validate_spectra(mzs_intensities, intensities_padded)
 
         model_precursor_mz = precursor_fields["model_precursor_mz"].double()
-        neutral_mass = (model_precursor_mz - MASS_PROTON) * precursor_fields["charge"]
+        charge = precursor_fields["charge"]
+        _validate_precursors(model_precursor_mz, charge)
+
+        neutral_mass = (model_precursor_mz - MASS_PROTON) * charge
         precursor_features = [
             neutral_mass.float(),
-            precursor_fields["charge"].float(),
+            charge.float(),
             model_precursor_mz.float(),
         ]
         if self.include_rt:
-            precursor_features.append(precursor_fields["rt_norm"].float())
+            rt_norm = precursor_fields["rt_norm"].float()
+            _validate_rt_norm(rt_norm)
+            precursor_features.append(rt_norm)
 
         precursors = torch.stack(precursor_features, dim=-1)
         _sequences, tokenized_sequence = self.batch_converter.process_batch(precursor_fields)
@@ -247,7 +296,9 @@ class Collator:
             result["isolation_windows"] = isolation_windows
 
         if spectra.contexts is not None:
-            result["context"] = torch.from_numpy(np.stack(spectra.contexts))
+            context = torch.from_numpy(np.stack(spectra.contexts))
+            _validate_context(context)
+            result["context"] = context
 
         return cast("BatchDict", result)
 

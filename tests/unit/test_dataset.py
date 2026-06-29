@@ -8,7 +8,7 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import BaseSpectraDataset, InMemoryDataset, decoder_position_count
 from alphanovo.dataset.preprocessing import PreprocessingConfig
-from alphanovo.errors import IsolationWindowMetadataError
+from alphanovo.errors import IsolationWindowMetadataError, NoIsolationWindowError
 from alphanovo.model.datamodule import DeNovoDataModule
 
 
@@ -260,6 +260,91 @@ def test_collator_preserves_eos_at_max_length_boundary(test_data) -> None:
 def test_collator_raises_for_targets_exceeding_max_length(test_data) -> None:
     with pytest.raises(ValueError, match="exceeding max_length=100"):
         Collator(test_data["alphabet"], max_length=100)([_minimal_collator_item("A" * 100)])
+
+
+@pytest.mark.parametrize("charge", [0, -2])
+def test_collator_raises_for_non_positive_charge(test_data, charge) -> None:
+    item = _minimal_collator_item("PEPTIDE")
+    item["charge"] = charge
+    with pytest.raises(ValueError, match="Precursor charge must be positive"):
+        Collator(test_data["alphabet"])([item])
+
+
+@pytest.mark.parametrize("mz", [float("nan"), float("inf")])
+def test_collator_raises_for_non_finite_precursor_mz(test_data, mz) -> None:
+    item = _minimal_collator_item("PEPTIDE")
+    item["model_precursor_mz"] = mz
+    with pytest.raises(ValueError, match="Precursor mz contains NaN or Inf values"):
+        Collator(test_data["alphabet"])([item])
+
+
+@pytest.mark.parametrize("mz", [0.0, -1.0])
+def test_collator_raises_for_non_positive_precursor_mz(test_data, mz) -> None:
+    item = _minimal_collator_item("PEPTIDE")
+    item["model_precursor_mz"] = mz
+    with pytest.raises(ValueError, match="Precursor mz must be positive"):
+        Collator(test_data["alphabet"])([item])
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_collator_raises_for_non_finite_spectra(test_data, bad) -> None:
+    item = _minimal_collator_item("PEPTIDE")
+    item["mzs"] = np.array([100.0, bad], dtype=np.float32)
+    with pytest.raises(ValueError, match="Spectra contain NaN or Inf values"):
+        Collator(test_data["alphabet"])([item])
+
+
+def test_collator_raises_for_negative_intensity(test_data) -> None:
+    item = _minimal_collator_item("PEPTIDE")
+    item["intensities"] = np.array([1.0, -0.5], dtype=np.float32)
+    with pytest.raises(ValueError, match="Spectra intensities must be non-negative"):
+        Collator(test_data["alphabet"])([item])
+
+
+@pytest.mark.parametrize("rt_norm", [-0.1, 1.5])
+def test_collator_raises_for_rt_norm_out_of_range(test_data, rt_norm) -> None:
+    item = _minimal_collator_item("PEPTIDE")
+    item["rt_norm"] = rt_norm
+    with pytest.raises(ValueError, match=r"rt_norm must be in \[0, 1\]"):
+        Collator(test_data["alphabet"], include_rt=True)([item])
+
+
+def test_collator_raises_for_non_finite_rt_norm(test_data) -> None:
+    item = _minimal_collator_item("PEPTIDE")
+    item["rt_norm"] = float("nan")
+    with pytest.raises(ValueError, match="rt_norm contains NaN or Inf values"):
+        Collator(test_data["alphabet"], include_rt=True)([item])
+
+
+def test_collator_raises_for_non_finite_context(test_data) -> None:
+    item = _minimal_collator_item("PEPTIDE")
+    item["context"] = np.array([0.0, float("nan")], dtype=np.float32)
+    with pytest.raises(ValueError, match="context contains NaN or Inf values"):
+        Collator(test_data["alphabet"], include_context=True)([item])
+
+
+def _collator_item_with_window(target, lower, upper) -> dict:
+    item = _minimal_collator_item("PEPTIDE")
+    item["isolation_window_target_mz"] = target
+    item["isolation_window_lower_offset"] = lower
+    item["isolation_window_upper_offset"] = upper
+    return item
+
+
+def test_collator_accepts_complete_isolation_windows(test_data) -> None:
+    batch = Collator(test_data["alphabet"])([_collator_item_with_window(500.1, 0.4, 0.6)])
+    assert torch.allclose(batch["isolation_windows"], torch.tensor([[500.1, 0.4, 0.6]]))
+
+
+@pytest.mark.parametrize(
+    "window",
+    [(None, None, None), (500.0, None, 0.6)],
+    ids=["all_missing", "partial"],
+)
+def test_collator_raises_for_incomplete_isolation_window(test_data, window) -> None:
+    item = _collator_item_with_window(*window)
+    with pytest.raises(NoIsolationWindowError):
+        Collator(test_data["alphabet"])([item])
 
 
 def test_in_memory_dataset_filters_encoded_length_boundary(test_data) -> None:

@@ -11,7 +11,7 @@ from alphabase.constants.atom import MASS_PROTON
 from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.context_lookup import ContextLookup
 from alphanovo.dataset.dataset import BaseSpectraDataset
-from alphanovo.errors import IsolationWindowMetadataError
+from alphanovo.errors import IsolationWindowMetadataError, NoIsolationWindowError
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.context import ContextConfig, project_context
 from alphanovo.model.decoder import PeptideDecoder
@@ -106,8 +106,8 @@ class TestCollatorWithContext:
         assert "isolation_windows" in result
         assert torch.allclose(result["isolation_windows"], torch.tensor([[500.1, 0.4, 0.6]]))
 
-    def test_collator_allows_all_missing_isolation_window_values(self, alphabet):
-        """A spectrum with no isolation window is kept as NaN (raises in window mode, no fabrication)."""
+    def test_collator_rejects_all_missing_isolation_window_values(self, alphabet):
+        """All-missing isolation windows fail loudly at collate (strict-only, no fabrication)."""
         collator = Collator(alphabet)
         batch = [
             self._build_item(
@@ -117,9 +117,8 @@ class TestCollatorWithContext:
             )
         ]
 
-        result = collator(batch)
-
-        assert torch.isnan(result["isolation_windows"]).all()
+        with pytest.raises(NoIsolationWindowError):
+            collator(batch)
 
     def test_collator_rejects_partial_isolation_window_columns(self, alphabet):
         """Isolation-window metadata must be complete when provided."""
