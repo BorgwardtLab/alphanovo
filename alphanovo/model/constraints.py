@@ -67,10 +67,6 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
         # Precompute minimum mass correction
         self.min_mass_correction = sum(self.alphabet.masses[aa] for aa in self.alphabet.aa_neg_mass[1:])
 
-        # The isotope-adjusted upper bound depends only on precursors, isolation
-        # windows, and the beam count, all fixed for the whole decode. Cache it so
-        # the per-step path avoids the repeated arange/broadcast and the device
-        # syncs inside the bound computation.
         self._cached_upper_bound_mz: torch.Tensor | None = None
         self._cached_bound_key: tuple[int, torch.device, torch.dtype] | None = None
 

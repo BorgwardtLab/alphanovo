@@ -188,8 +188,7 @@ class DeNovoDataModule(pl.LightningDataModule):
 
         if (stage == "fit" or stage is None) and self.train_paths is not None and self.train_dataset is None:
             logger.trace("Creating training dataset")
-            # Isolation windows are inference-only (decoding constraint + match_rate_window
-            # metric); the model never uses them during training, so skip loading them here.
+            # Isolation windows are not needed during training.
             train_kwargs: dict[str, Any] = {"load_isolation_windows": False}
             if self.dataset_type == "streaming":
                 train_kwargs["shuffle"] = self.shuffle_train
