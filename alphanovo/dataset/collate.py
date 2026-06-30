@@ -12,7 +12,7 @@ from alphanovo.dataset.fragments import FRAGMENT_PAD_VALUE, validate_fragment_an
 from alphanovo.dataset.types import BatchDict
 from alphanovo.errors import IsolationWindowMetadataError, NoIsolationWindowError
 from alphanovo.tokenizers import Alphabet, BatchConverter
-from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
+from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 
 
 def _validate_isolation_window_tensor(windows: torch.Tensor) -> None:
@@ -137,18 +137,13 @@ class Collator:
     def _build_isolation_windows(batch: list[dict[str, Any]]) -> torch.Tensor | None:
         """Stack per-item isolation windows into a ``(batch, 3)`` tensor, or ``None`` if absent.
 
-        Missing per-item values become ``NaN`` rows; validation is delegated to
-        ``_validate_isolation_window_tensor``.
+        All items in a collated batch share one schema, so the first item decides column
+        presence: ``validate_isolation_window_completeness`` returns ``False`` when no
+        window columns are present and raises on a partial subset. Missing per-item
+        *values* become ``NaN`` rows, validated by ``_validate_isolation_window_tensor``.
         """
-        if not any(col in batch[0] for col in ISOLATION_WINDOW_COLUMNS):
+        if not validate_isolation_window_completeness(set(batch[0]), where="collated batch"):
             return None
-
-        for item in batch:
-            missing_columns = set(ISOLATION_WINDOW_COLUMNS) - set(item)
-            if missing_columns:
-                raise IsolationWindowMetadataError(
-                    f"Missing isolation window columns in batch item: {sorted(missing_columns)}"
-                )
 
         windows = torch.tensor(
             [

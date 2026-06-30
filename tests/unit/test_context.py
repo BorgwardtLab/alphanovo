@@ -125,7 +125,7 @@ class TestCollatorWithContext:
         collator = Collator(alphabet)
         batch = [self._build_item(isolation_window_target_mz=500.1)]
 
-        with pytest.raises(IsolationWindowMetadataError, match="Missing isolation window columns"):
+        with pytest.raises(IsolationWindowMetadataError, match="must be present together"):
             collator(batch)
 
     @pytest.mark.parametrize(
