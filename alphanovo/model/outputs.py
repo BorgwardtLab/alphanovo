@@ -1,7 +1,7 @@
 """Dataclasses for the de novo peptide sequencing model."""
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Self
 
 import pandas as pd
 import torch
@@ -44,13 +44,13 @@ class InferenceOutput(ModelOutput):
     gt_tokens: torch.Tensor | None = None
     precursors: torch.Tensor | None = None
 
-    def to_cpu(self) -> "InferenceOutput":
+    def to_cpu(self) -> Self:
         def _cpu(x: torch.Tensor | None) -> torch.Tensor | None:
             if x is None:
                 return None
             return x.detach().cpu()
 
-        return InferenceOutput(
+        return type(self)(
             logits=_cpu(self.logits),
             conf=_cpu(self.conf),
             prediction=_cpu(self.prediction),
@@ -60,8 +60,8 @@ class InferenceOutput(ModelOutput):
             precursors=_cpu(self.precursors),
         )
 
-    @staticmethod
-    def _gather_attribute(outputs_cpu: list["InferenceOutput"], attr: str) -> torch.Tensor | None:
+    @classmethod
+    def _gather_attribute(cls, outputs_cpu: list[Self], attr: str) -> torch.Tensor | None:
         """Helper to gather and concatenate attributes (works for 1D, 2D, etc.)."""
         vals = [getattr(o, attr) for o in outputs_cpu]
         present = [v for v in vals if v is not None]
@@ -71,9 +71,9 @@ class InferenceOutput(ModelOutput):
             raise ValueError(f"Some outputs have '{attr}' while others don't; cannot concatenate.")
         return torch.cat(present, dim=0)
 
-    @staticmethod
+    @classmethod
     def _gather_attribute_unequal_shape(
-        outputs_cpu: list["InferenceOutput"], alphabet: Alphabet, attr: str
+        cls, outputs_cpu: list[Self], alphabet: Alphabet, attr: str
     ) -> torch.Tensor | None:
         """Helper to gather and pad sequences with potentially unequal lengths."""
         vals = [getattr(o, attr) for o in outputs_cpu]
@@ -103,8 +103,8 @@ class InferenceOutput(ModelOutput):
         # Concatenate along batch dimension (dim=0)
         return torch.cat(padded_tensors, dim=0)
 
-    @staticmethod
-    def concat(outputs: list["InferenceOutput"] | None, alphabet: Alphabet) -> "InferenceOutput":
+    @classmethod
+    def concat(cls, outputs: list[Self] | None, alphabet: Alphabet) -> Self:
         """Concatenate multiple InferenceOutput instances into a single instance.
 
         This method combines multiple InferenceOutput instances by concatenating
@@ -115,7 +115,7 @@ class InferenceOutput(ModelOutput):
 
         Parameters
         ----------
-        outputs : list["InferenceOutput"] | None
+        outputs : list[InferenceOutput] | None
             List of InferenceOutput instances to concatenate. Must not be None
             or empty.
         alphabet : Alphabet
@@ -153,7 +153,7 @@ class InferenceOutput(ModelOutput):
             raise ValueError("gen_config differs between InferenceOutput instances.")
         merged_config = configs[0] if len(configs) > 0 else None
 
-        prediction = InferenceOutput._gather_attribute_unequal_shape(outputs_cpu, alphabet, "prediction")
+        prediction = cls._gather_attribute_unequal_shape(outputs_cpu, alphabet, "prediction")
 
         # Handle confidence scores: can be 1D (greedy) or 2D (beam search)
         # Validate all conf tensors have same shape (except batch dimension)
@@ -165,17 +165,17 @@ class InferenceOutput(ModelOutput):
                     f"Confidence tensors have inconsistent shapes: {[v.shape for v in conf_vals]}. "
                     "All confidence tensors must have the same shape except for batch dimension."
                 )
-            conf = InferenceOutput._gather_attribute(outputs_cpu, "conf")
+            conf = cls._gather_attribute(outputs_cpu, "conf")
         else:
             conf = None
-        return InferenceOutput(
-            logits=InferenceOutput._gather_attribute_unequal_shape(outputs_cpu, alphabet, "logits"),
+        return cls(
+            logits=cls._gather_attribute_unequal_shape(outputs_cpu, alphabet, "logits"),
             conf=conf,
             prediction=prediction,
-            spec_idx=InferenceOutput._gather_attribute(outputs_cpu, "spec_idx"),
+            spec_idx=cls._gather_attribute(outputs_cpu, "spec_idx"),
             gen_config=merged_config,
-            gt_tokens=InferenceOutput._gather_attribute_unequal_shape(outputs_cpu, alphabet, "gt_tokens"),
-            precursors=InferenceOutput._gather_attribute(outputs_cpu, "precursors"),
+            gt_tokens=cls._gather_attribute_unequal_shape(outputs_cpu, alphabet, "gt_tokens"),
+            precursors=cls._gather_attribute(outputs_cpu, "precursors"),
         )
 
     def to_df(self) -> pd.DataFrame:
