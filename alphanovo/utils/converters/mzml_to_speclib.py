@@ -105,7 +105,11 @@ class MzMLParser(BaseSpectrumConverter):
         Raises
         ------
         ValueError
-            If a required precursor field is missing.
+            If a required precursor field is missing or invalid.
+        NoIsolationWindowError
+            If the precursor carries no isolation window.
+        IsolationWindowMetadataError
+            If isolation-window metadata is missing or non-finite/negative.
         """
         try:
             precursor_info = spectrum["precursorList"]["precursor"]
