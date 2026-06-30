@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ast
+import os
 import re
+import sys
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,13 +16,16 @@ import numpy as np
 import pandas as pd
 import typer
 import yaml
-from logo import FONT_LABEL, FONT_TICK, style_axes
 from loguru import logger
-from motifs import AMINO_ACIDS
-from reference_binder_counts_data import FIGURE_DATA_DIR
 
 from alphanovo.utils.figures.config import apply_style
 from alphanovo.utils.figures.stats import format_p_value, significance_stars
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "shared"))
+
+from logo import FONT_LABEL, FONT_TICK, style_axes
+from motifs import AMINO_ACIDS
+from reference_binder_counts_data import FIGURE_DATA_DIR
 
 if TYPE_CHECKING:
     import anndata as ad

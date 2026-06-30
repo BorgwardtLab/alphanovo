@@ -1,10 +1,15 @@
 """Shared data loading for HLA reference binder-count figures."""
 
+import os
 import re
+import sys
 from collections import defaultdict
 from pathlib import Path
 
 import pandas as pd
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "shared"))
+
 from motifs import (
     AMINO_ACIDS,
     find_reference_mat,

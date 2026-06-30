@@ -1,7 +1,8 @@
 """Tests for the HLA motif comparison statistics used by the supplementary logo figure.
 
-The motif code lives in ``experiments/hla`` (vendored into the offline figure bundle) and
-uses bare intra-directory imports, so the directory is placed on ``sys.path`` here.
+The motif code lives in ``experiments/immunopeptidomics/shared`` (``motifs``) and
+``experiments/immunopeptidomics/hla_1`` (``plot_motif_logos``) and uses bare
+intra-directory imports, so both directories are placed on ``sys.path`` here.
 """
 
 import sys
@@ -10,9 +11,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-_HLA_DIR = Path(__file__).resolve().parents[1] / "experiments" / "hla"
-if str(_HLA_DIR) not in sys.path:
-    sys.path.insert(0, str(_HLA_DIR))
+_EXPERIMENTS = Path(__file__).resolve().parents[1] / "experiments" / "immunopeptidomics"
+for _dir in (_EXPERIMENTS / "shared", _EXPERIMENTS / "hla_1"):
+    if str(_dir) not in sys.path:
+        sys.path.insert(0, str(_dir))
 
 import motifs  # noqa: E402
 import plot_motif_logos  # noqa: E402

@@ -16,6 +16,8 @@ independent motif recovery. See ``motif_logo_caption.txt`` written alongside the
 from __future__ import annotations
 
 import concurrent.futures
+import os
+import sys
 from collections import defaultdict
 from pathlib import Path
 
@@ -23,8 +25,13 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import typer
-from logo import AXIS_LINE_COLOR, AXIS_LINE_WIDTH, FONT_LABEL, FONT_TICK, draw_logo_stack, style_axes
 from loguru import logger
+
+from alphanovo.utils.figures.config import apply_style
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "shared"))
+
+from logo import AXIS_LINE_COLOR, AXIS_LINE_WIDTH, FONT_LABEL, FONT_TICK, draw_logo_stack, style_axes
 from motifs import (
     AMINO_ACIDS,
     DEFAULT_PSEUDOCOUNT,
@@ -44,8 +51,6 @@ from reference_binder_counts_data import (
     display_allele,
     reference_information_matrix,
 )
-
-from alphanovo.utils.figures.config import apply_style
 
 app = typer.Typer()
 

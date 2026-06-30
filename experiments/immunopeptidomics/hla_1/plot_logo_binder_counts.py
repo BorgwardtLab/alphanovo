@@ -7,14 +7,21 @@ identity keyed by colour to a shared legend.
 
 from __future__ import annotations
 
+import os
+import sys
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import pandas as pd
 import typer
-from logo import plot_logo
 from loguru import logger
 from matplotlib.patches import Patch, Rectangle
+
+from alphanovo.utils.figures.config import EDGE_COLORS, apply_style
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "shared"))
+
+from logo import plot_logo
 from reference_binder_counts_data import (
     A375_ALLELES,
     DEFAULT_MODELS,
@@ -23,8 +30,6 @@ from reference_binder_counts_data import (
     display_allele,
     reference_information_matrix,
 )
-
-from alphanovo.utils.figures.config import EDGE_COLORS, apply_style
 
 app = typer.Typer()
 

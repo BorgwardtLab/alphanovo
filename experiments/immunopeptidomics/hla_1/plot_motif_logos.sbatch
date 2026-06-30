@@ -15,7 +15,7 @@ cd "$REPO"
 export MPLBACKEND=Agg
 echo "start=$(date -Is) host=$(hostname)"
 
-uv run python experiments/hla/plot_motif_logos.py \
+uv run python experiments/immunopeptidomics/hla_1/plot_motif_logos.py \
   --gradient all \
   --jobs "${SLURM_CPUS_PER_TASK:-1}"
 
