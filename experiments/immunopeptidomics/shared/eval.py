@@ -83,8 +83,12 @@ def evaluate(pred_dir: str, gt_parquet: str, out_prefix: str) -> pd.DataFrame:
     novel = len(pred_pepset - gt_pepset)
 
     # labeled join by (rawbase, scan)
-    m = preds.merge(gt[["rawbase", "scan", "pep_il", "allele", "nAA"]], on=["rawbase", "scan"], how="inner",
-                    suffixes=("_pred", "_gt"))
+    m = preds.merge(
+        gt[["rawbase", "scan", "pep_il", "allele", "nAA"]],
+        on=["rawbase", "scan"],
+        how="inner",
+        suffixes=("_pred", "_gt"),
+    )
     m["exact"] = m["pep_il_pred"] == m["pep_il_gt"]
     m["aa_recall"] = [aa_recall(p, g) for p, g in zip(m["pep_il_pred"], m["pep_il_gt"], strict=False)]
 
@@ -97,13 +101,22 @@ def evaluate(pred_dir: str, gt_parquet: str, out_prefix: str) -> pd.DataFrame:
         }
 
     overall = summarize(m)
-    overall.update({"denovo_search_recovery": round(recovery, 4), "novel_peptides": novel,
-                    "n_predictions": len(preds), "gt_peptides": len(gt_pepset)})
+    overall.update(
+        {
+            "denovo_search_recovery": round(recovery, 4),
+            "novel_peptides": novel,
+            "n_predictions": len(preds),
+            "gt_peptides": len(gt_pepset),
+        }
+    )
 
     per_allele = m.groupby("allele").apply(lambda d: pd.Series(summarize(d)), include_groups=False).reset_index()
-    m["len_bin"] = pd.cut(m["nAA"], [0, 12, 15, 18, 21, 25, 100],
-                          labels=["<=12", "13-15", "16-18", "19-21", "22-25", ">25"])
-    per_len = m.groupby("len_bin", observed=True).apply(lambda d: pd.Series(summarize(d)), include_groups=False).reset_index()
+    m["len_bin"] = pd.cut(
+        m["nAA"], [0, 12, 15, 18, 21, 25, 100], labels=["<=12", "13-15", "16-18", "19-21", "22-25", ">25"]
+    )
+    per_len = (
+        m.groupby("len_bin", observed=True).apply(lambda d: pd.Series(summarize(d)), include_groups=False).reset_index()
+    )
 
     pd.DataFrame([overall]).to_csv(f"{out_prefix}_overall.csv", index=False)
     per_allele.to_csv(f"{out_prefix}_per_allele.csv", index=False)

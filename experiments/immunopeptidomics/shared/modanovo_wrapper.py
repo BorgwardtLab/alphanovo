@@ -16,10 +16,10 @@ from modanovo.denovo.tokenizers import DanielasPeptideTokenizer
 _orig_split = DanielasPeptideTokenizer.split
 
 
-def _safe_split(self, sequence):
+def _safe_split(self: DanielasPeptideTokenizer, sequence: str) -> list[str]:
     try:
         return _orig_split(self, sequence)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return _orig_split(self, "PEPTIDE")
 
 

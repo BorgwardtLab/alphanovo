@@ -12,11 +12,11 @@ from __future__ import annotations
 
 import os
 
-import matplotlib
+import matplotlib as mpl
 
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
-import pandas as pd  # noqa: E402
+mpl.use("Agg")
+import matplotlib.pyplot as plt
+import pandas as pd
 
 EXT = "/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/external_bench/a375_hlai"
 OUTDIR = "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/figures/benchmark"
@@ -32,9 +32,24 @@ MODELS = [
 
 def main() -> None:
     s = pd.read_csv(f"{EXT}/a375_summary.csv").set_index("model")
-    rows = [(lab, col) + tuple(s.loc[mk, c] for c in
-            ["frac_8_11", "n_pred_8_11", "confident_binder_le2", "decoy_binder_le2", "n_uniq_conf_peptides"])
-            for mk, lab, col in MODELS if mk in s.index]
+    rows = [
+        (
+            lab,
+            col,
+            *(
+                s.loc[mk, c]
+                for c in [
+                    "frac_8_11",
+                    "n_pred_8_11",
+                    "confident_binder_le2",
+                    "decoy_binder_le2",
+                    "n_uniq_conf_peptides",
+                ]
+            ),
+        )
+        for mk, lab, col in MODELS
+        if mk in s.index
+    ]
     labels = [r[0] for r in rows]
     colors = [r[1] for r in rows]
     x = range(len(rows))
@@ -44,9 +59,9 @@ def main() -> None:
     ax = axes[0]
     ax.bar(x, [r[2] for r in rows], color=colors)
     for i, r in enumerate(rows):
-        ax.text(i, r[2] + 0.005, f"{int(r[3]/1000)}k", ha="center", va="bottom", fontsize=8)
-    ax.set_title("Class-I-length yield\n(fraction of predictions 8–11mers)")
-    ax.set_ylabel("fraction 8–11mers")
+        ax.text(i, r[2] + 0.005, f"{int(r[3] / 1000)}k", ha="center", va="bottom", fontsize=8)
+    ax.set_title("Class-I-length yield\n(fraction of predictions 8–11mers)")  # noqa: RUF001
+    ax.set_ylabel("fraction 8–11mers")  # noqa: RUF001
 
     ax = axes[1]
     w = 0.38

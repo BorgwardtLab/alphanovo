@@ -7,9 +7,7 @@ from pyprojroot import here
 
 # TODO: Split HLA-I/HLA-II grouping logic into helpers so C901 and PLR0912 suppressions can be removed.
 def build_hla_homozygous_allele_groups() -> tuple[dict, dict]:  # noqa: C901, PLR0912
-    with open(
-        here() / "experiments/immunopeptidomics/shared/PXD006939/hla_file_to_allele_mapping.json"
-    ) as f:
+    with open(here() / "experiments/immunopeptidomics/shared/PXD006939/hla_file_to_allele_mapping.json") as f:
         hla_file_to_allele_mapping = json.load(f)
 
     with open(here() / "experiments/immunopeptidomics/shared/PXD006939/file_mappings_exist.json") as f:

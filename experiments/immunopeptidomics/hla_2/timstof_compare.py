@@ -11,12 +11,13 @@ from __future__ import annotations
 import glob
 import os
 import sys
+from collections.abc import Callable
 
 import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(__file__))
-import binder_validation as bv  # noqa: E402
+import binder_validation as bv
 
 bv.NMII_HOME = "/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/netMHCIIpan-4.3"
 
@@ -28,7 +29,7 @@ CONF_Q = 0.75
 CAP = 4000
 
 
-def best_rank(peps: list[str], alleles: list[str], runner) -> np.ndarray:
+def best_rank(peps: list[str], alleles: list[str], runner: Callable[[list[str], str], list[float]]) -> np.ndarray:
     peps = [p for p in peps if 9 <= len(p) <= 25 and p.isalpha()]
     if not peps:
         return np.array([])
@@ -43,8 +44,9 @@ def load(model: str) -> pd.DataFrame | None:
         return None
     frames = []
     for f in fs:
-        x = pd.read_csv(f, usecols=lambda c: c in ("spec_idx", "score", "beam_rank",
-                                                   "peptide_prediction_detokenized_unmodified"))
+        x = pd.read_csv(
+            f, usecols=lambda c: c in ("spec_idx", "score", "beam_rank", "peptide_prediction_detokenized_unmodified")
+        )
         x["rawbase"] = os.path.basename(f)[: -len("_predictions.csv")]
         frames.append(x)
     p = pd.concat(frames, ignore_index=True)
@@ -69,14 +71,25 @@ def main() -> None:
         nb = bv.binder_fracs(best_rank(uniq, NMII_ALLELES, bv.run_nmii))
         md = bv.binder_fracs(best_rank(decoy, MIX_ALLELES, bv.run_mix))
         nd = bv.binder_fracs(best_rank(decoy, NMII_ALLELES, bv.run_nmii))
-        rows.append({"model": m, "n_pred": len(p), "n_9_25mer": len(hlaii),
-                     "frac_9_25": round(len(hlaii) / max(1, len(p)), 3),
-                     "n_uniq_conf": conf["pep"].nunique(), "n_scored": mb["n"],
-                     "mix_binder_le5": mb["le5"], "mix_decoy_le5": md["le5"],
-                     "nmii_binder_le5": nb["le5"], "nmii_decoy_le5": nd["le5"]})
-        print(f"  {m:14s} n_pred={len(p):8d} 9-25mer={len(hlaii):8d} uniq_conf={conf['pep'].nunique():7d} | "
-              f"mix binder5={mb['le5']} (decoy {md['le5']}) | nmii binder5={nb['le5']} (decoy {nd['le5']})",
-              flush=True)
+        rows.append(
+            {
+                "model": m,
+                "n_pred": len(p),
+                "n_9_25mer": len(hlaii),
+                "frac_9_25": round(len(hlaii) / max(1, len(p)), 3),
+                "n_uniq_conf": conf["pep"].nunique(),
+                "n_scored": mb["n"],
+                "mix_binder_le5": mb["le5"],
+                "mix_decoy_le5": md["le5"],
+                "nmii_binder_le5": nb["le5"],
+                "nmii_decoy_le5": nd["le5"],
+            }
+        )
+        print(
+            f"  {m:14s} n_pred={len(p):8d} 9-25mer={len(hlaii):8d} uniq_conf={conf['pep'].nunique():7d} | "
+            f"mix binder5={mb['le5']} (decoy {md['le5']}) | nmii binder5={nb['le5']} (decoy {nd['le5']})",
+            flush=True,
+        )
 
     summ = pd.DataFrame(rows)
     summ.to_csv(f"{EXT}/timstof_model_comparison.csv", index=False)

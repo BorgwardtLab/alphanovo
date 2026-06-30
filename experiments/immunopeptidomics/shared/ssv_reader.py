@@ -10,6 +10,7 @@ from __future__ import annotations
 import glob
 import os
 import re
+import tempfile
 
 import pandas as pd
 
@@ -42,10 +43,10 @@ def parse_ssv(path: str) -> pd.DataFrame:
 def allele_from_ssv_name(ssv_file: str) -> str:
     """`DRB0411_DRA0101_overnight.PSMexport.1.ssv` -> `DRB0411_DRA0101`."""
     m = re.match(r"([A-Z]{2,4}\d{3,4}(?:_[A-Za-z]+\d{3,4})?)", ssv_file)
-    return m.group(1) if m else ssv_file.split(".")[0]
+    return m.group(1) if m else ssv_file.split(".", maxsplit=1)[0]
 
 
-def build_ground_truth(ssv_dir: str, confident_only: bool = True) -> pd.DataFrame:
+def build_ground_truth(ssv_dir: str, *, confident_only: bool = True) -> pd.DataFrame:
     frames = []
     for f in sorted(glob.glob(os.path.join(ssv_dir, "*.ssv"))):
         d = parse_ssv(f)
@@ -62,9 +63,11 @@ def _demo() -> None:
     s = pd.DataFrame(
         {"filename": ["RAWX.123.123.2"], "sequence": ["AHALAVIVAGnQTWYVnPFS"], "score": [7.0], "reverseScore": [5.0]}
     )
-    s.to_csv("/tmp/_demo.ssv", sep=";", index=False)
-    d = parse_ssv("/tmp/_demo.ssv")
-    assert d.loc[0, "scan"] == 123 and d.loc[0, "charge"] == 2
+    demo_path = os.path.join(tempfile.gettempdir(), "_demo.ssv")
+    s.to_csv(demo_path, sep=";", index=False)
+    d = parse_ssv(demo_path)
+    assert d.loc[0, "scan"] == 123
+    assert d.loc[0, "charge"] == 2
     assert d.loc[0, "peptide_unmod"] == "AHALAVIVAGNQTWYVNPFS"  # lowercase n -> N, stripped
     assert d.loc[0, "nAA"] == 20
     print("ssv_reader demo OK")

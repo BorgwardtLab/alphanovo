@@ -512,7 +512,7 @@ def main(  # noqa: PLR0913
 ) -> None:
     """Submit binder prediction jobs and build confidence-threshold curves."""
     sample_subset = normalize_sample_subset(sample_subset)
-    percentiles = curve_percentile if curve_percentile else DEFAULT_CURVE_PERCENTILES
+    percentiles = curve_percentile or DEFAULT_CURVE_PERCENTILES
     specs = build_specs(percentiles, sample_subset)
     output_root = binder_recovery_root(sample_subset)
     action = "Reusing existing all-sample binding predictions for" if reuse_binding_predictions else "Submitting"

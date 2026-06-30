@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(__file__))
-import eval as ev  # noqa: E402
+import eval as ev
 
 
 def _auc(d: pd.DataFrame) -> float:
@@ -24,7 +24,7 @@ def _auc(d: pd.DataFrame) -> float:
     d = d.sort_values("score", ascending=False, na_position="last").reset_index(drop=True)
     cum = d["exact"].to_numpy().cumsum()
     n = np.arange(1, len(d) + 1)
-    trapz = np.trapezoid if hasattr(np, "trapezoid") else np.trapz
+    trapz = np.trapezoid if hasattr(np, "trapezoid") else np.trapz  # noqa: NPY201
     return float(trapz(cum / n, n / len(d)))
 
 
@@ -75,12 +75,20 @@ def evaluate_model(pred_dir: str, gt_parquet: str, out_prefix: str) -> pd.DataFr
     m["aa_recall"] = [ev.aa_recall(p, g) for p, g in zip(m["pep_pred"], m["pep_gt"], strict=False)]
 
     overall = summarize(m)
-    overall.update({"denovo_search_recovery": round(recovery, 4),
-                    "novel_peptides": len(pred_pepset - gt_pepset), "gt_peptides": len(gt_pepset)})
+    overall.update(
+        {
+            "denovo_search_recovery": round(recovery, 4),
+            "novel_peptides": len(pred_pepset - gt_pepset),
+            "gt_peptides": len(gt_pepset),
+        }
+    )
     per_allele = m.groupby("allele").apply(lambda d: pd.Series(summarize(d)), include_groups=False).reset_index()
-    m["len_bin"] = pd.cut(m["nAA"], [0, 12, 15, 18, 21, 25, 100],
-                          labels=["<=12", "13-15", "16-18", "19-21", "22-25", ">25"])
-    per_len = m.groupby("len_bin", observed=True).apply(lambda d: pd.Series(summarize(d)), include_groups=False).reset_index()
+    m["len_bin"] = pd.cut(
+        m["nAA"], [0, 12, 15, 18, 21, 25, 100], labels=["<=12", "13-15", "16-18", "19-21", "22-25", ">25"]
+    )
+    per_len = (
+        m.groupby("len_bin", observed=True).apply(lambda d: pd.Series(summarize(d)), include_groups=False).reset_index()
+    )
 
     pd.DataFrame([overall]).to_csv(f"{out_prefix}_overall.csv", index=False)
     per_allele.to_csv(f"{out_prefix}_per_allele.csv", index=False)
