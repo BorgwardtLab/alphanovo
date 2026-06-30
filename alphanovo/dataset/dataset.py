@@ -134,7 +134,6 @@ class BaseSpectraDataset(Dataset):
 
         context = self._context_lookup.get_context(project, partition, raw_name)
         if context is None:
-            # TODO: add data
             logger.warning(f"Context not found for: {project}/{partition}/{raw_name}")
             return np.zeros(self._context_lookup.context_dim, dtype=np.float32)
         return context
