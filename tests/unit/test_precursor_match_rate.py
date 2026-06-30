@@ -1,56 +1,13 @@
 """Tests for the PrecursorMatchRate metric."""
 
-import os
-from datetime import timedelta
-
 import pytest
 import torch
-import torch.distributed as dist
 
 from alphanovo.errors import NoIsolationWindowError
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.metrics import PrecursorMatchRate
-from tests.unit.distributed_utils import run_spawn_workers
 
 alphabet = Alphabet()
-
-
-def _match_rate_ddp_worker(rank: int, world_size: int, init_method: str, payload: dict, queue) -> None:
-    """Update PrecursorMatchRate on one rank's shard and return the synced result.
-
-    Each rank updates the metric with a disjoint slice of the batch and calls
-    ``compute()``, which all-reduces the summed ``matches_preds``/``count`` state.
-    A correct distributed reduction yields the same value on every rank as a
-    single process over the full batch.
-    """
-    torch.cuda.set_device(rank)
-    device = torch.device(f"cuda:{rank}")
-    timeout_s = int(os.environ.get("DDP_TIMEOUT_SECONDS", "300"))
-    dist.init_process_group(
-        backend="nccl",
-        init_method=init_method,
-        rank=rank,
-        world_size=world_size,
-        timeout=timedelta(seconds=timeout_s),
-    )
-    try:
-        metric = PrecursorMatchRate(
-            Alphabet(),
-            match_mode="window",
-            precursor_mass_tol=50.0,
-            isotope_error_range=(0, 1),
-        ).to(device)
-        tokens = torch.tensor(payload["tokens"][rank], dtype=torch.long, device=device)
-        metric.update(
-            tokens,
-            tokens,
-            prec_mz=torch.tensor(payload["mz"][rank], dtype=torch.float32, device=device),
-            prec_charge=torch.tensor(payload["charge"][rank], dtype=torch.float32, device=device),
-            isolation_windows=torch.tensor(payload["windows"][rank], dtype=torch.float32, device=device),
-        )
-        queue.put((rank, float(metric.compute().item())))
-    finally:
-        dist.destroy_process_group()
 
 
 def _match_rate_metric(match_mode: str) -> PrecursorMatchRate:
@@ -164,55 +121,3 @@ def test_window_mode_without_windows_raises(encode_peptides) -> None:
     metric = _match_rate_metric("window")
     with pytest.raises(NoIsolationWindowError):
         metric.update(tokens, tokens, prec_mz=torch.tensor([mz]), prec_charge=torch.tensor([2]))
-
-
-@pytest.mark.skipif(
-    not torch.cuda.is_available() or torch.cuda.device_count() < 2,
-    reason="Requires 2 CUDA devices (skips on machines without 2 GPUs).",
-)
-def test_multi_gpu_state_reduction_matches_single_process(encode_peptides) -> None:
-    """Distributed sum-reduction yields the same rate as a single-process update.
-
-    Splits a 4-item batch (3 matching windows, 1 non-matching) across 2 ranks and
-    verifies every rank's synced ``compute()`` equals the single-process value, so
-    ``matches_preds``/``count`` aggregate correctly under DDP.
-    """
-    if not dist.is_available() or not dist.is_nccl_available():
-        pytest.skip("torch.distributed NCCL backend not available")
-    if dist.is_initialized():
-        pytest.skip("torch.distributed already initialized in this process")
-
-    tokens, mz = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
-    all_tokens = tokens.repeat(4, 1)
-    windows = [[mz, 0.5, 0.5], [mz, 0.5, 0.5], [mz, 0.5, 0.5], [mz + 10.0, 0.1, 0.1]]
-
-    reference = _match_rate_metric("window")
-    reference.update(
-        all_tokens,
-        all_tokens,
-        prec_mz=torch.tensor([mz] * 4),
-        prec_charge=torch.tensor([2] * 4),
-        isolation_windows=torch.tensor(windows),
-    )
-    expected = reference.compute().item()
-    assert expected == pytest.approx(0.75)
-
-    token_rows = all_tokens.tolist()
-    payload = {
-        "tokens": [token_rows[:2], token_rows[2:]],
-        "mz": [[mz, mz], [mz, mz]],
-        "charge": [[2, 2], [2, 2]],
-        "windows": [windows[:2], windows[2:]],
-    }
-
-    results = dict(
-        run_spawn_workers(
-            _match_rate_ddp_worker,
-            extra_args=(payload,),
-            world_size=2,
-            timeout=60.0,
-            hang_message="PrecursorMatchRate DDP workers appear to have hung.",
-        )
-    )
-    assert results[0] == pytest.approx(expected)
-    assert results[1] == pytest.approx(expected)

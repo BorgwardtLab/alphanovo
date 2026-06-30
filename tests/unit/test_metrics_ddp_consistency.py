@@ -71,6 +71,16 @@ def _mass_inputs() -> dict[str, torch.Tensor | None]:
     return {"preds": preds, "targets": targets, "prec_mz": prec_mz, "prec_charge": charge}
 
 
+def _mass_window_inputs() -> dict[str, torch.Tensor | None]:
+    """Inputs for window-mode PrecursorMatchRate: each spectrum's isolation window is centered on its m/z."""
+    inputs = _mass_inputs()
+    prec_mz = inputs["prec_mz"]
+    assert prec_mz is not None
+    offsets = torch.full((prec_mz.shape[0], 1), 0.5)
+    inputs["isolation_windows"] = torch.cat([prec_mz.unsqueeze(1), offsets, offsets], dim=1)
+    return inputs
+
+
 def _pr_batched_inputs() -> dict[str, torch.Tensor | None]:
     """``MassPrecisionRecallBatched.update`` takes prec/conf positionally but ignores them here."""
     return {**_seq_inputs(), "prec_mz": None, "prec_charge": None, "conf": None}
@@ -103,6 +113,10 @@ _METRIC_SPECS: dict[str, _MetricSpec] = {
     "precursor_match_rate_ppm": _MetricSpec(
         lambda: PrecursorMatchRate(alphabet, match_mode="ppm", precursor_mass_tol=50.0, isotope_error_range=(0, 1)),
         _mass_inputs,
+    ),
+    "precursor_match_rate_window": _MetricSpec(
+        lambda: PrecursorMatchRate(alphabet, match_mode="window", precursor_mass_tol=50.0, isotope_error_range=(0, 1)),
+        _mass_window_inputs,
     ),
 }
 
