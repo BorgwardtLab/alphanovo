@@ -1,10 +1,7 @@
 """Tests for the PrecursorMatchRate metric."""
 
 import os
-import socket
-import time
 from datetime import timedelta
-from multiprocessing import get_context
 
 import pytest
 import torch
@@ -13,14 +10,9 @@ import torch.distributed as dist
 from alphanovo.errors import NoIsolationWindowError
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.metrics import PrecursorMatchRate
+from tests.unit.distributed_utils import run_spawn_workers
 
 alphabet = Alphabet()
-
-
-def _find_free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
 
 
 def _match_rate_ddp_worker(rank: int, world_size: int, init_method: str, payload: dict, queue) -> None:
@@ -213,30 +205,14 @@ def test_multi_gpu_state_reduction_matches_single_process(encode_peptides) -> No
         "windows": [windows[:2], windows[2:]],
     }
 
-    world_size = 2
-    init_method = f"tcp://127.0.0.1:{_find_free_port()}"
-    ctx = get_context("spawn")
-    queue = ctx.Queue()
-    procs = [
-        ctx.Process(target=_match_rate_ddp_worker, args=(rank, world_size, init_method, payload, queue))
-        for rank in range(world_size)
-    ]
-    for p in procs:
-        p.start()
-
-    deadline = time.monotonic() + 60.0
-    while time.monotonic() < deadline and any(p.is_alive() for p in procs):
-        time.sleep(0.1)
-    if any(p.is_alive() for p in procs):
-        for p in procs:
-            p.terminate()
-        for p in procs:
-            p.join(timeout=5)
-        pytest.fail("PrecursorMatchRate DDP workers appear to have hung.")
-
-    if any(p.exitcode != 0 for p in procs):
-        pytest.fail(f"DDP workers failed: exit_codes={[p.exitcode for p in procs]}")
-
-    results = dict(queue.get_nowait() for _ in range(world_size))
+    results = dict(
+        run_spawn_workers(
+            _match_rate_ddp_worker,
+            extra_args=(payload,),
+            world_size=2,
+            timeout=60.0,
+            hang_message="PrecursorMatchRate DDP workers appear to have hung.",
+        )
+    )
     assert results[0] == pytest.approx(expected)
     assert results[1] == pytest.approx(expected)
