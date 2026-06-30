@@ -27,8 +27,12 @@ def best_rank(peptides: list[str], alleles: list[str] = A375_ALLELES) -> np.ndar
         inp, xls = f"{td}/in.txt", f"{td}/out.xls"
         with open(inp, "w") as f:
             f.write("\n".join(peptides) + "\n")
-        subprocess.run([NM, "-p", inp, "-a", ",".join(alleles), "-xls", "-xlsfile", xls],
-                       capture_output=True, text=True)
+        subprocess.run(  # noqa: S603
+            [NM, "-p", inp, "-a", ",".join(alleles), "-xls", "-xlsfile", xls],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
         if not os.path.exists(xls):
             return np.array([])
         d = pd.read_csv(xls, sep="\t", skiprows=1)  # row 1 = allele names; row 2 = Pos/Peptide/.../Rank...
@@ -41,9 +45,11 @@ def best_rank(peptides: list[str], alleles: list[str] = A375_ALLELES) -> np.ndar
 def binder_fracs(ranks: np.ndarray) -> dict:
     r = ranks[~np.isnan(ranks)]
     n = len(r)
-    return {"n": n,
-            "strong_le0.5": round((r <= 0.5).mean(), 3) if n else float("nan"),
-            "binder_le2": round((r <= 2.0).mean(), 3) if n else float("nan")}
+    return {
+        "n": n,
+        "strong_le0.5": round((r <= 0.5).mean(), 3) if n else float("nan"),
+        "binder_le2": round((r <= 2.0).mean(), 3) if n else float("nan"),
+    }
 
 
 def shuffle_decoy(peps: list[str], seed: int) -> list[str]:

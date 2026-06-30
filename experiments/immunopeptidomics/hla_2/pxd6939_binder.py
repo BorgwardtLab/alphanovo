@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(__file__))
-import binder_validation as bv  # noqa: E402
+import binder_validation as bv
 
 
 def norm_allele(a: str) -> str:
@@ -45,12 +45,16 @@ def main() -> None:
     gt = pd.read_parquet(gt_path)
     gt["pep_il"] = gt["peptide_unmod"].str.upper().str.replace("I", "L")
     raw2samp = gt.drop_duplicates("rawbase").set_index("rawbase")["sample"].to_dict()
-    samp_dr = {s: [norm_allele(a) for a in d.split(";") if a] for s, d in gt.drop_duplicates("sample")[["sample", "dr"]].values}
+    samp_dr = {
+        s: [norm_allele(a) for a in d.split(";") if a]
+        for s, d in gt.drop_duplicates("sample")[["sample", "dr"]].to_numpy()
+    }
 
     frames = []
     for f in glob.glob(f"{pred_dir}/*_predictions.csv"):
-        d = pd.read_csv(f, usecols=lambda c: c in ("spec_idx", "score", "beam_rank",
-                                                    "peptide_prediction_detokenized_unmodified"))
+        d = pd.read_csv(
+            f, usecols=lambda c: c in ("spec_idx", "score", "beam_rank", "peptide_prediction_detokenized_unmodified")
+        )
         d["rawbase"] = os.path.basename(f)[: -len("_predictions.csv")]
         frames.append(d)
     preds = pd.concat(frames, ignore_index=True)
@@ -79,8 +83,11 @@ def main() -> None:
                 fr = bv.binder_fracs(best_rank(peps, alleles, pred))
                 row[f"{pred}_{name}_le5"] = fr["le5"]
         rows.append(row)
-        print(f"{s:10s} mixGT={row['mix_GT_le5']} mixNovel={row['mix_DNnovel_le5']} mixDecoy={row['mix_decoy_le5']} | "
-              f"nmiiNovel={row['nmii_DNnovel_le5']} nmiiDecoy={row['nmii_decoy_le5']}", flush=True)
+        print(
+            f"{s:10s} mixGT={row['mix_GT_le5']} mixNovel={row['mix_DNnovel_le5']} mixDecoy={row['mix_decoy_le5']} | "
+            f"nmiiNovel={row['nmii_DNnovel_le5']} nmiiDecoy={row['nmii_decoy_le5']}",
+            flush=True,
+        )
     res = pd.DataFrame(rows)
     res.to_csv(out_csv, index=False)
     if len(res):

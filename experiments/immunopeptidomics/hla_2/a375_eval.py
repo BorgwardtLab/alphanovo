@@ -12,13 +12,11 @@ import glob
 import os
 import sys
 
-import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "shared"))
-import binder_classI as bc  # noqa: E402
-import eval as ev  # noqa: E402
+import binder_classI as bc
 
 EXT = "/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/external_bench/a375_hlai"
 MODELS = ["alphanovo", "casanovo", "instanovo", "instanovoplus", "modanovo", "primenovo", "rnova"]

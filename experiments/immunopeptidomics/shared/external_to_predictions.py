@@ -89,8 +89,8 @@ def write_predictions_direct(df: pd.DataFrame, out_dir: str) -> int:
     os.makedirs(out_dir, exist_ok=True)
     total = 0
     for rawbase, g in df.groupby("rawbase"):
-        g = g[g["pep"].str.len() > 0]
-        out = g.rename(columns={"pep": "peptide_prediction_detokenized_unmodified"})[
+        nonempty = g[g["pep"].str.len() > 0]
+        out = nonempty.rename(columns={"pep": "peptide_prediction_detokenized_unmodified"})[
             ["spec_idx", "score", "peptide_prediction_detokenized_unmodified"]
         ]
         out.to_csv(f"{out_dir}/{rawbase}_predictions.csv", index=False)
@@ -103,35 +103,41 @@ def parse_primenovo(tsv_path: str) -> pd.DataFrame:
     label = MGF TITLE = ``Index={spec_idx}``. -> [spec_idx, pep, score]."""
     d = pd.read_csv(tsv_path, sep="\t")
     idx = d["label"].astype(str).str.extract(r"Index=(\d+)")[0]
-    return pd.DataFrame({
-        "spec_idx": pd.to_numeric(idx, errors="coerce").astype("Int64"),
-        "pep": d["prediction"].map(strip_mods),
-        "score": pd.to_numeric(d["score"], errors="coerce"),
-    }).dropna(subset=["spec_idx"])
+    return pd.DataFrame(
+        {
+            "spec_idx": pd.to_numeric(idx, errors="coerce").astype("Int64"),
+            "pep": d["prediction"].map(strip_mods),
+            "score": pd.to_numeric(d["score"], errors="coerce"),
+        }
+    ).dropna(subset=["spec_idx"])
 
 
 def parse_rnova(csv_path: str) -> pd.DataFrame:
     """RNovA FDR-stage2 output ``title,sequence,score`` where title = SCANS = spec_idx.
     -> [spec_idx, pep, score]."""
     d = pd.read_csv(csv_path)
-    return pd.DataFrame({
-        "spec_idx": pd.to_numeric(d["title"], errors="coerce").astype("Int64"),
-        "pep": d["sequence"].map(strip_mods),
-        "score": pd.to_numeric(d["score"], errors="coerce"),
-    }).dropna(subset=["spec_idx"])
+    return pd.DataFrame(
+        {
+            "spec_idx": pd.to_numeric(d["title"], errors="coerce").astype("Int64"),
+            "pep": d["sequence"].map(strip_mods),
+            "score": pd.to_numeric(d["score"], errors="coerce"),
+        }
+    ).dropna(subset=["spec_idx"])
 
 
-def parse_instanovo(csv_path: str, pep_col: str, score_col: str, listcol: bool = False) -> pd.DataFrame:
+def parse_instanovo(csv_path: str, pep_col: str, score_col: str, *, listcol: bool = False) -> pd.DataFrame:
     """-> DataFrame[rawbase, pos, pep, score] from a multi-file InstaNovo CSV."""
     d = pd.read_csv(csv_path)
     d = d[d[pep_col].notna()]
     seqs = d[pep_col].map(_join_tokens) if listcol else d[pep_col]
-    return pd.DataFrame({
-        "rawbase": d["experiment_name"].astype(str).to_numpy(),
-        "pos": d["scan_number"].astype(int).to_numpy(),
-        "pep": seqs.map(strip_mods).to_numpy(),
-        "score": pd.to_numeric(d[score_col], errors="coerce").to_numpy(),
-    })
+    return pd.DataFrame(
+        {
+            "rawbase": d["experiment_name"].astype(str).to_numpy(),
+            "pos": d["scan_number"].astype(int).to_numpy(),
+            "pep": seqs.map(strip_mods).to_numpy(),
+            "score": pd.to_numeric(d[score_col], errors="coerce").to_numpy(),
+        }
+    )
 
 
 def write_predictions(df: pd.DataFrame, mgf_dir: str, out_dir: str) -> int:
@@ -144,10 +150,10 @@ def write_predictions(df: pd.DataFrame, mgf_dir: str, out_dir: str) -> int:
             print(f"  MISSING mgf for {rawbase}", flush=True)
             continue
         pos2idx = mgf_pos_to_specidx(mgf)
-        g = g[(g["pos"] >= 0) & (g["pos"] < len(pos2idx))].copy()
-        g["spec_idx"] = [pos2idx[p] for p in g["pos"]]
-        g = g[g["pep"].str.len() > 0]
-        out = g.rename(columns={"pep": "peptide_prediction_detokenized_unmodified"})[
+        in_range = g[(g["pos"] >= 0) & (g["pos"] < len(pos2idx))].copy()
+        in_range["spec_idx"] = [pos2idx[p] for p in in_range["pos"]]
+        nonempty = in_range[in_range["pep"].str.len() > 0]
+        out = nonempty.rename(columns={"pep": "peptide_prediction_detokenized_unmodified"})[
             ["spec_idx", "score", "peptide_prediction_detokenized_unmodified"]
         ]
         out.to_csv(f"{out_dir}/{rawbase}_predictions.csv", index=False)
@@ -181,7 +187,7 @@ def main() -> None:
     elif tool == "instanovo":
         _, _, csv, mgf_dir, out_dir, pep_col, score_col = sys.argv[:7]
         listcol = len(sys.argv) > 7 and sys.argv[7].lower() in ("1", "true", "list")
-        df = parse_instanovo(csv, pep_col, score_col, listcol)
+        df = parse_instanovo(csv, pep_col, score_col, listcol=listcol)
         n = write_predictions(df, mgf_dir, out_dir)
     else:
         raise SystemExit(f"unknown tool {tool}")

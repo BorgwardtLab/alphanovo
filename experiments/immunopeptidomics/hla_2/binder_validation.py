@@ -56,8 +56,13 @@ def run_mix(peptides: list[str], allele: str) -> np.ndarray:
         inp, out = f"{td}/in.txt", f"{td}/out.txt"
         with open(inp, "w") as f:
             f.write("\n".join(peptides) + "\n")
-        r = subprocess.run([MIX_BIN, "-i", inp, "-o", out, "-a", allele, "--no_context"],
-                           capture_output=True, text=True, cwd=MIX_DIR)
+        r = subprocess.run(  # noqa: S603
+            [MIX_BIN, "-i", inp, "-o", out, "-a", allele, "--no_context"],
+            capture_output=True,
+            text=True,
+            cwd=MIX_DIR,
+            check=False,
+        )
         if not os.path.exists(out):
             sys.stderr.write(f"[{allele}] mix failed: {r.stderr[-300:]}\n")
             return np.array([])
@@ -91,22 +96,31 @@ def run_nmii(peptides: list[str], allele: str) -> np.ndarray:
         inp, xls = f"{td}/in.txt", f"{td}/out.xls"
         with open(inp, "w") as f:
             f.write("\n".join(peptides) + "\n")
-        subprocess.run([f"{NMII_HOME}/netMHCIIpan", "-f", inp, "-inptype", "1", "-a", allele,
-                        "-xls", "-xlsfile", xls], capture_output=True, text=True)
+        subprocess.run(  # noqa: S603
+            [f"{NMII_HOME}/netMHCIIpan", "-f", inp, "-inptype", "1", "-a", allele, "-xls", "-xlsfile", xls],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
         if not os.path.exists(xls):
             return np.array([])
         d = pd.read_csv(xls, sep="\t", skiprows=2)  # skip the '#cmd' line + the allele-name row
-        col = next((c for c in d.columns if c.lower().startswith("rank") and "el" in c.lower()),
-                   next((c for c in d.columns if c.lower().startswith("rank")), None))
+        col = next(
+            (c for c in d.columns if c.lower().startswith("rank") and "el" in c.lower()),
+            next((c for c in d.columns if c.lower().startswith("rank")), None),
+        )
         return pd.to_numeric(d[col], errors="coerce").to_numpy() if col else np.array([])
 
 
 def binder_fracs(ranks: np.ndarray) -> dict:
     r = ranks[~np.isnan(ranks)]
     n = len(r)
-    return {"n": n, "le2": round((r <= 2).mean(), 3) if n else float("nan"),
-            "le5": round((r <= 5).mean(), 3) if n else float("nan"),
-            "le10": round((r <= 10).mean(), 3) if n else float("nan")}
+    return {
+        "n": n,
+        "le2": round((r <= 2).mean(), 3) if n else float("nan"),
+        "le5": round((r <= 5).mean(), 3) if n else float("nan"),
+        "le10": round((r <= 10).mean(), 3) if n else float("nan"),
+    }
 
 
 def shuffle_decoy(peps: list[str], seed: int) -> list[str]:
@@ -129,9 +143,11 @@ def main() -> None:
     # load predictions, map allele, top-beam only
     frames = []
     import glob
+
     for f in glob.glob(f"{pred_dir}/*_predictions.csv"):
-        d = pd.read_csv(f, usecols=lambda c: c in ("spec_idx", "score", "beam_rank",
-                                                    "peptide_prediction_detokenized_unmodified"))
+        d = pd.read_csv(
+            f, usecols=lambda c: c in ("spec_idx", "score", "beam_rank", "peptide_prediction_detokenized_unmodified")
+        )
         d["rawbase"] = os.path.basename(f)[: -len("_predictions.csv")]
         frames.append(d)
     preds = pd.concat(frames, ignore_index=True)
@@ -157,11 +173,14 @@ def main() -> None:
         else:
             novel, rec = [], []
         decoy = shuffle_decoy(gt_peps[:3000], seed=abs(hash(tag)) % (2**31))
-        row = {"allele": tag, "mix_allele": mix,
-               **{f"GT_{k}": v for k, v in binder_fracs(run_mix(gt_peps[:5000], mix)).items()},
-               **{f"DNrec_{k}": v for k, v in binder_fracs(run_mix(rec[:5000], mix)).items()},
-               **{f"DNnovel_{k}": v for k, v in binder_fracs(run_mix(novel[:5000], mix)).items()},
-               **{f"decoy_{k}": v for k, v in binder_fracs(run_mix(decoy, mix)).items()}}
+        row = {
+            "allele": tag,
+            "mix_allele": mix,
+            **{f"GT_{k}": v for k, v in binder_fracs(run_mix(gt_peps[:5000], mix)).items()},
+            **{f"DNrec_{k}": v for k, v in binder_fracs(run_mix(rec[:5000], mix)).items()},
+            **{f"DNnovel_{k}": v for k, v in binder_fracs(run_mix(novel[:5000], mix)).items()},
+            **{f"decoy_{k}": v for k, v in binder_fracs(run_mix(decoy, mix)).items()},
+        }
         if NMII_HOME:
             nm = to_nmii_allele(tag)
             if nm:
@@ -169,8 +188,11 @@ def main() -> None:
                 row.update({f"nmii_DNnovel_{k}": v for k, v in binder_fracs(run_nmii(novel[:5000], nm)).items()})
                 row.update({f"nmii_decoy_{k}": v for k, v in binder_fracs(run_nmii(decoy, nm)).items()})
         rows.append(row)
-        print(f"{tag:18s} {mix:26s} GT5={row['GT_le5']} DNnovel5={row['DNnovel_le5']} "
-              f"decoy5={row['decoy_le5']} (n_novel={row['DNnovel_n']})", flush=True)
+        print(
+            f"{tag:18s} {mix:26s} GT5={row['GT_le5']} DNnovel5={row['DNnovel_le5']} "
+            f"decoy5={row['decoy_le5']} (n_novel={row['DNnovel_n']})",
+            flush=True,
+        )
     res = pd.DataFrame(rows)
     res.to_csv(out_csv, index=False)
     if len(res):

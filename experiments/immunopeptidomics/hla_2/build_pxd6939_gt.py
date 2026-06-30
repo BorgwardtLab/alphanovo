@@ -16,7 +16,7 @@ import sys
 import pandas as pd
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "shared", "PXD006939"))
-from fdr_control import read_msfragger_pep_xml  # noqa: E402
+from fdr_control import read_msfragger_pep_xml
 
 
 def sample_of(raw: str) -> str | None:
@@ -26,7 +26,8 @@ def sample_of(raw: str) -> str | None:
 
 def main() -> None:
     search_dir, mapping_json, out = sys.argv[1], sys.argv[2], sys.argv[3]
-    mp = json.load(open(mapping_json))
+    with open(mapping_json) as f:
+        mp = json.load(f)
     samp_dr: dict[str, list[str]] = {}
     for v in mp.values():
         if v.get("class") == "II":

@@ -17,12 +17,13 @@ from __future__ import annotations
 import glob
 import os
 import sys
+from collections.abc import Callable
 
 import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(__file__))
-import binder_validation as bv  # noqa: E402
+import binder_validation as bv
 
 bv.NMII_HOME = "/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/netMHCIIpan-4.3"
 
@@ -33,7 +34,7 @@ CONF_Q = 0.75
 CAP = 5000
 
 
-def best_rank(peps: list[str], alleles: list[str], runner) -> np.ndarray:
+def best_rank(peps: list[str], alleles: list[str], runner: Callable[[list[str], str], list[float]]) -> np.ndarray:
     """Min %rank across alleles, per peptide. Pre-filter to 9-25mers so the runner returns aligned arrays."""
     peps = [p for p in peps if 9 <= len(p) <= 25 and p.isalpha()]
     if not peps:
@@ -53,8 +54,7 @@ def best_rank(peps: list[str], alleles: list[str], runner) -> np.ndarray:
 def main() -> None:
     frames = []
     for f in glob.glob(f"{EXT}/predictions/*_predictions.csv"):
-        d = pd.read_csv(f, usecols=lambda c: c in ("score", "beam_rank",
-                                                   "peptide_prediction_detokenized_unmodified"))
+        d = pd.read_csv(f, usecols=lambda c: c in ("score", "beam_rank", "peptide_prediction_detokenized_unmodified"))
         d["titration"] = os.path.basename(f).split("_titration")[0].split("_")[-1]  # 1e6/1e7/2e7/4e7
         frames.append(d)
     p = pd.concat(frames, ignore_index=True)
@@ -71,17 +71,26 @@ def main() -> None:
     print(f"pooled predictions={len(p)}  confident(9-25mer)={len(conf)}  unique scored={len(uniq)}", flush=True)
 
     rows = []
-    for tool, alleles, runner in [("mixmhc2pred", MIX_ALLELES, bv.run_mix),
-                                  ("netmhciipan", NMII_ALLELES, bv.run_nmii)]:
+    for tool, alleles, runner in [("mixmhc2pred", MIX_ALLELES, bv.run_mix), ("netmhciipan", NMII_ALLELES, bv.run_nmii)]:
         cb = bv.binder_fracs(best_rank(uniq, alleles, runner))
         db = bv.binder_fracs(best_rank(decoy, alleles, runner))
-        rows.append({"tool": tool, "n_scored": cb["n"],
-                     "confident_binder_le2": cb["le2"], "confident_binder_le5": cb["le5"],
-                     "confident_binder_le10": cb["le10"],
-                     "decoy_binder_le2": db["le2"], "decoy_binder_le5": db["le5"],
-                     "decoy_binder_le10": db["le10"]})
-        print(f"  {tool:12s} confident: le2={cb['le2']} le5={cb['le5']} le10={cb['le10']} "
-              f"| decoy: le5={db['le5']} (n={cb['n']})", flush=True)
+        rows.append(
+            {
+                "tool": tool,
+                "n_scored": cb["n"],
+                "confident_binder_le2": cb["le2"],
+                "confident_binder_le5": cb["le5"],
+                "confident_binder_le10": cb["le10"],
+                "decoy_binder_le2": db["le2"],
+                "decoy_binder_le5": db["le5"],
+                "decoy_binder_le10": db["le10"],
+            }
+        )
+        print(
+            f"  {tool:12s} confident: le2={cb['le2']} le5={cb['le5']} le10={cb['le10']} "
+            f"| decoy: le5={db['le5']} (n={cb['n']})",
+            flush=True,
+        )
 
     out = pd.DataFrame(rows)
     out.to_csv(f"{EXT}/timstof_binder_summary.csv", index=False)

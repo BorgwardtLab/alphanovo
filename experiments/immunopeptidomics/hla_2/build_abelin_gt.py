@@ -15,13 +15,13 @@ import pandas as pd
 
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "shared"))
-import ssv_reader  # noqa: E402
+import ssv_reader
 
 
 def main() -> None:
-    classII_search_dir, out = sys.argv[1], sys.argv[2]
+    class_ii_search_dir, out = sys.argv[1], sys.argv[2]
     frames = []
-    for allele_dir in sorted(glob.glob(os.path.join(classII_search_dir, "*"))):
+    for allele_dir in sorted(glob.glob(os.path.join(class_ii_search_dir, "*"))):
         if not os.path.isdir(allele_dir):
             continue
         allele = os.path.basename(allele_dir)

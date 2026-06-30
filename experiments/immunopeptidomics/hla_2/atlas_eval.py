@@ -17,10 +17,10 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(__file__))
-import binder_validation as bv  # noqa: E402
+import binder_validation as bv
 
 
-def il(s) -> str:
+def il(s: str) -> str:
     return str(s).upper().replace("I", "L")
 
 
@@ -78,20 +78,31 @@ def main() -> None:
         recovery = len(set(p["pep_il"]) & atlas) / max(1, len(atlas))
         novel = p[(~p["pep_il"].isin(atlas)) & (p["score"] >= thr)]["pep_il"].unique().tolist()
         decoy = bv.shuffle_decoy(list(atlas)[:3000], seed=abs(hash(donor)) % (2**31))
-        row = {"donor": donor, "dr": ";".join(dr), "atlas_peps": len(atlas),
-               "recovery": round(recovery, 3), "n_novel": len(novel)}
+        row = {
+            "donor": donor,
+            "dr": ";".join(dr),
+            "atlas_peps": len(atlas),
+            "recovery": round(recovery, 3),
+            "n_novel": len(novel),
+        }
         for pred in ("mix", "nmii"):
             for name, peps in (("atlas", list(atlas)[:5000]), ("novel", novel[:5000]), ("decoy", decoy)):
                 row[f"{pred}_{name}_le5"] = bv.binder_fracs(best_rank(peps, dr, pred))["le5"]
         rows.append(row)
-        print(f"{donor:14s} recovery={row['recovery']} novelBind mix={row['mix_novel_le5']} "
-              f"nmii={row['nmii_novel_le5']} decoy={row['mix_decoy_le5']} (n_novel={row['n_novel']})", flush=True)
+        print(
+            f"{donor:14s} recovery={row['recovery']} novelBind mix={row['mix_novel_le5']} "
+            f"nmii={row['nmii_novel_le5']} decoy={row['mix_decoy_le5']} (n_novel={row['n_novel']})",
+            flush=True,
+        )
     res = pd.DataFrame(rows)
     res.to_csv(out, index=False)
     if len(res):
-        print("\nWEIGHTED: recovery=%.3f mixNovel=%.3f nmiiNovel=%.3f decoy=%.3f"
-              % (res["recovery"].mean(), res["mix_novel_le5"].mean(), res["nmii_novel_le5"].mean(),
-                 res["mix_decoy_le5"].mean()))
+        print(
+            f"\nWEIGHTED: recovery={res['recovery'].mean():.3f} "
+            f"mixNovel={res['mix_novel_le5'].mean():.3f} "
+            f"nmiiNovel={res['nmii_novel_le5'].mean():.3f} "
+            f"decoy={res['mix_decoy_le5'].mean():.3f}"
+        )
 
 
 if __name__ == "__main__":

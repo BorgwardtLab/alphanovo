@@ -11,16 +11,16 @@ import glob
 import os
 import sys
 
-import matplotlib
+import matplotlib as mpl
 
-matplotlib.use("Agg")
+mpl.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "shared"))
-import eval as ev  # noqa: E402
+import eval as ev
 
 try:
     from rapidfuzz.distance import Levenshtein
@@ -40,7 +40,7 @@ DATASETS = [
 ]
 
 
-def curve(pred_dir: str, gt_parquet: str):
+def curve(pred_dir: str, gt_parquet: str) -> tuple[np.ndarray, np.ndarray, np.ndarray, int] | None:
     gtp = f"{BASE}/{gt_parquet}"
     if not os.path.exists(gtp) or not glob.glob(f"{BASE}/{pred_dir}/*_predictions.csv"):
         return None

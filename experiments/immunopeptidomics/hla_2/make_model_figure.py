@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import os
 
-import matplotlib
+import matplotlib as mpl
 
-matplotlib.use("Agg")
+mpl.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from matplotlib.figure import Figure
 
 EXT = "/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/external_bench"
 OUTDIR = "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/figures/benchmark"
@@ -32,23 +33,23 @@ MODELS = [
 ]
 
 
-def overall(dkey, mkey):
+def overall(dkey: str, mkey: str) -> pd.Series | None:
     p = f"{EXT}/{dkey}/eval_{mkey}_overall.csv"
     return pd.read_csv(p).iloc[0] if os.path.exists(p) else None
 
 
-def curve(dkey, mkey):
+def curve(dkey: str, mkey: str) -> pd.DataFrame | None:
     p = f"{EXT}/{dkey}/eval_{mkey}_curve.csv"
     return pd.read_csv(p) if os.path.exists(p) else None
 
 
-def binder(dkey, mkey):
+def binder(dkey: str, mkey: str) -> dict[str, float] | None:
     p = f"{EXT}/{dkey}/binder_{mkey}.csv"
     if not os.path.exists(p):
         return None
     d = pd.read_csv(p)
 
-    def col(*names):
+    def col(*names: str) -> float:
         for n in names:
             if n in d:
                 v = pd.to_numeric(d[n], errors="coerce").dropna()
@@ -56,12 +57,14 @@ def binder(dkey, mkey):
                     return float(v.mean())
         return np.nan
 
-    return {"novel": col("DNnovel_le5", "mix_DNnovel_le5"),
-            "decoy": col("decoy_le5", "mix_decoy_le5"),
-            "gt": col("GT_le5", "mix_GT_le5")}
+    return {
+        "novel": col("DNnovel_le5", "mix_DNnovel_le5"),
+        "decoy": col("decoy_le5", "mix_decoy_le5"),
+        "gt": col("GT_le5", "mix_GT_le5"),
+    }
 
 
-def save(fig, name):
+def save(fig: Figure, name: str) -> None:
     fig.tight_layout()
     fig.savefig(f"{OUTDIR}/{name}.png", dpi=200, bbox_inches="tight")
     fig.savefig(f"{OUTDIR}/{name}.pdf", bbox_inches="tight")
@@ -69,7 +72,7 @@ def save(fig, name):
     print("  saved", name)
 
 
-def bar_panel(metric, ylabel, title, fname):
+def bar_panel(metric: str, ylabel: str, title: str, fname: str) -> None:
     x = np.arange(len(DATASETS))
     w = 0.8 / len(MODELS)
     fig, ax = plt.subplots(figsize=(7.0, 4.3))
@@ -96,7 +99,7 @@ def bar_panel(metric, ylabel, title, fname):
     save(fig, fname)
 
 
-def coverage_panel(ycol, ylabel, title, fname):
+def coverage_panel(ycol: str, ylabel: str, title: str, fname: str) -> None:
     avail = [(dk, dl) for dk, dl in DATASETS if any(curve(dk, m[0]) is not None for m in MODELS)]
     if not avail:
         return
@@ -117,15 +120,14 @@ def coverage_panel(ycol, ylabel, title, fname):
     save(fig, fname)
 
 
-def main():
+def main() -> None:
     os.makedirs(OUTDIR, exist_ok=True)
-    bar_panel("peptide_exact_recall", "peptide exact recall",
-              "Peptide exact recall by model", "panel_model_peptide_recall")
+    bar_panel(
+        "peptide_exact_recall", "peptide exact recall", "Peptide exact recall by model", "panel_model_peptide_recall"
+    )
     bar_panel("aa_recall", "AA recall", "AA recall by model", "panel_model_aa_recall")
-    bar_panel("coverage", "coverage (fraction predicted)",
-              "Prediction coverage by model", "panel_model_coverage")
-    coverage_panel("pep_recall", "peptide recall",
-                   "Peptide recall vs coverage", "panel_model_coverage_peptide")
+    bar_panel("coverage", "coverage (fraction predicted)", "Prediction coverage by model", "panel_model_coverage")
+    coverage_panel("pep_recall", "peptide recall", "Peptide recall vs coverage", "panel_model_coverage_peptide")
     coverage_panel("aa_recall", "AA recall", "AA recall vs coverage", "panel_model_coverage_aa")
 
     # Binder validation: fraction of each model's confident-NOVEL predictions that are HLA binders
@@ -165,8 +167,11 @@ def main():
     if rows:
         summ = pd.DataFrame(rows)
         summ.to_csv(f"{OUTDIR}/model_benchmark_summary.csv", index=False)
-        print(summ[["dataset", "model", "coverage", "peptide_exact_recall", "aa_recall",
-                    "prec_coverage_auc"]].to_string(index=False))
+        print(
+            summ[["dataset", "model", "coverage", "peptide_exact_recall", "aa_recall", "prec_coverage_auc"]].to_string(
+                index=False
+            )
+        )
 
 
 if __name__ == "__main__":
