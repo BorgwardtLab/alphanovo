@@ -43,17 +43,17 @@ def load_data_source(source_path: str | Path) -> pd.DataFrame:
     source_path = Path(source_path)
     df = pd.read_csv(source_path)
     if "is_pred_correct" not in df.columns and "truth" in df.columns and "peptide_prediction" in df.columns:
-        import ast
+        import ast  # noqa: PLC0415
 
-        import torch
+        import torch  # noqa: PLC0415
 
-        from alphanovo.constants import TOKENS
-        from alphanovo.tokenizers.tokenizers import Alphabet
+        from alphanovo.constants import TOKENS  # noqa: PLC0415
+        from alphanovo.tokenizers.tokenizers import Alphabet  # noqa: PLC0415
 
         alphabet = Alphabet(TOKENS)
 
         def decode_to_list(prediction: str) -> list[str]:
-            indices = torch.Tensor(ast.literal_eval(prediction.split("(")[1].split(")")[0]))
+            indices = torch.Tensor(ast.literal_eval(prediction.split("(")[1].split(")", maxsplit=1)[0]))
             indices = alphabet._remove_special_tokens(indices)
             indices = alphabet._decode_to_mass_equivalent(indices)
             return [alphabet.idx_to_tok[int(i.item())] for i in indices]
@@ -220,7 +220,7 @@ def main(
     df = load_data_source(data_source)
 
     print(f"Creating sliding animation for {model_name}...")
-    fig, update_fn = create_sliding_animation(df, model_name=model_name, output_path=output_path)
+    _fig, _update_fn = create_sliding_animation(df, model_name=model_name, output_path=output_path)
 
     plt.show()
 

@@ -17,7 +17,7 @@ def test_tokenizers_import_no_circular_dependency():
 
     The fix is to use direct imports from submodules within the tokenizers package.
     """
-    from alphanovo.tokenizers import Alphabet, BatchConverter
+    from alphanovo.tokenizers import Alphabet, BatchConverter  # noqa: PLC0415
 
     assert Alphabet is not None
     assert BatchConverter is not None
@@ -31,15 +31,15 @@ def test_model_controller_import_chain():
 
     Which triggers a long import chain that can fail with circular imports.
     """
-    from alphanovo.runtime import ModelController
+    from alphanovo.runtime import ModelController  # noqa: PLC0415
 
     assert ModelController is not None
 
 
 def test_model_import_chain():
     """Test importing the main model classes."""
-    from alphanovo.model.alphanovo import AlphaNovo, InferenceOutput
-    from alphanovo.model.decoder import PeptideDecoder
+    from alphanovo.model.alphanovo import AlphaNovo, InferenceOutput  # noqa: PLC0415
+    from alphanovo.model.decoder import PeptideDecoder  # noqa: PLC0415
 
     assert AlphaNovo is not None
     assert InferenceOutput is not None

@@ -342,7 +342,7 @@ class TestFullModelEquivalence:
         }
 
     def test_training_forward_gradient_equivalence(self, device, model_kwargs, create_test_batch):
-        from alphanovo.model.alphanovo import AlphaNovo
+        from alphanovo.model.alphanovo import AlphaNovo  # noqa: PLC0415
 
         model = AlphaNovo(**model_kwargs).to(device).train()
 
@@ -376,9 +376,9 @@ class TestFullModelEquivalence:
                 assert cos_sim > 0.95, f"Gradient cosine sim for {name}: {cos_sim:.4f}"
 
     def test_loss_equivalence(self, device, model_kwargs, create_test_batch):
-        import einops
+        import einops  # noqa: PLC0415
 
-        from alphanovo.model.alphanovo import AlphaNovo
+        from alphanovo.model.alphanovo import AlphaNovo  # noqa: PLC0415
 
         model = AlphaNovo(**model_kwargs).to(device).eval()
         loss_fn = torch.nn.CrossEntropyLoss(ignore_index=model.padding_idx, reduction="mean")

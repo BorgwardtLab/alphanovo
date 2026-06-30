@@ -377,7 +377,7 @@ def load_speclibs(
         fragment_columns,
     )
 
-    from rich.progress import (
+    from rich.progress import (  # noqa: PLC0415
         BarColumn,
         MofNCompleteColumn,
         Progress,

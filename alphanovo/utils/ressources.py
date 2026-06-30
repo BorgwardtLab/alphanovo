@@ -42,7 +42,7 @@ def compute_gpu_usage(
     timestamp_label: str | None = None, *, return_max: bool = False
 ) -> float | tuple[float, float] | None:
     gpus = GPUtil.getGPUs()
-    total, free = torch.cuda.mem_get_info()
+    total, _free = torch.cuda.mem_get_info()
     if gpus and torch.cuda.device_count() == 1:
         vram_usage = gpus[0].memoryUtil * 100  # assuming single GPU
         vram_max = (torch.cuda.max_memory_allocated() / total) * 100

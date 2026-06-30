@@ -314,11 +314,11 @@ def create_three_part_plot(
     Figure
         The generated matplotlib Figure.
     """
-    metric_display, ylabel = METRIC_INFO.get(
+    _metric_display, ylabel = METRIC_INFO.get(
         metric_name,
         (
-            metric_name.split("/")[-1].replace("_", " ").title(),
-            metric_name.split("/")[-1].replace("_", " ").title(),
+            metric_name.rsplit("/", maxsplit=1)[-1].replace("_", " ").title(),
+            metric_name.rsplit("/", maxsplit=1)[-1].replace("_", " ").title(),
         ),
     )[:2]
 

@@ -23,7 +23,7 @@ class TestSignalHandlerPreservation:
 
     def test_save_on_preemption_removed(self):
         """After removing SaveOnPreemption, it should not exist in callbacks module."""
-        from alphanovo.utils import callbacks
+        from alphanovo.utils import callbacks  # noqa: PLC0415
 
         assert not hasattr(callbacks, "SaveOnPreemption"), "SaveOnPreemption should be deleted"
 

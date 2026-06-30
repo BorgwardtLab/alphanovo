@@ -425,7 +425,7 @@ class TestModificationParser:
     def test_parse_modifications_multiple_mods(self):
         """Test parsing sequence with multiple modifications."""
         sequence = "+42.011PEPTM+15.995IDE"
-        aa_seq, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
+        aa_seq, mods, mod_sites, _n_aa = ModificationParser.parse_modifications(sequence)
 
         assert aa_seq == "PEPTMIDE"
         assert len(mods) == 2
@@ -451,7 +451,7 @@ class TestModificationParser:
     def test_parse_modifications_negative_mass(self):
         """Test parsing with negative mass shift."""
         sequence = "+42.011Q-17.027PEPTIDE"
-        aa_seq, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
+        aa_seq, mods, _mod_sites, _n_aa = ModificationParser.parse_modifications(sequence)
 
         assert aa_seq == "QPEPTIDE"
         assert len(mods) == 2
