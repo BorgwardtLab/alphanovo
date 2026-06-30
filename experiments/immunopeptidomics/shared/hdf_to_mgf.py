@@ -5,8 +5,6 @@ de novo tool. TITLE carries ``Index={spec_idx}`` so the tool's output (Casanovo 
 InstaNovo positional order) maps back to the AlphaNovo ``spec_idx`` that joins to GT ``scan``.
 """
 
-from __future__ import annotations
-
 import sys
 from pathlib import Path
 

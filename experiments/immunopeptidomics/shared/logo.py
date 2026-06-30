@@ -5,8 +5,6 @@ motif-logo figure draw glyphs identically, without depending on ``logomaker``: t
 logo renderer stays matplotlib + numpy only so the panels recompile with matplotlib alone.
 """
 
-from __future__ import annotations
-
 import matplotlib.pyplot as plt
 import pandas as pd
 from matplotlib.font_manager import FontProperties

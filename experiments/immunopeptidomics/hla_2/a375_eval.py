@@ -6,8 +6,6 @@ vs a shuffled decoy, (3) cross-model agreement on the same spectra. A model whos
 are more often real A375 ligands -- and that agrees with the others -- is producing better HLA-I calls.
 """
 
-from __future__ import annotations
-
 import glob
 import os
 import sys

@@ -5,8 +5,6 @@ NetMHCpan conventions). Used for the in-house A375 HLA-I de-novo comparison (no 
 fraction of each model's confident predictions look like real A375 ligands, vs a shuffled decoy.
 """
 
-from __future__ import annotations
-
 import os
 import subprocess
 import tempfile

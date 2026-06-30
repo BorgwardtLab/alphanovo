@@ -13,8 +13,6 @@ internal consistency (accepted de novo binders carry the canonical allele motif)
 independent motif recovery. See ``motif_logo_caption.txt`` written alongside the panels.
 """
 
-from __future__ import annotations
-
 import concurrent.futures
 import os
 import sys

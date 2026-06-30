@@ -5,8 +5,6 @@ Each .ssv `filename` field encodes `<rawbase>.<scan>.<scan>.<charge>`. The pepti
 target-decoy comparison used to keep confident PSMs.
 """
 
-from __future__ import annotations
-
 import glob
 import os
 import re

@@ -17,8 +17,6 @@ Pipeline
     (columns: peptide, allele, score, rank)
 """
 
-from __future__ import annotations
-
 import os
 import subprocess
 import tempfile

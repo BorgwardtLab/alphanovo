@@ -6,8 +6,6 @@ curve. Run identically for every model so peptide/AA recall denominators are the
 Outputs ``{prefix}_overall.csv`` / ``_per_allele.csv`` / ``_per_length.csv`` (same schema as eval.py).
 """
 
-from __future__ import annotations
-
 import os
 import sys
 

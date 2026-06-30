@@ -5,8 +5,6 @@ peptide-level exact match (I/L-merged), AA-level recall (edit-distance), precisi
 de-novo-vs-search peptide recovery, broken down per allele and per length bin.
 """
 
-from __future__ import annotations
-
 import glob
 import os
 

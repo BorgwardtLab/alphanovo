@@ -6,8 +6,6 @@ standalone panels (matplotlib default theme — data figure, not restyled). Rege
 whatever datasets/models exist so far.
 """
 
-from __future__ import annotations
-
 import os
 
 import matplotlib as mpl

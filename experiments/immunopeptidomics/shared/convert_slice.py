@@ -3,8 +3,6 @@
 Avoids per-file interpreter startup. Slices the sorted HDF list by (task_id, task_count).
 """
 
-from __future__ import annotations
-
 import glob
 import os
 import sys
