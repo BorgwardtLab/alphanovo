@@ -87,14 +87,6 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         Buffer size passed to HF ``IterableDataset.shuffle``.
     seed : int
         Base shuffle seed.
-
-    Notes
-    -----
-    Isolation window columns are inference-only, so loading is opt-in
-    (``load_isolation_windows``, default off) and the datamodule enables it for the
-    validation/test splits only in window mode. When loading is requested the schema
-    must contain all of ``ISOLATION_WINDOW_COLUMNS`` or construction fails loudly; no
-    window is ever fabricated.
     """
 
     def __init__(  # noqa: PLR0913
@@ -114,7 +106,7 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         precursor_mz_noise_ppm: float = 0.0,
         peak_field_columns: tuple[str, ...] = (),
         enable_peak_features: bool = False,
-        load_isolation_windows: bool = False,
+        load_isolation_windows: bool = False,  # only needed at inference
         alphabet: Alphabet | None = None,
         max_length: int | None = None,
     ) -> None:

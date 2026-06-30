@@ -184,14 +184,6 @@ class InMemoryDataset(BaseSpectraDataset):
     _columns : list[str]
         List of column names included in the dataset.
 
-    Notes
-    -----
-    Isolation-window columns are inference-only, so loading is opt-in
-    (``load_isolation_windows``, default off) and the datamodule enables it for the
-    validation/test splits only in window mode. When loading is requested the source
-    must carry all of ``ISOLATION_WINDOW_COLUMNS`` or construction fails loudly. In
-    ``window`` mode a spectrum without a complete window raises
-    ``NoIsolationWindowError``; no window is fabricated. ``ppm`` mode needs none.
     """
 
     def __init__(  # noqa: PLR0913 # Too many arguments
