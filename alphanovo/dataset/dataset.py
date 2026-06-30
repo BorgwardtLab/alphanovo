@@ -51,6 +51,21 @@ class BaseSpectraDataset(Dataset):
         if missing_columns:
             raise ValueError(f"Columns {missing_columns} not found in precursor data")
 
+    def _append_isolation_window_columns(self, available: set[str], *, where: str) -> None:
+        """Append iso-window columns when requested, raising if the source has none or a partial subset.
+
+        Only the column-schema contract is enforced here; per-spectrum window
+        completeness is validated later at collate time.
+        """
+        if not self._load_isolation_windows:
+            return
+        if not validate_isolation_window_completeness(available, where=where):
+            raise IsolationWindowMetadataError(
+                f"Isolation-window loading was requested but {where} has none of "
+                f"{list(ISOLATION_WINDOW_COLUMNS)}. Provide isolation windows or use precursor_match_mode='ppm'."
+            )
+        self._columns = list(dict.fromkeys([*self._columns, *ISOLATION_WINDOW_COLUMNS]))
+
     @staticmethod
     def _normalize_value(value: Any) -> Any:
         """Normalize string-like scalar values."""
@@ -217,13 +232,7 @@ class InMemoryDataset(BaseSpectraDataset):
             include_context_metadata=context_path is not None,
         )
 
-        if self._load_isolation_windows:
-            if not validate_isolation_window_completeness(set(available_precursor_columns(files[0])), where=files[0]):
-                raise IsolationWindowMetadataError(
-                    "Isolation-window loading was requested but the source has none of "
-                    f"{list(ISOLATION_WINDOW_COLUMNS)}. Provide isolation windows or use precursor_match_mode='ppm'."
-                )
-            self._columns = list(dict.fromkeys([*self._columns, *ISOLATION_WINDOW_COLUMNS]))
+        self._append_isolation_window_columns(set(available_precursor_columns(files[0])), where=str(files[0]))
         fragment_columns = ColumnConfig.build_fragment_columns()
         accumulated_precursors, accumulated_fragments = load_speclibs(
             files,

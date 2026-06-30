@@ -18,9 +18,7 @@ from alphanovo.dataset.context_lookup import ContextLookup
 from alphanovo.dataset.dataset import BaseSpectraDataset, decoder_position_count
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.transforms import SpectrumTransform
-from alphanovo.errors import IsolationWindowMetadataError
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 
 
 def _discover_shards(root: Path) -> list[str]:
@@ -160,13 +158,7 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
 
     def _validate_schema(self) -> None:
         available = set(self._base_iterable.column_names)
-        if self._load_isolation_windows:
-            if not validate_isolation_window_completeness(available, where="materialized HF dataset"):
-                raise IsolationWindowMetadataError(
-                    "Isolation-window loading was requested but the materialized HF dataset has none of "
-                    f"{list(ISOLATION_WINDOW_COLUMNS)}. Provide isolation windows or use precursor_match_mode='ppm'."
-                )
-            self._columns = list(dict.fromkeys([*self._columns, *ISOLATION_WINDOW_COLUMNS]))
+        self._append_isolation_window_columns(available, where="materialized HF dataset")
 
         required = set(self._columns) | {"mzs", "intensities"} | set(self._peak_field_columns)
         missing = sorted(required - available)
