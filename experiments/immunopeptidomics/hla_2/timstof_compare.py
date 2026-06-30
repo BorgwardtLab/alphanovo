@@ -6,8 +6,6 @@ over A375's DR/DQ haplotypes via MixMHC2pred + NetMHCIIpan) vs a shuffled decoy,
 diversity, (4) agreement with AlphaNovo. A375 HLA-II genotype from Cellosaurus CVCL_0132.
 """
 
-from __future__ import annotations
-
 import glob
 import os
 import sys

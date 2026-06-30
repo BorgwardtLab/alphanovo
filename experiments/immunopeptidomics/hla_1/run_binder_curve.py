@@ -12,8 +12,6 @@ Use ``--sample-subset controls`` to restrict the benchmark to ``*_wt_*`` control
 This separates expensive binding prediction from cheap threshold/plot analysis.
 """
 
-from __future__ import annotations
-
 import re
 import subprocess
 import sys

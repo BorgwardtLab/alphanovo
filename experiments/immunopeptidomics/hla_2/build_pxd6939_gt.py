@@ -5,8 +5,6 @@ is DR-only (the DRB1 alleles, which dominate B-cell ligandomes). GT join key is 
 `spec_idx` is `scan_num`-1; the HDF spec_idx must be checked against `scan_num`).
 """
 
-from __future__ import annotations
-
 import glob
 import json
 import os

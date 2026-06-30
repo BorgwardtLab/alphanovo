@@ -12,8 +12,6 @@ haplotypes DR4-DQ8 (DRB1*04:05 / DQA1*03:02-DQB1*03:02) and DR7-DQ2.2 (DRB1*07:0
 best-rank over the set, so DR (the dominant presenter) drives the call and DQ pairing ambiguity is moot.
 """
 
-from __future__ import annotations
-
 import glob
 import os
 import sys

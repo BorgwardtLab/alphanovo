@@ -4,8 +4,6 @@ Each mzML -> one HDF SpecLib (MS2 spectra) consumable by `scripts/inference.py`
 (`data.dataset_type=in_memory`). Skips already-built HDFs so it is resumable.
 """
 
-from __future__ import annotations
-
 import glob
 import os
 import sys

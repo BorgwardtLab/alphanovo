@@ -9,8 +9,6 @@ deconvolution). Per allele we compare the binder fraction of four peptide sets:
 Binder = %Rank_best <= threshold (report 2 / 5 / 10).
 """
 
-from __future__ import annotations
-
 import os
 import re
 import subprocess

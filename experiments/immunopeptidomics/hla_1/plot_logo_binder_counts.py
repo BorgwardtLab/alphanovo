@@ -5,8 +5,6 @@ reference motif logo on top and a small per-model "binders (ratio)" table beneat
 identity keyed by colour to a shared legend.
 """
 
-from __future__ import annotations
-
 import os
 import sys
 from pathlib import Path

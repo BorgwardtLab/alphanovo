@@ -9,8 +9,6 @@ FDR corrected) with effect sizes, to back the claim that the CV does not differ 
 peptide classes.
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

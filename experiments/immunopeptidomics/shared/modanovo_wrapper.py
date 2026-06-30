@@ -7,8 +7,6 @@ prediction (e.g. a bad N-terminal mod). We wrap `split`: on any failure, fall ba
 strips it). Invoke exactly like the CLI: ``python modanovo_wrapper.py sequence -c ... -m ... -o ... *.mgf``.
 """
 
-from __future__ import annotations
-
 import sys
 
 from modanovo.denovo.tokenizers import DanielasPeptideTokenizer

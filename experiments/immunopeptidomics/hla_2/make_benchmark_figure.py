@@ -4,8 +4,6 @@ Regeneratable — reads whatever per-dataset eval/binder CSVs exist and plots th
 timsTOF finish. Matplotlib default theme (data figure — not restyled).
 """
 
-from __future__ import annotations
-
 import os
 
 import matplotlib as mpl

@@ -5,8 +5,6 @@ allele, e.g. `DRB1_1601`, `DPB1_0201_DPA1_0103`), unlike CAPTAn where the allele
 filename. Otherwise the .ssv column format is identical, so `ssv_reader.parse_ssv` applies.
 """
 
-from __future__ import annotations
-
 import glob
 import os
 import sys

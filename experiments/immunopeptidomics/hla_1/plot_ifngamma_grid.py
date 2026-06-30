@@ -4,8 +4,6 @@ Rows are the peptide source (reference vs AlphaNovo), columns are the terminus (
 The grid shares both axes and uses minimal inter-panel spacing.
 """
 
-from __future__ import annotations
-
 from pathlib import Path
 
 import matplotlib.pyplot as plt

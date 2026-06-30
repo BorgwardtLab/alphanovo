@@ -8,8 +8,6 @@ alleles) versus a shuffled decoy; (3) confident-set diversity -- distinct confid
 model that repeats a few easy binders can inflate (2) while covering little of the immunopeptidome.
 """
 
-from __future__ import annotations
-
 import os
 
 import matplotlib as mpl

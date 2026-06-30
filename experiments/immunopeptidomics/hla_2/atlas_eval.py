@@ -6,8 +6,6 @@ validation of confident de-novo-novel peptides (not in the atlas) against the do
 atlas reference and a decoy, with both MixMHC2pred and NetMHCIIpan. Multi-allelic ⇒ best (min) %rank.
 """
 
-from __future__ import annotations
-
 import glob
 import os
 import re

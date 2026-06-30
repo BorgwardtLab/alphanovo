@@ -1,7 +1,5 @@
 """Statistical annotation helpers for figures (significance stars, p-value labels)."""
 
-from __future__ import annotations
-
 
 def significance_stars(p_value: float) -> str:
     """Return GraphPad-style significance notation for a p-value.

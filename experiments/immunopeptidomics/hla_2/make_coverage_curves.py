@@ -5,8 +5,6 @@ Sort predictions by confidence, sweep the threshold; coverage = fraction of labe
 overall recall at coverage=1; steep early rise ⇒ confidence is informative. Two standalone panels.
 """
 
-from __future__ import annotations
-
 import glob
 import os
 import sys

@@ -10,8 +10,6 @@ the MGF was written with ``TITLE=Index={spec_idx}``, so reading the MGF titles i
 the binder scripts already consume, so they run unchanged per model.
 """
 
-from __future__ import annotations
-
 import ast
 import os
 import re

@@ -5,8 +5,6 @@ MixMHC2pred-2.0 and NetMHCIIpan-4.3; the binder %rank is the BEST (min) across a
 de-novo-novel-confident, and a shuffled decoy per sample.
 """
 
-from __future__ import annotations
-
 import glob
 import os
 import sys
