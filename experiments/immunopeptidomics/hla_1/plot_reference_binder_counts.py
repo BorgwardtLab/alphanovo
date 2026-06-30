@@ -307,7 +307,7 @@ def build_ifngamma_jaccard_data(  # noqa: C901, PLR0913
     data_dir: Path,
 ) -> JaccardPlotData:
     """Compute IFN-gamma technical-replicate vs case-control Jaccard data and write CSVs."""
-    import scanpy as sc
+    import scanpy as sc  # noqa: PLC0415
 
     adata = sc.read_h5ad(h5ad_path, backed="r")
     obs = adata.obs.reset_index(names="sample_id")
@@ -581,7 +581,7 @@ def build_ifngamma_panel_data(  # noqa: PLR0913
     data_dir: Path,
 ) -> IFNgammaPanelData:
     """Build long-form IFN-gamma panel data and write the combined TSV."""
-    import scanpy as sc
+    import scanpy as sc  # noqa: PLC0415
 
     adata = sc.read_h5ad(h5ad_path)
     peptide_annotations = pd.read_csv(peptide_report, sep="\t", usecols=["sequence", "Proteins"])

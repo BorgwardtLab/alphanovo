@@ -142,7 +142,7 @@ def main() -> None:
 
     # load predictions, map allele, top-beam only
     frames = []
-    import glob
+    import glob  # noqa: PLC0415
 
     for f in glob.glob(f"{pred_dir}/*_predictions.csv"):
         d = pd.read_csv(
