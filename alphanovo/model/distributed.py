@@ -173,6 +173,7 @@ def rank_zero_only(fn: Callable[..., Any]) -> Callable[..., Any]:
     ... def log_message(msg):
     ...     print(msg)
     >>> log_message('Only printed on rank 0')
+    Only printed on rank 0
     """
 
     @functools.wraps(fn)
@@ -211,7 +212,8 @@ def log_rank_zero(level: str, message: str, *args: Any, **kwargs: Any) -> None:
     Raises
     ------
     ValueError
-        If the log level is not one of 'debug', 'info', 'warning', 'error', 'critical'.
+        On rank 0, if the log level is not one of 'debug', 'info', 'warning',
+        'error', 'critical'. The level is only validated on rank 0.
 
     Example
     -------

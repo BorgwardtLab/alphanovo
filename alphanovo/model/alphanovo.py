@@ -82,8 +82,8 @@ class AlphaNovo(
         The minimum length of predicted peptides.
     n_beams : int
         Number of beams used during beam search decoding.
-    top_match : int
-        Number of PSMs to return for each spectrum.
+    num_return_sequences : int
+        Number of sequences to return for each spectrum.
     train_label_smoothing : float
         Smoothing factor when calculating the training loss.
     optimizer_config : OptimizerConfig
@@ -389,7 +389,7 @@ class AlphaNovo(
         prediction_method : Literal["greedy", "constrained"]
             The prediction method to use. Either ``"greedy"`` for autoregressive greedy
             decoding or ``"constrained"`` for beam-search generation with constraints.
-            When omitted, the model falls back to the default configured at initialization.
+            Defaults to ``"greedy"`` when omitted.
 
         Returns
         -------
@@ -579,8 +579,9 @@ class AlphaNovo(
 
         Returns
         -------
-        torch.Tensor
-            The loss of the validation step.
+        dict[str, torch.Tensor | None]
+            A dict with keys ``val/valid_greedy_loss`` (the validation greedy loss)
+            and ``pred`` (the greedy prediction).
         """
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]  # Ground truth sequences
@@ -674,8 +675,9 @@ class AlphaNovo(
 
         Returns
         -------
-        Tuple[torch.optim.Optimizer, Dict[str, Any]]
-            The initialized optimizer and its learning rate scheduler.
+        tuple[list[torch.optim.Optimizer], dict[str, Any]]
+            A list containing the initialized optimizer and its learning rate
+            scheduler configuration dict.
         """
         lr_scale = 1.0
         if self.lr_scaling:

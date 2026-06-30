@@ -5,7 +5,7 @@ Casanovo-style constraints for peptide de novo sequencing, including:
 - Precursor mass/m/z tolerance checking
 - N-terminal modification validation
 - Minimum peptide length enforcement
-- Mean logits beam scoring
+- Padding-token suppression before end-of-sequence
 
 Note: Constraints are enforced through LogitsProcessors (which mask invalid tokens
 by setting their scores to -inf) rather than StoppingCriteria. This approach is

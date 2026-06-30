@@ -142,7 +142,7 @@ class InferenceOutput(ModelOutput):
           have unequal shapes (3D tensors).
         - Ground truth tokens are always padded to the maximum length.
         - Confidence tensors must have consistent shapes (except batch dimension).
-        - The generate_prediction config is merged, and all outputs must have
+        - The gen_config config is merged, and all outputs must have
           the same config if present.
         """
         if outputs is None or len(outputs) == 0:
@@ -196,8 +196,8 @@ class InferenceOutput(ModelOutput):
 
         Notes
         -----
-        Expects `prediction` to be available. Fields with None values will
-        be represented as None in the DataFrame columns.
+        Fields with None values will be represented as None in the DataFrame
+        columns.
         """
         data = {
             "truth": self.gt_tokens.tolist() if self.gt_tokens is not None else None,

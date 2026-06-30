@@ -165,7 +165,7 @@ class InMemoryDataset(BaseSpectraDataset):
         Path to the directory containing spectral library files.
     speclib_flat : SpecLibFlat
         Merged spectral library data.
-    columns : list[str]
+    _columns : list[str]
         List of column names included in the dataset.
 
     """

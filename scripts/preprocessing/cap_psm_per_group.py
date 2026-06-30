@@ -3,13 +3,17 @@
 Two-pass, numpy-vectorized approach:
 
 Pass 1 — Scan
-    Read all train shards, extract ``mod_seq_charge_hash`` and ``score``
-    into flat numpy arrays along with shard/row indices.
+    Read all train shards, extract ``mod_seq_charge_hash``, ``score``, and
+    ``activation`` into flat numpy arrays along with shard/row indices.
 
 Compute keep mask
-    Stable-sort by (hash ascending, score descending).  Within each group,
-    keep at most *K* rows.  Ties in score are broken by dataset order
-    (earlier-appearing PSMs preferred, thanks to stable sort).
+    Cap each group with activation-aware round-robin selection.  Within a
+    group (identified by hash), rank rows within each activation type by
+    score descending, then interleave activation types round-robin (each
+    round ordered by score descending) and keep at most *K* rows per group.
+    Selection is therefore not pure top-K by score: a higher-scoring
+    majority-activation PSM can be dropped in favor of a lower-scoring
+    minority-activation PSM.
 
 Pass 2 — Write
     For each input shard, apply its precomputed boolean mask and write the
@@ -305,7 +309,9 @@ def _build_per_shard_masks(
     Returns
     -------
     list[np.ndarray | None]
-        One boolean array per shard, or ``None`` for shards with no kept rows.
+        One boolean array per shard.  ``None`` for empty shards (shards that
+        contributed no rows); shards that have rows but zero kept rows get an
+        all-``False`` array.
     """
     per_shard: list[np.ndarray | None] = [None] * num_shards
 

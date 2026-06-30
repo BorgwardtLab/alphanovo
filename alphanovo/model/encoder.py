@@ -108,6 +108,9 @@ class SpectrumEncoder(torch.nn.Module):
     encoder_mz : torch.Tensor
         Shape (B, P+1). The m/z values used for RoPE, with 0.0 for the
         spectrum token. Returned for the decoder's cross-attention RoPE.
+    packed_encoder : PackedEncoderOutput | None
+        Packed encoder data for varlen cross-attention in the decoder.
+        None when flash_attn is not available or packing cannot be used.
 
     Notes
     -----
@@ -231,7 +234,7 @@ class SpectrumEncoder(torch.nn.Module):
             The latent representations for the spectrum and each of its
             peaks.
         mem_mask : torch.Tensor
-            The memory mask specifying which elements were padding in X.
+            The memory mask specifying which elements were padding in `spectra`.
         encoder_mz : torch.Tensor of shape (n_spectra, n_peaks + 1)
             The m/z values used for RoPE (0.0 for the spectrum token),
             needed by the decoder for cross-attention RoPE.

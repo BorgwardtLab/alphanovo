@@ -18,7 +18,7 @@ class TrainingStepLoggingMixin:
 
     This class assumes the inheriting class has the following attributes:
     - trainer: PyTorch Lightning Trainer instance
-    - log: PyTorch Lightning's log method
+    - log_dict: PyTorch Lightning's log_dict method
 
     Why not a callback?
     -------------------

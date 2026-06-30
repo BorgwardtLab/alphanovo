@@ -2,14 +2,14 @@
 
 Reads all input shards into a single concatenated ``pyarrow.Table``, then
 slices the table into *num_shards* chunks with at most one row of difference
-between the largest and smallest shard.  Output shards are written in parallel
-using ``multiprocessing.Pool``.
+between the largest and smallest shard.  Output shards are written
+sequentially in a single loop.
 
 Validation and test splits are symlinked into the output directory as-is.
 
 Usage
 -----
-python scripts/reshard.py \
+python scripts/preprocessing/reshard.py \
     --input  /dais/fs/scratch/phih/alphanovo/metaptcm/v0.8/hf_split_v07_capped20 \
     --output /dais/fs/scratch/phih/alphanovo/metaptcm/v0.8/hf_split_v07_capped20_uniform \
     --num-shards 2048 \

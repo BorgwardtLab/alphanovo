@@ -84,7 +84,8 @@ class IntensityNoise:
     ----------
     sigma : float
         Standard deviation of the underlying normal distribution for the
-        log-normal multiplier (mean is 0 so the expected multiplier is 1).
+        log-normal multiplier (underlying normal mean is 0, so the median
+        multiplier is 1; the mean multiplier is exp(sigma**2/2) > 1).
     """
 
     def __init__(self, sigma: float = 0.1) -> None:

@@ -548,7 +548,7 @@ class RoPEEncoderLayer(nn.Module):
     dropout : float
         Dropout probability.
     activation : str
-        Activation function name (``"gelu"`` or ``"relu"``).
+        Activation function name (``"swiglu"``, ``"gelu"``, or ``"relu"``).
     """
 
     def __init__(
@@ -708,7 +708,7 @@ class RoPEDecoderLayer(nn.Module):
     dropout : float
         Dropout probability.
     activation : str
-        Activation function name (``"gelu"`` or ``"relu"``).
+        Activation function name (``"swiglu"``, ``"gelu"``, or ``"relu"``).
     """
 
     def __init__(  # noqa: PLR0913
@@ -790,11 +790,16 @@ class RoPEDecoderLayer(nn.Module):
             RoPE sin/cos for cross-attention keys, shape ``(B, S, head_dim)``.
         memory_padding_mask : Tensor, optional
             Boolean mask for encoder output, shape ``(B, S)``, True = masked.
+        return_cross_inputs : bool, keyword-only, optional
+            When True, also return the normalized cross-attention input
+            ``cross_tgt``. Default: ``False``.
 
         Returns
         -------
-        Tensor
-            Output of shape ``(B, T, D)``.
+        Tensor or tuple[Tensor, Tensor]
+            Output of shape ``(B, T, D)``. When ``return_cross_inputs`` is True,
+            returns ``(tgt, cross_tgt)`` where ``cross_tgt`` is the normalized
+            cross-attention input of shape ``(B, T, D)``.
         """
         tgt = tgt + self._self_attn_block(self.norm1(tgt), self_rope, self_rope_neg)
         cross_tgt = self.norm2(tgt)

@@ -58,7 +58,8 @@ def _ensure_tensor(tokens: Iterable[int] | torch.Tensor) -> torch.Tensor:
     Returns
     -------
     torch.Tensor
-        Detached long tensor of token IDs.
+        Detached tensor of token IDs (long when built from a non-tensor
+        iterable; input dtype preserved for tensor inputs).
 
     Examples
     --------
