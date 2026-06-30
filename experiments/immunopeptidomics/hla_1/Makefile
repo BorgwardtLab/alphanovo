@@ -1,7 +1,7 @@
-# Regenerate the HLA figures (experiments/hla).
+# Regenerate the HLA figures (experiments/immunopeptidomics/hla_1).
 #
 #   make ifngamma-grid                 # from this directory
-#   make -C experiments/hla ifngamma-grid   # from the repo root
+#   make -C experiments/immunopeptidomics/hla_1 ifngamma-grid   # from the repo root
 #
 # Every script writes into <FIGURE_DATA_DIR>/figures/{panels,motif_logos,binder_curves}/.
 # Fast targets re-render from cached tables (seconds); `jaccard` and `binder-curve` rebuild

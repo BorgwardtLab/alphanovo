@@ -117,14 +117,14 @@ automatically when loading.
 
 ## Usage
 
-Shorthands for regenerating figures live in `experiments/hla/Makefile` — run
-`make -C experiments/hla help` to list targets (e.g. `make -C experiments/hla ifngamma-grid`,
-`make -C experiments/hla figures`).
+Shorthands for regenerating figures live in `experiments/immunopeptidomics/hla_1/Makefile` — run
+`make -C experiments/immunopeptidomics/hla_1 help` to list targets (e.g. `make -C experiments/immunopeptidomics/hla_1 ifngamma-grid`,
+`make -C experiments/immunopeptidomics/hla_1 figures`).
 
 ### Generate controls-only binder recovery outputs without resubmitting NetMHCpan
 
 ```bash
-uv run python experiments/hla/run_binder_curve.py \
+uv run python experiments/immunopeptidomics/hla_1/run_binder_curve.py \
     --sample-subset controls \
     --reuse-binding-predictions
 ```
@@ -144,7 +144,7 @@ Available subsets:
 ### Build the IFN-gamma table and render the Jaccard panel
 
 ```bash
-uv run python experiments/hla/plot_reference_binder_counts.py
+uv run python experiments/immunopeptidomics/hla_1/plot_reference_binder_counts.py
 ```
 
 This renders `panel_jaccard.{pdf,png}` into `<FIGURE_DATA_DIR>/figures/panels/` and (re)builds
@@ -159,7 +159,7 @@ rebuilds the table. Output formats are configurable with `--formats`.
 (rows = peptide source, columns = terminus) with shared axes and minimal inter-panel spacing:
 
 ```bash
-uv run python experiments/hla/plot_ifngamma_grid.py
+uv run python experiments/immunopeptidomics/hla_1/plot_ifngamma_grid.py
 ```
 
 It writes `<FIGURE_DATA_DIR>/figures/panels/ifngamma_grid.{pdf,png}`.
@@ -171,7 +171,7 @@ the NetMHCpan/DTU reference motif logo (bits) with a per-model binder-count tabl
 ratio) beneath it, models keyed by colour to a shared legend.
 
 ```bash
-uv run python experiments/hla/plot_logo_binder_counts.py
+uv run python experiments/immunopeptidomics/hla_1/plot_logo_binder_counts.py
 ```
 
 It reads the cached per-allele counts (`<FIGURE_DATA_DIR>/reference_binder_counts_unfiltered.tsv`)
@@ -185,8 +185,8 @@ allele the NetMHCpan/DTU reference motif is drawn above the axis and the AlphaNo
 the information-content-weighted Spearman similarity and a bootstrap 95% CI.
 
 ```bash
-uv run python experiments/hla/plot_motif_logos.py --gradient all
-# or submit: sbatch experiments/hla/plot_motif_logos.sbatch
+uv run python experiments/immunopeptidomics/hla_1/plot_motif_logos.py --gradient all
+# or submit: sbatch experiments/immunopeptidomics/hla_1/plot_motif_logos.sbatch
 ```
 
 Outputs (default `<FIGURE_DATA_DIR>/figures/motif_logos/`):

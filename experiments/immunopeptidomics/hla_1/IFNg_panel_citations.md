@@ -1,7 +1,7 @@
 # IFN-γ panels — cell lines, accession IDs, and citations
 
 Reference sheet for the IFN-γ panels of the combined HLA Figure 2
-(`experiments/hla/plot_reference_binder_counts.py`). Compiled 2026-06-09. All
+(`experiments/immunopeptidomics/hla_1/plot_reference_binder_counts.py`). Compiled 2026-06-09. All
 Cellosaurus accessions, RRIDs, and establishment references were resolved against
 the Cellosaurus REST API (`api.cellosaurus.org`); tool DOIs were verified via
 Crossref. Identifiers that Cellosaurus does not provide are left blank rather than
@@ -20,7 +20,7 @@ Two panels in the figure are IFN-γ–driven:
   replicate vs case-control peptide overlap, untreated vs IFN-γ.
 
 **Data provenance (important).** The panels read in-house Mann-lab data configured
-in `experiments/hla/ifngamma_config.yaml`:
+in `experiments/immunopeptidomics/hla_1/ifngamma_config.yaml`:
 
 ```
 /fs/pool/pool-mann-projects/Maria_Wahle/Projects/DARK/elledge/Plate1/

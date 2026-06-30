@@ -1,12 +1,13 @@
-"""Tests for the CV-plot cache-invalidation helpers (experiments/hla/plot_cv.py)."""
+"""Tests for the CV-plot cache-invalidation helpers (experiments/immunopeptidomics/hla_1/plot_cv.py)."""
 
 import json
 import os
 import sys
 from pathlib import Path
 
-HLA_DIR = Path(__file__).resolve().parents[1] / "experiments" / "hla"
-sys.path.insert(0, str(HLA_DIR))
+_EXPERIMENTS = Path(__file__).resolve().parents[1] / "experiments" / "immunopeptidomics"
+for _dir in (_EXPERIMENTS / "shared", _EXPERIMENTS / "hla_1"):
+    sys.path.insert(0, str(_dir))
 
 import plot_cv  # noqa: E402
 

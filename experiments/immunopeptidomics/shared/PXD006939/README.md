@@ -14,5 +14,5 @@ We want to know what maps where so we took the mappings from the supplementary [
 ### Alphanovo
 
 ```bash
-sbatch experiments/use_case_benchmarks/immunopeptidomics/run_inference_array.sh
+sbatch experiments/immunopeptidomics/shared/PXD006939/run_inference_array.sh
 ```
