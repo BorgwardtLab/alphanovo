@@ -170,9 +170,7 @@ def json2dict(file_path: str) -> dict:
 def read_fasta(
     file_path: str,
     total_lines: int | None = None,
-    *,
-    only_seq_id: bool = False,
-) -> Generator[str | tuple[str, str]]:
+) -> Generator[tuple[str, str]]:
     """Read a FASTA file and yield sequences with progress tracking.
 
     Parameters
@@ -181,15 +179,11 @@ def read_fasta(
         The path to the FASTA file.
     total_lines : int, optional
         The total number of lines in the file for progress tracking.
-    only_seq_id : bool, default=False
-        If True, yields only the sequence identifier. Otherwise, yields a tuple
-        of sequence identifier and sequence.
 
     Yields
     ------
-    str or tuple[str, str]
-        Either the sequence identifier (if only_seq_id=True) or a tuple of
-        (sequence_identifier, sequence).
+    tuple[str, str]
+        A tuple of (sequence_identifier, sequence).
     """
     if not total_lines:
         total_lines = sum(1 for _ in track(open(file_path), description="[green]Getting total..."))  # noqa: SIM115
@@ -215,9 +209,6 @@ def read_fasta(
 
 def make_dir(
     directory: str | Path,
-    *,
-    verbose: bool = True,
-    temporary: bool = False,
 ) -> None:
     """Create a directory idempotently, ignoring if it already exists.
 
@@ -225,10 +216,6 @@ def make_dir(
     ----------
     directory : str or Path
         Directory path to be created.
-    verbose : bool, default=True
-        Whether to log success/warning messages.
-    temporary : bool, default=False
-        Whether the output should stay in the stdout.
     """
     try:
         if isinstance(directory, str):

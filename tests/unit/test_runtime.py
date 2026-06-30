@@ -229,7 +229,7 @@ class TestModelInitialization:
         controller.config.data.dataset_type = "in_memory"
 
         controller.initialize_data_module(test_paths=str(here() / "tests/test_data/Homo_sapiens.hdf"))
-        controller.datamodule.setup(stage="test", annotated=False)
+        controller.datamodule.setup(stage="test")
 
         assert controller.datamodule.test_dataset is not None
 
