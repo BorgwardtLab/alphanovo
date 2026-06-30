@@ -2,9 +2,10 @@
 
 from pathlib import Path
 
-import matplotlib as mpl
-from matplotlib import font_manager
+from matplotlib import font_manager, style
 from matplotlib.colors import to_hex, to_rgb
+
+_STYLE_PATH = Path(__file__).parent / "style.mplstyle"
 
 
 def setup_fonts() -> None:
@@ -31,31 +32,11 @@ FONT_SIZES = {
     "bar_annotation": 17,
 }
 
-RCPARAMS = {
-    "font.family": "Roboto",
-    "font.sans-serif": ["Roboto", "DejaVu Sans"],
-    "pdf.fonttype": 42,
-    "ps.fonttype": 42,
-    "text.color": "#505153",
-    "axes.labelcolor": "#505153",
-    "axes.edgecolor": "#505153",
-    "axes.titlecolor": "#505153",
-    "xtick.color": "#505153",
-    "ytick.color": "#505153",
-    "grid.color": "#505153",
-    "axes.linewidth": 1.5,
-    "axes.labelsize": FONT_SIZES["axes_label"],
-    "xtick.labelsize": FONT_SIZES["tick_label"],
-    "ytick.labelsize": FONT_SIZES["tick_label"],
-    "legend.fontsize": FONT_SIZES["legend"],
-    "axes.titlesize": FONT_SIZES["title"],
-}
-
 
 def apply_style() -> None:
-    """Apply consistent matplotlib rcParams styling."""
+    """Apply consistent matplotlib styling from the bundled stylesheet."""
     setup_fonts()
-    mpl.rcParams.update(RCPARAMS)
+    style.use(_STYLE_PATH)
 
 
 def lighten_color(color: str, amount: float = 0.25) -> str:
