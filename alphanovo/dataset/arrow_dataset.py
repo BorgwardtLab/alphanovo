@@ -191,7 +191,6 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         iterable = self._build_epoch_iterable()
         seen = 0
         skipped_max_length = 0
-        budget = self._max_length + 2 if self._max_length is not None else None
         try:
             for row in iterable:
                 if (
@@ -199,40 +198,49 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
                     and row[ColumnConfig.sequence_coverage_col] < self._min_sequence_coverage
                 ):
                     continue
-
                 seen += 1
-
-                if self._alphabet is not None and budget is not None:
-                    positions = decoder_position_count(
-                        self._alphabet,
-                        self._normalize_value(row["sequence"]),
-                        self._normalize_value(row["mods"]),
-                        self._normalize_value(row["mod_sites"]),
-                    )
-                    if positions > budget:
-                        skipped_max_length += 1
-                        continue
-
-                mzs = np.asarray(row["mzs"], dtype=np.float32)
-                intensities = np.asarray(row["intensities"], dtype=np.float32)
-                peak_fields = {col: np.asarray(row[col], dtype=np.int64) for col in self._peak_field_columns}
-                mzs, intensities, peak_fields = self._preprocess_if_needed(
-                    mzs,
-                    intensities,
-                    float(row[self._precursor_mz_column]),
-                    int(row["charge"]),
-                    peak_fields,
-                )
-                row = dict(row)  # noqa: PLW2901
-                # Match the in-memory HDF path by quantizing raw precursor m/z fields
-                # to float32 before building the per-item model precursor value.
-                for precursor_col in ("precursor_mz", "precursor_mz_observed"):
-                    if precursor_col in row:
-                        row[precursor_col] = float(np.float32(row[precursor_col]))
-                yield self._build_item(row, mzs, intensities, peak_fields)
+                if self._exceeds_length_budget(row):
+                    skipped_max_length += 1
+                    continue
+                yield self._build_streamed_item(row)
         finally:
             if skipped_max_length:
+                budget = self._max_length + 2 if self._max_length is not None else None
                 logger.info(
                     f"Filtered {skipped_max_length}/{seen} streamed peptides exceeding "
                     f"max_length={self._max_length} (more than {budget} decoder positions)."
                 )
+
+    def _exceeds_length_budget(self, row: dict[str, Any]) -> bool:
+        """Return ``True`` when a peptide needs more decoder positions than ``max_length`` allows."""
+        if self._alphabet is None or self._max_length is None:
+            return False
+        positions = decoder_position_count(
+            self._alphabet,
+            self._normalize_value(row["sequence"]),
+            self._normalize_value(row["mods"]),
+            self._normalize_value(row["mod_sites"]),
+        )
+        return positions > self._max_length + 2
+
+    def _build_streamed_item(self, row: dict[str, Any]) -> dict[str, Any]:
+        """Select peaks and quantize precursor m/z, returning a collatable item.
+
+        Raw precursor m/z fields are rounded to float32 to match the in-memory HDF
+        path before the per-item model precursor value is built.
+        """
+        mzs = np.asarray(row["mzs"], dtype=np.float32)
+        intensities = np.asarray(row["intensities"], dtype=np.float32)
+        peak_fields = {col: np.asarray(row[col], dtype=np.int64) for col in self._peak_field_columns}
+        mzs, intensities, peak_fields = self._preprocess_if_needed(
+            mzs,
+            intensities,
+            float(row[self._precursor_mz_column]),
+            int(row["charge"]),
+            peak_fields,
+        )
+        row = dict(row)
+        for precursor_col in ("precursor_mz", "precursor_mz_observed"):
+            if precursor_col in row:
+                row[precursor_col] = float(np.float32(row[precursor_col]))
+        return self._build_item(row, mzs, intensities, peak_fields)
