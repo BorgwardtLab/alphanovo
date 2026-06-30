@@ -198,32 +198,79 @@ def hdf_to_arrow(
     logger.info(f"Conversion complete: {total_written} rows across {total_shards} shards")
 
 
-def _normalize_arrow_precursor_df(precursor_df: pd.DataFrame) -> pd.DataFrame:
-    # Isolation windows are preserved when present; values must be finite and non-negative
-    # (enforced below). Spectra with a missing/partial window are kept as NaN with a warning,
-    # never dropped and never fabricated. A source without the columns is left as-is
-    # (ppm-mode data); windows cannot be synthesised here.
-    if validate_isolation_window_completeness(set(precursor_df.columns)):
-        for col in ISOLATION_WINDOW_COLUMNS:
-            try:
-                precursor_df[col] = pd.to_numeric(precursor_df[col], errors="raise").astype(float)
-            except (TypeError, ValueError) as error:
-                raise IsolationWindowMetadataError(f"Invalid isolation-window value in column {col!r}.") from error
+def _coerce_isolation_window_columns(precursor_df: pd.DataFrame) -> pd.DataFrame:
+    """Cast the isolation-window columns to float in place.
 
-        isolation_values = precursor_df[list(ISOLATION_WINDOW_COLUMNS)]
-        missing_rows = isolation_values.isna().any(axis=1)
-        if missing_rows.any():
-            logger.warning(
-                f"{int(missing_rows.sum())}/{len(precursor_df)} spectra have a missing or partial isolation "
-                "window; kept as NaN (no fabricated fallback). These raise NoIsolationWindowError under "
-                "precursor_match_mode='window'; they are usable only with precursor_match_mode='ppm'."
-            )
-        if np.isinf(isolation_values.to_numpy()).any():
-            raise IsolationWindowMetadataError("Isolation-window values must not be infinite.")
-        # Negative offsets are corrupt values (NaN rows compare False and are ignored here).
-        if (precursor_df[list(ISOLATION_WINDOW_COLUMNS[1:])] < 0).to_numpy().any():
-            raise IsolationWindowMetadataError("Isolation-window offsets must be non-negative.")
+    Parameters
+    ----------
+    precursor_df : pd.DataFrame
+        Precursor frame whose isolation-window columns are present and complete.
 
+    Returns
+    -------
+    pd.DataFrame
+        The same frame with isolation-window columns cast to float.
+
+    Raises
+    ------
+    IsolationWindowMetadataError
+        If any isolation-window value is non-numeric.
+    """
+    for col in ISOLATION_WINDOW_COLUMNS:
+        try:
+            precursor_df[col] = pd.to_numeric(precursor_df[col], errors="raise").astype(float)
+        except (TypeError, ValueError) as error:
+            raise IsolationWindowMetadataError(f"Invalid isolation-window value in column {col!r}.") from error
+    return precursor_df
+
+
+def _validate_isolation_window_values(precursor_df: pd.DataFrame) -> None:
+    """Check isolation-window values and warn about spectra with incomplete windows.
+
+    Spectra with a missing or partial window are kept as NaN (never dropped or fabricated)
+    and only warned about; they raise ``NoIsolationWindowError`` under
+    ``precursor_match_mode='window'`` and are usable only with ``'ppm'``.
+
+    Parameters
+    ----------
+    precursor_df : pd.DataFrame
+        Precursor frame with float-typed isolation-window columns.
+
+    Raises
+    ------
+    IsolationWindowMetadataError
+        If any isolation-window value is infinite, or an offset is negative.
+    """
+    isolation_values = precursor_df[list(ISOLATION_WINDOW_COLUMNS)]
+    missing_rows = isolation_values.isna().any(axis=1)
+    if missing_rows.any():
+        logger.warning(
+            f"{int(missing_rows.sum())}/{len(precursor_df)} spectra have a missing or partial isolation "
+            "window; kept as NaN (no fabricated fallback). These raise NoIsolationWindowError under "
+            "precursor_match_mode='window'; they are usable only with precursor_match_mode='ppm'."
+        )
+    if np.isinf(isolation_values.to_numpy()).any():
+        raise IsolationWindowMetadataError("Isolation-window values must not be infinite.")
+    # Negative offsets are corrupt values (NaN rows compare False and are ignored here).
+    if (precursor_df[list(ISOLATION_WINDOW_COLUMNS[1:])] < 0).to_numpy().any():
+        raise IsolationWindowMetadataError("Isolation-window offsets must be non-negative.")
+
+
+def _drop_empty_non_isolation_columns(precursor_df: pd.DataFrame) -> pd.DataFrame:
+    """Drop columns that are entirely null and absent from the source HDF.
+
+    Isolation-window columns are exempt: they are preserved even when fully NaN.
+
+    Parameters
+    ----------
+    precursor_df : pd.DataFrame
+        Precursor frame to clean.
+
+    Returns
+    -------
+    pd.DataFrame
+        The frame without its all-null non-isolation columns.
+    """
     all_null_cols = [
         c for c in precursor_df.columns if precursor_df[c].isna().all() and c not in ISOLATION_WINDOW_COLUMNS
     ]
@@ -296,7 +343,11 @@ def arrow_to_hdf(
 
     logger.info(f"Read {len(precursor_rows)} precursors, {frag_offset} fragments total")
 
-    precursor_df = _normalize_arrow_precursor_df(pd.DataFrame(precursor_rows))
+    precursor_df = pd.DataFrame(precursor_rows)
+    if validate_isolation_window_completeness(set(precursor_df.columns)):
+        precursor_df = _coerce_isolation_window_columns(precursor_df)
+        _validate_isolation_window_values(precursor_df)
+    precursor_df = _drop_empty_non_isolation_columns(precursor_df)
 
     if flat_mz:
         concat_mz = np.concatenate(flat_mz)
