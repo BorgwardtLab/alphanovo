@@ -1,7 +1,5 @@
 """Tests for custom generation constraints."""
 
-from __future__ import annotations
-
 import pytest
 import torch
 from transformers.generation import LogitsProcessorList
