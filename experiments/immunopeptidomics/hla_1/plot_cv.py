@@ -219,7 +219,7 @@ def _summary_note(table: pd.DataFrame) -> str:
 @app.command()
 def main(  # noqa: PLR0913, PLR0915
     output_dir: Path = typer.Option(
-        FIGURE_DATA_DIR / "figures" / "panels", "--output-dir", help="Output directory (figures/panels)."
+        FIGURE_DATA_DIR / "figures" / "hla_1" / "a375", "--output-dir", help="Output directory (figures/hla_1/a375)."
     ),
     data_output: Path = typer.Option(
         FIGURE_DATA_DIR / "data" / "cv_alphanovo_vs_canonical_significance.tsv",

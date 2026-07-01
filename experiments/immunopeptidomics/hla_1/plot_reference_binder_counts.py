@@ -743,7 +743,7 @@ def render_individual_panels(
 @app.command()
 def main(  # noqa: PLR0913
     output_dir: Path = typer.Option(
-        FIGURE_DATA_DIR / "figures" / "panels",
+        FIGURE_DATA_DIR / "figures" / "hla_1" / "a375",
         "--output-dir",
         help="Directory for standalone panel PDF/PNG files.",
     ),

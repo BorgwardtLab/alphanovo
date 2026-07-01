@@ -132,7 +132,7 @@ def main() -> None:  # noqa: PLR0915
     data = [r for r in data if any(k in r for k in ("exact", "b_novel"))]
     labels = [r["label"] for r in data]
     x = np.arange(len(labels))
-    outdir = "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/figures/benchmark"
+    outdir = "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/figures/hla_2/cross_dataset"
     os.makedirs(outdir, exist_ok=True)
 
     def save(fig: plt.Figure, name: str) -> None:

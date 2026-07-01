@@ -3,7 +3,7 @@
 #   make ifngamma-grid                 # from this directory
 #   make -C experiments/immunopeptidomics/hla_1 ifngamma-grid   # from the repo root
 #
-# Every script writes into <FIGURE_DATA_DIR>/figures/{panels,motif_logos,binder_curves}/.
+# Every script writes into <FIGURE_DATA_DIR>/figures/hla_1/a375/ (motif grids under motif_logos/).
 # Fast targets re-render from cached tables (seconds); `jaccard` and `binder-curve` rebuild
 # upstream data and are slow.
 
@@ -18,20 +18,20 @@ help:  ## List the available targets
 
 figures: jaccard ifngamma-grid logo-binder-counts motif-logos binder-curve cv  ## Rebuild every HLA figure
 
-ifngamma-grid:  ## IFN-gamma 2x2 shared-axis grid -> figures/panels/ifngamma_grid (fast)
+ifngamma-grid:  ## IFN-gamma 2x2 shared-axis grid -> figures/hla_1/a375/ifngamma_grid (fast)
 	$(PY) plot_ifngamma_grid.py
 
-logo-binder-counts:  ## per-allele reference logos + binder-count tables -> figures/panels/logo_binder_counts (fast)
+logo-binder-counts:  ## per-allele reference logos + binder-count tables -> figures/hla_1/a375/logo_binder_counts (fast)
 	$(PY) plot_logo_binder_counts.py
 
-jaccard:  ## Jaccard panel + rebuild ifngamma_hydrophobic.tsv -> figures/panels/panel_jaccard (slow)
+jaccard:  ## Jaccard panel + rebuild ifngamma_hydrophobic.tsv -> figures/hla_1/a375/panel_jaccard (slow)
 	$(PY) plot_reference_binder_counts.py
 
-motif-logos:  ## motif-logo grids (10ms, 3ms) -> figures/motif_logos
+motif-logos:  ## motif-logo grids (10ms, 3ms) -> figures/hla_1/a375/motif_logos
 	$(PY) plot_motif_logos.py --gradient all
 
-binder-curve:  ## binder-recovery curve grid (controls) -> figures/binder_curves (slow; rescores)
+binder-curve:  ## binder-recovery curve grid (controls) -> figures/hla_1/a375 (slow; rescores)
 	$(PY) run_binder_curve.py --sample-subset controls --reuse-binding-predictions
 
-cv:  ## precursor CV% split violins (AN vs canonical) -> figures/panels/cv_precursors (cached; auto-recomputes if report.parquet mtime changed, --rebuild forces)
+cv:  ## precursor CV% split violins (AN vs canonical) -> figures/hla_1/a375/cv_precursors (cached; auto-recomputes if report.parquet mtime changed, --rebuild forces)
 	$(PY) plot_cv.py

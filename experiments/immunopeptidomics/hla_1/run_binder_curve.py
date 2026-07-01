@@ -492,7 +492,7 @@ def main(  # noqa: PLR0913
         help="Prediction files to include: all, controls (_wt_), or treated (_TYW2_).",
     ),
     figure_dir: Path = typer.Option(
-        FIGURE_DATA_DIR / "figures" / "binder_curves",
+        FIGURE_DATA_DIR / "figures" / "hla_1" / "a375",
         "--figure-dir",
         help="Directory for the binder-curve figure (data artifacts stay under the binder-recovery root).",
     ),

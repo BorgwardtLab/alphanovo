@@ -35,9 +35,9 @@ def main(
         help="Long-form IFN-gamma hydrophobic-shift TSV.",
     ),
     output_dir: Path = typer.Option(
-        FIGURE_DATA_DIR / "figures" / "panels",
+        FIGURE_DATA_DIR / "figures" / "hla_1" / "a375",
         "--output-dir",
-        help="Output directory (figures/panels).",
+        help="Output directory (figures/hla_1/a375).",
     ),
     formats: str = typer.Option("pdf,png", "--formats", help="Comma-separated output formats."),
 ) -> None:

@@ -17,7 +17,7 @@ import pandas as pd
 from matplotlib.figure import Figure
 
 EXT = "/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/external_bench"
-OUTDIR = "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/figures/benchmark"
+OUTDIR = "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/figures/hla_2/cross_dataset"
 
 DATASETS = [("captan", "CAPTAn"), ("pxd6939", "PXD006939"), ("abelin", "Abelin")]
 MODELS = [
