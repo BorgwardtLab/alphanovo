@@ -80,19 +80,19 @@ class TestParsePattern:
     def test_parse_unmatched_open_bracket_raises(self):
         """Unmatched '[' raises ValueError."""
 
-        with pytest.raises(ValueError, match="[Uu]nmatched"):
+        with pytest.raises(ValueError, match=r"[Uu]nmatched"):
             parse_pattern("[ABC")
 
     def test_parse_unmatched_close_bracket_raises(self):
         """Unmatched ']' raises ValueError."""
 
-        with pytest.raises(ValueError, match="[Uu]nmatched"):
+        with pytest.raises(ValueError, match=r"[Uu]nmatched"):
             parse_pattern("ABC]")
 
     def test_parse_nested_brackets_raises(self):
         """Nested brackets raise ValueError."""
 
-        with pytest.raises(ValueError, match="[Nn]ested"):
+        with pytest.raises(ValueError, match=r"[Nn]ested"):
             parse_pattern("[[AB]]")
 
     def test_parse_empty_bag(self):
@@ -481,7 +481,7 @@ class TestSpacedAnchorMatching:
 
         # Pattern with 3-char max anchor
         patterns = ["A[BC]DEF"]
-        not_found, p2prot, _ = anchor_bag_search(patterns, fasta)
+        _not_found, p2prot, _ = anchor_bag_search(patterns, fasta)
 
         assert "A[BC]DEF" in p2prot
         assert p2prot["A[BC]DEF"] == {"P1"}
@@ -785,7 +785,7 @@ class TestMassEquivalenceExpansion:
         fasta = parse_fasta(fasta_path)
 
         patterns = ["PENTIDE"]
-        not_found, p2prot, _ = anchor_bag_search(patterns, fasta, expand_mass_equivalents=True)
+        _not_found, p2prot, _ = anchor_bag_search(patterns, fasta, expand_mass_equivalents=True)
 
         assert "PENTIDE" in p2prot
         assert p2prot["PENTIDE"] == {"P1"}
@@ -797,7 +797,7 @@ class TestMassEquivalenceExpansion:
         fasta = parse_fasta(fasta_path)
 
         patterns = ["PE[GG]TIDE"]
-        not_found, p2prot, _ = anchor_bag_search(patterns, fasta, expand_mass_equivalents=True)
+        _not_found, p2prot, _ = anchor_bag_search(patterns, fasta, expand_mass_equivalents=True)
 
         assert "PE[GG]TIDE" in p2prot
         assert p2prot["PE[GG]TIDE"] == {"P1"}
@@ -809,7 +809,7 @@ class TestMassEquivalenceExpansion:
         fasta = parse_fasta(fasta_path)
 
         patterns = ["PEQTIDE"]
-        not_found, p2prot, _ = anchor_bag_search(patterns, fasta, expand_mass_equivalents=True)
+        _not_found, p2prot, _ = anchor_bag_search(patterns, fasta, expand_mass_equivalents=True)
 
         assert "PEQTIDE" in p2prot
 
@@ -820,7 +820,7 @@ class TestMassEquivalenceExpansion:
         fasta = parse_fasta(fasta_path)
 
         patterns = ["PE[AG]TIDE"]
-        not_found, p2prot, _ = anchor_bag_search(patterns, fasta, expand_mass_equivalents=True)
+        _not_found, p2prot, _ = anchor_bag_search(patterns, fasta, expand_mass_equivalents=True)
 
         assert "PE[AG]TIDE" in p2prot
 
@@ -831,7 +831,7 @@ class TestMassEquivalenceExpansion:
         fasta = parse_fasta(fasta_path)
 
         patterns = ["PENTIDE"]
-        not_found, p2prot, _ = anchor_bag_search(patterns, fasta)
+        not_found, _p2prot, _ = anchor_bag_search(patterns, fasta)
 
         # Should NOT find because expansion is disabled
         assert "PENTIDE" in not_found
@@ -843,7 +843,7 @@ class TestMassEquivalenceExpansion:
         fasta = parse_fasta(fasta_path)
 
         patterns = ["PENTIDE"]
-        not_found, p2prot, _ = anchor_bag_search(patterns, fasta, expand_mass_equivalents=True)
+        _not_found, p2prot, _ = anchor_bag_search(patterns, fasta, expand_mass_equivalents=True)
 
         assert "PENTIDE" in p2prot
         assert p2prot["PENTIDE"] == {"P1", "P2"}
@@ -857,7 +857,7 @@ class TestMassEquivalenceExpansion:
 
         # Pattern has L and N (both should be normalized/expanded)
         patterns = ["PENTLDE"]  # L->I, N->[GG]
-        not_found, p2prot, _ = anchor_bag_search(
+        _not_found, p2prot, _ = anchor_bag_search(
             patterns,
             fasta,
             normalizer=normalize_il,

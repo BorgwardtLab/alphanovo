@@ -3,6 +3,7 @@ from pathlib import Path
 
 import h5py
 import hydra
+import numpy as np
 import pandas as pd
 from alphabase.spectral_library.flat import SpecLibFlat
 from omegaconf import DictConfig, OmegaConf
@@ -40,8 +41,6 @@ def process_training_file(
                 if col in ["sequence", "mods", "mod_sites", "activation"]:
                     precursor_data[col] = f["library"]["precursor_df"][col][:]
                     if isinstance(precursor_data[col][0], bytes):
-                        import numpy as np
-
                         precursor_data[col] = np.vectorize(lambda x: x.decode("utf-8"))(precursor_data[col])
                 else:
                     precursor_data[col] = f["library"]["precursor_df"][col][:]

@@ -19,7 +19,7 @@ def main() -> None:
     }
 
     # Create a figure with 3 subplots
-    fig, axes = plt.subplots(1, 3, figsize=(18, 6))
+    _fig, axes = plt.subplots(1, 3, figsize=(18, 6))
 
     # Plot 1: Individual methods only
     axes[0].plot(

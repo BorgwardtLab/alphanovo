@@ -166,8 +166,8 @@ def test_export_predictions_as_speclib(tmp_path, alphabet, encode_tokens):
     prec_df = exported.precursor_df
     assert len(prec_df) == 1
     assert prec_df.iloc[0]["sequence"] == base_sequence
-    assert prec_df.iloc[0]["mods"] == (mods if mods else "")
-    assert prec_df.iloc[0]["mod_sites"] == (mod_sites if mod_sites else "")
+    assert prec_df.iloc[0]["mods"] == (mods or "")
+    assert prec_df.iloc[0]["mod_sites"] == (mod_sites or "")
     assert prec_df.iloc[0]["source_spec_idx"] == spec_idx
     assert "sequence_coverage" in prec_df.columns
     assert "sequence_gini" in prec_df.columns

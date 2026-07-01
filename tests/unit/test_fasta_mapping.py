@@ -135,7 +135,7 @@ class TestValidateFastaFormat:
         fasta_path = tmp_path / "valid.fasta"
         fasta_path.write_text("\n\n>P1\n\nACDEF\n\n", encoding="utf-8")
 
-        is_valid, msg = validate_fasta_format(fasta_path)
+        is_valid, _msg = validate_fasta_format(fasta_path)
         assert is_valid is True
 
     def test_invalid_empty_file(self, tmp_path: Path) -> None:
@@ -166,7 +166,7 @@ class TestValidateFastaFormat:
         fasta_path = tmp_path / "header_only.fasta"
         fasta_path.write_text(">P1\n", encoding="utf-8")
 
-        is_valid, msg = validate_fasta_format(fasta_path)
+        is_valid, _msg = validate_fasta_format(fasta_path)
         assert is_valid is False
 
     def test_invalid_consecutive_headers(self, tmp_path: Path) -> None:

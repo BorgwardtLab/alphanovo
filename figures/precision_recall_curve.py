@@ -48,7 +48,7 @@ alphabet = Alphabet(TOKENS)
 
 
 def decode_to_list(prediction: str) -> list[str]:
-    indices = torch.Tensor(ast.literal_eval(prediction.split("(")[1].split(")")[0]))
+    indices = torch.Tensor(ast.literal_eval(prediction.split("(")[1].split(")", maxsplit=1)[0]))
     indices = alphabet._remove_special_tokens(indices)
     indices = alphabet._decode_to_mass_equivalent(indices)  # type: ignore
     return [alphabet.idx_to_tok[int(i.item())] for i in indices]
@@ -164,7 +164,7 @@ def plot_precision_recall_curves(
 
     plt.rcParams.update(PLOT_RCPARAMS)
 
-    fig, ax = plt.subplots(figsize=plot_config["figsize"])
+    _fig, ax = plt.subplots(figsize=plot_config["figsize"])
 
     for name, cfg in models_config.items():
         scores = merged_df[cfg["score_col"]].to_numpy()

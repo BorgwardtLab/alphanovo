@@ -31,9 +31,9 @@ if not OmegaConf.has_resolver("wandb_id"):
 if not OmegaConf.has_resolver("comet_key"):
     OmegaConf.register_new_resolver(
         "comet_key",
-        lambda: os.environ.get("SLURM_JOB_ID", "").zfill(32)[:50]
-        if os.environ.get("SLURM_JOB_ID")
-        else uuid.uuid4().hex,
+        lambda: (
+            os.environ.get("SLURM_JOB_ID", "").zfill(32)[:50] if os.environ.get("SLURM_JOB_ID") else uuid.uuid4().hex
+        ),
     )
 
 from alphanovo.dataset.collate import Collator

@@ -809,7 +809,7 @@ def compute_mass_metrics(
 )
 def test_mass_er(request, data_fixture, expected_range) -> None:
     """Test MassER metric (amino acid error rate)."""
-    truth, pred, confidences, _, _, data = prepare_mass_peptides(data_fixture, request)
+    truth, pred, _confidences, _, _, data = prepare_mass_peptides(data_fixture, request)
 
     er_score = compute_mass_metrics(truth, pred, MassER)
 
@@ -821,7 +821,7 @@ def test_mass_er(request, data_fixture, expected_range) -> None:
 
 def test_mass_er_empty_sequences(request) -> None:
     """Test MassER with empty sequences."""
-    truth, pred, confidences, precursor_mzs, precursor_charges, data = prepare_mass_peptides(
+    truth, pred, _confidences, _precursor_mzs, _precursor_charges, _data = prepare_mass_peptides(
         "empty_peptides_with_mass_data", request
     )
 
@@ -983,7 +983,7 @@ class TestMassMatchesPrecursor:
 
     def test_mass_matches_precursor_empty(self, request) -> None:
         """Test MassMatchesPrecursor with empty sequences."""
-        truth, pred, _, precursor_mzs, precursor_charges, data = prepare_mass_peptides(
+        truth, pred, _, precursor_mzs, precursor_charges, _data = prepare_mass_peptides(
             "empty_peptides_with_mass_data", request
         )
 
@@ -1278,7 +1278,7 @@ class TestMultiGPUConsistency:
 
     def test_peptide_recovery_multigpu(self, request) -> None:
         """Test PeptideRecovery returns same values on single GPU vs multiple GPUs."""
-        truth, pred, peptide_pairs = prepare_peptides("exact_match_peptides", request)
+        truth, pred, _peptide_pairs = prepare_peptides("exact_match_peptides", request)
 
         # Single GPU test
         device = torch.device("cuda:0")
@@ -1314,7 +1314,7 @@ class TestMultiGPUConsistency:
 
     def test_peptide_levenshtein_multigpu(self, request) -> None:
         """Test PeptideLevenshtein returns same values on single GPU vs multiple GPUs."""
-        truth, pred, peptide_pairs = prepare_peptides("similar_peptides", request)
+        truth, pred, _peptide_pairs = prepare_peptides("similar_peptides", request)
 
         # Single GPU test
         device = torch.device("cuda:0")
@@ -1357,7 +1357,7 @@ class TestMultiGPUConsistency:
 
     def test_peptide_jaccard_multigpu(self, request) -> None:
         """Test PeptideJaccard returns same values on single GPU vs multiple GPUs."""
-        truth, pred, peptide_pairs = prepare_peptides("different_order_peptides", request)
+        truth, pred, _peptide_pairs = prepare_peptides("different_order_peptides", request)
 
         # Single GPU test
         device = torch.device("cuda:0")
@@ -1393,7 +1393,7 @@ class TestMultiGPUConsistency:
 
     def test_peptide_jaccard_count_multigpu(self, request) -> None:
         """Test PeptideJaccardCount returns same values on single GPU vs multiple GPUs."""
-        truth, pred, peptide_pairs = prepare_peptides("different_counts_peptides", request)
+        truth, pred, _peptide_pairs = prepare_peptides("different_counts_peptides", request)
 
         # Single GPU test
         device = torch.device("cuda:0")
@@ -1452,7 +1452,7 @@ class TestMultiGPUConsistency:
     )
     def test_amino_acid_metric_multigpu(self, request, metric_class, peptides_fixture, expected) -> None:
         """Test AminoAcidMetric returns same values on single GPU vs multiple GPUs."""
-        truth, pred, peptide_pairs = prepare_peptides(peptides_fixture, request)
+        truth, pred, _peptide_pairs = prepare_peptides(peptides_fixture, request)
 
         # Single GPU test
         device = torch.device("cuda:0")
@@ -1521,7 +1521,7 @@ class TestMultiGPUConsistency:
 
     def test_mass_er_multigpu(self, request) -> None:
         """Test MassER returns same values on single GPU vs multiple GPUs."""
-        truth, pred, confidences, _, _, data = prepare_mass_peptides("peptides_with_confidence", request)
+        truth, pred, _confidences, _, _, _data = prepare_mass_peptides("peptides_with_confidence", request)
 
         # Single GPU test
         device = torch.device("cuda:0")
@@ -1557,7 +1557,7 @@ class TestMultiGPUConsistency:
 
     def test_mass_matches_precursor_multigpu(self, request) -> None:
         """Test MassMatchesPrecursor returns same values on single GPU vs multiple GPUs."""
-        truth, pred, _, precursor_mzs, precursor_charges, data = prepare_mass_peptides(
+        truth, pred, _, precursor_mzs, precursor_charges, _data = prepare_mass_peptides(
             "peptides_with_precursor_info", request
         )
 
@@ -1615,7 +1615,7 @@ class TestMultiGPUConsistency:
 
     def test_mass_precision_recall_batched_multigpu(self, request) -> None:
         """Test MassPrecisionRecallBatched returns same values on single GPU vs multiple GPUs."""
-        truth, pred, confidences, _, _, data = prepare_mass_peptides("peptides_with_confidence", request)
+        truth, pred, confidences, _, _, _data = prepare_mass_peptides("peptides_with_confidence", request)
 
         # Single GPU test
         device = torch.device("cuda:0")

@@ -28,7 +28,7 @@ def _validate_tokenized_options(
         export_tokenized_only=export_tokenized_only,
         export_tokenized_with_metrics=export_tokenized_with_metrics,
         output_tokenized=output_path,
-        on_error=lambda msg: (_raise_bad_parameter(msg)),
+        on_error=_raise_bad_parameter,
     )
     return output_path
 

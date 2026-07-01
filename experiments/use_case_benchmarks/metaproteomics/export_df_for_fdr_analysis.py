@@ -93,7 +93,7 @@ def load_and_process_instanovo_data(instanovo_file: Path) -> pd.DataFrame:
     logger.info(f"Loaded InstaNovo results: {len(df_insta):,} rows")
 
     # Convert log probabilities to probabilities
-    df_insta["transformer_probabilities"] = df_insta["transformer_log_probabilities"].apply(lambda x: np.exp(x))
+    df_insta["transformer_probabilities"] = df_insta["transformer_log_probabilities"].apply(np.exp)
 
     # Rename and select relevant columns
     df_insta.rename(columns={"precursor_mz": "instanovo_mz"}, inplace=True)

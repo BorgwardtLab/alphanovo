@@ -15,6 +15,15 @@ import h5py
 import numpy as np
 import pandas as pd
 from loguru import logger
+from rich.progress import (
+    BarColumn,
+    MofNCompleteColumn,
+    Progress,
+    TaskProgressColumn,
+    TextColumn,
+    TimeElapsedColumn,
+    TimeRemainingColumn,
+)
 
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 
@@ -375,16 +384,6 @@ def load_speclibs(
         total_fragment_rows,
         precursor_columns,
         fragment_columns,
-    )
-
-    from rich.progress import (
-        BarColumn,
-        MofNCompleteColumn,
-        Progress,
-        TaskProgressColumn,
-        TextColumn,
-        TimeElapsedColumn,
-        TimeRemainingColumn,
     )
 
     precursor_idx = 0
