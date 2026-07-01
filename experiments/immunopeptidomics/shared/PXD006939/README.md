@@ -9,7 +9,7 @@ We reran the search because we couldn't trust the results. We are using FragPipe
 
 ### File organization
 
-We want to know what maps where so we took the mappings from the supplementary [material of the paper](scripts/misc/benchmarking/immunopeptidomics/paths_PXD006939.pdf) and mapped it to a `file_mappings.json` file. Then to verify that all files existed on our copy of the dataset, we subset it to a `file_mappings_exist.json`. All raw files for this benchmark are in `alphanovo/scripts/misc/benchmarking/immunopeptidomics`. Relevant files for the search are located in `/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/relevant_files`.
+We want to know what maps where so we took the mappings from the supplementary [material of the paper](paths_PXD006939.pdf) and mapped it to a `file_mappings.json` file. Then to verify that all files existed on our copy of the dataset, we subset it to a `file_mappings_exist.json`. All raw files for this benchmark are in `/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/PXD006939/`. Relevant files for the search are located in `/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/relevant_files`.
 
 ### Alphanovo
 
