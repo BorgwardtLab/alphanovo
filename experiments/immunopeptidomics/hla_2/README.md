@@ -17,7 +17,7 @@ re-download recipes: `$IMMUNO/DOWNLOADS.md`.
 
 | Dataset | Accession | Regime | Ground truth | Source path | Builder / eval |
 |---------|-----------|--------|--------------|-------------|----------------|
-| **CAPTAn** (primary) | MSV000089225 | mono-allelic, 43 alleles (13 DP + 21 DQ + 9 DR) | Spectrum Mill `.ssv` @1% FDR | `$IMMUNO/MSV000089225/…/Expi293_monoallelic_HLA2_rawfiles/<ALLELE_PAIR>/`; PSM reports `…/search/PSMreports/Expi293_monoallelic_HLA2_psmReports/` | `../shared/ssv_reader.py` → GT; eval `../shared/eval.py`, binder `binder_validation.py` |
+| **CAPTAn** (primary) | MSV000089225 | mono-allelic, 43-heterodimer panel (13 DP + 21 DQ + 9 DR); 37 scored (6 of 9 DR lack peak files) | Spectrum Mill `.ssv` @1% FDR | `$IMMUNO/MSV000089225/…/Expi293_monoallelic_HLA2_rawfiles/<ALLELE_PAIR>/`; PSM reports `…/search/PSMreports/Expi293_monoallelic_HLA2_psmReports/` | `../shared/ssv_reader.py` → GT; eval `../shared/eval.py`, binder `binder_validation.py` |
 | **PXD006939-II** | PXD006939 | multi-allelic (2 DRB1 + 2 DQB1/sample; **DR best-rank only** — no DQA1 in mapping) | MSFragger pepXML @1% FDR | `$IMMUNO/PXD006939/msfragger_search/` (`_HLApII_` runs) | `build_pxd6939_gt.py` → GT; binder `pxd6939_binder.py` |
 | **Abelin / MAPTAC** | MSV000083991 | mono-allelic (>40) | Spectrum Mill `.ssv/.tsv` | `$IMMUNO/MSV000083991/` | `build_abelin_gt.py` → GT |
 | **HLA Ligand Atlas** | PXD019643 | tissue, DR-only | none (peptide-list recovery + binder) | `$IMMUNO/PXD019643/` (mzML-only) | `atlas_eval.py` |
