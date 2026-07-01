@@ -240,7 +240,7 @@ def main(  # noqa: PLR0913
         REFERENCE_DIR, "--reference-dir", help="Directory with DTU reference .mat files."
     ),
     output_dir: Path = typer.Option(
-        FIGURE_DATA_DIR / "figures" / "motif_logos", "--output-dir", help="Output directory."
+        FIGURE_DATA_DIR / "figures" / "hla_1" / "a375" / "motif_logos", "--output-dir", help="Output directory."
     ),
 ) -> None:
     """Render the mirror-logo grids and write the motif-comparison TSV."""

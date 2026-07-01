@@ -17,7 +17,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 EXT = "/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/external_bench/a375_hlai"
-OUTDIR = "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/figures/benchmark"
+OUTDIR = "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/figures/hla_1/a375"
 MODELS = [
     ("alphanovo", "AlphaNovo", "#1f77b4"),
     ("instanovoplus", "InstaNovo+", "#2ca02c"),

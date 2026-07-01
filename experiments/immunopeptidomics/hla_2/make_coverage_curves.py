@@ -29,7 +29,7 @@ except ImportError:
     editd = ev.edit_distance
 
 BASE = "/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics"
-OUTDIR = "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/figures/benchmark"
+OUTDIR = "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/figures/hla_2/cross_dataset"
 DATASETS = [
     ("CAPTAn", "monoallelic_bench/predictions/captan", "monoallelic_bench/captan_gt.parquet"),
     ("PXD006939", "pxd6939_bench/predictions", "pxd6939_bench/pxd6939_gt.parquet"),
