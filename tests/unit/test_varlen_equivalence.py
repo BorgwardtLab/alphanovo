@@ -9,8 +9,10 @@ import pytest
 import torch
 
 flash_attn = pytest.importorskip("flash_attn", reason="flash_attn not installed")
+import einops  # noqa: E402
 from flash_attn.bert_padding import pad_input, unpad_input  # noqa: E402
 
+from alphanovo.model.alphanovo import AlphaNovo  # noqa: E402
 from alphanovo.model.rope import (  # noqa: E402
     MassBasis,
     RoPEDecoderLayer,
@@ -342,8 +344,6 @@ class TestFullModelEquivalence:
         }
 
     def test_training_forward_gradient_equivalence(self, device, model_kwargs, create_test_batch):
-        from alphanovo.model.alphanovo import AlphaNovo  # noqa: PLC0415
-
         model = AlphaNovo(**model_kwargs).to(device).train()
 
         batch = create_test_batch(batch_size=4, n_peaks=50)
@@ -376,10 +376,6 @@ class TestFullModelEquivalence:
                 assert cos_sim > 0.95, f"Gradient cosine sim for {name}: {cos_sim:.4f}"
 
     def test_loss_equivalence(self, device, model_kwargs, create_test_batch):
-        import einops  # noqa: PLC0415
-
-        from alphanovo.model.alphanovo import AlphaNovo  # noqa: PLC0415
-
         model = AlphaNovo(**model_kwargs).to(device).eval()
         loss_fn = torch.nn.CrossEntropyLoss(ignore_index=model.padding_idx, reduction="mean")
 

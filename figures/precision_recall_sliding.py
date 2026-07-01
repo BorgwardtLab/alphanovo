@@ -25,14 +25,18 @@ Or import as module:
     create_sliding_animation(df, model_name="MyModel")
 """
 
+import ast
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import torch
 from matplotlib.animation import FuncAnimation
 from matplotlib.gridspec import GridSpec
 
+from alphanovo.constants import TOKENS
+from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils.figures.visual_config import EDGE_COLORS, FONT_SIZES, PLOT_RCPARAMS, apply_style, lighten_color
 
 apply_style()
@@ -43,13 +47,6 @@ def load_data_source(source_path: str | Path) -> pd.DataFrame:
     source_path = Path(source_path)
     df = pd.read_csv(source_path)
     if "is_pred_correct" not in df.columns and "truth" in df.columns and "peptide_prediction" in df.columns:
-        import ast  # noqa: PLC0415
-
-        import torch  # noqa: PLC0415
-
-        from alphanovo.constants import TOKENS  # noqa: PLC0415
-        from alphanovo.tokenizers.tokenizers import Alphabet  # noqa: PLC0415
-
         alphabet = Alphabet(TOKENS)
 
         def decode_to_list(prediction: str) -> list[str]:
