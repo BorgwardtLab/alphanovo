@@ -47,12 +47,7 @@ class SetupMixin:
         )
 
     def _setup_loggers(self) -> None:
-        """Initialize all configured loggers.
-
-        Loggers whose optional dependencies are missing (e.g. ``comet_ml``,
-        ``wandb``) are silently skipped with a warning so the rest of the
-        pipeline can proceed.
-        """
+        """Initialize all configured loggers."""
         factories: list[Callable] = []
         if self.config.logs.csv.enable:
             factories.append(self._create_csv_logger)
@@ -137,10 +132,12 @@ class SetupMixin:
     def _create_checkpoint_callback(self) -> list[ModelCheckpoint]:
         """Create and return model checkpoint callbacks.
 
-        Returns two callbacks:
-        1. A monitored callback that saves the best models based on peptide recall
-        2. A periodic callback that saves every N steps regardless of validation
-           (ensures checkpoints exist before first validation runs)
+        Always returns the monitored callback that saves the best models based
+        on validation peptide recall. When
+        ``config.training.checkpoint.every_n_train_steps`` is set, a periodic
+        callback that saves every N steps regardless of validation is prepended
+        (so the returned order is ``[periodic, best]``), ensuring checkpoints
+        exist before the first validation runs.
         """
         callbacks = []
 
@@ -314,7 +311,7 @@ class TrainingMixin:
             A spectrum index for model training.
         valid_paths : str, optional
             A spectrum index for validation.
-        test_paths : AnnotatedSpectrumIndex or SpectrumIndex, optional
+        test_paths : str, optional
             A spectrum index for evaluation or inference.
         """
         hf_shuffle_buffer_size = (

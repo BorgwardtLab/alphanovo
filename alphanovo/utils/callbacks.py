@@ -441,7 +441,7 @@ class MemoryUsage(pl.Callback):
     """A callback to log memory usage during training."""
 
     def on_train_epoch_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
-        """Start memory tracing at the beginning of each training batch."""
+        """Start memory tracing at the beginning of each training epoch."""
         if not hasattr(tracemalloc, "is_tracing") and not tracemalloc.is_tracing():
             tracemalloc.start()
 

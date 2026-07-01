@@ -1,4 +1,4 @@
-"""plots.py.
+"""plot.py.
 
 This file contains plotting utilities
 

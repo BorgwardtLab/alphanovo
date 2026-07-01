@@ -144,7 +144,7 @@ def make_chunks(lst: list[Any], n: int) -> list[list[Any]]:
 
     Parameters
     ----------
-    l : List[Any]
+    lst : list[Any]
         The input list to create chunks from.
     n : int
         The size of each chunk.

@@ -188,6 +188,14 @@ class FragmentAnnotationHead(nn.Module):
         Input embedding dimensionality.
     open_set_margin : float
         Margin added inside the spectrum-local open-set ranking loss.
+    retrieval_enabled : bool, default False
+        Keyword-only. Enables the retrieval objective branch in ``forward``;
+        when False, retrieval inputs are ignored.
+    retrieval_temperature : float, default 1.0
+        Keyword-only. Temperature dividing the combined retrieval group scores.
+    retrieval_prior_scale : float, default 1.0
+        Keyword-only. Scale applied to the fragment annotation prior before it
+        is added to the content scores in the retrieval branch.
     """
 
     def __init__(

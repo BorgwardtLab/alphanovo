@@ -36,9 +36,10 @@ pd.set_option("display.max_columns", None)
 def load_piprimenovo_predictions(tsv_path: str) -> pd.DataFrame | None:
     """Load a TSV file produced by PiPrimeNovo.
 
-    The expected columns are: ``label`` (e.g. ``Index=0,SourceFile=Sample``),
-    ``prediction`` (raw peptide string), ``charge`` (integer), and ``score`` (float).
-    If the file does not contain the required columns, *None* is returned.
+    The required columns are ``label`` (e.g. ``Index=0,SourceFile=Sample``),
+    ``prediction`` (raw peptide string), and ``score`` (float); a ``charge``
+    column may also be present but is not read. If the file is missing any of
+    ``label``, ``prediction``, or ``score``, *None* is returned.
     """
     try:
         df = pd.read_csv(tsv_path, sep="\t")

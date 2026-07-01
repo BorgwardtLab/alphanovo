@@ -166,6 +166,10 @@ class MultiObjectiveMixin:
             Ground-truth token indices of shape ``(B, L)``.
         precursors : Tensor
             Precursor info of shape ``(B, 3+)``.
+        decoder_aux_cache : DecoderAuxCache or None, optional
+            Cached decoder auxiliary tensors. Required (raises ``ValueError``)
+            when fragment retrieval is enabled, and consumed by the
+            composition loss. Defaults to None.
 
         Returns
         -------
@@ -480,8 +484,11 @@ class MultiObjectiveMixin:
     ) -> Tensor:
         """Combine CE loss with weighted auxiliary losses.
 
-        Each auxiliary loss is scaled by the ``weight`` field in its
-        config section.  CE loss always has weight 1.0.
+        The contrastive and composition losses are scaled by the ``weight``
+        field in their own config section. The fragment losses share
+        ``fragment_annotation.weight``, distributed across the active
+        components in proportion to their normalized component weights
+        (see ``_aux_loss_weight``). CE loss always has weight 1.0.
 
         Parameters
         ----------

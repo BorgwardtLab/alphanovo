@@ -279,7 +279,7 @@ class PeptideLevenshtein(AbstractPeptideMetric):
         Args
         ----
             preds (torch.Tensor): The predicted sequences.
-            target (torch.Tensor): The target sequences.
+            targets (torch.Tensor): The target sequences.
 
         Returns
         -------
@@ -794,8 +794,8 @@ class MassMetrics(AbstractPeptideMetric):
 
         Args:
             targets: Target peptides.
-            predictions: Model predicted peptides.
-            confidence: Optional model confidence.
+            preds: Model predicted peptides.
+            conf: Optional model confidence.
             threshold: Optional confidence threshold.
         """
         n_targ_aa, n_pred_aa, n_match_aa, n_pred_pep, n_match_pep = self.aa_pep_matching(
@@ -1392,7 +1392,8 @@ class MassER(MassMetrics):
 
     Returns
     -------
-        float: Error rate between 0.0 (perfect match) and >1.0 (more errors than AAs)
+        torch.Tensor: 0-dim scalar tensor with the error rate between 0.0 (perfect
+        match) and >1.0 (more errors than AAs)
     """
 
     def __init__(self, alphabet: Alphabet, **kwargs) -> None:
@@ -1456,7 +1457,8 @@ class MassER(MassMetrics):
             Error rate as a float (0.0 = perfect, >1.0 = more errors than AAs)
 
         Raises:
-            ValueError: If tensors are not 1D or have unexpected types
+            TypeError: If inputs are not torch.Tensors
+            ValueError: If tensors are not 1D
         """
         if not isinstance(peptides_truth, torch.Tensor):
             raise TypeError(f"peptides_truth must be a tensor, got: {type(peptides_truth)}")

@@ -58,8 +58,8 @@ def process_casanovo_predictions(mztab_path: str) -> list[str]:
 
     This function reads peptide predictions and aligns them to their corresponding
     scan numbers. If a scan number is missing in the predictions, an empty string
-    is inserted into the returned list, ensuring that the list length matches the
-    highest scan number.
+    is inserted into the returned list, ensuring that the list length is the
+    highest scan index plus one (covering scan indices 0..max_scan).
 
     Parameters
     ----------

@@ -1,6 +1,6 @@
 """ressources.py.
 
-System resource logger callback for PyTorch Lightning.
+Helpers for measuring model/tensor footprint, GPU usage, timing, and memory.
 
 """
 

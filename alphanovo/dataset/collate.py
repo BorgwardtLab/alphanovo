@@ -55,6 +55,9 @@ class Collator:
         Whether to include normalized retention time in precursors tensor.
     include_context : bool
         Whether to include instrument context vectors in the batch.
+    max_length : int | None
+        Maximum decoder target length. When set, gates target-length
+        validation, raising when target tokens exceed ``max_length + 1``.
     """
 
     def __init__(

@@ -220,10 +220,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         Parameters
         ----------
         config : DictConfig object
-            The casanovo configuration.
-        model_filename : str, optional
-            The model filename is required for eval and de novo modes,
-            but not for training a model from scratch.
+            The alphanovo Hydra configuration.
         """
         self.config = config
         self.alphabet = Alphabet(reverse=self.config.preprocessing.reverse)
@@ -366,7 +363,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
 
         Parameters
         ----------
-        peak_path : iterable of str
+        peak_path : iterable of str or Path
             The path with MS data files for predicting peptide sequences.
             The data must include ground truth peptide sequence annotations.
         name : str, optional
@@ -390,7 +387,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         self.initialize_model(load_weights=True)
         self.initialize_data_module(test_paths=peak_path)
 
-        self.datamodule.setup(stage="test", annotated=True)
+        self.datamodule.setup(stage="test")
         tic = time.time()
         predictions = self.trainer.predict(self.model, self.datamodule)
         toc = time.time()
@@ -442,7 +439,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         self._initialize_inference_trainer()
         self.initialize_model(load_weights=True)
         self.initialize_data_module(test_paths=peak_path)
-        self.datamodule.setup(stage="test", annotated=False)
+        self.datamodule.setup(stage="test")
         predictions = self.trainer.predict(self.model, self.datamodule)
 
         # Gather from all DDP ranks; see comment in evaluate().

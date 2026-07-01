@@ -82,7 +82,7 @@ def create_lr_scheduler(
         The optimizer to schedule.
     trainer : pl.Trainer
         The Lightning trainer.
-    schedule_type : {"cosine", "linear", "polynomial"}
+    schedule_type : {"cosine", "linear", "polynomial", "inverse_sqrt"}
         Type of learning rate schedule.
     warmup_iters : float
         If < 1.0, fraction of total steps for warmup.
@@ -169,8 +169,8 @@ class CosineWarmupScheduler(torch.optim.lr_scheduler._LRScheduler):
     warmup_iters : int
         The number of iterations for the linear warm-up of the learning rate.
     decay_iters : int
-        The total number of iterations for training. The cosine decay spans
-        from warmup_iters to decay_iters.
+        The number of iterations for the cosine decay phase (post-warmup);
+        the decay spans from warmup_iters to warmup_iters + decay_iters.
     end_lr_factor : float
         The minimum learning rate as a fraction of the peak. Default 0.1
     """

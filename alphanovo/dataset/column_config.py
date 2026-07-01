@@ -61,6 +61,10 @@ class ColumnConfig:
         include_sequence_coverage
             Whether to ensure the *sequence_coverage* column is present. This
             is handy when ``min_sequence_coverage`` filtering is applied.
+        include_context_metadata
+            Whether to append the three ``context_metadata_columns``
+            (``metadata_project_name``, ``metadata_partition_name``,
+            ``metadata_raw_name``) when *True*.
         include_fragment_indices
             Whether to append ``flat_frag_start_idx`` / ``flat_frag_stop_idx``.
             Materialized datasets with embedded spectra don't need them.

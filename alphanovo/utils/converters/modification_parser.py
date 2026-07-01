@@ -232,7 +232,7 @@ class ModificationParser:
 
         Parameters
         ----------
-        residue : str
+        residue : str or None
             The amino acid residue
         mass_shift : float
             The mass shift value
@@ -260,9 +260,10 @@ class ModificationParser:
         """
         Parse the sequence to extract the unmodified sequence and modifications.
 
-        This function first attempts to parse the sequence using the ProForma
-        standard. If that fails, it falls back to a numeric parser for
-        sequences with mass shifts.
+        ProForma parsing is attempted only when the sequence contains a
+        bracketed alphabetic modification tag (e.g. ``[Phospho]``). In every
+        other case, including numeric mass shifts, the numeric mass-shift
+        parser is used directly.
 
         Parameters
         ----------

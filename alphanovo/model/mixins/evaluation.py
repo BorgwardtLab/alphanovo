@@ -387,8 +387,9 @@ class DistributedEvalMixin:
         calls ``all_gather_variable_tensor()`` and performs ALLGATHER operations.
 
         We avoid triggering Lightning's ``sync_dist`` reductions during logging here.
-        Instead, metrics are synchronized inside ``metric.compute()`` (TorchMetrics),
-        and we log without ``sync_dist`` to keep the collective order consistent.
+        Instead, metrics are synchronized by an explicit manual ALLREDUCE in
+        ``_sync_all_metrics``/``_sync_metric_states`` (Phase 2) before ``metric.compute()``
+        is called, and we log without ``sync_dist`` to keep the collective order consistent.
         """
         has_local_outputs = bool(outputs_list)
 

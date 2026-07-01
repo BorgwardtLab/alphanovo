@@ -263,7 +263,7 @@ class Alphabet:
 
         Args:
             tokens: List of tokens to be indexed.
-            equivalences: Dictionary mapping equivalent tokens to their target tokens.
+            smiles_equivalences: Dictionary mapping equivalent tokens to their target tokens.
 
         Returns
         -------
@@ -538,7 +538,8 @@ class Alphabet:
 
         Returns
         -------
-            The decoded peptide sequence as a string.
+            The decoded peptide sequence as a string, or a list of strings when
+            `indices` is a list or a 2D tensor.
         """
         if remove_special_tokens:
             indices = cast("torch.Tensor", self.remove_special_tokens(indices))
@@ -687,7 +688,7 @@ class Alphabet:
 
         Parameters
         ----------
-        indices : torch.Tensor
+        tokens : torch.Tensor
             Token tensor of shape ``(seq_len,)`` or ``(batch, seq_len)``.
 
         Returns

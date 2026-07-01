@@ -19,7 +19,7 @@ def main(config: DictConfig) -> None:
 
     This function sets up logging, initializes the model controller with the provided config,
     and trains the model using the specified training and validation data paths.
-    The logging level is set based on whether debug mode is enabled.
+    The logging level is taken from config.logs.level.
 
     Args:
         config (DictConfig): Configuration object containing model, training, and logging parameters.
