@@ -38,13 +38,12 @@ import torch
 from alphabase.spectral_library.flat import SpecLibFlat
 from pyprojroot import here
 
-from alphanovo.constants import TOKENS
 from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils.figures.config import EDGE_COLORS, apply_style
 
 apply_style()
 
-alphabet = Alphabet(TOKENS)
+alphabet = Alphabet()
 
 
 def decode_to_list(prediction: str) -> list[str]:

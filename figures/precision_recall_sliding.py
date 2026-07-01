@@ -35,7 +35,6 @@ import torch
 from matplotlib.animation import FuncAnimation
 from matplotlib.gridspec import GridSpec
 
-from alphanovo.constants import TOKENS
 from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils.figures.config import EDGE_COLORS, FONT_SIZES, apply_style, lighten_color
 
@@ -47,7 +46,7 @@ def load_data_source(source_path: str | Path) -> pd.DataFrame:
     source_path = Path(source_path)
     df = pd.read_csv(source_path)
     if "is_pred_correct" not in df.columns and "truth" in df.columns and "peptide_prediction" in df.columns:
-        alphabet = Alphabet(TOKENS)
+        alphabet = Alphabet()
 
         def decode_to_list(prediction: str) -> list[str]:
             indices = torch.Tensor(ast.literal_eval(prediction.split("(")[1].split(")", maxsplit=1)[0]))
