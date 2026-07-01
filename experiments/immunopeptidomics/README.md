@@ -57,6 +57,28 @@ aggregates, not raw PSMs.
 `hla_1`), NetMHCIIpan-4.3 (class II, `$IMMUNO/netMHCIIpan-4.3/`), MixMHC2pred-2.0
 (`$IMMUNO/mixmhc2pred_2.0/`). NetMHCIIpan needs a DTU academic license (download links expire ~4 h).
 
+## Dataset statistics (HLA-II de novo benchmark sets)
+
+Sizes are source deposit / derived `*_bench`. **Search PSMs** = confident search identifications at 1% FDR
+(GT parquet row count); it exceeds **GT-labeled spectra** because a PSM only enters the benchmark denominator
+when its scan also has an AlphaNovo prediction. **Only PXD006939 was searched by us** — the other sets reuse
+the depositors' search output.
+
+| Dataset | Size (src / bench) | Runs (raw → mzML/.d) | Alleles / donors | Searched by us? | Search PSMs (1% FDR) | Identification method | GT-labeled spectra | Unique GT peptides |
+|---------|--------------------|----------------------|------------------|-----------------|----------------------|-----------------------|--------------------|--------------------|
+| **CAPTAn** (MSV000089225) | 216 G / 33 G | 247 raw → 200 mzML | 43 panel / 37 scored (13 DP + 21 DQ + 3 DR) | **No** — depositor export | 1,145,192 | Spectrum Mill v7.1, non-specific, ±10 ppm, len 12–25, TD FDR <1% | 815,638 | 226,695 |
+| **Abelin / MAPTAC** (MSV000083991) | 219 G / 49 G | 293 raw/mzML | 43 | **No** — depositor export | 725,193 | Spectrum Mill, no-enzyme, min len 7, PSM FDR <1% per charge | 689,396 | 94,162 |
+| **PXD006939-II** (PXD006939) | 378 G / 6.9 G | 78 HLApII (+93 HLApI) | 11 samples | **Yes** — reran in-house | 432,179 | MSFragger / FragPipe HLA workflow (non-specific) + MSBooster + Percolator, 1% FDR | 432,179 | 78,460 |
+| **HLA Ligand Atlas** (PXD019643) | 445 G / 120 G | 1,471 mzML | 13 donors (DRB1) | **No** — depositor peptide lists | ~223,247 peptides¹ | OpenMS → Comet 2016.01 + Percolator 3.4, no-enzyme, len 8–25, 1% peptide FDR | n/a (recovery)² | 253,007³ |
+| **timsTOF A375** (MSV000091456) | 392 G / 41 G | 40 `.d` (138 files) | A375 (DR4/DR7 + DQ) | **N/A** — not searched | 0 | none — binder-validation only | — | — |
+
+¹ Peptide-level, not PSM-level (deposited `peptides.tsv.gz`); not re-searched. ² Atlas has no per-scan GT — de
+novo is scored as peptide-list recovery. ³ Sum of per-donor Atlas peptide counts (cross-donor overlap not
+deduplicated).
+
+Total confident search PSMs across the three PSM-level sets: **2,302,564** (CAPTAn 1,145,192 + Abelin 725,193
++ PXD006939-II 432,179).
+
 ## Benchmark outputs
 
 Per-dataset benchmark artifacts (all under `$IMMUNO/`, all git-ignored):
