@@ -79,6 +79,14 @@ deduplicated).
 Total confident search PSMs across the three PSM-level sets: **2,302,564** (CAPTAn 1,145,192 + Abelin 725,193
 + PXD006939-II 432,179).
 
+**Search space & HLA predictors.** All searches use a **non-specific (no-enzyme) digest of the full human
+proteome** — **no HLA binding predictor filters the search space**. Verified for our PXD006939 rerun
+(`msfragger_search/fragger.params`: `search_enzyme_name_1 = nonspecific`; `fragpipe.workflow`: rescoring by
+MSBooster (DIA-NN spectral/RT) + Percolator, not HLA binding); the depositor searches (Spectrum Mill,
+OpenMS/Comet) are likewise non-specific with no predictor filtering. HLA binding predictors
+(**NetMHCIIpan-4.3 + MixMHC2pred-2.0**; NetMHCpan-4.2 for class I) are applied only at the downstream
+binder-validation step, never to constrain the search.
+
 ## Benchmark outputs
 
 Per-dataset benchmark artifacts (all under `$IMMUNO/`, all git-ignored):
