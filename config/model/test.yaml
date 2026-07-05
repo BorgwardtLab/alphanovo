@@ -19,6 +19,7 @@ dropout: 0.0
 token_dropout: 0.0
 activation: relu
 varlen: false
+use_kv_cache: true
 enable_peak_features: false
 transparent_attention: false
 transparent_attention_dropout: 0.0

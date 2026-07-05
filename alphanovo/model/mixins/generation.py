@@ -5,6 +5,8 @@ from typing import Any
 import torch
 from transformers.modeling_outputs import BaseModelOutput
 
+from alphanovo.model.rope import compute_cumulative_mass
+
 
 class EncoderDecoderGenerationMixin:
     """Mixin class for HuggingFace GenerationMixin compatibility.
@@ -123,7 +125,23 @@ class EncoderDecoderGenerationMixin:
         -------
         dict[str, Any]
             Dictionary containing prepared inputs for generation.
+
+        Notes
+        -----
+        When an incremental KV cache is present (non-empty), only the newest token
+        is forwarded and its absolute cumulative mass is computed from the full,
+        already-beam-reordered ``input_ids`` (each beam step feeds the whole running
+        sequence here, so the per-step mass is beam-correct). The self-attention
+        cache length runs one ahead of the HuggingFace token count (the extra slot
+        is the precursor), and generation appends exactly one token per step from a
+        single-token start, so the newest token is always ``input_ids[:, -1:]``.
         """
+        past = model_kwargs.get("past_key_values")
+        step_mass_last = None
+        if past is not None and past.get_seq_length() > 0:
+            cum_mass = compute_cumulative_mass(input_ids, self.decoder.token_masses)
+            step_mass_last = cum_mass[:, -1:]
+            input_ids = input_ids[:, -1:]
         return {
             "input_ids": input_ids,
             "encoder_outputs": model_kwargs.get("encoder_outputs"),
@@ -131,6 +149,8 @@ class EncoderDecoderGenerationMixin:
             "precursors": model_kwargs.get("precursors"),
             "encoder_mz": model_kwargs.get("encoder_mz"),
             "context": model_kwargs.get("context"),
+            "past_key_values": past,
+            "step_mass_last": step_mass_last,
             # NOTE: beam_scorer is passed through but not actually used by forward().
             # It's included here to satisfy HuggingFace's validation.
             "beam_scorer": model_kwargs.get("beam_scorer"),

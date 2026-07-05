@@ -4,6 +4,7 @@ from typing import Any
 
 import einops
 import torch
+from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 from transformers.generation.logits_process import LogitsProcessorList
 from transformers.generation.stopping_criteria import StoppingCriteriaList
 from transformers.modeling_outputs import BaseModelOutput
@@ -17,6 +18,7 @@ from alphanovo.model.constraints import (
     PrecursorMassLogitsProcessor,
 )
 from alphanovo.model.outputs import InferenceOutput
+from alphanovo.model.rope import compute_cumulative_mass
 from alphanovo.utils.isolation_windows import compute_isotope_adjusted_precursor_bounds
 
 
@@ -93,20 +95,52 @@ class InferenceHelpersMixin:
         all_probs = []
         finished = torch.zeros(batch_size, dtype=torch.bool, device=self.device)
 
-        # Decode autoregressively
-        for _ in range(self.max_length):
-            # Get logits for current sequence
-            logits = self.decoder(
-                decoder_input,
-                precursors,
-                encoder_outputs.last_hidden_state,
-                encoder_attention_mask,
-                encoder_mz,
-                context=context,
-            ).logits
+        # An incremental KV cache reuses cached keys/values per step; gated off
+        # under reverse decoding (which breaks the append-only mass/position
+        # invariant), falling back to full recompute.
+        use_cache = self.use_kv_cache and self.decoder.supports_kv_cache
+        cache = EncoderDecoderCache(DynamicCache(), DynamicCache()) if use_cache else None
+        next_token = decoder_input[:, -1:]  # newest token fed on cached increments
 
-            # Get logits and probs for the last position only
-            current_logits = logits[:, -1, :]  # (batch_size, vocab_size)
+        # Decode autoregressively
+        for step in range(self.max_length):
+            # Get logits for the last position only (batch_size, vocab_size).
+            if use_cache:
+                if step == 0:
+                    # Prefill: embed the precursor slot + the [cls] seed.
+                    current_logits = self.decoder(
+                        decoder_input,
+                        precursors,
+                        encoder_outputs.last_hidden_state,
+                        encoder_attention_mask,
+                        encoder_mz,
+                        context=context,
+                        past_key_values=cache,
+                    ).logits[:, -1, :]
+                else:
+                    # Increment: feed only the newest token plus its absolute
+                    # cumulative mass computed from the full running sequence.
+                    cum_mass = compute_cumulative_mass(decoder_input, self.decoder.token_masses)
+                    current_logits = self.decoder(
+                        next_token,
+                        precursors,
+                        encoder_outputs.last_hidden_state,
+                        encoder_attention_mask,
+                        encoder_mz,
+                        context=context,
+                        past_key_values=cache,
+                        step_mass_last=cum_mass[:, -1:],
+                    ).logits[:, -1, :]
+            else:
+                current_logits = self.decoder(
+                    decoder_input,
+                    precursors,
+                    encoder_outputs.last_hidden_state,
+                    encoder_attention_mask,
+                    encoder_mz,
+                    context=context,
+                ).logits[:, -1, :]
+
             current_probs = self.softmax(current_logits.unsqueeze(1)).squeeze(1)  # (batch_size, vocab_size)
 
             # Get next token greedily
@@ -471,6 +505,18 @@ class InferenceHelpersMixin:
 
         gen_kwargs["return_dict_in_generate"] = True
         gen_kwargs.setdefault("output_scores", True)
+
+        # Pass an EMPTY encoder-decoder KV cache so GenerationMixin's "escape route
+        # 1" adopts it as-is (bypassing cache auto-build) and fills it during the
+        # prefill forward at batch_size * num_beams. Gated off under reverse.
+        # ``use_cache`` is threaded per-call through ``gen_kwargs`` (it updates the
+        # deep-copied generation config inside ``generate`` and flows into
+        # ``model_kwargs``); mutating ``self.generation_config`` here would leak the
+        # flag into later calls.
+        use_cache = self.use_kv_cache and self.decoder.supports_kv_cache
+        gen_kwargs["use_cache"] = use_cache
+        if use_cache:
+            gen_kwargs["past_key_values"] = EncoderDecoderCache(DynamicCache(), DynamicCache())
 
         gen_output = self.generate(**gen_kwargs)
 

@@ -8,6 +8,7 @@ import torch
 import torch.nn.functional as F  # noqa: N812
 from depthcharge.components.encoders import FloatEncoder
 from torch import nn
+from transformers.cache_utils import EncoderDecoderCache
 
 from alphanovo.model.packing import PackedEncoderOutput
 
@@ -141,6 +142,11 @@ class PeptideDecoder(nn.Module):
         super().__init__()
         self.alphabet = alphabet
         self.reverse = reverse
+        # The incremental KV cache assumes an append-only sequence: every past
+        # token keeps its absolute position and cumulative mass as new tokens are
+        # appended. ``reverse`` flips the whole token tensor each call, which
+        # breaks that invariant, so the cache path is disabled under reverse.
+        self.supports_kv_cache = not reverse
         self.token_dropout = token_dropout
         self.use_context = use_context
         self.scale_embeddings = scale_embeddings
@@ -299,6 +305,8 @@ class PeptideDecoder(nn.Module):
         packed_encoder: PackedEncoderOutput | None = None,
         *,
         return_aux_cache: bool = False,
+        past_key_values: EncoderDecoderCache | None = None,
+        step_mass_last: torch.Tensor | None = None,
     ) -> DecoderOutput:
         """
         Generate amino acid predictions for all positions in the sequences.
@@ -354,6 +362,22 @@ class PeptideDecoder(nn.Module):
             - ``aux``: a :class:`DecoderAuxCache` when ``return_aux_cache=True``,
               otherwise ``None``.
         """
+        if past_key_values is not None:
+            if return_aux_cache:
+                raise ValueError("return_aux_cache is not supported on the KV-cache decode path.")
+            if packed_encoder is not None:
+                raise ValueError("packed_encoder is not supported on the KV-cache decode path.")
+            return self._forward_cached(
+                sequences,
+                precursors,
+                memory,
+                memory_key_padding_mask,
+                encoder_mz,
+                context,
+                past_key_values,
+                step_mass_last,
+            )
+
         if sequences is None:
             tokens = torch.tensor([[]]).to(self.device)
         elif isinstance(sequences[0], str):
@@ -464,6 +488,115 @@ class PeptideDecoder(nn.Module):
             )
 
         return DecoderOutput(logits=logits, tokens=tokens, aux=aux_cache)
+
+    def _forward_cached(  # noqa: PLR0913
+        self,
+        sequences: torch.Tensor | None,
+        precursors: torch.Tensor,
+        memory: torch.Tensor,
+        memory_key_padding_mask: torch.Tensor,
+        encoder_mz: torch.Tensor,
+        context: torch.Tensor | None,
+        past_key_values: EncoderDecoderCache,
+        step_mass_last: torch.Tensor | None,
+    ) -> DecoderOutput:
+        """Incremental forward pass backed by an encoder-decoder KV cache.
+
+        Two regimes, selected by the current self-attention cache length:
+
+        - **Prefill** (cache empty): embeds the precursor slot plus any seed tokens
+          exactly as the no-cache path, populating self- and cross-attention caches.
+        - **Increment** (cache non-empty): embeds a single new token, using its
+          absolute position (``self_attention_cache.get_seq_length()``) and cumulative
+          mass (``step_mass_last``) so cached post-RoPE keys never need re-rotation.
+
+        Parameters
+        ----------
+        sequences : torch.Tensor or None
+            Token ids. Seed tokens ``(B, L_seed)`` on prefill; a single new token
+            ``(B, 1)`` on increments. ``None`` (precursor-only) is allowed at prefill.
+        precursors : torch.Tensor
+            Precursor features, shape ``(B, >=3)``.
+        memory : torch.Tensor
+            Encoder outputs, shape ``(B, S, D)``.
+        memory_key_padding_mask : torch.Tensor
+            Boolean encoder padding mask, shape ``(B, S)``, True = masked.
+        encoder_mz : torch.Tensor
+            Encoder peak m/z, shape ``(B, S)``.
+        context : torch.Tensor or None
+            Projected context vectors, shape ``(B, D)``; only added at the precursor
+            slot during prefill.
+        past_key_values : EncoderDecoderCache
+            Cache holding self- and cross-attention states.
+        step_mass_last : torch.Tensor or None
+            Cumulative mass of the new token, shape ``(B, 1)``. Required on increments.
+
+        Returns
+        -------
+        DecoderOutput
+            Logits ``(B, T, V)`` (``T = L_self`` on prefill, ``1`` on increments).
+        """
+        if not self.supports_kv_cache:
+            raise RuntimeError("KV cache decode path is invalid under reverse=True.")
+
+        tokens = sequences
+        past_len = past_key_values.get_seq_length()
+
+        if past_len == 0:
+            precursor_embedding = self._encode_precursors(precursors)
+            if self.use_context and context is not None:
+                precursor_embedding = precursor_embedding + context.unsqueeze(1)
+            if tokens is None or tokens.shape[1] == 0:
+                tgt = precursor_embedding
+                step_mass = torch.zeros(tgt.shape[0], 1, device=self.device)
+            else:
+                aa_embeddings = self.aa_encoder(tokens) * self.embed_scale
+                tgt = torch.cat([precursor_embedding, aa_embeddings], dim=1)
+                cum_mass = compute_cumulative_mass(tokens, self.token_masses)
+                step_mass = F.pad(cum_mass, (1, 0), value=0.0)
+            positions = torch.arange(tgt.shape[1], device=self.device)
+            tgt = self.embed_dropout(tgt + self.pos_embedding(positions))
+        else:
+            if step_mass_last is None:
+                raise ValueError("step_mass_last is required on KV-cache increments.")
+            if tokens is None:
+                raise ValueError("A new token is required on KV-cache increments.")
+            pos = torch.tensor([past_len], device=self.device)
+            tgt = self.aa_encoder(tokens) * self.embed_scale
+            tgt = tgt + self.pos_embedding(pos)
+            tgt = self.embed_dropout(tgt)
+            step_mass = step_mass_last
+
+        self_rope = self.mass_basis(step_mass)
+        self_rope_neg = negate_rope(self_rope)
+        cross_rope_q = self_rope
+        cross_rope_q_neg = self_rope_neg
+        cross_rope_k = self.mass_basis(encoder_mz)
+        cross_rope_k_charge2 = (
+            self.mass_basis(2.0 * encoder_mz) if self.cross_attn_geometry_mode == "multislope" else None
+        )
+
+        for layer_idx, layer in enumerate(self.layers):
+            tgt = layer.forward_cached(
+                tgt,
+                memory,
+                self_rope,
+                self_rope_neg,
+                cross_rope_q,
+                cross_rope_q_neg,
+                cross_rope_k,
+                memory_key_padding_mask,
+                past_key_values,
+                layer_idx,
+                cross_rope_k_charge2=cross_rope_k_charge2,
+            )
+
+        if self.final_norm is not None:
+            tgt = self.final_norm(tgt)
+
+        logits = self.final(tgt)
+        out_tokens = tokens if tokens is not None else torch.empty(0, device=self.device)
+        return DecoderOutput(logits=logits, tokens=out_tokens, aux=None)
 
     def _forward_varlen_cross(  # noqa: PLR0913
         self,

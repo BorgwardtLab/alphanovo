@@ -276,6 +276,7 @@ class TrainingMixin:
             "context_config": context_config,
             "token_dropout": self.config.model.token_dropout,
             "varlen": self.config.model.varlen,
+            "use_kv_cache": self.config.model.use_kv_cache,
             "enable_peak_features": self.config.model.enable_peak_features,
             "cross_attn_geometry_mode": self.config.model.cross_attn_geometry_mode,
             "multi_objective_config": omegaconf.OmegaConf.to_container(
