@@ -360,6 +360,85 @@ class TestSearchBeforeCollapse:
 
         assert "mass_equiv=1" in result.stdout
 
+    def test_cam_modification_counts_as_mass_equivalent(self, tmp_path):
+        """CAM-modified cysteine variants should be handled by mass equivalence."""
+        fasta_path = tmp_path / "reference.fasta"
+        write_fasta(fasta_path, {"prot1": "XYZPEPCGIDEXYZ"})
+
+        predictions_path = tmp_path / "predictions.csv"
+        pd.DataFrame(
+            {
+                "peptide_prediction_detokenized_unmodified": ["PEPCIDE"],
+                "peptide_prediction_detokenized": ["PEP[Carbamidomethyl@C]IDE"],
+                "score": [0.95],
+            }
+        ).to_csv(predictions_path, index=False)
+
+        output_path = tmp_path / "extended.fasta"
+
+        result = runner.invoke(
+            app,
+            [
+                "--predictions",
+                str(predictions_path),
+                "--fasta",
+                str(fasta_path),
+                "--output-fasta",
+                str(output_path),
+                "--min-score",
+                "0.9",
+                "--no-use-anchor-bags",
+            ],
+        )
+        assert result.exit_code == 0
+
+        entries = read_fasta_entries(output_path)
+        novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
+        assert novel_entries == {}
+
+        assert "mass_equiv=1" in result.stdout
+        assert "cam_sub" not in result.stdout
+
+    def test_no_mass_equiv_disables_cam_modification(self, tmp_path):
+        """Disabling mass equivalence should also disable CAM-derived variants."""
+        fasta_path = tmp_path / "reference.fasta"
+        write_fasta(fasta_path, {"prot1": "XYZPEPCGIDEXYZ"})
+
+        predictions_path = tmp_path / "predictions.csv"
+        pd.DataFrame(
+            {
+                "peptide_prediction_detokenized_unmodified": ["PEPCIDE"],
+                "peptide_prediction_detokenized": ["PEP[Carbamidomethyl@C]IDE"],
+                "score": [0.95],
+            }
+        ).to_csv(predictions_path, index=False)
+
+        output_path = tmp_path / "extended.fasta"
+
+        result = runner.invoke(
+            app,
+            [
+                "--predictions",
+                str(predictions_path),
+                "--fasta",
+                str(fasta_path),
+                "--output-fasta",
+                str(output_path),
+                "--min-score",
+                "0.9",
+                "--no-use-anchor-bags",
+                "--no-mass-equiv",
+            ],
+        )
+        assert result.exit_code == 0
+
+        entries = read_fasta_entries(output_path)
+        novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
+        assert len(novel_entries) == 1
+        assert next(iter(novel_entries.values())) == "PEPCIDE"
+
+        assert "mass_equiv=0" in result.stdout
+
 
 def test_extend_fasta_copies_gzipped_input_fasta(tmp_path):
     """A gzipped input FASTA should be copied into a plain text augmented FASTA."""

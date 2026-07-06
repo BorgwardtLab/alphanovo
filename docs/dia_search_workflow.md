@@ -1,0 +1,88 @@
+# DIA search workflow
+
+The DIA search commands keep AlphaNovo preparation, spectral-library generation, DIA-NN execution, and reporting in one configured workflow. Run commands from the repository root; generated outputs belong outside the repository.
+
+## Configuration
+
+Per-dataset configs live in [`scripts/dark/configs/`](../scripts/dark/configs/) (e.g. `humanp1.yaml`, `humanp2.yaml`, `mouse.yaml`). Copy one and fill in absolute paths, or write a new file with the schema below. Every key is required: the loader reads values directly, so a missing section or key fails loudly with a `KeyError` rather than falling back to a default. The optional paths (`checkpoint`, `hdf_dir`, `binding_model`) must still be present as keys but may be `null`.
+
+```yaml
+paths:
+  checkpoint: /path/to/model.ckpt   # only used by `submit`; set to null otherwise
+  reference_fasta: /path/to/reference.fasta
+  hdf_dir: /path/to/hdf_inputs      # only used by `submit`; set to null otherwise
+  predictions:
+    - /path/to/predictions/*_predictions.csv  # used when inference is skipped
+  output_dir: /path/to/dia_search_output
+  dia_files: /path/to/dia_file_list.csv
+
+tools:
+  diann_exe: /path/to/diann-linux
+  diann_scripts_dir: /absolute/path/to/alphanovo/scripts/dark/diann
+
+inference:
+  hydra_overrides:
+    - data=mpib_metaptcm_v07
+    - model.prediction_method=constrained
+
+filter:
+  min_score: 0.9
+  require_full_coverage: true
+  mass_equiv: true
+
+speclib:
+  hla_threshold: 0.9
+  binding_model: null   # null uses the built-in pretrained human HLA model
+  min_len: 8
+  max_len: 14
+
+slurm:
+  partition: p.hpcl8
+  partition_gpu: p.hpcl93
+  partition_second: p.hpcl92
+  nodelist_second: null  # optional; e.g. hpcl9201,hpcl9202,hpcl9203
+  max_parallel: 20
+```
+
+CAM-to-CG/GC variants are part of mass-equivalence matching. There is no separate CAM setting; `mass_equiv: false` disables all mass-equivalent matching.
+
+The DIA-NN orchestration scripts are versioned under [`scripts/dark/diann/`](../scripts/dark/diann/). Set `tools.diann_scripts_dir` to an absolute path for that directory, because `run_diann_search()` launches the orchestrator from `paths.output_dir`. `slurm.nodelist_second` is optional; when set, it is passed through to the DIA-NN orchestrator as `--nodelist` for the first- and second-search `sbatch` calls.
+
+## Run the steps
+
+Run inference with the existing Hydra entry point, using the checkpoint and HDF input paths from the configuration:
+
+```bash
+uv run python scripts/inference.py \
+  inference.model.checkpoint=/path/to/model.ckpt \
+  inference.peak_path=/path/to/hdf_inputs \
+  inference.output_path=/path/to/predictions \
+  inference.save_speclib=true
+```
+
+Then run the configured preparation, library, search, and analysis steps:
+
+```bash
+uv run python scripts/dark/dia_search.py extend-fasta --config scripts/dark/configs/humanp1.yaml
+uv run python scripts/dark/dia_search.py generate-speclib --config scripts/dark/configs/humanp1.yaml
+uv run python scripts/dark/dia_search.py search --config scripts/dark/configs/humanp1.yaml
+uv run python scripts/dark/dia_search.py analyze --config scripts/dark/configs/humanp1.yaml
+```
+
+To submit those stages as SLURM jobs with `afterok` dependencies (including an inference array for every HDF file), run:
+
+```bash
+uv run python scripts/dark/dia_search.py submit --config scripts/dark/configs/humanp1.yaml
+```
+
+When submit starts from `inference`, the `extend-fasta` job reads generated CSVs from `paths.output_dir/predictions/*_predictions.csv`. When inference is skipped, `extend-fasta` uses the configured `paths.predictions` value.
+
+To resume from a later step, pass the first step to submit and earlier steps are skipped:
+
+```bash
+uv run python scripts/dark/dia_search.py submit --config scripts/dark/configs/humanp1.yaml --skip-to speclib
+```
+
+Valid `--skip-to` values are `inference`, `extend-fasta`, `speclib`, `search`, and `analysis`.
+
+The search command delegates the DIA-NN job submission to the configured established `run_diann_from_filelist.sh` workflow. To reuse first-pass quantification results, add `--skip-first-search` to the search command. The analysis command writes `dia_search_report.txt` beside the generated FASTA and spectral library.

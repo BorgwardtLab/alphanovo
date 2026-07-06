@@ -1,0 +1,104 @@
+paths:
+  checkpoint: /fs/gpfs41/lv07/fileset03/home/b_mann/lebedev/alphanovo/checkpoints/ms9_pp2_comp02_pd_retr/model-epoch12-step058020-peprecall0.5156.ckpt
+  reference_fasta: /fs/pool/pool-mann-projects/Maria_Wahle/Projects/deNovo/New_FASTA/combined_human_reference.fasta
+  hdf_dir: null
+  predictions:
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_A1_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_A10_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_A11_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_A12_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_A2_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_A3_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_A4_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_A5_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_A6_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_A7_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_A8_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_A9_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_B1_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_B10_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_B11_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_B12_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_B2_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_B3_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_B4_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_B5_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_B6_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_B8_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_B9_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_C10_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_C11_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_C12_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_C3_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_C4_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_C5_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_C6_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_C7_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_C8_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_C9_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_D1_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_D10_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_D11_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_D12_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_D2_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_D3_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_D4_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_D5_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_D6_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_D7_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_D8_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_D9_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_E1_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_E10_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_E11_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_E12_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_E2_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_E3_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_E4_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_E5_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_E6_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_E7_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_E8_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark/predictions/*_HumanP1_E9_predictions.csv
+  output_dir: /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/benchmark_ifng
+  dia_files: /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/diann_search/HumanP1_DIA_ifng.csv
+
+tools:
+  diann_exe: /fs/pool/pool-mann-projects/diann_executable/DIA-NN-2.2.0-Academia-Linux/diann-2.2.0/diann-linux
+  diann_scripts_dir: /fs/gpfs41/lv07/fileset03/home/b_mann/lebedev/alphanovo/scripts/dark/diann
+
+inference:
+  hydra_overrides:
+    - data=mpib_metaptcm_v07
+    - data.dataset_type=in_memory
+    - model.n_beams=5
+    - model.n_head=8
+    - model.partial_rotary_factor=0.5
+    - model.rope_lambda_min=1e-5
+    - model.use_constraints=true
+    - model.prediction_method=constrained
+    - model.precursor_encoding.encoder_pseudo_peak=true
+    - model.precursor_encoding.encoder_pseudo_peak_charge2=true
+    - preprocessing.min_intensity=0.0
+    - training.multi_objective.enabled=false
+    - inference.save_speclib=true
+    - loaders.val_batch_size=32
+    - logs.comet.enable=false
+
+filter:
+  min_score: 0.9
+  require_full_coverage: true
+  mass_equiv: true
+
+speclib:
+  hla_threshold: 0.9
+  binding_model: null
+  min_len: 8
+  max_len: 14
+
+slurm:
+  partition: p.hpcl8
+  partition_gpu: p.hpcl93
+  partition_second: p.hpcl92
+  nodelist_second: hpcl9201,hpcl9202,hpcl9203
+  max_parallel: 20
