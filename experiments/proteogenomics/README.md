@@ -22,8 +22,10 @@ python -m alphanovo.proteogenomics.cli cohort-sankey \
 
 | file | contents |
 |---|---|
-| `provenance.parquet` | one row per (peptide, resolved_seq, locus) realization: `pattern`, `resolved_seq`, `order_unverified`, `Q_prediction`, `Q_realization`, `accepted`; locus coordinates (`locus_type`, `chrom`, `start`, `end`, `strand`, `frame`, `category`); variant info (`variant_ids`, `sv_id`, `variant_supported`); `maps_ig`/`maps_nonig`/`bcr_unique`, `decoy_class` |
+| `provenance.parquet` | one row per (peptide, resolved_seq, locus) realization: `pattern`, `resolved_seq`, `order_unverified`, `Q_realization`, `accepted`; locus coordinates (`locus_type`, `chrom`, `start`, `end`, `strand`, `frame`, `category`); variant info (`variant_ids`, `sv_id`, `variant_supported`); `maps_ig`/`maps_nonig`/`bcr_unique`, `decoy_class` |
 | `category_summary.csv` | accepted realizations per locus × category × `variant_supported` |
+| `bcr_peptides.csv` | confident BCR-unique peptides with per-peptide `n_spectra`; consumed by `cohort-sankey` to split BCR into public/private clones |
+| `category_split.csv` | accepted spectra+peptides per category split public vs personal, with the personal count under **both** definitions: `category, n_spectra, n_peptides, personal_strict_spectra, personal_strict_peptides, personal_inclusive_spectra, personal_inclusive_peptides` (summed across donors into `cohort_category_split.csv`) |
 | `funnel.csv` | spectrum-funnel edges `(source, target, count)` — the input to `cohort-sankey` |
 | `sankey.html` | the donor's funnel figure |
 
@@ -33,15 +35,18 @@ A single figure follows every **acquired spectrum** left-to-right through the pi
 genomic origin (link width = number of spectra):
 
 ```
-acquired ─▶ QC gate ─▶ search gate ─▶ origin
-            (length-     (mapped &      CDS / 5'UTR / 3'UTR / ncRNA /
-             valid)       Q_realization   intronic / intergenic / antisense /
-                          ≤cutoff)        off-frame-CDS / fusion / BCR
+acquired ─▶ length ─▶ score ─▶ map ─▶ search ─▶ FDR ─▶ origin
+            gate      gate     gate    gate      gate    CDS / 5'UTR / 3'UTR / ncRNA /
+                                                         intronic / intergenic / antisense /
+                                                         off-frame-CDS / fusion / BCR
 ```
 
-- **QC gate** — spectra whose de novo peptide is length-valid (8–40 aa) enter the search; the rest are *QC filtered*.
-- **search gate** — a spectrum is a *search hit* if its peptide maps to the personalized genome **and** clears the dual FDR (`Q_prediction ≤ q_cutoff` and `Q_realization ≤ q_cutoff`, `accepted = True`); otherwise it splits to *unmapped* or *FDR filtered*.
-- **origin** — each search hit flows to its top-priority genomic category, with **immunoglobulin pulled out as its own `BCR` origin**: a spectrum is `BCR` iff its peptide is *Ig-exclusive* (maps to ≥1 `IG_*` locus and to **no** non-Ig target locus). This is exactly "spectra that map uniquely to BCR".
+- **length gate** — spectra whose de novo peptide is length-valid (the `[min_len, max_len]` window, shown on the node, e.g. `length pass (8-40 aa)`) continue; the rest are *length filtered*. (Not a de novo quality filter — that's the score gate next to it.)
+- **score gate** — de novo quality (QC): *length pass* splits into *score pass (≥min_score)* vs *low score (<min_score)* (`--min-score`, default **0.9**; shown only when >0). Only score-passing spectra flow on. **This does NOT threshold the FDR**: the decoy null and `Q_realization` are computed upstream over *all* peptides (full null) — the gate only restricts the displayed flow and the accepted set, not the FDR calibration.
+- **map gate** — a spectrum is *mapped* if its de novo pattern matches any reference locus on the personalized genome/transcriptome; otherwise *unmapped*.
+- **search gate** — spectral-search validation. **Placeholder for now: 0 filtering** (every mapped spectrum is *search pass*, *search filtered* = 0), wired in ahead of a real search step via the optional `search_pass` mask.
+- **FDR gate** — *search pass* spectra split into *accepted* (`Q_realization ≤ q_cutoff`) vs *FDR filtered*. Net acceptance is therefore `score ≥ min_score` (score gate) AND `Q_realization ≤ q_cutoff`.
+- **origin** — each accepted spectrum flows to its top-priority genomic category, with **immunoglobulin pulled out as its own `BCR` origin** (then split into public/private clones in the cohort Sankey): a spectrum is `BCR` iff its peptide is *Ig-exclusive* (maps to ≥1 `IG_*` locus and to **no** non-Ig target locus). This is exactly "spectra that map uniquely to BCR". Each non-BCR category that has both is further split into **`public`** (the peptide matches the canonical genome) vs **`personal`** (it differs at the DNA level — overlaps a called variant/SV in the donor's VCF). The Sankey fork uses the **strict** personal definition (every realization carries a variant — the peptide has no canonical mapping); all-public/all-personal categories stay single leaves. The full per-category breakdown (spectra + peptides, every category incl. BCR) is written to `category_split.csv` per donor and summed into `cohort_category_split.csv`, reporting the personal count under **both** definitions: `personal_strict_*` (every realization carries a variant) and `personal_inclusive_*` (any realization carries a variant); public = total − personal.
 
 Counts are **spectra (PSMs)**. Spectra are donor-private, so the cohort Sankey simply **sums** the
 per-donor funnels — no peptide-overlap double-counting, and (because each donor is FDR-thresholded
@@ -49,9 +54,10 @@ at the same `q_cutoff`) the pooled set stays FDR-controlled.
 
 ## FDR / decoy model (PRISM-matched)
 
-Decoys = the plain **reverse** of the genome nucleotides (per contig), 6-frame translated; competitive
-target–decoy at the PSM level (a spectrum is a decoy only if its peptide hits *only* the reversed
-genome). FDR is `ecdf_fdr.R` grouped by `(UniqueGenome, length)` with the ≥100-target/≥100-decoy rule
+Decoys = the **reverse** (not reverse-complement, so base composition is preserved) of each
+**personalized** genomic window subsequence (the genome is processed in tiled windows), 6-frame
+translated; competitive target–decoy at the PSM level (a spectrum is a decoy only if its peptide hits
+*only* the reversed genome). FDR is `ecdf_fdr.R` grouped by `(UniqueGenome, length)` with the ≥100-target/≥100-decoy rule
 and nearest-length fallback. **`min_len` defaults to 8** so the short-length decoy bins populate (the
 length-8 bin anchors the fallback) — otherwise the FDR has no valid group. Isobaric matching reuses
 the package's equivalences (`utils.anchor_bag_matcher.normalize_il`, `utils.mass_equivalent`).

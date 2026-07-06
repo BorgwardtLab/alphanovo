@@ -56,7 +56,7 @@ def test_run_donor_end_to_end(tmp_path):
     table = pd.read_parquet(Path(out) / "provenance.parquet")
     assert (table["peptide"] == "MACKDEFGHIK").any()  # L->I canonical
     assert table.loc[table["peptide"] == "MACKDEFGHIK", "category"].iloc[0] == "CDS"
-    assert {"Q_prediction", "Q_realization", "accepted"} <= set(table.columns)
+    assert {"Q_realization", "accepted"} <= set(table.columns)
 
 
 def test_run_donor_dual_fdr_and_fanout(tmp_path):
@@ -85,13 +85,16 @@ def test_run_donor_dual_fdr_and_fanout(tmp_path):
         n_workers=1,
     )
     table = pd.read_parquet(Path(out) / "provenance.parquet")
-    assert {"Q_prediction", "Q_realization", "accepted"} <= set(table.columns)
+    assert {"Q_realization", "accepted"} <= set(table.columns)
     assert (table["resolved_seq"] == "MACKPEPTIDEKR").any()  # genome-resolved order recovered
     assert (table["pattern"] == "MACKPE[IPT]DEKR").any()
     assert ((table["Q_realization"] >= 0) & (table["Q_realization"] <= 1)).all()
-    assert ((table["Q_prediction"] >= 0) & (table["Q_prediction"] <= 1)).all()
     assert bool(table["accepted"].all())  # q_cutoff=1.0 accepts every realization
     assert set(table["decoy_class"]) <= {"T", "B"}  # provenance holds only target-hit peptides
+    split = pd.read_csv(Path(out) / "category_split.csv")  # per-donor public/personal table is written
+    assert {"category", "n_spectra", "personal_strict_spectra", "personal_inclusive_spectra"} <= set(split.columns)
+    # inclusive personal is always >= strict personal
+    assert (split["personal_inclusive_spectra"] >= split["personal_strict_spectra"]).all()
 
 
 def test_annotate_per_key_target_wins():
