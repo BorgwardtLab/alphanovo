@@ -267,3 +267,155 @@ def mirror_plot(  # noqa: PLR0913 # Too many arguments
         loc="upper right",
     )
     return ax, match
+
+
+PROTON_MASS = 1.007276
+WATER_MONO_MASS = 18.010565
+RESIDUE_MONO_MASS = {
+    "G": 57.02146,
+    "A": 71.03711,
+    "S": 87.03203,
+    "P": 97.05276,
+    "V": 99.06841,
+    "T": 101.04768,
+    "C": 103.00919,
+    "L": 113.08406,
+    "I": 113.08406,
+    "N": 114.04293,
+    "D": 115.02694,
+    "Q": 128.05858,
+    "K": 128.09496,
+    "E": 129.04259,
+    "M": 131.04049,
+    "H": 137.05891,
+    "F": 147.06841,
+    "R": 156.10111,
+    "Y": 163.06333,
+    "W": 186.07931,
+}
+
+
+def theoretical_by_ions(sequence: str, max_charge: int = 2) -> dict[tuple[str, int, int], float]:
+    """Monoisotopic b/y fragment m/z for a bare (unmodified) peptide sequence.
+
+    Parameters
+    ----------
+    sequence : str
+        One-letter peptide sequence.
+    max_charge : int
+        Highest fragment charge to enumerate.
+
+    Returns
+    -------
+    dict[tuple[str, int, int], float]
+        Maps ``(series, index, charge)`` (e.g. ``("b", 3, 1)``, ``("y", 5, 2)``) to m/z.
+
+    Example
+    -------
+    >>> ions = theoretical_by_ions("AK", max_charge=1)
+    >>> round(ions[("b", 1, 1)], 4)
+    72.0444
+    >>> round(ions[("y", 1, 1)], 4)
+    147.1128
+    """
+    residues = [RESIDUE_MONO_MASS[aa] for aa in sequence]
+    n = len(sequence)
+    ions: dict[tuple[str, int, int], float] = {}
+    cumulative = 0.0
+    for i in range(1, n):
+        cumulative += residues[i - 1]
+        for charge in range(1, max_charge + 1):
+            ions[("b", i, charge)] = (cumulative + charge * PROTON_MASS) / charge
+    cumulative = 0.0
+    for j in range(1, n):
+        cumulative += residues[n - j]
+        for charge in range(1, max_charge + 1):
+            ions[("y", j, charge)] = (cumulative + WATER_MONO_MASS + charge * PROTON_MASS) / charge
+    return ions
+
+
+@dataclass
+class VariantLocalization:
+    """Result of localizing a single-residue variant from one spectrum."""
+
+    called: str
+    alternative: str
+    variant_position: int
+    called_spanning_matches: int = 0
+    alternative_spanning_matches: int = 0
+    supported: str = "ambiguous"
+    per_ion: list[tuple[str, int, str, float]] = field(default_factory=list)
+
+
+def localize_variant(  # noqa: PLR0913, C901 # analysis entry point: many hypotheses/knobs
+    exp_mz: np.ndarray,
+    exp_intensity: np.ndarray,
+    called: str,
+    alternative: str,
+    variant_position: int,
+    tolerance_ppm: float = 15.0,
+) -> VariantLocalization:
+    """Localize a single-residue variant by comparing two sequence hypotheses on one spectrum.
+
+    The two sequences must be equal length and differ only at ``variant_position``.
+    Only the fragment ions that *span* that position discriminate the two (their masses
+    differ by the residue-mass difference), so the call rests on how many spanning b/y
+    ions match the ``called`` vs the ``alternative`` residue mass.
+
+    Parameters
+    ----------
+    exp_mz, exp_intensity : np.ndarray
+        Experimental peak m/z and intensity (``exp_intensity`` is accepted for API
+        symmetry; matching uses m/z only).
+    called : str
+        The de novo (called) sequence.
+    alternative : str
+        The competing sequence, differing only at ``variant_position``.
+    variant_position : int
+        1-indexed position of the differing residue.
+    tolerance_ppm : float
+        Match tolerance in ppm.
+
+    Returns
+    -------
+    VariantLocalization
+        Spanning-ion match counts for each hypothesis and which one the spectrum supports.
+    """
+    if len(called) != len(alternative):
+        raise ValueError("called and alternative sequences must be the same length")
+    differing = [i for i in range(len(called)) if called[i] != alternative[i]]
+    if differing != [variant_position - 1]:
+        raise ValueError(f"sequences must differ only at position {variant_position} (1-indexed)")
+
+    n = len(called)
+    called_ions = theoretical_by_ions(called)
+    alternative_ions = theoretical_by_ions(alternative)
+
+    def spans(series: str, index: int) -> bool:
+        return index >= variant_position if series == "b" else index >= n - variant_position + 1
+
+    def nearest_ppm(mz: float) -> float | None:
+        if exp_mz.size == 0:
+            return None
+        j = int(np.argmin(np.abs(exp_mz - mz)))
+        error = (exp_mz[j] - mz) / mz * 1e6
+        return error if abs(error) <= tolerance_ppm else None
+
+    result = VariantLocalization(called=called, alternative=alternative, variant_position=variant_position)
+    for key, called_mz in called_ions.items():
+        series, index, charge = key
+        if abs(called_mz - alternative_ions[key]) < 1e-4 or not spans(series, index):
+            continue
+        ppm_called = nearest_ppm(called_mz)
+        ppm_alt = nearest_ppm(alternative_ions[key])
+        if ppm_called is not None and (ppm_alt is None or abs(ppm_called) <= abs(ppm_alt)):
+            result.called_spanning_matches += 1
+            result.per_ion.append((f"{series}{index}", charge, "called", ppm_called))
+        elif ppm_alt is not None:
+            result.alternative_spanning_matches += 1
+            result.per_ion.append((f"{series}{index}", charge, "alternative", ppm_alt))
+    if result.called_spanning_matches > result.alternative_spanning_matches:
+        result.supported = "called"
+    elif result.alternative_spanning_matches > result.called_spanning_matches:
+        result.supported = "alternative"
+    return result

@@ -11,9 +11,11 @@ mpl.use("Agg")
 from alphanovo.utils.spectrum_mirror import (
     extract_experimental_peaks,
     iter_predicted_fragments,
+    localize_variant,
     match_fragments,
     mirror_plot,
     spectral_angle,
+    theoretical_by_ions,
 )
 
 
@@ -97,3 +99,27 @@ def test_mirror_plot_returns_axes_and_match(frag_dfs):
     assert ax.get_ylim()[0] < 0 < ax.get_ylim()[1]
     assert 0.0 <= match.spectral_angle <= 1.0
     assert 123.4 not in {exp_mz[i] for i in match.labels}
+
+
+def test_theoretical_by_ions_known_masses():
+    ions = theoretical_by_ions("AK", max_charge=1)
+    assert ions[("b", 1, 1)] == pytest.approx(72.0444, abs=1e-3)
+    assert ions[("y", 1, 1)] == pytest.approx(147.1128, abs=1e-3)
+
+
+def test_localize_variant_supports_called_hypothesis():
+    # a spectrum containing exactly the called sequence's ions must localize to "called"
+    called, alternative = "TGYSARIEPK", "TGYSTRIEPK"  # differ at position 5 (A vs T)
+    ions = theoretical_by_ions(called, max_charge=1)
+    exp_mz = np.array(sorted(ions.values()))
+    result = localize_variant(exp_mz, np.ones_like(exp_mz), called, alternative, variant_position=5)
+    assert result.supported == "called"
+    assert result.called_spanning_matches > 0
+    assert result.alternative_spanning_matches == 0
+
+
+def test_localize_variant_rejects_bad_inputs():
+    with pytest.raises(ValueError):
+        localize_variant(np.array([100.0]), np.array([1.0]), "AAA", "AA", 2)
+    with pytest.raises(ValueError):
+        localize_variant(np.array([100.0]), np.array([1.0]), "AAA", "AGA", 3)
