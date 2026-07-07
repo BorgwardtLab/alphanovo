@@ -2,12 +2,6 @@
 # Script based on an initial version by Wen-Feng Zeng (Mann Lab) 2025
 # Modified to support additional DIA-NN parameters for HLA/immunopeptidomics
 
-#SBATCH --job-name=DIANN
-#SBATCH --output=./logs/%A-%x-slurm.out
-#SBATCH --time=14-00:00:00
-#SBATCH --cpus-per-task=1
-#SBATCH --mem=5GB
-
 # Set locale to "C" for consistent, language-independent behavior across nodes
 export LC_ALL=C
 

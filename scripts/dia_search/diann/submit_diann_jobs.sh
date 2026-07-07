@@ -5,7 +5,6 @@
 
 #SBATCH --ntasks=1
 #SBATCH --nodes=1
-#SBATCH --time=14-00:00:00 #Default max, overriden by --time from outer script
 #SBATCH --job-name=diann
 
 #SBATCH --output=./logs/%A_%a-%x-slurm.out
