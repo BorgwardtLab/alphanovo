@@ -49,6 +49,27 @@ def _write_default_slurm(tmp_path: Path, slurm: dict) -> Path:
     return defaults
 
 
+def test_read_diann_version_parses_header(monkeypatch) -> None:
+    def fake_run(args, check, capture_output, text):
+        return subprocess.CompletedProcess(
+            args=args,
+            returncode=0,
+            stdout="\nDIA-NN 2.3.2 Academia  (Data-Independent Acquisition by Neural Networks)\n",
+            stderr="",
+        )
+
+    monkeypatch.setattr(dia_search_core.subprocess, "run", fake_run)
+
+    assert dia_search_core._read_diann_version(Path("/diann-linux")) == "2.3.2"
+
+
+def test_assert_supported_diann_version_rejects_other_versions(monkeypatch) -> None:
+    monkeypatch.setattr(dia_search_core, "_read_diann_version", lambda diann_exe: "2.2.0")
+
+    with pytest.raises(ValueError, match=r"DIA-NN 2\.3\.x is required"):
+        dia_search_core._assert_supported_diann_version(Path("/diann-linux"))
+
+
 def test_extend_fasta_loads_config(tmp_path: Path, monkeypatch) -> None:
     config = tmp_path / "dia_search.yaml"
     config.write_text("paths: {}\n", encoding="utf-8")
@@ -334,6 +355,7 @@ def test_run_diann_search_writes_config_resources_and_uses_config_only_slurm_arg
         (report_dir / "report.parquet").write_text("", encoding="utf-8")
         return subprocess.CompletedProcess(args=args, returncode=0)
 
+    monkeypatch.setattr(dia_search_core, "_assert_supported_diann_version", lambda diann_exe: None)
     monkeypatch.setattr(dia_search_core.subprocess, "run", fake_run)
 
     search_dir = run_diann_search(load_dia_search_config(config))

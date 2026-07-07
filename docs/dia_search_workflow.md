@@ -17,7 +17,7 @@ paths:
   dia_files: /path/to/dia_file_list.csv
 
 tools:
-  diann_exe: /path/to/diann-linux
+  diann_exe: /path/to/DIA-NN-2.3.x/diann-linux
   diann_scripts_dir: /absolute/path/to/alphanovo/scripts/dark/diann
 
 inference:
@@ -46,7 +46,7 @@ slurm:
 
 CAM-to-CG/GC variants are part of mass-equivalence matching. There is no separate CAM setting; `mass_equiv: false` disables all mass-equivalent matching.
 
-Shared SLURM defaults live in [`scripts/dark/configs/default_slurm.yaml`](../scripts/dark/configs/default_slurm.yaml). Dataset configs may override any nested value under `slurm`; values are merged recursively before validation. The outer workflow is submitted with submitit. `slurm.partitions.cpu` is used for CPU-only workflow jobs and the inner DIA-NN searches; `slurm.partitions.gpu` is used for inference and spectral-library generation. The DIA-NN orchestration scripts are versioned under [`scripts/dark/diann/`](../scripts/dark/diann/). Set `tools.diann_scripts_dir` to an absolute path for that directory, because `run_diann_search()` launches the orchestrator from `paths.output_dir`. The merged `slurm.diann` resource values are written into `diann.config`; the shell orchestrator reads partition, nodelist, CPU, memory, and time settings from that file before submitting the first- and second-search `sbatch` calls.
+Shared SLURM defaults live in [`scripts/dark/configs/default_slurm.yaml`](../scripts/dark/configs/default_slurm.yaml). Dataset configs may override any nested value under `slurm`; values are merged recursively before validation. The outer workflow is submitted with submitit. `slurm.partitions.cpu` is used for CPU-only workflow jobs and the inner DIA-NN searches; `slurm.partitions.gpu` is used for inference and spectral-library generation. The DIA-NN orchestration scripts are versioned under [`scripts/dark/diann/`](../scripts/dark/diann/). Set `tools.diann_scripts_dir` to an absolute path for that directory, because `run_diann_search()` launches the orchestrator from `paths.output_dir`. The workflow requires DIA-NN 2.3.x and validates `tools.diann_exe` before submitting search jobs. The merged `slurm.diann` resource values are written into `diann.config`; the shell orchestrator reads partition, nodelist, CPU, memory, and time settings from that file before submitting the first- and second-search `sbatch` calls. Wrapper Slurm logs stay in the wrapper `logs/` directory and are not copied into `paths.output_dir`.
 
 ## Run the steps
 

@@ -1,5 +1,6 @@
 """Reusable operations for AlphaNovo DIA search workflows."""
 
+import re
 import shlex
 import shutil
 import subprocess
@@ -18,6 +19,8 @@ from alphanovo.cli.extend_fasta import FilterOptions, extend_fasta
 ALL_20_CUT = "--cut K*;R*;G*;A*;V*;L*;I*;P*;F*;W*;M*;S*;T*;C*;Y*;H*;D*;E*;N*;Q*"
 CYSTEINYL_MODS = "--mod Cysteinyl;119.004099 --mod Cysteinyl@C;119.004099"
 BASH_EXECUTABLE = "/usr/bin/bash"
+EXPECTED_DIANN_VERSION_PREFIX = "2.3."
+DIANN_VERSION_PATTERN = re.compile(r"^DIA-NN\s+([0-9]+(?:\.[0-9]+){1,2})\b", re.MULTILINE)
 
 
 class DiaSearchStep(StrEnum):
@@ -181,6 +184,29 @@ def _warn_if_diann_resource_override(name: str, configured: SlurmResources, reco
     )
 
 
+def _read_diann_version(diann_exe: Path) -> str:
+    """Return the DIA-NN version reported by an executable."""
+    result = subprocess.run(  # noqa: S603
+        [str(diann_exe), "--version"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    output = f"{result.stdout}\n{result.stderr}"
+    match = DIANN_VERSION_PATTERN.search(output)
+    if match is None:
+        raise RuntimeError(f"Could not determine DIA-NN version from {diann_exe}. Output:\n{output.strip()}")
+    return match.group(1)
+
+
+def _assert_supported_diann_version(diann_exe: Path) -> None:
+    """Fail loudly unless the configured DIA-NN executable is version 2.3.x."""
+    version = _read_diann_version(diann_exe)
+    if not version.startswith(EXPECTED_DIANN_VERSION_PREFIX):
+        raise ValueError(f"DIA-NN 2.3.x is required for this workflow; found {version} at {diann_exe}.")
+    logger.info("Using DIA-NN {} from {}.", version, diann_exe)
+
+
 def _merge_config(defaults: dict, overrides: dict) -> dict:
     """Recursively merge config dictionaries with override values winning."""
     merged = dict(defaults)
@@ -326,6 +352,7 @@ def run_diann_search(config: DiaSearchConfig, *, skip_first_search: bool = False
     for path in (orchestrator, submit_helper):
         if not path.is_file():
             raise FileNotFoundError(f"DIA-NN helper not found: {path}")
+    _assert_supported_diann_version(config.diann_exe)
 
     _warn_if_diann_resource_override(
         "first-search", config.diann_first_search, RECOMMENDED_DIANN_RESOURCES["first_search"]

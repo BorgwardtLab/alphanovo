@@ -64,7 +64,7 @@ paths:
   dia_files: /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/diann_search/HumanP1_DIA_ifng.csv
 
 tools:
-  diann_exe: /fs/pool/pool-mann-projects/diann_executable/DIA-NN-2.2.0-Academia-Linux/diann-2.2.0/diann-linux
+  diann_exe: /fs/pool/pool-mann-projects/diann_executable/DIA-NN-2.3.2-Academia-Linux/diann-2.3.2/diann-linux
   diann_scripts_dir: /fs/gpfs41/lv07/fileset03/home/b_mann/lebedev/alphanovo/scripts/dark/diann
 
 inference:

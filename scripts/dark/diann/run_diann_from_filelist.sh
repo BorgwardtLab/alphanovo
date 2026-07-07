@@ -229,7 +229,3 @@ else
 fi
 
 echo "All DIANN jobs submitted."
-
-# Copy outer script log to output directory
-mkdir -p "${OUT_DIR}/logs"
-cp "./logs/${SLURM_JOB_ID}-${SLURM_JOB_NAME}-slurm.out" "${OUT_DIR}/logs/"
