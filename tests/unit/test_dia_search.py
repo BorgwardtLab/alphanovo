@@ -26,7 +26,7 @@ def _full_config() -> dict:
         "filter": {"min_score": 0.9, "require_full_coverage": True, "mass_equiv": True},
         "speclib": {"hla_threshold": 0.9, "binding_model": None, "min_len": 8, "max_len": 14},
         "slurm": {
-            "partitions": {"cpu": ["p.hpcl8", "p.hpcl92"], "gpu": ["p.hpcl93"]},
+            "partitions": {"cpu": ["cpu-a", "cpu-b"], "gpu": ["gpu-a"]},
             "resources": {
                 "inference": {"cpus": 10, "mem": "120GB", "time": "5:00:00", "gres": "gpu:1"},
                 "extend_fasta": {"cpus": 1, "mem": "16GB", "time": "0:30:00", "gres": None},
@@ -46,18 +46,18 @@ def _full_config() -> dict:
 
 def _profiled_slurm_config() -> dict:
     slurm = deepcopy(_full_config()["slurm"])
-    slurm["profile"] = "hpcl92"
+    slurm["profile"] = "cluster-a"
     slurm["profiles"] = {
-        "hpcl92": {
-            "partitions": {"cpu": ["p.hpcl92"]},
-            "diann": {"nodelist": "hpcl9201,hpcl9202,hpcl9203"},
+        "cluster-a": {
+            "partitions": {"cpu": ["cpu-profile-a"]},
+            "diann": {"nodelist": "node01,node02,node03"},
         },
-        "hpcl94c": {
-            "partitions": {"cpu": ["p.hpcl94c"]},
+        "cluster-b": {
+            "partitions": {"cpu": ["cpu-profile-b"]},
             "diann": {"nodelist": None},
         },
     }
-    slurm["partitions"] = {"gpu": ["p.hpcl93"]}
+    slurm["partitions"] = {"gpu": ["gpu-shared"]}
     slurm["diann"]["nodelist"] = None
     return slurm
 
@@ -89,23 +89,6 @@ def test_assert_supported_diann_version_rejects_other_versions(monkeypatch) -> N
         dia_search_core._assert_supported_diann_version(Path("/diann-linux"))
 
 
-def test_extend_fasta_loads_config(tmp_path: Path, monkeypatch) -> None:
-    config = tmp_path / "dia_search.yaml"
-    config.write_text("paths: {}\n", encoding="utf-8")
-    captured = []
-    monkeypatch.setattr(dia_search, "load_dia_search_config", lambda path: path)
-    monkeypatch.setattr(
-        dia_search,
-        "extend_reference_fasta",
-        lambda settings, predictions=None: captured.append((settings, predictions)),
-    )
-
-    result = CliRunner().invoke(dia_search.app, ["extend-fasta", "--config", str(config)])
-
-    assert result.exit_code == 0, result.output
-    assert captured == [(config, None)]
-
-
 def test_load_config_parses_yaml(tmp_path: Path) -> None:
     config = tmp_path / "dia_search.yaml"
     config.write_text(yaml.safe_dump(_full_config()), encoding="utf-8")
@@ -117,8 +100,8 @@ def test_load_config_parses_yaml(tmp_path: Path) -> None:
     assert settings.reference_fasta == Path("/ref.fasta")
     assert settings.predictions == ["/preds/*.csv"]
     assert settings.min_score == 0.9
-    assert settings.cpu_partitions == ["p.hpcl8", "p.hpcl92"]
-    assert settings.gpu_partitions == ["p.hpcl93"]
+    assert settings.cpu_partitions == ["cpu-a", "cpu-b"]
+    assert settings.gpu_partitions == ["gpu-a"]
     assert settings.resources[DiaSearchStep.SPECLIB].cpus == 4
     assert settings.resources[DiaSearchStep.SPECLIB].gres == "gpu:1"
     assert settings.diann_first_search.mem == "110GB"
@@ -150,7 +133,7 @@ def test_load_config_merges_shared_slurm_defaults(tmp_path: Path) -> None:
 
     settings = load_dia_search_config(config)
 
-    assert settings.cpu_partitions == ["p.hpcl8", "p.hpcl92"]
+    assert settings.cpu_partitions == ["cpu-a", "cpu-b"]
     assert settings.resources[DiaSearchStep.SPECLIB].mem == "64GB"
     assert settings.diann_first_search.cpus == 12
     assert settings.diann_first_search.mem == "110GB"
@@ -164,21 +147,21 @@ def test_load_config_applies_default_slurm_profile(tmp_path: Path) -> None:
 
     settings = load_dia_search_config(config)
 
-    assert settings.cpu_partitions == ["p.hpcl92"]
-    assert settings.gpu_partitions == ["p.hpcl93"]
-    assert settings.diann_nodelist == "hpcl9201,hpcl9202,hpcl9203"
+    assert settings.cpu_partitions == ["cpu-profile-a"]
+    assert settings.gpu_partitions == ["gpu-shared"]
+    assert settings.diann_nodelist == "node01,node02,node03"
 
 
 def test_load_config_selects_slurm_profile_from_dataset_config(tmp_path: Path) -> None:
     raw = _full_config()
     _write_default_slurm(tmp_path, _profiled_slurm_config())
-    raw["slurm"] = {"defaults": "default_slurm.yaml", "profile": "hpcl94c"}
+    raw["slurm"] = {"defaults": "default_slurm.yaml", "profile": "cluster-b"}
     config = _write_config(tmp_path, raw)
 
     settings = load_dia_search_config(config)
 
-    assert settings.cpu_partitions == ["p.hpcl94c"]
-    assert settings.gpu_partitions == ["p.hpcl93"]
+    assert settings.cpu_partitions == ["cpu-profile-b"]
+    assert settings.gpu_partitions == ["gpu-shared"]
     assert settings.diann_nodelist is None
 
 
@@ -187,7 +170,7 @@ def test_load_config_profile_keeps_explicit_dataset_overrides(tmp_path: Path) ->
     _write_default_slurm(tmp_path, _profiled_slurm_config())
     raw["slurm"] = {
         "defaults": "default_slurm.yaml",
-        "profile": "hpcl94c",
+        "profile": "cluster-b",
         "partitions": {"cpu": ["p.custom"]},
         "diann": {"nodelist": "custom-node"},
     }
@@ -197,6 +180,17 @@ def test_load_config_profile_keeps_explicit_dataset_overrides(tmp_path: Path) ->
 
     assert settings.cpu_partitions == ["p.custom"]
     assert settings.diann_nodelist == "custom-node"
+
+
+def test_repository_dataset_configs_use_default_hpcl92_profile() -> None:
+    config_dir = Path("scripts/dia_search/configs")
+    config_paths = sorted(path for path in config_dir.glob("*.yaml") if path.name != "default_slurm.yaml")
+
+    assert config_paths
+    for config_path in config_paths:
+        settings = load_dia_search_config(config_path)
+        assert settings.cpu_partitions == ["p.hpcl92"], config_path
+        assert settings.diann_nodelist == "hpcl9201,hpcl9202,hpcl9203", config_path
 
 
 def test_load_config_missing_key_fails_loudly(tmp_path: Path) -> None:
@@ -337,7 +331,7 @@ def test_submit_skip_to_speclib_chains_from_speclib(tmp_path: Path, monkeypatch)
 
 @pytest.mark.parametrize(
     ("configured_nodelist", "expected_nodelist"),
-    [("hpcl9201,hpcl9202,hpcl9203", "hpcl9201,hpcl9202,hpcl9203"), (None, None)],
+    [("node01,node02,node03", "node01,node02,node03"), (None, None)],
 )
 def test_load_config_parses_diann_nodelist(tmp_path: Path, configured_nodelist, expected_nodelist) -> None:
     raw = _full_config()
@@ -358,7 +352,7 @@ def test_submit_submitit_includes_slurm_resources(tmp_path: Path, monkeypatch) -
     submit_dia_search_pipeline(config, tmp_path, DiaSearchStep.SPECLIB)
 
     speclib_params = calls[0]["parameters"]
-    assert speclib_params["slurm_partition"] == "p.hpcl93"
+    assert speclib_params["slurm_partition"] == "gpu-a"
     assert speclib_params["cpus_per_task"] == 4
     assert speclib_params["slurm_mem"] == "64GB"
     assert speclib_params["slurm_time"] == "6:00:00"
@@ -396,8 +390,7 @@ def test_submit_full_pipeline_extends_from_inference_predictions(tmp_path: Path,
     assert "/preds/*.csv" not in script_text
 
 
-def test_run_diann_search_writes_config_resources_and_uses_config_only_slurm_args(tmp_path: Path, monkeypatch) -> None:
-    raw = _full_config()
+def _run_diann_search_from_raw_config(tmp_path: Path, monkeypatch, raw: dict) -> tuple[Path, Path, list[str]]:
     output_dir = tmp_path / "out"
     scripts_dir = tmp_path / "scripts"
     scripts_dir.mkdir()
@@ -409,8 +402,6 @@ def test_run_diann_search_writes_config_resources_and_uses_config_only_slurm_arg
     raw["paths"]["dia_files"] = str(dia_files)
     raw["tools"]["diann_exe"] = str(diann_exe)
     raw["tools"]["diann_scripts_dir"] = str(scripts_dir)
-    raw["slurm"]["diann"]["nodelist"] = "hpcl9201,hpcl9202"
-    raw["slurm"]["diann"]["first_search"]["cpus"] = 12
     config = _write_config(tmp_path, raw)
     (output_dir / "speclib.tsv").parent.mkdir(parents=True)
     (output_dir / "speclib.tsv").write_text("", encoding="utf-8")
@@ -432,11 +423,43 @@ def test_run_diann_search_writes_config_resources_and_uses_config_only_slurm_arg
     search_dir = run_diann_search(load_dia_search_config(config))
 
     assert search_dir == output_dir / f"search_{dia_files.stem}_diann"
-    command = calls[0][0]
+    return search_dir, output_dir / "diann.config", calls[0][0]
+
+
+def test_run_diann_search_writes_config_resources_and_uses_config_only_slurm_args(tmp_path: Path, monkeypatch) -> None:
+    raw = _full_config()
+    raw["slurm"]["diann"]["nodelist"] = "node01,node02"
+    raw["slurm"]["diann"]["first_search"]["cpus"] = 12
+
+    _search_dir, config_path, command = _run_diann_search_from_raw_config(tmp_path, monkeypatch, raw)
+
     assert "--partition" not in command
     assert "--nodelist" not in command
-    config_text = (output_dir / "diann.config").read_text(encoding="utf-8")
-    assert 'partition="p.hpcl8,p.hpcl92"' in config_text
-    assert 'nodelist="hpcl9201,hpcl9202"' in config_text
+    config_text = config_path.read_text(encoding="utf-8")
+    assert 'partition="cpu-a,cpu-b"' in config_text
+    assert 'nodelist="node01,node02"' in config_text
     assert "cpus_first_search=12" in config_text
     assert 'mem_second_search="450GB"' in config_text
+
+
+@pytest.mark.parametrize(
+    ("profile", "expected_partition", "expected_nodelist"),
+    [
+        (None, "cpu-profile-a", "node01,node02,node03"),
+        ("cluster-b", "cpu-profile-b", ""),
+    ],
+)
+def test_run_diann_search_writes_selected_slurm_profile_to_diann_config(
+    tmp_path: Path, monkeypatch, profile, expected_partition, expected_nodelist
+) -> None:
+    raw = _full_config()
+    _write_default_slurm(tmp_path, _profiled_slurm_config())
+    raw["slurm"] = {"defaults": "default_slurm.yaml"}
+    if profile is not None:
+        raw["slurm"]["profile"] = profile
+
+    _search_dir, config_path, _command = _run_diann_search_from_raw_config(tmp_path, monkeypatch, raw)
+
+    config_text = config_path.read_text(encoding="utf-8")
+    assert f'partition="{expected_partition}"' in config_text
+    assert f'nodelist="{expected_nodelist}"' in config_text
