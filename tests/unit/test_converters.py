@@ -434,6 +434,16 @@ class TestModificationParser:
         assert 0 in mod_sites
         assert 5 in mod_sites
 
+    def test_parse_modifications_adjacent_proforma_mods(self):
+        """Adjacent bracketed ProForma modifications should keep residue positions."""
+        sequence = "PEPC[Carbamidomethyl]M[Oxidation]IDE"
+        aa_seq, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
+
+        assert aa_seq == "PEPCMIDE"
+        assert mods == ["Carbamidomethyl@C", "Oxidation@M"]
+        assert mod_sites == [4, 5]
+        assert n_aa == 8
+
     def test_parse_modifications_unknown_mod(self):
         """Test error on unknown modification."""
         sequence = "PEPTM+999.999IDE"  # Unknown mass shift

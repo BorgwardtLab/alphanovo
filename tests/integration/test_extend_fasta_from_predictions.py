@@ -39,6 +39,11 @@ def read_fasta_entries(path: Path) -> dict[str, str]:
     return entries
 
 
+@pytest.fixture
+def extend_fasta_paths(tmp_path: Path) -> tuple[Path, Path, Path]:
+    return tmp_path / "reference.fasta", tmp_path / "predictions.csv", tmp_path / "extended.fasta"
+
+
 @pytest.mark.parametrize("min_score", [0.8])
 def test_extend_fasta_appends_only_novel_peptides(
     tmp_path: Path, min_score: float, test_peptide_with_k, test_peptide_acdil
@@ -369,12 +374,13 @@ class TestSearchBeforeCollapse:
             ("PEPCGMIDE", "PEPCMIDE", "PEP[Carbamidomethyl@C][Oxidation@M]IDE"),
         ],
     )
-    def test_cam_modification_counts_as_mass_equivalent(self, tmp_path, reference_peptide, unmodified, modified):
+    def test_cam_modification_counts_as_mass_equivalent(
+        self, extend_fasta_paths, reference_peptide, unmodified, modified
+    ):
         """CAM-modified cysteine variants should be handled by mass equivalence."""
-        fasta_path = tmp_path / "reference.fasta"
+        fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": f"XYZ{reference_peptide}XYZ"})
 
-        predictions_path = tmp_path / "predictions.csv"
         pd.DataFrame(
             {
                 "peptide_prediction_detokenized_unmodified": [unmodified],
@@ -382,8 +388,6 @@ class TestSearchBeforeCollapse:
                 "score": [0.95],
             }
         ).to_csv(predictions_path, index=False)
-
-        output_path = tmp_path / "extended.fasta"
 
         result = runner.invoke(
             app,
@@ -408,12 +412,11 @@ class TestSearchBeforeCollapse:
         assert "mass_equiv=1" in result.stdout
         assert "cam_sub" not in result.stdout
 
-    def test_no_mass_equiv_disables_cam_modification(self, tmp_path):
+    def test_no_mass_equiv_disables_cam_modification(self, extend_fasta_paths):
         """Disabling mass equivalence should also disable CAM-derived variants."""
-        fasta_path = tmp_path / "reference.fasta"
+        fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": "XYZPEPCGIDEXYZ"})
 
-        predictions_path = tmp_path / "predictions.csv"
         pd.DataFrame(
             {
                 "peptide_prediction_detokenized_unmodified": ["PEPCIDE"],
@@ -421,8 +424,6 @@ class TestSearchBeforeCollapse:
                 "score": [0.95],
             }
         ).to_csv(predictions_path, index=False)
-
-        output_path = tmp_path / "extended.fasta"
 
         result = runner.invoke(
             app,

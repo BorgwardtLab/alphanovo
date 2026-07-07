@@ -260,22 +260,18 @@ def test_submit_skip_to_speclib_chains_from_speclib(tmp_path: Path, monkeypatch)
     assert calls[2]["parameters"]["slurm_dependency"] == "afterok:102"
 
 
-def test_load_config_parses_diann_nodelist(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("configured_nodelist", "expected_nodelist"),
+    [("hpcl9201,hpcl9202,hpcl9203", "hpcl9201,hpcl9202,hpcl9203"), (None, None)],
+)
+def test_load_config_parses_diann_nodelist(tmp_path: Path, configured_nodelist, expected_nodelist) -> None:
     raw = _full_config()
-    raw["slurm"]["diann"]["nodelist"] = "hpcl9201,hpcl9202,hpcl9203"
+    raw["slurm"]["diann"]["nodelist"] = configured_nodelist
     config = _write_config(tmp_path, raw)
 
     settings = load_dia_search_config(config)
 
-    assert settings.diann_nodelist == "hpcl9201,hpcl9202,hpcl9203"
-
-
-def test_load_config_defaults_diann_nodelist_to_none(tmp_path: Path) -> None:
-    config = _write_config(tmp_path, _full_config())
-
-    settings = load_dia_search_config(config)
-
-    assert settings.diann_nodelist is None
+    assert settings.diann_nodelist == expected_nodelist
 
 
 def test_submit_submitit_includes_slurm_resources(tmp_path: Path, monkeypatch) -> None:
