@@ -29,7 +29,11 @@ from alphanovo.utils.anchor_bag_matcher import (
 from alphanovo.utils.collapse_substring_peptides import map_substrings_to_superstrings
 from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search, validate_fasta_format
 from alphanovo.utils.logging import configure_logging
-from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
+from alphanovo.utils.mass_equivalent import (
+    build_swap_table,
+    generate_modified_mass_equivalent_variants,
+    generate_variants,
+)
 
 PREDICTION_COLUMNS = ["peptide_prediction_detokenized_unmodified", "score"]
 PREDICTION_COLUMNS_WITH_BAGS = [*PREDICTION_COLUMNS, "sequence_with_bags"]
@@ -411,8 +415,7 @@ def _find_mass_equivalent_matches(
     if peptide_to_modified:
         for peptide in peptides:
             for modified in peptide_to_modified.get(peptide, ()):
-                for replacement in ("CG", "GC"):
-                    variant = re.sub(r"\[[^\]]+\]", "", modified.replace("[Carbamidomethyl@C]", replacement))
+                for variant in generate_modified_mass_equivalent_variants(modified):
                     variant_to_peptides.setdefault(normalize_il(variant), set()).add(peptide)
 
     if not variant_to_peptides:

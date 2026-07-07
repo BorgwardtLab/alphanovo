@@ -360,16 +360,25 @@ class TestSearchBeforeCollapse:
 
         assert "mass_equiv=1" in result.stdout
 
-    def test_cam_modification_counts_as_mass_equivalent(self, tmp_path):
+    @pytest.mark.parametrize(
+        ("reference_peptide", "unmodified", "modified"),
+        [
+            ("PEPCGIDE", "PEPCIDE", "PEP[Carbamidomethyl@C]IDE"),
+            ("ACGDGCE", "ACDCE", "A[Carbamidomethyl@C]D[Carbamidomethyl@C]E"),
+            ("AGCDCGE", "ACDCE", "A[Carbamidomethyl@C]D[Carbamidomethyl@C]E"),
+            ("PEPCGMIDE", "PEPCMIDE", "PEP[Carbamidomethyl@C][Oxidation@M]IDE"),
+        ],
+    )
+    def test_cam_modification_counts_as_mass_equivalent(self, tmp_path, reference_peptide, unmodified, modified):
         """CAM-modified cysteine variants should be handled by mass equivalence."""
         fasta_path = tmp_path / "reference.fasta"
-        write_fasta(fasta_path, {"prot1": "XYZPEPCGIDEXYZ"})
+        write_fasta(fasta_path, {"prot1": f"XYZ{reference_peptide}XYZ"})
 
         predictions_path = tmp_path / "predictions.csv"
         pd.DataFrame(
             {
-                "peptide_prediction_detokenized_unmodified": ["PEPCIDE"],
-                "peptide_prediction_detokenized": ["PEP[Carbamidomethyl@C]IDE"],
+                "peptide_prediction_detokenized_unmodified": [unmodified],
+                "peptide_prediction_detokenized": [modified],
                 "score": [0.95],
             }
         ).to_csv(predictions_path, index=False)
