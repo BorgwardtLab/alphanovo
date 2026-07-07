@@ -46,20 +46,17 @@ def extend_fasta_paths(tmp_path: Path) -> tuple[Path, Path, Path]:
 
 @pytest.mark.parametrize("min_score", [0.8])
 def test_extend_fasta_appends_only_novel_peptides(
-    tmp_path: Path, min_score: float, test_peptide_with_k, test_peptide_acdil
+    extend_fasta_paths: tuple[Path, Path, Path], min_score: float, test_peptide_with_k, test_peptide_acdil
 ) -> None:
-    fasta_path = tmp_path / "reference.fasta"
+    fasta_path, predictions_path, output_path = extend_fasta_paths
     write_fasta(fasta_path, {"prot1": test_peptide_with_k, "prot2": test_peptide_acdil})
 
-    predictions_path = tmp_path / "predictions.csv"
     pd.DataFrame(
         {
             "peptide_prediction_detokenized_unmodified": ["peptidek", "EPTID", "TIDEK", "NEWPEP"],
             "score": [0.92, 0.85, 0.82, 0.95],
         }
     ).to_csv(predictions_path, index=False)
-
-    output_path = tmp_path / "extended.fasta"
 
     result = runner.invoke(
         app,
@@ -87,19 +84,16 @@ def test_extend_fasta_appends_only_novel_peptides(
     assert len(entries) == 3
 
 
-def test_extend_fasta_no_peptides_pass_filter(tmp_path: Path, test_peptide_with_k) -> None:
-    fasta_path = tmp_path / "reference.fasta"
+def test_extend_fasta_no_peptides_pass_filter(extend_fasta_paths: tuple[Path, Path, Path], test_peptide_with_k) -> None:
+    fasta_path, predictions_path, output_path = extend_fasta_paths
     write_fasta(fasta_path, {"prot1": test_peptide_with_k})
 
-    predictions_path = tmp_path / "predictions.csv"
     pd.DataFrame(
         {
             "peptide_prediction_detokenized_unmodified": [test_peptide_with_k, "EPTID"],
             "score": [0.5, 0.4],
         }
     ).to_csv(predictions_path, index=False)
-
-    output_path = tmp_path / "extended.fasta"
 
     result = runner.invoke(
         app,
@@ -161,28 +155,23 @@ class TestSearchBeforeCollapse:
     superstring representative.
     """
 
-    def test_substring_bag_match_covers_superstring(self, tmp_path):
+    def test_substring_bag_match_covers_superstring(self, extend_fasta_paths):
         """When a substring matches via bag, its superstring should NOT be added.
 
         This is the key bug fix: previously, if ABCDEFGHIJ collapsed into
         XXABCDEFGHIJXX, only the superstring's bag was searched. Now we search
         the original's bag first.
         """
-        fasta_path = tmp_path / "reference.fasta"
-        # FASTA contains ABCDHGFEIJ - matches bag "ABCD[EFGH]IJ" but not exact "ABCDEFGHIJ"
+        fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": "XYZABCDHGFEIJXYZ"})
 
-        predictions_path = tmp_path / "predictions.csv"
         pd.DataFrame(
             {
                 "peptide_prediction_detokenized_unmodified": ["ABCDEFGHIJ", "XXABCDEFGHIJXX"],
                 "score": [0.95, 0.95],
-                # Bags: substring has partial coverage, superstring has full coverage
                 "sequence_with_bags": ["ABCD[EFGH]IJ", "XXABCDEFGHIJXX"],
             }
         ).to_csv(predictions_path, index=False)
-
-        output_path = tmp_path / "extended.fasta"
 
         result = runner.invoke(
             app,
@@ -208,13 +197,11 @@ class TestSearchBeforeCollapse:
             f"Superstring should not be added when substring matches via bag. Got: {novel_entries}"
         )
 
-    def test_neither_found_collapses_to_superstring(self, tmp_path):
+    def test_neither_found_collapses_to_superstring(self, extend_fasta_paths):
         """When neither peptide is found, collapse to superstring and add it."""
-        fasta_path = tmp_path / "reference.fasta"
-        # FASTA contains something unrelated
+        fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": "XYZUNRELATEDXYZ"})
 
-        predictions_path = tmp_path / "predictions.csv"
         pd.DataFrame(
             {
                 "peptide_prediction_detokenized_unmodified": ["ABCDEFGHIJ", "XXABCDEFGHIJXX"],
@@ -222,8 +209,6 @@ class TestSearchBeforeCollapse:
                 "sequence_with_bags": ["ABCD[EFGH]IJ", "XXABCDEFGHIJXX"],
             }
         ).to_csv(predictions_path, index=False)
-
-        output_path = tmp_path / "extended.fasta"
 
         result = runner.invoke(
             app,
@@ -248,20 +233,17 @@ class TestSearchBeforeCollapse:
         assert len(novel_entries) == 1
         assert next(iter(novel_entries.values())) == "XXABCDEFGHIJXX"
 
-    def test_exact_match_of_substring_covers_superstring(self, tmp_path):
+    def test_exact_match_of_substring_covers_superstring(self, extend_fasta_paths):
         """When a substring is found exactly, its superstring should NOT be added."""
-        fasta_path = tmp_path / "reference.fasta"
+        fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": "XYZABCDEFGHIJXYZ"})
 
-        predictions_path = tmp_path / "predictions.csv"
         pd.DataFrame(
             {
                 "peptide_prediction_detokenized_unmodified": ["ABCDEFGHIJ", "XXABCDEFGHIJXX"],
                 "score": [0.95, 0.95],
             }
         ).to_csv(predictions_path, index=False)
-
-        output_path = tmp_path / "extended.fasta"
 
         result = runner.invoke(
             app,
@@ -285,12 +267,11 @@ class TestSearchBeforeCollapse:
 
         assert len(novel_entries) == 0
 
-    def test_superstring_found_does_not_cover_unrelated_peptide(self, tmp_path):
+    def test_superstring_found_does_not_cover_unrelated_peptide(self, extend_fasta_paths):
         """Finding a superstring does NOT cover unrelated peptides."""
-        fasta_path = tmp_path / "reference.fasta"
+        fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": "XXABCDEFGHIJXX"})
 
-        predictions_path = tmp_path / "predictions.csv"
         pd.DataFrame(
             {
                 "peptide_prediction_detokenized_unmodified": [
@@ -301,8 +282,6 @@ class TestSearchBeforeCollapse:
                 "score": [0.95, 0.95, 0.95],
             }
         ).to_csv(predictions_path, index=False)
-
-        output_path = tmp_path / "extended.fasta"
 
         result = runner.invoke(
             app,
@@ -328,20 +307,17 @@ class TestSearchBeforeCollapse:
         assert len(novel_entries) == 1
         assert next(iter(novel_entries.values())) == "TOTAIIYNOVEI"
 
-    def test_mass_equivalent_substring_match_covers_superstring(self, tmp_path):
+    def test_mass_equivalent_substring_match_covers_superstring(self, extend_fasta_paths):
         """Mass-equivalent matches from originals should cover collapsed representatives."""
-        fasta_path = tmp_path / "reference.fasta"
+        fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": "XYZPEGGTIDEXYZ"})
 
-        predictions_path = tmp_path / "predictions.csv"
         pd.DataFrame(
             {
                 "peptide_prediction_detokenized_unmodified": ["PENTIDE", "XXPENTIDEXX"],
                 "score": [0.95, 0.95],
             }
         ).to_csv(predictions_path, index=False)
-
-        output_path = tmp_path / "extended.fasta"
 
         result = runner.invoke(
             app,
