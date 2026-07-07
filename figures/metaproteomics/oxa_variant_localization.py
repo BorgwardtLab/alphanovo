@@ -34,6 +34,14 @@ CASES = [
     ("C12", 7975, "AKTGYSTRIEPK", "Thr (OXA-48)", "AKTGYSARIEPK", "Ala (OXA-162)", 7, "MMC-K-0051 / OXA-48"),
 ]
 
+# The two de novo peptides have different tryptic boundaries (OXA-48 keeps an N-terminal
+# "AK" from a missed cleavage), so they are aligned on their common core to expose the
+# single Thr<->Ala substitution. Bottom sequence is shifted right by ALIGNMENT_OFFSET.
+ALIGNMENT_TOP = ("AKTGYSTRIEPK", "OXA-48 (C12)")
+ALIGNMENT_BOTTOM = ("TGYSARIEPK", "OXA-162 (A12)")
+ALIGNMENT_OFFSET = 2
+ALIGNMENT_VARIANT_COLUMN = 7
+
 
 def _spans(series: str, index: int, n_residues: int, variant_position: int) -> bool:
     return index >= variant_position if series == "b" else index >= n_residues - variant_position + 1
@@ -118,11 +126,66 @@ def draw_ladder(ax: Axes, sequence: str, observed_b: set[int], observed_y: set[i
         ax.text(x + 0.24, 0.1, f"y{j}", color=Y_COLOR, fontsize=13, ha="left", va="center")
 
 
+def draw_alignment(ax: Axes) -> None:
+    """Stack the two de novo peptides aligned on their core so the Thr<->Ala mutation is obvious."""
+    top_seq, top_label = ALIGNMENT_TOP
+    bottom_seq, bottom_label = ALIGNMENT_BOTTOM
+    width = max(len(top_seq), len(bottom_seq) + ALIGNMENT_OFFSET)
+    ax.set_xlim(-3.5, width + 1)
+    ax.set_ylim(0, 1.25)
+    ax.axis("off")
+    ax.text(-3.2, 0.72, top_label, ha="right", va="center", fontsize=15, fontweight="bold")
+    ax.text(-3.2, 0.28, bottom_label, ha="right", va="center", fontsize=15, fontweight="bold")
+    for k, residue in enumerate(top_seq, 1):
+        variant = k == ALIGNMENT_VARIANT_COLUMN
+        ax.text(
+            k,
+            0.72,
+            residue,
+            ha="center",
+            va="center",
+            fontsize=22,
+            color=ALT_COLOR if variant else "0.15",
+            fontweight="bold" if variant else "normal",
+            bbox={"boxstyle": "round,pad=0.25", "fc": "#ffe0e0", "ec": ALT_COLOR, "lw": 2} if variant else None,
+        )
+    for k, residue in enumerate(bottom_seq, 1):
+        x = k + ALIGNMENT_OFFSET
+        variant = x == ALIGNMENT_VARIANT_COLUMN
+        ax.text(
+            x,
+            0.28,
+            residue,
+            ha="center",
+            va="center",
+            fontsize=22,
+            color=CALLED_COLOR if variant else "0.15",
+            fontweight="bold" if variant else "normal",
+            bbox={"boxstyle": "round,pad=0.25", "fc": "#c7e9c0", "ec": CALLED_COLOR, "lw": 2} if variant else None,
+        )
+    for x in range(1, width + 1):
+        bottom_idx = x - ALIGNMENT_OFFSET
+        aligned = 1 <= x <= len(top_seq) and 1 <= bottom_idx <= len(bottom_seq)
+        if aligned and x != ALIGNMENT_VARIANT_COLUMN and top_seq[x - 1] == bottom_seq[bottom_idx - 1]:
+            ax.text(x, 0.5, "|", ha="center", va="center", fontsize=12, color="0.65")
+    ax.annotate(
+        "single point mutation:  Thr (OXA-48)  ↔  Ala (OXA-162)",
+        xy=(ALIGNMENT_VARIANT_COLUMN, 0.95),
+        xytext=(ALIGNMENT_VARIANT_COLUMN, 1.18),
+        ha="center",
+        va="bottom",
+        fontsize=14,
+        fontweight="bold",
+        arrowprops={"arrowstyle": "-", "color": "0.4"},
+    )
+
+
 def main() -> None:
-    """Generate the two-panel single-residue localization + fragment-coverage figure."""
+    """Generate the alignment header + per-spectrum localization and fragment-coverage figure."""
     PLOT_DIR.mkdir(parents=True, exist_ok=True)
-    fig = plt.figure(figsize=(16, 13))
-    grid = GridSpec(4, 1, height_ratios=[1.1, 4, 1.1, 4], hspace=0.35)
+    fig = plt.figure(figsize=(16, 14.5))
+    grid = GridSpec(5, 1, height_ratios=[1.7, 1.1, 4, 1.1, 4], hspace=0.35)
+    draw_alignment(fig.add_subplot(grid[0]))
     for row, case in enumerate(CASES):
         well, spec_idx, called, called_name, alternative, alternative_name, variant_position, isolate = case
         exp_mz, exp_intensity = extract_experimental_peaks(str(HDF_DIR / f"{FILE_STEM}{well}.hdf"), spec_idx)
@@ -131,13 +194,13 @@ def main() -> None:
             exp_mz, exp_intensity, called, alternative, variant_position, tolerance_ppm=TOLERANCE_PPM
         )
 
-        ax_spec = fig.add_subplot(grid[row * 2 + 1])
+        ax_spec = fig.add_subplot(grid[row * 2 + 2])
         observed_b, observed_y = annotate_spectrum(
             ax_spec, exp_mz, exp_intensity, called, alternative, variant_position
         )
         ax_spec.set_xlabel("m/z", fontsize=15)
 
-        ax_ladder = fig.add_subplot(grid[row * 2])
+        ax_ladder = fig.add_subplot(grid[row * 2 + 1])
         draw_ladder(ax_ladder, called, observed_b, observed_y, variant_position)
         ax_ladder.set_title(
             f"{called}   [{isolate}]   variant residue #{variant_position} = {called_name.split()[0]}   "
