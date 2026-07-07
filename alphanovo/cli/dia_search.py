@@ -133,6 +133,12 @@ def _optional_path(value: str | None) -> Path | None:
     return Path(value) if value else None
 
 
+def _config_relative_path(value: str, config_path: Path) -> Path:
+    """Resolve a path value relative to its YAML config file."""
+    path = Path(value)
+    return path if path.is_absolute() else (config_path.parent / path).resolve()
+
+
 def _partition_list(value: list[str]) -> list[str]:
     """Return a non-empty SLURM partition list from YAML data."""
     if isinstance(value, str):
@@ -269,7 +275,7 @@ def load_dia_search_config(path: Path) -> DiaSearchConfig:
         output_dir=Path(paths["output_dir"]),
         dia_files=Path(paths["dia_files"]),
         diann_exe=Path(tools["diann_exe"]),
-        diann_scripts_dir=Path(tools["diann_scripts_dir"]),
+        diann_scripts_dir=_config_relative_path(tools["diann_scripts_dir"], path),
         inference_overrides=list(inference["hydra_overrides"]),
         min_score=float(filtering["min_score"]),
         require_full_coverage=bool(filtering["require_full_coverage"]),
@@ -544,7 +550,7 @@ def _downstream_submit_specs(
     skip_to: DiaSearchStep,
 ) -> tuple[_SubmitSpec, ...]:
     """Return ordered non-inference SLURM job specs."""
-    command_prefix = "uv run --no-sync python scripts/dark/dia_search.py"
+    command_prefix = "uv run --no-sync python scripts/dia_search.py"
     inference_predictions = config.output_dir / "predictions" / "*_predictions.csv"
     prediction_args = (
         f" --predictions {shlex.quote(str(inference_predictions))}" if skip_to == DiaSearchStep.INFERENCE else ""

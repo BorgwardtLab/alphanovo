@@ -9,7 +9,7 @@ paths:
 
 tools:
   diann_exe: /fs/pool/pool-mann-projects/diann_executable/DIA-NN-2.3.2-Academia-Linux/diann-2.3.2/diann-linux
-  diann_scripts_dir: /fs/gpfs41/lv07/fileset03/home/b_mann/lebedev/alphanovo/scripts/dark/diann
+  diann_scripts_dir: ../diann
 
 inference:
   hydra_overrides:

@@ -4,7 +4,7 @@ The DIA search commands keep AlphaNovo preparation, spectral-library generation,
 
 ## Configuration
 
-Per-dataset configs live in [`scripts/dark/configs/`](../scripts/dark/configs/) (e.g. `humanp1.yaml`, `humanp2.yaml`, `mouse.yaml`). Copy one and fill in absolute paths, or write a new file with the schema below. Every key is required: the loader reads values directly, so a missing section or key fails loudly with a `KeyError` rather than falling back to a default. The optional paths (`checkpoint`, `hdf_dir`, `binding_model`) must still be present as keys but may be `null`.
+Per-dataset configs live in [`scripts/dia_search/configs/`](../scripts/dia_search/configs/) (e.g. `humanp1.yaml`, `humanp2.yaml`, `mouse.yaml`). Copy one and fill in absolute paths, or write a new file with the schema below. Every key is required: the loader reads values directly, so a missing section or key fails loudly with a `KeyError` rather than falling back to a default. The optional paths (`checkpoint`, `hdf_dir`, `binding_model`) must still be present as keys but may be `null`.
 
 ```yaml
 paths:
@@ -18,7 +18,7 @@ paths:
 
 tools:
   diann_exe: /path/to/DIA-NN-2.3.x/diann-linux
-  diann_scripts_dir: /absolute/path/to/alphanovo/scripts/dark/diann
+  diann_scripts_dir: ../diann
 
 inference:
   hydra_overrides:
@@ -46,7 +46,7 @@ slurm:
 
 CAM-to-CG/GC variants are part of mass-equivalence matching. There is no separate CAM setting; `mass_equiv: false` disables all mass-equivalent matching.
 
-Shared SLURM defaults live in [`scripts/dark/configs/default_slurm.yaml`](../scripts/dark/configs/default_slurm.yaml). Dataset configs may override any nested value under `slurm`; values are merged recursively before validation. The outer workflow is submitted with submitit. `slurm.partitions.cpu` is used for CPU-only workflow jobs and the inner DIA-NN searches; `slurm.partitions.gpu` is used for inference and spectral-library generation. The DIA-NN orchestration scripts are versioned under [`scripts/dark/diann/`](../scripts/dark/diann/). Set `tools.diann_scripts_dir` to an absolute path for that directory, because `run_diann_search()` launches the orchestrator from `paths.output_dir`. The workflow requires DIA-NN 2.3.x and validates `tools.diann_exe` before submitting search jobs. The merged `slurm.diann` resource values are written into `diann.config`; the shell orchestrator reads partition, nodelist, CPU, memory, and time settings from that file before submitting the first- and second-search `sbatch` calls. Wrapper Slurm logs stay in the wrapper `logs/` directory and are not copied into `paths.output_dir`.
+Shared SLURM defaults live in [`scripts/dia_search/configs/default_slurm.yaml`](../scripts/dia_search/configs/default_slurm.yaml). Dataset configs may override any nested value under `slurm`; values are merged recursively before validation. The outer workflow is submitted with submitit. `slurm.partitions.cpu` is used for CPU-only workflow jobs and the inner DIA-NN searches; `slurm.partitions.gpu` is used for inference and spectral-library generation. The DIA-NN orchestration scripts are versioned under [`scripts/dia_search/diann/`](../scripts/dia_search/diann/). `tools.diann_scripts_dir` may be absolute or relative to the YAML config file. The workflow requires DIA-NN 2.3.x and validates `tools.diann_exe` before submitting search jobs. The merged `slurm.diann` resource values are written into `diann.config`; the shell orchestrator reads partition, nodelist, CPU, memory, and time settings from that file before submitting the first- and second-search `sbatch` calls. Wrapper Slurm logs stay in the wrapper `logs/` directory and are not copied into `paths.output_dir`.
 
 ## Run the steps
 
@@ -63,16 +63,16 @@ uv run python scripts/inference.py \
 Then run the configured preparation, library, search, and analysis steps:
 
 ```bash
-uv run python scripts/dark/dia_search.py extend-fasta --config scripts/dark/configs/humanp1.yaml
-uv run python scripts/dark/dia_search.py generate-speclib --config scripts/dark/configs/humanp1.yaml
-uv run python scripts/dark/dia_search.py search --config scripts/dark/configs/humanp1.yaml
-uv run python scripts/dark/dia_search.py analyze --config scripts/dark/configs/humanp1.yaml
+uv run python scripts/dia_search.py extend-fasta --config scripts/dia_search/configs/humanp1.yaml
+uv run python scripts/dia_search.py generate-speclib --config scripts/dia_search/configs/humanp1.yaml
+uv run python scripts/dia_search.py search --config scripts/dia_search/configs/humanp1.yaml
+uv run python scripts/dia_search.py analyze --config scripts/dia_search/configs/humanp1.yaml
 ```
 
 To submit those stages as SLURM jobs with submitit-managed `afterok` dependencies (including an inference array for every HDF file), run:
 
 ```bash
-uv run python scripts/dark/dia_search.py submit --config scripts/dark/configs/humanp1.yaml
+uv run python scripts/dia_search.py submit --config scripts/dia_search/configs/humanp1.yaml
 ```
 
 When submit starts from `inference`, the `extend-fasta` job reads generated CSVs from `paths.output_dir/predictions/*_predictions.csv`. When inference is skipped, `extend-fasta` uses the configured `paths.predictions` value.
@@ -80,7 +80,7 @@ When submit starts from `inference`, the `extend-fasta` job reads generated CSVs
 To resume from a later step, pass the first step to submit and earlier steps are skipped:
 
 ```bash
-uv run python scripts/dark/dia_search.py submit --config scripts/dark/configs/humanp1.yaml --skip-to speclib
+uv run python scripts/dia_search.py submit --config scripts/dia_search/configs/humanp1.yaml --skip-to speclib
 ```
 
 Valid `--skip-to` values are `inference`, `extend-fasta`, `speclib`, `search`, and `analysis`.

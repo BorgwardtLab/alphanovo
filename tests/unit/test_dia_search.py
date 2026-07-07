@@ -7,7 +7,7 @@ from typer.testing import CliRunner
 
 import alphanovo.cli.dia_search as dia_search_core
 from alphanovo.cli.dia_search import DiaSearchStep, load_dia_search_config, run_diann_search, submit_dia_search_pipeline
-from scripts.dark import dia_search
+from scripts import dia_search
 
 
 def _full_config() -> dict:
@@ -104,6 +104,19 @@ def test_load_config_parses_yaml(tmp_path: Path) -> None:
     assert settings.resources[DiaSearchStep.SPECLIB].gres == "gpu:1"
     assert settings.diann_first_search.mem == "110GB"
     assert settings.max_parallel == 20
+
+
+def test_load_config_resolves_relative_diann_scripts_dir(tmp_path: Path) -> None:
+    raw = _full_config()
+    raw["tools"]["diann_scripts_dir"] = "../diann"
+    config_dir = tmp_path / "configs"
+    config_dir.mkdir()
+    config = config_dir / "dia_search.yaml"
+    config.write_text(yaml.safe_dump(raw), encoding="utf-8")
+
+    settings = load_dia_search_config(config)
+
+    assert settings.diann_scripts_dir == tmp_path / "diann"
 
 
 def test_load_config_merges_shared_slurm_defaults(tmp_path: Path) -> None:

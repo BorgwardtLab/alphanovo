@@ -38,7 +38,7 @@ def submit(
     skip_to : DiaSearchStep
         First workflow step to submit. Earlier steps are skipped.
     """
-    submit_dia_search_pipeline(config, Path(__file__).resolve().parents[2], skip_to)
+    submit_dia_search_pipeline(config, Path(__file__).resolve().parents[1], skip_to)
 
 
 @app.command("extend-fasta")
@@ -73,7 +73,7 @@ def generate_speclib(config: Config) -> None:
     settings = load_dia_search_config(config)
     command = [
         sys.executable,
-        str(Path(__file__).with_name("generate_speclib.py")),
+        str(Path(__file__).with_name("dia_search") / "generate_speclib.py"),
         "--fasta",
         str(settings.output_dir / "extended.fasta"),
         "--output-dir",
