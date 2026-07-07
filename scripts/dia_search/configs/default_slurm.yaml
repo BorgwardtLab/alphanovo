@@ -1,8 +1,19 @@
 slurm:
+  profile: hpcl92
+  profiles:
+    hpcl92:
+      partitions:
+        cpu:
+          - p.hpcl92
+      diann:
+        nodelist: hpcl9201,hpcl9202,hpcl9203
+    hpcl94c:
+      partitions:
+        cpu:
+          - p.hpcl94c
+      diann:
+        nodelist: null
   partitions:
-    cpu:
-      - p.hpcl8
-      - p.hpcl92
     gpu:
       - p.hpcl93
   resources:
@@ -33,7 +44,7 @@ slurm:
       gres: null
   diann:
     max_parallel: 20
-    nodelist: hpcl9201,hpcl9202,hpcl9203
+    nodelist: null
     first_search:
       cpus: 10
       mem: 110GB

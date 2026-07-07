@@ -38,6 +38,8 @@ speclib:
 
 slurm:
   defaults: default_slurm.yaml
+  # Default is hpcl92. Use hpcl94c if you do not have access to hpcl92.
+  # profile: hpcl94c
   # Optional overrides can be added here. Example:
   # diann:
   #   first_search:
@@ -46,7 +48,7 @@ slurm:
 
 CAM-to-CG/GC variants are part of mass-equivalence matching. There is no separate CAM setting; `mass_equiv: false` disables all mass-equivalent matching.
 
-Shared SLURM defaults live in [`scripts/dia_search/configs/default_slurm.yaml`](../scripts/dia_search/configs/default_slurm.yaml). Dataset configs may override any nested value under `slurm`; values are merged recursively before validation. The outer workflow is submitted with submitit. `slurm.partitions.cpu` is used for CPU-only workflow jobs and the inner DIA-NN searches; `slurm.partitions.gpu` is used for inference and spectral-library generation. The DIA-NN orchestration scripts are versioned under [`scripts/dia_search/diann/`](../scripts/dia_search/diann/). `tools.diann_scripts_dir` may be absolute or relative to the YAML config file. The workflow requires DIA-NN 2.3.x and validates `tools.diann_exe` before submitting search jobs. The merged `slurm.diann` resource values are written into `diann.config`; the shell orchestrator reads partition, nodelist, CPU, memory, and time settings from that file before submitting the first- and second-search `sbatch` calls. Wrapper Slurm logs stay in the wrapper `logs/` directory and are not copied into `paths.output_dir`.
+Shared SLURM defaults live in [`scripts/dia_search/configs/default_slurm.yaml`](../scripts/dia_search/configs/default_slurm.yaml). Dataset configs may override any nested value under `slurm`; values are merged recursively before validation. The default `hpcl92` profile uses `p.hpcl92` and pins DIA-NN jobs to `hpcl9201,hpcl9202,hpcl9203`. Users without hpcl92 access can set `slurm.profile: hpcl94c`, which uses `p.hpcl94c` with no nodelist pin. Explicit dataset-level overrides such as `slurm.partitions.cpu` or `slurm.diann.nodelist` still win after the selected profile is applied. The outer workflow is submitted with submitit. `slurm.partitions.cpu` is used for CPU-only workflow jobs and the inner DIA-NN searches; `slurm.partitions.gpu` is used for inference and spectral-library generation. The DIA-NN orchestration scripts are versioned under [`scripts/dia_search/diann/`](../scripts/dia_search/diann/). `tools.diann_scripts_dir` may be absolute or relative to the YAML config file. The workflow requires DIA-NN 2.3.x and validates `tools.diann_exe` before submitting search jobs. The merged `slurm.diann` resource values are written into `diann.config`; the shell orchestrator reads partition, nodelist, CPU, memory, and time settings from that file before submitting the first- and second-search `sbatch` calls. Wrapper Slurm logs stay in the wrapper `logs/` directory and are not copied into `paths.output_dir`.
 
 ## Run the steps
 

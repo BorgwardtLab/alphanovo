@@ -1,4 +1,5 @@
 import subprocess
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -41,6 +42,24 @@ def _full_config() -> dict:
             },
         },
     }
+
+
+def _profiled_slurm_config() -> dict:
+    slurm = deepcopy(_full_config()["slurm"])
+    slurm["profile"] = "hpcl92"
+    slurm["profiles"] = {
+        "hpcl92": {
+            "partitions": {"cpu": ["p.hpcl92"]},
+            "diann": {"nodelist": "hpcl9201,hpcl9202,hpcl9203"},
+        },
+        "hpcl94c": {
+            "partitions": {"cpu": ["p.hpcl94c"]},
+            "diann": {"nodelist": None},
+        },
+    }
+    slurm["partitions"] = {"gpu": ["p.hpcl93"]}
+    slurm["diann"]["nodelist"] = None
+    return slurm
 
 
 def _write_default_slurm(tmp_path: Path, slurm: dict) -> Path:
@@ -135,6 +154,49 @@ def test_load_config_merges_shared_slurm_defaults(tmp_path: Path) -> None:
     assert settings.resources[DiaSearchStep.SPECLIB].mem == "64GB"
     assert settings.diann_first_search.cpus == 12
     assert settings.diann_first_search.mem == "110GB"
+
+
+def test_load_config_applies_default_slurm_profile(tmp_path: Path) -> None:
+    raw = _full_config()
+    _write_default_slurm(tmp_path, _profiled_slurm_config())
+    raw["slurm"] = {"defaults": "default_slurm.yaml"}
+    config = _write_config(tmp_path, raw)
+
+    settings = load_dia_search_config(config)
+
+    assert settings.cpu_partitions == ["p.hpcl92"]
+    assert settings.gpu_partitions == ["p.hpcl93"]
+    assert settings.diann_nodelist == "hpcl9201,hpcl9202,hpcl9203"
+
+
+def test_load_config_selects_slurm_profile_from_dataset_config(tmp_path: Path) -> None:
+    raw = _full_config()
+    _write_default_slurm(tmp_path, _profiled_slurm_config())
+    raw["slurm"] = {"defaults": "default_slurm.yaml", "profile": "hpcl94c"}
+    config = _write_config(tmp_path, raw)
+
+    settings = load_dia_search_config(config)
+
+    assert settings.cpu_partitions == ["p.hpcl94c"]
+    assert settings.gpu_partitions == ["p.hpcl93"]
+    assert settings.diann_nodelist is None
+
+
+def test_load_config_profile_keeps_explicit_dataset_overrides(tmp_path: Path) -> None:
+    raw = _full_config()
+    _write_default_slurm(tmp_path, _profiled_slurm_config())
+    raw["slurm"] = {
+        "defaults": "default_slurm.yaml",
+        "profile": "hpcl94c",
+        "partitions": {"cpu": ["p.custom"]},
+        "diann": {"nodelist": "custom-node"},
+    }
+    config = _write_config(tmp_path, raw)
+
+    settings = load_dia_search_config(config)
+
+    assert settings.cpu_partitions == ["p.custom"]
+    assert settings.diann_nodelist == "custom-node"
 
 
 def test_load_config_missing_key_fails_loudly(tmp_path: Path) -> None:

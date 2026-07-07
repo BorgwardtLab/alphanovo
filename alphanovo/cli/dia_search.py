@@ -226,14 +226,30 @@ def _merge_config(defaults: dict, overrides: dict) -> dict:
     return merged
 
 
-def _load_slurm_config(raw_slurm: dict, config_path: Path) -> dict:
-    """Load SLURM config, merging optional shared defaults."""
-    if "defaults" not in raw_slurm:
+def _apply_slurm_profile(raw_slurm: dict, profile_name: str | None = None) -> dict:
+    """Apply a named SLURM profile to a SLURM config mapping."""
+    if "profiles" not in raw_slurm:
         return raw_slurm
+    selected_profile = str(profile_name if profile_name is not None else raw_slurm["profile"])
+    profiles = raw_slurm["profiles"]
+    if selected_profile not in profiles:
+        raise KeyError(f"Unknown SLURM profile: {selected_profile}")
+    slurm = _merge_config(raw_slurm, {"profile": selected_profile})
+    return _merge_config(slurm, profiles[selected_profile])
+
+
+def _load_slurm_config(raw_slurm: dict, config_path: Path) -> dict:
+    """Load SLURM config, merging optional shared defaults and selected profile."""
+    if "defaults" not in raw_slurm:
+        return _apply_slurm_profile(raw_slurm)
     defaults_path = config_path.parent / str(raw_slurm["defaults"])
     with defaults_path.open("r", encoding="utf-8") as handle:
         raw_defaults = yaml.safe_load(handle)
-    return _merge_config(raw_defaults["slurm"], raw_slurm)
+    default_slurm = raw_defaults["slurm"]
+    if "profiles" in default_slurm:
+        profile_name = str(raw_slurm.get("profile", default_slurm["profile"]))
+        default_slurm = _apply_slurm_profile(default_slurm, profile_name=profile_name)
+    return _merge_config(default_slurm, raw_slurm)
 
 
 def load_dia_search_config(path: Path) -> DiaSearchConfig:
