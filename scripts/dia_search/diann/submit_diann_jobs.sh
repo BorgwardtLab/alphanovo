@@ -169,7 +169,3 @@ fi
 echo "=================================================="
 
 srun "${DIANN_EXE}" ${diann_params}
-
-# Copy log to output directory
-mkdir -p "${OUT_DIR}/logs"
-cp "./logs/${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}-${SLURM_JOB_NAME}-slurm.out" "${OUT_DIR}/logs/"
