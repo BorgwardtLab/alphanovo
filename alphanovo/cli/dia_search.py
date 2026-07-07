@@ -1,6 +1,5 @@
 """Reusable operations for AlphaNovo DIA search workflows."""
 
-import re
 import shlex
 import shutil
 import subprocess
@@ -10,6 +9,7 @@ from enum import StrEnum
 from pathlib import Path
 
 import pyarrow.parquet as pq
+import submitit
 import yaml
 from loguru import logger
 
@@ -17,6 +17,7 @@ from alphanovo.cli.extend_fasta import FilterOptions, extend_fasta
 
 ALL_20_CUT = "--cut K*;R*;G*;A*;V*;L*;I*;P*;F*;W*;M*;S*;T*;C*;Y*;H*;D*;E*;N*;Q*"
 CYSTEINYL_MODS = "--mod Cysteinyl;119.004099 --mod Cysteinyl@C;119.004099"
+BASH_EXECUTABLE = "/usr/bin/bash"
 
 
 class DiaSearchStep(StrEnum):
@@ -49,12 +50,17 @@ class SlurmResources:
     nodelist: str | None = None
 
 
-STEP_RESOURCES: dict[DiaSearchStep, SlurmResources] = {
-    DiaSearchStep.INFERENCE: SlurmResources(cpus=10, mem="120GB", time_limit="5:00:00", gres="gpu:1"),
-    DiaSearchStep.EXTEND_FASTA: SlurmResources(cpus=1, mem="16GB", time_limit="0:30:00"),
-    DiaSearchStep.SPECLIB: SlurmResources(cpus=4, mem="64GB", time_limit="6:00:00", gres="gpu:1"),
-    DiaSearchStep.SEARCH: SlurmResources(cpus=1, mem="5GB", time_limit="14-00:00:00"),
-    DiaSearchStep.ANALYSIS: SlurmResources(cpus=1, mem="16GB", time_limit="0:30:00"),
+RESOURCE_CONFIG_KEYS: dict[DiaSearchStep, str] = {
+    DiaSearchStep.INFERENCE: "inference",
+    DiaSearchStep.EXTEND_FASTA: "extend_fasta",
+    DiaSearchStep.SPECLIB: "speclib",
+    DiaSearchStep.SEARCH: "search",
+    DiaSearchStep.ANALYSIS: "analysis",
+}
+GPU_STEPS = {DiaSearchStep.INFERENCE, DiaSearchStep.SPECLIB}
+RECOMMENDED_DIANN_RESOURCES: dict[str, SlurmResources] = {
+    "first_search": SlurmResources(cpus=10, mem="110GB", time_limit="5:00:00"),
+    "second_search": SlurmResources(cpus=64, mem="450GB", time_limit="14-00:00:00"),
 }
 
 
@@ -80,8 +86,18 @@ class DiaSearchConfig:
         DIA-NN executable.
     diann_scripts_dir : pathlib.Path
         Directory containing the established DIA-NN shell orchestration scripts.
-    nodelist_second : str | None
-        Explicit SLURM nodelist for p.hpcl92 second-search jobs.
+    cpu_partitions : list[str]
+        SLURM CPU partitions used for CPU-only workflow and DIA-NN jobs.
+    gpu_partitions : list[str]
+        SLURM GPU partitions used for inference and spectral-library generation.
+    resources : dict[DiaSearchStep, SlurmResources]
+        SLURM resources for each outer workflow step.
+    diann_first_search : SlurmResources
+        Resources for DIA-NN first-search array jobs.
+    diann_second_search : SlurmResources
+        Resources for the DIA-NN second-search job.
+    diann_nodelist : str | None
+        Optional SLURM nodelist for inner DIA-NN jobs.
     """
 
     checkpoint: Path | None
@@ -100,10 +116,12 @@ class DiaSearchConfig:
     binding_model: Path | None
     min_len: int
     max_len: int
-    partition: str
-    partition_gpu: str
-    partition_second: str
-    nodelist_second: str | None
+    cpu_partitions: list[str]
+    gpu_partitions: list[str]
+    resources: dict[DiaSearchStep, SlurmResources]
+    diann_first_search: SlurmResources
+    diann_second_search: SlurmResources
+    diann_nodelist: str | None
     max_parallel: int
 
 
@@ -112,13 +130,87 @@ def _optional_path(value: str | None) -> Path | None:
     return Path(value) if value else None
 
 
+def _partition_list(value: list[str]) -> list[str]:
+    """Return a non-empty SLURM partition list from YAML data."""
+    if isinstance(value, str):
+        raise TypeError("SLURM partitions must be YAML lists, not comma-separated strings.")
+    partitions = [str(partition) for partition in value]
+    if not partitions:
+        raise ValueError("SLURM partition lists must not be empty.")
+    return partitions
+
+
+def _load_slurm_resource(raw: dict, *, allow_gres: bool = True) -> SlurmResources:
+    """Load a SLURM resource mapping from config."""
+    return SlurmResources(
+        cpus=int(raw["cpus"]),
+        mem=str(raw["mem"]),
+        time_limit=str(raw["time"]),
+        gres=(str(raw["gres"]) if allow_gres and raw["gres"] is not None else None),
+    )
+
+
+def _join_partitions(partitions: list[str]) -> str:
+    """Return a comma-separated SLURM partition argument."""
+    return ",".join(partitions)
+
+
+def _workflow_partitions(config: DiaSearchConfig, step: DiaSearchStep) -> str:
+    """Return the SLURM partition string for an outer workflow step."""
+    return _join_partitions(config.gpu_partitions if step in GPU_STEPS else config.cpu_partitions)
+
+
+def _warn_if_diann_resource_override(name: str, configured: SlurmResources, recommended: SlurmResources) -> None:
+    """Warn when DIA-NN resources differ from reviewed defaults."""
+    if (configured.cpus, configured.mem, configured.time_limit) == (
+        recommended.cpus,
+        recommended.mem,
+        recommended.time_limit,
+    ):
+        return
+    logger.warning(
+        "DIA-NN {} resources differ from recommended defaults: "
+        "configured cpus={}, mem={}, time={}; recommended cpus={}, mem={}, time={}",
+        name,
+        configured.cpus,
+        configured.mem,
+        configured.time_limit,
+        recommended.cpus,
+        recommended.mem,
+        recommended.time_limit,
+    )
+
+
+def _merge_config(defaults: dict, overrides: dict) -> dict:
+    """Recursively merge config dictionaries with override values winning."""
+    merged = dict(defaults)
+    for key, value in overrides.items():
+        if key == "defaults":
+            continue
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _merge_config(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _load_slurm_config(raw_slurm: dict, config_path: Path) -> dict:
+    """Load SLURM config, merging optional shared defaults."""
+    if "defaults" not in raw_slurm:
+        return raw_slurm
+    defaults_path = config_path.parent / str(raw_slurm["defaults"])
+    with defaults_path.open("r", encoding="utf-8") as handle:
+        raw_defaults = yaml.safe_load(handle)
+    return _merge_config(raw_defaults["slurm"], raw_slurm)
+
+
 def load_dia_search_config(path: Path) -> DiaSearchConfig:
     """Load a DIA search YAML configuration.
 
-    Every key is read directly so a missing section or value raises ``KeyError``
-    instead of silently falling back to a default. Optional paths
-    (``checkpoint``, ``hdf_dir``, ``binding_model``) must still be present as
-    keys but may be ``null``.
+    Every key is read directly after optional shared SLURM defaults are merged,
+    so a missing section or value raises ``KeyError`` instead of silently
+    falling back. Optional paths (``checkpoint``, ``hdf_dir``,
+    ``binding_model``) must still be present as keys but may be ``null``.
 
     Parameters
     ----------
@@ -142,7 +234,7 @@ def load_dia_search_config(path: Path) -> DiaSearchConfig:
     inference = raw["inference"]
     filtering = raw["filter"]
     speclib = raw["speclib"]
-    slurm = raw["slurm"]
+    slurm = _load_slurm_config(raw["slurm"], path)
     return DiaSearchConfig(
         checkpoint=_optional_path(paths["checkpoint"]),
         reference_fasta=Path(paths["reference_fasta"]),
@@ -160,11 +252,13 @@ def load_dia_search_config(path: Path) -> DiaSearchConfig:
         binding_model=_optional_path(speclib["binding_model"]),
         min_len=int(speclib["min_len"]),
         max_len=int(speclib["max_len"]),
-        partition=str(slurm["partition"]),
-        partition_gpu=str(slurm["partition_gpu"]),
-        partition_second=str(slurm["partition_second"]),
-        nodelist_second=slurm.get("nodelist_second") or None,
-        max_parallel=int(slurm["max_parallel"]),
+        cpu_partitions=_partition_list(slurm["partitions"]["cpu"]),
+        gpu_partitions=_partition_list(slurm["partitions"]["gpu"]),
+        resources={step: _load_slurm_resource(slurm["resources"][key]) for step, key in RESOURCE_CONFIG_KEYS.items()},
+        diann_first_search=_load_slurm_resource(slurm["diann"]["first_search"], allow_gres=False),
+        diann_second_search=_load_slurm_resource(slurm["diann"]["second_search"], allow_gres=False),
+        diann_nodelist=slurm["diann"]["nodelist"] or None,
+        max_parallel=int(slurm["diann"]["max_parallel"]),
     )
 
 
@@ -233,6 +327,13 @@ def run_diann_search(config: DiaSearchConfig, *, skip_first_search: bool = False
         if not path.is_file():
             raise FileNotFoundError(f"DIA-NN helper not found: {path}")
 
+    _warn_if_diann_resource_override(
+        "first-search", config.diann_first_search, RECOMMENDED_DIANN_RESOURCES["first_search"]
+    )
+    _warn_if_diann_resource_override(
+        "second-search", config.diann_second_search, RECOMMENDED_DIANN_RESOURCES["second_search"]
+    )
+
     config.output_dir.mkdir(parents=True, exist_ok=True)
     config_path = config.output_dir / "diann.config"
     config_path.write_text(
@@ -243,6 +344,8 @@ def run_diann_search(config: DiaSearchConfig, *, skip_first_search: bool = False
                 f'DIANN_EXE="{config.diann_exe}"',
                 f'SPECLIB="{speclib}"',
                 f'FASTA="{fasta}"',
+                f'partition="{_join_partitions(config.cpu_partitions)}"',
+                f'nodelist="{config.diann_nodelist or ""}"',
                 "mass_acc=0",
                 "mass_acc_ms1=0",
                 "scan_window=0",
@@ -260,12 +363,12 @@ def run_diann_search(config: DiaSearchConfig, *, skip_first_search: bool = False
                 "missed_cleavages=1",
                 f'custom_mods="{CYSTEINYL_MODS} {ALL_20_CUT}"',
                 "full_unimod=no",
-                "cpus_first_search=10",
-                'mem_first_search="110GB"',
-                'time_first_search="5:00:00"',
-                "cpus_second_search=64",
-                'mem_second_search="450GB"',
-                'time_second_search="14-00:00:00"',
+                f"cpus_first_search={config.diann_first_search.cpus}",
+                f'mem_first_search="{config.diann_first_search.mem}"',
+                f'time_first_search="{config.diann_first_search.time_limit}"',
+                f"cpus_second_search={config.diann_second_search.cpus}",
+                f'mem_second_search="{config.diann_second_search.mem}"',
+                f'time_second_search="{config.diann_second_search.time_limit}"',
             )
         )
         + "\n",
@@ -285,11 +388,7 @@ def run_diann_search(config: DiaSearchConfig, *, skip_first_search: bool = False
         str(config.max_parallel),
         "--skip_first_search",
         "yes" if skip_first_search else "no",
-        "--partition",
-        config.partition_second,
     ]
-    if config.nodelist_second:
-        command.extend(("--nodelist", config.nodelist_second))
     logger.info("Running DIA-NN orchestrator: {}", shlex.join(command))
     subprocess.run(command, cwd=config.output_dir, check=True)  # noqa: S603
     search_dir = config.output_dir / f"search_{local_file_list.stem}_diann"
@@ -351,11 +450,19 @@ class _SubmitJob:
     command: str
     partition: str
     resources: SlurmResources
-    dependency: int | None = None
-    array: str | None = None
+    dependency: str | None = None
 
 
-def _submit_inference_job(config: DiaSearchConfig, submit: Callable[[_SubmitJob], int]) -> int:
+@dataclass(slots=True)
+class _SubmitArrayJob:
+    name: str
+    commands: list[str]
+    partition: str
+    resources: SlurmResources
+    array_parallelism: int
+
+
+def _submit_inference_job(config: DiaSearchConfig, submit_array: Callable[[_SubmitArrayJob], str]) -> str:
     """Submit the AlphaNovo inference array and return its SLURM job ID."""
     if config.checkpoint is None or config.hdf_dir is None:
         raise ValueError("paths.checkpoint and paths.hdf_dir are required when submitting inference.")
@@ -365,7 +472,7 @@ def _submit_inference_job(config: DiaSearchConfig, submit: Callable[[_SubmitJob]
 
     manifest = config.output_dir / "inference_manifest.txt"
     manifest.write_text("\n".join(str(path) for path in hdf_files) + "\n", encoding="utf-8")
-    inference_command = shlex.join(
+    base_command = shlex.join(
         [
             "uv",
             "run",
@@ -382,19 +489,14 @@ def _submit_inference_job(config: DiaSearchConfig, submit: Callable[[_SubmitJob]
             f"inference.output_path={config.output_dir / 'predictions'}",
         ]
     )
-    inference_command = (
-        f"mapfile -t HDF_FILES < {shlex.quote(str(manifest))}\n"
-        'HDF_FILE="${HDF_FILES[$SLURM_ARRAY_TASK_ID-1]:-}"\n'
-        'if [[ -z "$HDF_FILE" ]]; then echo "Missing HDF input" >&2; exit 1; fi\n'
-        f'{inference_command} inference.peak_path="$HDF_FILE"'
-    )
-    return submit(
-        _SubmitJob(
+    commands = [f"{base_command} inference.peak_path={shlex.quote(str(hdf_file))}" for hdf_file in hdf_files]
+    return submit_array(
+        _SubmitArrayJob(
             name="alphanovo-inference",
-            command=inference_command,
-            partition=config.partition_gpu,
-            resources=STEP_RESOURCES[DiaSearchStep.INFERENCE],
-            array=f"1-{len(hdf_files)}%16",
+            commands=commands,
+            partition=_join_partitions(config.gpu_partitions),
+            resources=config.resources[DiaSearchStep.INFERENCE],
+            array_parallelism=16,
         )
     )
 
@@ -427,41 +529,81 @@ def _downstream_submit_specs(
             key="extend-fasta",
             name="extend-fasta",
             command=f"{command_prefix} extend-fasta --config {quoted_config}{prediction_args}",
-            partition=config.partition,
-            resources=STEP_RESOURCES[DiaSearchStep.EXTEND_FASTA],
+            partition=_workflow_partitions(config, DiaSearchStep.EXTEND_FASTA),
+            resources=config.resources[DiaSearchStep.EXTEND_FASTA],
         ),
         _SubmitSpec(
             step=DiaSearchStep.SPECLIB,
             key="speclib",
             name="generate-speclib",
             command=f"{command_prefix} generate-speclib --config {quoted_config}",
-            partition=config.partition_gpu,
-            resources=STEP_RESOURCES[DiaSearchStep.SPECLIB],
+            partition=_workflow_partitions(config, DiaSearchStep.SPECLIB),
+            resources=config.resources[DiaSearchStep.SPECLIB],
         ),
         _SubmitSpec(
             step=DiaSearchStep.SEARCH,
             key="search",
             name="diann-search",
             command=f"{command_prefix} search --config {quoted_config}",
-            partition=config.partition,
-            resources=STEP_RESOURCES[DiaSearchStep.SEARCH],
+            partition=_workflow_partitions(config, DiaSearchStep.SEARCH),
+            resources=config.resources[DiaSearchStep.SEARCH],
         ),
         _SubmitSpec(
             step=DiaSearchStep.ANALYSIS,
             key="analysis",
             name="dia-analysis",
             command=f"{command_prefix} analyze --config {quoted_config}",
-            partition=config.partition,
-            resources=STEP_RESOURCES[DiaSearchStep.ANALYSIS],
+            partition=_workflow_partitions(config, DiaSearchStep.ANALYSIS),
+            resources=config.resources[DiaSearchStep.ANALYSIS],
         ),
     )
+
+
+def _run_job_script(script: Path) -> None:
+    """Run a generated workflow shell script inside a submitit job."""
+    subprocess.run([str(script)], check=True)  # noqa: S603
+
+
+def _run_shell_command(command: str, repository_root: Path) -> None:
+    """Run a workflow command inside a submitit array task."""
+    subprocess.run([BASH_EXECUTABLE, "-lc", command], cwd=repository_root, check=True)  # noqa: S603
+
+
+def _base_job_id(job: submitit.Job) -> str:
+    """Return the SLURM array base job ID for dependency wiring."""
+    return str(job.job_id).split("_", maxsplit=1)[0]
+
+
+def _submitit_executor(  # noqa: PLR0913
+    logs_dir: Path,
+    job_name: str,
+    partition: str,
+    resources: SlurmResources,
+    *,
+    dependency: str | None = None,
+    array_parallelism: int | None = None,
+) -> submitit.AutoExecutor:
+    """Create a submitit executor for one workflow job."""
+    executor = submitit.AutoExecutor(folder=logs_dir / "submitit")
+    executor.update_parameters(
+        slurm_job_name=job_name,
+        slurm_partition=partition,
+        cpus_per_task=resources.cpus,
+        slurm_mem=resources.mem,
+        slurm_time=resources.time_limit,
+        slurm_gres=resources.gres,
+        slurm_dependency=dependency,
+        slurm_array_parallelism=array_parallelism,
+        slurm_use_srun=False,
+    )
+    return executor
 
 
 def submit_dia_search_pipeline(
     config_path: Path,
     repository_root: Path,
     skip_to: DiaSearchStep = DiaSearchStep.INFERENCE,
-) -> dict[str, int]:
+) -> dict[str, str]:
     """Submit inference through DIA-NN analysis as dependent SLURM jobs.
 
     Parameters
@@ -475,7 +617,7 @@ def submit_dia_search_pipeline(
 
     Returns
     -------
-    dict[str, int]
+    dict[str, str]
         Submitted SLURM job IDs by workflow step.
 
     Raises
@@ -488,42 +630,41 @@ def submit_dia_search_pipeline(
     logs_dir = config.output_dir / "logs"
     logs_dir.mkdir(exist_ok=True)
 
-    def submit(job: _SubmitJob) -> int:
+    def submit(job: _SubmitJob) -> str:
         script = config.output_dir / f"run_{job.name}.sh"
         script.write_text(
             f"#!/bin/bash -l\nset -euo pipefail\ncd {shlex.quote(str(repository_root))}\n{job.command}\n",
             encoding="utf-8",
         )
         script.chmod(0o755)
-        sbatch = [
-            "sbatch",
-            f"--job-name={job.name}",
-            f"--partition={job.partition}",
-            f"--cpus-per-task={job.resources.cpus}",
-            f"--mem={job.resources.mem}",
-            f"--time={job.resources.time_limit}",
-            f"--output={logs_dir / f'{job.name}_%j.out'}",
-        ]
-        if job.resources.gres is not None:
-            sbatch.append(f"--gres={job.resources.gres}")
-        if job.resources.nodelist is not None:
-            sbatch.append(f"--nodelist={job.resources.nodelist}")
-        if job.dependency is not None:
-            sbatch.append(f"--dependency=afterok:{job.dependency}")
-        if job.array is not None:
-            sbatch.append(f"--array={job.array}")
-        sbatch.append(str(script))
-        result = subprocess.run(sbatch, check=True, capture_output=True, text=True)  # noqa: S603
-        match = re.search(r"Submitted batch job (\d+)", result.stdout)
-        if match is None:
-            raise RuntimeError(f"Could not parse sbatch output for {job.name}: {result.stdout}\n{result.stderr}")
-        return int(match.group(1))
+        executor = _submitit_executor(
+            logs_dir,
+            job.name,
+            job.partition,
+            job.resources,
+            dependency=f"afterok:{job.dependency}" if job.dependency is not None else None,
+        )
+        return _base_job_id(executor.submit(_run_job_script, script))
 
-    job_ids: dict[str, int] = {}
-    dependency: int | None = None
+    def submit_array(job: _SubmitArrayJob) -> str:
+        executor = _submitit_executor(
+            logs_dir,
+            job.name,
+            job.partition,
+            job.resources,
+            array_parallelism=job.array_parallelism,
+        )
+        roots = [repository_root] * len(job.commands)
+        jobs = executor.map_array(_run_shell_command, job.commands, roots)
+        if not jobs:
+            raise RuntimeError(f"No submitit jobs were created for {job.name}")
+        return _base_job_id(jobs[0])
+
+    job_ids: dict[str, str] = {}
+    dependency: str | None = None
     start_index = SUBMIT_STEPS.index(skip_to)
     if skip_to == DiaSearchStep.INFERENCE:
-        dependency = _submit_inference_job(config, submit)
+        dependency = _submit_inference_job(config, submit_array)
         job_ids["inference"] = dependency
 
     for spec in _downstream_submit_specs(config_path, config, skip_to):

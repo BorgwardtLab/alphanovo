@@ -32,8 +32,6 @@ while [[ "$#" -gt 0 ]]; do
 		--max_parallel) max_parallel="$2"; shift;;
 		--skip_first_search) skip_first_search="$2"; shift ;;
 		--skip_second_search) skip_second_search="$2"; shift ;;
-		--partition) partition="$2"; shift ;;
-		--nodelist) nodelist="$2"; shift ;;
 		*) echo "Unknown parameter: $1"; exit 1 ;;
         esac
         shift
@@ -92,6 +90,8 @@ echo "    min_pr_charge: ${min_pr_charge:-1}"
 echo "    max_pr_charge: ${max_pr_charge:-4}"
 echo "    missed_cleavages: ${missed_cleavages:-1}"
 echo "    custom_mods: ${custom_mods:-}"
+echo "Slurm partition(s): ${partition:-}"
+echo "Slurm nodelist: ${nodelist:-}"
 echo "Slurm array, i.e. max. parallel jobs: $max_parallel"
 echo "Skip first search: $skip_first_search"
 echo "Skip second search: $skip_second_search"

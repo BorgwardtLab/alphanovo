@@ -37,16 +37,16 @@ speclib:
   max_len: 14
 
 slurm:
-  partition: p.hpcl8
-  partition_gpu: p.hpcl93
-  partition_second: p.hpcl92
-  nodelist_second: null  # optional; e.g. hpcl9201,hpcl9202,hpcl9203
-  max_parallel: 20
+  defaults: default_slurm.yaml
+  # Optional overrides can be added here. Example:
+  # diann:
+  #   first_search:
+  #     cpus: 12
 ```
 
 CAM-to-CG/GC variants are part of mass-equivalence matching. There is no separate CAM setting; `mass_equiv: false` disables all mass-equivalent matching.
 
-The DIA-NN orchestration scripts are versioned under [`scripts/dark/diann/`](../scripts/dark/diann/). Set `tools.diann_scripts_dir` to an absolute path for that directory, because `run_diann_search()` launches the orchestrator from `paths.output_dir`. `slurm.nodelist_second` is optional; when set, it is passed through to the DIA-NN orchestrator as `--nodelist` for the first- and second-search `sbatch` calls.
+Shared SLURM defaults live in [`scripts/dark/configs/default_slurm.yaml`](../scripts/dark/configs/default_slurm.yaml). Dataset configs may override any nested value under `slurm`; values are merged recursively before validation. The outer workflow is submitted with submitit. `slurm.partitions.cpu` is used for CPU-only workflow jobs and the inner DIA-NN searches; `slurm.partitions.gpu` is used for inference and spectral-library generation. The DIA-NN orchestration scripts are versioned under [`scripts/dark/diann/`](../scripts/dark/diann/). Set `tools.diann_scripts_dir` to an absolute path for that directory, because `run_diann_search()` launches the orchestrator from `paths.output_dir`. The merged `slurm.diann` resource values are written into `diann.config`; the shell orchestrator reads partition, nodelist, CPU, memory, and time settings from that file before submitting the first- and second-search `sbatch` calls.
 
 ## Run the steps
 
@@ -69,7 +69,7 @@ uv run python scripts/dark/dia_search.py search --config scripts/dark/configs/hu
 uv run python scripts/dark/dia_search.py analyze --config scripts/dark/configs/humanp1.yaml
 ```
 
-To submit those stages as SLURM jobs with `afterok` dependencies (including an inference array for every HDF file), run:
+To submit those stages as SLURM jobs with submitit-managed `afterok` dependencies (including an inference array for every HDF file), run:
 
 ```bash
 uv run python scripts/dark/dia_search.py submit --config scripts/dark/configs/humanp1.yaml

@@ -97,8 +97,4 @@ speclib:
   max_len: 14
 
 slurm:
-  partition: p.hpcl8
-  partition_gpu: p.hpcl93
-  partition_second: p.hpcl92
-  nodelist_second: hpcl9201,hpcl9202,hpcl9203
-  max_parallel: 20
+  defaults: default_slurm.yaml

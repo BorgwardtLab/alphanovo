@@ -6,7 +6,7 @@ import yaml
 from typer.testing import CliRunner
 
 import alphanovo.cli.dia_search as dia_search_core
-from alphanovo.cli.dia_search import DiaSearchStep, load_dia_search_config, submit_dia_search_pipeline
+from alphanovo.cli.dia_search import DiaSearchStep, load_dia_search_config, run_diann_search, submit_dia_search_pipeline
 from scripts.dark import dia_search
 
 
@@ -25,12 +25,28 @@ def _full_config() -> dict:
         "filter": {"min_score": 0.9, "require_full_coverage": True, "mass_equiv": True},
         "speclib": {"hla_threshold": 0.9, "binding_model": None, "min_len": 8, "max_len": 14},
         "slurm": {
-            "partition": "p.hpcl8",
-            "partition_gpu": "p.hpcl93",
-            "partition_second": "p.hpcl92",
-            "max_parallel": 20,
+            "partitions": {"cpu": ["p.hpcl8", "p.hpcl92"], "gpu": ["p.hpcl93"]},
+            "resources": {
+                "inference": {"cpus": 10, "mem": "120GB", "time": "5:00:00", "gres": "gpu:1"},
+                "extend_fasta": {"cpus": 1, "mem": "16GB", "time": "0:30:00", "gres": None},
+                "speclib": {"cpus": 4, "mem": "64GB", "time": "6:00:00", "gres": "gpu:1"},
+                "search": {"cpus": 1, "mem": "5GB", "time": "14-00:00:00", "gres": None},
+                "analysis": {"cpus": 1, "mem": "16GB", "time": "0:30:00", "gres": None},
+            },
+            "diann": {
+                "max_parallel": 20,
+                "nodelist": None,
+                "first_search": {"cpus": 10, "mem": "110GB", "time": "5:00:00"},
+                "second_search": {"cpus": 64, "mem": "450GB", "time": "14-00:00:00"},
+            },
         },
     }
+
+
+def _write_default_slurm(tmp_path: Path, slurm: dict) -> Path:
+    defaults = tmp_path / "default_slurm.yaml"
+    defaults.write_text(yaml.safe_dump({"slurm": slurm}), encoding="utf-8")
+    return defaults
 
 
 def test_extend_fasta_loads_config(tmp_path: Path, monkeypatch) -> None:
@@ -61,7 +77,30 @@ def test_load_config_parses_yaml(tmp_path: Path) -> None:
     assert settings.reference_fasta == Path("/ref.fasta")
     assert settings.predictions == ["/preds/*.csv"]
     assert settings.min_score == 0.9
+    assert settings.cpu_partitions == ["p.hpcl8", "p.hpcl92"]
+    assert settings.gpu_partitions == ["p.hpcl93"]
+    assert settings.resources[DiaSearchStep.SPECLIB].cpus == 4
+    assert settings.resources[DiaSearchStep.SPECLIB].gres == "gpu:1"
+    assert settings.diann_first_search.mem == "110GB"
     assert settings.max_parallel == 20
+
+
+def test_load_config_merges_shared_slurm_defaults(tmp_path: Path) -> None:
+    raw = _full_config()
+    default_slurm = raw["slurm"]
+    _write_default_slurm(tmp_path, default_slurm)
+    raw["slurm"] = {
+        "defaults": "default_slurm.yaml",
+        "diann": {"first_search": {"cpus": 12}},
+    }
+    config = _write_config(tmp_path, raw)
+
+    settings = load_dia_search_config(config)
+
+    assert settings.cpu_partitions == ["p.hpcl8", "p.hpcl92"]
+    assert settings.resources[DiaSearchStep.SPECLIB].mem == "64GB"
+    assert settings.diann_first_search.cpus == 12
+    assert settings.diann_first_search.mem == "110GB"
 
 
 def test_load_config_missing_key_fails_loudly(tmp_path: Path) -> None:
@@ -132,19 +171,52 @@ def _write_config(tmp_path: Path, raw: dict) -> Path:
     return config
 
 
-def _capture_sbatch(monkeypatch) -> list[list[str]]:
+class _FakeSubmititJob:
+    def __init__(self, job_id: str) -> None:
+        self.job_id = job_id
+
+
+def _capture_submitit(monkeypatch) -> list[dict]:
     calls = []
 
-    def fake_run(args, check, capture_output, text):
-        calls.append(args)
-        return subprocess.CompletedProcess(
-            args=args,
-            returncode=0,
-            stdout=f"Submitted batch job {100 + len(calls)}\n",
-            stderr="",
-        )
+    class FakeExecutor:
+        def __init__(self, folder):
+            self.folder = Path(folder)
+            self.parameters = {}
 
-    monkeypatch.setattr(dia_search_core.subprocess, "run", fake_run)
+        def update_parameters(self, **kwargs):
+            self.parameters.update(kwargs)
+
+        def submit(self, fn, *args):
+            job_id = str(100 + len(calls) + 1)
+            calls.append(
+                {
+                    "kind": "submit",
+                    "folder": self.folder,
+                    "parameters": dict(self.parameters),
+                    "fn": fn,
+                    "args": args,
+                    "job_id": job_id,
+                }
+            )
+            return _FakeSubmititJob(job_id)
+
+        def map_array(self, fn, *iterables):
+            job_id = str(100 + len(calls) + 1)
+            items = list(zip(*iterables, strict=False))
+            calls.append(
+                {
+                    "kind": "map_array",
+                    "folder": self.folder,
+                    "parameters": dict(self.parameters),
+                    "fn": fn,
+                    "items": items,
+                    "job_id": job_id,
+                }
+            )
+            return [_FakeSubmititJob(f"{job_id}_{idx}") for idx, _item in enumerate(items)]
+
+    monkeypatch.setattr(dia_search_core.submitit, "AutoExecutor", FakeExecutor)
     return calls
 
 
@@ -152,52 +224,54 @@ def test_submit_skip_to_speclib_chains_from_speclib(tmp_path: Path, monkeypatch)
     raw = _full_config()
     raw["paths"]["output_dir"] = str(tmp_path / "out")
     config = _write_config(tmp_path, raw)
-    calls = _capture_sbatch(monkeypatch)
+    calls = _capture_submitit(monkeypatch)
 
     job_ids = submit_dia_search_pipeline(config, tmp_path, DiaSearchStep.SPECLIB)
 
-    assert job_ids == {"speclib": 101, "search": 102, "analysis": 103}
-    assert [call[1] for call in calls] == [
-        "--job-name=generate-speclib",
-        "--job-name=diann-search",
-        "--job-name=dia-analysis",
+    assert job_ids == {"speclib": "101", "search": "102", "analysis": "103"}
+    assert [call["parameters"]["slurm_job_name"] for call in calls] == [
+        "generate-speclib",
+        "diann-search",
+        "dia-analysis",
     ]
-    assert not any(arg.startswith("--dependency=") for arg in calls[0])
-    assert "--dependency=afterok:101" in calls[1]
-    assert "--dependency=afterok:102" in calls[2]
+    assert calls[0]["parameters"]["slurm_dependency"] is None
+    assert calls[1]["parameters"]["slurm_dependency"] == "afterok:101"
+    assert calls[2]["parameters"]["slurm_dependency"] == "afterok:102"
 
 
-def test_load_config_parses_nodelist_second(tmp_path: Path) -> None:
+def test_load_config_parses_diann_nodelist(tmp_path: Path) -> None:
     raw = _full_config()
-    raw["slurm"]["nodelist_second"] = "hpcl9201,hpcl9202,hpcl9203"
+    raw["slurm"]["diann"]["nodelist"] = "hpcl9201,hpcl9202,hpcl9203"
     config = _write_config(tmp_path, raw)
 
     settings = load_dia_search_config(config)
 
-    assert settings.nodelist_second == "hpcl9201,hpcl9202,hpcl9203"
+    assert settings.diann_nodelist == "hpcl9201,hpcl9202,hpcl9203"
 
 
-def test_load_config_defaults_nodelist_second_to_none(tmp_path: Path) -> None:
+def test_load_config_defaults_diann_nodelist_to_none(tmp_path: Path) -> None:
     config = _write_config(tmp_path, _full_config())
 
     settings = load_dia_search_config(config)
 
-    assert settings.nodelist_second is None
+    assert settings.diann_nodelist is None
 
 
-def test_submit_sbatch_includes_slurm_resources(tmp_path: Path, monkeypatch) -> None:
+def test_submit_submitit_includes_slurm_resources(tmp_path: Path, monkeypatch) -> None:
     raw = _full_config()
     raw["paths"]["output_dir"] = str(tmp_path / "out")
     config = _write_config(tmp_path, raw)
-    calls = _capture_sbatch(monkeypatch)
+    calls = _capture_submitit(monkeypatch)
 
     submit_dia_search_pipeline(config, tmp_path, DiaSearchStep.SPECLIB)
 
-    speclib_args = calls[0]
-    assert "--cpus-per-task=4" in speclib_args
-    assert "--mem=64GB" in speclib_args
-    assert "--time=6:00:00" in speclib_args
-    assert "--gres=gpu:1" in speclib_args
+    speclib_params = calls[0]["parameters"]
+    assert speclib_params["slurm_partition"] == "p.hpcl93"
+    assert speclib_params["cpus_per_task"] == 4
+    assert speclib_params["slurm_mem"] == "64GB"
+    assert speclib_params["slurm_time"] == "6:00:00"
+    assert speclib_params["slurm_gres"] == "gpu:1"
+    assert speclib_params["slurm_use_srun"] is False
 
 
 def test_submit_full_pipeline_extends_from_inference_predictions(tmp_path: Path, monkeypatch) -> None:
@@ -209,13 +283,67 @@ def test_submit_full_pipeline_extends_from_inference_predictions(tmp_path: Path,
     raw["paths"]["hdf_dir"] = str(hdf_dir)
     raw["paths"]["output_dir"] = str(tmp_path / "out")
     config = _write_config(tmp_path, raw)
-    _capture_sbatch(monkeypatch)
+    calls = _capture_submitit(monkeypatch)
 
     job_ids = submit_dia_search_pipeline(config, tmp_path, DiaSearchStep.INFERENCE)
 
-    assert list(job_ids) == ["inference", "extend-fasta", "speclib", "search", "analysis"]
+    assert job_ids == {
+        "inference": "101",
+        "extend-fasta": "102",
+        "speclib": "103",
+        "search": "104",
+        "analysis": "105",
+    }
+    assert calls[0]["kind"] == "map_array"
+    assert calls[0]["parameters"]["slurm_array_parallelism"] == 16
+    assert calls[1]["parameters"]["slurm_dependency"] == "afterok:101"
     extend_script = Path(raw["paths"]["output_dir"]) / "run_extend-fasta.sh"
     script_text = extend_script.read_text(encoding="utf-8")
     assert "--predictions" in script_text
     assert str(Path(raw["paths"]["output_dir"]) / "predictions" / "*_predictions.csv") in script_text
     assert "/preds/*.csv" not in script_text
+
+
+def test_run_diann_search_writes_config_resources_and_uses_config_only_slurm_args(tmp_path: Path, monkeypatch) -> None:
+    raw = _full_config()
+    output_dir = tmp_path / "out"
+    scripts_dir = tmp_path / "scripts"
+    scripts_dir.mkdir()
+    diann_exe = tmp_path / "diann-linux"
+    diann_exe.write_text("", encoding="utf-8")
+    dia_files = tmp_path / "dia_files.csv"
+    dia_files.write_text("run,path\nsample,/tmp/sample.raw\n", encoding="utf-8")
+    raw["paths"]["output_dir"] = str(output_dir)
+    raw["paths"]["dia_files"] = str(dia_files)
+    raw["tools"]["diann_exe"] = str(diann_exe)
+    raw["tools"]["diann_scripts_dir"] = str(scripts_dir)
+    raw["slurm"]["diann"]["nodelist"] = "hpcl9201,hpcl9202"
+    raw["slurm"]["diann"]["first_search"]["cpus"] = 12
+    config = _write_config(tmp_path, raw)
+    (output_dir / "speclib.tsv").parent.mkdir(parents=True)
+    (output_dir / "speclib.tsv").write_text("", encoding="utf-8")
+    (output_dir / "extended.fasta").write_text(">x\nPEPTIDE\n", encoding="utf-8")
+    (scripts_dir / "run_diann_from_filelist.sh").write_text("#!/bin/bash\n", encoding="utf-8")
+    (scripts_dir / "submit_diann_jobs.sh").write_text("#!/bin/bash\n", encoding="utf-8")
+    calls = []
+
+    def fake_run(args, cwd, check):
+        calls.append((args, cwd, check))
+        report_dir = output_dir / f"search_{dia_files.stem}_diann"
+        report_dir.mkdir()
+        (report_dir / "report.parquet").write_text("", encoding="utf-8")
+        return subprocess.CompletedProcess(args=args, returncode=0)
+
+    monkeypatch.setattr(dia_search_core.subprocess, "run", fake_run)
+
+    search_dir = run_diann_search(load_dia_search_config(config))
+
+    assert search_dir == output_dir / f"search_{dia_files.stem}_diann"
+    command = calls[0][0]
+    assert "--partition" not in command
+    assert "--nodelist" not in command
+    config_text = (output_dir / "diann.config").read_text(encoding="utf-8")
+    assert 'partition="p.hpcl8,p.hpcl92"' in config_text
+    assert 'nodelist="hpcl9201,hpcl9202"' in config_text
+    assert "cpus_first_search=12" in config_text
+    assert 'mem_second_search="450GB"' in config_text
