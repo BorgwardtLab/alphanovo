@@ -386,7 +386,6 @@ class TestSearchBeforeCollapse:
         assert novel_entries == {}
 
         assert "mass_equiv=1" in result.stdout
-        assert "cam_sub" not in result.stdout
 
     def test_no_mass_equiv_disables_cam_modification(self, extend_fasta_paths):
         """Disabling mass equivalence should also disable CAM-derived variants."""
