@@ -44,6 +44,17 @@ if [[ -z "${files}" ]]; then
     exit 1
 fi
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SUBMIT_DIANN_JOBS="submit_diann_jobs.sh"
+if [[ ! -f "${SUBMIT_DIANN_JOBS}" ]]; then
+    SUBMIT_DIANN_JOBS="${SCRIPT_DIR}/submit_diann_jobs.sh"
+fi
+
+if [[ ! -f "${SUBMIT_DIANN_JOBS}" ]]; then
+    echo "Error: submit_diann_jobs.sh not found in current directory or ${SCRIPT_DIR}."
+    exit 1
+fi
+
 if [[ -f "$config" ]]; then
     source "$config"
 else
@@ -187,7 +198,7 @@ use_quant=no,\
 reanalyse=no,\
 threads=${cpus_first_search} \
         --wait \
-        submit_diann_jobs.sh
+        "${SUBMIT_DIANN_JOBS}"
 else
     echo "skipping first-search"
 fi
@@ -229,7 +240,7 @@ use_quant=${use_quant},\
 reanalyse=${reanalyse},\
 threads=${cpus_second_search} \
         --wait \
-        submit_diann_jobs.sh
+        "${SUBMIT_DIANN_JOBS}"
 else
     echo "skipping second-search"
 fi
