@@ -44,6 +44,34 @@ def extend_fasta_paths(tmp_path: Path) -> tuple[Path, Path, Path]:
     return tmp_path / "reference.fasta", tmp_path / "predictions.csv", tmp_path / "extended.fasta"
 
 
+def invoke_extend_fasta(
+    predictions_path: Path,
+    fasta_path: Path,
+    output_path: Path,
+    *,
+    min_score: str | float,
+    use_anchor_bags: bool,
+    mass_equiv: bool | None = None,
+):
+    args = [
+        "--predictions",
+        str(predictions_path),
+        "--fasta",
+        str(fasta_path),
+        "--output-fasta",
+        str(output_path),
+        "--min-score",
+        str(min_score),
+    ]
+    args.append("--use-anchor-bags" if use_anchor_bags else "--no-use-anchor-bags")
+    if mass_equiv is not None:
+        args.append("--mass-equiv" if mass_equiv else "--no-mass-equiv")
+
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0
+    return result
+
+
 @pytest.mark.parametrize("min_score", [0.8])
 def test_extend_fasta_appends_only_novel_peptides(
     extend_fasta_paths: tuple[Path, Path, Path], min_score: float, test_peptide_with_k, test_peptide_acdil
@@ -58,22 +86,14 @@ def test_extend_fasta_appends_only_novel_peptides(
         }
     ).to_csv(predictions_path, index=False)
 
-    result = runner.invoke(
-        app,
-        [
-            "--predictions",
-            str(predictions_path),
-            "--fasta",
-            str(fasta_path),
-            "--output-fasta",
-            str(output_path),
-            "--min-score",
-            str(min_score),
-            "--no-use-anchor-bags",
-            "--no-mass-equiv",
-        ],
+    invoke_extend_fasta(
+        predictions_path,
+        fasta_path,
+        output_path,
+        min_score=str(min_score),
+        use_anchor_bags=False,
+        mass_equiv=False,
     )
-    assert result.exit_code == 0
 
     entries = read_fasta_entries(output_path)
     assert entries["prot1"] == test_peptide_with_k
@@ -95,22 +115,14 @@ def test_extend_fasta_no_peptides_pass_filter(extend_fasta_paths: tuple[Path, Pa
         }
     ).to_csv(predictions_path, index=False)
 
-    result = runner.invoke(
-        app,
-        [
-            "--predictions",
-            str(predictions_path),
-            "--fasta",
-            str(fasta_path),
-            "--output-fasta",
-            str(output_path),
-            "--min-score",
-            "0.8",
-            "--no-use-anchor-bags",
-            "--no-mass-equiv",
-        ],
+    result = invoke_extend_fasta(
+        predictions_path,
+        fasta_path,
+        output_path,
+        min_score="0.8",
+        use_anchor_bags=False,
+        mass_equiv=False,
     )
-    assert result.exit_code == 0
 
     entries = read_fasta_entries(output_path)
     assert entries == {"prot1": test_peptide_with_k}
@@ -173,21 +185,13 @@ class TestSearchBeforeCollapse:
             }
         ).to_csv(predictions_path, index=False)
 
-        result = runner.invoke(
-            app,
-            [
-                "--predictions",
-                str(predictions_path),
-                "--fasta",
-                str(fasta_path),
-                "--output-fasta",
-                str(output_path),
-                "--min-score",
-                "0.9",
-                "--use-anchor-bags",
-            ],
+        invoke_extend_fasta(
+            predictions_path,
+            fasta_path,
+            output_path,
+            min_score="0.9",
+            use_anchor_bags=True,
         )
-        assert result.exit_code == 0
 
         entries = read_fasta_entries(output_path)
         novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
@@ -210,21 +214,13 @@ class TestSearchBeforeCollapse:
             }
         ).to_csv(predictions_path, index=False)
 
-        result = runner.invoke(
-            app,
-            [
-                "--predictions",
-                str(predictions_path),
-                "--fasta",
-                str(fasta_path),
-                "--output-fasta",
-                str(output_path),
-                "--min-score",
-                "0.9",
-                "--use-anchor-bags",
-            ],
+        invoke_extend_fasta(
+            predictions_path,
+            fasta_path,
+            output_path,
+            min_score="0.9",
+            use_anchor_bags=True,
         )
-        assert result.exit_code == 0
 
         entries = read_fasta_entries(output_path)
         novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
@@ -245,22 +241,14 @@ class TestSearchBeforeCollapse:
             }
         ).to_csv(predictions_path, index=False)
 
-        result = runner.invoke(
-            app,
-            [
-                "--predictions",
-                str(predictions_path),
-                "--fasta",
-                str(fasta_path),
-                "--output-fasta",
-                str(output_path),
-                "--min-score",
-                "0.9",
-                "--no-use-anchor-bags",
-                "--no-mass-equiv",
-            ],
+        invoke_extend_fasta(
+            predictions_path,
+            fasta_path,
+            output_path,
+            min_score="0.9",
+            use_anchor_bags=False,
+            mass_equiv=False,
         )
-        assert result.exit_code == 0
 
         entries = read_fasta_entries(output_path)
         novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
@@ -283,22 +271,14 @@ class TestSearchBeforeCollapse:
             }
         ).to_csv(predictions_path, index=False)
 
-        result = runner.invoke(
-            app,
-            [
-                "--predictions",
-                str(predictions_path),
-                "--fasta",
-                str(fasta_path),
-                "--output-fasta",
-                str(output_path),
-                "--min-score",
-                "0.9",
-                "--no-use-anchor-bags",
-                "--no-mass-equiv",
-            ],
+        invoke_extend_fasta(
+            predictions_path,
+            fasta_path,
+            output_path,
+            min_score="0.9",
+            use_anchor_bags=False,
+            mass_equiv=False,
         )
-        assert result.exit_code == 0
 
         entries = read_fasta_entries(output_path)
         novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
@@ -319,21 +299,13 @@ class TestSearchBeforeCollapse:
             }
         ).to_csv(predictions_path, index=False)
 
-        result = runner.invoke(
-            app,
-            [
-                "--predictions",
-                str(predictions_path),
-                "--fasta",
-                str(fasta_path),
-                "--output-fasta",
-                str(output_path),
-                "--min-score",
-                "0.9",
-                "--no-use-anchor-bags",
-            ],
+        result = invoke_extend_fasta(
+            predictions_path,
+            fasta_path,
+            output_path,
+            min_score="0.9",
+            use_anchor_bags=False,
         )
-        assert result.exit_code == 0
 
         entries = read_fasta_entries(output_path)
         novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
@@ -365,27 +337,48 @@ class TestSearchBeforeCollapse:
             }
         ).to_csv(predictions_path, index=False)
 
-        result = runner.invoke(
-            app,
-            [
-                "--predictions",
-                str(predictions_path),
-                "--fasta",
-                str(fasta_path),
-                "--output-fasta",
-                str(output_path),
-                "--min-score",
-                "0.9",
-                "--no-use-anchor-bags",
-            ],
+        result = invoke_extend_fasta(
+            predictions_path,
+            fasta_path,
+            output_path,
+            min_score="0.9",
+            use_anchor_bags=False,
         )
-        assert result.exit_code == 0
 
         entries = read_fasta_entries(output_path)
         novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
         assert novel_entries == {}
 
         assert "mass_equiv=1" in result.stdout
+
+    def test_double_cam_without_mass_equivalent_reference_is_appended(self, extend_fasta_paths):
+        """Double-CAM predictions should stay novel without a valid mass-equivalent reference."""
+        fasta_path, predictions_path, output_path = extend_fasta_paths
+        write_fasta(fasta_path, {"prot1": "XYZACDGCEXYZ"})
+
+        pd.DataFrame(
+            {
+                "peptide_prediction_detokenized_unmodified": ["ACDCE"],
+                "peptide_prediction_detokenized": ["A[Carbamidomethyl@C]D[Carbamidomethyl@C]E"],
+                "score": [0.95],
+            }
+        ).to_csv(predictions_path, index=False)
+
+        result = invoke_extend_fasta(
+            predictions_path,
+            fasta_path,
+            output_path,
+            min_score="0.9",
+            use_anchor_bags=False,
+        )
+
+        entries = read_fasta_entries(output_path)
+        novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
+        assert len(novel_entries) == 1
+        assert next(iter(novel_entries.values())) == "ACDCE"
+
+        assert "mass_equiv=0" in result.stdout
+        assert "appended=1" in result.stdout
 
     def test_no_mass_equiv_disables_cam_modification(self, extend_fasta_paths):
         """Disabling mass equivalence should also disable CAM-derived variants."""
@@ -400,22 +393,14 @@ class TestSearchBeforeCollapse:
             }
         ).to_csv(predictions_path, index=False)
 
-        result = runner.invoke(
-            app,
-            [
-                "--predictions",
-                str(predictions_path),
-                "--fasta",
-                str(fasta_path),
-                "--output-fasta",
-                str(output_path),
-                "--min-score",
-                "0.9",
-                "--no-use-anchor-bags",
-                "--no-mass-equiv",
-            ],
+        result = invoke_extend_fasta(
+            predictions_path,
+            fasta_path,
+            output_path,
+            min_score="0.9",
+            use_anchor_bags=False,
+            mass_equiv=False,
         )
-        assert result.exit_code == 0
 
         entries = read_fasta_entries(output_path)
         novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
@@ -441,22 +426,14 @@ def test_extend_fasta_copies_gzipped_input_fasta(tmp_path):
 
     output_path = tmp_path / "extended.fasta"
 
-    result = runner.invoke(
-        app,
-        [
-            "--predictions",
-            str(predictions_path),
-            "--fasta",
-            str(fasta_path),
-            "--output-fasta",
-            str(output_path),
-            "--min-score",
-            "0.9",
-            "--no-use-anchor-bags",
-            "--no-mass-equiv",
-        ],
+    invoke_extend_fasta(
+        predictions_path,
+        fasta_path,
+        output_path,
+        min_score="0.9",
+        use_anchor_bags=False,
+        mass_equiv=False,
     )
-    assert result.exit_code == 0
 
     entries = read_fasta_entries(output_path)
     assert entries["prot1"] == "PEPTIDEK"
