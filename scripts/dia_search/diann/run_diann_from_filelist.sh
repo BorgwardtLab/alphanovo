@@ -17,6 +17,8 @@ skip_first_search=no
 skip_second_search=no
 partition=""
 nodelist=""
+files=""
+config=""
 
 ### PARSE COMMAND LINE ARGUMENTS ###
 while [[ "$#" -gt 0 ]]; do
@@ -32,6 +34,16 @@ while [[ "$#" -gt 0 ]]; do
 done
 
 ### LOAD DIANN PARAMETERS FROM CONFIG###
+if [[ -z "${config}" ]]; then
+    echo "Error: --config is required."
+    exit 1
+fi
+
+if [[ -z "${files}" ]]; then
+    echo "Error: --files is required."
+    exit 1
+fi
+
 if [[ -f "$config" ]]; then
     source "$config"
 else
@@ -40,12 +52,12 @@ else
 fi
 
 # If no input file list directory is specified, use the default one
-if [[ -z "$INPUT_FILELIST_DIR" ]]; then
+if [[ -z "${INPUT_FILELIST_DIR:-}" ]]; then
 	INPUT_FILELIST_DIR="$(pwd)"
 fi
 
 # If no output directory is specified, use the default one
-if [[ -z "$OUT_DIR" ]]; then
+if [[ -z "${OUT_DIR:-}" ]]; then
     OUT_DIR="$(pwd)"
 fi
 

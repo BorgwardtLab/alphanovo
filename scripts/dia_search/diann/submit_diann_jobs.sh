@@ -69,52 +69,52 @@ fi
 echo "Output report will be: $OUTFILE"
 echo "Output spectral library will be: $OUTLIB"
 
-# Start putting together DIANN params
-diann_params="\
---qvalue 0.01 \
---threads ${threads} \
---verbose 1 \
---relaxed-prot-inf \
---matrices \
---out ${OUTFILE} \
---temp ${OUT_DIR} \
---out-lib ${OUTLIB} \
---lib ${SPECLIB}"
+diann_params=(
+    --qvalue 0.01
+    --threads "${threads}"
+    --verbose 1
+    --relaxed-prot-inf
+    --matrices
+    --out "${OUTFILE}"
+    --temp "${OUT_DIR}"
+    --out-lib "${OUTLIB}"
+    --lib "${SPECLIB}"
+)
 
 # Only add mass accuracy if non-zero (0 means auto-detect, but CLI interprets it literally)
 if [[ "${MASS_ACC}" != "0" ]]; then
-    diann_params="${diann_params} --mass-acc ${MASS_ACC}"
+    diann_params+=(--mass-acc "${MASS_ACC}")
 fi
 if [[ "${MASS_ACC_MS1}" != "0" ]]; then
-    diann_params="${diann_params} --mass-acc-ms1 ${MASS_ACC_MS1}"
+    diann_params+=(--mass-acc-ms1 "${MASS_ACC_MS1}")
 fi
 # Only add scan window if non-zero
 if [[ "${SCAN_WINDOW}" != "0" ]]; then
-    diann_params="${diann_params} --window ${SCAN_WINDOW}"
+    diann_params+=(--window "${SCAN_WINDOW}")
 fi
 
 # Add peptide length limits
-diann_params="${diann_params} --min-pep-len ${MIN_PEP_LEN:-7}"
-diann_params="${diann_params} --max-pep-len ${MAX_PEP_LEN:-30}"
+diann_params+=(--min-pep-len "${MIN_PEP_LEN:-7}")
+diann_params+=(--max-pep-len "${MAX_PEP_LEN:-30}")
 
 # Add precursor mass range
-diann_params="${diann_params} --min-pr-mz ${MIN_PR_MZ:-300}"
-diann_params="${diann_params} --max-pr-mz ${MAX_PR_MZ:-1800}"
+diann_params+=(--min-pr-mz "${MIN_PR_MZ:-300}")
+diann_params+=(--max-pr-mz "${MAX_PR_MZ:-1800}")
 
 # Add fragment mass range
-diann_params="${diann_params} --min-fr-mz ${MIN_FR_MZ:-200}"
-diann_params="${diann_params} --max-fr-mz ${MAX_FR_MZ:-1800}"
+diann_params+=(--min-fr-mz "${MIN_FR_MZ:-200}")
+diann_params+=(--max-fr-mz "${MAX_FR_MZ:-1800}")
 
 # Add charge range
-diann_params="${diann_params} --min-pr-charge ${MIN_PR_CHARGE:-1}"
-diann_params="${diann_params} --max-pr-charge ${MAX_PR_CHARGE:-4}"
+diann_params+=(--min-pr-charge "${MIN_PR_CHARGE:-1}")
+diann_params+=(--max-pr-charge "${MAX_PR_CHARGE:-4}")
 
 # Add missed cleavages
-diann_params="${diann_params} --missed-cleavages ${MISSED_CLEAVAGES:-1}"
+diann_params+=(--missed-cleavages "${MISSED_CLEAVAGES:-1}")
 
 # Add full UniMod database if requested
 if [[ "${FULL_UNIMOD:-no}" == "yes" ]]; then
-    diann_params="${diann_params} --full-unimod"
+    diann_params+=(--full-unimod)
     echo "  Using full UniMod database"
 fi
 
@@ -124,47 +124,49 @@ if [[ -n "${CUSTOM_MODS:-}" ]]; then
     # Convert semicolons back to commas for DIA-NN
     CUSTOM_MODS_FIXED="${CUSTOM_MODS//;/,}"
     echo "  custom_mods (converted): ${CUSTOM_MODS_FIXED}"
-    diann_params="${diann_params} ${CUSTOM_MODS_FIXED}"
+    # Custom mods are space-separated flags (e.g. --mod Name;mass --cut K*;R*),
+    # so they must be word-split here.
+    # shellcheck disable=SC2206
+    diann_params+=(${CUSTOM_MODS_FIXED})
 fi
 
 # Library generation has to be optional to avoid crashes with large cohorts
 if [[ "${gen_lib}" == "yes" ]]; then
-    diann_params=${diann_params}' --gen-spec-lib'
+    diann_params+=(--gen-spec-lib)
 fi
 
 # Existing quant files can be used if the search is second search
 if [[ "${SEARCH_TYPE}" == "second-search" ]]; then
 	echo "use_quant: ${use_quant}"
 	if [[ "${use_quant}" == "yes" ]]; then
-		diann_params=${diann_params}' --use-quant'
+		diann_params+=(--use-quant)
 	fi
 	echo "reanalyse: ${reanalyse}"
 	if [[ "${reanalyse}" == "yes" ]]; then
-		diann_params=${diann_params}' --reanalyse'
+		diann_params+=(--reanalyse)
 	fi
 fi
 
-# Handle reannotation with FASTA: if any existing ones are provided, they are added for reannotation
+# Handle reannotation with FASTA
 if [[ -f "${FASTA}" ]]; then
-    fasta_params=' --fasta "'${FASTA}'"'
-    diann_params=${diann_params}' --reannotate'${fasta_params}
+    diann_params+=(--reannotate --fasta "${FASTA}")
     echo "Using FASTA for reannotation: ${FASTA}"
 else
     echo "No valid FASTA file provided, skipping reannotation."
 fi
 
 # Report to the user all DIANN params that were set
-echo "DIANN params: ${diann_params}"
+echo "DIANN params: ${diann_params[*]}"
 
 # If the search is second search, all files should be added to the current processing run. Otherwise, only the current file as indexed by the sbatch array index is run
 if [[ "${SEARCH_TYPE}" == "second-search" ]]; then
     for FILE in "${RAW_FILES[@]}"; do
-        diann_params=${diann_params}' --f "'${FILE}'"'
+        diann_params+=(--f "${FILE}")
     done
 else
-    diann_params=${diann_params}' --f "'${FILE}'"'
+    diann_params+=(--f "${FILE}")
 fi
 
 echo "=================================================="
 
-srun "${DIANN_EXE}" ${diann_params}
+srun "${DIANN_EXE}" "${diann_params[@]}"
