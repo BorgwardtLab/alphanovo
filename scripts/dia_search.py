@@ -1,0 +1,134 @@
+"""Run the configured AlphaNovo DIA search workflow steps."""
+
+import subprocess
+import sys
+from pathlib import Path
+from typing import Annotated
+
+import typer
+from loguru import logger
+
+from alphanovo.cli.dia_search import (
+    DiaSearchStep,
+    analyze_diann_report,
+    extend_reference_fasta,
+    load_dia_search_config,
+    run_diann_search,
+    submit_dia_search_pipeline,
+)
+
+app = typer.Typer(add_completion=False, no_args_is_help=True)
+Config = Annotated[Path, typer.Option(exists=True, readable=True, help="DIA search YAML configuration.")]
+
+
+@app.command("submit")
+def submit(
+    config: Config,
+    skip_to: Annotated[
+        DiaSearchStep,
+        typer.Option("--skip-to", case_sensitive=False, help="First workflow step to submit."),
+    ] = DiaSearchStep.INFERENCE,
+) -> None:
+    """Submit the complete dependency-chained SLURM workflow.
+
+    Parameters
+    ----------
+    config : pathlib.Path
+        DIA search YAML configuration.
+    skip_to : DiaSearchStep
+        First workflow step to submit. Earlier steps are skipped.
+    """
+    submit_dia_search_pipeline(config, Path(__file__).resolve().parents[1], skip_to)
+
+
+@app.command("extend-fasta")
+def extend_fasta(
+    config: Config,
+    predictions: Annotated[
+        list[str] | None,
+        typer.Option("--predictions", help="Override configured prediction CSV paths or glob patterns."),
+    ] = None,
+) -> None:
+    """Build the configured extended FASTA.
+
+    Parameters
+    ----------
+    config : pathlib.Path
+        DIA search YAML configuration.
+    predictions : list[str] | None
+        Prediction CSV paths or glob patterns overriding the YAML value.
+    """
+    extend_reference_fasta(load_dia_search_config(config), predictions)
+
+
+@app.command("generate-speclib")
+def generate_speclib(config: Config) -> None:
+    """Generate the configured DIA spectral library.
+
+    Parameters
+    ----------
+    config : pathlib.Path
+        DIA search YAML configuration.
+    """
+    settings = load_dia_search_config(config)
+    command = [
+        sys.executable,
+        str(Path(__file__).with_name("dia_search") / "generate_speclib.py"),
+        "--fasta",
+        str(settings.output_dir / "extended.fasta"),
+        "--output-dir",
+        str(settings.output_dir),
+        "--output-name",
+        "speclib.tsv",
+        "--hla-threshold",
+        str(settings.hla_threshold),
+        "--min-len",
+        str(settings.min_len),
+        "--max-len",
+        str(settings.max_len),
+    ]
+    if settings.binding_model is not None:
+        command.extend(("--binding-model", str(settings.binding_model)))
+    logger.info("Generating DIA spectral library.")
+    subprocess.run(command, check=True)  # noqa: S603
+
+
+@app.command("search")
+def search(
+    config: Config,
+    skip_first_search: Annotated[  # noqa: FBT002
+        bool,
+        typer.Option("--skip-first-search/--no-skip-first-search", help="Reuse existing first-pass quantification."),
+    ] = False,
+) -> None:
+    """Run the configured DIA-NN search.
+
+    Parameters
+    ----------
+    config : pathlib.Path
+        DIA search YAML configuration.
+    skip_first_search : bool
+        Whether existing first-pass quantification is reused.
+    """
+    search_dir = run_diann_search(load_dia_search_config(config), skip_first_search=skip_first_search)
+    logger.info("DIA-NN results are available in {}.", search_dir)
+
+
+@app.command("analyze")
+def analyze(config: Config) -> None:
+    """Write the configured DIA search report.
+
+    Parameters
+    ----------
+    config : pathlib.Path
+        DIA search YAML configuration.
+    """
+    settings = load_dia_search_config(config)
+    search_dir = settings.output_dir / f"search_{settings.dia_files.stem}_diann"
+    analyze_diann_report(
+        search_dir, settings.output_dir / "extended.fasta", settings.output_dir / "dia_search_report.txt"
+    )
+
+
+if __name__ == "__main__":
+    app()

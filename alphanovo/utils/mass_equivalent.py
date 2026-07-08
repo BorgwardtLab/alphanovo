@@ -18,6 +18,7 @@ AA_MASS: dict[str, float] = {
     aa: float(mass) for aa, mass in zip(STANDARD_AMINO_ACIDS, calc_AA_masses(STANDARD_AMINO_ACIDS), strict=True)
 }
 MASS_TOL = 0.02
+CAM_MODIFICATION = "Carbamidomethyl@C"
 
 
 def build_swap_table() -> list[tuple[str, str]]:
@@ -86,6 +87,66 @@ def generate_variants(
                 if variant != peptide:
                     variants.add(variant)
     return variants
+
+
+def _modified_token_residue(token: str) -> str:
+    """Return the modified residue encoded by an alphabase-style token."""
+    if "@" not in token:
+        raise ValueError(f"Modified peptide token is missing '@': [{token}]")
+    location = token.rsplit("@", maxsplit=1)[1]
+    residue = location.split("^", maxsplit=1)[0].strip()
+    if residue in AA_MASS:
+        return residue
+    if residue in {"Any_N-term", "Any_C-term", "Protein_N-term", "Protein_C-term"}:
+        return ""
+    raise ValueError(f"Modified peptide token does not identify a residue: [{token}]")
+
+
+def generate_modified_mass_equivalent_variants(modified: str) -> set[str]:
+    """Generate mass-equivalent variants from a modified peptide string.
+
+    Carbamidomethylated cysteine is expanded independently into ``CG`` and
+    ``GC`` at each modified site. Other residue-specific modification tokens are
+    restored to their underlying amino acid, so ``[Oxidation@M]`` contributes
+    ``M`` instead of being stripped.
+
+    Parameters
+    ----------
+    modified : str
+        Detokenized peptide containing bracketed modification tokens such as
+        ``PEP[Carbamidomethyl@C][Oxidation@M]IDE``.
+
+    Returns
+    -------
+    set[str]
+        All generated variants.
+
+    Raises
+    ------
+    ValueError
+        If a bracketed modification token is malformed or does not encode a
+        residue/terminal location.
+    """
+    alternatives: list[tuple[str, ...]] = []
+    index = 0
+    while index < len(modified):
+        char = modified[index]
+        if char != "[":
+            alternatives.append((char,))
+            index += 1
+            continue
+
+        end = modified.find("]", index + 1)
+        if end == -1:
+            raise ValueError(f"Modified peptide token is missing closing bracket: {modified}")
+        token = modified[index + 1 : end]
+        if token == CAM_MODIFICATION:
+            alternatives.append(("CG", "GC"))
+        else:
+            alternatives.append((_modified_token_residue(token),))
+        index = end + 1
+
+    return {"".join(parts) for parts in product(*alternatives)}
 
 
 def find_mass_equiv_matches(

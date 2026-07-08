@@ -1,0 +1,55 @@
+slurm:
+  profile: hpcl92
+  profiles:
+    hpcl92:
+      partitions:
+        cpu:
+          - p.hpcl92
+      diann:
+        nodelist: hpcl9201,hpcl9202,hpcl9203
+    hpcl94c:
+      partitions:
+        cpu:
+          - p.hpcl94c
+      diann:
+        nodelist: null
+  partitions:
+    gpu:
+      - p.hpcl93
+  resources:
+    inference:
+      cpus: 10
+      mem: 120GB
+      time: "5:00:00"
+      gres: "gpu:1"
+    extend_fasta:
+      cpus: 1
+      mem: 16GB
+      time: "0:30:00"
+      gres: null
+    speclib:
+      cpus: 4
+      mem: 64GB
+      time: "6:00:00"
+      gres: "gpu:1"
+    search:
+      cpus: 1
+      mem: 5GB
+      time: "14-00:00:00"
+      gres: null
+    analysis:
+      cpus: 1
+      mem: 16GB
+      time: "0:30:00"
+      gres: null
+  diann:
+    max_parallel: 20
+    nodelist: null
+    first_search:
+      cpus: 10
+      mem: 110GB
+      time: "5:00:00"
+    second_search:
+      cpus: 64
+      mem: 450GB
+      time: "14-00:00:00"
