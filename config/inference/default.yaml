@@ -5,8 +5,10 @@ peak_path: null
 # Ppm tolerance for ppm-mode precursor matching.
 precursor_mass_tol: 50  # ppm
 # Precursor match mode for constrained decoding and beam confidence penalties.
-# window uses the per-spectrum isolation window from the mzML; ppm uses the
-# precursor neutral-mass tolerance.
+# window uses the per-spectrum isolation window from the mzML; ppm uses a ppm
+# tolerance on the reported precursor m/z. Trade-off: window = higher recall / lower
+# precision, ppm = higher precision / lower recall (see
+# alphanovo.utils.isolation_windows.validate_precursor_match_mode).
 precursor_match_mode: window
 # Isotopes to consider when comparing predicted and observed precursor m/z's.
 isotope_error_range: [0, 1]

@@ -16,7 +16,67 @@ PrecursorMatchMode = Literal["ppm", "window"]
 
 
 def validate_precursor_match_mode(mode: str) -> PrecursorMatchMode:
-    """Validate and normalize precursor matching mode names."""
+    """Validate and normalize precursor matching mode names.
+
+    The mode selects how a predicted peptide's mass is matched to the precursor,
+    which drives the confidence penalty (a beam whose mass falls outside the matched
+    bound is penalised by 1.0):
+
+    - ``'window'`` uses the per-spectrum isolation window (commonly ~±0.7 Th), a
+      looser bound that accepts more predictions. Requires a complete isolation
+      window for every spectrum.
+    - ``'ppm'`` uses a fixed ppm tolerance on the reported precursor m/z
+      (e.g. ±50 ppm ≈ ±0.035 Th at m/z 700), a tighter bound; needs no windows.
+
+    Recommendation: ``'window'`` yields **higher recall but lower precision** than
+    ``'ppm'``, consistently across two independent evaluations:
+
+    - Nine-species / MetaPTCM de novo benchmark, peptide ground truth from database
+      search (some species via MaxQuant): mean mass_pep_recall 0.435 vs 0.422 and
+      mass_pep_precision 0.453 vs 0.474; peptide accuracy essentially tied (~0.307).
+    - HumanP1 HLA immunopeptidomics, orthogonal DIA-NN confirmation: ``'window'``
+      keeps more high-confidence novel peptides and gets more DIA-confirmed in
+      absolute terms, at a slightly lower per-candidate confirmation rate.
+
+    Prefer ``'window'`` to maximise recall/discovery when complete isolation windows
+    are available; prefer ``'ppm'`` when per-call precision matters more or windows
+    are missing.
+
+    Why ``'ppm'`` loses recall: it constrains decoding to the instrument-reported
+    precursor m/z (within ``precursor_mass_tol``), which carries wrong-monoisotope
+    picks (~1 Da / charge, i.e. ~0.5 Th at 2+) and pre-calibration drift. When the
+    reported m/z is off, the true peptide falls outside the tight ppm bound and is
+    rejected, whereas the wider isolation window (~±0.7 Th) still contains it, so
+    ``'window'`` reaches peptides ``'ppm'`` cannot. (``isotope_error_range`` recovers
+    some +1 mono-pick cases but not sub-Dalton drift.) This is a property of the
+    decoding constraint, not of any particular reference: the recall gap holds
+    uniformly across the benchmark's database-search ground truth (both the MaxQuant-
+    and MSFragger-searched species), and we would expect it to shrink only against a
+    reference that itself trusted the reported precursor.
+
+    The database-search ground truth is nonetheless an accurate reference for this
+    comparison because engines such as MaxQuant derive the precursor mass from the MS1
+    isotope-pattern (envelope) feature and recalibrate it (``isotopeMatchTol`` /
+    ``theorIsotopeCorrelation``, then ``firstSearchTol`` -> recalibration ->
+    ``mainSearchTol`` in ``mqpar.xml``) rather than trusting the isolation window, so
+    the reference peptide masses do not inherit the reported-precursor errors that
+    ``'ppm'`` does.
+
+    Parameters
+    ----------
+    mode : str
+        Requested precursor matching mode.
+
+    Returns
+    -------
+    PrecursorMatchMode
+        The validated mode, one of ``'ppm'`` or ``'window'``.
+
+    Raises
+    ------
+    ValueError
+        If ``mode`` is not a recognised precursor matching mode.
+    """
     valid_modes = get_args(PrecursorMatchMode)
     if mode not in valid_modes:
         raise ValueError(f"precursor_match_mode must be one of {valid_modes}, got {mode!r}.")
