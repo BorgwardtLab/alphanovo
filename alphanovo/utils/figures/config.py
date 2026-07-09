@@ -72,3 +72,29 @@ EDGE_COLORS = {
 }
 
 FACE_COLORS = EDGE_COLORS.copy()
+
+# Model identity by marker shape -- a non-colour channel -- so figures that draw amino-acid
+# sequence logos keep colour for residue chemistry without the model markers competing. Each
+# model's glyph is shared across the HLA-I and HLA-II panels.
+MODEL_MARKERS = {
+    "AlphaNovo": "o",
+    "InstaNovo": "s",
+    "InstaNovo+": "^",
+    "CasaNovo": "D",
+    "Modanovo": "P",
+    "PiPrimeNovo": "X",
+    "RNovA": "*",
+}
+MODEL_MARKER_COLOR = "#333333"
+
+# Per-model colours (Paul Tol bright), for panels that colour the model glyph instead of using a
+# single neutral marker. Shared across HLA-I/II figures so a model keeps one colour everywhere.
+MODEL_COLORS = {
+    "AlphaNovo": "#4477AA",
+    "InstaNovo": "#EE6677",
+    "InstaNovo+": "#EE6677",
+    "CasaNovo": "#66CCEE",
+    "Modanovo": "#228833",
+    "PiPrimeNovo": "#AA3377",
+    "RNovA": "#CCBB44",
+}
