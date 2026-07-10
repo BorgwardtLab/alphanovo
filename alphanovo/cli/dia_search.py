@@ -18,7 +18,7 @@ from hydra_plugins.hydra_submitit_launcher.config import BaseQueueConf
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 
-from alphanovo.cli.extend_fasta import FilterOptions, extend_fasta, resolve_prediction_paths
+from alphanovo.fasta import FilterOptions, extend_fasta, resolve_prediction_paths
 
 ALL_20_CUT = "K*,R*,G*,A*,V*,L*,I*,P*,F*,W*,M*,S*,T*,C*,Y*,H*,D*,E*,N*,Q*"
 DIANN_VAR_MOD_VALUES = {

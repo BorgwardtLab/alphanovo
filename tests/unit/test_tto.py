@@ -9,17 +9,14 @@ from pyprojroot import here
 
 from alphanovo.cli import tto as tto_cli
 from alphanovo.dataset.collate import Collator
+from alphanovo.fasta import FastaIndex, MatchCandidate, MatchResult, PeptideQuery, ProteinOccurrence
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.run_adapter import RunAdapter
 from alphanovo.tokenizers import BatchConverter
 from alphanovo.tto import optimization, workflow
 from alphanovo.tto.fragments import annotate_projected_spectrum
 from alphanovo.tto.matching import (
-    FastaMatchRecord,
     ProjectedLabel,
-    ProteinOccurrence,
-    ResidueTransformation,
-    match_prediction,
     project_modifications,
 )
 from alphanovo.tto.metrics import partition_metrics
@@ -29,37 +26,37 @@ from alphanovo.tto.workflow import _build_adaptation_batches, _build_adaptation_
 
 
 def test_fasta_matching_exact_il_and_ambiguity() -> None:
-    exact = match_prediction("PEPTIDE", {"p1": "XXPEPTIDEXX"})
+    exact = FastaIndex({"p1": "XXPEPTIDEXX"}).match([PeptideQuery("PEPTIDE")])[0].unique_candidate
     assert exact is not None
     assert exact.match_type == "exact"
     assert exact.occurrences[0].start == 2
 
-    il_match = match_prediction("PEPTLDE", {"p1": "XXPEPTIDEXX"})
+    il_match = FastaIndex({"p1": "XXPEPTIDEXX"}).match([PeptideQuery("PEPTLDE")])[0].unique_candidate
     assert il_match is not None
     assert il_match.match_type == "il_normalized"
     assert il_match.reference == "PEPTIDE"
 
-    assert match_prediction("PEPTLDE", {"p1": "PEPTIDE", "p2": "PEPTLDE"}) is None
+    ambiguous = FastaIndex({"p1": "ALLA", "p2": "ALIA"}).match([PeptideQuery("AILA")])[0]
+    assert ambiguous.status == "ambiguous"
+    assert ambiguous.unique_candidate is None
 
 
 def test_length_changing_mass_equivalent_match() -> None:
-    match = match_prediction("ANCD", {"protein": "XXAGGCDYY"})
+    match = FastaIndex({"protein": "XXAGGCDYY"}).match([PeptideQuery("ANCD")])[0].unique_candidate
     assert match is not None
     assert match.match_type == "mass_equivalent"
     assert match.reference == "AGGCD"
-    assert match.transformation is not None
-    assert match.transformation.predicted_residues == "N"
-    assert match.transformation.reference_residues == "GG"
+    assert match.transformations[0].predicted_residues == "N"
+    assert match.transformations[0].reference_residues == "GG"
 
 
 def test_project_modifications_drops_substitution_and_shifts_downstream() -> None:
-    transformation = ResidueTransformation(1, 2, 1, 3, "N", "GG")
+    candidate = MatchCandidate("mass_equivalent", "AGGCM", (), (0, None, 3, 4), ())
     projected = project_modifications(
         "ANCM",
-        "AGGCM",
+        candidate,
         "Consumed@N;Carbamidomethyl@C;Oxidation@M",
         "2;3;4",
-        transformation,
     )
     assert projected == ProjectedLabel(
         "AGGCM",
@@ -71,13 +68,12 @@ def test_project_modifications_drops_substitution_and_shifts_downstream() -> Non
 def test_terminus_anchored_mod_survives_interior_substitution() -> None:
     # Amidated@Any_C-term attaches to the free C-terminus regardless of residue, so an
     # interior N->GG substitution must not drop it.
-    transformation = ResidueTransformation(1, 2, 1, 3, "N", "GG")
+    candidate = MatchCandidate("mass_equivalent", "AGGCDK", (), (0, None, 3, 4, 5), ())
     projected = project_modifications(
         "ANCDK",
-        "AGGCDK",
+        candidate,
         "Amidated@Any_C-term",
         "-1",
-        transformation,
     )
     assert projected == ProjectedLabel("AGGCDK", "Amidated@Any_C-term", "-1")
 
@@ -87,29 +83,27 @@ def test_residue_anchored_terminal_mod_follows_terminus_residue() -> None:
     # N-terminus is unchanged and is dropped when a substitution changes that residue.
     kept = project_modifications(
         "QANCD",
-        "QAGGCD",
+        MatchCandidate("mass_equivalent", "QAGGCD", (), (0, 1, None, 4, 5), ()),
         "Gln->pyro-Glu@Q^Any_N-term",
         "0",
-        ResidueTransformation(2, 3, 2, 4, "N", "GG"),
     )
     assert kept == ProjectedLabel("QAGGCD", "Gln->pyro-Glu@Q^Any_N-term", "0")
 
     dropped = project_modifications(
         "QPEP",
-        "AGPEP",
+        MatchCandidate("mass_equivalent", "AGPEP", (), (None, 2, 3, 4), ()),
         "Gln->pyro-Glu@Q^Any_N-term",
         "0",
-        ResidueTransformation(0, 1, 0, 2, "Q", "AG"),
     )
     assert dropped == ProjectedLabel("AGPEP", "", "")
 
 
 def _candidate(spec_idx: int, score: float, reference: str = "PEPTIDE") -> SupportCandidate:
-    match = FastaMatchRecord(
-        prediction=reference,
-        reference=reference,
+    match = MatchCandidate(
         match_type="exact",
+        reference=reference,
         occurrences=(ProteinOccurrence("p", 0, len(reference)),),
+        position_map=tuple(range(len(reference))),
     )
     return SupportCandidate(spec_idx, score, match, ProjectedLabel(reference, "", ""))
 
@@ -212,19 +206,26 @@ def test_build_adaptation_batches_honors_batch_size(alphabet) -> None:
 @pytest.mark.parametrize("mode", ["skip", "adapt"])
 def test_run_workflow_end_to_end(tmp_path, monkeypatch, mode: str) -> None:
     with_support = mode == "adapt"
-    match_calls = 0
 
-    def controlled_match(prediction: str, _fasta: dict[str, str]) -> FastaMatchRecord | None:
-        nonlocal match_calls
-        match_calls += 1
-        if not with_support or match_calls > 1:
-            return None
-        return FastaMatchRecord(
-            prediction=prediction,
-            reference="PEPTIDE",
-            match_type="exact",
-            occurrences=(ProteinOccurrence("TOY_PROT_GAMMA", 3, 10),),
-        )
+    class ControlledIndex:
+        @classmethod
+        def from_path(cls, _path):
+            return cls()
+
+        def match(self, queries):
+            results = []
+            for index, query in enumerate(queries):
+                if with_support and index == 0:
+                    candidate = MatchCandidate(
+                        "exact",
+                        query.sequence,
+                        (ProteinOccurrence("TOY_PROT_GAMMA", 3, 3 + len(query.sequence)),),
+                        tuple(range(len(query.sequence))),
+                    )
+                    results.append(MatchResult(query, "matched", (candidate,)))
+                else:
+                    results.append(MatchResult(query, "not_found"))
+            return results
 
     def controlled_adaptation_loss(model, adapter, batch, confidence, config) -> torch.Tensor:
         assert batch["gt_tokens"].shape[0] == 1
@@ -232,7 +233,7 @@ def test_run_workflow_end_to_end(tmp_path, monkeypatch, mode: str) -> None:
         assert config.batch_size == 2
         return (adapter.encoder_shift.mean() - 1).square() + (adapter.decoder_shift.mean() - 1).square()
 
-    monkeypatch.setattr(workflow, "match_prediction", controlled_match)
+    monkeypatch.setattr(workflow, "FastaIndex", ControlledIndex)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     if with_support:
         monkeypatch.setattr(workflow, "validate_projected_label", lambda *_args, **_kwargs: True)

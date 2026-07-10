@@ -5,9 +5,9 @@ import pandas as pd
 import pytest
 from typer.testing import CliRunner
 
-from alphanovo.cli.extend_fasta import _perform_anchor_bag_search, app
+from alphanovo.cli.extend_fasta import app
+from alphanovo.fasta import FastaIndex, PeptideQuery
 from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern
-from alphanovo.utils.fasta_mapping import parse_fasta
 
 runner = CliRunner()
 
@@ -442,57 +442,38 @@ def test_extend_fasta_copies_gzipped_input_fasta(tmp_path):
     assert next(iter(novel_entries.values())) == "NEWPEP"
 
 
-class TestPerformAnchorBagSearch:
-    """Tests for _perform_anchor_bag_search with unsearchable tracking."""
+class TestAnchorBagSearchStatus:
+    """Tests for public anchor-bag unsearchable tracking."""
 
     def test_returns_unsearchable_peptides(self, tmp_path):
         """Peptides with no anchor >= 4 should be marked as unsearchable."""
         fasta_path = tmp_path / "test.fasta"
-        write_fasta(fasta_path, {"prot1": "XYZPEPTIDEXYZ"})
-        fasta = parse_fasta(fasta_path)
-
-        not_found_exact = {"PEPTIDE", "SHORT"}
-        peptide_to_bag = {
-            "PEPTIDE": "PE[IPT]DE",  # Has no anchor >= 4
-            "SHORT": "[SHORT]",  # All bag, no anchors
-        }
-
-        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta)
-
-        assert "PEPTIDE" in unsearchable  # No anchor >= 4
-        assert "SHORT" in unsearchable  # No anchors at all
-        assert searched == 0  # Nothing was actually searched
+        write_fasta(fasta_path, {"prot1": "XYZABCDEFGXYZ"})
+        results = FastaIndex.from_path(fasta_path).match(
+            [PeptideQuery("PEPTIDE", anchor_pattern="PE[IPT]DE"), PeptideQuery("SHORT", anchor_pattern="[SHORT]")],
+            mass_equiv=False,
+        )
+        assert [result.status for result in results] == ["unsearchable", "unsearchable"]
 
     def test_searchable_pattern_not_in_unsearchable(self, tmp_path):
         """Peptides with anchor >= 4 should be searched, not marked unsearchable."""
         fasta_path = tmp_path / "test.fasta"
         write_fasta(fasta_path, {"prot1": "XYZLONGANCHORXYZ"})
-        fasta = parse_fasta(fasta_path)
-
-        not_found_exact = {"TESTPEPTIDE"}
-        peptide_to_bag = {
-            "TESTPEPTIDE": "[AB]LONGANCHOR[CD]",  # "LONGANCHOR" is 10 chars
-        }
-
-        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta)
-
-        assert "TESTPEPTIDE" not in unsearchable
-        assert searched == 1
+        result = FastaIndex.from_path(fasta_path).match(
+            [PeptideQuery("TESTPEPTIDE", anchor_pattern="[AB]LONGANCHOR[CD]")], mass_equiv=False
+        )[0]
+        assert result.status == "not_found"
 
     def test_mixed_searchable_and_unsearchable(self, tmp_path):
         """Mix of searchable and unsearchable patterns."""
         fasta_path = tmp_path / "test.fasta"
         write_fasta(fasta_path, {"prot1": "XYZLONGANCHORXYZ"})
-        fasta = parse_fasta(fasta_path)
-
-        not_found_exact = {"SEARCHABLE", "UNSEARCHABLE"}
-        peptide_to_bag = {
-            "SEARCHABLE": "[AB]LONGANCHOR[CD]",  # Anchor >= 4
-            "UNSEARCHABLE": "[ABC]DE[FGH]",  # No anchor >= 4
-        }
-
-        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta)
-
-        assert "UNSEARCHABLE" in unsearchable
-        assert "SEARCHABLE" not in unsearchable
-        assert searched == 1
+        results = FastaIndex.from_path(fasta_path).match(
+            [
+                PeptideQuery("SEARCHABLE", anchor_pattern="[AB]LONGANCHOR[CD]"),
+                PeptideQuery("UNSEARCHABLE", anchor_pattern="[ABC]DE[FGH]"),
+            ],
+            mass_equiv=False,
+        )
+        assert results[0].status == "not_found"
+        assert results[1].status == "unsearchable"

@@ -264,10 +264,16 @@ def _attach_source_metadata(predictions: pd.DataFrame, source_precursor: pd.Data
         ].unique()
         raise ValueError(f"Missing fragment indices for spec_idx values: {missing}")
 
-    joined["charge"] = joined.get("charge", joined["prec_charge"]).fillna(joined["prec_charge"])
+    if "charge" not in joined.columns:
+        joined["charge"] = joined["prec_charge"]
+    elif "prec_charge" in joined.columns:
+        joined["charge"] = joined["charge"].fillna(joined["prec_charge"])
     joined["charge"] = pd.to_numeric(joined["charge"], errors="raise").astype(int)
 
-    joined["precursor_mz"] = joined.get("precursor_mz", joined["prec_mz"]).fillna(joined["prec_mz"])
+    if "precursor_mz" not in joined.columns:
+        joined["precursor_mz"] = joined["prec_mz"]
+    elif "prec_mz" in joined.columns:
+        joined["precursor_mz"] = joined["precursor_mz"].fillna(joined["prec_mz"])
     joined["precursor_mz"] = pd.to_numeric(joined["precursor_mz"], errors="raise")
     return joined
 
@@ -498,26 +504,21 @@ def _build_enriched_library(
     return enriched
 
 
-def export_predictions_as_speclib(
+def enrich_predictions_as_speclib(
     *,
     results: Results,
     alphabet: Alphabet,
     dataset: InMemoryDataset,
-    output_path: Path,
     fragment_config: FragmentConfig | None = None,
-) -> tuple[Path, SpecLibFlat | None]:
-    """Export AlphaNovo predictions as an alphabase SpecLibFlat HDF file.
+) -> SpecLibFlat | None:
+    """Build an enriched prediction library without writing an artifact.
 
-    Returns:
-        Tuple of (output_path, enriched_speclib). The enriched_speclib contains
-        sequence_with_bags column and can be used to propagate this to other outputs.
+    The returned library contains the ``sequence_with_bags`` column used by
+    FASTA matching consumers.
     """
-    output_path = Path(output_path)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-
     if results.predictions.empty:
-        logger.warning("No predictions available; skipping SpecLib export.")
-        return output_path, None
+        logger.warning("No predictions available; skipping SpecLib enrichment.")
+        return None
 
     fragment_config = fragment_config or FragmentConfig()
 
@@ -528,18 +529,39 @@ def export_predictions_as_speclib(
 
     predictions = _prepare_predictions_table(results, alphabet)
     if predictions is None:
-        return output_path, None
+        return None
 
     joined = _attach_source_metadata(predictions, source_precursor)
     joined, fragment_df = _reindex_fragment_data(joined, source_precursor, source_fragment)
     joined = _finalize_precursor_table(joined)
 
-    enriched = _build_enriched_library(
+    return _build_enriched_library(
         joined,
         fragment_df,
         speclib_flat,
         fragment_config,
     )
+
+
+def export_predictions_as_speclib(
+    *,
+    results: Results,
+    alphabet: Alphabet,
+    dataset: InMemoryDataset,
+    output_path: Path,
+    fragment_config: FragmentConfig | None = None,
+) -> tuple[Path, SpecLibFlat | None]:
+    """Export predictions as an enriched alphabase SpecLibFlat HDF file."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    enriched = enrich_predictions_as_speclib(
+        results=results,
+        alphabet=alphabet,
+        dataset=dataset,
+        fragment_config=fragment_config,
+    )
+    if enriched is None:
+        return output_path, None
     enriched.save_hdf(str(output_path))
     logger.info(
         f"Saved SpecLib with {len(enriched.precursor_df)} precursors and {len(enriched.fragment_df)} fragments to {output_path}"

@@ -26,17 +26,26 @@ adapter receives gradients.
 
 ## Pseudo-label protocol
 
-Only the top beam with score at least 0.9 is eligible. Predictions must resolve
-unambiguously to an exact, I/L-normalized, or single mass-equivalent FASTA
-substring. Multiple protein occurrences of the same substring are retained,
-while multiple distinct reference strings are excluded. Anchor-bag matches are
-not used.
+Only the top beam with score at least 0.9 is eligible. Baseline predictions are
+enriched in memory with the same fragment-coverage `sequence_with_bags` path as
+the prediction spectral-library exporter; this does not create another HDF
+artifact. All predictions are then matched in one indexed FASTA batch with
+exact, I/L-normalized, anchor-bag, and one-event mass-equivalent precedence.
+Anchor bags and mass-equivalent transformations are alternative explanations
+and are never combined.
 
-PTMs are projected only where the predicted and reference residues are
-unchanged and compatible. PTMs consumed by a substitution are dropped and
-sites after length-changing substitutions are shifted. Decoder-length and
-precursor-mass validation happen before support selection. At most five spectra
-are retained per resolved reference peptide; one label is enough to adapt.
+Predictions must resolve to one unique concrete reference/transformation
+explanation. Multiple occurrences of that explanation across proteins remain
+valid, while distinct reference strings or competing transformations are
+excluded. Unsearchable anchor patterns are recorded and excluded.
+
+PTMs are projected through the matcher's predicted-to-reference position map.
+PTMs consumed by a substitution are dropped and sites after length-changing
+substitutions are shifted. For anchor bags, only unchanged resolved anchor
+positions retain PTMs; all sites inside unresolved bags are dropped.
+Decoder-length and precursor-mass validation happen before support selection.
+At most five spectra are retained per resolved reference peptide; one label is
+enough to adapt.
 
 Fragment labels are generated dynamically against the post-preprocessing peak
 array with alphabase theoretical fragments and `annotate_spectrum`. The
@@ -85,6 +94,12 @@ Each run writes:
 - `resolved_config.yaml`
 - `metrics.json`
 - `tto.log`
+
+Each `fasta_matches.json` entry records the query, matched/ambiguous/not-found/
+unsearchable status, every concrete candidate, match type, raw reference
+sequence, zero-based half-open protein coordinates, transformations, and the
+predicted-to-reference position map. Ambiguous entries remain auditable even
+though they are not eligible as pseudo-labels.
 
 Ground truth is consulted only after both inference passes and optimization
 finish. The primary metric partition contains spectra outside the complete

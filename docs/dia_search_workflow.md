@@ -12,6 +12,21 @@ flowchart LR
 
 `config/dia_search.yaml` gives each fixed stage its own `hydra-submitit-launcher` configuration. The workflow uses direct Submitit orchestration because one Hydra multirun cannot assign heterogeneous resources and dependencies to its array members. Do not add `-m`; the entry point submits the chain itself.
 
+FASTA extension uses the canonical `alphanovo.fasta` batch matcher. It searches
+every original peptide before substring collapsing, so a hit for any original
+covers its collapsed representative. Match precedence is exact,
+I/L-normalized, anchor bag, then one mass-equivalent event. Anchor bags and
+mass-equivalent changes are never combined. Any concrete candidate counts as
+reference evidence for extension; ambiguity only matters to consumers such as
+TTO that require a unique pseudo-label. Unsearchable bag patterns are skipped
+instead of appended.
+
+CAM-to-CG/GC variants, including multiple CAM sites, are part of
+mass-equivalence matching. There is no separate CAM setting;
+`mass_equiv: false` disables all mass-equivalent matching. `require_full_coverage` and the
+CLI bag, mass-equivalence, and precursor-penalty flags retain their existing
+behavior. Plain and gzipped FASTA inputs are validated before matching.
+
 The previous first-search array was removed because its `.quant` files were not consumed when `diann.use_quant=false`. The remaining scalar search preserves the former final-search semantics, including DIA-NN's automatic mass-accuracy and scan-window selection when their configured values are zero.
 
 ## Run a workflow
