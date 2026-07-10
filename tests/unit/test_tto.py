@@ -1,10 +1,14 @@
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
+import h5py
 import numpy as np
 import pandas as pd
 import pytest
 import torch
+import typer
+from alphabase.spectral_library.flat import SpecLibFlat
 from pyprojroot import here
 
 from alphanovo.cli import tto as tto_cli
@@ -22,7 +26,11 @@ from alphanovo.tto.matching import (
 from alphanovo.tto.metrics import partition_metrics
 from alphanovo.tto.optimization import AdaptationConfig, adapt_run
 from alphanovo.tto.support import SupportCandidate, select_support
-from alphanovo.tto.workflow import _build_adaptation_batches, _build_adaptation_examples
+from alphanovo.tto.workflow import (
+    _build_adaptation_batches,
+    _build_adaptation_examples,
+    _load_prediction_speclib_baseline,
+)
 
 
 def test_fasta_matching_exact_il_and_ambiguity() -> None:
@@ -203,6 +211,216 @@ def test_build_adaptation_batches_honors_batch_size(alphabet) -> None:
     torch.testing.assert_close(batches[1][1], torch.tensor([0.92]))
 
 
+def _prediction_speclib_dataset(precursor_df: pd.DataFrame) -> SimpleNamespace:
+    return SimpleNamespace(
+        speclib_flat=SimpleNamespace(
+            precursor_df=precursor_df,
+            fragment_df=pd.DataFrame({"mz": [100.0, 200.0], "intensity": [1.0, 0.5]}),
+        )
+    )
+
+
+def _write_prediction_metadata_hdf(path: Path, precursor_df: pd.DataFrame, fragment_count: int = 2) -> None:
+    with h5py.File(path, "w") as hdf:
+        precursor_group = hdf.create_group("library/precursor_df")
+        hdf.create_group("library/fragment_df").create_dataset("mz", data=np.arange(fragment_count))
+        for column in precursor_df:
+            values = precursor_df[column].to_numpy()
+            if values.dtype == object:
+                values = values.astype("S")
+            precursor_group.create_dataset(column, data=values)
+
+
+def test_load_prediction_speclib_baseline(tmp_path, alphabet) -> None:
+    precursor_df = pd.DataFrame(
+        {
+            "spec_idx": [9],
+            "sequence": ["PEPTIDE"],
+            "mods": [""],
+            "mod_sites": [""],
+            "score": [0.95],
+            "sequence_with_bags": ["PEP[IL]DE"],
+            "charge": [2],
+            "precursor_mz": [400.0],
+            "flat_frag_start_idx": [0],
+            "flat_frag_stop_idx": [2],
+        }
+    )
+    path = tmp_path / "predictions.hdf"
+    _write_prediction_metadata_hdf(path, precursor_df)
+
+    baseline, bags = _load_prediction_speclib_baseline(
+        alphabet,
+        path,
+        _prediction_speclib_dataset(precursor_df),
+    )
+
+    assert baseline.rows == [{"spec_idx": 9, "sequence": "PEPTIDE", "mods": "", "mod_sites": "", "score": 0.95}]
+    assert alphabet.tokens_to_mod_annotations(baseline.predictions[9]) == ("PEPTIDE", "", "")
+    assert bags == {9: "PEP[IL]DE"}
+    assert baseline.targets == {}
+    assert baseline.spectrum_batches == {}
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message"),
+    [
+        (lambda frame: frame.drop(columns="score"), "missing required precursor columns"),
+        (lambda frame: pd.concat([frame, frame], ignore_index=True), "duplicate spec_idx"),
+        (lambda frame: frame.assign(flat_frag_stop_idx=3), "invalid flat fragment index ranges"),
+    ],
+)
+def test_load_prediction_speclib_baseline_validates_schema(tmp_path, alphabet, mutate, message: str) -> None:
+    precursor_df = pd.DataFrame(
+        {
+            "spec_idx": [9],
+            "sequence": ["PEPTIDE"],
+            "mods": [""],
+            "mod_sites": [""],
+            "score": [0.95],
+            "sequence_with_bags": ["PEP[IL]DE"],
+            "charge": [2],
+            "precursor_mz": [400.0],
+            "flat_frag_start_idx": [0],
+            "flat_frag_stop_idx": [2],
+        }
+    )
+    invalid_df = mutate(precursor_df)
+    path = tmp_path / "predictions.hdf"
+    _write_prediction_metadata_hdf(path, invalid_df)
+
+    with pytest.raises(ValueError, match=message):
+        _load_prediction_speclib_baseline(
+            alphabet,
+            path,
+            _prediction_speclib_dataset(invalid_df),
+        )
+
+
+def test_load_prediction_speclib_baseline_rejects_mismatched_spectra(tmp_path, alphabet) -> None:
+    precursor_df = pd.DataFrame(
+        {
+            "spec_idx": [9],
+            "sequence": ["PEPTIDE"],
+            "mods": [""],
+            "mod_sites": [""],
+            "score": [0.95],
+            "sequence_with_bags": ["PEP[IL]DE"],
+            "charge": [2],
+            "precursor_mz": [400.0],
+            "flat_frag_start_idx": [0],
+            "flat_frag_stop_idx": [2],
+        }
+    )
+    path = tmp_path / "predictions.hdf"
+    _write_prediction_metadata_hdf(path, precursor_df)
+    spectra_df = precursor_df.assign(spec_idx=10)
+
+    with pytest.raises(ValueError, match="do not match the spectra"):
+        _load_prediction_speclib_baseline(
+            alphabet,
+            path,
+            _prediction_speclib_dataset(spectra_df),
+        )
+
+
+def test_run_cli_requires_exactly_one_hdf_input(tmp_path) -> None:
+    common = {
+        "checkpoint": tmp_path / "model.ckpt",
+        "fasta": tmp_path / "proteome.fasta",
+        "output_dir": tmp_path / "output",
+    }
+    with pytest.raises(typer.BadParameter, match="exactly one"):
+        tto_cli.run(**common, hdf=None, prediction_speclib=None)
+    with pytest.raises(typer.BadParameter, match="exactly one"):
+        tto_cli.run(
+            **common,
+            hdf=tmp_path / "raw.hdf",
+            prediction_speclib=tmp_path / "predictions.hdf",
+        )
+
+
+def _write_prediction_speclib(source: Path, destination: Path) -> dict[int, str]:
+    speclib = SpecLibFlat()
+    speclib.load_hdf(str(source))
+    precursor_df = speclib.precursor_df.copy()
+    precursor_df["score"] = np.linspace(0.95, 0.5, len(precursor_df))
+    precursor_df["sequence_with_bags"] = precursor_df["sequence"].map(lambda sequence: f"[{sequence}]")
+    speclib._precursor_df = precursor_df
+    speclib.save_hdf(str(destination))
+    return precursor_df.set_index("spec_idx")["sequence_with_bags"].to_dict()
+
+
+def test_run_workflow_from_prediction_speclib_without_ground_truth(tmp_path, monkeypatch) -> None:
+    prediction_speclib = tmp_path / "predictions.hdf"
+    expected_bags = _write_prediction_speclib(
+        here() / "tests/test_data/Homo_sapiens.hdf",
+        prediction_speclib,
+    )
+    observed_queries: list[PeptideQuery] = []
+
+    class ControlledIndex:
+        @classmethod
+        def from_path(cls, _path):
+            return cls()
+
+        def match(self, queries, *, use_anchor_bags=True, mass_equiv=True):
+            observed_queries.extend(queries)
+            return [MatchResult(query, "not_found") for query in queries]
+
+    decode_calls: list[tuple[bool, bool]] = []
+    original_decode = workflow._decode_top_predictions
+
+    def tracked_decode(*args, collect_targets=False, collect_spectra=True, **kwargs):
+        decode_calls.append((collect_targets, collect_spectra))
+        return original_decode(
+            *args,
+            collect_targets=collect_targets,
+            collect_spectra=collect_spectra,
+            **kwargs,
+        )
+
+    def unexpected_metrics(*_args, **_kwargs):
+        raise AssertionError("Ground-truth metrics must not run for prediction spectral libraries.")
+
+    monkeypatch.setattr(workflow, "FastaIndex", ControlledIndex)
+    monkeypatch.setattr(workflow, "_decode_top_predictions", tracked_decode)
+    monkeypatch.setattr(workflow, "partition_metrics", unexpected_metrics)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+
+    output_dir = tmp_path / "tto"
+    metrics = workflow.run_workflow(
+        here() / "tests/test_data/tiny_alphanovo.ckpt",
+        None,
+        here() / "tests/test_data/toy_proteome.fasta",
+        output_dir,
+        overrides=[
+            "data=test",
+            "model=test",
+            "preprocessing=test",
+            "training=test",
+            "inference=test",
+            "logs=test",
+            "loaders=test",
+            "compute=test",
+            "debug=test",
+            "augmentation=none",
+            "optimizer=adamw",
+        ],
+        adaptation_config=AdaptationConfig(steps=1, batch_size=2, loss_variant="ce_composition"),
+        prediction_speclib=prediction_speclib,
+    )
+
+    assert decode_calls == [(False, False)]
+    assert observed_queries
+    assert {query.anchor_pattern for query in observed_queries} == set(expected_bags.values())
+    assert metrics["ground_truth_evaluation"]["available"] is False
+    assert "baseline" not in metrics
+    assert "adapted" not in metrics
+    assert len(pd.read_csv(output_dir / "baseline_predictions.csv")) == len(expected_bags)
+    assert len(pd.read_csv(output_dir / "adapted_predictions.csv")) == len(expected_bags)
+
+
 @pytest.mark.parametrize("mode", ["skip", "adapt"])
 def test_run_workflow_end_to_end(tmp_path, monkeypatch, mode: str) -> None:
     with_support = mode == "adapt"
@@ -212,7 +430,7 @@ def test_run_workflow_end_to_end(tmp_path, monkeypatch, mode: str) -> None:
         def from_path(cls, _path):
             return cls()
 
-        def match(self, queries):
+        def match(self, queries, *, use_anchor_bags=True, mass_equiv=True):
             results = []
             for index, query in enumerate(queries):
                 if with_support and index == 0:

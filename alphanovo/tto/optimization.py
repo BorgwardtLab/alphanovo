@@ -6,6 +6,7 @@ from typing import Literal
 import einops
 import torch
 import torch.nn.functional as F  # noqa: N812
+from loguru import logger
 from torch import Tensor
 
 from alphanovo.dataset.types import BatchDict
@@ -112,7 +113,14 @@ def _adaptation_loss(
     confidence_scale = weights.mean()
     aux_losses = {name: loss * confidence_scale for name, loss in aux_losses.items()}
     objective = model._combine_losses(ce_loss, aux_losses)
-    return objective + config.l2_coefficient * adapter.anchor_loss()
+    anchor = config.l2_coefficient * adapter.anchor_loss()
+    total = objective + anchor
+    breakdown = " ".join(f"{name}={loss.detach().item():.4f}" for name, loss in aux_losses.items())
+    logger.info(
+        f"[adapt] loss={total.detach().item():.4f} ce={ce_loss.detach().item():.4f} "
+        f"{breakdown} anchor={anchor.detach().item():.4f}"
+    )
+    return total
 
 
 def adapt_run(
@@ -143,6 +151,10 @@ def adapt_run(
     generator = torch.Generator().manual_seed(config.seed)
     order = torch.randperm(len(batches), generator=generator).tolist()
     losses: list[float] = []
+    logger.info(
+        f"Adapting run adapter: steps={config.steps} lr={config.learning_rate} "
+        f"loss_variant={config.loss_variant} support_batches={len(batches)}"
+    )
 
     for step in range(config.steps):
         batch, confidence = batches[order[step % len(order)]]
@@ -155,7 +167,14 @@ def adapt_run(
             raise RuntimeError("Checkpoint parameter received a gradient during adaptation.")
         torch.nn.utils.clip_grad_norm_(adapter.parameters(), config.gradient_clip_norm)
         optimizer.step()
-        losses.append(float(loss.detach().cpu()))
+        loss_value = float(loss.detach().cpu())
+        losses.append(loss_value)
+        encoder_norm = float(adapter.encoder_shift.detach().norm().cpu())
+        decoder_norm = float(adapter.decoder_shift.detach().norm().cpu())
+        logger.info(
+            f"adapt step {step + 1}/{config.steps} loss={loss_value:.4f} "
+            f"enc_norm={encoder_norm:.4f} dec_norm={decoder_norm:.4f}"
+        )
 
     return AdaptationResult(
         skipped=False,
