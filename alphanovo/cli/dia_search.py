@@ -14,7 +14,7 @@ import submitit
 import yaml
 from loguru import logger
 
-from alphanovo.cli.extend_fasta import FilterOptions, extend_fasta
+from alphanovo.fasta import FilterOptions, extend_fasta
 
 ALL_20_CUT = "--cut K*;R*;G*;A*;V*;L*;I*;P*;F*;W*;M*;S*;T*;C*;Y*;H*;D*;E*;N*;Q*"
 CYSTEINYL_MODS = "--mod Cysteinyl;119.004099 --mod Cysteinyl@C;119.004099"

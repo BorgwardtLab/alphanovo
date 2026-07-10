@@ -7,6 +7,7 @@ from collections import Counter
 
 import pytest
 
+from alphanovo.fasta import parse_fasta
 from alphanovo.utils.anchor_bag_matcher import (
     BAG_TO_SINGLE,
     MIN_ANCHOR_LENGTH,
@@ -23,7 +24,6 @@ from alphanovo.utils.anchor_bag_matcher import (
     normalize_il,
     parse_pattern,
 )
-from alphanovo.utils.fasta_mapping import parse_fasta
 
 
 def _get_anchor_occurrences(elements, protein_indices):

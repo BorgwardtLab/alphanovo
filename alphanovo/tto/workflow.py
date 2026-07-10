@@ -16,19 +16,17 @@ from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
 import alphanovo.utils.resolvers  # noqa: F401
+from alphanovo.fasta import FastaIndex, PeptideQuery
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.run_adapter import RunAdapter
 from alphanovo.runtime import ModelController
 from alphanovo.tto.fragments import annotate_projected_spectrum
-from alphanovo.tto.matching import (
-    match_prediction,
-    project_modifications,
-    validate_projected_label,
-)
+from alphanovo.tto.matching import project_modifications, validate_projected_label
 from alphanovo.tto.metrics import partition_metrics
 from alphanovo.tto.optimization import AdaptationConfig, adapt_run
 from alphanovo.tto.support import SupportCandidate, select_support
-from alphanovo.utils.fasta_mapping import parse_fasta
+from alphanovo.utils.data import Results
+from alphanovo.utils.prediction_speclib_writer import enrich_predictions_as_speclib
 
 
 def _json_dump(path: Path, value: Any) -> None:
@@ -226,26 +224,53 @@ def prepare_run(
     loader = controller.datamodule.predict_dataloader()
 
     baseline = _decode_top_predictions(model, loader, None)
-    fasta = parse_fasta(fasta_path)
+    dataset = controller.datamodule.test_dataset
+    prediction_rows = [
+        {
+            "spec_idx": row["spec_idx"],
+            "score": row["score"],
+            "peptide_prediction": baseline.predictions[row["spec_idx"]],
+        }
+        for row in baseline.rows
+    ]
+    enriched = enrich_predictions_as_speclib(
+        results=Results(metrics=None, predictions=pd.DataFrame(prediction_rows), name="tto_baseline"),
+        alphabet=model.alphabet,
+        dataset=dataset,
+    )
+    bag_by_spec_idx = (
+        enriched.precursor_df.set_index("spec_idx")["sequence_with_bags"].to_dict() if enriched is not None else {}
+    )
+    queries = [
+        PeptideQuery(
+            sequence=row["sequence"],
+            modified_sequence=model.alphabet.decode(
+                baseline.predictions[row["spec_idx"]],
+                remove_special_tokens=True,
+            ),
+            anchor_pattern=bag_by_spec_idx.get(row["spec_idx"]),
+        )
+        for row in baseline.rows
+    ]
+    match_results = FastaIndex.from_path(fasta_path).match(queries)
     candidates: list[SupportCandidate] = []
     match_artifact: list[dict] = []
-    for row in baseline.rows:
-        match = match_prediction(row["sequence"], fasta)
+    for row, match_result in zip(baseline.rows, match_results, strict=True):
         match_artifact.append(
             {
                 "spec_idx": row["spec_idx"],
                 "score": row["score"],
-                "match": None if match is None else match.to_dict(),
+                **match_result.to_dict(),
             }
         )
+        match = match_result.unique_candidate
         if match is None:
             continue
         label = project_modifications(
             row["sequence"],
-            match.reference,
+            match,
             row["mods"],
             row["mod_sites"],
-            match.transformation,
         )
         precursor = baseline.spectrum_batches[row["spec_idx"]]["precursors"][0]
         if not validate_projected_label(
@@ -263,7 +288,7 @@ def prepare_run(
     support = select_support(candidates)
     adaptation_examples = _build_adaptation_examples(
         support,
-        controller.datamodule.test_dataset,
+        dataset,
         float(config.inference.precursor_mass_tol),
     )
     baseline.spectrum_batches.clear()

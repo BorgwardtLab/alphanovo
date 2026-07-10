@@ -2,7 +2,8 @@
 
 from dataclasses import dataclass
 
-from alphanovo.tto.matching import FastaMatchRecord, ProjectedLabel
+from alphanovo.fasta import MatchCandidate
+from alphanovo.tto.matching import ProjectedLabel
 
 
 @dataclass(frozen=True)
@@ -11,7 +12,7 @@ class SupportCandidate:
 
     spec_idx: int
     score: float
-    match: FastaMatchRecord
+    match: MatchCandidate
     label: ProjectedLabel
 
 

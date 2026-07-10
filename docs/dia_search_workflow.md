@@ -46,7 +46,20 @@ slurm:
   #     cpus: 12
 ```
 
-CAM-to-CG/GC variants are part of mass-equivalence matching. There is no separate CAM setting; `mass_equiv: false` disables all mass-equivalent matching.
+FASTA extension uses the canonical `alphanovo.fasta` batch matcher. It searches
+every original peptide before substring collapsing, so a hit for any original
+covers its collapsed representative. Match precedence is exact,
+I/L-normalized, anchor bag, then one mass-equivalent event. Anchor bags and
+mass-equivalent changes are never combined. Any concrete candidate counts as
+reference evidence for extension; ambiguity only matters to consumers such as
+TTO that require a unique pseudo-label. Unsearchable bag patterns are skipped
+instead of appended.
+
+CAM-to-CG/GC variants, including multiple CAM sites, are part of
+mass-equivalence matching. There is no separate CAM setting;
+`mass_equiv: false` disables all mass-equivalent matching. `require_full_coverage` and the
+CLI bag, mass-equivalence, and precursor-penalty flags retain their existing
+behavior. Plain and gzipped FASTA inputs are validated before matching.
 
 Shared SLURM defaults live in [`scripts/dia_search/configs/default_slurm.yaml`](../scripts/dia_search/configs/default_slurm.yaml). Dataset configs may override any nested value under `slurm`; values are merged recursively before validation. The default `hpcl92` profile uses `p.hpcl92` and pins DIA-NN jobs to `hpcl9201,hpcl9202,hpcl9203`. Users without hpcl92 access can set `slurm.profile: hpcl94c`, which uses `p.hpcl94c` with no nodelist pin. Explicit dataset-level overrides such as `slurm.partitions.cpu` or `slurm.diann.nodelist` still win after the selected profile is applied. The outer workflow is submitted with submitit. `slurm.partitions.cpu` is used for CPU-only workflow jobs and the inner DIA-NN searches; `slurm.partitions.gpu` is used for inference and spectral-library generation. The DIA-NN orchestration scripts are versioned under [`scripts/dia_search/diann/`](../scripts/dia_search/diann/). `tools.diann_scripts_dir` may be absolute or relative to the YAML config file. The workflow requires DIA-NN 2.3.x and validates `tools.diann_exe` before submitting search jobs. The merged `slurm.diann` resource values are written into `diann.config`; the shell orchestrator reads partition, nodelist, CPU, memory, and time settings from that file before submitting the first- and second-search `sbatch` calls. Wrapper Slurm logs stay in the wrapper `logs/` directory and are not copied into `paths.output_dir`.
 

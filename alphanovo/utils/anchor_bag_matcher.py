@@ -7,8 +7,8 @@ sequences and bags are unordered multisets of amino acids.
 Example
 -------
 >>> from pyprojroot import here
+>>> from alphanovo.fasta.core import parse_fasta
 >>> from alphanovo.utils.anchor_bag_matcher import anchor_bag_search
->>> from alphanovo.utils.fasta_mapping import parse_fasta
 >>> fasta = parse_fasta(here() / "tests/test_data/toy_proteome.fasta")
 >>> not_found, p2prot, _ = anchor_bag_search(["PEPTIDE", "NOTFOUND"], fasta)
 >>> sorted(not_found)
@@ -791,3 +791,38 @@ def anchor_bag_search(
 
     not_found = set(patterns_list) - set(pattern_to_proteins)
     return not_found, pattern_to_proteins, dict(protein_to_patterns)
+
+
+def anchor_bag_match_spans(
+    patterns: Iterable[str],
+    fasta: dict[str, str],
+    normalizer: Callable[[str], str] = normalize_il,
+) -> dict[str, tuple[PatternMatch, ...]]:
+    """Return every concrete span for each anchor-bag pattern.
+
+    Coordinates are zero-based and half-open. Matching uses ``normalizer``,
+    while ``matched_substring`` retains the raw FASTA residues.
+    """
+    pattern_list = list(dict.fromkeys(patterns))
+    if not pattern_list:
+        return {}
+    protein_indices = build_fasta_index(fasta, normalizer)
+    parsed = {pattern: parse_pattern(pattern, normalizer) for pattern in pattern_list}
+    patterns_to_match = _build_patterns_to_match(parsed, expand=False)
+    anchors = _collect_anchors(patterns_to_match)
+    occurrences = find_anchor_occurrences(list(anchors), protein_indices)
+    result: dict[str, tuple[PatternMatch, ...]] = {}
+    for pattern, elements in patterns_to_match:
+        matches = match_pattern(elements, protein_indices, occurrences)
+        restored = tuple(
+            PatternMatch(
+                match.protein_id,
+                match.start,
+                match.end,
+                fasta[match.protein_id][match.start : match.end],
+            )
+            for match in sorted(matches, key=lambda item: (item.protein_id, item.start, item.end))
+        )
+        if restored:
+            result[pattern] = restored
+    return result
