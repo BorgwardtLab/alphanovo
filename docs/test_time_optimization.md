@@ -63,6 +63,10 @@ uv run python scripts/tto.py sweep \
   --output-dir outputs/tto/sweep
 ```
 
+Each development run loads the checkpoint and performs baseline inference once.
+The prepared baseline, FASTA matches, and support labels are reused across all
+36 configurations; adaptation and adapted inference remain configuration-specific.
+
 Selection pools the primary non-eligible partition across runs. Recall at score
 0.9 is maximized subject to precision not falling below baseline. Ties prefer
 higher precision, fewer steps, and smaller adapter norm. The selection artifact

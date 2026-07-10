@@ -64,12 +64,28 @@ class InferencePass:
     spectrum_batches: dict[int, dict]
 
 
+@dataclass
+class PreparedRun:
+    """Configuration-independent state prepared once for a TTO run."""
+
+    config: DictConfig
+    controller: ModelController
+    model: AlphaNovo
+    loader: Iterable[dict]
+    baseline: InferencePass
+    candidates: list[SupportCandidate]
+    support: list[SupportCandidate]
+    adaptation_examples: list[dict]
+    match_artifact: list[dict]
+
+
 def _decode_top_predictions(
     model: AlphaNovo,
     loader: Iterable[dict],
     adapter: RunAdapter | None,
     *,
     collect_targets: bool = False,
+    collect_spectra: bool = True,
 ) -> InferencePass:
     rows: list[dict] = []
     prediction_tokens: dict[int, torch.Tensor] = {}
@@ -106,29 +122,24 @@ def _decode_top_predictions(
                         "score": float(confidences[index, best]),
                     }
                 )
-                spectrum_batches[spec_idx] = {
-                    key: value[index : index + 1].detach().cpu()
-                    for key, value in cpu_batch.items()
-                    if isinstance(value, torch.Tensor) and key != "gt_tokens"
-                }
+                if collect_spectra:
+                    spectrum_batches[spec_idx] = {
+                        key: value[index : index + 1].detach().cpu()
+                        for key, value in cpu_batch.items()
+                        if isinstance(value, torch.Tensor) and key != "gt_tokens"
+                    }
     return InferencePass(rows, prediction_tokens, target_tokens, spectrum_batches)
 
 
-def _build_adaptation_batches(  # noqa: PLR0913
-    model: AlphaNovo,
+def _build_adaptation_examples(
     support: list[SupportCandidate],
     dataset: Any,
-    collate_fn: Callable[[list[dict]], dict],
     tolerance: float,
-    batch_size: int,
-) -> list[tuple[dict, torch.Tensor]]:
-    if batch_size <= 0:
-        raise ValueError(f"Adaptation batch_size must be positive, got {batch_size}.")
-
+) -> list[dict]:
+    """Create projected, fragment-annotated support items once per run."""
     precursor_df = dataset.speclib_flat.precursor_df
     dataset_indices = {int(spec_idx): index for index, spec_idx in enumerate(precursor_df["spec_idx"])}
     examples: list[dict] = []
-    confidences: list[float] = []
     for candidate in support:
         item = dict(dataset[dataset_indices[candidate.spec_idx]])
         item["sequence"] = candidate.label.sequence
@@ -145,12 +156,27 @@ def _build_adaptation_batches(  # noqa: PLR0913
         for name in ("fragment_types", "fragment_charges", "fragment_numbers"):
             item[name] = annotation[name]
         examples.append(item)
-        confidences.append(candidate.score)
+    return examples
+
+
+def _build_adaptation_batches(
+    model: AlphaNovo,
+    support: list[SupportCandidate],
+    examples: list[dict],
+    collate_fn: Callable[[list[dict]], dict],
+    batch_size: int,
+) -> list[tuple[dict, torch.Tensor]]:
+    """Collate prepared support examples according to one adaptation config."""
+    if batch_size <= 0:
+        raise ValueError(f"Adaptation batch_size must be positive, got {batch_size}.")
 
     return [
         (
             _to_device(collate_fn(examples[start : start + batch_size]), model.device),
-            torch.tensor(confidences[start : start + batch_size], device=model.device),
+            torch.tensor(
+                [candidate.score for candidate in support[start : start + batch_size]],
+                device=model.device,
+            ),
         )
         for start in range(0, len(examples), batch_size)
     ]
@@ -178,6 +204,174 @@ def _resolve_config(checkpoint: Path, hdf: Path, overrides: list[str]) -> DictCo
     return config
 
 
+def prepare_run(
+    checkpoint: Path,
+    hdf: Path,
+    fasta_path: Path,
+    *,
+    overrides: list[str],
+) -> PreparedRun:
+    """Load one run and prepare its configuration-independent baseline state."""
+    if hdf.suffix.lower() != ".hdf" or not hdf.is_file():
+        raise ValueError("TTO MVP requires exactly one HDF file; Arrow and streaming inputs are unsupported.")
+
+    config = _resolve_config(checkpoint, hdf, overrides)
+    controller = ModelController(config)
+    controller.initialize_model(load_weights=True)
+    controller.initialize_data_module(test_paths=str(hdf))
+    controller.datamodule.setup(stage="test")
+    model = controller.model
+    device = torch.device("cuda" if config.compute.accelerator == "gpu" and torch.cuda.is_available() else "cpu")
+    model.to(device)
+    loader = controller.datamodule.predict_dataloader()
+
+    baseline = _decode_top_predictions(model, loader, None)
+    fasta = parse_fasta(fasta_path)
+    candidates: list[SupportCandidate] = []
+    match_artifact: list[dict] = []
+    for row in baseline.rows:
+        match = match_prediction(row["sequence"], fasta)
+        match_artifact.append(
+            {
+                "spec_idx": row["spec_idx"],
+                "score": row["score"],
+                "match": None if match is None else match.to_dict(),
+            }
+        )
+        if match is None:
+            continue
+        label = project_modifications(
+            row["sequence"],
+            match.reference,
+            row["mods"],
+            row["mod_sites"],
+            match.transformation,
+        )
+        precursor = baseline.spectrum_batches[row["spec_idx"]]["precursors"][0]
+        if not validate_projected_label(
+            label,
+            model.alphabet,
+            float(precursor[2]),
+            int(precursor[1]),
+            precursor_mass_tol=float(config.inference.precursor_mass_tol),
+            isotope_error_range=tuple(config.inference.isotope_error_range),
+            max_length=model.max_length,
+        ):
+            continue
+        candidates.append(SupportCandidate(row["spec_idx"], row["score"], match, label))
+
+    support = select_support(candidates)
+    adaptation_examples = _build_adaptation_examples(
+        support,
+        controller.datamodule.test_dataset,
+        float(config.inference.precursor_mass_tol),
+    )
+    baseline.spectrum_batches.clear()
+    return PreparedRun(
+        config=config,
+        controller=controller,
+        model=model,
+        loader=loader,
+        baseline=baseline,
+        candidates=candidates,
+        support=support,
+        adaptation_examples=adaptation_examples,
+        match_artifact=match_artifact,
+    )
+
+
+def evaluate_prepared_run(
+    prepared: PreparedRun,
+    output_dir: Path,
+    adaptation_config: AdaptationConfig,
+    *,
+    started_at: float | None = None,
+) -> dict:
+    """Adapt and evaluate one configuration against a prepared baseline."""
+    started = time.perf_counter() if started_at is None else started_at
+    output_dir.mkdir(parents=True, exist_ok=True)
+    model = prepared.model
+    adaptation_batches = _build_adaptation_batches(
+        model,
+        prepared.support,
+        prepared.adaptation_examples,
+        prepared.controller.datamodule.collate_fn,
+        adaptation_config.batch_size,
+    )
+    adapter = RunAdapter(model.dim_model)
+    adaptation = adapt_run(model, adapter, adaptation_batches, adaptation_config)
+    adapted = _decode_top_predictions(
+        model,
+        prepared.loader,
+        None if adaptation.skipped else adapter,
+        collect_targets=True,
+        collect_spectra=False,
+    )
+
+    pd.DataFrame(prepared.baseline.rows).to_csv(output_dir / "baseline_predictions.csv", index=False)
+    pd.DataFrame(adapted.rows).to_csv(output_dir / "adapted_predictions.csv", index=False)
+    _json_dump(output_dir / "fasta_matches.json", prepared.match_artifact)
+    _json_dump(
+        output_dir / "support_membership.json",
+        [
+            {"spec_idx": item.spec_idx, "score": item.score, "reference": item.match.reference}
+            for item in prepared.support
+        ],
+    )
+    _json_dump(
+        output_dir / "projected_labels.json",
+        [{"spec_idx": item.spec_idx, **asdict(item.label)} for item in prepared.support],
+    )
+    torch.save(adapter.state_dict(), output_dir / "adapter.pt")
+    (output_dir / "resolved_config.yaml").write_text(
+        OmegaConf.to_yaml(prepared.config, resolve=True),
+        encoding="utf-8",
+    )
+
+    eligible_pool = {candidate.spec_idx for candidate in prepared.candidates}
+    support_indices = {candidate.spec_idx for candidate in prepared.support}
+    metrics = {
+        "baseline": partition_metrics(
+            prepared.baseline.rows,
+            prepared.baseline.predictions,
+            adapted.targets,
+            eligible_pool,
+            support_indices,
+            model.alphabet,
+        ),
+        "adapted": partition_metrics(
+            adapted.rows,
+            adapted.predictions,
+            adapted.targets,
+            eligible_pool,
+            support_indices,
+            model.alphabet,
+        ),
+        "support_count": len(prepared.support),
+        "support_peptide_count": len({item.match.reference for item in prepared.support}),
+        "adaptation_skipped": adaptation.skipped,
+        "skip_reason": adaptation.reason,
+        "encoder_adapter_norm": adaptation.encoder_norm,
+        "decoder_adapter_norm": adaptation.decoder_norm,
+        "fragment_tolerance_ppm": float(prepared.config.inference.precursor_mass_tol),
+        "runtime_seconds": time.perf_counter() - started,
+        "adaptation": adaptation_config.to_dict(),
+    }
+    _json_dump(output_dir / "metrics.json", metrics)
+    return metrics
+
+
+def run_prepared_workflow(
+    prepared: PreparedRun,
+    output_dir: Path,
+    adaptation_config: AdaptationConfig,
+) -> dict:
+    """Evaluate one prepared run while producing its scoped log artifact."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    with _log_sink(output_dir / "tto.log"):
+        return evaluate_prepared_run(prepared, output_dir, adaptation_config)
+
+
 def run_workflow(  # noqa: PLR0913
     checkpoint: Path,
     hdf: Path,
@@ -188,115 +382,8 @@ def run_workflow(  # noqa: PLR0913
     adaptation_config: AdaptationConfig = AdaptationConfig(),
 ) -> dict:
     """Run baseline inference, episodic adaptation, and adapted inference."""
-    if hdf.suffix.lower() != ".hdf" or not hdf.is_file():
-        raise ValueError("TTO MVP requires exactly one HDF file; Arrow and streaming inputs are unsupported.")
-
     started = time.perf_counter()
     output_dir.mkdir(parents=True, exist_ok=True)
-    log_path = output_dir / "tto.log"
-    with _log_sink(log_path):
-        config = _resolve_config(checkpoint, hdf, overrides)
-        controller = ModelController(config)
-        controller.initialize_model(load_weights=True)
-        controller.initialize_data_module(test_paths=str(hdf))
-        controller.datamodule.setup(stage="test")
-        model = controller.model
-        device = torch.device("cuda" if config.compute.accelerator == "gpu" and torch.cuda.is_available() else "cpu")
-        model.to(device)
-        loader = controller.datamodule.predict_dataloader()
-
-        baseline = _decode_top_predictions(model, loader, None)
-        fasta = parse_fasta(fasta_path)
-        candidates: list[SupportCandidate] = []
-        match_artifact: list[dict] = []
-        for row in baseline.rows:
-            match = match_prediction(row["sequence"], fasta)
-            match_artifact.append(
-                {
-                    "spec_idx": row["spec_idx"],
-                    "score": row["score"],
-                    "match": None if match is None else match.to_dict(),
-                }
-            )
-            if match is None:
-                continue
-            label = project_modifications(
-                row["sequence"], match.reference, row["mods"], row["mod_sites"], match.transformation
-            )
-            precursor = baseline.spectrum_batches[row["spec_idx"]]["precursors"][0]
-            if not validate_projected_label(
-                label,
-                model.alphabet,
-                float(precursor[2]),
-                int(precursor[1]),
-                precursor_mass_tol=float(config.inference.precursor_mass_tol),
-                isotope_error_range=tuple(config.inference.isotope_error_range),
-                max_length=model.max_length,
-            ):
-                continue
-            candidates.append(SupportCandidate(row["spec_idx"], row["score"], match, label))
-
-        support = select_support(candidates)
-        adaptation_batches = _build_adaptation_batches(
-            model,
-            support,
-            controller.datamodule.test_dataset,
-            controller.datamodule.collate_fn,
-            float(config.inference.precursor_mass_tol),
-            adaptation_config.batch_size,
-        )
-        adapter = RunAdapter(model.dim_model)
-        adaptation = adapt_run(model, adapter, adaptation_batches, adaptation_config)
-        adapted = _decode_top_predictions(
-            model,
-            loader,
-            None if adaptation.skipped else adapter,
-            collect_targets=True,
-        )
-
-        pd.DataFrame(baseline.rows).to_csv(output_dir / "baseline_predictions.csv", index=False)
-        pd.DataFrame(adapted.rows).to_csv(output_dir / "adapted_predictions.csv", index=False)
-        _json_dump(output_dir / "fasta_matches.json", match_artifact)
-        _json_dump(
-            output_dir / "support_membership.json",
-            [{"spec_idx": item.spec_idx, "score": item.score, "reference": item.match.reference} for item in support],
-        )
-        _json_dump(
-            output_dir / "projected_labels.json",
-            [{"spec_idx": item.spec_idx, **asdict(item.label)} for item in support],
-        )
-        torch.save(adapter.state_dict(), output_dir / "adapter.pt")
-        (output_dir / "resolved_config.yaml").write_text(OmegaConf.to_yaml(config, resolve=True), encoding="utf-8")
-
-        eligible_pool = {candidate.spec_idx for candidate in candidates}
-        support_indices = {candidate.spec_idx for candidate in support}
-
-        metrics = {
-            "baseline": partition_metrics(
-                baseline.rows,
-                baseline.predictions,
-                adapted.targets,
-                eligible_pool,
-                support_indices,
-                model.alphabet,
-            ),
-            "adapted": partition_metrics(
-                adapted.rows,
-                adapted.predictions,
-                adapted.targets,
-                eligible_pool,
-                support_indices,
-                model.alphabet,
-            ),
-            "support_count": len(support),
-            "support_peptide_count": len({item.match.reference for item in support}),
-            "adaptation_skipped": adaptation.skipped,
-            "skip_reason": adaptation.reason,
-            "encoder_adapter_norm": adaptation.encoder_norm,
-            "decoder_adapter_norm": adaptation.decoder_norm,
-            "fragment_tolerance_ppm": float(config.inference.precursor_mass_tol),
-            "runtime_seconds": time.perf_counter() - started,
-            "adaptation": adaptation_config.to_dict(),
-        }
-        _json_dump(output_dir / "metrics.json", metrics)
-        return metrics
+    with _log_sink(output_dir / "tto.log"):
+        prepared = prepare_run(checkpoint, hdf, fasta_path, overrides=overrides)
+        return evaluate_prepared_run(prepared, output_dir, adaptation_config, started_at=started)

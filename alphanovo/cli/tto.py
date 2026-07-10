@@ -9,7 +9,7 @@ import typer
 import yaml
 
 from alphanovo.tto.optimization import AdaptationConfig
-from alphanovo.tto.workflow import run_workflow
+from alphanovo.tto.workflow import prepare_run, run_prepared_workflow, run_workflow
 
 app = typer.Typer(no_args_is_help=True)
 
@@ -63,32 +63,39 @@ def sweep(
     data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
     runs = data["runs"]
     output_dir.mkdir(parents=True, exist_ok=True)
-    results: list[dict] = []
-
-    grid = itertools.product(
-        (1e-3, 1e-2, 5e-2),
-        (10, 50, 200),
-        (0.0, 1e-3),
-        ("ce_composition", "full"),
-    )
-    for index, (learning_rate, steps, l2_coefficient, loss_variant) in enumerate(grid):
-        config = AdaptationConfig(
+    configs = [
+        AdaptationConfig(
             learning_rate=learning_rate,
             steps=steps,
             l2_coefficient=l2_coefficient,
             loss_variant=loss_variant,
         )
-        run_metrics = [
-            run_workflow(
-                checkpoint,
-                Path(run_entry["hdf"]),
-                Path(run_entry["fasta"]),
-                output_dir / f"config_{index:02d}" / run_entry["name"],
-                overrides=override or [],
-                adaptation_config=config,
+        for learning_rate, steps, l2_coefficient, loss_variant in itertools.product(
+            (1e-3, 1e-2, 5e-2),
+            (10, 50, 200),
+            (0.0, 1e-3),
+            ("ce_composition", "full"),
+        )
+    ]
+    metrics_by_config: list[list[dict]] = [[] for _config in configs]
+    for run_entry in runs:
+        prepared = prepare_run(
+            checkpoint,
+            Path(run_entry["hdf"]),
+            Path(run_entry["fasta"]),
+            overrides=override or [],
+        )
+        for index, config in enumerate(configs):
+            metrics_by_config[index].append(
+                run_prepared_workflow(
+                    prepared,
+                    output_dir / f"config_{index:02d}" / run_entry["name"],
+                    config,
+                )
             )
-            for run_entry in runs
-        ]
+
+    results: list[dict] = []
+    for index, (config, run_metrics) in enumerate(zip(configs, metrics_by_config, strict=True)):
         baseline_precision = _pooled_primary(run_metrics, "baseline", "score_0.9_precision")
         baseline_recall = _pooled_primary(run_metrics, "baseline", "score_0.9_recall")
         precision = _pooled_primary(run_metrics, "adapted", "score_0.9_precision")
