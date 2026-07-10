@@ -1,0 +1,65 @@
+# Tryptic DIA search for the Lab cohort plasma samples
+# (Kathrin 09_Alphanovo/20260302_Lab_cohort). AlphaNovo inference on the 18 DDA runs is already
+# done, so run this starting from extend-fasta:
+#   uv run python scripts/dia_search.py submit --config scripts/dia_search/configs/lab_cohort_tryptic.yaml --skip-to extend-fasta
+# Confirm output_dir and the DIA run selection before submitting.
+
+paths:
+  checkpoint: null                     # inference already done; predictions reused below
+  reference_fasta: /fs/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort/03_DIANN_output/20230606_Human_SwissProt_Isoforms_FASTA.fasta
+  hdf_dir: null                        # only needed to (re)run inference
+  predictions:
+    - /fs/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort/02_raw_data/DDA/alphanovo/*_predictions.csv
+  output_dir: /fs/pool/pool-mann-projects/Lebedev/dark/LabCohort/tryptic
+  dia_files: scripts/dia_search/configs/lab_cohort_dia_files.csv  # 36 DIA runs (18 Neat + 18 SPEC)
+
+tools:
+  diann_exe: /fs/pool/pool-mann-projects/diann_executable/DIA-NN-2.3.2-Academia-Linux/diann-2.3.2/diann-linux
+  diann_scripts_dir: ../diann
+
+inference:
+  # Unused while inference is skipped; kept so `submit` from the inference step still works.
+  hydra_overrides:
+    - data=mpib_metaptcm_v07
+    - data.dataset_type=in_memory
+    - model.n_beams=5
+    - model.n_head=8
+    - model.partial_rotary_factor=0.5
+    - model.rope_lambda_min=1e-5
+    - model.use_constraints=true
+    - model.prediction_method=constrained
+    - model.precursor_encoding.encoder_pseudo_peak=true
+    - model.precursor_encoding.encoder_pseudo_peak_charge2=true
+    - preprocessing.min_intensity=0.0
+    - training.multi_objective.enabled=false
+    - inference.save_speclib=true
+    - loaders.val_batch_size=32
+    - logs.comet.enable=false
+
+filter:
+  min_score: 0.9
+  require_full_coverage: true
+  mass_equiv: true
+
+speclib:
+  mode: tryptic
+  hla_threshold: 0.9                   # present but unused in tryptic mode
+  binding_model: null
+  min_len: 7
+  max_len: 30
+  charge_min: 1
+  charge_max: 4
+  missed_cleavages: 1
+  max_var_mods: 1
+  var_mods:
+    - Oxidation@M
+    - Acetyl@Protein_N-term
+
+slurm:
+  defaults: default_slurm.yaml
+  resources:
+    speclib:                           # full SwissProt+isoforms tryptic digest is millions of precursors
+      cpus: 8
+      mem: 128GB
+      time: "24:00:00"
+      gres: "gpu:1"

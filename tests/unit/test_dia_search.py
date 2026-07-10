@@ -7,8 +7,31 @@ import yaml
 from typer.testing import CliRunner
 
 import alphanovo.cli.dia_search as dia_search_core
-from alphanovo.cli.dia_search import DiaSearchStep, load_dia_search_config, run_diann_search, submit_dia_search_pipeline
+from alphanovo.cli.dia_search import (
+    DiaSearchStep,
+    SpecLibMode,
+    load_dia_search_config,
+    run_diann_search,
+    submit_dia_search_pipeline,
+)
 from scripts import dia_search
+
+
+def _tryptic_config() -> dict:
+    raw = _full_config()
+    raw["speclib"] = {
+        "mode": "tryptic",
+        "hla_threshold": 0.9,
+        "binding_model": None,
+        "min_len": 7,
+        "max_len": 30,
+        "charge_min": 2,
+        "charge_max": 4,
+        "missed_cleavages": 2,
+        "max_var_mods": 1,
+        "var_mods": ["Oxidation@M", "Acetyl@Protein_N-term"],
+    }
+    return raw
 
 
 def _full_config() -> dict:
@@ -24,7 +47,18 @@ def _full_config() -> dict:
         "tools": {"diann_exe": "/diann", "diann_scripts_dir": "/scripts"},
         "inference": {"hydra_overrides": ["data=x"]},
         "filter": {"min_score": 0.9, "require_full_coverage": True, "mass_equiv": True},
-        "speclib": {"hla_threshold": 0.9, "binding_model": None, "min_len": 8, "max_len": 14},
+        "speclib": {
+            "mode": "hla",
+            "hla_threshold": 0.9,
+            "binding_model": None,
+            "min_len": 8,
+            "max_len": 14,
+            "charge_min": 1,
+            "charge_max": 3,
+            "missed_cleavages": 1,
+            "max_var_mods": 0,
+            "var_mods": [],
+        },
         "slurm": {
             "partitions": {"cpu": ["cpu-a", "cpu-b"], "gpu": ["gpu-a"]},
             "resources": {
@@ -463,3 +497,71 @@ def test_run_diann_search_writes_selected_slurm_profile_to_diann_config(
     config_text = config_path.read_text(encoding="utf-8")
     assert f'partition="{expected_partition}"' in config_text
     assert f'nodelist="{expected_nodelist}"' in config_text
+
+
+def test_load_config_parses_speclib_mode(tmp_path: Path) -> None:
+    hla_dir = tmp_path / "hla"
+    hla_dir.mkdir()
+    tryptic_dir = tmp_path / "tryptic"
+    tryptic_dir.mkdir()
+    hla_config = _write_config(hla_dir, _full_config())
+    tryptic_config = _write_config(tryptic_dir, _tryptic_config())
+
+    hla_settings = load_dia_search_config(hla_config)
+    tryptic_settings = load_dia_search_config(tryptic_config)
+
+    assert hla_settings.speclib_mode is SpecLibMode.HLA
+    assert tryptic_settings.speclib_mode is SpecLibMode.TRYPTIC
+    assert tryptic_settings.var_mods == ["Oxidation@M", "Acetyl@Protein_N-term"]
+    assert tryptic_settings.charge_min == 2
+    assert tryptic_settings.charge_max == 4
+    assert tryptic_settings.missed_cleavages == 2
+
+
+def test_run_diann_search_hla_mode_writes_nonspecific_flags(tmp_path: Path, monkeypatch) -> None:
+    _search_dir, config_path, _command = _run_diann_search_from_raw_config(tmp_path, monkeypatch, _full_config())
+
+    config_text = config_path.read_text(encoding="utf-8")
+    assert dia_search_core.ALL_20_CUT in config_text
+    assert "Cysteinyl" in config_text
+    assert "min_pr_charge=1" in config_text
+    assert "max_pr_charge=4" in config_text
+    assert "missed_cleavages=1" in config_text
+
+
+def test_run_diann_search_tryptic_mode_writes_tryptic_flags(tmp_path: Path, monkeypatch) -> None:
+    _search_dir, config_path, _command = _run_diann_search_from_raw_config(tmp_path, monkeypatch, _tryptic_config())
+
+    config_text = config_path.read_text(encoding="utf-8")
+    assert "--cut K*;R*" in config_text
+    assert "--unimod4" in config_text
+    assert "--met-excision" in config_text
+    assert "--var-mods 1" in config_text
+    assert "--var-mod UniMod:35;15.994915;M" in config_text
+    assert "--var-mod UniMod:1;42.010565;*n" in config_text
+    assert "min_pr_charge=2" in config_text
+    assert "max_pr_charge=4" in config_text
+    assert "missed_cleavages=2" in config_text
+    assert dia_search_core.ALL_20_CUT not in config_text
+    assert "Cysteinyl" not in config_text
+
+
+def test_generate_speclib_forwards_mode_and_mods(tmp_path: Path, monkeypatch) -> None:
+    config = _write_config(tmp_path, _tryptic_config())
+    captured: list[list[str]] = []
+
+    def fake_run(command, check):
+        captured.append(command)
+        return subprocess.CompletedProcess(args=command, returncode=0)
+
+    monkeypatch.setattr(dia_search.subprocess, "run", fake_run)
+
+    result = CliRunner().invoke(dia_search.app, ["generate-speclib", "--config", str(config)])
+
+    assert result.exit_code == 0, result.output
+    command = captured[0]
+    assert "--mode" in command
+    assert command[command.index("--mode") + 1] == "tryptic"
+    assert command[command.index("--var-mods") + 1] == "Oxidation@M,Acetyl@Protein_N-term"
+    assert command[command.index("--charge-max") + 1] == "4"
+    assert command[command.index("--missed-cleavages") + 1] == "2"

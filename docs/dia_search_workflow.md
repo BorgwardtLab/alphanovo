@@ -2,9 +2,14 @@
 
 The DIA search commands keep AlphaNovo preparation, spectral-library generation, DIA-NN execution, and reporting in one configured workflow. Run commands from the repository root; generated outputs belong outside the repository.
 
+The workflow supports two spectral-library modes, selected by `speclib.mode`:
+
+- `hla` — reference peptides are selected with an MHC binding classifier (no digestion), spectra are predicted with the HLA peptdeep models, and DIA-NN searches with a non-specific 20-residue cut plus the Cysteinyl modification. Configs: `humanp1.yaml`, `humanp2.yaml`, `mouse.yaml`, `humanp1_ifng.yaml`.
+- `tryptic` — the whole extended FASTA (reference proteins plus the appended AlphaNovo peptide entries) is tryptically digested together with the generic peptdeep models, and DIA-NN searches with trypsin (`--cut K*,R*`), fixed carbamidomethyl (`--unimod4`), N-term Met excision, and the configured variable modifications. Each AlphaNovo entry is a single-peptide "protein", so its intact sequence is kept when it has at most `missed_cleavages` internal cleavage sites and is otherwise represented by its tryptic fragments — matching the established DIA-NN library-from-FASTA behaviour. Config: `lab_cohort_tryptic.yaml`.
+
 ## Configuration
 
-Per-dataset configs live in [`scripts/dia_search/configs/`](../scripts/dia_search/configs/) (e.g. `humanp1.yaml`, `humanp2.yaml`, `mouse.yaml`). Copy one and fill in absolute paths, or write a new file with the schema below. Every key is required: the loader reads values directly, so a missing section or key fails loudly with a `KeyError` rather than falling back to a default. The optional paths (`checkpoint`, `hdf_dir`, `binding_model`) must still be present as keys but may be `null`.
+Per-dataset configs live in [`scripts/dia_search/configs/`](../scripts/dia_search/configs/). Copy one and fill in absolute paths, or write a new file with the schema below. Every key is required: the loader reads values directly, so a missing section or key fails loudly with a `KeyError` rather than falling back to a default. The optional paths (`checkpoint`, `hdf_dir`, `binding_model`) must still be present as keys but may be `null`.
 
 ```yaml
 paths:
@@ -31,24 +36,41 @@ filter:
   mass_equiv: true
 
 speclib:
-  hla_threshold: 0.9
-  binding_model: null   # null uses the built-in pretrained human HLA model
-  min_len: 8
-  max_len: 14
+  mode: tryptic                       # 'hla' or 'tryptic'
+  hla_threshold: 0.9                  # [hla] binding probability threshold; unused in tryptic mode
+  binding_model: null                 # [hla] null uses the built-in pretrained human HLA model
+  min_len: 7                          # peptide length window (hla: 8-14, tryptic: e.g. 7-30)
+  max_len: 30
+  charge_min: 1                       # precursor charge range for the library (both modes)
+  charge_max: 4
+  missed_cleavages: 1                 # DIA-NN missed cleavages; tryptic library digestion too
+  max_var_mods: 1                     # [tryptic] max variable modifications per peptide
+  var_mods:                           # [tryptic] peptdeep variable modification names
+    - Oxidation@M
+    - Acetyl@Protein_N-term
 
 slurm:
   defaults: default_slurm.yaml
   # Default is hpcl92. Use hpcl94c if you do not have access to hpcl92.
   # profile: hpcl94c
-  # Optional overrides can be added here. Example:
-  # diann:
-  #   first_search:
-  #     cpus: 12
+  # A full tryptic digest of SwissProt+isoforms is millions of precursors; bump speclib GPU time/mem:
+  # resources:
+  #   speclib:
+  #     cpus: 8
+  #     mem: 128GB
+  #     time: "24:00:00"
+  #     gres: "gpu:1"
 ```
 
-CAM-to-CG/GC variants are part of mass-equivalence matching. There is no separate CAM setting; `mass_equiv: false` disables all mass-equivalent matching.
+`speclib.mode` switches both the peptdeep library generation and the DIA-NN digestion flags. Only `tryptic` mode reads `missed_cleavages`, `max_var_mods`, and `var_mods` for library generation; only `hla` mode reads `hla_threshold` and `binding_model`. The `charge_min`/`charge_max` window drives the peptdeep library in both modes and the DIA-NN precursor-charge range in `tryptic` mode (HLA searches keep the established 1-4 window). Every key must still be present regardless of mode. Kathrin's manual plasma runs used DIA-NN 2.2.0; this workflow requires 2.3.x.
+
+For `hla` mode, CAM-to-CG/GC variants are part of mass-equivalence matching. There is no separate CAM setting; `mass_equiv: false` disables all mass-equivalent matching.
 
 Shared SLURM defaults live in [`scripts/dia_search/configs/default_slurm.yaml`](../scripts/dia_search/configs/default_slurm.yaml). Dataset configs may override any nested value under `slurm`; values are merged recursively before validation. The default `hpcl92` profile uses `p.hpcl92` and pins DIA-NN jobs to `hpcl9201,hpcl9202,hpcl9203`. Users without hpcl92 access can set `slurm.profile: hpcl94c`, which uses `p.hpcl94c` with no nodelist pin. Explicit dataset-level overrides such as `slurm.partitions.cpu` or `slurm.diann.nodelist` still win after the selected profile is applied. The outer workflow is submitted with submitit. `slurm.partitions.cpu` is used for CPU-only workflow jobs and the inner DIA-NN searches; `slurm.partitions.gpu` is used for inference and spectral-library generation. The DIA-NN orchestration scripts are versioned under [`scripts/dia_search/diann/`](../scripts/dia_search/diann/). `tools.diann_scripts_dir` may be absolute or relative to the YAML config file. The workflow requires DIA-NN 2.3.x and validates `tools.diann_exe` before submitting search jobs. The merged `slurm.diann` resource values are written into `diann.config`; the shell orchestrator reads partition, nodelist, CPU, memory, and time settings from that file before submitting the first- and second-search `sbatch` calls. Wrapper Slurm logs stay in the wrapper `logs/` directory and are not copied into `paths.output_dir`.
+
+## Spectral-library environment
+
+`generate-speclib` runs [`scripts/dia_search/generate_speclib.py`](../scripts/dia_search/generate_speclib.py), which imports `peptdeep` (AlphaPeptDeep). `peptdeep` is not part of the repository's locked dependencies, so the spectral-library GPU job must run in an environment that has `peptdeep` installed (both `hla` and `tryptic` modes use it). Install it into that environment before submitting the workflow.
 
 ## Run the steps
 
