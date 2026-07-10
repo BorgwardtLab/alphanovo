@@ -7,6 +7,7 @@ import pytest
 import torch
 from pyprojroot import here
 
+from alphanovo.cli import tto as tto_cli
 from alphanovo.dataset.collate import Collator
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.run_adapter import RunAdapter
@@ -24,7 +25,7 @@ from alphanovo.tto.matching import (
 from alphanovo.tto.metrics import partition_metrics
 from alphanovo.tto.optimization import AdaptationConfig, adapt_run
 from alphanovo.tto.support import SupportCandidate, select_support
-from alphanovo.tto.workflow import _build_adaptation_batches
+from alphanovo.tto.workflow import _build_adaptation_batches, _build_adaptation_examples
 
 
 def test_fasta_matching_exact_il_and_ambiguity() -> None:
@@ -191,12 +192,14 @@ def test_build_adaptation_batches_honors_batch_size(alphabet) -> None:
             return self.items[index]
 
     model = SimpleNamespace(alphabet=alphabet, padding_idx=alphabet.padding_idx, device=torch.device("cpu"))
+    support = [_candidate(index, 0.9 + index * 0.01) for index in range(3)]
+    dataset = Dataset()
+    examples = _build_adaptation_examples(support, dataset, tolerance=50.0)
     batches = _build_adaptation_batches(
         model,
-        [_candidate(index, 0.9 + index * 0.01) for index in range(3)],
-        Dataset(),
+        support,
+        examples,
         Collator(alphabet),
-        tolerance=50.0,
         batch_size=2,
     )
 
@@ -278,6 +281,52 @@ def test_run_workflow_end_to_end(tmp_path, monkeypatch, mode: str) -> None:
         "tto.log",
     ):
         assert (output_dir / artifact).is_file()
+
+
+def test_sweep_prepares_each_run_once(tmp_path, monkeypatch) -> None:
+    manifest = tmp_path / "development.yaml"
+    manifest.write_text(
+        "runs:\n"
+        "  - name: run_a\n"
+        "    hdf: run_a.hdf\n"
+        "    fasta: proteome.fasta\n"
+        "  - name: run_b\n"
+        "    hdf: run_b.hdf\n"
+        "    fasta: proteome.fasta\n"
+    )
+    prepared_runs: list[str] = []
+    evaluated: list[tuple[str, AdaptationConfig]] = []
+
+    def controlled_prepare(_checkpoint, hdf, _fasta, *, overrides):
+        assert overrides == []
+        prepared_runs.append(hdf.name)
+        return hdf.name
+
+    def controlled_evaluate(prepared, _output_dir, config):
+        evaluated.append((prepared, config))
+        partition = {
+            "primary_non_support_pool": {
+                "score_0.9_correct_count": 1.0,
+                "score_0.9_selected_count": 1.0,
+                "total_count": 1.0,
+            }
+        }
+        return {
+            "baseline": partition,
+            "adapted": partition,
+            "encoder_adapter_norm": 0.0,
+            "decoder_adapter_norm": 0.0,
+        }
+
+    monkeypatch.setattr(tto_cli, "prepare_run", controlled_prepare)
+    monkeypatch.setattr(tto_cli, "run_prepared_workflow", controlled_evaluate)
+
+    tto_cli.sweep(manifest, tmp_path / "model.ckpt", tmp_path / "sweep", override=None)
+
+    assert prepared_runs == ["run_a.hdf", "run_b.hdf"]
+    assert len(evaluated) == 72
+    assert len({config.to_dict()["learning_rate"] for _prepared, config in evaluated}) == 3
+    assert (tmp_path / "sweep/sweep_selection.json").is_file()
 
 
 def test_zero_adapter_parity_and_external_state(alphanovo_model) -> None:
