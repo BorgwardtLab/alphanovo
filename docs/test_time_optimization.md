@@ -1,0 +1,95 @@
+# Per-run test-time optimization
+
+The episodic TTO workflow adapts one checkpoint to one raw/HDF run without
+changing checkpoint parameters. It first performs baseline constrained
+inference, resolves high-confidence predictions against a FASTA, optimizes two
+zero-initialized run vectors, and performs adapted inference. One vector shifts
+the encoder spectrum token and one shifts the decoder precursor embedding.
+
+## Run one HDF
+
+Run from the repository root:
+
+```bash
+uv run python scripts/tto.py run \
+  --checkpoint /path/model.ckpt \
+  --hdf /path/run.hdf \
+  --fasta /path/proteome.fasta \
+  --output-dir outputs/tto/run_name \
+  --override model.n_beams=5
+```
+
+The MVP accepts exactly one HDF and one accelerator process. Arrow/streaming
+inputs, directories containing multiple HDF files, and multi-device adaptation
+are rejected. The complete model stays in evaluation mode; only the external
+adapter receives gradients.
+
+## Pseudo-label protocol
+
+Only the top beam with score at least 0.9 is eligible. Predictions must resolve
+unambiguously to an exact, I/L-normalized, or single mass-equivalent FASTA
+substring. Multiple protein occurrences of the same substring are retained,
+while multiple distinct reference strings are excluded. Anchor-bag matches are
+not used.
+
+PTMs are projected only where the predicted and reference residues are
+unchanged and compatible. PTMs consumed by a substitution are dropped and
+sites after length-changing substitutions are shifted. Decoder-length and
+precursor-mass validation happen before support selection. At most five spectra
+are retained per resolved reference peptide; one label is enough to adapt.
+
+Fragment labels are generated dynamically against the post-preprocessing peak
+array with alphabase theoretical fragments and `annotate_spectrum`. The
+fragment tolerance deliberately equals `inference.precursor_mass_tol` (50 ppm
+by default) and is recorded in `metrics.json`.
+
+## Development sweep
+
+A manifest contains annotated development runs:
+
+```yaml
+runs:
+  - name: run_a
+    hdf: /path/run_a.hdf
+    fasta: /path/proteome.fasta
+```
+
+Run all 36 fixed configurations with:
+
+```bash
+uv run python scripts/tto.py sweep \
+  --manifest development.yaml \
+  --checkpoint /path/model.ckpt \
+  --output-dir outputs/tto/sweep
+```
+
+Selection pools the primary non-eligible partition across runs. Recall at score
+0.9 is maximized subject to precision not falling below baseline. Ties prefer
+higher precision, fewer steps, and smaller adapter norm. The selection artifact
+chooses no adaptation unless recall improves under the precision guard. Freeze
+the selected configuration before benchmark/test runs.
+
+## Artifacts and benchmark partitions
+
+Each run writes:
+
+- `baseline_predictions.csv` and `adapted_predictions.csv`
+- `fasta_matches.json`
+- `support_membership.json`
+- `projected_labels.json`
+- `adapter.pt`
+- `resolved_config.yaml`
+- `metrics.json`
+- `tto.log`
+
+Ground truth is consulted only after both inference passes and optimization
+finish. The primary metric partition contains spectra outside the complete
+eligible pseudo-label pool. Support and full-run partitions are secondary.
+Metrics include peptide precision/recall at score 0.9 and at the top 5%/10%,
+exact peptide recovery, amino-acid precision/recall, edit distance, support
+counts, adapter norms, fragment tolerance, and runtime.
+
+Support selection is transductive. Very small support sets, including a single
+label, can produce noisy updates; results should always report support size.
+Runs with no qualifying labels emit all artifacts, report the skip reason, and
+make adapted predictions identical to baseline.

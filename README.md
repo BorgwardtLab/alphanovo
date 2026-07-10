@@ -89,3 +89,9 @@ Paths are also filesystem/cluster dependent, you can override them in the config
 ```yaml
   - override /data: raven_massivekb_subset (can be changed to mpib_massivekb_subset)
 ```
+
+
+## Per-run test-time optimization
+
+See [the TTO workflow](docs/test_time_optimization.md) for single-run adaptation,
+development sweeps, benchmark partitions, artifacts, and MVP limitations.

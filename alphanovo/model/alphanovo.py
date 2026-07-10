@@ -25,6 +25,7 @@ from alphanovo.model.mixins import (
 )
 from alphanovo.model.optimizers import AdamWConfig, OptimizerConfig, build_optimizer
 from alphanovo.model.outputs import InferenceOutput
+from alphanovo.model.run_adapter import RunAdapter
 from alphanovo.model.schedulers import create_lr_scheduler
 from alphanovo.tokenizers import Alphabet
 
@@ -370,6 +371,7 @@ class AlphaNovo(
         batch: BatchDict,
         *,
         prediction_method: Literal["greedy", "constrained"] = "greedy",
+        run_adapter: RunAdapter | None = None,
     ) -> InferenceOutput:
         """
         Perform inference on a batch of spectra.
@@ -411,6 +413,7 @@ class AlphaNovo(
             precursors=batch["precursors"],
             context=context,
             peak_features=peak_features,
+            encoder_shift=None if run_adapter is None else run_adapter.encoder_shift,
         )
         if prediction_method == "greedy":
             return self._autoregressive_greedy_decode(
@@ -419,6 +422,7 @@ class AlphaNovo(
                 batch=batch,
                 context=context,
                 encoder_mz=encoder_mz,
+                decoder_shift=None if run_adapter is None else run_adapter.decoder_shift,
             )
         if prediction_method == "constrained":
             return self._constrained_generation(
@@ -427,6 +431,7 @@ class AlphaNovo(
                 batch=batch,
                 context=context,
                 encoder_mz=encoder_mz,
+                decoder_shift=None if run_adapter is None else run_adapter.decoder_shift,
             )
         raise ValueError(f"prediction_method must be 'greedy' or 'constrained', got '{prediction_method}'")
 
@@ -439,6 +444,7 @@ class AlphaNovo(
         precursors: torch.Tensor | None = None,  # shape (batch, 3) or (batch, 2) as you use it
         encoder_mz: torch.Tensor | None = None,  # shape (batch, n_peaks+1)
         context: torch.Tensor | None = None,  # projected context vectors, shape (batch, dim_model)
+        decoder_shift: torch.Tensor | None = None,
         # NOTE: beam_scorer is not used in forward(). It exists solely to satisfy
         # HuggingFace's generate() validation, which checks that all model_kwargs
         # are accepted by either prepare_inputs_for_generation() or forward().
@@ -471,6 +477,7 @@ class AlphaNovo(
             memory_key_padding_mask,
             encoder_mz,
             context=context,
+            decoder_shift=decoder_shift,
         ).logits
         return ModelOutput(logits=logits)
 

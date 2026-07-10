@@ -48,13 +48,14 @@ class InferenceHelpersMixin:
         Softmax layer.
     """
 
-    def _autoregressive_greedy_decode(
+    def _autoregressive_greedy_decode(  # noqa: PLR0913
         self,
         encoder_outputs: BaseModelOutput,
         encoder_attention_mask: torch.Tensor,
         batch: BatchDict,
         context: torch.Tensor | None = None,
         encoder_mz: torch.Tensor | None = None,
+        decoder_shift: torch.Tensor | None = None,
     ) -> InferenceOutput:
         """Perform autoregressive greedy decoding.
 
@@ -100,6 +101,7 @@ class InferenceHelpersMixin:
                 encoder_attention_mask,
                 encoder_mz,
                 context=context,
+                decoder_shift=decoder_shift,
             ).logits
 
             # Get logits and probs for the last position only
@@ -365,13 +367,14 @@ class InferenceHelpersMixin:
 
         return logits_processor, stopping_criteria
 
-    def _constrained_generation(
+    def _constrained_generation(  # noqa: PLR0913
         self,
         encoder_outputs: BaseModelOutput,
         encoder_attention_mask: torch.Tensor,
         batch: BatchDict,
         context: torch.Tensor | None = None,
         encoder_mz: torch.Tensor | None = None,
+        decoder_shift: torch.Tensor | None = None,
     ) -> InferenceOutput:
         """Perform constrained generation using beam search with optional constraints.
 
@@ -409,6 +412,7 @@ class InferenceHelpersMixin:
             "precursors": precursors,
             "encoder_mz": encoder_mz,
             "context": context,
+            "decoder_shift": decoder_shift,
             "generation_config": self.generation_config,
         }
 
