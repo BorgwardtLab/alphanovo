@@ -297,6 +297,7 @@ class PeptideDecoder(nn.Module):
         encoder_mz: torch.Tensor,
         context: torch.Tensor | None = None,
         packed_encoder: PackedEncoderOutput | None = None,
+        decoder_shift: torch.Tensor | None = None,
         *,
         return_aux_cache: bool = False,
     ) -> DecoderOutput:
@@ -372,6 +373,21 @@ class PeptideDecoder(nn.Module):
             embed_tokens = self._apply_token_dropout(tokens)
 
         precursor_embedding = self._encode_precursors(precursors)  # (batch, 1, dim_model)
+
+        if decoder_shift is not None:
+            if decoder_shift.shape[-1] != precursor_embedding.shape[-1]:
+                raise ValueError(
+                    "decoder_shift width must match dim_model: "
+                    f"{decoder_shift.shape[-1]} != {precursor_embedding.shape[-1]}"
+                )
+            shift = decoder_shift
+            if shift.ndim == 1:
+                shift = shift.view(1, 1, -1)
+            elif shift.ndim == 2:
+                shift = shift.unsqueeze(1)
+            else:
+                raise ValueError("decoder_shift must have shape (D,) or (B, D).")
+            precursor_embedding = precursor_embedding + shift
 
         if self.use_context and context is not None:
             precursor_embedding = precursor_embedding + context.unsqueeze(1)  # (B, D) -> (B, 1, D)

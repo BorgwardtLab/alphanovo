@@ -73,6 +73,7 @@ class EncoderDecoderGenerationMixin:
         precursors: torch.Tensor | None = None,
         context: torch.Tensor | None = None,
         peak_features: torch.Tensor | None = None,
+        encoder_shift: torch.Tensor | None = None,
     ) -> tuple[BaseModelOutput, torch.Tensor, torch.Tensor]:
         """Encode the input spectra.
 
@@ -102,6 +103,7 @@ class EncoderDecoderGenerationMixin:
             precursors=precursors,
             context=context,
             peak_features=peak_features,
+            encoder_shift=encoder_shift,
         )
         return (
             BaseModelOutput(last_hidden_state=encoder_output.last_hidden_state),
@@ -131,6 +133,7 @@ class EncoderDecoderGenerationMixin:
             "precursors": model_kwargs.get("precursors"),
             "encoder_mz": model_kwargs.get("encoder_mz"),
             "context": model_kwargs.get("context"),
+            "decoder_shift": model_kwargs.get("decoder_shift"),
             # NOTE: beam_scorer is passed through but not actually used by forward().
             # It's included here to satisfy HuggingFace's validation.
             "beam_scorer": model_kwargs.get("beam_scorer"),

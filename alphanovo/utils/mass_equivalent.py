@@ -5,12 +5,23 @@ single AA <-> di-AA pairs (e.g. N <-> GG, Q <-> AG) and di-AA <-> di-AA
 pairs (e.g. AD <-> EG). This module generates all single-substitution
 mass-equivalent variants of a peptide and can check them against a set of
 known sequences or a FASTA proteome.
+
+It also enumerates PTM-driven equivalences: a modified residue whose elemental
+composition is identical to an unmodified residue run (e.g. Deamidated@N <-> D,
+Acetyl@K <-> GI). These are matched on exact composition rather than a mass
+tolerance because the confusable species are compositionally identical, so any
+looser rule would fuse genuinely distinct near-isobars.
 """
 
+import re
+from collections import Counter
+from dataclasses import dataclass
 from itertools import product
 
-from alphabase.constants.aa import calc_AA_masses
+from alphabase.constants.aa import aa_formula, calc_AA_masses
+from alphabase.constants.modification import MOD_DF
 
+from alphanovo.constants import MODIFICATIONS
 from alphanovo.utils.anchor_bag_matcher import normalize_il
 
 STANDARD_AMINO_ACIDS = "GAVLIPFWMSTCYHDENQKR"
@@ -19,6 +30,95 @@ AA_MASS: dict[str, float] = {
 }
 MASS_TOL = 0.02
 CAM_MODIFICATION = "Carbamidomethyl@C"
+
+_ELEMENT_COUNT = re.compile(r"([A-Z][a-z]?)\((-?\d+)\)")
+
+
+def _parse_composition(formula: str) -> Counter[str]:
+    """Parse an alphabase formula string such as ``C(4)H(6)N(2)O(2)S(0)`` into element counts."""
+    counts: Counter[str] = Counter()
+    for element, number in _ELEMENT_COUNT.findall(formula):
+        counts[element] += int(number)
+    return counts
+
+
+_AA_COMPOSITION: dict[str, Counter[str]] = {
+    aa: _parse_composition(aa_formula.loc[aa, "formula"]) for aa in STANDARD_AMINO_ACIDS
+}
+_MOD_COMPOSITION: dict[str, str] = dict(zip(MOD_DF["mod_name"], MOD_DF["composition"], strict=False))
+
+
+def _canonical(counts: Counter[str]) -> frozenset[tuple[str, int]]:
+    """Composition as a hashable set, dropping zero counts so ``S(0)`` compares equal to absent S."""
+    return frozenset((element, number) for element, number in counts.items() if number != 0)
+
+
+def _run_composition(residues: str) -> Counter[str]:
+    total: Counter[str] = Counter()
+    for aa in residues:
+        total += _AA_COMPOSITION[aa]
+    return total
+
+
+@dataclass(frozen=True)
+class ModEquivalence:
+    """A modified residue and an unmodified residue run of identical elemental composition.
+
+    The two are mass-indistinguishable by construction (same formula), so a de novo
+    prediction may place either where the other is genome-encoded. ``modified_residue``
+    carries ``modification``; ``unmodified_residues`` is the composition-identical run.
+    """
+
+    modified_residue: str
+    modification: str
+    unmodified_residues: str
+
+
+def build_mod_equivalences(*, max_reference_length: int = 2) -> list[ModEquivalence]:
+    """Enumerate PTM-driven composition equivalences within the model's modification vocabulary.
+
+    Only residue-anchored modifications (whose location is a single amino acid) are
+    considered, since terminal modifications do not substitute for a residue. For each
+    modified residue, every unmodified residue run of length up to ``max_reference_length``
+    with an identical elemental composition is emitted.
+
+    Parameters
+    ----------
+    max_reference_length : int
+        Longest unmodified residue run considered on the reference side.
+
+    Returns
+    -------
+    list[ModEquivalence]
+        Composition-identical (modified residue, unmodified run) pairs, ordered
+        deterministically by modification then reference run.
+
+    Example
+    -------
+    >>> from alphanovo.utils.mass_equivalent import build_mod_equivalences
+    >>> equivalences = build_mod_equivalences()
+    >>> sorted({(e.modification, e.unmodified_residues) for e in equivalences if e.modification.startswith("Deamidated")})
+    [('Deamidated@N', 'D'), ('Deamidated@Q', 'E')]
+    """
+    runs_by_composition: dict[frozenset[tuple[str, int]], list[str]] = {}
+    for length in range(1, max_reference_length + 1):
+        for residues in product(STANDARD_AMINO_ACIDS, repeat=length):
+            run = "".join(residues)
+            runs_by_composition.setdefault(_canonical(_run_composition(run)), []).append(run)
+
+    equivalences: list[ModEquivalence] = []
+    for token in MODIFICATIONS:
+        mod_name = token.strip("[]")
+        location = mod_name.split("@", 1)[1]
+        if len(location) != 1 or location not in _AA_COMPOSITION:
+            continue
+        modified_composition = _run_composition(location) + _parse_composition(_MOD_COMPOSITION[mod_name])
+        for run in runs_by_composition.get(_canonical(modified_composition), []):
+            if run == location:
+                continue
+            equivalences.append(ModEquivalence(location, mod_name, run))
+    equivalences.sort(key=lambda item: (item.modification, item.unmodified_residues))
+    return equivalences
 
 
 def build_swap_table() -> list[tuple[str, str]]:

@@ -207,6 +207,7 @@ class SpectrumEncoder(torch.nn.Module):
         context: torch.Tensor | None = None,
         peak_features: torch.Tensor | None = None,
         precursors: torch.Tensor | None = None,
+        encoder_shift: torch.Tensor | None = None,
     ) -> EncoderOutput:
         """The forward pass.
 
@@ -249,6 +250,20 @@ class SpectrumEncoder(torch.nn.Module):
             peaks = peaks + self.peak_feature_proj(peak_features)
 
         latent_spectra = self.latent_spectrum.expand(peaks.shape[0], -1, -1)
+
+        if encoder_shift is not None:
+            if encoder_shift.shape[-1] != latent_spectra.shape[-1]:
+                raise ValueError(
+                    f"encoder_shift width must match dim_model: {encoder_shift.shape[-1]} != {latent_spectra.shape[-1]}"
+                )
+            shift = encoder_shift
+            if shift.ndim == 1:
+                shift = shift.view(1, 1, -1)
+            elif shift.ndim == 2:
+                shift = shift.unsqueeze(1)
+            else:
+                raise ValueError("encoder_shift must have shape (D,) or (B, D).")
+            latent_spectra = latent_spectra + shift
 
         if self.use_context and context is not None:
             latent_spectra = latent_spectra + context.unsqueeze(1)  # (B, D) -> (B, 1, D)
