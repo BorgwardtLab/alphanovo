@@ -18,9 +18,28 @@ from alphanovo.cli.extend_fasta import FilterOptions, extend_fasta
 
 ALL_20_CUT = "--cut K*;R*;G*;A*;V*;L*;I*;P*;F*;W*;M*;S*;T*;C*;Y*;H*;D*;E*;N*;Q*"
 CYSTEINYL_MODS = "--mod Cysteinyl;119.004099 --mod Cysteinyl@C;119.004099"
+TRYPTIC_CUT = "--cut K*;R*"
+# DIA-NN variable-modification flags keyed by their peptdeep modification name. Semicolons stand
+# in for commas because the DIA-NN orchestrator converts ';' back to ',' to survive SLURM parsing.
+DIANN_VAR_MOD_FLAGS = {
+    "Oxidation@M": "--var-mod UniMod:35;15.994915;M",
+    "Acetyl@Protein_N-term": "--var-mod UniMod:1;42.010565;*n",
+}
 BASH_EXECUTABLE = "/usr/bin/bash"
 EXPECTED_DIANN_VERSION_PREFIX = "2.3."
 DIANN_VERSION_PATTERN = re.compile(r"^DIA-NN\s+([0-9]+(?:\.[0-9]+){1,2})\b", re.MULTILINE)
+
+
+class SpecLibMode(StrEnum):
+    """Spectral-library generation strategy for a DIA search run.
+
+    ``hla`` selects reference peptides with an MHC binding classifier and predicts spectra with
+    the HLA peptdeep models; ``tryptic`` digests reference proteins with an enzyme and predicts
+    spectra with the generic peptdeep models. The mode also switches the DIA-NN digestion flags.
+    """
+
+    HLA = "hla"
+    TRYPTIC = "tryptic"
 
 
 class DiaSearchStep(StrEnum):
@@ -115,10 +134,16 @@ class DiaSearchConfig:
     min_score: float
     require_full_coverage: bool
     mass_equiv: bool
+    speclib_mode: SpecLibMode
     hla_threshold: float
     binding_model: Path | None
     min_len: int
     max_len: int
+    charge_min: int
+    charge_max: int
+    missed_cleavages: int
+    var_mods: list[str]
+    max_var_mods: int
     cpu_partitions: list[str]
     gpu_partitions: list[str]
     resources: dict[DiaSearchStep, SlurmResources]
@@ -296,10 +321,16 @@ def load_dia_search_config(path: Path) -> DiaSearchConfig:
         min_score=float(filtering["min_score"]),
         require_full_coverage=bool(filtering["require_full_coverage"]),
         mass_equiv=bool(filtering["mass_equiv"]),
+        speclib_mode=SpecLibMode(str(speclib["mode"])),
         hla_threshold=float(speclib["hla_threshold"]),
         binding_model=_optional_path(speclib["binding_model"]),
         min_len=int(speclib["min_len"]),
         max_len=int(speclib["max_len"]),
+        charge_min=int(speclib["charge_min"]),
+        charge_max=int(speclib["charge_max"]),
+        missed_cleavages=int(speclib["missed_cleavages"]),
+        var_mods=list(speclib["var_mods"]),
+        max_var_mods=int(speclib["max_var_mods"]),
         cpu_partitions=_partition_list(slurm["partitions"]["cpu"]),
         gpu_partitions=_partition_list(slurm["partitions"]["gpu"]),
         resources={step: _load_slurm_resource(slurm["resources"][key]) for step, key in RESOURCE_CONFIG_KEYS.items()},
@@ -343,6 +374,20 @@ def extend_reference_fasta(config: DiaSearchConfig, prediction_patterns: Iterabl
     return output_path
 
 
+def _diann_digest_flags(config: DiaSearchConfig) -> tuple[str, int, int]:
+    """Return DIA-NN ``(custom_mods, min_pr_charge, max_pr_charge)`` for the configured mode.
+
+    HLA searches use a non-specific 20-residue cut plus the Cysteinyl modification and keep the
+    established charge 1-4 window. Tryptic searches use trypsin, fixed carbamidomethyl, N-term Met
+    excision, the configured variable modifications, and the configured precursor-charge range.
+    """
+    if config.speclib_mode is SpecLibMode.HLA:
+        return f"{CYSTEINYL_MODS} {ALL_20_CUT}", 1, 4
+    flags = [TRYPTIC_CUT, "--unimod4", "--met-excision", f"--var-mods {config.max_var_mods}"]
+    flags.extend(DIANN_VAR_MOD_FLAGS[name] for name in config.var_mods)
+    return " ".join(flags), config.charge_min, config.charge_max
+
+
 def run_diann_search(config: DiaSearchConfig, *, skip_first_search: bool = False) -> Path:
     """Run the established DIA-NN orchestration scripts for an extended library.
 
@@ -384,6 +429,7 @@ def run_diann_search(config: DiaSearchConfig, *, skip_first_search: bool = False
     )
 
     config.output_dir.mkdir(parents=True, exist_ok=True)
+    custom_mods, min_pr_charge, max_pr_charge = _diann_digest_flags(config)
     config_path = config.output_dir / "diann.config"
     config_path.write_text(
         "\n".join(
@@ -407,10 +453,10 @@ def run_diann_search(config: DiaSearchConfig, *, skip_first_search: bool = False
                 "max_pr_mz=1800",
                 "min_fr_mz=200",
                 "max_fr_mz=1800",
-                "min_pr_charge=1",
-                "max_pr_charge=4",
-                "missed_cleavages=1",
-                f'custom_mods="{CYSTEINYL_MODS} {ALL_20_CUT}"',
+                f"min_pr_charge={min_pr_charge}",
+                f"max_pr_charge={max_pr_charge}",
+                f"missed_cleavages={config.missed_cleavages}",
+                f'custom_mods="{custom_mods}"',
                 "full_unimod=no",
                 f"cpus_first_search={config.diann_first_search.cpus}",
                 f'mem_first_search="{config.diann_first_search.mem}"',
