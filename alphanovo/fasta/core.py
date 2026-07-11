@@ -268,10 +268,13 @@ def _cam_variants(query: PeptideQuery) -> Iterator[_Variant]:
         return
     underlying, cam_sites = _parse_modified_sequence(query.modified_sequence)
     if normalize_il(underlying) != normalize_il(query.sequence):
-        raise ValueError(
-            "Modified prediction does not resolve to its unmodified peptide: "
+        # A single inconsistent prediction must not abort a whole batch match; skip its
+        # CAM expansion and let exact/IL/standard mass-equivalent matching still apply.
+        logger.debug(
+            "Skipping CAM expansion; modified prediction does not resolve to its unmodified peptide: "
             f"{query.modified_sequence!r} versus {query.sequence!r}"
         )
+        return
     for replacements in product(("CG", "GC"), repeat=len(cam_sites)):
         replacement_by_site = dict(zip(cam_sites, replacements, strict=True))
         reference_parts: list[str] = []
