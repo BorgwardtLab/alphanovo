@@ -202,3 +202,80 @@ Support selection is transductive. Very small support sets, including a single
 label, can produce noisy updates; results should always report support size.
 Runs with no qualifying labels emit all artifacts, report the skip reason, and
 make adapted predictions identical to baseline.
+
+
+## Full-model pseudo-label fine-tuning
+
+The full-model pilot reuses the same uniquely FASTA-resolved projected labels as
+the vector adapter, but passes no `RunAdapter` to the model. Every screen task
+loads a fresh checkpoint, marks every checkpoint parameter trainable, and runs
+the configured model in training mode so dropout 0.1 and token dropout 0.2 are
+active. Evaluation returns the model to evaluation mode.
+
+A fresh combined Muon/AdamW optimizer is constructed for every task. Muon uses
+momentum 0.95, Nesterov updates, five Newton–Schulz steps, and
+`match_rms_adamw`; both optimizer groups use zero weight decay. No scheduler,
+checkpoint optimizer state, weight anchoring, or adapter state is used.
+Non-finite losses or gradients fail the task, and the global gradient norm is
+clipped to 1.0.
+
+Write the fixed 18-arm grid and run one held-out configuration with:
+
+```bash
+uv run python scripts/tto_batch.py write-full-finetune-grid \
+  --output outputs/tto/full_finetune/grid.csv
+
+uv run python scripts/tto_batch.py full-finetune-config \
+  --manifest outputs/tto/batch_manifest.yaml \
+  --held-out C12 \
+  --output-dir outputs/tto/full_finetune \
+  --cache-dir outputs/tto/support_cache_t070_c5 \
+  --config-index 0
+```
+
+Each update consumes exactly one complete effective batch of 64 spectra from
+the seeded, shuffled, injection-balanced list. The 10, 30, and 100 update
+budgets therefore consume 640, 1,920, and 6,400 spectra. A GPU smoke command
+runs one full-loss update at batch 64; if that OOMs, micro-batch 32 with two
+accumulation steps preserves the same effective batch:
+
+```bash
+uv run python scripts/tto_batch.py full-finetune-smoke \
+  --manifest outputs/tto/batch_manifest.yaml \
+  --held-out C12 \
+  --output-dir outputs/tto/full_finetune \
+  --cache-dir outputs/tto/support_cache_t070_c5
+```
+
+Screen outputs contain baseline and adapted predictions, an enriched spectral
+library, loss and gradient trajectories, encoder/decoder/head parameter-delta
+norms, gradient-bearing parameter counts, prediction churn, FASTA-map
+diagnostics, runtime, and resolved configuration. They deliberately contain no
+model or optimizer state.
+
+Only a promoted configuration is fitted on all injections and saved:
+
+```bash
+uv run python scripts/tto_batch.py fit-full-finetune-production \
+  --manifest outputs/tto/batch_manifest.yaml \
+  --output-dir outputs/tto/full_finetune/production \
+  --cache-dir outputs/tto/support_cache_t070_c5 \
+  --config-index 0
+
+uv run python scripts/tto_batch.py infer-full-finetune-production \
+  --manifest outputs/tto/batch_manifest.yaml \
+  --output-dir outputs/tto/full_finetune/production \
+  --config-index 0 \
+  --injection C12
+```
+
+The production fitter writes one CPU-portable `model_state.pt`. Production
+inference starts from the checkpoint architecture, strict-loads that full state,
+enters evaluation mode, and writes one injection's predictions and diagnostics.
+
+The fair-union screen builder accepts a control grid so the zero-adapter
+baseline, all direct-fine-tuning arms, and an existing vector winner share one
+DIA-NN search space. `rank-full-finetune-screen` promotes only arms with more
+than 18,736 total confirmations and at least 17,905 confirmations in two or
+more replicates. Passing arms rank by total confirmations, then replicate-
+supported confirmations, then confirmation rate.

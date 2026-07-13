@@ -290,3 +290,27 @@ The winning adapter nevertheless changed about 74.2% of top predictions. Its
 mean held-out encoder and decoder vector norms were approximately 30.8 and 22.5.
 The combination of broad prediction churn, 1,577 introduced confirmations, and
 789 lost baseline confirmations shows that the adapter is strong but blunt.
+
+
+## Full-model fine-tuning pilot
+
+The direct checkpoint fine-tuning implementation is developed on
+`feat/tto-full-finetune`; the former unused `feat/tto-lora` branch and
+worktree were renamed before implementation. No file under
+`alphanovo/model/` is changed by this pilot.
+
+The fixed screen uses the existing `support_cache_t070_c5`, filtered to score
+at least 0.90 and cap 5 with no PIF filter. It contains 18 arms from three paired
+Muon/AdamW rates, three exact optimizer-update budgets, and two losses. Held-out
+conditions C12, C9, C8, and D2 produce 72 tasks. The fair union also contains
+the zero-adapter baseline and `trajectory_lr010_l2001_e8`.
+
+Repository experiment definitions are under
+`experiments/tto/full_finetune_v1/`. External artifacts and SLURM receipts use:
+
+`/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/tto_runs/batch_pilot_8condition/full_finetune_v1/`
+
+Promotion requires both more than 18,736 total confirmations and at least
+17,905 confirmations in two or more replicates. Until the GPU smoke and fair
+union complete, no production configuration is selected and no production
+model state is written.

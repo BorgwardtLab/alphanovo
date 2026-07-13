@@ -2,7 +2,12 @@ from pathlib import Path
 
 import pandas as pd
 
-from scripts.tto_dia_union import _condition_metrics, build_union
+from scripts.tto_dia_union import (
+    _condition_metrics,
+    build_screen_union,
+    build_union,
+    rank_full_finetune_screen,
+)
 
 
 def test_condition_metrics_compare_configs_in_one_dia_search_space() -> None:
@@ -64,3 +69,71 @@ def test_production_union_contains_only_frozen_three_arms(tmp_path: Path) -> Non
 
     membership = pd.read_csv(tmp_path / "union" / "membership.csv")
     assert set(membership["config"]) == set(paths)
+
+
+def test_screen_union_includes_external_vector_control(tmp_path: Path) -> None:
+    class Injection:
+        name = "C12"
+        self_label_speclib = tmp_path / "baseline" / "adapted_speclib.hdf"
+        dia_raws = (tmp_path / "C12.raw",)
+
+    class Manifest:
+        fasta = tmp_path / "reference.fasta"
+        injections = (Injection(),)
+
+    Manifest.fasta.write_text(">p\nPEPTIDEK\n", encoding="utf-8")
+    Injection.dia_raws[0].touch()
+    paths = {
+        "baseline": Injection.self_label_speclib.parent / "adapted_predictions.csv",
+        "config_00": tmp_path / "screen/folds/held_out_C12/config_00/adapted_predictions.csv",
+        "vector_winner": tmp_path / "vector/held_out_C12/winner/adapted_predictions.csv",
+    }
+    for index, prediction_path in enumerate(paths.values()):
+        prediction_path.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame({"spec_idx": [index], "sequence": [f"PEPTIDE{chr(65 + index)}"], "score": [0.95]}).to_csv(
+            prediction_path, index=False
+        )
+    grid = tmp_path / "grid.csv"
+    pd.DataFrame({"name": ["config_00"]}).to_csv(grid, index=False)
+    controls = tmp_path / "controls.csv"
+    pd.DataFrame(
+        {
+            "name": ["vector_winner"],
+            "prediction_path": [str(tmp_path / "vector/held_out_{condition}/winner/adapted_predictions.csv")],
+        }
+    ).to_csv(controls, index=False)
+
+    build_screen_union(
+        Manifest(),
+        tmp_path / "screen",
+        grid,
+        ("C12",),
+        tmp_path / "union",
+        control_grid=controls,
+    )
+
+    membership = pd.read_csv(tmp_path / "union/membership.csv")
+    assert set(membership["config"]) == set(paths)
+
+
+def test_full_finetune_promotion_gate_is_strict_and_ranked(tmp_path: Path) -> None:
+    pooled = tmp_path / "pooled.csv"
+    pd.DataFrame(
+        {
+            "config": ["config_00", "config_01", "config_02", "vector_winner"],
+            "confirmed": [18_736, 18_737, 18_740, 18_736],
+            "confirmed_2plus_replicates": [17_906, 17_905, 17_904, 17_905],
+            "confirmation_rate": [0.9, 0.7, 0.8, 0.75],
+        }
+    ).to_csv(pooled, index=False)
+    grid = tmp_path / "grid.csv"
+    pd.DataFrame({"name": ["config_00", "config_01", "config_02"]}).to_csv(grid, index=False)
+
+    result = rank_full_finetune_screen(pooled, grid, tmp_path / "promotion.json")
+
+    assert result["passing_arms"] == ["config_01"]
+    assert result["selected"] == "config_01"
+    assert result["promote"] is True
+    ranking = pd.read_csv(tmp_path / "promotion_ranking.csv").set_index("config")
+    assert not bool(ranking.loc["config_00", "passes_total"])
+    assert not bool(ranking.loc["config_02", "passes_replicates"])

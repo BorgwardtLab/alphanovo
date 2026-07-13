@@ -1,0 +1,2 @@
+name,prediction_path
+vector_winner,/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/tto_runs/batch_pilot_8condition/tuning_v2/folds/held_out_{condition}/trajectory_lr010_l2001_e8/adapted_predictions.csv

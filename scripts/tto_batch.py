@@ -15,6 +15,13 @@ from alphanovo.tto.batch import (
     run_production_config,
     run_production_inference,
 )
+from alphanovo.tto.full_finetune import FullFineTuneConfig
+from alphanovo.tto.full_finetune_batch import (
+    fit_full_finetune_production,
+    run_cached_full_finetune_config,
+    run_full_finetune_production_inference,
+    write_full_finetune_grid,
+)
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 
@@ -143,6 +150,93 @@ def infer_production(
     """Apply one fitted production adapter to one injection."""
     settings = load_batch_manifest(manifest)
     run_production_inference(settings, output_dir, config_index, injection)
+
+
+@app.command("write-full-finetune-grid")
+def full_finetune_grid(
+    output: Annotated[Path, typer.Option(dir_okay=False)],
+) -> None:
+    """Write the fixed 18-configuration direct fine-tuning grid."""
+    write_full_finetune_grid(output)
+
+
+@app.command("full-finetune-config")
+def full_finetune_config(
+    manifest: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
+    held_out: Annotated[str, typer.Option()],
+    output_dir: Annotated[Path, typer.Option(file_okay=False)],
+    cache_dir: Annotated[Path, typer.Option(exists=True, file_okay=False)],
+    config_index: Annotated[int, typer.Option(min=0, max=17)],
+) -> None:
+    """Run one held-out direct fine-tuning screen configuration."""
+    settings = load_batch_manifest(manifest)
+    run_cached_full_finetune_config(
+        settings,
+        held_out,
+        output_dir,
+        cache_dir,
+        config_index,
+    )
+
+
+@app.command("full-finetune-smoke")
+def full_finetune_smoke(  # noqa: PLR0913
+    manifest: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
+    held_out: Annotated[str, typer.Option()],
+    output_dir: Annotated[Path, typer.Option(file_okay=False)],
+    cache_dir: Annotated[Path, typer.Option(exists=True, file_okay=False)],
+    micro_batch_size: Annotated[int, typer.Option(min=1)] = 64,
+    gradient_accumulation_steps: Annotated[int, typer.Option(min=1)] = 1,
+) -> None:
+    """Run the required one-update, effective-batch-64 full-loss GPU smoke test."""
+    settings = load_batch_manifest(manifest)
+    config = FullFineTuneConfig(
+        muon_learning_rate=1e-4,
+        adamw_learning_rate=3e-5,
+        updates=1,
+        loss_variant="full",
+        batch_size=64,
+        micro_batch_size=micro_batch_size,
+        gradient_accumulation_steps=gradient_accumulation_steps,
+    )
+    run_cached_full_finetune_config(
+        settings,
+        held_out,
+        output_dir,
+        cache_dir,
+        -1,
+        config_override=config,
+        output_dir_override=output_dir / "smoke",
+    )
+
+
+@app.command("fit-full-finetune-production")
+def fit_full_finetune(
+    manifest: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
+    output_dir: Annotated[Path, typer.Option(file_okay=False)],
+    cache_dir: Annotated[Path, typer.Option(exists=True, file_okay=False)],
+    config_index: Annotated[int, typer.Option(min=0, max=17)],
+) -> None:
+    """Fit one promoted direct fine-tuning configuration on all injections."""
+    settings = load_batch_manifest(manifest)
+    fit_full_finetune_production(settings, output_dir, cache_dir, config_index)
+
+
+@app.command("infer-full-finetune-production")
+def infer_full_finetune(
+    manifest: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
+    output_dir: Annotated[Path, typer.Option(file_okay=False)],
+    config_index: Annotated[int, typer.Option(min=0, max=17)],
+    injection: Annotated[str, typer.Option()],
+) -> None:
+    """Strict-load a fitted full state and decode one production injection."""
+    settings = load_batch_manifest(manifest)
+    run_full_finetune_production_inference(
+        settings,
+        output_dir,
+        config_index,
+        injection,
+    )
 
 
 if __name__ == "__main__":

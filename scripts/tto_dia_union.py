@@ -93,18 +93,31 @@ def build_union(
     )
 
 
-def build_screen_union(  # noqa: PLR0913
+def build_screen_union(  # noqa: C901, PLR0913
     manifest: BatchManifest,
     sweep_root: Path,
     grid: Path,
     conditions: tuple[str, ...],
     output_dir: Path,
     score_threshold: float = 0.9,
+    *,
+    control_grid: Path | None = None,
 ) -> None:
     """Build a common DIA search space for an arbitrary held-out screen."""
     output_dir.mkdir(parents=True, exist_ok=True)
     grid_rows = pd.read_csv(grid)
-    config_names = ("baseline", *grid_rows["name"].astype(str).tolist())
+    control_rows = pd.read_csv(control_grid) if control_grid is not None else pd.DataFrame()
+    if not control_rows.empty and not {"name", "prediction_path"}.issubset(control_rows.columns):
+        raise ValueError("Screen control grid requires name and prediction_path columns.")
+    sweep_names = grid_rows["name"].astype(str).tolist()
+    control_paths = (
+        dict(zip(control_rows["name"].astype(str), control_rows["prediction_path"].astype(str), strict=True))
+        if not control_rows.empty
+        else {}
+    )
+    config_names = ("baseline", *sweep_names, *control_paths)
+    if len(config_names) != len(set(config_names)):
+        raise ValueError("Screen configuration and control names must be unique.")
     injection_by_name = {injection.name: injection for injection in manifest.injections}
     unknown = set(conditions) - set(injection_by_name)
     if unknown:
@@ -113,11 +126,12 @@ def build_screen_union(  # noqa: PLR0913
     for condition in conditions:
         injection = injection_by_name[condition]
         for config_name in config_names:
-            path = (
-                injection.self_label_speclib.parent / "adapted_predictions.csv"
-                if config_name == "baseline"
-                else sweep_root / "folds" / f"held_out_{condition}" / config_name / "adapted_predictions.csv"
-            )
+            if config_name == "baseline":
+                path = injection.self_label_speclib.parent / "adapted_predictions.csv"
+            elif config_name in control_paths:
+                path = Path(control_paths[config_name].format(condition=condition))
+            else:
+                path = sweep_root / "folds" / f"held_out_{condition}" / config_name / "adapted_predictions.csv"
             if not path.is_file():
                 raise FileNotFoundError(f"Missing completed screen predictions: {path}")
             frame = pd.read_csv(path, usecols=["spec_idx", "sequence", "score"])
@@ -156,6 +170,7 @@ def build_screen_union(  # noqa: PLR0913
                 "conditions": list(conditions),
                 "configuration_names": list(config_names),
                 "configurations": len(config_names),
+                "controls": list(control_paths),
                 "membership_rows": len(membership),
                 "union_sequences": len(union_sequences),
                 "dia_raws": sum(len(injection_by_name[name].dia_raws) for name in conditions),
@@ -195,6 +210,41 @@ def write_production_dia_configs(
             yaml.safe_dump(raw, sort_keys=False),
             encoding="utf-8",
         )
+
+
+def rank_full_finetune_screen(
+    pooled_results: Path,
+    grid: Path,
+    output: Path,
+    *,
+    total_threshold: int = 18_736,
+    replicate_threshold: int = 17_905,
+) -> dict:
+    """Apply the fixed vector-winner promotion gate and rank passing arms."""
+    pooled = pd.read_csv(pooled_results)
+    grid_rows = pd.read_csv(grid)
+    candidates = pooled.merge(grid_rows, left_on="config", right_on="name", how="inner")
+    candidates["passes_total"] = candidates["confirmed"] > total_threshold
+    candidates["passes_replicates"] = candidates["confirmed_2plus_replicates"] >= replicate_threshold
+    candidates["passes"] = candidates["passes_total"] & candidates["passes_replicates"]
+    candidates = candidates.sort_values(
+        ["passes", "confirmed", "confirmed_2plus_replicates", "confirmation_rate"],
+        ascending=[False, False, False, False],
+        kind="stable",
+    )
+    output.parent.mkdir(parents=True, exist_ok=True)
+    candidates.to_csv(output.with_name("promotion_ranking.csv"), index=False)
+    passing = candidates[candidates["passes"]]
+    selected = None if passing.empty else passing.iloc[0]["config"]
+    result = {
+        "total_threshold_exclusive": total_threshold,
+        "replicate_threshold_inclusive": replicate_threshold,
+        "passing_arms": passing["config"].tolist(),
+        "selected": selected,
+        "promote": selected is not None,
+    }
+    output.write_text(json.dumps(result, indent=2, sort_keys=True), encoding="utf-8")
+    return result
 
 
 def _condition_metrics(membership: pd.DataFrame, accepted: pd.DataFrame, run_column: str | None) -> pd.DataFrame:
@@ -264,12 +314,13 @@ def write_production_configs_command(
 
 
 @app.command("build-screen")
-def build_screen_command(
+def build_screen_command(  # noqa: PLR0913
     manifest: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
     sweep_root: Annotated[Path, typer.Option(exists=True, file_okay=False)],
     grid: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
     output_dir: Annotated[Path, typer.Option()],
     conditions: Annotated[list[str], typer.Option("--condition")],
+    control_grid: Annotated[Path | None, typer.Option(exists=True, dir_okay=False)] = None,
 ) -> None:
     """Build one common union for selected held-out screen conditions."""
     build_screen_union(
@@ -278,7 +329,18 @@ def build_screen_command(
         grid,
         tuple(conditions),
         output_dir,
+        control_grid=control_grid,
     )
+
+
+@app.command("rank-full-finetune-screen")
+def rank_full_finetune_screen_command(
+    pooled_results: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
+    grid: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
+    output: Annotated[Path, typer.Option(dir_okay=False)],
+) -> None:
+    """Apply the fixed vector-winner promotion thresholds to the screen."""
+    rank_full_finetune_screen(pooled_results, grid, output)
 
 
 @app.command("analyze-condition")

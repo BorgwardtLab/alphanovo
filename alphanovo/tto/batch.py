@@ -321,6 +321,7 @@ def _cached_adaptation_batches(  # noqa: PLR0913
     *,
     score_threshold: float = 0.9,
     max_spectra_per_peptide: int = 5,
+    drop_last: bool = False,
 ) -> list[tuple[dict, torch.Tensor]]:
     cached = torch.load(cache_path, map_location="cpu", weights_only=False)
     examples = cached["examples"]
@@ -340,12 +341,13 @@ def _cached_adaptation_batches(  # noqa: PLR0913
         scores = [scores[index] for index in selected_indices]
     elif score_threshold != 0.9 or max_spectra_per_peptide != 5:
         raise ValueError(f"Cache lacks references required for custom support selection: {cache_path}")
+    stop = len(examples) - len(examples) % batch_size if drop_last else len(examples)
     return [
         (
             _to_device(collate_fn(examples[start : start + batch_size]), model.device),
             torch.tensor(scores[start : start + batch_size], device=model.device),
         )
-        for start in range(0, len(examples), batch_size)
+        for start in range(0, stop, batch_size)
     ]
 
 

@@ -42,33 +42,55 @@ class AdaptationResult:
     decoder_norm: float
 
 
-def _adaptation_loss(
+def pseudo_label_loss(
     model: AlphaNovo,
-    adapter: RunAdapter,
     batch: BatchDict,
     confidence: Tensor,
-    config: AdaptationConfig,
+    loss_variant: Literal["ce_composition", "full"],
+    adapter: RunAdapter | None = None,
 ) -> Tensor:
+    """Compute the confidence-weighted pseudo-label objective.
+
+    Parameters
+    ----------
+    model : AlphaNovo
+        Model whose checkpoint heads define the objective.
+    batch : BatchDict
+        Projected pseudo-label batch.
+    confidence : torch.Tensor
+        Original prediction confidence for each example.
+    loss_variant : {"ce_composition", "full"}
+        Auxiliary losses to retain alongside token cross-entropy.
+    adapter : RunAdapter or None, optional
+        External vector adapter. Full-model fine-tuning passes ``None``.
+
+    Returns
+    -------
+    torch.Tensor
+        Scalar pseudo-label objective.
+    """
     gt_tokens = batch["gt_tokens"]
     if gt_tokens is None:
         raise ValueError("Adaptation batches require projected gt_tokens.")
 
+    encoder_shift = None if adapter is None else adapter.encoder_shift
+    decoder_shift = None if adapter is None else adapter.decoder_shift
     context = model._get_context(batch)
     encoder_output = model.encoder(
         batch["spectra"],
         precursors=batch["precursors"],
         context=context,
         peak_features=batch.get("peak_features"),
-        encoder_shift=adapter.encoder_shift,
+        encoder_shift=encoder_shift,
     )
     use_aux = model._multi_objective_enabled
-    if config.loss_variant == "full" and not use_aux:
+    if loss_variant == "full" and not use_aux:
         raise ValueError("The checkpoint does not contain the required multi-objective heads.")
 
     frag_cfg = model._multi_objective_config["fragment_annotation"] if use_aux else {}
-    if config.loss_variant == "full" and (not frag_cfg["enabled"] or not frag_cfg["retrieval_enabled"]):
+    if loss_variant == "full" and (not frag_cfg["enabled"] or not frag_cfg["retrieval_enabled"]):
         raise ValueError("Full adaptation requires trained fragment annotation and retrieval heads.")
-    need_retrieval = config.loss_variant == "full"
+    need_retrieval = loss_variant == "full"
     comp_cfg = model._multi_objective_config["composition"] if use_aux else {}
     need_composition = comp_cfg.get("enabled", False)
     if not need_composition:
@@ -82,7 +104,7 @@ def _adaptation_loss(
         encoder_output.encoder_mz,
         context=context,
         packed_encoder=encoder_output.packed_encoder,
-        decoder_shift=adapter.decoder_shift,
+        decoder_shift=decoder_shift,
         return_aux_cache=need_retrieval or need_composition,
     )
     targets = gt_tokens
@@ -108,18 +130,27 @@ def _adaptation_loss(
         batch["precursors"],
         decoder_output.aux,
     )
-    if config.loss_variant == "ce_composition":
+    if loss_variant == "ce_composition":
         aux_losses = {"composition": aux_losses["composition"]}
     confidence_scale = weights.mean()
     aux_losses = {name: loss * confidence_scale for name, loss in aux_losses.items()}
     objective = model._combine_losses(ce_loss, aux_losses)
+    breakdown = " ".join(f"{name}={loss.detach().item():.4f}" for name, loss in aux_losses.items())
+    logger.info(f"[pseudo-label] loss={objective.detach().item():.4f} ce={ce_loss.detach().item():.4f} {breakdown}")
+    return objective
+
+
+def _adaptation_loss(
+    model: AlphaNovo,
+    adapter: RunAdapter,
+    batch: BatchDict,
+    confidence: Tensor,
+    config: AdaptationConfig,
+) -> Tensor:
+    objective = pseudo_label_loss(model, batch, confidence, config.loss_variant, adapter)
     anchor = config.l2_coefficient * adapter.anchor_loss()
     total = objective + anchor
-    breakdown = " ".join(f"{name}={loss.detach().item():.4f}" for name, loss in aux_losses.items())
-    logger.info(
-        f"[adapt] loss={total.detach().item():.4f} ce={ce_loss.detach().item():.4f} "
-        f"{breakdown} anchor={anchor.detach().item():.4f}"
-    )
+    logger.info(f"[adapt] loss={total.detach().item():.4f} anchor={anchor.detach().item():.4f}")
     return total
 
 
