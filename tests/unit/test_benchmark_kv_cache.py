@@ -1,12 +1,14 @@
 import math
 
 import pytest
+import torch
 
 from scripts.benchmark_kv_cache import (
     BenchmarkCase,
     build_report,
     fit_scaling_exponent,
     summarize_comparison,
+    validate_logits_equivalence,
 )
 
 
@@ -96,3 +98,18 @@ def test_build_report_includes_metadata_parameters_comparisons_and_scaling() -> 
     assert report["comparisons"][1]["speedup"] == pytest.approx(16.0)
     assert report["scaling"]["batch_1"]["uncached_exponent"] == pytest.approx(2.0)
     assert report["scaling"]["batch_1"]["cached_exponent"] == pytest.approx(1.0)
+
+
+def test_validate_logits_equivalence_accepts_bf16_tie_argmax_flip() -> None:
+    uncached = torch.tensor([[1.0, 1.0078125]], dtype=torch.bfloat16)
+    cached = torch.tensor([[1.015625, 1.0]], dtype=torch.bfloat16)
+
+    validate_logits_equivalence(uncached, cached)
+
+
+def test_validate_logits_equivalence_rejects_material_difference() -> None:
+    uncached = torch.tensor([[1.0, 2.0]])
+    cached = torch.tensor([[1.0, 3.0]])
+
+    with pytest.raises(RuntimeError, match="materially"):
+        validate_logits_equivalence(uncached, cached)
