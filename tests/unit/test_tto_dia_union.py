@@ -4,6 +4,7 @@ import pandas as pd
 
 from scripts.tto_dia_union import (
     _condition_metrics,
+    build_full_finetune_production_union,
     build_screen_union,
     build_union,
     rank_full_finetune_screen,
@@ -137,3 +138,39 @@ def test_full_finetune_promotion_gate_is_strict_and_ranked(tmp_path: Path) -> No
     ranking = pd.read_csv(tmp_path / "promotion_ranking.csv").set_index("config")
     assert not bool(ranking.loc["config_00", "passes_total"])
     assert not bool(ranking.loc["config_02", "passes_replicates"])
+
+
+def test_full_finetune_production_union_reads_cross_root_arms(tmp_path: Path) -> None:
+    class Injection:
+        name = "C12"
+        dia_raws = (tmp_path / "C12.raw",)
+
+    class Manifest:
+        fasta = tmp_path / "reference.fasta"
+        injections = (Injection(),)
+
+    Manifest.fasta.write_text(">p\nPEPTIDEK\n", encoding="utf-8")
+    Injection.dia_raws[0].touch()
+    vector_root = tmp_path / "vector"
+    full_root = tmp_path / "full"
+    paths = {
+        "baseline": vector_root / "baseline/injections/C12/predictions.csv",
+        "vector_config_02": vector_root / "config_02/injections/C12/adapted_predictions.csv",
+        "full_config_07": full_root / "config_07/injections/C12/adapted_predictions.csv",
+    }
+    for index, prediction_path in enumerate(paths.values()):
+        prediction_path.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame({"spec_idx": [index], "sequence": [f"PEPTIDE{chr(65 + index)}"], "score": [0.95]}).to_csv(
+            prediction_path, index=False
+        )
+
+    build_full_finetune_production_union(
+        Manifest(),
+        tmp_path / "union",
+        vector_root,
+        full_root,
+        "config_07",
+    )
+
+    membership = pd.read_csv(tmp_path / "union/membership.csv")
+    assert set(membership["config"]) == set(paths)

@@ -93,6 +93,96 @@ def build_union(
     )
 
 
+def build_full_finetune_production_union(  # noqa: PLR0913
+    manifest: BatchManifest,
+    output_dir: Path,
+    vector_production_root: Path,
+    full_production_root: Path,
+    full_config_name: str,
+    score_threshold: float = 0.9,
+) -> None:
+    """Build the promoted full-model, vector, and baseline production union.
+
+    Parameters
+    ----------
+    manifest : BatchManifest
+        Eight-condition production manifest.
+    output_dir : pathlib.Path
+        Destination for the common union artifacts.
+    vector_production_root : pathlib.Path
+        Existing production root containing baseline and vector ``config_02``.
+    full_production_root : pathlib.Path
+        Root containing the promoted full-model production outputs.
+    full_config_name : str
+        Promoted full-model configuration directory name.
+    score_threshold : float
+        Minimum prediction confidence included in the union.
+    """
+    output_dir.mkdir(parents=True, exist_ok=True)
+    arm_names = ("baseline", "vector_config_02", f"full_{full_config_name}")
+    membership_frames: list[pd.DataFrame] = []
+    for injection in manifest.injections:
+        paths = {
+            "baseline": vector_production_root / "baseline" / "injections" / injection.name / "predictions.csv",
+            "vector_config_02": (
+                vector_production_root / "config_02" / "injections" / injection.name / "adapted_predictions.csv"
+            ),
+            f"full_{full_config_name}": (
+                full_production_root / full_config_name / "injections" / injection.name / "adapted_predictions.csv"
+            ),
+        }
+        for arm_name, prediction_path in paths.items():
+            if not prediction_path.is_file():
+                raise FileNotFoundError(f"Missing completed production predictions: {prediction_path}")
+            frame = pd.read_csv(prediction_path, usecols=["spec_idx", "sequence", "score"])
+            frame["sequence"] = frame["sequence"].fillna("").astype(str).str.strip().str.upper().map(normalize_il)
+            frame["score"] = pd.to_numeric(frame["score"], errors="raise")
+            frame = frame[(frame["score"] >= score_threshold) & frame["sequence"].str.fullmatch(r"[A-Z]+")]
+            frame = frame[frame["sequence"].str.len().between(8, 14)]
+            grouped = frame.groupby("sequence", as_index=False).agg(
+                max_score=("score", "max"),
+                spectra=("spec_idx", "nunique"),
+            )
+            grouped.insert(0, "config", arm_name)
+            grouped.insert(0, "condition", injection.name)
+            membership_frames.append(grouped)
+
+    membership = pd.concat(membership_frames, ignore_index=True)
+    membership.to_csv(output_dir / "membership.csv", index=False)
+    union_sequences = sorted(membership["sequence"].unique())
+    reference_text = manifest.fasta.read_text(encoding="utf-8")
+    if not reference_text.endswith("\n"):
+        reference_text += "\n"
+    with (output_dir / "extended.fasta").open("w", encoding="utf-8") as handle:
+        handle.write(reference_text)
+        for index, sequence in enumerate(union_sequences, start=1):
+            handle.write(f">a|alphanovo_union_{index}|alphanovo_union_{index}\n{sequence}\n")
+
+    filelist_dir = output_dir / "filelists"
+    filelist_dir.mkdir(exist_ok=True)
+    for injection in manifest.injections:
+        pd.DataFrame(
+            {"project": [f"HumanP1_{injection.name}"] * len(injection.dia_raws), "file": injection.dia_raws}
+        ).to_csv(filelist_dir / f"HumanP1_{injection.name}_DIA.csv", index=False)
+    (output_dir / "union_stats.json").write_text(
+        json.dumps(
+            {
+                "score_threshold": score_threshold,
+                "conditions": len(manifest.injections),
+                "configurations": len(arm_names),
+                "configuration_names": list(arm_names),
+                "full_config_name": full_config_name,
+                "membership_rows": len(membership),
+                "union_sequences": len(union_sequences),
+                "dia_raws": sum(len(injection.dia_raws) for injection in manifest.injections),
+            },
+            indent=2,
+            sort_keys=True,
+        ),
+        encoding="utf-8",
+    )
+
+
 def build_screen_union(  # noqa: C901, PLR0913
     manifest: BatchManifest,
     sweep_root: Path,
@@ -301,6 +391,24 @@ def build_production_command(
 ) -> None:
     """Build the common three-arm union after production inference completes."""
     build_union(load_batch_manifest(manifest), output_dir, production_root=production_root)
+
+
+@app.command("build-full-finetune-production")
+def build_full_finetune_production_command(
+    manifest: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
+    vector_production_root: Annotated[Path, typer.Option(exists=True, file_okay=False)],
+    full_production_root: Annotated[Path, typer.Option(exists=True, file_okay=False)],
+    full_config_name: Annotated[str, typer.Option()],
+    output_dir: Annotated[Path, typer.Option()],
+) -> None:
+    """Build the all-condition baseline/vector/full production union."""
+    build_full_finetune_production_union(
+        load_batch_manifest(manifest),
+        output_dir,
+        vector_production_root,
+        full_production_root,
+        full_config_name,
+    )
 
 
 @app.command("write-production-configs")

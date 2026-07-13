@@ -21,3 +21,13 @@ Promotion is automatic and strict:
 - passing arms rank by total confirmations, then two-replicate confirmations, then confirmation rate.
 
 The external artifact root is `/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/tto_runs/batch_pilot_8condition/full_finetune_v1/`.
+
+
+If the screen promotes an arm, the production scripts read its name directly
+from `dia_union/promotion.json`. Run them in dependency order:
+`fit_production.sbatch`, `infer_production.sbatch`,
+`build_production_union.sbatch`, `generate_production_speclib.sbatch`,
+`search_production.sbatch`, `analyze_production.sbatch`, and
+`aggregate_production.sbatch`. The production union names the three arms
+`baseline`, `vector_config_02`, and `full_config_XX`, and evaluates all
+eight DIA conditions.
