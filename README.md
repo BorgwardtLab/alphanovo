@@ -59,6 +59,16 @@ The config for the checkpoint is available at `experiments/species_benchmark/nin
 See [Precursor matching](docs/precursor_matching.md) for guidance on choosing
 between isolation-window and ppm precursor matching during inference.
 
+To benchmark cached and uncached decoder scaling on a full H100, run:
+
+```bash
+uv run python scripts/benchmark_kv_cache.py
+```
+
+The command accepts repeated `--batch-size` and `--sequence-length` options plus
+`--n-peaks`, `--warmups`, `--repetitions`, and `--output-dir`. JSON and CSV
+reports default to `results/kv_cache_benchmark/`.
+
 ## Debugging
 
 For debugging the training process, you can use the following command:

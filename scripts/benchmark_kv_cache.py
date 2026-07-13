@@ -440,7 +440,23 @@ def main(  # noqa: PLR0913
     repetitions: int = typer.Option(10, min=1),
     output_dir: Path = typer.Option(Path("results/kv_cache_benchmark")),
 ) -> None:
-    """Run the production-shape KV-cache benchmark on one full H100."""
+    """Run the production-shape KV-cache benchmark on one full H100.
+
+    Parameters
+    ----------
+    batch_size : list[int]
+        Batch sizes to benchmark.
+    sequence_length : list[int]
+        Autoregressive sequence lengths to benchmark.
+    n_peaks : int
+        Number of encoder peak positions per synthetic spectrum.
+    warmups : int
+        Number of unmeasured warmup iterations per workload.
+    repetitions : int
+        Number of measured iterations per workload.
+    output_dir : Path
+        Directory for JSON and CSV reports.
+    """
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is required for the KV-cache benchmark.")
     device = torch.device("cuda")

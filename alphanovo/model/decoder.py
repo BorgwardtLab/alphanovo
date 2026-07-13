@@ -346,6 +346,15 @@ class PeptideDecoder(nn.Module):
             of padded SDPA. Typically provided during training; ``None``
             during inference (padded path used for HF ``generate()``
             compatibility).
+        return_aux_cache : bool, optional
+            Whether to return last-layer activations for auxiliary supervision.
+            This is not supported on the KV-cache path.
+        past_key_values : EncoderDecoderCache, optional
+            Mutable self- and cross-attention cache. An empty cache performs
+            prefill; a populated cache performs an incremental decode step.
+        step_mass_last : torch.Tensor, optional
+            Absolute cumulative mass of the newest token, shape ``(B, 1)``.
+            Required for cached increments and unused during prefill.
 
         Returns
         -------

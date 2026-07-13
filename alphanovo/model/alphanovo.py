@@ -99,6 +99,9 @@ class AlphaNovo(
         If >= 1.0, absolute number of warmup steps.
     prediction_method : Literal["greedy", "constrained"], optional
         Default decoding strategy for inference, testing, and prediction. Either ``"greedy"`` or ``"constrained"``.
+    use_kv_cache : bool, optional
+        Whether autoregressive inference uses an incremental decoder KV cache.
+        The cache is disabled automatically when reverse decoding is active.
     context_config : ContextConfig
         Context conditioning configuration.
     **kwargs : Dict
@@ -468,8 +471,38 @@ class AlphaNovo(
         beam_scorer: Any | None = None,
         **kwargs,
     ) -> ModelOutput:
-        """
-        Forward method for the model.
+        """Run one decoder forward pass.
+
+        Parameters
+        ----------
+        input_ids : torch.Tensor
+            Decoder token ids of shape ``(B, L)``. On cached increments this
+            contains only the newest token.
+        encoder_outputs : BaseModelOutput, optional
+            Encoded spectrum representations.
+        encoder_attention_mask : torch.Tensor, optional
+            Boolean encoder padding mask of shape ``(B, S)``.
+        precursors : torch.Tensor, optional
+            Precursor features of shape ``(B, 3)`` or ``(B, 4)``.
+        encoder_mz : torch.Tensor, optional
+            Encoder peak m/z values of shape ``(B, S)``.
+        context : torch.Tensor, optional
+            Projected context vectors of shape ``(B, D)``.
+        past_key_values : EncoderDecoderCache, optional
+            Mutable self- and cross-attention cache. An empty cache triggers
+            prefill; a populated cache triggers a single-token increment.
+        step_mass_last : torch.Tensor, optional
+            Absolute cumulative mass of the newest token, shape ``(B, 1)``.
+            Required for cached increments and unused otherwise.
+        beam_scorer : Any, optional
+            Accepted for Hugging Face generation validation but not used here.
+        **kwargs : Any
+            Additional Hugging Face generation arguments.
+
+        Returns
+        -------
+        ModelOutput
+            Decoder logits and, when supplied, the updated KV cache.
 
         Note on beam_scorer parameter
         ------------------------------
