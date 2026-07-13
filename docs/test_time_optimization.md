@@ -24,6 +24,89 @@ inputs, directories containing multiple HDF files, and multi-device adaptation
 are rejected. The complete model stays in evaluation mode; only the external
 adapter receives gradients.
 
+## Run from stored prediction spectral libraries
+
+An AlphaNovo prediction spectral library can supply both the baseline
+predictions and the observed spectra:
+
+```bash
+uv run python scripts/tto.py run \
+  --checkpoint /path/model.ckpt \
+  --prediction-speclib /path/run_predictions.hdf \
+  --fasta /path/proteome.fasta \
+  --output-dir outputs/tto/run_name \
+  --override model.n_beams=5
+```
+
+Use exactly one of `--hdf` and `--prediction-speclib`. Prediction spectral
+libraries must have unique `spec_idx` values and the precursor columns
+`sequence`, `mods`, `mod_sites`, `score`, `sequence_with_bags`, `charge`,
+`precursor_mz`, `flat_frag_start_idx`, and `flat_frag_stop_idx`. Their flat
+fragment table must contain the copied observed `mz` and `intensity` arrays.
+
+This mode does not perform baseline inference or recompute anchor bags. It
+loads both from the spectral library, uses the same file for adaptation and
+adapted inference, and treats its `sequence` column as a prediction rather
+than ground truth. The checkpoint is still required for optimization and
+adapted inference, and the FASTA is still required to validate pseudo-labels.
+
+## Adapt across an acquisition batch
+
+`scripts/tto_batch.py` fits one adapter from several logical injections without
+materializing a merged HDF. Its manifest records the original spectrum HDF, a
+current-checkpoint zero-adapter prediction spectral library, and the DIA raw
+files for every injection. Generate the self-label libraries with `tto.py run`
+and `--steps 0`; older stored predictions must not be used as labels for a
+different checkpoint.
+
+Run a leave-one-injection-out fold with:
+
+```bash
+uv run python scripts/tto_batch.py fold \
+  --manifest outputs/tto/batch_manifest.yaml \
+  --held-out injection_a
+```
+
+The held-out injection contributes neither pseudo-labels nor gradients. Each
+remaining injection is selected and capped independently, then its support
+batches are cycled to the longest injection and interleaved round-robin. Every
+training injection therefore has exactly equal weight even when spectrum and
+support counts differ.
+
+The batch pilot evaluates 12 configurations: learning rates 0.01, 0.025, and
+0.05; one and five complete balanced support epochs; and `ce_composition` and
+`full` losses. Batch size 64, L2 coefficient 0.001, seed 0, and gradient clipping
+at 1.0 are fixed. A support epoch replaces a fixed step count because the
+number of batches changes with the acquisition batch.
+
+Each fold writes its baseline once, preparation and per-injection matching
+artifacts once, and configuration-specific adapted predictions, spectral
+library, adapter, configuration, and metrics under `config_*/`. Selection must
+use independent held-out evidence such as DIA-NN confirmation at a fixed FDR;
+FASTA mapping, absolute high-confidence counts, and adapter norm are diagnostic
+only.
+
+After selecting and freezing a pilot configuration, fit one production adapter
+on every injection with:
+
+```bash
+uv run python scripts/tto_batch.py production \
+  --manifest outputs/tto/batch_manifest.yaml \
+  --output-dir outputs/tto/production \
+  --config-index 2
+```
+
+Production mode includes every manifest injection in the equally weighted
+support batches, fits exactly one adapter, and applies that same adapter to all
+injections. It writes the shared adapter and aggregate metrics under
+`config_02/`, with predictions, spectral libraries, and diagnostics under
+`config_02/injections/<name>/`. The current-checkpoint zero-adapter self-label
+outputs remain the immutable baseline arm; production mode also records those
+baseline predictions beside each adapted output for direct provenance checks.
+On a scheduler, `fit-production` can be run once per configuration and
+`infer-production` can then fan out the injection decodes in parallel while
+reusing the one fitted adapter.
+
 ## Pseudo-label protocol
 
 Only the top beam with score at least 0.9 is eligible. Baseline predictions are
@@ -107,6 +190,13 @@ eligible pseudo-label pool. Support and full-run partitions are secondary.
 Metrics include peptide precision/recall at score 0.9 and at the top 5%/10%,
 exact peptide recovery, amino-acid precision/recall, edit distance, support
 counts, adapter norms, fragment tolerance, and runtime.
+
+Prediction spectral-library runs have no ground truth, so `metrics.json`
+explicitly reports `ground_truth_evaluation.available: false` and omits the
+`baseline` and `adapted` benchmark partitions. It still records support
+counts, adaptation status, adapter norms, fragment tolerance, configuration,
+and runtime. Such runs cannot be used in the development sweep because sweep
+selection requires ground-truth precision and recall.
 
 Support selection is transductive. Very small support sets, including a single
 label, can produce noisy updates; results should always report support size.

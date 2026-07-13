@@ -262,6 +262,36 @@ def test_load_prediction_speclib_baseline(tmp_path, alphabet) -> None:
     assert baseline.spectrum_batches == {}
 
 
+def test_load_prediction_speclib_baseline_uses_validated_score_override(tmp_path, alphabet) -> None:
+    precursor_df = pd.DataFrame(
+        {
+            "spec_idx": [9],
+            "sequence": ["PEPTIDE"],
+            "mods": [""],
+            "mod_sites": [""],
+            "score": [np.nan],
+            "sequence_with_bags": ["PEP[IL]DE"],
+            "charge": [2],
+            "precursor_mz": [400.0],
+            "flat_frag_start_idx": [0],
+            "flat_frag_stop_idx": [2],
+        }
+    )
+    path = tmp_path / "predictions.hdf"
+    scores_path = tmp_path / "adapted_predictions.csv"
+    _write_prediction_metadata_hdf(path, precursor_df)
+    pd.DataFrame({"spec_idx": [9], "score": [0.97]}).to_csv(scores_path, index=False)
+
+    baseline, _bags = _load_prediction_speclib_baseline(
+        alphabet,
+        path,
+        _prediction_speclib_dataset(precursor_df),
+        score_override_path=scores_path,
+    )
+
+    assert baseline.rows[0]["score"] == 0.97
+
+
 @pytest.mark.parametrize(
     ("mutate", "message"),
     [

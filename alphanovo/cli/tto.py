@@ -17,9 +17,10 @@ app = typer.Typer(no_args_is_help=True)
 @app.command()
 def run(  # noqa: PLR0913
     checkpoint: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
-    hdf: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
     fasta: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
     output_dir: Annotated[Path, typer.Option()],
+    hdf: Annotated[Path | None, typer.Option(exists=True, dir_okay=False)] = None,
+    prediction_speclib: Annotated[Path | None, typer.Option(exists=True, dir_okay=False)] = None,
     override: Annotated[list[str] | None, typer.Option("--override", "-o")] = None,
     learning_rate: Annotated[float, typer.Option()] = 1e-2,
     steps: Annotated[int, typer.Option()] = 50,
@@ -28,6 +29,8 @@ def run(  # noqa: PLR0913
     batch_size: Annotated[int, typer.Option()] = 64,
 ) -> None:
     """Adapt and infer one in-memory HDF run on one accelerator process."""
+    if (hdf is None) == (prediction_speclib is None):
+        raise typer.BadParameter("Provide exactly one of --hdf or --prediction-speclib.")
     run_workflow(
         checkpoint,
         hdf,
@@ -41,6 +44,7 @@ def run(  # noqa: PLR0913
             loss_variant=loss_variant,
             batch_size=batch_size,
         ),
+        prediction_speclib=prediction_speclib,
     )
 
 

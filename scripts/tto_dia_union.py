@@ -1,0 +1,333 @@
+"""Build and evaluate fair union libraries for batch TTO DIA confirmation."""
+
+import json
+from pathlib import Path
+from typing import Annotated
+
+import pandas as pd
+import pyarrow.parquet as pq
+import typer
+import yaml
+
+from alphanovo.tto.batch import BatchManifest, load_batch_manifest
+from alphanovo.utils.anchor_bag_matcher import normalize_il
+
+app = typer.Typer(add_completion=False, no_args_is_help=True)
+CONFIG_NAMES = ("baseline", *(f"config_{index:02d}" for index in range(12)))
+PRODUCTION_CONFIG_NAMES = ("baseline", "config_00", "config_02")
+
+
+def _prediction_path(manifest: BatchManifest, injection_name: str, config_name: str) -> Path:
+    if config_name == "baseline":
+        injection = next(item for item in manifest.injections if item.name == injection_name)
+        return injection.self_label_speclib.parent / "adapted_predictions.csv"
+    return manifest.output_dir / f"held_out_{injection_name}" / config_name / "adapted_predictions.csv"
+
+
+def build_union(
+    manifest: BatchManifest,
+    output_dir: Path,
+    score_threshold: float = 0.9,
+    *,
+    production_root: Path | None = None,
+) -> None:
+    """Build one common FASTA, membership table, and per-condition DIA file lists."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    membership_frames: list[pd.DataFrame] = []
+    config_names = CONFIG_NAMES if production_root is None else PRODUCTION_CONFIG_NAMES
+    for injection in manifest.injections:
+        for config_name in config_names:
+            if production_root is None:
+                path = _prediction_path(manifest, injection.name, config_name)
+            elif config_name == "baseline":
+                path = production_root / "baseline" / "injections" / injection.name / "predictions.csv"
+            else:
+                path = production_root / config_name / "injections" / injection.name / "adapted_predictions.csv"
+            if not path.is_file():
+                raise FileNotFoundError(f"Missing completed TTO predictions: {path}")
+            frame = pd.read_csv(path, usecols=["spec_idx", "sequence", "score"])
+            frame["sequence"] = frame["sequence"].fillna("").astype(str).str.strip().str.upper()
+            frame["sequence"] = frame["sequence"].map(normalize_il)
+            frame["score"] = pd.to_numeric(frame["score"], errors="raise")
+            frame = frame[(frame["score"] >= score_threshold) & frame["sequence"].str.fullmatch(r"[A-Z]+")]
+            frame = frame[frame["sequence"].str.len().between(8, 14)]
+            grouped = frame.groupby("sequence", as_index=False).agg(
+                max_score=("score", "max"), spectra=("spec_idx", "nunique")
+            )
+            grouped.insert(0, "config", config_name)
+            grouped.insert(0, "condition", injection.name)
+            membership_frames.append(grouped)
+    membership = pd.concat(membership_frames, ignore_index=True)
+    membership.to_csv(output_dir / "membership.csv", index=False)
+
+    union_sequences = sorted(membership["sequence"].unique())
+    reference_text = manifest.fasta.read_text(encoding="utf-8")
+    if not reference_text.endswith("\n"):
+        reference_text += "\n"
+    with (output_dir / "extended.fasta").open("w", encoding="utf-8") as handle:
+        handle.write(reference_text)
+        for index, sequence in enumerate(union_sequences, start=1):
+            handle.write(f">a|alphanovo_union_{index}|alphanovo_union_{index}\n{sequence}\n")
+
+    filelist_dir = output_dir / "filelists"
+    filelist_dir.mkdir(exist_ok=True)
+    for injection in manifest.injections:
+        pd.DataFrame(
+            {"project": [f"HumanP1_{injection.name}"] * len(injection.dia_raws), "file": injection.dia_raws}
+        ).to_csv(filelist_dir / f"HumanP1_{injection.name}_DIA.csv", index=False)
+    (output_dir / "union_stats.json").write_text(
+        json.dumps(
+            {
+                "score_threshold": score_threshold,
+                "conditions": len(manifest.injections),
+                "configurations": len(config_names),
+                "configuration_names": list(config_names),
+                "membership_rows": len(membership),
+                "union_sequences": len(union_sequences),
+                "dia_raws": sum(len(injection.dia_raws) for injection in manifest.injections),
+            },
+            indent=2,
+            sort_keys=True,
+        ),
+        encoding="utf-8",
+    )
+
+
+def build_screen_union(  # noqa: PLR0913
+    manifest: BatchManifest,
+    sweep_root: Path,
+    grid: Path,
+    conditions: tuple[str, ...],
+    output_dir: Path,
+    score_threshold: float = 0.9,
+) -> None:
+    """Build a common DIA search space for an arbitrary held-out screen."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    grid_rows = pd.read_csv(grid)
+    config_names = ("baseline", *grid_rows["name"].astype(str).tolist())
+    injection_by_name = {injection.name: injection for injection in manifest.injections}
+    unknown = set(conditions) - set(injection_by_name)
+    if unknown:
+        raise KeyError(f"Unknown screen conditions: {sorted(unknown)}")
+    membership_frames: list[pd.DataFrame] = []
+    for condition in conditions:
+        injection = injection_by_name[condition]
+        for config_name in config_names:
+            path = (
+                injection.self_label_speclib.parent / "adapted_predictions.csv"
+                if config_name == "baseline"
+                else sweep_root / "folds" / f"held_out_{condition}" / config_name / "adapted_predictions.csv"
+            )
+            if not path.is_file():
+                raise FileNotFoundError(f"Missing completed screen predictions: {path}")
+            frame = pd.read_csv(path, usecols=["spec_idx", "sequence", "score"])
+            frame["sequence"] = frame["sequence"].fillna("").astype(str).str.strip().str.upper().map(normalize_il)
+            frame["score"] = pd.to_numeric(frame["score"], errors="raise")
+            frame = frame[(frame["score"] >= score_threshold) & frame["sequence"].str.fullmatch(r"[A-Z]+")]
+            frame = frame[frame["sequence"].str.len().between(8, 14)]
+            grouped = frame.groupby("sequence", as_index=False).agg(
+                max_score=("score", "max"),
+                spectra=("spec_idx", "nunique"),
+            )
+            grouped.insert(0, "config", config_name)
+            grouped.insert(0, "condition", condition)
+            membership_frames.append(grouped)
+    membership = pd.concat(membership_frames, ignore_index=True)
+    membership.to_csv(output_dir / "membership.csv", index=False)
+    union_sequences = sorted(membership["sequence"].unique())
+    reference_text = manifest.fasta.read_text(encoding="utf-8")
+    if not reference_text.endswith("\n"):
+        reference_text += "\n"
+    with (output_dir / "extended.fasta").open("w", encoding="utf-8") as handle:
+        handle.write(reference_text)
+        for index, sequence in enumerate(union_sequences, start=1):
+            handle.write(f">a|alphanovo_union_{index}|alphanovo_union_{index}\n{sequence}\n")
+    filelist_dir = output_dir / "filelists"
+    filelist_dir.mkdir(exist_ok=True)
+    for condition in conditions:
+        injection = injection_by_name[condition]
+        pd.DataFrame(
+            {"project": [f"HumanP1_{condition}"] * len(injection.dia_raws), "file": injection.dia_raws}
+        ).to_csv(filelist_dir / f"HumanP1_{condition}_DIA.csv", index=False)
+    (output_dir / "union_stats.json").write_text(
+        json.dumps(
+            {
+                "score_threshold": score_threshold,
+                "conditions": list(conditions),
+                "configuration_names": list(config_names),
+                "configurations": len(config_names),
+                "membership_rows": len(membership),
+                "union_sequences": len(union_sequences),
+                "dia_raws": sum(len(injection_by_name[name].dia_raws) for name in conditions),
+            },
+            indent=2,
+            sort_keys=True,
+        ),
+        encoding="utf-8",
+    )
+
+
+def write_production_dia_configs(
+    manifest: BatchManifest,
+    output_dir: Path,
+    template_dir: Path,
+) -> None:
+    """Write per-condition DIA search configs for a production union.
+
+    Parameters
+    ----------
+    manifest : BatchManifest
+        Batch conditions to configure.
+    output_dir : pathlib.Path
+        Production DIA union root.
+    template_dir : pathlib.Path
+        Directory containing the validated condition YAML templates.
+    """
+    config_dir = output_dir / "configs"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    for injection in manifest.injections:
+        template_path = template_dir / f"{injection.name}.yaml"
+        raw = yaml.safe_load(template_path.read_text(encoding="utf-8"))
+        raw["paths"]["reference_fasta"] = str(output_dir / "extended.fasta")
+        raw["paths"]["output_dir"] = str(output_dir / "conditions" / injection.name)
+        raw["paths"]["dia_files"] = str(output_dir / "filelists" / f"HumanP1_{injection.name}_DIA.csv")
+        (config_dir / template_path.name).write_text(
+            yaml.safe_dump(raw, sort_keys=False),
+            encoding="utf-8",
+        )
+
+
+def _condition_metrics(membership: pd.DataFrame, accepted: pd.DataFrame, run_column: str | None) -> pd.DataFrame:
+    accepted_sequences = accepted["Stripped.Sequence"].astype(str).str.upper().map(normalize_il)
+    confirmed = set(accepted_sequences)
+    replicate_counts = (
+        accepted.assign(sequence=accepted_sequences).groupby("sequence")[run_column].nunique()
+        if run_column is not None
+        else pd.Series(dtype=int)
+    )
+    predicted = {
+        config: set(group["sequence"].astype(str).str.upper().map(normalize_il))
+        for config, group in membership.groupby("config", sort=False)
+    }
+    baseline = predicted["baseline"]
+    baseline_confirmed = baseline & confirmed
+    rows = []
+    config_names = ("baseline", *sorted(config for config in predicted if config != "baseline"))
+    for config_name in config_names:
+        sequences = predicted.get(config_name, set())
+        config_confirmed = sequences & confirmed
+        introduced = sequences - baseline
+        rows.append(
+            {
+                "config": config_name,
+                "predicted": len(sequences),
+                "confirmed": len(config_confirmed),
+                "confirmation_rate": len(config_confirmed) / len(sequences) if sequences else 0.0,
+                "confirmed_2plus_replicates": sum(
+                    replicate_counts.get(sequence, 0) >= 2 for sequence in config_confirmed
+                ),
+                "introduced": len(introduced),
+                "introduced_confirmed": len(introduced & confirmed),
+                "baseline_confirmed_lost": len(baseline_confirmed - sequences),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+@app.command("build")
+def build_command(
+    manifest: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
+    output_dir: Annotated[Path, typer.Option()],
+) -> None:
+    """Build the common prediction union after all TTO tasks complete."""
+    build_union(load_batch_manifest(manifest), output_dir)
+
+
+@app.command("build-production")
+def build_production_command(
+    manifest: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
+    production_root: Annotated[Path, typer.Option(exists=True, file_okay=False)],
+    output_dir: Annotated[Path, typer.Option()],
+) -> None:
+    """Build the common three-arm union after production inference completes."""
+    build_union(load_batch_manifest(manifest), output_dir, production_root=production_root)
+
+
+@app.command("write-production-configs")
+def write_production_configs_command(
+    manifest: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
+    output_dir: Annotated[Path, typer.Option(exists=True, file_okay=False)],
+    template_dir: Annotated[Path, typer.Option(exists=True, file_okay=False)],
+) -> None:
+    """Write DIA-NN configs for the production union conditions."""
+    write_production_dia_configs(load_batch_manifest(manifest), output_dir, template_dir)
+
+
+@app.command("build-screen")
+def build_screen_command(
+    manifest: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
+    sweep_root: Annotated[Path, typer.Option(exists=True, file_okay=False)],
+    grid: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
+    output_dir: Annotated[Path, typer.Option()],
+    conditions: Annotated[list[str], typer.Option("--condition")],
+) -> None:
+    """Build one common union for selected held-out screen conditions."""
+    build_screen_union(
+        load_batch_manifest(manifest),
+        sweep_root,
+        grid,
+        tuple(conditions),
+        output_dir,
+    )
+
+
+@app.command("analyze-condition")
+def analyze_condition(
+    membership: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
+    condition: Annotated[str, typer.Option()],
+    report: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
+    output: Annotated[Path, typer.Option()],
+) -> None:
+    """Compare one condition's configuration memberships with its DIA-NN report."""
+    members = pd.read_csv(membership)
+    members = members[members["condition"] == condition]
+    frame = pq.read_table(report).to_pandas()
+    fdr_column = "Q.Value" if "Q.Value" in frame.columns else "Global.Q.Value"
+    accepted = frame[frame[fdr_column] <= 0.01].copy()
+    run_column = next((column for column in ("Run", "File.Name", "File.Name") if column in accepted), None)
+    results = _condition_metrics(members, accepted, run_column)
+    results.insert(0, "condition", condition)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    results.to_csv(output, index=False)
+
+
+@app.command()
+def aggregate(
+    input_dir: Annotated[Path, typer.Option(exists=True, file_okay=False)],
+    output: Annotated[Path, typer.Option()],
+    expected_conditions: Annotated[int, typer.Option(min=1)] = 8,
+) -> None:
+    """Pool condition-level DIA confirmation counts by global configuration."""
+    paths = sorted(input_dir.glob("*/condition_results.csv"))
+    if len(paths) != expected_conditions:
+        raise ValueError(f"Expected {expected_conditions} condition result files, found {len(paths)}.")
+    combined = pd.concat([pd.read_csv(path) for path in paths], ignore_index=True)
+    combined.to_csv(output.with_name("all_condition_results.csv"), index=False)
+    count_columns = [
+        "predicted",
+        "confirmed",
+        "confirmed_2plus_replicates",
+        "introduced",
+        "introduced_confirmed",
+        "baseline_confirmed_lost",
+    ]
+    pooled = combined.groupby("config", as_index=False)[count_columns].sum()
+    pooled["confirmation_rate"] = pooled["confirmed"] / pooled["predicted"]
+    config_names = ("baseline", *sorted(config for config in pooled["config"] if config != "baseline"))
+    pooled = pooled.set_index("config").reindex(config_names).reset_index()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    pooled.to_csv(output, index=False)
+
+
+if __name__ == "__main__":
+    app()

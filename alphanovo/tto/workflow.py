@@ -169,12 +169,27 @@ def _load_prediction_speclib_baseline(
     alphabet: Alphabet,
     path: Path,
     dataset: Any,
+    *,
+    score_override_path: Path | None = None,
 ) -> tuple[InferencePass, dict[int, str]]:
     """Load baseline predictions embedded in an exported prediction SpecLib."""
     dataset_speclib = dataset.speclib_flat
     if dataset_speclib is None:
         raise ValueError("Prediction SpecLib input did not load as a SpecLibFlat dataset.")
     raw_table, fragment_count = _read_prediction_speclib_table(path)
+    if score_override_path is not None:
+        score_table = pd.read_csv(score_override_path, usecols=["spec_idx", "score"])
+        score_table["spec_idx"] = pd.to_numeric(score_table["spec_idx"], errors="raise").astype(int)
+        score_table["score"] = pd.to_numeric(score_table["score"], errors="raise")
+        if score_table["spec_idx"].duplicated().any():
+            raise ValueError(f"Prediction score override contains duplicate spec_idx values: {score_override_path}")
+        if not np.isfinite(score_table["score"].to_numpy(dtype=float)).all():
+            raise ValueError(f"Prediction score override contains non-finite values: {score_override_path}")
+        raw_spec_idxs = pd.to_numeric(raw_table["spec_idx"], errors="raise").astype(int)
+        if set(raw_spec_idxs) != set(score_table["spec_idx"]):
+            raise ValueError("Prediction score override spec_idx values do not match the prediction SpecLib.")
+        score_by_spec_idx = score_table.set_index("spec_idx")["score"]
+        raw_table["score"] = raw_spec_idxs.map(score_by_spec_idx)
     table = _validated_prediction_speclib_table(raw_table, fragment_count)
     dataset_spec_idxs = set(pd.to_numeric(dataset_speclib.precursor_df["spec_idx"], errors="raise").astype(int))
     stored_spec_idxs = set(table["spec_idx"])
@@ -339,6 +354,63 @@ def _resolve_config(checkpoint: Path, hdf: Path, overrides: list[str]) -> DictCo
     return config
 
 
+def _prepare_support(  # noqa: PLR0913
+    baseline: InferencePass,
+    bag_by_spec_idx: dict[int, str],
+    dataset: Any,
+    model: AlphaNovo,
+    config: DictConfig,
+    fasta_index: FastaIndex,
+) -> tuple[list[SupportCandidate], list[SupportCandidate], list[dict]]:
+    """Resolve baseline predictions into validated FASTA-backed support."""
+    precursor_df = dataset.speclib_flat.precursor_df
+    precursor_by_spec_idx = precursor_df.set_index("spec_idx")[["precursor_mz", "charge"]].to_dict("index")
+    queries = [
+        PeptideQuery(
+            sequence=row["sequence"],
+            modified_sequence=model.alphabet.decode(
+                baseline.predictions[row["spec_idx"]],
+                remove_special_tokens=True,
+            ),
+            anchor_pattern=bag_by_spec_idx.get(row["spec_idx"]),
+        )
+        for row in baseline.rows
+    ]
+    match_results = fasta_index.match(queries)
+    candidates: list[SupportCandidate] = []
+    match_artifact: list[dict] = []
+    for row, match_result in zip(baseline.rows, match_results, strict=True):
+        match_artifact.append(
+            {
+                "spec_idx": row["spec_idx"],
+                "score": row["score"],
+                **match_result.to_dict(),
+            }
+        )
+        match = match_result.unique_candidate
+        if match is None:
+            continue
+        label = project_modifications(
+            row["sequence"],
+            match,
+            row["mods"],
+            row["mod_sites"],
+        )
+        precursor = precursor_by_spec_idx[row["spec_idx"]]
+        if not validate_projected_label(
+            label,
+            model.alphabet,
+            float(precursor["precursor_mz"]),
+            int(precursor["charge"]),
+            precursor_mass_tol=float(config.inference.precursor_mass_tol),
+            isotope_error_range=tuple(config.inference.isotope_error_range),
+            max_length=model.max_length,
+        ):
+            continue
+        candidates.append(SupportCandidate(row["spec_idx"], row["score"], match, label))
+    return candidates, select_support(candidates), match_artifact
+
+
 def prepare_run(
     checkpoint: Path,
     hdf: Path | None,
@@ -389,54 +461,15 @@ def prepare_run(
             enriched.precursor_df.set_index("spec_idx")["sequence_with_bags"].to_dict() if enriched is not None else {}
         )
 
-    precursor_df = dataset.speclib_flat.precursor_df
-    precursor_by_spec_idx = precursor_df.set_index("spec_idx")[["precursor_mz", "charge"]].to_dict("index")
-    queries = [
-        PeptideQuery(
-            sequence=row["sequence"],
-            modified_sequence=model.alphabet.decode(
-                baseline.predictions[row["spec_idx"]],
-                remove_special_tokens=True,
-            ),
-            anchor_pattern=bag_by_spec_idx.get(row["spec_idx"]),
-        )
-        for row in baseline.rows
-    ]
     fasta_index = FastaIndex.from_path(fasta_path)
-    match_results = fasta_index.match(queries)
-    candidates: list[SupportCandidate] = []
-    match_artifact: list[dict] = []
-    for row, match_result in zip(baseline.rows, match_results, strict=True):
-        match_artifact.append(
-            {
-                "spec_idx": row["spec_idx"],
-                "score": row["score"],
-                **match_result.to_dict(),
-            }
-        )
-        match = match_result.unique_candidate
-        if match is None:
-            continue
-        label = project_modifications(
-            row["sequence"],
-            match,
-            row["mods"],
-            row["mod_sites"],
-        )
-        precursor = precursor_by_spec_idx[row["spec_idx"]]
-        if not validate_projected_label(
-            label,
-            model.alphabet,
-            float(precursor["precursor_mz"]),
-            int(precursor["charge"]),
-            precursor_mass_tol=float(config.inference.precursor_mass_tol),
-            isotope_error_range=tuple(config.inference.isotope_error_range),
-            max_length=model.max_length,
-        ):
-            continue
-        candidates.append(SupportCandidate(row["spec_idx"], row["score"], match, label))
-
-    support = select_support(candidates)
+    candidates, support, match_artifact = _prepare_support(
+        baseline,
+        bag_by_spec_idx,
+        dataset,
+        model,
+        config,
+        fasta_index,
+    )
     adaptation_examples = _build_adaptation_examples(
         support,
         dataset,
