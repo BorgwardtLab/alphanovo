@@ -4,6 +4,9 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import seaborn as sns
 
+from alphanovo.utils.figures.colors import BasePalettes
+from alphanovo.utils.figures.figure import create_figure, save_figure
+
 # Read the CSV files
 # df_massive = pd.read_csv('/fs/pool/pool-mann-borgwardt/alphanovo/alphanovo/casanovo-arch/ninespecies_results/species_benchmark_results_casanovo_alphanovo_pipeline_12_layers.csv')
 # df_metaptcm = pd.read_csv('/fs/pool/pool-mann-borgwardt/alphanovo/alphanovo/casanovo-arch/ninespecies_results/species_benchmark_results_casanovo_alphanovo_pipeline_6_layers.csv')
@@ -31,13 +34,15 @@ output_dir = Path("figures/nine_species_casanovo")
 output_dir.mkdir(exist_ok=True)
 
 # Set up the plot
-plt.figure(figsize=(15, 8))
+fig, axm = create_figure(figsize=(15, 8))
+ax = axm.next()
 sns.set_style("whitegrid")
 # Replace the set_palette line with custom color mapping
+_qualitative = BasePalettes.get("qualitative")
 custom_palette = {
-    "25M": "#94a3c3",
-    "198M": "#e78ac3",
-}  # Blue for MASSIVE, orange for MetaPTCM
+    "25M": _qualitative[0],
+    "198M": _qualitative[1],
+}
 
 # Create the barplot
 sns.barplot(
@@ -46,6 +51,7 @@ sns.barplot(
     y="test_pep_acc_epoch",
     hue="params",
     palette=custom_palette,
+    ax=ax,
 )
 
 # Customize the plot
@@ -67,6 +73,6 @@ plt.tight_layout()
 
 # Save the plot
 output_path = output_dir / "peptide_accuracy_comparison_scale.pdf"
-plt.savefig(output_path, dpi=300, bbox_inches="tight")
+save_figure(fig, output_path.name, output_dir, bbox_inches="tight")
 
 print(f"Plot saved to {output_path}")

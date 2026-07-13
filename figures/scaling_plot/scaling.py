@@ -2,11 +2,13 @@ import glob
 import os
 from datetime import datetime
 
-import matplotlib.pyplot as plt
 import pandas as pd
 import seaborn as sns
+from matplotlib import pyplot as plt
 from pyprojroot import here
 
+from alphanovo.utils.figures.colors import BasePalettes
+from alphanovo.utils.figures.figure import create_figure, label_axes
 from alphanovo.utils.plot import setup_plotting_parameters
 
 
@@ -69,30 +71,29 @@ def collect_all_data(layer_to_size: dict[int, float]) -> pd.DataFrame:
     return pd.concat(all_data, ignore_index=True)
 
 
-def create_plot(data: pd.DataFrame) -> None:
+def create_plot(data: pd.DataFrame, ax: plt.Axes) -> None:
     """Create the basic plot with data."""
     sns.lineplot(
         data=data,
         x="step",
         y="train_loss_step",
         hue="model_label",
-        palette="viridis",
+        palette=BasePalettes.get("qualitative", n=data["model_label"].nunique()),
+        ax=ax,
     )
 
 
-def customize_plot() -> None:
+def customize_plot(ax: plt.Axes) -> None:
     """Add labels and customize plot appearance."""
-    plt.yscale("log")
-    plt.xlabel("Training Steps")
-    plt.ylabel("Training Loss")
-    plt.title("Training Loss vs Model Size")
-    plt.grid(visible=True, alpha=0.3)
+    ax.set_yscale("log")
+    label_axes(ax, xlabel="Training Steps", ylabel="Training Loss", title="Training Loss vs Model Size")
+    ax.grid(visible=True, alpha=0.3)
 
 
-def save_plot(filename: str = "scaling_law.pdf") -> None:
+def save_plot(fig: plt.Figure, filename: str = "scaling_law.pdf") -> None:
     """Save the plot to a file."""
-    plt.savefig(filename, bbox_inches="tight", dpi=300)
-    plt.close()
+    fig.savefig(filename, bbox_inches="tight", dpi=300)
+    plt.close(fig)
 
 
 def main() -> None:
@@ -107,9 +108,11 @@ def main() -> None:
 
     # Create and save plot
     setup_plotting_parameters()
-    create_plot(all_data)
-    customize_plot()
-    save_plot(filename="figures/scaling_plot/scaling_law.pdf")
+    fig, axm = create_figure(figsize=(7.8, 5.8))
+    ax = axm.next()
+    create_plot(all_data, ax)
+    customize_plot(ax)
+    save_plot(fig, filename="figures/scaling_plot/scaling_law.pdf")
 
 
 if __name__ == "__main__":

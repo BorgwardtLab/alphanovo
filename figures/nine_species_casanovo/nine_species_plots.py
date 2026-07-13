@@ -13,6 +13,10 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from omegaconf import DictConfig
 
+from alphanovo.utils.figures.colors import BasePalettes
+from alphanovo.utils.figures.figure import create_figure
+from alphanovo.utils.figures.models import MODEL_COLORS
+
 SPECIES_DISPLAY: dict[str, str] = {
     "Mus_musculus": "M. musculus",
     "Vigna_mungo": "V. mungo",
@@ -36,10 +40,10 @@ METRIC_INFO: dict[str, tuple] = {
 }
 
 N_PEAKS_VALUES: list[str] = ["150", "475", "800", "1200"]
-N_PEAKS_COLORS: list[str] = ["#A5D8DD", "#68C3D4", "#45B7C4", "#2A9BB5"]
-N_PEAKS_EDGE_COLORS: list[str] = ["#87C1C7", "#4FA9BA", "#358FA0", "#1F7A94"]
-INSTANOVO_COLOR: str = "#FF8C66"
-INSTANOVO_EDGE_COLOR: str = "#E06B47"
+N_PEAKS_COLORS = [BasePalettes.get("qualitative")[i] for i in (0, 2, 3, 4)]
+N_PEAKS_EDGE_COLORS = N_PEAKS_COLORS
+INSTANOVO_COLOR = MODEL_COLORS["InstaNovo"]
+INSTANOVO_EDGE_COLOR = MODEL_COLORS["InstaNovo"]
 
 
 def parse_tensor_value(value: Any) -> float:
@@ -148,7 +152,8 @@ def create_multi_peak_comparison_plot(
     metric_name: str | None = None,
 ) -> Figure:
     """Create grouped bar plot comparing metrics."""
-    fig, ax = plt.subplots(figsize=(20, 10))
+    fig, axm = create_figure(figsize=(20, 10))
+    ax = axm.next()
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
 

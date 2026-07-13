@@ -33,13 +33,12 @@ import numpy as np
 import pandas as pd
 import torch
 from matplotlib.animation import FuncAnimation
-from matplotlib.gridspec import GridSpec
 
-from alphanovo.constants import TOKENS
 from alphanovo.tokenizers.tokenizers import Alphabet
-from alphanovo.utils.figures.visual_config import EDGE_COLORS, FONT_SIZES, PLOT_RCPARAMS, apply_style, lighten_color
-
-apply_style()
+from alphanovo.utils.figures.colors import BaseColors
+from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.figures.figure import create_figure, label_axes
+from alphanovo.utils.figures.models import MODEL_COLORS
 
 
 def load_data_source(source_path: str | Path) -> pd.DataFrame:
@@ -47,7 +46,7 @@ def load_data_source(source_path: str | Path) -> pd.DataFrame:
     source_path = Path(source_path)
     df = pd.read_csv(source_path)
     if "is_pred_correct" not in df.columns and "truth" in df.columns and "peptide_prediction" in df.columns:
-        alphabet = Alphabet(TOKENS)
+        alphabet = Alphabet()
 
         def decode_to_list(prediction: str) -> list[str]:
             indices = torch.Tensor(ast.literal_eval(prediction.split("(")[1].split(")", maxsplit=1)[0]))
@@ -111,32 +110,36 @@ def create_sliding_animation(  # noqa: PLR0913
     tuple[plt.Figure, callable]
         Figure object and update function for animation
     """
-    plt.rcParams.update(PLOT_RCPARAMS)
-
-    edge_color = EDGE_COLORS.get(model_name, EDGE_COLORS["AlphaNovo"])
-    light_color = lighten_color(edge_color, 0.6)
+    edge_color = MODEL_COLORS.get(model_name, MODEL_COLORS["AlphaNovo"])
+    light_color = BaseColors.get(edge_color, lighten=0.6)
 
     thresholds, coverage, accuracy = compute_threshold_metrics(df, score_col, correct_col, n_thresholds)
 
     # Setup figure layout: main curve + spacer + two side bars
     fig_width = 12.25  # 10-inch curve + 0.25 spacer + 1 + 1 side bars
-    fig = plt.figure(figsize=(fig_width, 8))
-    gs = GridSpec(1, 4, width_ratios=[10, 0.25, 1, 1], wspace=0.25)
+    fig, axm = create_figure(
+        nrows=1,
+        ncols=4,
+        figsize=(fig_width, 8),
+        width_ratios=[10, 0.25, 1, 1],
+        gridspec_kwargs={"wspace": 0.25},
+    )
 
-    ax_curve = fig.add_subplot(gs[0, 0])
-    fig.add_subplot(gs[0, 1]).axis("off")  # spacer
-    ax_quantity = fig.add_subplot(gs[0, 2])
-    ax_quality = fig.add_subplot(gs[0, 3], sharey=ax_quantity)
+    ax_curve = axm[0]
+    axm[1].axis("off")  # spacer
+    ax_quantity = axm[2]
+    ax_quality = axm[3]
+    ax_quality.sharey(ax_quantity)
 
     ax_curve.plot(coverage, accuracy, color=edge_color, lw=2)
     (dot,) = ax_curve.plot(coverage[0], accuracy[0], "o", ms=10, color=edge_color)
-    ax_curve.set(
-        title=model_name,
+    label_axes(
+        ax_curve,
         xlabel="How much of the data do we keep?",
         ylabel="How many of the kept peptides are right?",
-        xlim=(0, 1),
-        ylim=(0, 1),
+        title=model_name,
     )
+    ax_curve.set(xlim=(0, 1), ylim=(0, 1))
     ax_curve.grid(alpha=0.3)
 
     for ax in (ax_quantity, ax_quality):
@@ -144,8 +147,8 @@ def create_sliding_animation(  # noqa: PLR0913
         ax.set_xlim(0, 1)
         ax.set_xticks([])
 
-    ax_quantity.set_xlabel("Quantity\n(%)")
-    ax_quality.set_xlabel("Quality\n(%)")
+    label_axes(ax_quantity, xlabel="Quantity\n(%)")
+    label_axes(ax_quality, xlabel="Quality\n(%)")
     ax_quality.tick_params(labelleft=False)
 
     fig.align_xlabels([ax_curve, ax_quantity, ax_quality])
@@ -157,7 +160,7 @@ def create_sliding_animation(  # noqa: PLR0913
         f"{coverage[0] * 100:.1f} %",
         ha="center",
         va="bottom",
-        fontsize=FONT_SIZES["tick_label"],
+        fontsize=plot_settings.axes["tick_size"],
     )
 
     correct_height = accuracy[0] * 100
@@ -167,7 +170,7 @@ def create_sliding_animation(  # noqa: PLR0913
         0.5, wrong_height, bottom=correct_height, width=0.6, color=light_color, edgecolor="black"
     )
     txt_qual = ax_quality.text(
-        0.5, 102, f"{accuracy[0] * 100:.1f} %", ha="center", va="bottom", fontsize=FONT_SIZES["tick_label"]
+        0.5, 102, f"{accuracy[0] * 100:.1f} %", ha="center", va="bottom", fontsize=plot_settings.axes["tick_size"]
     )
 
     def update_frame(
