@@ -284,8 +284,27 @@ class PeptideDecoder(nn.Module):
         tokens[eligible & drop] = self.alphabet.mask_idx
         return tokens
 
-    # TODO: Split decoder forward into smaller helpers so PLR0912, PLR0915, and C901 suppressions can be removed.
-    def forward(  # noqa: PLR0913, PLR0912, PLR0915, C901
+    def _resolve_input_tokens(
+        self, sequences: list[str] | torch.Tensor | None, precursors: torch.Tensor
+    ) -> torch.Tensor:
+        """Normalise ``sequences`` into a ``(B, L)`` token tensor.
+
+        ``None`` yields an empty ``(B, 0)`` tensor (precursor-only decoding),
+        a token tensor passes through, and a list of strings is tokenised via
+        the batch converter.
+        """
+        if sequences is None:
+            return torch.empty((precursors.shape[0], 0), dtype=torch.long, device=self.device)
+        if isinstance(sequences[0], str):
+            _, tokens = self.batch_converter(sequences)
+            return tokens
+        if isinstance(sequences[0], torch.Tensor):
+            assert isinstance(sequences, torch.Tensor)
+            return sequences
+        raise ValueError("Invalid input type for sequences.")
+
+    # TODO: Split decoder forward into smaller helpers so PLR0912 and C901 suppressions can be removed.
+    def forward(  # noqa: PLR0913, PLR0912, C901
         self,
         sequences: list[str] | torch.Tensor | None,
         precursors: torch.Tensor,
@@ -378,15 +397,7 @@ class PeptideDecoder(nn.Module):
                 step_mass_last,
             )
 
-        if sequences is None:
-            tokens = torch.empty((precursors.shape[0], 0), dtype=torch.long, device=self.device)
-        elif isinstance(sequences[0], str):
-            _, tokens = self.batch_converter(sequences)
-        elif isinstance(sequences[0], torch.Tensor):
-            tokens = sequences
-        else:
-            raise ValueError("Invalid input type for sequences.")
-        assert isinstance(tokens, torch.Tensor)
+        tokens = self._resolve_input_tokens(sequences, precursors)
 
         embed_tokens = tokens
         if self.training and self.token_dropout > 0 and sequences is not None:
