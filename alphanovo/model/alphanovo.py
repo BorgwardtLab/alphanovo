@@ -101,7 +101,6 @@ class AlphaNovo(
         Default decoding strategy for inference, testing, and prediction. Either ``"greedy"`` or ``"constrained"``.
     use_kv_cache : bool, optional
         Whether autoregressive inference uses an incremental decoder KV cache.
-        The cache is disabled automatically when reverse decoding is active.
     context_config : ContextConfig
         Context conditioning configuration.
     **kwargs : Dict
@@ -264,7 +263,6 @@ class AlphaNovo(
             max_charge=self.max_charge,
             max_length=self.max_length,
             alphabet=self.alphabet,
-            reverse=self.alphabet.reverse,
             precursor_encoding_mode=self.precursor_encoding_mode,
             include_rt=self.include_rt,
             use_context=use_context_decoder,
@@ -299,9 +297,6 @@ class AlphaNovo(
             get_batchable_metrics("test", self.alphabet, self.max_length, **metric_match_kwargs)
         )
 
-        # Incremental KV cache for inference decoding. Enabled by default; gated
-        # per-call on ``decoder.supports_kv_cache`` (off under reverse). A plain
-        # attribute so tests can toggle it to compare cached vs full-recompute.
         self.use_kv_cache = use_kv_cache
 
         # HuggingFace Transformers configuration.
@@ -531,9 +526,6 @@ class AlphaNovo(
             step_mass_last=step_mass_last,
         )
         if past_key_values is not None:
-            # Returning the cache lets GenerationMixin recover it via
-            # _update_model_kwargs_for_generation (it scans ModelOutput for
-            # "past_key_values") and reorder it across beam steps.
             return ModelOutput(logits=dec.logits, past_key_values=past_key_values)
         return ModelOutput(logits=dec.logits)
 

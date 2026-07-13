@@ -96,8 +96,6 @@ class PeptideDecoder(nn.Module):
         The activation function to use in the Transformer layers.
     dropout : float
         The dropout probability for all layers.
-    reverse : bool
-        Sequence peptides from c-terminus to n-terminus.
     max_charge : int
         The maximum charge to embed.
     max_length : int
@@ -126,7 +124,6 @@ class PeptideDecoder(nn.Module):
         alphabet: Alphabet | None = None,
         *,
         pos_encoder: bool = True,
-        reverse: bool = False,
         precursor_encoding_mode: PrecursorEncodingMode = "sum",
         include_rt: bool = False,
         use_context: bool = False,
@@ -141,12 +138,6 @@ class PeptideDecoder(nn.Module):
     ) -> None:
         super().__init__()
         self.alphabet = alphabet
-        self.reverse = reverse
-        # The incremental KV cache assumes an append-only sequence: every past
-        # token keeps its absolute position and cumulative mass as new tokens are
-        # appended. ``reverse`` flips the whole token tensor each call, which
-        # breaks that invariant, so the cache path is disabled under reverse.
-        self.supports_kv_cache = not reverse
         self.token_dropout = token_dropout
         self.use_context = use_context
         self.scale_embeddings = scale_embeddings
@@ -397,9 +388,6 @@ class PeptideDecoder(nn.Module):
             raise ValueError("Invalid input type for sequences.")
         assert isinstance(tokens, torch.Tensor)
 
-        if self.reverse:
-            tokens = tokens.flip(dims=[1])
-
         embed_tokens = tokens
         if self.training and self.token_dropout > 0 and sequences is not None:
             embed_tokens = self._apply_token_dropout(tokens)
@@ -545,9 +533,6 @@ class PeptideDecoder(nn.Module):
         DecoderOutput
             Logits ``(B, T, V)`` (``T = L_self`` on prefill, ``1`` on increments).
         """
-        if not self.supports_kv_cache:
-            raise RuntimeError("KV cache decode path is invalid under reverse=True.")
-
         tokens = sequences
         past_len = past_key_values.get_seq_length()
 

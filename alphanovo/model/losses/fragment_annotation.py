@@ -67,7 +67,6 @@ class FragmentRetrievalInputs:
     padding_idx: int
     cls_idx: int
     eos_idx: int
-    reverse: bool = False
 
 
 def _map_fragment_types(raw_labels: Tensor) -> Tensor:
@@ -433,9 +432,6 @@ class FragmentAnnotationHead(nn.Module):
         retrieval_inputs: FragmentRetrievalInputs,
     ) -> Tensor:
         """Compute grouped bag-of-positives retrieval loss from real cross-attention scores."""
-        if retrieval_inputs.reverse:
-            raise NotImplementedError("fragment retrieval currently supports forward decoding only.")
-
         raw_numbers = retrieval_inputs.fragment_numbers
         cross_tgt = retrieval_inputs.cross_tgt
         peak_memory, peak_mask, peak_mz = self._retrieval_peak_inputs(retrieval_inputs)

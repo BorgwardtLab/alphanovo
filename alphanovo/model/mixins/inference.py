@@ -95,10 +95,8 @@ class InferenceHelpersMixin:
         all_probs = []
         finished = torch.zeros(batch_size, dtype=torch.bool, device=self.device)
 
-        # An incremental KV cache reuses cached keys/values per step; gated off
-        # under reverse decoding (which breaks the append-only mass/position
-        # invariant), falling back to full recompute.
-        use_cache = self.use_kv_cache and self.decoder.supports_kv_cache
+        # An incremental KV cache reuses cached keys/values per step.
+        use_cache = self.use_kv_cache
         cache = EncoderDecoderCache(DynamicCache(), DynamicCache()) if use_cache else None
         next_token = decoder_input[:, -1:]  # newest token fed on cached increments
 
@@ -508,12 +506,12 @@ class InferenceHelpersMixin:
 
         # Pass an EMPTY encoder-decoder KV cache so GenerationMixin's "escape route
         # 1" adopts it as-is (bypassing cache auto-build) and fills it during the
-        # prefill forward at batch_size * num_beams. Gated off under reverse.
+        # prefill forward at batch_size * num_beams.
         # ``use_cache`` is threaded per-call through ``gen_kwargs`` (it updates the
         # deep-copied generation config inside ``generate`` and flows into
         # ``model_kwargs``); mutating ``self.generation_config`` here would leak the
         # flag into later calls.
-        use_cache = self.use_kv_cache and self.decoder.supports_kv_cache
+        use_cache = self.use_kv_cache
         gen_kwargs["use_cache"] = use_cache
         if use_cache:
             gen_kwargs["past_key_values"] = EncoderDecoderCache(DynamicCache(), DynamicCache())

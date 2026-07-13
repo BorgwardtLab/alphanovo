@@ -28,7 +28,6 @@ _DECODER_DEFAULTS = {
     "final_layer_norm": False,
     "include_rt": False,
     "use_context": False,
-    "reverse": False,
 }
 
 
@@ -41,7 +40,6 @@ def _build_decoder(alphabet: Alphabet, **overrides) -> PeptideDecoder:
         dim_feedforward=32,
         alphabet=alphabet,
         max_length=50,
-        reverse=cfg["reverse"],
         partial_rotary_factor=cfg["partial_rotary_factor"],
         cross_attn_geometry_mode=cfg["geometry"],
         precursor_encoding_mode=cfg["precursor_encoding_mode"],
@@ -129,39 +127,23 @@ def _assert_decoder_equivalence(decoder: PeptideDecoder, inp: dict) -> None:
 
 
 @pytest.mark.parametrize(
-    ("overrides", "reject_cache"),
+    "overrides",
     [
-        pytest.param({}, False, id="parity"),
-        pytest.param({"geometry": "multislope"}, False, id="multislope"),
-        pytest.param({"partial_rotary_factor": 0.5}, False, id="partial_rotary"),
+        pytest.param({}, id="parity"),
+        pytest.param({"geometry": "multislope"}, id="multislope"),
+        pytest.param({"partial_rotary_factor": 0.5}, id="partial_rotary"),
         pytest.param(
             {"geometry": "multislope", "partial_rotary_factor": 0.5},
-            False,
             id="production_geometry",
         ),
-        pytest.param({"use_context": True}, False, id="context"),
-        pytest.param({"reverse": True}, True, id="reverse"),
+        pytest.param({"use_context": True}, id="context"),
     ],
 )
-def test_decoder_cache_path(alphabet: Alphabet, overrides: dict, reject_cache: bool) -> None:  # noqa: FBT001
+def test_decoder_cache_path(alphabet: Alphabet, overrides: dict) -> None:
     torch.manual_seed(1234)
     cfg = {**_DECODER_DEFAULTS, **overrides}
     decoder = _build_decoder(alphabet, **overrides)
     inp = _decoder_inputs(alphabet, include_rt=cfg["include_rt"], use_context=cfg["use_context"])
-
-    if reject_cache:
-        assert decoder.supports_kv_cache is False
-        cache = EncoderDecoderCache(DynamicCache(), DynamicCache())
-        with pytest.raises(RuntimeError, match="reverse"):
-            decoder(
-                inp["tokens"][:, :1],
-                inp["precursors"],
-                inp["memory"],
-                inp["mask"],
-                inp["encoder_mz"],
-                past_key_values=cache,
-            )
-        return
 
     _assert_decoder_equivalence(decoder, inp)
 
@@ -206,40 +188,6 @@ def test_cached_cross_rope_keys_are_computed_only_during_prefill(alphabet: Alpha
         handle.remove()
 
     assert encoder_basis_calls == 1
-
-
-@pytest.mark.parametrize("prediction_method", ["greedy", "constrained"], ids=["greedy", "constrained"])
-def test_reverse_inference_never_uses_cache(
-    prediction_method: str,
-    mock_trainer: MagicMock,
-    create_test_batch,
-) -> None:
-    alphabet = Alphabet(reverse=True)
-    model = AlphaNovo(
-        alphabet=alphabet,
-        dim_model=16,
-        n_head=4,
-        n_layers=1,
-        dim_feedforward=16,
-        max_length=20,
-        n_beams=10 if prediction_method == "constrained" else 1,
-        num_return_sequences=2 if prediction_method == "constrained" else 1,
-        use_constraints=prediction_method == "constrained",
-        precursor_match_mode="ppm",
-        context_config=ContextConfig(enabled=False),
-    ).eval()
-    model._trainer = mock_trainer
-    batch = create_test_batch(batch_size=2, n_peaks=60)
-    batch["gt_tokens"] = None
-
-    off, captured_off = _run_inference(model, batch, prediction_method, use_cache=False)
-    on, captured_on = _run_inference(model, batch, prediction_method, use_cache=True)
-
-    assert torch.equal(off.prediction, on.prediction)
-    torch.testing.assert_close(off.conf, on.conf, atol=E2E_ATOL, rtol=0.0)
-    if prediction_method == "constrained":
-        assert captured_off["past_key_values"] is None
-        assert captured_on["past_key_values"] is None
 
 
 def _build_tiny_inference_model(

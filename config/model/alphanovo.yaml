@@ -20,7 +20,7 @@ token_dropout: 0.2
 activation: swiglu
 varlen: true
 # Incremental KV cache during inference decoding (greedy + beam search).
-# Numerically equivalent to full recompute; auto-disabled under reverse decoding.
+# Numerically equivalent to full recompute.
 use_kv_cache: true
 enable_peak_features: false
 transparent_attention: false
