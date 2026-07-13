@@ -21,6 +21,7 @@ from alphanovo.tto.full_finetune import (
 from alphanovo.tto.full_finetune_batch import (
     full_finetune_pilot_configs,
     run_cached_full_finetune_config,
+    run_full_finetune_smoke,
 )
 from alphanovo.tto.optimization import pseudo_label_loss
 from alphanovo.tto.workflow import InferencePass
@@ -318,6 +319,72 @@ def test_strict_state_reload_preserves_identical_inference(
 
     torch.testing.assert_close(actual, expected)
     assert not target.training
+
+
+def test_smoke_stops_after_adaptation_and_writes_diagnostics(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    checkpoint = tmp_path / "checkpoint.ckpt"
+    checkpoint.touch()
+    injections = tuple(
+        BatchInjection(
+            name=name,
+            sample=name,
+            source_hdf=tmp_path / f"{name}.hdf",
+            self_label_speclib=tmp_path / "labels" / name / "adapted_speclib.hdf",
+            dia_raws=(),
+        )
+        for name in ("train", "held")
+    )
+    manifest = BatchManifest(
+        checkpoint=checkpoint,
+        fasta=tmp_path / "reference.fasta",
+        output_dir=tmp_path / "unused",
+        overrides=(),
+        injections=injections,
+    )
+    model = ToyModel()
+    datamodule = SimpleNamespace(collate_fn=lambda value: value)
+    monkeypatch.setattr(
+        full_finetune_batch,
+        "_load_model_and_data",
+        lambda *_args: (
+            OmegaConf.create({"compute": {"accelerator": "cpu"}}),
+            SimpleNamespace(datamodule=datamodule),
+            model,
+            torch.device("cpu"),
+        ),
+    )
+    monkeypatch.setattr(
+        full_finetune_batch,
+        "_full_finetune_batches",
+        lambda *_args, **_kwargs: ({"train": _toy_batches()}, _toy_batches()),
+    )
+    monkeypatch.setattr(full_finetune_batch, "fine_tune_full_model", lambda *_args: _full_result())
+    monkeypatch.setattr(
+        full_finetune_batch,
+        "_decode_top_predictions",
+        lambda *_args, **_kwargs: pytest.fail("smoke must not decode held-out spectra"),
+    )
+
+    metrics = run_full_finetune_smoke(
+        manifest,
+        "held",
+        tmp_path / "output",
+        tmp_path / "cache",
+        FullFineTuneConfig(1e-4, 3e-5, 1, "full"),
+    )
+
+    smoke_dir = tmp_path / "output" / "smoke"
+    assert metrics["mode"] == "full_finetune_smoke"
+    assert metrics["optimization"]["optimizer_updates"] == 1
+    assert metrics["optimization"]["spectra_consumed"] == 64
+    assert (smoke_dir / "metrics.json").is_file()
+    assert (smoke_dir / "pilot_config.json").is_file()
+    assert (smoke_dir / "resolved_config.yaml").is_file()
+    assert not (smoke_dir / "adapted_predictions.csv").exists()
+    assert not list(smoke_dir.glob("*.pt"))
 
 
 def test_screen_tasks_load_fresh_checkpoint_and_omit_states(

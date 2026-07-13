@@ -20,6 +20,7 @@ from alphanovo.tto.full_finetune_batch import (
     fit_full_finetune_production,
     run_cached_full_finetune_config,
     run_full_finetune_production_inference,
+    run_full_finetune_smoke,
     write_full_finetune_grid,
 )
 
@@ -199,14 +200,12 @@ def full_finetune_smoke(  # noqa: PLR0913
         micro_batch_size=micro_batch_size,
         gradient_accumulation_steps=gradient_accumulation_steps,
     )
-    run_cached_full_finetune_config(
+    run_full_finetune_smoke(
         settings,
         held_out,
         output_dir,
         cache_dir,
-        -1,
-        config_override=config,
-        output_dir_override=output_dir / "smoke",
+        config,
     )
 
 

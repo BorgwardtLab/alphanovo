@@ -138,15 +138,12 @@ def _screen_output_dir(
     return output_root / "folds" / f"held_out_{held_out_name}" / f"config_{config_index:02d}"
 
 
-def run_cached_full_finetune_config(  # noqa: PLR0913
+def run_cached_full_finetune_config(
     manifest: BatchManifest,
     held_out_name: str,
     output_root: Path,
     cache_dir: Path,
     config_index: int,
-    *,
-    config_override: FullFineTuneConfig | None = None,
-    output_dir_override: Path | None = None,
 ) -> dict:
     """Fine-tune a fresh checkpoint and evaluate one held-out condition.
 
@@ -165,11 +162,6 @@ def run_cached_full_finetune_config(  # noqa: PLR0913
         Existing broad support cache.
     config_index : int
         Fixed 18-arm grid index.
-    config_override : FullFineTuneConfig or None, optional
-        Explicit configuration used by the smoke test.
-    output_dir_override : pathlib.Path or None, optional
-        Explicit artifact directory used by the smoke test.
-
     Returns
     -------
     dict
@@ -178,9 +170,9 @@ def run_cached_full_finetune_config(  # noqa: PLR0913
     injection_by_name = {injection.name: injection for injection in manifest.injections}
     if held_out_name not in injection_by_name:
         raise KeyError(f"Unknown held-out injection {held_out_name!r}.")
-    pilot_config = config_override or _pilot_config(config_index)
+    pilot_config = _pilot_config(config_index)
     held_out = injection_by_name[held_out_name]
-    output_dir = output_dir_override or _screen_output_dir(output_root, held_out_name, config_index)
+    output_dir = _screen_output_dir(output_root, held_out_name, config_index)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     with _log_sink(output_dir / "full_finetune.log"):
@@ -252,6 +244,85 @@ def run_cached_full_finetune_config(  # noqa: PLR0913
         }
         _json_dump(output_dir / "metrics.json", metrics)
         _json_dump(output_dir / "pilot_config.json", pilot_config.to_dict())
+        (output_dir / "resolved_config.yaml").write_text(
+            OmegaConf.to_yaml(resolved, resolve=True),
+            encoding="utf-8",
+        )
+        return metrics
+
+
+def run_full_finetune_smoke(
+    manifest: BatchManifest,
+    held_out_name: str,
+    output_root: Path,
+    cache_dir: Path,
+    config: FullFineTuneConfig,
+) -> dict:
+    """Run adaptation-only GPU smoke diagnostics without held-out inference.
+
+    Parameters
+    ----------
+    manifest : BatchManifest
+        Checkpoint, FASTA, and injection inputs.
+    held_out_name : str
+        Injection excluded from pseudo-label fitting.
+    output_root : pathlib.Path
+        Root for the ``smoke`` artifact directory.
+    cache_dir : pathlib.Path
+        Existing broad support cache.
+    config : FullFineTuneConfig
+        One-update effective-batch-64 smoke configuration.
+
+    Returns
+    -------
+    dict
+        Optimization diagnostics and resolved configuration. No prediction or
+        model-state artifacts are produced.
+    """
+    injection_by_name = {injection.name: injection for injection in manifest.injections}
+    if held_out_name not in injection_by_name:
+        raise KeyError(f"Unknown held-out injection {held_out_name!r}.")
+    held_out = injection_by_name[held_out_name]
+    output_dir = output_root / "smoke"
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    with _log_sink(output_dir / "full_finetune.log"):
+        started = time.perf_counter()
+        resolved, controller, model, _device = _load_model_and_data(
+            manifest,
+            held_out.source_hdf,
+        )
+        per_injection, balanced_batches = _full_finetune_batches(
+            manifest,
+            cache_dir,
+            model,
+            controller.datamodule.collate_fn,
+            config,
+            held_out_name=held_out_name,
+        )
+        parameter_count = sum(parameter.numel() for parameter in model.parameters())
+        optimization = fine_tune_full_model(model, balanced_batches, config)
+        metrics = {
+            "index": -1,
+            "mode": "full_finetune_smoke",
+            "held_out": held_out_name,
+            "checkpoint": str(manifest.checkpoint),
+            "training_injections": list(per_injection),
+            "support_score_threshold": 0.9,
+            "max_spectra_per_peptide": 5,
+            "pif_filter": None,
+            "parameter_count": parameter_count,
+            "trainable_parameter_count": sum(
+                parameter.numel() for parameter in model.parameters() if parameter.requires_grad
+            ),
+            "balanced_micro_batches": len(balanced_batches),
+            "per_injection_micro_batches": {name: len(batches) for name, batches in per_injection.items()},
+            "fine_tuning": config.to_dict(),
+            "optimization": _optimization_metrics(optimization),
+            "runtime_seconds": time.perf_counter() - started,
+        }
+        _json_dump(output_dir / "metrics.json", metrics)
+        _json_dump(output_dir / "pilot_config.json", config.to_dict())
         (output_dir / "resolved_config.yaml").write_text(
             OmegaConf.to_yaml(resolved, resolve=True),
             encoding="utf-8",
