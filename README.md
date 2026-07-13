@@ -47,6 +47,9 @@ python experiments/species_benchmark/single_species_inference_benchmark.py logs.
 
 The config for the checkpoint is available at `experiments/species_benchmark/nine_species_benchmark.yaml`
 
+See [Precursor matching](docs/precursor_matching.md) for guidance on choosing
+between isolation-window and ppm precursor matching during inference.
+
 ## Debugging
 
 For debugging the training process, you can use the following command:
