@@ -128,13 +128,13 @@ class EncoderDecoderGenerationMixin:
 
         Notes
         -----
-        When an incremental KV cache is present (non-empty), only the newest token
-        is forwarded and its absolute cumulative mass is computed from the full,
-        already-beam-reordered ``input_ids`` (each beam step feeds the whole running
-        sequence here, so the per-step mass is beam-correct). The self-attention
-        cache length runs one ahead of the HuggingFace token count (the extra slot
-        is the precursor), and generation appends exactly one token per step from a
-        single-token start, so the newest token is always ``input_ids[:, -1:]``.
+        When an incremental KV cache is present, only the newest token is forwarded
+        and its absolute cumulative mass is computed from the full, already-beam-
+        reordered ``input_ids`` (each beam step feeds the whole running sequence here,
+        so the per-step mass is beam-correct). The self-attention cache length runs
+        one ahead of the HuggingFace token count (the extra slot is the precursor),
+        and generation appends exactly one token per step from a single-token start,
+        so the newest token is always ``input_ids[:, -1:]``.
         """
         past = model_kwargs.get("past_key_values")
         step_mass_last = None
