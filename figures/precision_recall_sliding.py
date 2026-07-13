@@ -35,10 +35,10 @@ import torch
 from matplotlib.animation import FuncAnimation
 
 from alphanovo.tokenizers.tokenizers import Alphabet
+from alphanovo.utils.figures.baselines import BASELINE_COLORS
 from alphanovo.utils.figures.colors import BaseColors
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import create_figure, label_axes
-from alphanovo.utils.figures.models import MODEL_COLORS
 
 
 def load_data_source(source_path: str | Path) -> pd.DataFrame:
@@ -110,7 +110,7 @@ def create_sliding_animation(  # noqa: PLR0913
     tuple[plt.Figure, callable]
         Figure object and update function for animation
     """
-    edge_color = MODEL_COLORS.get(model_name, MODEL_COLORS["AlphaNovo"])
+    edge_color = BASELINE_COLORS.get(model_name, BASELINE_COLORS["AlphaNovo"])
     light_color = BaseColors.get(edge_color, lighten=0.6)
 
     thresholds, coverage, accuracy = compute_threshold_metrics(df, score_col, correct_col, n_thresholds)

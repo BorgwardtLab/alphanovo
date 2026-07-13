@@ -2,9 +2,9 @@ import matplotlib.pyplot as plt
 import pandas as pd
 from pyprojroot import here
 
+from alphanovo.utils.figures.baselines import BASELINE_COLORS
 from alphanovo.utils.figures.colors import BasePalettes
 from alphanovo.utils.figures.figure import create_figure
-from alphanovo.utils.figures.models import MODEL_COLORS
 
 
 def main() -> None:
@@ -13,10 +13,10 @@ def main() -> None:
     qualitative = BasePalettes.get("qualitative")
     colors = {
         "sage": qualitative[2],
-        "alphanovo": MODEL_COLORS["AlphaNovo"],
-        "instanovo": MODEL_COLORS["InstaNovo"],
-        "sage_alphanovo": MODEL_COLORS["AlphaNovo"],
-        "sage_instanovo": MODEL_COLORS["InstaNovo"],
+        "alphanovo": BASELINE_COLORS["AlphaNovo"],
+        "instanovo": BASELINE_COLORS["InstaNovo"],
+        "sage_alphanovo": BASELINE_COLORS["AlphaNovo"],
+        "sage_instanovo": BASELINE_COLORS["InstaNovo"],
         "alphanovo_instanovo": qualitative[5],
         "all_three": qualitative[6],
     }

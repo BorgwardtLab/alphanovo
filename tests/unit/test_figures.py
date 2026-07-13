@@ -5,10 +5,10 @@ import pytest
 
 mpl.use("Agg")
 
+from alphanovo.utils.figures.baselines import BASELINE_COLORS
 from alphanovo.utils.figures.colors import BaseColors, BasePalettes
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import AxisManager, create_figure, label_axes, save_figure
-from alphanovo.utils.figures.models import MODEL_COLORS
 
 
 def test_palette_cycles_to_requested_length():
@@ -17,9 +17,9 @@ def test_palette_cycles_to_requested_length():
     assert len(BaseColors.get("red")) == 4
 
 
-def test_model_colors_are_distinct_rgba():
-    colors = list(MODEL_COLORS.values())
-    assert set(MODEL_COLORS) == {"AlphaNovo", "InstaNovo", "CasaNovo", "PiPrimeNovo"}
+def test_baseline_colors_are_distinct_rgba():
+    colors = list(BASELINE_COLORS.values())
+    assert set(BASELINE_COLORS) == {"AlphaNovo", "InstaNovo", "CasaNovo", "PiPrimeNovo"}
     assert len({tuple(c) for c in colors}) == len(colors)
 
 

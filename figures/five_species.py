@@ -31,22 +31,22 @@ from matplotlib.container import BarContainer
 from matplotlib.figure import Figure
 from pyprojroot import here
 
+from alphanovo.utils.figures.baselines import BASELINE_COLORS
 from alphanovo.utils.figures.colors import BaseColors
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import create_figure, label_axes
-from alphanovo.utils.figures.models import MODEL_COLORS
 
 N_PEAKS_VALUES = ["475"]
 
-N_PEAKS_EDGE_COLORS = [MODEL_COLORS["AlphaNovo"]]
-INSTANOVO_EDGE_COLOR = MODEL_COLORS["InstaNovo"]
-CASANOVO_EDGE_COLOR = MODEL_COLORS["CasaNovo"]
-PIRIPRIMENOVO_EDGE_COLOR = MODEL_COLORS["PiPrimeNovo"]
+N_PEAKS_EDGE_COLORS = [BASELINE_COLORS["AlphaNovo"]]
+INSTANOVO_EDGE_COLOR = BASELINE_COLORS["InstaNovo"]
+CASANOVO_EDGE_COLOR = BASELINE_COLORS["CasaNovo"]
+PIRIPRIMENOVO_EDGE_COLOR = BASELINE_COLORS["PiPrimeNovo"]
 
-N_PEAKS_COLORS = [BaseColors.get(MODEL_COLORS["AlphaNovo"], lighten=0.3)]
-INSTANOVO_COLOR = BaseColors.get(MODEL_COLORS["InstaNovo"], lighten=0.3)
-CASANOVO_COLOR = BaseColors.get(MODEL_COLORS["CasaNovo"], lighten=0.3)
-PIRIPRIMENOVO_COLOR = BaseColors.get(MODEL_COLORS["PiPrimeNovo"], lighten=0.3)
+N_PEAKS_COLORS = [BaseColors.get(BASELINE_COLORS["AlphaNovo"], lighten=0.3)]
+INSTANOVO_COLOR = BaseColors.get(BASELINE_COLORS["InstaNovo"], lighten=0.3)
+CASANOVO_COLOR = BaseColors.get(BASELINE_COLORS["CasaNovo"], lighten=0.3)
+PIRIPRIMENOVO_COLOR = BaseColors.get(BASELINE_COLORS["PiPrimeNovo"], lighten=0.3)
 
 SPECIES_DISPLAY = {
     "Chromera_Velia": "C. velia",

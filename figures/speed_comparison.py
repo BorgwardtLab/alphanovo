@@ -1,5 +1,5 @@
+from alphanovo.utils.figures.baselines import BASELINE_COLORS
 from alphanovo.utils.figures.figure import create_figure
-from alphanovo.utils.figures.models import MODEL_COLORS
 
 # extracted from tqdm of each tool
 times_sec = {
@@ -22,8 +22,8 @@ for i, (name, sps) in enumerate(throughput.items()):
         i,
         sps,
         width=bar_width,
-        color=MODEL_COLORS[name],
-        edgecolor=MODEL_COLORS[name],
+        color=BASELINE_COLORS[name],
+        edgecolor=BASELINE_COLORS[name],
         linewidth=1.3,
         label=name,
     )

@@ -13,9 +13,9 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from omegaconf import DictConfig
 
+from alphanovo.utils.figures.baselines import BASELINE_COLORS
 from alphanovo.utils.figures.colors import BasePalettes
 from alphanovo.utils.figures.figure import create_figure
-from alphanovo.utils.figures.models import MODEL_COLORS
 
 SPECIES_DISPLAY: dict[str, str] = {
     "Mus_musculus": "M. musculus",
@@ -42,8 +42,8 @@ METRIC_INFO: dict[str, tuple] = {
 N_PEAKS_VALUES: list[str] = ["150", "475", "800", "1200"]
 N_PEAKS_COLORS = [BasePalettes.get("qualitative")[i] for i in (0, 2, 3, 4)]
 N_PEAKS_EDGE_COLORS = N_PEAKS_COLORS
-INSTANOVO_COLOR = MODEL_COLORS["InstaNovo"]
-INSTANOVO_EDGE_COLOR = MODEL_COLORS["InstaNovo"]
+INSTANOVO_COLOR = BASELINE_COLORS["InstaNovo"]
+INSTANOVO_EDGE_COLOR = BASELINE_COLORS["InstaNovo"]
 
 
 def parse_tensor_value(value: Any) -> float:

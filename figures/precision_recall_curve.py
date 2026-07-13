@@ -39,8 +39,8 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from pyprojroot import here
 
 from alphanovo.tokenizers.tokenizers import Alphabet
+from alphanovo.utils.figures.baselines import BASELINE_COLORS
 from alphanovo.utils.figures.figure import create_figure
-from alphanovo.utils.figures.models import MODEL_COLORS
 
 alphabet = Alphabet()
 
@@ -203,22 +203,22 @@ def main(species: str = "Phaeodactylum_tricornutum", n_peaks: str = "475") -> No
         "AlphaNovo": {
             "score_col": "score",
             "correct_col": "is_pred_correct",
-            "edge_color": MODEL_COLORS["AlphaNovo"],
+            "edge_color": BASELINE_COLORS["AlphaNovo"],
         },
         "InstaNovo": {
             "score_col": "instanovo_score",
             "correct_col": "is_instanovo_pred_correct",
-            "edge_color": MODEL_COLORS["InstaNovo"],
+            "edge_color": BASELINE_COLORS["InstaNovo"],
         },
         "PiPrimeNovo": {
             "score_col": "piprimenovo_score",
             "correct_col": "is_piprimenovo_pred_correct",
-            "edge_color": MODEL_COLORS["PiPrimeNovo"],
+            "edge_color": BASELINE_COLORS["PiPrimeNovo"],
         },
         "Casanovo": {
             "score_col": "casanovo_score",
             "correct_col": "is_casanovo_pred_correct",
-            "edge_color": MODEL_COLORS["CasaNovo"],
+            "edge_color": BASELINE_COLORS["CasaNovo"],
         },
     }
 
