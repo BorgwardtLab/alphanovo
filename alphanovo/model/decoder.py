@@ -358,7 +358,7 @@ class PeptideDecoder(nn.Module):
               - If ``sequences`` is None: (B, 1, V) for the precursor step only.
             - ``tokens``: the input token tensor used by the decoder.
               - If ``sequences`` is provided: shape (B, L)
-              - If ``sequences`` is None: shape (1, 0) - empty batch with no sequence
+              - If ``sequences`` is None: shape (B, 0) - one empty sequence per batch row
             - ``aux``: a :class:`DecoderAuxCache` when ``return_aux_cache=True``,
               otherwise ``None``.
         """
@@ -379,7 +379,7 @@ class PeptideDecoder(nn.Module):
             )
 
         if sequences is None:
-            tokens = torch.tensor([[]]).to(self.device)
+            tokens = torch.empty((precursors.shape[0], 0), dtype=torch.long, device=self.device)
         elif isinstance(sequences[0], str):
             _, tokens = self.batch_converter(sequences)
         elif isinstance(sequences[0], torch.Tensor):
@@ -571,9 +571,14 @@ class PeptideDecoder(nn.Module):
         self_rope_neg = negate_rope(self_rope)
         cross_rope_q = self_rope
         cross_rope_q_neg = self_rope_neg
-        cross_rope_k = self.mass_basis(encoder_mz)
+        needs_cross_rope = any(
+            not past_key_values.is_updated.get(layer_idx, False) for layer_idx in range(len(self.layers))
+        )
+        cross_rope_k = self.mass_basis(encoder_mz) if needs_cross_rope else None
         cross_rope_k_charge2 = (
-            self.mass_basis(2.0 * encoder_mz) if self.cross_attn_geometry_mode == "multislope" else None
+            self.mass_basis(2.0 * encoder_mz)
+            if needs_cross_rope and self.cross_attn_geometry_mode == "multislope"
+            else None
         )
 
         for layer_idx, layer in enumerate(self.layers):
@@ -595,7 +600,11 @@ class PeptideDecoder(nn.Module):
             tgt = self.final_norm(tgt)
 
         logits = self.final(tgt)
-        out_tokens = tokens if tokens is not None else torch.empty(0, device=self.device)
+        out_tokens = (
+            tokens
+            if tokens is not None
+            else torch.empty((precursors.shape[0], 0), dtype=torch.long, device=self.device)
+        )
         return DecoderOutput(logits=logits, tokens=out_tokens, aux=None)
 
     def _forward_varlen_cross(  # noqa: PLR0913

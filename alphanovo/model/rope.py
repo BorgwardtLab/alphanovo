@@ -1108,8 +1108,9 @@ class RoPEDecoderLayer(nn.Module):
             RoPE sin/cos for cross-attention queries, shape ``(B, T, rotary_dim)``.
         cross_rope_q_neg : Tensor
             Negated RoPE for cross-attention queries, same shape as *cross_rope_q*.
-        cross_rope_k : Tensor
+        cross_rope_k : Tensor or None
             RoPE sin/cos for cross-attention keys, shape ``(B, S, rotary_dim)``.
+            Required only while populating the cross-attention cache.
         memory_padding_mask : Tensor, optional
             Boolean mask for encoder output, shape ``(B, S)``, True = masked.
         cache : EncoderDecoderCache
@@ -1178,7 +1179,7 @@ class RoPEDecoderLayer(nn.Module):
         memory: Tensor,
         cross_rope_q: Tensor,
         cross_rope_q_neg: Tensor,
-        cross_rope_k: Tensor,
+        cross_rope_k: Tensor | None,
         memory_padding_mask: Tensor | None,
         cache: EncoderDecoderCache,
         layer_idx: int,
@@ -1204,10 +1205,12 @@ class RoPEDecoderLayer(nn.Module):
             k = self.cross_k(memory).view(b, s, self.n_head, self.head_dim)
             v = self.cross_v(memory).view(b, s, self.n_head, self.head_dim)
             if self.cross_attn_geometry_mode == "parity":
+                if cross_rope_k is None:
+                    raise ValueError("Cross-attention key RoPE is required while populating the cache.")
                 q, k = apply_rope_split(q, k, cross_rope_q, cross_rope_q_neg, rope_k_pos=cross_rope_k)
             elif self.cross_attn_geometry_mode == "multislope":
-                if cross_rope_k_charge2 is None:
-                    raise ValueError("multislope cross-attention requires cross_rope_k_charge2.")
+                if cross_rope_k is None or cross_rope_k_charge2 is None:
+                    raise ValueError("Multislope cross-attention key RoPE is required while populating the cache.")
                 q, k = apply_multislope_cross_attn_rope(
                     q,
                     k,

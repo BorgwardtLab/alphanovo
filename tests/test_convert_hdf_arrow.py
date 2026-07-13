@@ -253,6 +253,34 @@ def test_isolation_window_columns_round_trip_hdf_arrow_hdf(
             np.testing.assert_allclose(rt_prec[col][:], orig_prec[col][:], equal_nan=True)
 
 
+@pytest.mark.parametrize(
+    "extra_columns",
+    [
+        {ISOLATION_WINDOW_COLUMNS[0]: [500.0] * 5},
+        {
+            ISOLATION_WINDOW_COLUMNS[0]: [500.0, np.inf, 500.0, 500.0, 500.0],
+            ISOLATION_WINDOW_COLUMNS[1]: [0.5] * 5,
+            ISOLATION_WINDOW_COLUMNS[2]: [0.5] * 5,
+        },
+        {
+            ISOLATION_WINDOW_COLUMNS[0]: [500.0] * 5,
+            ISOLATION_WINDOW_COLUMNS[1]: [0.5, -0.1, 0.5, 0.5, 0.5],
+            ISOLATION_WINDOW_COLUMNS[2]: [0.5] * 5,
+        },
+    ],
+    ids=["partial", "infinite", "negative_offset"],
+)
+def test_hdf_to_arrow_rejects_invalid_isolation_windows(
+    extra_columns: dict[str, list[float]],
+    sample_data: dict[str, Any],
+    tmp_path: Path,
+) -> None:
+    hdf_path = _build_speclib_hdf(tmp_path / "invalid_iso.hdf", sample_data, extra_columns)
+
+    with pytest.raises(IsolationWindowMetadataError):
+        hdf_to_arrow(hdf_path, tmp_path / "arrow_invalid", split_name="validation")
+
+
 def test_all_null_isolation_window_columns_are_preserved_in_arrow_to_hdf(tmp_path: Path) -> None:
     """An all-missing isolation window is preserved as NaN (warned, never fabricated)."""
     root = tmp_path / "arrow_null_iso"

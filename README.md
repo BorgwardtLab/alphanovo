@@ -45,6 +45,15 @@ python scripts/running.py
 python experiments/species_benchmark/single_species_inference_benchmark.py logs.wandb.enable=false
 ```
 
+Inference defaults to `inference.precursor_match_mode=window`. Input datasets must
+therefore provide all three per-spectrum columns
+`isolation_window_target_mz`, `isolation_window_lower_offset`, and
+`isolation_window_upper_offset`. For legacy datasets without window metadata, set
+`inference.precursor_match_mode=ppm`; the code fails loudly instead of silently
+substituting ppm bounds in window mode. Autoregressive inference uses the decoder KV
+cache by default. Set `model.use_kv_cache=false` to use full-prefix recomputation,
+for example when comparing numerical behavior or performance.
+
 The config for the checkpoint is available at `experiments/species_benchmark/nine_species_benchmark.yaml`
 
 See [Precursor matching](docs/precursor_matching.md) for guidance on choosing

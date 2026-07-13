@@ -141,15 +141,19 @@ def hdf_to_arrow(
     overwrite : bool
         Whether to overwrite existing output.
     """
-    split_dir = output_dir / split_name
-    _prepare_arrow_split_dir(split_dir, overwrite=overwrite)
-
     with h5py.File(hdf_path, "r") as f:
         precursor_grp = f["library"]["precursor_df"]
         fragment_grp = f["library"]["fragment_df"]
 
         all_cols = [k for k in precursor_grp if k not in _COLUMNS_EXCLUDED_FROM_ARROW]
         logger.info(f"Precursor columns to convert: {sorted(all_cols)}")
+        if validate_isolation_window_completeness(set(all_cols), where=str(hdf_path)):
+            isolation_window_df = pd.DataFrame({col: precursor_grp[col][:] for col in ISOLATION_WINDOW_COLUMNS})
+            _coerce_isolation_window_columns(isolation_window_df)
+            _validate_isolation_window_values(isolation_window_df)
+
+        split_dir = output_dir / split_name
+        _prepare_arrow_split_dir(split_dir, overwrite=overwrite)
 
         start_idx = precursor_grp["flat_frag_start_idx"][:]
         stop_idx = precursor_grp["flat_frag_stop_idx"][:]

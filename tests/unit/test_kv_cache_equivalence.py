@@ -134,6 +134,11 @@ def _assert_decoder_equivalence(decoder: PeptideDecoder, inp: dict) -> None:
         pytest.param({}, False, id="parity"),
         pytest.param({"geometry": "multislope"}, False, id="multislope"),
         pytest.param({"partial_rotary_factor": 0.5}, False, id="partial_rotary"),
+        pytest.param(
+            {"geometry": "multislope", "partial_rotary_factor": 0.5},
+            False,
+            id="production_geometry",
+        ),
         pytest.param({"use_context": True}, False, id="context"),
         pytest.param({"reverse": True}, True, id="reverse"),
     ],
@@ -159,6 +164,82 @@ def test_decoder_cache_path(alphabet: Alphabet, overrides: dict, reject_cache: b
         return
 
     _assert_decoder_equivalence(decoder, inp)
+
+
+def test_cached_prefill_returns_batch_aligned_empty_tokens(alphabet: Alphabet) -> None:
+    decoder = _build_decoder(alphabet)
+    inp = _decoder_inputs(alphabet, include_rt=False, use_context=False)
+    cache = EncoderDecoderCache(DynamicCache(), DynamicCache())
+
+    full = decoder(None, inp["precursors"], inp["memory"], inp["mask"], inp["encoder_mz"])
+    cached = decoder(
+        None,
+        inp["precursors"],
+        inp["memory"],
+        inp["mask"],
+        inp["encoder_mz"],
+        past_key_values=cache,
+    )
+
+    expected_shape = (inp["precursors"].shape[0], 0)
+    assert full.tokens.shape == expected_shape
+    assert cached.tokens.shape == expected_shape
+    assert full.tokens.dtype == torch.long
+    assert cached.tokens.dtype == torch.long
+
+
+def test_cached_cross_rope_keys_are_computed_only_during_prefill(alphabet: Alphabet) -> None:
+    decoder = _build_decoder(alphabet)
+    inp = _decoder_inputs(alphabet, include_rt=False, use_context=False)
+    encoder_shape = inp["encoder_mz"].shape
+    encoder_basis_calls = 0
+
+    def count_encoder_basis(_module, args, _output) -> None:
+        nonlocal encoder_basis_calls
+        if args[0].shape == encoder_shape:
+            encoder_basis_calls += 1
+
+    handle = decoder.mass_basis.register_forward_hook(count_encoder_basis)
+    try:
+        _incremental_logits(decoder, inp)
+    finally:
+        handle.remove()
+
+    assert encoder_basis_calls == 1
+
+
+@pytest.mark.parametrize("prediction_method", ["greedy", "constrained"], ids=["greedy", "constrained"])
+def test_reverse_inference_never_uses_cache(
+    prediction_method: str,
+    mock_trainer: MagicMock,
+    create_test_batch,
+) -> None:
+    alphabet = Alphabet(reverse=True)
+    model = AlphaNovo(
+        alphabet=alphabet,
+        dim_model=16,
+        n_head=4,
+        n_layers=1,
+        dim_feedforward=16,
+        max_length=20,
+        n_beams=10 if prediction_method == "constrained" else 1,
+        num_return_sequences=2 if prediction_method == "constrained" else 1,
+        use_constraints=prediction_method == "constrained",
+        precursor_match_mode="ppm",
+        context_config=ContextConfig(enabled=False),
+    ).eval()
+    model._trainer = mock_trainer
+    batch = create_test_batch(batch_size=2, n_peaks=60)
+    batch["gt_tokens"] = None
+
+    off, captured_off = _run_inference(model, batch, prediction_method, use_cache=False)
+    on, captured_on = _run_inference(model, batch, prediction_method, use_cache=True)
+
+    assert torch.equal(off.prediction, on.prediction)
+    torch.testing.assert_close(off.conf, on.conf, atol=E2E_ATOL, rtol=0.0)
+    if prediction_method == "constrained":
+        assert captured_off["past_key_values"] is None
+        assert captured_on["past_key_values"] is None
 
 
 def _build_tiny_inference_model(
