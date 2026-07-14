@@ -83,15 +83,15 @@ def _profiled_slurm_config() -> dict:
     slurm["profile"] = "cluster-a"
     slurm["profiles"] = {
         "cluster-a": {
-            "partitions": {"cpu": ["cpu-profile-a"]},
+            "partitions": {"cpu": ["cpu-profile-a"], "gpu": ["gpu-profile-a"]},
             "diann": {"nodelist": "node01,node02,node03"},
         },
         "cluster-b": {
-            "partitions": {"cpu": ["cpu-profile-b"]},
+            "partitions": {"cpu": ["cpu-profile-b"], "gpu": ["gpu-profile-b"]},
             "diann": {"nodelist": None},
         },
     }
-    slurm["partitions"] = {"gpu": ["gpu-shared"]}
+    del slurm["partitions"]
     slurm["diann"]["nodelist"] = None
     return slurm
 
@@ -182,7 +182,7 @@ def test_load_config_applies_default_slurm_profile(tmp_path: Path) -> None:
     settings = load_dia_search_config(config)
 
     assert settings.cpu_partitions == ["cpu-profile-a"]
-    assert settings.gpu_partitions == ["gpu-shared"]
+    assert settings.gpu_partitions == ["gpu-profile-a"]
     assert settings.diann_nodelist == "node01,node02,node03"
 
 
@@ -195,7 +195,7 @@ def test_load_config_selects_slurm_profile_from_dataset_config(tmp_path: Path) -
     settings = load_dia_search_config(config)
 
     assert settings.cpu_partitions == ["cpu-profile-b"]
-    assert settings.gpu_partitions == ["gpu-shared"]
+    assert settings.gpu_partitions == ["gpu-profile-b"]
     assert settings.diann_nodelist is None
 
 
@@ -224,6 +224,7 @@ def test_repository_dataset_configs_use_default_hpcl92_profile() -> None:
     for config_path in config_paths:
         settings = load_dia_search_config(config_path)
         assert settings.cpu_partitions == ["p.hpcl92"], config_path
+        assert settings.gpu_partitions == ["p.hpcl93"], config_path
         assert settings.diann_nodelist == "hpcl9201,hpcl9202,hpcl9203", config_path
 
 

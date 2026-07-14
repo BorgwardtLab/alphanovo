@@ -5,17 +5,18 @@ slurm:
       partitions:
         cpu:
           - p.hpcl92
+        gpu:
+          - p.hpcl93
       diann:
         nodelist: hpcl9201,hpcl9202,hpcl9203
     hpcl94c:
       partitions:
         cpu:
           - p.hpcl94c
+        gpu:
+          - p.hpcl93
       diann:
         nodelist: null
-  partitions:
-    gpu:
-      - p.hpcl93
   resources:
     inference:
       cpus: 10
