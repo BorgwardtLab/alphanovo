@@ -1,4 +1,26 @@
+# /// script
+# requires-python = "==3.11.*"
+# dependencies = [
+#     "peptdeep[hla]==1.4.2",
+#     "torch==2.11.0",
+#     "pandas==2.3.3",
+#     "typer==0.24.1",
+#     "loguru==0.7.3",
+# ]
+#
+# [[tool.uv.index]]
+# name = "pytorch-cu130"
+# url = "https://download.pytorch.org/whl/cu130"
+# explicit = true
+#
+# [tool.uv.sources]
+# torch = { index = "pytorch-cu130" }
+# ///
 """Generate a DIA spectral library from an extended FASTA.
+
+Run via ``uv run --script`` so uv provisions the locked environment declared in the PEP 723 header
+above. ``peptdeep`` pins ``numpy<2`` on Python 3.11 and cannot share the repository's Python 3.13 /
+numpy 2 environment, so this step runs in its own uv-managed environment (CUDA torch included).
 
 Two modes are supported:
 
@@ -15,6 +37,7 @@ Two modes are supported:
 Standalone script — submitted as a SLURM GPU job by dia_search.py.
 """
 
+import sys
 from pathlib import Path
 
 import pandas as pd
@@ -26,9 +49,25 @@ from peptdeep.pretrained_models import ModelManager
 from peptdeep.protein.fasta import PredictSpecLibFasta
 from peptdeep.spec_lib.translate import translate_to_tsv
 
-from alphanovo.utils.logging import configure_logging
-
 app = typer.Typer(add_completion=False)
+
+LOG_FORMAT = (
+    "<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level: <8}</level> | "
+    "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <level>{message}</level>"
+)
+
+
+def configure_logging(log_path: Path | None = None, level: str = "INFO") -> None:
+    """Route loguru output to stdout and optionally to a 50 MB rotating file.
+
+    Inlined (not imported from ``alphanovo.utils.logging``) so this script stays self-contained for
+    ``uv run --script``: the peptdeep environment does not install the ``alphanovo`` package.
+    """
+    logger.remove()
+    logger.add(sys.stdout, level=level, format=LOG_FORMAT)
+    if log_path is not None:
+        logger.add(log_path, level=level, rotation="50 MB")
+
 
 ALPHANOVO_MARKER = "alphanovo"
 TRYPTIC_FIX_MODS = ["Carbamidomethyl@C"]

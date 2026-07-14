@@ -549,9 +549,11 @@ def test_run_diann_search_tryptic_mode_writes_tryptic_flags(tmp_path: Path, monk
 def test_generate_speclib_forwards_mode_and_mods(tmp_path: Path, monkeypatch) -> None:
     config = _write_config(tmp_path, _tryptic_config())
     captured: list[list[str]] = []
+    captured_env: list[dict] = []
 
-    def fake_run(command, check):
+    def fake_run(command, check, env=None):
         captured.append(command)
+        captured_env.append(env)
         return subprocess.CompletedProcess(args=command, returncode=0)
 
     monkeypatch.setattr(dia_search.subprocess, "run", fake_run)
@@ -560,6 +562,9 @@ def test_generate_speclib_forwards_mode_and_mods(tmp_path: Path, monkeypatch) ->
 
     assert result.exit_code == 0, result.output
     command = captured[0]
+    assert command[:3] == ["uv", "run", "--script"]
+    assert command[3].endswith("generate_speclib.py")
+    assert "VIRTUAL_ENV" not in captured_env[0]
     assert "--mode" in command
     assert command[command.index("--mode") + 1] == "tryptic"
     assert command[command.index("--var-mods") + 1] == "Oxidation@M,Acetyl@Protein_N-term"
