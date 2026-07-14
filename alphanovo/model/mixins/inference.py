@@ -4,7 +4,6 @@ from typing import Any
 
 import einops
 import torch
-from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 from transformers.generation.logits_process import LogitsProcessorList
 from transformers.generation.stopping_criteria import StoppingCriteriaList
 from transformers.modeling_outputs import BaseModelOutput
@@ -95,9 +94,8 @@ class InferenceHelpersMixin:
         all_probs = []
         finished = torch.zeros(batch_size, dtype=torch.bool, device=self.device)
 
-        # An incremental KV cache reuses cached keys/values per step.
         use_cache = self.use_kv_cache
-        cache = EncoderDecoderCache(DynamicCache(), DynamicCache()) if use_cache else None
+        cache = self._create_kv_cache() if use_cache else None
         next_token = decoder_input[:, -1:]  # newest token fed on cached increments
 
         # Decode autoregressively
@@ -504,17 +502,11 @@ class InferenceHelpersMixin:
         gen_kwargs["return_dict_in_generate"] = True
         gen_kwargs.setdefault("output_scores", True)
 
-        # Pass an EMPTY encoder-decoder KV cache so GenerationMixin's "escape route
-        # 1" adopts it as-is (bypassing cache auto-build) and fills it during the
-        # prefill forward at batch_size * num_beams.
-        # ``use_cache`` is threaded per-call through ``gen_kwargs`` (it updates the
-        # deep-copied generation config inside ``generate`` and flows into
-        # ``model_kwargs``); mutating ``self.generation_config`` here would leak the
-        # flag into later calls.
+        # Keep use_cache call-local so the setting does not persist across generate() calls.
         use_cache = self.use_kv_cache
         gen_kwargs["use_cache"] = use_cache
         if use_cache:
-            gen_kwargs["past_key_values"] = EncoderDecoderCache(DynamicCache(), DynamicCache())
+            gen_kwargs["past_key_values"] = self._create_kv_cache()
 
         gen_output = self.generate(**gen_kwargs)
 

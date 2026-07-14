@@ -3,6 +3,7 @@
 from typing import Any
 
 import torch
+from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 from transformers.modeling_outputs import BaseModelOutput
 
 from alphanovo.model.rope import compute_cumulative_mass
@@ -44,6 +45,24 @@ class EncoderDecoderGenerationMixin:
     main_input_name: str = "spectra"
     _is_stateful: bool = True
     _supports_cache_class: bool = False
+
+    @staticmethod
+    def _create_kv_cache() -> EncoderDecoderCache:
+        """Create an empty Hugging Face cache for AlphaNovo's decoder.
+
+        AlphaNovo uses Hugging Face cache objects for storage and beam reordering,
+        while its custom attention computes and updates the projected, RoPE-rotated
+        keys and values. ``GenerationMixin`` skips automatic cache construction for
+        stateful models; that path also expects decoder metadata such as
+        ``num_hidden_layers``, which AlphaNovo's generic ``PretrainedConfig`` lacks.
+        Empty ``DynamicCache`` objects instead initialize lazily on their first update.
+
+        Returns
+        -------
+        EncoderDecoderCache
+            Empty self- and cross-attention caches.
+        """
+        return EncoderDecoderCache(DynamicCache(), DynamicCache())
 
     def get_encoder(self) -> Any:
         """Get the encoder component.
