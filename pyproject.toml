@@ -176,6 +176,7 @@ ignore = [
     "PD009", "PD010", "PD011",  # opinionated pandas style (cf. PD002/PD901 ignored globally)
     "PERF401",  # manual list building kept for readability
     "TRY300",   # return inside try is clearer here
+    "PLC0415",  # local imports guard the optional SciPy dep (analytic null falls back to a normal approximation)
 ]
 
 
