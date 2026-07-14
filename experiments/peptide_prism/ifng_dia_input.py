@@ -88,7 +88,7 @@ def detected_peptides(cell_line: str) -> pd.DataFrame:
     rep = pd.read_parquet(
         REPORT_PARQUET, columns=["Run", "Stripped.Sequence", "Decoy", "Precursor.Quantity", SCORE_COLUMN]
     )
-    rep["well"] = rep["Run"].map(lambda r: (m.group(1) if (m := WELL_RE.search(str(r))) else None))
+    rep["well"] = rep["Run"].map(lambda r: m.group(1) if (m := WELL_RE.search(str(r))) else None)
     rep = rep[
         (rep["Decoy"] == 0)
         & (rep["Precursor.Quantity"].fillna(0) > 0)
