@@ -1,7 +1,7 @@
 """Run the configured AlphaNovo DIA search workflow steps."""
 
+import os
 import subprocess
-import sys
 from pathlib import Path
 from typing import Annotated
 
@@ -71,9 +71,12 @@ def generate_speclib(config: Config) -> None:
         DIA search YAML configuration.
     """
     settings = load_dia_search_config(config)
+    script = Path(__file__).with_name("dia_search") / "generate_speclib.py"
     command = [
-        sys.executable,
-        str(Path(__file__).with_name("dia_search") / "generate_speclib.py"),
+        "uv",
+        "run",
+        "--script",
+        str(script),
         "--fasta",
         str(settings.output_dir / "extended.fasta"),
         "--output-dir",
@@ -102,7 +105,12 @@ def generate_speclib(config: Config) -> None:
     if settings.binding_model is not None:
         command.extend(("--binding-model", str(settings.binding_model)))
     logger.info("Generating DIA spectral library.")
-    subprocess.run(command, check=True)  # noqa: S603
+    # generate_speclib.py declares its peptdeep + CUDA-torch dependencies via PEP 723 metadata;
+    # `uv run --script` provisions that locked environment independently of the repository
+    # environment. VIRTUAL_ENV is dropped so the inner uv builds the script environment instead of
+    # reusing the active project venv.
+    env = {key: value for key, value in os.environ.items() if key != "VIRTUAL_ENV"}
+    subprocess.run(command, check=True, env=env)  # noqa: S603
 
 
 @app.command("search")

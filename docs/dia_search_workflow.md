@@ -70,7 +70,7 @@ Shared SLURM defaults live in [`scripts/dia_search/configs/default_slurm.yaml`](
 
 ## Spectral-library environment
 
-`generate-speclib` runs [`scripts/dia_search/generate_speclib.py`](../scripts/dia_search/generate_speclib.py), which imports `peptdeep` (AlphaPeptDeep). `peptdeep` is not part of the repository's locked dependencies, so the spectral-library GPU job must run in an environment that has `peptdeep` installed (both `hla` and `tryptic` modes use it). Install it into that environment before submitting the workflow.
+`generate-speclib` runs [`scripts/dia_search/generate_speclib.py`](../scripts/dia_search/generate_speclib.py), which imports `peptdeep` (AlphaPeptDeep). `peptdeep` pins `numpy<2` on Python 3.11 and cannot share the repository's Python 3.13 / numpy 2 / torch environment, so it is not a repository dependency. Instead, `generate_speclib.py` is a self-contained [PEP 723](https://peps.python.org/pep-0723/) script: its inline `# /// script` header declares `peptdeep[hla]`, CUDA `torch` (from the PyTorch cu130 index), `pandas`, `typer`, and `loguru`, pinned to Python 3.11. The `generate-speclib` step launches it with `uv run --script`, so uv provisions and caches that locked environment on first use (independent of the repository environment) — no separate interpreter or config key is required. The first run pays a one-time environment build; subsequent runs reuse the uv cache. Both `hla` and `tryptic` modes use it, and it still needs GPU access on the SLURM node for peptdeep prediction.
 
 ## Run the steps
 
