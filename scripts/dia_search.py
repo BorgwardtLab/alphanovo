@@ -18,7 +18,7 @@ def main(config: DictConfig) -> None:
     Parameters
     ----------
     config : omegaconf.DictConfig
-        Hydra-composed DIA search configuration.
+        Configuration for the DIA search workflow.
     """
     if "paths" not in config:
         raise ValueError("Select a dataset with dia_search/dataset=<name>.")
