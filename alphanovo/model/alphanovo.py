@@ -487,10 +487,10 @@ class AlphaNovo(
             Absolute cumulative mass of the newest token, shape ``(B, 1)``.
             Required for cached increments and unused otherwise.
         beam_scorer : Any, optional
-            Not used by this method. It exists solely to satisfy Hugging Face
-            ``generate()`` validation, which checks that all model keyword
-            arguments are accepted by either ``prepare_inputs_for_generation()``
-            or ``forward()``.
+            ``beam_scorer`` is not used in ``forward()``. It exists solely to
+            satisfy Hugging Face's ``generate()`` validation, which checks that
+            all ``model_kwargs`` are accepted by either
+            ``prepare_inputs_for_generation()`` or ``forward()``.
         **kwargs : Any
             Additional Hugging Face generation arguments.
 
