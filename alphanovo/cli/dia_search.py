@@ -1,4 +1,4 @@
-"""Hydra-configured operations for the DIA search workflow."""
+"""DIA search workflow using de novo-predicted spectral libraries."""
 
 import csv
 import json
@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 from collections import Counter
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from uuid import uuid4
@@ -45,65 +46,140 @@ class DiaSearchStep(StrEnum):
     ANALYSIS = "analysis"
 
 
-def _workflow_graph(
-    config: DictConfig,
-) -> tuple[tuple[DiaSearchStep, ...], dict[DiaSearchStep, tuple[DiaSearchStep, ...]]]:
-    configured_names = tuple(str(name) for name in config.workflow.stages)
+class WorkflowConfigurationError(ValueError):
+    """Base error for an invalid DIA search workflow configuration."""
+
+
+class UnknownWorkflowStageError(WorkflowConfigurationError):
+    """Error raised when the workflow references an unknown stage."""
+
+
+class IncompleteWorkflowError(WorkflowConfigurationError):
+    """Error raised when the workflow omits required stages."""
+
+
+class InvalidWorkflowDependencyError(WorkflowConfigurationError):
+    """Error raised when a stage has an invalid dependency."""
+
+
+class CyclicWorkflowError(WorkflowConfigurationError):
+    """Error raised when workflow dependencies contain a cycle."""
+
+
+class ConflictingWorkflowSelectionError(WorkflowConfigurationError):
+    """Error raised when incompatible workflow selectors are configured."""
+
+
+@dataclass(frozen=True, slots=True)
+class _WorkflowGraph:
+    ordered_steps: tuple[DiaSearchStep, ...]
+    dependencies: dict[DiaSearchStep, tuple[DiaSearchStep, ...]]
+
+
+@dataclass(frozen=True, slots=True)
+class _FromStageSelection:
+    stage: DiaSearchStep
+
+
+@dataclass(frozen=True, slots=True)
+class _OnlyStageSelection:
+    stage: DiaSearchStep
+
+
+type _WorkflowSelection = _FromStageSelection | _OnlyStageSelection
+
+
+def _parse_workflow_stage(value: object, context: str) -> DiaSearchStep:
     try:
-        configured_steps = tuple(DiaSearchStep(name) for name in configured_names)
+        return DiaSearchStep(str(value))
     except ValueError as error:
-        raise ValueError(f"Unknown DIA search stage in workflow config: {error}") from error
+        raise UnknownWorkflowStageError(f"Unknown DIA search stage for {context}: {value!s}") from error
+
+
+def _configured_workflow_steps(config: DictConfig) -> tuple[DiaSearchStep, ...]:
+    configured_steps = tuple(_parse_workflow_stage(name, "workflow.stages") for name in config.workflow.stages)
 
     expected_steps = set(DiaSearchStep)
     if set(configured_steps) != expected_steps:
         missing = sorted(step.value for step in expected_steps - set(configured_steps))
-        raise ValueError(f"Workflow config must define every DIA search stage; missing: {', '.join(missing)}")
+        raise IncompleteWorkflowError(
+            f"Workflow config must define every DIA search stage; missing: {', '.join(missing)}"
+        )
+    return configured_steps
 
+
+def _configured_workflow_dependencies(
+    config: DictConfig,
+    configured_steps: tuple[DiaSearchStep, ...],
+) -> dict[DiaSearchStep, tuple[DiaSearchStep, ...]]:
     dependencies: dict[DiaSearchStep, tuple[DiaSearchStep, ...]] = {}
-    for step in configured_steps:
-        try:
-            stage_dependencies = tuple(
-                DiaSearchStep(str(name)) for name in config.workflow.stages[step.value].depends_on
-            )
-        except ValueError as error:
-            raise ValueError(f"Unknown dependency for DIA search stage {step.value}: {error}") from error
-        if step in stage_dependencies:
-            raise ValueError(f"DIA search stage {step.value} cannot depend on itself.")
-        dependencies[step] = stage_dependencies
 
+    for step in configured_steps:
+        stage_dependencies = tuple(
+            _parse_workflow_stage(name, f"workflow.stages.{step.value}.depends_on")
+            for name in config.workflow.stages[step.value].depends_on
+        )
+        if step in stage_dependencies:
+            raise InvalidWorkflowDependencyError(f"DIA search stage {step.value} cannot depend on itself.")
+        dependencies[step] = stage_dependencies
+    return dependencies
+
+
+def _topological_order(
+    configured_steps: tuple[DiaSearchStep, ...],
+    dependencies: dict[DiaSearchStep, tuple[DiaSearchStep, ...]],
+) -> tuple[DiaSearchStep, ...]:
     ordered: list[DiaSearchStep] = []
     remaining = list(configured_steps)
     while remaining:
         ready = next((step for step in remaining if all(parent in ordered for parent in dependencies[step])), None)
         if ready is None:
-            raise ValueError("DIA search workflow dependencies contain a cycle.")
+            cycle_stages = ", ".join(step.value for step in remaining)
+            raise CyclicWorkflowError(f"DIA search workflow dependencies contain a cycle among: {cycle_stages}")
         ordered.append(ready)
         remaining.remove(ready)
-    return tuple(ordered), dependencies
+    return tuple(ordered)
+
+
+def _workflow_graph(config: DictConfig) -> _WorkflowGraph:
+    configured_steps = _configured_workflow_steps(config)
+    dependencies = _configured_workflow_dependencies(config, configured_steps)
+    return _WorkflowGraph(
+        ordered_steps=_topological_order(configured_steps, dependencies),
+        dependencies=dependencies,
+    )
+
+
+def _workflow_selection(config: DictConfig) -> _WorkflowSelection:
+    from_stage = _parse_workflow_stage(config.workflow.from_stage, "workflow.from_stage")
+    configured_only_stage = config.workflow.only_stage
+    if configured_only_stage is None:
+        return _FromStageSelection(from_stage)
+
+    only_stage = _parse_workflow_stage(configured_only_stage, "workflow.only_stage")
+    if from_stage is not DiaSearchStep.INFERENCE:
+        raise ConflictingWorkflowSelectionError(
+            "workflow.from_stage and workflow.only_stage cannot both select non-default stages."
+        )
+    return _OnlyStageSelection(only_stage)
 
 
 def _select_steps(
-    ordered: tuple[DiaSearchStep, ...],
-    dependencies: dict[DiaSearchStep, tuple[DiaSearchStep, ...]],
-    from_stage: DiaSearchStep,
-    only_stage: DiaSearchStep | None,
+    graph: _WorkflowGraph,
+    selection: _WorkflowSelection,
 ) -> tuple[DiaSearchStep, ...]:
-    if only_stage is not None:
-        if from_stage is not DiaSearchStep.INFERENCE:
-            raise ValueError("workflow.from_stage and only_stage cannot both select non-default stages.")
-        return (only_stage,)
+    if isinstance(selection, _OnlyStageSelection):
+        return (selection.stage,)
 
-    selected = {from_stage}
-    for step in ordered:
-        if any(parent in selected for parent in dependencies[step]):
+    selected = {selection.stage}
+    for step in graph.ordered_steps:
+        if any(parent in selected for parent in graph.dependencies[step]):
             selected.add(step)
-    return tuple(step for step in ordered if step in selected)
+    return tuple(step for step in graph.ordered_steps if step in selected)
 
 
 def select_steps(
     config: DictConfig,
-    from_stage: DiaSearchStep,
-    only_stage: DiaSearchStep | None,
 ) -> tuple[DiaSearchStep, ...]:
     """Select stages for a full, downstream, or single-stage submission.
 
@@ -111,18 +187,13 @@ def select_steps(
     ----------
     config : omegaconf.DictConfig
         Composed DIA search configuration containing the workflow graph.
-    from_stage : DiaSearchStep
-        First stage in a downstream submission.
-    only_stage : DiaSearchStep | None
-        Single stage to submit. It cannot be combined with a non-default ``from_stage``.
-
     Returns
     -------
     tuple[DiaSearchStep, ...]
         Ordered selected stages.
     """
-    ordered, dependencies = _workflow_graph(config)
-    return _select_steps(ordered, dependencies, from_stage, only_stage)
+    graph = _workflow_graph(config)
+    return _select_steps(graph, _workflow_selection(config))
 
 
 def submitit_executor(
@@ -667,10 +738,8 @@ def submit_dia_search_pipeline(config: DictConfig, repository_root: Path) -> dic
     dict[str, str]
         Selected stage names mapped to their SLURM job IDs.
     """
-    from_stage = DiaSearchStep(str(config.workflow.from_stage))
-    only_stage = DiaSearchStep(str(config.workflow.only_stage)) if config.workflow.only_stage is not None else None
-    ordered, graph_dependencies = _workflow_graph(config)
-    steps = _select_steps(ordered, graph_dependencies, from_stage, only_stage)
+    graph = _workflow_graph(config)
+    steps = _select_steps(graph, _workflow_selection(config))
     hdf_files, raw_files = validate_selected_steps(config, steps)
     resolved = OmegaConf.create(OmegaConf.to_container(config, resolve=True))
     if DiaSearchStep.INFERENCE in steps:
@@ -681,7 +750,7 @@ def submit_dia_search_pipeline(config: DictConfig, repository_root: Path) -> dic
     manifest_path = _write_submission_manifest(resolved, steps, job_ids, "submitting")
     try:
         for step in steps:
-            dependency_ids = tuple(job_ids[parent.value] for parent in graph_dependencies[step] if parent in selected)
+            dependency_ids = tuple(job_ids[parent.value] for parent in graph.dependencies[step] if parent in selected)
             executor = submitit_executor(resolved.workflow.stages[step.value].launcher, dependency_ids)
             if step is DiaSearchStep.INFERENCE:
                 jobs = executor.map_array(
