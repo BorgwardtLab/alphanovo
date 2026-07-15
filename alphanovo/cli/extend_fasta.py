@@ -66,7 +66,7 @@ def _extract_sample_id(path: Path) -> str:
     return parent_name
 
 
-def _resolve_prediction_paths(patterns: Iterable[str]) -> list[Path]:
+def resolve_prediction_paths(patterns: Iterable[str]) -> list[Path]:
     """Expand glob patterns into unique, existing file paths.
 
     Parameters
@@ -618,7 +618,7 @@ def extend_fasta(  # noqa: PLR0913
     ValueError
         If no prediction files resolve or the FASTA is invalid.
     """
-    prediction_paths = _resolve_prediction_paths(prediction_patterns)
+    prediction_paths = resolve_prediction_paths(prediction_patterns)
     if not prediction_paths:
         raise ValueError("No prediction files matched the supplied paths or glob patterns.")
     if not input_fasta_path.is_file():

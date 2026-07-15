@@ -1,3 +1,4 @@
+# @package _global_
 paths:
   checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/checkpoints/ms9_pp2_comp02_pd_retr/model-epoch12-step058020-peprecall0.5156.ckpt
   reference_fasta: /fs/pool/pool-mann-projects/Maria_Wahle/Projects/deNovo/New_FASTA/combined_human_reference.fasta
@@ -65,7 +66,7 @@ paths:
 
 tools:
   diann_exe: /fs/pool/pool-mann-projects/diann_executable/DIA-NN-2.3.2-Academia-Linux/diann-2.3.2/diann-linux
-  diann_scripts_dir: ../diann
+  dotnet_root: /fs/pool/pool-mann/dotnet8/.dotnet
 
 inference:
   hydra_overrides:
@@ -102,5 +103,5 @@ speclib:
   max_var_mods: 0
   var_mods: []
 
-slurm:
-  defaults: default_slurm.yaml
+diann:
+  max_pr_charge: 4

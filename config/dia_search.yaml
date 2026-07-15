@@ -1,0 +1,30 @@
+defaults:
+  - _self_
+  - dia_search/slurm: hpcl94c
+  - dia_search/dataset: null
+
+workflow:
+  from_stage: inference
+  only_stage: null
+
+diann:
+  mass_acc: 0
+  mass_acc_ms1: 0
+  scan_window: 0
+  reanalyse: true
+  gen_lib: true
+  use_quant: false
+  min_pep_len: ${speclib.min_len}
+  max_pep_len: ${speclib.max_len}
+  min_pr_mz: 300
+  max_pr_mz: 1800
+  min_fr_mz: 200
+  max_fr_mz: 1800
+  min_pr_charge: ${speclib.charge_min}
+  max_pr_charge: ${speclib.charge_max}
+  full_unimod: false
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null
