@@ -38,6 +38,18 @@ def test_dia_search_composes_dataset_and_stage_launchers() -> None:
     assert config.slurm.stages.first_search.partition == "p.hpcl94c"
     assert config.slurm.stages.first_search.additional_parameters == {}
 
+    alternate_hardware = _compose(
+        "dia_search/dataset=lab_cohort_tryptic",
+        "dia_search/slurm/gpu=hpcl93",
+        "dia_search/slurm/cpu=hpcl92",
+    )
+    assert alternate_hardware.slurm.stages.inference.partition == "p.hpcl93"
+    assert alternate_hardware.slurm.stages.speclib.partition == "p.hpcl93"
+    assert alternate_hardware.slurm.stages.extend_fasta.partition == "p.hpcl92"
+    assert alternate_hardware.slurm.stages.first_search.partition == "p.hpcl92"
+    assert alternate_hardware.slurm.stages.second_search.partition == "p.hpcl92"
+    assert alternate_hardware.slurm.stages.analysis.partition == "p.hpcl92"
+
     hla_config = _compose("dia_search/dataset=humanp1_ifng")
     assert hla_config.speclib.charge_max == 3
     assert hla_config.diann.max_pr_charge == 4

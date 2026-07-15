@@ -11,7 +11,6 @@ defaults:
 slurm:
   stages:
     inference:
-      partition: p.hpcl91
       timeout_min: 300
       cpus_per_task: 10
       gpus_per_node: 1
@@ -21,14 +20,12 @@ slurm:
       submitit_folder: ${paths.output_dir}/logs/submitit/%j
       array_parallelism: 10
     extend_fasta:
-      partition: p.hpcl94c
       timeout_min: 30
       cpus_per_task: 1
       mem_gb: 16
       name: extend-fasta
       submitit_folder: ${paths.output_dir}/logs/submitit/%j
     speclib:
-      partition: p.hpcl91
       timeout_min: 360
       cpus_per_task: 4
       gpus_per_node: 1
@@ -37,7 +34,6 @@ slurm:
       name: generate-speclib
       submitit_folder: ${paths.output_dir}/logs/submitit/%j
     first_search:
-      partition: p.hpcl94c
       timeout_min: 300
       cpus_per_task: 10
       mem_gb: 110
@@ -45,14 +41,12 @@ slurm:
       submitit_folder: ${paths.output_dir}/logs/submitit/%j
       array_parallelism: 20
     second_search:
-      partition: p.hpcl94c
       timeout_min: 20160
       cpus_per_task: 64
       mem_gb: 450
       name: diann-second-search
       submitit_folder: ${paths.output_dir}/logs/submitit/%j
     analysis:
-      partition: p.hpcl94c
       timeout_min: 30
       cpus_per_task: 1
       mem_gb: 16

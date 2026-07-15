@@ -37,13 +37,18 @@ uv run python scripts/dia_search.py \
   workflow.from_stage=extend_fasta
 ```
 
-The default `hpcl94c` profile follows the Hyde cluster Code of Conduct: CPU-only stages use `p.hpcl94c`, and single-GPU inference and spectral-library stages use `p.hpcl91`. Inference array concurrency is capped at 10 GPUs. Select the profile explicitly with:
+GPU and CPU partitions compose independently. The defaults follow the Hyde cluster Code of Conduct: single-GPU inference and spectral-library stages use `p.hpcl91`, while CPU-only stages use `p.hpcl94c`. Available GPU profiles are `hpcl8`, `hpcl91`, `hpcl93`, and `hpcl94g`; available CPU profiles are `hpcl92` and `hpcl94c`.
+
+Select `p.hpcl93` for the GPU stages explicitly with:
 
 ```bash
 uv run python scripts/dia_search.py \
   dia_search/dataset=humanp1 \
-  dia_search/slurm=hpcl94c
+  dia_search/slurm/gpu=hpcl93 \
+  dia_search/slurm/cpu=hpcl94c
 ```
+
+Inference array concurrency remains capped at 10 GPUs. `p.hpcl8` and `p.hpcl93` share the CoC's combined co-tenant limit; check availability and leave headroom before using either profile during working hours.
 
 The command validates static inputs before submitting anything and prints each stage's SLURM job ID as it is created. Submitit logs are written below `paths.output_dir/logs/submitit/`.
 The latest submission graph is also written atomically to `paths.output_dir/dia_search_submission.json`; a partial graph retains every accepted job ID if a later submission fails.

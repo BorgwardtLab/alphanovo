@@ -1,6 +1,8 @@
 defaults:
   - _self_
-  - dia_search/slurm: hpcl94c
+  - dia_search/slurm: _base
+  - dia_search/slurm/gpu: hpcl91
+  - dia_search/slurm/cpu: hpcl94c
   - dia_search/dataset: null
 
 workflow:

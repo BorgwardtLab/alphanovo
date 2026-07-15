@@ -1,0 +1,11 @@
+# @package _global_
+slurm:
+  stages:
+    extend_fasta:
+      partition: p.hpcl94c
+    first_search:
+      partition: p.hpcl94c
+    second_search:
+      partition: p.hpcl94c
+    analysis:
+      partition: p.hpcl94c
