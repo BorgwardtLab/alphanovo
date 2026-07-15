@@ -28,6 +28,7 @@ References
 """
 
 import math
+from dataclasses import dataclass
 from typing import Literal
 
 import torch
@@ -743,6 +744,31 @@ class RoPEEncoderLayer(nn.Module):
         return self.dropout(self.w_o(out))
 
 
+@dataclass(frozen=True)
+class CachedDecoderState:
+    """Shared state for a cached decoder step.
+
+    Attributes
+    ----------
+    self_attention : Tensor
+        RoPE sin/cos for self- and cross-attention queries.
+    self_attention_neg : Tensor
+        Negated query RoPE, with the same shape as ``self_attention``.
+    cross_attention_key : Tensor or None
+        RoPE sin/cos for cross-attention keys. ``None`` after the keys are cached.
+    cross_attention_key_charge2 : Tensor or None
+        Charge-2 key RoPE for multislope geometry. ``None`` when unused or cached.
+    cache : EncoderDecoderCache
+        Shared encoder-decoder KV cache.
+    """
+
+    self_attention: Tensor
+    self_attention_neg: Tensor
+    cross_attention_key: Tensor | None
+    cross_attention_key_charge2: Tensor | None
+    cache: EncoderDecoderCache
+
+
 class RoPEDecoderLayer(nn.Module):
     """Transformer decoder layer with Rotary Positional Embeddings.
 
@@ -1072,19 +1098,13 @@ class RoPEDecoderLayer(nn.Module):
         out = pad_input(out.to(input_dtype).reshape(-1, self.n_head * self.head_dim), indices_q, b, seq_len_q)
         return self.dropout2(self.cross_o(out))
 
-    def forward_cached(  # noqa: PLR0913
+    def forward_cached(
         self,
         tgt: Tensor,
         memory: Tensor,
-        self_rope: Tensor,
-        self_rope_neg: Tensor,
-        cross_rope_q: Tensor,
-        cross_rope_q_neg: Tensor,
-        cross_rope_k: Tensor,
+        state: CachedDecoderState,
         memory_padding_mask: Tensor | None,
-        cache: EncoderDecoderCache,
         layer_idx: int,
-        cross_rope_k_charge2: Tensor | None = None,
     ) -> Tensor:
         """Forward pass with an incremental KV cache.
 
@@ -1100,25 +1120,12 @@ class RoPEDecoderLayer(nn.Module):
             Target sequence of shape ``(B, T, D)`` (``T == 1`` on increments).
         memory : Tensor
             Encoder output of shape ``(B, S, D)``.
-        self_rope : Tensor
-            RoPE sin/cos for self-attention, shape ``(B, T, rotary_dim)``.
-        self_rope_neg : Tensor
-            Negated RoPE for self-attention, same shape as *self_rope*.
-        cross_rope_q : Tensor
-            RoPE sin/cos for cross-attention queries, shape ``(B, T, rotary_dim)``.
-        cross_rope_q_neg : Tensor
-            Negated RoPE for cross-attention queries, same shape as *cross_rope_q*.
-        cross_rope_k : Tensor or None
-            RoPE sin/cos for cross-attention keys, shape ``(B, S, rotary_dim)``.
-            Required only while populating the cross-attention cache.
+        state : CachedDecoderState
+            RoPE tensors and shared encoder-decoder KV cache.
         memory_padding_mask : Tensor, optional
             Boolean mask for encoder output, shape ``(B, S)``, True = masked.
-        cache : EncoderDecoderCache
-            Encoder-decoder KV cache holding self- and cross-attention states.
         layer_idx : int
             Index of this layer within the decoder stack.
-        cross_rope_k_charge2 : Tensor, optional
-            Charge-2 key RoPE for multislope geometry, shape ``(B, S, rotary_dim)``.
 
         Returns
         -------
@@ -1126,19 +1133,23 @@ class RoPEDecoderLayer(nn.Module):
             Output of shape ``(B, T, D)``.
         """
         tgt = tgt + self._self_attn_block_cached(
-            self.norm1(tgt), self_rope, self_rope_neg, cache.self_attention_cache, layer_idx
+            self.norm1(tgt),
+            state.self_attention,
+            state.self_attention_neg,
+            state.cache.self_attention_cache,
+            layer_idx,
         )
         cross_tgt = self.norm2(tgt)
         tgt = tgt + self._cross_attn_block_cached(
             cross_tgt,
             memory,
-            cross_rope_q,
-            cross_rope_q_neg,
-            cross_rope_k,
+            state.self_attention,
+            state.self_attention_neg,
+            state.cross_attention_key,
             memory_padding_mask,
-            cache,
+            state.cache,
             layer_idx,
-            cross_rope_k_charge2=cross_rope_k_charge2,
+            cross_rope_k_charge2=state.cross_attention_key_charge2,
         )
         return tgt + self.ffn(self.norm3(tgt))
 

@@ -96,7 +96,7 @@ class InferenceHelpersMixin:
 
         use_cache = self.use_kv_cache
         cache = self._create_kv_cache() if use_cache else None
-        next_token = decoder_input[:, -1:]  # newest token fed on cached increments
+        next_token = decoder_input[:, -1:]
 
         # Decode autoregressively
         for step in range(self.max_length):

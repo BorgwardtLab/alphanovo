@@ -460,9 +460,6 @@ class AlphaNovo(
         context: torch.Tensor | None = None,  # projected context vectors, shape (batch, dim_model)
         past_key_values: EncoderDecoderCache | None = None,
         step_mass_last: torch.Tensor | None = None,
-        # NOTE: beam_scorer is not used in forward(). It exists solely to satisfy
-        # HuggingFace's generate() validation, which checks that all model_kwargs
-        # are accepted by either prepare_inputs_for_generation() or forward().
         beam_scorer: Any | None = None,
         **kwargs,
     ) -> ModelOutput:
@@ -490,7 +487,10 @@ class AlphaNovo(
             Absolute cumulative mass of the newest token, shape ``(B, 1)``.
             Required for cached increments and unused otherwise.
         beam_scorer : Any, optional
-            Accepted for Hugging Face generation validation but not used here.
+            Not used by this method. It exists solely to satisfy Hugging Face
+            ``generate()`` validation, which checks that all model keyword
+            arguments are accepted by either ``prepare_inputs_for_generation()``
+            or ``forward()``.
         **kwargs : Any
             Additional Hugging Face generation arguments.
 
@@ -498,12 +498,6 @@ class AlphaNovo(
         -------
         ModelOutput
             Decoder logits and, when supplied, the updated KV cache.
-
-        Note on beam_scorer parameter
-        ------------------------------
-        The `beam_scorer` parameter is not used in this method. It exists solely to satisfy
-        HuggingFace Transformers' validation in `generate()`, which checks that all model_kwargs
-        are accepted by either `prepare_inputs_for_generation()` or `forward()`.
 
         Note on context parameter
         -------------------------

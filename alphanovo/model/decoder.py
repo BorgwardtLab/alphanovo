@@ -16,7 +16,13 @@ try:  # noqa: SIM105
     from flash_attn.bert_padding import pad_input, unpad_input
 except ImportError:
     pass
-from alphanovo.model.rope import MassBasis, RoPEDecoderLayer, compute_cumulative_mass, negate_rope
+from alphanovo.model.rope import (
+    CachedDecoderState,
+    MassBasis,
+    RoPEDecoderLayer,
+    compute_cumulative_mass,
+    negate_rope,
+)
 from alphanovo.tokenizers.converters import BatchConverter
 from alphanovo.tokenizers.tokenizers import Alphabet
 
@@ -382,10 +388,10 @@ class PeptideDecoder(nn.Module):
               otherwise ``None``.
         """
         if past_key_values is not None:
-            if return_aux_cache:
-                raise ValueError("return_aux_cache is not supported on the KV-cache decode path.")
-            if packed_encoder is not None:
-                raise ValueError("packed_encoder is not supported on the KV-cache decode path.")
+            self._validate_cached_forward(
+                return_aux_cache=return_aux_cache,
+                packed_encoder=packed_encoder,
+            )
             return self._forward_cached(
                 sequences,
                 precursors,
@@ -497,6 +503,18 @@ class PeptideDecoder(nn.Module):
 
         return DecoderOutput(logits=logits, tokens=tokens, aux=aux_cache)
 
+    @staticmethod
+    def _validate_cached_forward(
+        *,
+        return_aux_cache: bool,
+        packed_encoder: PackedEncoderOutput | None,
+    ) -> None:
+        """Validate options that the KV-cache decoder path cannot support."""
+        if return_aux_cache:
+            raise ValueError("return_aux_cache is not supported on the KV-cache decode path.")
+        if packed_encoder is not None:
+            raise ValueError("packed_encoder is not supported on the KV-cache decode path.")
+
     def _forward_cached(  # noqa: PLR0913
         self,
         sequences: torch.Tensor | None,
@@ -574,8 +592,6 @@ class PeptideDecoder(nn.Module):
 
         self_rope = self.mass_basis(step_mass)
         self_rope_neg = negate_rope(self_rope)
-        cross_rope_q = self_rope
-        cross_rope_q_neg = self_rope_neg
         needs_cross_rope = any(
             not past_key_values.is_updated.get(layer_idx, False) for layer_idx in range(len(self.layers))
         )
@@ -585,20 +601,21 @@ class PeptideDecoder(nn.Module):
             if needs_cross_rope and self.cross_attn_geometry_mode == "multislope"
             else None
         )
+        cached_state = CachedDecoderState(
+            self_attention=self_rope,
+            self_attention_neg=self_rope_neg,
+            cross_attention_key=cross_rope_k,
+            cross_attention_key_charge2=cross_rope_k_charge2,
+            cache=past_key_values,
+        )
 
         for layer_idx, layer in enumerate(self.layers):
             tgt = layer.forward_cached(
                 tgt,
                 memory,
-                self_rope,
-                self_rope_neg,
-                cross_rope_q,
-                cross_rope_q_neg,
-                cross_rope_k,
+                cached_state,
                 memory_key_padding_mask,
-                past_key_values,
                 layer_idx,
-                cross_rope_k_charge2=cross_rope_k_charge2,
             )
 
         if self.final_norm is not None:
