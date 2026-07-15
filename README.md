@@ -45,29 +45,22 @@ python scripts/running.py
 python experiments/species_benchmark/single_species_inference_benchmark.py logs.wandb.enable=false
 ```
 
-Inference defaults to `inference.precursor_match_mode=window`. Input datasets must
-therefore provide all three per-spectrum columns
-`isolation_window_target_mz`, `isolation_window_lower_offset`, and
-`isolation_window_upper_offset`. For legacy datasets without window metadata, set
-`inference.precursor_match_mode=ppm`; the code fails loudly instead of silently
-substituting ppm bounds in window mode. Autoregressive inference uses the decoder KV
-cache by default. Set `model.use_kv_cache=false` to use full-prefix recomputation,
-for example when comparing numerical behavior or performance.
-
 The config for the checkpoint is available at `experiments/species_benchmark/nine_species_benchmark.yaml`
+
+### Inference notes
+
+Inference mode defaults to `inference.precursor_match_mode=window`. Unless switched
+to `inference.precursor_match_mode=ppm`, which uses much tighter and potentially
+unrealistic precursor mass tolerances, window mode requires the three per-spectrum
+columns `isolation_window_target_mz`, `isolation_window_lower_offset`, and
+`isolation_window_upper_offset`. Inference fails if window metadata is absent.
 
 See [Precursor matching](docs/precursor_matching.md) for guidance on choosing
 between isolation-window and ppm precursor matching during inference.
 
-To benchmark cached and uncached decoder scaling on a full H100, run:
-
-```bash
-uv run python scripts/benchmark_kv_cache.py
-```
-
-The command accepts repeated `--batch-size` and `--sequence-length` options plus
-`--n-peaks`, `--warmups`, `--repetitions`, and `--output-dir`. JSON and CSV
-reports default to `results/kv_cache_benchmark/`.
+Autoregressive inference uses the decoder KV cache by default. Set
+`model.use_kv_cache=false` to use full-prefix recomputation, for example when
+comparing numerical behavior or performance.
 
 ## Debugging
 
