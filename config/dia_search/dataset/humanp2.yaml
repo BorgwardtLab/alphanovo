@@ -15,7 +15,9 @@ tools:
   dotnet_root: /fs/pool/pool-mann/dotnet8/.dotnet
 
 inference:
-  profile: humanp2
+  hydra_overrides:
+    - data.dataset_type=in_memory
+    - loaders.val_batch_size=32
 
 filter:
   min_score: 0.9

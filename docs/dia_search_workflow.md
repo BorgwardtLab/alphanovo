@@ -53,7 +53,7 @@ Inference array concurrency remains capped at 10 GPUs. `p.hpcl8` and `p.hpcl93` 
 The command validates static inputs before submitting anything and prints each stage's SLURM job ID as it is created. Submitit logs are written below `paths.output_dir/logs/submitit/`.
 The latest submission graph is also written atomically to `paths.output_dir/dia_search_submission.json`; a partial graph retains every accepted job ID if a later submission fails.
 
-Dataset-specific inference overrides live in [`experiments/diann_validation/`](../experiments/diann_validation/). The `humanp1`, `humanp2`, and `mouse` DIA dataset configs select matching profiles containing only their HDF loader settings. Model architecture, decoding, preprocessing, and output behavior remain owned by the normal model and inference defaults. Checkpoint, input HDF, and output paths remain workflow-derived overrides for each submitted array task. Datasets that reuse existing predictions do not select an inference profile.
+The `humanp1`, `humanp2`, and `mouse` dataset configs contain only the Hydra overrides needed to load their HDF inputs at the validated batch size. Model architecture, decoding, preprocessing, and output behavior remain owned by the normal model and inference defaults. Checkpoint, input HDF, and output paths remain workflow-derived overrides for each submitted array task. Datasets that reuse existing predictions keep an empty override list.
 
 ## Restart or isolate stages
 

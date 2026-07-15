@@ -1,7 +1,0 @@
-# @package _global_
-
-data:
-  dataset_type: in_memory
-
-loaders:
-  val_batch_size: 32

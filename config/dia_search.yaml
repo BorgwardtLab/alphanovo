@@ -82,7 +82,7 @@ workflow:
         submitit_folder: ${paths.output_dir}/logs/submitit/%j
 
 inference:
-  profile: null
+  hydra_overrides: []
 
 diann:
   mass_acc: 0

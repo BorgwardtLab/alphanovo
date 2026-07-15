@@ -4,15 +4,6 @@ from pathlib import Path
 from alphanovo.cli import dia_search
 
 
-def test_diann_validation_inference_profile_composes(hydra_config) -> None:
-    config = hydra_config(
-        config_name="inference",
-        overrides=["+diann_validation=humanp1"],
-    )
-
-    assert config.data.dataset_type == "in_memory"
-
-
 def test_submit_pipeline_builds_six_stage_dependency_graph(hydra_config, monkeypatch, tmp_path: Path) -> None:
     output_dir = tmp_path / "out"
     config = hydra_config(
@@ -85,7 +76,8 @@ def test_submit_pipeline_builds_six_stage_dependency_graph(hydra_config, monkeyp
     ]
     assert calls[1][3][0].paths.predictions == [str(output_dir / "predictions" / "*_predictions.csv")]
     assert calls[4][3][2] == [Path("a.raw"), Path("b.raw")]
-    assert "+diann_validation=humanp1" in inference_commands[0]
+    assert "data.dataset_type=in_memory" in inference_commands[0]
+    assert "loaders.val_batch_size=32" in inference_commands[0]
     manifest = json.loads((output_dir / "dia_search_submission.json").read_text(encoding="utf-8"))
     assert manifest == {
         "status": "submitted",
