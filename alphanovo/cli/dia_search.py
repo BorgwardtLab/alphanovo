@@ -186,7 +186,7 @@ def select_steps(
     Parameters
     ----------
     config : omegaconf.DictConfig
-        Composed DIA search configuration containing the workflow graph.
+        Configuration containing the DIA search workflow graph.
     Returns
     -------
     tuple[DiaSearchStep, ...]
@@ -205,7 +205,7 @@ def submitit_executor(
     Parameters
     ----------
     launcher : omegaconf.DictConfig
-        Composed ``submitit_slurm`` launcher config.
+        Hydra Submitit SLURM launcher configuration.
     dependencies : tuple[str, ...]
         Upstream SLURM job IDs that must all complete successfully.
 
@@ -239,7 +239,7 @@ def diann_environment(config: DictConfig, environ: dict[str, str] | None = None)
     Parameters
     ----------
     config : omegaconf.DictConfig
-        Composed DIA search configuration.
+        Configuration for the DIA-NN process environment.
     environ : dict[str, str] | None
         Base environment. Uses the current process environment when omitted.
 
@@ -294,7 +294,7 @@ def build_diann_command(config: DictConfig, stage: DiaSearchStep, raw_files: lis
     Parameters
     ----------
     config : omegaconf.DictConfig
-        Composed DIA search configuration.
+        Configuration for the DIA-NN search command.
     stage : DiaSearchStep
         ``first_search`` or ``second_search``.
     raw_files : list[pathlib.Path]
@@ -402,7 +402,7 @@ def inference_inputs(config: DictConfig) -> list[Path]:
     Parameters
     ----------
     config : omegaconf.DictConfig
-        Composed DIA search configuration.
+        Configuration containing the inference input directory.
 
     Returns
     -------
@@ -423,7 +423,7 @@ def read_dia_files(config: DictConfig) -> list[Path]:
     Parameters
     ----------
     config : omegaconf.DictConfig
-        Composed DIA search configuration.
+        Configuration containing the DIA input file list.
 
     Returns
     -------
@@ -507,7 +507,7 @@ def validate_selected_steps(config: DictConfig, steps: tuple[DiaSearchStep, ...]
     Parameters
     ----------
     config : omegaconf.DictConfig
-        Composed DIA search configuration.
+        Configuration for the selected DIA search stages.
     steps : tuple[DiaSearchStep, ...]
         Ordered stages selected for submission.
 
@@ -729,7 +729,7 @@ def submit_dia_search_pipeline(config: DictConfig, repository_root: Path) -> dic
     Parameters
     ----------
     config : omegaconf.DictConfig
-        Composed DIA search configuration.
+        Configuration for the DIA search workflow.
     repository_root : pathlib.Path
         Repository root used as the working directory for project entry points.
 
