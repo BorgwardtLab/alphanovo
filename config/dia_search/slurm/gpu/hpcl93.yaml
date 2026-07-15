@@ -1,7 +1,0 @@
-# @package _global_
-slurm:
-  stages:
-    inference:
-      partition: p.hpcl93
-    speclib:
-      partition: p.hpcl93

@@ -22,33 +22,34 @@ def test_dia_search_composes_dataset_and_stage_launchers() -> None:
 
     config = _compose(
         "dia_search/dataset=lab_cohort_tryptic",
-        "slurm.stages.speclib.timeout_min=1800",
+        "workflow.stages.speclib.launcher.timeout_min=1800",
     )
 
     assert config.speclib.mode == "tryptic"
     assert config.tools.dotnet_root == "/fs/pool/pool-mann/dotnet8/.dotnet"
-    assert config.slurm.stages.speclib.cpus_per_task == 8
-    assert config.slurm.stages.speclib.timeout_min == 1800
-    assert config.slurm.stages.first_search.cpus_per_task == 10
-    assert config.slurm.stages.first_search.array_parallelism == 20
-    assert config.slurm.stages.second_search.cpus_per_task == 64
-    assert config.slurm.stages.first_search.timeout_min == 300
-    assert config.slurm.stages.inference.partition == "p.hpcl91"
-    assert config.slurm.stages.inference.array_parallelism == 10
-    assert config.slurm.stages.first_search.partition == "p.hpcl94c"
-    assert config.slurm.stages.first_search.additional_parameters == {}
+    assert config.workflow.stages.speclib.depends_on == ["extend_fasta"]
+    assert config.workflow.stages.speclib.launcher.cpus_per_task == 8
+    assert config.workflow.stages.speclib.launcher.timeout_min == 1800
+    assert config.workflow.stages.first_search.launcher.cpus_per_task == 10
+    assert config.workflow.stages.first_search.launcher.array_parallelism == 20
+    assert config.workflow.stages.second_search.launcher.cpus_per_task == 64
+    assert config.workflow.stages.first_search.launcher.timeout_min == 300
+    assert config.workflow.stages.inference.launcher.partition == "p.hpcl91"
+    assert config.workflow.stages.inference.launcher.array_parallelism == 10
+    assert config.workflow.stages.first_search.launcher.partition == "p.hpcl94c"
+    assert config.workflow.stages.first_search.launcher.additional_parameters == {}
 
     alternate_hardware = _compose(
         "dia_search/dataset=lab_cohort_tryptic",
-        "dia_search/slurm/gpu=hpcl93",
-        "dia_search/slurm/cpu=hpcl92",
+        "workflow.hardware.gpu_partition=p.hpcl93",
+        "workflow.hardware.cpu_partition=p.hpcl92",
     )
-    assert alternate_hardware.slurm.stages.inference.partition == "p.hpcl93"
-    assert alternate_hardware.slurm.stages.speclib.partition == "p.hpcl93"
-    assert alternate_hardware.slurm.stages.extend_fasta.partition == "p.hpcl92"
-    assert alternate_hardware.slurm.stages.first_search.partition == "p.hpcl92"
-    assert alternate_hardware.slurm.stages.second_search.partition == "p.hpcl92"
-    assert alternate_hardware.slurm.stages.analysis.partition == "p.hpcl92"
+    assert alternate_hardware.workflow.stages.inference.launcher.partition == "p.hpcl93"
+    assert alternate_hardware.workflow.stages.speclib.launcher.partition == "p.hpcl93"
+    assert alternate_hardware.workflow.stages.extend_fasta.launcher.partition == "p.hpcl92"
+    assert alternate_hardware.workflow.stages.first_search.launcher.partition == "p.hpcl92"
+    assert alternate_hardware.workflow.stages.second_search.launcher.partition == "p.hpcl92"
+    assert alternate_hardware.workflow.stages.analysis.launcher.partition == "p.hpcl92"
 
     hla_config = _compose("dia_search/dataset=humanp1_ifng")
     assert hla_config.speclib.charge_max == 3
@@ -57,16 +58,21 @@ def test_dia_search_composes_dataset_and_stage_launchers() -> None:
 
 def test_select_steps_supports_full_suffix_and_single_stage() -> None:
     steps = dia_search.DiaSearchStep
+    config = _compose("dia_search/dataset=humanp1")
 
-    assert dia_search.select_steps(steps.INFERENCE, None) == tuple(steps)
-    assert dia_search.select_steps(steps.FIRST_SEARCH, None) == (
+    assert dia_search.select_steps(config, steps.INFERENCE, None) == tuple(steps)
+    assert dia_search.select_steps(config, steps.FIRST_SEARCH, None) == (
         steps.FIRST_SEARCH,
         steps.SECOND_SEARCH,
         steps.ANALYSIS,
     )
-    assert dia_search.select_steps(steps.INFERENCE, steps.SECOND_SEARCH) == (steps.SECOND_SEARCH,)
+    assert dia_search.select_steps(config, steps.INFERENCE, steps.SECOND_SEARCH) == (steps.SECOND_SEARCH,)
     with pytest.raises(ValueError, match="from_stage and only_stage"):
-        dia_search.select_steps(steps.SPECLIB, steps.SECOND_SEARCH)
+        dia_search.select_steps(config, steps.SPECLIB, steps.SECOND_SEARCH)
+
+    config.workflow.stages.inference.depends_on = ["analysis"]
+    with pytest.raises(ValueError, match="cycle"):
+        dia_search.select_steps(config, steps.INFERENCE, None)
 
 
 def test_submitit_executor_uses_launcher_plugin_parameter_mapping(monkeypatch, tmp_path: Path) -> None:
@@ -100,7 +106,7 @@ def test_submitit_executor_uses_launcher_plugin_parameter_mapping(monkeypatch, t
         }
     )
 
-    dia_search.submitit_executor(launcher, dependency="123")
+    dia_search.submitit_executor(launcher, dependencies=("123", "456"))
 
     assert captured["init"] == {
         "cluster": "slurm",
@@ -112,7 +118,7 @@ def test_submitit_executor_uses_launcher_plugin_parameter_mapping(monkeypatch, t
     assert captured["parameters"]["slurm_partition"] == "p.cpu"
     assert captured["parameters"]["slurm_additional_parameters"] == {"nodelist": "node01"}
     assert captured["parameters"]["slurm_array_parallelism"] == 7
-    assert captured["parameters"]["slurm_dependency"] == "afterok:123"
+    assert captured["parameters"]["slurm_dependency"] == "afterok:123:456"
     assert "slurm_gpus_per_node" not in captured["parameters"]
 
 
@@ -151,11 +157,13 @@ def _diann_config(tmp_path: Path, mode: str = "tryptic"):
                 "max_pr_charge": 4,
                 "full_unimod": False,
             },
-            "slurm": {
+            "workflow": {
+                "from_stage": "inference",
+                "only_stage": None,
                 "stages": {
-                    "first_search": {"cpus_per_task": 10},
-                    "second_search": {"cpus_per_task": 64},
-                }
+                    "first_search": {"launcher": {"cpus_per_task": 10}},
+                    "second_search": {"launcher": {"cpus_per_task": 64}},
+                },
             },
         }
     )
@@ -260,25 +268,30 @@ def test_preflight_rejects_invalid_external_search_inputs(monkeypatch, tmp_path:
 
 def test_submit_pipeline_builds_six_stage_dependency_graph(monkeypatch, tmp_path: Path) -> None:
     config = _diann_config(tmp_path)
-    config.workflow = {"from_stage": "inference", "only_stage": None}
     config.paths.hdf_dir = str(tmp_path / "hdf")
+    config.workflow.stages = {}
+    previous_stage = None
     for index, stage in enumerate(dia_search.DiaSearchStep, start=1):
-        config.slurm.stages[stage.value] = {
-            "_target_": "hydra_plugins.hydra_submitit_launcher.submitit_launcher.SlurmLauncher",
-            "submitit_folder": str(tmp_path / "logs" / "%j"),
-            "timeout_min": 30,
-            "cpus_per_task": index,
-            "tasks_per_node": 1,
-            "mem_gb": 2,
-            "nodes": 1,
-            "name": stage.value,
-            "stderr_to_stdout": False,
-            "partition": "p.test",
-            "signal_delay_s": 120,
-            "max_num_timeout": 0,
-            "additional_parameters": {},
-            "array_parallelism": 4,
+        config.workflow.stages[stage.value] = {
+            "depends_on": [] if previous_stage is None else [previous_stage.value],
+            "launcher": {
+                "_target_": "hydra_plugins.hydra_submitit_launcher.submitit_launcher.SlurmLauncher",
+                "submitit_folder": str(tmp_path / "logs" / "%j"),
+                "timeout_min": 30,
+                "cpus_per_task": index,
+                "tasks_per_node": 1,
+                "mem_gb": 2,
+                "nodes": 1,
+                "name": stage.value,
+                "stderr_to_stdout": False,
+                "partition": "p.test",
+                "signal_delay_s": 120,
+                "max_num_timeout": 0,
+                "additional_parameters": {},
+                "array_parallelism": 4,
+            },
         }
+        previous_stage = stage
     calls = []
 
     class Job:

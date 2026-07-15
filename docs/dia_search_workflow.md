@@ -11,7 +11,7 @@ flowchart LR
     S2 --> A[Analyze report]
 ```
 
-Each stage has its own `hydra-submitit-launcher` configuration. The workflow uses direct Submitit orchestration because one Hydra multirun cannot assign heterogeneous resources and dependencies to its array members. Do not add `-m`; the entry point submits the graph itself.
+`config/dia_search.yaml` declares the stage graph and gives each stage its own `hydra-submitit-launcher` configuration. The workflow uses direct Submitit orchestration because one Hydra multirun cannot assign heterogeneous resources and dependencies to its array members. Do not add `-m`; the entry point submits the graph itself.
 
 ## Run a workflow
 
@@ -37,15 +37,15 @@ uv run python scripts/dia_search.py \
   workflow.from_stage=extend_fasta
 ```
 
-GPU and CPU partitions compose independently. The defaults follow the Hyde cluster Code of Conduct: single-GPU inference and spectral-library stages use `p.hpcl91`, while CPU-only stages use `p.hpcl94c`. Available GPU profiles are `hpcl8`, `hpcl91`, `hpcl93`, and `hpcl94g`; available CPU profiles are `hpcl92` and `hpcl94c`.
+GPU and CPU partitions are independent workflow settings. The defaults follow the Hyde cluster Code of Conduct: single-GPU inference and spectral-library stages use `p.hpcl91`, while CPU-only stages use `p.hpcl94c`. GPU choices include `p.hpcl8`, `p.hpcl91`, `p.hpcl93`, and `p.hpcl94g`; CPU choices include `p.hpcl92` and `p.hpcl94c`.
 
 Select `p.hpcl93` for the GPU stages explicitly with:
 
 ```bash
 uv run python scripts/dia_search.py \
   dia_search/dataset=humanp1 \
-  dia_search/slurm/gpu=hpcl93 \
-  dia_search/slurm/cpu=hpcl94c
+  workflow.hardware.gpu_partition=p.hpcl93 \
+  workflow.hardware.cpu_partition=p.hpcl94c
 ```
 
 Inference array concurrency remains capped at 10 GPUs. `p.hpcl8` and `p.hpcl93` share the CoC's combined co-tenant limit; check availability and leave headroom before using either profile during working hours.
@@ -94,10 +94,10 @@ Stage resources use the Hydra Submitit launcher vocabulary. For example:
 uv run python scripts/dia_search.py \
   dia_search/dataset=lab_cohort_tryptic \
   workflow.from_stage=extend_fasta \
-  slurm.stages.speclib.cpus_per_task=8 \
-  slurm.stages.speclib.mem_gb=160 \
-  slurm.stages.speclib.timeout_min=1800 \
-  slurm.stages.first_search.array_parallelism=12
+  workflow.stages.speclib.launcher.cpus_per_task=8 \
+  workflow.stages.speclib.launcher.mem_gb=160 \
+  workflow.stages.speclib.launcher.timeout_min=1800 \
+  workflow.stages.first_search.launcher.array_parallelism=12
 ```
 
 Common fields include `partition`, `timeout_min`, `cpus_per_task`, `gpus_per_node`, `gpus_per_task`, `mem_gb`, `name`, `submitit_folder`, `array_parallelism`, and `additional_parameters`.

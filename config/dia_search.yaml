@@ -1,13 +1,85 @@
 defaults:
+  - /hydra/launcher@workflow.stages.inference.launcher: submitit_slurm
+  - /hydra/launcher@workflow.stages.extend_fasta.launcher: submitit_slurm
+  - /hydra/launcher@workflow.stages.speclib.launcher: submitit_slurm
+  - /hydra/launcher@workflow.stages.first_search.launcher: submitit_slurm
+  - /hydra/launcher@workflow.stages.second_search.launcher: submitit_slurm
+  - /hydra/launcher@workflow.stages.analysis.launcher: submitit_slurm
   - _self_
-  - dia_search/slurm: _base
-  - dia_search/slurm/gpu: hpcl91
-  - dia_search/slurm/cpu: hpcl94c
   - dia_search/dataset: null
 
 workflow:
   from_stage: inference
   only_stage: null
+  hardware:
+    gpu_partition: p.hpcl91
+    cpu_partition: p.hpcl94c
+  stages:
+    inference:
+      depends_on: []
+      launcher:
+        partition: ${workflow.hardware.gpu_partition}
+        timeout_min: 300
+        cpus_per_task: 10
+        gpus_per_node: 1
+        gpus_per_task: 1
+        mem_gb: 120
+        name: alphanovo-inference
+        submitit_folder: ${paths.output_dir}/logs/submitit/%j
+        array_parallelism: 10
+    extend_fasta:
+      depends_on:
+        - inference
+      launcher:
+        partition: ${workflow.hardware.cpu_partition}
+        timeout_min: 30
+        cpus_per_task: 1
+        mem_gb: 16
+        name: extend-fasta
+        submitit_folder: ${paths.output_dir}/logs/submitit/%j
+    speclib:
+      depends_on:
+        - extend_fasta
+      launcher:
+        partition: ${workflow.hardware.gpu_partition}
+        timeout_min: 360
+        cpus_per_task: 4
+        gpus_per_node: 1
+        gpus_per_task: 1
+        mem_gb: 64
+        name: generate-speclib
+        submitit_folder: ${paths.output_dir}/logs/submitit/%j
+    first_search:
+      depends_on:
+        - speclib
+      launcher:
+        partition: ${workflow.hardware.cpu_partition}
+        timeout_min: 300
+        cpus_per_task: 10
+        mem_gb: 110
+        name: diann-first-search
+        submitit_folder: ${paths.output_dir}/logs/submitit/%j
+        array_parallelism: 20
+    second_search:
+      depends_on:
+        - first_search
+      launcher:
+        partition: ${workflow.hardware.cpu_partition}
+        timeout_min: 20160
+        cpus_per_task: 64
+        mem_gb: 450
+        name: diann-second-search
+        submitit_folder: ${paths.output_dir}/logs/submitit/%j
+    analysis:
+      depends_on:
+        - second_search
+      launcher:
+        partition: ${workflow.hardware.cpu_partition}
+        timeout_min: 30
+        cpus_per_task: 1
+        mem_gb: 16
+        name: dia-analysis
+        submitit_folder: ${paths.output_dir}/logs/submitit/%j
 
 diann:
   mass_acc: 0

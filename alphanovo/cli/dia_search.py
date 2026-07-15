@@ -45,14 +45,72 @@ class DiaSearchStep(StrEnum):
     ANALYSIS = "analysis"
 
 
-SUBMIT_STEPS = tuple(DiaSearchStep)
+def _workflow_graph(
+    config: DictConfig,
+) -> tuple[tuple[DiaSearchStep, ...], dict[DiaSearchStep, tuple[DiaSearchStep, ...]]]:
+    configured_names = tuple(str(name) for name in config.workflow.stages)
+    try:
+        configured_steps = tuple(DiaSearchStep(name) for name in configured_names)
+    except ValueError as error:
+        raise ValueError(f"Unknown DIA search stage in workflow config: {error}") from error
+
+    expected_steps = set(DiaSearchStep)
+    if set(configured_steps) != expected_steps:
+        missing = sorted(step.value for step in expected_steps - set(configured_steps))
+        raise ValueError(f"Workflow config must define every DIA search stage; missing: {', '.join(missing)}")
+
+    dependencies: dict[DiaSearchStep, tuple[DiaSearchStep, ...]] = {}
+    for step in configured_steps:
+        try:
+            stage_dependencies = tuple(
+                DiaSearchStep(str(name)) for name in config.workflow.stages[step.value].depends_on
+            )
+        except ValueError as error:
+            raise ValueError(f"Unknown dependency for DIA search stage {step.value}: {error}") from error
+        if step in stage_dependencies:
+            raise ValueError(f"DIA search stage {step.value} cannot depend on itself.")
+        dependencies[step] = stage_dependencies
+
+    ordered: list[DiaSearchStep] = []
+    remaining = list(configured_steps)
+    while remaining:
+        ready = next((step for step in remaining if all(parent in ordered for parent in dependencies[step])), None)
+        if ready is None:
+            raise ValueError("DIA search workflow dependencies contain a cycle.")
+        ordered.append(ready)
+        remaining.remove(ready)
+    return tuple(ordered), dependencies
 
 
-def select_steps(from_stage: DiaSearchStep, only_stage: DiaSearchStep | None) -> tuple[DiaSearchStep, ...]:
+def _select_steps(
+    ordered: tuple[DiaSearchStep, ...],
+    dependencies: dict[DiaSearchStep, tuple[DiaSearchStep, ...]],
+    from_stage: DiaSearchStep,
+    only_stage: DiaSearchStep | None,
+) -> tuple[DiaSearchStep, ...]:
+    if only_stage is not None:
+        if from_stage is not DiaSearchStep.INFERENCE:
+            raise ValueError("workflow.from_stage and only_stage cannot both select non-default stages.")
+        return (only_stage,)
+
+    selected = {from_stage}
+    for step in ordered:
+        if any(parent in selected for parent in dependencies[step]):
+            selected.add(step)
+    return tuple(step for step in ordered if step in selected)
+
+
+def select_steps(
+    config: DictConfig,
+    from_stage: DiaSearchStep,
+    only_stage: DiaSearchStep | None,
+) -> tuple[DiaSearchStep, ...]:
     """Select stages for a full, downstream, or single-stage submission.
 
     Parameters
     ----------
+    config : omegaconf.DictConfig
+        Composed DIA search configuration containing the workflow graph.
     from_stage : DiaSearchStep
         First stage in a downstream submission.
     only_stage : DiaSearchStep | None
@@ -63,22 +121,22 @@ def select_steps(from_stage: DiaSearchStep, only_stage: DiaSearchStep | None) ->
     tuple[DiaSearchStep, ...]
         Ordered selected stages.
     """
-    if only_stage is not None:
-        if from_stage is not DiaSearchStep.INFERENCE:
-            raise ValueError("workflow.from_stage and only_stage cannot both select non-default stages.")
-        return (only_stage,)
-    return SUBMIT_STEPS[SUBMIT_STEPS.index(from_stage) :]
+    ordered, dependencies = _workflow_graph(config)
+    return _select_steps(ordered, dependencies, from_stage, only_stage)
 
 
-def submitit_executor(launcher: DictConfig, dependency: str | None = None) -> submitit.AutoExecutor:
+def submitit_executor(
+    launcher: DictConfig,
+    dependencies: tuple[str, ...] = (),
+) -> submitit.AutoExecutor:
     """Create an executor using Hydra Submitit's launcher translation.
 
     Parameters
     ----------
     launcher : omegaconf.DictConfig
         Composed ``submitit_slurm`` launcher config.
-    dependency : str | None
-        Optional upstream SLURM job ID.
+    dependencies : tuple[str, ...]
+        Upstream SLURM job IDs that must all complete successfully.
 
     Returns
     -------
@@ -98,8 +156,8 @@ def submitit_executor(launcher: DictConfig, dependency: str | None = None) -> su
     )
     base_params = set(OmegaConf.structured(BaseQueueConf).keys())
     translated = {key if key in base_params else f"slurm_{key}": value for key, value in params.items()}
-    if dependency is not None:
-        translated["slurm_dependency"] = f"afterok:{dependency}"
+    if dependencies:
+        translated["slurm_dependency"] = f"afterok:{':'.join(dependencies)}"
     executor.update_parameters(**translated)
     return executor
 
@@ -190,7 +248,7 @@ def build_diann_command(config: DictConfig, stage: DiaSearchStep, raw_files: lis
         "--qvalue",
         "0.01",
         "--threads",
-        str(config.slurm.stages[stage.value].cpus_per_task),
+        str(config.workflow.stages[stage.value].launcher.cpus_per_task),
         "--verbose",
         "1",
         "--relaxed-prot-inf",
@@ -611,18 +669,20 @@ def submit_dia_search_pipeline(config: DictConfig, repository_root: Path) -> dic
     """
     from_stage = DiaSearchStep(str(config.workflow.from_stage))
     only_stage = DiaSearchStep(str(config.workflow.only_stage)) if config.workflow.only_stage is not None else None
-    steps = select_steps(from_stage, only_stage)
+    ordered, graph_dependencies = _workflow_graph(config)
+    steps = _select_steps(ordered, graph_dependencies, from_stage, only_stage)
     hdf_files, raw_files = validate_selected_steps(config, steps)
     resolved = OmegaConf.create(OmegaConf.to_container(config, resolve=True))
     if DiaSearchStep.INFERENCE in steps:
         resolved.paths.predictions = [str(Path(resolved.paths.output_dir) / "predictions" / "*_predictions.csv")]
 
     job_ids: dict[str, str] = {}
-    dependency: str | None = None
+    selected = set(steps)
     manifest_path = _write_submission_manifest(resolved, steps, job_ids, "submitting")
     try:
         for step in steps:
-            executor = submitit_executor(resolved.slurm.stages[step.value], dependency)
+            dependency_ids = tuple(job_ids[parent.value] for parent in graph_dependencies[step] if parent in selected)
+            executor = submitit_executor(resolved.workflow.stages[step.value].launcher, dependency_ids)
             if step is DiaSearchStep.INFERENCE:
                 jobs = executor.map_array(
                     _run_inference_job,
@@ -630,17 +690,17 @@ def submit_dia_search_pipeline(config: DictConfig, repository_root: Path) -> dic
                     [repository_root] * len(hdf_files),
                     hdf_files,
                 )
-                dependency = _array_job_id(jobs, step)
+                job_id = _array_job_id(jobs, step)
             elif step is DiaSearchStep.FIRST_SEARCH:
                 jobs = executor.map_array(_run_first_search_job, [resolved] * len(raw_files), raw_files)
-                dependency = _array_job_id(jobs, step)
+                job_id = _array_job_id(jobs, step)
             elif step is DiaSearchStep.SECOND_SEARCH:
-                dependency = _base_job_id(executor.submit(_run_second_search_job, resolved, repository_root, raw_files))
+                job_id = _base_job_id(executor.submit(_run_second_search_job, resolved, repository_root, raw_files))
             else:
-                dependency = _base_job_id(executor.submit(SCALAR_STAGE_RUNNERS[step], resolved, repository_root))
-            job_ids[step.value] = dependency
+                job_id = _base_job_id(executor.submit(SCALAR_STAGE_RUNNERS[step], resolved, repository_root))
+            job_ids[step.value] = job_id
             _write_submission_manifest(resolved, steps, job_ids, "submitting")
-            logger.info("Submitted {} as SLURM job {}.", step.value, dependency)
+            logger.info("Submitted {} as SLURM job {}.", step.value, job_id)
     except Exception:
         status = "partial" if job_ids else "failed"
         _write_submission_manifest(resolved, steps, job_ids, status)
