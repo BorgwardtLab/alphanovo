@@ -4,13 +4,13 @@ from pathlib import Path
 from alphanovo.cli import dia_search
 
 
-def test_dia_search_composes_dataset(hydra_config) -> None:
+def test_diann_validation_inference_profile_composes(hydra_config) -> None:
     config = hydra_config(
-        config_name="dia_search",
-        overrides=["dia_search/dataset=lab_cohort_tryptic"],
+        config_name="inference",
+        overrides=["+diann_validation=alphanovo"],
     )
 
-    assert config.speclib.mode == "tryptic"
+    assert config.model.n_head == 8
 
 
 def test_submit_pipeline_builds_six_stage_dependency_graph(hydra_config, monkeypatch, tmp_path: Path) -> None:
@@ -51,8 +51,20 @@ def test_submit_pipeline_builds_six_stage_dependency_graph(hydra_config, monkeyp
         "validate_selected_steps",
         lambda config, steps: ([Path("a.hdf"), Path("b.hdf")], [Path("a.raw"), Path("b.raw")]),
     )
+    inference_commands = []
+    monkeypatch.setattr(
+        dia_search.subprocess,
+        "run",
+        lambda command, **_kwargs: inference_commands.append(command),
+    )
 
     job_ids = dia_search.submit_dia_search_pipeline(config, tmp_path)
+    inference_job = calls[0]
+    inference_job[2](
+        inference_job[3][0][0],
+        inference_job[3][1][0],
+        inference_job[3][2][0],
+    )
 
     assert list(job_ids) == [
         "inference",
@@ -73,6 +85,7 @@ def test_submit_pipeline_builds_six_stage_dependency_graph(hydra_config, monkeyp
     ]
     assert calls[1][3][0].paths.predictions == [str(output_dir / "predictions" / "*_predictions.csv")]
     assert calls[4][3][2] == [Path("a.raw"), Path("b.raw")]
+    assert "+diann_validation=alphanovo" in inference_commands[0]
     manifest = json.loads((output_dir / "dia_search_submission.json").read_text(encoding="utf-8"))
     assert manifest == {
         "status": "submitted",

@@ -70,24 +70,6 @@ tools:
   # Override tools.dotnet_root=/path/to/dotnet/root elsewhere.
   dotnet_root: /fs/pool/pool-mann/dotnet8/.dotnet
 
-inference:
-  hydra_overrides:
-    - data=mpib_metaptcm_v07
-    - data.dataset_type=in_memory
-    - model.n_beams=5
-    - model.n_head=8
-    - model.partial_rotary_factor=0.5
-    - model.rope_lambda_min=1e-5
-    - model.use_constraints=true
-    - model.prediction_method=constrained
-    - model.precursor_encoding.encoder_pseudo_peak=true
-    - model.precursor_encoding.encoder_pseudo_peak_charge2=true
-    - preprocessing.min_intensity=0.0
-    - training.multi_objective.enabled=false
-    - inference.save_speclib=true
-    - loaders.val_batch_size=32
-    - logs.comet.enable=false
-
 filter:
   min_score: 0.9
   require_full_coverage: true

@@ -81,6 +81,9 @@ workflow:
         name: dia-analysis
         submitit_folder: ${paths.output_dir}/logs/submitit/%j
 
+inference:
+  profile: alphanovo
+
 diann:
   mass_acc: 0
   mass_acc_ms1: 0

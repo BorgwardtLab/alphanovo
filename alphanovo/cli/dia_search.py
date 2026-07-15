@@ -540,7 +540,7 @@ def _run_inference_job(config: DictConfig, repository_root: Path, hdf_file: Path
         "--no-sync",
         "python",
         "scripts/inference.py",
-        *config.inference.hydra_overrides,
+        f"+diann_validation={config.inference.profile}",
         "inference.compute_metrics=false",
         "logs.wandb.enable=false",
         "logs.tb.enable=false",

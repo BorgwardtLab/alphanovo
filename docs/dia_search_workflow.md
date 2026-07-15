@@ -53,6 +53,8 @@ Inference array concurrency remains capped at 10 GPUs. `p.hpcl8` and `p.hpcl93` 
 The command validates static inputs before submitting anything and prints each stage's SLURM job ID as it is created. Submitit logs are written below `paths.output_dir/logs/submitit/`.
 The latest submission graph is also written atomically to `paths.output_dir/dia_search_submission.json`; a partial graph retains every accepted job ID if a later submission fails.
 
+Inference settings are structured Hydra config in [`experiments/diann_validation/`](../experiments/diann_validation/). The default `inference.profile=alphanovo` selects `alphanovo.yaml`; add another YAML file in that folder and override `inference.profile=<name>` to use a different inference profile. Checkpoint, input HDF, and output paths remain workflow-derived overrides for each submitted array task.
+
 ## Restart or isolate stages
 
 The default submits the complete graph. To restart at a stage and submit everything downstream:
