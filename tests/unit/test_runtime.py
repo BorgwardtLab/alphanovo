@@ -374,6 +374,31 @@ class TestProcessPredictions:
         assert "peptide_prediction" in predictions_df.columns
         assert "predicted_mz" in predictions_df.columns
 
+    def test_process_predictions_preserves_isolation_windows_per_beam(self, controller):
+        """Each beam of a spectrum must carry that spectrum's isolation window.
+
+        Window-mode dataset metrics read these columns back off the DataFrame, so dropping
+        them during beam expansion leaves window scoring with no windows at all.
+        """
+        controller.config.model.name = "alphanovo"
+        controller.initialize_trainer()
+        controller.initialize_model(load_weights=False)
+
+        mock_output = InferenceOutput(
+            prediction=torch.tensor([[[1, 2, 3, 0], [1, 2, 4, 0]]]),
+            gt_tokens=torch.tensor([[1, 2, 3, 0]]),
+            precursors=torch.tensor([[500.0, 2.0, 250.0]]),
+            isolation_windows=torch.tensor([[250.1, 0.4, 0.6]]),
+            conf=torch.tensor([[0.9, 0.8]]),
+            spec_idx=torch.tensor([0]),
+        )
+
+        predictions_df = controller._process_predictions([mock_output])
+
+        assert predictions_df["isolation_window_target_mz"].tolist() == pytest.approx([250.1, 250.1])
+        assert predictions_df["isolation_window_lower_offset"].tolist() == pytest.approx([0.4, 0.4])
+        assert predictions_df["isolation_window_upper_offset"].tolist() == pytest.approx([0.6, 0.6])
+
     def test_process_predictions_sorts_and_deduplicates_by_spec_idx(self, controller):
         """Duplicate spectra should collapse to the highest-score row per beam."""
         controller.config.model.name = "alphanovo"

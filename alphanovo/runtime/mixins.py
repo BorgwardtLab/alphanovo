@@ -534,6 +534,11 @@ class InferenceMixin:
             spec_idx_flat = output.spec_idx.repeat_interleave(num_beams)
             gt_flat = output.gt_tokens.repeat_interleave(num_beams, dim=0) if output.gt_tokens is not None else None
             prec_flat = output.precursors.repeat_interleave(num_beams, dim=0) if output.precursors is not None else None
+            isolation_windows_flat = (
+                output.isolation_windows.repeat_interleave(num_beams, dim=0)
+                if output.isolation_windows is not None
+                else None
+            )
             beam_ranks = torch.arange(num_beams).repeat(batch_size)
 
             flat_output = InferenceOutput(
@@ -542,6 +547,7 @@ class InferenceMixin:
                 spec_idx=spec_idx_flat,
                 gt_tokens=gt_flat,
                 precursors=prec_flat,
+                isolation_windows=isolation_windows_flat,
             )
             predictions_df = InferenceOutput.to_df(flat_output)
             predictions_df["beam_rank"] = beam_ranks.tolist()
