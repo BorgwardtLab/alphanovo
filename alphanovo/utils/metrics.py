@@ -760,8 +760,8 @@ class MassMetrics(AbstractPeptideMetric):
             Precursor charges.
         isolation_windows : torch.Tensor | None, optional
             Per-spectrum windows ``[target_mz, lower_offset, upper_offset]``; validated only
-            when the metric requires them. Missing/NaN rows are left to the strict window-mode
-            check, which raises ``NoIsolationWindowError`` downstream.
+            when the metric requires them. Missing/NaN rows are rejected at collate time, so
+            they are not re-checked here.
 
         Raises
         ------
@@ -1485,8 +1485,6 @@ class PrecursorMatchRate(MassMetrics):
         if not isinstance(prec_charge, torch.Tensor):
             prec_charge = torch.tensor(prec_charge)
 
-        # Strict window mode: any missing/NaN window raises NoIsolationWindowError in
-        # ``compute_isotope_adjusted_precursor_bounds`` below rather than being skipped.
         preds, _ = self.pad_and_stack_sequences(preds, preds)
         prec_mz = prec_mz.to(device=preds.device, dtype=torch.float32)
         prec_charge = prec_charge.to(device=preds.device, dtype=torch.float32)
@@ -1496,6 +1494,8 @@ class PrecursorMatchRate(MassMetrics):
         if isolation_windows is not None:
             isolation_windows = isolation_windows.to(device=preds.device, dtype=torch.float32)
 
+        # Strict window mode: absent windows raise NoIsolationWindowError here rather than
+        # falling back to ppm bounds. NaN rows are already rejected at collate time.
         lower_bounds, upper_bounds = compute_isotope_adjusted_precursor_bounds(
             precursors=precursors,
             isolation_windows=isolation_windows,
