@@ -19,6 +19,41 @@ from alphanovo.cli.dia_search import (
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 Config = Annotated[Path, typer.Option(exists=True, readable=True, help="DIA search YAML configuration.")]
+Overrides = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--set",
+        metavar="KEY=VALUE",
+        help="Override a DIA-NN orchestrator config key, winning over the YAML. Repeatable.",
+    ),
+]
+
+
+def _parse_overrides(values: list[str] | None) -> dict[str, str]:
+    """Parse repeated ``--set KEY=VALUE`` options into a mapping.
+
+    Parameters
+    ----------
+    values : list[str] | None
+        Raw ``KEY=VALUE`` strings.
+
+    Returns
+    -------
+    dict[str, str]
+        Parsed overrides, later values winning on a repeated key.
+
+    Raises
+    ------
+    typer.BadParameter
+        If an entry has no ``=``.
+    """
+    overrides = {}
+    for item in values or []:
+        key, separator, value = item.partition("=")
+        if not separator:
+            raise typer.BadParameter(f"--set expects KEY=VALUE, got {item!r}.")
+        overrides[key.strip()] = value
+    return overrides
 
 
 @app.command("submit")
@@ -28,6 +63,7 @@ def submit(
         DiaSearchStep,
         typer.Option("--skip-to", case_sensitive=False, help="First workflow step to submit."),
     ] = DiaSearchStep.INFERENCE,
+    overrides: Overrides = None,
 ) -> None:
     """Submit the complete dependency-chained SLURM workflow.
 
@@ -37,8 +73,10 @@ def submit(
         DIA search YAML configuration.
     skip_to : DiaSearchStep
         First workflow step to submit. Earlier steps are skipped.
+    overrides : list[str] | None
+        ``KEY=VALUE`` DIA-NN config overrides forwarded to the search job.
     """
-    submit_dia_search_pipeline(config, Path(__file__).resolve().parents[1], skip_to)
+    submit_dia_search_pipeline(config, Path(__file__).resolve().parents[1], skip_to, _parse_overrides(overrides))
 
 
 @app.command("extend-fasta")
@@ -120,6 +158,7 @@ def search(
         bool,
         typer.Option("--skip-first-search/--no-skip-first-search", help="Reuse existing first-pass quantification."),
     ] = False,
+    overrides: Overrides = None,
 ) -> None:
     """Run the configured DIA-NN search.
 
@@ -129,8 +168,14 @@ def search(
         DIA search YAML configuration.
     skip_first_search : bool
         Whether existing first-pass quantification is reused.
+    overrides : list[str] | None
+        ``KEY=VALUE`` DIA-NN config overrides, winning over the YAML.
     """
-    search_dir = run_diann_search(load_dia_search_config(config), skip_first_search=skip_first_search)
+    search_dir = run_diann_search(
+        load_dia_search_config(config),
+        skip_first_search=skip_first_search,
+        overrides=_parse_overrides(overrides),
+    )
     logger.info("DIA-NN results are available in {}.", search_dir)
 
 
