@@ -10,6 +10,8 @@ paths:
 
 tools:
   diann_exe: /fs/pool/pool-mann-projects/diann_executable/DIA-NN-2.3.2-Academia-Linux/diann-2.3.2/diann-linux
+  # Hyde cluster/user-specific path; normally inaccessible outside that environment.
+  # Override tools.dotnet_root=/path/to/dotnet/root elsewhere.
   dotnet_root: /fs/pool/pool-mann/dotnet8/.dotnet
 
 inference:
@@ -38,6 +40,8 @@ filter:
 speclib:
   mode: tryptic
   hla_threshold: 0.9
+  # In HLA mode, null uses peptdeep's built-in human pretrained HLA model.
+  # Override speclib.binding_model=/path/to/model for another peptdeep-compatible HLA classifier checkpoint.
   binding_model: null
   min_len: 7
   max_len: 30

@@ -113,13 +113,21 @@ Each AlphaNovo FASTA entry is a single-peptide protein. In tryptic mode its inta
 
 For HLA mode, CAM-to-CG/GC variants are part of mass-equivalence matching. `filter.mass_equiv=false` disables all mass-equivalent matching.
 
-The workflow requires DIA-NN 2.3.x. `tools.dotnet_root` configures the .NET runtime used for Thermo RAW input.
+The workflow requires DIA-NN 2.3.x. `tools.dotnet_root` configures the .NET runtime used for Thermo RAW input. The `/fs/pool/pool-mann/dotnet8/.dotnet` value committed in the dataset profiles is a Hyde cluster/user-specific installation and is not portable or expected to be accessible in other environments. Override it with the local .NET root through ordinary Hydra syntax:
+
+```bash
+uv run python scripts/dia_search.py \
+  dia_search/dataset=humanp1 \
+  tools.dotnet_root=/path/to/dotnet/root
+```
 
 ## Spectral-library environment
 
 [`scripts/dia_search/generate_speclib.py`](../scripts/dia_search/generate_speclib.py) is a self-contained PEP 723 script. It pins Python 3.11 and declares `peptdeep[hla]`, CUDA PyTorch, pandas, Typer, and Loguru independently of the repository's Python 3.13 environment.
 
 The `speclib` stage launches it with `uv run --script`. The first run provisions the environment; later runs reuse uv's cache. Both HLA and tryptic modes require a GPU for peptdeep prediction.
+
+In HLA mode, `speclib.binding_model=null` uses peptdeep's built-in human pretrained HLA model. To use another peptdeep-compatible HLA classifier checkpoint, pass `speclib.binding_model=/path/to/model`; the workflow loads that path with peptdeep's `HLA1_Binding_Classifier.load` method.
 
 ## Outputs
 
