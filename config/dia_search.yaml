@@ -82,7 +82,7 @@ workflow:
         submitit_folder: ${paths.output_dir}/logs/submitit/%j
 
 inference:
-  profile: alphanovo
+  profile: null
 
 diann:
   mass_acc: 0
