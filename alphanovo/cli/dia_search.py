@@ -1,5 +1,6 @@
 """Reusable operations for AlphaNovo DIA search workflows."""
 
+import difflib
 import re
 import shlex
 import shutil
@@ -28,6 +29,46 @@ DIANN_VAR_MOD_FLAGS = {
 BASH_EXECUTABLE = "/usr/bin/bash"
 EXPECTED_DIANN_VERSION_PREFIX = "2.3."
 DIANN_VERSION_PATTERN = re.compile(r"^DIA-NN\s+([0-9]+(?:\.[0-9]+){1,2})\b", re.MULTILINE)
+
+DIANN_CONFIG_DEFAULTS: dict[str, str] = {
+    "mass_acc": "0",
+    "mass_acc_ms1": "0",
+    "scan_window": "0",
+    "reanalyse": "yes",
+    "gen_lib": "yes",
+    "use_quant": "no",
+    "min_pep_len": "7",
+    "max_pep_len": "30",
+    "min_pr_mz": "300",
+    "max_pr_mz": "1800",
+    "min_fr_mz": "200",
+    "max_fr_mz": "1800",
+    "full_unimod": "no",
+}
+# DIA-NN config keys computed from other configuration, mapped to the field that produced them.
+# Overriding one warns, because the spectral library was built from the configured value.
+DIANN_DERIVED_KEYS: dict[str, str] = {
+    "INPUT_FILELIST_DIR": "paths.output_dir",
+    "OUT_DIR": "paths.output_dir",
+    "DIANN_EXE": "tools.diann_exe",
+    "SPECLIB": "paths.output_dir/speclib.tsv",
+    "FASTA": "paths.output_dir/extended.fasta",
+    "partition": "slurm.partitions.cpu",
+    "nodelist": "slurm.diann.nodelist",
+    "min_pr_charge": "speclib.charge_min",
+    "max_pr_charge": "speclib.charge_max",
+    "missed_cleavages": "speclib.missed_cleavages",
+    "custom_mods": "speclib.mode and speclib.var_mods",
+    "cpus_first_search": "slurm.diann.first_search.cpus",
+    "mem_first_search": "slurm.diann.first_search.mem",
+    "time_first_search": "slurm.diann.first_search.time",
+    "cpus_second_search": "slurm.diann.second_search.cpus",
+    "mem_second_search": "slurm.diann.second_search.mem",
+    "time_second_search": "slurm.diann.second_search.time",
+}
+# The orchestrator sources the config file and reads exactly these names, so a key outside this set
+# would be assigned to an unused shell variable and the run would silently use the default instead.
+DIANN_CONFIG_KEYS: tuple[str, ...] = (*DIANN_CONFIG_DEFAULTS, *DIANN_DERIVED_KEYS)
 
 
 class SpecLibMode(StrEnum):
@@ -120,6 +161,8 @@ class DiaSearchConfig:
         Resources for the DIA-NN second-search job.
     diann_nodelist : str | None
         Optional SLURM nodelist for inner DIA-NN jobs.
+    diann_extra : dict[str, str]
+        DIA-NN orchestrator config overrides from the optional ``diann.extra`` YAML section.
     """
 
     checkpoint: Path | None
@@ -151,6 +194,7 @@ class DiaSearchConfig:
     diann_second_search: SlurmResources
     diann_nodelist: str | None
     max_parallel: int
+    diann_extra: dict[str, str]
 
 
 def _optional_path(value: str | None) -> Path | None:
@@ -277,6 +321,49 @@ def _load_slurm_config(raw_slurm: dict, config_path: Path) -> dict:
     return _merge_config(default_slurm, raw_slurm)
 
 
+def _assert_known_diann_keys(overrides: Iterable[str], *, origin: str) -> None:
+    """Raise if an override names a DIA-NN config key the orchestrator does not read.
+
+    Parameters
+    ----------
+    overrides : collections.abc.Iterable[str]
+        Override keys to validate.
+    origin : str
+        Label for the override source, used in the error message.
+
+    Raises
+    ------
+    KeyError
+        If a key is not read by the orchestrator, which would make the override a silent no-op.
+    """
+    for key in overrides:
+        if key not in DIANN_CONFIG_KEYS:
+            suggestion = difflib.get_close_matches(key, DIANN_CONFIG_KEYS, n=1)
+            hint = f" Did you mean {suggestion[0]!r}?" if suggestion else ""
+            raise KeyError(f"Unknown DIA-NN config key {key!r} in {origin}; the orchestrator ignores it.{hint}")
+
+
+def _diann_config_value(value: object) -> str:
+    """Render a YAML scalar as a DIA-NN orchestrator config value.
+
+    Booleans render as ``yes``/``no``. PyYAML parses YAML 1.1, where a bare ``yes`` is ``True``,
+    and the orchestrator tests these flags with ``[[ "${flag}" == "yes" ]]``. Plain ``str`` would
+    yield ``"True"`` and silently disable the flag the operator just enabled.
+    """
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    return str(value)
+
+
+def _load_diann_extra(raw: dict) -> dict[str, str]:
+    """Load the optional ``diann.extra`` override mapping from config."""
+    if "diann" not in raw:
+        return {}
+    extra = {str(key): _diann_config_value(value) for key, value in raw["diann"]["extra"].items()}
+    _assert_known_diann_keys(extra, origin="diann.extra")
+    return extra
+
+
 def load_dia_search_config(path: Path) -> DiaSearchConfig:
     """Load a DIA search YAML configuration.
 
@@ -338,6 +425,7 @@ def load_dia_search_config(path: Path) -> DiaSearchConfig:
         diann_second_search=_load_slurm_resource(slurm["diann"]["second_search"], allow_gres=False),
         diann_nodelist=slurm["diann"]["nodelist"] or None,
         max_parallel=int(slurm["diann"]["max_parallel"]),
+        diann_extra=_load_diann_extra(raw),
     )
 
 
@@ -388,7 +476,73 @@ def _diann_digest_flags(config: DiaSearchConfig) -> tuple[str, int, int]:
     return " ".join(flags), config.charge_min, config.charge_max
 
 
-def run_diann_search(config: DiaSearchConfig, *, skip_first_search: bool = False) -> Path:
+def _diann_config_values(config: DiaSearchConfig, speclib: Path, fasta: Path) -> dict[str, str]:
+    """Return the DIA-NN orchestrator config keys, before any override is applied."""
+    custom_mods, min_pr_charge, max_pr_charge = _diann_digest_flags(config)
+    return {
+        "INPUT_FILELIST_DIR": str(config.output_dir),
+        "OUT_DIR": str(config.output_dir),
+        "DIANN_EXE": str(config.diann_exe),
+        "SPECLIB": str(speclib),
+        "FASTA": str(fasta),
+        "partition": _join_partitions(config.cpu_partitions),
+        "nodelist": config.diann_nodelist or "",
+        "min_pr_charge": str(min_pr_charge),
+        "max_pr_charge": str(max_pr_charge),
+        "missed_cleavages": str(config.missed_cleavages),
+        "custom_mods": custom_mods,
+        "cpus_first_search": str(config.diann_first_search.cpus),
+        "mem_first_search": config.diann_first_search.mem,
+        "time_first_search": config.diann_first_search.time_limit,
+        "cpus_second_search": str(config.diann_second_search.cpus),
+        "mem_second_search": config.diann_second_search.mem,
+        "time_second_search": config.diann_second_search.time_limit,
+        **DIANN_CONFIG_DEFAULTS,
+    }
+
+
+def _apply_diann_overrides(
+    values: dict[str, str], overrides: dict[str, str], *, origin: str, owners: dict[str, str]
+) -> dict[str, str]:
+    """Merge DIA-NN config overrides over existing values, warning on contradictions.
+
+    Parameters
+    ----------
+    values : dict[str, str]
+        Current config keys and values.
+    overrides : dict[str, str]
+        Overrides to merge on top. Overrides win.
+    origin : str
+        Label for the override source, used in messages.
+    owners : dict[str, str]
+        Maps a key to a description of the configuration its current value came from. Overriding
+        one of these with a different value warns, because the value is used elsewhere in the
+        workflow and the two can now disagree.
+
+    Returns
+    -------
+    dict[str, str]
+        Merged config keys and values.
+
+    Raises
+    ------
+    KeyError
+        If an override names a key the orchestrator does not read.
+    """
+    _assert_known_diann_keys(overrides, origin=origin)
+    merged = dict(values)
+    for key, value in overrides.items():
+        if key in owners and value != values[key]:
+            logger.warning(
+                "{} sets {}={!r}, overriding {} which gives {!r}.", origin, key, value, owners[key], values[key]
+            )
+        merged[key] = value
+    return merged
+
+
+def run_diann_search(
+    config: DiaSearchConfig, *, skip_first_search: bool = False, overrides: dict[str, str] | None = None
+) -> Path:
     """Run the established DIA-NN orchestration scripts for an extended library.
 
     Parameters
@@ -397,6 +551,8 @@ def run_diann_search(config: DiaSearchConfig, *, skip_first_search: bool = False
         Workflow configuration.
     skip_first_search : bool
         Reuse first-pass quantification results when available.
+    overrides : dict[str, str] | None
+        DIA-NN orchestrator config overrides, winning over both the defaults and ``diann.extra``.
 
     Returns
     -------
@@ -429,46 +585,18 @@ def run_diann_search(config: DiaSearchConfig, *, skip_first_search: bool = False
     )
 
     config.output_dir.mkdir(parents=True, exist_ok=True)
-    custom_mods, min_pr_charge, max_pr_charge = _diann_digest_flags(config)
-    config_path = config.output_dir / "diann.config"
-    config_path.write_text(
-        "\n".join(
-            (
-                f'INPUT_FILELIST_DIR="{config.output_dir}"',
-                f'OUT_DIR="{config.output_dir}"',
-                f'DIANN_EXE="{config.diann_exe}"',
-                f'SPECLIB="{speclib}"',
-                f'FASTA="{fasta}"',
-                f'partition="{_join_partitions(config.cpu_partitions)}"',
-                f'nodelist="{config.diann_nodelist or ""}"',
-                "mass_acc=0",
-                "mass_acc_ms1=0",
-                "scan_window=0",
-                "reanalyse=yes",
-                "gen_lib=yes",
-                "use_quant=no",
-                "min_pep_len=7",
-                "max_pep_len=30",
-                "min_pr_mz=300",
-                "max_pr_mz=1800",
-                "min_fr_mz=200",
-                "max_fr_mz=1800",
-                f"min_pr_charge={min_pr_charge}",
-                f"max_pr_charge={max_pr_charge}",
-                f"missed_cleavages={config.missed_cleavages}",
-                f'custom_mods="{custom_mods}"',
-                "full_unimod=no",
-                f"cpus_first_search={config.diann_first_search.cpus}",
-                f'mem_first_search="{config.diann_first_search.mem}"',
-                f'time_first_search="{config.diann_first_search.time_limit}"',
-                f"cpus_second_search={config.diann_second_search.cpus}",
-                f'mem_second_search="{config.diann_second_search.mem}"',
-                f'time_second_search="{config.diann_second_search.time_limit}"',
-            )
-        )
-        + "\n",
-        encoding="utf-8",
+    values = _diann_config_values(config, speclib, fasta)
+    values = _apply_diann_overrides(values, config.diann_extra, origin="diann.extra", owners=DIANN_DERIVED_KEYS)
+    values = _apply_diann_overrides(
+        values,
+        overrides or {},
+        origin="--set",
+        owners=DIANN_DERIVED_KEYS | dict.fromkeys(config.diann_extra, "diann.extra"),
     )
+    config_path = config.output_dir / "diann.config"
+    # The orchestrator sources this file, so quoting is only about surviving values with spaces or
+    # shell metacharacters; shlex.quote leaves plain values bare.
+    config_path.write_text("".join(f"{key}={shlex.quote(value)}\n" for key, value in values.items()), encoding="utf-8")
     local_file_list = config.output_dir / config.dia_files.name
     shutil.copy2(config.dia_files, local_file_list)
     shutil.copy2(submit_helper, config.output_dir / submit_helper.name)
@@ -610,6 +738,7 @@ def _downstream_submit_specs(
     config_path: Path,
     config: DiaSearchConfig,
     skip_to: DiaSearchStep,
+    overrides: dict[str, str],
 ) -> tuple[_SubmitSpec, ...]:
     """Return ordered non-inference SLURM job specs."""
     command_prefix = "uv run --no-sync python scripts/dia_search.py"
@@ -617,6 +746,7 @@ def _downstream_submit_specs(
     prediction_args = (
         f" --predictions {shlex.quote(str(inference_predictions))}" if skip_to == DiaSearchStep.INFERENCE else ""
     )
+    override_args = "".join(f" --set {shlex.quote(f'{key}={value}')}" for key, value in overrides.items())
     quoted_config = shlex.quote(str(config_path))
     return (
         _SubmitSpec(
@@ -639,7 +769,7 @@ def _downstream_submit_specs(
             step=DiaSearchStep.SEARCH,
             key="search",
             name="diann-search",
-            command=f"{command_prefix} search --config {quoted_config}",
+            command=f"{command_prefix} search --config {quoted_config}{override_args}",
             partition=_workflow_partitions(config, DiaSearchStep.SEARCH),
             resources=config.resources[DiaSearchStep.SEARCH],
         ),
@@ -698,6 +828,7 @@ def submit_dia_search_pipeline(
     config_path: Path,
     repository_root: Path,
     skip_to: DiaSearchStep = DiaSearchStep.INFERENCE,
+    overrides: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """Submit inference through DIA-NN analysis as dependent SLURM jobs.
 
@@ -709,6 +840,8 @@ def submit_dia_search_pipeline(
         Repository root used by submitted commands.
     skip_to : DiaSearchStep, optional
         First workflow step to submit. Earlier steps are skipped.
+    overrides : dict[str, str] | None
+        DIA-NN orchestrator config overrides forwarded to the search job.
 
     Returns
     -------
@@ -719,7 +852,11 @@ def submit_dia_search_pipeline(
     ------
     ValueError
         If inference-specific configuration is incomplete.
+    KeyError
+        If an override names a key the DIA-NN orchestrator does not read.
     """
+    # Validated here rather than only in the search job, which starts hours later.
+    _assert_known_diann_keys(overrides or {}, origin="--set")
     config = load_dia_search_config(config_path)
     config.output_dir.mkdir(parents=True, exist_ok=True)
     logs_dir = config.output_dir / "logs"
@@ -762,7 +899,7 @@ def submit_dia_search_pipeline(
         dependency = _submit_inference_job(config, submit_array)
         job_ids["inference"] = dependency
 
-    for spec in _downstream_submit_specs(config_path, config, skip_to):
+    for spec in _downstream_submit_specs(config_path, config, skip_to, overrides or {}):
         if SUBMIT_STEPS.index(spec.step) < max(start_index, 1):
             continue
         dependency = submit(

@@ -1,8 +1,11 @@
+import shlex
+import shutil
 import subprocess
 from copy import deepcopy
 from pathlib import Path
 
 import pytest
+import typer
 import yaml
 from typer.testing import CliRunner
 
@@ -281,7 +284,9 @@ def test_submit_accepts_skip_to(tmp_path: Path, monkeypatch) -> None:
     config.write_text("paths: {}\n", encoding="utf-8")
     captured = []
     monkeypatch.setattr(
-        dia_search, "submit_dia_search_pipeline", lambda path, root, skip_to: captured.append((path, skip_to))
+        dia_search,
+        "submit_dia_search_pipeline",
+        lambda path, root, skip_to, overrides: captured.append((path, skip_to)),
     )
 
     result = CliRunner().invoke(dia_search.app, ["submit", "--config", str(config), "--skip-to", "speclib"])
@@ -425,7 +430,30 @@ def test_submit_full_pipeline_extends_from_inference_predictions(tmp_path: Path,
     assert "/preds/*.csv" not in script_text
 
 
-def _run_diann_search_from_raw_config(tmp_path: Path, monkeypatch, raw: dict) -> tuple[Path, Path, list[str]]:
+def _read_diann_config(config_path: Path) -> dict[str, str]:
+    """Parse a written diann.config into a mapping, resolving shell quoting like ``source`` does."""
+    return dict(assignment.split("=", 1) for assignment in shlex.split(config_path.read_text(encoding="utf-8")))
+
+
+def _source_diann_config(config_path: Path, *keys: str, monkeypatch) -> list[str]:
+    """Source a written diann.config in bash and return the named variables as the shell sees them.
+
+    This is the real contract the config file has to satisfy, so the values are read back through
+    ``source`` rather than by parsing the text.
+    """
+    script = 'set -eu; source "$1"; shift; for name in "$@"; do printf "%s\\0" "${!name}"; done'
+    sourced = subprocess.run(  # noqa: S603
+        [shutil.which("bash"), "-c", script, "_", str(config_path), *keys],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return sourced.stdout.split("\0")[:-1]
+
+
+def _run_diann_search_from_raw_config(
+    tmp_path: Path, monkeypatch, raw: dict, overrides: dict[str, str] | None = None
+) -> tuple[Path, Path, list[str]]:
     output_dir = tmp_path / "out"
     scripts_dir = tmp_path / "scripts"
     scripts_dir.mkdir()
@@ -452,10 +480,10 @@ def _run_diann_search_from_raw_config(tmp_path: Path, monkeypatch, raw: dict) ->
         (report_dir / "report.parquet").write_text("", encoding="utf-8")
         return subprocess.CompletedProcess(args=args, returncode=0)
 
-    monkeypatch.setattr(dia_search_core, "_assert_supported_diann_version", lambda diann_exe: None)
-    monkeypatch.setattr(dia_search_core.subprocess, "run", fake_run)
-
-    search_dir = run_diann_search(load_dia_search_config(config))
+    with monkeypatch.context() as run_monkeypatch:
+        run_monkeypatch.setattr(dia_search_core, "_assert_supported_diann_version", lambda diann_exe: None)
+        run_monkeypatch.setattr(dia_search_core.subprocess, "run", fake_run)
+        search_dir = run_diann_search(load_dia_search_config(config), overrides=overrides)
 
     assert search_dir == output_dir / f"search_{dia_files.stem}_diann"
     return search_dir, output_dir / "diann.config", calls[0][0]
@@ -470,11 +498,11 @@ def test_run_diann_search_writes_config_resources_and_uses_config_only_slurm_arg
 
     assert "--partition" not in command
     assert "--nodelist" not in command
-    config_text = config_path.read_text(encoding="utf-8")
-    assert 'partition="cpu-a,cpu-b"' in config_text
-    assert 'nodelist="node01,node02"' in config_text
-    assert "cpus_first_search=12" in config_text
-    assert 'mem_second_search="450GB"' in config_text
+    written = _read_diann_config(config_path)
+    assert written["partition"] == "cpu-a,cpu-b"
+    assert written["nodelist"] == "node01,node02"
+    assert written["cpus_first_search"] == "12"
+    assert written["mem_second_search"] == "450GB"
 
 
 @pytest.mark.parametrize(
@@ -495,9 +523,9 @@ def test_run_diann_search_writes_selected_slurm_profile_to_diann_config(
 
     _search_dir, config_path, _command = _run_diann_search_from_raw_config(tmp_path, monkeypatch, raw)
 
-    config_text = config_path.read_text(encoding="utf-8")
-    assert f'partition="{expected_partition}"' in config_text
-    assert f'nodelist="{expected_nodelist}"' in config_text
+    written = _read_diann_config(config_path)
+    assert written["partition"] == expected_partition
+    assert written["nodelist"] == expected_nodelist
 
 
 def test_load_config_parses_speclib_mode(tmp_path: Path) -> None:
@@ -545,6 +573,75 @@ def test_run_diann_search_tryptic_mode_writes_tryptic_flags(tmp_path: Path, monk
     assert "missed_cleavages=2" in config_text
     assert dia_search_core.ALL_20_CUT not in config_text
     assert "Cysteinyl" not in config_text
+
+
+def test_diann_config_override_precedence_and_values(tmp_path: Path, monkeypatch, caplog) -> None:
+    raw = _full_config()
+    raw["diann"] = {"extra": {"mass_acc": 10, "scan_window": 8, "reanalyse": True, "use_quant": False}}
+
+    _search_dir, config_path, _command = _run_diann_search_from_raw_config(
+        tmp_path, monkeypatch, raw, overrides={"mass_acc": "20", "min_pr_charge": "3"}
+    )
+
+    written = _read_diann_config(config_path)
+    assert written["mass_acc"] == "20"
+    assert written["min_pr_charge"] == "3"
+    assert written["scan_window"] == "8"
+    assert written["mass_acc_ms1"] == "0"
+    assert written["reanalyse"] == "yes"
+    assert written["use_quant"] == "no"
+    assert "speclib.charge_min" in caplog.text
+
+
+def test_load_config_rejects_unknown_diann_extra_key(tmp_path: Path) -> None:
+    raw = _full_config()
+    raw["diann"] = {"extra": {"mass_accuracy": 10}}
+    config = _write_config(tmp_path, raw)
+
+    with pytest.raises(KeyError, match="mass_acc"):
+        load_dia_search_config(config)
+
+
+def test_diann_config_round_trips_through_bash_source(tmp_path: Path, monkeypatch) -> None:
+    raw = _tryptic_config()
+    raw["slurm"]["diann"]["nodelist"] = ""
+
+    _search_dir, config_path, _command = _run_diann_search_from_raw_config(tmp_path, monkeypatch, raw)
+
+    custom_mods, nodelist = _source_diann_config(config_path, "custom_mods", "nodelist", monkeypatch=monkeypatch)
+    assert custom_mods == _read_diann_config(config_path)["custom_mods"]
+    assert "--var-mod UniMod:35;15.994915;M" in custom_mods
+    assert nodelist == ""
+
+
+def test_submit_forwards_overrides_to_search_command(tmp_path: Path, monkeypatch) -> None:
+    raw = _full_config()
+    raw["paths"]["output_dir"] = str(tmp_path / "out")
+    config = _write_config(tmp_path, raw)
+    _capture_submitit(monkeypatch)
+
+    submit_dia_search_pipeline(config, tmp_path, DiaSearchStep.SEARCH, {"mass_acc": "10"})
+
+    script = (tmp_path / "out" / "run_diann-search.sh").read_text(encoding="utf-8")
+    assert "--set mass_acc=10" in script
+
+
+def test_submit_rejects_unknown_override_key_before_submitting(tmp_path: Path, monkeypatch) -> None:
+    raw = _full_config()
+    raw["paths"]["output_dir"] = str(tmp_path / "out")
+    config = _write_config(tmp_path, raw)
+    submitted = _capture_submitit(monkeypatch)
+
+    with pytest.raises(KeyError, match="Unknown DIA-NN config key"):
+        submit_dia_search_pipeline(config, tmp_path, DiaSearchStep.SEARCH, {"mass_accuracy": "10"})
+
+    assert submitted == []
+
+
+def test_parse_overrides_requires_key_value_pairs() -> None:
+    assert dia_search._parse_overrides(["mass_acc=10", "scan_window=8"]) == {"mass_acc": "10", "scan_window": "8"}
+    with pytest.raises(typer.BadParameter):
+        dia_search._parse_overrides(["mass_acc"])
 
 
 def test_generate_speclib_forwards_mode_and_mods(tmp_path: Path, monkeypatch) -> None:
