@@ -1,4 +1,6 @@
 import json
+import os
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -191,6 +193,32 @@ def test_run_search_job_refuses_existing_search_directory(
     assert subprocess_calls == []
 
 
+def test_diann_environment_isolates_dotnet_cli_writes(hydra_config, tmp_path: Path) -> None:
+    temp_root = tmp_path / "temp"
+    temp_root.mkdir()
+    config = hydra_config(
+        config_name="dia_search",
+        overrides=["dia_search/dataset=humanp1"],
+    )
+
+    environment = dia_search.diann_environment(
+        config,
+        {
+            "PATH": "/usr/bin",
+            "TMPDIR": str(temp_root),
+            "DOTNET_CLI_HOME": "/shared/dotnet-home",
+        },
+    )
+
+    cli_home = temp_root / f"alphanovo-dotnet-{os.getuid()}"
+    assert environment["DOTNET_CLI_HOME"] == str(cli_home)
+    assert environment["DOTNET_SKIP_FIRST_TIME_EXPERIENCE"] == "1"
+    assert environment["DOTNET_NOLOGO"] == "1"
+    assert environment["DOTNET_CLI_TELEMETRY_OPTOUT"] == "1"
+    assert cli_home.is_dir()
+    assert cli_home.stat().st_mode & 0o777 == 0o700
+
+
 @pytest.mark.parametrize("executable_state", ["missing", "not_executable"])
 def test_validate_dotnet_runtime_requires_accessible_executable(
     hydra_config,
@@ -244,6 +272,9 @@ def test_validate_dotnet_runtime_accepts_supported_sdk(hydra_config, monkeypatch
     dotnet_root.mkdir()
     dotnet = dotnet_root / "dotnet"
     dotnet.touch(mode=0o755)
+    temp_root = tmp_path / "temp"
+    temp_root.mkdir()
+    monkeypatch.setenv("TMPDIR", str(temp_root))
     config = hydra_config(
         config_name="dia_search",
         overrides=[
@@ -262,6 +293,120 @@ def test_validate_dotnet_runtime_accepts_supported_sdk(hydra_config, monkeypatch
     assert dia_search.validate_dotnet_runtime(config) == dotnet
     assert calls[0][0] == [str(dotnet), "--version"]
     assert calls[0][1]["env"]["DOTNET_ROOT"] == str(dotnet_root)
+    assert calls[0][1]["env"]["DOTNET_CLI_HOME"] == str(temp_root / f"alphanovo-dotnet-{os.getuid()}")
+    assert calls[0][1]["env"]["DOTNET_SKIP_FIRST_TIME_EXPERIENCE"] == "1"
+    assert calls[0][1]["env"]["DOTNET_NOLOGO"] == "1"
+    assert calls[0][1]["env"]["DOTNET_CLI_TELEMETRY_OPTOUT"] == "1"
+
+
+def test_validate_dotnet_runtime_accepts_minimum_stable_sdk(
+    hydra_config,
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    dotnet_root = tmp_path / "dotnet"
+    dotnet_root.mkdir()
+    dotnet = dotnet_root / "dotnet"
+    dotnet.touch(mode=0o755)
+    config = hydra_config(
+        config_name="dia_search",
+        overrides=[
+            "dia_search/dataset=humanp1",
+            f"tools.dotnet_root={dotnet_root}",
+        ],
+    )
+    monkeypatch.setattr(
+        dia_search.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="8.0.407\n", stderr=""),
+    )
+
+    assert dia_search.validate_dotnet_runtime(config) == dotnet
+
+
+def test_validate_dotnet_runtime_rejects_prerelease_sdk(hydra_config, monkeypatch, tmp_path: Path) -> None:
+    dotnet_root = tmp_path / "dotnet"
+    dotnet_root.mkdir()
+    dotnet = dotnet_root / "dotnet"
+    dotnet.touch(mode=0o755)
+    config = hydra_config(
+        config_name="dia_search",
+        overrides=[
+            "dia_search/dataset=humanp1",
+            f"tools.dotnet_root={dotnet_root}",
+        ],
+    )
+    monkeypatch.setattr(
+        dia_search.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="8.0.407-preview.1\n", stderr=""),
+    )
+
+    with pytest.raises(ValueError) as error:
+        dia_search.validate_dotnet_runtime(config)
+
+    assert str(dotnet) in str(error.value)
+    assert "8.0.407-preview.1" in str(error.value)
+    assert "stable" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("result", "message"),
+    [
+        (SimpleNamespace(returncode=0, stdout="not-a-version\n", stderr=""), "determine"),
+        (SimpleNamespace(returncode=17, stdout="", stderr="runtime failure\n"), "exit code 17"),
+    ],
+)
+def test_validate_dotnet_runtime_rejects_invalid_version_command(
+    hydra_config,
+    monkeypatch,
+    tmp_path: Path,
+    result: SimpleNamespace,
+    message: str,
+) -> None:
+    dotnet_root = tmp_path / "dotnet"
+    dotnet_root.mkdir()
+    dotnet = dotnet_root / "dotnet"
+    dotnet.touch(mode=0o755)
+    config = hydra_config(
+        config_name="dia_search",
+        overrides=[
+            "dia_search/dataset=humanp1",
+            f"tools.dotnet_root={dotnet_root}",
+        ],
+    )
+    monkeypatch.setattr(dia_search.subprocess, "run", lambda *args, **kwargs: result)
+
+    with pytest.raises(RuntimeError) as error:
+        dia_search.validate_dotnet_runtime(config)
+
+    assert str(dotnet) in str(error.value)
+    assert message in str(error.value)
+
+
+def test_validate_dotnet_runtime_rejects_version_timeout(hydra_config, monkeypatch, tmp_path: Path) -> None:
+    dotnet_root = tmp_path / "dotnet"
+    dotnet_root.mkdir()
+    dotnet = dotnet_root / "dotnet"
+    dotnet.touch(mode=0o755)
+    config = hydra_config(
+        config_name="dia_search",
+        overrides=[
+            "dia_search/dataset=humanp1",
+            f"tools.dotnet_root={dotnet_root}",
+        ],
+    )
+    monkeypatch.setattr(
+        dia_search.subprocess,
+        "run",
+        lambda *args, **kwargs: (_ for _ in ()).throw(subprocess.TimeoutExpired([str(dotnet)], 30)),
+    )
+
+    with pytest.raises(RuntimeError) as error:
+        dia_search.validate_dotnet_runtime(config)
+
+    assert str(dotnet) in str(error.value)
+    assert "Timed out" in str(error.value)
 
 
 def test_validate_dotnet_runtime_resolves_path_when_root_is_null(

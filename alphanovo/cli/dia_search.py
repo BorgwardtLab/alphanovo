@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from collections import Counter
 from enum import StrEnum
 from pathlib import Path
@@ -26,7 +27,10 @@ DIANN_VAR_MOD_VALUES = {
 }
 DIANN_VERSION_PATTERN = re.compile(r"^DIA-NN\s+([0-9]+(?:\.[0-9]+){1,2})\b", re.MULTILINE)
 DOTNET_VERSION_PATTERN = re.compile(
-    r"^([0-9]+)\.([0-9]+)\.([0-9]+)(?:[-+][0-9A-Za-z.-]+)?$",
+    (
+        r"^(?P<major>[0-9]+)\.(?P<minor>[0-9]+)\.(?P<patch>[0-9]+)"
+        r"(?P<prerelease>-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$"
+    ),
     re.MULTILINE,
 )
 EXPECTED_DIANN_VERSION_PREFIX = "2.3."
@@ -137,6 +141,21 @@ def diann_environment(config: DictConfig, environ: dict[str, str] | None = None)
     """
     environment = dict(os.environ if environ is None else environ)
     environment["LC_ALL"] = "C"
+    temp_root = Path(environment.get("TMPDIR") or tempfile.gettempdir())
+    cli_home = temp_root / f"alphanovo-dotnet-{os.getuid()}"
+    try:
+        cli_home.mkdir(mode=0o700, exist_ok=True)
+        if not cli_home.is_dir() or cli_home.stat().st_uid != os.getuid():
+            raise RuntimeError(f".NET CLI home is not a private user directory: {cli_home}")
+        cli_home.chmod(0o700)
+    except OSError as error:
+        raise RuntimeError(f"Could not prepare private .NET CLI home at {cli_home}.") from error
+    if not os.access(cli_home, os.W_OK | os.X_OK):
+        raise RuntimeError(f".NET CLI home is not writable: {cli_home}")
+    environment["DOTNET_CLI_HOME"] = str(cli_home)
+    environment["DOTNET_SKIP_FIRST_TIME_EXPERIENCE"] = "1"
+    environment["DOTNET_NOLOGO"] = "1"
+    environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1"
     if config.tools.dotnet_root is not None:
         root = str(config.tools.dotnet_root)
         environment["DOTNET_ROOT"] = root
@@ -281,6 +300,52 @@ def _assert_supported_diann_version(diann_exe: Path) -> None:
         raise ValueError(f"DIA-NN 2.3.x is required, but {diann_exe} reports {version}.")
 
 
+def _resolve_dotnet_executable(config: DictConfig, environment: dict[str, str]) -> Path:
+    if config.tools.dotnet_root is None:
+        resolved = shutil.which("dotnet", path=environment.get("PATH"))
+        if resolved is None:
+            raise FileNotFoundError("Missing or inaccessible .NET executable on PATH: dotnet")
+        executable = Path(resolved)
+    else:
+        executable = Path(config.tools.dotnet_root) / "dotnet"
+
+    try:
+        accessible = executable.is_file() and os.access(executable, os.X_OK)
+    except OSError as error:
+        raise FileNotFoundError(f"Missing or inaccessible .NET executable: {executable}") from error
+    if not accessible:
+        raise FileNotFoundError(f"Missing or inaccessible .NET executable: {executable}")
+    return executable
+
+
+def _read_dotnet_sdk_version(
+    executable: Path,
+    environment: dict[str, str],
+) -> tuple[tuple[int, int, int], str, bool]:
+    try:
+        result = subprocess.run(  # noqa: S603
+            [str(executable), "--version"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=environment,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f"Timed out while reading the .NET SDK version from {executable}.") from error
+    except OSError as error:
+        raise RuntimeError(f"Could not execute .NET runtime at {executable}.") from error
+    output = f"{result.stdout}\n{result.stderr}".strip()
+    if result.returncode != 0:
+        raise RuntimeError(f".NET version command failed for {executable} with exit code {result.returncode}: {output}")
+    match = DOTNET_VERSION_PATTERN.search(output)
+    if match is None:
+        raise RuntimeError(f"Could not determine the .NET SDK version from {executable}: {output}")
+    version = (int(match["major"]), int(match["minor"]), int(match["patch"]))
+    reported = match.group(0)
+    return version, reported, match["prerelease"] is not None
+
+
 def validate_dotnet_runtime(config: DictConfig) -> Path:
     """Validate the .NET SDK used by DIA-NN for Thermo RAW input.
 
@@ -301,47 +366,15 @@ def validate_dotnet_runtime(config: DictConfig) -> Path:
     RuntimeError
         If the version command fails or does not report a semantic version.
     ValueError
-        If the installed SDK is older than 8.0.407.
+        If the installed SDK is prerelease or older than 8.0.407.
     """
     environment = diann_environment(config)
-    if config.tools.dotnet_root is None:
-        resolved = shutil.which("dotnet", path=environment.get("PATH"))
-        if resolved is None:
-            raise FileNotFoundError("Missing or inaccessible .NET executable on PATH: dotnet")
-        executable = Path(resolved)
-    else:
-        executable = Path(config.tools.dotnet_root) / "dotnet"
-
-    try:
-        accessible = executable.is_file() and os.access(executable, os.X_OK)
-    except OSError as error:
-        raise FileNotFoundError(f"Missing or inaccessible .NET executable: {executable}") from error
-    if not accessible:
-        raise FileNotFoundError(f"Missing or inaccessible .NET executable: {executable}")
-
-    try:
-        result = subprocess.run(  # noqa: S603
-            [str(executable), "--version"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=30,
-            env=environment,
-        )
-    except subprocess.TimeoutExpired as error:
-        raise RuntimeError(f"Timed out while reading the .NET SDK version from {executable}.") from error
-    except OSError as error:
-        raise RuntimeError(f"Could not execute .NET runtime at {executable}.") from error
-    output = f"{result.stdout}\n{result.stderr}".strip()
-    if result.returncode != 0:
-        raise RuntimeError(f".NET version command failed for {executable} with exit code {result.returncode}: {output}")
-    match = DOTNET_VERSION_PATTERN.search(output)
-    if match is None:
-        raise RuntimeError(f"Could not determine the .NET SDK version from {executable}: {output}")
-    version = tuple(map(int, match.groups()))
-    reported = ".".join(match.groups())
+    executable = _resolve_dotnet_executable(config, environment)
+    version, reported, prerelease = _read_dotnet_sdk_version(executable, environment)
+    minimum = ".".join(map(str, MINIMUM_DOTNET_VERSION))
+    if prerelease:
+        raise ValueError(f"A stable .NET SDK >={minimum} is required, but {executable} reports {reported}.")
     if version < MINIMUM_DOTNET_VERSION:
-        minimum = ".".join(map(str, MINIMUM_DOTNET_VERSION))
         raise ValueError(f".NET SDK >={minimum} is required, but {executable} reports {reported}.")
     return executable
 

@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -19,7 +20,10 @@ from scripts.dia_search.benchmark_temp import (
 
 
 @pytest.fixture(autouse=True)
-def _valid_dotnet_runtime(monkeypatch) -> None:
+def _valid_dotnet_runtime(monkeypatch, tmp_path: Path) -> None:
+    temp_root = tmp_path / "dotnet-temp"
+    temp_root.mkdir()
+    monkeypatch.setenv("TMPDIR", str(temp_root))
     monkeypatch.setattr(
         benchmark_temp,
         "validate_dotnet_runtime",
@@ -106,6 +110,14 @@ def _config(raw_list: Path, output_dir: Path, diann_exe: Path):
             },
         }
     )
+
+
+def _assert_dotnet_environment(environment: dict[str, str], tmp_path: Path) -> None:
+    expected_cli_home = tmp_path / "dotnet-temp" / f"alphanovo-dotnet-{os.getuid()}"
+    assert environment["DOTNET_CLI_HOME"] == str(expected_cli_home)
+    assert environment["DOTNET_SKIP_FIRST_TIME_EXPERIENCE"] == "1"
+    assert environment["DOTNET_NOLOGO"] == "1"
+    assert environment["DOTNET_CLI_TELEMETRY_OPTOUT"] == "1"
 
 
 def test_select_percentile_files_uses_size_quartiles(tmp_path: Path) -> None:
@@ -302,8 +314,9 @@ def test_run_counterbalances_arms_and_cleans_only_unique_scratch_child(
     )
     commands = []
 
-    def fake_execute(command, _environment):
+    def fake_execute(command, environment):
         commands.append(command)
+        _assert_dotnet_environment(environment, tmp_path)
         report = Path(command[command.index("--out") + 1]).with_suffix(".parquet")
         assert report.parent.is_dir()
         pd.DataFrame({"value": [1]}).to_parquet(report)

@@ -125,6 +125,8 @@ uv run python scripts/dia_search.py \
   tools.dotnet_root=/path/to/dotnet/root
 ```
 
+The workflow isolates .NET CLI state in a mode-`0700`, per-user directory below `TMPDIR` (or the system temporary directory) rather than writing beneath `paths.output_dir` or the SDK installation. First-time experience, logo, and telemetry output are disabled. The standalone temporary-storage benchmark accepts the equivalent runtime override as `--dotnet-root /path/to/dotnet/root`.
+
 ## Spectral-library environment
 
 [`scripts/dia_search/generate_speclib.py`](../scripts/dia_search/generate_speclib.py) is a self-contained PEP 723 script. It pins Python 3.11 and declares `peptdeep[hla]`, CUDA PyTorch, pandas, Typer, and Loguru independently of the repository's Python 3.13 environment.
