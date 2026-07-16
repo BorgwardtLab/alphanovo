@@ -11,6 +11,19 @@ from omegaconf import OmegaConf
 from alphanovo.cli import dia_search
 
 
+@pytest.mark.parametrize(
+    "dataset",
+    ["humanp1", "humanp1_ifng", "humanp2", "lab_cohort_tryptic", "mouse"],
+)
+def test_dataset_profiles_use_shared_accessible_dotnet_root(hydra_config, dataset: str) -> None:
+    config = hydra_config(
+        config_name="dia_search",
+        overrides=[f"dia_search/dataset={dataset}"],
+    )
+
+    assert config.tools.dotnet_root == "/fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8"
+
+
 @pytest.fixture
 def dia_config(hydra_config, tmp_path: Path):
     return hydra_config(

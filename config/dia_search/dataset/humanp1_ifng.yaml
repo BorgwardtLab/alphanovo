@@ -66,9 +66,8 @@ paths:
 
 tools:
   diann_exe: /fs/pool/pool-mann-projects/diann_executable/DIA-NN-2.3.2-Academia-Linux/diann-2.3.2/diann-linux
-  # Hyde cluster/user-specific path; normally inaccessible outside that environment.
-  # Override tools.dotnet_root=/path/to/dotnet/root elsewhere.
-  dotnet_root: /fs/pool/pool-mann/dotnet8/.dotnet
+  # Shared Hyde installation for Thermo RAW support.
+  dotnet_root: /fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8
 
 filter:
   min_score: 0.9

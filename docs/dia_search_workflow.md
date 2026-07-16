@@ -117,7 +117,7 @@ Each AlphaNovo FASTA entry is a single-peptide protein. In tryptic mode its inta
 
 For HLA mode, CAM-to-CG/GC variants are part of mass-equivalence matching. `filter.mass_equiv=false` disables all mass-equivalent matching.
 
-Search preflight requires DIA-NN 2.3.x and a runnable .NET SDK version 8.0.407 or newer. `tools.dotnet_root` configures the .NET runtime used for Thermo RAW input; when it is `null`, preflight resolves `dotnet` from `PATH`. The `/fs/pool/pool-mann/dotnet8/.dotnet` value committed in the dataset profiles is a Hyde cluster/user-specific installation and is not portable or expected to be accessible in other environments. Override it with an accessible local .NET root through ordinary Hydra syntax:
+Search preflight requires DIA-NN 2.3.x and a runnable .NET SDK version 8.0.407 or newer. `tools.dotnet_root` configures the .NET runtime used for Thermo RAW input; when it is `null`, preflight resolves `dotnet` from `PATH`. The dataset profiles use the group-readable Hyde installation at `/fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8`. Override it with an accessible local .NET root in other environments through ordinary Hydra syntax:
 
 ```bash
 uv run python scripts/dia_search.py \
