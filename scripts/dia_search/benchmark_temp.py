@@ -21,7 +21,12 @@ from hydra import compose, initialize_config_dir
 from omegaconf import DictConfig
 
 from alphanovo.cli.dia_compare import assert_exact_table
-from alphanovo.cli.dia_search import build_diann_command, diann_environment, read_dia_files
+from alphanovo.cli.dia_search import (
+    build_diann_command,
+    diann_environment,
+    read_dia_files,
+    validate_dotnet_runtime,
+)
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 PERCENTILES = (0.25, 0.50, 0.75)
@@ -41,6 +46,7 @@ class _RunOptions:
     scratch_root: Path
     minimum_free_gb: float
     output: Path
+    dotnet_root: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +69,7 @@ class _ArmContext:
     dataset: str
     raw_file: Path
     artifact_root: Path
+    dotnet_root: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,14 +182,17 @@ def scratch_qualifies(
     )
 
 
-def _compose_config(dataset: str, output_dir: Path) -> DictConfig:
+def _compose_config(dataset: str, output_dir: Path, dotnet_root: Path | None = None) -> DictConfig:
+    overrides = [
+        f"dia_search/dataset={dataset}",
+        f"paths.output_dir={output_dir}",
+    ]
+    if dotnet_root is not None:
+        overrides.append(f"tools.dotnet_root={dotnet_root}")
     with initialize_config_dir(version_base="1.3", config_dir=str(REPOSITORY_ROOT / "config")):
         return compose(
             config_name="dia_search",
-            overrides=[
-                f"dia_search/dataset={dataset}",
-                f"paths.output_dir={output_dir}",
-            ],
+            overrides=overrides,
         )
 
 
@@ -332,7 +342,7 @@ def _run_arm(
 ) -> dict[str, object]:
     _prepare_arm_output(output_dir, context.artifact_root)
     temp_dir.mkdir(parents=True)
-    config = _compose_config(context.dataset, output_dir)
+    config = _compose_config(context.dataset, output_dir, context.dotnet_root)
     command = build_diann_command(config, [context.raw_file], temp_dir)
     report_path = _prepare_search_directory(command)
     disk_before = _disk_usage(temp_dir)
@@ -356,7 +366,7 @@ def _run_arm(
 
 
 def _validate_inputs(options: _RunOptions) -> _BenchmarkInputs:
-    initial_config = _compose_config(options.dataset, options.artifact_root)
+    initial_config = _compose_config(options.dataset, options.artifact_root, options.dotnet_root)
     raw_files = select_percentile_files(read_dia_files(initial_config))
     for raw_file in raw_files:
         if not raw_file.is_file():
@@ -368,6 +378,7 @@ def _validate_inputs(options: _RunOptions) -> _BenchmarkInputs:
     for artifact in (fasta, library, diann):
         if not artifact.is_file():
             raise FileNotFoundError(f"Missing benchmark input: {artifact}")
+    validate_dotnet_runtime(initial_config)
     return _BenchmarkInputs(
         options=options,
         raw_files=raw_files,
@@ -411,6 +422,7 @@ def _execute_pairs(inputs: _BenchmarkInputs, invocation: _Invocation) -> list[di
             dataset=inputs.options.dataset,
             raw_file=raw_file,
             artifact_root=inputs.options.artifact_root,
+            dotnet_root=inputs.options.dotnet_root,
         )
         for arm in arm_order:
             label = f"{index}-{raw_file.stem}-{arm}"
@@ -501,6 +513,7 @@ def run(  # noqa: PLR0913
     scratch_root: Path = typer.Option(...),
     minimum_free_gb: float = typer.Option(...),
     output: Path = typer.Option(...),
+    dotnet_root: Path | None = typer.Option(None),
 ) -> None:
     """Run the paired DIA-NN temporary-storage benchmark."""
     _run_benchmark(
@@ -511,6 +524,7 @@ def run(  # noqa: PLR0913
             scratch_root=scratch_root,
             minimum_free_gb=minimum_free_gb,
             output=output,
+            dotnet_root=dotnet_root,
         )
     )
 

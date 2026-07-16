@@ -189,3 +189,138 @@ def test_run_search_job_refuses_existing_search_directory(
         dia_search._run_search_job(dia_config, [Path("sample.raw")])
 
     assert subprocess_calls == []
+
+
+@pytest.mark.parametrize("executable_state", ["missing", "not_executable"])
+def test_validate_dotnet_runtime_requires_accessible_executable(
+    hydra_config,
+    tmp_path: Path,
+    executable_state: str,
+) -> None:
+    dotnet_root = tmp_path / "dotnet"
+    dotnet_root.mkdir()
+    dotnet = dotnet_root / "dotnet"
+    if executable_state == "not_executable":
+        dotnet.touch(mode=0o644)
+    config = hydra_config(
+        config_name="dia_search",
+        overrides=[
+            "dia_search/dataset=humanp1",
+            f"tools.dotnet_root={dotnet_root}",
+        ],
+    )
+
+    with pytest.raises(FileNotFoundError, match=str(dotnet)):
+        dia_search.validate_dotnet_runtime(config)
+
+
+def test_validate_dotnet_runtime_rejects_old_sdk(hydra_config, monkeypatch, tmp_path: Path) -> None:
+    dotnet_root = tmp_path / "dotnet"
+    dotnet_root.mkdir()
+    dotnet = dotnet_root / "dotnet"
+    dotnet.touch(mode=0o755)
+    config = hydra_config(
+        config_name="dia_search",
+        overrides=[
+            "dia_search/dataset=humanp1",
+            f"tools.dotnet_root={dotnet_root}",
+        ],
+    )
+    monkeypatch.setattr(
+        dia_search.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="8.0.302\n", stderr=""),
+    )
+
+    with pytest.raises(ValueError, match=r"8\.0\.407") as error:
+        dia_search.validate_dotnet_runtime(config)
+
+    assert str(dotnet) in str(error.value)
+    assert "8.0.302" in str(error.value)
+
+
+def test_validate_dotnet_runtime_accepts_supported_sdk(hydra_config, monkeypatch, tmp_path: Path) -> None:
+    dotnet_root = tmp_path / "dotnet"
+    dotnet_root.mkdir()
+    dotnet = dotnet_root / "dotnet"
+    dotnet.touch(mode=0o755)
+    config = hydra_config(
+        config_name="dia_search",
+        overrides=[
+            "dia_search/dataset=humanp1",
+            f"tools.dotnet_root={dotnet_root}",
+        ],
+    )
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        return SimpleNamespace(returncode=0, stdout="8.0.408\n", stderr="")
+
+    monkeypatch.setattr(dia_search.subprocess, "run", fake_run)
+
+    assert dia_search.validate_dotnet_runtime(config) == dotnet
+    assert calls[0][0] == [str(dotnet), "--version"]
+    assert calls[0][1]["env"]["DOTNET_ROOT"] == str(dotnet_root)
+
+
+def test_validate_dotnet_runtime_resolves_path_when_root_is_null(
+    hydra_config,
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    dotnet = tmp_path / "dotnet"
+    dotnet.touch(mode=0o755)
+    config = hydra_config(
+        config_name="dia_search",
+        overrides=[
+            "dia_search/dataset=humanp1",
+            "tools.dotnet_root=null",
+        ],
+    )
+    monkeypatch.setattr(dia_search.shutil, "which", lambda _command, path: str(dotnet))
+    monkeypatch.setattr(
+        dia_search.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="8.0.408\n", stderr=""),
+    )
+
+    assert dia_search.validate_dotnet_runtime(config) == dotnet
+
+
+def test_submit_pipeline_validates_dotnet_before_submission(
+    hydra_config,
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    output_dir = tmp_path / "out"
+    config = hydra_config(
+        config_name="dia_search",
+        overrides=[
+            "dia_search/dataset=humanp1",
+            "workflow.only_stage=search",
+            f"paths.output_dir={output_dir}",
+        ],
+    )
+    monkeypatch.setattr(
+        dia_search,
+        "_static_inputs",
+        lambda _config, _steps: ([], [], [Path("/raw/a.raw")]),
+    )
+    monkeypatch.setattr(dia_search, "_restart_inputs", lambda _config, _first: ())
+    monkeypatch.setattr(dia_search, "_assert_supported_diann_version", lambda _path: None)
+    monkeypatch.setattr(
+        dia_search,
+        "validate_dotnet_runtime",
+        lambda _config: (_ for _ in ()).throw(RuntimeError("invalid .NET runtime")),
+    )
+    monkeypatch.setattr(
+        dia_search,
+        "submitit_executor",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("submission started")),
+    )
+
+    with pytest.raises(RuntimeError, match=r"invalid \.NET runtime"):
+        dia_search.submit_dia_search_pipeline(config, tmp_path)
+
+    assert not output_dir.exists()

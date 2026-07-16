@@ -18,6 +18,15 @@ from scripts.dia_search.benchmark_temp import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _valid_dotnet_runtime(monkeypatch) -> None:
+    monkeypatch.setattr(
+        benchmark_temp,
+        "validate_dotnet_runtime",
+        lambda _config: Path("/usr/bin/dotnet"),
+    )
+
+
 def _records(
     persistent_seconds: tuple[float, float, float],
     scratch_seconds: tuple[float, float, float],
@@ -191,6 +200,68 @@ def test_scratch_does_not_qualify_when_any_output_mismatches() -> None:
     assert not scratch_qualifies(records)
 
 
+def test_compose_config_applies_optional_dotnet_root(tmp_path: Path) -> None:
+    dotnet_root = tmp_path / "dotnet"
+
+    config = benchmark_temp._compose_config("humanp1", tmp_path / "output", dotnet_root)
+
+    assert config.tools.dotnet_root == str(dotnet_root)
+
+
+def test_run_preflights_dotnet_before_creating_invocation_directories(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    artifact_root = tmp_path / "artifacts"
+    artifact_root.mkdir()
+    (artifact_root / "extended.fasta").touch()
+    (artifact_root / "speclib.tsv").touch()
+    raw_files = []
+    for name in ("a", "b", "c"):
+        raw_file = tmp_path / f"{name}.raw"
+        raw_file.touch()
+        raw_files.append(raw_file)
+    raw_list = tmp_path / "raw.csv"
+    raw_list.write_text(
+        "name,path\n" + "".join(f"{path.stem},{path}\n" for path in raw_files),
+        encoding="utf-8",
+    )
+    diann_exe = tmp_path / "diann"
+    diann_exe.touch()
+    persistent_root = tmp_path / "persistent"
+    scratch_root = tmp_path / "scratch"
+    persistent_root.mkdir()
+    scratch_root.mkdir()
+    dotnet_root = tmp_path / "dotnet"
+    output = tmp_path / "benchmark.json"
+
+    def fake_compose(_dataset, output_dir, configured_dotnet_root=None):
+        config = _config(raw_list, output_dir, diann_exe)
+        config.tools.dotnet_root = configured_dotnet_root
+        return config
+
+    monkeypatch.setattr(benchmark_temp, "_compose_config", fake_compose)
+    monkeypatch.setattr(
+        benchmark_temp,
+        "validate_dotnet_runtime",
+        lambda _config: (_ for _ in ()).throw(RuntimeError("invalid .NET runtime")),
+    )
+
+    with pytest.raises(RuntimeError, match=r"invalid \.NET runtime"):
+        benchmark_temp.run(
+            dataset="humanp1_ifng",
+            artifact_root=artifact_root,
+            persistent_root=persistent_root,
+            scratch_root=scratch_root,
+            minimum_free_gb=0,
+            output=output,
+            dotnet_root=dotnet_root,
+        )
+
+    assert list(persistent_root.iterdir()) == []
+    assert list(scratch_root.iterdir()) == []
+
+
 def test_run_counterbalances_arms_and_cleans_only_unique_scratch_child(
     monkeypatch,
     tmp_path: Path,
@@ -222,7 +293,7 @@ def test_run_counterbalances_arms_and_cleans_only_unique_scratch_child(
     monkeypatch.setattr(
         benchmark_temp,
         "_compose_config",
-        lambda _dataset, output_dir: _config(raw_list, output_dir, diann_exe),
+        lambda _dataset, output_dir, _dotnet_root=None: _config(raw_list, output_dir, diann_exe),
     )
     monkeypatch.setattr(
         benchmark_temp,
@@ -368,7 +439,7 @@ def test_run_cleans_unique_scratch_child_after_execution_failure(
     monkeypatch.setattr(
         benchmark_temp,
         "_compose_config",
-        lambda _dataset, output_dir: _config(raw_list, output_dir, diann_exe),
+        lambda _dataset, output_dir, _dotnet_root=None: _config(raw_list, output_dir, diann_exe),
     )
     monkeypatch.setattr(
         benchmark_temp,
@@ -420,7 +491,7 @@ def test_run_arm_creates_search_directory_before_execution(
     monkeypatch.setattr(
         benchmark_temp,
         "_compose_config",
-        lambda _dataset, arm_output: _config(raw_list, arm_output, diann_exe),
+        lambda _dataset, arm_output, _dotnet_root=None: _config(raw_list, arm_output, diann_exe),
     )
 
     def assert_search_directory(command, _environment):
@@ -657,7 +728,7 @@ def test_run_reaps_interrupted_child_before_scratch_cleanup(
     monkeypatch.setattr(
         benchmark_temp,
         "_compose_config",
-        lambda _dataset, output_dir: _config(raw_list, output_dir, diann_exe),
+        lambda _dataset, output_dir, _dotnet_root=None: _config(raw_list, output_dir, diann_exe),
     )
     monkeypatch.setattr(
         benchmark_temp,
@@ -726,7 +797,7 @@ def test_run_captures_immutable_provenance_before_execution(
     monkeypatch.setattr(
         benchmark_temp,
         "_compose_config",
-        lambda _dataset, output_dir: _config(raw_list, output_dir, diann_exe),
+        lambda _dataset, output_dir, _dotnet_root=None: _config(raw_list, output_dir, diann_exe),
     )
     monkeypatch.setattr(
         benchmark_temp,

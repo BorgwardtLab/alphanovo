@@ -4,6 +4,7 @@ import csv
 import json
 import os
 import re
+import shutil
 import subprocess
 from collections import Counter
 from enum import StrEnum
@@ -24,7 +25,12 @@ DIANN_VAR_MOD_VALUES = {
     "Acetyl@Protein_N-term": "UniMod:1,42.010565,*n",
 }
 DIANN_VERSION_PATTERN = re.compile(r"^DIA-NN\s+([0-9]+(?:\.[0-9]+){1,2})\b", re.MULTILINE)
+DOTNET_VERSION_PATTERN = re.compile(
+    r"^([0-9]+)\.([0-9]+)\.([0-9]+)(?:[-+][0-9A-Za-z.-]+)?$",
+    re.MULTILINE,
+)
 EXPECTED_DIANN_VERSION_PREFIX = "2.3."
+MINIMUM_DOTNET_VERSION = (8, 0, 407)
 
 
 class SpecLibMode(StrEnum):
@@ -275,6 +281,71 @@ def _assert_supported_diann_version(diann_exe: Path) -> None:
         raise ValueError(f"DIA-NN 2.3.x is required, but {diann_exe} reports {version}.")
 
 
+def validate_dotnet_runtime(config: DictConfig) -> Path:
+    """Validate the .NET SDK used by DIA-NN for Thermo RAW input.
+
+    Parameters
+    ----------
+    config : omegaconf.DictConfig
+        DIA search configuration containing ``tools.dotnet_root``.
+
+    Returns
+    -------
+    pathlib.Path
+        Resolved .NET executable.
+
+    Raises
+    ------
+    FileNotFoundError
+        If the configured executable is missing, inaccessible, or not executable.
+    RuntimeError
+        If the version command fails or does not report a semantic version.
+    ValueError
+        If the installed SDK is older than 8.0.407.
+    """
+    environment = diann_environment(config)
+    if config.tools.dotnet_root is None:
+        resolved = shutil.which("dotnet", path=environment.get("PATH"))
+        if resolved is None:
+            raise FileNotFoundError("Missing or inaccessible .NET executable on PATH: dotnet")
+        executable = Path(resolved)
+    else:
+        executable = Path(config.tools.dotnet_root) / "dotnet"
+
+    try:
+        accessible = executable.is_file() and os.access(executable, os.X_OK)
+    except OSError as error:
+        raise FileNotFoundError(f"Missing or inaccessible .NET executable: {executable}") from error
+    if not accessible:
+        raise FileNotFoundError(f"Missing or inaccessible .NET executable: {executable}")
+
+    try:
+        result = subprocess.run(  # noqa: S603
+            [str(executable), "--version"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=environment,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f"Timed out while reading the .NET SDK version from {executable}.") from error
+    except OSError as error:
+        raise RuntimeError(f"Could not execute .NET runtime at {executable}.") from error
+    output = f"{result.stdout}\n{result.stderr}".strip()
+    if result.returncode != 0:
+        raise RuntimeError(f".NET version command failed for {executable} with exit code {result.returncode}: {output}")
+    match = DOTNET_VERSION_PATTERN.search(output)
+    if match is None:
+        raise RuntimeError(f"Could not determine the .NET SDK version from {executable}: {output}")
+    version = tuple(map(int, match.groups()))
+    reported = ".".join(match.groups())
+    if version < MINIMUM_DOTNET_VERSION:
+        minimum = ".".join(map(str, MINIMUM_DOTNET_VERSION))
+        raise ValueError(f".NET SDK >={minimum} is required, but {executable} reports {reported}.")
+    return executable
+
+
 def inference_inputs(config: DictConfig) -> list[Path]:
     """Return configured HDF files for the inference array.
 
@@ -395,6 +466,7 @@ def validate_selected_steps(config: DictConfig, steps: tuple[DiaSearchStep, ...]
             raise FileNotFoundError(f"Missing {description}: {path}")
     if raw_files:
         _assert_supported_diann_version(Path(config.tools.diann_exe))
+        validate_dotnet_runtime(config)
 
     restart_inputs = _restart_inputs(config, steps[0])
     if steps[0] is DiaSearchStep.EXTEND_FASTA and not restart_inputs:
