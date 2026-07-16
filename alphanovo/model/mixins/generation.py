@@ -239,3 +239,13 @@ class EncoderDecoderGenerationMixin:
         input_ids = input_ids.repeat_interleave(expand_size, dim=0)
 
         return input_ids, model_kwargs
+
+    @staticmethod
+    def _reorder_cache(past_key_values: EncoderDecoderCache, beam_idx: torch.Tensor) -> EncoderDecoderCache:
+        """Reorder only beam-dependent decoder state after beam selection.
+
+        Cross-attention K/V is identical across all beams for each spectrum, so
+        reordering it copies memory without changing its contents.
+        """
+        past_key_values.self_attention_cache.reorder_cache(beam_idx)
+        return past_key_values
