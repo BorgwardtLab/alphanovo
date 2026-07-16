@@ -3,14 +3,16 @@
 
 import hashlib
 import json
-import resource
+import os
 import shutil
 import statistics
 import subprocess
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from os import link
 from pathlib import Path
+from types import MappingProxyType
 from uuid import uuid4
 
 import typer
@@ -60,6 +62,20 @@ class _ArmContext:
     dataset: str
     raw_file: Path
     artifact_root: Path
+
+
+@dataclass(frozen=True, slots=True)
+class _CommandExecution:
+    """Child-specific process resource measurements.
+
+    Parameters
+    ----------
+    peak_rss_kb : int
+        Peak resident set size for this child process in KiB, matching Linux
+        ``wait4``/``rusage.ru_maxrss`` semantics.
+    """
+
+    peak_rss_kb: int
 
 
 def select_percentile_files(files: list[Path]) -> list[Path]:
@@ -213,6 +229,42 @@ def _recursive_bytes(path: Path) -> int:
     return sum(item.stat().st_size for item in path.rglob("*") if item.is_file())
 
 
+def _execute_command(
+    command: list[str],
+    environment: dict[str, str],
+) -> _CommandExecution:
+    """Run one child and return its Linux-specific peak RSS.
+
+    Parameters
+    ----------
+    command : list[str]
+        Executable and arguments.
+    environment : dict[str, str]
+        Complete child process environment.
+
+    Returns
+    -------
+    _CommandExecution
+        Child-specific peak RSS. Linux reports ``ru_maxrss`` in KiB.
+
+    Raises
+    ------
+    subprocess.CalledProcessError
+        If the child exits with a nonzero status.
+    RuntimeError
+        If ``wait4`` returns a different child process identifier.
+    """
+    process = subprocess.Popen(command, env=environment)  # noqa: S603
+    waited_pid, status, usage = os.wait4(process.pid, 0)
+    if waited_pid != process.pid:
+        raise RuntimeError(f"wait4 returned unexpected child PID {waited_pid}; expected {process.pid}")
+    returncode = os.waitstatus_to_exitcode(status)
+    process.returncode = returncode
+    if returncode != 0:
+        raise subprocess.CalledProcessError(returncode, command)
+    return _CommandExecution(peak_rss_kb=int(usage.ru_maxrss))
+
+
 def _write_json(output: Path, report: dict[str, object]) -> None:
     if output.exists():
         raise FileExistsError(f"Benchmark output already exists: {output}")
@@ -240,6 +292,16 @@ def _prepare_arm_output(output_dir: Path, artifact_root: Path) -> None:
         (output_dir / name).symlink_to(source.resolve(strict=True))
 
 
+def _prepare_search_directory(command: list[str]) -> Path:
+    report_path = Path(command[command.index("--out") + 1]).with_suffix(".parquet")
+    search_dir = report_path.parent
+    try:
+        search_dir.mkdir()
+    except FileExistsError as error:
+        raise FileExistsError(f"DIA-NN search directory already exists: {search_dir}") from error
+    return report_path
+
+
 def _run_arm(
     *,
     context: _ArmContext,
@@ -251,17 +313,16 @@ def _run_arm(
     temp_dir.mkdir(parents=True)
     config = _compose_config(context.dataset, output_dir)
     command = build_diann_command(config, [context.raw_file], temp_dir)
+    report_path = _prepare_search_directory(command)
     disk_before = _disk_usage(temp_dir)
     started = time.monotonic()
-    subprocess.run(command, check=True, env=diann_environment(config))  # noqa: S603
+    execution = _execute_command(command, diann_environment(config))
     elapsed_seconds = time.monotonic() - started
-    peak_rss_kb = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-    report_path = Path(command[command.index("--out") + 1]).with_suffix(".parquet")
     return {
         "input": str(context.raw_file),
         "arm": arm,
         "elapsed_seconds": elapsed_seconds,
-        "peak_rss_kb": peak_rss_kb,
+        "peak_rss_kb": execution.peak_rss_kb,
         "temp_bytes_written": _recursive_bytes(temp_dir),
         "temp_disk_before": disk_before,
         "temp_disk_after": _disk_usage(temp_dir),
@@ -358,7 +419,27 @@ def _decision(records: list[dict[str, object]]) -> dict[str, object]:
     }
 
 
-def _build_report(inputs: _BenchmarkInputs, records: list[dict[str, object]]) -> dict[str, object]:
+def _capture_provenance(inputs: _BenchmarkInputs) -> Mapping[str, object]:
+    return MappingProxyType(
+        {
+            "git": MappingProxyType(_git_provenance()),
+            "input_sha256": MappingProxyType({str(path): _sha256(path) for path in inputs.raw_files}),
+            "sha256": MappingProxyType(
+                {
+                    "diann": _sha256(inputs.diann),
+                    "fasta": _sha256(inputs.fasta),
+                    "library": _sha256(inputs.library),
+                }
+            ),
+        }
+    )
+
+
+def _build_report(
+    inputs: _BenchmarkInputs,
+    records: list[dict[str, object]],
+    provenance: Mapping[str, object],
+) -> dict[str, object]:
     options = inputs.options
     return {
         "dataset": options.dataset,
@@ -367,13 +448,9 @@ def _build_report(inputs: _BenchmarkInputs, records: list[dict[str, object]]) ->
         "scratch_root": str(options.scratch_root),
         "minimum_free_gb": options.minimum_free_gb,
         "selected_inputs": [str(path) for path in inputs.raw_files],
-        "input_sha256": {str(path): _sha256(path) for path in inputs.raw_files},
-        "sha256": {
-            "diann": _sha256(inputs.diann),
-            "fasta": _sha256(inputs.fasta),
-            "library": _sha256(inputs.library),
-        },
-        "git": _git_provenance(),
+        "input_sha256": dict(provenance["input_sha256"]),
+        "sha256": dict(provenance["sha256"]),
+        "git": dict(provenance["git"]),
         "records": records,
         "decision": _decision(records),
     }
@@ -386,10 +463,11 @@ def _run_benchmark(options: _RunOptions) -> None:
         raise RuntimeError(f"Insufficient scratch capacity in {options.scratch_root}")
 
     inputs = _validate_inputs(options)
+    provenance = _capture_provenance(inputs)
     invocation = _create_invocation(options)
     try:
         records = _execute_pairs(inputs, invocation)
-        _write_json(options.output, _build_report(inputs, records))
+        _write_json(options.output, _build_report(inputs, records, provenance))
     finally:
         shutil.rmtree(invocation.scratch)
 

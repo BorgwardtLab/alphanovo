@@ -1,6 +1,9 @@
 import json
 import shutil
+import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -228,13 +231,14 @@ def test_run_counterbalances_arms_and_cleans_only_unique_scratch_child(
     )
     commands = []
 
-    def fake_run(command, **_kwargs):
+    def fake_execute(command, _environment):
         commands.append(command)
         report = Path(command[command.index("--out") + 1]).with_suffix(".parquet")
-        report.parent.mkdir(parents=True, exist_ok=True)
+        assert report.parent.is_dir()
         pd.DataFrame({"value": [1]}).to_parquet(report)
+        return SimpleNamespace(peak_rss_kb=100 + len(commands))
 
-    monkeypatch.setattr(benchmark_temp.subprocess, "run", fake_run)
+    monkeypatch.setattr(benchmark_temp, "_execute_command", fake_execute)
 
     benchmark_temp.run(
         dataset="humanp1_ifng",
@@ -265,6 +269,7 @@ def test_run_counterbalances_arms_and_cleans_only_unique_scratch_child(
     ]
     assert all(record["outputs_identical"] is True for record in report["records"])
     assert all(record["command"] == command for record, command in zip(report["records"], commands, strict=True))
+    assert [record["peak_rss_kb"] for record in report["records"]] == [101, 102, 103, 104, 105, 106]
     assert report["sha256"]["diann"] == benchmark_temp._sha256(diann_exe)
     assert report["sha256"]["fasta"] == benchmark_temp._sha256(artifact_root / "extended.fasta")
     assert report["sha256"]["library"] == benchmark_temp._sha256(artifact_root / "speclib.tsv")
@@ -370,13 +375,14 @@ def test_run_cleans_unique_scratch_child_after_execution_failure(
         "_git_provenance",
         lambda: {"commit": "abc123", "dirty": False},
     )
+    error = subprocess.CalledProcessError(9, [str(diann_exe)])
     monkeypatch.setattr(
-        benchmark_temp.subprocess,
-        "run",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("DIA-NN failed")),
+        benchmark_temp,
+        "_execute_command",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(error),
     )
 
-    with pytest.raises(RuntimeError, match="DIA-NN failed"):
+    with pytest.raises(subprocess.CalledProcessError) as raised:
         benchmark_temp.run(
             dataset="humanp1_ifng",
             artifact_root=artifact_root,
@@ -386,7 +392,217 @@ def test_run_cleans_unique_scratch_child_after_execution_failure(
             output=tmp_path / "benchmark.json",
         )
 
+    assert raised.value is error
     assert list(scratch_root.iterdir()) == [sentinel]
+
+
+def test_run_arm_creates_search_directory_before_execution(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    artifact_root = tmp_path / "artifacts"
+    artifact_root.mkdir()
+    (artifact_root / "extended.fasta").touch()
+    (artifact_root / "speclib.tsv").touch()
+    raw_file = tmp_path / "input.raw"
+    raw_file.touch()
+    raw_list = tmp_path / "raw.csv"
+    raw_list.write_text(f"name,path\ninput,{raw_file}\n", encoding="utf-8")
+    diann_exe = tmp_path / "diann"
+    diann_exe.touch()
+    output_dir = tmp_path / "output"
+    temp_dir = tmp_path / "temp"
+    context = benchmark_temp._ArmContext(
+        dataset="humanp1_ifng",
+        raw_file=raw_file,
+        artifact_root=artifact_root,
+    )
+    monkeypatch.setattr(
+        benchmark_temp,
+        "_compose_config",
+        lambda _dataset, arm_output: _config(raw_list, arm_output, diann_exe),
+    )
+
+    def assert_search_directory(command, _environment):
+        report = Path(command[command.index("--out") + 1]).with_suffix(".parquet")
+        assert report.parent.is_dir()
+        pd.DataFrame({"value": [1]}).to_parquet(report)
+        return SimpleNamespace(peak_rss_kb=512)
+
+    monkeypatch.setattr(
+        benchmark_temp,
+        "_execute_command",
+        assert_search_directory,
+    )
+
+    record = benchmark_temp._run_arm(
+        context=context,
+        arm="persistent",
+        output_dir=output_dir,
+        temp_dir=temp_dir,
+    )
+
+    assert record["peak_rss_kb"] == 512
+
+
+def test_prepare_search_directory_refuses_existing_directory(tmp_path: Path) -> None:
+    search_dir = tmp_path / "search"
+    search_dir.mkdir()
+    command = ["diann", "--out", str(search_dir / "report.tsv")]
+
+    with pytest.raises(FileExistsError, match="search directory already exists"):
+        benchmark_temp._prepare_search_directory(command)
+
+
+def test_execute_command_records_each_child_peak_rss(monkeypatch) -> None:
+    pids = iter((101, 102))
+
+    class FakeProcess:
+        def __init__(self, command, env):
+            self.args = command
+            self.env = env
+            self.pid = next(pids)
+            self.returncode = None
+
+    usages = {
+        101: SimpleNamespace(ru_maxrss=8192),
+        102: SimpleNamespace(ru_maxrss=1024),
+    }
+    processes = []
+
+    def fake_popen(command, env):
+        process = FakeProcess(command, env)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(benchmark_temp.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(
+        benchmark_temp.os,
+        "wait4",
+        lambda pid, _options: (pid, 0, usages[pid]),
+        raising=False,
+    )
+
+    first = benchmark_temp._execute_command(["first"], {"PATH": "/bin"})
+    second = benchmark_temp._execute_command(["second"], {"PATH": "/bin"})
+
+    assert [first.peak_rss_kb, second.peak_rss_kb] == [8192, 1024]
+    assert [process.returncode for process in processes] == [0, 0]
+
+
+def test_execute_command_raises_for_nonzero_child_status(monkeypatch) -> None:
+    process = SimpleNamespace(pid=101, returncode=None)
+    monkeypatch.setattr(
+        benchmark_temp.subprocess,
+        "Popen",
+        lambda _command, env: process,
+    )
+    monkeypatch.setattr(
+        benchmark_temp.os,
+        "wait4",
+        lambda _pid, _options: (101, 7 << 8, SimpleNamespace(ru_maxrss=512)),
+        raising=False,
+    )
+
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        benchmark_temp._execute_command(["diann"], {"PATH": "/bin"})
+
+    assert raised.value.returncode == 7
+    assert raised.value.cmd == ["diann"]
+    assert process.returncode == 7
+
+
+def test_run_captures_immutable_provenance_before_execution(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    artifact_root = tmp_path / "artifacts"
+    artifact_root.mkdir()
+    fasta = artifact_root / "extended.fasta"
+    library = artifact_root / "speclib.tsv"
+    fasta.write_bytes(b"fasta-before")
+    library.write_bytes(b"library-before")
+    diann_exe = tmp_path / "diann"
+    diann_exe.write_bytes(b"diann-before")
+    raw_files = []
+    for index in range(3):
+        raw_file = tmp_path / f"{index}.raw"
+        raw_file.write_bytes(f"raw-before-{index}".encode())
+        raw_files.append(raw_file)
+    raw_list = tmp_path / "raw.csv"
+    raw_list.write_text(
+        "name,path\n" + "".join(f"{path.stem},{path}\n" for path in raw_files),
+        encoding="utf-8",
+    )
+    persistent_root = tmp_path / "persistent"
+    scratch_root = tmp_path / "scratch"
+    persistent_root.mkdir()
+    scratch_root.mkdir()
+    events = []
+    snapshot = {
+        "git": {"commit": "pre-run", "dirty": False},
+        "input_sha256": {str(path): f"raw-pre-{index}" for index, path in enumerate(raw_files)},
+        "sha256": {
+            "diann": "diann-pre",
+            "fasta": "fasta-pre",
+            "library": "library-pre",
+        },
+    }
+    monkeypatch.setattr(
+        benchmark_temp,
+        "_compose_config",
+        lambda _dataset, output_dir: _config(raw_list, output_dir, diann_exe),
+    )
+    monkeypatch.setattr(
+        benchmark_temp,
+        "_capture_provenance",
+        lambda _inputs: (events.append("snapshot"), snapshot)[1],
+    )
+    monkeypatch.setattr(
+        benchmark_temp,
+        "_git_provenance",
+        lambda: (events.append("late-git"), {"commit": "late", "dirty": True})[1],
+    )
+
+    def fake_execute(_inputs, _invocation):
+        events.append("execute")
+        fasta.write_bytes(b"fasta-after")
+        library.write_bytes(b"library-after")
+        diann_exe.write_bytes(b"diann-after")
+        for raw_file in raw_files:
+            raw_file.write_bytes(b"raw-after")
+        return _records((100.0, 200.0, 300.0), (90.0, 180.0, 270.0))
+
+    monkeypatch.setattr(benchmark_temp, "_execute_pairs", fake_execute)
+    output = tmp_path / "benchmark.json"
+
+    benchmark_temp.run(
+        dataset="humanp1_ifng",
+        artifact_root=artifact_root,
+        persistent_root=persistent_root,
+        scratch_root=scratch_root,
+        minimum_free_gb=0,
+        output=output,
+    )
+
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert events == ["snapshot", "execute"]
+    assert report["git"] == snapshot["git"]
+    assert report["input_sha256"] == snapshot["input_sha256"]
+    assert report["sha256"] == snapshot["sha256"]
+
+
+def test_dia_search_package_module_forwards_existing_entrypoint() -> None:
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-m", "scripts.dia_search", "--help"],
+        check=False,
+        capture_output=True,
+        text=True,
+        cwd=benchmark_temp.REPOSITORY_ROOT,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "dia_search/dataset" in result.stdout
 
 
 def test_decide_emits_machine_readable_decision(tmp_path: Path) -> None:
