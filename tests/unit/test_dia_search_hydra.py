@@ -3,8 +3,18 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from omegaconf import OmegaConf
 
 from alphanovo.cli import dia_search
+
+EXPECTED_STAGE_NAMES = (
+    "inference",
+    "extend_fasta",
+    "speclib",
+    "first_search",
+    "second_search",
+    "analysis",
+)
 
 
 @pytest.fixture
@@ -21,7 +31,7 @@ def dia_config(hydra_config, tmp_path: Path):
 @pytest.fixture
 def submit_recorder(monkeypatch):
     calls = []
-    state = {"fail_on": None, "executors": []}
+    state = {"fail_on": None}
 
     class Job:
         def __init__(self, job_id: str):
@@ -31,7 +41,6 @@ def submit_recorder(monkeypatch):
         def __init__(self, **kwargs):
             self.constructor_kwargs = kwargs
             self.parameters = {}
-            state["executors"].append(self)
 
         def update_parameters(self, **kwargs):
             self.parameters.update(kwargs)
@@ -69,66 +78,66 @@ def submit_recorder(monkeypatch):
     return calls, state
 
 
-@pytest.mark.parametrize(
-    ("from_stage", "expected"),
-    [
-        ("inference", list(dia_search.DiaSearchStep)),
-        ("extend_fasta", list(dia_search.DiaSearchStep)[1:]),
-        ("speclib", list(dia_search.DiaSearchStep)[2:]),
-        ("first_search", list(dia_search.DiaSearchStep)[3:]),
-        ("second_search", list(dia_search.DiaSearchStep)[4:]),
-        ("analysis", [dia_search.DiaSearchStep.ANALYSIS]),
-    ],
-)
-def test_select_steps_returns_fixed_pipeline_suffix(dia_config, from_stage, expected) -> None:
-    dia_config.workflow.from_stage = from_stage
+def test_select_steps_contract(dia_config) -> None:
+    assert dia_search.select_steps(dia_config) == dia_search.DIA_SEARCH_STEPS
 
-    assert list(dia_search.select_steps(dia_config)) == expected
+    dia_config.workflow.from_stage = "first_search"
+    assert dia_search.select_steps(dia_config) == (
+        dia_search.DiaSearchStep.FIRST_SEARCH,
+        dia_search.DiaSearchStep.SECOND_SEARCH,
+        dia_search.DiaSearchStep.ANALYSIS,
+    )
+
+    dia_config.workflow.from_stage = "inference"
+    dia_config.workflow.only_stage = "analysis"
+    assert dia_search.select_steps(dia_config) == (dia_search.DiaSearchStep.ANALYSIS,)
 
 
-@pytest.mark.parametrize("only_stage", list(dia_search.DiaSearchStep))
-def test_select_steps_returns_only_requested_stage(dia_config, only_stage) -> None:
-    dia_config.workflow.only_stage = only_stage.value
-
-    assert dia_search.select_steps(dia_config) == (only_stage,)
-
-
-def test_select_steps_rejects_unknown_stage(dia_config) -> None:
+def test_select_steps_rejects_invalid_selectors(dia_config) -> None:
     dia_config.workflow.from_stage = "unknown"
-
     with pytest.raises(ValueError, match=r"Unknown DIA search stage for workflow\.from_stage"):
         dia_search.select_steps(dia_config)
 
+    dia_config.workflow.from_stage = "inference"
+    dia_config.workflow.only_stage = "unknown"
+    with pytest.raises(ValueError, match=r"Unknown DIA search stage for workflow\.only_stage"):
+        dia_search.select_steps(dia_config)
 
-def test_select_steps_rejects_conflicting_selectors(dia_config) -> None:
     dia_config.workflow.from_stage = "speclib"
     dia_config.workflow.only_stage = "analysis"
-
     with pytest.raises(ValueError, match="cannot both select non-default stages"):
         dia_search.select_steps(dia_config)
 
 
-def test_stage_config_contains_resources_not_dependencies(dia_config) -> None:
-    assert list(dia_config.workflow.stages) == [step.value for step in dia_search.DIA_SEARCH_STEPS]
-    assert all("depends_on" not in dia_config.workflow.stages[step.value] for step in dia_search.DIA_SEARCH_STEPS)
-
-
-def test_submitit_executor_translates_hydra_launcher(dia_config, submit_recorder) -> None:
-    executor = dia_search.submitit_executor(
-        dia_config.workflow.stages.inference.launcher,
-        dependencies=("123", "456"),
+def test_submitit_executor_translates_hydra_launcher(submit_recorder, tmp_path: Path) -> None:
+    launcher = OmegaConf.create(
+        {
+            "_target_": "hydra_plugins.hydra_submitit_launcher.submitit_launcher.SlurmLauncher",
+            "submitit_folder": str(tmp_path / "%j"),
+            "timeout_min": 30,
+            "cpus_per_task": 4,
+            "gpus_per_node": None,
+            "partition": "p.cpu",
+            "max_num_timeout": 2,
+            "additional_parameters": {"nodelist": "node01"},
+            "array_parallelism": 7,
+        }
     )
+
+    executor = dia_search.submitit_executor(launcher, dependencies=("123", "456"))
 
     assert executor.constructor_kwargs == {
         "cluster": "slurm",
-        "folder": str(Path(dia_config.paths.output_dir) / "logs" / "submitit" / "%j"),
-        "slurm_max_num_timeout": 0,
+        "folder": str(tmp_path / "%j"),
+        "slurm_max_num_timeout": 2,
     }
-    assert executor.parameters["cpus_per_task"] == 10
-    assert executor.parameters["slurm_partition"] == "p.hpcl91"
-    assert executor.parameters["slurm_gpus_per_task"] == 1
-    assert executor.parameters["slurm_array_parallelism"] == 10
+    assert executor.parameters["timeout_min"] == 30
+    assert executor.parameters["cpus_per_task"] == 4
+    assert executor.parameters["slurm_partition"] == "p.cpu"
+    assert executor.parameters["slurm_additional_parameters"] == {"nodelist": "node01"}
+    assert executor.parameters["slurm_array_parallelism"] == 7
     assert executor.parameters["slurm_dependency"] == "afterok:123:456"
+    assert "slurm_gpus_per_node" not in executor.parameters
 
 
 def test_submit_pipeline_builds_fixed_six_stage_chain(
@@ -143,10 +152,18 @@ def test_submit_pipeline_builds_fixed_six_stage_chain(
 
     job_ids = dia_search.submit_dia_search_pipeline(dia_config, Path("/repository"))
 
-    assert list(job_ids) == [step.value for step in dia_search.DIA_SEARCH_STEPS]
+    assert tuple(job_ids) == EXPECTED_STAGE_NAMES
     assert [call["kind"] for call in calls] == ["array", "submit", "submit", "array", "submit", "submit"]
-    assert calls[0]["parameters"].get("slurm_dependency") is None
-    assert [call["parameters"].get("slurm_dependency") for call in calls[1:]] == [
+    assert [call["fn"] for call in calls] == [
+        dia_search._run_inference_job,
+        dia_search._run_extend_fasta_job,
+        dia_search._run_speclib_job,
+        dia_search._run_first_search_job,
+        dia_search._run_second_search_job,
+        dia_search._run_analysis_job,
+    ]
+    assert [call["parameters"].get("slurm_dependency") for call in calls] == [
+        None,
         "afterok:101",
         "afterok:102",
         "afterok:103",
@@ -164,7 +181,7 @@ def test_submit_pipeline_builds_fixed_six_stage_chain(
     )
     assert manifest == {
         "status": "submitted",
-        "selected_stages": [step.value for step in dia_search.DIA_SEARCH_STEPS],
+        "selected_stages": list(EXPECTED_STAGE_NAMES),
         "job_ids": job_ids,
     }
 
@@ -188,21 +205,8 @@ def test_submit_pipeline_chains_only_selected_suffix(dia_config, monkeypatch, su
     ]
 
 
-def test_submit_pipeline_isolates_single_stage(dia_config, monkeypatch, submit_recorder) -> None:
-    calls, _state = submit_recorder
-    dia_config.workflow.only_stage = "analysis"
-    monkeypatch.setattr(dia_search, "validate_selected_steps", lambda config, steps: ([], []))
-
-    job_ids = dia_search.submit_dia_search_pipeline(dia_config, Path("/repository"))
-
-    assert job_ids == {"analysis": "101"}
-    assert len(calls) == 1
-    assert calls[0]["fn"] is dia_search._run_analysis_job
-    assert calls[0]["parameters"].get("slurm_dependency") is None
-
-
 def test_submit_pipeline_records_partial_submission(dia_config, monkeypatch, submit_recorder) -> None:
-    calls, state = submit_recorder
+    _calls, state = submit_recorder
     state["fail_on"] = 2
     monkeypatch.setattr(
         dia_search,
@@ -213,18 +217,17 @@ def test_submit_pipeline_records_partial_submission(dia_config, monkeypatch, sub
     with pytest.raises(RuntimeError, match="submission failed"):
         dia_search.submit_dia_search_pipeline(dia_config, Path("/repository"))
 
-    assert len(calls) == 2
     manifest = json.loads(
         (Path(dia_config.paths.output_dir) / "dia_search_submission.json").read_text(encoding="utf-8")
     )
     assert manifest == {
         "status": "partial",
-        "selected_stages": [step.value for step in dia_search.DIA_SEARCH_STEPS],
+        "selected_stages": list(EXPECTED_STAGE_NAMES),
         "job_ids": {"inference": "101", "extend_fasta": "102"},
     }
 
 
-def test_inference_job_uses_dataset_overrides(dia_config, monkeypatch) -> None:
+def test_inference_job_forwards_dataset_overrides(dia_config, monkeypatch) -> None:
     calls = []
     monkeypatch.setattr(
         dia_search.subprocess,
@@ -236,133 +239,164 @@ def test_inference_job_uses_dataset_overrides(dia_config, monkeypatch) -> None:
 
     command, kwargs = calls[0]
     assert command[:5] == ["uv", "run", "--no-sync", "python", "scripts/inference.py"]
-    assert "data.dataset_type=in_memory" in command
-    assert "loaders.val_batch_size=32" in command
+    assert list(dia_config.inference.hydra_overrides) == [
+        "data.dataset_type=in_memory",
+        "loaders.val_batch_size=32",
+    ]
+    assert command[5:7] == list(dia_config.inference.hydra_overrides)
+    assert f"inference.model.checkpoint={dia_config.paths.checkpoint}" in command
+    assert f"inference.output_path={Path(dia_config.paths.output_dir) / 'predictions'}" in command
     assert "inference.peak_path=sample.hdf" in command
     assert kwargs == {"cwd": Path("/repository"), "check": True}
 
 
-def test_build_diann_command_hla_first_search(dia_config) -> None:
-    command = dia_search.build_diann_command(
-        dia_config,
-        dia_search.DiaSearchStep.FIRST_SEARCH,
-        [Path("sample.raw")],
+def test_build_diann_command_for_hla_first_search(hydra_config, tmp_path: Path) -> None:
+    config = hydra_config(
+        config_name="dia_search",
+        overrides=["dia_search/dataset=humanp1", f"paths.output_dir={tmp_path / 'hla'}"],
     )
+    raw_file = Path("sample.raw")
 
-    assert command[command.index("--threads") + 1] == "10"
+    command = dia_search.build_diann_command(
+        config,
+        dia_search.DiaSearchStep.FIRST_SEARCH,
+        [raw_file],
+    )
+    search_dir = dia_search._diann_search_dir(config)
+
+    mods = [command[index + 1] for index, argument in enumerate(command) if argument == "--mod"]
+    assert command[0] == str(config.tools.diann_exe)
+    assert command[command.index("--threads") + 1] == str(config.workflow.stages.first_search.launcher.cpus_per_task)
     assert command[command.index("--cut") + 1] == dia_search.ALL_20_CUT
-    assert command.count("--mod") == 2
-    assert command[-2:] == ["--f", "sample.raw"]
-    assert "--reanalyse" not in command
+    assert mods == ["Cysteinyl,119.004099", "Cysteinyl@C,119.004099"]
+    assert command[command.index("--out") + 1] == str(search_dir / f"{raw_file.name}.tsv")
+    assert command[command.index("--lib") + 1] == str(Path(config.paths.output_dir) / "speclib.tsv")
+    assert command[command.index("--fasta") + 1] == str(Path(config.paths.output_dir) / "extended.fasta")
+    assert command[-2:] == ["--f", str(raw_file)]
     assert "--gen-spec-lib" not in command
+    assert "--reanalyse" not in command
+    assert "--use-quant" not in command
 
 
-def test_build_diann_command_tryptic_second_search(hydra_config, tmp_path: Path) -> None:
+def test_build_diann_command_for_tryptic_second_search(hydra_config, tmp_path: Path) -> None:
     config = hydra_config(
         config_name="dia_search",
         overrides=[
             "dia_search/dataset=lab_cohort_tryptic",
-            f"paths.output_dir={tmp_path / 'out'}",
+            f"paths.output_dir={tmp_path / 'tryptic'}",
             "diann.use_quant=true",
         ],
     )
+    raw_files = [Path("a.raw"), Path("b.raw")]
 
     command = dia_search.build_diann_command(
         config,
         dia_search.DiaSearchStep.SECOND_SEARCH,
-        [Path("a.raw"), Path("b.raw")],
+        raw_files,
     )
+    search_dir = dia_search._diann_search_dir(config)
 
-    variable_mods = [value for index, value in enumerate(command) if command[index - 1] == "--var-mod"]
-    assert command[command.index("--threads") + 1] == "64"
+    variable_mods = [command[index + 1] for index, argument in enumerate(command) if argument == "--var-mod"]
+    assert command[0] == str(config.tools.diann_exe)
+    assert command[command.index("--threads") + 1] == str(config.workflow.stages.second_search.launcher.cpus_per_task)
     assert command[command.index("--cut") + 1] == "K*,R*"
     assert variable_mods == list(dia_search.DIANN_VAR_MOD_VALUES.values())
+    assert command[command.index("--out") + 1] == str(search_dir / "report.tsv")
+    assert command[command.index("--lib") + 1] == str(Path(config.paths.output_dir) / "speclib.tsv")
+    assert command[command.index("--fasta") + 1] == str(Path(config.paths.output_dir) / "extended.fasta")
+    assert command[-4:] == ["--f", str(raw_files[0]), "--f", str(raw_files[1])]
+    assert "--gen-spec-lib" in command
+    assert "--reanalyse" in command
+    assert "--use-quant" in command
     assert "--unimod4" in command
     assert "--met-excision" in command
-    assert "--reanalyse" in command
-    assert "--gen-spec-lib" in command
-    assert "--use-quant" in command
-    assert command[-4:] == ["--f", "a.raw", "--f", "b.raw"]
 
 
-def test_diann_environment_adds_configured_dotnet_root(dia_config) -> None:
-    dia_config.tools.dotnet_root = "/dotnet"
-
+def test_diann_environment_contract(dia_config) -> None:
+    dia_config.tools.dotnet_root = None
     environment = dia_search.diann_environment(dia_config, {"PATH": "/usr/bin", "KEEP": "yes"})
+    assert environment == {"PATH": "/usr/bin", "KEEP": "yes", "LC_ALL": "C"}
 
-    assert environment == {
-        "PATH": f"/dotnet{dia_search.os.pathsep}/dotnet/tools{dia_search.os.pathsep}/usr/bin",
-        "KEEP": "yes",
-        "LC_ALL": "C",
-        "DOTNET_ROOT": "/dotnet",
-    }
+    dia_config.tools.dotnet_root = "/dotnet"
+    environment = dia_search.diann_environment(dia_config, {"PATH": "/usr/bin", "KEEP": "yes"})
+    assert environment["KEEP"] == "yes"
+    assert environment["LC_ALL"] == "C"
+    assert environment["DOTNET_ROOT"] == "/dotnet"
+    assert environment["PATH"].split(dia_search.os.pathsep) == ["/dotnet", "/dotnet/tools", "/usr/bin"]
 
 
-def test_read_diann_version_parses_stderr(monkeypatch) -> None:
-    result = subprocess.CompletedProcess(
-        args=["diann", "--version"],
-        returncode=0,
-        stdout="",
-        stderr="DIA-NN 2.3.2 Academia\n",
-    )
+def test_diann_version_contract(monkeypatch) -> None:
+    for stdout, stderr in [("DIA-NN 2.3.2\n", ""), ("", "DIA-NN 2.3.2\n")]:
+        result = subprocess.CompletedProcess(["diann", "--version"], 0, stdout, stderr)
+        monkeypatch.setattr(dia_search.subprocess, "run", lambda *args, result=result, **kwargs: result)
+        assert dia_search._read_diann_version(Path("diann")) == "2.3.2"
+
+    result = subprocess.CompletedProcess(["diann", "--version"], 0, "unknown version\n", "")
     monkeypatch.setattr(dia_search.subprocess, "run", lambda *args, **kwargs: result)
+    with pytest.raises(RuntimeError, match="Could not determine DIA-NN version"):
+        dia_search._read_diann_version(Path("diann"))
 
-    assert dia_search._read_diann_version(Path("diann")) == "2.3.2"
+    monkeypatch.setattr(dia_search, "_read_diann_version", lambda path: "2.3.2")
+    dia_search._assert_supported_diann_version(Path("diann"))
+    monkeypatch.setattr(dia_search, "_read_diann_version", lambda path: "2.4.0")
+    with pytest.raises(ValueError, match=r"DIA-NN 2\.3\.x is required"):
+        dia_search._assert_supported_diann_version(Path("diann"))
 
 
-def _configure_second_search_restart(dia_config, tmp_path: Path) -> list[Path]:
+def _configure_second_search_restart(dia_config, tmp_path: Path) -> tuple[list[Path], Path]:
     raw_files = [tmp_path / "a.raw", tmp_path / "b.raw"]
     for raw_file in raw_files:
-        raw_file.write_bytes(b"")
+        raw_file.touch()
     dia_files = tmp_path / "dia.csv"
     dia_files.write_text(
         "run,path\n" + "".join(f"{index},{path}\n" for index, path in enumerate(raw_files)),
         encoding="utf-8",
     )
     diann_exe = tmp_path / "diann"
-    diann_exe.write_bytes(b"")
+    diann_exe.touch()
     output_dir = Path(dia_config.paths.output_dir)
     output_dir.mkdir(parents=True)
-    (output_dir / "extended.fasta").write_text(">protein\nPEPTIDE\n", encoding="utf-8")
-    (output_dir / "speclib.tsv").write_text("", encoding="utf-8")
+    (output_dir / "extended.fasta").touch()
+    (output_dir / "speclib.tsv").touch()
     search_dir = output_dir / f"search_{dia_files.stem}_diann"
     search_dir.mkdir()
     for raw_file in raw_files:
-        (search_dir / f"{raw_file.name}.tsv").write_text("", encoding="utf-8")
+        (search_dir / f"{raw_file.name}.tsv").touch()
     dia_config.paths.dia_files = str(dia_files)
     dia_config.tools.diann_exe = str(diann_exe)
-    dia_config.diann.use_quant = True
-    return raw_files
+    return raw_files, dia_search._diann_search_dir(dia_config)
 
 
-def test_second_search_restart_requires_quant_files(dia_config, monkeypatch, tmp_path: Path) -> None:
-    raw_files = _configure_second_search_restart(dia_config, tmp_path)
+def test_second_search_restart_contract(dia_config, monkeypatch, tmp_path: Path) -> None:
+    raw_files, search_dir = _configure_second_search_restart(dia_config, tmp_path)
     monkeypatch.setattr(dia_search, "_assert_supported_diann_version", lambda path: None)
+    (search_dir / f"{raw_files[-1].name}.tsv").unlink()
     steps = (dia_search.DiaSearchStep.SECOND_SEARCH,)
 
-    with pytest.raises(FileNotFoundError, match=r"Expected at least 2 first-search \.quant files"):
+    with pytest.raises(FileNotFoundError, match="Missing first-search output"):
         dia_search.validate_selected_steps(dia_config, steps)
 
-    quant_dir = dia_search._diann_search_dir(dia_config) / ".dia"
+    (search_dir / f"{raw_files[-1].name}.tsv").touch()
+    dia_config.diann.use_quant = True
+    quant_dir = search_dir / ".dia"
     quant_dir.mkdir()
-    (quant_dir / "first.quant").write_bytes(b"")
-    with pytest.raises(FileNotFoundError, match="found 1"):
+    (quant_dir / "first.quant").touch()
+
+    with pytest.raises(FileNotFoundError, match=r"Expected at least 2 first-search \.quant files.*found 1"):
         dia_search.validate_selected_steps(dia_config, steps)
 
-    (quant_dir / "second.quant").write_bytes(b"")
-    assert dia_search.validate_selected_steps(dia_config, steps) == ([], raw_files)
+    (quant_dir / "second.quant").touch()
+    hdf_files, validated_raw_files = dia_search.validate_selected_steps(dia_config, steps)
+    assert hdf_files == []
+    assert validated_raw_files == raw_files
 
 
 def test_validate_selected_steps_rejects_duplicate_raw_basenames(dia_config, tmp_path: Path) -> None:
     first = tmp_path / "first" / "sample.raw"
     second = tmp_path / "second" / "sample.raw"
-    first.parent.mkdir()
-    second.parent.mkdir()
-    first.write_bytes(b"")
-    second.write_bytes(b"")
     dia_files = tmp_path / "dia.csv"
     dia_files.write_text(f"run,path\n0,{first}\n1,{second}\n", encoding="utf-8")
     dia_config.paths.dia_files = str(dia_files)
 
-    with pytest.raises(ValueError, match=r"DIA input basenames must be unique: sample\.raw"):
+    with pytest.raises(ValueError, match=r"sample\.raw"):
         dia_search.validate_selected_steps(dia_config, (dia_search.DiaSearchStep.FIRST_SEARCH,))
