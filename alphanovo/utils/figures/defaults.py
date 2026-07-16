@@ -3,8 +3,8 @@
 Ported verbatim from MannLabs ``alphapepttools`` ``pl/defaults.py``:
 https://github.com/MannLabs/alphapepttools/blob/main/src/alphapepttools/pl/defaults.py
 
-Font sizes, line widths, and journal-column figure-width presets are tuned for
-physically small publication panels (mm-based widths, 5/6/7 pt fonts).
+Font sizes and line widths follow AlphaPeptTools. Figure-size presets are
+fractions of the active Springer Nature template's 372 pt text width.
 """
 
 import matplotlib.colors as mpl_colors
@@ -31,14 +31,12 @@ class PlotSettings:
         self.linewidths = {"small": 0.17, "medium": 0.33, "large": 0.83}
         self.highlight_colors = {"high": "#9ecae1", "low": "#fdae6b", "general": "#5ec962"}
         self.resolution = {"dpi": 300}
+        full_width_mm = 372 * 25.4 / 72.27
         self.preset_sizes = {
-            "3": 283,
-            "2.5": 227,
-            "2": 183,
-            "1.5": 135,
-            "1": 89,
-            "0.5": 45,
-            "0.25": 22.5,
+            "1": full_width_mm,
+            "0.75": full_width_mm * 0.75,
+            "0.5": full_width_mm * 0.5,
+            "0.25": full_width_mm * 0.25,
         }
         self.na_identifiers = ["nan"]
         self.na_color = mpl_colors.to_rgba("lightgrey")

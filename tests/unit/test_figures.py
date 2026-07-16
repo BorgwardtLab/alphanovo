@@ -23,11 +23,20 @@ def test_baseline_colors_are_distinct_rgba():
     assert len({tuple(c) for c in colors}) == len(colors)
 
 
-def test_create_figure_preset_sizes_are_millimetres():
-    fig, axm = create_figure(nrows=1, ncols=2, figsize=("2", "1"))
+def test_create_figure_presets_scale_from_template_width():
+    full_width_mm = 372 * 25.4 / 72.27
+
+    assert plot_settings.preset_sizes == {
+        "1": pytest.approx(full_width_mm),
+        "0.75": pytest.approx(full_width_mm * 0.75),
+        "0.5": pytest.approx(full_width_mm * 0.5),
+        "0.25": pytest.approx(full_width_mm * 0.25),
+    }
+
+    fig, axm = create_figure(nrows=1, ncols=2, figsize=("1", "0.5"))
     width_in, height_in = fig.get_size_inches()
-    assert width_in == pytest.approx(plot_settings.preset_sizes["2"] / 25.4)
-    assert height_in == pytest.approx(plot_settings.preset_sizes["1"] / 25.4)
+    assert width_in == pytest.approx(full_width_mm / 25.4)
+    assert height_in == pytest.approx(full_width_mm * 0.5 / 25.4)
     assert (axm.rows, axm.cols) == (1, 2)
 
 

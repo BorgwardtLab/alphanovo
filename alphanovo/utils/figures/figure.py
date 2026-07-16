@@ -198,15 +198,16 @@ def create_figure(  # noqa: PLR0913
     Sets ``pdf.fonttype`` / ``ps.fonttype`` to 42 and ``svg.fonttype`` to
     ``"none"`` (editable vector text) and the house line widths, then wraps
     :func:`matplotlib.pyplot.subplots` with ``constrained_layout=True``.
-    ``figsize`` string entries resolve to journal column widths in millimetres.
+    ``figsize`` string entries resolve to fractions of the manuscript text
+    width in millimetres.
 
     Parameters
     ----------
     nrows, ncols : int, optional
         Grid dimensions.
     figsize : tuple, optional
-        ``(width, height)`` in inches, or preset keys (e.g. ``("2", "1")``);
-        ``None`` defaults to a single-column square.
+        ``(width, height)`` in inches, or template-relative preset keys (e.g.
+        ``("1", "0.5")``); ``None`` defaults to a full-width square.
     height_ratios, width_ratios : list of float, optional
         Relative row heights / column widths.
     subplots_kwargs, gridspec_kwargs : dict, optional
@@ -222,7 +223,7 @@ def create_figure(  # noqa: PLR0913
     Example
     -------
     >>> from alphanovo.utils.figures.figure import create_figure
-    >>> fig, axm = create_figure(nrows=1, ncols=3, figsize=("2", "1"))
+    >>> fig, axm = create_figure(nrows=1, ncols=3, figsize=("1", "0.5"))
     >>> axm.rows, axm.cols
     (1, 3)
     """
