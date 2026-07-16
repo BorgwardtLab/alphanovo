@@ -215,17 +215,22 @@ def _set_comparison(reference: frozenset[str], candidate: frozenset[str]) -> dic
     }
 
 
-def _numeric_difference_summary(differences: pd.Series) -> dict[str, int | float]:
-    finite = differences.dropna()
-    finite = finite.loc[finite.map(math.isfinite)]
+def _numeric_difference_summary(differences: pd.Series) -> dict[str, object]:
+    not_missing = differences.dropna()
+    finite = not_missing.loc[not_missing.map(math.isfinite)]
     absolute = finite.abs()
+    has_finite = not finite.empty
     return {
-        "count": len(finite),
-        "minimum": float(finite.min()),
-        "maximum": float(finite.max()),
-        "mean": float(finite.mean()),
-        "mean_absolute": float(absolute.mean()),
-        "maximum_absolute": float(absolute.max()),
+        "count": len(differences),
+        "finite_count": len(finite),
+        "nan_count": int(differences.isna().sum()),
+        "positive_infinity_count": int((not_missing == math.inf).sum()),
+        "negative_infinity_count": int((not_missing == -math.inf).sum()),
+        "minimum": float(finite.min()) if has_finite else None,
+        "maximum": float(finite.max()) if has_finite else None,
+        "mean": float(finite.mean()) if has_finite else None,
+        "mean_absolute": float(absolute.mean()) if has_finite else None,
+        "maximum_absolute": float(absolute.max()) if has_finite else None,
     }
 
 
@@ -266,7 +271,12 @@ def _shared_row_comparison(
         sort=True,
     )
     shared_rows["count"] = len(merged)
-    changed = merged.loc[merged["Stripped.Sequence_reference"] != merged["Stripped.Sequence_candidate"]]
+    reference_assignments = merged["Stripped.Sequence_reference"]
+    candidate_assignments = merged["Stripped.Sequence_candidate"]
+    assignments_equal = reference_assignments.eq(candidate_assignments).fillna(value=False) | (
+        reference_assignments.isna() & candidate_assignments.isna()
+    )
+    changed = merged.loc[~assignments_equal]
     shared_rows["changed_assignments"] = [
         {
             "Run": str(row["Run"]),
@@ -279,9 +289,10 @@ def _shared_row_comparison(
 
     numeric_differences = {}
     for column in numeric_columns:
-        differences = merged[f"{column}_candidate"] - merged[f"{column}_reference"]
-        if differences.notna().any():
-            numeric_differences[column] = _numeric_difference_summary(differences)
+        candidate_values = merged[f"{column}_candidate"].astype(object)
+        reference_values = merged[f"{column}_reference"].astype(object)
+        differences = candidate_values - reference_values
+        numeric_differences[column] = _numeric_difference_summary(differences)
     return shared_rows, numeric_differences
 
 

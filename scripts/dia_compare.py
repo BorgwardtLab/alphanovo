@@ -2,6 +2,7 @@
 """Compare same-version and historical DIA pipeline outputs."""
 
 import json
+from os import link
 from pathlib import Path
 from uuid import uuid4
 
@@ -23,10 +24,13 @@ def _write_json(output: Path, report: dict[str, object]) -> None:
     temporary = output.with_name(f".{output.name}.{uuid4().hex}.tmp")
     try:
         temporary.write_text(
-            f"{json.dumps(report, indent=2, sort_keys=True)}\n",
+            f"{json.dumps(report, allow_nan=False, indent=2, sort_keys=True)}\n",
             encoding="utf-8",
         )
-        temporary.replace(output)
+        try:
+            link(temporary, output)
+        except FileExistsError as error:
+            raise FileExistsError(f"Refusing to overwrite existing output: {output}") from error
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -47,7 +51,7 @@ def exact(reference: Path, candidate: Path, output: Path | None = None) -> None:
         raise ValueError("Reference and candidate must both be files or both be directories.")
 
     if output is None:
-        typer.echo(json.dumps(report, indent=2, sort_keys=True))
+        typer.echo(json.dumps(report, allow_nan=False, indent=2, sort_keys=True))
     else:
         _write_json(output, report)
 
