@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 RGBA_LENGTH = 4
 
 
-def _lighten_color(color: tuple, factor: float = 0.5) -> tuple:
+def _adjust_color_lightness(color: tuple, factor: float = 0.5) -> tuple:
     """Adjust the lightness of an RGB(A) color in HLS space.
 
     Positive ``factor`` lightens toward white, negative darkens toward black.
@@ -91,9 +91,9 @@ def _base_qualitative_colorscale() -> list:
     colors = _get_colors_from_cmap("Spectral", 12)
     color_indices = [0, 9, 10, 2, 5, 1, 8, 10, 3]
     picked_colors = [colors[i] for i in color_indices]
-    picked_colors[-2] = _lighten_color(picked_colors[-2], 0.3)
-    picked_colors[-4] = _lighten_color(picked_colors[-4], 0.2)
-    picked_colors[4] = _lighten_color(picked_colors[4], -1)
+    picked_colors[-2] = _adjust_color_lightness(picked_colors[-2], 0.3)
+    picked_colors[-4] = _adjust_color_lightness(picked_colors[-4], 0.2)
+    picked_colors[4] = _adjust_color_lightness(picked_colors[4], -1)
     return picked_colors
 
 
@@ -102,14 +102,14 @@ def _perceptually_uniform_qualitative_colorscale() -> list:
     colors = _get_colors_from_cmap(cmc.batlow, 9)
     return [
         colors[0],
-        _lighten_color(colors[3], 0.1),
+        _adjust_color_lightness(colors[3], 0.1),
         colors[6],
-        _lighten_color(colors[1], 0.3),
-        _lighten_color(colors[4], 0.3),
-        _lighten_color(colors[7], -0.3),
-        _lighten_color(colors[2], 0.3),
-        _lighten_color(colors[5], 0.0),
-        _lighten_color(colors[8], 0.0),
+        _adjust_color_lightness(colors[1], 0.3),
+        _adjust_color_lightness(colors[4], 0.3),
+        _adjust_color_lightness(colors[7], -0.3),
+        _adjust_color_lightness(colors[2], 0.3),
+        _adjust_color_lightness(colors[5], 0.0),
+        _adjust_color_lightness(colors[8], 0.0),
     ]
 
 
@@ -148,7 +148,7 @@ class BaseColors:
         color_name : str or tuple
             A key in :attr:`default_colors`, a matplotlib color name, or an RGBA tuple.
         lighten : float, optional
-            Lightness adjustment (see :func:`_lighten_color`).
+            Lightness adjustment (see :func:`_adjust_color_lightness`).
         alpha : float, optional
             Alpha channel in ``[0, 1]``.
 
@@ -175,7 +175,7 @@ class BaseColors:
                 return color_name
 
         if lighten is not None:
-            color = _lighten_color(color, lighten)
+            color = _adjust_color_lightness(color, lighten)
         if alpha is not None:
             color = (*tuple(color)[:3], alpha)
         return color

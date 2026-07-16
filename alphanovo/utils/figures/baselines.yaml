@@ -1,8 +1,15 @@
 # Color assignment for de novo sequencing baselines in benchmark figures.
-# Each value is an index into the ported alphapepttools "qualitative" palette
-# (alphanovo/utils/figures/colors.py); baselines.py resolves indices to RGBA so
-# a baseline reads as the same color across figures.
-AlphaNovo: 0
-InstaNovo: 1
-CasaNovo: 2
-PiPrimeNovo: 3
+# baselines.py resolves these values to RGBA so a baseline reads as the same
+# color across figures.
+AlphaNovo: "#4477AA"
+Casanovo: "#EE6677"
+CasaNovo: "#EE6677"
+InstaNovo: "#228833"
+InstaNovo+: "#CCBB44"
+PiPrimeNovo: "#66CCEE"
+AdaNovo: "#AA3377"
+PiHelixNovo: "#BBBBBB"
+RefineNovo: "#44BB99"
+ContraNovo: "#AAAA00"
+ModaNovo: "#60999A"
+RNoVA: "#BB5566"
