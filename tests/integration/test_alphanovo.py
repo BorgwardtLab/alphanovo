@@ -9,8 +9,6 @@ Tests verify:
 - Metrics are computed correctly in both settings
 """
 
-from __future__ import annotations
-
 import contextlib
 from pathlib import Path
 

@@ -5,8 +5,6 @@ datasets instead of a custom sampler. These tests lock down the expected behavio
 for training and evaluation.
 """
 
-from __future__ import annotations
-
 import pytest
 import torch
 from torch.utils.data import DataLoader, RandomSampler, SequentialSampler, TensorDataset
