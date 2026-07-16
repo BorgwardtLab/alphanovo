@@ -16,7 +16,6 @@ workflow:
     cpu_partition: p.hpcl94c
   stages:
     inference:
-      depends_on: []
       launcher:
         partition: ${workflow.hardware.gpu_partition}
         timeout_min: 300
@@ -28,8 +27,6 @@ workflow:
         submitit_folder: ${paths.output_dir}/logs/submitit/%j
         array_parallelism: 10
     extend_fasta:
-      depends_on:
-        - inference
       launcher:
         partition: ${workflow.hardware.cpu_partition}
         timeout_min: 30
@@ -38,8 +35,6 @@ workflow:
         name: extend-fasta
         submitit_folder: ${paths.output_dir}/logs/submitit/%j
     speclib:
-      depends_on:
-        - extend_fasta
       launcher:
         partition: ${workflow.hardware.gpu_partition}
         timeout_min: 360
@@ -50,8 +45,6 @@ workflow:
         name: generate-speclib
         submitit_folder: ${paths.output_dir}/logs/submitit/%j
     first_search:
-      depends_on:
-        - speclib
       launcher:
         partition: ${workflow.hardware.cpu_partition}
         timeout_min: 300
@@ -61,8 +54,6 @@ workflow:
         submitit_folder: ${paths.output_dir}/logs/submitit/%j
         array_parallelism: 20
     second_search:
-      depends_on:
-        - first_search
       launcher:
         partition: ${workflow.hardware.cpu_partition}
         timeout_min: 20160
@@ -71,8 +62,6 @@ workflow:
         name: diann-second-search
         submitit_folder: ${paths.output_dir}/logs/submitit/%j
     analysis:
-      depends_on:
-        - second_search
       launcher:
         partition: ${workflow.hardware.cpu_partition}
         timeout_min: 30

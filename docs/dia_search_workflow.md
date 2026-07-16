@@ -1,6 +1,6 @@
 # DIA search workflow
 
-The DIA search workflow composes dataset, search, and SLURM settings with Hydra, then submits a dependency graph with Submitit. Run it from the repository root; generated outputs belong outside the repository.
+The DIA search workflow composes dataset, search, and SLURM settings with Hydra, then submits a fixed dependency chain with Submitit. Run it from the repository root; generated outputs belong outside the repository.
 
 ```mermaid
 flowchart LR
@@ -11,7 +11,7 @@ flowchart LR
     S2 --> A[Analyze report]
 ```
 
-`config/dia_search.yaml` declares the stage graph and gives each stage its own `hydra-submitit-launcher` configuration. The workflow uses direct Submitit orchestration because one Hydra multirun cannot assign heterogeneous resources and dependencies to its array members. Do not add `-m`; the entry point submits the graph itself.
+`config/dia_search.yaml` gives each fixed stage its own `hydra-submitit-launcher` configuration. The workflow uses direct Submitit orchestration because one Hydra multirun cannot assign heterogeneous resources and dependencies to its array members. Do not add `-m`; the entry point submits the chain itself.
 
 ## Run a workflow
 
@@ -51,13 +51,13 @@ uv run python scripts/dia_search.py \
 Inference array concurrency remains capped at 10 GPUs. `p.hpcl8` and `p.hpcl93` share the CoC's combined co-tenant limit; check availability and leave headroom before using either profile during working hours.
 
 The command validates static inputs before submitting anything and prints each stage's SLURM job ID as it is created. Submitit logs are written below `paths.output_dir/logs/submitit/`.
-The latest submission graph is also written atomically to `paths.output_dir/dia_search_submission.json`; a partial graph retains every accepted job ID if a later submission fails.
+The latest submission chain is also written atomically to `paths.output_dir/dia_search_submission.json`; a partial submission retains every accepted job ID if a later submission fails.
 
 The `humanp1`, `humanp2`, and `mouse` dataset configs contain only the Hydra overrides needed to load their HDF inputs at the validated batch size. Model architecture, decoding, preprocessing, and output behavior remain owned by the normal model and inference defaults. Checkpoint, input HDF, and output paths remain workflow-derived overrides for each submitted array task. Datasets that reuse existing predictions keep an empty override list.
 
 ## Restart or isolate stages
 
-The default submits the complete graph. To restart at a stage and submit everything downstream:
+The default submits the complete chain. To restart at a stage and submit everything downstream:
 
 ```bash
 uv run python scripts/dia_search.py \
@@ -75,7 +75,7 @@ uv run python scripts/dia_search.py \
 
 Stage values are `inference`, `extend_fasta`, `speclib`, `first_search`, `second_search`, and `analysis`. Do not combine a non-default `workflow.from_stage` with `workflow.only_stage`.
 
-Restart submissions require the selected stage's upstream artifacts to exist. A downstream restart validates external inputs for all selected stages before submitting the first job.
+Restart submissions require the selected stage's upstream artifacts to exist. A downstream restart validates external inputs for all selected stages before submitting the first job. When `diann.use_quant=true`, a `second_search` restart also requires at least one `.quant` artifact per DIA input below the search directory's `.dia/` folder.
 
 ## Hydra overrides
 
