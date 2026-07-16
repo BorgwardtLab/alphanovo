@@ -7,6 +7,7 @@ import lightning.pytorch as pl
 import torch
 from loguru import logger
 from transformers import GenerationConfig, GenerationMixin, PretrainedConfig
+from transformers.cache_utils import EncoderDecoderCache
 from transformers.modeling_outputs import BaseModelOutput
 from transformers.utils.generic import ModelOutput
 
@@ -98,6 +99,8 @@ class AlphaNovo(
         If >= 1.0, absolute number of warmup steps.
     prediction_method : Literal["greedy", "constrained"], optional
         Default decoding strategy for inference, testing, and prediction. Either ``"greedy"`` or ``"constrained"``.
+    use_kv_cache : bool, optional
+        Whether autoregressive inference uses an incremental decoder KV cache.
     context_config : ContextConfig
         Context conditioning configuration.
     **kwargs : Dict
@@ -141,6 +144,7 @@ class AlphaNovo(
         alphabet: Alphabet | None = None,
         do_sample: bool = False,
         varlen: bool = False,
+        use_kv_cache: bool = True,
         enable_peak_features: bool = False,
         cross_attn_geometry_mode: Literal["parity", "multislope"] = "parity",
         final_layer_norm: bool = False,
@@ -259,7 +263,6 @@ class AlphaNovo(
             max_charge=self.max_charge,
             max_length=self.max_length,
             alphabet=self.alphabet,
-            reverse=self.alphabet.reverse,
             precursor_encoding_mode=self.precursor_encoding_mode,
             include_rt=self.include_rt,
             use_context=use_context_decoder,
@@ -293,6 +296,8 @@ class AlphaNovo(
         self.test_metrics = torch.nn.ModuleDict(
             get_batchable_metrics("test", self.alphabet, self.max_length, **metric_match_kwargs)
         )
+
+        self.use_kv_cache = use_kv_cache
 
         # HuggingFace Transformers configuration.
         self.config = PretrainedConfig(
@@ -453,20 +458,46 @@ class AlphaNovo(
         precursors: torch.Tensor | None = None,  # shape (batch, 3) or (batch, 2) as you use it
         encoder_mz: torch.Tensor | None = None,  # shape (batch, n_peaks+1)
         context: torch.Tensor | None = None,  # projected context vectors, shape (batch, dim_model)
-        # NOTE: beam_scorer is not used in forward(). It exists solely to satisfy
-        # HuggingFace's generate() validation, which checks that all model_kwargs
-        # are accepted by either prepare_inputs_for_generation() or forward().
+        past_key_values: EncoderDecoderCache | None = None,
+        step_mass_last: torch.Tensor | None = None,
         beam_scorer: Any | None = None,
         **kwargs,
     ) -> ModelOutput:
-        """
-        Forward method for the model.
+        """Run one decoder forward pass.
 
-        Note on beam_scorer parameter
-        ------------------------------
-        The `beam_scorer` parameter is not used in this method. It exists solely to satisfy
-        HuggingFace Transformers' validation in `generate()`, which checks that all model_kwargs
-        are accepted by either `prepare_inputs_for_generation()` or `forward()`.
+        Parameters
+        ----------
+        input_ids : torch.Tensor
+            Decoder token ids of shape ``(B, L)``. On cached increments this
+            contains only the newest token.
+        encoder_outputs : BaseModelOutput, optional
+            Encoded spectrum representations.
+        encoder_attention_mask : torch.Tensor, optional
+            Boolean encoder padding mask of shape ``(B, S)``.
+        precursors : torch.Tensor, optional
+            Precursor features of shape ``(B, 3)`` or ``(B, 4)``.
+        encoder_mz : torch.Tensor, optional
+            Encoder peak m/z values of shape ``(B, S)``.
+        context : torch.Tensor, optional
+            Projected context vectors of shape ``(B, D)``.
+        past_key_values : EncoderDecoderCache, optional
+            Mutable self- and cross-attention cache. An empty cache triggers
+            prefill; a populated cache triggers a single-token increment.
+        step_mass_last : torch.Tensor, optional
+            Absolute cumulative mass of the newest token, shape ``(B, 1)``.
+            Required for cached increments and unused otherwise.
+        beam_scorer : Any, optional
+            ``beam_scorer`` is not used in ``forward()``. It exists solely to
+            satisfy Hugging Face's ``generate()`` validation, which checks that
+            all ``model_kwargs`` are accepted by either
+            ``prepare_inputs_for_generation()`` or ``forward()``.
+        **kwargs : Any
+            Additional Hugging Face generation arguments.
+
+        Returns
+        -------
+        ModelOutput
+            Decoder logits and, when supplied, the updated KV cache.
 
         Note on context parameter
         -------------------------
@@ -478,15 +509,19 @@ class AlphaNovo(
         memory: torch.Tensor = cast("torch.Tensor", encoder_outputs.last_hidden_state)
         memory_key_padding_mask = encoder_attention_mask
 
-        logits = self.decoder(
+        dec = self.decoder(
             input_ids,
             precursors,
             memory,
             memory_key_padding_mask,
             encoder_mz,
             context=context,
-        ).logits
-        return ModelOutput(logits=logits)
+            past_key_values=past_key_values,
+            step_mass_last=step_mass_last,
+        )
+        if past_key_values is not None:
+            return ModelOutput(logits=dec.logits, past_key_values=past_key_values)
+        return ModelOutput(logits=dec.logits)
 
     def training_step(
         self,

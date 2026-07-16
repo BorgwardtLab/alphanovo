@@ -17,6 +17,7 @@ from alphanovo.model.constraints import (
     PrecursorMassLogitsProcessor,
 )
 from alphanovo.model.outputs import InferenceOutput
+from alphanovo.model.rope import compute_cumulative_mass
 from alphanovo.utils.isolation_windows import compute_isotope_adjusted_precursor_bounds
 
 
@@ -93,20 +94,49 @@ class InferenceHelpersMixin:
         all_probs = []
         finished = torch.zeros(batch_size, dtype=torch.bool, device=self.device)
 
-        # Decode autoregressively
-        for _ in range(self.max_length):
-            # Get logits for current sequence
-            logits = self.decoder(
-                decoder_input,
-                precursors,
-                encoder_outputs.last_hidden_state,
-                encoder_attention_mask,
-                encoder_mz,
-                context=context,
-            ).logits
+        use_cache = self.use_kv_cache
+        cache = self._create_kv_cache() if use_cache else None
+        next_token = decoder_input[:, -1:]
 
-            # Get logits and probs for the last position only
-            current_logits = logits[:, -1, :]  # (batch_size, vocab_size)
+        # Decode autoregressively
+        for step in range(self.max_length):
+            # Get logits for the last position only (batch_size, vocab_size).
+            if use_cache:
+                if step == 0:
+                    # Prefill: embed the precursor slot + the [cls] seed.
+                    current_logits = self.decoder(
+                        decoder_input,
+                        precursors,
+                        encoder_outputs.last_hidden_state,
+                        encoder_attention_mask,
+                        encoder_mz,
+                        context=context,
+                        past_key_values=cache,
+                    ).logits[:, -1, :]
+                else:
+                    # Increment: feed only the newest token plus its absolute
+                    # cumulative mass computed from the full running sequence.
+                    cum_mass = compute_cumulative_mass(decoder_input, self.decoder.token_masses)
+                    current_logits = self.decoder(
+                        next_token,
+                        precursors,
+                        encoder_outputs.last_hidden_state,
+                        encoder_attention_mask,
+                        encoder_mz,
+                        context=context,
+                        past_key_values=cache,
+                        step_mass_last=cum_mass[:, -1:],
+                    ).logits[:, -1, :]
+            else:
+                current_logits = self.decoder(
+                    decoder_input,
+                    precursors,
+                    encoder_outputs.last_hidden_state,
+                    encoder_attention_mask,
+                    encoder_mz,
+                    context=context,
+                ).logits[:, -1, :]
+
             current_probs = self.softmax(current_logits.unsqueeze(1)).squeeze(1)  # (batch_size, vocab_size)
 
             # Get next token greedily
@@ -471,6 +501,12 @@ class InferenceHelpersMixin:
 
         gen_kwargs["return_dict_in_generate"] = True
         gen_kwargs.setdefault("output_scores", True)
+
+        # Keep use_cache call-local so the setting does not persist across generate() calls.
+        use_cache = self.use_kv_cache
+        gen_kwargs["use_cache"] = use_cache
+        if use_cache:
+            gen_kwargs["past_key_values"] = self._create_kv_cache()
 
         gen_output = self.generate(**gen_kwargs)
 

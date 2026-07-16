@@ -3,7 +3,10 @@
 from typing import Any
 
 import torch
+from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 from transformers.modeling_outputs import BaseModelOutput
+
+from alphanovo.model.rope import compute_cumulative_mass
 
 
 class EncoderDecoderGenerationMixin:
@@ -42,6 +45,24 @@ class EncoderDecoderGenerationMixin:
     main_input_name: str = "spectra"
     _is_stateful: bool = True
     _supports_cache_class: bool = False
+
+    @staticmethod
+    def _create_kv_cache() -> EncoderDecoderCache:
+        """Create an empty Hugging Face cache for AlphaNovo's decoder.
+
+        AlphaNovo uses Hugging Face cache objects for storage and beam reordering,
+        while its custom attention computes and updates the projected, RoPE-rotated
+        keys and values. ``GenerationMixin`` skips automatic cache construction for
+        stateful models; that path also expects decoder metadata such as
+        ``num_hidden_layers``, which AlphaNovo's generic ``PretrainedConfig`` lacks.
+        Empty ``DynamicCache`` objects instead initialize lazily on their first update.
+
+        Returns
+        -------
+        EncoderDecoderCache
+            Empty self- and cross-attention caches.
+        """
+        return EncoderDecoderCache(DynamicCache(), DynamicCache())
 
     def get_encoder(self) -> Any:
         """Get the encoder component.
@@ -123,7 +144,20 @@ class EncoderDecoderGenerationMixin:
         -------
         dict[str, Any]
             Dictionary containing prepared inputs for generation.
+
+        Notes
+        -----
+        On cached decoding steps, ``input_ids`` contains the full beam-reordered
+        sequence. Compute the newest token's absolute cumulative mass before slicing,
+        then forward only ``input_ids[:, -1:]``. This relies on generation starting
+        with one token and appending exactly one token per step.
         """
+        past = model_kwargs.get("past_key_values")
+        step_mass_last = None
+        if past is not None and past.get_seq_length() > 0:
+            cum_mass = compute_cumulative_mass(input_ids, self.decoder.token_masses)
+            step_mass_last = cum_mass[:, -1:]
+            input_ids = input_ids[:, -1:]
         return {
             "input_ids": input_ids,
             "encoder_outputs": model_kwargs.get("encoder_outputs"),
@@ -131,6 +165,8 @@ class EncoderDecoderGenerationMixin:
             "precursors": model_kwargs.get("precursors"),
             "encoder_mz": model_kwargs.get("encoder_mz"),
             "context": model_kwargs.get("context"),
+            "past_key_values": past,
+            "step_mass_last": step_mass_last,
             # NOTE: beam_scorer is passed through but not actually used by forward().
             # It's included here to satisfy HuggingFace's validation.
             "beam_scorer": model_kwargs.get("beam_scorer"),
@@ -203,3 +239,13 @@ class EncoderDecoderGenerationMixin:
         input_ids = input_ids.repeat_interleave(expand_size, dim=0)
 
         return input_ids, model_kwargs
+
+    @staticmethod
+    def _reorder_cache(past_key_values: EncoderDecoderCache, beam_idx: torch.Tensor) -> EncoderDecoderCache:
+        """Reorder only beam-dependent decoder state after beam selection.
+
+        Cross-attention K/V is identical across all beams for each spectrum, so
+        reordering it copies memory without changing its contents.
+        """
+        past_key_values.self_attention_cache.reorder_cache(beam_idx)
+        return past_key_values

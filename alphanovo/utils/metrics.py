@@ -1478,6 +1478,28 @@ class PrecursorMatchRate(MassMetrics):
         conf: torch.Tensor | list[float] | None = None,
         isolation_windows: torch.Tensor | None = None,
     ) -> None:
+        """Accumulate precursor-match counts for a prediction batch.
+
+        Parameters
+        ----------
+        preds : torch.Tensor or list[torch.Tensor]
+            Predicted peptide token sequences.
+        targets : torch.Tensor or list[torch.Tensor]
+            Target sequences; accepted for the shared metric interface.
+        prec_mz : torch.Tensor or list[torch.Tensor] or None
+            Observed precursor m/z values.
+        prec_charge : torch.Tensor or list[torch.Tensor] or None
+            Precursor charge states.
+        conf : torch.Tensor or list[float] or None
+            Confidence scores; accepted for the shared metric interface.
+        isolation_windows : torch.Tensor or None
+            Per-spectrum ``[target_mz, lower_offset, upper_offset]`` values for
+            window matching.
+
+        Notes
+        -----
+        Counts remain on the input device and use sum reduction across processes.
+        """
         self._validate_precursor_inputs(prec_mz, prec_charge, isolation_windows)
 
         if not isinstance(prec_mz, torch.Tensor):
@@ -1510,6 +1532,13 @@ class PrecursorMatchRate(MassMetrics):
         self.count += matched.shape[0]
 
     def compute(self) -> torch.Tensor:
+        """Compute the fraction of predictions matching their precursor.
+
+        Returns
+        -------
+        torch.Tensor
+            Scalar match rate, or ``NaN`` when no predictions were accumulated.
+        """
         if int(self.count) == 0:
             return torch.tensor(float("nan"), device=self.matches_preds.device)
         return self.matches_preds.float() / self.count.float()

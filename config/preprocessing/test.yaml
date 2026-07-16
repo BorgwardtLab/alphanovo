@@ -1,5 +1,4 @@
 # Test preprocessing configuration - minimal for testing
-reverse: false
 
 # Reduced number of peaks for faster testing
 n_peaks: 150

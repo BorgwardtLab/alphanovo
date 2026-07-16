@@ -223,7 +223,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             The alphanovo Hydra configuration.
         """
         self.config = config
-        self.alphabet = Alphabet(reverse=self.config.preprocessing.reverse)
+        self.alphabet = Alphabet()
 
         # Initialized later:
         self.tmp_dir = None

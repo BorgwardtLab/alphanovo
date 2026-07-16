@@ -24,8 +24,6 @@ class Alphabet:
         amino_acids: list[str] | None = None,
         modifications: dict[str, float] | None = None,
         smiles_equivalences: dict[str, str] | None = None,
-        *,
-        reverse: bool = False,
     ) -> None:
         # Use defaults from constants module if not provided
         if amino_acids is None:
@@ -72,7 +70,6 @@ class Alphabet:
             self.tok_to_idx[orig]: self.tok_to_idx[equiv] for orig, equiv in mass_equivalences.items()
         }
         self.smiles_equivalences = smiles_equivalences
-        self.reverse = reverse
         self.masses = masses
         self.idx_to_mass = self._create_idx_to_mass(masses)
         self.idx_to_tok = self._create_idx_to_tok(self.tok_to_idx)
@@ -398,8 +395,7 @@ class Alphabet:
             The modified peptide sequence with modifications in square brackets.
         """
         if not mods:
-            tokens = list(sequence)
-            return tokens[::-1] if self.reverse else tokens
+            return list(sequence)
 
         residues: list[dict[str, str]] = [{"base": aa, "token": aa} for aa in sequence]
         n_term_mods: list[str] = []
@@ -421,11 +417,7 @@ class Alphabet:
             residues[residue_idx]["token"] = mod_token
 
         ordered_tokens = [entry["token"] for entry in residues]
-        final_tokens = [*n_term_mods, *ordered_tokens, *c_term_mods]
-
-        if self.reverse:
-            return final_tokens[::-1]
-        return final_tokens
+        return [*n_term_mods, *ordered_tokens, *c_term_mods]
 
     def encoded_length(self, sequence: str, mods: str, positions: str) -> int:
         """Token count of :meth:`encode` without building the token list.

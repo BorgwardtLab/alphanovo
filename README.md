@@ -47,8 +47,20 @@ python experiments/species_benchmark/single_species_inference_benchmark.py logs.
 
 The config for the checkpoint is available at `experiments/species_benchmark/nine_species_benchmark.yaml`
 
+### Inference notes
+
+Inference mode defaults to `inference.precursor_match_mode=window`. Unless switched
+to `inference.precursor_match_mode=ppm`, which uses much tighter and potentially
+unrealistic precursor mass tolerances, window mode requires the three per-spectrum
+columns `isolation_window_target_mz`, `isolation_window_lower_offset`, and
+`isolation_window_upper_offset`. Inference fails if window metadata is absent.
+
 See [Precursor matching](docs/precursor_matching.md) for guidance on choosing
 between isolation-window and ppm precursor matching during inference.
+
+Autoregressive inference uses the decoder KV cache by default. Set
+`model.use_kv_cache=false` to use full-prefix recomputation, for example when
+comparing numerical behavior or performance.
 
 ## Debugging
 
