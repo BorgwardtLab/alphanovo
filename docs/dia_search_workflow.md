@@ -77,6 +77,7 @@ uv run python scripts/dia_search.py \
 Stage values are `inference`, `extend_fasta`, `speclib`, `search`, and `analysis`. Do not combine a non-default `workflow.from_stage` with `workflow.only_stage`.
 
 Restart submissions require the selected stage's upstream artifacts to exist. A downstream restart validates external inputs for all selected stages before submitting the first job.
+Search destinations are never reused; rerun the search with a new `paths.output_dir`.
 
 ## Hydra overrides
 

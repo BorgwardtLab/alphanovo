@@ -486,7 +486,10 @@ def _run_speclib_job(config: DictConfig, repository_root: Path) -> None:
 
 def _run_search_job(config: DictConfig, raw_files: list[Path]) -> None:
     """Run the DIA-NN search over all configured files."""
-    _diann_search_dir(config).mkdir(parents=True, exist_ok=True)
+    search_dir = _diann_search_dir(config)
+    if search_dir.exists():
+        raise FileExistsError(f"DIA-NN search output directory already exists: {search_dir}")
+    search_dir.mkdir(parents=True)
     subprocess.run(  # noqa: S603
         build_diann_command(config, raw_files),
         check=True,

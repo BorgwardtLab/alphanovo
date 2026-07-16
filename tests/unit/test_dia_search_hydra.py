@@ -170,3 +170,22 @@ def test_build_diann_command_for_tryptic_search(hydra_config, tmp_path: Path) ->
     assert command[command.index("--out") + 1].endswith("report.tsv")
     assert command[-4:] == ["--f", "a.raw", "--f", "b.raw"]
     assert {"--gen-spec-lib", "--reanalyse", "--use-quant", "--unimod4", "--met-excision"} <= set(command)
+
+
+def test_run_search_job_refuses_existing_search_directory(
+    dia_config,
+    monkeypatch,
+) -> None:
+    search_dir = dia_search._diann_search_dir(dia_config)
+    search_dir.mkdir(parents=True)
+    subprocess_calls = []
+    monkeypatch.setattr(
+        dia_search.subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess_calls.append((args, kwargs)),
+    )
+
+    with pytest.raises(FileExistsError, match=str(search_dir)):
+        dia_search._run_search_job(dia_config, [Path("sample.raw")])
+
+    assert subprocess_calls == []
