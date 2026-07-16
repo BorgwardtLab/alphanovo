@@ -6,12 +6,13 @@ The DIA search workflow composes dataset, search, and SLURM settings with Hydra,
 flowchart LR
     I[Inference array] --> F[Extend FASTA]
     F --> L[Generate spectral library]
-    L --> S1[First DIA-NN search array]
-    S1 --> S2[Second DIA-NN search]
-    S2 --> A[Analyze report]
+    L --> S[DIA-NN search]
+    S --> A[Analyze report]
 ```
 
 `config/dia_search.yaml` gives each fixed stage its own `hydra-submitit-launcher` configuration. The workflow uses direct Submitit orchestration because one Hydra multirun cannot assign heterogeneous resources and dependencies to its array members. Do not add `-m`; the entry point submits the chain itself.
+
+The previous first-search array was removed because its `.quant` files were not consumed when `diann.use_quant=false`. The remaining scalar search preserves the former final-search semantics, including DIA-NN's automatic mass-accuracy and scan-window selection when their configured values are zero.
 
 ## Run a workflow
 
@@ -62,7 +63,7 @@ The default submits the complete chain. To restart at a stage and submit everyth
 ```bash
 uv run python scripts/dia_search.py \
   dia_search/dataset=lab_cohort_tryptic \
-  workflow.from_stage=first_search
+  workflow.from_stage=search
 ```
 
 To submit exactly one stage:
@@ -70,12 +71,12 @@ To submit exactly one stage:
 ```bash
 uv run python scripts/dia_search.py \
   dia_search/dataset=lab_cohort_tryptic \
-  workflow.only_stage=second_search
+  workflow.only_stage=search
 ```
 
-Stage values are `inference`, `extend_fasta`, `speclib`, `first_search`, `second_search`, and `analysis`. Do not combine a non-default `workflow.from_stage` with `workflow.only_stage`.
+Stage values are `inference`, `extend_fasta`, `speclib`, `search`, and `analysis`. Do not combine a non-default `workflow.from_stage` with `workflow.only_stage`.
 
-Restart submissions require the selected stage's upstream artifacts to exist. A downstream restart validates external inputs for all selected stages before submitting the first job. When `diann.use_quant=true`, a `second_search` restart also requires at least one `.quant` artifact per DIA input below the search directory's `.dia/` folder.
+Restart submissions require the selected stage's upstream artifacts to exist. A downstream restart validates external inputs for all selected stages before submitting the first job.
 
 ## Hydra overrides
 
@@ -99,7 +100,7 @@ uv run python scripts/dia_search.py \
   workflow.stages.speclib.launcher.cpus_per_task=8 \
   workflow.stages.speclib.launcher.mem_gb=160 \
   workflow.stages.speclib.launcher.timeout_min=1800 \
-  workflow.stages.first_search.launcher.array_parallelism=12
+  workflow.stages.search.launcher.cpus_per_task=64
 ```
 
 Common fields include `partition`, `timeout_min`, `cpus_per_task`, `gpus_per_node`, `gpus_per_task`, `mem_gb`, `name`, `submitit_folder`, `array_parallelism`, and `additional_parameters`.
@@ -138,5 +139,5 @@ The workflow writes its main artifacts below `paths.output_dir`:
 - `predictions/` — AlphaNovo inference outputs.
 - `extended.fasta` — reference FASTA plus accepted AlphaNovo peptides.
 - `speclib.tsv` — predicted spectral library.
-- `search_<dia-file-list-stem>_diann/` — first-pass outputs and the final DIA-NN report.
+- `search_<dia-file-list-stem>_diann/` — DIA-NN report, generated library, matrices, and related search outputs.
 - `dia_search_report.txt` — concise analysis summary.

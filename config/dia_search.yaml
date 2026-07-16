@@ -2,8 +2,7 @@ defaults:
   - /hydra/launcher@workflow.stages.inference.launcher: submitit_slurm
   - /hydra/launcher@workflow.stages.extend_fasta.launcher: submitit_slurm
   - /hydra/launcher@workflow.stages.speclib.launcher: submitit_slurm
-  - /hydra/launcher@workflow.stages.first_search.launcher: submitit_slurm
-  - /hydra/launcher@workflow.stages.second_search.launcher: submitit_slurm
+  - /hydra/launcher@workflow.stages.search.launcher: submitit_slurm
   - /hydra/launcher@workflow.stages.analysis.launcher: submitit_slurm
   - _self_
   - dia_search/dataset: null
@@ -44,22 +43,13 @@ workflow:
         mem_gb: 64
         name: generate-speclib
         submitit_folder: ${paths.output_dir}/logs/submitit/%j
-    first_search:
-      launcher:
-        partition: ${workflow.hardware.cpu_partition}
-        timeout_min: 300
-        cpus_per_task: 10
-        mem_gb: 110
-        name: diann-first-search
-        submitit_folder: ${paths.output_dir}/logs/submitit/%j
-        array_parallelism: 20
-    second_search:
+    search:
       launcher:
         partition: ${workflow.hardware.cpu_partition}
         timeout_min: 20160
         cpus_per_task: 64
         mem_gb: 450
-        name: diann-second-search
+        name: diann-search
         submitit_folder: ${paths.output_dir}/logs/submitit/%j
     analysis:
       launcher:

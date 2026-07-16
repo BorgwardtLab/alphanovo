@@ -49,7 +49,7 @@ def submitit_spy(monkeypatch):
 def test_select_steps_contract(dia_config) -> None:
     assert dia_search.select_steps(dia_config) == dia_search.DIA_SEARCH_STEPS
 
-    dia_config.workflow.from_stage = "first_search"
+    dia_config.workflow.from_stage = "search"
     assert dia_search.select_steps(dia_config) == tuple(dia_search.DiaSearchStep)[3:]
 
     dia_config.workflow.from_stage = "inference"
@@ -96,7 +96,7 @@ def test_submitit_executor_translates_launcher(submitit_spy, tmp_path: Path) -> 
     }
 
 
-def test_submit_pipeline_builds_six_stage_chain(dia_config, monkeypatch, submitit_spy) -> None:
+def test_submit_pipeline_builds_five_stage_chain(dia_config, monkeypatch, submitit_spy) -> None:
     calls, _state = submitit_spy
     hdf_files = [Path("a.hdf"), Path("b.hdf")]
     raw_files = [Path("a.raw"), Path("b.raw")]
@@ -105,15 +105,14 @@ def test_submit_pipeline_builds_six_stage_chain(dia_config, monkeypatch, submiti
     job_ids = dia_search.submit_dia_search_pipeline(dia_config, Path("/repository"))
 
     assert tuple(job_ids) == tuple(stage.value for stage in dia_search.DiaSearchStep)
-    assert [call[0] for call in calls] == ["array", "submit", "submit", "array", "submit", "submit"]
+    assert [call[0] for call in calls] == ["array", "submit", "submit", "submit", "submit"]
     assert [call[2].__name__ for call in calls] == [f"_run_{stage.value}_job" for stage in dia_search.DiaSearchStep]
     assert [call[1].get("slurm_dependency") for call in calls] == [
         None,
-        *(f"afterok:{job_id}" for job_id in range(101, 106)),
+        *(f"afterok:{job_id}" for job_id in range(101, 105)),
     ]
     assert calls[0][3][2] == hdf_files
     assert calls[3][3][1] == raw_files
-    assert calls[4][3][2] == raw_files
     manifest = json.loads((Path(dia_config.paths.output_dir) / "dia_search_submission.json").read_text())
     assert manifest["status"] == "submitted"
     assert manifest["job_ids"] == job_ids
@@ -136,21 +135,22 @@ def test_submit_pipeline_records_partial_submission(dia_config, monkeypatch, sub
     assert manifest["job_ids"] == {"inference": "101", "extend_fasta": "102"}
 
 
-def test_build_diann_command_for_hla_first_search(dia_config) -> None:
+def test_build_diann_command_for_hla_search(dia_config) -> None:
     raw_file = Path("sample.raw")
-    command = dia_search.build_diann_command(dia_config, dia_search.DiaSearchStep.FIRST_SEARCH, [raw_file])
+    command = dia_search.build_diann_command(dia_config, [raw_file])
 
     assert command[command.index("--cut") + 1] == dia_search.ALL_20_CUT
     assert [command[index + 1] for index, value in enumerate(command) if value == "--mod"] == [
         "Cysteinyl,119.004099",
         "Cysteinyl@C,119.004099",
     ]
-    assert command[command.index("--out") + 1].endswith("sample.raw.tsv")
+    assert command[command.index("--out") + 1].endswith("report.tsv")
     assert command[-2:] == ["--f", str(raw_file)]
-    assert not {"--gen-spec-lib", "--reanalyse", "--use-quant"} & set(command)
+    assert {"--gen-spec-lib", "--reanalyse"} <= set(command)
+    assert "--use-quant" not in command
 
 
-def test_build_diann_command_for_tryptic_second_search(hydra_config, tmp_path: Path) -> None:
+def test_build_diann_command_for_tryptic_search(hydra_config, tmp_path: Path) -> None:
     config = hydra_config(
         config_name="dia_search",
         overrides=[
@@ -161,7 +161,7 @@ def test_build_diann_command_for_tryptic_second_search(hydra_config, tmp_path: P
     )
     raw_files = [Path("a.raw"), Path("b.raw")]
 
-    command = dia_search.build_diann_command(config, dia_search.DiaSearchStep.SECOND_SEARCH, raw_files)
+    command = dia_search.build_diann_command(config, raw_files)
 
     assert command[command.index("--cut") + 1] == "K*,R*"
     assert [command[index + 1] for index, value in enumerate(command) if value == "--var-mod"] == list(
@@ -170,37 +170,3 @@ def test_build_diann_command_for_tryptic_second_search(hydra_config, tmp_path: P
     assert command[command.index("--out") + 1].endswith("report.tsv")
     assert command[-4:] == ["--f", "a.raw", "--f", "b.raw"]
     assert {"--gen-spec-lib", "--reanalyse", "--use-quant", "--unimod4", "--met-excision"} <= set(command)
-
-
-def test_second_search_restart_validation(dia_config, monkeypatch, tmp_path: Path) -> None:
-    raw_files = [tmp_path / "a.raw", tmp_path / "b.raw"]
-    diann = tmp_path / "diann"
-    for path in [*raw_files, diann]:
-        path.touch()
-    dia_files = tmp_path / "dia.csv"
-    dia_files.write_text("run,path\n" + "".join(f"{index},{path}\n" for index, path in enumerate(raw_files)))
-    dia_config.paths.dia_files = str(dia_files)
-    dia_config.tools.diann_exe = str(diann)
-    output_dir = Path(dia_config.paths.output_dir)
-    output_dir.mkdir(parents=True)
-    for name in ("extended.fasta", "speclib.tsv"):
-        (output_dir / name).touch()
-    search_dir = dia_search._diann_search_dir(dia_config)
-    search_dir.mkdir()
-    (search_dir / "a.raw.tsv").touch()
-    monkeypatch.setattr(dia_search, "_assert_supported_diann_version", lambda path: None)
-    steps = (dia_search.DiaSearchStep.SECOND_SEARCH,)
-
-    with pytest.raises(FileNotFoundError, match="Missing first-search output"):
-        dia_search.validate_selected_steps(dia_config, steps)
-
-    (search_dir / "b.raw.tsv").touch()
-    dia_config.diann.use_quant = True
-    quant_dir = search_dir / ".dia"
-    quant_dir.mkdir()
-    (quant_dir / "first.quant").touch()
-    with pytest.raises(FileNotFoundError, match="found 1"):
-        dia_search.validate_selected_steps(dia_config, steps)
-
-    (quant_dir / "second.quant").touch()
-    assert dia_search.validate_selected_steps(dia_config, steps) == ([], raw_files)

@@ -40,8 +40,7 @@ class DiaSearchStep(StrEnum):
     INFERENCE = "inference"
     EXTEND_FASTA = "extend_fasta"
     SPECLIB = "speclib"
-    FIRST_SEARCH = "first_search"
-    SECOND_SEARCH = "second_search"
+    SEARCH = "search"
     ANALYSIS = "analysis"
 
 
@@ -159,7 +158,7 @@ def _diann_digest_args(config: DictConfig) -> list[str]:
     return arguments
 
 
-def _diann_second_search_args(config: DictConfig) -> list[str]:
+def _diann_search_args(config: DictConfig) -> list[str]:
     arguments = []
     if config.diann.gen_lib:
         arguments.append("--gen-spec-lib")
@@ -170,48 +169,47 @@ def _diann_second_search_args(config: DictConfig) -> list[str]:
     return arguments
 
 
-def build_diann_command(config: DictConfig, stage: DiaSearchStep, raw_files: list[Path]) -> list[str]:
-    """Build a DIA-NN command for one first-pass task or the second pass.
+def build_diann_command(
+    config: DictConfig,
+    raw_files: list[Path],
+    temp_dir: Path | None = None,
+) -> list[str]:
+    """Build the DIA-NN search command.
 
     Parameters
     ----------
     config : omegaconf.DictConfig
         Configuration for the DIA-NN search command.
-    stage : DiaSearchStep
-        ``first_search`` or ``second_search``.
     raw_files : list[pathlib.Path]
-        One file for first search or all files for second search.
+        DIA files to search.
+    temp_dir : pathlib.Path | None
+        Temporary directory override. Uses the search output directory when omitted.
 
     Returns
     -------
     list[str]
         DIA-NN executable and arguments.
     """
-    if stage not in {DiaSearchStep.FIRST_SEARCH, DiaSearchStep.SECOND_SEARCH}:
-        raise ValueError(f"DIA-NN command cannot run workflow stage {stage}.")
-    if not raw_files or (stage is DiaSearchStep.FIRST_SEARCH and len(raw_files) != 1):
-        raise ValueError("First search requires one DIA file; second search requires at least one DIA file.")
+    if not raw_files:
+        raise ValueError("DIA-NN search requires at least one DIA file.")
 
     search_dir = _diann_search_dir(config)
-    first_search = stage is DiaSearchStep.FIRST_SEARCH
-    output = search_dir / (f"{raw_files[0].name}.tsv" if first_search else "report.tsv")
-    output_library = search_dir / (f"{raw_files[0].name}.lib.tsv" if first_search else "report_lib.tsv")
     command = [
         str(config.tools.diann_exe),
         "--qvalue",
         "0.01",
         "--threads",
-        str(config.workflow.stages[stage.value].launcher.cpus_per_task),
+        str(config.workflow.stages.search.launcher.cpus_per_task),
         "--verbose",
         "1",
         "--relaxed-prot-inf",
         "--matrices",
         "--out",
-        str(output),
+        str(search_dir / "report.tsv"),
         "--temp",
-        str(search_dir),
+        str(search_dir if temp_dir is None else temp_dir),
         "--out-lib",
-        str(output_library),
+        str(search_dir / "report_lib.tsv"),
         "--lib",
         str(Path(config.paths.output_dir) / "speclib.tsv"),
     ]
@@ -247,8 +245,7 @@ def build_diann_command(config: DictConfig, stage: DiaSearchStep, raw_files: lis
     if config.diann.full_unimod:
         command.append("--full-unimod")
     command.extend(_diann_digest_args(config))
-    if not first_search:
-        command.extend(_diann_second_search_args(config))
+    command.extend(_diann_search_args(config))
     command.extend(("--reannotate", "--fasta", str(Path(config.paths.output_dir) / "extended.fasta")))
     for raw_file in raw_files:
         command.extend(("--f", str(raw_file)))
@@ -337,7 +334,7 @@ def _static_inputs(
     if DiaSearchStep.SPECLIB in steps and config.speclib.binding_model is not None:
         static_paths.append(("binding model", Path(config.speclib.binding_model)))
     raw_files: list[Path] = []
-    if any(step in steps for step in (DiaSearchStep.FIRST_SEARCH, DiaSearchStep.SECOND_SEARCH)):
+    if DiaSearchStep.SEARCH in steps:
         if config.speclib.mode == SpecLibMode.TRYPTIC:
             unsupported = sorted(set(map(str, config.speclib.var_mods)) - DIANN_VAR_MOD_VALUES.keys())
             if unsupported:
@@ -358,22 +355,16 @@ def _static_inputs(
     return static_paths, hdf_files, raw_files
 
 
-def _restart_inputs(config: DictConfig, first: DiaSearchStep, raw_files: list[Path]) -> tuple[tuple[str, Path], ...]:
+def _restart_inputs(config: DictConfig, first: DiaSearchStep) -> tuple[tuple[str, Path], ...]:
     output_dir = Path(config.paths.output_dir)
     if first is DiaSearchStep.EXTEND_FASTA:
         return tuple(("prediction CSV", path) for path in resolve_prediction_paths(config.paths.predictions))
     if first is DiaSearchStep.SPECLIB:
         return (("extended FASTA", output_dir / "extended.fasta"),)
-    if first is DiaSearchStep.FIRST_SEARCH:
+    if first is DiaSearchStep.SEARCH:
         return (
             ("extended FASTA", output_dir / "extended.fasta"),
             ("spectral library", output_dir / "speclib.tsv"),
-        )
-    if first is DiaSearchStep.SECOND_SEARCH:
-        return (
-            ("extended FASTA", output_dir / "extended.fasta"),
-            ("spectral library", output_dir / "speclib.tsv"),
-            *(("first-search output", _diann_search_dir(config) / f"{raw_file.name}.tsv") for raw_file in raw_files),
         )
     if first is DiaSearchStep.ANALYSIS:
         return (
@@ -405,21 +396,13 @@ def validate_selected_steps(config: DictConfig, steps: tuple[DiaSearchStep, ...]
     if raw_files:
         _assert_supported_diann_version(Path(config.tools.diann_exe))
 
-    restart_inputs = _restart_inputs(config, steps[0], raw_files)
+    restart_inputs = _restart_inputs(config, steps[0])
     if steps[0] is DiaSearchStep.EXTEND_FASTA and not restart_inputs:
         raise FileNotFoundError("No prediction CSV files matched paths.predictions.")
     for description, path in restart_inputs:
         if not path.is_file():
             raise FileNotFoundError(f"Missing {description}: {path}")
 
-    if steps[0] is DiaSearchStep.SECOND_SEARCH and config.diann.use_quant:
-        quant_dir = _diann_search_dir(config) / ".dia"
-        quant_files = tuple(quant_dir.glob("*.quant"))
-        if len(quant_files) < len(raw_files):
-            raise FileNotFoundError(
-                f"Expected at least {len(raw_files)} first-search .quant files in {quant_dir}, "
-                f"found {len(quant_files)}."
-            )
     return hdf_files, raw_files
 
 
@@ -501,21 +484,11 @@ def _run_speclib_job(config: DictConfig, repository_root: Path) -> None:
     subprocess.run(command, cwd=repository_root, check=True, env=environment)  # noqa: S603
 
 
-def _run_first_search_job(config: DictConfig, raw_file: Path) -> None:
-    """Run one DIA-NN first-search task."""
+def _run_search_job(config: DictConfig, raw_files: list[Path]) -> None:
+    """Run the DIA-NN search over all configured files."""
     _diann_search_dir(config).mkdir(parents=True, exist_ok=True)
     subprocess.run(  # noqa: S603
-        build_diann_command(config, DiaSearchStep.FIRST_SEARCH, [raw_file]),
-        check=True,
-        env=diann_environment(config),
-    )
-
-
-def _run_second_search_job(config: DictConfig, repository_root: Path, raw_files: list[Path]) -> None:
-    """Run the DIA-NN second search over all configured files."""
-    _diann_search_dir(config).mkdir(parents=True, exist_ok=True)
-    subprocess.run(  # noqa: S603
-        build_diann_command(config, DiaSearchStep.SECOND_SEARCH, raw_files),
+        build_diann_command(config, raw_files),
         check=True,
         env=diann_environment(config),
     )
@@ -650,11 +623,8 @@ def submit_dia_search_pipeline(config: DictConfig, repository_root: Path) -> dic
                     hdf_files,
                 )
                 job_id = _array_job_id(jobs, step)
-            elif step is DiaSearchStep.FIRST_SEARCH:
-                jobs = executor.map_array(_run_first_search_job, [resolved] * len(raw_files), raw_files)
-                job_id = _array_job_id(jobs, step)
-            elif step is DiaSearchStep.SECOND_SEARCH:
-                job_id = _base_job_id(executor.submit(_run_second_search_job, resolved, repository_root, raw_files))
+            elif step is DiaSearchStep.SEARCH:
+                job_id = _base_job_id(executor.submit(_run_search_job, resolved, raw_files))
             else:
                 job_id = _base_job_id(executor.submit(SCALAR_STAGE_RUNNERS[step], resolved, repository_root))
             job_ids[step.value] = job_id
