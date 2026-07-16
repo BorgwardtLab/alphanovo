@@ -512,6 +512,181 @@ def test_execute_command_raises_for_nonzero_child_status(monkeypatch) -> None:
     assert process.returncode == 7
 
 
+def test_execute_command_kills_and_reaps_child_before_reraising_interrupt(
+    monkeypatch,
+) -> None:
+    events = []
+    interruption = KeyboardInterrupt()
+
+    class FakeProcess:
+        pid = 101
+        returncode = None
+
+        def kill(self):
+            events.append("kill")
+
+    process = FakeProcess()
+    wait_results = iter(
+        (
+            interruption,
+            InterruptedError(),
+            (101, 9, SimpleNamespace(ru_maxrss=512)),
+        )
+    )
+
+    def fake_wait4(_pid, _options):
+        events.append("wait")
+        result = next(wait_results)
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    monkeypatch.setattr(
+        benchmark_temp.subprocess,
+        "Popen",
+        lambda _command, env: process,
+    )
+    monkeypatch.setattr(benchmark_temp.os, "wait4", fake_wait4)
+
+    with pytest.raises(KeyboardInterrupt) as raised:
+        benchmark_temp._execute_command(["diann"], {"PATH": "/bin"})
+
+    assert raised.value is interruption
+    assert events == ["wait", "kill", "wait", "wait"]
+    assert process.returncode == -9
+
+
+def test_execute_command_retries_interrupted_wait_without_killing(monkeypatch) -> None:
+    events = []
+
+    class FakeProcess:
+        pid = 101
+        returncode = None
+
+        def kill(self):
+            events.append("kill")
+
+    process = FakeProcess()
+    wait_results = iter(
+        (
+            InterruptedError(),
+            (101, 0, SimpleNamespace(ru_maxrss=256)),
+        )
+    )
+
+    def fake_wait4(_pid, _options):
+        events.append("wait")
+        result = next(wait_results)
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    monkeypatch.setattr(
+        benchmark_temp.subprocess,
+        "Popen",
+        lambda _command, env: process,
+    )
+    monkeypatch.setattr(benchmark_temp.os, "wait4", fake_wait4)
+
+    execution = benchmark_temp._execute_command(["diann"], {"PATH": "/bin"})
+
+    assert execution.peak_rss_kb == 256
+    assert events == ["wait", "wait"]
+    assert process.returncode == 0
+
+
+def test_run_reaps_interrupted_child_before_scratch_cleanup(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    artifact_root = tmp_path / "artifacts"
+    artifact_root.mkdir()
+    (artifact_root / "extended.fasta").touch()
+    (artifact_root / "speclib.tsv").touch()
+    raw_files = []
+    for name in ("a", "b", "c"):
+        raw_file = tmp_path / f"{name}.raw"
+        raw_file.touch()
+        raw_files.append(raw_file)
+    raw_list = tmp_path / "raw.csv"
+    raw_list.write_text(
+        "name,path\n" + "".join(f"{path.stem},{path}\n" for path in raw_files),
+        encoding="utf-8",
+    )
+    diann_exe = tmp_path / "diann"
+    diann_exe.touch()
+    persistent_root = tmp_path / "persistent"
+    scratch_root = tmp_path / "scratch"
+    persistent_root.mkdir()
+    scratch_root.mkdir()
+    sentinel = scratch_root / "pre-existing"
+    sentinel.mkdir()
+    events = []
+    interruption = KeyboardInterrupt()
+
+    class FakeProcess:
+        pid = 101
+        returncode = None
+
+        def kill(self):
+            events.append("kill")
+
+    process = FakeProcess()
+    wait_results = iter(
+        (
+            interruption,
+            (101, 9, SimpleNamespace(ru_maxrss=512)),
+        )
+    )
+
+    def fake_wait4(_pid, _options):
+        result = next(wait_results)
+        if isinstance(result, BaseException):
+            events.append("wait-interrupted")
+            raise result
+        events.append("reap")
+        return result
+
+    real_rmtree = shutil.rmtree
+
+    def tracked_rmtree(path):
+        assert process.returncode == -9
+        events.append("cleanup")
+        real_rmtree(path)
+
+    monkeypatch.setattr(
+        benchmark_temp,
+        "_compose_config",
+        lambda _dataset, output_dir: _config(raw_list, output_dir, diann_exe),
+    )
+    monkeypatch.setattr(
+        benchmark_temp,
+        "_git_provenance",
+        lambda: {"commit": "abc123", "dirty": False},
+    )
+    monkeypatch.setattr(
+        benchmark_temp.subprocess,
+        "Popen",
+        lambda _command, env: process,
+    )
+    monkeypatch.setattr(benchmark_temp.os, "wait4", fake_wait4)
+    monkeypatch.setattr(benchmark_temp.shutil, "rmtree", tracked_rmtree)
+
+    with pytest.raises(KeyboardInterrupt) as raised:
+        benchmark_temp.run(
+            dataset="humanp1_ifng",
+            artifact_root=artifact_root,
+            persistent_root=persistent_root,
+            scratch_root=scratch_root,
+            minimum_free_gb=0,
+            output=tmp_path / "benchmark.json",
+        )
+
+    assert raised.value is interruption
+    assert events == ["wait-interrupted", "kill", "reap", "cleanup"]
+    assert list(scratch_root.iterdir()) == [sentinel]
+
+
 def test_run_captures_immutable_provenance_before_execution(
     monkeypatch,
     tmp_path: Path,

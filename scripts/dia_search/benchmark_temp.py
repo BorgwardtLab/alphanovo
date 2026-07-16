@@ -9,6 +9,7 @@ import statistics
 import subprocess
 import time
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from os import link
 from pathlib import Path
@@ -229,6 +230,22 @@ def _recursive_bytes(path: Path) -> int:
     return sum(item.stat().st_size for item in path.rglob("*") if item.is_file())
 
 
+def _wait4_retry(pid: int) -> tuple[int, int, object]:
+    while True:
+        try:
+            return os.wait4(pid, 0)
+        except InterruptedError:
+            continue
+
+
+def _reap_process(process: subprocess.Popen) -> object:
+    waited_pid, status, usage = _wait4_retry(process.pid)
+    process.returncode = os.waitstatus_to_exitcode(status)
+    if waited_pid != process.pid:
+        raise RuntimeError(f"wait4 returned unexpected child PID {waited_pid}; expected {process.pid}")
+    return usage
+
+
 def _execute_command(
     command: list[str],
     environment: dict[str, str],
@@ -255,13 +272,17 @@ def _execute_command(
         If ``wait4`` returns a different child process identifier.
     """
     process = subprocess.Popen(command, env=environment)  # noqa: S603
-    waited_pid, status, usage = os.wait4(process.pid, 0)
-    if waited_pid != process.pid:
-        raise RuntimeError(f"wait4 returned unexpected child PID {waited_pid}; expected {process.pid}")
-    returncode = os.waitstatus_to_exitcode(status)
-    process.returncode = returncode
-    if returncode != 0:
-        raise subprocess.CalledProcessError(returncode, command)
+    try:
+        usage = _reap_process(process)
+    except BaseException as error:  # noqa: BLE001
+        with suppress(ProcessLookupError):
+            process.kill()
+        try:
+            _reap_process(process)
+        finally:
+            raise error.with_traceback(error.__traceback__)
+    if process.returncode != 0:
+        raise subprocess.CalledProcessError(process.returncode, command)
     return _CommandExecution(peak_rss_kb=int(usage.ru_maxrss))
 
 
