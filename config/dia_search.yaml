@@ -51,6 +51,12 @@ workflow:
         mem_gb: 450
         name: diann-search
         submitit_folder: ${paths.output_dir}/logs/submitit/%j
+        # submitit runs the stage under srun, which binds a step to one hardware thread
+        # per core and would strand half of a hyperthreaded allocation. DIA-NN schedules
+        # its own threads, so hand it the job's full cgroup instead. --hint=multithread
+        # does not lift the binding and --threads-per-core is rejected outright.
+        setup:
+          - export SLURM_CPU_BIND=none
     analysis:
       launcher:
         partition: ${workflow.hardware.cpu_partition}
