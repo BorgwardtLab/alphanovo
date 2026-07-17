@@ -197,11 +197,13 @@ def _diann_search_args(config: DictConfig) -> list[str]:
 def diann_threads() -> int:
     """Count the hardware threads the search may actually run on.
 
-    SLURM allocates whole cores under ``CR_CORE_MEMORY`` and binds the batch step to
-    every hardware thread of those cores, so a 64-core allocation on a node with two
-    threads per core yields a 128-CPU affinity mask. Reading the mask rather than
-    deriving from ``cpus_per_task`` keeps DIA-NN sized to the real allocation on any
-    node topology, and cannot drift when the launcher changes.
+    SLURM allocates whole cores under ``CR_CORE_MEMORY``, so a 64-core allocation on a
+    node with two threads per core exposes 128 hardware threads. The search runs under
+    ``srun``, which binds a step to one thread per core unless the launcher exports
+    ``SLURM_CPU_BIND=none`` (see the search ``setup`` in ``config/dia_search.yaml``);
+    that export is load-bearing, and without it this mask collapses to the core count.
+    Reading the mask rather than deriving from ``cpus_per_task`` keeps DIA-NN sized to
+    the real allocation on any node topology, and cannot drift when the launcher changes.
 
     Returns
     -------

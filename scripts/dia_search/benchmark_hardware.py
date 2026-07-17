@@ -10,7 +10,6 @@ fixed at submission, so arms cannot be looped inside one process.
 import json
 import os
 import platform
-import resource
 import subprocess
 import time
 from dataclasses import dataclass
@@ -124,7 +123,6 @@ def _compose_config(
 
 
 def _execute_command(command: list[str], environment: dict[str, str]) -> _Execution:
-    before = resource.getrusage(resource.RUSAGE_CHILDREN)
     process = subprocess.Popen(command, env=environment)  # noqa: S603
     try:
         usage = _reap_process(process)
@@ -136,10 +134,13 @@ def _execute_command(command: list[str], environment: dict[str, str]) -> _Execut
             raise error.with_traceback(error.__traceback__)
     if process.returncode != 0:
         raise subprocess.CalledProcessError(process.returncode, command)
+    # wait4 reports this child's own resource usage, so it needs no baseline. Subtracting
+    # the cumulative RUSAGE_CHILDREN total would remove the dotnet probe's CPU time from
+    # the search and understate cpu_core_seconds.
     return _Execution(
         peak_rss_kb=int(usage.ru_maxrss),
-        user_seconds=usage.ru_utime - before.ru_utime,
-        system_seconds=usage.ru_stime - before.ru_stime,
+        user_seconds=usage.ru_utime,
+        system_seconds=usage.ru_stime,
     )
 
 

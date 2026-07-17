@@ -101,6 +101,52 @@ def test_cpu_efficiency_stays_a_fraction_on_a_hyperthreaded_node() -> None:
     assert cpu_efficiency(core_seconds=200485.0, wall_seconds=8461.0, logical_cpus=32) < 1.0
 
 
+def test_run_records_the_allocation_and_a_fractional_efficiency(tmp_path, monkeypatch) -> None:
+    """A 64-core arm binds 128 threads; efficiency must divide by threads, not cores."""
+    monkeypatch.setenv("SLURM_CPUS_PER_TASK", "64")
+    monkeypatch.setattr(benchmark_hardware.os, "sched_getaffinity", lambda pid: set(range(128)))
+    monkeypatch.setattr(benchmark_hardware, "_compose_config", lambda *a, **k: None)
+    monkeypatch.setattr(benchmark_hardware, "read_dia_files", lambda config: [Path(f"{i}.raw") for i in range(236)])
+    monkeypatch.setattr(benchmark_hardware, "select_spread_files", lambda files, count: files[:count])
+    monkeypatch.setattr(benchmark_hardware, "validate_dotnet_runtime", lambda config: None)
+    monkeypatch.setattr(benchmark_hardware, "_prepare_arm_output", lambda output_dir, artifact_root: None)
+    monkeypatch.setattr(benchmark_hardware, "build_diann_command", lambda config, raw, temp: ["diann"])
+    monkeypatch.setattr(benchmark_hardware, "_prepare_search_directory", lambda command: Path("report.parquet"))
+    monkeypatch.setattr(benchmark_hardware, "diann_environment", lambda config: {})
+    monkeypatch.setattr(benchmark_hardware, "_recursive_bytes", lambda path: 0)
+    monkeypatch.setattr(benchmark_hardware, "_sha256", lambda path: "0" * 64)
+    monkeypatch.setattr(benchmark_hardware, "_git_provenance", lambda: {"commit": "abc", "dirty": False})
+    monkeypatch.setattr(
+        benchmark_hardware,
+        "_execute_command",
+        lambda command, environment: benchmark_hardware._Execution(
+            peak_rss_kb=20 * 1048576, user_seconds=6000.0, system_seconds=400.0
+        ),
+    )
+    output = tmp_path / "64c.json"
+
+    benchmark_hardware.run(
+        dataset="humanp1",
+        artifact_root=tmp_path / "artifacts",
+        output_root=tmp_path / "scratch",
+        cores=64,
+        raw_file_count=8,
+        replicate=0,
+        output=output,
+        dotnet_root=None,
+    )
+
+    record = json.loads(output.read_text())
+    assert record["arm"] == "64c-128t"
+    assert record["physical_cores"] == 64
+    assert record["diann_threads"] == 128
+    assert record["raw_file_count"] == 8
+    assert record["cpu_core_seconds"] == 6400.0
+    wall = record["search_wall_seconds"]
+    assert record["cpu_efficiency"] == pytest.approx(6400.0 / (wall * 128))
+    assert record["cpu_efficiency"] != pytest.approx(6400.0 / (wall * 64))
+
+
 def test_decide_prefers_the_smallest_arm_within_the_threshold() -> None:
     decision = benchmark_hardware._decide(
         [
