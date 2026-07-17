@@ -11,6 +11,7 @@ import pytest
 from omegaconf import OmegaConf
 from typer.testing import CliRunner
 
+from alphanovo.cli import dia_search as dia_search_core
 from scripts.dia_search import benchmark_temp
 from scripts.dia_search.benchmark_temp import (
     paired_improvements,
@@ -21,6 +22,7 @@ from scripts.dia_search.benchmark_temp import (
 
 @pytest.fixture(autouse=True)
 def _valid_dotnet_runtime(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(dia_search_core.os, "sched_getaffinity", lambda pid: set(range(16)), raising=False)
     temp_root = tmp_path / "dotnet-temp"
     temp_root.mkdir()
     monkeypatch.setenv("TMPDIR", str(temp_root))

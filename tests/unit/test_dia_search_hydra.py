@@ -150,7 +150,8 @@ def test_submit_pipeline_records_partial_submission(dia_config, monkeypatch, sub
     assert manifest["job_ids"] == {"inference": "101", "extend_fasta": "102"}
 
 
-def test_build_diann_command_for_hla_search(dia_config) -> None:
+def test_build_diann_command_for_hla_search(dia_config, monkeypatch) -> None:
+    monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: set(range(16)), raising=False)
     raw_file = Path("sample.raw")
     command = dia_search.build_diann_command(dia_config, [raw_file])
 
@@ -172,7 +173,7 @@ def test_diann_threads_track_the_slurm_affinity_mask(
     allocated_cpus: int,
     expected: str,
 ) -> None:
-    monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: set(range(allocated_cpus)))
+    monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: set(range(allocated_cpus)), raising=False)
 
     command = dia_search.build_diann_command(dia_config, [Path("sample.raw")])
 
@@ -181,19 +182,25 @@ def test_diann_threads_track_the_slurm_affinity_mask(
 
 def test_diann_threads_saturate_a_hyperthreaded_allocation(monkeypatch) -> None:
     """A 64-core allocation binds both hardware threads of every core."""
-    monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: set(range(80, 144)) | set(range(272, 336)))
+    monkeypatch.setattr(
+        dia_search.os,
+        "sched_getaffinity",
+        lambda pid: set(range(80, 144)) | set(range(272, 336)),
+        raising=False,
+    )
 
     assert dia_search.diann_threads() == 128
 
 
-def test_search_step_is_not_bound_to_one_thread_per_core(dia_config) -> None:
+def test_search_step_is_not_bound_to_one_thread_per_core(dia_config, submitit_spy) -> None:
     """srun binds a step to one thread per core, halving a hyperthreaded allocation."""
     executor = dia_search.submitit_executor(dia_config.workflow.stages.search.launcher)
 
-    assert executor.parameters["setup"] == ["export SLURM_CPU_BIND=none"]
+    assert executor.parameters["slurm_setup"] == ["export SLURM_CPU_BIND=none"]
 
 
-def test_build_diann_command_for_tryptic_search(hydra_config, tmp_path: Path) -> None:
+def test_build_diann_command_for_tryptic_search(hydra_config, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: set(range(16)), raising=False)
     config = hydra_config(
         config_name="dia_search",
         overrides=[

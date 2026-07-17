@@ -104,7 +104,7 @@ def test_cpu_efficiency_stays_a_fraction_on_a_hyperthreaded_node() -> None:
 def test_run_records_the_allocation_and_a_fractional_efficiency(tmp_path, monkeypatch) -> None:
     """A 64-core arm binds 128 threads; efficiency must divide by threads, not cores."""
     monkeypatch.setenv("SLURM_CPUS_PER_TASK", "64")
-    monkeypatch.setattr(benchmark_hardware.os, "sched_getaffinity", lambda pid: set(range(128)))
+    monkeypatch.setattr(benchmark_hardware.os, "sched_getaffinity", lambda pid: set(range(128)), raising=False)
     monkeypatch.setattr(benchmark_hardware, "_compose_config", lambda *a, **k: None)
     monkeypatch.setattr(benchmark_hardware, "read_dia_files", lambda config: [Path(f"{i}.raw") for i in range(236)])
     monkeypatch.setattr(benchmark_hardware, "select_spread_files", lambda files, count: files[:count])
