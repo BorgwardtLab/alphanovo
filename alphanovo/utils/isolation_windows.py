@@ -72,50 +72,6 @@ def validate_isolation_window_completeness(present: set[str], *, where: str = ""
     return True
 
 
-def _per_spectrum_window_centers_offsets(
-    isolation_windows: torch.Tensor,
-    base_batch_size: int,
-    *,
-    device: torch.device,
-    dtype: torch.dtype,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    # Per-spectrum window completeness (no missing/partial NaN rows) is validated at collate
-    # time, so the scoring path trusts it here and only checks the structural shape contract.
-    if isolation_windows.shape != (base_batch_size, 3):
-        raise ValueError(
-            "isolation_windows must have shape (batch_size, 3) with [target_mz, lower_offset, upper_offset]."
-        )
-    windows = isolation_windows.to(device=device, dtype=dtype)
-    return windows[:, 0], windows[:, 1], windows[:, 2]
-
-
-def _isotope_adjusted_bounds(  # noqa: PLR0913
-    center_mzs: torch.Tensor,
-    lower_offsets: torch.Tensor,
-    upper_offsets: torch.Tensor,
-    charges: torch.Tensor,
-    isotope_error_range: tuple[int, int],
-    repeat_interleave: int,
-    *,
-    device: torch.device,
-    dtype: torch.dtype,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    charges = charges.repeat_interleave(repeat_interleave)
-    center_mzs = center_mzs.repeat_interleave(repeat_interleave)
-    lower_offsets = lower_offsets.repeat_interleave(repeat_interleave)
-    upper_offsets = upper_offsets.repeat_interleave(repeat_interleave)
-
-    isotopes = torch.arange(
-        isotope_error_range[0],
-        isotope_error_range[1] + 1,
-        device=device,
-        dtype=dtype,
-    )
-    isotope_mass = torch.tensor(float(MASS_ISOTOPE), device=device, dtype=dtype)
-    isotope_adjusted_centers = center_mzs[:, None] - isotopes[None, :] * isotope_mass / charges[:, None]
-    return isotope_adjusted_centers - lower_offsets[:, None], isotope_adjusted_centers + upper_offsets[:, None]
-
-
 def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
     precursors: torch.Tensor,
     isolation_windows: torch.Tensor | None,
@@ -159,10 +115,7 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
     Raises
     ------
     NoIsolationWindowError
-        In ``'window'`` mode, when no isolation windows are available. Per-spectrum
-        window completeness is validated at collate time; no window is ever
-        fabricated, so use ``precursor_match_mode='ppm'`` instead of supplying
-        incomplete windows.
+        In ``'window'`` mode, when no isolation windows are available.
     """
     if precursors.dim() != 2 or precursors.size(1) < 3:
         raise ValueError("precursors must have shape (batch_size, >=3).")
@@ -179,29 +132,29 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
     if precursor_match_mode == "ppm":
         tolerance_mz = precursor_mzs * float(precursor_mass_tol) * 1e-6
         center_mzs, lower_offsets, upper_offsets = precursor_mzs, tolerance_mz, tolerance_mz
-
     elif precursor_match_mode == "window":
         if isolation_windows is None:
             raise NoIsolationWindowError(
                 "precursor_match_mode='window' but no isolation windows are available. "
                 "Provide per-spectrum isolation windows or use precursor_match_mode='ppm'."
             )
-        center_mzs, lower_offsets, upper_offsets = _per_spectrum_window_centers_offsets(
-            isolation_windows,
-            base_batch_size,
-            device=device,
-            dtype=dtype,
-        )
+        # Per-spectrum window completeness (no missing/partial NaN rows) is validated at collate
+        # time, so the scoring path trusts it here and only checks the structural shape contract.
+        if isolation_windows.shape != (base_batch_size, 3):
+            raise ValueError(
+                "isolation_windows must have shape (batch_size, 3) with [target_mz, lower_offset, upper_offset]."
+            )
+        windows = isolation_windows.to(device=device, dtype=dtype)
+        center_mzs, lower_offsets, upper_offsets = windows[:, 0], windows[:, 1], windows[:, 2]
     else:
         raise ValueError(f"precursor_match_mode must be one of ('ppm', 'window'), got {precursor_match_mode!r}.")
 
-    return _isotope_adjusted_bounds(
-        center_mzs,
-        lower_offsets,
-        upper_offsets,
-        charges,
-        isotope_error_range,
-        repeat_interleave,
-        device=device,
-        dtype=dtype,
-    )
+    charges = charges.repeat_interleave(repeat_interleave)
+    center_mzs = center_mzs.repeat_interleave(repeat_interleave)
+    lower_offsets = lower_offsets.repeat_interleave(repeat_interleave)
+    upper_offsets = upper_offsets.repeat_interleave(repeat_interleave)
+
+    isotopes = torch.arange(isotope_error_range[0], isotope_error_range[1] + 1, device=device, dtype=dtype)
+    isotope_mass = torch.tensor(float(MASS_ISOTOPE), device=device, dtype=dtype)
+    isotope_adjusted_centers = center_mzs[:, None] - isotopes[None, :] * isotope_mass / charges[:, None]
+    return isotope_adjusted_centers - lower_offsets[:, None], isotope_adjusted_centers + upper_offsets[:, None]
