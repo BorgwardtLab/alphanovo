@@ -46,15 +46,13 @@ workflow:
     search:
       launcher:
         partition: ${workflow.hardware.cpu_partition}
-        # Provisional. HumanP1 extrapolates to roughly 25-30 hours at this allocation;
-        # 48 hours leaves headroom without blocking backfill, which cannot schedule a job
-        # into any gap shorter than its declared limit.
-        timeout_min: 2880
+        # Sized from a full 236-file HumanP1 run: 20.4 h elapsed x 1.5, rounded up.
+        timeout_min: 1920
         cpus_per_task: 64
-        # Provisional. Peak RSS measured 30.6 GiB (8 files), 26.8 GiB (65) and 24.5 GiB
-        # (87), so extraction memory is flat in run count and dominated by the spectral
-        # library. The cross-run phase is still unmeasured, hence the wide margin.
-        mem_gb: 128
+        # Sized from the same run: peak RSS 36.3 GiB (cross-run phase included) x 1.25,
+        # rounded up. Memory is flat in file count because the 15 GB spectral library
+        # dominates and loads once, so the cross-run phase did not raise the peak.
+        mem_gb: 48
         name: diann-search
         submitit_folder: ${paths.output_dir}/logs/submitit/%j
         # submitit runs the stage under srun, which binds a step to one hardware thread
