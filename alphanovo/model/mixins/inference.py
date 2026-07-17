@@ -84,6 +84,10 @@ class InferenceHelpersMixin:
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]
         spec_idx = batch["spec_idx"]
+        if "isolation_windows" in batch:
+            isolation_windows = batch["isolation_windows"]
+        else:
+            isolation_windows = None
 
         target_length = gt_tokens.size(1) if gt_tokens is not None else None
         # Start with CLS token
@@ -184,7 +188,7 @@ class InferenceHelpersMixin:
             spec_idx=spec_idx,
             gt_tokens=gt_tokens,
             precursors=precursors,
-            isolation_windows=batch.get("isolation_windows"),
+            isolation_windows=isolation_windows,
         )
 
     def _compute_precursor_match_mask(
