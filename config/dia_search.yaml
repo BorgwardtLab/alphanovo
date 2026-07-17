@@ -46,7 +46,10 @@ workflow:
     search:
       launcher:
         partition: ${workflow.hardware.cpu_partition}
-        timeout_min: 20160
+        # Provisional. HumanP1 extrapolates to roughly 25-30 hours at this allocation;
+        # 48 hours leaves headroom without blocking backfill, which cannot schedule a job
+        # into any gap shorter than its declared limit.
+        timeout_min: 2880
         cpus_per_task: 64
         # Provisional. Peak RSS measured 30.6 GiB (8 files), 26.8 GiB (65) and 24.5 GiB
         # (87), so extraction memory is flat in run count and dominated by the spectral
