@@ -129,6 +129,19 @@ def sample_hdf_with_isolation_windows(tmp_path: Path, sample_data: dict[str, Any
         tmp_path / "test_speclib_isolation.hdf",
         sample_data,
         extra_precursor_cols={
+            "isolation_window_target_mz": [500.26, 450.10, 350.11, 275.50, 200.34],
+            "isolation_window_lower_offset": [0.4, 0.45, 0.5, 0.55, 0.6],
+            "isolation_window_upper_offset": [0.6, 0.65, 0.7, 0.75, 0.8],
+        },
+    )
+
+
+@pytest.fixture
+def sample_hdf_with_incomplete_isolation_windows(tmp_path: Path, sample_data: dict[str, Any]) -> Path:
+    return _build_speclib_hdf(
+        tmp_path / "test_speclib_isolation_incomplete.hdf",
+        sample_data,
+        extra_precursor_cols={
             "isolation_window_target_mz": [500.26, np.nan, 350.11, np.nan, 200.34],
             "isolation_window_lower_offset": [0.4, np.nan, 0.5, np.nan, 0.6],
             "isolation_window_upper_offset": [0.6, np.nan, 0.7, np.nan, 0.8],
@@ -250,11 +263,22 @@ def test_isolation_window_columns_round_trip_hdf_arrow_hdf(
         orig_prec = orig["library"]["precursor_df"]
         rt_prec = rt["library"]["precursor_df"]
         for col in ISOLATION_WINDOW_COLUMNS:
-            np.testing.assert_allclose(rt_prec[col][:], orig_prec[col][:], equal_nan=True)
+            np.testing.assert_allclose(rt_prec[col][:], orig_prec[col][:])
 
 
-def test_all_null_isolation_window_columns_are_preserved_in_arrow_to_hdf(tmp_path: Path) -> None:
-    """An all-missing isolation window is preserved as NaN (warned, never fabricated)."""
+def test_hdf_to_arrow_rejects_incomplete_isolation_windows(
+    sample_hdf_with_incomplete_isolation_windows: Path,
+    tmp_path: Path,
+) -> None:
+    """Isolation-window columns present but missing on some spectra fail conversion loudly."""
+    with pytest.raises(IsolationWindowMetadataError, match=r"missing or partial isolation"):
+        hdf_to_arrow(
+            sample_hdf_with_incomplete_isolation_windows, tmp_path / "arrow_incomplete_iso", split_name="validation"
+        )
+
+
+def test_arrow_to_hdf_rejects_all_null_isolation_window_columns(tmp_path: Path) -> None:
+    """Isolation-window columns present but all-null fail conversion; windows are never fabricated."""
     root = tmp_path / "arrow_null_iso"
     split_dir = root / "validation"
     split_dir.mkdir(parents=True)
@@ -277,14 +301,8 @@ def test_all_null_isolation_window_columns_are_preserved_in_arrow_to_hdf(tmp_pat
             "intensities": [[1.0, 0.5]],
         },
     )
-    hdf_path = tmp_path / "null_iso.hdf"
-    arrow_to_hdf(split_dir, hdf_path)
-
-    with h5py.File(hdf_path, "r") as file_handler:
-        precursor = file_handler["library"]["precursor_df"]
-        for col in ISOLATION_WINDOW_COLUMNS:
-            assert col in precursor
-            assert np.isnan(precursor[col][:]).all()
+    with pytest.raises(IsolationWindowMetadataError, match=r"missing or partial isolation"):
+        arrow_to_hdf(split_dir, tmp_path / "null_iso.hdf")
 
 
 @pytest.mark.parametrize(
@@ -298,6 +316,11 @@ def test_all_null_isolation_window_columns_are_preserved_in_arrow_to_hdf(tmp_pat
         {
             "isolation_window_target_mz": [500.1],
             "isolation_window_lower_offset": [-0.1],
+            "isolation_window_upper_offset": [0.6],
+        },
+        {
+            "isolation_window_target_mz": [float("inf")],
+            "isolation_window_lower_offset": [0.4],
             "isolation_window_upper_offset": [0.6],
         },
     ],

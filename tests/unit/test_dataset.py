@@ -347,6 +347,28 @@ def test_collator_raises_for_incomplete_isolation_window(test_data, window) -> N
         Collator(test_data["alphabet"])([item])
 
 
+@pytest.mark.parametrize(
+    "window",
+    [(float("inf"), 0.4, 0.6), (500.0, float("inf"), 0.6)],
+    ids=["inf_target", "inf_offset"],
+)
+def test_collator_raises_for_non_finite_isolation_window(test_data, window) -> None:
+    item = _collator_item_with_window(*window)
+    with pytest.raises(IsolationWindowMetadataError):
+        Collator(test_data["alphabet"])([item])
+
+
+@pytest.mark.parametrize(
+    "window",
+    [(500.0, -0.1, 0.6), (500.0, 0.4, -0.1)],
+    ids=["negative_lower", "negative_upper"],
+)
+def test_collator_raises_for_negative_isolation_window_offset(test_data, window) -> None:
+    item = _collator_item_with_window(*window)
+    with pytest.raises(IsolationWindowMetadataError):
+        Collator(test_data["alphabet"])([item])
+
+
 def test_in_memory_dataset_filters_encoded_length_boundary(test_data) -> None:
     """InMemoryDataset drops peptides whose decoder position count exceeds ``max_length + 2``."""
     alphabet = test_data["alphabet"]

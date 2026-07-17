@@ -229,11 +229,13 @@ def _coerce_isolation_window_columns(precursor_df: pd.DataFrame) -> pd.DataFrame
 
 
 def _validate_isolation_window_values(precursor_df: pd.DataFrame) -> None:
-    """Check isolation-window values and warn about spectra with incomplete windows.
+    """Require a complete isolation window for every spectrum.
 
-    Spectra with a missing or partial window are kept as NaN (never dropped or fabricated)
-    and only warned about; they raise ``NoIsolationWindowError`` under
-    ``precursor_match_mode='window'`` and are usable only with ``'ppm'``.
+    When the isolation-window columns are present they must be complete for every
+    spectrum. A missing or partial (NaN) window, an infinite value, or a negative
+    offset raises ``IsolationWindowMetadataError``; windows are never fabricated, so
+    a source with incomplete windows must be regenerated with complete windows or
+    have the isolation-window columns dropped before conversion.
 
     Parameters
     ----------
@@ -243,19 +245,19 @@ def _validate_isolation_window_values(precursor_df: pd.DataFrame) -> None:
     Raises
     ------
     IsolationWindowMetadataError
-        If any isolation-window value is infinite, or an offset is negative.
+        If any spectrum has a missing or partial window, or any value is infinite,
+        or an offset is negative.
     """
     isolation_values = precursor_df[list(ISOLATION_WINDOW_COLUMNS)]
     missing_rows = isolation_values.isna().any(axis=1)
     if missing_rows.any():
-        logger.warning(
+        raise IsolationWindowMetadataError(
             f"{int(missing_rows.sum())}/{len(precursor_df)} spectra have a missing or partial isolation "
-            "window; kept as NaN (no fabricated fallback). These raise NoIsolationWindowError under "
-            "precursor_match_mode='window'; they are usable only with precursor_match_mode='ppm'."
+            "window. Isolation-window columns must be complete for every spectrum; regenerate the source "
+            "with complete windows or drop the isolation-window columns before conversion."
         )
     if np.isinf(isolation_values.to_numpy()).any():
         raise IsolationWindowMetadataError("Isolation-window values must not be infinite.")
-    # Negative offsets are corrupt values (NaN rows compare False and are ignored here).
     if (precursor_df[list(ISOLATION_WINDOW_COLUMNS[1:])] < 0).to_numpy().any():
         raise IsolationWindowMetadataError("Isolation-window offsets must be non-negative.")
 
