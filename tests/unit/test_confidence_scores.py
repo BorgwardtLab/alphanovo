@@ -270,6 +270,7 @@ class TestComputePrecursorMatchMask:
         """A per-spectrum window supplies both the center (target m/z) and the offsets, so it can
         match a peptide the (bogus) precursor m/z alone would not, and reject one outside it."""
         alphabet = alphanovo_model.alphabet
+        alphanovo_model.precursor_match_mode = "window"
         aa_indices = alphabet.vanilla_aa_indices[:3].tolist()
         beam_seq = [alphabet.cls_idx, *aa_indices]
         predictions = torch.tensor([[beam_seq]])
@@ -287,6 +288,7 @@ class TestComputePrecursorMatchMask:
     def test_isotope_adjusted_isolation_window_matches(self, alphanovo_model: AlphaNovo):
         """A peptide inside an isotope-shifted isolation window should match."""
         alphabet = alphanovo_model.alphabet
+        alphanovo_model.precursor_match_mode = "window"
         alphanovo_model.isotope_error_range = (0, 1)
         aa_indices = alphabet.vanilla_aa_indices[:3].tolist()
         beam_seq = [alphabet.cls_idx, *aa_indices]
@@ -307,6 +309,7 @@ class TestComputePrecursorMatchMask:
     def test_multi_beam_mixed(self, alphanovo_model: AlphaNovo):
         """With two beams, one matching and one not, mask reflects both."""
         alphabet = alphanovo_model.alphabet
+        alphanovo_model.precursor_match_mode = "window"
         aa1 = alphabet.vanilla_aa_indices[:3].tolist()
         aa2 = alphabet.vanilla_aa_indices[3:6].tolist()
         seq1 = [alphabet.cls_idx, *aa1]
