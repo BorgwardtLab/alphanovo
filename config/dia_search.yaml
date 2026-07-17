@@ -48,7 +48,10 @@ workflow:
         partition: ${workflow.hardware.cpu_partition}
         timeout_min: 20160
         cpus_per_task: 64
-        mem_gb: 450
+        # Provisional. Peak RSS measured 30.6 GiB (8 files), 26.8 GiB (65) and 24.5 GiB
+        # (87), so extraction memory is flat in run count and dominated by the spectral
+        # library. The cross-run phase is still unmeasured, hence the wide margin.
+        mem_gb: 128
         name: diann-search
         submitit_folder: ${paths.output_dir}/logs/submitit/%j
         # submitit runs the stage under srun, which binds a step to one hardware thread
