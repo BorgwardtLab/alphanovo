@@ -80,8 +80,8 @@ class AlphaNovo(
         fit the specified isotope error inside the precursor matching bounds.
     precursor_match_mode : {"ppm", "window"}
         Precursor matching rule used for constrained decoding and beam confidence
-        penalties. ``'window'`` uses the per-spectrum isolation window and requires
-        a complete window for every spectrum.
+        penalties. Defaults to ``'ppm'``. ``'window'`` uses the per-spectrum
+        isolation window and requires a complete window for every spectrum.
     min_peptide_len : int
         The minimum length of predicted peptides.
     n_beams : int
@@ -129,7 +129,7 @@ class AlphaNovo(
         decoder_n_layers: int | None = None,
         num_return_sequences: int = 1,
         precursor_mass_tol: float = 50,
-        precursor_match_mode: PrecursorMatchMode = "window",
+        precursor_match_mode: PrecursorMatchMode = "ppm",
         temperature: float = 1.0,
         top_k: int = 50,
         top_p: float | None = None,
