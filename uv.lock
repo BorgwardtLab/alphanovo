@@ -195,7 +195,7 @@ flash = [
 [package.metadata]
 requires-dist = [
     { name = "alphabase", git = "https://github.com/MannLabs/alphabase.git?rev=main" },
-    { name = "alphapepttools", git = "https://github.com/MannLabs/alphapepttools.git?rev=refs%2Fpull%2F254%2Fhead" },
+    { name = "alphapepttools", git = "https://github.com/pjhartout/alphapepttools.git?rev=lazy-imports" },
     { name = "colorama" },
     { name = "comet-ml", specifier = ">=3.54.2" },
     { name = "commitizen", marker = "extra == 'dev'" },
@@ -247,7 +247,7 @@ provides-extras = ["flash", "dev"]
 [[package]]
 name = "alphapepttools"
 version = "0.2.1.dev0"
-source = { git = "https://github.com/MannLabs/alphapepttools.git?rev=refs%2Fpull%2F254%2Fhead#545ad33fe5f16f854bad7486a83d9146a71f94bd" }
+source = { git = "https://github.com/pjhartout/alphapepttools.git?rev=lazy-imports#545ad33fe5f16f854bad7486a83d9146a71f94bd" }
 dependencies = [
     { name = "cmcrameri" },
     { name = "matplotlib" },
