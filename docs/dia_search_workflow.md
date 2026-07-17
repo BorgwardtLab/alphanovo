@@ -104,7 +104,42 @@ uv run python scripts/dia_search.py \
   workflow.stages.search.launcher.cpus_per_task=64
 ```
 
-Common fields include `partition`, `timeout_min`, `cpus_per_task`, `gpus_per_node`, `gpus_per_task`, `mem_gb`, `name`, `submitit_folder`, `array_parallelism`, and `additional_parameters`.
+Common fields include `partition`, `timeout_min`, `cpus_per_task`, `gpus_per_node`, `gpus_per_task`, `mem_gb`, `name`, `submitit_folder`, `array_parallelism`, `setup`, and `additional_parameters`. The launcher is a structured `SlurmQueueConf`, so overrides are limited to its declared fields.
+
+## Search CPU allocation
+
+DIA-NN is never told a thread count directly. `build_diann_command` passes `--threads` from
+`diann_threads()`, which reads the job's CPU affinity mask, so the search always sizes itself to
+the allocation SLURM actually granted.
+
+This matters because SLURM allocates whole cores under `CR_CORE_MEMORY`. On a hyperthreaded node
+such as `p.hpcl94c` (`ThreadsPerCore=2`), `cpus_per_task=64` yields a 128-CPU mask and DIA-NN runs
+128 threads; on a non-hyperthreaded node such as `p.hpcl8` the same request yields 64. Deriving the
+count from the mask keeps both correct without a per-partition constant.
+
+The search launcher sets `setup: ["export SLURM_CPU_BIND=none"]`. Submitit runs each stage under
+`srun`, which otherwise binds the step to one hardware thread per core and would strand half of a
+hyperthreaded allocation. Note that `--hint=multithread` does not lift this binding and
+`srun --threads-per-core` is rejected when it exceeds the job allocation.
+
+Size the search allocation with the hardware benchmark rather than by guessing:
+
+```bash
+uv run python -m scripts.dia_search.benchmark_hardware run \
+  --dataset humanp1 \
+  --artifact-root /path/to/benchmark \
+  --output-root /path/to/scratch \
+  --cores 64 \
+  --raw-file-count 8 \
+  --output /path/to/hardware-benchmark/64c.json
+
+uv run python -m scripts.dia_search.benchmark_hardware summarize --root /path/to/hardware-benchmark
+```
+
+Submit one arm per job, with `--cores` matching `--cpus-per-task`; the arm aborts if they disagree.
+`summarize` reports the fastest arm and the smallest arm within 10% of it, but emits
+`production_mem_gb` and `production_timeout_min` only when every arm searched the full dataset,
+because a subset never reaches the cross-run match-between-runs phase that dominates peak memory.
 
 ## Search modes
 
