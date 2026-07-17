@@ -6,6 +6,13 @@ resolution-markers = [
     "python_full_version < '3.14'",
 ]
 
+[manifest]
+
+[[manifest.dependency-metadata]]
+name = "alphapepttools"
+version = "0.2.1.dev0"
+requires-dist = ["cmcrameri", "matplotlib>=3.10.5", "numpy", "pandas"]
+
 [[package]]
 name = "absl-py"
 version = "2.4.0"
@@ -131,7 +138,7 @@ name = "alphanovo"
 source = { editable = "." }
 dependencies = [
     { name = "alphabase" },
-    { name = "cmcrameri" },
+    { name = "alphapepttools" },
     { name = "colorama" },
     { name = "comet-ml" },
     { name = "datasets" },
@@ -188,7 +195,7 @@ flash = [
 [package.metadata]
 requires-dist = [
     { name = "alphabase", git = "https://github.com/MannLabs/alphabase.git?rev=main" },
-    { name = "cmcrameri", specifier = ">=1.9" },
+    { name = "alphapepttools", git = "https://github.com/MannLabs/alphapepttools.git?rev=refs%2Fpull%2F254%2Fhead" },
     { name = "colorama" },
     { name = "comet-ml", specifier = ">=3.54.2" },
     { name = "commitizen", marker = "extra == 'dev'" },
@@ -236,6 +243,17 @@ requires-dist = [
     { name = "xdoctest", marker = "extra == 'dev'", specifier = ">=1.1.0" },
 ]
 provides-extras = ["flash", "dev"]
+
+[[package]]
+name = "alphapepttools"
+version = "0.2.1.dev0"
+source = { git = "https://github.com/MannLabs/alphapepttools.git?rev=refs%2Fpull%2F254%2Fhead#545ad33fe5f16f854bad7486a83d9146a71f94bd" }
+dependencies = [
+    { name = "cmcrameri" },
+    { name = "matplotlib" },
+    { name = "numpy" },
+    { name = "pandas" },
+]
 
 [[package]]
 name = "annotated-doc"
