@@ -165,6 +165,34 @@ def test_build_diann_command_for_hla_search(dia_config) -> None:
     assert "--use-quant" not in command
 
 
+@pytest.mark.parametrize(("allocated_cpus", "expected"), [(32, "32"), (64, "64"), (128, "128")])
+def test_diann_threads_track_the_slurm_affinity_mask(
+    dia_config,
+    monkeypatch,
+    allocated_cpus: int,
+    expected: str,
+) -> None:
+    monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: set(range(allocated_cpus)))
+
+    command = dia_search.build_diann_command(dia_config, [Path("sample.raw")])
+
+    assert command[command.index("--threads") + 1] == expected
+
+
+def test_diann_threads_saturate_a_hyperthreaded_allocation(monkeypatch) -> None:
+    """A 64-core allocation binds both hardware threads of every core."""
+    monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: set(range(80, 144)) | set(range(272, 336)))
+
+    assert dia_search.diann_threads() == 128
+
+
+def test_search_step_is_not_bound_to_one_thread_per_core(dia_config) -> None:
+    """srun binds a step to one thread per core, halving a hyperthreaded allocation."""
+    executor = dia_search.submitit_executor(dia_config.workflow.stages.search.launcher)
+
+    assert executor.parameters["setup"] == ["export SLURM_CPU_BIND=none"]
+
+
 def test_build_diann_command_for_tryptic_search(hydra_config, tmp_path: Path) -> None:
     config = hydra_config(
         config_name="dia_search",

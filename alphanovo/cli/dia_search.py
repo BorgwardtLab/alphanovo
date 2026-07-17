@@ -194,6 +194,30 @@ def _diann_search_args(config: DictConfig) -> list[str]:
     return arguments
 
 
+def diann_threads() -> int:
+    """Count the hardware threads the search may actually run on.
+
+    SLURM allocates whole cores under ``CR_CORE_MEMORY`` and binds the batch step to
+    every hardware thread of those cores, so a 64-core allocation on a node with two
+    threads per core yields a 128-CPU affinity mask. Reading the mask rather than
+    deriving from ``cpus_per_task`` keeps DIA-NN sized to the real allocation on any
+    node topology, and cannot drift when the launcher changes.
+
+    Returns
+    -------
+    int
+        DIA-NN thread count.
+
+    Example
+    -------
+    >>> import os
+    >>> from alphanovo.cli.dia_search import diann_threads
+    >>> diann_threads() == len(os.sched_getaffinity(0))
+    True
+    """
+    return len(os.sched_getaffinity(0))
+
+
 def build_diann_command(
     config: DictConfig,
     raw_files: list[Path],
@@ -224,7 +248,7 @@ def build_diann_command(
         "--qvalue",
         "0.01",
         "--threads",
-        str(config.workflow.stages.search.launcher.cpus_per_task),
+        str(diann_threads()),
         "--verbose",
         "1",
         "--relaxed-prot-inf",
