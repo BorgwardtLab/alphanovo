@@ -1,0 +1,96 @@
+defaults:
+  - /hydra/launcher@workflow.stages.inference.launcher: submitit_slurm
+  - /hydra/launcher@workflow.stages.extend_fasta.launcher: submitit_slurm
+  - /hydra/launcher@workflow.stages.speclib.launcher: submitit_slurm
+  - /hydra/launcher@workflow.stages.search.launcher: submitit_slurm
+  - /hydra/launcher@workflow.stages.analysis.launcher: submitit_slurm
+  - _self_
+  - dia_search/dataset: null
+
+workflow:
+  from_stage: inference
+  only_stage: null
+  hardware:
+    gpu_partition: p.hpcl91
+    cpu_partition: p.hpcl94c
+  stages:
+    inference:
+      launcher:
+        partition: ${workflow.hardware.gpu_partition}
+        timeout_min: 300
+        cpus_per_task: 10
+        gpus_per_node: 1
+        gpus_per_task: 1
+        mem_gb: 120
+        name: alphanovo-inference
+        submitit_folder: ${paths.output_dir}/logs/submitit/%j
+        array_parallelism: 10
+    extend_fasta:
+      launcher:
+        partition: ${workflow.hardware.cpu_partition}
+        timeout_min: 30
+        cpus_per_task: 1
+        mem_gb: 16
+        name: extend-fasta
+        submitit_folder: ${paths.output_dir}/logs/submitit/%j
+    speclib:
+      launcher:
+        partition: ${workflow.hardware.gpu_partition}
+        timeout_min: 360
+        cpus_per_task: 4
+        gpus_per_node: 1
+        gpus_per_task: 1
+        mem_gb: 64
+        name: generate-speclib
+        submitit_folder: ${paths.output_dir}/logs/submitit/%j
+    search:
+      launcher:
+        partition: ${workflow.hardware.cpu_partition}
+        # Sized from a full 236-file HumanP1 run: 20.4 h elapsed x 1.5, rounded up.
+        timeout_min: 1920
+        cpus_per_task: 64
+        # Sized from the same run: peak RSS 36.3 GiB (cross-run phase included) x 1.25,
+        # rounded up. Memory is flat in file count because the 15 GB spectral library
+        # dominates and loads once, so the cross-run phase did not raise the peak.
+        mem_gb: 48
+        name: diann-search
+        submitit_folder: ${paths.output_dir}/logs/submitit/%j
+        # submitit runs the stage under srun, which binds a step to one hardware thread
+        # per core and would strand half of a hyperthreaded allocation. DIA-NN schedules
+        # its own threads, so hand it the job's full cgroup instead. --hint=multithread
+        # does not lift the binding and --threads-per-core is rejected outright.
+        setup:
+          - export SLURM_CPU_BIND=none
+    analysis:
+      launcher:
+        partition: ${workflow.hardware.cpu_partition}
+        timeout_min: 30
+        cpus_per_task: 1
+        mem_gb: 16
+        name: dia-analysis
+        submitit_folder: ${paths.output_dir}/logs/submitit/%j
+
+inference:
+  hydra_overrides: []
+
+diann:
+  mass_acc: 0
+  mass_acc_ms1: 0
+  scan_window: 0
+  reanalyse: true
+  gen_lib: true
+  use_quant: false
+  min_pep_len: ${speclib.min_len}
+  max_pep_len: ${speclib.max_len}
+  min_pr_mz: 300
+  max_pr_mz: 1800
+  min_fr_mz: 200
+  max_fr_mz: 1800
+  min_pr_charge: ${speclib.charge_min}
+  max_pr_charge: ${speclib.charge_max}
+  full_unimod: false
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null

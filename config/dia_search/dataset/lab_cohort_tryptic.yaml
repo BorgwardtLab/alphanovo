@@ -1,0 +1,43 @@
+# @package _global_
+paths:
+  checkpoint: null
+  reference_fasta: /fs/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort/03_DIANN_output/20230606_Human_SwissProt_Isoforms_FASTA.fasta
+  hdf_dir: null
+  predictions:
+    - /fs/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort/02_raw_data/DDA/alphanovo/*_predictions.csv
+  output_dir: /fs/pool/pool-mann-projects/Lebedev/dark/LabCohort/tryptic
+  dia_files: config/dia_search/dataset/lab_cohort_dia_files.csv
+
+tools:
+  diann_exe: /fs/pool/pool-mann-projects/diann_executable/DIA-NN-2.3.2-Academia-Linux/diann-2.3.2/diann-linux
+  # Shared Hyde installation for Thermo RAW support.
+  dotnet_root: /fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8
+
+filter:
+  min_score: 0.9
+  require_full_coverage: true
+  mass_equiv: true
+
+speclib:
+  mode: tryptic
+  hla_threshold: 0.9
+  # In HLA mode, null uses peptdeep's built-in human pretrained HLA model.
+  # Override speclib.binding_model=/path/to/model for another peptdeep-compatible HLA classifier checkpoint.
+  binding_model: null
+  min_len: 7
+  max_len: 30
+  charge_min: 1
+  charge_max: 4
+  missed_cleavages: 1
+  max_var_mods: 1
+  var_mods:
+    - Oxidation@M
+    - Acetyl@Protein_N-term
+
+workflow:
+  stages:
+    speclib:
+      launcher:
+        cpus_per_task: 8
+        mem_gb: 128
+        timeout_min: 1440
