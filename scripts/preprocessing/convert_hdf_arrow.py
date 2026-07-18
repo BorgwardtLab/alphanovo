@@ -19,8 +19,12 @@ from loguru import logger
 from pyarrow import ipc
 from tqdm import tqdm
 
-from alphanovo.errors import IsolationWindowMetadataError
-from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
+from alphanovo.utils.isolation_window_validation import validate_hdf_precursor_group_isolation_windows
+from alphanovo.utils.isolation_windows import (
+    ISOLATION_WINDOW_COLUMNS,
+    validate_isolation_window_completeness,
+    validate_isolation_window_metadata,
+)
 from alphanovo.utils.logging import configure_logging
 
 _COLUMNS_EXCLUDED_FROM_ARROW = {
@@ -147,10 +151,7 @@ def hdf_to_arrow(
 
         all_cols = [k for k in precursor_grp if k not in _COLUMNS_EXCLUDED_FROM_ARROW]
         logger.info(f"Precursor columns to convert: {sorted(all_cols)}")
-        if validate_isolation_window_completeness(set(all_cols), where=str(hdf_path)):
-            isolation_window_df = pd.DataFrame({col: precursor_grp[col][:] for col in ISOLATION_WINDOW_COLUMNS})
-            _coerce_isolation_window_columns(isolation_window_df)
-            _validate_isolation_window_values(isolation_window_df)
+        validate_hdf_precursor_group_isolation_windows(precursor_grp, where=str(hdf_path))
 
         split_dir = output_dir / split_name
         _prepare_arrow_split_dir(split_dir, overwrite=overwrite)
@@ -202,70 +203,11 @@ def hdf_to_arrow(
     logger.info(f"Conversion complete: {total_written} rows across {total_shards} shards")
 
 
-def _coerce_isolation_window_columns(precursor_df: pd.DataFrame) -> pd.DataFrame:
-    """Cast the isolation-window columns to float in place.
-
-    Parameters
-    ----------
-    precursor_df : pd.DataFrame
-        Precursor frame whose isolation-window columns are present and complete.
-
-    Returns
-    -------
-    pd.DataFrame
-        The same frame with isolation-window columns cast to float.
-
-    Raises
-    ------
-    IsolationWindowMetadataError
-        If any isolation-window value is non-numeric.
-    """
-    for col in ISOLATION_WINDOW_COLUMNS:
-        try:
-            precursor_df[col] = pd.to_numeric(precursor_df[col], errors="raise").astype(float)
-        except (TypeError, ValueError) as error:
-            raise IsolationWindowMetadataError(f"Invalid isolation-window value in column {col!r}.") from error
-    return precursor_df
-
-
-def _validate_isolation_window_values(precursor_df: pd.DataFrame) -> None:
-    """Require a complete isolation window for every spectrum.
-
-    When the isolation-window columns are present they must be complete for every
-    spectrum. A missing or partial (NaN) window, an infinite value, or a negative
-    offset raises ``IsolationWindowMetadataError``; windows are never fabricated, so
-    a source with incomplete windows must be regenerated with complete windows or
-    have the isolation-window columns dropped before conversion.
-
-    Parameters
-    ----------
-    precursor_df : pd.DataFrame
-        Precursor frame with float-typed isolation-window columns.
-
-    Raises
-    ------
-    IsolationWindowMetadataError
-        If any spectrum has a missing or partial window, or any value is infinite,
-        or an offset is negative.
-    """
-    isolation_values = precursor_df[list(ISOLATION_WINDOW_COLUMNS)]
-    missing_rows = isolation_values.isna().any(axis=1)
-    if missing_rows.any():
-        raise IsolationWindowMetadataError(
-            f"{int(missing_rows.sum())}/{len(precursor_df)} spectra have a missing or partial isolation "
-            "window. Isolation-window columns must be complete for every spectrum; regenerate the source "
-            "with complete windows or drop the isolation-window columns before conversion."
-        )
-    if np.isinf(isolation_values.to_numpy()).any():
-        raise IsolationWindowMetadataError("Isolation-window values must not be infinite.")
-    if (precursor_df[list(ISOLATION_WINDOW_COLUMNS[1:])] < 0).to_numpy().any():
-        raise IsolationWindowMetadataError("Isolation-window offsets must be non-negative.")
-
-
 def _drop_empty_non_isolation_columns(precursor_df: pd.DataFrame) -> pd.DataFrame:
     """Drop columns that are entirely null and absent from the source HDF.
 
-    Isolation-window columns are exempt: they are preserved even when fully NaN.
+    Isolation-window columns are exempt because complete windows are validated
+    before this cleanup step.
 
     Parameters
     ----------
@@ -321,6 +263,7 @@ def arrow_to_hdf(
         with shard_path.open("rb") as handle:
             reader = ipc.open_stream(handle)
             col_names = reader.schema.names
+            validate_isolation_window_completeness(set(col_names), where=str(shard_path))
             for batch in reader:
                 if not batch.num_rows:
                     continue
@@ -350,9 +293,7 @@ def arrow_to_hdf(
     logger.info(f"Read {len(precursor_rows)} precursors, {frag_offset} fragments total")
 
     precursor_df = pd.DataFrame(precursor_rows)
-    if validate_isolation_window_completeness(set(precursor_df.columns)):
-        precursor_df = _coerce_isolation_window_columns(precursor_df)
-        _validate_isolation_window_values(precursor_df)
+    validate_isolation_window_metadata(precursor_df, where=str(arrow_dir))
     precursor_df = _drop_empty_non_isolation_columns(precursor_df)
 
     if flat_mz:

@@ -9,7 +9,10 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
+from alphanovo.errors import IsolationWindowMetadataError
 from alphanovo.utils.data import distribute_function, make_chunks
+from alphanovo.utils.isolation_window_validation import validate_hdf_file_isolation_windows
+from alphanovo.utils.isolation_windows import validate_isolation_window_metadata
 from alphanovo.utils.spectra_processing import filter_and_preprocess_spectral_library
 
 
@@ -36,6 +39,7 @@ def process_training_file(
     precursor_data = {}
     fragment_data = {}
     try:
+        validate_hdf_file_isolation_windows(file_path)
         with h5py.File(file_path, "r") as f:
             for col in f["library"]["precursor_df"]:
                 if col in ["sequence", "mods", "mod_sites", "activation"]:
@@ -49,6 +53,8 @@ def process_training_file(
                 "mz": f["library"]["fragment_df"]["mz"][:],
                 "intensity": f["library"]["fragment_df"]["intensity"][:],
             }
+    except IsolationWindowMetadataError:
+        raise
     except Exception:
         logging.exception(f"Error processing {file_path.name}")
         return
@@ -77,6 +83,7 @@ def process_training_file(
     logging.info(f"Dropped {dropped_count:,} samples ({drop_percentage:.2f}%)")
 
     output_path = output_dir / file_path.name
+    validate_isolation_window_metadata(processed_lib.precursor_df, where=str(output_path))
     processed_lib.save_hdf(str(output_path))
 
 

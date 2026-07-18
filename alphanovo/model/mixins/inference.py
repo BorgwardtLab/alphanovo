@@ -88,6 +88,11 @@ class InferenceHelpersMixin:
             isolation_windows = batch["isolation_windows"]
         else:
             isolation_windows = None
+            if self.precursor_match_mode == "window":
+                raise NoIsolationWindowError(
+                    "precursor_match_mode='window' but this batch carries no isolation windows. "
+                    "Provide isolation windows or use precursor_match_mode='ppm'."
+                )
 
         target_length = gt_tokens.size(1) if gt_tokens is not None else None
         # Start with CLS token

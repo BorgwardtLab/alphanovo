@@ -14,7 +14,9 @@ import pytest
 import torch
 from alphabase.constants.atom import MASS_ISOTOPE, MASS_PROTON
 from torch.nn import functional
+from transformers.modeling_outputs import BaseModelOutput
 
+from alphanovo.errors import NoIsolationWindowError
 from alphanovo.model.alphanovo import AlphaNovo
 
 
@@ -32,6 +34,25 @@ def _expected_mean_log_prob(logits_per_step: list[torch.Tensor], token_ids: list
         lp = functional.log_softmax(logits, dim=-1)
         log_probs.append(lp[0, token_id].item())
     return sum(log_probs) / len(log_probs)
+
+
+def test_greedy_decode_requires_isolation_windows_in_window_mode(greedy_alphanovo_model: AlphaNovo):
+    """Greedy validation decode follows the same window-mode contract as constrained decode."""
+    model = greedy_alphanovo_model
+    model.precursor_match_mode = "window"
+    batch = {
+        "spectra": torch.zeros(1, 2, 2),
+        "precursors": torch.tensor([[0.0, 2.0, 500.0]]),
+        "gt_tokens": None,
+        "spec_idx": torch.tensor([0]),
+    }
+
+    with pytest.raises(NoIsolationWindowError, match="batch carries no isolation windows"):
+        model._autoregressive_greedy_decode(
+            BaseModelOutput(last_hidden_state=torch.zeros(1, 1, 1)),
+            torch.ones(1, 1, dtype=torch.bool),
+            batch,
+        )
 
 
 class TestComputeSequenceScoresFromTokenScores:

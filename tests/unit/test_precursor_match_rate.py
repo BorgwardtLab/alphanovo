@@ -55,6 +55,16 @@ def test_update_rejects_bad_mz(encode_peptides, prec_mz) -> None:
         metric.update(tokens, tokens, prec_mz=prec_mz, prec_charge=torch.tensor([2.0]))
 
 
+def test_update_rejects_nan_isolation_window(encode_peptides) -> None:
+    tokens, mz = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
+    metric = _match_rate_metric("window")
+    windows = torch.tensor([[mz, float("nan"), 0.6]])
+    with pytest.raises(ValueError, match="isolation_windows must not contain NaN values"):
+        metric.update(
+            tokens, tokens, prec_mz=torch.tensor([mz]), prec_charge=torch.tensor([2.0]), isolation_windows=windows
+        )
+
+
 def test_update_rejects_infinite_isolation_window(encode_peptides) -> None:
     tokens, mz = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
     metric = _match_rate_metric("window")

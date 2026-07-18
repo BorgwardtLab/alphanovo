@@ -211,7 +211,8 @@ class InferenceOutput(ModelOutput):
         Notes
         -----
         Fields with None values will be represented as None in the DataFrame
-        columns.
+        columns. Isolation-window columns are omitted when no windows are
+        available.
         """
         data = {
             "truth": self.gt_tokens.tolist() if self.gt_tokens is not None else None,
@@ -220,11 +221,11 @@ class InferenceOutput(ModelOutput):
             "peptide_prediction": self.prediction.tolist() if self.prediction is not None else None,
             "conf": self.conf.tolist() if self.conf is not None else None,
             "spec_idx": self.spec_idx.tolist() if self.spec_idx is not None else None,
-            **{
-                name: self.isolation_windows[:, i].tolist() if self.isolation_windows is not None else None
-                for i, name in enumerate(ISOLATION_WINDOW_COLUMNS)
-            },
         }
+        if self.isolation_windows is not None:
+            data.update(
+                {name: self.isolation_windows[:, i].tolist() for i, name in enumerate(ISOLATION_WINDOW_COLUMNS)}
+            )
 
         # Find length from first non-None value, or use empty list if all None
         length = next((len(v) for v in data.values() if v is not None), 0)

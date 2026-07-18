@@ -143,6 +143,58 @@ def v07_validation_dir(tmp_path: Path) -> Path:
     return validation_dir
 
 
+def test_split_materialized_hf_dataset_rejects_incomplete_isolation_windows(
+    tmp_path: Path,
+    precursor_schema: pa.Schema,
+    v07_validation_dir: Path,
+) -> None:
+    """Splitting fails before materializing output shards with missing isolation windows."""
+    schema = pa.schema(
+        [
+            *precursor_schema,
+            pa.field("isolation_window_target_mz", pa.float64()),
+            pa.field("isolation_window_lower_offset", pa.float64()),
+            pa.field("isolation_window_upper_offset", pa.float64()),
+        ]
+    )
+    root = tmp_path / "materialized_bad_iso"
+    precursor_dir = root / "precursor"
+    precursor_dir.mkdir(parents=True)
+    row = {
+        "spec_idx": 0,
+        "metadata_raw_name": "run_000",
+        "activation": "HCD",
+        "pif": 0.9,
+        "sequence_coverage": 0.85,
+        "sequence": "PEPTIDE",
+        "mzs": [100.0, 200.0],
+        "intensities": [1.0, 2.0],
+        "isolation_window_target_mz": 500.1,
+        "isolation_window_lower_offset": float("nan"),
+        "isolation_window_upper_offset": 0.6,
+    }
+    _write_arrow_shard(precursor_dir / "data-00000-of-00001.arrow", [row], schema)
+
+    result = subprocess.run(  # noqa: S603
+        [
+            sys.executable,
+            str(SCRIPT_PATH),
+            "--input",
+            str(root),
+            "--output",
+            str(tmp_path / "hf_split_bad_iso"),
+            "--validation-hdf-dir",
+            str(v07_validation_dir),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode != 0
+    assert "missing or partial isolation window" in result.stderr
+
+
 def test_split_materialized_hf_dataset_cli(
     tmp_path: Path,
     materialized_input_root: Path,

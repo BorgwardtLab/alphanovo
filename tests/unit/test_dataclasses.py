@@ -3,6 +3,7 @@ import pytest
 import torch
 
 from alphanovo.model.outputs import InferenceOutput
+from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
 
 
 def test_to_cpu():
@@ -203,6 +204,15 @@ def test_to_df_with_only_prediction(alphabet):
 
     df = output.to_df()
     assert len(df) == 3
+
+
+def test_to_df_omits_isolation_window_columns_when_absent():
+    """Test to_df does not fabricate isolation-window columns."""
+    output = InferenceOutput(prediction=torch.randint(0, 100, (2, 10)))
+
+    df = output.to_df()
+
+    assert all(col not in df.columns for col in ISOLATION_WINDOW_COLUMNS)
 
 
 def test_to_df_with_isolation_windows():

@@ -121,6 +121,55 @@ def _run_cap_script(
     return subprocess.run(command, check=True, capture_output=True, text=True)  # noqa: S603
 
 
+def test_cap_rejects_incomplete_isolation_windows(tmp_path: Path, cap_schema: pa.Schema) -> None:
+    """Capping fails before writing a fresh dataset with missing isolation windows."""
+    schema = pa.schema(
+        [
+            *cap_schema,
+            pa.field("isolation_window_target_mz", pa.float64()),
+            pa.field("isolation_window_lower_offset", pa.float64()),
+            pa.field("isolation_window_upper_offset", pa.float64()),
+        ]
+    )
+    train_rows = [
+        {
+            "mod_seq_charge_hash": np.uint64(1),
+            "score": 0.9,
+            "activation": "HCD",
+            "sequence": "PEPTIDE",
+            "mzs": [100.0],
+            "intensities": [1.0],
+            "isolation_window_target_mz": 500.1,
+            "isolation_window_lower_offset": float("nan"),
+            "isolation_window_upper_offset": 0.6,
+        }
+    ]
+    source = _build_source_dataset(tmp_path, train_rows, schema)
+    output = tmp_path / "capped_bad_output"
+
+    result = subprocess.run(  # noqa: S603
+        [
+            sys.executable,
+            str(SCRIPT_PATH),
+            "--input",
+            str(source),
+            "--output",
+            str(output),
+            "--max-psms-per-group",
+            "20",
+            "--overwrite",
+            "--workers",
+            "1",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode != 0
+    assert "missing or partial isolation window" in result.stderr
+
+
 def test_basic_capping(tmp_path: Path, cap_schema: pa.Schema) -> None:
     """Group of 4 PSMs with K=2: only top-2 by score survive."""
     h = np.uint64(12345)

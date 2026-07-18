@@ -150,6 +150,18 @@ def sample_hdf_with_incomplete_isolation_windows(tmp_path: Path, sample_data: di
 
 
 @pytest.fixture
+def sample_hdf_with_partial_isolation_window_columns(tmp_path: Path, sample_data: dict[str, Any]) -> Path:
+    return _build_speclib_hdf(
+        tmp_path / "test_speclib_isolation_partial_columns.hdf",
+        sample_data,
+        extra_precursor_cols={
+            "isolation_window_target_mz": [500.26, 450.10, 350.11, 275.50, 200.34],
+            "isolation_window_lower_offset": [0.4, 0.45, 0.5, 0.55, 0.6],
+        },
+    )
+
+
+@pytest.fixture
 def sample_arrow_split(tmp_path: Path, sample_data: dict[str, Any]) -> Path:
     root = tmp_path / "arrow_dataset"
     split_dir = root / "validation"
@@ -266,6 +278,15 @@ def test_isolation_window_columns_round_trip_hdf_arrow_hdf(
             np.testing.assert_allclose(rt_prec[col][:], orig_prec[col][:])
 
 
+def test_hdf_to_arrow_rejects_partial_isolation_window_columns(
+    sample_hdf_with_partial_isolation_window_columns: Path,
+    tmp_path: Path,
+) -> None:
+    """HDF sources with a 2-of-3 isolation-window schema fail with the HDF path in the error."""
+    with pytest.raises(IsolationWindowMetadataError, match=r"present together.*test_speclib_isolation_partial_columns"):
+        hdf_to_arrow(sample_hdf_with_partial_isolation_window_columns, tmp_path / "arrow_partial_iso")
+
+
 def test_hdf_to_arrow_rejects_incomplete_isolation_windows(
     sample_hdf_with_incomplete_isolation_windows: Path,
     tmp_path: Path,
@@ -275,6 +296,67 @@ def test_hdf_to_arrow_rejects_incomplete_isolation_windows(
         hdf_to_arrow(
             sample_hdf_with_incomplete_isolation_windows, tmp_path / "arrow_incomplete_iso", split_name="validation"
         )
+
+
+def test_arrow_to_hdf_writes_complete_isolation_window_columns(tmp_path: Path) -> None:
+    """Arrow-to-HDF preserves complete isolation-window metadata without needing an HDF round trip."""
+    split_dir = tmp_path / "arrow_complete_iso" / "validation"
+    split_dir.mkdir(parents=True)
+    _write_stream(
+        split_dir / "data-00000-of-00001.arrow",
+        {
+            "sequence": ["PEPTIDE"],
+            "charge": [2],
+            "precursor_mz": [500.25],
+            "rt": [10.5],
+            "rt_norm": [0.1],
+            "mods": [""],
+            "mod_sites": [""],
+            "nAA": [7],
+            "spec_idx": [0],
+            "isolation_window_target_mz": [500.1],
+            "isolation_window_lower_offset": [0.4],
+            "isolation_window_upper_offset": [0.6],
+            "mzs": [[100.0, 200.0]],
+            "intensities": [[1.0, 0.5]],
+        },
+    )
+
+    hdf_path = tmp_path / "complete_iso.hdf"
+    arrow_to_hdf(split_dir, hdf_path)
+
+    with h5py.File(hdf_path, "r") as handle:
+        precursor = handle["library"]["precursor_df"]
+        assert precursor["isolation_window_target_mz"][:].tolist() == [500.1]
+        assert precursor["isolation_window_lower_offset"][:].tolist() == [0.4]
+        assert precursor["isolation_window_upper_offset"][:].tolist() == [0.6]
+
+
+def test_arrow_to_hdf_rejects_partial_isolation_window_columns(tmp_path: Path) -> None:
+    """Arrow sources with a 2-of-3 isolation-window schema fail before writing HDF."""
+    split_dir = tmp_path / "arrow_partial_iso" / "validation"
+    split_dir.mkdir(parents=True)
+    _write_stream(
+        split_dir / "data-00000-of-00001.arrow",
+        {
+            "sequence": ["PEPTIDE"],
+            "charge": [2],
+            "precursor_mz": [500.25],
+            "rt": [10.5],
+            "rt_norm": [0.1],
+            "mods": [""],
+            "mod_sites": [""],
+            "nAA": [7],
+            "spec_idx": [0],
+            "isolation_window_target_mz": [500.1],
+            "isolation_window_lower_offset": [0.4],
+            "mzs": [[100.0, 200.0]],
+            "intensities": [[1.0, 0.5]],
+        },
+    )
+
+    with pytest.raises(IsolationWindowMetadataError, match=r"present together"):
+        arrow_to_hdf(split_dir, tmp_path / "partial_iso.hdf")
 
 
 def test_arrow_to_hdf_rejects_all_null_isolation_window_columns(tmp_path: Path) -> None:

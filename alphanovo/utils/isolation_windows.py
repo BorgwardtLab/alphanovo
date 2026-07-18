@@ -1,7 +1,9 @@
 """Utilities for precursor isolation-window bounds."""
 
-from typing import Literal, cast, get_args
+from collections.abc import Mapping
+from typing import Any, Literal, cast, get_args
 
+import numpy as np
 import torch
 from alphabase.constants.atom import MASS_ISOTOPE
 
@@ -39,6 +41,11 @@ def validate_precursor_match_mode(mode: str) -> PrecursorMatchMode:
     return cast("PrecursorMatchMode", mode)
 
 
+def _location_suffix(where: str) -> str:
+    """Return a human-readable location suffix for error messages."""
+    return f" in {where}" if where else ""
+
+
 def validate_isolation_window_completeness(present: set[str], *, where: str = "") -> bool:
     """Check that isolation-window metadata columns appear together.
 
@@ -65,10 +72,66 @@ def validate_isolation_window_completeness(present: set[str], *, where: str = ""
     if not available:
         return False
     if available != expected:
-        location = f" in {where}" if where else ""
+        location = _location_suffix(where)
         raise IsolationWindowMetadataError(
             f"Isolation-window metadata columns must be present together{location}: {list(ISOLATION_WINDOW_COLUMNS)}"
         )
+    return True
+
+
+def validate_isolation_window_metadata(metadata: Any, *, where: str = "") -> bool:
+    """Validate complete-or-absent isolation-window metadata.
+
+    Parameters
+    ----------
+    metadata : Any
+        Mapping-like object or DataFrame-like object containing precursor
+        metadata columns. Complete isolation-window columns are coerced to
+        ``float64`` in place when the object supports item assignment.
+    where : str, optional
+        Location description appended to error messages.
+
+    Returns
+    -------
+    bool
+        ``True`` when complete isolation-window columns are present, ``False``
+        when all three are absent.
+
+    Raises
+    ------
+    IsolationWindowMetadataError
+        If only a subset of isolation-window columns is present, any value is
+        missing, non-numeric, infinite, or any offset is negative.
+    """
+    present = set(metadata) if isinstance(metadata, Mapping) else set(metadata.columns)
+    if not validate_isolation_window_completeness(present, where=where):
+        return False
+
+    arrays: list[np.ndarray] = []
+    location = _location_suffix(where)
+    for col in ISOLATION_WINDOW_COLUMNS:
+        try:
+            arrays.append(np.asarray(metadata[col], dtype=np.float64))
+        except (TypeError, ValueError) as error:
+            raise IsolationWindowMetadataError(
+                f"Invalid isolation-window value in column {col!r}{location}."
+            ) from error
+
+    values = np.column_stack(arrays)
+    missing_rows = np.isnan(values).any(axis=1)
+    if missing_rows.any():
+        raise IsolationWindowMetadataError(
+            f"{int(missing_rows.sum())}/{len(values)} spectra have a missing or partial isolation window{location}. "
+            "Isolation-window columns must be complete for every spectrum; regenerate the source with complete "
+            "windows or drop the isolation-window columns before conversion."
+        )
+    if np.isinf(values).any():
+        raise IsolationWindowMetadataError(f"Isolation-window values must not be infinite{location}.")
+    if (values[:, 1:] < 0).any():
+        raise IsolationWindowMetadataError(f"Isolation-window offsets must be non-negative{location}.")
+
+    for idx, col in enumerate(ISOLATION_WINDOW_COLUMNS):
+        metadata[col] = values[:, idx]
     return True
 
 

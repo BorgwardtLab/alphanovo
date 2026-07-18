@@ -738,6 +738,17 @@ class MassMetrics(AbstractPeptideMetric):
     def reset(self) -> None:
         """Reset metric state."""
 
+    @staticmethod
+    def _validate_isolation_window_inputs(isolation_windows: torch.Tensor) -> None:
+        """Validate window tensor values supplied directly to a metric."""
+        windows = torch.as_tensor(isolation_windows)
+        if torch.isnan(windows).any():
+            raise ValueError("isolation_windows must not contain NaN values")
+        if torch.isinf(windows).any():
+            raise ValueError("isolation_windows must not contain infinite values")
+        if (windows[:, 1:] < 0).any():
+            raise ValueError("isolation window offsets must be non-negative")
+
     def _validate_precursor_inputs(
         self,
         prec_mz: torch.Tensor | list[torch.Tensor] | None,
@@ -760,14 +771,13 @@ class MassMetrics(AbstractPeptideMetric):
             Precursor charges.
         isolation_windows : torch.Tensor | None, optional
             Per-spectrum windows ``[target_mz, lower_offset, upper_offset]``; validated only
-            when the metric requires them. Missing/NaN rows are rejected at collate time, so
-            they are not re-checked here.
+            when the metric requires them.
 
         Raises
         ------
         ValueError
             If a required precursor input is missing, non-finite, or non-positive, or if
-            supplied isolation windows contain infinite values or negative offsets.
+            supplied isolation windows contain NaN, infinite values, or negative offsets.
         """
         if self.prec_charge_required:
             if prec_charge is None:
@@ -782,11 +792,7 @@ class MassMetrics(AbstractPeptideMetric):
             if not torch.isfinite(mz).all() or (mz <= 0).any():
                 raise ValueError("Precursor mz must be finite and positive")
         if self.isolation_windows_required and isolation_windows is not None:
-            windows = torch.as_tensor(isolation_windows)
-            if torch.isinf(windows).any():
-                raise ValueError("isolation_windows must not contain infinite values")
-            if (windows[:, 1:] < 0).any():
-                raise ValueError("isolation window offsets must be non-negative")
+            self._validate_isolation_window_inputs(isolation_windows)
 
     def aa_pep_matching(
         self,

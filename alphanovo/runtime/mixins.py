@@ -25,7 +25,7 @@ from alphanovo.model.optimizers import AdamWConfig, MuonConfig
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SystemResourceLogger
 from alphanovo.utils.data import _tensor_to_list, canonicalize_predictions, coerce_token_sequences, flatten_lists
-from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
+from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 from alphanovo.utils.progress import create_progress_bar
 
 
@@ -600,7 +600,7 @@ class InferenceMixin:
         iso_cols = list(ISOLATION_WINDOW_COLUMNS)
         isolation_windows = (
             torch.tensor(predictions_df[iso_cols].to_numpy(dtype=float))
-            if all(col in predictions_df.columns for col in iso_cols)
+            if validate_isolation_window_completeness(set(predictions_df.columns), where="predictions dataframe")
             else None
         )
 
