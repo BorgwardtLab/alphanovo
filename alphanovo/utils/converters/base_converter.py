@@ -241,7 +241,7 @@ class BaseSpectrumConverter(ABC):
             List of paths to files to process
         output_folder : Path
             Directory where the output HDF files will be saved
-        cls : type[BaseSpectrumConverter]
+        cls : type["BaseSpectrumConverter"]
             The converter class
         """
         for file_path in files:
@@ -304,7 +304,7 @@ class BaseSpectrumConverter(ABC):
             List of file patterns (like "*.hdf", "*.mgf") or explicit file paths
         output_folder : Path
             Output directory for processed files
-        converter_class : type[BaseSpectrumConverter]
+        converter_class : type["BaseSpectrumConverter"]
             The converter class to use
         n_jobs : int
             Number of parallel jobs to run
@@ -340,7 +340,7 @@ class BaseSpectrumConverter(ABC):
             Human-readable file type name (e.g., "MGF", "mzML")
         file_extension : str
             File extension pattern (e.g., "*.mgf", "*.mzML")
-        converter_class : type[BaseSpectrumConverter]
+        converter_class : type["BaseSpectrumConverter"]
             The converter class to use
 
         Returns

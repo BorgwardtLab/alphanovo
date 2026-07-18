@@ -66,39 +66,39 @@ class InferenceOutput(ModelOutput):
             isolation_windows=_cpu(self.isolation_windows),
         )
 
-    @staticmethod
-    def _gather_values(vals: list[torch.Tensor | None], field_name: str) -> torch.Tensor | None:
-        """Gather and concatenate tensor values along the batch dimension."""
+    @classmethod
+    def _gather_attribute(cls, outputs_cpu: list[Self], attr: str) -> torch.Tensor | None:
+        """Helper to gather and concatenate attributes (works for 1D, 2D, etc.)."""
+        vals = [getattr(o, attr) for o in outputs_cpu]
         present = [v for v in vals if v is not None]
         if len(present) == 0:
             return None
         if len(present) != len(vals):
-            raise ValueError(f"Some outputs have '{field_name}' while others don't; cannot concatenate.")
+            raise ValueError(f"Some outputs have '{attr}' while others don't; cannot concatenate.")
         return torch.cat(present, dim=0)
 
-    @staticmethod
-    def _gather_unequal_shape_values(
-        vals: list[torch.Tensor | None],
-        alphabet: Alphabet,
-        field_name: str,
+    @classmethod
+    def _gather_attribute_unequal_shape(
+        cls, outputs_cpu: list[Self], alphabet: Alphabet, attr: str
     ) -> torch.Tensor | None:
         """Helper to gather and pad sequences with potentially unequal lengths."""
+        vals = [getattr(o, attr) for o in outputs_cpu]
         present = [v for v in vals if v is not None]
         if len(present) == 0:
             return None
         if len(present) != len(vals):
-            raise ValueError(f"Some outputs have `{field_name}` while others don't; cannot concatenate.")
+            raise ValueError(f"Some outputs have `{attr}` while others don't; cannot concatenate.")
 
         # Determine which dimension represents sequence length for the given attribute.
         # - For logits tensors of shape (B, L, V), the sequence dimension is -2 (dim=1).
         # - For token tensors (prediction, gt_tokens) of shape (..., L), the sequence
         #   dimension is the last dimension (-1).
-        if field_name == "logits":
+        if attr == "logits":
             max_seq_len = max(tensor.size(-2) for tensor in present)
             padded_tensors = []
             for tensor in present:
                 if tensor.dim() != 3:
-                    raise ValueError(f"Expected 3D logits tensor, got {tensor.dim()}D for field `{field_name}`")
+                    raise ValueError(f"Expected 3D logits tensor, got {tensor.dim()}D for attr `{attr}`")
                 padded, mask = alphabet.pad_to_length(tensor, max_seq_len, dim=1, return_mask=True)
                 padded_tensors.append(padded.masked_fill(mask, 0.0))
         else:
@@ -159,9 +159,7 @@ class InferenceOutput(ModelOutput):
             raise ValueError("gen_config differs between InferenceOutput instances.")
         merged_config = configs[0] if len(configs) > 0 else None
 
-        prediction = cls._gather_unequal_shape_values(
-            [output.prediction for output in outputs_cpu], alphabet, "prediction"
-        )
+        prediction = cls._gather_attribute_unequal_shape(outputs_cpu, alphabet, "prediction")
 
         # Handle confidence scores: can be 1D (greedy) or 2D (beam search)
         # Validate all conf tensors have same shape (except batch dimension)
@@ -173,22 +171,18 @@ class InferenceOutput(ModelOutput):
                     f"Confidence tensors have inconsistent shapes: {[v.shape for v in conf_vals]}. "
                     "All confidence tensors must have the same shape except for batch dimension."
                 )
-            conf = cls._gather_values([output.conf for output in outputs_cpu], "conf")
+            conf = cls._gather_attribute(outputs_cpu, "conf")
         else:
             conf = None
         return cls(
-            logits=cls._gather_unequal_shape_values([output.logits for output in outputs_cpu], alphabet, "logits"),
+            logits=cls._gather_attribute_unequal_shape(outputs_cpu, alphabet, "logits"),
             conf=conf,
             prediction=prediction,
-            spec_idx=cls._gather_values([output.spec_idx for output in outputs_cpu], "spec_idx"),
+            spec_idx=cls._gather_attribute(outputs_cpu, "spec_idx"),
             gen_config=merged_config,
-            gt_tokens=cls._gather_unequal_shape_values(
-                [output.gt_tokens for output in outputs_cpu], alphabet, "gt_tokens"
-            ),
-            precursors=cls._gather_values([output.precursors for output in outputs_cpu], "precursors"),
-            isolation_windows=cls._gather_values(
-                [output.isolation_windows for output in outputs_cpu], "isolation_windows"
-            ),
+            gt_tokens=cls._gather_attribute_unequal_shape(outputs_cpu, alphabet, "gt_tokens"),
+            precursors=cls._gather_attribute(outputs_cpu, "precursors"),
+            isolation_windows=cls._gather_attribute(outputs_cpu, "isolation_windows"),
         )
 
     def to_df(self) -> pd.DataFrame:
