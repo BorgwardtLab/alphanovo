@@ -122,25 +122,6 @@ The search launcher sets `setup: ["export SLURM_CPU_BIND=none"]`. Submitit runs 
 hyperthreaded allocation. Note that `--hint=multithread` does not lift this binding and
 `srun --threads-per-core` is rejected when it exceeds the job allocation.
 
-Size the search allocation with the hardware benchmark rather than by guessing:
-
-```bash
-uv run python -m scripts.dia_search.benchmark_hardware run \
-  --dataset humanp1 \
-  --artifact-root /path/to/benchmark \
-  --output-root /path/to/scratch \
-  --cores 64 \
-  --raw-file-count 8 \
-  --output /path/to/hardware-benchmark/64c.json
-
-uv run python -m scripts.dia_search.benchmark_hardware summarize --root /path/to/hardware-benchmark
-```
-
-Submit one arm per job, with `--cores` matching `--cpus-per-task`; the arm aborts if they disagree.
-`summarize` reports the fastest arm and the smallest arm within 10% of it, but emits
-`production_mem_gb` and `production_timeout_min` only when every arm searched the full dataset,
-because a subset never reaches the cross-run match-between-runs phase that dominates peak memory.
-
 ## Search modes
 
 The `speclib.mode` setting selects library generation and DIA-NN digestion behavior:
@@ -160,7 +141,7 @@ uv run python scripts/dia_search.py \
   tools.dotnet_root=/path/to/dotnet/root
 ```
 
-The workflow isolates .NET CLI state in a mode-`0700`, per-user directory below `TMPDIR` (or the system temporary directory) rather than writing beneath `paths.output_dir` or the SDK installation. First-time experience, logo, and telemetry output are disabled. The standalone temporary-storage benchmark accepts the equivalent runtime override as `--dotnet-root /path/to/dotnet/root`.
+The workflow isolates .NET CLI state in a mode-`0700`, per-user directory below `TMPDIR` (or the system temporary directory) rather than writing beneath `paths.output_dir` or the SDK installation. First-time experience, logo, and telemetry output are disabled.
 
 ## Spectral-library environment
 
