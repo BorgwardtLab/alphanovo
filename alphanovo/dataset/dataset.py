@@ -59,7 +59,7 @@ class BaseSpectraDataset(Dataset):
         """
         if not self._load_isolation_windows:
             return
-        if not validate_isolation_window_completeness(available, where=where):
+        if not validate_isolation_window_completeness(available, where=where, strict=True):
             raise IsolationWindowMissing(
                 f"Isolation-window loading was requested but {where} has none of "
                 f"{list(ISOLATION_WINDOW_COLUMNS)}. Provide isolation windows or use precursor_match_mode='ppm'."

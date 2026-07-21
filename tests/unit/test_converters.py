@@ -26,7 +26,6 @@ import typer
 from alphabase.spectral_library.flat import SpecLibFlat
 from pyprojroot import here
 
-from alphanovo.errors import IsolationWindowInvalid, IsolationWindowMissing
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from alphanovo.utils.converters.modification_parser import Modification, ModificationConfig, ModificationParser
@@ -629,8 +628,11 @@ class TestMzMLParser:
         assert info["isolation_window_lower_offset"] == 0.4
         assert info["isolation_window_upper_offset"] == 0.6
 
-    def test_extract_precursor_info_without_isolation_window_raises(self):
-        """Missing isolation-window metadata fails loudly: window-mode scoring needs a window."""
+    def test_extract_precursor_info_without_isolation_window_records_nan(self, caplog):
+        """A missing isolation window is recorded as NaN and warned, not raised.
+
+        Enforcement is deferred to the inference scoring chokepoint (window mode).
+        """
         spectrum = {
             "precursorList": {
                 "precursor": {
@@ -647,19 +649,23 @@ class TestMzMLParser:
             "id": "scan=123",
         }
 
-        with pytest.raises(IsolationWindowMissing, match="no isolation window"):
-            MzMLParser._extract_precursor_info(spectrum, 0)
+        info = MzMLParser._extract_precursor_info(spectrum, 0)
+
+        assert np.isnan(info["isolation_window_target_mz"])
+        assert np.isnan(info["isolation_window_lower_offset"])
+        assert np.isnan(info["isolation_window_upper_offset"])
+        assert "no isolation window" in caplog.text
 
     @pytest.mark.parametrize(
-        ("field", "value", "match"),
+        ("field", "value"),
         [
-            ("isolation window target m/z", float("inf"), "Invalid isolation-window value"),
-            ("isolation window lower offset", "bad", "Invalid isolation-window value"),
-            ("isolation window upper offset", -0.1, "offsets must be non-negative"),
+            ("isolation window target m/z", float("inf")),
+            ("isolation window lower offset", "bad"),
+            ("isolation window upper offset", -0.1),
         ],
     )
-    def test_extract_precursor_info_malformed_isolation_window_raises(self, field, value, match):
-        """Malformed isolation-window metadata should fail conversion."""
+    def test_extract_precursor_info_malformed_isolation_window_records_nan(self, field, value, caplog):
+        """Malformed isolation-window metadata is recorded as NaN and warned, not raised."""
         isolation_window = {
             "isolation window target m/z": 501.0,
             "isolation window lower offset": 0.4,
@@ -683,11 +689,15 @@ class TestMzMLParser:
             "id": "scan=123",
         }
 
-        with pytest.raises(IsolationWindowInvalid, match=match):
-            MzMLParser._extract_precursor_info(spectrum, 0)
+        info = MzMLParser._extract_precursor_info(spectrum, 0)
 
-    def test_process_single_file_propagates_malformed_isolation_window(self, tmp_path, monkeypatch):
-        """Malformed isolation metadata should not be swallowed as a skipped spectrum."""
+        assert np.isnan(info["isolation_window_target_mz"])
+        assert np.isnan(info["isolation_window_lower_offset"])
+        assert np.isnan(info["isolation_window_upper_offset"])
+        assert "recording nan" in caplog.text.lower()
+
+    def test_process_single_file_records_nan_for_incomplete_isolation_window(self, tmp_path, monkeypatch, caplog):
+        """An incomplete isolation window is recorded as NaN; the spectrum is still written."""
 
         class FakeMzML:
             def __init__(self, spectra):
@@ -725,8 +735,10 @@ class TestMzMLParser:
             lambda *args, **kwargs: FakeMzML([spectrum]),
         )
 
-        with pytest.raises(IsolationWindowMissing, match="Missing isolation-window field"):
-            MzMLParser.process_single_file(tmp_path / "bad.mzML", tmp_path)
+        count = MzMLParser.process_single_file(tmp_path / "bad.mzML", tmp_path)
+
+        assert count == 1
+        assert "missing isolation-window field" in caplog.text
 
     def test_required_precursor_fields(self):
         """Test that required fields are defined."""

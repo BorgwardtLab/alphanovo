@@ -1,5 +1,6 @@
 """Tests for isolation-window metadata helpers."""
 
+import numpy as np
 import pytest
 import torch
 
@@ -64,21 +65,22 @@ def test_completeness_true_when_full_triple_present() -> None:
     assert validate_isolation_window_completeness({"charge", *ISOLATION_WINDOW_COLUMNS}) is True
 
 
-def test_completeness_raises_on_partial_triple() -> None:
+def test_completeness_warns_on_partial_triple(caplog) -> None:
     partial = {ISOLATION_WINDOW_COLUMNS[0], ISOLATION_WINDOW_COLUMNS[1]}
-    with pytest.raises(IsolationWindowMissing, match="Isolation-window metadata columns must be present together"):
-        validate_isolation_window_completeness(partial)
+    assert validate_isolation_window_completeness(partial, where="test") is False
+    assert "Incomplete isolation-window metadata columns" in caplog.text
 
 
-def test_metadata_rejects_nan_rows() -> None:
+def test_metadata_warns_on_nan_rows_and_preserves_them(caplog) -> None:
     metadata = {
         "isolation_window_target_mz": [500.1, 600.2],
         "isolation_window_lower_offset": [0.4, float("nan")],
         "isolation_window_upper_offset": [0.6, 0.7],
     }
 
-    with pytest.raises(IsolationWindowMissing, match="missing or partial isolation window"):
-        validate_isolation_window_metadata(metadata, where="test metadata")
+    assert validate_isolation_window_metadata(metadata, where="test metadata") is True
+    assert np.isnan(metadata["isolation_window_lower_offset"][1])
+    assert "missing or invalid isolation window" in caplog.text
 
 
 def test_metadata_coerces_complete_columns_to_float() -> None:

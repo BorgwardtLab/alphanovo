@@ -14,7 +14,7 @@ from loguru import logger
 from pyteomics import mzml
 from tqdm import tqdm
 
-from alphanovo.errors import IsolationWindowInvalid, IsolationWindowMissing
+from alphanovo.errors import IsolationWindowInvalid
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
 from alphanovo.utils.converters.modification_parser import ModificationParser
 from alphanovo.utils.windows import validate_isolation_window_values
@@ -56,30 +56,44 @@ class MzMLParser(BaseSpectrumConverter):
     )
 
     @staticmethod
-    def _extract_isolation_window_info(precursor_info: dict) -> dict[str, float]:
+    def _extract_isolation_window_info(precursor_info: dict, spectrum_index: int) -> dict[str, float]:
+        """Extract the per-spectrum isolation window, or ``NaN`` when absent or invalid.
+
+        A missing or malformed window is not fatal in the converter: it is recorded as
+        ``NaN`` and warned about, then enforced at the inference scoring chokepoint in
+        window mode. ppm-mode inference is unaffected.
+        """
+        nan_window = dict.fromkeys((column for column, _ in MzMLParser.ISOLATION_WINDOW_FIELDS), float("nan"))
         isolation_window = precursor_info.get("isolationWindow")
         if isolation_window is None:
-            raise IsolationWindowMissing(
-                "Spectrum has no isolation window in the mzML; window-mode precursor scoring "
-                "requires one for every spectrum."
-            )
+            logger.warning(f"Spectrum {spectrum_index}: no isolation window in mzML; recording NaN.")
+            return nan_window
 
         window: dict[str, float] = {}
         for column, mzml_field in MzMLParser.ISOLATION_WINDOW_FIELDS:
             if mzml_field not in isolation_window:
-                raise IsolationWindowMissing(f"Missing isolation-window field: {mzml_field}")
+                logger.warning(
+                    f"Spectrum {spectrum_index}: missing isolation-window field {mzml_field!r}; recording NaN."
+                )
+                return nan_window
             try:
                 window[column] = float(isolation_window[mzml_field])
-            except (TypeError, ValueError) as error:
-                raise IsolationWindowInvalid(
-                    f"Invalid isolation-window value for {mzml_field}: {isolation_window[mzml_field]!r}"
-                ) from error
+            except (TypeError, ValueError):
+                logger.warning(
+                    f"Spectrum {spectrum_index}: invalid isolation-window value for {mzml_field}: "
+                    f"{isolation_window[mzml_field]!r}; recording NaN."
+                )
+                return nan_window
 
-        validate_isolation_window_values(
-            window["isolation_window_target_mz"],
-            window["isolation_window_lower_offset"],
-            window["isolation_window_upper_offset"],
-        )
+        try:
+            validate_isolation_window_values(
+                window["isolation_window_target_mz"],
+                window["isolation_window_lower_offset"],
+                window["isolation_window_upper_offset"],
+            )
+        except IsolationWindowInvalid as error:
+            logger.warning(f"Spectrum {spectrum_index}: {error} Recording NaN.")
+            return nan_window
         return window
 
     @staticmethod
@@ -103,10 +117,6 @@ class MzMLParser(BaseSpectrumConverter):
         ------
         ValueError
             If a required precursor field is missing or invalid.
-        IsolationWindowMissing
-            If the precursor carries no isolation window or a required field is missing.
-        IsolationWindowInvalid
-            If isolation-window metadata is non-finite or has negative offsets.
         """
         try:
             precursor_info = spectrum["precursorList"]["precursor"]
@@ -132,7 +142,7 @@ class MzMLParser(BaseSpectrumConverter):
         except (KeyError, IndexError, TypeError, ValueError) as e:
             raise ValueError(f"Missing or invalid precursor field: {e!r}") from e
 
-        isolation_window_data = MzMLParser._extract_isolation_window_info(precursor_info)
+        isolation_window_data = MzMLParser._extract_isolation_window_info(precursor_info, spectrum_index)
 
         return {
             "precursor_mz": precursor_mz,
@@ -210,8 +220,6 @@ class MzMLParser(BaseSpectrumConverter):
 
                     precursor_list.append(precursor_data)
 
-                except (IsolationWindowMissing, IsolationWindowInvalid):
-                    raise
                 except ValueError as e:
                     logger.warning(f"Skipping spectrum {spectrum_index} in {mzml_file.name}: {e}")
                     continue

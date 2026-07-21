@@ -137,7 +137,7 @@ class Collator:
         window columns are present and raises on a partial subset. Missing per-item
         *values* become ``NaN`` rows, validated by ``_validate_isolation_window_tensor``.
         """
-        if not validate_isolation_window_completeness(set(batch[0]), where="collated batch"):
+        if not validate_isolation_window_completeness(set(batch[0]), where="collated batch", strict=True):
             return None
 
         windows = torch.tensor(

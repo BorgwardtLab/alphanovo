@@ -7,9 +7,11 @@ from typing import Any, Literal, cast, get_args
 
 import h5py
 import numpy as np
+import pandas as pd
 import pyarrow as pa
 import torch
 from alphabase.constants.atom import MASS_ISOTOPE
+from loguru import logger
 from pyarrow import ipc
 
 from alphanovo.errors import IsolationWindowInvalid, IsolationWindowMissing
@@ -83,26 +85,35 @@ def validate_isolation_window_values(target_mz: float, lower_offset: float, uppe
         raise IsolationWindowInvalid("Isolation-window offsets must be non-negative.")
 
 
-def validate_isolation_window_completeness(present: set[str], *, where: str = "") -> bool:
+def validate_isolation_window_completeness(present: set[str], *, where: str = "", strict: bool = False) -> bool:
     """Check that isolation-window metadata columns appear together.
+
+    Upstream (converters and preprocessing) never aborts on window problems: an
+    incomplete column set is warned about and treated as absent. Window presence
+    and values are enforced only at the inference scoring chokepoint (``strict=True``
+    here at collate/dataset-load time, and ``validate_isolation_window_tensor``).
 
     Parameters
     ----------
     present : set[str]
         Column names available in the source.
     where : str, optional
-        Location description appended to the error message.
+        Location description appended to the message.
+    strict : bool, optional
+        When ``True`` (inference scoring chokepoint), a partial column subset raises
+        ``IsolationWindowMissing``. When ``False`` (default, converters and
+        preprocessing), a partial subset is warned about and treated as absent.
 
     Returns
     -------
     bool
         ``True`` when all three isolation-window columns are present, ``False``
-        when none are.
+        when none are or when only a subset is present (a warning is logged).
 
     Raises
     ------
     IsolationWindowMissing
-        If only a strict, non-empty subset of the columns is present.
+        If ``strict`` and only a non-empty subset of the columns is present.
     """
     expected = set(ISOLATION_WINDOW_COLUMNS)
     available = present & expected
@@ -110,14 +121,29 @@ def validate_isolation_window_completeness(present: set[str], *, where: str = ""
         return False
     if available != expected:
         location = _location_suffix(where)
-        raise IsolationWindowMissing(
-            f"Isolation-window metadata columns must be present together{location}: {list(ISOLATION_WINDOW_COLUMNS)}"
+        if strict:
+            raise IsolationWindowMissing(
+                f"Isolation-window metadata columns must be present together{location}: "
+                f"{list(ISOLATION_WINDOW_COLUMNS)}"
+            )
+        logger.warning(
+            f"Incomplete isolation-window metadata columns{location}: found {sorted(available)}, "
+            f"expected {list(ISOLATION_WINDOW_COLUMNS)}. Treating as absent."
         )
+        return False
     return True
 
 
 def validate_isolation_window_metadata(metadata: Any, *, where: str = "") -> bool:
-    """Validate complete-or-absent isolation-window metadata.
+    """Sanitize isolation-window metadata, warning on unusable rows.
+
+    Upstream policy: never abort on a missing or invalid window. Complete
+    isolation-window columns are coerced to ``float64`` in place (non-numeric
+    entries become ``NaN``); rows that are missing (``NaN``), infinite, or have a
+    negative offset are warned about but left as-is. Presence and values are
+    enforced only at the inference scoring chokepoint
+    (``validate_isolation_window_tensor`` at collate time), so ppm-mode inference
+    is unaffected and window-mode inference still fails loudly.
 
     Parameters
     ----------
@@ -126,45 +152,30 @@ def validate_isolation_window_metadata(metadata: Any, *, where: str = "") -> boo
         metadata columns. Complete isolation-window columns are coerced to
         ``float64`` in place when the object supports item assignment.
     where : str, optional
-        Location description appended to error messages.
+        Location description appended to the warning message.
 
     Returns
     -------
     bool
         ``True`` when complete isolation-window columns are present, ``False``
-        when all three are absent.
-
-    Raises
-    ------
-    IsolationWindowMissing
-        If only a subset of isolation-window columns is present, or any value is missing.
-    IsolationWindowInvalid
-        If any value is non-numeric, infinite, or any offset is negative.
+        when all three are absent (or only a subset is present).
     """
     present = set(metadata) if isinstance(metadata, Mapping) else set(metadata.columns)
     if not validate_isolation_window_completeness(present, where=where):
         return False
 
-    arrays: list[np.ndarray] = []
     location = _location_suffix(where)
-    for col in ISOLATION_WINDOW_COLUMNS:
-        try:
-            arrays.append(np.asarray(metadata[col], dtype=np.float64))
-        except (TypeError, ValueError) as error:
-            raise IsolationWindowInvalid(f"Invalid isolation-window value in column {col!r}{location}.") from error
-
+    arrays = [
+        pd.to_numeric(pd.Series(np.asarray(metadata[col]).ravel()), errors="coerce").to_numpy(dtype=np.float64)
+        for col in ISOLATION_WINDOW_COLUMNS
+    ]
     values = np.column_stack(arrays)
-    missing_rows = np.isnan(values).any(axis=1)
-    if missing_rows.any():
-        raise IsolationWindowMissing(
-            f"{int(missing_rows.sum())}/{len(values)} spectra have a missing or partial isolation window{location}. "
-            "Isolation-window columns must be complete for every spectrum; regenerate the source with complete "
-            "windows or drop the isolation-window columns before conversion."
+    unusable = np.isnan(values).any(axis=1) | np.isinf(values).any(axis=1) | (values[:, 1:] < 0).any(axis=1)
+    if unusable.any():
+        logger.warning(
+            f"{int(unusable.sum())}/{len(values)} spectra have a missing or invalid isolation window{location}; "
+            "left as-is and enforced at inference in window mode."
         )
-    if np.isinf(values).any():
-        raise IsolationWindowInvalid(f"Isolation-window values must not be infinite{location}.")
-    if (values[:, 1:] < 0).any():
-        raise IsolationWindowInvalid(f"Isolation-window offsets must be non-negative{location}.")
 
     for idx, col in enumerate(ISOLATION_WINDOW_COLUMNS):
         metadata[col] = values[:, idx]

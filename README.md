@@ -53,7 +53,9 @@ Inference mode defaults to `inference.precursor_match_mode=window`. Unless switc
 to `inference.precursor_match_mode=ppm`, which uses much tighter and potentially
 unrealistic precursor mass tolerances, window mode requires the three per-spectrum
 columns `isolation_window_target_mz`, `isolation_window_lower_offset`, and
-`isolation_window_upper_offset`. Inference fails if window metadata is absent.
+`isolation_window_upper_offset`. Missing or invalid windows do not abort conversion or
+preprocessing (they are recorded as `NaN` and warned); window-mode inference instead
+fails loudly when a required per-spectrum window is absent or invalid.
 
 See [Precursor matching](docs/precursor_matching.md) for guidance on choosing
 between isolation-window and ppm precursor matching during inference.

@@ -121,8 +121,8 @@ def _run_cap_script(
     return subprocess.run(command, check=True, capture_output=True, text=True)  # noqa: S603
 
 
-def test_cap_rejects_incomplete_isolation_windows(tmp_path: Path, cap_schema: pa.Schema) -> None:
-    """Capping fails before writing a fresh dataset with missing isolation windows."""
+def test_cap_warns_on_incomplete_isolation_windows(tmp_path: Path, cap_schema: pa.Schema) -> None:
+    """Capping warns and still writes output when isolation windows are incomplete."""
     schema = pa.schema(
         [
             *cap_schema,
@@ -166,8 +166,8 @@ def test_cap_rejects_incomplete_isolation_windows(tmp_path: Path, cap_schema: pa
         text=True,
     )
 
-    assert result.returncode != 0
-    assert "missing or partial isolation window" in result.stderr
+    assert result.returncode == 0
+    assert list(output.rglob("*.arrow"))
 
 
 def test_basic_capping(tmp_path: Path, cap_schema: pa.Schema) -> None:

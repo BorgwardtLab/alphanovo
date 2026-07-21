@@ -143,12 +143,12 @@ def v07_validation_dir(tmp_path: Path) -> Path:
     return validation_dir
 
 
-def test_split_materialized_hf_dataset_rejects_incomplete_isolation_windows(
+def test_split_materialized_hf_dataset_warns_on_incomplete_isolation_windows(
     tmp_path: Path,
     precursor_schema: pa.Schema,
     v07_validation_dir: Path,
 ) -> None:
-    """Splitting fails before materializing output shards with missing isolation windows."""
+    """Splitting warns and still materializes output shards when isolation windows are incomplete."""
     schema = pa.schema(
         [
             *precursor_schema,
@@ -191,8 +191,8 @@ def test_split_materialized_hf_dataset_rejects_incomplete_isolation_windows(
         text=True,
     )
 
-    assert result.returncode != 0
-    assert "missing or partial isolation window" in result.stderr
+    assert result.returncode == 0
+    assert list((tmp_path / "hf_split_bad_iso").rglob("*.arrow"))
 
 
 def test_split_materialized_hf_dataset_cli(

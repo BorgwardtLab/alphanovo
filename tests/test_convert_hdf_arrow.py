@@ -15,7 +15,6 @@ from datasets import DatasetInfo
 from pyarrow import ipc
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset
-from alphanovo.errors import IsolationWindowInvalid, IsolationWindowMissing
 from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS
 from scripts.preprocessing.convert_hdf_arrow import arrow_to_hdf, hdf_to_arrow
 
@@ -278,24 +277,28 @@ def test_isolation_window_columns_round_trip_hdf_arrow_hdf(
             np.testing.assert_allclose(rt_prec[col][:], orig_prec[col][:])
 
 
-def test_hdf_to_arrow_rejects_partial_isolation_window_columns(
+def test_hdf_to_arrow_warns_on_partial_isolation_window_columns(
     sample_hdf_with_partial_isolation_window_columns: Path,
     tmp_path: Path,
+    caplog,
 ) -> None:
-    """HDF sources with a 2-of-3 isolation-window schema fail with the HDF path in the error."""
-    with pytest.raises(IsolationWindowMissing, match=r"present together.*test_speclib_isolation_partial_columns"):
-        hdf_to_arrow(sample_hdf_with_partial_isolation_window_columns, tmp_path / "arrow_partial_iso")
+    """A 2-of-3 isolation-window schema is warned about and treated as absent, not rejected."""
+    arrow_dir = tmp_path / "arrow_partial_iso"
+    hdf_to_arrow(sample_hdf_with_partial_isolation_window_columns, arrow_dir)
+    assert "Incomplete isolation-window metadata columns" in caplog.text
+    assert list((arrow_dir / "validation").glob("data-*.arrow"))
 
 
-def test_hdf_to_arrow_rejects_incomplete_isolation_windows(
+def test_hdf_to_arrow_warns_on_incomplete_isolation_windows(
     sample_hdf_with_incomplete_isolation_windows: Path,
     tmp_path: Path,
+    caplog,
 ) -> None:
-    """Isolation-window columns present but missing on some spectra fail conversion loudly."""
-    with pytest.raises(IsolationWindowMissing, match=r"missing or partial isolation"):
-        hdf_to_arrow(
-            sample_hdf_with_incomplete_isolation_windows, tmp_path / "arrow_incomplete_iso", split_name="validation"
-        )
+    """Isolation-window columns present but missing on some spectra convert with a warning."""
+    arrow_dir = tmp_path / "arrow_incomplete_iso"
+    hdf_to_arrow(sample_hdf_with_incomplete_isolation_windows, arrow_dir, split_name="validation")
+    assert "missing or invalid isolation window" in caplog.text
+    assert list((arrow_dir / "validation").glob("data-*.arrow"))
 
 
 def test_arrow_to_hdf_writes_complete_isolation_window_columns(tmp_path: Path) -> None:
@@ -332,8 +335,8 @@ def test_arrow_to_hdf_writes_complete_isolation_window_columns(tmp_path: Path) -
         assert precursor["isolation_window_upper_offset"][:].tolist() == [0.6]
 
 
-def test_arrow_to_hdf_rejects_partial_isolation_window_columns(tmp_path: Path) -> None:
-    """Arrow sources with a 2-of-3 isolation-window schema fail before writing HDF."""
+def test_arrow_to_hdf_warns_on_partial_isolation_window_columns(tmp_path: Path, caplog) -> None:
+    """Arrow sources with a 2-of-3 isolation-window schema convert with a warning."""
     split_dir = tmp_path / "arrow_partial_iso" / "validation"
     split_dir.mkdir(parents=True)
     _write_stream(
@@ -355,12 +358,14 @@ def test_arrow_to_hdf_rejects_partial_isolation_window_columns(tmp_path: Path) -
         },
     )
 
-    with pytest.raises(IsolationWindowMissing, match=r"present together"):
-        arrow_to_hdf(split_dir, tmp_path / "partial_iso.hdf")
+    hdf_path = tmp_path / "partial_iso.hdf"
+    arrow_to_hdf(split_dir, hdf_path)
+    assert "Incomplete isolation-window metadata columns" in caplog.text
+    assert hdf_path.exists()
 
 
-def test_arrow_to_hdf_rejects_all_null_isolation_window_columns(tmp_path: Path) -> None:
-    """Isolation-window columns present but all-null fail conversion; windows are never fabricated."""
+def test_arrow_to_hdf_warns_on_all_null_isolation_window_columns(tmp_path: Path, caplog) -> None:
+    """All-null isolation-window columns convert with a warning; values are preserved as NaN."""
     root = tmp_path / "arrow_null_iso"
     split_dir = root / "validation"
     split_dir.mkdir(parents=True)
@@ -383,8 +388,12 @@ def test_arrow_to_hdf_rejects_all_null_isolation_window_columns(tmp_path: Path) 
             "intensities": [[1.0, 0.5]],
         },
     )
-    with pytest.raises(IsolationWindowMissing, match=r"missing or partial isolation"):
-        arrow_to_hdf(split_dir, tmp_path / "null_iso.hdf")
+    hdf_path = tmp_path / "null_iso.hdf"
+    arrow_to_hdf(split_dir, hdf_path)
+    assert "missing or invalid isolation window" in caplog.text
+    with h5py.File(hdf_path, "r") as handle:
+        target = handle["library"]["precursor_df"]["isolation_window_target_mz"][:]
+    assert np.isnan(target).all()
 
 
 @pytest.mark.parametrize(
@@ -407,10 +416,12 @@ def test_arrow_to_hdf_rejects_all_null_isolation_window_columns(tmp_path: Path) 
         },
     ],
 )
-def test_arrow_to_hdf_rejects_malformed_isolation_window_rows(
+def test_arrow_to_hdf_warns_on_malformed_isolation_window_rows(
     tmp_path: Path,
     isolation_columns: dict[str, list],
+    caplog,
 ) -> None:
+    """Malformed isolation-window rows convert with a warning; enforcement is deferred to inference."""
     split_dir = tmp_path / "arrow_bad_iso" / "validation"
     split_dir.mkdir(parents=True)
     _write_stream(
@@ -431,8 +442,10 @@ def test_arrow_to_hdf_rejects_malformed_isolation_window_rows(
         },
     )
 
-    with pytest.raises(IsolationWindowInvalid, match=r"Isolation-window|Invalid isolation-window"):
-        arrow_to_hdf(split_dir, tmp_path / "bad_iso.hdf")
+    hdf_path = tmp_path / "bad_iso.hdf"
+    arrow_to_hdf(split_dir, hdf_path)
+    assert "missing or invalid isolation window" in caplog.text
+    assert hdf_path.exists()
 
 
 def test_hdf_arrow_hdf_round_trip(sample_hdf: Path, tmp_path: Path) -> None:

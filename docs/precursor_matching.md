@@ -8,7 +8,7 @@ constrained decoding and when applying beam confidence penalties. The
 
 | Mode | Matching bounds | Requirements | Expected trade-off |
 | --- | --- | --- | --- |
-| `window` | The per-spectrum isolation window from the mzML file | A complete isolation window for every spectrum | Higher recall, lower precision |
+| `window` | The per-spectrum isolation window from the mzML file | A per-spectrum window at inference (enforced there, not at conversion; see below) | Higher recall, lower precision |
 | `ppm` | `inference.precursor_mass_tol` around the reported precursor m/z | No isolation-window metadata | Higher precision, lower recall |
 
 Use `window` to maximize recall and discovery when complete isolation-window
@@ -31,6 +31,33 @@ inference:
 
 `precursor_mass_tol` is used only in `ppm` mode. `isotope_error_range` specifies
 the isotope errors considered with either type of matching bound.
+
+## Missing or invalid isolation windows
+
+The isolation window is only required at inference in `window` mode, and it is
+enforced at a single point: the scoring chokepoint (collate, decoding, metrics, and
+external evaluation, all via `validate_isolation_window_tensor`).
+
+Everything upstream is deliberately lenient and never aborts on a window problem:
+
+- The mzML converter records `NaN` for the three isolation-window columns and logs a
+  warning when a spectrum has no isolation window, is missing a field, or carries a
+  non-finite or negative-offset value. Every spectrum is still written.
+- The HDF/Arrow preprocessing steps (`convert_hdf_arrow`, `preprocess_training_data`,
+  `merge_speclibs`, `filter_validation_data`, `reshard`, `cap_psm_per_group`,
+  `split_materialized_hf_dataset`) coerce the columns to `float64`, warn about missing
+  or invalid rows, and pass them through unchanged. A partial column schema (some but
+  not all three columns) is warned about and treated as absent.
+
+The problem surfaces only when the data is actually used:
+
+- In `ppm` mode the isolation-window columns are ignored, so data with missing or
+  invalid windows converts and runs without error.
+- In `window` mode a `NaN` row raises `IsolationWindowMissing` and an infinite or
+  negative-offset row raises `IsolationWindowInvalid` at collate time; a source whose
+  window columns are entirely absent (or only partially present) raises
+  `IsolationWindowMissing` when the dataset is loaded. Use `ppm` mode, or regenerate
+  the source with complete windows, to resolve it.
 
 ## Why `ppm` loses recall
 

@@ -135,8 +135,8 @@ def test_reshard_shuffle_deterministic(
     assert [r["id"] for r in rows1] == [r["id"] for r in rows2]
 
 
-def test_reshard_rejects_incomplete_isolation_windows(tmp_path: Path) -> None:
-    """Resharding fails before writing a fresh dataset with missing isolation windows."""
+def test_reshard_warns_on_incomplete_isolation_windows(tmp_path: Path) -> None:
+    """Resharding warns and still writes output when isolation windows are incomplete."""
     schema = pa.schema(
         [
             pa.field("id", pa.int64()),
@@ -181,5 +181,5 @@ def test_reshard_rejects_incomplete_isolation_windows(tmp_path: Path) -> None:
         text=True,
     )
 
-    assert result.returncode != 0
-    assert "missing or partial isolation window" in result.stderr
+    assert result.returncode == 0
+    assert list((tmp_path / "reshard_bad_output").rglob("*.arrow"))
