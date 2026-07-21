@@ -17,10 +17,10 @@ SMOKE_ROOT=$OUTPUT_ROOT/fa2_smoke/$SLURM_JOB_ID
 
 cd "$WORKTREE"
 PEAK_PATH=$(uv run --no-sync python -c \
-  'from alphanovo.tto.batch import load_batch_manifest; import sys; manifest=load_batch_manifest(sys.argv[1]); print(next(item.source_hdf for item in manifest.injections if item.name == "C12"))' \
+  'from pathlib import Path; from alphanovo.tto.batch import load_batch_manifest; import sys; manifest=load_batch_manifest(Path(sys.argv[1])); print(next(item.source_hdf for item in manifest.injections if item.name == "C12"))' \
   "$MANIFEST")
 CHECKPOINT_PATH=$(uv run --no-sync python -c \
-  'from alphanovo.tto.batch import load_batch_manifest; import sys; print(load_batch_manifest(sys.argv[1]).checkpoint)' \
+  'from pathlib import Path; from alphanovo.tto.batch import load_batch_manifest; import sys; print(load_batch_manifest(Path(sys.argv[1])).checkpoint)' \
   "$MANIFEST")
 test -s "$CHECKPOINT_PATH"
 mkdir -p "$SMOKE_ROOT"

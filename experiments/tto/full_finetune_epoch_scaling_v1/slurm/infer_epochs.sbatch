@@ -26,7 +26,7 @@ CHECKPOINT_PATH=$CHECKPOINT_DIR/model_state.ckpt
 
 cd "$WORKTREE"
 PEAK_PATH=$(uv run --no-sync python -c \
-  'import sys; from alphanovo.tto.batch import load_batch_manifest; manifest=load_batch_manifest(sys.argv[1]); print(next(item.source_hdf for item in manifest.injections if item.name == sys.argv[2]))' \
+  'import sys; from pathlib import Path; from alphanovo.tto.batch import load_batch_manifest; manifest=load_batch_manifest(Path(sys.argv[1])); print(next(item.source_hdf for item in manifest.injections if item.name == sys.argv[2]))' \
   "$MANIFEST" "$HELD_OUT")
 SOURCE_STEM=$(basename "$PEAK_PATH" .hdf)
 test -s "$CHECKPOINT_PATH"
