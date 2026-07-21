@@ -1540,12 +1540,13 @@ class TestReferenceFileComparison:
                 assert col in reference_lib._fragment_df.columns
 
             # Check that data in common columns matches
-            common_cols = (
-                set(converted_lib.precursor_df.columns)
-                & set(reference_lib.precursor_df.columns)
-                - set(ISOLATION_WINDOW_COLUMNS)
-            )
+            common_cols = set(converted_lib.precursor_df.columns) & set(reference_lib.precursor_df.columns)
             for col in common_cols:
+                if col in ISOLATION_WINDOW_COLUMNS:
+                    assert converted_lib.precursor_df[col].isna().all()
+                    assert reference_lib.precursor_df[col].notna().all()
+                    continue
+
                 conv_dtype = converted_lib.precursor_df[col].dtype
                 ref_dtype = reference_lib.precursor_df[col].dtype
 
