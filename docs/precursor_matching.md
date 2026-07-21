@@ -40,9 +40,10 @@ external evaluation, all via `validate_isolation_window_tensor`).
 
 Everything upstream is deliberately lenient and never aborts on a window problem:
 
-- The mzML converter records `NaN` for the three isolation-window columns and logs a
-  warning when a spectrum has no isolation window, is missing a field, or carries a
-  non-finite or negative-offset value. Every spectrum is still written.
+- The mzML and MGF converters record `NaN` for all three isolation-window columns
+  when a spectrum has no usable window, has incomplete or nonnumeric metadata, or
+  carries a non-finite or negative-offset value. The spectrum is still written; mzML
+  logs per-spectrum warnings, while MGF emits the per-file summary described below.
 - The HDF/Arrow preprocessing steps (`convert_hdf_arrow`, `preprocess_training_data`,
   `merge_speclibs`, `filter_validation_data`, `reshard`, `cap_psm_per_group`,
   `split_materialized_hf_dataset`) coerce the columns to `float64`, warn about missing
@@ -58,6 +59,27 @@ The problem surfaces only when the data is actually used:
   window columns are entirely absent (or only partially present) raises
   `IsolationWindowMissing` when the dataset is loaded. Use `ppm` mode, or regenerate
   the source with complete windows, to resolve it.
+
+### MGF metadata
+
+The MGF converter always writes the three canonical HDF isolation-window columns. It
+recognizes either:
+
+- `ISOLATION_WINDOW_TARGET_MZ`, `ISOLATION_WINDOW_LOWER_OFFSET`, and
+  `ISOLATION_WINDOW_UPPER_OFFSET`; or
+- `ISOLATION_WINDOW_TARGET_MZ` and `ISOLATION_WIDTH`.
+
+`ISOLATION_WIDTH` is the total width, so the converter writes half of it as each
+offset. The target must be explicit: `PEPMASS` is not substituted for a missing
+`ISOLATION_WINDOW_TARGET_MZ`. A complete explicit offset pair takes precedence over
+`ISOLATION_WIDTH`; a partial pair is treated as incomplete rather than falling back
+to width.
+
+Missing, partial, nonnumeric, nonfinite, or negative-offset MGF metadata becomes
+`NaN` in all three HDF columns. Conversion continues and emits at most one summary
+warning per file. If AlphaNovo inference uses an affected spectrum, select
+`inference.precursor_match_mode=ppm`; AlphaNovo window mode rejects that row. This
+restriction does not define how other HDF consumers may process the file.
 
 ## Why `ppm` loses recall
 
