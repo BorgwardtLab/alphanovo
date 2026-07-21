@@ -8,7 +8,7 @@ constrained decoding and when applying beam confidence penalties. The
 
 | Mode | Matching bounds | Requirements | Expected trade-off |
 | --- | --- | --- | --- |
-| `window` | The per-spectrum isolation window from the mzML file | A per-spectrum window at inference (enforced there, not at conversion; see below) | Higher recall, lower precision |
+| `window` | The per-spectrum isolation window stored in the HDF | A per-spectrum window at inference (enforced there, not at conversion; see below) | Higher recall, lower precision |
 | `ppm` | `inference.precursor_mass_tol` around the reported precursor m/z | No isolation-window metadata | Higher precision, lower recall |
 
 Use `window` to maximize recall and discovery when complete isolation-window
