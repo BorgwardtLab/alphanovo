@@ -40,6 +40,8 @@ SMALL_MGF = TEST_DATA_DIR / "small.mgf"
 SMALL_HDF = TEST_DATA_DIR / "small.hdf"
 SMALL_MZML = TEST_DATA_DIR / "small.mzML"
 
+ALPHANOVO_PPM_INFERENCE_WARNING_REGEX = r"AlphaNovo inference.*precursor_match_mode='ppm'"
+
 
 class TestBaseSpectrumConverter:
     """Test the base converter functionality."""
@@ -917,7 +919,7 @@ class TestIntegratedConversions:
         with tempfile.TemporaryDirectory() as temp_dir:
             output_folder = Path(temp_dir)
 
-            with pytest.warns(UserWarning, match="AlphaNovo inference.*precursor_match_mode='ppm'") as caught:
+            with pytest.warns(UserWarning, match=ALPHANOVO_PPM_INFERENCE_WARNING_REGEX) as caught:
                 num_spectra = MGFParser.process_single_file(SMALL_MGF, output_folder)
 
             assert len(caught) == 1
@@ -1021,7 +1023,8 @@ END IONS
 
             # Step 1: MGF -> HDF
             hdf_file = temp_path / "intermediate.hdf"
-            MGFParser.process_single_file(SMALL_MGF, temp_path)
+            with pytest.warns(UserWarning, match=ALPHANOVO_PPM_INFERENCE_WARNING_REGEX):
+                MGFParser.process_single_file(SMALL_MGF, temp_path)
             hdf_file = temp_path / "small.hdf"  # MGFParser names it after input file
             assert hdf_file.exists()
 
@@ -1064,7 +1067,8 @@ END IONS
             output_folder = Path(temp_dir)
 
             # Process the larger file
-            num_spectra = MGFParser.process_single_file(SMALL_MGF, output_folder)
+            with pytest.warns(UserWarning, match=ALPHANOVO_PPM_INFERENCE_WARNING_REGEX):
+                num_spectra = MGFParser.process_single_file(SMALL_MGF, output_folder)
 
             # Should process without errors
             assert num_spectra > 0
@@ -1084,7 +1088,8 @@ END IONS
             pattern = str(TEST_DATA_DIR / "small.mgf")
 
             # This should process without errors
-            BaseSpectrumConverter.process_file_patterns([pattern], output_folder, MGFParser, n_jobs=1)
+            with pytest.warns(UserWarning, match=ALPHANOVO_PPM_INFERENCE_WARNING_REGEX):
+                BaseSpectrumConverter.process_file_patterns([pattern], output_folder, MGFParser, n_jobs=1)
 
     def test_parallel_processing(self):
         """Test parallel processing functionality."""
@@ -1096,7 +1101,8 @@ END IONS
 
             # Test with n_jobs > 1 (but still using only one file)
             files = [SMALL_MGF]
-            MGFParser.process_files_parallel(files, output_folder, n_jobs=2, description="Test parallel processing")
+            with pytest.warns(UserWarning, match=ALPHANOVO_PPM_INFERENCE_WARNING_REGEX):
+                MGFParser.process_files_parallel(files, output_folder, n_jobs=2, description="Test parallel processing")
 
             # Should complete without errors
             output_file = output_folder / "small.hdf"
@@ -1215,7 +1221,8 @@ class TestReferenceFileComparison:
             output_folder = Path(temp_dir)
 
             # Convert MGF to HDF
-            _ = MGFParser.process_single_file(SMALL_MGF, output_folder)
+            with pytest.warns(UserWarning, match=ALPHANOVO_PPM_INFERENCE_WARNING_REGEX):
+                _ = MGFParser.process_single_file(SMALL_MGF, output_folder)
             converted_hdf = output_folder / "small.hdf"
 
             # Load both the converted and reference files
@@ -1311,7 +1318,8 @@ class TestReferenceFileComparison:
     def _perform_round_trip_conversion(self, input_mgf_path, temp_path):
         """Perform MGF -> HDF -> MGF round-trip conversion."""
         # Step 1: MGF -> HDF
-        MGFParser.process_single_file(input_mgf_path, temp_path)
+        with pytest.warns(UserWarning, match=ALPHANOVO_PPM_INFERENCE_WARNING_REGEX):
+            MGFParser.process_single_file(input_mgf_path, temp_path)
         intermediate_hdf = temp_path / "small.hdf"  # MGFParser names it after input
 
         # Step 2: HDF -> MGF
@@ -1366,7 +1374,8 @@ class TestReferenceFileComparison:
             output_folder = Path(temp_dir)
 
             # Convert large MGF to HDF
-            _ = MGFParser.process_single_file(SMALL_MGF, output_folder)
+            with pytest.warns(UserWarning, match=ALPHANOVO_PPM_INFERENCE_WARNING_REGEX):
+                _ = MGFParser.process_single_file(SMALL_MGF, output_folder)
             converted_hdf = output_folder / "small.hdf"
 
             # Load both files
@@ -1499,7 +1508,8 @@ class TestReferenceFileComparison:
             output_folder = Path(temp_dir)
 
             # Convert MGF to HDF
-            MGFParser.process_single_file(SMALL_MGF, output_folder)
+            with pytest.warns(UserWarning, match=ALPHANOVO_PPM_INFERENCE_WARNING_REGEX):
+                MGFParser.process_single_file(SMALL_MGF, output_folder)
             converted_hdf = output_folder / "small.hdf"
 
             converted_lib = SpecLibFlat()
