@@ -5,7 +5,7 @@ peak_path: null
 # Ppm tolerance for ppm-mode precursor matching.
 precursor_mass_tol: 50  # ppm
 # Precursor match mode for constrained decoding and beam confidence penalties.
-# window uses the per-spectrum isolation window from the mzML; ppm uses a ppm
+# window uses the per-spectrum isolation window stored in the HDF; ppm uses a ppm
 # tolerance on the reported precursor m/z. Trade-off: window = higher recall / lower
 # precision, ppm = higher precision / lower recall. See docs/precursor_matching.md.
 precursor_match_mode: ppm
