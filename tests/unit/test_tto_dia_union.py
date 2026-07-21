@@ -140,6 +140,33 @@ def test_full_finetune_promotion_gate_is_strict_and_ranked(tmp_path: Path) -> No
     assert not bool(ranking.loc["config_02", "passes_replicates"])
 
 
+def test_full_finetune_promotion_gate_uses_same_union_reference(tmp_path: Path) -> None:
+    pooled = tmp_path / "pooled.csv"
+    pd.DataFrame(
+        {
+            "config": ["config_00", "config_01", "vector_config_02"],
+            "confirmed": [30_101, 30_100, 30_100],
+            "confirmed_2plus_replicates": [28_500, 28_501, 28_500],
+            "confirmation_rate": [0.7, 0.8, 0.75],
+        }
+    ).to_csv(pooled, index=False)
+    grid = tmp_path / "grid.csv"
+    pd.DataFrame({"name": ["config_00", "config_01"]}).to_csv(grid, index=False)
+
+    result = rank_full_finetune_screen(
+        pooled,
+        grid,
+        tmp_path / "promotion.json",
+        reference_config="vector_config_02",
+    )
+
+    assert result["total_threshold_exclusive"] == 30_100
+    assert result["replicate_threshold_inclusive"] == 28_500
+    assert result["reference_config"] == "vector_config_02"
+    assert result["passing_arms"] == ["config_00"]
+    assert result["selected"] == "config_00"
+
+
 def test_full_finetune_production_union_reads_cross_root_arms(tmp_path: Path) -> None:
     class Injection:
         name = "C12"

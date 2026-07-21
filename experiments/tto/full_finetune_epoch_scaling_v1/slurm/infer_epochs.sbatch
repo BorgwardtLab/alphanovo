@@ -5,7 +5,7 @@
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=120G
 #SBATCH --time=04:00:00
-#SBATCH --array=0-15%8
+#SBATCH --array=0-31%8
 #SBATCH --output=/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/tto_runs/batch_pilot_8condition/full_finetune_epoch_scaling_v1/slurm/%A_%a_infer_epochs.out
 
 set -euo pipefail
@@ -13,7 +13,8 @@ WORKTREE=${SLURM_SUBMIT_DIR:?}
 BATCH_ROOT=/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/tto_runs/batch_pilot_8condition
 OUTPUT_ROOT=$BATCH_ROOT/full_finetune_epoch_scaling_v1
 MANIFEST=$BATCH_ROOT/manifest.yaml
-CONDITIONS=(C12 C9 C8 D2)
+FA2_PYTHON=/fs/gpfs41/lv07/fileset03/home/b_mann/lebedev/alphanovo/.venv/bin/python
+CONDITIONS=(C11 C12 D1 D2 C7 C8 C9 C10)
 EPOCHS=(0.5 1 2 5)
 CONDITION_INDEX=$((SLURM_ARRAY_TASK_ID / ${#EPOCHS[@]}))
 EPOCH_INDEX=$((SLURM_ARRAY_TASK_ID % ${#EPOCHS[@]}))
@@ -37,7 +38,7 @@ unset SLURM_NODEID
 unset SLURM_JOB_ID
 unset SLURM_STEP_ID
 
-uv run --no-sync python scripts/inference.py \
+PYTHONPATH="$WORKTREE${PYTHONPATH:+:$PYTHONPATH}" "$FA2_PYTHON" scripts/inference.py \
   inference.model.checkpoint="$CHECKPOINT_PATH" \
   inference.peak_path="$PEAK_PATH" \
   inference.output_path="$CHECKPOINT_DIR" \
@@ -46,7 +47,7 @@ uv run --no-sync python scripts/inference.py \
   compute.devices=2 \
   compute.num_nodes=1 \
   compute.n_workers=8 \
-  model.varlen=false \
+  model.varlen=true \
   training.multi_objective.enabled=true \
   logs.path="$CHECKPOINT_DIR/inference_logs" \
   logs.csv.enable=false \

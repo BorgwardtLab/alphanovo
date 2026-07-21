@@ -302,17 +302,26 @@ def write_production_dia_configs(
         )
 
 
-def rank_full_finetune_screen(
+def rank_full_finetune_screen(  # noqa: PLR0913
     pooled_results: Path,
     grid: Path,
     output: Path,
     *,
     total_threshold: int = 18_736,
     replicate_threshold: int = 17_905,
+    reference_config: str | None = None,
 ) -> dict:
-    """Apply the fixed vector-winner promotion gate and rank passing arms."""
+    """Apply a promotion gate and rank passing full-finetune arms."""
     pooled = pd.read_csv(pooled_results)
     grid_rows = pd.read_csv(grid)
+    if reference_config is not None:
+        reference = pooled[pooled["config"] == reference_config]
+        if len(reference) != 1:
+            raise ValueError(
+                f"Expected one pooled row for reference config {reference_config!r}, found {len(reference)}."
+            )
+        total_threshold = int(reference.iloc[0]["confirmed"])
+        replicate_threshold = int(reference.iloc[0]["confirmed_2plus_replicates"])
     candidates = pooled.merge(grid_rows, left_on="config", right_on="name", how="inner")
     candidates["passes_total"] = candidates["confirmed"] > total_threshold
     candidates["passes_replicates"] = candidates["confirmed_2plus_replicates"] >= replicate_threshold
@@ -329,6 +338,7 @@ def rank_full_finetune_screen(
     result = {
         "total_threshold_exclusive": total_threshold,
         "replicate_threshold_inclusive": replicate_threshold,
+        "reference_config": reference_config,
         "passing_arms": passing["config"].tolist(),
         "selected": selected,
         "promote": selected is not None,
@@ -446,9 +456,10 @@ def rank_full_finetune_screen_command(
     pooled_results: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
     grid: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
     output: Annotated[Path, typer.Option(dir_okay=False)],
+    reference_config: Annotated[str | None, typer.Option()] = None,
 ) -> None:
-    """Apply the fixed vector-winner promotion thresholds to the screen."""
-    rank_full_finetune_screen(pooled_results, grid, output)
+    """Apply fixed or same-union reference thresholds to the screen."""
+    rank_full_finetune_screen(pooled_results, grid, output, reference_config=reference_config)
 
 
 @app.command("analyze-condition")

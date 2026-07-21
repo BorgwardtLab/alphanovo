@@ -8,8 +8,8 @@
 
 set -euo pipefail
 WORKTREE=${SLURM_SUBMIT_DIR:?}
-DIA_ROOT=/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/tto_runs/batch_pilot_8condition/full_finetune_epoch_scaling_v1/dia_union
-CONDITIONS=(C12 C9 C8 D2)
+DIA_ROOT=/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/tto_runs/batch_pilot_8condition/full_finetune_epoch_scaling_v1/dia_union_8condition
+CONDITIONS=(C11 C12 D1 D2 C7 C8 C9 C10)
 SEARCH_IDS=()
 cd "$WORKTREE"
 for CONDITION in "${CONDITIONS[@]}"; do

@@ -9,7 +9,7 @@
 
 set -euo pipefail
 WORKTREE=${SLURM_SUBMIT_DIR:?}
-DIA_ROOT=/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/tto_runs/batch_pilot_8condition/full_finetune_epoch_scaling_v1/dia_union
+DIA_ROOT=/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/tto_runs/batch_pilot_8condition/full_finetune_epoch_scaling_v1/dia_union_8condition
 cd "$WORKTREE"
 uv run --script scripts/dia_search/generate_speclib.py \
   --fasta "$DIA_ROOT/extended.fasta" \

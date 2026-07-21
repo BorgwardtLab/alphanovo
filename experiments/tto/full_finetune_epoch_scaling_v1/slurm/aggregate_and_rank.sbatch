@@ -9,13 +9,14 @@
 set -euo pipefail
 WORKTREE=${SLURM_SUBMIT_DIR:?}
 OUTPUT_ROOT=/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/tto_runs/batch_pilot_8condition/full_finetune_epoch_scaling_v1
-DIA_ROOT=$OUTPUT_ROOT/dia_union
+DIA_ROOT=$OUTPUT_ROOT/dia_union_8condition
 cd "$WORKTREE"
 uv run --no-sync python scripts/tto_dia_union.py aggregate \
   --input-dir "$DIA_ROOT/conditions" \
   --output "$DIA_ROOT/pooled_config_results.csv" \
-  --expected-conditions 4
+  --expected-conditions 8
 uv run --no-sync python scripts/tto_dia_union.py rank-full-finetune-screen \
   --pooled-results "$DIA_ROOT/pooled_config_results.csv" \
   --grid experiments/tto/full_finetune_epoch_scaling_v1/grid.csv \
-  --output "$DIA_ROOT/promotion.json"
+  --output "$DIA_ROOT/promotion.json" \
+  --reference-config vector_config_02

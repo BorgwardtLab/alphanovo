@@ -1,0 +1,2 @@
+name,prediction_path
+vector_config_02,/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/tto_runs/batch_pilot_8condition/folds/held_out_{condition}/config_02/adapted_predictions.csv
