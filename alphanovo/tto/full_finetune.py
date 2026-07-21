@@ -1,5 +1,6 @@
 """Direct checkpoint fine-tuning on FASTA-resolved pseudo-labels."""
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
@@ -211,10 +212,13 @@ def load_full_finetune_state(
     model.eval()
 
 
-def fine_tune_full_model(
+def fine_tune_full_model(  # noqa: C901, PLR0915
     model: AlphaNovo,
     batches: list[tuple[BatchDict, Tensor]],
     config: FullFineTuneConfig,
+    *,
+    checkpoint_updates: tuple[int, ...] = (),
+    checkpoint_writer: Callable[[int, FullFineTuneResult], None] | None = None,
 ) -> FullFineTuneResult:
     """Fine-tune every checkpoint parameter for an exact update budget.
 
@@ -231,6 +235,13 @@ def fine_tune_full_model(
         Seeded, injection-balanced pseudo-label micro-batches.
     config : FullFineTuneConfig
         Fine-tuning and optimizer settings.
+    checkpoint_updates : tuple[int, ...]
+        One-based optimizer updates at which to persist the current model.
+    checkpoint_writer : callable or None
+        Lightweight writer receiving the completed update count and trajectory
+        prefix. The model is in evaluation mode while the writer runs. Writers
+        must only persist state and metadata; dataset inference belongs in a
+        separate job using the standard inference entry point.
 
     Returns
     -------
@@ -239,6 +250,13 @@ def fine_tune_full_model(
     """
     if config.updates > 0 and not batches:
         raise ValueError("Full fine-tuning requires at least one pseudo-label batch.")
+    if bool(checkpoint_updates) != (checkpoint_writer is not None):
+        raise ValueError("checkpoint_updates and checkpoint_writer must be provided together.")
+    if tuple(sorted(set(checkpoint_updates))) != checkpoint_updates:
+        raise ValueError("checkpoint_updates must be unique and strictly increasing.")
+    if any(update <= 0 or update > config.updates for update in checkpoint_updates):
+        raise ValueError("checkpoint_updates must lie within the configured update budget.")
+
     for parameter in model.parameters():
         parameter.requires_grad = True
     initial = {name: parameter.detach().cpu().clone() for name, parameter in model.named_parameters()}
@@ -253,6 +271,8 @@ def fine_tune_full_model(
     gradient_norms: list[dict[str, float]] = []
     gradient_parameter_names: set[str] = set()
     spectra_consumed = 0
+    parameter_device = next(model.parameters()).device
+    rng_devices = [] if parameter_device.type == "cpu" else [parameter_device]
     model.train()
     try:
         for update in range(config.updates):
@@ -286,9 +306,43 @@ def fine_tune_full_model(
                 f"full fine-tune update {update + 1}/{config.updates} loss={update_loss:.4f} "
                 f"gradient_norm={gradient_norm['global']:.4f}"
             )
+            completed_updates = update + 1
+            if completed_updates in checkpoint_updates:
+                with torch.random.fork_rng(devices=rng_devices):
+                    model.eval()
+                    checkpoint_writer(
+                        completed_updates,
+                        _checkpoint_result(
+                            model,
+                            initial,
+                            losses,
+                            gradient_norms,
+                            gradient_parameter_names,
+                            spectra_consumed,
+                        ),
+                    )
+                model.train()
     finally:
         model.eval()
 
+    return _checkpoint_result(
+        model,
+        initial,
+        losses,
+        gradient_norms,
+        gradient_parameter_names,
+        spectra_consumed,
+    )
+
+
+def _checkpoint_result(  # noqa: PLR0913
+    model: AlphaNovo,
+    initial: dict[str, Tensor],
+    losses: list[float],
+    gradient_norms: list[dict[str, float]],
+    gradient_parameter_names: set[str],
+    spectra_consumed: int,
+) -> FullFineTuneResult:
     tensors_by_group = {"encoder": 0, "decoder": 0, "heads": 0}
     elements_by_group = {"encoder": 0, "decoder": 0, "heads": 0}
     parameters = dict(model.named_parameters())

@@ -17,6 +17,8 @@ from alphanovo.tto.batch import (
 )
 from alphanovo.tto.full_finetune import FullFineTuneConfig
 from alphanovo.tto.full_finetune_batch import (
+    finalize_full_finetune_epoch_inference,
+    fit_cached_full_finetune_epochs,
     fit_full_finetune_production,
     run_cached_full_finetune_config,
     run_full_finetune_production_inference,
@@ -178,6 +180,32 @@ def full_finetune_config(
         cache_dir,
         config_index,
     )
+
+
+@app.command("fit-full-finetune-epochs")
+def fit_full_finetune_epochs(
+    manifest: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
+    held_out: Annotated[str, typer.Option()],
+    output_dir: Annotated[Path, typer.Option(file_okay=False)],
+    cache_dir: Annotated[Path, typer.Option(exists=True, file_okay=False)],
+) -> None:
+    """Fit one lower-rate trajectory and save 0.5/1/2/5-epoch states."""
+    settings = load_batch_manifest(manifest)
+    fit_cached_full_finetune_epochs(
+        settings,
+        held_out,
+        output_dir,
+        cache_dir,
+    )
+
+
+@app.command("finalize-full-finetune-epoch-inference")
+def finalize_epoch_inference(
+    output_dir: Annotated[Path, typer.Option(exists=True, file_okay=False)],
+    result_name: Annotated[str, typer.Option()],
+) -> None:
+    """Expose standard inference outputs through the TTO screen contract."""
+    finalize_full_finetune_epoch_inference(output_dir, result_name)
 
 
 @app.command("full-finetune-smoke")

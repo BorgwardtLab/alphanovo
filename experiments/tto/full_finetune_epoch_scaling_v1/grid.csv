@@ -1,0 +1,5 @@
+name,target_epochs,config_index,muon_learning_rate,adamw_learning_rate,loss_variant,batch_size,seed
+config_10_epoch_0p5,0.5,10,1e-05,3e-06,ce_composition,64,0
+config_10_epoch_1,1.0,10,1e-05,3e-06,ce_composition,64,0
+config_10_epoch_2,2.0,10,1e-05,3e-06,ce_composition,64,0
+config_10_epoch_5,5.0,10,1e-05,3e-06,ce_composition,64,0

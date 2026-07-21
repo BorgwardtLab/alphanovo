@@ -2,8 +2,9 @@
 
 import itertools
 import json
+import math
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +39,7 @@ from alphanovo.tto.workflow import (
 FULL_FINETUNE_RATE_PAIRS = ((1e-6, 3e-7), (1e-5, 3e-6), (1e-4, 3e-5))
 FULL_FINETUNE_UPDATES = (10, 30, 100)
 FULL_FINETUNE_LOSSES = ("ce_composition", "full")
+FULL_FINETUNE_EPOCH_CHECKPOINTS = (0.5, 1.0, 2.0, 5.0)
 
 
 def full_finetune_pilot_configs() -> list[FullFineTuneConfig]:
@@ -249,6 +251,196 @@ def run_cached_full_finetune_config(
             encoding="utf-8",
         )
         return metrics
+
+
+def full_finetune_epoch_updates(
+    balanced_micro_batches: int,
+    gradient_accumulation_steps: int = 1,
+) -> dict[float, int]:
+    """Map fixed epoch checkpoints to optimizer update counts.
+
+    Parameters
+    ----------
+    balanced_micro_batches : int
+        Full micro-batches in one injection-balanced support traversal.
+    gradient_accumulation_steps : int
+        Micro-batches consumed by each optimizer update.
+
+    Returns
+    -------
+    dict[float, int]
+        Epoch checkpoints mapped to cumulative one-based optimizer updates.
+    """
+    if balanced_micro_batches <= 0:
+        raise ValueError("balanced_micro_batches must be positive.")
+    if gradient_accumulation_steps <= 0:
+        raise ValueError("gradient_accumulation_steps must be positive.")
+    return {
+        epochs: math.ceil(epochs * balanced_micro_batches / gradient_accumulation_steps)
+        for epochs in FULL_FINETUNE_EPOCH_CHECKPOINTS
+    }
+
+
+def fit_cached_full_finetune_epochs(
+    manifest: BatchManifest,
+    held_out_name: str,
+    output_root: Path,
+    cache_dir: Path,
+) -> dict:
+    """Fit one continuous lower-rate trajectory and save epoch snapshots.
+
+    The eligible support cache, injection balancing, loss, and seed match
+    configuration 10. This function performs no held-out decoding.
+
+    Parameters
+    ----------
+    manifest : BatchManifest
+        Checkpoint, FASTA, and injection inputs.
+    held_out_name : str
+        Injection excluded from pseudo-label fitting.
+    output_root : pathlib.Path
+        Root for epoch-scaling artifacts.
+    cache_dir : pathlib.Path
+        Existing broad support cache.
+
+    Returns
+    -------
+    dict
+        Fit metadata and one saved model state per epoch checkpoint.
+    """
+    injection_by_name = {injection.name: injection for injection in manifest.injections}
+    if held_out_name not in injection_by_name:
+        raise KeyError(f"Unknown held-out injection {held_out_name!r}.")
+    held_out = injection_by_name[held_out_name]
+    trajectory_root = output_root / "folds" / f"held_out_{held_out_name}"
+    trajectory_root.mkdir(parents=True, exist_ok=True)
+
+    with _log_sink(trajectory_root / "full_finetune_epoch_fit.log"):
+        started = time.perf_counter()
+        resolved, controller, model, _device = _load_model_and_data(
+            manifest,
+            held_out.source_hdf,
+        )
+        base_config = _pilot_config(10)
+        per_injection, balanced_batches = _full_finetune_batches(
+            manifest,
+            cache_dir,
+            model,
+            controller.datamodule.collate_fn,
+            base_config,
+            held_out_name=held_out_name,
+        )
+        updates_by_epoch = full_finetune_epoch_updates(
+            len(balanced_batches),
+            base_config.gradient_accumulation_steps,
+        )
+        checkpoint_updates = tuple(updates_by_epoch.values())
+        if len(checkpoint_updates) != len(set(checkpoint_updates)):
+            raise ValueError("Epoch checkpoints collapse to duplicate update counts.")
+        trajectory_config = replace(base_config, updates=checkpoint_updates[-1])
+        parameter_count = sum(parameter.numel() for parameter in model.parameters())
+        trainable_parameter_count = sum(
+            parameter.numel() for parameter in model.parameters() if parameter.requires_grad
+        )
+        epoch_by_update = {updates: epochs for epochs, updates in updates_by_epoch.items()}
+        snapshots: list[dict] = []
+
+        def save_checkpoint(completed_updates: int, optimization: FullFineTuneResult) -> None:
+            epochs = epoch_by_update[completed_updates]
+            epoch_label = f"{epochs:g}".replace(".", "p")
+            output_dir = trajectory_root / f"config_10_epoch_{epoch_label}"
+            output_dir.mkdir(parents=True, exist_ok=True)
+            state_path = output_dir / "model_state.ckpt"
+            state = {name: tensor.detach().cpu() for name, tensor in model.state_dict().items()}
+            torch.save({"state_dict": state}, state_path)
+            checkpoint_config = replace(trajectory_config, updates=completed_updates)
+            metrics = {
+                "index": 10,
+                "name": output_dir.name,
+                "mode": "held_out_full_finetune_epoch_snapshot",
+                "held_out": held_out_name,
+                "checkpoint": str(manifest.checkpoint),
+                "training_injections": list(per_injection),
+                "support_score_threshold": 0.9,
+                "max_spectra_per_peptide": 5,
+                "pif_filter": None,
+                "target_epochs": epochs,
+                "completed_epochs": (
+                    optimization.optimizer_updates
+                    * checkpoint_config.gradient_accumulation_steps
+                    / len(balanced_batches)
+                ),
+                "updates_per_epoch": len(balanced_batches),
+                "checkpoint_updates": completed_updates,
+                "trajectory_max_epochs": FULL_FINETUNE_EPOCH_CHECKPOINTS[-1],
+                "parameter_count": parameter_count,
+                "trainable_parameter_count": trainable_parameter_count,
+                "balanced_micro_batches": len(balanced_batches),
+                "per_injection_micro_batches": {name: len(batches) for name, batches in per_injection.items()},
+                "fine_tuning": checkpoint_config.to_dict(),
+                "optimization": _optimization_metrics(optimization),
+                "fit_runtime_seconds": time.perf_counter() - started,
+                "state_path": str(state_path),
+            }
+            _json_dump(output_dir / "fit_metrics.json", metrics)
+            _json_dump(output_dir / "pilot_config.json", checkpoint_config.to_dict())
+            (output_dir / "fit_resolved_config.yaml").write_text(
+                OmegaConf.to_yaml(resolved, resolve=True),
+                encoding="utf-8",
+            )
+            snapshots.append(metrics)
+
+        optimization = fine_tune_full_model(
+            model,
+            balanced_batches,
+            trajectory_config,
+            checkpoint_updates=checkpoint_updates,
+            checkpoint_writer=save_checkpoint,
+        )
+        summary = {
+            "mode": "held_out_full_finetune_epoch_fit",
+            "held_out": held_out_name,
+            "checkpoint": str(manifest.checkpoint),
+            "epochs": list(FULL_FINETUNE_EPOCH_CHECKPOINTS),
+            "updates_by_epoch": {str(epoch): updates for epoch, updates in updates_by_epoch.items()},
+            "balanced_micro_batches": len(balanced_batches),
+            "per_injection_micro_batches": {name: len(batches) for name, batches in per_injection.items()},
+            "fine_tuning": trajectory_config.to_dict(),
+            "optimization": _optimization_metrics(optimization),
+            "fit_runtime_seconds": time.perf_counter() - started,
+            "snapshots": snapshots,
+        }
+        _json_dump(trajectory_root / "epoch_fit_summary.json", summary)
+        return summary
+
+
+def finalize_full_finetune_epoch_inference(
+    output_dir: Path,
+    result_name: str,
+) -> None:
+    """Expose standard inference outputs through the TTO screen contract.
+
+    Parameters
+    ----------
+    output_dir : pathlib.Path
+        Checkpoint directory populated by the standard inference entry point.
+    result_name : str
+        Standard inference result name derived from the input HDF stem.
+    """
+    predictions_path = output_dir / f"{result_name}_predictions.csv"
+    speclib_path = output_dir / f"{result_name}.hdf"
+    if not predictions_path.is_file():
+        raise FileNotFoundError(f"Standard inference predictions do not exist: {predictions_path}")
+    if not speclib_path.is_file():
+        raise FileNotFoundError(f"Standard inference spectral library does not exist: {speclib_path}")
+
+    predictions = pd.read_csv(predictions_path)
+    predictions["sequence"] = predictions["peptide_prediction_detokenized_unmodified"]
+    predictions.to_csv(output_dir / "adapted_predictions.csv", index=False)
+
+    adapted_speclib = output_dir / "adapted_speclib.hdf"
+    adapted_speclib.unlink(missing_ok=True)
+    adapted_speclib.symlink_to(speclib_path.name)
 
 
 def run_full_finetune_smoke(
