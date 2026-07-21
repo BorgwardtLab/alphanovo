@@ -601,11 +601,7 @@ class TestMGFParser:
     def test_extract_isolation_window_invalid_metadata_returns_nan(self, params):
         window = MGFParser._extract_isolation_window_info(params)
 
-        assert set(window) == {
-            "isolation_window_target_mz",
-            "isolation_window_lower_offset",
-            "isolation_window_upper_offset",
-        }
+        assert set(window) == set(ISOLATION_WINDOW_COLUMNS)
         assert all(np.isnan(value) for value in window.values())
 
     @patch("subprocess.run")
@@ -932,11 +928,7 @@ class TestIntegratedConversions:
             speclib.load_hdf(str(output_file))
             assert len(speclib.precursor_df) == num_spectra
             assert len(speclib._fragment_df) >= 0
-            window_columns = [
-                "isolation_window_target_mz",
-                "isolation_window_lower_offset",
-                "isolation_window_upper_offset",
-            ]
+            window_columns = list(ISOLATION_WINDOW_COLUMNS)
             assert speclib.precursor_df[window_columns].isna().all().all()
 
     def test_mgf_to_hdf_conversion_persists_isolation_width(self, tmp_path):

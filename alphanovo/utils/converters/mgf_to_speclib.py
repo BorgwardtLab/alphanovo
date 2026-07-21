@@ -106,7 +106,7 @@ class MGFParser(BaseSpectrumConverter):
         has_upper = upper_field in params
         has_width = MGFParser.ISOLATION_WIDTH_FIELD in params
 
-        if not any((has_target, has_lower, has_upper, has_width)):
+        if not has_target:
             return nan_window
         if has_lower != has_upper:
             return nan_window
@@ -123,7 +123,7 @@ class MGFParser(BaseSpectrumConverter):
                 lower_offset = width / 2
                 upper_offset = width / 2
             validate_isolation_window_values(target_mz, lower_offset, upper_offset)
-        except (KeyError, TypeError, ValueError, IsolationWindowInvalid):
+        except (TypeError, ValueError, IsolationWindowInvalid):
             return nan_window
 
         return {
