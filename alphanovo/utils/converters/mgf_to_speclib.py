@@ -6,6 +6,7 @@ and convert them into HDF spectral library format. It handles peptide modificati
 spectrum parsing, and chunked processing of large files.
 """
 
+import math
 import re
 import subprocess
 import warnings
@@ -15,8 +16,10 @@ from pathlib import Path
 from pyteomics import mgf
 from tqdm import tqdm
 
+from alphanovo.errors import IsolationWindowInvalid
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
 from alphanovo.utils.converters.modification_parser import ModificationParser
+from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_values
 
 
 class MGFParser(BaseSpectrumConverter):
@@ -30,6 +33,7 @@ class MGFParser(BaseSpectrumConverter):
     """
 
     REQUIRED_PRECURSOR_FIELDS = ("charge", "precursor_mz", "rt", "nAA", "spec_idx")
+    ISOLATION_WIDTH_FIELD = "isolation_width"
 
     @staticmethod
     def _parse_scan_number(scan_number: str, index: int) -> int:
@@ -79,6 +83,54 @@ class MGFParser(BaseSpectrumConverter):
         if "rtinminutes" in params:
             return float(params["rtinminutes"]) * 60
         return 0.0
+
+    @staticmethod
+    def _extract_isolation_window_info(params: dict) -> dict[str, float]:
+        """Extract a canonical isolation window from MGF spectrum parameters.
+
+        Parameters
+        ----------
+        params : dict
+            Lowercase per-spectrum parameters produced by Pyteomics.
+
+        Returns
+        -------
+        dict[str, float]
+            Canonical target, lower-offset, and upper-offset values. All three
+            values are ``NaN`` when metadata is absent, incomplete, or invalid.
+        """
+        target_field, lower_field, upper_field = ISOLATION_WINDOW_COLUMNS
+        nan_window = dict.fromkeys(ISOLATION_WINDOW_COLUMNS, math.nan)
+        has_target = target_field in params
+        has_lower = lower_field in params
+        has_upper = upper_field in params
+        has_width = MGFParser.ISOLATION_WIDTH_FIELD in params
+
+        if not any((has_target, has_lower, has_upper, has_width)):
+            return nan_window
+        if has_lower != has_upper:
+            return nan_window
+        if not has_lower and not has_width:
+            return nan_window
+
+        try:
+            target_mz = float(params[target_field])
+            if has_lower:
+                lower_offset = float(params[lower_field])
+                upper_offset = float(params[upper_field])
+            else:
+                width = float(params[MGFParser.ISOLATION_WIDTH_FIELD])
+                lower_offset = width / 2
+                upper_offset = width / 2
+            validate_isolation_window_values(target_mz, lower_offset, upper_offset)
+        except (KeyError, TypeError, ValueError, IsolationWindowInvalid):
+            return nan_window
+
+        return {
+            target_field: target_mz,
+            lower_field: lower_offset,
+            upper_field: upper_offset,
+        }
 
     @staticmethod
     def count_spectra(mgf_file_path: str) -> int:

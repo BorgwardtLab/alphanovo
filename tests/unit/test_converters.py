@@ -502,6 +502,111 @@ class TestMGFParser:
         rt = MGFParser._extract_retention_time(params)
         assert rt == 0.0
 
+    def test_extract_isolation_window_explicit_offsets(self):
+        params = {
+            "isolation_window_target_mz": "500.0",
+            "isolation_window_lower_offset": "0.6",
+            "isolation_window_upper_offset": "0.8",
+        }
+
+        window = MGFParser._extract_isolation_window_info(params)
+
+        assert window == {
+            "isolation_window_target_mz": 500.0,
+            "isolation_window_lower_offset": 0.6,
+            "isolation_window_upper_offset": 0.8,
+        }
+
+    def test_extract_isolation_window_total_width(self):
+        params = {
+            "isolation_window_target_mz": "500.0",
+            "isolation_width": "1.4",
+        }
+
+        window = MGFParser._extract_isolation_window_info(params)
+
+        assert window == {
+            "isolation_window_target_mz": 500.0,
+            "isolation_window_lower_offset": 0.7,
+            "isolation_window_upper_offset": 0.7,
+        }
+
+    def test_extract_isolation_window_explicit_offsets_take_precedence(self):
+        params = {
+            "isolation_window_target_mz": "500.0",
+            "isolation_window_lower_offset": "0.6",
+            "isolation_window_upper_offset": "0.8",
+            "isolation_width": "10.0",
+        }
+
+        window = MGFParser._extract_isolation_window_info(params)
+
+        assert window["isolation_window_lower_offset"] == 0.6
+        assert window["isolation_window_upper_offset"] == 0.8
+
+    @pytest.mark.parametrize(
+        "params",
+        [
+            pytest.param({}, id="absent"),
+            pytest.param({"isolation_width": "1.4"}, id="width-without-target"),
+            pytest.param(
+                {
+                    "isolation_window_target_mz": "500.0",
+                    "isolation_window_lower_offset": "0.7",
+                },
+                id="partial-offsets",
+            ),
+            pytest.param(
+                {
+                    "isolation_window_target_mz": "500.0",
+                    "isolation_window_lower_offset": "0.7",
+                    "isolation_width": "1.4",
+                },
+                id="partial-offsets-do-not-fall-back-to-width",
+            ),
+            pytest.param(
+                {
+                    "isolation_window_target_mz": "not-a-number",
+                    "isolation_window_lower_offset": "0.7",
+                    "isolation_window_upper_offset": "0.7",
+                },
+                id="nonnumeric",
+            ),
+            pytest.param(
+                {
+                    "isolation_window_target_mz": "500.0",
+                    "isolation_window_lower_offset": "inf",
+                    "isolation_window_upper_offset": "0.7",
+                },
+                id="nonfinite",
+            ),
+            pytest.param(
+                {
+                    "isolation_window_target_mz": "500.0",
+                    "isolation_window_lower_offset": "-0.1",
+                    "isolation_window_upper_offset": "0.7",
+                },
+                id="negative-offset",
+            ),
+            pytest.param(
+                {
+                    "isolation_window_target_mz": "500.0",
+                    "isolation_width": "-1.4",
+                },
+                id="negative-width",
+            ),
+        ],
+    )
+    def test_extract_isolation_window_invalid_metadata_returns_nan(self, params):
+        window = MGFParser._extract_isolation_window_info(params)
+
+        assert set(window) == {
+            "isolation_window_target_mz",
+            "isolation_window_lower_offset",
+            "isolation_window_upper_offset",
+        }
+        assert all(np.isnan(value) for value in window.values())
+
     @patch("subprocess.run")
     def test_count_spectra_subprocess(self, mock_run):
         """Test counting spectra using subprocess."""
