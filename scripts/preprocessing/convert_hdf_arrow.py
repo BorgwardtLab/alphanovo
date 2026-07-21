@@ -19,13 +19,13 @@ from loguru import logger
 from pyarrow import ipc
 from tqdm import tqdm
 
-from alphanovo.utils.isolation_window_validation import validate_hdf_precursor_group_isolation_windows
-from alphanovo.utils.isolation_windows import (
+from alphanovo.utils.logging import configure_logging
+from alphanovo.utils.windows import (
     ISOLATION_WINDOW_COLUMNS,
+    validate_hdf_precursor_group_isolation_windows,
     validate_isolation_window_completeness,
     validate_isolation_window_metadata,
 )
-from alphanovo.utils.logging import configure_logging
 
 _COLUMNS_EXCLUDED_FROM_ARROW = {
     "flat_frag_start_idx",

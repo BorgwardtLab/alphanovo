@@ -16,7 +16,7 @@ import torch
 from transformers import LogitsProcessor
 
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.isolation_windows import compute_isotope_adjusted_precursor_bounds
+from alphanovo.utils.windows import compute_isotope_adjusted_precursor_bounds
 
 
 class PrecursorMassLogitsProcessor(LogitsProcessor):

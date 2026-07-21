@@ -10,30 +10,25 @@ from torch.nn.utils.rnn import pad_sequence
 
 from alphanovo.dataset.fragments import FRAGMENT_PAD_VALUE, validate_fragment_annotation_fields
 from alphanovo.dataset.types import BatchDict
-from alphanovo.errors import IsolationWindowInvalid, IsolationWindowMissing
 from alphanovo.tokenizers import Alphabet, BatchConverter
-from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
+from alphanovo.utils.windows import (
+    ISOLATION_WINDOW_COLUMNS,
+    validate_isolation_window_completeness,
+    validate_isolation_window_tensor,
+)
 
 
 def _validate_isolation_window_tensor(windows: torch.Tensor) -> None:
-    """Validate per-spectrum isolation-window rows.
+    """Validate per-spectrum isolation-window rows at collate time.
 
     Isolation windows are loaded only in window mode, so every row must be a complete,
-    finite, non-negative-offset window. A missing or partial (NaN) row fails loudly with
-    ``IsolationWindowMissing`` rather than being fabricated; inf values or negative offsets
-    raise ``IsolationWindowInvalid``.
+    finite, non-negative-offset window. Delegates to the shared scoring-chokepoint
+    validator so collate enforces the exact same value contract as decoding, constraints,
+    metrics, and external evaluation. A missing or partial (NaN) row raises
+    ``IsolationWindowMissing``; infinite values or negative offsets raise
+    ``IsolationWindowInvalid``.
     """
-    missing = torch.isnan(windows).any(dim=1)
-    if missing.any():
-        raise IsolationWindowMissing(
-            f"{int(missing.sum())} of {len(windows)} spectra have a missing or partial isolation "
-            "window. window-mode precursor scoring requires a complete per-spectrum window; provide "
-            "isolation windows or use precursor_match_mode='ppm'."
-        )
-    if torch.isinf(windows).any():
-        raise IsolationWindowInvalid("isolation_windows must not contain infinite values.")
-    if (windows[:, 1:] < 0).any():
-        raise IsolationWindowInvalid("isolation window offsets must be non-negative.")
+    validate_isolation_window_tensor(windows)
 
 
 def _validate_spectra(spectra: torch.Tensor, intensities: torch.Tensor) -> None:

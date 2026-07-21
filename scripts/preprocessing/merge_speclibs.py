@@ -10,9 +10,8 @@ from loguru import logger
 
 from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.spectra_utils import load_speclibs
-from alphanovo.utils.isolation_window_validation import validate_hdf_file_isolation_windows
-from alphanovo.utils.isolation_windows import validate_isolation_window_metadata
 from alphanovo.utils.logging import configure_logging
+from alphanovo.utils.windows import validate_hdf_file_isolation_windows, validate_isolation_window_metadata
 
 
 def _validate_input_hdf_files(hdf_files: list[str]) -> None:

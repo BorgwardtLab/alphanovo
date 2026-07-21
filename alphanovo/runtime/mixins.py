@@ -25,8 +25,8 @@ from alphanovo.model.optimizers import AdamWConfig, MuonConfig
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SystemResourceLogger
 from alphanovo.utils.data import _tensor_to_list, canonicalize_predictions, coerce_token_sequences, flatten_lists
-from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 from alphanovo.utils.progress import create_progress_bar
+from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 
 
 class SetupMixin:

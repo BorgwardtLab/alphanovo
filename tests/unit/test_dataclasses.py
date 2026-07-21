@@ -3,7 +3,7 @@ import pytest
 import torch
 
 from alphanovo.model.outputs import InferenceOutput
-from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
+from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS
 
 
 def test_to_cpu():

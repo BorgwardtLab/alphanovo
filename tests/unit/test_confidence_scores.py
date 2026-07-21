@@ -16,7 +16,7 @@ from alphabase.constants.atom import MASS_ISOTOPE, MASS_PROTON
 from torch.nn import functional
 from transformers.modeling_outputs import BaseModelOutput
 
-from alphanovo.errors import IsolationWindowMissing
+from alphanovo.errors import IsolationWindowInvalid, IsolationWindowMissing
 from alphanovo.model.alphanovo import AlphaNovo
 
 
@@ -52,6 +52,36 @@ def test_greedy_decode_requires_isolation_windows_in_window_mode(greedy_alphanov
             BaseModelOutput(last_hidden_state=torch.zeros(1, 1, 1)),
             torch.ones(1, 1, dtype=torch.bool),
             batch,
+        )
+
+
+def test_greedy_decode_rejects_malformed_isolation_windows(greedy_alphanovo_model: AlphaNovo):
+    """Greedy decode validates window values, not just presence, before scoring.
+
+    A NaN row (missing/partial window) or an infinite value would otherwise flow into
+    ``InferenceOutput`` and reach dataset metrics as a silent non-match.
+    """
+    model = greedy_alphanovo_model
+    model.precursor_match_mode = "window"
+    base_batch = {
+        "spectra": torch.zeros(1, 2, 2),
+        "precursors": torch.tensor([[0.0, 2.0, 500.0]]),
+        "gt_tokens": None,
+        "spec_idx": torch.tensor([0]),
+    }
+
+    with pytest.raises(IsolationWindowMissing, match="must not contain NaN"):
+        model._autoregressive_greedy_decode(
+            BaseModelOutput(last_hidden_state=torch.zeros(1, 1, 1)),
+            torch.ones(1, 1, dtype=torch.bool),
+            {**base_batch, "isolation_windows": torch.tensor([[500.0, float("nan"), 0.5]])},
+        )
+
+    with pytest.raises(IsolationWindowInvalid, match="must not contain infinite"):
+        model._autoregressive_greedy_decode(
+            BaseModelOutput(last_hidden_state=torch.zeros(1, 1, 1)),
+            torch.ones(1, 1, dtype=torch.bool),
+            {**base_batch, "isolation_windows": torch.tensor([[500.0, float("inf"), 0.5]])},
         )
 
 

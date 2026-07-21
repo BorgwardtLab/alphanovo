@@ -10,7 +10,7 @@ from pyarrow import ipc
 from alphanovo.dataset.arrow_dataset import StreamingDataset, read_hf_split_num_examples
 from alphanovo.errors import IsolationWindowMissing
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
+from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS
 
 
 def _write_stream(path: Path, data: dict[str, list]) -> None:

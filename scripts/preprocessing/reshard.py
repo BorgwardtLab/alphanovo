@@ -24,7 +24,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.ipc
 
-from alphanovo.utils.isolation_window_validation import (
+from alphanovo.utils.windows import (
     validate_arrow_split_isolation_windows,
     validate_arrow_table_isolation_windows,
 )

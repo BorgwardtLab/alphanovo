@@ -1,11 +1,16 @@
-"""Utilities for precursor isolation-window bounds."""
+"""Utilities for precursor isolation-window bounds, validation, and metadata I/O."""
 
+import math
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any, Literal, cast, get_args
 
+import h5py
 import numpy as np
+import pyarrow as pa
 import torch
 from alphabase.constants.atom import MASS_ISOTOPE
+from pyarrow import ipc
 
 from alphanovo.errors import IsolationWindowInvalid, IsolationWindowMissing
 
@@ -44,6 +49,38 @@ def validate_precursor_match_mode(mode: str) -> PrecursorMatchMode:
 def _location_suffix(where: str) -> str:
     """Return a human-readable location suffix for error messages."""
     return f" in {where}" if where else ""
+
+
+def validate_isolation_window_values(target_mz: float, lower_offset: float, upper_offset: float) -> None:
+    """Validate a single spectrum's isolation-window scalar values.
+
+    Shared value contract for the scalar (per-spectrum) path, used by the mzML
+    converter after parsing raw metadata fields to floats. The array and tensor
+    validators enforce the same rules over vectorized inputs.
+
+    Parameters
+    ----------
+    target_mz : float
+        Isolation-window center m/z.
+    lower_offset : float
+        Lower offset from the center m/z.
+    upper_offset : float
+        Upper offset from the center m/z.
+
+    Raises
+    ------
+    IsolationWindowInvalid
+        If any value is non-finite, or either offset is negative.
+    """
+    for name, value in (
+        ("isolation_window_target_mz", target_mz),
+        ("isolation_window_lower_offset", lower_offset),
+        ("isolation_window_upper_offset", upper_offset),
+    ):
+        if not math.isfinite(value):
+            raise IsolationWindowInvalid(f"Invalid isolation-window value for {name}: {value!r}")
+    if lower_offset < 0 or upper_offset < 0:
+        raise IsolationWindowInvalid("Isolation-window offsets must be non-negative.")
 
 
 def validate_isolation_window_completeness(present: set[str], *, where: str = "") -> bool:
@@ -100,8 +137,9 @@ def validate_isolation_window_metadata(metadata: Any, *, where: str = "") -> boo
     Raises
     ------
     IsolationWindowMissing
-        If only a subset of isolation-window columns is present, any value is
-        missing, non-numeric, infinite, or any offset is negative.
+        If only a subset of isolation-window columns is present, or any value is missing.
+    IsolationWindowInvalid
+        If any value is non-numeric, infinite, or any offset is negative.
     """
     present = set(metadata) if isinstance(metadata, Mapping) else set(metadata.columns)
     if not validate_isolation_window_completeness(present, where=where):
@@ -131,6 +169,46 @@ def validate_isolation_window_metadata(metadata: Any, *, where: str = "") -> boo
     for idx, col in enumerate(ISOLATION_WINDOW_COLUMNS):
         metadata[col] = values[:, idx]
     return True
+
+
+def validate_isolation_window_tensor(isolation_windows: torch.Tensor, *, expected_rows: int | None = None) -> None:
+    """Validate a per-spectrum isolation-window tensor before scoring.
+
+    Enforces the value contract at the shared scoring chokepoint so every caller
+    (constraints, greedy and beam decoding, metrics, external evaluation, and direct
+    inference calls) is protected even when the dataset collator is bypassed. NaN
+    windows would otherwise propagate into the m/z bounds and silently disable token
+    masking, penalize every beam, and mark every affected spectrum as a non-match.
+
+    Parameters
+    ----------
+    isolation_windows : torch.Tensor
+        Tensor of shape ``(num_spectra, 3)`` with columns
+        ``[target_mz, lower_offset, upper_offset]``.
+    expected_rows : int | None, optional
+        When provided, the number of rows the tensor must have.
+
+    Raises
+    ------
+    IsolationWindowMissing
+        If the tensor contains NaN values (a missing or partial per-spectrum window).
+    IsolationWindowInvalid
+        If the tensor has the wrong shape, or contains infinite or negative offset values.
+    """
+    if isolation_windows.dim() != 2 or isolation_windows.size(1) != 3:
+        raise IsolationWindowInvalid(
+            "isolation_windows must have shape (num_spectra, 3) with [target_mz, lower_offset, upper_offset]."
+        )
+    if expected_rows is not None and isolation_windows.size(0) != expected_rows:
+        raise IsolationWindowInvalid(
+            f"isolation_windows must have {expected_rows} rows, got {isolation_windows.size(0)}."
+        )
+    if torch.isnan(isolation_windows).any():
+        raise IsolationWindowMissing("isolation_windows must not contain NaN values.")
+    if torch.isinf(isolation_windows).any():
+        raise IsolationWindowInvalid("isolation_windows must not contain infinite values.")
+    if (isolation_windows[:, 1:] < 0).any():
+        raise IsolationWindowInvalid("isolation-window offsets must be non-negative.")
 
 
 def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
@@ -176,7 +254,11 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
     Raises
     ------
     IsolationWindowMissing
-        In ``'window'`` mode, when no isolation windows are available.
+        In ``'window'`` mode, when no isolation windows are available or the tensor
+        contains NaN rows.
+    IsolationWindowInvalid
+        In ``'window'`` mode, when the isolation-window tensor has the wrong shape or
+        contains infinite or negative offset values.
     """
     if precursors.dim() != 2 or precursors.size(1) < 3:
         raise ValueError("precursors must have shape (batch_size, >=3).")
@@ -199,12 +281,7 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
                 "precursor_match_mode='window' but no isolation windows are available. "
                 "Provide per-spectrum isolation windows or use precursor_match_mode='ppm'."
             )
-        # Per-spectrum window completeness (no missing/partial NaN rows) is validated at collate
-        # time, so the scoring path trusts it here and only checks the structural shape contract.
-        if isolation_windows.shape != (base_batch_size, 3):
-            raise ValueError(
-                "isolation_windows must have shape (batch_size, 3) with [target_mz, lower_offset, upper_offset]."
-            )
+        validate_isolation_window_tensor(isolation_windows, expected_rows=base_batch_size)
         windows = isolation_windows.to(device=device, dtype=dtype)
         center_mzs, lower_offsets, upper_offsets = windows[:, 0], windows[:, 1], windows[:, 2]
     else:
@@ -219,3 +296,87 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
     isotope_mass = torch.tensor(float(MASS_ISOTOPE), device=device, dtype=dtype)
     isotope_adjusted_centers = center_mzs[:, None] - isotopes[None, :] * isotope_mass / charges[:, None]
     return isotope_adjusted_centers - lower_offsets[:, None], isotope_adjusted_centers + upper_offsets[:, None]
+
+
+def validate_hdf_precursor_group_isolation_windows(precursor_group: Any, *, where: str) -> bool:
+    """Validate isolation-window metadata under an HDF precursor group.
+
+    Parameters
+    ----------
+    precursor_group : Any
+        HDF group containing precursor columns.
+    where : str
+        Location used in error messages.
+
+    Returns
+    -------
+    bool
+        ``True`` when complete isolation-window columns are present, ``False``
+        when all three are absent.
+    """
+    present = set(precursor_group.keys())
+    iso_present = present & set(ISOLATION_WINDOW_COLUMNS)
+    if not iso_present:
+        return False
+    metadata = {col: precursor_group[col][:] for col in iso_present}
+    return validate_isolation_window_metadata(metadata, where=where)
+
+
+def validate_hdf_file_isolation_windows(hdf_path: Path) -> bool:
+    """Validate isolation-window metadata in a flat spectral-library HDF file.
+
+    Parameters
+    ----------
+    hdf_path : Path
+        HDF file containing ``library/precursor_df``.
+
+    Returns
+    -------
+    bool
+        ``True`` when complete isolation-window columns are present, ``False``
+        when all three are absent.
+    """
+    with h5py.File(hdf_path, "r") as handle:
+        return validate_hdf_precursor_group_isolation_windows(
+            handle["library"]["precursor_df"],
+            where=str(hdf_path),
+        )
+
+
+def validate_arrow_table_isolation_windows(table: pa.Table | pa.RecordBatch, *, where: str) -> bool:
+    """Validate isolation-window metadata in an Arrow table or record batch.
+
+    Parameters
+    ----------
+    table : pyarrow.Table | pyarrow.RecordBatch
+        Arrow data containing precursor rows.
+    where : str
+        Location used in error messages.
+
+    Returns
+    -------
+    bool
+        ``True`` when complete isolation-window columns are present, ``False``
+        when all three are absent.
+    """
+    if not validate_isolation_window_completeness(set(table.schema.names), where=where):
+        return False
+    metadata = {col: table.column(table.schema.get_field_index(col)).to_pylist() for col in ISOLATION_WINDOW_COLUMNS}
+    return validate_isolation_window_metadata(metadata, where=where)
+
+
+def validate_arrow_split_isolation_windows(split_dir: Path) -> None:
+    """Validate isolation-window metadata across all shards in an Arrow split.
+
+    Parameters
+    ----------
+    split_dir : Path
+        Directory containing ``data-*.arrow`` IPC stream shards.
+    """
+    for shard_path in sorted(split_dir.glob("data-*.arrow")):
+        with shard_path.open("rb") as handle:
+            reader = ipc.open_stream(handle)
+            if not validate_isolation_window_completeness(set(reader.schema.names), where=str(shard_path)):
+                continue
+            for batch in reader:
+                validate_arrow_table_isolation_windows(batch, where=str(shard_path))

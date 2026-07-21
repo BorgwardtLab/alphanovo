@@ -18,7 +18,10 @@ from alphanovo.model.constraints import (
 )
 from alphanovo.model.outputs import InferenceOutput
 from alphanovo.model.rope import compute_cumulative_mass
-from alphanovo.utils.isolation_windows import compute_isotope_adjusted_precursor_bounds
+from alphanovo.utils.windows import (
+    compute_isotope_adjusted_precursor_bounds,
+    validate_isolation_window_tensor,
+)
 
 
 class InferenceHelpersMixin:
@@ -52,6 +55,44 @@ class InferenceHelpersMixin:
         Softmax layer.
     """
 
+    def _resolve_isolation_windows(self, batch: BatchDict) -> torch.Tensor | None:
+        """Resolve and validate per-spectrum isolation windows for a decode batch.
+
+        Applies the same presence and value contract to both decode paths so a missing
+        or malformed window is rejected here rather than silently flowing into
+        ``InferenceOutput``, ``InferenceOutput.to_df()``, and downstream dataset metrics.
+
+        Parameters
+        ----------
+        batch : BatchDict
+            Inference batch. Carries ``isolation_windows`` only in window mode.
+
+        Returns
+        -------
+        torch.Tensor | None
+            The validated ``(batch, 3)`` window tensor, or ``None`` when absent in
+            ``ppm`` mode.
+
+        Raises
+        ------
+        IsolationWindowMissing
+            If ``precursor_match_mode='window'`` but the batch carries no windows, or a
+            row is NaN.
+        IsolationWindowInvalid
+            If the window tensor has the wrong shape, or contains infinite or negative
+            offset values.
+        """
+        if "isolation_windows" not in batch:
+            if self.precursor_match_mode == "window":
+                raise IsolationWindowMissing(
+                    "precursor_match_mode='window' but this batch carries no isolation windows. "
+                    "Provide isolation windows or use precursor_match_mode='ppm'."
+                )
+            return None
+        isolation_windows = batch["isolation_windows"]
+        validate_isolation_window_tensor(isolation_windows, expected_rows=batch["spectra"].size(0))
+        return isolation_windows
+
     def _autoregressive_greedy_decode(
         self,
         encoder_outputs: BaseModelOutput,
@@ -84,15 +125,7 @@ class InferenceHelpersMixin:
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]
         spec_idx = batch["spec_idx"]
-        if "isolation_windows" in batch:
-            isolation_windows = batch["isolation_windows"]
-        else:
-            isolation_windows = None
-            if self.precursor_match_mode == "window":
-                raise IsolationWindowMissing(
-                    "precursor_match_mode='window' but this batch carries no isolation windows. "
-                    "Provide isolation windows or use precursor_match_mode='ppm'."
-                )
+        isolation_windows = self._resolve_isolation_windows(batch)
 
         target_length = gt_tokens.size(1) if gt_tokens is not None else None
         # Start with CLS token
@@ -478,15 +511,7 @@ class InferenceHelpersMixin:
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]
         spec_idx = batch["spec_idx"]
-        if "isolation_windows" in batch:
-            isolation_windows = batch["isolation_windows"]
-        else:
-            isolation_windows = None
-            if self.precursor_match_mode == "window":
-                raise IsolationWindowMissing(
-                    "precursor_match_mode='window' but this batch carries no isolation windows. "
-                    "Provide isolation windows or use precursor_match_mode='ppm'."
-                )
+        isolation_windows = self._resolve_isolation_windows(batch)
 
         decoder_start = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=self.device)
 

@@ -3,12 +3,13 @@
 import pytest
 import torch
 
-from alphanovo.errors import IsolationWindowMissing
-from alphanovo.utils.isolation_windows import (
+from alphanovo.errors import IsolationWindowInvalid, IsolationWindowMissing
+from alphanovo.utils.windows import (
     ISOLATION_WINDOW_COLUMNS,
     compute_isotope_adjusted_precursor_bounds,
     validate_isolation_window_completeness,
     validate_isolation_window_metadata,
+    validate_isolation_window_tensor,
 )
 
 
@@ -28,6 +29,31 @@ def _bounds(isolation_windows: torch.Tensor | None):
 def test_window_bounds_raise_without_windows() -> None:
     with pytest.raises(IsolationWindowMissing):
         _bounds(isolation_windows=None)
+
+
+@pytest.mark.parametrize(
+    ("windows", "error", "match"),
+    [
+        (torch.tensor([[501.0, float("nan"), 0.6]]), IsolationWindowMissing, "must not contain NaN"),
+        (torch.tensor([[501.0, float("inf"), 0.6]]), IsolationWindowInvalid, "must not contain infinite"),
+        (torch.tensor([[501.0, -0.4, 0.6]]), IsolationWindowInvalid, "offsets must be non-negative"),
+        (torch.tensor([501.0, 0.4, 0.6]), IsolationWindowInvalid, "shape"),
+    ],
+)
+def test_window_bounds_reject_invalid_windows(windows: torch.Tensor, error: type, match: str) -> None:
+    with pytest.raises(error, match=match):
+        _bounds(isolation_windows=windows)
+
+
+def test_validate_tensor_rejects_row_count_mismatch() -> None:
+    windows = torch.tensor([[501.0, 0.4, 0.6], [502.0, 0.4, 0.6]])
+    with pytest.raises(IsolationWindowInvalid, match="must have 1 rows"):
+        validate_isolation_window_tensor(windows, expected_rows=1)
+
+
+def test_validate_tensor_accepts_complete_windows() -> None:
+    windows = torch.tensor([[501.0, 0.4, 0.6]])
+    validate_isolation_window_tensor(windows, expected_rows=1)
 
 
 def test_completeness_false_when_no_columns_present() -> None:

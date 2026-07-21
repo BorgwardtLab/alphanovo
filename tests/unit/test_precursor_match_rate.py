@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from alphanovo.errors import IsolationWindowMissing
+from alphanovo.errors import IsolationWindowInvalid, IsolationWindowMissing
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.metrics import PrecursorMatchRate
 
@@ -59,7 +59,7 @@ def test_update_rejects_nan_isolation_window(encode_peptides) -> None:
     tokens, mz = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
     metric = _match_rate_metric("window")
     windows = torch.tensor([[mz, float("nan"), 0.6]])
-    with pytest.raises(ValueError, match="isolation_windows must not contain NaN values"):
+    with pytest.raises(IsolationWindowMissing, match="isolation_windows must not contain NaN values"):
         metric.update(
             tokens, tokens, prec_mz=torch.tensor([mz]), prec_charge=torch.tensor([2.0]), isolation_windows=windows
         )
@@ -69,7 +69,7 @@ def test_update_rejects_infinite_isolation_window(encode_peptides) -> None:
     tokens, mz = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
     metric = _match_rate_metric("window")
     windows = torch.tensor([[mz, float("inf"), 0.6]])
-    with pytest.raises(ValueError, match="isolation_windows must not contain infinite values"):
+    with pytest.raises(IsolationWindowInvalid, match="isolation_windows must not contain infinite values"):
         metric.update(
             tokens, tokens, prec_mz=torch.tensor([mz]), prec_charge=torch.tensor([2.0]), isolation_windows=windows
         )
@@ -79,7 +79,7 @@ def test_update_rejects_negative_isolation_window_offset(encode_peptides) -> Non
     tokens, mz = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
     metric = _match_rate_metric("window")
     windows = torch.tensor([[mz, -0.4, 0.6]])
-    with pytest.raises(ValueError, match="isolation window offsets must be non-negative"):
+    with pytest.raises(IsolationWindowInvalid, match="isolation-window offsets must be non-negative"):
         metric.update(
             tokens, tokens, prec_mz=torch.tensor([mz]), prec_charge=torch.tensor([2.0]), isolation_windows=windows
         )

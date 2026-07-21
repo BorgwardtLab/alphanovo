@@ -28,7 +28,7 @@ from alphanovo.model.optimizers import AdamWConfig, OptimizerConfig, build_optim
 from alphanovo.model.outputs import InferenceOutput
 from alphanovo.model.schedulers import create_lr_scheduler
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.isolation_windows import PrecursorMatchMode, validate_precursor_match_mode
+from alphanovo.utils.windows import PrecursorMatchMode, validate_precursor_match_mode
 
 
 class AlphaNovo(

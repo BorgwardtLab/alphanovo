@@ -46,7 +46,10 @@ import torchmetrics
 from alphabase.constants.atom import MASS_ISOTOPE
 
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.isolation_windows import compute_isotope_adjusted_precursor_bounds
+from alphanovo.utils.windows import (
+    compute_isotope_adjusted_precursor_bounds,
+    validate_isolation_window_tensor,
+)
 
 # Set of metrics that cannot be processed in batches via the .update() method.
 UNBATCHABLE_METRICS = ["MassAUC", "MassPrecisionRecall", "MassRecallAtFDR"]
@@ -740,14 +743,12 @@ class MassMetrics(AbstractPeptideMetric):
 
     @staticmethod
     def _validate_isolation_window_inputs(isolation_windows: torch.Tensor) -> None:
-        """Validate window tensor values supplied directly to a metric."""
-        windows = torch.as_tensor(isolation_windows)
-        if torch.isnan(windows).any():
-            raise ValueError("isolation_windows must not contain NaN values")
-        if torch.isinf(windows).any():
-            raise ValueError("isolation_windows must not contain infinite values")
-        if (windows[:, 1:] < 0).any():
-            raise ValueError("isolation window offsets must be non-negative")
+        """Validate window tensor values supplied directly to a metric.
+
+        Delegates to the shared scoring-chokepoint validator so metrics, decoding,
+        constraints, and external evaluation enforce one identical value contract.
+        """
+        validate_isolation_window_tensor(torch.as_tensor(isolation_windows))
 
     def _validate_precursor_inputs(
         self,
@@ -1522,7 +1523,7 @@ class PrecursorMatchRate(MassMetrics):
         if isolation_windows is not None:
             isolation_windows = isolation_windows.to(device=preds.device, dtype=torch.float32)
 
-        # Strict window mode: absent windows raise NoIsolationWindowError here rather than
+        # Strict window mode: absent windows raise IsolationWindowMissing here rather than
         # falling back to ppm bounds. NaN rows are already rejected at collate time.
         lower_bounds, upper_bounds = compute_isotope_adjusted_precursor_bounds(
             precursors=precursors,

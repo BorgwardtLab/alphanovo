@@ -24,9 +24,8 @@ from loguru import logger
 from pyarrow import ipc
 from tqdm import tqdm
 
-from alphanovo.utils.isolation_window_validation import validate_arrow_table_isolation_windows
-from alphanovo.utils.isolation_windows import validate_isolation_window_completeness
 from alphanovo.utils.logging import configure_logging
+from alphanovo.utils.windows import validate_arrow_table_isolation_windows, validate_isolation_window_completeness
 
 
 def _normalize_text(value: Any) -> str:

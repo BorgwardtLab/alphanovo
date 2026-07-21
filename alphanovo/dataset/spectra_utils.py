@@ -24,7 +24,7 @@ from rich.progress import (
 )
 
 from alphanovo.dataset.preprocessing import PreprocessingConfig
-from alphanovo.utils.isolation_windows import validate_isolation_window_completeness
+from alphanovo.utils.windows import validate_isolation_window_completeness
 
 VALID_HDF_SUFFIXES = (".hdf", ".h5")
 

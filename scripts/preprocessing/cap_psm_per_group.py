@@ -37,11 +37,11 @@ from loguru import logger
 from pyarrow import ipc
 from tqdm import tqdm
 
-from alphanovo.utils.isolation_window_validation import (
+from alphanovo.utils.logging import configure_logging
+from alphanovo.utils.windows import (
     validate_arrow_split_isolation_windows,
     validate_arrow_table_isolation_windows,
 )
-from alphanovo.utils.logging import configure_logging
 
 
 def _list_train_shards(input_dir: Path) -> list[Path]:
