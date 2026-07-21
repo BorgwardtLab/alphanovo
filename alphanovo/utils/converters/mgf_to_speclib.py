@@ -183,6 +183,7 @@ class MGFParser(BaseSpectrumConverter):
         precursor_list = []
         fragment_mz = array("d")
         fragment_intensity = array("d")
+        missing_isolation_window_count = 0
 
         total_spectra = cls.count_spectra(str(mgf_file))
         spectra_iterator = mgf.read(str(mgf_file), use_index=False)
@@ -194,6 +195,7 @@ class MGFParser(BaseSpectrumConverter):
         ):
             try:
                 params = spectrum.get("params", {})
+                isolation_window = cls._extract_isolation_window_info(params)
 
                 charge = cls._extract_charge(params)
                 precursor_mz = float(params["pepmass"][0])
@@ -227,15 +229,26 @@ class MGFParser(BaseSpectrumConverter):
                     "flat_frag_start_idx": fragment_start_idx,
                     "flat_frag_stop_idx": fragment_stop_idx,
                     "spec_idx": scan_id,
+                    **isolation_window,
                 }
 
                 cls.validate_precursor_data(precursor_data)
+                if math.isnan(isolation_window[ISOLATION_WINDOW_COLUMNS[0]]):
+                    missing_isolation_window_count += 1
 
                 precursor_list.append(precursor_data)
 
             except Exception as e:  # noqa: BLE001
                 warnings.warn(f"Error processing spectrum in {mgf_file.name}: {e!s}")
                 continue
+
+        if missing_isolation_window_count:
+            warnings.warn(
+                f"{mgf_file.name}: {missing_isolation_window_count}/{len(precursor_list)} converted spectra "
+                "lack a complete valid isolation window. AlphaNovo inference using the affected spectra "
+                "must set inference.precursor_match_mode='ppm'; precursor_match_mode='window' will reject them.",
+                stacklevel=2,
+            )
 
         output_filename = mgf_file.stem + ".hdf"
         cls.save_results(

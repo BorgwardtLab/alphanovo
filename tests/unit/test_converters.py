@@ -31,6 +31,7 @@ from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from alphanovo.utils.converters.modification_parser import Modification, ModificationConfig, ModificationParser
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
 from alphanovo.utils.converters.speclib_to_mgf import convert_speclib_to_mgf, format_sequence_with_mods, process_folder
+from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS
 
 # Test data paths
 TEST_DATA_DIR = here() / "tests" / "test_data" / "conversion"
@@ -913,26 +914,55 @@ class TestIntegratedConversions:
     """Integration tests using real test data files."""
 
     def test_mgf_to_hdf_conversion(self):
-        """Test complete MGF to HDF conversion."""
+        """Test complete MGF to HDF conversion without window metadata."""
         if not SMALL_MGF.exists():
             pytest.skip("Test data file not found")
 
         with tempfile.TemporaryDirectory() as temp_dir:
             output_folder = Path(temp_dir)
 
-            # Process the file
-            num_spectra = MGFParser.process_single_file(SMALL_MGF, output_folder)
+            with pytest.warns(UserWarning, match="AlphaNovo inference.*precursor_match_mode='ppm'") as caught:
+                num_spectra = MGFParser.process_single_file(SMALL_MGF, output_folder)
 
-            # Check output file exists
+            assert len(caught) == 1
             output_file = output_folder / "small.hdf"
             assert output_file.exists()
-            assert num_spectra >= 0
 
-            # Load and verify content
             speclib = SpecLibFlat()
             speclib.load_hdf(str(output_file))
             assert len(speclib.precursor_df) == num_spectra
             assert len(speclib._fragment_df) >= 0
+            window_columns = [
+                "isolation_window_target_mz",
+                "isolation_window_lower_offset",
+                "isolation_window_upper_offset",
+            ]
+            assert speclib.precursor_df[window_columns].isna().all().all()
+
+    def test_mgf_to_hdf_conversion_persists_isolation_width(self, tmp_path):
+        mgf_file = tmp_path / "with_windows.mgf"
+        mgf_file.write_text(
+            """BEGIN IONS
+TITLE=Index=1,SourceFile=with_windows
+PEPMASS=500.0
+CHARGE=2+
+RTINSECONDS=10.0
+ISOLATION_WINDOW_TARGET_MZ=500.1
+ISOLATION_WIDTH=1.4
+100.0 10.0
+END IONS
+"""
+        )
+
+        num_spectra = MGFParser.process_single_file(mgf_file, tmp_path)
+
+        assert num_spectra == 1
+        speclib = SpecLibFlat()
+        speclib.load_hdf(str(tmp_path / "with_windows.hdf"))
+        row = speclib.precursor_df.iloc[0]
+        assert row["isolation_window_target_mz"] == pytest.approx(500.1)
+        assert row["isolation_window_lower_offset"] == pytest.approx(0.7)
+        assert row["isolation_window_upper_offset"] == pytest.approx(0.7)
 
     def test_mzml_to_hdf_conversion(self):
         """Test complete mzML to HDF conversion."""
@@ -1510,7 +1540,11 @@ class TestReferenceFileComparison:
                 assert col in reference_lib._fragment_df.columns
 
             # Check that data in common columns matches
-            common_cols = set(converted_lib.precursor_df.columns) & set(reference_lib.precursor_df.columns)
+            common_cols = (
+                set(converted_lib.precursor_df.columns)
+                & set(reference_lib.precursor_df.columns)
+                - set(ISOLATION_WINDOW_COLUMNS)
+            )
             for col in common_cols:
                 conv_dtype = converted_lib.precursor_df[col].dtype
                 ref_dtype = reference_lib.precursor_df[col].dtype
