@@ -9,7 +9,7 @@ from transformers.generation.stopping_criteria import StoppingCriteriaList
 from transformers.modeling_outputs import BaseModelOutput
 
 from alphanovo.dataset.types import BatchDict
-from alphanovo.errors import NoIsolationWindowError
+from alphanovo.errors import IsolationWindowMissing
 from alphanovo.model.constraints import (
     MinimumLengthLogitsProcessor,
     NTerminalModificationLogitsProcessor,
@@ -89,7 +89,7 @@ class InferenceHelpersMixin:
         else:
             isolation_windows = None
             if self.precursor_match_mode == "window":
-                raise NoIsolationWindowError(
+                raise IsolationWindowMissing(
                     "precursor_match_mode='window' but this batch carries no isolation windows. "
                     "Provide isolation windows or use precursor_match_mode='ppm'."
                 )
@@ -483,7 +483,7 @@ class InferenceHelpersMixin:
         else:
             isolation_windows = None
             if self.precursor_match_mode == "window":
-                raise NoIsolationWindowError(
+                raise IsolationWindowMissing(
                     "precursor_match_mode='window' but this batch carries no isolation windows. "
                     "Provide isolation windows or use precursor_match_mode='ppm'."
                 )

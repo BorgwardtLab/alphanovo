@@ -11,7 +11,7 @@ from alphabase.constants.atom import MASS_PROTON
 from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.context_lookup import ContextLookup
 from alphanovo.dataset.dataset import BaseSpectraDataset
-from alphanovo.errors import IsolationWindowMetadataError, NoIsolationWindowError
+from alphanovo.errors import IsolationWindowInvalid, IsolationWindowMissing
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.context import ContextConfig, project_context
 from alphanovo.model.decoder import PeptideDecoder
@@ -117,7 +117,7 @@ class TestCollatorWithContext:
             )
         ]
 
-        with pytest.raises(NoIsolationWindowError):
+        with pytest.raises(IsolationWindowMissing):
             collator(batch)
 
     def test_collator_rejects_partial_isolation_window_columns(self, alphabet):
@@ -125,7 +125,7 @@ class TestCollatorWithContext:
         collator = Collator(alphabet)
         batch = [self._build_item(isolation_window_target_mz=500.1)]
 
-        with pytest.raises(IsolationWindowMetadataError, match="must be present together"):
+        with pytest.raises(IsolationWindowMissing, match="must be present together"):
             collator(batch)
 
     @pytest.mark.parametrize(
@@ -146,7 +146,7 @@ class TestCollatorWithContext:
             )
         ]
 
-        with pytest.raises(IsolationWindowMetadataError, match=match):
+        with pytest.raises(IsolationWindowInvalid, match=match):
             collator(batch)
 
 

@@ -9,7 +9,7 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
-from alphanovo.errors import IsolationWindowMetadataError
+from alphanovo.errors import IsolationWindowInvalid, IsolationWindowMissing
 from alphanovo.utils.data import distribute_function, make_chunks
 from alphanovo.utils.isolation_window_validation import validate_hdf_file_isolation_windows
 from alphanovo.utils.isolation_windows import validate_isolation_window_metadata
@@ -53,7 +53,7 @@ def process_training_file(
                 "mz": f["library"]["fragment_df"]["mz"][:],
                 "intensity": f["library"]["fragment_df"]["intensity"][:],
             }
-    except IsolationWindowMetadataError:
+    except (IsolationWindowMissing, IsolationWindowInvalid):
         raise
     except Exception:
         logging.exception(f"Error processing {file_path.name}")

@@ -26,7 +26,7 @@ import typer
 from alphabase.spectral_library.flat import SpecLibFlat
 from pyprojroot import here
 
-from alphanovo.errors import IsolationWindowMetadataError, NoIsolationWindowError
+from alphanovo.errors import IsolationWindowInvalid, IsolationWindowMissing
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from alphanovo.utils.converters.modification_parser import Modification, ModificationConfig, ModificationParser
@@ -647,7 +647,7 @@ class TestMzMLParser:
             "id": "scan=123",
         }
 
-        with pytest.raises(NoIsolationWindowError, match="no isolation window"):
+        with pytest.raises(IsolationWindowMissing, match="no isolation window"):
             MzMLParser._extract_precursor_info(spectrum, 0)
 
     @pytest.mark.parametrize(
@@ -683,7 +683,7 @@ class TestMzMLParser:
             "id": "scan=123",
         }
 
-        with pytest.raises(IsolationWindowMetadataError, match=match):
+        with pytest.raises(IsolationWindowInvalid, match=match):
             MzMLParser._extract_precursor_info(spectrum, 0)
 
     def test_process_single_file_propagates_malformed_isolation_window(self, tmp_path, monkeypatch):
@@ -725,7 +725,7 @@ class TestMzMLParser:
             lambda *args, **kwargs: FakeMzML([spectrum]),
         )
 
-        with pytest.raises(IsolationWindowMetadataError, match="Missing isolation-window field"):
+        with pytest.raises(IsolationWindowMissing, match="Missing isolation-window field"):
             MzMLParser.process_single_file(tmp_path / "bad.mzML", tmp_path)
 
     def test_required_precursor_fields(self):

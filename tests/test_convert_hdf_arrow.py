@@ -15,7 +15,7 @@ from datasets import DatasetInfo
 from pyarrow import ipc
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset
-from alphanovo.errors import IsolationWindowMetadataError
+from alphanovo.errors import IsolationWindowInvalid, IsolationWindowMissing
 from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
 from scripts.preprocessing.convert_hdf_arrow import arrow_to_hdf, hdf_to_arrow
 
@@ -283,7 +283,7 @@ def test_hdf_to_arrow_rejects_partial_isolation_window_columns(
     tmp_path: Path,
 ) -> None:
     """HDF sources with a 2-of-3 isolation-window schema fail with the HDF path in the error."""
-    with pytest.raises(IsolationWindowMetadataError, match=r"present together.*test_speclib_isolation_partial_columns"):
+    with pytest.raises(IsolationWindowMissing, match=r"present together.*test_speclib_isolation_partial_columns"):
         hdf_to_arrow(sample_hdf_with_partial_isolation_window_columns, tmp_path / "arrow_partial_iso")
 
 
@@ -292,7 +292,7 @@ def test_hdf_to_arrow_rejects_incomplete_isolation_windows(
     tmp_path: Path,
 ) -> None:
     """Isolation-window columns present but missing on some spectra fail conversion loudly."""
-    with pytest.raises(IsolationWindowMetadataError, match=r"missing or partial isolation"):
+    with pytest.raises(IsolationWindowMissing, match=r"missing or partial isolation"):
         hdf_to_arrow(
             sample_hdf_with_incomplete_isolation_windows, tmp_path / "arrow_incomplete_iso", split_name="validation"
         )
@@ -355,7 +355,7 @@ def test_arrow_to_hdf_rejects_partial_isolation_window_columns(tmp_path: Path) -
         },
     )
 
-    with pytest.raises(IsolationWindowMetadataError, match=r"present together"):
+    with pytest.raises(IsolationWindowMissing, match=r"present together"):
         arrow_to_hdf(split_dir, tmp_path / "partial_iso.hdf")
 
 
@@ -383,7 +383,7 @@ def test_arrow_to_hdf_rejects_all_null_isolation_window_columns(tmp_path: Path) 
             "intensities": [[1.0, 0.5]],
         },
     )
-    with pytest.raises(IsolationWindowMetadataError, match=r"missing or partial isolation"):
+    with pytest.raises(IsolationWindowMissing, match=r"missing or partial isolation"):
         arrow_to_hdf(split_dir, tmp_path / "null_iso.hdf")
 
 
@@ -431,7 +431,7 @@ def test_arrow_to_hdf_rejects_malformed_isolation_window_rows(
         },
     )
 
-    with pytest.raises(IsolationWindowMetadataError, match=r"Isolation-window|Invalid isolation-window"):
+    with pytest.raises(IsolationWindowInvalid, match=r"Isolation-window|Invalid isolation-window"):
         arrow_to_hdf(split_dir, tmp_path / "bad_iso.hdf")
 
 

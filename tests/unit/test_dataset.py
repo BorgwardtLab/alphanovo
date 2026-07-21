@@ -8,7 +8,7 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import BaseSpectraDataset, InMemoryDataset, decoder_position_count
 from alphanovo.dataset.preprocessing import PreprocessingConfig
-from alphanovo.errors import IsolationWindowMetadataError, NoIsolationWindowError
+from alphanovo.errors import IsolationWindowInvalid, IsolationWindowMissing
 from alphanovo.model.datamodule import DeNovoDataModule
 
 
@@ -343,7 +343,7 @@ def test_collator_accepts_complete_isolation_windows(test_data) -> None:
 )
 def test_collator_raises_for_incomplete_isolation_window(test_data, window) -> None:
     item = _collator_item_with_window(*window)
-    with pytest.raises(NoIsolationWindowError):
+    with pytest.raises(IsolationWindowMissing):
         Collator(test_data["alphabet"])([item])
 
 
@@ -354,7 +354,7 @@ def test_collator_raises_for_incomplete_isolation_window(test_data, window) -> N
 )
 def test_collator_raises_for_non_finite_isolation_window(test_data, window) -> None:
     item = _collator_item_with_window(*window)
-    with pytest.raises(IsolationWindowMetadataError):
+    with pytest.raises(IsolationWindowInvalid):
         Collator(test_data["alphabet"])([item])
 
 
@@ -365,7 +365,7 @@ def test_collator_raises_for_non_finite_isolation_window(test_data, window) -> N
 )
 def test_collator_raises_for_negative_isolation_window_offset(test_data, window) -> None:
     item = _collator_item_with_window(*window)
-    with pytest.raises(IsolationWindowMetadataError):
+    with pytest.raises(IsolationWindowInvalid):
         Collator(test_data["alphabet"])([item])
 
 
@@ -419,7 +419,7 @@ def test_in_memory_dataset_loads_isolation_windows_when_requested(tmp_path) -> N
     assert "isolation_window_target_mz" not in default_ds[0]
 
     # No fabrication: requesting iso loading on a source without the columns fails loudly.
-    with pytest.raises(IsolationWindowMetadataError):
+    with pytest.raises(IsolationWindowMissing):
         InMemoryDataset([str(no_iso)], is_preprocessed=True, load_isolation_windows=True)
 
 

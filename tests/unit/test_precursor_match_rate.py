@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from alphanovo.errors import NoIsolationWindowError
+from alphanovo.errors import IsolationWindowMissing
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.metrics import PrecursorMatchRate
 
@@ -129,5 +129,5 @@ def test_window_mode_without_windows_raises(encode_peptides) -> None:
     """Window mode with no per-spectrum windows fails loudly (no fabrication)."""
     tokens, mz = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
     metric = _match_rate_metric("window")
-    with pytest.raises(NoIsolationWindowError):
+    with pytest.raises(IsolationWindowMissing):
         metric.update(tokens, tokens, prec_mz=torch.tensor([mz]), prec_charge=torch.tensor([2]))

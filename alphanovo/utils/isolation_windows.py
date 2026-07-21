@@ -7,7 +7,7 @@ import numpy as np
 import torch
 from alphabase.constants.atom import MASS_ISOTOPE
 
-from alphanovo.errors import IsolationWindowMetadataError, NoIsolationWindowError
+from alphanovo.errors import IsolationWindowInvalid, IsolationWindowMissing
 
 ISOLATION_WINDOW_COLUMNS: tuple[str, str, str] = (
     "isolation_window_target_mz",
@@ -64,7 +64,7 @@ def validate_isolation_window_completeness(present: set[str], *, where: str = ""
 
     Raises
     ------
-    IsolationWindowMetadataError
+    IsolationWindowMissing
         If only a strict, non-empty subset of the columns is present.
     """
     expected = set(ISOLATION_WINDOW_COLUMNS)
@@ -73,7 +73,7 @@ def validate_isolation_window_completeness(present: set[str], *, where: str = ""
         return False
     if available != expected:
         location = _location_suffix(where)
-        raise IsolationWindowMetadataError(
+        raise IsolationWindowMissing(
             f"Isolation-window metadata columns must be present together{location}: {list(ISOLATION_WINDOW_COLUMNS)}"
         )
     return True
@@ -99,7 +99,7 @@ def validate_isolation_window_metadata(metadata: Any, *, where: str = "") -> boo
 
     Raises
     ------
-    IsolationWindowMetadataError
+    IsolationWindowMissing
         If only a subset of isolation-window columns is present, any value is
         missing, non-numeric, infinite, or any offset is negative.
     """
@@ -113,22 +113,20 @@ def validate_isolation_window_metadata(metadata: Any, *, where: str = "") -> boo
         try:
             arrays.append(np.asarray(metadata[col], dtype=np.float64))
         except (TypeError, ValueError) as error:
-            raise IsolationWindowMetadataError(
-                f"Invalid isolation-window value in column {col!r}{location}."
-            ) from error
+            raise IsolationWindowInvalid(f"Invalid isolation-window value in column {col!r}{location}.") from error
 
     values = np.column_stack(arrays)
     missing_rows = np.isnan(values).any(axis=1)
     if missing_rows.any():
-        raise IsolationWindowMetadataError(
+        raise IsolationWindowMissing(
             f"{int(missing_rows.sum())}/{len(values)} spectra have a missing or partial isolation window{location}. "
             "Isolation-window columns must be complete for every spectrum; regenerate the source with complete "
             "windows or drop the isolation-window columns before conversion."
         )
     if np.isinf(values).any():
-        raise IsolationWindowMetadataError(f"Isolation-window values must not be infinite{location}.")
+        raise IsolationWindowInvalid(f"Isolation-window values must not be infinite{location}.")
     if (values[:, 1:] < 0).any():
-        raise IsolationWindowMetadataError(f"Isolation-window offsets must be non-negative{location}.")
+        raise IsolationWindowInvalid(f"Isolation-window offsets must be non-negative{location}.")
 
     for idx, col in enumerate(ISOLATION_WINDOW_COLUMNS):
         metadata[col] = values[:, idx]
@@ -177,7 +175,7 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
 
     Raises
     ------
-    NoIsolationWindowError
+    IsolationWindowMissing
         In ``'window'`` mode, when no isolation windows are available.
     """
     if precursors.dim() != 2 or precursors.size(1) < 3:
@@ -197,7 +195,7 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
         center_mzs, lower_offsets, upper_offsets = precursor_mzs, tolerance_mz, tolerance_mz
     elif precursor_match_mode == "window":
         if isolation_windows is None:
-            raise NoIsolationWindowError(
+            raise IsolationWindowMissing(
                 "precursor_match_mode='window' but no isolation windows are available. "
                 "Provide per-spectrum isolation windows or use precursor_match_mode='ppm'."
             )

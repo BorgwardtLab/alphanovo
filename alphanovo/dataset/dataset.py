@@ -18,7 +18,7 @@ from alphanovo.dataset.spectra_utils import (
     select_peak_indices,
 )
 from alphanovo.dataset.transforms import SpectrumTransform
-from alphanovo.errors import IsolationWindowMetadataError
+from alphanovo.errors import IsolationWindowMissing
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.io import get_worker_rng
 from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
@@ -60,7 +60,7 @@ class BaseSpectraDataset(Dataset):
         if not self._load_isolation_windows:
             return
         if not validate_isolation_window_completeness(available, where=where):
-            raise IsolationWindowMetadataError(
+            raise IsolationWindowMissing(
                 f"Isolation-window loading was requested but {where} has none of "
                 f"{list(ISOLATION_WINDOW_COLUMNS)}. Provide isolation windows or use precursor_match_mode='ppm'."
             )

@@ -8,7 +8,7 @@ from datasets import DatasetInfo
 from pyarrow import ipc
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset, read_hf_split_num_examples
-from alphanovo.errors import IsolationWindowMetadataError
+from alphanovo.errors import IsolationWindowMissing
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.isolation_windows import ISOLATION_WINDOW_COLUMNS
 
@@ -193,7 +193,7 @@ def test_hf_streaming_dataset_raises_when_iso_requested_but_absent(tmp_path: Pat
     dataset_info = DatasetInfo(splits={"train": {"name": "train", "num_examples": 2, "num_bytes": 0}})
     dataset_info.write_to_directory(str(root))
 
-    with pytest.raises(IsolationWindowMetadataError):
+    with pytest.raises(IsolationWindowMissing):
         StreamingDataset(
             root_dir=split_dir,
             is_preprocessed=True,

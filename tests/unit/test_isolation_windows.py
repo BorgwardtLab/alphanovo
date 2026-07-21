@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from alphanovo.errors import IsolationWindowMetadataError, NoIsolationWindowError
+from alphanovo.errors import IsolationWindowMissing
 from alphanovo.utils.isolation_windows import (
     ISOLATION_WINDOW_COLUMNS,
     compute_isotope_adjusted_precursor_bounds,
@@ -26,7 +26,7 @@ def _bounds(isolation_windows: torch.Tensor | None):
 
 
 def test_window_bounds_raise_without_windows() -> None:
-    with pytest.raises(NoIsolationWindowError):
+    with pytest.raises(IsolationWindowMissing):
         _bounds(isolation_windows=None)
 
 
@@ -40,9 +40,7 @@ def test_completeness_true_when_full_triple_present() -> None:
 
 def test_completeness_raises_on_partial_triple() -> None:
     partial = {ISOLATION_WINDOW_COLUMNS[0], ISOLATION_WINDOW_COLUMNS[1]}
-    with pytest.raises(
-        IsolationWindowMetadataError, match="Isolation-window metadata columns must be present together"
-    ):
+    with pytest.raises(IsolationWindowMissing, match="Isolation-window metadata columns must be present together"):
         validate_isolation_window_completeness(partial)
 
 
@@ -53,7 +51,7 @@ def test_metadata_rejects_nan_rows() -> None:
         "isolation_window_upper_offset": [0.6, 0.7],
     }
 
-    with pytest.raises(IsolationWindowMetadataError, match="missing or partial isolation window"):
+    with pytest.raises(IsolationWindowMissing, match="missing or partial isolation window"):
         validate_isolation_window_metadata(metadata, where="test metadata")
 
 

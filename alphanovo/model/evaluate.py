@@ -51,7 +51,7 @@ def get_batchable_metrics(  # noqa: PLR0913
     precursor_match_mode : str
         Precursor matching mode. The ``match_rate_window`` metric is only emitted in
         ``'window'`` mode, since it requires a per-spectrum isolation window for every
-        spectrum and would otherwise raise ``NoIsolationWindowError``.
+        spectrum and would otherwise raise ``IsolationWindowMissing``.
 
     Returns
     -------
