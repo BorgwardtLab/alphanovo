@@ -84,15 +84,34 @@ length-8 bin anchors the fallback) — otherwise the FDR has no valid group. Iso
 I/L and applies every mass-equivalent 1↔2 and 2↔2 amino-acid substitution generated from the standard
 residue masses (for example N↔GG, Q↔AG, W↔AD, R↔GV, and AD↔EG).
 
-## Immunoglobulin scope
+## Immunoglobulin controls
 
-The `IG` origin is a genomic classification, not a claim about peptide source. It applies equally to
-HLA immunopeptidomics, plasma, tissue, or other peptide inputs.
+The genomic `IG` origin only means that a peptide maps to a germline-encoded `IG_C/V/D/J` locus in
+the FASTA/GTF. Rearranged V(D)J junctions and somatic hypermutation require a sample's AIRR repertoire.
+Run that comparison independently so its null does not alter the genomic FDR:
 
-The genome search covers germline-encoded `IG_C/V/D/J` segments present in the supplied reference and
-sample variants. It does not search a rearranged or somatically hypermutated antibody-repertoire
-database; repertoire-specific matching requires a separate reference and null model.
+```bash
+kaleidoscope ig-control \
+  --peptides /path/to/peptides.txt \
+  --target-airr /path/to/sample/airr.tsv \
+  --control-airr /path/to/other-sample-1/airr.tsv \
+  --control-airr /path/to/other-sample-2/airr.tsv \
+  --out-dir /path/to/results/sample/ig
+```
 
-`peptide_candidates.csv` is the supported hook for a personal BCR or other custom-database branch. It
-includes both mapped and unmapped peptides, while keeping custom matching and its target-decoy FDR
-separate from Kaleidoscope's genomic FDR.
+`--peptides` accepts one sequence per line or a CSV/TSV with a `peptide` column. The command searches
+productive IGH/IGK/IGL `sequence_alignment_aa` AIRR records using the same complete isobaric
+substitution table as the genomic search. A peptide is target-specific only when it occurs in the target repertoire and none
+of the supplied controls. Without controls, target matches are reported but specificity is left unset.
+
+The independent control shuffles each peptide's residues while preserving its length and composition.
+`ig_null_summary.tsv` reports the run-level null mean, empirical FDR, and permutation p-value; it is a
+diagnostic for the target-specific set, not a per-peptide Q-value or an acceptance gate.
+
+| file | contents |
+|---|---|
+| `ig_matches.tsv` | every target AIRR record/position hit with matched sequence, match type, locus, V/J calls, and CDR3 |
+| `ig_peptides.tsv` | every input peptide with target-hit, control-hit, and target-specific status |
+| `ig_control_hits.tsv` | controls containing each peptide |
+| `ig_null_draws.tsv` | target-specific hit count for every composition-preserving shuffle |
+| `ig_null_summary.tsv` | observed count, null distribution summary, empirical FDR, and permutation p-value |

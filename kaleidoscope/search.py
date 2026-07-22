@@ -16,7 +16,7 @@ and ``alphanovo.utils.mass_equivalent`` (mass-equivalent substitutions, e.g. ``N
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import cache
 
@@ -34,9 +34,12 @@ from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
 from kaleidoscope.orf import Orf
 
 __all__ = [
+    "ExactPeptideSearcher",
     "Hit",
+    "PeptideMatch",
     "PeptideSearcher",
     "bag_variants",
+    "isobaric_variant_upper_bound",
     "normalize_il",
     "normalized_swaps",
     "verify_pattern",
@@ -44,6 +47,7 @@ __all__ = [
 ]
 
 
+@cache
 def normalized_swaps() -> tuple[tuple[str, str], ...]:
     """The full di-AA mass-equivalent swap table with both fragments I/L-collapsed.
 
@@ -54,6 +58,17 @@ def normalized_swaps() -> tuple[tuple[str, str], ...]:
         :func:`~alphanovo.utils.anchor_bag_matcher.normalize_il`.
     """
     return tuple((normalize_il(orig), normalize_il(repl)) for orig, repl in build_swap_table())
+
+
+def isobaric_variant_upper_bound(peptide: str) -> int:
+    """Return a conservative bound on exact isobaric variants for ``peptide``."""
+    normalized = normalize_il(peptide)
+    count = 1
+    for original, _replacement in set(normalized_swaps()):
+        count += sum(
+            normalized.startswith(original, position) for position in range(len(normalized) - len(original) + 1)
+        )
+    return count
 
 
 @cache
@@ -181,6 +196,70 @@ def verify_prefix_backward(
             if resolved is not None:
                 return resolved
     return None
+
+
+@dataclass(frozen=True)
+class PeptideMatch:
+    """A peptide query matched within an amino-acid sequence."""
+
+    peptide: str
+    start: int
+    match_len: int
+    resolved_seq: str
+
+
+class ExactPeptideSearcher:
+    """Search ordinary peptide strings with all supported isobaric substitutions.
+
+    Parameters
+    ----------
+    peptides : Iterable[str] | Mapping[str, str]
+        Unmodified amino-acid sequences, or ``{label: sequence}`` pairs when
+        matches must retain labels distinct from the searched sequence.
+    isobaric : bool, optional
+        Expand all substitutions from
+        :func:`alphanovo.utils.mass_equivalent.build_swap_table`, including I/L
+        normalization. The default is ``True``.
+    """
+
+    def __init__(self, peptides: Iterable[str] | Mapping[str, str], *, isobaric: bool = True) -> None:
+        swaps = list(normalized_swaps()) if isobaric else []
+        entries: dict[str, set[str]] = {}
+        labels: set[str] = set()
+        queries = peptides.items() if isinstance(peptides, Mapping) else ((peptide, peptide) for peptide in peptides)
+        for label, peptide in queries:
+            labels.add(label)
+            normalized = normalize_il(peptide)
+            variants = {normalized}
+            if isobaric:
+                variants.update(normalize_il(variant) for variant in generate_variants(normalized, swaps))
+            for variant in variants:
+                entries.setdefault(variant, set()).add(label)
+        self._query_count = len(labels)
+
+        self._auto = ahocorasick.Automaton()
+        for variant, queries in entries.items():
+            self._auto.add_word(variant, (len(variant), tuple(sorted(queries))))
+        self._auto.make_automaton()
+
+    def search(self, sequence: str) -> list[PeptideMatch]:
+        """Return every query occurrence in ``sequence``."""
+        matches: list[PeptideMatch] = []
+        normalized = normalize_il(sequence)
+        for end_idx, (match_len, peptides) in self._auto.iter(normalized):
+            start = end_idx - match_len + 1
+            resolved = sequence[start : end_idx + 1]
+            matches.extend(PeptideMatch(peptide, start, match_len, resolved) for peptide in peptides)
+        return matches
+
+    def matched_peptides(self, sequence: str) -> set[str]:
+        """Return query labels with at least one hit, without retaining occurrences."""
+        matched: set[str] = set()
+        for _end_idx, (_match_len, peptides) in self._auto.iter(normalize_il(sequence)):
+            matched.update(peptides)
+            if len(matched) == self._query_count:
+                break
+        return matched
 
 
 @dataclass(frozen=True)

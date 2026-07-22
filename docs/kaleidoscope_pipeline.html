@@ -609,11 +609,12 @@
 
   <div class="page-shell">
     <header class="page-header">
-      <p class="eyebrow">End-to-end reference · 7 stages</p>
+      <p class="eyebrow">End-to-end reference · 7 genomic stages + optional IG control</p>
       <h1>Kaleidoscope pipeline</h1>
       <p class="lede">
         AlphaNovo predictions and sample-specific genomic references are converted into target and reversed-decoy
         peptide realizations, controlled by target-decoy FDR, then written as provenance and summary outputs.
+        A separate AIRR branch tests personalized immunoglobulin-repertoire matches without changing genomic FDR.
       </p>
       <nav class="stage-nav" aria-label="Pipeline stages">
         <a href="#stage-1">1 Inputs</a>
@@ -623,6 +624,7 @@
         <a href="#stage-5">5 Annotation</a>
         <a href="#stage-6">6 FDR</a>
         <a href="#stage-7">7 Outputs</a>
+        <a href="#ig-control">IG control</a>
       </nav>
     </header>
 
@@ -806,7 +808,7 @@
                 </section>
                 <section class="output-item">
                   <code>peptide_candidates.csv</code>
-                  <p>Stable handoff for personal BCR or other custom-database searches.</p>
+                  <p>Stable peptide handoff accepted by the independent <code>ig-control</code> command.</p>
                 </section>
                 <section class="output-item">
                   <code>category_summary.csv</code>
@@ -833,6 +835,44 @@
           </article>
         </li>
       </ol>
+
+      <aside id="ig-control" class="legend" aria-labelledby="ig-control-title">
+        <h2 id="ig-control-title">Optional personalized IG control</h2>
+        <p>
+          Rearranged V(D)J and somatically hypermutated sequences are searched outside the genomic target-decoy
+          model. The branch is invoked with <code>kaleidoscope ig-control</code> and never changes genomic
+          acceptance.
+        </p>
+        <div class="sequence-flow">
+          <section class="unit">
+            <span class="filetype">Peptides + AIRR TSV</span>
+            <h3>Target and control repertoires</h3>
+            <p>Load productive IGH/IGK/IGL target records and optional repertoires from other samples.</p>
+          </section>
+          <section class="unit">
+            <h3>Full isobaric search</h3>
+            <p>Match every peptide to target AIRR records and mark peptides also found in a control repertoire.</p>
+          </section>
+          <section class="unit">
+            <h3>Independent shuffle null</h3>
+            <p>Preserve peptide length and composition while estimating a run-level empirical FDR and permutation p-value.</p>
+          </section>
+        </div>
+        <div class="output-grid">
+          <section class="output-item">
+            <code>ig_matches.tsv</code>
+            <p>Target record and position matches with resolved sequence and V/J metadata.</p>
+          </section>
+          <section class="output-item">
+            <code>ig_peptides.tsv</code>
+            <p>Target-hit, control-hit, and target-specific status for every peptide.</p>
+          </section>
+          <section class="output-item">
+            <code>ig_null_summary.tsv</code>
+            <p>Observed target-specific count and the independent composition-shuffle control.</p>
+          </section>
+        </div>
+      </aside>
 
       <aside class="legend" aria-labelledby="legend-title">
         <h2 id="legend-title">Search legend</h2>

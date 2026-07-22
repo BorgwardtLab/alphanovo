@@ -21,6 +21,7 @@ from kaleidoscope.deliverables import (
     spectrum_funnel_edges,
 )
 from kaleidoscope.fdr import ecdf_fdr
+from kaleidoscope.ig import load_peptides, run_ig_control
 from kaleidoscope.parallel import default_workers, map_peptides
 from kaleidoscope.search import PeptideSearcher, normalize_il
 from kaleidoscope.transcriptome import read_exons
@@ -308,6 +309,30 @@ def run_cmd(  # noqa: PLR0913
         font_size=font_size,
         fig_width=fig_width or None,
         fig_height=fig_height or None,
+    )
+
+
+@app.command("ig-control")
+def ig_control_cmd(  # noqa: PLR0913
+    peptides: Path = typer.Option(..., help="text/CSV/TSV peptide list; tables require a 'peptide' column"),
+    target_airr: Path = typer.Option(..., help="AIRR TSV for the sample that produced the peptides"),
+    control_airr: list[Path] | None = typer.Option(
+        None,
+        "--control-airr",
+        help="AIRR TSV from another sample; repeat to test target specificity",
+    ),
+    out_dir: Path = typer.Option(..., help="output directory for IG matches and null tables"),
+    n_shuffles: int = typer.Option(200, min=2, help="composition-preserving peptide null draws"),
+    seed: int = typer.Option(12345, help="random seed for null draws"),
+) -> None:
+    """Map peptides to a personalized IG repertoire with an independent null."""
+    run_ig_control(
+        load_peptides(peptides),
+        target_airr,
+        list(control_airr or []),
+        out_dir,
+        n_shuffles=n_shuffles,
+        seed=seed,
     )
 
 
