@@ -73,6 +73,7 @@ def tiny_datamodule_config() -> dict:
         "is_preprocessed": False,
         "hf_shuffle_buffer_size": 100_000,
         "max_length": 20,
+        "precursor_match_mode": "window",
     }
 
 

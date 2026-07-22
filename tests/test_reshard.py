@@ -133,3 +133,38 @@ def test_reshard_shuffle_deterministic(
     rows2 = _read_split_rows(output2, "train")
 
     assert [r["id"] for r in rows1] == [r["id"] for r in rows2]
+
+
+def test_reshard_warns_on_incomplete_isolation_windows(tmp_path: Path) -> None:
+    """Resharding warns and still writes output when isolation windows are incomplete."""
+    schema = pa.schema(
+        [
+            pa.field("id", pa.int64()),
+            pa.field("value", pa.float64()),
+            pa.field("isolation_window_target_mz", pa.float64()),
+            pa.field("isolation_window_lower_offset", pa.float64()),
+            pa.field("isolation_window_upper_offset", pa.float64()),
+        ]
+    )
+    source = tmp_path / "reshard_bad_iso"
+    train_dir = source / "train"
+    train_dir.mkdir(parents=True)
+    _write_arrow_shard(
+        train_dir / "data-00000-of-00001.arrow",
+        [
+            {
+                "id": 0,
+                "value": 1.0,
+                "isolation_window_target_mz": 500.1,
+                "isolation_window_lower_offset": float("nan"),
+                "isolation_window_upper_offset": 0.6,
+            }
+        ],
+        schema,
+    )
+    output = tmp_path / "reshard_bad_output"
+
+    result = _run_reshard(source, output, num_shards=1)
+
+    assert "missing or invalid isolation window" in result.stdout + result.stderr
+    assert list(output.rglob("*.arrow"))

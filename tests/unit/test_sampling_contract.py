@@ -139,6 +139,7 @@ def test_datamodule_exposes_native_sampler_contract() -> None:
         eval_batch_size=4,
         n_workers=0,
         hf_shuffle_buffer_size=100_000,
+        precursor_match_mode="window",
     )
     dataset = TensorDataset(torch.arange(16))
 
@@ -176,6 +177,7 @@ def test_datamodule_distributed_sampler_policy(monkeypatch: pytest.MonkeyPatch) 
         eval_batch_size=4,
         n_workers=0,
         hf_shuffle_buffer_size=100_000,
+        precursor_match_mode="window",
     )
     dataset = TensorDataset(torch.arange(32))
 
@@ -208,6 +210,7 @@ def test_datamodule_iterable_eval_loaders_use_configured_workers() -> None:
         eval_batch_size=4,
         n_workers=2,
         hf_shuffle_buffer_size=100_000,
+        precursor_match_mode="window",
     )
 
     datamodule.valid_dataset = _DummyIterableDataset()

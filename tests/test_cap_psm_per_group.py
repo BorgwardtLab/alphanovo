@@ -121,6 +121,38 @@ def _run_cap_script(
     return subprocess.run(command, check=True, capture_output=True, text=True)  # noqa: S603
 
 
+def test_cap_warns_on_incomplete_isolation_windows(tmp_path: Path, cap_schema: pa.Schema) -> None:
+    """Capping warns and still writes output when isolation windows are incomplete."""
+    schema = pa.schema(
+        [
+            *cap_schema,
+            pa.field("isolation_window_target_mz", pa.float64()),
+            pa.field("isolation_window_lower_offset", pa.float64()),
+            pa.field("isolation_window_upper_offset", pa.float64()),
+        ]
+    )
+    train_rows = [
+        {
+            "mod_seq_charge_hash": np.uint64(1),
+            "score": 0.9,
+            "activation": "HCD",
+            "sequence": "PEPTIDE",
+            "mzs": [100.0],
+            "intensities": [1.0],
+            "isolation_window_target_mz": 500.1,
+            "isolation_window_lower_offset": float("nan"),
+            "isolation_window_upper_offset": 0.6,
+        }
+    ]
+    source = _build_source_dataset(tmp_path, train_rows, schema)
+    output = tmp_path / "capped_bad_output"
+
+    result = _run_cap_script(source, output, max_psms=20)
+
+    assert "missing or invalid isolation window" in result.stdout + result.stderr
+    assert list(output.rglob("*.arrow"))
+
+
 def test_basic_capping(tmp_path: Path, cap_schema: pa.Schema) -> None:
     """Group of 4 PSMs with K=2: only top-2 by score survive."""
     h = np.uint64(12345)

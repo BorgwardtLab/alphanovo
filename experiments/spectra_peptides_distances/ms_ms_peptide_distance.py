@@ -15,6 +15,7 @@ from pyprojroot import here
 from scipy.stats import spearmanr
 from tqdm import tqdm
 
+from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data import (
@@ -201,27 +202,31 @@ def main(cfg: DictConfig) -> None:
     cfg : DictConfig
         Configuration object
     """
-    # Initialize alphabet
     alphabet = Alphabet()
-
-    # Initialize data module
-    datamodule = DeNovoDataModule(
-        train_paths=cfg.data.train_paths,
+    preprocessing = PreprocessingConfig(
         n_peaks=cfg.n_peaks,
         min_mz=cfg.min_mz,
         max_mz=cfg.max_mz,
         min_intensity=cfg.min_intensity,
         remove_precursor_tol=cfg.remove_precursor_tol,
-        train_batch_size=1000,  # Adjust based on memory
+    )
+    datamodule = DeNovoDataModule(
+        train_paths=cfg.data.train_paths,
+        train_batch_size=1000,
+        preprocessing=preprocessing,
         n_workers=cfg.compute.n_workers,
         dataset_type=cfg.data.dataset_type,
         is_preprocessed=cfg.loaders.is_preprocessed,
         limit_loaded_files=cfg.data.limit_loaded_files,
+        alphabet=alphabet,
+        precursor_match_mode="ppm",
+        hf_shuffle_buffer_size=100,
+        shuffle_train=False,
     )
 
     # Setup and get dataloader
     datamodule.setup("fit")
-    dataloader = datamodule.train_dataloader(shuffle=False)
+    dataloader = datamodule.train_dataloader()
 
     # Process batches and calculate correlations
     all_spectra = []

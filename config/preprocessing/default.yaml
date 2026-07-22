@@ -1,8 +1,6 @@
 # SPECTRUM PROCESSING OPTIONS
 
 # Configuration for the data preprocessing pipeline as part of the data loading.
-# Whether to reverse the peptide sequence or not.
-reverse: false
 
 # Number of the most intense peaks to retain, any remaining peaks are discarded.
 # Casanovo default: 150

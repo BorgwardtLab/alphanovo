@@ -1,12 +1,46 @@
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 from alphabase.constants.atom import MASS_PROTON
+from alphabase.spectral_library.flat import SpecLibFlat
 
 from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import BaseSpectraDataset, InMemoryDataset, decoder_position_count
 from alphanovo.dataset.preprocessing import PreprocessingConfig
+from alphanovo.errors import IsolationWindowInvalid, IsolationWindowMissing
 from alphanovo.model.datamodule import DeNovoDataModule
+
+
+def _write_minimal_hdf(path, precursor_extra: dict | None = None) -> None:
+    precursor_extra = precursor_extra or {}
+    precursor_df = pd.DataFrame(
+        {
+            "sequence": ["PEPTIDE"],
+            "charge": [2],
+            "precursor_mz": [500.0],
+            "rt": [10.0],
+            "rt_norm": [0.5],
+            "mods": [""],
+            "mod_sites": [""],
+            "nAA": [7],
+            "spec_idx": [0],
+            "flat_frag_start_idx": [0],
+            "flat_frag_stop_idx": [2],
+            **precursor_extra,
+        }
+    )
+    fragment_df = pd.DataFrame(
+        {
+            "mz": np.array([100.0, 200.0], dtype=np.float32),
+            "intensity": np.array([1.0, 0.5], dtype=np.float32),
+        }
+    )
+    speclib = SpecLibFlat()
+    speclib._precursor_df = precursor_df
+    speclib._fragment_df = fragment_df
+    speclib._protein_df = pd.DataFrame()
+    speclib.save_hdf(str(path))
 
 
 def _create_dataloader(dataset, batch_size=32, *, shuffle=True, alphabet=None, include_rt=False):
@@ -228,6 +262,120 @@ def test_collator_raises_for_targets_exceeding_max_length(test_data) -> None:
         Collator(test_data["alphabet"], max_length=100)([_minimal_collator_item("A" * 100)])
 
 
+@pytest.mark.parametrize("charge", [0, -2, float("nan"), float("inf")])
+def test_collator_raises_for_invalid_charge(test_data, charge) -> None:
+    item = _minimal_collator_item("PEPTIDE")
+    item["charge"] = charge
+    with pytest.raises(ValueError, match="Precursor charge must be finite and positive"):
+        Collator(test_data["alphabet"])([item])
+
+
+@pytest.mark.parametrize("mz", [float("nan"), float("inf")])
+def test_collator_raises_for_non_finite_precursor_mz(test_data, mz) -> None:
+    item = _minimal_collator_item("PEPTIDE")
+    item["model_precursor_mz"] = mz
+    with pytest.raises(ValueError, match="Precursor mz contains NaN or Inf values"):
+        Collator(test_data["alphabet"])([item])
+
+
+@pytest.mark.parametrize("mz", [0.0, -1.0])
+def test_collator_raises_for_non_positive_precursor_mz(test_data, mz) -> None:
+    item = _minimal_collator_item("PEPTIDE")
+    item["model_precursor_mz"] = mz
+    with pytest.raises(ValueError, match="Precursor mz must be positive"):
+        Collator(test_data["alphabet"])([item])
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_collator_raises_for_non_finite_spectra(test_data, bad) -> None:
+    item = _minimal_collator_item("PEPTIDE")
+    item["mzs"] = np.array([100.0, bad], dtype=np.float32)
+    with pytest.raises(ValueError, match="Spectra contain NaN or Inf values"):
+        Collator(test_data["alphabet"])([item])
+
+
+def test_collator_raises_for_negative_intensity(test_data) -> None:
+    item = _minimal_collator_item("PEPTIDE")
+    item["intensities"] = np.array([1.0, -0.5], dtype=np.float32)
+    with pytest.raises(ValueError, match="Spectra intensities must be non-negative"):
+        Collator(test_data["alphabet"])([item])
+
+
+@pytest.mark.parametrize("rt_norm", [-0.1, 1.5])
+def test_collator_raises_for_rt_norm_out_of_range(test_data, rt_norm) -> None:
+    item = _minimal_collator_item("PEPTIDE")
+    item["rt_norm"] = rt_norm
+    with pytest.raises(ValueError, match=r"rt_norm must be in \[0, 1\]"):
+        Collator(test_data["alphabet"], include_rt=True)([item])
+
+
+def test_collator_raises_for_non_finite_rt_norm(test_data) -> None:
+    item = _minimal_collator_item("PEPTIDE")
+    item["rt_norm"] = float("nan")
+    with pytest.raises(ValueError, match="rt_norm contains NaN or Inf values"):
+        Collator(test_data["alphabet"], include_rt=True)([item])
+
+
+def test_collator_raises_for_non_finite_context(test_data) -> None:
+    item = _minimal_collator_item("PEPTIDE")
+    item["context"] = np.array([0.0, float("nan")], dtype=np.float32)
+    with pytest.raises(ValueError, match="context contains NaN or Inf values"):
+        Collator(test_data["alphabet"], include_context=True)([item])
+
+
+def _collator_item_with_window(target, lower, upper) -> dict:
+    item = _minimal_collator_item("PEPTIDE")
+    item["isolation_window_target_mz"] = target
+    item["isolation_window_lower_offset"] = lower
+    item["isolation_window_upper_offset"] = upper
+    return item
+
+
+def test_collator_accepts_complete_isolation_windows(test_data) -> None:
+    batch = Collator(test_data["alphabet"])([_collator_item_with_window(500.1, 0.4, 0.6)])
+    assert torch.allclose(batch["isolation_windows"], torch.tensor([[500.1, 0.4, 0.6]]))
+
+
+@pytest.mark.parametrize(
+    "window",
+    [(None, None, None), (500.0, None, 0.6)],
+    ids=["all_missing", "partial"],
+)
+def test_collator_raises_for_incomplete_isolation_window(test_data, window) -> None:
+    item = _collator_item_with_window(*window)
+    with pytest.raises(IsolationWindowMissing):
+        Collator(test_data["alphabet"])([item])
+
+
+def test_collator_raises_for_partial_isolation_window_columns(test_data) -> None:
+    item = _minimal_collator_item("PEPTIDE")
+    item["isolation_window_target_mz"] = 500.0
+    with pytest.raises(IsolationWindowMissing, match="must be present together"):
+        Collator(test_data["alphabet"])([item])
+
+
+@pytest.mark.parametrize(
+    "window",
+    [(float("inf"), 0.4, 0.6), (500.0, float("inf"), 0.6)],
+    ids=["inf_target", "inf_offset"],
+)
+def test_collator_raises_for_non_finite_isolation_window(test_data, window) -> None:
+    item = _collator_item_with_window(*window)
+    with pytest.raises(IsolationWindowInvalid):
+        Collator(test_data["alphabet"])([item])
+
+
+@pytest.mark.parametrize(
+    "window",
+    [(500.0, -0.1, 0.6), (500.0, 0.4, -0.1)],
+    ids=["negative_lower", "negative_upper"],
+)
+def test_collator_raises_for_negative_isolation_window_offset(test_data, window) -> None:
+    item = _collator_item_with_window(*window)
+    with pytest.raises(IsolationWindowInvalid):
+        Collator(test_data["alphabet"])([item])
+
+
 def test_in_memory_dataset_filters_encoded_length_boundary(test_data) -> None:
     """InMemoryDataset drops peptides whose decoder position count exceeds ``max_length + 2``."""
     alphabet = test_data["alphabet"]
@@ -252,6 +400,34 @@ def test_in_memory_dataset_filters_encoded_length_boundary(test_data) -> None:
     assert len(filtered) == expected_kept
     assert all(positions <= budget for positions in decoder_positions(filtered))
     assert max(all_positions) > budget
+
+
+def test_in_memory_dataset_loads_isolation_windows_when_requested(tmp_path) -> None:
+    """Requested iso loading reads windows when present and fails loudly when absent (no NaN fill)."""
+    no_iso = tmp_path / "no_iso.hdf"
+    with_iso = tmp_path / "with_iso.hdf"
+    _write_minimal_hdf(no_iso)
+    _write_minimal_hdf(
+        with_iso,
+        {
+            "isolation_window_target_mz": [500.1],
+            "isolation_window_lower_offset": [0.4],
+            "isolation_window_upper_offset": [0.6],
+        },
+    )
+
+    with_iso_ds = InMemoryDataset([str(with_iso)], is_preprocessed=True, load_isolation_windows=True)
+    assert with_iso_ds[0]["isolation_window_target_mz"] == 500.1
+    assert with_iso_ds[0]["isolation_window_lower_offset"] == 0.4
+    assert with_iso_ds[0]["isolation_window_upper_offset"] == 0.6
+
+    # Loading is opt-in: the default does not load iso columns even when the source has them.
+    default_ds = InMemoryDataset([str(with_iso)], is_preprocessed=True)
+    assert "isolation_window_target_mz" not in default_ds[0]
+
+    # No fabrication: requesting iso loading on a source without the columns fails loudly.
+    with pytest.raises(IsolationWindowMissing):
+        InMemoryDataset([str(no_iso)], is_preprocessed=True, load_isolation_windows=True)
 
 
 def test_spectra_dataset(test_data) -> None:
@@ -316,6 +492,7 @@ def test_datamodule_filters_train_dataset_by_max_length(test_data) -> None:
         "n_workers": 0,
         "hf_shuffle_buffer_size": 100,
         "dataset_type": "in_memory",
+        "precursor_match_mode": "window",
     }
 
     dm_unfiltered = DeNovoDataModule(**common)

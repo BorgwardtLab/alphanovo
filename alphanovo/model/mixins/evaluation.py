@@ -39,17 +39,24 @@ class DistributedEvalMixin:
             The inference output containing prediction, gt_tokens, precursors,
             conf, and spec_idx.
         """
+        assert output.prediction is not None, "prediction required for validation/test outputs"
+        assert output.gt_tokens is not None, "gt_tokens required for validation/test outputs"
         assert output.precursors is not None, "precursors required for validation/test outputs"
+        assert output.spec_idx is not None, "spec_idx required for validation/test outputs"
+        prediction = output.prediction[:, 0] if output.prediction.dim() == 3 else output.prediction
+        confidence = output.conf[:, 0] if output.conf is not None and output.conf.dim() == 2 else output.conf
+        n_spectra = output.gt_tokens.shape[0]
         outputs_list.append(
             {
                 "spec_idx": output.spec_idx.detach().cpu(),
-                "prediction": output.prediction.detach().cpu(),
+                "prediction": prediction.detach().cpu(),
                 "gt_tokens": output.gt_tokens.detach().cpu(),
                 "prec_mz": output.precursors[:, 2].detach().cpu(),
                 "prec_charge": output.precursors[:, 1].detach().cpu(),
-                "conf": output.conf.detach().cpu()
-                if output.conf is not None
-                else torch.zeros(output.gt_tokens.shape[0]),
+                "conf": confidence.detach().cpu() if confidence is not None else torch.zeros(n_spectra),
+                "isolation_windows": output.isolation_windows.detach().cpu()
+                if output.isolation_windows is not None
+                else torch.full((n_spectra, 3), float("nan")),
             }
         )
 
@@ -172,7 +179,7 @@ class DistributedEvalMixin:
 
     def _concatenate_outputs(
         self, outputs_list: list[dict[str, torch.Tensor]]
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Concatenate outputs from multiple batches, padding sequences to max length.
 
         Parameters
@@ -182,8 +189,10 @@ class DistributedEvalMixin:
 
         Returns
         -------
-        tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
-            Tuple of (spec_idx, predictions, gt_tokens, prec_mz, prec_charge, conf).
+        tuple of torch.Tensor
+            Tuple of (spec_idx, predictions, gt_tokens, prec_mz, prec_charge, conf,
+            isolation_windows). ``isolation_windows`` has shape (N, 3) with NaN rows
+            where a batch had no per-spectrum isolation window.
         """
         local_spec_idx = torch.cat([o["spec_idx"] for o in outputs_list])
 
@@ -197,8 +206,17 @@ class DistributedEvalMixin:
         local_prec_mz = torch.cat([o["prec_mz"] for o in outputs_list])
         local_prec_charge = torch.cat([o["prec_charge"] for o in outputs_list])
         local_conf = torch.cat([o["conf"] for o in outputs_list])
+        local_isolation_windows = torch.cat([o["isolation_windows"] for o in outputs_list])
 
-        return local_spec_idx, local_predictions, local_gt_tokens, local_prec_mz, local_prec_charge, local_conf
+        return (
+            local_spec_idx,
+            local_predictions,
+            local_gt_tokens,
+            local_prec_mz,
+            local_prec_charge,
+            local_conf,
+            local_isolation_windows,
+        )
 
     def _log_metric_value(self, name: str, value: float | torch.Tensor | dict, prefix: str) -> None:
         """Log a metric value, handling different value types.
@@ -395,9 +413,15 @@ class DistributedEvalMixin:
 
         # Concatenate local outputs if we have any
         if has_local_outputs:
-            local_spec_idx, local_predictions, local_gt_tokens, local_prec_mz, local_prec_charge, local_conf = (
-                self._concatenate_outputs(outputs_list)
-            )
+            (
+                local_spec_idx,
+                local_predictions,
+                local_gt_tokens,
+                local_prec_mz,
+                local_prec_charge,
+                local_conf,
+                local_isolation_windows,
+            ) = self._concatenate_outputs(outputs_list)
         else:
             # Create empty tensor for ranks with no outputs - they still need to
             # participate in the ALLGATHER collective in _compute_ownership_mask()
@@ -407,6 +431,7 @@ class DistributedEvalMixin:
             local_prec_mz = None
             local_prec_charge = None
             local_conf = None
+            local_isolation_windows = None
 
         # CRITICAL (DDP): ALL ranks must call _compute_ownership_mask() to participate
         # in the ALLGATHER collectives. Ranks with empty outputs pass an empty tensor.
@@ -437,21 +462,25 @@ class DistributedEvalMixin:
             assert local_prec_mz is not None
             assert local_prec_charge is not None
             assert local_conf is not None
+            assert local_isolation_windows is not None
             peptides_pred = local_predictions[owned_mask].to(self.device)
             peptide_truth = local_gt_tokens[owned_mask].to(self.device)
             prec_mz = local_prec_mz[owned_mask].to(self.device)
             prec_charge = local_prec_charge[owned_mask].to(self.device)
             conf = local_conf[owned_mask].to(self.device)
+            isolation_windows = local_isolation_windows[owned_mask].to(self.device)
 
         # Phase 1: Update metrics with local owned samples
         for metric in metrics.values():
             if owned_any:
+                extra = {"isolation_windows": isolation_windows} if metric.isolation_windows_required else {}
                 metric.update(
                     peptides_pred,
                     peptide_truth,
                     prec_mz if metric.prec_mz_required else None,
                     prec_charge if metric.prec_charge_required else None,
                     conf if metric.conf_required else None,
+                    **extra,
                 )
 
         # Phase 2: Sync all metric states across ranks (ALLREDUCE)

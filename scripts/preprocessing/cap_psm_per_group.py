@@ -38,6 +38,10 @@ from pyarrow import ipc
 from tqdm import tqdm
 
 from alphanovo.utils.logging import configure_logging
+from alphanovo.utils.windows import (
+    validate_arrow_split_isolation_windows,
+    validate_arrow_table_isolation_windows,
+)
 
 
 def _list_train_shards(input_dir: Path) -> list[Path]:
@@ -118,6 +122,8 @@ def _scan_single_shard(args: tuple[int, Path]) -> _ShardScanResult:
     with path.open("rb") as handle:
         reader = ipc.open_stream(handle)
         table = reader.read_all()
+
+    validate_arrow_table_isolation_windows(table, where=str(path))
 
     n = table.num_rows
     if n == 0:
@@ -461,6 +467,7 @@ def _symlink_other_splits(input_dir: Path, output_dir: Path, *, overwrite: bool)
             else:
                 raise FileExistsError(f"Output split already exists: {target}. Use --overwrite.")
         if source.is_dir():
+            validate_arrow_split_isolation_windows(source)
             target.symlink_to(source.resolve())
             logger.info(f"Symlinked {split}/ -> {source.resolve()}")
         else:

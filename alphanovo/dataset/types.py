@@ -12,8 +12,8 @@ class BatchDict(TypedDict, total=False):
         Padded MS/MS spectra with peak m/z and intensity values.
         Shape: (batch, n_peaks, 2) where the last dimension contains [m/z, intensity].
     precursors : torch.Tensor
-        Precursor information containing m/z, charge, and neutral mass.
-        Shape: (batch, 3) where the last dimension contains [m/z, charge, mass].
+        Precursor information containing neutral mass, charge, and m/z.
+        Shape: (batch, 3) where the last dimension contains [neutral mass, charge, m/z].
     gt_tokens : torch.Tensor | None
         Tokenized peptide sequences.
         Shape: (batch, max_length). None during inference/prediction when
@@ -24,6 +24,10 @@ class BatchDict(TypedDict, total=False):
     context : torch.Tensor
         Instrument context vectors for conditioning.
         Shape: (batch, context_dim). Optional, only present when context is enabled.
+    isolation_windows : torch.Tensor
+        Optional per-spectrum isolation windows with columns
+        ``[target_mz, lower_offset, upper_offset]`` in m/z units.
+        Shape: (batch, 3).
     peak_features : torch.Tensor
         Engineered per-peak features (signal-to-noise, rank statistics, etc.).
         Shape: (batch, n_peaks, 8).
@@ -43,6 +47,7 @@ class BatchDict(TypedDict, total=False):
     gt_tokens: Required[torch.Tensor | None]
     spec_idx: Required[torch.Tensor]
     context: torch.Tensor
+    isolation_windows: torch.Tensor
     peak_features: torch.Tensor
     fragment_types: torch.Tensor
     fragment_charges: torch.Tensor

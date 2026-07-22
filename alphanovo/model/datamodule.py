@@ -19,6 +19,7 @@ from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.io import seed_worker
+from alphanovo.utils.windows import validate_precursor_match_mode
 
 DATASET_CLASSES = {
     "in_memory": InMemoryDataset,
@@ -58,6 +59,10 @@ class DeNovoDataModule(pl.LightningDataModule):
         context vectors will be looked up and included in each batch.
     context_dim : int
         Dimension of the context vectors stored in the JSON file.
+    precursor_match_mode : str
+        Precursor matching mode (``'ppm'`` or ``'window'``). Isolation windows are
+        loaded for the validation/test splits only when this is ``'window'``; the
+        training split never loads them.
     """
 
     def __init__(  # noqa: PLR0913 # Too many arguments
@@ -77,6 +82,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         context_path: str | None = None,
         context_dim: int = 16,
         *,
+        precursor_match_mode: str,
         shuffle_train: bool = True,
         shuffle_val: bool = False,
         is_preprocessed: bool = False,
@@ -108,6 +114,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         if alphabet is None:
             raise ValueError("Alphabet is required")
         self.alphabet = alphabet
+        self.precursor_match_mode = validate_precursor_match_mode(precursor_match_mode)
         self.max_length = max_length
         self.context_path = context_path
         self.context_dim = context_dim
@@ -181,7 +188,8 @@ class DeNovoDataModule(pl.LightningDataModule):
 
         if (stage == "fit" or stage is None) and self.train_paths is not None and self.train_dataset is None:
             logger.trace("Creating training dataset")
-            train_kwargs: dict[str, Any] = {}
+            # Isolation windows are not needed during training.
+            train_kwargs: dict[str, Any] = {"load_isolation_windows": False}
             if self.dataset_type == "streaming":
                 train_kwargs["shuffle"] = self.shuffle_train
                 train_kwargs["peak_field_columns"] = self.train_peak_field_columns
@@ -200,7 +208,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             self.valid_paths is not None and self.valid_dataset is None
         ):
             logger.trace("Creating validation dataset")
-            valid_kwargs: dict[str, Any] = {}
+            valid_kwargs: dict[str, Any] = {"load_isolation_windows": self.precursor_match_mode == "window"}
             if self.dataset_type == "streaming":
                 valid_kwargs["shuffle"] = self.shuffle_val
                 if self.train_peak_field_columns:
@@ -215,7 +223,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             self.test_paths is not None and self.test_dataset is None
         ):
             logger.trace("Creating test/predict dataset")
-            test_kwargs: dict[str, Any] = {}
+            test_kwargs: dict[str, Any] = {"load_isolation_windows": self.precursor_match_mode == "window"}
             if self.dataset_type == "streaming":
                 test_kwargs["shuffle"] = self.shuffle_val
                 if self.train_peak_field_columns:

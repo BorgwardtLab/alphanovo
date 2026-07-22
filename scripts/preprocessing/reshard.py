@@ -24,6 +24,11 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.ipc
 
+from alphanovo.utils.windows import (
+    validate_arrow_split_isolation_windows,
+    validate_arrow_table_isolation_windows,
+)
+
 
 def _promote_list_columns(table: pa.Table) -> tuple[pa.Table, pa.Schema]:
     """Cast ``list<T>`` columns to ``large_list<T>`` to avoid 32-bit offset overflow.
@@ -72,6 +77,7 @@ def read_all_shards(shard_dir: Path, *, promote_lists: bool = False) -> pa.Table
     for i, s in enumerate(shards):
         reader = pa.ipc.open_stream(s)
         t = reader.read_all()
+        validate_arrow_table_isolation_windows(t, where=str(s))
         if promote_lists:
             t, _ = _promote_list_columns(t)
         tables.append(t)
@@ -94,6 +100,7 @@ def _symlink_splits(input_dir: Path, output_dir: Path) -> None:
         src = input_dir / split
         dst = output_dir / split
         if src.exists() and not dst.exists():
+            validate_arrow_split_isolation_windows(src)
             dst.symlink_to(src.resolve())
             print(f"Symlinked {split} -> {src.resolve()}")
 

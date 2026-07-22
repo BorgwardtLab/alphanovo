@@ -20,6 +20,12 @@ from pyarrow import ipc
 from tqdm import tqdm
 
 from alphanovo.utils.logging import configure_logging
+from alphanovo.utils.windows import (
+    ISOLATION_WINDOW_COLUMNS,
+    validate_hdf_precursor_group_isolation_windows,
+    validate_isolation_window_completeness,
+    validate_isolation_window_metadata,
+)
 
 _COLUMNS_EXCLUDED_FROM_ARROW = {
     "flat_frag_start_idx",
@@ -139,15 +145,17 @@ def hdf_to_arrow(
     overwrite : bool
         Whether to overwrite existing output.
     """
-    split_dir = output_dir / split_name
-    _prepare_arrow_split_dir(split_dir, overwrite=overwrite)
-
     with h5py.File(hdf_path, "r") as f:
         precursor_grp = f["library"]["precursor_df"]
         fragment_grp = f["library"]["fragment_df"]
 
         all_cols = [k for k in precursor_grp if k not in _COLUMNS_EXCLUDED_FROM_ARROW]
+        if not validate_hdf_precursor_group_isolation_windows(precursor_grp, where=str(hdf_path)):
+            all_cols = [col for col in all_cols if col not in ISOLATION_WINDOW_COLUMNS]
         logger.info(f"Precursor columns to convert: {sorted(all_cols)}")
+
+        split_dir = output_dir / split_name
+        _prepare_arrow_split_dir(split_dir, overwrite=overwrite)
 
         start_idx = precursor_grp["flat_frag_start_idx"][:]
         stop_idx = precursor_grp["flat_frag_stop_idx"][:]
@@ -196,6 +204,31 @@ def hdf_to_arrow(
     logger.info(f"Conversion complete: {total_written} rows across {total_shards} shards")
 
 
+def _drop_empty_non_isolation_columns(precursor_df: pd.DataFrame) -> pd.DataFrame:
+    """Drop columns that are entirely null and absent from the source HDF.
+
+    Isolation-window columns are exempt because complete windows are validated
+    before this cleanup step.
+
+    Parameters
+    ----------
+    precursor_df : pd.DataFrame
+        Precursor frame to clean.
+
+    Returns
+    -------
+    pd.DataFrame
+        The frame without its all-null non-isolation columns.
+    """
+    all_null_cols = [
+        c for c in precursor_df.columns if precursor_df[c].isna().all() and c not in ISOLATION_WINDOW_COLUMNS
+    ]
+    if all_null_cols:
+        logger.warning(f"Dropping all-null columns (not in source HDF): {all_null_cols}")
+        precursor_df = precursor_df.drop(columns=all_null_cols)
+    return precursor_df
+
+
 def arrow_to_hdf(
     arrow_dir: Path,
     hdf_path: Path,
@@ -231,6 +264,7 @@ def arrow_to_hdf(
         with shard_path.open("rb") as handle:
             reader = ipc.open_stream(handle)
             col_names = reader.schema.names
+            has_isolation_windows = validate_isolation_window_completeness(set(col_names), where=str(shard_path))
             for batch in reader:
                 if not batch.num_rows:
                     continue
@@ -238,7 +272,12 @@ def arrow_to_hdf(
                 mzs_col = batch.column(reader.schema.get_field_index("mzs"))
                 int_col = batch.column(reader.schema.get_field_index("intensities"))
 
-                precursor_col_names = [c for c in col_names if c not in ("mzs", "intensities")]
+                precursor_col_names = [
+                    column
+                    for column in col_names
+                    if column not in ("mzs", "intensities")
+                    and (has_isolation_windows or column not in ISOLATION_WINDOW_COLUMNS)
+                ]
                 col_arrays = {
                     c: batch.column(reader.schema.get_field_index(c)).to_pylist() for c in precursor_col_names
                 }
@@ -260,11 +299,8 @@ def arrow_to_hdf(
     logger.info(f"Read {len(precursor_rows)} precursors, {frag_offset} fragments total")
 
     precursor_df = pd.DataFrame(precursor_rows)
-
-    all_null_cols = [c for c in precursor_df.columns if precursor_df[c].isna().all()]
-    if all_null_cols:
-        logger.warning(f"Dropping all-null columns (not in source HDF): {all_null_cols}")
-        precursor_df = precursor_df.drop(columns=all_null_cols)
+    validate_isolation_window_metadata(precursor_df, where=str(arrow_dir))
+    precursor_df = _drop_empty_non_isolation_columns(precursor_df)
 
     if flat_mz:
         concat_mz = np.concatenate(flat_mz)

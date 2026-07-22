@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import warnings
 from array import array
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -31,6 +32,7 @@ from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from alphanovo.utils.converters.modification_parser import Modification, ModificationConfig, ModificationParser
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
 from alphanovo.utils.converters.speclib_to_mgf import convert_speclib_to_mgf, format_sequence_with_mods, process_folder
+from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS
 
 # Test data paths
 TEST_DATA_DIR = here() / "tests" / "test_data" / "conversion"
@@ -38,6 +40,44 @@ TEST_DATA_DIR = here() / "tests" / "test_data" / "conversion"
 SMALL_MGF = TEST_DATA_DIR / "small.mgf"
 SMALL_HDF = TEST_DATA_DIR / "small.hdf"
 SMALL_MZML = TEST_DATA_DIR / "small.mzML"
+
+ALPHANOVO_PPM_INFERENCE_WARNING_REGEX = r"AlphaNovo inference.*precursor_match_mode='ppm'"
+
+_DEFAULT_ISOLATION_WINDOW = object()
+
+
+def _mzml_spectrum(
+    isolation_window=_DEFAULT_ISOLATION_WINDOW,
+    *,
+    scan_id: str = "scan=123",
+    include_peaks: bool = False,
+) -> dict:
+    if isolation_window is _DEFAULT_ISOLATION_WINDOW:
+        isolation_window = {
+            "isolation window target m/z": 500.0,
+            "isolation window lower offset": 0.7,
+            "isolation window upper offset": 0.7,
+        }
+    precursor = {
+        "selectedIonList": {
+            "selectedIon": {
+                "selected ion m/z": 500.0,
+                "charge state": 2,
+            }
+        }
+    }
+    if isolation_window is not None:
+        precursor["isolationWindow"] = isolation_window
+    spectrum = {
+        "precursorList": {"precursor": precursor},
+        "scan start time": 100.0,
+        "ms level": 2,
+        "id": scan_id,
+    }
+    if include_peaks:
+        spectrum["m/z array"] = [100.0, 200.0]
+        spectrum["intensity array"] = [10.0, 20.0]
+    return spectrum
 
 
 class TestBaseSpectrumConverter:
@@ -502,6 +542,107 @@ class TestMGFParser:
         rt = MGFParser._extract_retention_time(params)
         assert rt == 0.0
 
+    def test_extract_isolation_window_explicit_offsets(self):
+        params = {
+            "isolation_window_target_mz": "500.0",
+            "isolation_window_lower_offset": "0.6",
+            "isolation_window_upper_offset": "0.8",
+        }
+
+        window = MGFParser._extract_isolation_window_info(params)
+
+        assert window == {
+            "isolation_window_target_mz": 500.0,
+            "isolation_window_lower_offset": 0.6,
+            "isolation_window_upper_offset": 0.8,
+        }
+
+    def test_extract_isolation_window_total_width(self):
+        params = {
+            "isolation_window_target_mz": "500.0",
+            "isolation_width": "1.4",
+        }
+
+        window = MGFParser._extract_isolation_window_info(params)
+
+        assert window == {
+            "isolation_window_target_mz": 500.0,
+            "isolation_window_lower_offset": 0.7,
+            "isolation_window_upper_offset": 0.7,
+        }
+
+    def test_extract_isolation_window_explicit_offsets_take_precedence(self):
+        params = {
+            "isolation_window_target_mz": "500.0",
+            "isolation_window_lower_offset": "0.6",
+            "isolation_window_upper_offset": "0.8",
+            "isolation_width": "10.0",
+        }
+
+        window = MGFParser._extract_isolation_window_info(params)
+
+        assert window["isolation_window_lower_offset"] == 0.6
+        assert window["isolation_window_upper_offset"] == 0.8
+
+    @pytest.mark.parametrize(
+        "params",
+        [
+            pytest.param({}, id="absent"),
+            pytest.param({"isolation_width": "1.4"}, id="width-without-target"),
+            pytest.param(
+                {
+                    "isolation_window_target_mz": "500.0",
+                    "isolation_window_lower_offset": "0.7",
+                },
+                id="partial-offsets",
+            ),
+            pytest.param(
+                {
+                    "isolation_window_target_mz": "500.0",
+                    "isolation_window_lower_offset": "0.7",
+                    "isolation_width": "1.4",
+                },
+                id="partial-offsets-do-not-fall-back-to-width",
+            ),
+            pytest.param(
+                {
+                    "isolation_window_target_mz": "not-a-number",
+                    "isolation_window_lower_offset": "0.7",
+                    "isolation_window_upper_offset": "0.7",
+                },
+                id="nonnumeric",
+            ),
+            pytest.param(
+                {
+                    "isolation_window_target_mz": "500.0",
+                    "isolation_window_lower_offset": "inf",
+                    "isolation_window_upper_offset": "0.7",
+                },
+                id="nonfinite",
+            ),
+            pytest.param(
+                {
+                    "isolation_window_target_mz": "500.0",
+                    "isolation_window_lower_offset": "-0.1",
+                    "isolation_window_upper_offset": "0.7",
+                },
+                id="negative-offset",
+            ),
+            pytest.param(
+                {
+                    "isolation_window_target_mz": "500.0",
+                    "isolation_width": "-1.4",
+                },
+                id="negative-width",
+            ),
+        ],
+    )
+    def test_extract_isolation_window_invalid_metadata_returns_nan(self, params):
+        window = MGFParser._extract_isolation_window_info(params)
+
+        assert set(window) == set(ISOLATION_WINDOW_COLUMNS)
+        assert all(np.isnan(value) for value in window.values())
+
     @patch("subprocess.run")
     def test_count_spectra_subprocess(self, mock_run):
         """Test counting spectra using subprocess."""
@@ -539,21 +680,7 @@ class TestMzMLParser:
 
     def test_extract_precursor_info_simple(self):
         """Test extracting precursor info from spectrum dict."""
-        spectrum = {
-            "precursorList": {
-                "precursor": {
-                    "selectedIonList": {
-                        "selectedIon": {
-                            "selected ion m/z": 500.0,
-                            "charge state": 2,
-                        }
-                    }
-                }
-            },
-            "scan start time": 100.0,
-            "ms level": 2,
-            "id": "scan=123",
-        }
+        spectrum = _mzml_spectrum()
 
         info = MzMLParser._extract_precursor_info(spectrum, 0)
 
@@ -565,21 +692,7 @@ class TestMzMLParser:
 
     def test_extract_precursor_info_lists(self):
         """Test extracting precursor info when values are in lists."""
-        spectrum = {
-            "precursorList": {
-                "precursor": {
-                    "selectedIonList": {
-                        "selectedIon": {
-                            "selected ion m/z": 500.0,
-                            "charge state": 2,
-                        }
-                    }
-                }
-            },
-            "scan start time": 100.0,
-            "ms level": 2,
-            "id": "scan_123",
-        }
+        spectrum = _mzml_spectrum(scan_id="scan_123")
 
         info = MzMLParser._extract_precursor_info(spectrum, 5)
 
@@ -587,6 +700,81 @@ class TestMzMLParser:
         assert info["charge"] == 2
         assert info["rt"] == 100.0
         assert info["spec_idx"] == 5
+
+    def test_extract_precursor_info_with_isolation_window(self):
+        """Test extracting precursor isolation-window metadata from spectrum dict."""
+        spectrum = _mzml_spectrum(
+            isolation_window={
+                "isolation window target m/z": 501.0,
+                "isolation window lower offset": 0.4,
+                "isolation window upper offset": 0.6,
+            }
+        )
+
+        info = MzMLParser._extract_precursor_info(spectrum, 0)
+
+        assert info["precursor_mz"] == 500.0
+        assert info["isolation_window_target_mz"] == 501.0
+        assert info["isolation_window_lower_offset"] == 0.4
+        assert info["isolation_window_upper_offset"] == 0.6
+
+    def test_extract_precursor_info_without_isolation_window_records_nan(self, caplog):
+        """A missing isolation window is recorded as NaN and warned, not raised.
+
+        Enforcement is deferred to the inference scoring chokepoint (window mode).
+        """
+        spectrum = _mzml_spectrum(isolation_window=None)
+
+        info = MzMLParser._extract_precursor_info(spectrum, 0)
+
+        assert np.isnan(info["isolation_window_target_mz"])
+        assert np.isnan(info["isolation_window_lower_offset"])
+        assert np.isnan(info["isolation_window_upper_offset"])
+        assert "no isolation window" in caplog.text
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("isolation window target m/z", float("inf")),
+            ("isolation window lower offset", "bad"),
+            ("isolation window upper offset", -0.1),
+        ],
+    )
+    def test_extract_precursor_info_malformed_isolation_window_records_nan(self, field, value, caplog):
+        """Malformed isolation-window metadata is recorded as NaN and warned, not raised."""
+        isolation_window = {
+            "isolation window target m/z": 501.0,
+            "isolation window lower offset": 0.4,
+            "isolation window upper offset": 0.6,
+        }
+        isolation_window[field] = value
+        spectrum = _mzml_spectrum(isolation_window=isolation_window)
+
+        info = MzMLParser._extract_precursor_info(spectrum, 0)
+
+        assert np.isnan(info["isolation_window_target_mz"])
+        assert np.isnan(info["isolation_window_lower_offset"])
+        assert np.isnan(info["isolation_window_upper_offset"])
+        assert "recording nan" in caplog.text.lower()
+
+    def test_process_single_file_records_nan_for_incomplete_isolation_window(self, tmp_path, monkeypatch, caplog):
+        """An incomplete isolation window is recorded as NaN; the spectrum is still written."""
+        spectrum = _mzml_spectrum(
+            isolation_window={
+                "isolation window target m/z": 501.0,
+                "isolation window lower offset": 0.4,
+            },
+            include_peaks=True,
+        )
+        monkeypatch.setattr(
+            "alphanovo.utils.converters.mzml_to_speclib.mzml.MzML",
+            lambda *args, **kwargs: nullcontext(iter([spectrum])),
+        )
+
+        count = MzMLParser.process_single_file(tmp_path / "bad.mzML", tmp_path)
+
+        assert count == 1
+        assert "missing isolation-window field" in caplog.text
 
     def test_required_precursor_fields(self):
         """Test that required fields are defined."""
@@ -656,26 +844,51 @@ class TestIntegratedConversions:
     """Integration tests using real test data files."""
 
     def test_mgf_to_hdf_conversion(self):
-        """Test complete MGF to HDF conversion."""
+        """Test complete MGF to HDF conversion without window metadata."""
         if not SMALL_MGF.exists():
             pytest.skip("Test data file not found")
 
         with tempfile.TemporaryDirectory() as temp_dir:
             output_folder = Path(temp_dir)
 
-            # Process the file
-            num_spectra = MGFParser.process_single_file(SMALL_MGF, output_folder)
+            with pytest.warns(UserWarning, match=ALPHANOVO_PPM_INFERENCE_WARNING_REGEX) as caught:
+                num_spectra = MGFParser.process_single_file(SMALL_MGF, output_folder)
 
-            # Check output file exists
+            assert len(caught) == 1
             output_file = output_folder / "small.hdf"
             assert output_file.exists()
-            assert num_spectra >= 0
 
-            # Load and verify content
             speclib = SpecLibFlat()
             speclib.load_hdf(str(output_file))
             assert len(speclib.precursor_df) == num_spectra
             assert len(speclib._fragment_df) >= 0
+            window_columns = list(ISOLATION_WINDOW_COLUMNS)
+            assert speclib.precursor_df[window_columns].isna().all().all()
+
+    def test_mgf_to_hdf_conversion_persists_isolation_width(self, tmp_path):
+        mgf_file = tmp_path / "with_windows.mgf"
+        mgf_file.write_text(
+            """BEGIN IONS
+TITLE=Index=1,SourceFile=with_windows
+PEPMASS=500.0
+CHARGE=2+
+RTINSECONDS=10.0
+ISOLATION_WINDOW_TARGET_MZ=500.1
+ISOLATION_WIDTH=1.4
+100.0 10.0
+END IONS
+"""
+        )
+
+        num_spectra = MGFParser.process_single_file(mgf_file, tmp_path)
+
+        assert num_spectra == 1
+        speclib = SpecLibFlat()
+        speclib.load_hdf(str(tmp_path / "with_windows.hdf"))
+        row = speclib.precursor_df.iloc[0]
+        assert row["isolation_window_target_mz"] == pytest.approx(500.1)
+        assert row["isolation_window_lower_offset"] == pytest.approx(0.7)
+        assert row["isolation_window_upper_offset"] == pytest.approx(0.7)
 
     def test_mzml_to_hdf_conversion(self):
         """Test complete mzML to HDF conversion."""
@@ -697,6 +910,19 @@ class TestIntegratedConversions:
             speclib = SpecLibFlat()
             speclib.load_hdf(str(output_file))
             assert len(speclib.precursor_df) == num_spectra
+            assert "isolation_window_target_mz" in speclib.precursor_df.columns
+            assert "isolation_window_lower_offset" in speclib.precursor_df.columns
+            assert "isolation_window_upper_offset" in speclib.precursor_df.columns
+            np.testing.assert_allclose(
+                speclib.precursor_df["isolation_window_lower_offset"].dropna().unique(),
+                [0.699999988079],
+                rtol=1e-6,
+            )
+            np.testing.assert_allclose(
+                speclib.precursor_df["isolation_window_upper_offset"].dropna().unique(),
+                [0.699999988079],
+                rtol=1e-6,
+            )
 
     def test_hdf_to_mgf_conversion(self):
         """Test complete HDF to MGF conversion."""
@@ -729,7 +955,8 @@ class TestIntegratedConversions:
 
             # Step 1: MGF -> HDF
             hdf_file = temp_path / "intermediate.hdf"
-            MGFParser.process_single_file(SMALL_MGF, temp_path)
+            with pytest.warns(UserWarning, match=ALPHANOVO_PPM_INFERENCE_WARNING_REGEX):
+                MGFParser.process_single_file(SMALL_MGF, temp_path)
             hdf_file = temp_path / "small.hdf"  # MGFParser names it after input file
             assert hdf_file.exists()
 
@@ -772,7 +999,8 @@ class TestIntegratedConversions:
             output_folder = Path(temp_dir)
 
             # Process the larger file
-            num_spectra = MGFParser.process_single_file(SMALL_MGF, output_folder)
+            with pytest.warns(UserWarning, match=ALPHANOVO_PPM_INFERENCE_WARNING_REGEX):
+                num_spectra = MGFParser.process_single_file(SMALL_MGF, output_folder)
 
             # Should process without errors
             assert num_spectra > 0
@@ -792,7 +1020,8 @@ class TestIntegratedConversions:
             pattern = str(TEST_DATA_DIR / "small.mgf")
 
             # This should process without errors
-            BaseSpectrumConverter.process_file_patterns([pattern], output_folder, MGFParser, n_jobs=1)
+            with pytest.warns(UserWarning, match=ALPHANOVO_PPM_INFERENCE_WARNING_REGEX):
+                BaseSpectrumConverter.process_file_patterns([pattern], output_folder, MGFParser, n_jobs=1)
 
     def test_parallel_processing(self):
         """Test parallel processing functionality."""
@@ -804,7 +1033,8 @@ class TestIntegratedConversions:
 
             # Test with n_jobs > 1 (but still using only one file)
             files = [SMALL_MGF]
-            MGFParser.process_files_parallel(files, output_folder, n_jobs=2, description="Test parallel processing")
+            with pytest.warns(UserWarning, match=ALPHANOVO_PPM_INFERENCE_WARNING_REGEX):
+                MGFParser.process_files_parallel(files, output_folder, n_jobs=2, description="Test parallel processing")
 
             # Should complete without errors
             output_file = output_folder / "small.hdf"
@@ -923,7 +1153,8 @@ class TestReferenceFileComparison:
             output_folder = Path(temp_dir)
 
             # Convert MGF to HDF
-            _ = MGFParser.process_single_file(SMALL_MGF, output_folder)
+            with pytest.warns(UserWarning, match=ALPHANOVO_PPM_INFERENCE_WARNING_REGEX):
+                _ = MGFParser.process_single_file(SMALL_MGF, output_folder)
             converted_hdf = output_folder / "small.hdf"
 
             # Load both the converted and reference files
@@ -1019,7 +1250,8 @@ class TestReferenceFileComparison:
     def _perform_round_trip_conversion(self, input_mgf_path, temp_path):
         """Perform MGF -> HDF -> MGF round-trip conversion."""
         # Step 1: MGF -> HDF
-        MGFParser.process_single_file(input_mgf_path, temp_path)
+        with pytest.warns(UserWarning, match=ALPHANOVO_PPM_INFERENCE_WARNING_REGEX):
+            MGFParser.process_single_file(input_mgf_path, temp_path)
         intermediate_hdf = temp_path / "small.hdf"  # MGFParser names it after input
 
         # Step 2: HDF -> MGF
@@ -1074,7 +1306,8 @@ class TestReferenceFileComparison:
             output_folder = Path(temp_dir)
 
             # Convert large MGF to HDF
-            _ = MGFParser.process_single_file(SMALL_MGF, output_folder)
+            with pytest.warns(UserWarning, match=ALPHANOVO_PPM_INFERENCE_WARNING_REGEX):
+                _ = MGFParser.process_single_file(SMALL_MGF, output_folder)
             converted_hdf = output_folder / "small.hdf"
 
             # Load both files
@@ -1207,7 +1440,8 @@ class TestReferenceFileComparison:
             output_folder = Path(temp_dir)
 
             # Convert MGF to HDF
-            MGFParser.process_single_file(SMALL_MGF, output_folder)
+            with pytest.warns(UserWarning, match=ALPHANOVO_PPM_INFERENCE_WARNING_REGEX):
+                MGFParser.process_single_file(SMALL_MGF, output_folder)
             converted_hdf = output_folder / "small.hdf"
 
             converted_lib = SpecLibFlat()
@@ -1242,6 +1476,11 @@ class TestReferenceFileComparison:
             # Check that data in common columns matches
             common_cols = set(converted_lib.precursor_df.columns) & set(reference_lib.precursor_df.columns)
             for col in common_cols:
+                if col in ISOLATION_WINDOW_COLUMNS:
+                    assert converted_lib.precursor_df[col].isna().all()
+                    assert reference_lib.precursor_df[col].notna().all()
+                    continue
+
                 conv_dtype = converted_lib.precursor_df[col].dtype
                 ref_dtype = reference_lib.precursor_df[col].dtype
 

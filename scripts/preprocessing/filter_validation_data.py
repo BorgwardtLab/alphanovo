@@ -12,6 +12,7 @@ from pyprojroot import here
 from tqdm.rich import tqdm
 
 from alphanovo.utils.spectra_processing import filter_and_preprocess_spectral_library
+from alphanovo.utils.windows import validate_hdf_file_isolation_windows, validate_isolation_window_metadata
 
 
 def filter_file(
@@ -41,6 +42,8 @@ def filter_file(
     activations_to_exclude : list[str]
         List of activations to exclude
     """
+    validate_hdf_file_isolation_windows(file_path)
+
     with h5py.File(file_path, "r") as f:
         precursor_data = {}
 
@@ -98,6 +101,7 @@ def filter_file(
     logging.info(f"Dropped {dropped_count:,} samples ({drop_percentage:.2f}%)")
 
     output_path = output_dir / file_path.name
+    validate_isolation_window_metadata(processed_lib.precursor_df, where=str(output_path))
     processed_lib.save_hdf(str(output_path))
 
 

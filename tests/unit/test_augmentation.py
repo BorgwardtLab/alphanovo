@@ -340,7 +340,8 @@ class TestAugmentationConfig:
 
 
 class TestTrainingOnlyGating:
-    def test_augmentation_only_on_train(self):
+    @pytest.mark.parametrize(("match_mode", "load_eval_windows"), [("ppm", False), ("window", True)])
+    def test_augmentation_only_on_train(self, match_mode, load_eval_windows):
         """Augmentation should be passed to train dataset, not val/test."""
         cfg = AugmentationConfig(
             enabled=True,
@@ -355,6 +356,7 @@ class TestTrainingOnlyGating:
             alphabet=MagicMock(),
             augmentation_config=cfg,
             hf_shuffle_buffer_size=100,
+            precursor_match_mode=match_mode,
         )
 
         captured_calls = []
@@ -370,11 +372,13 @@ class TestTrainingOnlyGating:
 
         train_call = captured_calls[0]
         assert train_call.get("augmentation") is not None
+        assert train_call["load_isolation_windows"] is False
         assert train_call.get("precursor_mz_noise_ppm") == pytest.approx(2.5)
 
         for call in captured_calls[1:]:
             assert call.get("augmentation") is None or "augmentation" not in call
             assert "precursor_mz_noise_ppm" not in call
+            assert call["load_isolation_windows"] is load_eval_windows
 
 
 class TestRealDataPipeline:

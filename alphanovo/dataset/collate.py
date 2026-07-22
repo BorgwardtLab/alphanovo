@@ -11,6 +11,47 @@ from torch.nn.utils.rnn import pad_sequence
 from alphanovo.dataset.fragments import FRAGMENT_PAD_VALUE, validate_fragment_annotation_fields
 from alphanovo.dataset.types import BatchDict
 from alphanovo.tokenizers import Alphabet, BatchConverter
+from alphanovo.utils.windows import (
+    ISOLATION_WINDOW_COLUMNS,
+    validate_isolation_window_completeness,
+    validate_isolation_window_tensor,
+)
+
+
+def _validate_spectra(spectra: torch.Tensor, intensities: torch.Tensor) -> None:
+    """Validate fragment spectra values.
+
+    Zero-padding is finite and non-negative, so it never trips these checks; only real peak
+    values can. Validating here keeps NaN/Inf out of the encoder and loss.
+    """
+    if torch.isnan(spectra).any() or torch.isinf(spectra).any():
+        raise ValueError("Spectra contain NaN or Inf values")
+    if (intensities < 0).any():
+        raise ValueError("Spectra intensities must be non-negative")
+
+
+def _validate_precursors(model_precursor_mz: torch.Tensor, charge: torch.Tensor) -> None:
+    """Validate precursor m/z and charge as load-time data invariants."""
+    if not torch.isfinite(model_precursor_mz).all():
+        raise ValueError("Precursor mz contains NaN or Inf values")
+    if (model_precursor_mz <= 0).any():
+        raise ValueError("Precursor mz must be positive")
+    if not torch.isfinite(charge).all() or (charge <= 0).any():
+        raise ValueError("Precursor charge must be finite and positive")
+
+
+def _validate_rt_norm(rt_norm: torch.Tensor) -> None:
+    """Validate normalized retention time (``rt = rt / rt_max`` is bounded to ``[0, 1]``)."""
+    if torch.isnan(rt_norm).any() or torch.isinf(rt_norm).any():
+        raise ValueError("rt_norm contains NaN or Inf values")
+    if ((rt_norm < 0) | (rt_norm > 1)).any():
+        raise ValueError("rt_norm must be in [0, 1]")
+
+
+def _validate_context(context: torch.Tensor) -> None:
+    """Validate instrument context vectors."""
+    if torch.isnan(context).any() or torch.isinf(context).any():
+        raise ValueError("context contains NaN or Inf values")
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +115,28 @@ class Collator:
         self.max_length = max_length
         self.batch_converter = BatchConverter(alphabet)
 
+    @staticmethod
+    def _build_isolation_windows(batch: list[dict[str, Any]]) -> torch.Tensor | None:
+        """Stack per-item isolation windows into a ``(batch, 3)`` tensor, or ``None`` if absent.
+
+        All items in a collated batch share one schema, so the first item decides column
+        presence: ``validate_isolation_window_completeness`` returns ``False`` when no
+        window columns are present and raises on a partial subset. Missing per-item
+        *values* become ``NaN`` rows, validated by ``validate_isolation_window_tensor``.
+        """
+        if not validate_isolation_window_completeness(set(batch[0]), where="collated batch", strict=True):
+            return None
+
+        windows = torch.tensor(
+            [
+                [float("nan") if item[col] is None else float(item[col]) for col in ISOLATION_WINDOW_COLUMNS]
+                for item in batch
+            ],
+            dtype=torch.float32,
+        )
+        validate_isolation_window_tensor(windows)
+        return windows
+
     def __call__(self, batch: list[dict[str, Any]]) -> BatchDict:
         """Collate a batch of spectra items into tensors.
 
@@ -98,14 +161,17 @@ class Collator:
         BatchDict
             Dictionary with batched tensors.
         """
-        spectra, peak_fields = self._collect_per_item(batch)
+        spectra, peak_fields, isolation_windows = self._collect_per_item(batch)
         precursor_fields = self._tensorize_precursor_fields(spectra.precursor_fields)
-        return self._build_result(spectra, precursor_fields, peak_fields)
+        return self._build_result(spectra, precursor_fields, peak_fields, isolation_windows)
 
-    def _collect_per_item(self, batch: list[dict[str, Any]]) -> tuple[_CollectedSpectra, dict[str, list[torch.Tensor]]]:
+    def _collect_per_item(
+        self, batch: list[dict[str, Any]]
+    ) -> tuple[_CollectedSpectra, dict[str, list[torch.Tensor]], torch.Tensor | None]:
         """First pass: split each item into spectra lists and peak-field lists."""
+        isolation_windows = self._build_isolation_windows(batch)
         peak_field_names = {"fragment_types", "fragment_charges", "fragment_numbers"}
-        excluded = {"mzs", "intensities", "context", "peak_features"} | peak_field_names
+        excluded = {"mzs", "intensities", "context", "peak_features", *ISOLATION_WINDOW_COLUMNS} | peak_field_names
 
         precursor_fields: dict[str, list[Any]] = {k: [] for k in batch[0] if k not in excluded}
         mzs: list[torch.Tensor] = []
@@ -133,7 +199,7 @@ class Collator:
             peak_features=peak_features,
             contexts=contexts,
         )
-        return spectra, peak_field_lists
+        return spectra, peak_field_lists, isolation_windows
 
     @staticmethod
     def _tensorize_precursor_fields(
@@ -157,21 +223,28 @@ class Collator:
         spectra: _CollectedSpectra,
         precursor_fields: dict[str, Any],
         peak_field_lists: dict[str, list[torch.Tensor]],
+        isolation_windows: torch.Tensor | None,
     ) -> BatchDict:
         """Assemble the final batch dict from collected data."""
         mzs_padded = pad_sequence(spectra.mzs, batch_first=True)
         intensities_padded = pad_sequence(spectra.intensities, batch_first=True)
         mzs_intensities = torch.stack([mzs_padded, intensities_padded], dim=-1)
+        _validate_spectra(mzs_intensities, intensities_padded)
 
         model_precursor_mz = precursor_fields["model_precursor_mz"].double()
-        neutral_mass = (model_precursor_mz - MASS_PROTON) * precursor_fields["charge"]
+        charge = precursor_fields["charge"]
+        _validate_precursors(model_precursor_mz, charge)
+
+        neutral_mass = (model_precursor_mz - MASS_PROTON) * charge
         precursor_features = [
             neutral_mass.float(),
-            precursor_fields["charge"].float(),
+            charge.float(),
             model_precursor_mz.float(),
         ]
         if self.include_rt:
-            precursor_features.append(precursor_fields["rt_norm"].float())
+            rt_norm = precursor_fields["rt_norm"].float()
+            _validate_rt_norm(rt_norm)
+            precursor_features.append(rt_norm)
 
         precursors = torch.stack(precursor_features, dim=-1)
         _sequences, tokenized_sequence = self.batch_converter.process_batch(precursor_fields)
@@ -196,8 +269,13 @@ class Collator:
                 result["fragment_numbers"],
             )
 
+        if isolation_windows is not None:
+            result["isolation_windows"] = isolation_windows
+
         if spectra.contexts is not None:
-            result["context"] = torch.from_numpy(np.stack(spectra.contexts))
+            context = torch.from_numpy(np.stack(spectra.contexts))
+            _validate_context(context)
+            result["context"] = context
 
         return cast("BatchDict", result)
 

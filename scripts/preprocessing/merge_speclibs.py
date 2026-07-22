@@ -11,6 +11,18 @@ from loguru import logger
 from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.spectra_utils import load_speclibs
 from alphanovo.utils.logging import configure_logging
+from alphanovo.utils.windows import (
+    ISOLATION_WINDOW_COLUMNS,
+    validate_hdf_file_isolation_windows,
+    validate_isolation_window_metadata,
+)
+
+
+def _validate_input_hdf_files(hdf_files: list[str]) -> None:
+    """Validate isolation-window metadata in every input HDF file."""
+    logger.info("Validating isolation-window metadata...")
+    for hdf_path in hdf_files:
+        validate_hdf_file_isolation_windows(Path(hdf_path))
 
 
 def discover_all_precursor_columns(hdf_files: list[str]) -> list[str]:
@@ -81,6 +93,8 @@ def main(
 
     output_p.parent.mkdir(parents=True, exist_ok=True)
 
+    _validate_input_hdf_files(actual_hdf_files)
+
     logger.info("Discovering all precursor columns...")
     all_columns = discover_all_precursor_columns(actual_hdf_files)
     logger.info(f"Found {len(all_columns)} columns: {sorted(all_columns)}")
@@ -93,7 +107,9 @@ def main(
         columns,
         fragment_columns,
         min_sequence_coverage=min_sequence_coverage,
+        optional_columns=set(ISOLATION_WINDOW_COLUMNS),
     )
+    validate_isolation_window_metadata(precursors, where="merged precursor dataframe")
     spec_col = precursors["spec_idx"]
     if (spec_col == 0).all():
         precursors["spec_idx"] = np.arange(len(precursors), dtype=int)

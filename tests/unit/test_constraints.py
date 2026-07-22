@@ -2,6 +2,7 @@
 
 import pytest
 import torch
+from alphabase.constants.atom import MASS_PROTON
 from transformers.generation import LogitsProcessorList
 
 from alphanovo.model.constraints import (
@@ -9,13 +10,6 @@ from alphanovo.model.constraints import (
     NTerminalModificationLogitsProcessor,
     PrecursorMassLogitsProcessor,
 )
-from alphanovo.tokenizers import Alphabet
-
-
-@pytest.fixture
-def alphabet():
-    """Create a test alphabet."""
-    return Alphabet()
 
 
 @pytest.fixture
@@ -23,6 +17,16 @@ def precursors():
     """Create test precursor data."""
     # [mass, charge, m/z]
     return torch.tensor([[1000.0, 2.0, 500.5], [1500.0, 3.0, 500.33]])
+
+
+def _single_token_boundary_case(alphabet) -> tuple[float, torch.Tensor, int, float]:
+    charge = 2.0
+    input_ids = torch.tensor([[alphabet.cls_idx]])
+    token_id = alphabet.vanilla_aa_indices[0].item()
+    current_mz = alphabet.calc_mass_batch_from_tokens(input_ids, torch.tensor([charge]))
+    min_mass_correction = sum(alphabet.masses[aa] for aa in alphabet.aa_neg_mass[1:])
+    hypothetical_mz = current_mz.item() + (alphabet.token_masses[token_id].item() + min_mass_correction) / charge
+    return charge, input_ids, token_id, hypothetical_mz
 
 
 def test_masks_eos_before_min_length(alphabet):
@@ -133,6 +137,88 @@ def test_masks_tokens_exceeding_mass(alphabet, precursors):
     assert processed_scores[0, alphabet.eos_idx] != float("-inf")
 
 
+@pytest.mark.parametrize(("offset", "masked"), [(0.6, False), (0.8, True)])
+def test_isolation_window_upper_bound_masks_tokens(alphabet, offset, masked):
+    """A token inside the isolation window stays available; one above the upper bound is masked."""
+    charge, input_ids, token_id, hypothetical_mz = _single_token_boundary_case(alphabet)
+    precursors = torch.tensor([[0.0, charge, hypothetical_mz - offset]])
+    processor = PrecursorMassLogitsProcessor(
+        precursors=precursors,
+        alphabet=alphabet,
+        precursor_mass_tol=10.0,
+        isotope_error_range=(0, 1),
+        eos_token_id=alphabet.eos_idx,
+        isolation_windows=torch.tensor([[hypothetical_mz - offset, 0.7, 0.7]]),
+        precursor_match_mode="window",
+    )
+    scores = torch.zeros(1, alphabet.vocab_size)
+
+    processed_scores = processor(input_ids, scores)
+
+    assert bool(processed_scores[0, token_id] == float("-inf")) is masked
+
+
+def test_per_spectrum_isolation_window_controls_masking(alphabet):
+    """The per-spectrum upper offset determines the masking bound."""
+    charge, input_ids, token_id, hypothetical_mz = _single_token_boundary_case(alphabet)
+    precursors = torch.tensor([[0.0, charge, hypothetical_mz - 0.6]])
+    wide_window = torch.tensor([[hypothetical_mz - 0.6, 0.1, 0.7]])
+    tight_window = torch.tensor([[hypothetical_mz - 0.6, 0.1, 0.5]])
+    wide_processor = PrecursorMassLogitsProcessor(
+        precursors=precursors,
+        alphabet=alphabet,
+        precursor_mass_tol=10.0,
+        isotope_error_range=(0, 0),
+        eos_token_id=alphabet.eos_idx,
+        isolation_windows=wide_window,
+        precursor_match_mode="window",
+    )
+    tight_processor = PrecursorMassLogitsProcessor(
+        precursors=precursors,
+        alphabet=alphabet,
+        precursor_mass_tol=10.0,
+        isotope_error_range=(0, 0),
+        eos_token_id=alphabet.eos_idx,
+        isolation_windows=tight_window,
+        precursor_match_mode="window",
+    )
+    scores = torch.zeros(1, alphabet.vocab_size)
+
+    wide_scores = wide_processor(input_ids, scores.clone())
+    tight_scores = tight_processor(input_ids, scores.clone())
+
+    assert wide_scores[0, token_id] != float("-inf")
+    assert tight_scores[0, token_id] == float("-inf")
+
+
+def test_ppm_mode_masks_token_inside_window_but_outside_ppm_tolerance(alphabet):
+    """Ppm mode should be stricter than window mode for generation pruning."""
+    charge, input_ids, token_id, hypothetical_mz = _single_token_boundary_case(alphabet)
+    precursor_mz = hypothetical_mz - 0.6
+    precursor_mass = (precursor_mz - MASS_PROTON) * charge
+    precursors = torch.tensor([[precursor_mass, charge, precursor_mz]])
+    processor = PrecursorMassLogitsProcessor(
+        precursors=precursors,
+        alphabet=alphabet,
+        precursor_mass_tol=10.0,
+        isotope_error_range=(0, 0),
+        eos_token_id=alphabet.eos_idx,
+        precursor_match_mode="ppm",
+    )
+    scores = torch.zeros(1, alphabet.vocab_size)
+
+    processed_scores = processor(input_ids, scores)
+
+    assert processed_scores[0, token_id] == float("-inf")
+
+
+def test_generation_constraints_include_precursor_mass_processor(alphanovo_model):
+    """Precursor mass/window pruning is part of the generation constraints for matching modes."""
+    processors, _stopping = alphanovo_model._create_generation_constraints(torch.tensor([[100.0, 2.0, 50.0]]))
+
+    assert any(isinstance(processor, PrecursorMassLogitsProcessor) for processor in processors)
+
+
 def test_batch_processing(alphabet):
     """Test that processor handles batched inputs and masks tokens exceeding precursor mass."""
     # Use a small precursor mass so the processor actually masks heavy amino acids
@@ -143,6 +229,7 @@ def test_batch_processing(alphabet):
         precursor_mass_tol=10.0,
         isotope_error_range=(0, 1),
         eos_token_id=alphabet.eos_idx,
+        precursor_match_mode="ppm",
     )
 
     aa_indices = alphabet.vanilla_aa_indices[:2].tolist()
@@ -187,6 +274,7 @@ def test_joint_constraints_work_together(alphabet, precursors):
                 precursor_mass_tol=10.0,
                 isotope_error_range=(0, 1),
                 eos_token_id=alphabet.eos_idx,
+                precursor_match_mode="ppm",
             ),
         ]
     )

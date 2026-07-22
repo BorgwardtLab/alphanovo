@@ -4,12 +4,12 @@ from typing import Any
 
 import einops
 import torch
-from alphabase.constants.atom import MASS_ISOTOPE
 from transformers.generation.logits_process import LogitsProcessorList
 from transformers.generation.stopping_criteria import StoppingCriteriaList
 from transformers.modeling_outputs import BaseModelOutput
 
 from alphanovo.dataset.types import BatchDict
+from alphanovo.errors import IsolationWindowMissing
 from alphanovo.model.constraints import (
     MinimumLengthLogitsProcessor,
     NTerminalModificationLogitsProcessor,
@@ -17,6 +17,11 @@ from alphanovo.model.constraints import (
     PrecursorMassLogitsProcessor,
 )
 from alphanovo.model.outputs import InferenceOutput
+from alphanovo.model.rope import compute_cumulative_mass
+from alphanovo.utils.windows import (
+    compute_isotope_adjusted_precursor_bounds,
+    validate_isolation_window_tensor,
+)
 
 
 class InferenceHelpersMixin:
@@ -39,7 +44,9 @@ class InferenceHelpersMixin:
     - min_peptide_len : int
         Minimum peptide length.
     - precursor_mass_tol : float
-        Precursor mass tolerance in ppm.
+        Precursor mass tolerance in ppm for legacy metrics and compatibility.
+    - precursor_match_mode : str
+        Precursor matching mode for confidence penalties and constrained generation.
     - isotope_error_range : tuple[int, int]
         Isotope error range tuple.
     - generation_config : GenerationConfig
@@ -47,6 +54,44 @@ class InferenceHelpersMixin:
     - softmax : torch.nn.Module
         Softmax layer.
     """
+
+    def _resolve_isolation_windows(self, batch: BatchDict) -> torch.Tensor | None:
+        """Resolve per-spectrum isolation windows for a decode batch.
+
+        Window mode enforces presence and values before scoring. Ppm mode preserves
+        supplied window metadata without validating it because it does not affect
+        precursor bounds.
+
+        Parameters
+        ----------
+        batch : BatchDict
+            Inference batch. Carries ``isolation_windows`` only in window mode during
+            normal DataModule-driven inference.
+
+        Returns
+        -------
+        torch.Tensor | None
+            The supplied ``(batch, 3)`` window tensor, or ``None`` when absent.
+
+        Raises
+        ------
+        IsolationWindowMissing
+            If ``precursor_match_mode='window'`` but the batch carries no windows, or a
+            row is NaN.
+        IsolationWindowInvalid
+            If a window-mode tensor has invalid shape or values.
+        """
+        if "isolation_windows" not in batch:
+            if self.precursor_match_mode == "window":
+                raise IsolationWindowMissing(
+                    "precursor_match_mode='window' but this batch carries no isolation windows. "
+                    "Provide isolation windows or use precursor_match_mode='ppm'."
+                )
+            return None
+        isolation_windows = batch["isolation_windows"]
+        if self.precursor_match_mode == "window":
+            validate_isolation_window_tensor(isolation_windows, expected_rows=batch["spectra"].size(0))
+        return isolation_windows
 
     def _autoregressive_greedy_decode(
         self,
@@ -80,6 +125,7 @@ class InferenceHelpersMixin:
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]
         spec_idx = batch["spec_idx"]
+        isolation_windows = self._resolve_isolation_windows(batch)
 
         target_length = gt_tokens.size(1) if gt_tokens is not None else None
         # Start with CLS token
@@ -90,20 +136,49 @@ class InferenceHelpersMixin:
         all_probs = []
         finished = torch.zeros(batch_size, dtype=torch.bool, device=self.device)
 
-        # Decode autoregressively
-        for _ in range(self.max_length):
-            # Get logits for current sequence
-            logits = self.decoder(
-                decoder_input,
-                precursors,
-                encoder_outputs.last_hidden_state,
-                encoder_attention_mask,
-                encoder_mz,
-                context=context,
-            ).logits
+        use_cache = self.use_kv_cache
+        cache = self._create_kv_cache() if use_cache else None
+        next_token = decoder_input[:, -1:]
 
-            # Get logits and probs for the last position only
-            current_logits = logits[:, -1, :]  # (batch_size, vocab_size)
+        # Decode autoregressively
+        for step in range(self.max_length):
+            # Get logits for the last position only (batch_size, vocab_size).
+            if use_cache:
+                if step == 0:
+                    # Prefill: embed the precursor slot + the [cls] seed.
+                    current_logits = self.decoder(
+                        decoder_input,
+                        precursors,
+                        encoder_outputs.last_hidden_state,
+                        encoder_attention_mask,
+                        encoder_mz,
+                        context=context,
+                        past_key_values=cache,
+                    ).logits[:, -1, :]
+                else:
+                    # Increment: feed only the newest token plus its absolute
+                    # cumulative mass computed from the full running sequence.
+                    cum_mass = compute_cumulative_mass(decoder_input, self.decoder.token_masses)
+                    current_logits = self.decoder(
+                        next_token,
+                        precursors,
+                        encoder_outputs.last_hidden_state,
+                        encoder_attention_mask,
+                        encoder_mz,
+                        context=context,
+                        past_key_values=cache,
+                        step_mass_last=cum_mass[:, -1:],
+                    ).logits[:, -1, :]
+            else:
+                current_logits = self.decoder(
+                    decoder_input,
+                    precursors,
+                    encoder_outputs.last_hidden_state,
+                    encoder_attention_mask,
+                    encoder_mz,
+                    context=context,
+                ).logits[:, -1, :]
+
             current_probs = self.softmax(current_logits.unsqueeze(1)).squeeze(1)  # (batch_size, vocab_size)
 
             # Get next token greedily
@@ -151,48 +226,50 @@ class InferenceHelpersMixin:
             spec_idx=spec_idx,
             gt_tokens=gt_tokens,
             precursors=precursors,
+            isolation_windows=isolation_windows,
         )
 
     def _compute_precursor_match_mask(
         self,
         predictions: torch.Tensor,
         precursors: torch.Tensor,
+        isolation_windows: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Determine whether predicted peptides fit the precursor m/z tolerance.
+        """Determine whether predicted peptides fit the precursor isolation window.
 
         Parameters
         ----------
         predictions : torch.Tensor
             Generated token IDs, shape (batch_size, num_return_sequences, seq_len).
         precursors : torch.Tensor
-            Precursor information tensor, shape (batch_size, 3).
+            Precursor information tensor, shape (batch_size, >=3).
+        isolation_windows : torch.Tensor | None, optional
+            Optional per-spectrum window tensor with columns
+            ``[target_mz, lower_offset, upper_offset]``.
 
         Returns
         -------
         torch.Tensor
             Boolean mask, shape (batch_size, num_return_sequences), indicating
-            whether each peptide matches the precursor tolerance.
+            whether each peptide falls inside any isotope-adjusted isolation window.
         """
         batch_size, num_return_sequences, _ = predictions.shape
         device = predictions.device
-
         flat_predictions = predictions.view(batch_size * num_return_sequences, -1)
 
         charges = precursors[:, 1].to(device=device, dtype=torch.float32).repeat_interleave(num_return_sequences)
-        precursor_mzs = precursors[:, 2].to(device=device, dtype=torch.float32).repeat_interleave(num_return_sequences)
-
         calc_mzs = self.alphabet.calc_mass_batch_from_tokens(flat_predictions, charges)
-
-        isotopes = torch.arange(
-            self.isotope_error_range[0],
-            self.isotope_error_range[1] + 1,
+        lower_bounds, upper_bounds = compute_isotope_adjusted_precursor_bounds(
+            precursors=precursors,
+            isolation_windows=isolation_windows,
+            precursor_mass_tol=self.precursor_mass_tol,
+            isotope_error_range=self.isotope_error_range,
+            precursor_match_mode=self.precursor_match_mode,
             device=device,
-            dtype=torch.float32,
+            dtype=calc_mzs.dtype,
+            repeat_interleave=num_return_sequences,
         )
-        # (B*N, 1) vs (num_isotopes,) -> (B*N, num_isotopes)
-        target_mzs = precursor_mzs[:, None] - isotopes * MASS_ISOTOPE / charges[:, None]
-        delta_mass_ppm = ((calc_mzs[:, None] - target_mzs) / precursor_mzs[:, None]) * 1e6
-        matches = (delta_mass_ppm.abs() <= self.precursor_mass_tol).any(dim=1)
+        matches = ((calc_mzs[:, None] >= lower_bounds) & (calc_mzs[:, None] <= upper_bounds)).any(dim=1)
 
         return matches.view(batch_size, num_return_sequences)
 
@@ -202,13 +279,14 @@ class InferenceHelpersMixin:
         batch_size: int,
         precursors: torch.Tensor,
         predictions: torch.Tensor,
+        isolation_windows: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Compute final beam confidence as the geometric mean of per-token probabilities.
 
         The sequence-level mean log-probability is exponentiated, yielding the
         geometric mean of per-token probabilities (length-invariant, in ``(0, 1]``).
         A penalty of 1.0 is then subtracted for any beam whose mass does not match
-        the precursor.
+        the precursor isolation window.
 
         Parameters
         ----------
@@ -220,6 +298,8 @@ class InferenceHelpersMixin:
             Precursor information tensor.
         predictions : torch.Tensor
             Generated predictions.
+        isolation_windows : torch.Tensor | None, optional
+            Optional per-spectrum isolation windows.
 
         Returns
         -------
@@ -239,7 +319,7 @@ class InferenceHelpersMixin:
             scores = scores_1d[:batch_size].unsqueeze(1)
 
         conf = torch.exp(scores)
-        matches_precursor = self._compute_precursor_match_mask(predictions, precursors)
+        matches_precursor = self._compute_precursor_match_mask(predictions, precursors, isolation_windows)
         penalty = (~matches_precursor).to(dtype=conf.dtype)
         return conf - penalty
 
@@ -310,9 +390,38 @@ class InferenceHelpersMixin:
 
         return sequence_scores[: batch_size * num_return_sequences]
 
+    @staticmethod
+    def _sort_predictions_by_confidence(
+        predictions: torch.Tensor,
+        conf: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Sort beam predictions by descending adjusted confidence.
+
+        Parameters
+        ----------
+        predictions : torch.Tensor
+            Predicted token IDs with shape ``(batch_size, num_return_sequences, seq_len)``.
+        conf : torch.Tensor
+            Adjusted confidence scores with shape ``(batch_size, num_return_sequences)``.
+
+        Returns
+        -------
+        tuple[torch.Tensor, torch.Tensor]
+            Predictions and confidence scores sorted along the beam dimension.
+        """
+        sorted_indices = torch.argsort(conf, dim=1, descending=True)
+        sorted_conf = torch.gather(conf, dim=1, index=sorted_indices)
+        sorted_predictions = torch.gather(
+            predictions,
+            dim=1,
+            index=sorted_indices.unsqueeze(-1).expand(-1, -1, predictions.size(-1)),
+        )
+        return sorted_predictions, sorted_conf
+
     def _create_generation_constraints(
         self,
         precursors: torch.Tensor,
+        isolation_windows: torch.Tensor | None = None,
     ) -> tuple[LogitsProcessorList, StoppingCriteriaList]:
         """Create Casanovo-style generation constraints.
 
@@ -323,7 +432,10 @@ class InferenceHelpersMixin:
         Parameters
         ----------
         precursors : torch.Tensor
-            Precursor information, shape (batch_size, 3).
+            Precursor information, shape (batch_size, >=3).
+        isolation_windows : torch.Tensor | None, optional
+            Optional per-spectrum window tensor with columns
+            ``[target_mz, lower_offset, upper_offset]``.
 
         Returns
         -------
@@ -355,6 +467,8 @@ class InferenceHelpersMixin:
                 precursor_mass_tol=self.precursor_mass_tol,
                 isotope_error_range=self.isotope_error_range,
                 eos_token_id=self.alphabet.eos_idx,
+                isolation_windows=isolation_windows,
+                precursor_match_mode=self.precursor_match_mode,
             )
         )
 
@@ -397,11 +511,10 @@ class InferenceHelpersMixin:
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]
         spec_idx = batch["spec_idx"]
+        isolation_windows = self._resolve_isolation_windows(batch)
 
-        # Start the generation with the CLS token
         decoder_start = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=self.device)
 
-        # Prepare generation arguments
         gen_kwargs = {
             "decoder_input_ids": decoder_start,
             "encoder_outputs": encoder_outputs,
@@ -412,21 +525,25 @@ class InferenceHelpersMixin:
             "generation_config": self.generation_config,
         }
 
-        # Add min length, N-terminal modification, m/z constraints if enabled
         if self.use_constraints:
             logits_processor, stopping_criteria = self._create_generation_constraints(
                 precursors=precursors,
+                isolation_windows=isolation_windows,
             )
             gen_kwargs["logits_processor"] = logits_processor
             gen_kwargs["stopping_criteria"] = stopping_criteria
 
-        # Request HuggingFace to return sequence-level log-probabilities.
         gen_kwargs["return_dict_in_generate"] = True
         gen_kwargs.setdefault("output_scores", True)
 
+        # Keep use_cache call-local so the setting does not persist across generate() calls.
+        use_cache = self.use_kv_cache
+        gen_kwargs["use_cache"] = use_cache
+        if use_cache:
+            gen_kwargs["past_key_values"] = self._create_kv_cache()
+
         gen_output = self.generate(**gen_kwargs)
 
-        # Extract sequences
         gen_ids = gen_output.sequences
 
         if self.generation_config.num_return_sequences > 1:
@@ -436,13 +553,14 @@ class InferenceHelpersMixin:
 
         gen_ids, _ = self.alphabet.trim_after_eos(gen_ids)
 
-        # Extract final sequence scores for confidence
         beam_conf = self._compute_beam_confidence(
             gen_output=gen_output,
             batch_size=batch_size,
             precursors=precursors,
             predictions=gen_ids,
+            isolation_windows=isolation_windows,
         )
+        gen_ids, beam_conf = self._sort_predictions_by_confidence(gen_ids, beam_conf)
 
         return InferenceOutput(
             prediction=gen_ids,
@@ -450,6 +568,7 @@ class InferenceHelpersMixin:
             spec_idx=spec_idx,
             gt_tokens=gt_tokens,
             precursors=precursors,
+            isolation_windows=isolation_windows,
             gen_config=self.generation_config.to_dict(),
         )
 

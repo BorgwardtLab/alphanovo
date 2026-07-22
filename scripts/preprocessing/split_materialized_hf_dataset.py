@@ -25,6 +25,7 @@ from pyarrow import ipc
 from tqdm import tqdm
 
 from alphanovo.utils.logging import configure_logging
+from alphanovo.utils.windows import validate_arrow_table_isolation_windows, validate_isolation_window_completeness
 
 
 def _normalize_text(value: Any) -> str:
@@ -376,7 +377,9 @@ def _process_split_shard(shard_path: Path) -> ShardResult:
 
     with shard_path.open("rb") as handle:
         reader = ipc.open_stream(handle)
+        validate_isolation_window_completeness(set(reader.schema.names), where=str(shard_path))
         for batch in reader:
+            validate_arrow_table_isolation_windows(batch, where=str(shard_path))
             if batch.num_rows == 0:
                 continue
 

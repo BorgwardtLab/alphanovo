@@ -18,8 +18,10 @@ from alphanovo.dataset.spectra_utils import (
     select_peak_indices,
 )
 from alphanovo.dataset.transforms import SpectrumTransform
+from alphanovo.errors import IsolationWindowMissing
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.io import get_worker_rng
+from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 
 
 def decoder_position_count(alphabet: Alphabet, sequence: str, mods: str, mod_sites: str) -> int:
@@ -48,6 +50,21 @@ class BaseSpectraDataset(Dataset):
         missing_columns = set(self._columns) - set(available_columns)
         if missing_columns:
             raise ValueError(f"Columns {missing_columns} not found in precursor data")
+
+    def _append_isolation_window_columns(self, available: set[str], *, where: str) -> None:
+        """Append iso-window columns when requested, raising if the source has none or a partial subset.
+
+        Only the column-schema contract is enforced here; per-spectrum window
+        completeness is validated later at collate time.
+        """
+        if not self._load_isolation_windows:
+            return
+        if not validate_isolation_window_completeness(available, where=where, strict=True):
+            raise IsolationWindowMissing(
+                f"Isolation-window loading was requested but {where} has none of "
+                f"{list(ISOLATION_WINDOW_COLUMNS)}. Provide isolation windows or use precursor_match_mode='ppm'."
+            )
+        self._columns = list(dict.fromkeys([*self._columns, *ISOLATION_WINDOW_COLUMNS]))
 
     @staticmethod
     def _normalize_value(value: Any) -> Any:
@@ -132,7 +149,6 @@ class BaseSpectraDataset(Dataset):
 
         context = self._context_lookup.get_context(project, partition, raw_name)
         if context is None:
-            # TODO: add data
             logger.warning(f"Context not found for: {project}/{partition}/{raw_name}")
             return np.zeros(self._context_lookup.context_dim, dtype=np.float32)
         return context
@@ -184,6 +200,7 @@ class InMemoryDataset(BaseSpectraDataset):
         augmentation: SpectrumTransform | None = None,
         precursor_mz_noise_ppm: float = 0.0,
         enable_peak_features: bool = False,
+        load_isolation_windows: bool = False,
         alphabet: Alphabet | None = None,
         max_length: int | None = None,
     ) -> None:
@@ -192,6 +209,7 @@ class InMemoryDataset(BaseSpectraDataset):
         self._augmentation = augmentation
         self._precursor_mz_noise_ppm = precursor_mz_noise_ppm
         self._enable_peak_features = enable_peak_features
+        self._load_isolation_windows = load_isolation_windows
 
         self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
 
@@ -206,12 +224,14 @@ class InMemoryDataset(BaseSpectraDataset):
             include_context_metadata=context_path is not None,
         )
 
+        self._append_isolation_window_columns(set(available_precursor_columns(files[0])), where=str(files[0]))
         fragment_columns = ColumnConfig.build_fragment_columns()
         accumulated_precursors, accumulated_fragments = load_speclibs(
             files,
             self._columns,
             fragment_columns,
             min_sequence_coverage=min_sequence_coverage,
+            optional_columns=set(),
         )
         spec_col = accumulated_precursors["spec_idx"]
         if (spec_col == 0).all():

@@ -6,6 +6,7 @@ and convert them into HDF spectral library format. It handles peptide modificati
 spectrum parsing, and chunked processing of large files.
 """
 
+import math
 import re
 import subprocess
 import warnings
@@ -15,8 +16,10 @@ from pathlib import Path
 from pyteomics import mgf
 from tqdm import tqdm
 
+from alphanovo.errors import IsolationWindowInvalid
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
 from alphanovo.utils.converters.modification_parser import ModificationParser
+from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_values
 
 
 class MGFParser(BaseSpectrumConverter):
@@ -30,6 +33,7 @@ class MGFParser(BaseSpectrumConverter):
     """
 
     REQUIRED_PRECURSOR_FIELDS = ("charge", "precursor_mz", "rt", "nAA", "spec_idx")
+    ISOLATION_WIDTH_FIELD = "isolation_width"
 
     @staticmethod
     def _parse_scan_number(scan_number: str, index: int) -> int:
@@ -79,6 +83,54 @@ class MGFParser(BaseSpectrumConverter):
         if "rtinminutes" in params:
             return float(params["rtinminutes"]) * 60
         return 0.0
+
+    @staticmethod
+    def _extract_isolation_window_info(params: dict) -> dict[str, float]:
+        """Extract a canonical isolation window from MGF spectrum parameters.
+
+        Parameters
+        ----------
+        params : dict
+            Lowercase per-spectrum parameters produced by Pyteomics.
+
+        Returns
+        -------
+        dict[str, float]
+            Canonical target, lower-offset, and upper-offset values. All three
+            values are ``NaN`` when metadata is absent, incomplete, or invalid.
+        """
+        target_field, lower_field, upper_field = ISOLATION_WINDOW_COLUMNS
+        nan_window = dict.fromkeys(ISOLATION_WINDOW_COLUMNS, math.nan)
+        has_target = target_field in params
+        has_lower = lower_field in params
+        has_upper = upper_field in params
+        has_width = MGFParser.ISOLATION_WIDTH_FIELD in params
+
+        if not has_target:
+            return nan_window
+        if has_lower != has_upper:
+            return nan_window
+        if not has_lower and not has_width:
+            return nan_window
+
+        try:
+            target_mz = float(params[target_field])
+            if has_lower:
+                lower_offset = float(params[lower_field])
+                upper_offset = float(params[upper_field])
+            else:
+                width = float(params[MGFParser.ISOLATION_WIDTH_FIELD])
+                lower_offset = width / 2
+                upper_offset = width / 2
+            validate_isolation_window_values(target_mz, lower_offset, upper_offset)
+        except (TypeError, ValueError, IsolationWindowInvalid):
+            return nan_window
+
+        return {
+            target_field: target_mz,
+            lower_field: lower_offset,
+            upper_field: upper_offset,
+        }
 
     @staticmethod
     def count_spectra(mgf_file_path: str) -> int:
@@ -131,6 +183,7 @@ class MGFParser(BaseSpectrumConverter):
         precursor_list = []
         fragment_mz = array("d")
         fragment_intensity = array("d")
+        missing_isolation_window_count = 0
 
         total_spectra = cls.count_spectra(str(mgf_file))
         spectra_iterator = mgf.read(str(mgf_file), use_index=False)
@@ -142,6 +195,7 @@ class MGFParser(BaseSpectrumConverter):
         ):
             try:
                 params = spectrum.get("params", {})
+                isolation_window = cls._extract_isolation_window_info(params)
 
                 charge = cls._extract_charge(params)
                 precursor_mz = float(params["pepmass"][0])
@@ -175,15 +229,26 @@ class MGFParser(BaseSpectrumConverter):
                     "flat_frag_start_idx": fragment_start_idx,
                     "flat_frag_stop_idx": fragment_stop_idx,
                     "spec_idx": scan_id,
+                    **isolation_window,
                 }
 
                 cls.validate_precursor_data(precursor_data)
+                if math.isnan(isolation_window[ISOLATION_WINDOW_COLUMNS[0]]):
+                    missing_isolation_window_count += 1
 
                 precursor_list.append(precursor_data)
 
             except Exception as e:  # noqa: BLE001
                 warnings.warn(f"Error processing spectrum in {mgf_file.name}: {e!s}")
                 continue
+
+        if missing_isolation_window_count:
+            warnings.warn(
+                f"{mgf_file.name}: {missing_isolation_window_count}/{len(precursor_list)} converted spectra "
+                "lack a complete valid isolation window. AlphaNovo inference using the affected spectra "
+                "must set inference.precursor_match_mode='ppm'; precursor_match_mode='window' will reject them.",
+                stacklevel=2,
+            )
 
         output_filename = mgf_file.stem + ".hdf"
         cls.save_results(

@@ -11,7 +11,9 @@ Usage:
     typer scripts/preprocessing/validate_dataset.py run DATASET_PATH [OPTIONS]
 
 Example:
-    typer scripts/preprocessing/validate_dataset.py run /fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/v0.7/training/ --num-workers 100 --min-sequence-coverage 0.8 --n-peaks 800 --pin-memory
+    typer scripts/preprocessing/validate_dataset.py run \
+        /fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/v0.7/training/ \
+        --num-workers 100 --min-sequence-coverage 0.8 --n-peaks 800 --pin-memory
 
 Get help:
     typer scripts/preprocessing/validate_dataset.py run --help

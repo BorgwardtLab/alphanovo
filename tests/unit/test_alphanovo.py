@@ -448,9 +448,13 @@ def test_inference_step_with_both(
 def test_predict_step(alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]) -> None:
     """Test predict_step method."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
+    expected_gt_tokens = batch["gt_tokens"].clone()
+
     output = alphanovo_model.predict_step(batch, 0)
 
     assert isinstance(output, InferenceOutput)
+    torch.testing.assert_close(output.gt_tokens, expected_gt_tokens)
+    torch.testing.assert_close(batch["gt_tokens"], expected_gt_tokens)
 
 
 def test_configure_optimizers(alphanovo_model: AlphaNovo):

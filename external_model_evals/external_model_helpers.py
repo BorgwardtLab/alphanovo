@@ -237,7 +237,13 @@ def calculate_metrics(  # noqa: PLR0913 # Too many arguments
     dict
         Dictionary containing calculated metrics
     """
-    batchable_metrics = get_batchable_metrics("test", alphabet)
+    batchable_metrics = get_batchable_metrics(
+        "test",
+        alphabet,
+        precursor_mass_tol=50.0,
+        precursor_match_mode="ppm",
+        isotope_error_range=(0, 1),
+    )
     unbatchable_metrics = get_unbatchable_metrics("test", alphabet)
 
     metrics_dict = {**batchable_metrics, **unbatchable_metrics}

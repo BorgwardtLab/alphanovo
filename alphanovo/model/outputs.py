@@ -8,6 +8,7 @@ import torch
 from transformers.utils.generic import ModelOutput
 
 from alphanovo.tokenizers import Alphabet
+from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS
 
 
 @dataclass
@@ -33,7 +34,10 @@ class InferenceOutput(ModelOutput):
     gt_tokens : torch.Tensor | None
         Ground-truth token ids for supervised evaluation.
     precursors : torch.Tensor | None
-        Precursor information (m/z, charge, mass) aligned with each spectrum.
+        Precursor information (neutral mass, charge, m/z) aligned with each spectrum.
+    isolation_windows : torch.Tensor | None
+        Optional per-spectrum isolation windows with columns
+        ``[target_mz, lower_offset, upper_offset]``.
     """
 
     logits: torch.Tensor | None = None
@@ -43,6 +47,7 @@ class InferenceOutput(ModelOutput):
     gen_config: dict[str, Any] | None = None
     gt_tokens: torch.Tensor | None = None
     precursors: torch.Tensor | None = None
+    isolation_windows: torch.Tensor | None = None
 
     def to_cpu(self) -> Self:
         def _cpu(x: torch.Tensor | None) -> torch.Tensor | None:
@@ -58,6 +63,7 @@ class InferenceOutput(ModelOutput):
             gen_config=self.gen_config,
             gt_tokens=_cpu(self.gt_tokens),
             precursors=_cpu(self.precursors),
+            isolation_windows=_cpu(self.isolation_windows),
         )
 
     @classmethod
@@ -176,6 +182,7 @@ class InferenceOutput(ModelOutput):
             gen_config=merged_config,
             gt_tokens=cls._gather_attribute_unequal_shape(outputs_cpu, alphabet, "gt_tokens"),
             precursors=cls._gather_attribute(outputs_cpu, "precursors"),
+            isolation_windows=cls._gather_attribute(outputs_cpu, "isolation_windows"),
         )
 
     def to_df(self) -> pd.DataFrame:
@@ -191,11 +198,15 @@ class InferenceOutput(ModelOutput):
             - peptide_prediction: Predicted peptide tokens
             - conf: Confidence scores (1D for greedy, 2D for beam search)
             - spec_idx: Spectrum indices
+            - isolation_window_target_mz: Isolation-window center m/z, if available
+            - isolation_window_lower_offset: Lower isolation-window offset, if available
+            - isolation_window_upper_offset: Upper isolation-window offset, if available
 
         Notes
         -----
         Fields with None values will be represented as None in the DataFrame
-        columns.
+        columns. Isolation-window columns are omitted when no windows are
+        available.
         """
         data = {
             "truth": self.gt_tokens.tolist() if self.gt_tokens is not None else None,
@@ -205,6 +216,10 @@ class InferenceOutput(ModelOutput):
             "conf": self.conf.tolist() if self.conf is not None else None,
             "spec_idx": self.spec_idx.tolist() if self.spec_idx is not None else None,
         }
+        if self.isolation_windows is not None:
+            data.update(
+                {name: self.isolation_windows[:, i].tolist() for i, name in enumerate(ISOLATION_WINDOW_COLUMNS)}
+            )
 
         # Find length from first non-None value, or use empty list if all None
         length = next((len(v) for v in data.values() if v is not None), 0)

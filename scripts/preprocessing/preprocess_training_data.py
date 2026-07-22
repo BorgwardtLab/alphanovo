@@ -11,6 +11,7 @@ from pyprojroot import here
 
 from alphanovo.utils.data import distribute_function, make_chunks
 from alphanovo.utils.spectra_processing import filter_and_preprocess_spectral_library
+from alphanovo.utils.windows import validate_hdf_file_isolation_windows, validate_isolation_window_metadata
 
 
 def process_training_file(
@@ -36,6 +37,7 @@ def process_training_file(
     precursor_data = {}
     fragment_data = {}
     try:
+        validate_hdf_file_isolation_windows(file_path)
         with h5py.File(file_path, "r") as f:
             for col in f["library"]["precursor_df"]:
                 if col in ["sequence", "mods", "mod_sites", "activation"]:
@@ -77,6 +79,7 @@ def process_training_file(
     logging.info(f"Dropped {dropped_count:,} samples ({drop_percentage:.2f}%)")
 
     output_path = output_dir / file_path.name
+    validate_isolation_window_metadata(processed_lib.precursor_df, where=str(output_path))
     processed_lib.save_hdf(str(output_path))
 
 

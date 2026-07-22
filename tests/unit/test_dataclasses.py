@@ -3,6 +3,7 @@ import pytest
 import torch
 
 from alphanovo.model.outputs import InferenceOutput
+from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS
 
 
 def test_to_cpu():
@@ -15,6 +16,7 @@ def test_to_cpu():
         gen_config=None,
         gt_tokens=torch.randint(0, 100, (2, 15)),
         precursors=torch.randn(2, 3),
+        isolation_windows=torch.randn(2, 3),
     )
 
     result = output.to_cpu()
@@ -24,6 +26,8 @@ def test_to_cpu():
     assert result.logits.device.type == "cpu"
     assert result.conf is not None
     assert result.conf.device.type == "cpu"
+    assert result.isolation_windows is not None
+    assert result.isolation_windows.device.type == "cpu"
     assert result.gen_config is None
 
 
@@ -200,6 +204,29 @@ def test_to_df_with_only_prediction(alphabet):
 
     df = output.to_df()
     assert len(df) == 3
+
+
+def test_to_df_omits_isolation_window_columns_when_absent():
+    """Test to_df does not fabricate isolation-window columns."""
+    output = InferenceOutput(prediction=torch.randint(0, 100, (2, 10)))
+
+    df = output.to_df()
+
+    assert all(col not in df.columns for col in ISOLATION_WINDOW_COLUMNS)
+
+
+def test_to_df_with_isolation_windows():
+    """Test to_df includes per-spectrum isolation-window metadata."""
+    output = InferenceOutput(
+        prediction=torch.randint(0, 100, (2, 10)),
+        isolation_windows=torch.tensor([[500.1, 0.4, 0.6], [600.2, 0.5, 0.7]], dtype=torch.float64),
+    )
+
+    df = output.to_df()
+
+    assert df["isolation_window_target_mz"].tolist() == [500.1, 600.2]
+    assert df["isolation_window_lower_offset"].tolist() == [0.4, 0.5]
+    assert df["isolation_window_upper_offset"].tolist() == [0.6, 0.7]
 
 
 def test_to_df_with_2d_conf(alphabet):

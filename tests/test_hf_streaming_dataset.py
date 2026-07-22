@@ -8,7 +8,9 @@ from datasets import DatasetInfo
 from pyarrow import ipc
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset, read_hf_split_num_examples
+from alphanovo.errors import IsolationWindowMissing
 from alphanovo.tokenizers import Alphabet
+from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS
 
 
 def _write_stream(path: Path, data: dict[str, list]) -> None:
@@ -57,6 +59,18 @@ def _sample_shard_data() -> dict[str, list]:
         "intensities": [[10.0, 20.0], [30.0, 40.0, 50.0]],
         "sequence_coverage": [0.5, 0.9],
     }
+
+
+def _sample_shard_data_with_isolation_windows() -> dict[str, list]:
+    data = _sample_shard_data()
+    data.update(
+        {
+            "isolation_window_target_mz": [500.1, None],
+            "isolation_window_lower_offset": [0.4, None],
+            "isolation_window_upper_offset": [0.6, None],
+        }
+    )
+    return data
 
 
 def _sample_shard_data_many(n_rows: int = 10) -> dict[str, list]:
@@ -128,6 +142,62 @@ def _sample_shard_data_coverage_and_overlength() -> dict[str, list]:
 @pytest.fixture
 def hf_split_coverage_and_overlength(tmp_path: Path) -> Path:
     return _make_hf_split(tmp_path, "hf_dataset_cov_len", [_sample_shard_data_coverage_and_overlength()])
+
+
+def test_hf_streaming_dataset_includes_isolation_window_columns_when_available(tmp_path: Path) -> None:
+    split_dir = _make_hf_split(
+        tmp_path,
+        "hf_dataset_iso",
+        [_sample_shard_data_with_isolation_windows()],
+    )
+
+    dataset = StreamingDataset(
+        root_dir=split_dir,
+        is_preprocessed=True,
+        shuffle_buffer_size=100,
+        seed=42,
+        load_isolation_windows=True,
+    )
+
+    items = list(itertools.islice(dataset, 2))
+    assert items[0]["isolation_window_target_mz"] == 500.1
+    assert items[0]["isolation_window_lower_offset"] == 0.4
+    assert items[0]["isolation_window_upper_offset"] == 0.6
+    for col in ISOLATION_WINDOW_COLUMNS:
+        assert items[1][col] is None
+
+
+def test_hf_streaming_dataset_skips_isolation_window_columns_when_disabled(tmp_path: Path) -> None:
+    split_dir = _make_hf_split(
+        tmp_path,
+        "hf_dataset_iso_off",
+        [_sample_shard_data_with_isolation_windows()],
+    )
+
+    dataset = StreamingDataset(
+        root_dir=split_dir,
+        is_preprocessed=True,
+        shuffle_buffer_size=100,
+        seed=42,
+        load_isolation_windows=False,
+    )
+
+    items = list(itertools.islice(dataset, 2))
+    for col in ISOLATION_WINDOW_COLUMNS:
+        assert col not in items[0]
+
+
+def test_hf_streaming_dataset_raises_when_iso_requested_but_absent(tmp_path: Path) -> None:
+    split_dir = _make_hf_split(tmp_path, "hf_dataset_no_iso", [_sample_shard_data()])
+
+    with pytest.raises(IsolationWindowMissing):
+        StreamingDataset(
+            root_dir=split_dir,
+            is_preprocessed=True,
+            shuffle_buffer_size=100,
+            seed=42,
+            load_isolation_windows=True,
+        )
 
 
 def test_hf_streaming_dataset_yields_expected(hf_split_with_metadata: Path) -> None:

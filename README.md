@@ -47,6 +47,24 @@ python experiments/species_benchmark/single_species_inference_benchmark.py logs.
 
 The config for the checkpoint is available at `experiments/species_benchmark/nine_species_benchmark.yaml`
 
+### Inference notes
+
+AlphaNovo inference defaults to `inference.precursor_match_mode=ppm`, which matches
+predicted precursor mass within `inference.precursor_mass_tol` and does not require
+isolation-window metadata. Set `inference.precursor_match_mode=window` to use the
+physical per-spectrum isolation window instead. Window mode requires complete
+`isolation_window_target_mz`, `isolation_window_lower_offset`, and
+`isolation_window_upper_offset` values for every spectrum; missing or invalid rows
+are preserved as `NaN` during conversion and rejected only when AlphaNovo window-mode
+inference uses them.
+
+See [Precursor matching](docs/precursor_matching.md) for guidance on choosing
+between isolation-window and ppm precursor matching during inference.
+
+Autoregressive inference uses the decoder KV cache by default. Set
+`model.use_kv_cache=false` to use full-prefix recomputation, for example when
+comparing numerical behavior or performance.
+
 ## Debugging
 
 For debugging the training process, you can use the following command:

@@ -1,8 +1,5 @@
 import os
-import socket
-import time
 from datetime import timedelta
-from multiprocessing import get_context
 from types import SimpleNamespace
 
 import pytest
@@ -12,19 +9,7 @@ import torchmetrics
 
 from alphanovo.model.distributed import all_gather_variable_tensor, get_rank
 from alphanovo.model.mixins import DistributedEvalMixin
-
-
-def _find_free_port() -> int:
-    """Find an available TCP port on localhost to facilitate parallel distributed tests.
-
-    Returns
-    -------
-    int
-        A free TCP port number.
-    """
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+from tests.unit.distributed_utils import run_spawn_workers
 
 
 def _dist_worker(rank: int, world_size: int, init_method: str, queue) -> None:
@@ -346,35 +331,10 @@ class TestAllGatherVariableTensorMultiGPU:
         if dist.is_initialized():
             pytest.skip("torch.distributed already initialized in this process")
 
-        world_size = 2
-        init_method = f"tcp://127.0.0.1:{_find_free_port()}"
-
-        ctx = get_context("spawn")
-        queue = ctx.Queue()
-        procs = [
-            ctx.Process(target=_dist_worker, args=(rank, world_size, init_method, queue)) for rank in range(world_size)
-        ]
-        for p in procs:
-            p.start()
-
-        timeout_s = 30.0
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline and any(p.is_alive() for p in procs):
-            time.sleep(0.1)
-
-        still_alive = [p for p in procs if p.is_alive()]
-        if still_alive:
-            for p in still_alive:
-                p.terminate()
-            for p in procs:
-                p.join(timeout=5)
-            pytest.fail(f"Distributed all_gather appears to have hung (timeout={timeout_s}s).")
-
-        exit_codes = [p.exitcode for p in procs]
-        if any(code != 0 for code in exit_codes):
-            pytest.fail(f"One or more distributed workers failed: exit_codes={exit_codes}")
-
-        results = [queue.get_nowait() for _ in range(world_size)]
+        results = run_spawn_workers(
+            _dist_worker,
+            hang_message="Distributed all_gather appears to have hung (timeout=30.0s).",
+        )
         assert sorted(results) == [("ok", 0), ("ok", 1)]
 
     def test_multi_gpu_rank_can_have_empty_tensor(self):
@@ -389,36 +349,10 @@ class TestAllGatherVariableTensorMultiGPU:
         if dist.is_initialized():
             pytest.skip("torch.distributed already initialized in this process")
 
-        world_size = 2
-        init_method = f"tcp://127.0.0.1:{_find_free_port()}"
-
-        ctx = get_context("spawn")
-        queue = ctx.Queue()
-        procs = [
-            ctx.Process(target=_dist_worker_with_empty, args=(rank, world_size, init_method, queue))
-            for rank in range(world_size)
-        ]
-        for p in procs:
-            p.start()
-
-        timeout_s = 30.0
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline and any(p.is_alive() for p in procs):
-            time.sleep(0.1)
-
-        still_alive = [p for p in procs if p.is_alive()]
-        if still_alive:
-            for p in still_alive:
-                p.terminate()
-            for p in procs:
-                p.join(timeout=5)
-            pytest.fail(f"Distributed all_gather appears to have hung (timeout={timeout_s}s).")
-
-        exit_codes = [p.exitcode for p in procs]
-        if any(code != 0 for code in exit_codes):
-            pytest.fail(f"One or more distributed workers failed: exit_codes={exit_codes}")
-
-        results = [queue.get_nowait() for _ in range(world_size)]
+        results = run_spawn_workers(
+            _dist_worker_with_empty,
+            hang_message="Distributed all_gather appears to have hung (timeout=30.0s).",
+        )
         assert sorted(results) == [("ok_empty", 0), ("ok_empty", 1)]
 
     def test_multi_gpu_collective_ordering_with_empty_outputs(self):
@@ -441,39 +375,13 @@ class TestAllGatherVariableTensorMultiGPU:
         if dist.is_initialized():
             pytest.skip("torch.distributed already initialized in this process")
 
-        world_size = 2
-        init_method = f"tcp://127.0.0.1:{_find_free_port()}"
-
-        ctx = get_context("spawn")
-        queue = ctx.Queue()
-        procs = [
-            ctx.Process(target=_dist_worker_collective_ordering, args=(rank, world_size, init_method, queue))
-            for rank in range(world_size)
-        ]
-        for p in procs:
-            p.start()
-
-        timeout_s = 30.0
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline and any(p.is_alive() for p in procs):
-            time.sleep(0.1)
-
-        still_alive = [p for p in procs if p.is_alive()]
-        if still_alive:
-            for p in still_alive:
-                p.terminate()
-            for p in procs:
-                p.join(timeout=5)
-            pytest.fail(
-                f"Collective ordering test hung (timeout={timeout_s}s). "
+        results = run_spawn_workers(
+            _dist_worker_collective_ordering,
+            hang_message=(
+                "Collective ordering test hung (timeout=30.0s). "
                 "This indicates a collective order mismatch between ranks."
-            )
-
-        exit_codes = [p.exitcode for p in procs]
-        if any(code != 0 for code in exit_codes):
-            pytest.fail(f"One or more distributed workers failed: exit_codes={exit_codes}")
-
-        results = [queue.get_nowait() for _ in range(world_size)]
+            ),
+        )
         assert sorted(results) == [("ok_ordering", 0), ("ok_ordering", 1)]
 
     def test_multi_gpu_manual_metric_state_allreduce(self):
@@ -489,34 +397,8 @@ class TestAllGatherVariableTensorMultiGPU:
         if dist.is_initialized():
             pytest.skip("torch.distributed already initialized in this process")
 
-        world_size = 2
-        init_method = f"tcp://127.0.0.1:{_find_free_port()}"
-
-        ctx = get_context("spawn")
-        queue = ctx.Queue()
-        procs = [
-            ctx.Process(target=_dist_worker_manual_metric_state_allreduce, args=(rank, world_size, init_method, queue))
-            for rank in range(world_size)
-        ]
-        for p in procs:
-            p.start()
-
-        timeout_s = 30.0
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline and any(p.is_alive() for p in procs):
-            time.sleep(0.1)
-
-        still_alive = [p for p in procs if p.is_alive()]
-        if still_alive:
-            for p in still_alive:
-                p.terminate()
-            for p in procs:
-                p.join(timeout=5)
-            pytest.fail(f"Manual metric state ALLREDUCE appears to have hung (timeout={timeout_s}s).")
-
-        exit_codes = [p.exitcode for p in procs]
-        if any(code != 0 for code in exit_codes):
-            pytest.fail(f"One or more distributed workers failed: exit_codes={exit_codes}")
-
-        results = [queue.get_nowait() for _ in range(world_size)]
+        results = run_spawn_workers(
+            _dist_worker_manual_metric_state_allreduce,
+            hang_message="Manual metric state ALLREDUCE appears to have hung (timeout=30.0s).",
+        )
         assert sorted(results) == [("ok_manual_metric_allreduce", 0), ("ok_manual_metric_allreduce", 1)]

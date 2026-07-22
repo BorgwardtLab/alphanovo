@@ -26,6 +26,7 @@ from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SystemResourceLogger
 from alphanovo.utils.data import _tensor_to_list, canonicalize_predictions, coerce_token_sequences, flatten_lists
 from alphanovo.utils.progress import create_progress_bar
+from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 
 
 class SetupMixin:
@@ -247,6 +248,7 @@ class TrainingMixin:
             "max_length": self.config.model.max_length,
             "max_charge": self.config.model.max_charge,
             "precursor_mass_tol": self.config.inference.precursor_mass_tol,
+            "precursor_match_mode": self.config.inference.precursor_match_mode,
             "isotope_error_range": tuple(self.config.inference.isotope_error_range),
             "min_peptide_len": self.config.inference.min_peptide_len,
             "train_label_smoothing": self.config.training.train_label_smoothing,
@@ -274,6 +276,7 @@ class TrainingMixin:
             "context_config": context_config,
             "token_dropout": self.config.model.token_dropout,
             "varlen": self.config.model.varlen,
+            "use_kv_cache": self.config.model.use_kv_cache,
             "enable_peak_features": self.config.model.enable_peak_features,
             "cross_attn_geometry_mode": self.config.model.cross_attn_geometry_mode,
             "multi_objective_config": omegaconf.OmegaConf.to_container(
@@ -361,6 +364,7 @@ class TrainingMixin:
             min_sequence_coverage=self.config.preprocessing.min_sequence_coverage,
             alphabet=self.alphabet,
             seed=self.config.training.seed.random_seed,
+            precursor_match_mode=self.config.inference.precursor_match_mode,
             include_rt=self.config.model.precursor_encoding.include_rt,
             context_path=(self.config.data.context_path if self.config.model.context_conditioning.enabled else None),
             context_dim=self.config.model.context_conditioning.dim,
@@ -531,6 +535,11 @@ class InferenceMixin:
             spec_idx_flat = output.spec_idx.repeat_interleave(num_beams)
             gt_flat = output.gt_tokens.repeat_interleave(num_beams, dim=0) if output.gt_tokens is not None else None
             prec_flat = output.precursors.repeat_interleave(num_beams, dim=0) if output.precursors is not None else None
+            isolation_windows_flat = (
+                output.isolation_windows.repeat_interleave(num_beams, dim=0)
+                if output.isolation_windows is not None
+                else None
+            )
             beam_ranks = torch.arange(num_beams).repeat(batch_size)
 
             flat_output = InferenceOutput(
@@ -539,6 +548,7 @@ class InferenceMixin:
                 spec_idx=spec_idx_flat,
                 gt_tokens=gt_flat,
                 precursors=prec_flat,
+                isolation_windows=isolation_windows_flat,
             )
             predictions_df = InferenceOutput.to_df(flat_output)
             predictions_df["beam_rank"] = beam_ranks.tolist()
@@ -570,7 +580,16 @@ class InferenceMixin:
             predictions_df = predictions_df[predictions_df["beam_rank"] == 0].reset_index(drop=True)
         metric_values = {}
         logger.info(f"Computing metrics for {len(predictions_df)} predictions")
-        batchable_metrics = get_batchable_metrics("test", self.alphabet)
+        batchable_metrics = get_batchable_metrics(
+            "test",
+            self.alphabet,
+            precursor_mass_tol=self.config.inference.precursor_mass_tol,
+            precursor_match_mode=self.config.inference.precursor_match_mode,
+            isotope_error_range=(
+                int(self.config.inference.isotope_error_range[0]),
+                int(self.config.inference.isotope_error_range[1]),
+            ),
+        )
         unbatchable_metrics = get_unbatchable_metrics("test", self.alphabet)
 
         pred_sequences = coerce_token_sequences(predictions_df["peptide_prediction"].tolist())
@@ -578,6 +597,12 @@ class InferenceMixin:
         prec_mz = torch.tensor(predictions_df["prec_mz"].values)
         prec_charge = torch.tensor(predictions_df["prec_charge"].values)
         scores = torch.as_tensor(pd.to_numeric(predictions_df["score"], errors="coerce").to_numpy())
+        iso_cols = list(ISOLATION_WINDOW_COLUMNS)
+        isolation_windows = (
+            torch.tensor(predictions_df[iso_cols].to_numpy(dtype=float))
+            if validate_isolation_window_completeness(set(predictions_df.columns), where="predictions dataframe")
+            else None
+        )
 
         with create_progress_bar(show_progress=True) as progress:
             task = progress.add_task(
@@ -586,12 +611,18 @@ class InferenceMixin:
             )
             for metric in batchable_metrics:
                 progress.update(task, advance=1, description=f"[cyan]Computing {metric}...")
+                extra = (
+                    {"isolation_windows": isolation_windows}
+                    if batchable_metrics[metric].isolation_windows_required
+                    else {}
+                )
                 batchable_metrics[metric].update(
                     preds=pred_sequences,
                     targets=target_sequences,
                     prec_mz=prec_mz,
                     prec_charge=prec_charge,
                     conf=scores,
+                    **extra,
                 )
                 metric_values[metric] = batchable_metrics[metric].compute()
             for metric in unbatchable_metrics:

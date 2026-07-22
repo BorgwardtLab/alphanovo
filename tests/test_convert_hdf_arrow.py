@@ -15,6 +15,7 @@ from datasets import DatasetInfo
 from pyarrow import ipc
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset
+from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS
 from scripts.preprocessing.convert_hdf_arrow import arrow_to_hdf, hdf_to_arrow
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts" / "preprocessing"
@@ -24,6 +25,33 @@ def _write_stream(path: Path, data: dict[str, list]) -> None:
     table = pa.Table.from_pydict(data)
     with path.open("wb") as handle, ipc.new_stream(handle, table.schema) as writer:
         writer.write_table(table)
+
+
+def _write_single_row_arrow_split(
+    tmp_path: Path,
+    name: str,
+    isolation_columns: dict[str, list],
+) -> Path:
+    split_dir = tmp_path / name / "validation"
+    split_dir.mkdir(parents=True)
+    _write_stream(
+        split_dir / "data-00000-of-00001.arrow",
+        {
+            "sequence": ["PEPTIDE"],
+            "charge": [2],
+            "precursor_mz": [500.25],
+            "rt": [10.5],
+            "rt_norm": [0.1],
+            "mods": [""],
+            "mod_sites": [""],
+            "nAA": [7],
+            "spec_idx": [0],
+            **isolation_columns,
+            "mzs": [[100.0, 200.0]],
+            "intensities": [[1.0, 0.5]],
+        },
+    )
+    return split_dir
 
 
 def _sample_precursor_data() -> dict[str, Any]:
@@ -68,10 +96,11 @@ def sample_data() -> dict[str, Any]:
     return _sample_precursor_data()
 
 
-@pytest.fixture
-def sample_hdf(tmp_path: Path, sample_data: dict[str, Any]) -> Path:
-    hdf_path = tmp_path / "test_speclib.hdf"
-
+def _build_speclib_hdf(
+    hdf_path: Path,
+    sample_data: dict[str, Any],
+    extra_precursor_cols: dict[str, Any] | None = None,
+) -> Path:
     flat_mz = np.concatenate(sample_data["all_mzs"])
     flat_int = np.concatenate(sample_data["all_intensities"])
 
@@ -94,6 +123,7 @@ def sample_hdf(tmp_path: Path, sample_data: dict[str, Any]) -> Path:
             "mod_sites": sample_data["mod_sites_list"],
             "nAA": sample_data["n_aas"],
             "spec_idx": sample_data["spec_idxs"],
+            **(extra_precursor_cols or {}),
             "flat_frag_start_idx": starts,
             "flat_frag_stop_idx": stops,
         }
@@ -112,6 +142,49 @@ def sample_hdf(tmp_path: Path, sample_data: dict[str, Any]) -> Path:
     speclib._protein_df = pd.DataFrame()
     speclib.save_hdf(str(hdf_path))
     return hdf_path
+
+
+@pytest.fixture
+def sample_hdf(tmp_path: Path, sample_data: dict[str, Any]) -> Path:
+    return _build_speclib_hdf(tmp_path / "test_speclib.hdf", sample_data)
+
+
+@pytest.fixture
+def sample_hdf_with_isolation_windows(tmp_path: Path, sample_data: dict[str, Any]) -> Path:
+    return _build_speclib_hdf(
+        tmp_path / "test_speclib_isolation.hdf",
+        sample_data,
+        extra_precursor_cols={
+            "isolation_window_target_mz": [500.26, 450.10, 350.11, 275.50, 200.34],
+            "isolation_window_lower_offset": [0.4, 0.45, 0.5, 0.55, 0.6],
+            "isolation_window_upper_offset": [0.6, 0.65, 0.7, 0.75, 0.8],
+        },
+    )
+
+
+@pytest.fixture
+def sample_hdf_with_incomplete_isolation_windows(tmp_path: Path, sample_data: dict[str, Any]) -> Path:
+    return _build_speclib_hdf(
+        tmp_path / "test_speclib_isolation_incomplete.hdf",
+        sample_data,
+        extra_precursor_cols={
+            "isolation_window_target_mz": [500.26, np.nan, 350.11, np.nan, 200.34],
+            "isolation_window_lower_offset": [0.4, np.nan, 0.5, np.nan, 0.6],
+            "isolation_window_upper_offset": [0.6, np.nan, 0.7, np.nan, 0.8],
+        },
+    )
+
+
+@pytest.fixture
+def sample_hdf_with_partial_isolation_window_columns(tmp_path: Path, sample_data: dict[str, Any]) -> Path:
+    return _build_speclib_hdf(
+        tmp_path / "test_speclib_isolation_partial_columns.hdf",
+        sample_data,
+        extra_precursor_cols={
+            "isolation_window_target_mz": [500.26, 450.10, 350.11, 275.50, 200.34],
+            "isolation_window_lower_offset": [0.4, 0.45, 0.5, 0.55, 0.6],
+        },
+    )
 
 
 @pytest.fixture
@@ -212,6 +285,141 @@ def test_arrow_to_hdf_produces_loadable_speclib(
                 sample_data["all_intensities"][i],
                 atol=1e-6,
             )
+
+
+def test_isolation_window_columns_round_trip_hdf_arrow_hdf(
+    sample_hdf_with_isolation_windows: Path,
+    tmp_path: Path,
+) -> None:
+    arrow_dir = tmp_path / "arrow_iso"
+    hdf_to_arrow(sample_hdf_with_isolation_windows, arrow_dir, split_name="validation")
+
+    roundtrip_hdf = tmp_path / "roundtrip_iso.hdf"
+    arrow_to_hdf(arrow_dir / "validation", roundtrip_hdf)
+
+    with h5py.File(sample_hdf_with_isolation_windows, "r") as orig, h5py.File(roundtrip_hdf, "r") as rt:
+        orig_prec = orig["library"]["precursor_df"]
+        rt_prec = rt["library"]["precursor_df"]
+        for col in ISOLATION_WINDOW_COLUMNS:
+            np.testing.assert_allclose(rt_prec[col][:], orig_prec[col][:])
+
+
+def test_hdf_to_arrow_warns_on_partial_isolation_window_columns(
+    sample_hdf_with_partial_isolation_window_columns: Path,
+    tmp_path: Path,
+    caplog,
+) -> None:
+    """A 2-of-3 isolation-window schema is warned about and treated as absent, not rejected."""
+    arrow_dir = tmp_path / "arrow_partial_iso"
+    hdf_to_arrow(sample_hdf_with_partial_isolation_window_columns, arrow_dir)
+    assert "Incomplete isolation-window metadata columns" in caplog.text
+    with pa.ipc.open_stream(next((arrow_dir / "validation").glob("data-*.arrow"))) as reader:
+        assert set(reader.schema.names).isdisjoint(ISOLATION_WINDOW_COLUMNS)
+
+
+def test_hdf_to_arrow_warns_on_incomplete_isolation_windows(
+    sample_hdf_with_incomplete_isolation_windows: Path,
+    tmp_path: Path,
+    caplog,
+) -> None:
+    """Isolation-window columns present but missing on some spectra convert with a warning."""
+    arrow_dir = tmp_path / "arrow_incomplete_iso"
+    hdf_to_arrow(sample_hdf_with_incomplete_isolation_windows, arrow_dir, split_name="validation")
+    assert "missing or invalid isolation window" in caplog.text
+    assert list((arrow_dir / "validation").glob("data-*.arrow"))
+
+
+def test_arrow_to_hdf_writes_complete_isolation_window_columns(tmp_path: Path) -> None:
+    """Arrow-to-HDF preserves complete isolation-window metadata without needing an HDF round trip."""
+    split_dir = _write_single_row_arrow_split(
+        tmp_path,
+        "arrow_complete_iso",
+        {
+            "isolation_window_target_mz": [500.1],
+            "isolation_window_lower_offset": [0.4],
+            "isolation_window_upper_offset": [0.6],
+        },
+    )
+
+    hdf_path = tmp_path / "complete_iso.hdf"
+    arrow_to_hdf(split_dir, hdf_path)
+
+    with h5py.File(hdf_path, "r") as handle:
+        precursor = handle["library"]["precursor_df"]
+        assert precursor["isolation_window_target_mz"][:].tolist() == [500.1]
+        assert precursor["isolation_window_lower_offset"][:].tolist() == [0.4]
+        assert precursor["isolation_window_upper_offset"][:].tolist() == [0.6]
+
+
+def test_arrow_to_hdf_warns_on_partial_isolation_window_columns(tmp_path: Path, caplog) -> None:
+    """Arrow sources with a 2-of-3 isolation-window schema convert with a warning."""
+    split_dir = _write_single_row_arrow_split(
+        tmp_path,
+        "arrow_partial_iso",
+        {
+            "isolation_window_target_mz": [500.1],
+            "isolation_window_lower_offset": [0.4],
+        },
+    )
+
+    hdf_path = tmp_path / "partial_iso.hdf"
+    arrow_to_hdf(split_dir, hdf_path)
+    assert "Incomplete isolation-window metadata columns" in caplog.text
+    with h5py.File(hdf_path, "r") as handle:
+        assert set(handle["library"]["precursor_df"]).isdisjoint(ISOLATION_WINDOW_COLUMNS)
+
+
+def test_arrow_to_hdf_warns_on_all_null_isolation_window_columns(tmp_path: Path, caplog) -> None:
+    """All-null isolation-window columns convert with a warning; values are preserved as NaN."""
+    split_dir = _write_single_row_arrow_split(
+        tmp_path,
+        "arrow_null_iso",
+        {
+            "isolation_window_target_mz": [None],
+            "isolation_window_lower_offset": [None],
+            "isolation_window_upper_offset": [None],
+        },
+    )
+    hdf_path = tmp_path / "null_iso.hdf"
+    arrow_to_hdf(split_dir, hdf_path)
+    assert "missing or invalid isolation window" in caplog.text
+    with h5py.File(hdf_path, "r") as handle:
+        target = handle["library"]["precursor_df"]["isolation_window_target_mz"][:]
+    assert np.isnan(target).all()
+
+
+@pytest.mark.parametrize(
+    "isolation_columns",
+    [
+        {
+            "isolation_window_target_mz": ["bad"],
+            "isolation_window_lower_offset": ["0.4"],
+            "isolation_window_upper_offset": ["0.6"],
+        },
+        {
+            "isolation_window_target_mz": [500.1],
+            "isolation_window_lower_offset": [-0.1],
+            "isolation_window_upper_offset": [0.6],
+        },
+        {
+            "isolation_window_target_mz": [float("inf")],
+            "isolation_window_lower_offset": [0.4],
+            "isolation_window_upper_offset": [0.6],
+        },
+    ],
+)
+def test_arrow_to_hdf_warns_on_malformed_isolation_window_rows(
+    tmp_path: Path,
+    isolation_columns: dict[str, list],
+    caplog,
+) -> None:
+    """Malformed isolation-window rows convert with a warning; enforcement is deferred to inference."""
+    split_dir = _write_single_row_arrow_split(tmp_path, "arrow_bad_iso", isolation_columns)
+
+    hdf_path = tmp_path / "bad_iso.hdf"
+    arrow_to_hdf(split_dir, hdf_path)
+    assert "missing or invalid isolation window" in caplog.text
+    assert hdf_path.exists()
 
 
 def test_hdf_arrow_hdf_round_trip(sample_hdf: Path, tmp_path: Path) -> None:
