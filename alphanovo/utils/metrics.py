@@ -741,15 +741,6 @@ class MassMetrics(AbstractPeptideMetric):
     def reset(self) -> None:
         """Reset metric state."""
 
-    @staticmethod
-    def _validate_isolation_window_inputs(isolation_windows: torch.Tensor) -> None:
-        """Validate window tensor values supplied directly to a metric.
-
-        Delegates to the shared scoring-chokepoint validator so metrics, decoding,
-        constraints, and external evaluation enforce one identical value contract.
-        """
-        validate_isolation_window_tensor(torch.as_tensor(isolation_windows))
-
     def _validate_precursor_inputs(
         self,
         prec_mz: torch.Tensor | list[torch.Tensor] | None,
@@ -793,7 +784,7 @@ class MassMetrics(AbstractPeptideMetric):
             if not torch.isfinite(mz).all() or (mz <= 0).any():
                 raise ValueError("Precursor mz must be finite and positive")
         if self.isolation_windows_required and isolation_windows is not None:
-            self._validate_isolation_window_inputs(isolation_windows)
+            validate_isolation_window_tensor(torch.as_tensor(isolation_windows))
 
     def aa_pep_matching(
         self,

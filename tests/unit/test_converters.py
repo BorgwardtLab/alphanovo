@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import warnings
 from array import array
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -41,6 +42,42 @@ SMALL_HDF = TEST_DATA_DIR / "small.hdf"
 SMALL_MZML = TEST_DATA_DIR / "small.mzML"
 
 ALPHANOVO_PPM_INFERENCE_WARNING_REGEX = r"AlphaNovo inference.*precursor_match_mode='ppm'"
+
+_DEFAULT_ISOLATION_WINDOW = object()
+
+
+def _mzml_spectrum(
+    isolation_window=_DEFAULT_ISOLATION_WINDOW,
+    *,
+    scan_id: str = "scan=123",
+    include_peaks: bool = False,
+) -> dict:
+    if isolation_window is _DEFAULT_ISOLATION_WINDOW:
+        isolation_window = {
+            "isolation window target m/z": 500.0,
+            "isolation window lower offset": 0.7,
+            "isolation window upper offset": 0.7,
+        }
+    precursor = {
+        "selectedIonList": {
+            "selectedIon": {
+                "selected ion m/z": 500.0,
+                "charge state": 2,
+            }
+        }
+    }
+    if isolation_window is not None:
+        precursor["isolationWindow"] = isolation_window
+    spectrum = {
+        "precursorList": {"precursor": precursor},
+        "scan start time": 100.0,
+        "ms level": 2,
+        "id": scan_id,
+    }
+    if include_peaks:
+        spectrum["m/z array"] = [100.0, 200.0]
+        spectrum["intensity array"] = [10.0, 20.0]
+    return spectrum
 
 
 class TestBaseSpectrumConverter:
@@ -643,26 +680,7 @@ class TestMzMLParser:
 
     def test_extract_precursor_info_simple(self):
         """Test extracting precursor info from spectrum dict."""
-        spectrum = {
-            "precursorList": {
-                "precursor": {
-                    "isolationWindow": {
-                        "isolation window target m/z": 500.0,
-                        "isolation window lower offset": 0.7,
-                        "isolation window upper offset": 0.7,
-                    },
-                    "selectedIonList": {
-                        "selectedIon": {
-                            "selected ion m/z": 500.0,
-                            "charge state": 2,
-                        }
-                    },
-                }
-            },
-            "scan start time": 100.0,
-            "ms level": 2,
-            "id": "scan=123",
-        }
+        spectrum = _mzml_spectrum()
 
         info = MzMLParser._extract_precursor_info(spectrum, 0)
 
@@ -674,26 +692,7 @@ class TestMzMLParser:
 
     def test_extract_precursor_info_lists(self):
         """Test extracting precursor info when values are in lists."""
-        spectrum = {
-            "precursorList": {
-                "precursor": {
-                    "isolationWindow": {
-                        "isolation window target m/z": 500.0,
-                        "isolation window lower offset": 0.7,
-                        "isolation window upper offset": 0.7,
-                    },
-                    "selectedIonList": {
-                        "selectedIon": {
-                            "selected ion m/z": 500.0,
-                            "charge state": 2,
-                        }
-                    },
-                }
-            },
-            "scan start time": 100.0,
-            "ms level": 2,
-            "id": "scan_123",
-        }
+        spectrum = _mzml_spectrum(scan_id="scan_123")
 
         info = MzMLParser._extract_precursor_info(spectrum, 5)
 
@@ -704,26 +703,13 @@ class TestMzMLParser:
 
     def test_extract_precursor_info_with_isolation_window(self):
         """Test extracting precursor isolation-window metadata from spectrum dict."""
-        spectrum = {
-            "precursorList": {
-                "precursor": {
-                    "isolationWindow": {
-                        "isolation window target m/z": 501.0,
-                        "isolation window lower offset": 0.4,
-                        "isolation window upper offset": 0.6,
-                    },
-                    "selectedIonList": {
-                        "selectedIon": {
-                            "selected ion m/z": 500.0,
-                            "charge state": 2,
-                        }
-                    },
-                }
-            },
-            "scan start time": 100.0,
-            "ms level": 2,
-            "id": "scan=123",
-        }
+        spectrum = _mzml_spectrum(
+            isolation_window={
+                "isolation window target m/z": 501.0,
+                "isolation window lower offset": 0.4,
+                "isolation window upper offset": 0.6,
+            }
+        )
 
         info = MzMLParser._extract_precursor_info(spectrum, 0)
 
@@ -737,21 +723,7 @@ class TestMzMLParser:
 
         Enforcement is deferred to the inference scoring chokepoint (window mode).
         """
-        spectrum = {
-            "precursorList": {
-                "precursor": {
-                    "selectedIonList": {
-                        "selectedIon": {
-                            "selected ion m/z": 500.0,
-                            "charge state": 2,
-                        }
-                    }
-                }
-            },
-            "scan start time": 100.0,
-            "ms level": 2,
-            "id": "scan=123",
-        }
+        spectrum = _mzml_spectrum(isolation_window=None)
 
         info = MzMLParser._extract_precursor_info(spectrum, 0)
 
@@ -776,22 +748,7 @@ class TestMzMLParser:
             "isolation window upper offset": 0.6,
         }
         isolation_window[field] = value
-        spectrum = {
-            "precursorList": {
-                "precursor": {
-                    "isolationWindow": isolation_window,
-                    "selectedIonList": {
-                        "selectedIon": {
-                            "selected ion m/z": 500.0,
-                            "charge state": 2,
-                        }
-                    },
-                }
-            },
-            "scan start time": 100.0,
-            "ms level": 2,
-            "id": "scan=123",
-        }
+        spectrum = _mzml_spectrum(isolation_window=isolation_window)
 
         info = MzMLParser._extract_precursor_info(spectrum, 0)
 
@@ -802,41 +759,16 @@ class TestMzMLParser:
 
     def test_process_single_file_records_nan_for_incomplete_isolation_window(self, tmp_path, monkeypatch, caplog):
         """An incomplete isolation window is recorded as NaN; the spectrum is still written."""
-
-        class FakeMzML:
-            def __init__(self, spectra):
-                self.spectra = spectra
-
-            def __enter__(self):
-                return iter(self.spectra)
-
-            def __exit__(self, exc_type, exc_val, exc_tb):
-                return False
-
-        spectrum = {
-            "precursorList": {
-                "precursor": {
-                    "isolationWindow": {
-                        "isolation window target m/z": 501.0,
-                        "isolation window lower offset": 0.4,
-                    },
-                    "selectedIonList": {
-                        "selectedIon": {
-                            "selected ion m/z": 500.0,
-                            "charge state": 2,
-                        }
-                    },
-                }
+        spectrum = _mzml_spectrum(
+            isolation_window={
+                "isolation window target m/z": 501.0,
+                "isolation window lower offset": 0.4,
             },
-            "scan start time": 100.0,
-            "ms level": 2,
-            "id": "scan=123",
-            "m/z array": [100.0, 200.0],
-            "intensity array": [10.0, 20.0],
-        }
+            include_peaks=True,
+        )
         monkeypatch.setattr(
             "alphanovo.utils.converters.mzml_to_speclib.mzml.MzML",
-            lambda *args, **kwargs: FakeMzML([spectrum]),
+            lambda *args, **kwargs: nullcontext(iter([spectrum])),
         )
 
         count = MzMLParser.process_single_file(tmp_path / "bad.mzML", tmp_path)

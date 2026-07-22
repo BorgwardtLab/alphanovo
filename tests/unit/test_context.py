@@ -11,7 +11,6 @@ from alphabase.constants.atom import MASS_PROTON
 from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.context_lookup import ContextLookup
 from alphanovo.dataset.dataset import BaseSpectraDataset
-from alphanovo.errors import IsolationWindowInvalid, IsolationWindowMissing
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.context import ContextConfig, project_context
 from alphanovo.model.decoder import PeptideDecoder
@@ -89,65 +88,6 @@ class TestCollatorWithContext:
         assert "context" in result
         assert result["context"].shape == (1, 16)
         np.testing.assert_array_almost_equal(result["context"].numpy()[0], context_vec)
-
-    def test_collator_includes_isolation_windows_when_columns_are_present(self, alphabet):
-        """Collator should expose per-spectrum isolation windows as a separate tensor."""
-        collator = Collator(alphabet)
-        batch = [
-            self._build_item(
-                isolation_window_target_mz=500.1,
-                isolation_window_lower_offset=0.4,
-                isolation_window_upper_offset=0.6,
-            )
-        ]
-
-        result = collator(batch)
-
-        assert "isolation_windows" in result
-        assert torch.allclose(result["isolation_windows"], torch.tensor([[500.1, 0.4, 0.6]]))
-
-    def test_collator_rejects_all_missing_isolation_window_values(self, alphabet):
-        """All-missing isolation windows fail loudly at collate (strict-only, no fabrication)."""
-        collator = Collator(alphabet)
-        batch = [
-            self._build_item(
-                isolation_window_target_mz=None,
-                isolation_window_lower_offset=None,
-                isolation_window_upper_offset=None,
-            )
-        ]
-
-        with pytest.raises(IsolationWindowMissing):
-            collator(batch)
-
-    def test_collator_rejects_partial_isolation_window_columns(self, alphabet):
-        """Isolation-window metadata must be complete when provided."""
-        collator = Collator(alphabet)
-        batch = [self._build_item(isolation_window_target_mz=500.1)]
-
-        with pytest.raises(IsolationWindowMissing, match="must be present together"):
-            collator(batch)
-
-    @pytest.mark.parametrize(
-        ("lower_offset", "match"),
-        [
-            (float("inf"), "must not contain infinite values"),
-            (-0.1, "offsets must be non-negative"),
-        ],
-    )
-    def test_collator_rejects_malformed_isolation_window_values(self, alphabet, lower_offset, match):
-        """Infinite or negative window values fail loudly at batch construction."""
-        collator = Collator(alphabet)
-        batch = [
-            self._build_item(
-                isolation_window_target_mz=500.0,
-                isolation_window_lower_offset=lower_offset,
-                isolation_window_upper_offset=0.7,
-            )
-        ]
-
-        with pytest.raises(IsolationWindowInvalid, match=match):
-            collator(batch)
 
 
 class TestEncoderWithContext:

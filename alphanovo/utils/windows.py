@@ -72,7 +72,8 @@ def validate_isolation_window_values(target_mz: float, lower_offset: float, uppe
     Raises
     ------
     IsolationWindowInvalid
-        If any value is non-finite, or either offset is negative.
+        If any value is non-finite, the target or lower edge is not positive,
+        or either offset is negative.
     """
     for name, value in (
         ("isolation_window_target_mz", target_mz),
@@ -81,8 +82,12 @@ def validate_isolation_window_values(target_mz: float, lower_offset: float, uppe
     ):
         if not math.isfinite(value):
             raise IsolationWindowInvalid(f"Invalid isolation-window value for {name}: {value!r}")
+    if target_mz <= 0:
+        raise IsolationWindowInvalid("Isolation-window target m/z must be positive.")
     if lower_offset < 0 or upper_offset < 0:
         raise IsolationWindowInvalid("Isolation-window offsets must be non-negative.")
+    if target_mz - lower_offset <= 0:
+        raise IsolationWindowInvalid("Isolation-window lower edge must be positive.")
 
 
 def validate_isolation_window_completeness(present: set[str], *, where: str = "", strict: bool = False) -> bool:
@@ -170,7 +175,13 @@ def validate_isolation_window_metadata(metadata: Any, *, where: str = "") -> boo
         for col in ISOLATION_WINDOW_COLUMNS
     ]
     values = np.column_stack(arrays)
-    unusable = np.isnan(values).any(axis=1) | np.isinf(values).any(axis=1) | (values[:, 1:] < 0).any(axis=1)
+    unusable = (
+        np.isnan(values).any(axis=1)
+        | np.isinf(values).any(axis=1)
+        | (values[:, 0] <= 0)
+        | (values[:, 1:] < 0).any(axis=1)
+        | (values[:, 0] - values[:, 1] <= 0)
+    )
     if unusable.any():
         logger.warning(
             f"{int(unusable.sum())}/{len(values)} spectra have a missing or invalid isolation window{location}; "
@@ -204,7 +215,8 @@ def validate_isolation_window_tensor(isolation_windows: torch.Tensor, *, expecte
     IsolationWindowMissing
         If the tensor contains NaN values (a missing or partial per-spectrum window).
     IsolationWindowInvalid
-        If the tensor has the wrong shape, or contains infinite or negative offset values.
+        If the tensor has the wrong shape, contains infinite values, has a non-positive
+        target or lower edge, or contains negative offsets.
     """
     if isolation_windows.dim() != 2 or isolation_windows.size(1) != 3:
         raise IsolationWindowInvalid(
@@ -218,8 +230,12 @@ def validate_isolation_window_tensor(isolation_windows: torch.Tensor, *, expecte
         raise IsolationWindowMissing("isolation_windows must not contain NaN values.")
     if torch.isinf(isolation_windows).any():
         raise IsolationWindowInvalid("isolation_windows must not contain infinite values.")
+    if (isolation_windows[:, 0] <= 0).any():
+        raise IsolationWindowInvalid("Isolation-window target m/z must be positive.")
     if (isolation_windows[:, 1:] < 0).any():
         raise IsolationWindowInvalid("isolation-window offsets must be non-negative.")
+    if (isolation_windows[:, 0] - isolation_windows[:, 1] <= 0).any():
+        raise IsolationWindowInvalid("Isolation-window lower edge must be positive.")
 
 
 def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
@@ -275,13 +291,23 @@ def compute_isotope_adjusted_precursor_bounds(  # noqa: PLR0913
         raise ValueError("precursors must have shape (batch_size, >=3).")
     if repeat_interleave < 1:
         raise ValueError("repeat_interleave must be at least 1.")
-    if precursor_mass_tol < 0:
-        raise ValueError("precursor_mass_tol must be non-negative.")
+    if not math.isfinite(precursor_mass_tol) or precursor_mass_tol < 0:
+        raise ValueError("precursor_mass_tol must be finite and non-negative.")
+    if (
+        len(isotope_error_range) != 2
+        or any(not isinstance(value, int) or isinstance(value, bool) for value in isotope_error_range)
+        or isotope_error_range[0] > isotope_error_range[1]
+    ):
+        raise ValueError("isotope_error_range must contain two integers in ascending order.")
 
     base_batch_size = precursors.size(0)
 
     charges = precursors[:, 1].to(device=device, dtype=dtype)
     precursor_mzs = precursors[:, 2].to(device=device, dtype=dtype)
+    if not torch.isfinite(charges).all() or (charges <= 0).any():
+        raise ValueError("Precursor charges must be finite and positive.")
+    if not torch.isfinite(precursor_mzs).all() or (precursor_mzs <= 0).any():
+        raise ValueError("Precursor m/z values must be finite and positive.")
 
     if precursor_match_mode == "ppm":
         tolerance_mz = precursor_mzs * float(precursor_mass_tol) * 1e-6

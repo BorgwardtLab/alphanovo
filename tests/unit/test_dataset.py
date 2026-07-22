@@ -262,11 +262,11 @@ def test_collator_raises_for_targets_exceeding_max_length(test_data) -> None:
         Collator(test_data["alphabet"], max_length=100)([_minimal_collator_item("A" * 100)])
 
 
-@pytest.mark.parametrize("charge", [0, -2])
-def test_collator_raises_for_non_positive_charge(test_data, charge) -> None:
+@pytest.mark.parametrize("charge", [0, -2, float("nan"), float("inf")])
+def test_collator_raises_for_invalid_charge(test_data, charge) -> None:
     item = _minimal_collator_item("PEPTIDE")
     item["charge"] = charge
-    with pytest.raises(ValueError, match="Precursor charge must be positive"):
+    with pytest.raises(ValueError, match="Precursor charge must be finite and positive"):
         Collator(test_data["alphabet"])([item])
 
 
@@ -347,6 +347,13 @@ def test_collator_raises_for_incomplete_isolation_window(test_data, window) -> N
         Collator(test_data["alphabet"])([item])
 
 
+def test_collator_raises_for_partial_isolation_window_columns(test_data) -> None:
+    item = _minimal_collator_item("PEPTIDE")
+    item["isolation_window_target_mz"] = 500.0
+    with pytest.raises(IsolationWindowMissing, match="must be present together"):
+        Collator(test_data["alphabet"])([item])
+
+
 @pytest.mark.parametrize(
     "window",
     [(float("inf"), 0.4, 0.6), (500.0, float("inf"), 0.6)],
@@ -421,22 +428,6 @@ def test_in_memory_dataset_loads_isolation_windows_when_requested(tmp_path) -> N
     # No fabrication: requesting iso loading on a source without the columns fails loudly.
     with pytest.raises(IsolationWindowMissing):
         InMemoryDataset([str(no_iso)], is_preprocessed=True, load_isolation_windows=True)
-
-
-def test_in_memory_dataset_skips_isolation_windows_when_disabled(tmp_path) -> None:
-    """Training datasets opt out of iso columns even when the source carries them."""
-    with_iso = tmp_path / "with_iso.hdf"
-    _write_minimal_hdf(
-        with_iso,
-        {
-            "isolation_window_target_mz": [500.1],
-            "isolation_window_lower_offset": [0.4],
-            "isolation_window_upper_offset": [0.6],
-        },
-    )
-
-    ds = InMemoryDataset([str(with_iso)], is_preprocessed=True, load_isolation_windows=False)
-    assert "isolation_window_target_mz" not in ds[0]
 
 
 def test_spectra_dataset(test_data) -> None:

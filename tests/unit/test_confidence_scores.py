@@ -85,6 +85,18 @@ def test_greedy_decode_rejects_malformed_isolation_windows(greedy_alphanovo_mode
         )
 
 
+def test_ppm_mode_ignores_malformed_isolation_windows(greedy_alphanovo_model: AlphaNovo):
+    model = greedy_alphanovo_model
+    model.precursor_match_mode = "ppm"
+    isolation_windows = torch.tensor([[500.0, float("nan"), 0.5]])
+    batch = {
+        "spectra": torch.zeros(1, 2, 2),
+        "isolation_windows": isolation_windows,
+    }
+
+    assert model._resolve_isolation_windows(batch) is isolation_windows
+
+
 class TestComputeSequenceScoresFromTokenScores:
     """Tests for the mean-log-probability computation."""
 

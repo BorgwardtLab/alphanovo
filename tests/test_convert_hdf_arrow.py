@@ -27,6 +27,33 @@ def _write_stream(path: Path, data: dict[str, list]) -> None:
         writer.write_table(table)
 
 
+def _write_single_row_arrow_split(
+    tmp_path: Path,
+    name: str,
+    isolation_columns: dict[str, list],
+) -> Path:
+    split_dir = tmp_path / name / "validation"
+    split_dir.mkdir(parents=True)
+    _write_stream(
+        split_dir / "data-00000-of-00001.arrow",
+        {
+            "sequence": ["PEPTIDE"],
+            "charge": [2],
+            "precursor_mz": [500.25],
+            "rt": [10.5],
+            "rt_norm": [0.1],
+            "mods": [""],
+            "mod_sites": [""],
+            "nAA": [7],
+            "spec_idx": [0],
+            **isolation_columns,
+            "mzs": [[100.0, 200.0]],
+            "intensities": [[1.0, 0.5]],
+        },
+    )
+    return split_dir
+
+
 def _sample_precursor_data() -> dict[str, Any]:
     sequences = ["PEPTIDE", "MPEPTIDE", "ACDK", "FGHIJK", "LM"]
     charges = [2, 3, 2, 1, 4]
@@ -286,7 +313,8 @@ def test_hdf_to_arrow_warns_on_partial_isolation_window_columns(
     arrow_dir = tmp_path / "arrow_partial_iso"
     hdf_to_arrow(sample_hdf_with_partial_isolation_window_columns, arrow_dir)
     assert "Incomplete isolation-window metadata columns" in caplog.text
-    assert list((arrow_dir / "validation").glob("data-*.arrow"))
+    with pa.ipc.open_stream(next((arrow_dir / "validation").glob("data-*.arrow"))) as reader:
+        assert set(reader.schema.names).isdisjoint(ISOLATION_WINDOW_COLUMNS)
 
 
 def test_hdf_to_arrow_warns_on_incomplete_isolation_windows(
@@ -303,25 +331,13 @@ def test_hdf_to_arrow_warns_on_incomplete_isolation_windows(
 
 def test_arrow_to_hdf_writes_complete_isolation_window_columns(tmp_path: Path) -> None:
     """Arrow-to-HDF preserves complete isolation-window metadata without needing an HDF round trip."""
-    split_dir = tmp_path / "arrow_complete_iso" / "validation"
-    split_dir.mkdir(parents=True)
-    _write_stream(
-        split_dir / "data-00000-of-00001.arrow",
+    split_dir = _write_single_row_arrow_split(
+        tmp_path,
+        "arrow_complete_iso",
         {
-            "sequence": ["PEPTIDE"],
-            "charge": [2],
-            "precursor_mz": [500.25],
-            "rt": [10.5],
-            "rt_norm": [0.1],
-            "mods": [""],
-            "mod_sites": [""],
-            "nAA": [7],
-            "spec_idx": [0],
             "isolation_window_target_mz": [500.1],
             "isolation_window_lower_offset": [0.4],
             "isolation_window_upper_offset": [0.6],
-            "mzs": [[100.0, 200.0]],
-            "intensities": [[1.0, 0.5]],
         },
     )
 
@@ -337,55 +353,31 @@ def test_arrow_to_hdf_writes_complete_isolation_window_columns(tmp_path: Path) -
 
 def test_arrow_to_hdf_warns_on_partial_isolation_window_columns(tmp_path: Path, caplog) -> None:
     """Arrow sources with a 2-of-3 isolation-window schema convert with a warning."""
-    split_dir = tmp_path / "arrow_partial_iso" / "validation"
-    split_dir.mkdir(parents=True)
-    _write_stream(
-        split_dir / "data-00000-of-00001.arrow",
+    split_dir = _write_single_row_arrow_split(
+        tmp_path,
+        "arrow_partial_iso",
         {
-            "sequence": ["PEPTIDE"],
-            "charge": [2],
-            "precursor_mz": [500.25],
-            "rt": [10.5],
-            "rt_norm": [0.1],
-            "mods": [""],
-            "mod_sites": [""],
-            "nAA": [7],
-            "spec_idx": [0],
             "isolation_window_target_mz": [500.1],
             "isolation_window_lower_offset": [0.4],
-            "mzs": [[100.0, 200.0]],
-            "intensities": [[1.0, 0.5]],
         },
     )
 
     hdf_path = tmp_path / "partial_iso.hdf"
     arrow_to_hdf(split_dir, hdf_path)
     assert "Incomplete isolation-window metadata columns" in caplog.text
-    assert hdf_path.exists()
+    with h5py.File(hdf_path, "r") as handle:
+        assert set(handle["library"]["precursor_df"]).isdisjoint(ISOLATION_WINDOW_COLUMNS)
 
 
 def test_arrow_to_hdf_warns_on_all_null_isolation_window_columns(tmp_path: Path, caplog) -> None:
     """All-null isolation-window columns convert with a warning; values are preserved as NaN."""
-    root = tmp_path / "arrow_null_iso"
-    split_dir = root / "validation"
-    split_dir.mkdir(parents=True)
-    _write_stream(
-        split_dir / "data-00000-of-00001.arrow",
+    split_dir = _write_single_row_arrow_split(
+        tmp_path,
+        "arrow_null_iso",
         {
-            "sequence": ["PEPTIDE"],
-            "charge": [2],
-            "precursor_mz": [500.25],
-            "rt": [10.5],
-            "rt_norm": [0.1],
-            "mods": [""],
-            "mod_sites": [""],
-            "nAA": [7],
-            "spec_idx": [0],
             "isolation_window_target_mz": [None],
             "isolation_window_lower_offset": [None],
             "isolation_window_upper_offset": [None],
-            "mzs": [[100.0, 200.0]],
-            "intensities": [[1.0, 0.5]],
         },
     )
     hdf_path = tmp_path / "null_iso.hdf"
@@ -422,25 +414,7 @@ def test_arrow_to_hdf_warns_on_malformed_isolation_window_rows(
     caplog,
 ) -> None:
     """Malformed isolation-window rows convert with a warning; enforcement is deferred to inference."""
-    split_dir = tmp_path / "arrow_bad_iso" / "validation"
-    split_dir.mkdir(parents=True)
-    _write_stream(
-        split_dir / "data-00000-of-00001.arrow",
-        {
-            "sequence": ["PEPTIDE"],
-            "charge": [2],
-            "precursor_mz": [500.25],
-            "rt": [10.5],
-            "rt_norm": [0.1],
-            "mods": [""],
-            "mod_sites": [""],
-            "nAA": [7],
-            "spec_idx": [0],
-            **isolation_columns,
-            "mzs": [[100.0, 200.0]],
-            "intensities": [[1.0, 0.5]],
-        },
-    )
+    split_dir = _write_single_row_arrow_split(tmp_path, "arrow_bad_iso", isolation_columns)
 
     hdf_path = tmp_path / "bad_iso.hdf"
     arrow_to_hdf(split_dir, hdf_path)

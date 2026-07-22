@@ -162,24 +162,9 @@ def test_reshard_warns_on_incomplete_isolation_windows(tmp_path: Path) -> None:
         ],
         schema,
     )
+    output = tmp_path / "reshard_bad_output"
 
-    result = subprocess.run(  # noqa: S603
-        [
-            sys.executable,
-            str(SCRIPT_PATH),
-            "--input",
-            str(source),
-            "--output",
-            str(tmp_path / "reshard_bad_output"),
-            "--num-shards",
-            "1",
-            "--workers",
-            "1",
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    result = _run_reshard(source, output, num_shards=1)
 
-    assert result.returncode == 0
-    assert list((tmp_path / "reshard_bad_output").rglob("*.arrow"))
+    assert "missing or invalid isolation window" in result.stdout + result.stderr
+    assert list(output.rglob("*.arrow"))

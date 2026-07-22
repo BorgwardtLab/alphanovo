@@ -18,19 +18,6 @@ from alphanovo.utils.windows import (
 )
 
 
-def _validate_isolation_window_tensor(windows: torch.Tensor) -> None:
-    """Validate per-spectrum isolation-window rows at collate time.
-
-    Isolation windows are loaded only in window mode, so every row must be a complete,
-    finite, non-negative-offset window. Delegates to the shared scoring-chokepoint
-    validator so collate enforces the exact same value contract as decoding, constraints,
-    metrics, and external evaluation. A missing or partial (NaN) row raises
-    ``IsolationWindowMissing``; infinite values or negative offsets raise
-    ``IsolationWindowInvalid``.
-    """
-    validate_isolation_window_tensor(windows)
-
-
 def _validate_spectra(spectra: torch.Tensor, intensities: torch.Tensor) -> None:
     """Validate fragment spectra values.
 
@@ -45,12 +32,12 @@ def _validate_spectra(spectra: torch.Tensor, intensities: torch.Tensor) -> None:
 
 def _validate_precursors(model_precursor_mz: torch.Tensor, charge: torch.Tensor) -> None:
     """Validate precursor m/z and charge as load-time data invariants."""
-    if torch.isnan(model_precursor_mz).any() or torch.isinf(model_precursor_mz).any():
+    if not torch.isfinite(model_precursor_mz).all():
         raise ValueError("Precursor mz contains NaN or Inf values")
     if (model_precursor_mz <= 0).any():
         raise ValueError("Precursor mz must be positive")
-    if (charge <= 0).any():
-        raise ValueError(f"Precursor charge must be positive, got values: {charge[charge <= 0].tolist()}")
+    if not torch.isfinite(charge).all() or (charge <= 0).any():
+        raise ValueError("Precursor charge must be finite and positive")
 
 
 def _validate_rt_norm(rt_norm: torch.Tensor) -> None:
@@ -135,7 +122,7 @@ class Collator:
         All items in a collated batch share one schema, so the first item decides column
         presence: ``validate_isolation_window_completeness`` returns ``False`` when no
         window columns are present and raises on a partial subset. Missing per-item
-        *values* become ``NaN`` rows, validated by ``_validate_isolation_window_tensor``.
+        *values* become ``NaN`` rows, validated by ``validate_isolation_window_tensor``.
         """
         if not validate_isolation_window_completeness(set(batch[0]), where="collated batch", strict=True):
             return None
@@ -147,7 +134,7 @@ class Collator:
             ],
             dtype=torch.float32,
         )
-        _validate_isolation_window_tensor(windows)
+        validate_isolation_window_tensor(windows)
         return windows
 
     def __call__(self, batch: list[dict[str, Any]]) -> BatchDict:

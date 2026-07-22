@@ -61,6 +61,18 @@ def _sample_shard_data() -> dict[str, list]:
     }
 
 
+def _sample_shard_data_with_isolation_windows() -> dict[str, list]:
+    data = _sample_shard_data()
+    data.update(
+        {
+            "isolation_window_target_mz": [500.1, None],
+            "isolation_window_lower_offset": [0.4, None],
+            "isolation_window_upper_offset": [0.6, None],
+        }
+    )
+    return data
+
+
 def _sample_shard_data_many(n_rows: int = 10) -> dict[str, list]:
     return {
         "charge": [2 for _ in range(n_rows)],
@@ -133,16 +145,11 @@ def hf_split_coverage_and_overlength(tmp_path: Path) -> Path:
 
 
 def test_hf_streaming_dataset_includes_isolation_window_columns_when_available(tmp_path: Path) -> None:
-    root = tmp_path / "hf_dataset_iso"
-    split_dir = root / "train"
-    split_dir.mkdir(parents=True)
-    data = _sample_shard_data()
-    data["isolation_window_target_mz"] = [500.1, None]
-    data["isolation_window_lower_offset"] = [0.4, None]
-    data["isolation_window_upper_offset"] = [0.6, None]
-    _write_stream(split_dir / "data-00000-of-00001.arrow", data)
-    dataset_info = DatasetInfo(splits={"train": {"name": "train", "num_examples": 2, "num_bytes": 0}})
-    dataset_info.write_to_directory(str(root))
+    split_dir = _make_hf_split(
+        tmp_path,
+        "hf_dataset_iso",
+        [_sample_shard_data_with_isolation_windows()],
+    )
 
     dataset = StreamingDataset(
         root_dir=split_dir,
@@ -161,16 +168,11 @@ def test_hf_streaming_dataset_includes_isolation_window_columns_when_available(t
 
 
 def test_hf_streaming_dataset_skips_isolation_window_columns_when_disabled(tmp_path: Path) -> None:
-    root = tmp_path / "hf_dataset_iso_off"
-    split_dir = root / "train"
-    split_dir.mkdir(parents=True)
-    data = _sample_shard_data()
-    data["isolation_window_target_mz"] = [500.1, None]
-    data["isolation_window_lower_offset"] = [0.4, None]
-    data["isolation_window_upper_offset"] = [0.6, None]
-    _write_stream(split_dir / "data-00000-of-00001.arrow", data)
-    dataset_info = DatasetInfo(splits={"train": {"name": "train", "num_examples": 2, "num_bytes": 0}})
-    dataset_info.write_to_directory(str(root))
+    split_dir = _make_hf_split(
+        tmp_path,
+        "hf_dataset_iso_off",
+        [_sample_shard_data_with_isolation_windows()],
+    )
 
     dataset = StreamingDataset(
         root_dir=split_dir,
@@ -186,12 +188,7 @@ def test_hf_streaming_dataset_skips_isolation_window_columns_when_disabled(tmp_p
 
 
 def test_hf_streaming_dataset_raises_when_iso_requested_but_absent(tmp_path: Path) -> None:
-    root = tmp_path / "hf_dataset_no_iso"
-    split_dir = root / "train"
-    split_dir.mkdir(parents=True)
-    _write_stream(split_dir / "data-00000-of-00001.arrow", _sample_shard_data())
-    dataset_info = DatasetInfo(splits={"train": {"name": "train", "num_examples": 2, "num_bytes": 0}})
-    dataset_info.write_to_directory(str(root))
+    split_dir = _make_hf_split(tmp_path, "hf_dataset_no_iso", [_sample_shard_data()])
 
     with pytest.raises(IsolationWindowMissing):
         StreamingDataset(

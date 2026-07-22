@@ -37,6 +37,8 @@ def test_window_bounds_raise_without_windows() -> None:
     [
         (torch.tensor([[501.0, float("nan"), 0.6]]), IsolationWindowMissing, "must not contain NaN"),
         (torch.tensor([[501.0, float("inf"), 0.6]]), IsolationWindowInvalid, "must not contain infinite"),
+        (torch.tensor([[0.0, 0.4, 0.6]]), IsolationWindowInvalid, "target m/z must be positive"),
+        (torch.tensor([[0.3, 0.4, 0.6]]), IsolationWindowInvalid, "lower edge must be positive"),
         (torch.tensor([[501.0, -0.4, 0.6]]), IsolationWindowInvalid, "offsets must be non-negative"),
         (torch.tensor([501.0, 0.4, 0.6]), IsolationWindowInvalid, "shape"),
     ],
@@ -44,6 +46,30 @@ def test_window_bounds_raise_without_windows() -> None:
 def test_window_bounds_reject_invalid_windows(windows: torch.Tensor, error: type, match: str) -> None:
     with pytest.raises(error, match=match):
         _bounds(isolation_windows=windows)
+
+
+@pytest.mark.parametrize(
+    ("precursor_mass_tol", "isotope_error_range", "match"),
+    [
+        (float("nan"), (0, 1), "precursor_mass_tol must be finite and non-negative"),
+        (50.0, (1, 0), "isotope_error_range"),
+    ],
+)
+def test_bounds_reject_invalid_configuration(
+    precursor_mass_tol: float,
+    isotope_error_range: tuple[int, int],
+    match: str,
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        compute_isotope_adjusted_precursor_bounds(
+            precursors=torch.tensor([[1000.0, 2.0, 501.0]]),
+            isolation_windows=None,
+            precursor_mass_tol=precursor_mass_tol,
+            isotope_error_range=isotope_error_range,
+            precursor_match_mode="ppm",
+            device=torch.device("cpu"),
+            dtype=torch.float32,
+        )
 
 
 def test_validate_tensor_rejects_row_count_mismatch() -> None:

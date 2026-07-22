@@ -150,8 +150,9 @@ def hdf_to_arrow(
         fragment_grp = f["library"]["fragment_df"]
 
         all_cols = [k for k in precursor_grp if k not in _COLUMNS_EXCLUDED_FROM_ARROW]
+        if not validate_hdf_precursor_group_isolation_windows(precursor_grp, where=str(hdf_path)):
+            all_cols = [col for col in all_cols if col not in ISOLATION_WINDOW_COLUMNS]
         logger.info(f"Precursor columns to convert: {sorted(all_cols)}")
-        validate_hdf_precursor_group_isolation_windows(precursor_grp, where=str(hdf_path))
 
         split_dir = output_dir / split_name
         _prepare_arrow_split_dir(split_dir, overwrite=overwrite)
@@ -263,7 +264,7 @@ def arrow_to_hdf(
         with shard_path.open("rb") as handle:
             reader = ipc.open_stream(handle)
             col_names = reader.schema.names
-            validate_isolation_window_completeness(set(col_names), where=str(shard_path))
+            has_isolation_windows = validate_isolation_window_completeness(set(col_names), where=str(shard_path))
             for batch in reader:
                 if not batch.num_rows:
                     continue
@@ -271,7 +272,12 @@ def arrow_to_hdf(
                 mzs_col = batch.column(reader.schema.get_field_index("mzs"))
                 int_col = batch.column(reader.schema.get_field_index("intensities"))
 
-                precursor_col_names = [c for c in col_names if c not in ("mzs", "intensities")]
+                precursor_col_names = [
+                    column
+                    for column in col_names
+                    if column not in ("mzs", "intensities")
+                    and (has_isolation_windows or column not in ISOLATION_WINDOW_COLUMNS)
+                ]
                 col_arrays = {
                     c: batch.column(reader.schema.get_field_index(c)).to_pylist() for c in precursor_col_names
                 }

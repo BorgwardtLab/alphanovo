@@ -147,26 +147,9 @@ def test_cap_warns_on_incomplete_isolation_windows(tmp_path: Path, cap_schema: p
     source = _build_source_dataset(tmp_path, train_rows, schema)
     output = tmp_path / "capped_bad_output"
 
-    result = subprocess.run(  # noqa: S603
-        [
-            sys.executable,
-            str(SCRIPT_PATH),
-            "--input",
-            str(source),
-            "--output",
-            str(output),
-            "--max-psms-per-group",
-            "20",
-            "--overwrite",
-            "--workers",
-            "1",
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    result = _run_cap_script(source, output, max_psms=20)
 
-    assert result.returncode == 0
+    assert "missing or invalid isolation window" in result.stdout + result.stderr
     assert list(output.rglob("*.arrow"))
 
 

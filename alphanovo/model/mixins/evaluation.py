@@ -39,16 +39,21 @@ class DistributedEvalMixin:
             The inference output containing prediction, gt_tokens, precursors,
             conf, and spec_idx.
         """
+        assert output.prediction is not None, "prediction required for validation/test outputs"
+        assert output.gt_tokens is not None, "gt_tokens required for validation/test outputs"
         assert output.precursors is not None, "precursors required for validation/test outputs"
+        assert output.spec_idx is not None, "spec_idx required for validation/test outputs"
+        prediction = output.prediction[:, 0] if output.prediction.dim() == 3 else output.prediction
+        confidence = output.conf[:, 0] if output.conf is not None and output.conf.dim() == 2 else output.conf
         n_spectra = output.gt_tokens.shape[0]
         outputs_list.append(
             {
                 "spec_idx": output.spec_idx.detach().cpu(),
-                "prediction": output.prediction.detach().cpu(),
+                "prediction": prediction.detach().cpu(),
                 "gt_tokens": output.gt_tokens.detach().cpu(),
                 "prec_mz": output.precursors[:, 2].detach().cpu(),
                 "prec_charge": output.precursors[:, 1].detach().cpu(),
-                "conf": output.conf.detach().cpu() if output.conf is not None else torch.zeros(n_spectra),
+                "conf": confidence.detach().cpu() if confidence is not None else torch.zeros(n_spectra),
                 "isolation_windows": output.isolation_windows.detach().cpu()
                 if output.isolation_windows is not None
                 else torch.full((n_spectra, 3), float("nan")),

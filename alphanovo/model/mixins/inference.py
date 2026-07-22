@@ -56,22 +56,22 @@ class InferenceHelpersMixin:
     """
 
     def _resolve_isolation_windows(self, batch: BatchDict) -> torch.Tensor | None:
-        """Resolve and validate per-spectrum isolation windows for a decode batch.
+        """Resolve per-spectrum isolation windows for a decode batch.
 
-        Applies the same presence and value contract to both decode paths so a missing
-        or malformed window is rejected here rather than silently flowing into
-        ``InferenceOutput``, ``InferenceOutput.to_df()``, and downstream dataset metrics.
+        Window mode enforces presence and values before scoring. Ppm mode preserves
+        supplied window metadata without validating it because it does not affect
+        precursor bounds.
 
         Parameters
         ----------
         batch : BatchDict
-            Inference batch. Carries ``isolation_windows`` only in window mode.
+            Inference batch. Carries ``isolation_windows`` only in window mode during
+            normal DataModule-driven inference.
 
         Returns
         -------
         torch.Tensor | None
-            The validated ``(batch, 3)`` window tensor, or ``None`` when absent in
-            ``ppm`` mode.
+            The supplied ``(batch, 3)`` window tensor, or ``None`` when absent.
 
         Raises
         ------
@@ -79,8 +79,7 @@ class InferenceHelpersMixin:
             If ``precursor_match_mode='window'`` but the batch carries no windows, or a
             row is NaN.
         IsolationWindowInvalid
-            If the window tensor has the wrong shape, or contains infinite or negative
-            offset values.
+            If a window-mode tensor has invalid shape or values.
         """
         if "isolation_windows" not in batch:
             if self.precursor_match_mode == "window":
@@ -90,7 +89,8 @@ class InferenceHelpersMixin:
                 )
             return None
         isolation_windows = batch["isolation_windows"]
-        validate_isolation_window_tensor(isolation_windows, expected_rows=batch["spectra"].size(0))
+        if self.precursor_match_mode == "window":
+            validate_isolation_window_tensor(isolation_windows, expected_rows=batch["spectra"].size(0))
         return isolation_windows
 
     def _autoregressive_greedy_decode(

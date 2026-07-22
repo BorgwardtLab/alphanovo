@@ -175,6 +175,7 @@ def test_split_materialized_hf_dataset_warns_on_incomplete_isolation_windows(
     }
     _write_arrow_shard(precursor_dir / "data-00000-of-00001.arrow", [row], schema)
 
+    output = tmp_path / "hf_split_bad_iso"
     result = subprocess.run(  # noqa: S603
         [
             sys.executable,
@@ -182,17 +183,17 @@ def test_split_materialized_hf_dataset_warns_on_incomplete_isolation_windows(
             "--input",
             str(root),
             "--output",
-            str(tmp_path / "hf_split_bad_iso"),
+            str(output),
             "--validation-hdf-dir",
             str(v07_validation_dir),
         ],
-        check=False,
+        check=True,
         capture_output=True,
         text=True,
     )
 
-    assert result.returncode == 0
-    assert list((tmp_path / "hf_split_bad_iso").rglob("*.arrow"))
+    assert "missing or invalid isolation window" in result.stdout + result.stderr
+    assert list(output.rglob("*.arrow"))
 
 
 def test_split_materialized_hf_dataset_cli(

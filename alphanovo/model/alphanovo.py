@@ -685,8 +685,8 @@ class AlphaNovo(
         *_args: Any,
     ) -> InferenceOutput:
         gt_tokens = batch.get("gt_tokens")
-        batch["gt_tokens"] = None
-        output = self.inference_step(batch, prediction_method=self.prediction_method)
+        inference_batch: BatchDict = {**batch, "gt_tokens": None}
+        output = self.inference_step(inference_batch, prediction_method=self.prediction_method)
         output.gt_tokens = gt_tokens
         return output
 

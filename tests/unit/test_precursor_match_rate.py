@@ -55,74 +55,61 @@ def test_update_rejects_bad_mz(encode_peptides, prec_mz) -> None:
         metric.update(tokens, tokens, prec_mz=prec_mz, prec_charge=torch.tensor([2.0]))
 
 
-def test_update_rejects_nan_isolation_window(encode_peptides) -> None:
+@pytest.mark.parametrize(
+    ("column", "value", "error", "match"),
+    [
+        (0, float("nan"), IsolationWindowMissing, "must not contain NaN"),
+        (1, float("inf"), IsolationWindowInvalid, "must not contain infinite"),
+        (1, -0.4, IsolationWindowInvalid, "offsets must be non-negative"),
+    ],
+    ids=["nan", "infinite", "negative_offset"],
+)
+def test_update_rejects_invalid_isolation_window(encode_peptides, column, value, error, match) -> None:
     tokens, mz = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
-    metric = _match_rate_metric("window")
-    windows = torch.tensor([[mz, float("nan"), 0.6]])
-    with pytest.raises(IsolationWindowMissing, match="isolation_windows must not contain NaN values"):
-        metric.update(
-            tokens, tokens, prec_mz=torch.tensor([mz]), prec_charge=torch.tensor([2.0]), isolation_windows=windows
+    window = [mz, 0.4, 0.6]
+    window[column] = value
+    values = torch.tensor([window])
+    with pytest.raises(error, match=match):
+        _match_rate_metric("window").update(
+            tokens,
+            tokens,
+            prec_mz=torch.tensor([mz]),
+            prec_charge=torch.tensor([2.0]),
+            isolation_windows=values,
         )
 
 
-def test_update_rejects_infinite_isolation_window(encode_peptides) -> None:
+@pytest.mark.parametrize(
+    ("match_mode", "precursor_offset", "window_offset", "window_width", "expected"),
+    [
+        ("ppm", 0.0, None, None, 1.0),
+        ("ppm", 5.0, None, None, 0.0),
+        ("window", 0.0, 0.0, 0.5, 1.0),
+        ("window", 0.0, 10.0, 0.1, 0.0),
+    ],
+    ids=["ppm_match", "ppm_no_match", "window_match", "window_no_match"],
+)
+def test_precursor_match_rate(
+    encode_peptides,
+    match_mode,
+    precursor_offset,
+    window_offset,
+    window_width,
+    expected,
+) -> None:
     tokens, mz = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
-    metric = _match_rate_metric("window")
-    windows = torch.tensor([[mz, float("inf"), 0.6]])
-    with pytest.raises(IsolationWindowInvalid, match="isolation_windows must not contain infinite values"):
-        metric.update(
-            tokens, tokens, prec_mz=torch.tensor([mz]), prec_charge=torch.tensor([2.0]), isolation_windows=windows
-        )
-
-
-def test_update_rejects_negative_isolation_window_offset(encode_peptides) -> None:
-    tokens, mz = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
-    metric = _match_rate_metric("window")
-    windows = torch.tensor([[mz, -0.4, 0.6]])
-    with pytest.raises(IsolationWindowInvalid, match="isolation-window offsets must be non-negative"):
-        metric.update(
-            tokens, tokens, prec_mz=torch.tensor([mz]), prec_charge=torch.tensor([2.0]), isolation_windows=windows
-        )
-
-
-def test_ppm_match_within_tolerance(encode_peptides) -> None:
-    tokens, mz = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
-    metric = _match_rate_metric("ppm")
-    metric.update(tokens, tokens, prec_mz=torch.tensor([mz]), prec_charge=torch.tensor([2]))
-    assert metric.compute().item() == 1.0
-
-
-def test_ppm_no_match_outside_tolerance(encode_peptides) -> None:
-    tokens, mz = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
-    metric = _match_rate_metric("ppm")
-    metric.update(tokens, tokens, prec_mz=torch.tensor([mz + 5.0]), prec_charge=torch.tensor([2]))
-    assert metric.compute().item() == 0.0
-
-
-def test_window_match_with_per_spectrum_window(encode_peptides) -> None:
-    tokens, mz = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
-    metric = _match_rate_metric("window")
+    isolation_windows = (
+        None if window_offset is None else torch.tensor([[mz + window_offset, window_width, window_width]])
+    )
+    metric = _match_rate_metric(match_mode)
     metric.update(
         tokens,
         tokens,
-        prec_mz=torch.tensor([mz]),
+        prec_mz=torch.tensor([mz + precursor_offset]),
         prec_charge=torch.tensor([2]),
-        isolation_windows=torch.tensor([[mz, 0.5, 0.5]]),
+        isolation_windows=isolation_windows,
     )
-    assert metric.compute().item() == 1.0
-
-
-def test_window_no_match_outside_per_spectrum_window(encode_peptides) -> None:
-    tokens, mz = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
-    metric = _match_rate_metric("window")
-    metric.update(
-        tokens,
-        tokens,
-        prec_mz=torch.tensor([mz]),
-        prec_charge=torch.tensor([2]),
-        isolation_windows=torch.tensor([[mz + 10.0, 0.1, 0.1]]),
-    )
-    assert metric.compute().item() == 0.0
+    assert metric.compute().item() == expected
 
 
 def test_window_mode_without_windows_raises(encode_peptides) -> None:

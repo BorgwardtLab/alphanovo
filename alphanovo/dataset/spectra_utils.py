@@ -24,7 +24,7 @@ from rich.progress import (
 )
 
 from alphanovo.dataset.preprocessing import PreprocessingConfig
-from alphanovo.utils.windows import validate_isolation_window_completeness
+from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 
 VALID_HDF_SUFFIXES = (".hdf", ".h5")
 
@@ -53,9 +53,8 @@ def scan_hdf_files(
         Precursor columns that must exist in each file unless listed in
         ``optional_columns``.
     optional_columns
-        Precursor columns that may be absent from an entire file. If any
-        isolation-window metadata column is present in a file, all three must
-        be present.
+        Precursor columns that may be absent from an entire file. A partial
+        isolation-window schema is treated as absent and filled with NaN.
 
     Returns
     -------
@@ -349,9 +348,13 @@ def load_precursors(  # noqa: PLR0913
     n_precursors = len(valid_indices)
     missing_columns: dict[str, list[str]] = {"missing_columns": []}
     optional_columns = optional_columns or set()
+    isolation_columns = set(ISOLATION_WINDOW_COLUMNS)
+    isolation_columns_present = set(precursor_df_current) & isolation_columns
+    partial_isolation_schema = bool(isolation_columns_present) and isolation_columns_present != isolation_columns
 
     for col in precursor_columns:
-        if col not in precursor_df_current:
+        treat_as_missing = col not in precursor_df_current or (partial_isolation_schema and col in isolation_columns)
+        if treat_as_missing:
             if col in optional_columns:
                 precursor_data[col][precursor_idx : precursor_idx + n_precursors] = np.nan
             else:

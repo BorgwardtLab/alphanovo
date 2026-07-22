@@ -54,7 +54,7 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
         isotope_error_range: tuple[int, int],
         eos_token_id: int,
         isolation_windows: torch.Tensor | None = None,
-        precursor_match_mode: str = "window",
+        precursor_match_mode: str = "ppm",
     ) -> None:
         self.precursors = precursors
         self.alphabet = alphabet

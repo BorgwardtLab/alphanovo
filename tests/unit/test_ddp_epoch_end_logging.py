@@ -1,6 +1,8 @@
+import pytest
 import torch
 
 from alphanovo.model.mixins import DistributedEvalMixin
+from alphanovo.model.outputs import InferenceOutput
 from alphanovo.tokenizers import Alphabet
 
 
@@ -113,6 +115,26 @@ def test_process_epoch_end_updates_when_owned_samples_exist() -> None:
     assert "val/dummy" in module.logged
 
 
+@pytest.mark.parametrize("num_beams", [1, 2])
+def test_store_eval_outputs_selects_top_constrained_beam(num_beams: int) -> None:
+    module = _DummyEvalModule(owned_any=True)
+    prediction = torch.arange(2 * num_beams * 3).reshape(2, num_beams, 3)
+    confidence = torch.arange(2 * num_beams, dtype=torch.float32).reshape(2, num_beams)
+    output = InferenceOutput(
+        prediction=prediction,
+        conf=confidence,
+        gt_tokens=torch.tensor([[1, 2, 3], [4, 5, 0]]),
+        precursors=torch.tensor([[1000.0, 2.0, 501.0], [1200.0, 3.0, 401.0]]),
+        spec_idx=torch.tensor([0, 1]),
+    )
+    stored: list[dict[str, torch.Tensor]] = []
+
+    module._store_eval_outputs(stored, output)
+
+    torch.testing.assert_close(stored[0]["prediction"], prediction[:, 0])
+    torch.testing.assert_close(stored[0]["conf"], confidence[:, 0])
+
+
 class _DummyWindowMetric(_DummyMetric):
     def __init__(self) -> None:
         super().__init__()
@@ -132,9 +154,10 @@ def test_process_epoch_end_passes_isolation_windows_to_window_metric() -> None:
     metric = _DummyWindowMetric()
     metrics = torch.nn.ModuleDict({"val/match_rate_window": metric})
     outputs_list = _make_outputs()
+    expected = outputs_list[0]["isolation_windows"].clone()
 
     module._process_epoch_end(outputs_list, metrics, "val")
 
     assert metric.update_calls == 1
     assert metric.received_isolation_windows is not None
-    assert metric.received_isolation_windows.shape == (2, 3)
+    torch.testing.assert_close(metric.received_isolation_windows, expected)

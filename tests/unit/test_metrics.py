@@ -10,6 +10,7 @@ from torchmetrics.classification import (
     MulticlassRecall,
 )
 
+from alphanovo.model.evaluate import get_batchable_metrics
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.metrics import (
     AbstractPeptideMetric,
@@ -24,9 +25,26 @@ from alphanovo.utils.metrics import (
     PeptideJaccardCount,
     PeptideLevenshtein,
     PeptideRecovery,
+    PrecursorMatchRate,
 )
 
 alphabet = Alphabet()
+
+
+@pytest.mark.parametrize("match_mode", ["ppm", "window"])
+def test_batchable_metrics_gate_window_match_rate(match_mode: str) -> None:
+    metrics = get_batchable_metrics(
+        "test",
+        alphabet,
+        precursor_mass_tol=50.0,
+        isotope_error_range=(0, 1),
+        precursor_match_mode=match_mode,
+    )
+
+    expected = match_mode == "window"
+    assert ("test/match_rate_window" in metrics) is expected
+    if expected:
+        assert isinstance(metrics["test/match_rate_window"], PrecursorMatchRate)
 
 
 def prepare_peptides(peptides_fixture, request):

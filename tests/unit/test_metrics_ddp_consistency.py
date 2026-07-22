@@ -1,19 +1,7 @@
-"""Multi-GPU consistency tests shared by every stateful peptide metric.
+"""Two-GPU consistency checks for stateful batchable peptide metrics.
 
-Each stateful metric reduces its ``torchmetrics`` state with ``dist_reduce_fx="sum"``,
-so sharding a batch across ranks and calling ``compute()`` (which syncs the state)
-must yield exactly the single-process value. This module runs that check once,
-parametrized over the metric registry below, instead of hand-writing the NCCL spawn
-boilerplate per metric.
-
-Only the *batchable* metrics participate. ``MassAUC``, ``MassRecallAtFDR`` and
-``MassPrecisionRecall`` are ``is_batchable=False``: they hold no synced state and take
-the whole dataset as arguments to ``compute()`` (global sort/threshold), so the
-shard-then-sync contract does not apply to them. Their distributed correctness lives in
-the gather path covered by ``test_distributed.py``.
-
-These tests require two real CUDA devices and skip otherwise; run them via
-``tests/test.sh`` on the cluster.
+Each registered metric must reduce a sharded batch to the same result as a
+single-process update. Unbatchable metrics use the separately tested gather path.
 """
 
 import math
@@ -51,7 +39,6 @@ _PREDS = ["PEPTIDE", "ACDEFGHK", "SAMPLEK", "PEPTIDEK", "IEIIEK", "ACDM"]
 
 
 def _encode(peptides: list[str]) -> torch.Tensor:
-    """Tokenize peptide strings exactly as the production ``BatchConverter`` does."""
     _, tokens = BatchConverter(alphabet)(
         {"sequence": peptides, "mods": [""] * len(peptides), "mod_sites": [""] * len(peptides)}
     )
@@ -59,12 +46,10 @@ def _encode(peptides: list[str]) -> torch.Tensor:
 
 
 def _seq_inputs() -> dict[str, torch.Tensor | None]:
-    """Inputs for metrics that only consume ``(preds, targets)``."""
     return {"preds": _encode(_PREDS), "targets": _encode(_TARGETS)}
 
 
 def _mass_inputs() -> dict[str, torch.Tensor | None]:
-    """Inputs for precursor-mass metrics: m/z derived from the target sequences at charge 2."""
     targets, preds = _encode(_TARGETS), _encode(_PREDS)
     charge = torch.full((len(_TARGETS),), 2.0)
     prec_mz = alphabet.calc_mass_batch_from_tokens(targets, charge)
@@ -72,7 +57,6 @@ def _mass_inputs() -> dict[str, torch.Tensor | None]:
 
 
 def _mass_window_inputs() -> dict[str, torch.Tensor | None]:
-    """Inputs for window-mode PrecursorMatchRate: each spectrum's isolation window is centered on its m/z."""
     inputs = _mass_inputs()
     prec_mz = inputs["prec_mz"]
     assert prec_mz is not None
@@ -82,7 +66,6 @@ def _mass_window_inputs() -> dict[str, torch.Tensor | None]:
 
 
 def _pr_batched_inputs() -> dict[str, torch.Tensor | None]:
-    """``MassPrecisionRecallBatched.update`` takes prec/conf positionally but ignores them here."""
     return {**_seq_inputs(), "prec_mz": None, "prec_charge": None, "conf": None}
 
 
@@ -130,19 +113,13 @@ def _shard(inputs: dict[str, torch.Tensor | None], idx: torch.Tensor) -> dict[st
 
 
 def _normalize(out: dict[str, torch.Tensor | float] | torch.Tensor | float) -> dict[str, float]:
-    """Collapse a metric result (scalar tensor or dict) to ``{name: float}`` for comparison."""
     if isinstance(out, dict):
         return {str(k): float(v.item() if isinstance(v, torch.Tensor) else v) for k, v in out.items()}
     return {"value": float(out.item() if isinstance(out, torch.Tensor) else out)}
 
 
-def _consistency_worker(rank: int, world_size: int, init_method: str, spec_name: str, queue) -> None:
-    """Update one rank's shard, sync via NCCL, and return the per-rank ``compute()`` result.
-
-    The metric and full input batch are rebuilt deterministically from ``spec_name`` (the
-    module is re-imported under spawn), so only picklable primitives cross the process
-    boundary. Each rank takes the strided slice ``rank::world_size`` of the batch.
-    """
+def _consistency_worker(rank: int, world_size: int, init_method: str, queue) -> None:
+    """Run every metric in one NCCL process group and return this rank's results."""
     try:
         torch.cuda.set_device(rank)
         device = torch.device(f"cuda:{rank}")
@@ -155,13 +132,15 @@ def _consistency_worker(rank: int, world_size: int, init_method: str, spec_name:
             timeout=timedelta(seconds=timeout_s),
         )
         try:
-            spec = _METRIC_SPECS[spec_name]
-            metric = spec.build().to(device)
-            inputs = _to_device(spec.inputs(), device)
-            n = inputs["preds"].shape[0]
-            idx = torch.arange(rank, n, world_size, device=device)
-            metric.update(**_shard(inputs, idx))
-            queue.put((rank, _normalize(metric.compute())))
+            results = {}
+            for spec_name, spec in _METRIC_SPECS.items():
+                metric = spec.build().to(device)
+                inputs = _to_device(spec.inputs(), device)
+                n = inputs["preds"].shape[0]
+                idx = torch.arange(rank, n, world_size, device=device)
+                metric.update(**_shard(inputs, idx))
+                results[spec_name] = _normalize(metric.compute())
+            queue.put((rank, results))
         finally:
             dist.destroy_process_group()
     except Exception as exc:  # noqa: BLE001 - surfaced to the parent for a readable failure
@@ -175,37 +154,41 @@ def _consistency_worker(rank: int, world_size: int, init_method: str, spec_name:
 class TestMetricDDPConsistency:
     """Every batchable metric must reduce identically under DDP and single-process."""
 
-    @pytest.mark.parametrize("spec_name", list(_METRIC_SPECS))
-    def test_sharded_compute_matches_single_process(self, spec_name: str) -> None:
+    def test_sharded_compute_matches_single_process(self) -> None:
         if not dist.is_available() or not dist.is_nccl_available():
             pytest.skip("torch.distributed NCCL backend not available")
         if dist.is_initialized():
             pytest.skip("torch.distributed already initialized in this process")
 
         device0 = torch.device("cuda:0")
-        spec = _METRIC_SPECS[spec_name]
-        reference_metric = spec.build().to(device0)
-        reference_metric.update(**_to_device(spec.inputs(), device0))
-        reference = _normalize(reference_metric.compute())
+        references = {}
+        for spec_name, spec in _METRIC_SPECS.items():
+            metric = spec.build().to(device0)
+            metric.update(**_to_device(spec.inputs(), device0))
+            references[spec_name] = _normalize(metric.compute())
 
         results = dict(
             run_spawn_workers(
                 _consistency_worker,
-                extra_args=(spec_name,),
                 world_size=2,
                 timeout=60.0,
-                hang_message=f"DDP consistency workers hung for case {spec_name!r}.",
+                hang_message="DDP consistency workers hung.",
             )
         )
 
-        for rank, result in results.items():
-            assert "__error__" not in result, f"rank {rank} failed: {result.get('__error__')}"
-            assert set(result) == set(reference), f"rank {rank} key mismatch: {set(result)} vs {set(reference)}"
-            for key, expected in reference.items():
-                got = result[key]
-                if math.isnan(expected):
-                    assert math.isnan(got), f"rank {rank} {key}: expected NaN, got {got}"
-                else:
-                    assert got == pytest.approx(expected, rel=1e-4, abs=1e-4), (
-                        f"rank {rank} {key}: {got} != single-process {expected}"
-                    )
+        for rank, rank_results in results.items():
+            assert "__error__" not in rank_results, f"rank {rank} failed: {rank_results.get('__error__')}"
+            assert set(rank_results) == set(references)
+            for spec_name, reference in references.items():
+                result = rank_results[spec_name]
+                assert set(result) == set(reference), (
+                    f"rank {rank} {spec_name} key mismatch: {set(result)} vs {set(reference)}"
+                )
+                for key, expected in reference.items():
+                    got = result[key]
+                    if math.isnan(expected):
+                        assert math.isnan(got), f"rank {rank} {spec_name}/{key}: expected NaN, got {got}"
+                    else:
+                        assert got == pytest.approx(expected, rel=1e-4, abs=1e-4), (
+                            f"rank {rank} {spec_name}/{key}: {got} != single-process {expected}"
+                        )
