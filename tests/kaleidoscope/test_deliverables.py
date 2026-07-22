@@ -1,20 +1,20 @@
 import pandas as pd
 
-from alphanovo.proteogenomics.annotate import GtfIndex
-from alphanovo.proteogenomics.coordinate_map import Block, CoordinateMap
-from alphanovo.proteogenomics.deliverables import (
-    bcr_peptide_counts,
+from kaleidoscope.annotate import GtfIndex
+from kaleidoscope.coordinate_map import Block, CoordinateMap
+from kaleidoscope.deliverables import (
     build_provenance_table,
     category_public_personal,
     category_summary,
     cohort_funnel_edges,
     collapse_single_class_forks,
+    ig_peptide_counts,
+    peptide_candidates,
     sankey_figure,
-    sankey_funnel,
     spectrum_funnel_edges,
 )
-from alphanovo.proteogenomics.orf import Orf, OrfLocus
-from alphanovo.proteogenomics.search import Hit
+from kaleidoscope.orf import Orf, OrfLocus
+from kaleidoscope.search import Hit
 
 
 def test_category_summary_counts():
@@ -43,7 +43,7 @@ def test_provenance_fans_out_one_row_per_locus(tmp_path):
     ]
     # ref must cover the resolved coords: _variant_supported reads ref[chrom][pos]
     t = build_provenance_table(
-        {"PEP[TI]DE": hits}, {"PEP[TI]DE": 0.7}, {"PEP[TI]DE": "PEPTIDE"}, gtf, {"1": "A" * 90}, donor="d"
+        {"PEP[TI]DE": hits}, {"PEP[TI]DE": 0.7}, {"PEP[TI]DE": "PEPTIDE"}, gtf, {"1": "A" * 90}, sample="d"
     )
     assert len(t) == 2
     assert set(t["resolved_seq"]) == {"PEPTIDE"}
@@ -84,7 +84,7 @@ def test_provenance_maps_ig_broadcast(tmp_path):
         Hit("PEP[TI]DE", Orf("XPEPTIDEY", 0, locus_pc), 1, 7, "PEPTIDE", False),
     ]
     t = build_provenance_table(
-        {"PEP[TI]DE": hits}, {"PEP[TI]DE": 0.7}, {"PEP[TI]DE": "PEPTIDE"}, gtf, {"1": "A" * 120}, donor="d"
+        {"PEP[TI]DE": hits}, {"PEP[TI]DE": 0.7}, {"PEP[TI]DE": "PEPTIDE"}, gtf, {"1": "A" * 120}, sample="d"
     )
     assert len(t) == 2
     assert bool(t["maps_ig"].all()), "maps_ig broadcast failed: not all rows carry maps_ig=True"
@@ -94,9 +94,11 @@ def test_provenance_maps_ig_broadcast(tmp_path):
 def test_provenance_table_empty_keeps_schema():
     cm = CoordinateMap("1", [Block(0, 30, "1", 0, "match", None)])
     by_pat = {"MK": [Hit("MK", Orf("MK", 0, OrfLocus("genome", "+", 0, 30, cm, is_decoy=True)), 0, 2, "MK", False)]}
-    t = build_provenance_table(by_pat, {"MK": 0.5}, {"MK": "MK"}, GtfIndex(), {}, donor="d")
+    t = build_provenance_table(by_pat, {"MK": 0.5}, {"MK": "MK"}, GtfIndex(), {}, sample="d")
     assert len(t) == 0
-    assert {"peptide", "pattern", "resolved_seq", "order_unverified", "category", "variant_supported"} <= set(t.columns)
+    assert {"sample", "peptide", "pattern", "resolved_seq", "order_unverified", "category", "variant_supported"} <= set(
+        t.columns
+    )
 
 
 def test_spectrum_funnel_handles_fanned_out_provenance():
@@ -107,9 +109,8 @@ def test_spectrum_funnel_handles_fanned_out_provenance():
             "peptide": ["A", "A", "B"],
             "category": ["CDS", "intronic", "intronic"],
             "Q_realization": [0.001, 0.001, 0.5],
-            "bcr_unique": [True, True, False],
+            "ig_exclusive": [True, True, False],
             "variant_ids": ["", "", ""],
-            "sv_id": ["", "", ""],
         }
     )
     edges = {(s, t): c for s, t, c in spectrum_funnel_edges(psms, prov, raw_n=6, q_cutoff=0.01, min_len=7, max_len=40)}
@@ -118,16 +119,14 @@ def test_spectrum_funnel_handles_fanned_out_provenance():
     assert edges[("acquired", "length filtered")] == 2
     assert edges[(lp, "unmapped")] == 1  # C is unmapped
     assert edges[(lp, "mapped")] == 3  # A's two spectra + B all mapped
-    assert edges[("mapped", "search pass")] == 3  # 0-filtering search placeholder: all mapped pass
-    assert edges[("mapped", "search filtered")] == 0  # no search engine wired in yet
-    assert edges[("search pass", "accepted")] == 2  # A's two spectra pass FDR (FDR is after search)
-    assert edges[("search pass", "FDR filtered")] == 1  # B mapped but Q>0.01
-    assert edges[("accepted", "BCR")] == 2  # A is bcr_unique, flows from accepted
+    assert edges[("mapped", "accepted")] == 2  # A's two spectra pass FDR
+    assert edges[("mapped", "FDR filtered")] == 1  # B mapped but Q>0.01
+    assert edges[("accepted", "IG")] == 2  # A is IG-exclusive and flows from accepted
 
 
 def test_spectrum_funnel_score_gate_after_length():
     # the score gate is a QC step right after length: length pass -> {score pass, low score}; only
-    # score-passing spectra flow to map/search/FDR. accepted = score>=0.9 AND FDR-pass.
+    # score-passing spectra flow to map/FDR. accepted = score>=0.9 AND FDR-pass.
     # A: 0.95, maps, FDR-pass -> accepted. B: 0.5, maps -> dropped at score gate (low score).
     # C: 0.95, maps, FDR-fail -> FDR filtered. D: 0.95, unmapped.
     psms = pd.DataFrame({"Sequence": ["A", "B", "C", "D"], "Score": [0.95, 0.5, 0.95, 0.95]})
@@ -136,9 +135,8 @@ def test_spectrum_funnel_score_gate_after_length():
             "peptide": ["A", "B", "C"],  # D absent -> unmapped
             "category": ["CDS", "CDS", "CDS"],
             "Q_realization": [0.001, 0.001, 0.5],
-            "bcr_unique": [False, False, False],
+            "ig_exclusive": [False, False, False],
             "variant_ids": ["", "", ""],
-            "sv_id": ["", "", ""],
         }
     )
     edges = {
@@ -149,8 +147,8 @@ def test_spectrum_funnel_score_gate_after_length():
     assert edges[(lp, sp)] == 3 and edges[(lp, "low score (<0.9)")] == 1  # 4 = 3 score-pass + 1 (B)
     assert edges[(sp, "mapped")] == 2 and edges[(sp, "unmapped")] == 1  # A,C map; D unmapped (B dropped earlier)
     assert ("length pass (1-40 aa)", "mapped") not in edges  # map flows from score-pass, not length-pass
-    assert edges[("search pass", "accepted")] == 1  # A only
-    assert edges[("search pass", "FDR filtered")] == 1  # C
+    assert edges[("mapped", "accepted")] == 1  # A only
+    assert edges[("mapped", "FDR filtered")] == 1  # C
     assert edges[("accepted", "CDS")] == 1
 
 
@@ -161,69 +159,37 @@ def test_spectrum_funnel_no_score_gate_by_default():
             "peptide": ["A", "B"],
             "category": ["CDS", "CDS"],
             "Q_realization": [0.001, 0.001],
-            "bcr_unique": [False, False],
+            "ig_exclusive": [False, False],
             "variant_ids": ["", ""],
-            "sv_id": ["", ""],
         }
     )
     edges = {(s, t): c for s, t, c in spectrum_funnel_edges(psms, prov, raw_n=2, q_cutoff=0.01, min_len=1, max_len=40)}
     assert ("length pass (1-40 aa)", "mapped") in edges  # no score gate when min_score=0 (default)
     assert not any(("score" in t or "low score" in t) for _, t in edges)
-    assert edges[("search pass", "accepted")] == 2  # both accepted on FDR alone (score ignored)
-
-
-def test_spectrum_funnel_search_pass_mask_filters():
-    """The search-validation hook drops masked-out spectra before the FDR stage."""
-    psms = pd.DataFrame({"Sequence": ["A", "A", "B"], "Score": [0.9, 0.8, 0.95]})
-    prov = pd.DataFrame(
-        {
-            "peptide": ["A", "B"],
-            "category": ["CDS", "CDS"],
-            "Q_realization": [0.001, 0.001],  # both would pass FDR if they reached it
-            "bcr_unique": [False, False],
-            "variant_ids": ["", ""],
-            "sv_id": ["", ""],
-        }
-    )
-    # fail search for B's spectrum only (index 2); A's two spectra survive
-    search_pass = pd.Series([True, True, False], index=psms.index)
-    edges = {
-        (s, t): c
-        for s, t, c in spectrum_funnel_edges(
-            psms, prov, raw_n=3, q_cutoff=0.01, min_len=1, max_len=40, search_pass=search_pass
-        )
-    }
-    assert edges[("mapped", "search pass")] == 2  # A x2 survive search
-    assert edges[("mapped", "search filtered")] == 1  # B dropped at search
-    assert edges[("search pass", "accepted")] == 2  # only searched spectra reach (and pass) FDR
-    assert ("search pass", "FDR filtered") in edges and edges[("search pass", "FDR filtered")] == 0
-    # the search mask must propagate all the way to origins: B (search-filtered) must not appear, so
-    # CDS = A's 2 spectra only, even though B would otherwise clear FDR (Q=0.001).
-    assert edges[("accepted", "CDS")] == 2
+    assert edges[("mapped", "accepted")] == 2  # both accepted on FDR alone (score ignored)
 
 
 def _split_fixture():
     # Cp public (no variant), Cv personal (variant), Cm mixed (one canonical + one variant -> public),
-    # Up public 3'UTR, Bx is BCR (variant) and must NOT fork into public/personal.
-    psms = pd.DataFrame({"Sequence": ["Cp"] * 3 + ["Cv"] * 2 + ["Cm"] * 2 + ["Up"] + ["Bx"] * 4, "Score": 0.9})
+    # Up is public 3'UTR; Ix is IG-exclusive and must not fork into public/personal.
+    psms = pd.DataFrame({"Sequence": ["Cp"] * 3 + ["Cv"] * 2 + ["Cm"] * 2 + ["Up"] + ["Ix"] * 4, "Score": 0.9})
     prov = pd.DataFrame(
         {
-            "peptide": ["Cp", "Cv", "Cm", "Cm", "Up", "Bx"],
+            "peptide": ["Cp", "Cv", "Cm", "Cm", "Up", "Ix"],
             "category": ["CDS", "CDS", "CDS", "CDS", "3'UTR", "CDS"],
             "Q_realization": [0.001] * 6,
-            "bcr_unique": [False, False, False, False, False, True],
+            "ig_exclusive": [False, False, False, False, False, True],
             "variant_ids": ["", "rs1", "rs3", "", "", "rs2"],
-            "sv_id": ["", "", "", "", "", ""],
         }
     )
     return psms, prov
 
 
-def test_spectrum_funnel_splits_nonbcr_public_personal():
+def test_spectrum_funnel_splits_non_ig_public_personal():
     psms, prov = _split_fixture()
     edges = {(s, t): c for s, t, c in spectrum_funnel_edges(psms, prov, raw_n=12, q_cutoff=0.01, min_len=1, max_len=40)}
     assert edges[("accepted", "CDS")] == 7  # Cp3 + Cv2 + Cm2
-    assert edges[("accepted", "BCR")] == 4
+    assert edges[("accepted", "IG")] == 4
     assert edges[("accepted", "3'UTR")] == 1
     assert edges[("CDS", "CDS public")] == 5  # Cp3 + Cm2 (Cm has a canonical realization -> public)
     assert edges[("CDS", "CDS personal")] == 2  # Cv only
@@ -232,7 +198,7 @@ def test_spectrum_funnel_splits_nonbcr_public_personal():
     assert (
         edges[("3'UTR", "3'UTR public")] == 1 and edges[("3'UTR", "3'UTR personal")] == 0
     )  # all-public, but partitioned
-    assert ("BCR", "BCR public") not in edges and ("BCR", "BCR personal") not in edges  # BCR not re-forked
+    assert ("IG", "IG public") not in edges and ("IG", "IG personal") not in edges
 
 
 def test_collapse_single_class_forks_for_display():
@@ -243,13 +209,13 @@ def test_collapse_single_class_forks_for_display():
         ("accepted", "ncRNA", 4),
         ("ncRNA", "ncRNA public", 4),
         ("ncRNA", "ncRNA personal", 0),
-        ("BCR", "public clones", 5),  # clones fork is left untouched
+        ("IG", "shared peptides", 5),  # IG sharing fork is left untouched
     ]
     out = {(s, t) for s, t, _ in collapse_single_class_forks(edges)}
     assert ("CDS", "CDS public") in out and ("CDS", "CDS personal") in out  # both classes -> keep fork
     assert ("ncRNA", "ncRNA public") not in out and ("ncRNA", "ncRNA personal") not in out  # all-public -> leaf
     assert ("accepted", "ncRNA") in out  # leaf still carries the total
-    assert ("BCR", "public clones") in out  # BCR clones unaffected
+    assert ("IG", "shared peptides") in out
 
 
 def test_spectrum_funnel_all_personal_category_partitioned():
@@ -261,9 +227,8 @@ def test_spectrum_funnel_all_personal_category_partitioned():
             "peptide": ["Pv"],
             "category": ["intronic"],
             "Q_realization": [0.001],
-            "bcr_unique": [False],
+            "ig_exclusive": [False],
             "variant_ids": ["rs9"],
-            "sv_id": [""],
         }
     )
     edges = {(s, t): c for s, t, c in spectrum_funnel_edges(psms, prov, raw_n=3, q_cutoff=0.01, min_len=1, max_len=40)}
@@ -274,9 +239,9 @@ def test_spectrum_funnel_all_personal_category_partitioned():
     assert tab.loc["intronic", "personal_inclusive_spectra"] == 3
 
 
-def test_cohort_funnel_nonbcr_fork_conserves_across_donors():
-    # donorA forks CDS (public 3 / personal 2); donorB has CDS all-public (public 4 / personal 0).
-    # Per-donor edges are fully partitioned (as spectrum_funnel_edges emits), so the cohort sum conserves.
+def test_cohort_funnel_non_ig_fork_conserves_across_samples():
+    # sample A forks CDS (public 3 / personal 2); sample B has CDS all-public (public 4 / personal 0).
+    # Per-sample edges are fully partitioned, so the cohort sum conserves.
     fa = pd.DataFrame(
         {"source": ["accepted", "CDS", "CDS"], "target": ["CDS", "CDS public", "CDS personal"], "count": [5, 3, 2]}
     )
@@ -300,59 +265,81 @@ def test_category_public_personal_table_reports_both_definitions():
     assert (cds.personal_inclusive_spectra, cds.personal_inclusive_peptides) == (4, 2)
     utr = tab.loc["3'UTR"]
     assert (utr.n_spectra, utr.personal_strict_spectra, utr.personal_inclusive_spectra) == (1, 0, 0)  # all-public
-    bcr = tab.loc["BCR"]
-    assert (bcr.n_spectra, bcr.personal_strict_spectra, bcr.personal_inclusive_spectra) == (
+    ig = tab.loc["IG"]
+    assert (ig.n_spectra, ig.personal_strict_spectra, ig.personal_inclusive_spectra) == (
         4,
         4,
         4,
     )  # canonical/variant axis
 
 
-def test_bcr_counts_dedup_fanned_out_peptide():
+def test_peptide_candidates_include_unmapped_predictions():
+    psms = pd.DataFrame({"Sequence": ["A", "A", "B"], "Score": [0.9, 0.8, 0.7]})
+    prov = pd.DataFrame(
+        {
+            "peptide": ["A"],
+            "Q_realization": [0.001],
+            "accepted": [True],
+            "ig_exclusive": [True],
+        }
+    )
+    candidates = peptide_candidates(psms, prov).set_index("peptide")
+    assert (candidates.loc["A", "n_spectra"], candidates.loc["A", "max_score"]) == (2, 0.9)
+    assert bool(candidates.loc["A", "mapped"])
+    assert bool(candidates.loc["A", "accepted"])
+    assert bool(candidates.loc["A", "ig_exclusive"])
+    assert candidates.loc["A", "min_q_realization"] == 0.001
+    assert not bool(candidates.loc["B", "mapped"])
+    assert not bool(candidates.loc["B", "accepted"])
+    assert not bool(candidates.loc["B", "ig_exclusive"])
+    assert pd.isna(candidates.loc["B", "min_q_realization"])
+
+
+def test_ig_counts_dedup_fanned_out_peptide():
     psms = pd.DataFrame({"Sequence": ["A", "A", "B"], "Score": [0.9, 0.8, 0.5]})
     prov = pd.DataFrame(
-        {"peptide": ["A", "A", "B"], "bcr_unique": [True, True, False], "Q_realization": [0.001, 0.001, 0.5]}
+        {"peptide": ["A", "A", "B"], "ig_exclusive": [True, True, False], "Q_realization": [0.001, 0.001, 0.5]}
     )
-    out = bcr_peptide_counts(psms, prov, q_cutoff=0.01)
+    out = ig_peptide_counts(psms, prov, q_cutoff=0.01)
     assert dict(zip(out["peptide"], out["n_spectra"], strict=True)) == {"A": 2}
 
 
-def test_cohort_funnel_edges_splits_public_private():
-    # each donor's funnel accepted->BCR must equal that donor's bcr-table spectra (the sub-level is a
-    # pure re-split of the funnel BCR total): donor0 = P3+X2 = 5, donor1 = P1+Y3 = 4.
+def test_cohort_funnel_edges_splits_shared_and_sample_exclusive():
+    # Each sample's accepted->IG edge must equal that sample's IG table. The sub-level purely
+    # re-splits the funnel total: sample 0 = P3+X2 = 5, sample 1 = P1+Y3 = 4.
     f1 = pd.DataFrame(
         {
             "source": ["acquired", "length pass", "accepted"],
-            "target": ["length pass", "accepted", "BCR"],
+            "target": ["length pass", "accepted", "IG"],
             "count": [10, 5, 5],
         }
     )
     f2 = pd.DataFrame(
         {
             "source": ["acquired", "length pass", "accepted"],
-            "target": ["length pass", "accepted", "BCR"],
+            "target": ["length pass", "accepted", "IG"],
             "count": [10, 4, 4],
         }
     )
-    b1 = pd.DataFrame({"peptide": ["P", "X"], "n_spectra": [3, 2]})  # P shared, X private
-    b2 = pd.DataFrame({"peptide": ["P", "Y"], "n_spectra": [1, 3]})  # P shared, Y private
+    ig1 = pd.DataFrame({"peptide": ["P", "X"], "n_spectra": [3, 2]})  # P shared, X sample-exclusive
+    ig2 = pd.DataFrame({"peptide": ["P", "Y"], "n_spectra": [1, 3]})  # P shared, Y sample-exclusive
     edges = {}
-    for s, t, c in cohort_funnel_edges([f1, f2], [b1, b2]):
+    for s, t, c in cohort_funnel_edges([f1, f2], [ig1, ig2]):
         edges[s, t] = c
-    assert edges[("accepted", "BCR")] == 9  # BCR sub-level node: public + private == funnel BCR total
-    assert edges[("BCR", "public clones")] == 4  # P: 3 + 1 (in >=2 donors)
-    assert edges[("BCR", "private clones")] == 5  # X (2) + Y (3), single-donor
-    assert edges[("acquired", "length pass")] == 20  # non-BCR edges summed across donors
+    assert edges[("accepted", "IG")] == 9
+    assert edges[("IG", "shared peptides")] == 4  # P: 3 + 1 (in >=2 samples)
+    assert edges[("IG", "sample-exclusive peptides")] == 5  # X (2) + Y (3), single-sample
+    assert edges[("acquired", "length pass")] == 20  # non-IG edges summed across samples
 
 
-def test_cohort_funnel_edges_bcr_mismatch_fails_loud():
-    """The BCR sub-level must be a re-split of the funnel total; divergence raises, not silently rewrites."""
-    f = pd.DataFrame({"source": ["acquired", "accepted"], "target": ["accepted", "BCR"], "count": [10, 5]})
-    bcr = pd.DataFrame({"peptide": ["P"], "n_spectra": [3]})  # 3 != funnel BCR total 5
+def test_cohort_funnel_edges_ig_mismatch_fails_loud():
+    """The IG sub-level must re-split the funnel total; divergence raises."""
+    f = pd.DataFrame({"source": ["acquired", "accepted"], "target": ["accepted", "IG"], "count": [10, 5]})
+    ig = pd.DataFrame({"peptide": ["P"], "n_spectra": [3]})  # 3 != funnel IG total 5
     import pytest
 
-    with pytest.raises(ValueError, match="BCR spectra mismatch"):
-        cohort_funnel_edges([f], [bcr])
+    with pytest.raises(ValueError, match="IG spectra mismatch"):
+        cohort_funnel_edges([f], [ig])
 
 
 def test_sankey_figure_honours_font_and_size_tunables():
@@ -366,14 +353,6 @@ def test_sankey_figure_honours_font_and_size_tunables():
     assert default.layout.width is None and default.layout.height is None
 
 
-def test_sankey_funnel_writes_html(tmp_path):
-    out = tmp_path / "f.html"
-    sankey_funnel(
-        [("acquired", "length pass", 4), ("length pass", "search hit", 2), ("length pass", "drop", 0)], str(out)
-    )
-    assert out.exists() and out.stat().st_size > 0
-
-
 def test_build_provenance_table_resolved_seq_il_canonical(tmp_path):
     # resolved_seq must be I/L-canonical so it is a stable Q_realization join key consistent with
     # parallel._reduce which also stores normalize_il(h.resolved_seq).
@@ -385,23 +364,7 @@ def test_build_provenance_table_resolved_seq_il_canonical(tmp_path):
     # resolved_seq contains "L" — provenance row must store the I/L-normalized form ("I")
     hits = [Hit("PEPTLDE", Orf("XPEPTLDEY", 0, locus), 1, 7, "PEPTLDE", False)]
     t = build_provenance_table(
-        {"PEPTLDE": hits}, {"PEPTLDE": 0.8}, {"PEPTLDE": "PEPTLDE"}, gtf, {"1": "A" * 90}, donor="d"
+        {"PEPTLDE": hits}, {"PEPTLDE": 0.8}, {"PEPTLDE": "PEPTLDE"}, gtf, {"1": "A" * 90}, sample="d"
     )
     assert len(t) == 1
     assert t.iloc[0]["resolved_seq"] == "PEPTIDE"
-
-
-def test_bnd_fusion_span_stays_on_one_chromosome(tmp_path):
-    g = tmp_path / "g.gtf"
-    g.write_text('1\ts\tgene\t1\t10\t.\t+\t.\tgene_biotype "protein_coding";\n')
-    gtf = GtfIndex.from_file(str(g))
-    # per-base junction map: first 3 nt on chrom 1 (100..102), last 3 on chrom 2 (50..52)
-    blocks = [Block(i, 1, "1" if i < 3 else "2", (100 + i) if i < 3 else (50 + i - 3), "match", None) for i in range(6)]
-    cmap = CoordinateMap("1", blocks)
-    locus = OrfLocus("junction", "+", 0, 6, cmap, is_decoy=False, extra={"sv_id": "BND0", "svtype": "BND"})
-    by_pep = {"MK": [Hit("MK", Orf("MK", 0, locus), 0, 2, "MK", False)]}
-    table = build_provenance_table(by_pep, {"MK": 0.5}, {"MK": "MK"}, gtf, {}, donor="d")
-    row = table.iloc[0]
-    assert row["chrom"] == "1"
-    # start/end form a real interval on chrom 1 only (100..102), not min/max across both chromosomes
-    assert row["start"] == 100 and row["end"] == 102

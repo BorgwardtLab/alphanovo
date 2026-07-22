@@ -5,16 +5,15 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from alphanovo.proteogenomics.coordinate_map import CoordinateMap, RefPos
-from alphanovo.proteogenomics.orf import Orf, OrfLocus, revcomp
-from alphanovo.proteogenomics.translate import iter_orfs, translate_frame
+from kaleidoscope.coordinate_map import CoordinateMap, RefPos
+from kaleidoscope.orf import Orf, OrfLocus, revcomp
+from kaleidoscope.translate import iter_orfs, translate_frame
 
 _TX = re.compile(r'transcript_id "([^"]+)"')
 
 
 @dataclass(frozen=True)
 class Exon:
-    transcript_id: str
     chrom: str
     start: int
     end: int
@@ -34,8 +33,8 @@ def read_exons(path: str) -> dict[str, list[Exon]]:
             m = _TX.search(f[8])
             if not m:
                 continue
-            ex = Exon(m.group(1), f[0], int(f[3]) - 1, int(f[4]), f[6])
-            out.setdefault(ex.transcript_id, []).append(ex)
+            tx_id = m.group(1)
+            out.setdefault(tx_id, []).append(Exon(f[0], int(f[3]) - 1, int(f[4]), f[6]))
     for tx_exons in out.values():
         tx_exons.sort(key=lambda e: e.start)
     return out
@@ -66,16 +65,16 @@ def build_transcript_orfs(
 
     The transcript axis is always read 5'->3', so the locus carries ``strand="+"``
     (the resolver indexes ``gpos`` directly, no genome-axis ``chrom_len-1-p`` flip) and
-    the true genomic strand is stored in ``extra["genomic_strand"]`` for reporting.
-    For ``-`` transcripts the spliced bases are reverse-complemented, and ``gpos`` is
-    reversed in lock-step so ``tx_seq[i]`` stays aligned to ``gpos[i]``.
+    stores the true genomic strand separately for reporting. For ``-`` transcripts the
+    spliced bases are reverse-complemented, and ``gpos`` is reversed in lock-step so
+    ``tx_seq[i]`` stays aligned to ``gpos[i]``.
 
     Parameters
     ----------
     exons_by_tx : dict[str, list[Exon]]
         Exons keyed by transcript_id, sorted ascending by start.
     personalized : dict[str, tuple[str, CoordinateMap]]
-        Per-chromosome ``(personalized_seq, genome_coord_map)`` from Task 3.
+        Per-chromosome ``(personalized_seq, genome_coord_map)``.
     min_len : int
         Minimum ORF length in amino acids.
 
@@ -85,7 +84,7 @@ def build_transcript_orfs(
         ORFs on the transcript track resolvable to genome coordinates.
     """
     orfs: list[Orf] = []
-    for tx_id, exons in exons_by_tx.items():
+    for exons in exons_by_tx.values():
         chrom = exons[0].chrom
         strand = exons[0].strand
         if chrom not in personalized:
@@ -95,7 +94,7 @@ def build_transcript_orfs(
         # Exon coordinates are REFERENCE (GTF) positions; map each through ref_to_personalized
         # so the personalized sequence is indexed by personalized positions (an upstream indel
         # shifts them) and gpos holds personalized indices for _TranscriptMap. Reference bases
-        # deleted in this donor have no personalized index and are skipped.
+        # deleted in this sample have no personalized index and are skipped.
         bases: list[str] = []
         gpos: list[int] = []
         for ex in exons:  # exons already sorted ascending by start in read_exons
@@ -121,7 +120,7 @@ def build_transcript_orfs(
                 len(tx_seq),
                 tmap,
                 is_decoy=False,
-                extra={"transcript_id": tx_id, "genomic_strand": strand},
+                genomic_strand=strand,
             )
             for aa_offset, orf in iter_orfs(aa, min_len):
                 orfs.append(Orf(orf, aa_offset, locus))

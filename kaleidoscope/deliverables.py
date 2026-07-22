@@ -2,24 +2,22 @@
 
 from __future__ import annotations
 
-import math
-
 import pandas as pd
 import plotly.colors as pcolors
 import plotly.graph_objects as go
 
-from alphanovo.proteogenomics.annotate import GtfIndex, collapse_priority
-from alphanovo.proteogenomics.coordinate_map import RefPos
-from alphanovo.proteogenomics.search import Hit, normalize_il
-from alphanovo.proteogenomics.translate import CODON_TABLE
+from kaleidoscope.annotate import GtfIndex, collapse_priority
+from kaleidoscope.coordinate_map import RefPos
+from kaleidoscope.search import Hit, normalize_il
+from kaleidoscope.translate import translate_frame
 
-# Fixed colors for named nodes so the BCR clone fork stays clearly distinct from the green CDS origin
-# regardless of node ordering; other nodes draw from _NODE_PALETTE by index.
-_NODE_COLOR_OVERRIDE = {"public clones": "#1f77b4", "private clones": "#ff7f0e"}
+# Fixed colors keep the IG sharing fork distinct from the green CDS origin regardless of node ordering;
+# other nodes draw from _NODE_PALETTE by index.
+_NODE_COLOR_OVERRIDE = {"shared peptides": "#1f77b4", "sample-exclusive peptides": "#ff7f0e"}
 
 # Distinct node colors, deduped and order-preserving so the default Plotly colorway no longer wraps
-# (which made CDS and public clones share the same green). First entries match the prior default. Greys
-# (read as disabled) and the override colors (else a palette-indexed node could alias a clone) are dropped.
+# (which made unrelated nodes share the same green). First entries match the prior default. Greys
+# (read as disabled) and override colors are excluded from the rotating palette.
 _NODE_PALETTE = [
     c
     for c in dict.fromkeys(
@@ -35,7 +33,7 @@ _LABEL_DISPLAY = {"CDS": "CDS (coding sequence)"}
 _COMP = str.maketrans("ACGTN", "TGCAN")
 
 PROVENANCE_COLUMNS = [
-    "donor",
+    "sample",
     "peptide",
     "pattern",
     "resolved_seq",
@@ -50,24 +48,21 @@ PROVENANCE_COLUMNS = [
     "frame",
     "category",
     "variant_ids",
-    "sv_id",
     "variant_supported",
     "maps_ig",
     "maps_nonig",
 ]
 
 
-def _variant_supported(matched_aa: str, rp: list[RefPos], ref: dict[str, str], gstrand: str, track: str) -> bool:
+def _variant_supported(matched_aa: str, rp: list[RefPos], ref: dict[str, str], gstrand: str) -> bool:
     """Spec §6: True iff the personalized translation differs from the reference here.
 
     Compares the reference-allele translation over these codons to the matched **personalized**
     ORF residues (``matched_aa``), both I/L-normalized — so an isobaric reading of a reference
     residue is not counted as variant-supported, only a genuine personalized != reference change.
-    Junctions and any inserted/frameshift base (no reference codon) are variant-supported by
-    construction. ``rp`` is in 5'->3' read order, so a minus strand needs the bases complemented.
+    Any inserted or frameshift base without a reference codon is variant-supported. ``rp`` is in
+    5'->3' read order, so a minus strand needs the bases complemented.
     """
-    if track == "junction":
-        return True
     bases: list[str] = []
     for r in rp:
         if r.is_inserted or r.pos < 0:
@@ -76,7 +71,7 @@ def _variant_supported(matched_aa: str, rp: list[RefPos], ref: dict[str, str], g
     nt = "".join(bases)
     if gstrand == "-":
         nt = nt.translate(_COMP)
-    ref_aa = "".join(CODON_TABLE.get(nt[i : i + 3], "X") for i in range(0, len(nt) - len(nt) % 3, 3))
+    ref_aa = translate_frame(nt, 0)
     return normalize_il(ref_aa) != normalize_il(matched_aa)
 
 
@@ -86,12 +81,12 @@ def build_provenance_table(  # noqa: PLR0913
     seqmap: dict[str, str],
     gtf: GtfIndex,
     ref: dict[str, str],
-    donor: str,
+    sample: str,
 ) -> pd.DataFrame:
     """Per-locus provenance: one row per target hit, no best-category collapse (spec §6 + decision 6).
 
     ``maps_ig``/``maps_nonig`` are computed over all of a pattern's target hits and broadcast to
-    every row of that pattern; ``bcr_unique`` is added later in ``parallel._merge`` after OR-ing
+    every row of that pattern; ``ig_exclusive`` is added later in ``parallel._merge`` after OR-ing
     flags across search units. ``seqmap`` maps the search ``pattern`` to the de novo ``Sequence``
     used as the ``peptide`` key.
     """
@@ -104,21 +99,21 @@ def build_provenance_table(  # noqa: PLR0913
         per_locus: list[dict] = []
         for h in target_hits:
             abs_start = h.orf.aa_offset + h.aa_start
-            rp = h.orf.locus.resolve(abs_start, h.matched_len())
+            rp = h.orf.locus.resolve(abs_start, h.match_len)
             first = rp[0]
-            gstrand = h.orf.locus.extra.get("genomic_strand", h.orf.locus.strand)
-            cat = gtf.categorize_locus(first, gstrand, h.orf.locus.track)
+            gstrand = h.orf.locus.genomic_strand or h.orf.locus.strand
+            cat = gtf.categorize_locus(first, gstrand)
             if not first.is_inserted and first.pos >= 0 and gtf.is_ig(first.chrom, first.pos, gstrand):
                 maps_ig = True
             else:
                 maps_nonig = True
-            matched_aa = h.orf.seq[h.aa_start : h.aa_start + h.matched_len()]
+            matched_aa = h.orf.seq[h.aa_start : h.aa_start + h.match_len]
             variant_ids = sorted({r.variant_id for r in rp if r.variant_id})
             ref_chrom = first.chrom
             valid = [r.pos for r in rp if not r.is_inserted and r.pos >= 0 and r.chrom == ref_chrom]
             per_locus.append(
                 {
-                    "donor": donor,
+                    "sample": sample,
                     "peptide": seqmap.get(pat, normalize_il(h.resolved_seq)),
                     "pattern": pat,
                     # I/L-canonical so this is a stable Q_realization join key consistent with parallel._reduce.
@@ -134,8 +129,7 @@ def build_provenance_table(  # noqa: PLR0913
                     "frame": h.orf.locus.frame,
                     "category": cat,
                     "variant_ids": ";".join(variant_ids),
-                    "sv_id": h.orf.locus.extra.get("sv_id", ""),
-                    "variant_supported": _variant_supported(matched_aa, rp, ref, gstrand, h.orf.locus.track),
+                    "variant_supported": _variant_supported(matched_aa, rp, ref, gstrand),
                     "maps_ig": maps_ig,
                     "maps_nonig": maps_nonig,
                 }
@@ -151,20 +145,6 @@ def build_provenance_table(  # noqa: PLR0913
 def category_summary(table: pd.DataFrame) -> pd.DataFrame:
     """Count provenance rows (per locus) per category x ``variant_supported``."""
     return table.groupby(["category", "variant_supported"]).size().reset_index(name="count")
-
-
-def sankey(table: pd.DataFrame, out_html: str) -> None:
-    """Write a standalone Sankey HTML with link width proportional to sqrt(peptides)."""
-    summ = category_summary(table)
-    labels = ["all", *sorted(summ["category"].unique())]
-    idx = {lab: i for i, lab in enumerate(labels)}
-    src, dst, val = [], [], []
-    for cat, grp in summ.groupby("category"):
-        src.append(idx["all"])
-        dst.append(idx[cat])
-        val.append(math.sqrt(int(grp["count"].sum())))
-    fig = go.Figure(go.Sankey(node={"label": labels}, link={"source": src, "target": dst, "value": val}))
-    fig.write_html(out_html)
 
 
 def _longest_path_depths(n: int, children: dict[int, list[int]], indeg: list[int]) -> list[int]:
@@ -230,9 +210,9 @@ def _funnel_layout(
     for s, t, _ in edges:
         parents.setdefault(idx[t], []).append(idx[s])
     # The origin fan-out node. Pin it by label ("accepted" feeds the origin categories) rather than by
-    # max out-degree: the funnel's pass-through stages (acquired/length pass/mapped/search pass) all have
-    # out-degree 2 and would tie/beat "accepted" when a donor has <=2 origin categories, which mis-tucks
-    # the origin column. Falls back to max out-degree if there is no "accepted" node.
+    # max out-degree: pass-through stages can otherwise tie or beat "accepted" when a sample has
+    # at most two origin categories, which would misplace the origin column.
+    # Falls back to maximum out-degree if there is no "accepted" node.
     out_degree = [len(children.get(i, [])) for i in range(n)]
     hub = idx["accepted"] if "accepted" in idx else (max(range(n), key=lambda i: out_degree[i]) if n else 0)
 
@@ -246,8 +226,8 @@ def _funnel_layout(
         avail = max(1.0 - pad * (len(nodes) + 1), 0.1)
         col_scale[d] = avail / total
         node_parents = {p for i in nodes for p in parents.get(i, [])}
-        # A terminal *sub*-level (each origin category -> public/personal, and BCR -> public/private
-        # clones) hangs off origin nodes rather than the fan-out hub. Draw each fork at its parent
+        # A terminal sub-level (origin -> public/personal or IG -> shared/sample-exclusive peptides)
+        # hangs off origin nodes rather than the fan-out hub. Draw each fork at its parent
         # column's value scale and tuck it just right of, and vertically centered on, ITS OWN parent,
         # so every fork reads as a compact branch instead of long diagonals to the far edge.
         is_sub = d == max_depth and d >= 2 and node_parents and hub not in node_parents
@@ -279,16 +259,13 @@ def _funnel_layout(
     return xs, ys, _node_label_text(edges, labels, idx, value)
 
 
-def sankey_figure(  # noqa: PLR0913
+def sankey_figure(
     edges: list[tuple[str, str, float]],
     *,
     title: str = "",
     font_size: int = 12,
     width: int | None = None,
     height: int | None = None,
-    node_pad: int = 16,
-    node_thickness: int = 16,
-    right_margin: int | None = None,
 ) -> go.Figure:
     """Funnel Sankey from ``(source, target, count)`` edges (linear widths).
 
@@ -299,14 +276,10 @@ def sankey_figure(  # noqa: PLR0913
     y from ``_funnel_layout`` so the annotations line up. Node order follows first appearance;
     zero-count edges are dropped.
 
-    Tunables (all keyword-only):
-    ``font_size`` — count-label text size.
-    ``width``/``height`` — figure size in px. **Widen to increase horizontal spacing between stages**
-    (stage x is normalized, so px spacing scales with width); raise ``height`` to spread nodes
-    vertically. Left ``None`` for a responsive figure.
-    ``node_pad`` — vertical gap between nodes within a stage; ``node_thickness`` — node bar width.
-    ``right_margin`` — px reserved for the rightmost stage's labels; defaults to scale with
-    ``font_size`` so larger fonts are not clipped.
+    Tunables are keyword-only: ``font_size`` controls count-label text size, while
+    ``width``/``height`` set the figure size in pixels. Widening increases horizontal
+    spacing between stages; increasing height spreads nodes vertically. ``None`` keeps
+    the corresponding dimension responsive.
     """
     edges = [(s, t, c) for s, t, c in edges if c > 0]
     labels: list[str] = []
@@ -330,8 +303,8 @@ def sankey_figure(  # noqa: PLR0913
                 "label": [""] * len(labels),
                 "x": xs,
                 "y": ys,
-                "pad": node_pad,
-                "thickness": node_thickness,
+                "pad": 16,
+                "thickness": 16,
                 "color": node_color,
             },
             link=link,
@@ -348,13 +321,11 @@ def sankey_figure(  # noqa: PLR0913
             showarrow=False,
             xanchor="left",
             yanchor="middle",
-            xshift=node_thickness / 2 + 4,
+            xshift=12,
             font={"size": font_size},
         )
-    # wide right margin so the rightmost column's right-anchored labels are not clipped (scales with
-    # font so larger text still fits); the root label sits inside the diagram, so the left margin is tight.
-    r = right_margin if right_margin is not None else round(150 * font_size / 12)
-    layout: dict = {"margin": {"l": 30, "r": r, "t": 60, "b": 25}}
+    # Reserve space for right-anchored labels, scaling with the configured font size.
+    layout: dict = {"margin": {"l": 30, "r": round(150 * font_size / 12), "t": 60, "b": 25}}
     if width is not None:
         layout["width"] = width
     if height is not None:
@@ -365,36 +336,13 @@ def sankey_figure(  # noqa: PLR0913
     return fig
 
 
-def sankey_funnel(  # noqa: PLR0913
-    edges: list[tuple[str, str, float]],
-    out_html: str,
-    *,
-    title: str = "",
-    font_size: int = 12,
-    width: int | None = None,
-    height: int | None = None,
-    node_pad: int = 16,
-    node_thickness: int = 16,
-) -> None:
-    """Write :func:`sankey_figure` to ``out_html``. See it for the spacing/font tunables."""
-    sankey_figure(
-        edges,
-        title=title,
-        font_size=font_size,
-        width=width,
-        height=height,
-        node_pad=node_pad,
-        node_thickness=node_thickness,
-    ).write_html(out_html)
-
-
-def _per_peptide(prov: pd.DataFrame, q_col: str) -> pd.DataFrame:
+def _per_peptide(prov: pd.DataFrame) -> pd.DataFrame:
     """Collapse per-locus provenance to one row per de novo ``peptide``.
 
-    Columns: ``Q`` (min over loci), ``category`` (top-priority), ``bcr_unique`` (any), and two
+    Columns: ``Q`` (min over loci), ``category`` (top-priority), ``ig_exclusive`` (any), and two
     "differs from the canonical genome at the DNA level" flags over the peptide's realizations, each
-    based on whether a realization overlaps a called variant (small variant ``variant_ids`` or SV
-    ``sv_id``) from the donor's VCF:
+    based on whether a realization overlaps a called small variant in ``variant_ids`` from the
+    sample's VCF:
 
     - ``personal_strict`` — True iff *every* realization carries a variant (the peptide has no
       variant-free/canonical mapping; it cannot be produced from the reference). Drives the Sankey fork.
@@ -404,19 +352,70 @@ def _per_peptide(prov: pd.DataFrame, q_col: str) -> pd.DataFrame:
     Shared by the funnel and the category split so the two cannot disagree.
     """
     if len(prov) == 0:
-        return pd.DataFrame(columns=["Q", "category", "bcr_unique", "personal_strict", "personal_inclusive"])
-    has_variant = prov["variant_ids"].astype(str).ne("") | prov["sv_id"].astype(str).ne("")
+        return pd.DataFrame(columns=["Q", "category", "ig_exclusive", "personal_strict", "personal_inclusive"])
+    has_variant = prov["variant_ids"].astype(str).ne("")
     return (
         prov.assign(_has_variant=has_variant)
         .groupby("peptide")
         .agg(
-            Q=(q_col, "min"),
+            Q=("Q_realization", "min"),
             category=("category", collapse_priority),
-            bcr_unique=("bcr_unique", "any"),
+            ig_exclusive=("ig_exclusive", "any"),
             personal_strict=("_has_variant", "all"),
             personal_inclusive=("_has_variant", "any"),
         )
     )
+
+
+PEPTIDE_CANDIDATE_COLUMNS = [
+    "peptide",
+    "n_spectra",
+    "max_score",
+    "mapped",
+    "accepted",
+    "min_q_realization",
+    "ig_exclusive",
+]
+
+
+def peptide_candidates(psms: pd.DataFrame, prov: pd.DataFrame) -> pd.DataFrame:
+    """Build the stable peptide-level handoff table for downstream database searches.
+
+    Every length-valid normalized prediction is retained, including peptides with no genomic match.
+    Genomic mapping, acceptance, and IG-exclusivity are annotations only; downstream repertoire or
+    other custom-database searches can apply their own target-decoy model without altering this one.
+
+    Parameters
+    ----------
+    psms : pandas.DataFrame
+        PSM-level predictions with ``Sequence`` and ``Score`` columns.
+    prov : pandas.DataFrame
+        Per-locus provenance after genomic FDR and acceptance have been assigned.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per normalized peptide with spectrum count, maximum score, and genomic status.
+    """
+    candidates = (
+        psms.groupby("Sequence", sort=False)
+        .agg(n_spectra=("Sequence", "size"), max_score=("Score", "max"))
+        .rename_axis("peptide")
+        .reset_index()
+    )
+    if candidates.empty:
+        return pd.DataFrame(columns=PEPTIDE_CANDIDATE_COLUMNS)
+
+    status = prov.groupby("peptide").agg(
+        min_q_realization=("Q_realization", "min"),
+        accepted=("accepted", "any"),
+        ig_exclusive=("ig_exclusive", "any"),
+    )
+    candidates["mapped"] = candidates["peptide"].isin(status.index)
+    candidates = candidates.join(status, on="peptide")
+    candidates["accepted"] = candidates["accepted"].astype("boolean").fillna(value=False)
+    candidates["ig_exclusive"] = candidates["ig_exclusive"].astype("boolean").fillna(value=False)
+    return candidates[PEPTIDE_CANDIDATE_COLUMNS]
 
 
 def spectrum_funnel_edges(  # noqa: PLR0913
@@ -428,21 +427,13 @@ def spectrum_funnel_edges(  # noqa: PLR0913
     max_len: int,
     *,
     min_score: float = 0.0,
-    search_pass: pd.Series | None = None,
-    q_col: str = "Q_realization",
 ) -> list[tuple[str, str, int]]:
-    """Per-donor spectrum funnel: acquired -> length -> [score] -> map -> search -> FDR -> origin.
+    """Per-sample spectrum funnel: acquired -> length -> [score] -> map -> FDR -> origin.
 
-    Stages: the length-pass node splits into ``mapped`` (the de novo pattern matched any reference
-    locus) and ``unmapped``; ``mapped`` then splits into ``search pass`` and ``search filtered``;
-    ``search pass`` splits into ``accepted`` (``q_col`` <= cutoff) and ``FDR filtered``; only
-    ``accepted`` spectra flow on to origins.
-
-    The **search** stage is a spectral-search validation placeholder. No search engine is run yet,
-    so by default every mapped spectrum passes (0 filtering, ``search filtered`` = 0). Pass a boolean
-    ``search_pass`` Series (indexed like ``psms``; True = the spectrum's match survives search) to
-    make the stage filter — the ``search filtered`` branch then appears and only surviving spectra
-    reach the FDR stage. This wires the operation in ahead of an actual search step.
+    The length-pass node splits into ``mapped`` (the de novo pattern matched a personalized
+    genome or transcript locus) and ``unmapped``. Mapped spectra then split directly into
+    ``accepted`` (``Q_realization`` <= cutoff) and ``FDR filtered``; accepted spectra flow
+    on to their genomic origins.
 
     The length gate keeps only predictions whose de novo ``Sequence`` length is within the
     ``[min_len, max_len]`` window applied in ``load_psms``; it is not a de novo quality filter — de novo
@@ -452,24 +443,26 @@ def spectrum_funnel_edges(  # noqa: PLR0913
 
     The **score** gate (``min_score > 0``) is a QC step shown right after the length gate: the length-pass
     node splits into ``score pass (>=min_score)`` and ``low score (<min_score)``, and only score-passing
-    spectra flow on to map/search/FDR. It does **not** threshold the FDR or its decoy null — the null and
-    ``q_col`` are computed upstream over *all* peptides (full null); this gate only restricts the displayed
-    downstream flow and the accepted set (``accepted`` = ``q_col`` <= cutoff AND ``Score`` >= ``min_score``).
+    spectra flow on to map/FDR. It does **not** threshold the FDR or its decoy null — the null and
+    ``Q_realization`` is computed upstream over *all* peptides (full null); this gate only restricts
+    the displayed downstream flow and accepted set (Q <= cutoff AND ``Score`` >= ``min_score``).
     With ``min_score == 0`` the gate is omitted (behaviour unchanged).
     ``prov`` is the per-locus provenance (duplicate ``peptide`` rows allowed); it is collapsed to
-    one row per de novo ``peptide`` here — best (min) ``q_col`` and top-priority ``category`` —
-    before each length-passing spectrum is joined on ``Sequence``. Counts are spectra (PSMs); a peptide
-    with several loci is therefore counted once. ``q_col`` selects which FDR gate drives the funnel.
+    one row per de novo ``peptide`` here — best (minimum) ``Q_realization`` and top-priority
+    ``category`` — before each length-passing spectrum is joined on ``Sequence``. Counts are
+    spectra (PSMs), so a peptide with several loci is counted once.
     """
     length_pass = len(psms)
     len_pass = f"length pass ({min_len}-{max_len} aa)"
-    if len(prov) and q_col not in prov.columns:
-        raise KeyError(f"provenance is missing the FDR column {q_col!r}")
-    per_pep = _per_peptide(prov, q_col)
+    if len(prov) and "Q_realization" not in prov.columns:
+        raise KeyError("provenance is missing the FDR column 'Q_realization'")
+    per_pep = _per_peptide(prov)
     seq = psms["Sequence"]
     mapped_raw = seq.isin(per_pep.index)
     q = seq.map(per_pep["Q"]) if len(per_pep) else pd.Series(float("nan"), index=seq.index)
-    bu = seq.isin(per_pep.index[per_pep["bcr_unique"]]) if len(per_pep) else pd.Series(data=False, index=seq.index)
+    is_ig_exclusive = (
+        seq.isin(per_pep.index[per_pep["ig_exclusive"]]) if len(per_pep) else pd.Series(data=False, index=seq.index)
+    )
     catg = seq.map(per_pep["category"]) if len(per_pep) else seq
     # the Sankey fork uses the strict definition; the category_split table reports both strict and inclusive.
     personal = seq.map(per_pep["personal_strict"]) if len(per_pep) else pd.Series(data=False, index=seq.index)
@@ -478,17 +471,8 @@ def spectrum_funnel_edges(  # noqa: PLR0913
     # the gate only restricts the displayed downstream flow and the accepted set to score-passing spectra.
     score_ok = psms["Score"] >= min_score if min_score > 0 else pd.Series(data=True, index=seq.index)
     mapped = mapped_raw & score_ok
-    # search-validation stage: default passes every mapped spectrum (0 filtering); a real mask filters.
-    # The mask is positional (one bool per psms row, same order); mismatched length fails loud rather
-    # than silently realigning by label and scrambling/dropping spectra.
-    if search_pass is None:
-        searched = mapped
-    else:
-        if len(search_pass) != len(psms):
-            raise ValueError(f"search_pass length {len(search_pass)} != psms rows {len(psms)}")
-        searched = mapped & pd.Series(search_pass.to_numpy(dtype=bool), index=seq.index)
     q_ok = q <= q_cutoff
-    conf = searched & q_ok  # accepted = score-passing (via mapped) AND mapped AND FDR-passing
+    accepted = mapped & q_ok
     edges: list[tuple[str, str, int]] = [
         ("acquired", len_pass, length_pass),
         ("acquired", "length filtered", max(raw_n - length_pass, 0)),
@@ -502,23 +486,19 @@ def spectrum_funnel_edges(  # noqa: PLR0913
     edges += [
         (map_src, "mapped", int(mapped.sum())),
         (map_src, "unmapped", int((score_ok & ~mapped_raw).sum())),
-        ("mapped", "search pass", int(searched.sum())),
-        ("mapped", "search filtered", int((mapped & ~searched).sum())),
-        ("search pass", "accepted", int(conf.sum())),
-        ("search pass", "FDR filtered", int((searched & ~q_ok).sum())),
+        ("mapped", "accepted", int(accepted.sum())),
+        ("mapped", "FDR filtered", int((mapped & ~q_ok).sum())),
     ]
-    origin = catg.where(~bu, "BCR")
-    edges.extend(("accepted", str(o), int(n)) for o, n in origin[conf].value_counts().items())
-    # Non-BCR origins fan out one more level into public (canonical genome) vs personal (differs from
-    # canonical at the DNA level). BOTH edges are always emitted (a fully-partitioned, conserved split:
-    # public + personal == accepted->category), even when one class is 0 -- this is what lets the cohort
-    # sum per-donor funnels correctly. Redundant single-class forks are collapsed for *display* by
-    # :func:`collapse_single_class_forks`. BCR keeps its donor-sharing public/private clone split (added
-    # in cohort_funnel_edges), so it is not re-forked here.
-    # conf spectra are all mapped, so personal is defined (no NaN) for this subset.
-    acc = pd.DataFrame({"origin": origin[conf], "personal": personal[conf].astype(bool)})
-    nonbcr = acc[acc["origin"] != "BCR"]
-    for cat, sub in nonbcr.groupby("origin"):
+    origin = catg.where(~is_ig_exclusive, "IG")
+    edges.extend(("accepted", str(label), int(count)) for label, count in origin[accepted].value_counts().items())
+    # Non-IG origins fan out one more level into public (canonical genome) vs personal (differs from
+    # canonical at the DNA level). Both edges are emitted, even when one class is zero, so per-sample
+    # funnels remain fully partitioned and summable. Redundant single-class forks are collapsed only
+    # for display. IG instead gets a cohort-level shared/sample-exclusive peptide split.
+    # Accepted spectra are all mapped, so personal is defined (no NaN) for this subset.
+    selected = pd.DataFrame({"origin": origin[accepted], "personal": personal[accepted].astype(bool)})
+    non_ig = selected[selected["origin"] != "IG"]
+    for cat, sub in non_ig.groupby("origin"):
         n_personal = int(sub["personal"].sum())
         edges.append((str(cat), f"{cat} public", int(len(sub) - n_personal)))
         edges.append((str(cat), f"{cat} personal", n_personal))
@@ -529,8 +509,8 @@ def collapse_single_class_forks(edges: list[tuple[str, str, int]]) -> list[tuple
     """Drop the public/personal fork of any category with <2 non-zero classes so it renders as a single
     leaf instead of a redundant duplicate node.
 
-    Display-only: the input edges stay fully partitioned and conserved (the category leaf still carries
-    the full ``accepted -> category`` inflow). BCR's public/private *clones* fork is left untouched.
+    Display-only: the input edges stay fully partitioned and conserved. The IG
+    shared/sample-exclusive fork is left untouched.
     """
     kids: dict[str, list[tuple[str, int]]] = {}
     for s, t, c in edges:
@@ -540,21 +520,20 @@ def collapse_single_class_forks(edges: list[tuple[str, str, int]]) -> list[tuple
     return [(s, t, c) for s, t, c in edges if (s, t) not in drop]
 
 
-def bcr_peptide_counts(
-    psms: pd.DataFrame, prov: pd.DataFrame, q_cutoff: float, *, q_col: str = "Q_realization", min_score: float = 0.0
+def ig_peptide_counts(
+    psms: pd.DataFrame, prov: pd.DataFrame, q_cutoff: float, *, min_score: float = 0.0
 ) -> pd.DataFrame:
-    """Accepted BCR-unique de novo peptides and their accepted-spectrum counts.
+    """Return accepted IG-exclusive peptides and their accepted-spectrum counts.
 
-    Written per donor so the cohort step can decide public (peptide in >=2 donors) vs private (single
-    donor) and re-split the BCR spectra accordingly. ``min_score`` must match the funnel's score floor:
-    only spectra with ``Score >= min_score`` of FDR-passing BCR peptides are counted, so the per-donor
-    BCR total here equals the funnel's ``accepted -> BCR`` (keeping the cohort BCR conservation invariant).
+    Written per sample so the cohort step can split IG-exclusive peptides into shared (present in at
+    least two samples) and sample-exclusive groups. ``min_score`` must match the funnel's score floor,
+    keeping the per-sample IG total equal to the funnel's ``accepted -> IG`` edge.
     """
-    if "bcr_unique" not in prov.columns or len(prov) == 0:
+    if "ig_exclusive" not in prov.columns or len(prov) == 0:
         return pd.DataFrame(columns=["peptide", "n_spectra"])
-    per_pep = prov.groupby("peptide").agg(bcr_unique=("bcr_unique", "any"), Q=(q_col, "min"))
-    bcr = set(per_pep.index[per_pep["bcr_unique"] & (per_pep["Q"] <= q_cutoff)])
-    accepted_spectra = psms[psms["Sequence"].isin(bcr) & (psms["Score"] >= min_score)]
+    per_pep = prov.groupby("peptide").agg(ig_exclusive=("ig_exclusive", "any"), Q=("Q_realization", "min"))
+    ig = set(per_pep.index[per_pep["ig_exclusive"] & (per_pep["Q"] <= q_cutoff)])
+    accepted_spectra = psms[psms["Sequence"].isin(ig) & (psms["Score"] >= min_score)]
     counts = accepted_spectra["Sequence"].value_counts()
     return pd.DataFrame({"peptide": counts.index.tolist(), "n_spectra": counts.to_numpy().astype(int)})
 
@@ -570,25 +549,23 @@ CATEGORY_SPLIT_COLUMNS = [
 ]
 
 
-def category_public_personal(
-    psms: pd.DataFrame, prov: pd.DataFrame, q_cutoff: float, *, q_col: str = "Q_realization"
-) -> pd.DataFrame:
+def category_public_personal(psms: pd.DataFrame, prov: pd.DataFrame, q_cutoff: float) -> pd.DataFrame:
     """Accepted spectra & peptides per origin category, with the personal count under BOTH definitions.
 
     Reports, per category, the totals plus the *personal* count (spectra and peptides) under both the
     strict (every realization carries a VCF variant; no canonical mapping) and inclusive (any realization
     carries a variant) DNA-level definitions; public counts are ``n_spectra/peptides`` minus the personal
-    ones. The Sankey fork uses the strict definition. BCR is reported here on this canonical/variant axis;
-    the cohort Sankey separately splits BCR by donor-sharing (public/private clones). Columns:
+    ones. The Sankey fork uses the strict definition. IG is reported here on this canonical/variant axis;
+    the cohort Sankey separately splits IG-exclusive peptides by sample sharing. Columns:
     :data:`CATEGORY_SPLIT_COLUMNS`.
     """
-    per_pep = _per_peptide(prov, q_col)
+    per_pep = _per_peptide(prov)
     acc = per_pep[per_pep["Q"] <= q_cutoff]
     if acc.empty:
         return pd.DataFrame(columns=CATEGORY_SPLIT_COLUMNS)
     counts = psms["Sequence"].value_counts()
     acc = acc.assign(
-        category=acc["category"].where(~acc["bcr_unique"], "BCR"),
+        category=acc["category"].where(~acc["ig_exclusive"], "IG"),
         n_spectra=[int(counts.get(p, 0)) for p in acc.index],
     )
     acc = acc.assign(
@@ -610,37 +587,35 @@ def category_public_personal(
     return g[CATEGORY_SPLIT_COLUMNS].astype({c: int for c in CATEGORY_SPLIT_COLUMNS if c != "category"})
 
 
-def cohort_funnel_edges(funnels: list[pd.DataFrame], bcr_tables: list[pd.DataFrame]) -> list[tuple[str, str, int]]:
-    """Sum per-donor funnels and add a BCR sub-level splitting into public/private clones.
+def cohort_funnel_edges(funnels: list[pd.DataFrame], ig_tables: list[pd.DataFrame]) -> list[tuple[str, str, int]]:
+    """Sum per-sample funnels and split IG-exclusive peptides by sample sharing.
 
-    The BCR origin gets its own stage: ``accepted -> BCR -> {public clones, private clones}``.
-    A BCR-unique peptide is *public* if it is a confident BCR hit in >=2 donors, else *private*;
-    each donor's spectra for that peptide flow to the matching child. Spectra are donor-private,
-    so summing the non-BCR funnel edges across donors is exact. Without per-donor BCR tables the
-    merged ``accepted -> BCR`` leaf is kept (no spectra are dropped, but no split is possible).
+    The IG origin gets its own stage: ``accepted -> IG -> {shared peptides,
+    sample-exclusive peptides}``. An IG-exclusive peptide is shared when it is accepted in at least
+    two samples; otherwise it is sample-exclusive. A PSM belongs to one sample, so summing non-IG
+    funnel edges across samples is exact. Without per-sample IG tables, the merged ``accepted -> IG``
+    leaf is retained.
     """
     summed = pd.concat(funnels, ignore_index=True).groupby(["source", "target"], sort=False)["count"].sum()
-    edges = [(s, t, int(c)) for (s, t), c in summed.items() if not (s == "accepted" and t == "BCR")]
-    bcr_total = int(summed.get(("accepted", "BCR"), 0))
-    tagged = [tab.assign(donor=i) for i, tab in enumerate(bcr_tables) if len(tab)]
+    edges = [(s, t, int(c)) for (s, t), c in summed.items() if not (s == "accepted" and t == "IG")]
+    ig_total = int(summed.get(("accepted", "IG"), 0))
+    tagged = [tab.assign(sample=i) for i, tab in enumerate(ig_tables) if len(tab)]
     if tagged:
-        allb = pd.concat(tagged, ignore_index=True)
-        is_public = allb["peptide"].map(allb.groupby("peptide")["donor"].nunique()) >= 2
-        private = int(allb.loc[~is_public, "n_spectra"].sum())
-        public = int(allb.loc[is_public, "n_spectra"].sum())
-        # The BCR sub-level is a pure re-split of the funnel-summed BCR total: the per-donor bcr tables
-        # must account for exactly the spectra the funnel routed to BCR. Fail loud on any divergence
-        # (e.g. a future search mask threaded into the funnel but not into bcr_peptide_counts).
-        if public + private != bcr_total:
+        all_ig = pd.concat(tagged, ignore_index=True)
+        is_shared = all_ig["peptide"].map(all_ig.groupby("peptide")["sample"].nunique()) >= 2
+        sample_exclusive = int(all_ig.loc[~is_shared, "n_spectra"].sum())
+        shared = int(all_ig.loc[is_shared, "n_spectra"].sum())
+        # This sub-level only re-splits the funnel-summed IG total; both count paths must agree.
+        if shared + sample_exclusive != ig_total:
             raise ValueError(
-                f"BCR spectra mismatch: funnel-summed accepted->BCR = {bcr_total}, but bcr tables "
-                f"public+private = {public + private}; the two BCR count paths disagree."
+                f"IG spectra mismatch: funnel-summed accepted->IG = {ig_total}, but IG tables "
+                f"shared+sample-exclusive = {shared + sample_exclusive}."
             )
-        edges.append(("accepted", "BCR", bcr_total))
-        if private:
-            edges.append(("BCR", "private clones", private))
-        if public:
-            edges.append(("BCR", "public clones", public))
-    elif bcr_total:
-        edges.append(("accepted", "BCR", bcr_total))
+        edges.append(("accepted", "IG", ig_total))
+        if sample_exclusive:
+            edges.append(("IG", "sample-exclusive peptides", sample_exclusive))
+        if shared:
+            edges.append(("IG", "shared peptides", shared))
+    elif ig_total:
+        edges.append(("accepted", "IG", ig_total))
     return edges

@@ -1,4 +1,4 @@
-from alphanovo.proteogenomics.translate import iter_orfs, translate_frame
+from kaleidoscope.translate import iter_orfs, translate_frame
 
 
 def test_translate_frame0():

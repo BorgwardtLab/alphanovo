@@ -18,10 +18,10 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import cache
 
 import ahocorasick
 
-from alphanovo.proteogenomics.orf import Orf
 from alphanovo.utils.anchor_bag_matcher import (
     _compute_element_lengths,
     _select_seed_anchor,
@@ -31,6 +31,7 @@ from alphanovo.utils.anchor_bag_matcher import (
     parse_pattern,
 )
 from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
+from kaleidoscope.orf import Orf
 
 __all__ = [
     "Hit",
@@ -43,19 +44,26 @@ __all__ = [
 ]
 
 
-def normalized_swaps() -> list[tuple[str, str]]:
+def normalized_swaps() -> tuple[tuple[str, str], ...]:
     """The full di-AA mass-equivalent swap table with both fragments I/L-collapsed.
 
     Returns
     -------
-    list[tuple[str, str]]
+    tuple[tuple[str, str], ...]
         Each element is ``(orig, repl)`` with both strings I/L-normalized via
         :func:`~alphanovo.utils.anchor_bag_matcher.normalize_il`.
     """
-    return [(normalize_il(o), normalize_il(r)) for o, r in build_swap_table()]
+    return tuple((normalize_il(orig), normalize_il(repl)) for orig, repl in build_swap_table())
 
 
-def bag_variants(bag: Counter, swaps: list[tuple[str, str]]) -> list[Counter]:
+@cache
+def _anchor_variants(anchor: str, swaps: tuple[tuple[str, str], ...]) -> tuple[str, ...]:
+    """Return an anchor followed by its deterministic single-swap mass equivalents."""
+    variants = generate_variants(anchor, list(swaps))
+    return (anchor, *sorted(variants, key=lambda variant: (len(variant), variant)))
+
+
+def bag_variants(bag: Counter, swaps: tuple[tuple[str, str], ...]) -> list[Counter]:
     """Bag multiset plus every single-substitution mass-equivalent multiset.
 
     A swap ``(orig, repl)`` applies when ``Counter(orig)`` is a sub-multiset of ``bag``;
@@ -66,7 +74,7 @@ def bag_variants(bag: Counter, swaps: list[tuple[str, str]]) -> list[Counter]:
     ----------
     bag : Counter
         The amino-acid multiset of a single bag element.
-    swaps : list[tuple[str, str]]
+    swaps : tuple[tuple[str, str], ...]
         The mass-equivalent swap table from :func:`normalized_swaps`.
 
     Returns
@@ -85,12 +93,14 @@ def bag_variants(bag: Counter, swaps: list[tuple[str, str]]) -> list[Counter]:
     return variants
 
 
-def verify_pattern(elements: list[str | Counter], seq: str, start: int, swaps: list[tuple[str, str]]) -> int | None:
+def verify_pattern(
+    elements: list[str | Counter], seq: str, start: int, swaps: tuple[tuple[str, str], ...]
+) -> int | None:
     """End index of the first full match of ``elements`` at ``start`` in ``seq`` (I/L-normalized).
 
-    Anchors match exactly; bags match a contiguous window whose multiset equals the bag's
-    multiset or a single-substitution mass-equivalent (variable length). Backtracks across
-    bag length choices because a later anchor can rule out a greedy bag read.
+    Anchors and bags accept a single mass-equivalent substitution per element, including
+    variable-length replacements. Matching backtracks because a later element can rule out
+    an earlier length choice.
 
     Parameters
     ----------
@@ -100,7 +110,7 @@ def verify_pattern(elements: list[str | Counter], seq: str, start: int, swaps: l
         The I/L-normalized ORF sequence to search within.
     start : int
         Position in ``seq`` where matching should begin.
-    swaps : list[tuple[str, str]]
+    swaps : tuple[tuple[str, str], ...]
         The mass-equivalent swap table from :func:`normalized_swaps`.
 
     Returns
@@ -112,9 +122,12 @@ def verify_pattern(elements: list[str | Counter], seq: str, start: int, swaps: l
         return start
     elem, rest = elements[0], elements[1:]
     if isinstance(elem, str):
-        end = start + len(elem)
-        if end <= len(seq) and seq[start:end] == elem:
-            return verify_pattern(rest, seq, end, swaps)
+        for variant in _anchor_variants(elem, swaps):
+            end = start + len(variant)
+            if end <= len(seq) and seq[start:end] == variant:
+                resolved = verify_pattern(rest, seq, end, swaps)
+                if resolved is not None:
+                    return resolved
         return None
     for variant in bag_variants(elem, swaps):
         end = start + sum(variant.values())
@@ -126,14 +139,13 @@ def verify_pattern(elements: list[str | Counter], seq: str, start: int, swaps: l
 
 
 def verify_prefix_backward(
-    elements: list[str | Counter], seq: str, end: int, swaps: list[tuple[str, str]]
+    elements: list[str | Counter], seq: str, end: int, swaps: tuple[tuple[str, str], ...]
 ) -> int | None:
     """Start index of the first full match of ``elements`` ENDING at ``end`` in ``seq``.
 
-    Mirror of :func:`verify_pattern` consuming elements right-to-left, so a variable-length
-    bag *before* the seed anchor (a length-changing isobaric swap) is matched at its realized
-    length. Anchors match exactly; bags by ``bag_variants`` composition; backtracks across bag
-    length choices.
+    Mirror of :func:`verify_pattern` consuming elements right-to-left. Variable-length
+    isobaric substitutions in anchors or bags before the seed are matched at their realized
+    lengths, with backtracking across length choices.
 
     Parameters
     ----------
@@ -143,7 +155,7 @@ def verify_prefix_backward(
         The I/L-normalized ORF sequence.
     end : int
         The position the prefix must end at (the seed anchor's start).
-    swaps : list[tuple[str, str]]
+    swaps : tuple[tuple[str, str], ...]
         The mass-equivalent swap table from :func:`normalized_swaps`.
 
     Returns
@@ -155,9 +167,12 @@ def verify_prefix_backward(
         return end
     elem, rest = elements[-1], elements[:-1]
     if isinstance(elem, str):
-        start = end - len(elem)
-        if start >= 0 and seq[start:end] == elem:
-            return verify_prefix_backward(rest, seq, start, swaps)
+        for variant in _anchor_variants(elem, swaps):
+            start = end - len(variant)
+            if start >= 0 and seq[start:end] == variant:
+                resolved = verify_prefix_backward(rest, seq, start, swaps)
+                if resolved is not None:
+                    return resolved
         return None
     for variant in bag_variants(elem, swaps):
         start = end - sum(variant.values())
@@ -176,10 +191,6 @@ class Hit:
     match_len: int  # residues matched in the ORF (the realized window length)
     resolved_seq: str = ""  # orf.seq[aa_start : aa_start + match_len] — the genome-supported ordering
     order_unverified: bool = False  # True for sub-floor fallback patterns (literal order only)
-
-    def matched_len(self) -> int:
-        """Number of ORF residues this hit spans (the realized window length)."""
-        return self.match_len
 
 
 @dataclass(frozen=True)
@@ -226,8 +237,8 @@ class PeptideSearcher:
     """
 
     def __init__(self, patterns: set[str], *, isobaric: bool = True, min_seed: int | None = None) -> None:  # noqa: C901
-        self._swaps = normalized_swaps() if isobaric else []
         string_swaps = build_swap_table() if isobaric else []
+        self._swaps = tuple((normalize_il(orig), normalize_il(repl)) for orig, repl in string_swaps)
         entries: dict[str, list] = {}
 
         def add_exact(literal: str, pattern: str, *, order_unverified: bool) -> None:
@@ -261,7 +272,8 @@ class PeptideSearcher:
                 else:
                     seed_idx, anchor, _offset = _select_seed_anchors_spaced(elements, lengths)[0]
                 key = normalize_il(anchor)
-                entries.setdefault(key, []).append(_Seed(pat, len(key), seed_idx, tuple(elements)))
+                for variant in _anchor_variants(key, self._swaps):
+                    entries.setdefault(variant, []).append(_Seed(pat, len(variant), seed_idx, tuple(elements)))
             else:
                 add_exact(pat.replace("[", "").replace("]", ""), pat, order_unverified=True)
 

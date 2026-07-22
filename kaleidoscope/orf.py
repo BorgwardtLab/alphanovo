@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
-from alphanovo.proteogenomics.coordinate_map import CoordinateMap, RefPos, SupportsRefLookup
-from alphanovo.proteogenomics.translate import iter_orfs, translate_frame
+from kaleidoscope.coordinate_map import CoordinateMap, RefPos, SupportsRefLookup
+from kaleidoscope.translate import iter_orfs, translate_frame
 
 _COMP = str.maketrans("ACGTN", "TGCAN")
 
@@ -23,7 +23,7 @@ class OrfLocus:
     chrom_len: int
     coord_map: SupportsRefLookup
     is_decoy: bool = False
-    extra: dict = field(default_factory=dict)
+    genomic_strand: str | None = None
 
     def _personalized_pos(self, nt_index_in_frame: int) -> int:
         """nt_index_in_frame is 0-based within the translated (possibly rc) sequence after `frame`."""
@@ -46,15 +46,11 @@ class Orf:
     locus: OrfLocus
 
 
-def six_frame_orfs(
-    chrom: str, seq: str, coord_map: CoordinateMap, min_len: int, *, is_decoy: bool = False
-) -> list[Orf]:
+def six_frame_orfs(seq: str, coord_map: CoordinateMap, min_len: int, *, is_decoy: bool = False) -> list[Orf]:
     """Return all stop-free ORFs (both strands, three frames each) of ``seq``.
 
     Parameters
     ----------
-    chrom : str
-        Chromosome name (unused for resolution but kept for symmetry).
     seq : str
         Personalized chromosome sequence.
     coord_map : CoordinateMap

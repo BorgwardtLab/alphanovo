@@ -44,6 +44,9 @@ dependencies = [
 readme = "README.md"
 license = {file = "LICENSE"}
 
+[project.scripts]
+kaleidoscope = "kaleidoscope.cli:main"
+
 [tool.setuptools.dynamic]
 version = {attr = "alphanovo.__version__"}
 
@@ -85,7 +88,7 @@ requires-dist = [
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["alphanovo*"]
+include = ["alphanovo*", "kaleidoscope*"]
 
 [tool.ruff]
 line-length = 120
@@ -161,7 +164,7 @@ ignore = [
     "ANN",
     "ARG"
 ]
-"tests/proteogenomics/**.py" = [
+"tests/kaleidoscope/**.py" = [
     "PT018",   # multi-part asserts are fine in tests
     "PLC0415", # local imports inside test functions are intentional
     "PERF401", # explicit loops in test data builders read clearer
@@ -176,7 +179,7 @@ ignore = [
 
 
 [tool.ty.src]
-include = ["alphanovo"]
+include = ["alphanovo", "kaleidoscope"]
 
 [tool.ty.rules]
 unresolved-import = "ignore"
@@ -201,7 +204,7 @@ invalid-method-override = "ignore"
 
 [tool.pytest.ini_options]
 # addopts = "-n auto"
-testpaths = ["./tests/", "./alphanovo/"]
+testpaths = ["./tests/", "./alphanovo/", "./kaleidoscope/"]
 python_files = ["test_*.py"]
 addopts = [
     "--xdoctest-modules",

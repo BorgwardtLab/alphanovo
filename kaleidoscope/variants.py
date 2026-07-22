@@ -9,7 +9,6 @@ from loguru import logger
 
 @dataclass(frozen=True)
 class SmallVariant:
-    chrom: str
     pos: int
     ref: str
     alt: str
@@ -51,7 +50,7 @@ def read_small_variants(path: str) -> dict[str, list[SmallVariant]]:
                 logger.warning("multiallelic {} at {}:{}; keeping first ALT {}", vid, chrom, pos1, alts[0])
             alt = alts[0]
             pos0, r, a = _trim(pos1, ref, alt)
-            out.setdefault(chrom, []).append(SmallVariant(chrom, pos0, r, a, vid))
+            out.setdefault(chrom, []).append(SmallVariant(pos0, r, a, vid))
     for variants in out.values():
         variants.sort(key=lambda v: v.pos)
     return out

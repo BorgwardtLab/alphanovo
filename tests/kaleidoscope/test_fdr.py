@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from alphanovo.proteogenomics.fdr import ecdf_fdr
+from kaleidoscope.fdr import ecdf_fdr
 
 FIXTURE = Path(__file__).parents[1] / "test_data" / "proteogenomics" / "fdr_fixture.csv"
 

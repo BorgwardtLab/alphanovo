@@ -1,11 +1,10 @@
 import numpy as np
 
-from alphanovo.proteogenomics.annotate import GtfIndex
-from alphanovo.proteogenomics.decoy import reverse_sequence
-from alphanovo.proteogenomics.orf import revcomp
-from alphanovo.proteogenomics.parallel import map_peptides
-from alphanovo.proteogenomics.search import PeptideSearcher, normalize_il
-from alphanovo.proteogenomics.translate import CODON_TABLE, translate_frame
+from kaleidoscope.annotate import GtfIndex
+from kaleidoscope.orf import revcomp
+from kaleidoscope.parallel import map_peptides
+from kaleidoscope.search import PeptideSearcher, normalize_il
+from kaleidoscope.translate import CODON_TABLE, translate_frame
 
 _INV = {v: k for k, v in CODON_TABLE.items()}
 
@@ -49,7 +48,7 @@ def test_windowing_and_worker_count_are_equivalent(tmp_path):
 
     def prov(window_size, n_workers):
         table, _realizations = map_peptides(
-            ref, {}, {}, [], gtf, searcher, scores, _seqmap(pep), "d", window_size=window_size, n_workers=n_workers
+            ref, {}, {}, gtf, searcher, scores, _seqmap(pep), "d", window_size=window_size, n_workers=n_workers
         )
         return table
 
@@ -76,28 +75,28 @@ def _biotype_gtf(tmp_path, spans) -> GtfIndex:
     return GtfIndex.from_file(str(p))
 
 
-def test_bcr_unique_when_peptide_maps_only_to_ig(tmp_path):
+def test_ig_exclusive_when_peptide_maps_only_to_ig(tmp_path):
     pep = normalize_il("ACDEFGHIK")
     ref = {"1": "GGG" * 5 + "".join(_INV[a] for a in "ACDEFGHIK") + "TAA"}
     gtf = _biotype_gtf(tmp_path, [(1, len(ref["1"]), "IG_C_gene")])
     prov, _realizations = map_peptides(
-        ref, {}, {}, [], gtf, PeptideSearcher({pep}), {pep: 0.9}, _seqmap(pep), "d", n_workers=1
+        ref, {}, {}, gtf, PeptideSearcher({pep}), {pep: 0.9}, _seqmap(pep), "d", n_workers=1
     )
     row = prov[prov["peptide"] == pep].iloc[0]
-    assert bool(row["maps_ig"]) and not bool(row["maps_nonig"]) and bool(row["bcr_unique"])
+    assert bool(row["maps_ig"]) and not bool(row["maps_nonig"]) and bool(row["ig_exclusive"])
 
 
-def test_not_bcr_unique_when_peptide_also_maps_outside_ig(tmp_path):
+def test_not_ig_exclusive_when_peptide_also_maps_outside_ig(tmp_path):
     block = "GGG" * 5 + "".join(_INV[a] for a in "ACDEFGHIK") + "TAA"
     ref = {"1": block + block}  # same peptide in both halves
     h = len(block)
     gtf = _biotype_gtf(tmp_path, [(1, h, "IG_C_gene"), (h + 1, 2 * h, "protein_coding")])
     pep = normalize_il("ACDEFGHIK")
     prov, _realizations = map_peptides(
-        ref, {}, {}, [], gtf, PeptideSearcher({pep}), {pep: 0.9}, _seqmap(pep), "d", n_workers=1
+        ref, {}, {}, gtf, PeptideSearcher({pep}), {pep: 0.9}, _seqmap(pep), "d", n_workers=1
     )
     row = prov[prov["peptide"] == pep].iloc[0]
-    assert bool(row["maps_ig"]) and bool(row["maps_nonig"]) and not bool(row["bcr_unique"])
+    assert bool(row["maps_ig"]) and bool(row["maps_nonig"]) and not bool(row["ig_exclusive"])
 
 
 def test_pattern_fans_out_to_two_loci(tmp_path):
@@ -106,7 +105,7 @@ def test_pattern_fans_out_to_two_loci(tmp_path):
     gtf = _coding_gtf(tmp_path, len(ref["1"]))
     pep = normalize_il("ACDEFGHIK")
     prov, realizations = map_peptides(
-        ref, {}, {}, [], gtf, PeptideSearcher({pep}), {pep: 0.9}, _seqmap(pep), "d", window_size=10_000, n_workers=1
+        ref, {}, {}, gtf, PeptideSearcher({pep}), {pep: 0.9}, _seqmap(pep), "d", window_size=10_000, n_workers=1
     )
     assert (prov["peptide"] == pep).sum() == 2  # two loci -> two rows
     assert (realizations["resolved_seq"] == pep).any()
@@ -115,14 +114,13 @@ def test_pattern_fans_out_to_two_loci(tmp_path):
 def test_decoy_realization_is_flagged(tmp_path):
     rng = np.random.default_rng(0)
     seq = "".join(rng.choice(list("ACGT"), size=900))
-    decoy_only = sorted(_kmers(reverse_sequence(seq)) - _kmers(seq))
+    decoy_only = sorted(_kmers(seq[::-1]) - _kmers(seq))
     pep = decoy_only[0]
     gtf = _coding_gtf(tmp_path, len(seq))
     prov, realizations = map_peptides(
         {"1": seq},
         {},
         {},
-        [],
         gtf,
         PeptideSearcher({pep}),
         {pep: 0.5},

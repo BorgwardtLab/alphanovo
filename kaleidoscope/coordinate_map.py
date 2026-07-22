@@ -1,4 +1,4 @@
-"""Map positions on a per-donor personalized chromosome back to the reference."""
+"""Map positions on a personalized chromosome back to the reference."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import bisect
 from dataclasses import dataclass
 from typing import Protocol
 
-from alphanovo.proteogenomics.variants import SmallVariant
+from kaleidoscope.variants import SmallVariant
 
 
 @dataclass(frozen=True)

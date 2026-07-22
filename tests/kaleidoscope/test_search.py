@@ -1,24 +1,24 @@
 from collections import Counter
 
-from alphanovo.proteogenomics.coordinate_map import build_personalized_chromosome
-from alphanovo.proteogenomics.orf import six_frame_orfs
-from alphanovo.proteogenomics.search import (
+from alphanovo.utils.anchor_bag_matcher import parse_pattern
+from kaleidoscope.coordinate_map import build_personalized_chromosome
+from kaleidoscope.orf import six_frame_orfs
+from kaleidoscope.search import (
     PeptideSearcher,
     bag_variants,
     normalize_il,
     normalized_swaps,
     verify_pattern,
 )
-from alphanovo.utils.anchor_bag_matcher import parse_pattern
 
 
 def _orfs_for(aa: str):
-    from alphanovo.proteogenomics.translate import CODON_TABLE
+    from kaleidoscope.translate import CODON_TABLE
 
     inv = {v: k for k, v in CODON_TABLE.items()}
     ref = "".join(inv[a] for a in aa) + "TAA"
     seq, m = build_personalized_chromosome("1", ref, [])
-    return list(six_frame_orfs("1", seq, m, min_len=3))
+    return list(six_frame_orfs(seq, m, min_len=3))
 
 
 def test_normalize_il():
@@ -30,7 +30,7 @@ def test_normalize_il():
 def test_finds_peptide_and_resolves_locus():
     ref = "ATGGCTTGTAAA"  # M A C K  on + frame 0
     seq, m = build_personalized_chromosome("1", ref, [])
-    orfs = six_frame_orfs("1", seq, m, min_len=3)
+    orfs = six_frame_orfs(seq, m, min_len=3)
     s = PeptideSearcher({normalize_il("MACK")})
     hits = [h for h in s.search(orfs) if h.pattern == "MACK"]
     assert hits
@@ -40,12 +40,10 @@ def test_finds_peptide_and_resolves_locus():
 
 
 def test_il_equivalence_matches():
-    ref = "ATGGCTTGTAAA"
-    seq, m = build_personalized_chromosome("1", ref, [])
-    orfs = six_frame_orfs("1", seq, m, min_len=3)
-    # search with an I where the DB has L (none here) — use a peptide containing I/L
-    s = PeptideSearcher({normalize_il("MACK")})
-    assert any(h.pattern == "MACK" for h in s.search(orfs))
+    orfs = _orfs_for("MALCK")
+    searcher = PeptideSearcher({"MAICK"})
+
+    assert any(hit.pattern == "MAICK" and hit.resolved_seq == "MALCK" for hit in searcher.search(orfs))
 
 
 def test_no_bag_pattern_matches_like_today_and_sets_resolved_seq():
@@ -80,11 +78,42 @@ def test_no_bag_isobaric_uses_full_swap_table():
     assert any(h.pattern == "MACKADFHIK" and "EG" in h.resolved_seq for h in s.search(orfs))
 
 
+def test_no_bag_search_supports_every_mass_equivalent_fragment():
+    swaps = normalized_swaps()
+    patterns = {f"M{original}K" for original, _replacement in swaps}
+    references = {f"M{replacement}K" for _original, replacement in swaps}
+    orfs = [orf for reference in references for orf in _orfs_for(reference) if orf.seq == reference]
+
+    found = {(hit.pattern, hit.resolved_seq) for hit in PeptideSearcher(patterns).search(orfs)}
+    expected = {(f"M{original}K", f"M{replacement}K") for original, replacement in swaps}
+
+    assert expected <= found
+
+
 def test_bag_variants_includes_identity_and_mass_equivalents():
     swaps = normalized_swaps()
     variants = bag_variants(Counter("NPT"), swaps)  # N == GG by mass
     assert Counter("NPT") in variants
     assert Counter("GGPT") in variants  # N -> GG expands the multiset by one residue
+
+
+def test_searchable_bag_patterns_apply_isobaric_swaps_to_anchors():
+    cases = [
+        ("AD[N]MACKDEFHIK", "EGNMACKDEFHIK"),
+        ("MACKAD[N]FHIK", "MACKEGNFHIK"),
+        ("MACKDEF[N]ADHIK", "MACKDEFNEGHIK"),
+    ]
+
+    for pattern, reference in cases:
+        hits = PeptideSearcher({pattern}).search(_orfs_for(reference))
+        assert any(hit.pattern == pattern and hit.resolved_seq == reference for hit in hits)
+
+
+def test_bag_variants_support_every_mass_equivalent_fragment():
+    swaps = normalized_swaps()
+
+    for original, replacement in swaps:
+        assert Counter(replacement) in bag_variants(Counter(original), swaps)
 
 
 def test_verify_matches_bag_in_genome_order():

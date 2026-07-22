@@ -7,9 +7,9 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
-from alphanovo.proteogenomics.coordinate_map import RefPos
+from kaleidoscope.coordinate_map import RefPos
 
-CATEGORY_PRIORITY = ["CDS", "5'UTR", "3'UTR", "off-frame-CDS", "ncRNA", "intronic", "intergenic", "antisense", "fusion"]
+CATEGORY_PRIORITY = ["CDS", "5'UTR", "3'UTR", "off-frame-CDS", "ncRNA", "intronic", "intergenic", "antisense"]
 _RANK = {c: i for i, c in enumerate(CATEGORY_PRIORITY)}
 _BIOTYPE = re.compile(r'gene_biotype "([^"]+)"')
 _TXID = re.compile(r'transcript_id "([^"]+)"')
@@ -65,10 +65,10 @@ class GtfIndex:
 
     @staticmethod
     def _overlaps(feats: list[_Feat], pos: int, strand: str | None) -> list[_Feat]:
-        starts = [f.start for f in feats]
-        i = bisect.bisect_right(starts, pos)
+        i = bisect.bisect_right(feats, pos, key=lambda feat: feat.start)
         hit = []
-        for f in feats[:i][::-1]:
+        for j in range(i - 1, -1, -1):
+            f = feats[j]
             if f.end <= pos:
                 continue
             if strand is None or f.strand == strand:
@@ -91,7 +91,7 @@ class GtfIndex:
         return False
 
     def categorize(self, chrom: str, pos: int, strand: str, *, codon_start: int | None = None) -> str:  # noqa: PLR0911
-        # genomic-category cascade: many early returns are clearer than nesting (cf. plasma_bcr).
+        # Early returns keep the genomic-category priority cascade explicit.
         if pos < 0:
             return "intergenic"
         same_genes = self._overlaps(self.genes.get(chrom, []), pos, strand)
@@ -138,14 +138,12 @@ class GtfIndex:
         return "3'UTR" if strand == "+" else "5'UTR"
 
     def is_ig(self, chrom: str, pos: int, strand: str) -> bool:
-        """True if ``pos`` falls in an immunoglobulin (IG_*) gene on the same strand (BCR locus)."""
+        """Return whether ``pos`` falls in an immunoglobulin (IG_*) gene on the same strand."""
         if pos < 0:
             return False
         return bool(self._overlaps(self.ig.get(chrom, []), pos, strand))
 
-    def categorize_locus(self, refpos: RefPos, strand: str, track: str) -> str:
-        if track == "junction":
-            return "fusion"
+    def categorize_locus(self, refpos: RefPos, strand: str) -> str:
         if refpos.is_inserted or refpos.pos < 0:
             return "intergenic"
         # refpos is the peptide's first nucleotide, i.e. a codon start in the hit's frame

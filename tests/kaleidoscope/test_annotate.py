@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from alphanovo.proteogenomics.annotate import GtfIndex, collapse_priority
+from kaleidoscope.annotate import GtfIndex, collapse_priority
 
 GTF = str(Path(__file__).parents[1] / "test_data" / "proteogenomics" / "toy_features.gtf")
 

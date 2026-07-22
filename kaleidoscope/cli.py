@@ -1,4 +1,4 @@
-"""End-to-end per-donor proteogenomic mapping CLI."""
+"""End-to-end per-sample proteogenomic mapping CLI."""
 
 from __future__ import annotations
 
@@ -8,30 +8,30 @@ import pandas as pd
 import typer
 from loguru import logger
 
-from alphanovo.proteogenomics.annotate import GtfIndex, collapse_priority
-from alphanovo.proteogenomics.deliverables import (
-    bcr_peptide_counts,
+from alphanovo.utils.fasta_mapping import parse_fasta
+from kaleidoscope.annotate import GtfIndex, collapse_priority
+from kaleidoscope.deliverables import (
     category_public_personal,
     category_summary,
     cohort_funnel_edges,
     collapse_single_class_forks,
-    sankey_funnel,
+    ig_peptide_counts,
+    peptide_candidates,
+    sankey_figure,
     spectrum_funnel_edges,
 )
-from alphanovo.proteogenomics.fdr import ecdf_fdr
-from alphanovo.proteogenomics.parallel import default_workers, map_peptides
-from alphanovo.proteogenomics.search import PeptideSearcher, normalize_il
-from alphanovo.proteogenomics.sv_junctions import read_manta_svs
-from alphanovo.proteogenomics.transcriptome import read_exons
-from alphanovo.proteogenomics.variants import read_small_variants
-from alphanovo.utils.fasta_mapping import parse_fasta
+from kaleidoscope.fdr import ecdf_fdr
+from kaleidoscope.parallel import default_workers, map_peptides
+from kaleidoscope.search import PeptideSearcher, normalize_il
+from kaleidoscope.transcriptome import read_exons
+from kaleidoscope.variants import read_small_variants
 
 app = typer.Typer(add_completion=False)
 
 
 @app.callback()
 def _main() -> None:
-    """Per-donor proteogenomic mapping (forces ``run-donor`` to be an explicit subcommand)."""
+    """Kaleidoscope proteogenomic mapping pipeline."""
 
 
 def load_psms(path: str, min_len: int, max_len: int) -> pd.DataFrame:
@@ -41,7 +41,7 @@ def load_psms(path: str, min_len: int, max_len: int) -> pd.DataFrame:
     `sequence_with_bags` anchor-bag string (null/missing -> the resolved `Sequence`, i.e. fully
     resolved). `Score` is the AlphaNovo confidence clamped to [0, 1] (negatives floored at 0).
     Only the length filter is applied here, on the resolved `Sequence`; the de novo score floor
-    (`run_donor`'s `min_score`) is a separate quality gate applied later, at acceptance, not in this pass.
+    (`run_pipeline`'s `min_score`) is a separate quality gate applied later, at acceptance, not in this pass.
     """
     cols = pd.read_csv(path, nrows=0).columns
     usecols = ["peptide_prediction_detokenized_unmodified", "score"]
@@ -61,11 +61,6 @@ def load_psms(path: str, min_len: int, max_len: int) -> pd.DataFrame:
     return df[["Sequence", "Pattern", "Score"]]
 
 
-def load_peptides(path: str, min_len: int, max_len: int) -> dict[str, float]:
-    """Unique search patterns, each keyed to its max PSM `Score`."""
-    return load_psms(path, min_len, max_len).groupby("Pattern")["Score"].max().to_dict()
-
-
 def pattern_seqmap(psms: pd.DataFrame) -> dict[str, str]:
     """Map each search `Pattern` to its de novo `Sequence` (max-score row wins on conflict)."""
     ranked = psms.sort_values("Score", ascending=False).drop_duplicates("Pattern")
@@ -75,45 +70,39 @@ def pattern_seqmap(psms: pd.DataFrame) -> dict[str, str]:
     return dict(zip(ranked["Pattern"], ranked["Sequence"], strict=True))
 
 
-def _annotate_per_key(realizations: pd.DataFrame, key: str) -> pd.DataFrame:
-    """Collapse realizations to one (Annotation, Decoy) per `key`, target-wins.
-
-    Returns a frame with columns [key, "Annotation", "Decoy"]: "T" with the top-priority target
-    category if the key has any target realization, else "D" with the top-priority decoy category.
-    """
+def _annotate_realizations(realizations: pd.DataFrame) -> pd.DataFrame:
+    """Collapse each resolved sequence to one target-winning annotation."""
     rows = []
-    for k, g in realizations.groupby(key):
-        tgt = g[~g["is_decoy"]]
-        if len(tgt):
-            rows.append((k, collapse_priority(tgt["category"]), "T"))
+    for resolved_seq, group in realizations.groupby("resolved_seq"):
+        targets = group[~group["is_decoy"]]
+        if len(targets):
+            rows.append((resolved_seq, collapse_priority(targets["category"]), "T"))
         else:
-            rows.append((k, collapse_priority(g["category"]), "D"))
-    return pd.DataFrame(rows, columns=[key, "Annotation", "Decoy"])
+            rows.append((resolved_seq, collapse_priority(group["category"]), "D"))
+    return pd.DataFrame(rows, columns=["resolved_seq", "Annotation", "Decoy"])
 
 
-def _run_fdr(psms: pd.DataFrame, ann: pd.DataFrame, *, key: str, out_col: str, on: str) -> pd.Series:
-    """Run PSM-level `ecdf_fdr` keyed by `key`; return `key -> min Q` (empty Series if no valid group)."""
-    fdr_in = psms.merge(ann, on=on, how="inner")
-    fdr_in["UniqueGenome"] = "All"
+def _run_realization_fdr(psms: pd.DataFrame, annotations: pd.DataFrame) -> pd.Series:
+    """Return the minimum realization Q-value per resolved sequence."""
+    fdr_input = psms.merge(annotations, on="resolved_seq", how="inner")
     try:
-        fdr_out = ecdf_fdr(fdr_in, seq_col=key, out_col=out_col)
+        fdr_output = ecdf_fdr(fdr_input, seq_col="resolved_seq", out_col="Q_realization")
     except ValueError as exc:
-        logger.warning("{} not computed ({}); keeping Q=1.0", out_col, exc)
+        logger.warning("Q_realization not computed ({}); keeping Q=1.0", exc)
         return pd.Series(dtype=float)
-    return fdr_out.groupby(key)[out_col].min()
+    return fdr_output.groupby("resolved_seq")["Q_realization"].min()
 
 
-def run_donor(  # noqa: PLR0913
+def run_pipeline(  # noqa: PLR0913
     predictions: str,
     ref_fasta: str,
     gtf: str,
     mutect2_vcf: str,
-    manta_vcf: str,
     out_dir: str,
     *,
+    sample: str,
     min_len: int = 8,
     max_len: int = 40,
-    window: int = 120,
     q_cutoff: float = 0.01,
     window_size: int = 20_000_000,
     n_workers: int | None = None,
@@ -123,7 +112,7 @@ def run_donor(  # noqa: PLR0913
     fig_width: int | None = None,
     fig_height: int | None = None,
 ) -> Path:
-    """Run the end-to-end per-donor proteogenomic mapping and write deliverables.
+    """Run end-to-end proteogenomic mapping for one sample and write deliverables.
 
     Parameters
     ----------
@@ -134,15 +123,13 @@ def run_donor(  # noqa: PLR0913
     gtf : str
         Annotation GTF.
     mutect2_vcf : str
-        Mutect2 small-variant VCF (header-only stand-in for ref-only donors).
-    manta_vcf : str
-        Manta structural-variant VCF (header-only stand-in for ref-only donors).
+        Mutect2 small-variant VCF (a header-only file selects reference-only mapping).
     out_dir : str
         Output directory for the deliverables.
+    sample : str
+        Stable sample label written to provenance and figures.
     min_len, max_len : int
         Peptide length filter bounds.
-    window : int
-        SV-junction flank window in nucleotides.
     q_cutoff : float
         FDR Q-value cutoff; ``>= 1.0`` accepts all mapped peptides.
     window_size : int
@@ -159,7 +146,7 @@ def run_donor(  # noqa: PLR0913
         is a QC gate shown alongside the length gate in the funnel (a ``score pass`` / ``low score`` split
         right after length). The FDR and its decoy null are NOT thresholded by score — every peptide is
         still searched and feeds the full null; the gate only restricts the displayed downstream flow and
-        the accepted set. ``0.0`` (default here) disables it; the ``run-donor`` CLI defaults to ``0.9``.
+        the accepted set. ``0.0`` (default here) disables it; the ``run`` CLI defaults to ``0.9``.
     font_size : int
         Sankey count-label font size.
     fig_width, fig_height : int | None
@@ -180,9 +167,8 @@ def run_donor(  # noqa: PLR0913
     gtf_idx = GtfIndex.from_file(gtf)
     exons = read_exons(gtf)
     small = read_small_variants(mutect2_vcf)
-    svs = read_manta_svs(manta_vcf)
     psms = load_psms(predictions, min_len, max_len)
-    patterns = load_peptides(predictions, min_len, max_len)
+    patterns = psms.groupby("Pattern")["Score"].max().to_dict()
     seqmap = pattern_seqmap(psms)
     searcher = PeptideSearcher(set(patterns), min_seed=min_seed)
 
@@ -191,32 +177,30 @@ def run_donor(  # noqa: PLR0913
         ref,
         small,
         exons,
-        svs,
         gtf_idx,
         searcher,
         patterns,
         seqmap,
-        donor=Path(predictions).stem,
+        sample=sample,
         min_len=min_len,
         max_len=max_len,
-        sv_window=window,
         window_size=window_size,
         n_workers=workers,
     )
 
-    seq_real = realizations.assign(Sequence=realizations["pattern"].map(seqmap))
+    sequence = realizations["pattern"].map(seqmap)
 
     # Q_realization: PSM x realization rows keyed by resolved_seq; target-wins target/decoy label.
-    real_ann = _annotate_per_key(realizations, "resolved_seq")  # resolved_seq -> (category, "T"/"D")
+    real_ann = _annotate_realizations(realizations)
     pat2real = realizations[["pattern", "resolved_seq"]].drop_duplicates().rename(columns={"pattern": "Pattern"})
     real_psms = psms.merge(pat2real, on="Pattern", how="inner")
-    qreal = _run_fdr(real_psms, real_ann, key="resolved_seq", out_col="Q_realization", on="resolved_seq")
+    qreal = _run_realization_fdr(real_psms, real_ann)
 
     # decoy class per de novo Sequence; agg on the is_decoy column always yields a Series (robust to
-    # an empty no-hit donor, where groupby(...).apply would return a DataFrame and break .map).
-    if len(seq_real):
-        decoy_by_seq = seq_real.groupby("Sequence")["is_decoy"].agg(
-            lambda d: "B" if d.any() and (~d).any() else ("D" if d.all() else "T")
+    # an empty sample with no hits, where groupby(...).apply would return a DataFrame and break .map).
+    if len(realizations):
+        decoy_by_seq = realizations.groupby(sequence)["is_decoy"].agg(
+            lambda is_decoy: "B" if is_decoy.any() and (~is_decoy).any() else ("D" if is_decoy.all() else "T")
         )
     else:
         decoy_by_seq = pd.Series(dtype="object")
@@ -228,27 +212,21 @@ def run_donor(  # noqa: PLR0913
     prov["accepted"] = (prov["Q_realization"] <= q_cutoff) & (prov["score"] >= min_score)
 
     raw_n = len(pd.read_csv(predictions, usecols=["score"]))
-    edges = spectrum_funnel_edges(
-        psms, prov, raw_n, q_cutoff, min_len, max_len, min_score=min_score, q_col="Q_realization"
-    )
-    # funnel.csv keeps the fully-partitioned public/personal forks (conserved, summable across donors);
+    edges = spectrum_funnel_edges(psms, prov, raw_n, q_cutoff, min_len, max_len, min_score=min_score)
+    # funnel.csv keeps the fully-partitioned public/personal forks (conserved, summable across samples);
     # the Sankey collapses single-class forks for a clean figure.
     pd.DataFrame(edges, columns=["source", "target", "count"]).to_csv(out / "funnel.csv", index=False)
     score_stage = "score -> " if min_score > 0 else ""
-    sankey_funnel(
+    sankey_figure(
         collapse_single_class_forks(edges),
-        str(out / "sankey.html"),
-        title=f"{Path(predictions).stem}: acquired -> length -> {score_stage}map -> search -> FDR -> origin",
+        title=f"{sample}: acquired -> length -> {score_stage}map -> FDR -> origin",
         font_size=font_size,
         width=fig_width,
         height=fig_height,
-    )
-    bcr_peptide_counts(psms, prov, q_cutoff, q_col="Q_realization", min_score=min_score).to_csv(
-        out / "bcr_peptides.csv", index=False
-    )
-    category_public_personal(psms, prov, q_cutoff, q_col="Q_realization").to_csv(
-        out / "category_split.csv", index=False
-    )
+    ).write_html(out / "sankey.html")
+    peptide_candidates(psms, prov).to_csv(out / "peptide_candidates.csv", index=False)
+    ig_peptide_counts(psms, prov, q_cutoff, min_score=min_score).to_csv(out / "ig_peptides.csv", index=False)
+    category_public_personal(psms, prov, q_cutoff).to_csv(out / "category_split.csv", index=False)
 
     prov.to_parquet(out / "provenance.parquet")  # all fan-out rows; `accepted` flags the gate
     category_summary(prov[prov["accepted"]]).to_csv(out / "category_summary.csv", index=False)
@@ -258,73 +236,70 @@ def run_donor(  # noqa: PLR0913
 
 @app.command("cohort-sankey")
 def cohort_sankey_cmd(
-    runs: str = typer.Option(..., help="root dir with per-donor subdirs each containing funnel.csv"),
+    runs: str = typer.Option(..., help="root dir with per-sample subdirs each containing funnel.csv"),
     out_html: str = typer.Option(...),
     font_size: int = typer.Option(12, help="Sankey count-label font size"),
     fig_width: int = typer.Option(0, help="Sankey width in px (0 = responsive); widen for more stage spacing"),
     fig_height: int = typer.Option(0, help="Sankey height in px (0 = responsive)"),
 ) -> None:
-    """Sum every donor's spectrum funnel into one cohort Sankey (spectra don't overlap across donors)."""
+    """Sum every sample's spectrum funnel into one cohort Sankey."""
     files = sorted(Path(runs).glob("*/funnel.csv"))
     if not files:
         raise typer.BadParameter(f"no */funnel.csv under {runs}")
     funnels = [pd.read_csv(f) for f in files]
     empty = pd.DataFrame(columns=["peptide", "n_spectra"])
-    bcr = [
-        pd.read_csv(f.parent / "bcr_peptides.csv") if (f.parent / "bcr_peptides.csv").exists() else empty for f in files
+    ig_tables = [
+        pd.read_csv(f.parent / "ig_peptides.csv") if (f.parent / "ig_peptides.csv").exists() else empty for f in files
     ]
-    edges = cohort_funnel_edges(funnels, bcr)
+    edges = cohort_funnel_edges(funnels, ig_tables)
     score_stage = "score -> " if any(str(s).startswith("score pass") for s, _, _ in edges) else ""
-    sankey_funnel(
+    sankey_figure(
         collapse_single_class_forks(edges),
-        out_html,
-        title=f"cohort ({len(files)} donors): acquired -> length -> {score_stage}map -> search -> FDR -> origin",
+        title=f"cohort ({len(files)} samples): acquired -> length -> {score_stage}map -> FDR -> origin",
         font_size=font_size,
         width=fig_width or None,
         height=fig_height or None,
-    )
-    # Cohort category public/personal table (sum per-donor category_split.csv; spectra are exact as
-    # they are donor-private, peptide counts are peptide-hits summed across donors, not deduplicated).
+    ).write_html(out_html)
+    # Sum each sample's category_split.csv. Spectrum counts are exact because a PSM belongs to one
+    # sample; peptide counts are sample-level peptide hits summed across samples, not deduplicated.
     splits = [pd.read_csv(f.parent / "category_split.csv") for f in files if (f.parent / "category_split.csv").exists()]
     if splits:
         num_cols = [c for c in splits[0].columns if c != "category"]
         cohort_split = pd.concat(splits, ignore_index=True).groupby("category", as_index=False)[num_cols].sum()
         cohort_split.to_csv(Path(out_html).parent / "cohort_category_split.csv", index=False)
-    logger.info("wrote cohort Sankey from {} donors to {}", len(files), out_html)
+    logger.info("wrote cohort Sankey from {} samples to {}", len(files), out_html)
 
 
-@app.command("run-donor")
-def run_donor_cmd(  # noqa: PLR0913
+@app.command("run")
+def run_cmd(  # noqa: PLR0913
+    sample: str = typer.Option(..., help="stable sample label written to provenance and figures"),
     predictions: str = typer.Option(...),
     ref_fasta: str = typer.Option(...),
     gtf: str = typer.Option(...),
     mutect2_vcf: str = typer.Option(...),
-    manta_vcf: str = typer.Option(...),
     out_dir: str = typer.Option(...),
     min_len: int = typer.Option(8),
     max_len: int = typer.Option(40),
-    window: int = typer.Option(120),
     q_cutoff: float = typer.Option(0.01),
     window_size: int = typer.Option(20_000_000),
     n_workers: int = typer.Option(0, help="0 = $SLURM_CPUS_PER_TASK or all local CPUs"),
     min_seed: int = typer.Option(0, help="0 = matcher default (4); set 6 for genome-scale speed"),
     min_score: float = typer.Option(
-        0.9, help="drop de novo predictions with Score < this before search+FDR (0 disables)"
+        0.9, help="accept predictions with Score >= this after full-null FDR calibration (0 disables)"
     ),
     font_size: int = typer.Option(12, help="Sankey count-label font size"),
     fig_width: int = typer.Option(0, help="Sankey width in px (0 = responsive); widen for more stage spacing"),
     fig_height: int = typer.Option(0, help="Sankey height in px (0 = responsive)"),
 ) -> None:
-    run_donor(
+    run_pipeline(
         predictions,
         ref_fasta,
         gtf,
         mutect2_vcf,
-        manta_vcf,
         out_dir,
+        sample=sample,
         min_len=min_len,
         max_len=max_len,
-        window=window,
         q_cutoff=q_cutoff,
         window_size=window_size,
         n_workers=n_workers or None,
@@ -336,5 +311,10 @@ def run_donor_cmd(  # noqa: PLR0913
     )
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """Run the Kaleidoscope command-line interface."""
     app()
+
+
+if __name__ == "__main__":
+    main()

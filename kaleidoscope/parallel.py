@@ -1,8 +1,8 @@
 """Parallel peptide search that scales to hardware via a copy-on-write fork pool.
 
 Work is split into independent units — genomic windows (so a single large chromosome is
-parallelized *within* itself), one transcript unit per contig, and one SV-junction unit — and
-processed by a ``multiprocessing`` fork pool. The reference genome, annotation, and the
+parallelized *within* itself) and one transcript unit per contig — and processed by a
+``multiprocessing`` fork pool. The reference genome, annotation, and the
 Aho-Corasick automaton are loaded once in the parent and inherited read-only by every worker
 (copy-on-write), so memory stays ~constant in the worker count rather than multiplying.
 
@@ -21,15 +21,13 @@ from dataclasses import dataclass
 
 import pandas as pd
 
-from alphanovo.proteogenomics.annotate import GtfIndex
-from alphanovo.proteogenomics.coordinate_map import Block, CoordinateMap, build_personalized_chromosome
-from alphanovo.proteogenomics.decoy import reverse_sequence
-from alphanovo.proteogenomics.deliverables import PROVENANCE_COLUMNS, build_provenance_table
-from alphanovo.proteogenomics.orf import six_frame_orfs
-from alphanovo.proteogenomics.search import Hit, PeptideSearcher, normalize_il
-from alphanovo.proteogenomics.sv_junctions import StructuralVariant, build_junction_orfs
-from alphanovo.proteogenomics.transcriptome import Exon, build_transcript_orfs
-from alphanovo.proteogenomics.variants import SmallVariant
+from kaleidoscope.annotate import GtfIndex
+from kaleidoscope.coordinate_map import Block, CoordinateMap, build_personalized_chromosome
+from kaleidoscope.deliverables import PROVENANCE_COLUMNS, build_provenance_table
+from kaleidoscope.orf import six_frame_orfs
+from kaleidoscope.search import Hit, PeptideSearcher, normalize_il
+from kaleidoscope.transcriptome import Exon, build_transcript_orfs
+from kaleidoscope.variants import SmallVariant
 
 # Read-only state shared with fork-pool workers (set in the parent before the pool is created).
 _STATE: dict = {}
@@ -37,7 +35,7 @@ _STATE: dict = {}
 
 @dataclass(frozen=True)
 class _Unit:
-    kind: str  # "genome" | "transcript" | "sv"
+    kind: str  # "genome" | "transcript"
     chrom: str
     start: int = 0
     end: int = 0
@@ -54,7 +52,7 @@ def _shift_map_to_global(local_map: CoordinateMap, offset: int) -> CoordinateMap
 
 def _lo(hit: Hit) -> int | None:
     """Lowest reference position a hit covers (``None`` if it touches only inserted bases)."""
-    rp = hit.orf.locus.resolve(hit.orf.aa_offset + hit.aa_start, hit.matched_len())
+    rp = hit.orf.locus.resolve(hit.orf.aa_offset + hit.aa_start, hit.match_len)
     valid = [r.pos for r in rp if not r.is_inserted and r.pos >= 0]
     return min(valid) if valid else None
 
@@ -66,18 +64,18 @@ def _reduce(hits: list[Hit]) -> tuple[list[dict], list[dict]]:
     for h in hits:
         by_pat.setdefault(h.pattern, []).append(h)
     records = build_provenance_table(
-        by_pat, _STATE["scores"], _STATE["seqmap"], gtf, _STATE["ref"], _STATE["donor"]
+        by_pat, _STATE["scores"], _STATE["seqmap"], gtf, _STATE["ref"], _STATE["sample"]
     ).to_dict("records")
     realizations: list[dict] = []
     for h in hits:
         abs_start = h.orf.aa_offset + h.aa_start
-        first = h.orf.locus.resolve(abs_start, h.matched_len())[0]
-        gstrand = h.orf.locus.extra.get("genomic_strand", h.orf.locus.strand)
+        first = h.orf.locus.resolve(abs_start, h.match_len)[0]
+        gstrand = h.orf.locus.genomic_strand or h.orf.locus.strand
         realizations.append(
             {
                 "pattern": h.pattern,
                 "resolved_seq": normalize_il(h.resolved_seq),
-                "category": gtf.categorize_locus(first, gstrand, h.orf.locus.track),
+                "category": gtf.categorize_locus(first, gstrand),
                 "is_decoy": h.orf.locus.is_decoy,
             }
         )
@@ -95,13 +93,13 @@ def _genome_unit(unit: _Unit) -> tuple[list[dict], list[dict]]:
     # translated here; ownership (lowest base in [a, b)) then makes every peptide counted exactly once.
     sub = ref[chrom][a : b + overlap]
     win_vars = [
-        SmallVariant(chrom, v.pos - a, v.ref, v.alt, v.vid) for v in variants.get(chrom, []) if a <= v.pos < b + overlap
+        SmallVariant(v.pos - a, v.ref, v.alt, v.vid) for v in variants.get(chrom, []) if a <= v.pos < b + overlap
     ]
     subseq, local_map = build_personalized_chromosome(chrom, sub, win_vars)
     gmap = _shift_map_to_global(local_map, a)
-    hits = searcher.search(six_frame_orfs(chrom, subseq, gmap, min_len))
+    hits = searcher.search(six_frame_orfs(subseq, gmap, min_len))
     decoy_map = CoordinateMap(chrom, [Block(0, len(subseq), chrom, a, "match", None)])
-    hits += searcher.search(six_frame_orfs(chrom, reverse_sequence(subseq), decoy_map, min_len, is_decoy=True))
+    hits += searcher.search(six_frame_orfs(subseq[::-1], decoy_map, min_len, is_decoy=True))
     owned = []
     for h in hits:
         lo = _lo(h)
@@ -123,15 +121,8 @@ def _transcript_unit(unit: _Unit) -> tuple[list[dict], list[dict]]:
     return _reduce(hits)
 
 
-def _sv_unit(unit: _Unit) -> tuple[list[dict], list[dict]]:
-    svs: list[StructuralVariant] = _STATE["svs"]
-    searcher: PeptideSearcher = _STATE["searcher"]
-    hits = searcher.search(build_junction_orfs(svs, _STATE["ref"], _STATE["sv_window"], _STATE["min_len"]))
-    return _reduce(hits)
-
-
 def _run_unit(unit: _Unit) -> tuple[list[dict], list[dict]]:
-    return {"genome": _genome_unit, "transcript": _transcript_unit, "sv": _sv_unit}[unit.kind](unit)
+    return {"genome": _genome_unit, "transcript": _transcript_unit}[unit.kind](unit)
 
 
 def _merge(results: list[tuple[list[dict], list[dict]]]) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -139,7 +130,7 @@ def _merge(results: list[tuple[list[dict], list[dict]]]) -> tuple[pd.DataFrame, 
 
     Provenance rows are deduped on (peptide, resolved_seq, locus) so genome-window/cross-track
     overlap does not double-count (decision 6). ``maps_ig``/``maps_nonig`` are OR-ed across units
-    per de novo peptide and broadcast; ``bcr_unique`` = Ig and no non-Ig locus.
+    per de novo peptide and broadcast; ``ig_exclusive`` means at least one IG hit and no non-IG hit.
     """
     prov_rows: list[dict] = []
     real_rows: list[dict] = []
@@ -153,10 +144,10 @@ def _merge(results: list[tuple[list[dict], list[dict]]]) -> tuple[pd.DataFrame, 
         nonig_any = prov.groupby("peptide")["maps_nonig"].transform("any")
         prov["maps_ig"] = ig_any
         prov["maps_nonig"] = nonig_any
-        prov["bcr_unique"] = ig_any & ~nonig_any
+        prov["ig_exclusive"] = ig_any & ~nonig_any
         prov = prov.drop_duplicates(subset=grain).reset_index(drop=True)
     else:
-        prov["bcr_unique"] = pd.Series(dtype=bool)
+        prov["ig_exclusive"] = pd.Series(dtype=bool)
     realizations = pd.DataFrame(real_rows, columns=["pattern", "resolved_seq", "category", "is_decoy"])
     if len(realizations):
         realizations = realizations.drop_duplicates(
@@ -169,16 +160,14 @@ def map_peptides(  # noqa: PLR0913  (search entry point: one parameter per data 
     ref: dict[str, str],
     variants: dict[str, list[SmallVariant]],
     exons: dict[str, list[Exon]],
-    svs: list[StructuralVariant],
     gtf: GtfIndex,
     searcher: PeptideSearcher,
     scores: dict[str, float],
     seqmap: dict[str, str],
-    donor: str,
+    sample: str,
     *,
     min_len: int = 8,
     max_len: int = 40,
-    sv_window: int = 120,
     window_size: int = 20_000_000,
     n_workers: int | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -186,14 +175,11 @@ def map_peptides(  # noqa: PLR0913  (search entry point: one parameter per data 
 
     Parameters
     ----------
-    ref, variants, exons, svs, gtf, searcher, scores, seqmap, donor
-        Reference genome, per-chrom small variants, exons by transcript, structural variants,
-        GTF index, the Aho-Corasick searcher, per-peptide scores, pattern-to-sequence map,
-        and the donor label.
+    ref, variants, exons, gtf, searcher, scores, seqmap, sample
+        Reference genome, per-chromosome small variants, exons by transcript, GTF index,
+        the Aho-Corasick searcher, per-pattern scores, pattern-to-sequence map, and sample label.
     min_len, max_len : int
         Peptide length bounds; ``max_len`` sets the window overlap (``max_len * 3`` nt).
-    sv_window : int
-        SV-junction flank window in nucleotides.
     window_size : int
         Genomic window size (bp) per work unit; smaller windows give finer within-chromosome
         parallelism at the cost of more overlap recomputation.
@@ -216,22 +202,18 @@ def map_peptides(  # noqa: PLR0913  (search entry point: one parameter per data 
     units.extend(
         _Unit("transcript", chrom) for chrom in {exs[0].chrom for exs in exons.values() if exs} if chrom in ref
     )
-    if svs:
-        units.append(_Unit("sv", ""))
 
     _STATE.update(
         ref=ref,
         variants=variants,
         exons=exons,
-        svs=svs,
         gtf=gtf,
         searcher=searcher,
         scores=scores,
         seqmap=seqmap,
-        donor=donor,
+        sample=sample,
         min_len=min_len,
         overlap=max_len * 3,
-        sv_window=sv_window,
     )
     if n_workers == 1:
         results = [_run_unit(u) for u in units]
