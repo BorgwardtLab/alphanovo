@@ -1,6 +1,6 @@
 """Aho-Corasick search of anchor-bag patterns against translated ORFs.
 
-Isobaric matching reuses the package's equivalence definitions as the source of truth:
+Isobaric matching reuses `alphanovo`'s equivalence definitions as the source of truth:
 ``alphanovo.utils.anchor_bag_matcher.normalize_il`` (I/L collapse, canonical residue ``I``)
 and ``alphanovo.utils.mass_equivalent`` (mass-equivalent substitutions, e.g. ``N<->GG``,
 ``Q<->AG``). Each pattern is classified and searched as one of three types:
@@ -33,7 +33,7 @@ from alphanovo.utils.anchor_bag_matcher import (
 from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
 from kaleidoscope.orf import Orf
 
-__all__ = [
+__all__ = [  # TODO: remove maybe?
     "ExactPeptideSearcher",
     "Hit",
     "PeptideMatch",
