@@ -7,6 +7,27 @@ from Peptide-PRISM (`ecdf_fdr.R`).
 
 Package: `kaleidoscope/`. CLI: `kaleidoscope run`.
 
+## Relationship to Peptide-PRISM
+
+Kaleidoscope is a reimplementation of the Peptide-PRISM workflow, not a wrapper or drop-in CLI
+replacement. It retains the scientific core, i.e. personalized-genome peptide search, mass-equivalent
+matching, and the CDS-anchored `ecdf_fdr.R` model, but makes the search and provenance explicit.
+
+| aspect | Peptide-PRISM workflow | Kaleidoscope |
+|---|---|---|
+| Execution | GEDI/Java Prism with a prebuilt Ensembl `.oml` genome index and `-var` overlay | Python package reading FASTA, GTF, and VCF inputs directly |
+| Search space | Reference genome plus ALT branches in GEDI's indexed six-frame search | Reference genome plus one deterministic all-ALT six-frame path and explicit spliced-transcript targets |
+| Variant scope | Legacy production runs included small-variant and Manta VCF inputs | Prepared, sequence-resolved small variants only; Manta and symbolic/breakend SVs are out of scope |
+| Genotype model | The variant DAG retains the reference path and branches through ALT alleles | Genotype is ignored; one reference path and one all-ALT pseudohaplotype are searched without haplotype enumeration |
+| FDR | CDS-anchored ECDF mixture model from `ecdf_fdr.R` | Python port of the same model; optional AIRR targets and reversed AIRR decoys join the shared null |
+| AIRR | No integrated AIRR track in the tracked workflow | Optional productive IGH/IGK/IGL assignment searched with the genomic peptide patterns |
+| Outputs | GEDI/Prism search outputs consumed by downstream workflow scripts | Full pre-FDR provenance, acceptance flags, candidate/category tables, and raw before/after counts |
+| Plotting | Tracked workflow includes downstream figure generation | Mapping and counts only; downstream analysis owns plots |
+
+Both systems therefore continue searching the unchanged reference when variants are supplied. The
+difference is variant-path representation: PRISM branches through its variant DAG, whereas
+Kaleidoscope searches one reference path and one deterministic all-ALT path.
+
 ## Run
 
 Run one sample:
