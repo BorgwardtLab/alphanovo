@@ -29,7 +29,7 @@ optional `ig_airr` columns. Use `-` for a missing VCF or AIRR, then submit one a
 mkdir -p logs
 sbatch --array=1-N%4 \
   --export=ALL,MANIFEST=/path/to/samples.tsv,REF_FASTA=/path/to/reference.fasta,GTF=/path/to/annotation.gtf,OUT_ROOT=/path/to/results \
-  experiments/proteogenomics/run.sbatch
+  experiments/kaleidoscope/run.sbatch
 
 kaleidoscope cohort-sankey \
   --runs /path/to/results \
