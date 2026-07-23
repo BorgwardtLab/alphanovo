@@ -30,51 +30,34 @@ mkdir -p logs
 sbatch --array=1-N%4 \
   --export=ALL,MANIFEST=/path/to/samples.tsv,REF_FASTA=/path/to/reference.fasta,GTF=/path/to/annotation.gtf,OUT_ROOT=/path/to/results \
   experiments/kaleidoscope/run.sbatch
-
-kaleidoscope cohort-sankey \
-  --runs /path/to/results \
-  --out-html /path/to/results/cohort_sankey.html
 ```
+
 
 ## Per-sample outputs
 
 | file | contents |
 |---|---|
-| `provenance.parquet` | one row per distinct target realization; `allele_path` distinguishes local reference vs variant-overlapping matches, and `segments` stores exact 0-based half-open genomic intervals (including splice junctions and zero-width insertion events); assignment-only AIRR rows use `locus_type=airr`, `allele_path=not_applicable`, `chrom=AIRR`, `segments=[]`, and sentinel coordinates; also includes `pattern`, `resolved_seq`, `Q_realization`, `accepted`, `category`, and variant support |
+| `provenance.parquet` | every target mapping before FDR filtering, one row per distinct realization; `Q_realization` records the calibrated value and `accepted` identifies the post-FDR/score subset. `allele_path` distinguishes local reference vs variant-overlapping matches, and `segments` stores exact 0-based half-open genomic intervals (including splice junctions and zero-width insertion events). Assignment-only AIRR rows use `locus_type=airr`, `allele_path=not_applicable`, `chrom=AIRR`, `segments=[]`, and sentinel coordinates |
 | `peptide_candidates.csv` | every length-valid normalized peptide with `n_spectra`, `max_score`, `mapped`, `accepted`, `min_q_realization`, and assigned `origin` |
+| `mapping_summary.csv` | raw PSM, peptide, and realization counts before and after FDR control, with the applied `q_cutoff` and `min_score` |
 | `category_summary.csv` | accepted realizations per locus × category × `variant_supported` |
-| `ig_peptides.csv` | accepted AIRR-assigned peptides with per-peptide `n_spectra`; consumed by `cohort-sankey` |
-| `category_split.csv` | accepted spectra+peptides per category split public vs personal, with the personal count under **both** definitions: `category, n_spectra, n_peptides, personal_strict_spectra, personal_strict_peptides, personal_inclusive_spectra, personal_inclusive_peptides` (summed across samples into `cohort_category_split.csv`) |
-| `funnel.csv` | spectrum-funnel edges `(source, target, count)` — the input to `cohort-sankey` |
-| `sankey.html` | the sample's funnel figure |
+| `category_split.csv` | accepted spectra and peptides per category, including strict and inclusive variant-supported counts |
 
-## The one Sankey: what maps where
+## Raw counts before and after FDR
 
-A single figure follows every **acquired spectrum** through the pipeline gates to its genomic origin
-(link width = number of spectra):
+Kaleidoscope emits mapping data and counts only; plotting belongs in downstream analysis code.
+`provenance.parquet` is the authoritative mapping table. It retains every target realization and marks
+the post-control subset with `Q_realization` and `accepted`.
 
-```text
-acquired ─▶ length ─▶ score ─▶ map ─▶ FDR ─▶ origin
-            gate      gate     gate    gate    CDS / 5'UTR / 3'UTR / ncRNA /
-                                                intronic / intergenic / antisense /
-                                                off-frame-CDS / IG
-```
+`mapping_summary.csv` reports the raw counts used to compare stages:
 
-The Sankey is a read-only view of mapping and acceptance results; it never filters or feeds back into
-pipeline outputs.
+- input, length-valid, and score-passing PSMs;
+- mapped PSMs and unique peptides before FDR;
+- accepted PSMs and unique peptides after FDR;
+- target-realization rows before and after FDR.
 
-- **length gate** — retains predictions inside the `[min_len, max_len]` peptide-length window.
-- **score gate** — retains predictions with `Score >= min_score` (`--min-score`, default **0.9**).
-  The gate restricts accepted results, not the full-null FDR calibration.
-- **map gate** — separates patterns with a genome, transcriptome, or optional AIRR target match.
-- **FDR gate** — separates mapped spectra at `Q_realization <= q_cutoff`.
-- **origin** — assigns each peptide once using `CDS → IG → dark-category` priority. `IG` is available
-  only when `--ig-airr` is supplied and the peptide matches a productive IGH/IGK/IGL AIRR record.
-  Other origins split into **public** (canonical mapping) and **personal** (variant-dependent mapping)
-  where both occur.
-
-Counts are **spectra (PSMs)**. A PSM belongs to one sample, so summing per-sample funnels does not
-double-count spectra. Applying the same `q_cutoff` to every sample keeps each component controlled.
+Counts are per sample. `q_cutoff` and `min_score` are included in every summary row so the controlled
+subset remains interpretable without a figure.
 
 ## Allele paths and coordinates
 

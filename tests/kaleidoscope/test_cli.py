@@ -77,8 +77,8 @@ def test_run_pipeline_end_to_end(tmp_path):
     assert table.loc[table["peptide"] == "MACKDEFGHIK", "category"].iloc[0] == "CDS"
     assert {"Q_realization", "accepted", "category"} <= set(table.columns)
     assert "bcr_unique" not in table.columns
-    assert (Path(out) / "ig_peptides.csv").exists()
-    assert not (Path(out) / "bcr_peptides.csv").exists()
+    assert (Path(out) / "mapping_summary.csv").exists()
+    assert not any((Path(out) / name).exists() for name in ("funnel.csv", "ig_peptides.csv", "sankey.html"))
     candidates = pd.read_csv(Path(out) / "peptide_candidates.csv")
     assert {
         "peptide",
@@ -120,7 +120,8 @@ def test_run_pipeline_publishes_complete_generations_and_preserves_previous_on_f
     run_pipeline(**arguments)
     assert not (out / "obsolete-from-prior-generation.txt").exists()
     assert pd.read_csv(out / "category_split.csv").empty
-    assert pd.read_csv(out / "ig_peptides.csv").empty
+    summary = pd.read_csv(out / "mapping_summary.csv").set_index("metric")["count"]
+    assert summary["accepted_psms_after_fdr"] == 0
     published = {path.name: path.read_bytes() for path in out.iterdir()}
 
     def fail_to_parquet(*_args, **_kwargs):
@@ -332,12 +333,10 @@ def test_optional_airr_uses_shared_fdr_and_cds_ig_dark_priority(tmp_path, monkey
     assert pd.isna(candidates.loc["MPEPTIDER", "origin"])
     assert not bool(candidates.loc["MPEPTIDER", "mapped"])
 
-    funnel = pd.read_csv(out / "funnel.csv").set_index(["source", "target"])["count"]
-    assert funnel.loc[("accepted", "CDS")] == 1
-    assert funnel.loc[("accepted", "IG")] == 2
-    assert funnel.loc[("accepted", "intronic")] == 1
-    ig_counts = pd.read_csv(out / "ig_peptides.csv").set_index("peptide")["n_spectra"]
-    assert ig_counts.to_dict() == {"AGHFDSYPYS": 1, "KAPKIIISK": 1}
+    summary = pd.read_csv(out / "mapping_summary.csv").set_index("metric")["count"]
+    assert summary["accepted_peptides_after_fdr"] == 4
+    category_counts = pd.read_csv(out / "category_split.csv").set_index("category")["n_spectra"]
+    assert category_counts.to_dict() == {"CDS": 1, "IG": 2, "intronic": 1}
 
     without_airr_out = tmp_path / "without-airr"
     result = runner.invoke(app, [*common_args, "--out-dir", str(without_airr_out)])
@@ -348,8 +347,10 @@ def test_optional_airr_uses_shared_fdr_and_cds_ig_dark_priority(tmp_path, monkey
     assert without_airr.loc["ISTSVGDRV", "origin"] == "intronic"
     assert pd.isna(without_airr.loc["KAPKIIISK", "origin"])
     assert not bool(without_airr.loc["KAPKIIISK", "mapped"])
-    without_airr_funnel = pd.read_csv(without_airr_out / "funnel.csv").set_index(["source", "target"]).index
-    assert ("accepted", "IG") not in without_airr_funnel
+    without_airr_summary = pd.read_csv(without_airr_out / "mapping_summary.csv").set_index("metric")["count"]
+    assert without_airr_summary["accepted_peptides_after_fdr"] == 3
+    without_airr_categories = set(pd.read_csv(without_airr_out / "category_split.csv")["category"])
+    assert "IG" not in without_airr_categories
 
 
 def test_run_pipeline_rejects_file_and_symlink_outputs_before_loading_inputs(tmp_path):
@@ -373,25 +374,3 @@ def test_run_pipeline_rejects_file_and_symlink_outputs_before_loading_inputs(tmp
 
     assert output_file.read_text() == "keep"
     assert output_link.is_symlink()
-
-
-@pytest.mark.parametrize("missing", ["ig_peptides.csv", "category_split.csv"])
-def test_cohort_sankey_rejects_partial_sample_output(tmp_path, missing):
-    sample_dir = tmp_path / "sample-a"
-    sample_dir.mkdir()
-    pd.DataFrame({"source": ["acquired"], "target": ["accepted"], "count": [1]}).to_csv(
-        sample_dir / "funnel.csv", index=False
-    )
-    pd.DataFrame(columns=["peptide", "n_spectra"]).to_csv(sample_dir / "ig_peptides.csv", index=False)
-    pd.DataFrame(columns=["category", "n_spectra"]).to_csv(sample_dir / "category_split.csv", index=False)
-    (sample_dir / missing).unlink()
-
-    result = CliRunner().invoke(
-        app,
-        ["cohort-sankey", "--runs", str(tmp_path), "--out-html", str(tmp_path / "cohort.html")],
-    )
-
-    assert result.exit_code != 0
-    assert "sample-a" in result.output
-    assert missing in result.output
-    assert not (tmp_path / "cohort.html").exists()

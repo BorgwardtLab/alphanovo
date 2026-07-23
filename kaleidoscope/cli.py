@@ -17,12 +17,8 @@ from kaleidoscope.annotate import GtfIndex, collapse_priority
 from kaleidoscope.deliverables import (
     category_public_personal,
     category_summary,
-    cohort_funnel_edges,
-    collapse_single_class_forks,
-    ig_peptide_counts,
+    mapping_summary,
     peptide_candidates,
-    sankey_figure,
-    spectrum_funnel_edges,
 )
 from kaleidoscope.fdr import ecdf_fdr
 from kaleidoscope.ig import map_airr_peptides
@@ -128,7 +124,7 @@ def _run_realization_fdr(psms: pd.DataFrame, annotations: pd.DataFrame) -> pd.Se
     return fdr_output.groupby("resolved_seq")["Q_realization"].min()
 
 
-def run_pipeline(  # noqa: PLR0913, PLR0915
+def run_pipeline(  # noqa: PLR0913
     predictions: str,
     ref_fasta: str,
     gtf: str,
@@ -144,9 +140,6 @@ def run_pipeline(  # noqa: PLR0913, PLR0915
     n_workers: int | None = None,
     min_seed: int | None = None,
     min_score: float = 0.0,
-    font_size: int = 12,
-    fig_width: int | None = None,
-    fig_height: int | None = None,
 ) -> Path:
     """Run end-to-end proteogenomic mapping for one sample and write deliverables.
 
@@ -163,7 +156,7 @@ def run_pipeline(  # noqa: PLR0913, PLR0915
     out_dir : str
         Output directory for the deliverables.
     sample : str
-        Stable sample label written to provenance and figures.
+        Stable sample label written to provenance and summary outputs.
     ig_airr : str | None
         Optional sample AIRR TSV. Productive IGH/IGK/IGL records and their reversed decoys join the
         realization FDR; origin priority is ``CDS -> IG -> dark``.
@@ -181,16 +174,8 @@ def run_pipeline(  # noqa: PLR0913, PLR0915
         seeds do not explode ``verify_pattern`` cost. Shorter-anchor bagged patterns fall to
         the literal-order + isobaric fallback (``order_unverified``); no spectrum is dropped.
     min_score : float
-        De novo confidence floor: ``accepted = (Q_realization <= q_cutoff) and (score >= min_score)``. It
-        is a QC gate shown alongside the length gate in the funnel (a ``score pass`` / ``low score`` split
-        right after length). The FDR and its decoy null are NOT thresholded by score — every peptide is
-        still searched and feeds the full null; the gate only restricts the displayed downstream flow and
-        the accepted set. ``0.0`` (default here) disables it; the ``run`` CLI defaults to ``0.9``.
-    font_size : int
-        Sankey count-label font size.
-    fig_width, fig_height : int | None
-        Sankey figure size in px. Widen ``fig_width`` to increase horizontal spacing between stages;
-        raise ``fig_height`` to spread nodes vertically. ``None`` keeps the figure responsive.
+        De novo confidence floor applied to accepted mappings after full-null FDR calibration.
+        ``0.0`` disables the score gate; the ``run`` CLI defaults to ``0.9``.
 
     Returns
     -------
@@ -259,27 +244,15 @@ def run_pipeline(  # noqa: PLR0913, PLR0915
     prov["accepted"] = (prov["Q_realization"] <= q_cutoff) & (prov["score"] >= min_score)
 
     raw_n = len(pd.read_csv(predictions, usecols=["score"]))
-    edges = spectrum_funnel_edges(psms, prov, raw_n, q_cutoff, min_len, max_len, min_score=min_score)
-    # funnel.csv keeps the fully-partitioned public/personal forks (conserved, summable across samples);
-    # the Sankey collapses single-class forks for a clean figure.
+    summary = mapping_summary(psms, prov, raw_n, q_cutoff, min_score=min_score)
     staged = Path(tempfile.mkdtemp(prefix=f".{out.name}.tmp-", dir=out.parent))
     try:
-        pd.DataFrame(edges, columns=["source", "target", "count"]).to_csv(staged / "funnel.csv", index=False)
-        score_stage = "score -> " if min_score > 0 else ""
-        sankey_figure(
-            collapse_single_class_forks(edges),
-            title=f"{sample}: acquired -> length -> {score_stage}map -> FDR -> origin",
-            font_size=font_size,
-            width=fig_width,
-            height=fig_height,
-        ).write_html(staged / "sankey.html")
+        prov.to_parquet(staged / "provenance.parquet")
         peptide_candidates(psms, prov).to_csv(staged / "peptide_candidates.csv", index=False)
-        ig_peptide_counts(psms, prov, q_cutoff, min_score=min_score).to_csv(staged / "ig_peptides.csv", index=False)
+        summary.to_csv(staged / "mapping_summary.csv", index=False)
         category_public_personal(psms, prov, q_cutoff, min_score=min_score).to_csv(
             staged / "category_split.csv", index=False
         )
-
-        prov.to_parquet(staged / "provenance.parquet")  # all fan-out rows; `accepted` flags the gate
         category_summary(prov[prov["accepted"]]).to_csv(staged / "category_summary.csv", index=False)
         _publish_generation(staged, out)
     except BaseException:
@@ -290,49 +263,9 @@ def run_pipeline(  # noqa: PLR0913, PLR0915
     return out
 
 
-@app.command("cohort-sankey")
-def cohort_sankey_cmd(
-    runs: str = typer.Option(..., help="root dir with per-sample subdirs each containing funnel.csv"),
-    out_html: str = typer.Option(...),
-    font_size: int = typer.Option(12, help="Sankey count-label font size"),
-    fig_width: int = typer.Option(0, help="Sankey width in px (0 = responsive); widen for more stage spacing"),
-    fig_height: int = typer.Option(0, help="Sankey height in px (0 = responsive)"),
-) -> None:
-    """Sum every sample's spectrum funnel into one cohort Sankey."""
-    files = sorted(f for f in Path(runs).glob("*/funnel.csv") if not f.parent.name.startswith("."))
-    if not files:
-        raise typer.BadParameter(f"no */funnel.csv under {runs}")
-    missing_by_sample = {
-        f.parent.name: [name for name in ("ig_peptides.csv", "category_split.csv") if not (f.parent / name).is_file()]
-        for f in files
-    }
-    missing_by_sample = {sample: missing for sample, missing in missing_by_sample.items() if missing}
-    if missing_by_sample:
-        details = "; ".join(f"{sample}: missing {', '.join(missing)}" for sample, missing in missing_by_sample.items())
-        raise typer.BadParameter(f"incomplete sample output directories under {runs}: {details}")
-    funnels = [pd.read_csv(f) for f in files]
-    ig_tables = [pd.read_csv(f.parent / "ig_peptides.csv") for f in files]
-    edges = cohort_funnel_edges(funnels, ig_tables)
-    score_stage = "score -> " if any(str(s).startswith("score pass") for s, _, _ in edges) else ""
-    sankey_figure(
-        collapse_single_class_forks(edges),
-        title=f"cohort ({len(files)} samples): acquired -> length -> {score_stage}map -> FDR -> origin",
-        font_size=font_size,
-        width=fig_width or None,
-        height=fig_height or None,
-    ).write_html(out_html)
-    # Sum each sample's category_split.csv. Spectrum counts are exact because a PSM belongs to one
-    # sample; peptide counts are sample-level peptide hits summed across samples, not deduplicated.
-    splits = [pd.read_csv(f.parent / "category_split.csv") for f in files]
-    num_cols = [c for c in splits[0].columns if c != "category"]
-    cohort_split = pd.concat(splits, ignore_index=True).groupby("category", as_index=False)[num_cols].sum()
-    cohort_split.to_csv(Path(out_html).parent / "cohort_category_split.csv", index=False)
-    logger.info("wrote cohort Sankey from {} samples to {}", len(files), out_html)
-
-
 @app.command("run")
 def run_cmd(  # noqa: PLR0913
-    sample: str = typer.Option(..., help="stable sample label written to provenance and figures"),
+    sample: str = typer.Option(..., help="stable sample label written to mapping outputs"),
     predictions: str = typer.Option(...),
     ref_fasta: str = typer.Option(...),
     gtf: str = typer.Option(...),
@@ -348,9 +281,6 @@ def run_cmd(  # noqa: PLR0913
     min_score: float = typer.Option(
         0.9, help="accept predictions with Score >= this after full-null FDR calibration (0 disables)"
     ),
-    font_size: int = typer.Option(12, help="Sankey count-label font size"),
-    fig_width: int = typer.Option(0, help="Sankey width in px (0 = responsive); widen for more stage spacing"),
-    fig_height: int = typer.Option(0, help="Sankey height in px (0 = responsive)"),
 ) -> None:
     run_pipeline(
         predictions,
@@ -367,9 +297,6 @@ def run_cmd(  # noqa: PLR0913
         n_workers=n_workers or None,
         min_seed=min_seed or None,
         min_score=min_score,
-        font_size=font_size,
-        fig_width=fig_width or None,
-        fig_height=fig_height or None,
     )
 
 
