@@ -269,7 +269,7 @@ def run_cmd(  # noqa: PLR0913
     predictions: str = typer.Option(...),
     ref_fasta: str = typer.Option(...),
     gtf: str = typer.Option(...),
-    mutect2_vcf: str = typer.Option(...),
+    mutect2_vcf: str = typer.Option(..., help="uncompressed sample Mutect2 .vcf"),
     ig_airr: str | None = typer.Option(None, help="optional sample AIRR TSV for IG assignment"),
     out_dir: str = typer.Option(...),
     min_len: int = typer.Option(8),

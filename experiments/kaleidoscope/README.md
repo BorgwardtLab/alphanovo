@@ -22,6 +22,9 @@ kaleidoscope run \
   --out-dir /path/to/results/sample
 ```
 
+`--mutect2-vcf` must be an uncompressed `.vcf` file. Decompress and normalize compressed callsets
+upstream; Kaleidoscope intentionally rejects `.vcf.gz` and gzip payloads.
+
 For a SLURM cohort, create a tab-separated manifest with `sample`, `predictions`, `mutect2_vcf`, and
 optional `ig_airr` columns. Use `-` for a missing VCF or AIRR, then submit one array task per data row:
 

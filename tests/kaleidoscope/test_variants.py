@@ -1,4 +1,7 @@
+import gzip
 from pathlib import Path
+
+import pytest
 
 from kaleidoscope.variants import SmallVariant, read_small_variants
 
@@ -36,3 +39,20 @@ def test_multiallelic_takes_first_alt():
 def test_sorted_by_pos():
     positions = [v.pos for v in read_small_variants(VCF)["1"]]
     assert positions == sorted(positions)
+
+
+def test_compressed_vcf_suffix_is_rejected(tmp_path):
+    vcf = tmp_path / "calls.vcf.gz"
+    vcf.write_bytes(b"")
+
+    with pytest.raises(ValueError, match=r"uncompressed \.vcf"):
+        read_small_variants(str(vcf))
+
+
+def test_gzip_payload_with_vcf_suffix_is_rejected(tmp_path):
+    vcf = tmp_path / "calls.vcf"
+    with gzip.open(vcf, "wt") as fh:
+        fh.write("##fileformat=VCFv4.2\n")
+
+    with pytest.raises(ValueError, match="must be uncompressed"):
+        read_small_variants(str(vcf))

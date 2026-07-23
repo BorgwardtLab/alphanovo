@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from loguru import logger
 
@@ -29,15 +30,21 @@ def read_small_variants(path: str) -> dict[str, list[SmallVariant]]:
     Parameters
     ----------
     path : str
-        Path to a Mutect2 VCF.
+        Path to an uncompressed Mutect2 ``.vcf`` file.
 
     Returns
     -------
     dict[str, list[SmallVariant]]
         Anchor-trimmed PASS variants keyed by chromosome, sorted by 0-based ``pos``.
     """
+    vcf_path = Path(path)
+    if vcf_path.suffix.lower() != ".vcf":
+        raise ValueError(f"variant input must be an uncompressed .vcf file: {path}")
+    with vcf_path.open("rb") as fh:
+        if fh.read(2) == b"\x1f\x8b":
+            raise ValueError(f"variant input must be uncompressed: {path}")
     out: dict[str, list[SmallVariant]] = {}
-    with open(path) as fh:
+    with vcf_path.open(encoding="utf-8") as fh:
         for line in fh:
             if line.startswith("#"):
                 continue
