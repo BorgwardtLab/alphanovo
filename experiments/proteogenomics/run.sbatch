@@ -13,7 +13,7 @@
 
 set -euo pipefail
 : "${SLURM_ARRAY_TASK_ID:?submit with --array=1-N}"
-: "${MANIFEST:?set MANIFEST to a TSV with sample, predictions, and mutect2_vcf columns}"
+: "${MANIFEST:?set MANIFEST to a TSV with sample, predictions, mutect2_vcf, and optional ig_airr columns}"
 : "${REF_FASTA:?set REF_FASTA to the reference genome FASTA}"
 : "${GTF:?set GTF to the annotation GTF}"
 
@@ -24,7 +24,7 @@ if [[ -z "$row" ]]; then
   echo "No manifest row for array task ${SLURM_ARRAY_TASK_ID}" >&2
   exit 1
 fi
-IFS=$'\t' read -r SAMPLE PRED MUT <<< "$row"
+IFS=$'\t' read -r SAMPLE PRED MUT AIRR <<< "$row"
 if [[ -z "$SAMPLE" || -z "$PRED" ]]; then
   echo "Manifest row ${SLURM_ARRAY_TASK_ID} must provide sample and predictions" >&2
   exit 1
@@ -41,12 +41,18 @@ if [[ -z "$MUT" || "$MUT" == "-" ]]; then
   MUT=$EMPTY_VCF
 fi
 
+AIRR_ARGS=()
+if [[ -n "$AIRR" && "$AIRR" != "-" ]]; then
+  AIRR_ARGS=(--ig-airr "$AIRR")
+fi
+
 uv run kaleidoscope run \
   --sample "$SAMPLE" \
   --predictions "$PRED" \
   --ref-fasta "$REF_FASTA" \
   --gtf "$GTF" \
   --mutect2-vcf "$MUT" \
+  "${AIRR_ARGS[@]}" \
   --out-dir "$OUT_ROOT/$SAMPLE" \
   --q-cutoff "${Q_CUTOFF:-0.01}" \
   --min-seed "${MIN_SEED:-6}"

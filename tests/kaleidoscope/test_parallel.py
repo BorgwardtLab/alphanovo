@@ -75,28 +75,15 @@ def _biotype_gtf(tmp_path, spans) -> GtfIndex:
     return GtfIndex.from_file(str(p))
 
 
-def test_ig_exclusive_when_peptide_maps_only_to_ig(tmp_path):
+def test_gtf_ig_gene_remains_genomic_cds_without_airr(tmp_path):
     pep = normalize_il("ACDEFGHIK")
     ref = {"1": "GGG" * 5 + "".join(_INV[a] for a in "ACDEFGHIK") + "TAA"}
     gtf = _biotype_gtf(tmp_path, [(1, len(ref["1"]), "IG_C_gene")])
     prov, _realizations = map_peptides(
-        ref, {}, {}, gtf, PeptideSearcher({pep}), {pep: 0.9}, _seqmap(pep), "d", n_workers=1
+        ref, {}, {}, gtf, PeptideSearcher({pep}), {pep: 0.9}, _seqmap(pep), "sample-a", n_workers=1
     )
     row = prov[prov["peptide"] == pep].iloc[0]
-    assert bool(row["maps_ig"]) and not bool(row["maps_nonig"]) and bool(row["ig_exclusive"])
-
-
-def test_not_ig_exclusive_when_peptide_also_maps_outside_ig(tmp_path):
-    block = "GGG" * 5 + "".join(_INV[a] for a in "ACDEFGHIK") + "TAA"
-    ref = {"1": block + block}  # same peptide in both halves
-    h = len(block)
-    gtf = _biotype_gtf(tmp_path, [(1, h, "IG_C_gene"), (h + 1, 2 * h, "protein_coding")])
-    pep = normalize_il("ACDEFGHIK")
-    prov, _realizations = map_peptides(
-        ref, {}, {}, gtf, PeptideSearcher({pep}), {pep: 0.9}, _seqmap(pep), "d", n_workers=1
-    )
-    row = prov[prov["peptide"] == pep].iloc[0]
-    assert bool(row["maps_ig"]) and bool(row["maps_nonig"]) and not bool(row["ig_exclusive"])
+    assert row["category"] == "CDS"
 
 
 def test_pattern_fans_out_to_two_loci(tmp_path):

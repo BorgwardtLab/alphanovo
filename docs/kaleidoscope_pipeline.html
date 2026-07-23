@@ -609,12 +609,12 @@
 
   <div class="page-shell">
     <header class="page-header">
-      <p class="eyebrow">End-to-end reference · 7 genomic stages + optional IG control</p>
+      <p class="eyebrow">End-to-end reference · 7 stages + optional AIRR track</p>
       <h1>Kaleidoscope pipeline</h1>
       <p class="lede">
-        AlphaNovo predictions and sample-specific genomic references are converted into target and reversed-decoy
-        peptide realizations, controlled by target-decoy FDR, then written as provenance and summary outputs.
-        A separate AIRR branch tests personalized immunoglobulin-repertoire matches without changing genomic FDR.
+        AlphaNovo predictions and sample-specific references are converted into target and reversed-decoy
+        peptide realizations, controlled by one target-decoy FDR, then written as provenance and summaries.
+        An optional sample AIRR repertoire adds IG targets and reversed AIRR decoys to the same flow.
       </p>
       <nav class="stage-nav" aria-label="Pipeline stages">
         <a href="#stage-1">1 Inputs</a>
@@ -624,7 +624,7 @@
         <a href="#stage-5">5 Annotation</a>
         <a href="#stage-6">6 FDR</a>
         <a href="#stage-7">7 Outputs</a>
-        <a href="#ig-control">IG control</a>
+        <a href="#airr-track">AIRR track</a>
       </nav>
     </header>
 
@@ -653,6 +653,11 @@
                   <span class="filetype">VCF</span>
                   <h3>Sample variants</h3>
                   <p>Mutect2 SNVs and indels used to build a personalized genome and transcriptome.</p>
+                </section>
+                <section class="unit">
+                  <span class="filetype">Optional AIRR TSV</span>
+                  <h3>Sample IG repertoire</h3>
+                  <p>Productive IGH/IGK/IGL amino-acid records used only when <code>--ig-airr</code> is supplied.</p>
                 </section>
               </div>
             </div>
@@ -718,13 +723,13 @@
               <div class="two-lane" aria-label="Parallel target and reversed-decoy search lanes">
                 <section class="lane">
                   <span class="lane__label">Target lane</span>
-                  <h3>Track-aware ORF translation</h3>
-                  <p>Translate personalized genome windows in six frames and splice-aware transcripts in their three sense frames.</p>
+                  <h3>Genome, transcript, and optional AIRR targets</h3>
+                  <p>Translate personalized genomic tracks and directly search productive sample AIRR amino-acid records.</p>
                 </section>
                 <section class="lane lane--decoy">
                   <span class="lane__label">Reversed-decoy lane</span>
-                  <h3>Reverse-genome six-frame translation</h3>
-                  <p>Reverse each personalized genome window and translate it in six frames; transcript tracks have no decoys.</p>
+                  <h3>Reversed genomic and AIRR decoys</h3>
+                  <p>Translate reversed genome windows and, when supplied, search reversed AIRR amino-acid records.</p>
                 </section>
               </div>
               <dl class="term-list">
@@ -751,16 +756,16 @@
             <div class="stage__body">
               <dl class="term-list">
                 <div>
-                  <dt>Coordinates</dt>
-                  <dd>Map each search hit back to genomic coordinates.</dd>
+                  <dt>Provenance</dt>
+                  <dd>Map genomic hits to coordinates; retain AIRR hits as assignment-only realizations.</dd>
                 </div>
                 <div>
                   <dt>Locus annotation</dt>
                   <dd>Attach genomic locus and reference-track context to each hit.</dd>
                 </div>
                 <div>
-                  <dt>Realization aggregation</dt>
-                  <dd>Aggregate the genomic realizations associated with each prediction pattern.</dd>
+                  <dt>Origin aggregation</dt>
+                  <dd>Assign each peptide once using <strong>CDS → IG → dark category</strong> priority.</dd>
                 </div>
               </dl>
             </div>
@@ -808,7 +813,7 @@
                 </section>
                 <section class="output-item">
                   <code>peptide_candidates.csv</code>
-                  <p>Stable peptide handoff accepted by the independent <code>ig-control</code> command.</p>
+                  <p>Every peptide with mapping, acceptance, q-value, and assigned origin.</p>
                 </section>
                 <section class="output-item">
                   <code>category_summary.csv</code>
@@ -816,7 +821,7 @@
                 </section>
                 <section class="output-item">
                   <code>ig_peptides.csv</code>
-                  <p>IG-exclusive peptides used for cohort sharing summaries.</p>
+                  <p>Accepted AIRR-assigned peptides used for cohort sharing summaries.</p>
                 </section>
                 <section class="output-item">
                   <code>category_split.csv</code>
@@ -836,40 +841,28 @@
         </li>
       </ol>
 
-      <aside id="ig-control" class="legend" aria-labelledby="ig-control-title">
-        <h2 id="ig-control-title">Optional personalized IG control</h2>
+      <aside id="airr-track" class="legend" aria-labelledby="airr-track-title">
+        <h2 id="airr-track-title">Optional sample AIRR track</h2>
         <p>
-          Rearranged V(D)J and somatically hypermutated sequences are searched outside the genomic target-decoy
-          model. The branch is invoked with <code>kaleidoscope ig-control</code> and never changes genomic
-          acceptance.
+          Supplying <code>--ig-airr</code> adds productive IGH/IGK/IGL records as targets and their reversed
+          amino-acid sequences as decoys. They use the same isobaric search and realization FDR as genomic
+          tracks. No control individuals or target-specific-clone model is used.
         </p>
         <div class="sequence-flow">
           <section class="unit">
-            <span class="filetype">Peptides + AIRR TSV</span>
-            <h3>Target and control repertoires</h3>
-            <p>Load productive IGH/IGK/IGL target records and optional repertoires from other samples.</p>
+            <span class="filetype">First</span>
+            <h3>CDS</h3>
+            <p>Any CDS realization wins, including when the peptide also matches AIRR.</p>
           </section>
           <section class="unit">
-            <h3>Full isobaric search</h3>
-            <p>Match every peptide to target AIRR records and mark peptides also found in a control repertoire.</p>
+            <span class="filetype">Second</span>
+            <h3>IG</h3>
+            <p>A productive sample AIRR match wins when no CDS realization exists.</p>
           </section>
           <section class="unit">
-            <h3>Independent shuffle null</h3>
-            <p>Preserve peptide length and composition while estimating a run-level empirical FDR and permutation p-value.</p>
-          </section>
-        </div>
-        <div class="output-grid">
-          <section class="output-item">
-            <code>ig_matches.tsv</code>
-            <p>Target record and position matches with resolved sequence and V/J metadata.</p>
-          </section>
-          <section class="output-item">
-            <code>ig_peptides.tsv</code>
-            <p>Target-hit, control-hit, and target-specific status for every peptide.</p>
-          </section>
-          <section class="output-item">
-            <code>ig_null_summary.tsv</code>
-            <p>Observed target-specific count and the independent composition-shuffle control.</p>
+            <span class="filetype">Fallback</span>
+            <h3>Dark category</h3>
+            <p>Without CDS or AIRR evidence, use the existing genomic category priority.</p>
           </section>
         </div>
       </aside>

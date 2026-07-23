@@ -21,7 +21,7 @@ from kaleidoscope.deliverables import (
     spectrum_funnel_edges,
 )
 from kaleidoscope.fdr import ecdf_fdr
-from kaleidoscope.ig import load_peptides, run_ig_control
+from kaleidoscope.ig import map_airr_peptides
 from kaleidoscope.parallel import default_workers, map_peptides
 from kaleidoscope.search import PeptideSearcher, normalize_il
 from kaleidoscope.transcriptome import read_exons
@@ -102,6 +102,7 @@ def run_pipeline(  # noqa: PLR0913
     out_dir: str,
     *,
     sample: str,
+    ig_airr: str | None = None,
     min_len: int = 8,
     max_len: int = 40,
     q_cutoff: float = 0.01,
@@ -129,6 +130,9 @@ def run_pipeline(  # noqa: PLR0913
         Output directory for the deliverables.
     sample : str
         Stable sample label written to provenance and figures.
+    ig_airr : str | None
+        Optional sample AIRR TSV. Productive IGH/IGK/IGL records and their reversed decoys join the
+        realization FDR; origin priority is ``CDS -> IG -> dark``.
     min_len, max_len : int
         Peptide length filter bounds.
     q_cutoff : float
@@ -188,6 +192,13 @@ def run_pipeline(  # noqa: PLR0913
         window_size=window_size,
         n_workers=workers,
     )
+    if ig_airr is not None:
+        logger.info("searching optional AIRR target-decoy track")
+        airr_prov, airr_realizations = map_airr_peptides(ig_airr, patterns, seqmap, sample, min_seed=min_seed)
+        prov = pd.concat([prov, airr_prov], ignore_index=True)
+        realizations = pd.concat([realizations, airr_realizations], ignore_index=True).drop_duplicates(
+            subset=["pattern", "resolved_seq", "category", "is_decoy"]
+        )
 
     sequence = realizations["pattern"].map(seqmap)
 
@@ -278,6 +289,7 @@ def run_cmd(  # noqa: PLR0913
     ref_fasta: str = typer.Option(...),
     gtf: str = typer.Option(...),
     mutect2_vcf: str = typer.Option(...),
+    ig_airr: str | None = typer.Option(None, help="optional sample AIRR TSV for IG assignment"),
     out_dir: str = typer.Option(...),
     min_len: int = typer.Option(8),
     max_len: int = typer.Option(40),
@@ -299,6 +311,7 @@ def run_cmd(  # noqa: PLR0913
         mutect2_vcf,
         out_dir,
         sample=sample,
+        ig_airr=ig_airr,
         min_len=min_len,
         max_len=max_len,
         q_cutoff=q_cutoff,
@@ -309,30 +322,6 @@ def run_cmd(  # noqa: PLR0913
         font_size=font_size,
         fig_width=fig_width or None,
         fig_height=fig_height or None,
-    )
-
-
-@app.command("ig-control")
-def ig_control_cmd(  # noqa: PLR0913
-    peptides: Path = typer.Option(..., help="text/CSV/TSV peptide list; tables require a 'peptide' column"),
-    target_airr: Path = typer.Option(..., help="AIRR TSV for the sample that produced the peptides"),
-    control_airr: list[Path] | None = typer.Option(
-        None,
-        "--control-airr",
-        help="AIRR TSV from another sample; repeat to test target specificity",
-    ),
-    out_dir: Path = typer.Option(..., help="output directory for IG matches and null tables"),
-    n_shuffles: int = typer.Option(200, min=2, help="composition-preserving peptide null draws"),
-    seed: int = typer.Option(12345, help="random seed for null draws"),
-) -> None:
-    """Map peptides to a personalized IG repertoire with an independent null."""
-    run_ig_control(
-        load_peptides(peptides),
-        target_airr,
-        list(control_airr or []),
-        out_dir,
-        n_shuffles=n_shuffles,
-        seed=seed,
     )
 
 

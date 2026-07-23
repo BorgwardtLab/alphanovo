@@ -115,20 +115,7 @@ def test_utr_in_envelope_alt_exon_uses_own_transcript(tmp_path):
     assert idx.categorize("1", 1549, "+") == "5'UTR"
 
 
-def test_is_ig_flags_immunoglobulin_genes(tmp_path):
-    p = tmp_path / "ig.gtf"
-    p.write_text(
-        '14\ts\tgene\t1\t100\t.\t+\t.\tgene_biotype "IG_C_gene";\n'
-        '14\ts\tCDS\t1\t100\t.\t+\t0\tgene_biotype "IG_C_gene";\n'
-        '1\ts\tgene\t1\t100\t.\t+\t.\tgene_biotype "protein_coding";\n'
-    )
-    idx = GtfIndex.from_file(str(p))
-    assert idx.is_ig("14", 50, "+") is True  # inside the IG_C_gene
-    assert idx.is_ig("14", 50, "-") is False  # antisense to it
-    assert idx.is_ig("1", 50, "+") is False  # protein_coding, not Ig
-    assert idx.is_ig("14", 500, "+") is False  # outside any gene
-
-
 def test_collapse_priority():
-    assert collapse_priority(["intronic", "CDS", "intergenic"]) == "CDS"
+    assert collapse_priority(["intronic", "IG", "CDS"]) == "CDS"
+    assert collapse_priority(["intronic", "IG"]) == "IG"
     assert collapse_priority(["intergenic", "antisense"]) == "intergenic"

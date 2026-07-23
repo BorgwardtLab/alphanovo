@@ -52,43 +52,24 @@ def test_provenance_fans_out_one_row_per_locus(tmp_path):
     assert (t["pattern"] == "PEP[TI]DE").all()
 
 
-def test_provenance_maps_ig_broadcast(tmp_path):
-    # One pattern, two target hits: hit 1 inside an IG gene, hit 2 inside a protein_coding gene.
-    # Both rows must carry maps_ig=True AND maps_nonig=True after the second-pass broadcast.
-    # Without the broadcast the first hit (IG) would have maps_nonig=False.
+def test_genomic_provenance_does_not_infer_ig_from_gtf(tmp_path):
     g = tmp_path / "g.gtf"
     g.write_text(
-        '1\ts\tgene\t1\t30\t.\t+\t.\tgene_biotype "IG_C_gene";\n'
-        '1\ts\tCDS\t1\t30\t.\t+\t0\tgene_biotype "IG_C_gene";\n'
-        '1\ts\tgene\t31\t90\t.\t+\t.\tgene_biotype "protein_coding";\n'
-        '1\ts\tCDS\t31\t90\t.\t+\t0\tgene_biotype "protein_coding";\n'
+        '1\ts\tgene\t1\t30\t.\t+\t.\tgene_biotype "IG_C_gene";\n1\ts\tCDS\t1\t30\t.\t+\t0\tgene_biotype "IG_C_gene";\n'
     )
     gtf = GtfIndex.from_file(str(g))
-
-    # Hit 1: ref_offset=0 → first genomic ref pos = 0 + 1*3 = 3 (inside IG [0,30))
-    cm_ig = CoordinateMap("1", [Block(0, 90, "1", 0, "match", None)])
-    locus_ig = OrfLocus("genome", "+", 0, 90, cm_ig, is_decoy=False)
-
-    # Hit 2: ref_offset=60 → first genomic ref pos = 60 + 1*3 = 63 (inside protein_coding [30,90))
-    cm_pc = CoordinateMap("1", [Block(0, 90, "1", 60, "match", None)])
-    locus_pc = OrfLocus("genome", "+", 0, 90, cm_pc, is_decoy=False)
-
-    # Verify placement before asserting
-    first_ig = locus_ig.resolve(1, 7)[0]
-    assert gtf.is_ig(first_ig.chrom, first_ig.pos, "+"), f"hit 1 not IG: pos={first_ig.pos}"
-    first_pc = locus_pc.resolve(1, 7)[0]
-    assert not gtf.is_ig(first_pc.chrom, first_pc.pos, "+"), f"hit 2 unexpectedly IG: pos={first_pc.pos}"
-
-    hits = [
-        Hit("PEP[TI]DE", Orf("XPEPTIDEY", 0, locus_ig), 1, 7, "PEPTIDE", False),
-        Hit("PEP[TI]DE", Orf("XPEPTIDEY", 0, locus_pc), 1, 7, "PEPTIDE", False),
-    ]
-    t = build_provenance_table(
-        {"PEP[TI]DE": hits}, {"PEP[TI]DE": 0.7}, {"PEP[TI]DE": "PEPTIDE"}, gtf, {"1": "A" * 120}, sample="d"
+    coordinate_map = CoordinateMap("1", [Block(0, 90, "1", 0, "match", None)])
+    locus = OrfLocus("genome", "+", 0, 90, coordinate_map, is_decoy=False)
+    hit = Hit("PEP[TI]DE", Orf("XPEPTIDEY", 0, locus), 1, 7, "PEPTIDE", False)
+    table = build_provenance_table(
+        {"PEP[TI]DE": [hit]},
+        {"PEP[TI]DE": 0.7},
+        {"PEP[TI]DE": "PEPTIDE"},
+        gtf,
+        {"1": "A" * 120},
+        sample="sample-a",
     )
-    assert len(t) == 2
-    assert bool(t["maps_ig"].all()), "maps_ig broadcast failed: not all rows carry maps_ig=True"
-    assert bool(t["maps_nonig"].all()), "maps_nonig broadcast failed: not all rows carry maps_nonig=True"
+    assert table.loc[0, "category"] == "CDS"
 
 
 def test_provenance_table_empty_keeps_schema():
@@ -107,10 +88,10 @@ def test_spectrum_funnel_handles_fanned_out_provenance():
     prov = pd.DataFrame(
         {
             "peptide": ["A", "A", "B"],
-            "category": ["CDS", "intronic", "intronic"],
+            "category": ["IG", "IG", "intronic"],
             "Q_realization": [0.001, 0.001, 0.5],
-            "ig_exclusive": [True, True, False],
             "variant_ids": ["", "", ""],
+            "locus_type": ["airr", "airr", "genome"],
         }
     )
     edges = {(s, t): c for s, t, c in spectrum_funnel_edges(psms, prov, raw_n=6, q_cutoff=0.01, min_len=7, max_len=40)}
@@ -121,7 +102,26 @@ def test_spectrum_funnel_handles_fanned_out_provenance():
     assert edges[(lp, "mapped")] == 3  # A's two spectra + B all mapped
     assert edges[("mapped", "accepted")] == 2  # A's two spectra pass FDR
     assert edges[("mapped", "FDR filtered")] == 1  # B mapped but Q>0.01
-    assert edges[("accepted", "IG")] == 2  # A is IG-exclusive and flows from accepted
+    assert edges[("accepted", "IG")] == 2  # A is AIRR-assigned and flows from accepted
+
+
+def test_funnel_uses_q_value_from_assigned_origin():
+    psms = pd.DataFrame({"Sequence": ["A"], "Score": [0.9]})
+    prov = pd.DataFrame(
+        {
+            "peptide": ["A", "A"],
+            "category": ["IG", "intronic"],
+            "Q_realization": [0.5, 0.001],
+            "variant_ids": ["", ""],
+            "locus_type": ["airr", "genome"],
+        }
+    )
+    edges = {
+        (source, target): count
+        for source, target, count in spectrum_funnel_edges(psms, prov, raw_n=1, q_cutoff=0.01, min_len=1, max_len=40)
+    }
+    assert edges[("mapped", "FDR filtered")] == 1
+    assert ("accepted", "IG") not in edges
 
 
 def test_spectrum_funnel_score_gate_after_length():
@@ -135,8 +135,8 @@ def test_spectrum_funnel_score_gate_after_length():
             "peptide": ["A", "B", "C"],  # D absent -> unmapped
             "category": ["CDS", "CDS", "CDS"],
             "Q_realization": [0.001, 0.001, 0.5],
-            "ig_exclusive": [False, False, False],
             "variant_ids": ["", "", ""],
+            "locus_type": ["genome", "genome", "genome"],
         }
     )
     edges = {
@@ -159,8 +159,8 @@ def test_spectrum_funnel_no_score_gate_by_default():
             "peptide": ["A", "B"],
             "category": ["CDS", "CDS"],
             "Q_realization": [0.001, 0.001],
-            "ig_exclusive": [False, False],
             "variant_ids": ["", ""],
+            "locus_type": ["genome", "genome"],
         }
     )
     edges = {(s, t): c for s, t, c in spectrum_funnel_edges(psms, prov, raw_n=2, q_cutoff=0.01, min_len=1, max_len=40)}
@@ -170,16 +170,16 @@ def test_spectrum_funnel_no_score_gate_by_default():
 
 
 def _split_fixture():
-    # Cp public (no variant), Cv personal (variant), Cm mixed (one canonical + one variant -> public),
-    # Up is public 3'UTR; Ix is IG-exclusive and must not fork into public/personal.
+    # Cp public (no variant), Cv personal (variant), Cm mixed (canonical + variant), Up public
+    # 3'UTR, and Ix assigned from AIRR.
     psms = pd.DataFrame({"Sequence": ["Cp"] * 3 + ["Cv"] * 2 + ["Cm"] * 2 + ["Up"] + ["Ix"] * 4, "Score": 0.9})
     prov = pd.DataFrame(
         {
             "peptide": ["Cp", "Cv", "Cm", "Cm", "Up", "Ix"],
-            "category": ["CDS", "CDS", "CDS", "CDS", "3'UTR", "CDS"],
+            "category": ["CDS", "CDS", "CDS", "CDS", "3'UTR", "IG"],
             "Q_realization": [0.001] * 6,
-            "ig_exclusive": [False, False, False, False, False, True],
-            "variant_ids": ["", "rs1", "rs3", "", "", "rs2"],
+            "variant_ids": ["", "rs1", "rs3", "", "", ""],
+            "locus_type": ["genome", "genome", "genome", "genome", "genome", "airr"],
         }
     )
     return psms, prov
@@ -227,8 +227,8 @@ def test_spectrum_funnel_all_personal_category_partitioned():
             "peptide": ["Pv"],
             "category": ["intronic"],
             "Q_realization": [0.001],
-            "ig_exclusive": [False],
             "variant_ids": ["rs9"],
+            "locus_type": ["genome"],
         }
     )
     edges = {(s, t): c for s, t, c in spectrum_funnel_edges(psms, prov, raw_n=3, q_cutoff=0.01, min_len=1, max_len=40)}
@@ -266,11 +266,7 @@ def test_category_public_personal_table_reports_both_definitions():
     utr = tab.loc["3'UTR"]
     assert (utr.n_spectra, utr.personal_strict_spectra, utr.personal_inclusive_spectra) == (1, 0, 0)  # all-public
     ig = tab.loc["IG"]
-    assert (ig.n_spectra, ig.personal_strict_spectra, ig.personal_inclusive_spectra) == (
-        4,
-        4,
-        4,
-    )  # canonical/variant axis
+    assert (ig.n_spectra, ig.personal_strict_spectra, ig.personal_inclusive_spectra) == (4, 0, 0)
 
 
 def test_peptide_candidates_include_unmapped_predictions():
@@ -280,28 +276,50 @@ def test_peptide_candidates_include_unmapped_predictions():
             "peptide": ["A"],
             "Q_realization": [0.001],
             "accepted": [True],
-            "ig_exclusive": [True],
+            "category": ["IG"],
         }
     )
     candidates = peptide_candidates(psms, prov).set_index("peptide")
     assert (candidates.loc["A", "n_spectra"], candidates.loc["A", "max_score"]) == (2, 0.9)
     assert bool(candidates.loc["A", "mapped"])
     assert bool(candidates.loc["A", "accepted"])
-    assert bool(candidates.loc["A", "ig_exclusive"])
+    assert candidates.loc["A", "origin"] == "IG"
     assert candidates.loc["A", "min_q_realization"] == 0.001
     assert not bool(candidates.loc["B", "mapped"])
     assert not bool(candidates.loc["B", "accepted"])
-    assert not bool(candidates.loc["B", "ig_exclusive"])
+    assert pd.isna(candidates.loc["B", "origin"])
     assert pd.isna(candidates.loc["B", "min_q_realization"])
 
 
 def test_ig_counts_dedup_fanned_out_peptide():
     psms = pd.DataFrame({"Sequence": ["A", "A", "B"], "Score": [0.9, 0.8, 0.5]})
     prov = pd.DataFrame(
-        {"peptide": ["A", "A", "B"], "ig_exclusive": [True, True, False], "Q_realization": [0.001, 0.001, 0.5]}
+        {
+            "peptide": ["A", "A", "B"],
+            "category": ["IG", "IG", "intronic"],
+            "Q_realization": [0.001, 0.001, 0.5],
+            "variant_ids": ["", "", ""],
+            "locus_type": ["airr", "airr", "genome"],
+        }
     )
     out = ig_peptide_counts(psms, prov, q_cutoff=0.01)
     assert dict(zip(out["peptide"], out["n_spectra"], strict=True)) == {"A": 2}
+
+
+def test_peptide_candidates_use_status_from_assigned_origin():
+    psms = pd.DataFrame({"Sequence": ["A"], "Score": [0.9]})
+    prov = pd.DataFrame(
+        {
+            "peptide": ["A", "A"],
+            "category": ["IG", "intronic"],
+            "Q_realization": [0.5, 0.001],
+            "accepted": [False, True],
+        }
+    )
+    candidate = peptide_candidates(psms, prov).iloc[0]
+    assert candidate["origin"] == "IG"
+    assert candidate["min_q_realization"] == 0.5
+    assert not bool(candidate["accepted"])
 
 
 def test_cohort_funnel_edges_splits_shared_and_sample_exclusive():

@@ -126,12 +126,7 @@ def _run_unit(unit: _Unit) -> tuple[list[dict], list[dict]]:
 
 
 def _merge(results: list[tuple[list[dict], list[dict]]]) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Combine per-unit reductions: deduped per-locus provenance + deduped realizations.
-
-    Provenance rows are deduped on (peptide, resolved_seq, locus) so genome-window/cross-track
-    overlap does not double-count (decision 6). ``maps_ig``/``maps_nonig`` are OR-ed across units
-    per de novo peptide and broadcast; ``ig_exclusive`` means at least one IG hit and no non-IG hit.
-    """
+    """Combine per-unit reductions into deduplicated provenance and realization tables."""
     prov_rows: list[dict] = []
     real_rows: list[dict] = []
     for records, realizations in results:
@@ -140,14 +135,7 @@ def _merge(results: list[tuple[list[dict], list[dict]]]) -> tuple[pd.DataFrame, 
     prov = pd.DataFrame(prov_rows, columns=PROVENANCE_COLUMNS)
     grain = ["peptide", "resolved_seq", "chrom", "start", "end", "strand", "frame", "locus_type"]
     if len(prov):
-        ig_any = prov.groupby("peptide")["maps_ig"].transform("any")
-        nonig_any = prov.groupby("peptide")["maps_nonig"].transform("any")
-        prov["maps_ig"] = ig_any
-        prov["maps_nonig"] = nonig_any
-        prov["ig_exclusive"] = ig_any & ~nonig_any
         prov = prov.drop_duplicates(subset=grain).reset_index(drop=True)
-    else:
-        prov["ig_exclusive"] = pd.Series(dtype=bool)
     realizations = pd.DataFrame(real_rows, columns=["pattern", "resolved_seq", "category", "is_decoy"])
     if len(realizations):
         realizations = realizations.drop_duplicates(

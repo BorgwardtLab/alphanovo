@@ -49,8 +49,6 @@ PROVENANCE_COLUMNS = [
     "category",
     "variant_ids",
     "variant_supported",
-    "maps_ig",
-    "maps_nonig",
 ]
 
 
@@ -83,35 +81,23 @@ def build_provenance_table(  # noqa: PLR0913
     ref: dict[str, str],
     sample: str,
 ) -> pd.DataFrame:
-    """Per-locus provenance: one row per target hit, no best-category collapse (spec §6 + decision 6).
-
-    ``maps_ig``/``maps_nonig`` are computed over all of a pattern's target hits and broadcast to
-    every row of that pattern; ``ig_exclusive`` is added later in ``parallel._merge`` after OR-ing
-    flags across search units. ``seqmap`` maps the search ``pattern`` to the de novo ``Sequence``
-    used as the ``peptide`` key.
-    """
+    """Build one provenance row per target locus, without collapsing peptide origin."""
     rows = []
     for pat, hits in hits_by_pattern.items():
         target_hits = [h for h in hits if not h.orf.locus.is_decoy]
         if not target_hits:
             continue
-        maps_ig = maps_nonig = False
-        per_locus: list[dict] = []
         for h in target_hits:
             abs_start = h.orf.aa_offset + h.aa_start
             rp = h.orf.locus.resolve(abs_start, h.match_len)
             first = rp[0]
             gstrand = h.orf.locus.genomic_strand or h.orf.locus.strand
             cat = gtf.categorize_locus(first, gstrand)
-            if not first.is_inserted and first.pos >= 0 and gtf.is_ig(first.chrom, first.pos, gstrand):
-                maps_ig = True
-            else:
-                maps_nonig = True
             matched_aa = h.orf.seq[h.aa_start : h.aa_start + h.match_len]
             variant_ids = sorted({r.variant_id for r in rp if r.variant_id})
             ref_chrom = first.chrom
             valid = [r.pos for r in rp if not r.is_inserted and r.pos >= 0 and r.chrom == ref_chrom]
-            per_locus.append(
+            rows.append(
                 {
                     "sample": sample,
                     "peptide": seqmap.get(pat, normalize_il(h.resolved_seq)),
@@ -130,14 +116,8 @@ def build_provenance_table(  # noqa: PLR0913
                     "category": cat,
                     "variant_ids": ";".join(variant_ids),
                     "variant_supported": _variant_supported(matched_aa, rp, ref, gstrand),
-                    "maps_ig": maps_ig,
-                    "maps_nonig": maps_nonig,
                 }
             )
-        for row in per_locus:
-            row["maps_ig"] = maps_ig
-            row["maps_nonig"] = maps_nonig
-        rows.extend(per_locus)
     # keep the schema even with zero mapped peptides so downstream column access never KeyErrors
     return pd.DataFrame(rows, columns=PROVENANCE_COLUMNS)
 
@@ -336,34 +316,47 @@ def sankey_figure(
     return fig
 
 
+def _assigned_origin_rows(prov: pd.DataFrame) -> pd.DataFrame:
+    if len(prov) == 0:
+        return prov.assign(origin=pd.Series(dtype="object"))
+    origins = prov.groupby("peptide")["category"].agg(collapse_priority).rename("origin")
+    with_origin = prov.join(origins, on="peptide")
+    return with_origin[with_origin["category"] == with_origin["origin"]]
+
+
 def _per_peptide(prov: pd.DataFrame) -> pd.DataFrame:
     """Collapse per-locus provenance to one row per de novo ``peptide``.
 
-    Columns: ``Q`` (min over loci), ``category`` (top-priority), ``ig_exclusive`` (any), and two
-    "differs from the canonical genome at the DNA level" flags over the peptide's realizations, each
-    based on whether a realization overlaps a called small variant in ``variant_ids`` from the
-    sample's VCF:
+    The priority origin is selected first. ``Q`` is the minimum over only that origin's realizations,
+    preventing a lower-priority hit from lending its Q-value to a higher-priority assignment. The two
+    genomic variant flags use the same selected-origin rows:
 
-    - ``personal_strict`` — True iff *every* realization carries a variant (the peptide has no
-      variant-free/canonical mapping; it cannot be produced from the reference). Drives the Sankey fork.
-    - ``personal_inclusive`` — True iff *at least one* realization carries a variant (the peptide can
-      arise from a variant locus, even if it also maps canonically elsewhere).
+    - ``personal_strict`` — True iff every selected genomic realization carries a variant.
+    - ``personal_inclusive`` — True iff at least one selected genomic realization carries a variant.
 
     Shared by the funnel and the category split so the two cannot disagree.
     """
     if len(prov) == 0:
-        return pd.DataFrame(columns=["Q", "category", "ig_exclusive", "personal_strict", "personal_inclusive"])
-    has_variant = prov["variant_ids"].astype(str).ne("")
+        return pd.DataFrame(columns=["Q", "origin", "personal_strict", "personal_inclusive"])
+    selected = _assigned_origin_rows(prov)
+    has_variant = selected["variant_ids"].astype(str).ne("")
+    is_genomic = selected["locus_type"].ne("airr")
     return (
-        prov.assign(_has_variant=has_variant)
+        selected.assign(
+            _has_variant=has_variant & is_genomic,
+            _strict_variant=has_variant | ~is_genomic,
+            _has_genomic=is_genomic,
+        )
         .groupby("peptide")
         .agg(
             Q=("Q_realization", "min"),
-            category=("category", collapse_priority),
-            ig_exclusive=("ig_exclusive", "any"),
-            personal_strict=("_has_variant", "all"),
+            origin=("origin", "first"),
+            _has_genomic=("_has_genomic", "any"),
+            personal_strict=("_strict_variant", "all"),
             personal_inclusive=("_has_variant", "any"),
         )
+        .assign(personal_strict=lambda table: table["personal_strict"] & table["_has_genomic"])
+        .drop(columns="_has_genomic")
     )
 
 
@@ -374,16 +367,15 @@ PEPTIDE_CANDIDATE_COLUMNS = [
     "mapped",
     "accepted",
     "min_q_realization",
-    "ig_exclusive",
+    "origin",
 ]
 
 
 def peptide_candidates(psms: pd.DataFrame, prov: pd.DataFrame) -> pd.DataFrame:
     """Build the stable peptide-level handoff table for downstream database searches.
 
-    Every length-valid normalized prediction is retained, including peptides with no genomic match.
-    Genomic mapping, acceptance, and IG-exclusivity are annotations only; downstream repertoire or
-    other custom-database searches can apply their own target-decoy model without altering this one.
+    Every length-valid normalized prediction is retained, including peptides with no match.
+    Mapping, acceptance, and assigned origin are annotations only.
 
     Parameters
     ----------
@@ -395,7 +387,7 @@ def peptide_candidates(psms: pd.DataFrame, prov: pd.DataFrame) -> pd.DataFrame:
     Returns
     -------
     pandas.DataFrame
-        One row per normalized peptide with spectrum count, maximum score, and genomic status.
+        One row per normalized peptide with spectrum count, maximum score, and mapping status.
     """
     candidates = (
         psms.groupby("Sequence", sort=False)
@@ -406,15 +398,15 @@ def peptide_candidates(psms: pd.DataFrame, prov: pd.DataFrame) -> pd.DataFrame:
     if candidates.empty:
         return pd.DataFrame(columns=PEPTIDE_CANDIDATE_COLUMNS)
 
-    status = prov.groupby("peptide").agg(
+    selected = _assigned_origin_rows(prov)
+    status = selected.groupby("peptide").agg(
         min_q_realization=("Q_realization", "min"),
         accepted=("accepted", "any"),
-        ig_exclusive=("ig_exclusive", "any"),
+        origin=("origin", "first"),
     )
     candidates["mapped"] = candidates["peptide"].isin(status.index)
     candidates = candidates.join(status, on="peptide")
     candidates["accepted"] = candidates["accepted"].astype("boolean").fillna(value=False)
-    candidates["ig_exclusive"] = candidates["ig_exclusive"].astype("boolean").fillna(value=False)
     return candidates[PEPTIDE_CANDIDATE_COLUMNS]
 
 
@@ -430,10 +422,10 @@ def spectrum_funnel_edges(  # noqa: PLR0913
 ) -> list[tuple[str, str, int]]:
     """Per-sample spectrum funnel: acquired -> length -> [score] -> map -> FDR -> origin.
 
-    The length-pass node splits into ``mapped`` (the de novo pattern matched a personalized
-    genome or transcript locus) and ``unmapped``. Mapped spectra then split directly into
-    ``accepted`` (``Q_realization`` <= cutoff) and ``FDR filtered``; accepted spectra flow
-    on to their genomic origins.
+    The length-pass node splits into ``mapped`` (the de novo pattern matched a personalized genome,
+    transcript, or optional AIRR target) and ``unmapped``. Mapped spectra then split directly into
+    ``accepted`` (the assigned origin's ``Q_realization`` <= cutoff) and ``FDR filtered``; accepted
+    spectra flow on to their assigned origins.
 
     The length gate keeps only predictions whose de novo ``Sequence`` length is within the
     ``[min_len, max_len]`` window applied in ``load_psms``; it is not a de novo quality filter — de novo
@@ -448,9 +440,8 @@ def spectrum_funnel_edges(  # noqa: PLR0913
     the displayed downstream flow and accepted set (Q <= cutoff AND ``Score`` >= ``min_score``).
     With ``min_score == 0`` the gate is omitted (behaviour unchanged).
     ``prov`` is the per-locus provenance (duplicate ``peptide`` rows allowed); it is collapsed to
-    one row per de novo ``peptide`` here — best (minimum) ``Q_realization`` and top-priority
-    ``category`` — before each length-passing spectrum is joined on ``Sequence``. Counts are
-    spectra (PSMs), so a peptide with several loci is counted once.
+    one row per de novo ``peptide`` here using the minimum Q-value and ``CDS -> IG -> dark`` origin
+    priority. Counts are spectra, so a peptide with several loci is counted once.
     """
     length_pass = len(psms)
     len_pass = f"length pass ({min_len}-{max_len} aa)"
@@ -460,10 +451,7 @@ def spectrum_funnel_edges(  # noqa: PLR0913
     seq = psms["Sequence"]
     mapped_raw = seq.isin(per_pep.index)
     q = seq.map(per_pep["Q"]) if len(per_pep) else pd.Series(float("nan"), index=seq.index)
-    is_ig_exclusive = (
-        seq.isin(per_pep.index[per_pep["ig_exclusive"]]) if len(per_pep) else pd.Series(data=False, index=seq.index)
-    )
-    catg = seq.map(per_pep["category"]) if len(per_pep) else seq
+    origin = seq.map(per_pep["origin"]) if len(per_pep) else seq
     # the Sankey fork uses the strict definition; the category_split table reports both strict and inclusive.
     personal = seq.map(per_pep["personal_strict"]) if len(per_pep) else pd.Series(data=False, index=seq.index)
     # score gate (QC, shown alongside length): low-confidence spectra drop out up front. This does NOT
@@ -489,7 +477,6 @@ def spectrum_funnel_edges(  # noqa: PLR0913
         ("mapped", "accepted", int(accepted.sum())),
         ("mapped", "FDR filtered", int((mapped & ~q_ok).sum())),
     ]
-    origin = catg.where(~is_ig_exclusive, "IG")
     edges.extend(("accepted", str(label), int(count)) for label, count in origin[accepted].value_counts().items())
     # Non-IG origins fan out one more level into public (canonical genome) vs personal (differs from
     # canonical at the DNA level). Both edges are emitted, even when one class is zero, so per-sample
@@ -523,16 +510,15 @@ def collapse_single_class_forks(edges: list[tuple[str, str, int]]) -> list[tuple
 def ig_peptide_counts(
     psms: pd.DataFrame, prov: pd.DataFrame, q_cutoff: float, *, min_score: float = 0.0
 ) -> pd.DataFrame:
-    """Return accepted IG-exclusive peptides and their accepted-spectrum counts.
+    """Return accepted IG-assigned peptides and their accepted-spectrum counts.
 
-    Written per sample so the cohort step can split IG-exclusive peptides into shared (present in at
-    least two samples) and sample-exclusive groups. ``min_score`` must match the funnel's score floor,
-    keeping the per-sample IG total equal to the funnel's ``accepted -> IG`` edge.
+    Written per sample so the cohort step can split IG peptides into shared and sample-exclusive
+    groups. ``min_score`` must match the funnel's score floor.
     """
-    if "ig_exclusive" not in prov.columns or len(prov) == 0:
+    if len(prov) == 0:
         return pd.DataFrame(columns=["peptide", "n_spectra"])
-    per_pep = prov.groupby("peptide").agg(ig_exclusive=("ig_exclusive", "any"), Q=("Q_realization", "min"))
-    ig = set(per_pep.index[per_pep["ig_exclusive"] & (per_pep["Q"] <= q_cutoff)])
+    per_pep = _per_peptide(prov)
+    ig = set(per_pep.index[(per_pep["origin"] == "IG") & (per_pep["Q"] <= q_cutoff)])
     accepted_spectra = psms[psms["Sequence"].isin(ig) & (psms["Score"] >= min_score)]
     counts = accepted_spectra["Sequence"].value_counts()
     return pd.DataFrame({"peptide": counts.index.tolist(), "n_spectra": counts.to_numpy().astype(int)})
@@ -555,8 +541,7 @@ def category_public_personal(psms: pd.DataFrame, prov: pd.DataFrame, q_cutoff: f
     Reports, per category, the totals plus the *personal* count (spectra and peptides) under both the
     strict (every realization carries a VCF variant; no canonical mapping) and inclusive (any realization
     carries a variant) DNA-level definitions; public counts are ``n_spectra/peptides`` minus the personal
-    ones. The Sankey fork uses the strict definition. IG is reported here on this canonical/variant axis;
-    the cohort Sankey separately splits IG-exclusive peptides by sample sharing. Columns:
+    ones. AIRR-assigned IG peptides have no genomic variant evidence. Columns:
     :data:`CATEGORY_SPLIT_COLUMNS`.
     """
     per_pep = _per_peptide(prov)
@@ -565,7 +550,7 @@ def category_public_personal(psms: pd.DataFrame, prov: pd.DataFrame, q_cutoff: f
         return pd.DataFrame(columns=CATEGORY_SPLIT_COLUMNS)
     counts = psms["Sequence"].value_counts()
     acc = acc.assign(
-        category=acc["category"].where(~acc["ig_exclusive"], "IG"),
+        category=acc["origin"],
         n_spectra=[int(counts.get(p, 0)) for p in acc.index],
     )
     acc = acc.assign(
@@ -588,10 +573,10 @@ def category_public_personal(psms: pd.DataFrame, prov: pd.DataFrame, q_cutoff: f
 
 
 def cohort_funnel_edges(funnels: list[pd.DataFrame], ig_tables: list[pd.DataFrame]) -> list[tuple[str, str, int]]:
-    """Sum per-sample funnels and split IG-exclusive peptides by sample sharing.
+    """Sum per-sample funnels and split AIRR-assigned peptides by sample sharing.
 
     The IG origin gets its own stage: ``accepted -> IG -> {shared peptides,
-    sample-exclusive peptides}``. An IG-exclusive peptide is shared when it is accepted in at least
+    sample-exclusive peptides}``. An IG-assigned peptide is shared when it is accepted in at least
     two samples; otherwise it is sample-exclusive. A PSM belongs to one sample, so summing non-IG
     funnel edges across samples is exact. Without per-sample IG tables, the merged ``accepted -> IG``
     leaf is retained.

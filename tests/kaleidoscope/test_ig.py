@@ -1,62 +1,68 @@
 from pathlib import Path
 
-import pandas as pd
-from typer.testing import CliRunner
+import pytest
 
-from kaleidoscope.cli import app
-from kaleidoscope.search import ExactPeptideSearcher
+from kaleidoscope.ig import map_airr_peptides
 
 DATA = Path(__file__).parents[1] / "test_data" / "proteogenomics"
 
 
-def test_ig_control_maps_real_airr_rows_with_mass_equivalence(tmp_path):
-    peptides = tmp_path / "peptides.txt"
-    peptides.write_text("AGHFDSYPYS\nDIQMTQSPS\nLSTSVGDRV\nMPEPTIDER\n", encoding="utf-8")
-    out = tmp_path / "ig"
-
-    result = CliRunner().invoke(
-        app,
-        [
-            "ig-control",
-            "--peptides",
-            str(peptides),
-            "--target-airr",
-            str(DATA / "ig_target_airr.tsv"),
-            "--control-airr",
-            str(DATA / "ig_control_airr.tsv"),
-            "--out-dir",
-            str(out),
-            "--n-shuffles",
-            "8",
-            "--seed",
-            "7",
-        ],
+def test_airr_track_uses_productive_ig_records_only():
+    scores = {
+        "AGHFDSYPYS": 0.9,
+        "DIQMTQSPS": 0.8,
+        "LSTSVGDRV": 0.7,
+        "MPEPTIDER": 0.6,
+    }
+    provenance, realizations = map_airr_peptides(
+        DATA / "sample_airr.tsv",
+        scores,
+        {peptide: peptide.replace("L", "I") for peptide in scores},
+        "sample-a",
     )
 
-    assert result.exit_code == 0, result.output
-    summary = pd.read_csv(out / "ig_peptides.tsv", sep="\t").set_index("peptide")
-    assert bool(summary.loc["AGHFDSYPYS", "target_match"])
-    assert summary.loc["AGHFDSYPYS", "n_control_repertoires"] == 0
-    assert bool(summary.loc["AGHFDSYPYS", "target_specific"])
-    assert summary.loc["DIQMTQSPS", "n_control_repertoires"] == 1
-    assert not bool(summary.loc["DIQMTQSPS", "target_specific"])
-    assert not bool(summary.loc["LSTSVGDRV", "target_match"])
-    assert not bool(summary.loc["MPEPTIDER", "target_match"])  # productive TCR rows are not IG evidence
-
-    matches = pd.read_csv(out / "ig_matches.tsv", sep="\t")
-    mass_match = matches[matches["peptide"] == "AGHFDSYPYS"].iloc[0]
-    assert mass_match["matched_sequence"] == "QHFDSYPYS"
-    assert mass_match["match_type"] == "mass-equivalent"
-    assert mass_match["locus"] == "IGK"
-
-    null = pd.read_csv(out / "ig_null_summary.tsv", sep="\t").iloc[0]
-    assert null["metric"] == "target_specific_peptides"
-    assert (null["observed"], null["n_shuffles"]) == (1, 8)
-    assert 0 <= null["empirical_fdr"] <= 1
-    assert 0 < null["p_value"] <= 1
+    assert set(provenance["peptide"]) == {"AGHFDSYPYS", "DIQMTQSPS"}
+    assert set(provenance["category"]) == {"IG"}
+    assert set(provenance["locus_type"]) == {"airr"}
+    assert not realizations.empty
+    assert set(realizations["category"]) == {"IG"}
 
 
-def test_exact_searcher_preserves_labels_for_colliding_decoys():
-    searcher = ExactPeptideSearcher({"first": "ACDEFGHIK", "second": "ACDEFGHIK"})
+def test_airr_track_adds_reversed_sequence_decoys(tmp_path):
+    airr = tmp_path / "sample.tsv"
+    airr.write_text("sequence_id\tproductive\tsequence_alignment_aa\tlocus\nrecord-1\tT\tXXACDEFGHIK--\tIGH\n")
+    scores = {"ACDEFGHIK": 0.9, "KIHGFEDCA": 0.8}
+    provenance, realizations = map_airr_peptides(
+        airr,
+        scores,
+        {peptide: peptide.replace("I", "L") for peptide in scores},
+        "sample-a",
+    )
 
-    assert searcher.matched_peptides("XACDEFGHIKY") == {"first", "second"}
+    assert set(provenance["pattern"]) == {"ACDEFGHIK"}
+    labels = set(realizations.loc[realizations["is_decoy"], "pattern"])
+    assert labels == {"KIHGFEDCA"}
+
+
+def test_airr_track_resolves_anchor_bag_patterns(tmp_path):
+    airr = tmp_path / "sample.tsv"
+    airr.write_text("productive\tsequence_alignment_aa\tlocus\nT\t--MACKPEPTIDEK.X\tIGK\n")
+    pattern = "MACKPE[IPT]DEK"
+    provenance, _realizations = map_airr_peptides(
+        airr,
+        {pattern: 0.9},
+        {pattern: "MACKPEIPTDEK"},
+        "sample-a",
+    )
+
+    assert provenance.loc[0, "pattern"] == pattern
+    assert provenance.loc[0, "resolved_seq"] == "MACKPEPTIDEK"
+    assert not bool(provenance.loc[0, "order_unverified"])
+
+
+def test_airr_track_requires_airr_columns(tmp_path):
+    airr = tmp_path / "invalid.tsv"
+    airr.write_text("sequence_id\tsequence_alignment_aa\nrecord-1\tACDEFGHIK\n")
+
+    with pytest.raises(ValueError, match="missing required columns"):
+        map_airr_peptides(airr, {"p": 0.9}, {"p": "ACDEFGHIK"}, "sample-a")
