@@ -1,5 +1,7 @@
 from collections import Counter
 
+import pytest
+
 from alphanovo.utils.anchor_bag_matcher import parse_pattern
 from kaleidoscope.coordinate_map import build_personalized_chromosome
 from kaleidoscope.orf import six_frame_orfs
@@ -172,3 +174,58 @@ def test_min_seed_routes_short_anchor_patterns_to_fallback():
     sdef = PeptideSearcher({"ACDEF[NPT]YK"})
     hdef = [h for h in sdef.search(orfs5) if h.pattern == "ACDEF[NPT]YK"]
     assert hdef and not hdef[0].order_unverified
+
+
+def test_realized_length_bounds_cover_plain_variable_length_swaps():
+    for pattern, references in (("AD", ("W", "AD")), ("N", ("N", "GG"))):
+        searcher = PeptideSearcher({pattern})
+        hits = [
+            hit
+            for reference in references
+            for hit in searcher.search(_orfs_for(f"M{reference}K"))
+            if hit.pattern == pattern and hit.resolved_seq == reference
+        ]
+
+        assert searcher.min_realized_len == 1
+        assert searcher.max_realized_len == 2
+        assert {hit.match_len for hit in hits} == {1, 2}
+        assert all(searcher.min_realized_len <= hit.match_len <= searcher.max_realized_len for hit in hits)
+
+    for property_name in ("min_realized_len", "max_realized_len"):
+        with pytest.raises(AttributeError):
+            setattr(searcher, property_name, 0)
+
+
+def test_sub_floor_realized_length_bounds_use_registered_exact_variants():
+    searcher = PeptideSearcher({"N[N]C"})
+    references = ("NNC", "GGNC")
+    hits = [
+        hit
+        for reference in references
+        for hit in searcher.search(_orfs_for(reference))
+        if hit.pattern == "N[N]C" and hit.resolved_seq == reference
+    ]
+
+    assert searcher.min_realized_len == 3
+    assert searcher.max_realized_len == 4
+    assert {hit.match_len for hit in hits} == {3, 4}
+    assert all(hit.order_unverified for hit in hits)
+    assert all(searcher.min_realized_len <= hit.match_len <= searcher.max_realized_len for hit in hits)
+
+
+def test_seeded_bag_realized_length_bounds_sum_per_element_choices():
+    searcher = PeptideSearcher({"N[AD]CCCC"})
+    references = ("NWCCCC", "GGWCCCC", "GGADCCCC")
+    hits = [
+        hit
+        for reference in references
+        for hit in searcher.search(_orfs_for(reference))
+        if hit.pattern == "N[AD]CCCC" and hit.resolved_seq == reference
+    ]
+
+    assert searcher.min_realized_len == 6
+    assert searcher.max_realized_len == 8
+    assert {hit.match_len for hit in hits} == {6, 7, 8}
+    assert any(hit.resolved_seq == "GGWCCCC" for hit in hits)
+    assert all(not hit.order_unverified for hit in hits)
+    assert all(searcher.min_realized_len <= hit.match_len <= searcher.max_realized_len for hit in hits)

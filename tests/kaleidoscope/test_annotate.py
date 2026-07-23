@@ -2,7 +2,7 @@ from pathlib import Path
 
 from kaleidoscope.annotate import GtfIndex, collapse_priority
 
-GTF = str(Path(__file__).parents[1] / "test_data" / "proteogenomics" / "toy_features.gtf")
+GTF = str(Path(__file__).parent / "test_data" / "toy_features.gtf")
 
 
 def write_gtf(tmp_path):

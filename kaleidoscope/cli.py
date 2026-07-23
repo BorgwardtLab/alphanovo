@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import shutil
+import tempfile
+import uuid
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import typer
 from loguru import logger
@@ -35,6 +39,29 @@ def _main() -> None:
     """Kaleidoscope proteogenomic mapping pipeline."""
 
 
+def _validate_output_path(out: Path) -> None:
+    """Reject output paths whose replacement semantics are not directory-safe."""
+    if out.is_symlink() or (out.exists() and not out.is_dir()):
+        raise ValueError(f"output path must be a directory or absent, not a file or symlink: {out}")
+
+
+def _publish_generation(staged: Path, out: Path) -> None:
+    """Replace ``out`` with one complete staged generation, preserving the prior output on failure."""
+    _validate_output_path(out)
+    backup: Path | None = None
+    if out.exists():
+        backup = out.parent / f".{out.name}.backup-{uuid.uuid4().hex}"
+        out.rename(backup)
+    try:
+        staged.rename(out)
+    except BaseException:
+        if backup is not None:
+            backup.rename(out)
+        raise
+    if backup is not None:
+        shutil.rmtree(backup)
+
+
 def load_psms(path: str, min_len: int, max_len: int) -> pd.DataFrame:
     """PSM-level table (one row per spectrum match): `Sequence`, `Pattern`, `Score`.
 
@@ -50,6 +77,13 @@ def load_psms(path: str, min_len: int, max_len: int) -> pd.DataFrame:
     if has_bags:
         usecols.append("sequence_with_bags")
     df = pd.read_csv(path, usecols=usecols)
+    scores = df["score"].astype(float)
+    finite = np.isfinite(scores)
+    if not finite.all():
+        n_invalid = int((~finite).sum())
+        raise ValueError(
+            f"prediction score column contains {n_invalid} non-finite score value(s); scores must be finite"
+        )
     df = df.rename(columns={"peptide_prediction_detokenized_unmodified": "Sequence"})
     df = df[df["Sequence"].str.len().between(min_len, max_len)].copy()
     df["Sequence"] = df["Sequence"].map(normalize_il)
@@ -58,7 +92,7 @@ def load_psms(path: str, min_len: int, max_len: int) -> pd.DataFrame:
         df["Pattern"] = bags.where(bags.notna() & (bags.str.len() > 0), df["Sequence"])
     else:
         df["Pattern"] = df["Sequence"]
-    df["Score"] = df["score"].astype(float).clip(lower=0.0)
+    df["Score"] = scores.loc[df.index].clip(lower=0.0, upper=1.0)
     return df[["Sequence", "Pattern", "Score"]]
 
 
@@ -94,7 +128,7 @@ def _run_realization_fdr(psms: pd.DataFrame, annotations: pd.DataFrame) -> pd.Se
     return fdr_output.groupby("resolved_seq")["Q_realization"].min()
 
 
-def run_pipeline(  # noqa: PLR0913
+def run_pipeline(  # noqa: PLR0913, PLR0915
     predictions: str,
     ref_fasta: str,
     gtf: str,
@@ -164,7 +198,8 @@ def run_pipeline(  # noqa: PLR0913
         The output directory.
     """
     out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
+    _validate_output_path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
     workers = n_workers or default_workers()
     logger.info("loading reference + annotation")
     # Ensembl FASTA is soft-masked (lowercase) -> uppercase so repeat regions translate normally.
@@ -194,7 +229,7 @@ def run_pipeline(  # noqa: PLR0913
     )
     if ig_airr is not None:
         logger.info("searching optional AIRR target-decoy track")
-        airr_prov, airr_realizations = map_airr_peptides(ig_airr, patterns, seqmap, sample, min_seed=min_seed)
+        airr_prov, airr_realizations = map_airr_peptides(ig_airr, searcher, patterns, seqmap, sample)
         prov = pd.concat([prov, airr_prov], ignore_index=True)
         realizations = pd.concat([realizations, airr_realizations], ignore_index=True).drop_duplicates(
             subset=["pattern", "resolved_seq", "category", "is_decoy"]
@@ -227,21 +262,30 @@ def run_pipeline(  # noqa: PLR0913
     edges = spectrum_funnel_edges(psms, prov, raw_n, q_cutoff, min_len, max_len, min_score=min_score)
     # funnel.csv keeps the fully-partitioned public/personal forks (conserved, summable across samples);
     # the Sankey collapses single-class forks for a clean figure.
-    pd.DataFrame(edges, columns=["source", "target", "count"]).to_csv(out / "funnel.csv", index=False)
-    score_stage = "score -> " if min_score > 0 else ""
-    sankey_figure(
-        collapse_single_class_forks(edges),
-        title=f"{sample}: acquired -> length -> {score_stage}map -> FDR -> origin",
-        font_size=font_size,
-        width=fig_width,
-        height=fig_height,
-    ).write_html(out / "sankey.html")
-    peptide_candidates(psms, prov).to_csv(out / "peptide_candidates.csv", index=False)
-    ig_peptide_counts(psms, prov, q_cutoff, min_score=min_score).to_csv(out / "ig_peptides.csv", index=False)
-    category_public_personal(psms, prov, q_cutoff).to_csv(out / "category_split.csv", index=False)
+    staged = Path(tempfile.mkdtemp(prefix=f".{out.name}.tmp-", dir=out.parent))
+    try:
+        pd.DataFrame(edges, columns=["source", "target", "count"]).to_csv(staged / "funnel.csv", index=False)
+        score_stage = "score -> " if min_score > 0 else ""
+        sankey_figure(
+            collapse_single_class_forks(edges),
+            title=f"{sample}: acquired -> length -> {score_stage}map -> FDR -> origin",
+            font_size=font_size,
+            width=fig_width,
+            height=fig_height,
+        ).write_html(staged / "sankey.html")
+        peptide_candidates(psms, prov).to_csv(staged / "peptide_candidates.csv", index=False)
+        ig_peptide_counts(psms, prov, q_cutoff, min_score=min_score).to_csv(staged / "ig_peptides.csv", index=False)
+        category_public_personal(psms, prov, q_cutoff, min_score=min_score).to_csv(
+            staged / "category_split.csv", index=False
+        )
 
-    prov.to_parquet(out / "provenance.parquet")  # all fan-out rows; `accepted` flags the gate
-    category_summary(prov[prov["accepted"]]).to_csv(out / "category_summary.csv", index=False)
+        prov.to_parquet(staged / "provenance.parquet")  # all fan-out rows; `accepted` flags the gate
+        category_summary(prov[prov["accepted"]]).to_csv(staged / "category_summary.csv", index=False)
+        _publish_generation(staged, out)
+    except BaseException:
+        if staged.exists():
+            shutil.rmtree(staged)
+        raise
     logger.info("wrote {} provenance rows ({} accepted) to {}", len(prov), int(prov["accepted"].sum()), out)
     return out
 
@@ -255,14 +299,19 @@ def cohort_sankey_cmd(
     fig_height: int = typer.Option(0, help="Sankey height in px (0 = responsive)"),
 ) -> None:
     """Sum every sample's spectrum funnel into one cohort Sankey."""
-    files = sorted(Path(runs).glob("*/funnel.csv"))
+    files = sorted(f for f in Path(runs).glob("*/funnel.csv") if not f.parent.name.startswith("."))
     if not files:
         raise typer.BadParameter(f"no */funnel.csv under {runs}")
+    missing_by_sample = {
+        f.parent.name: [name for name in ("ig_peptides.csv", "category_split.csv") if not (f.parent / name).is_file()]
+        for f in files
+    }
+    missing_by_sample = {sample: missing for sample, missing in missing_by_sample.items() if missing}
+    if missing_by_sample:
+        details = "; ".join(f"{sample}: missing {', '.join(missing)}" for sample, missing in missing_by_sample.items())
+        raise typer.BadParameter(f"incomplete sample output directories under {runs}: {details}")
     funnels = [pd.read_csv(f) for f in files]
-    empty = pd.DataFrame(columns=["peptide", "n_spectra"])
-    ig_tables = [
-        pd.read_csv(f.parent / "ig_peptides.csv") if (f.parent / "ig_peptides.csv").exists() else empty for f in files
-    ]
+    ig_tables = [pd.read_csv(f.parent / "ig_peptides.csv") for f in files]
     edges = cohort_funnel_edges(funnels, ig_tables)
     score_stage = "score -> " if any(str(s).startswith("score pass") for s, _, _ in edges) else ""
     sankey_figure(
@@ -274,11 +323,10 @@ def cohort_sankey_cmd(
     ).write_html(out_html)
     # Sum each sample's category_split.csv. Spectrum counts are exact because a PSM belongs to one
     # sample; peptide counts are sample-level peptide hits summed across samples, not deduplicated.
-    splits = [pd.read_csv(f.parent / "category_split.csv") for f in files if (f.parent / "category_split.csv").exists()]
-    if splits:
-        num_cols = [c for c in splits[0].columns if c != "category"]
-        cohort_split = pd.concat(splits, ignore_index=True).groupby("category", as_index=False)[num_cols].sum()
-        cohort_split.to_csv(Path(out_html).parent / "cohort_category_split.csv", index=False)
+    splits = [pd.read_csv(f.parent / "category_split.csv") for f in files]
+    num_cols = [c for c in splits[0].columns if c != "category"]
+    cohort_split = pd.concat(splits, ignore_index=True).groupby("category", as_index=False)[num_cols].sum()
+    cohort_split.to_csv(Path(out_html).parent / "cohort_category_split.csv", index=False)
     logger.info("wrote cohort Sankey from {} samples to {}", len(files), out_html)
 
 

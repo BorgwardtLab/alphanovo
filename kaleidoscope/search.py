@@ -315,16 +315,36 @@ class PeptideSearcher:
         no spectrum is dropped, only its bag order goes unverified.
     """
 
-    def __init__(self, patterns: set[str], *, isobaric: bool = True, min_seed: int | None = None) -> None:  # noqa: C901
+    def __init__(self, patterns: set[str], *, isobaric: bool = True, min_seed: int | None = None) -> None:  # noqa: C901, PLR0915
         string_swaps = build_swap_table() if isobaric else []
         self._swaps = tuple((normalize_il(orig), normalize_il(repl)) for orig, repl in string_swaps)
         entries: dict[str, list] = {}
+        min_realized_len: int | None = None
+        max_realized_len: int | None = None
+
+        def include_bounds(lower: int, upper: int) -> None:
+            nonlocal min_realized_len, max_realized_len
+            min_realized_len = lower if min_realized_len is None else min(min_realized_len, lower)
+            max_realized_len = upper if max_realized_len is None else max(max_realized_len, upper)
+
+        def include_seeded_bounds(elements: list) -> None:
+            lower = 0
+            upper = 0
+            for element in elements:
+                if isinstance(element, str):
+                    lengths = tuple(len(variant) for variant in _anchor_variants(element, self._swaps))
+                else:
+                    lengths = tuple(sum(variant.values()) for variant in bag_variants(element, self._swaps))
+                lower += min(lengths)
+                upper += max(lengths)
+            include_bounds(lower, upper)
 
         def add_exact(literal: str, pattern: str, *, order_unverified: bool) -> None:
             norm = normalize_il(literal)
             keys = {norm}
             if isobaric:
                 keys |= {normalize_il(v) for v in generate_variants(norm, string_swaps)}
+            include_bounds(min(map(len, keys)), max(map(len, keys)))
             for k in keys:
                 entries.setdefault(k, []).append(_Exact(pattern, len(k), order_unverified))
 
@@ -350,6 +370,7 @@ class PeptideSearcher:
                     seed_idx, anchor = seed
                 else:
                     seed_idx, anchor, _offset = _select_seed_anchors_spaced(elements, lengths)[0]
+                include_seeded_bounds(elements)
                 key = normalize_il(anchor)
                 for variant in _anchor_variants(key, self._swaps):
                     entries.setdefault(variant, []).append(_Seed(pat, len(variant), seed_idx, tuple(elements)))
@@ -360,6 +381,18 @@ class PeptideSearcher:
         for key, value in entries.items():
             self._auto.add_word(key, value)
         self._auto.make_automaton()
+        self._min_realized_len = min_realized_len if min_realized_len is not None else 0
+        self._max_realized_len = max_realized_len if max_realized_len is not None else 0
+
+    @property
+    def min_realized_len(self) -> int:
+        """Minimum residue length any registered pattern can realize."""
+        return self._min_realized_len
+
+    @property
+    def max_realized_len(self) -> int:
+        """Maximum residue length any registered pattern can realize."""
+        return self._max_realized_len
 
     def search(self, orfs: Iterable[Orf]) -> list[Hit]:
         hits: list[Hit] = []

@@ -1,3 +1,5 @@
+import json
+
 import pandas as pd
 
 from kaleidoscope.annotate import GtfIndex
@@ -269,6 +271,70 @@ def test_category_public_personal_table_reports_both_definitions():
     assert (ig.n_spectra, ig.personal_strict_spectra, ig.personal_inclusive_spectra) == (4, 0, 0)
 
 
+def test_category_public_personal_applies_score_floor_to_spectra_and_peptides():
+    psms, prov = _split_fixture()
+    psms["Score"] = [
+        0.95,
+        0.80,
+        0.70,  # Cp: one passing spectrum
+        0.89,
+        0.88,  # Cv: no passing spectra, so the peptide disappears
+        0.99,
+        0.20,  # Cm: one passing spectrum
+        0.10,  # Up: no passing spectra
+        0.99,
+        0.20,
+        0.10,
+        0.10,  # Ix: one passing spectrum
+    ]
+
+    tab = category_public_personal(psms, prov, q_cutoff=0.01, min_score=0.9).set_index("category")
+
+    assert set(tab.index) == {"CDS", "IG"}
+    cds = tab.loc["CDS"]
+    assert (cds.n_spectra, cds.n_peptides) == (2, 2)
+    assert (cds.personal_strict_spectra, cds.personal_strict_peptides) == (0, 0)
+    assert (cds.personal_inclusive_spectra, cds.personal_inclusive_peptides) == (1, 1)
+    assert (tab.loc["IG", "n_spectra"], tab.loc["IG", "n_peptides"]) == (1, 1)
+
+
+def test_outputs_require_score_and_q_to_pass_on_the_same_pattern():
+    psms = pd.DataFrame(
+        {
+            "Sequence": ["A", "A"],
+            "Pattern": ["low-score", "high-score"],
+            "Score": [0.5, 0.95],
+        }
+    )
+    prov = pd.DataFrame(
+        {
+            "peptide": ["A", "A"],
+            "pattern": ["low-score", "high-score"],
+            "category": ["IG", "IG"],
+            "Q_realization": [0.001, 0.5],
+            "variant_ids": ["", ""],
+            "locus_type": ["airr", "airr"],
+        }
+    )
+
+    edges = {
+        (source, target): count
+        for source, target, count in spectrum_funnel_edges(
+            psms,
+            prov,
+            raw_n=2,
+            q_cutoff=0.01,
+            min_len=1,
+            max_len=40,
+            min_score=0.9,
+        )
+    }
+    assert edges[("mapped", "accepted")] == 0
+    assert edges[("mapped", "FDR filtered")] == 1
+    assert category_public_personal(psms, prov, q_cutoff=0.01, min_score=0.9).empty
+    assert ig_peptide_counts(psms, prov, q_cutoff=0.01, min_score=0.9).empty
+
+
 def test_peptide_candidates_include_unmapped_predictions():
     psms = pd.DataFrame({"Sequence": ["A", "A", "B"], "Score": [0.9, 0.8, 0.7]})
     prov = pd.DataFrame(
@@ -386,3 +452,55 @@ def test_build_provenance_table_resolved_seq_il_canonical(tmp_path):
     )
     assert len(t) == 1
     assert t.iloc[0]["resolved_seq"] == "PEPTIDE"
+
+
+def test_provenance_emits_half_open_multipart_segments(tmp_path):
+    gtf_path = tmp_path / "g.gtf"
+    gtf_path.write_text('1\ts\tgene\t1\t20\t.\t+\t.\tgene_biotype "protein_coding";\n')
+    gtf = GtfIndex.from_file(str(gtf_path))
+    coordinate_map = CoordinateMap(
+        "1",
+        [
+            Block(0, 3, "1", 0, "match", None),
+            Block(3, 3, "1", 10, "match", None),
+        ],
+    )
+    hit = Hit("MA", Orf("MA", 0, OrfLocus("transcript", "+", 0, 6, coordinate_map)), 0, 2, "MA", False)
+
+    table = build_provenance_table({"MA": [hit]}, {"MA": 0.8}, {"MA": "MA"}, gtf, {"1": "A" * 20}, sample="sample-a")
+
+    assert table.loc[0, "start"] == 0
+    assert table.loc[0, "end"] == 13
+    assert json.loads(table.loc[0, "segments"]) == [
+        {"chrom": "1", "start": 0, "end": 3},
+        {"chrom": "1", "start": 10, "end": 13},
+    ]
+    assert table.loc[0, "allele_path"] == "reference"
+
+
+def test_insertion_start_uses_event_coordinate_for_annotation_and_segments(tmp_path):
+    gtf_path = tmp_path / "g.gtf"
+    gtf_path.write_text(
+        '1\ts\tgene\t7\t20\t.\t+\t.\tgene_biotype "protein_coding";\n'
+        '1\ts\tCDS\t7\t20\t.\t+\t0\tgene_biotype "protein_coding";\n'
+    )
+    gtf = GtfIndex.from_file(str(gtf_path))
+    coordinate_map = CoordinateMap(
+        "1",
+        [
+            Block(0, 3, "1", 6, "ins", "v1"),
+            Block(3, 3, "1", 6, "match", None),
+        ],
+    )
+    hit = Hit("MA", Orf("MA", 0, OrfLocus("genome", "+", 0, 6, coordinate_map)), 0, 2, "MA", False)
+
+    table = build_provenance_table({"MA": [hit]}, {"MA": 0.8}, {"MA": "MA"}, gtf, {"1": "A" * 20}, sample="sample-a")
+
+    assert table.loc[0, "category"] == "CDS"
+    assert table.loc[0, "start"] == 6
+    assert table.loc[0, "end"] == 9
+    assert json.loads(table.loc[0, "segments"]) == [
+        {"chrom": "1", "start": 6, "end": 6},
+        {"chrom": "1", "start": 6, "end": 9},
+    ]
+    assert table.loc[0, "allele_path"] == "alternate"

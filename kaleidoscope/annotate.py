@@ -135,9 +135,10 @@ class GtfIndex:
         return "3'UTR" if strand == "+" else "5'UTR"
 
     def categorize_locus(self, refpos: RefPos, strand: str) -> str:
-        if refpos.is_inserted or refpos.pos < 0:
+        if refpos.pos < 0:
             return "intergenic"
-        # refpos is the peptide's first nucleotide, i.e. a codon start in the hit's frame
+        # Insertions use their reference event position, so a peptide beginning in
+        # inserted sequence retains the surrounding genomic annotation.
         return self.categorize(refpos.chrom, refpos.pos, strand, codon_start=refpos.pos)
 
 

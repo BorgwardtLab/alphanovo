@@ -2,7 +2,7 @@ from pathlib import Path
 
 from kaleidoscope.variants import SmallVariant, read_small_variants
 
-VCF = str(Path(__file__).parents[1] / "test_data" / "proteogenomics" / "toy.mutect2.vcf")
+VCF = str(Path(__file__).parent / "test_data" / "toy.mutect2.vcf")
 
 
 def test_pass_filter_only():

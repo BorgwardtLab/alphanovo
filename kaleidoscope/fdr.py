@@ -20,6 +20,26 @@ def _ecdf(values: np.ndarray, grid: np.ndarray) -> np.ndarray:
     return np.searchsorted(v, grid, side="right") / len(v)
 
 
+def _tail_and_local_mass(values: np.ndarray, queries: np.ndarray, eps: float) -> tuple[np.ndarray, np.ndarray]:
+    """Return inclusive upper-tail and ``±eps`` masses at each query score."""
+    if len(values) == 0:
+        zeros = np.zeros_like(queries, dtype=float)
+        return zeros, zeros.copy()
+
+    sorted_values = np.sort(values[~np.isnan(values)])
+    denominator = len(values)
+    tail = np.zeros_like(queries, dtype=float)
+    not_nan = ~np.isnan(queries)
+    tail[not_nan] = (len(sorted_values) - np.searchsorted(sorted_values, queries[not_nan], side="left")) / denominator
+
+    mass = np.zeros_like(queries, dtype=float)
+    finite = np.isfinite(queries)
+    lower = np.searchsorted(sorted_values, queries[finite] - eps, side="left")
+    upper = np.searchsorted(sorted_values, queries[finite] + eps, side="right")
+    mass[finite] = (upper - lower) / denominator
+    return tail, mass
+
+
 def _subtracted_target_ecdf(s_t: np.ndarray, s_d_cds: np.ndarray, grid: np.ndarray) -> np.ndarray:
     """R ``get_F_T_adj``: CDS-decoy-subtracted target ECDF, cummax then clamp then normalize."""
     if len(s_d_cds) == 0 or len(s_t) <= len(s_d_cds):
@@ -45,7 +65,7 @@ class _GroupStat:
         return self.n_t >= 100 and self.n_d >= 100
 
 
-def ecdf_fdr(  # noqa: PLR0915
+def ecdf_fdr(
     df: pd.DataFrame, *, grid: int = 100, eps: float = 0.05, seq_col: str = "Sequence", out_col: str = "Q"
 ) -> pd.DataFrame:
     # kept long to stay line-aligned with the faithful ecdf_fdr.R port.
@@ -134,14 +154,12 @@ def ecdf_fdr(  # noqa: PLR0915
             method="bounded",
         )
         pi = float(res.x)
-        tail_m = np.array([np.mean(s_m >= s) for s in s_m])
-        tail_d = np.array([np.mean(s_d >= s) for s in s_m]) if len(s_d) else np.zeros_like(s_m)
+        tail_m, mass_m = _tail_and_local_mass(s_m, s_m, eps)
+        tail_d, mass_d = _tail_and_local_mass(s_d, s_m, eps)
         fdr = np.minimum(1.0, (1 - pi) * tail_d / np.maximum(tail_m, 1e-12))
         order = np.argsort(s_m, kind="stable")
         q = np.empty_like(fdr)
         q[order] = np.minimum.accumulate(fdr[order])
-        mass_m = np.array([np.mean(np.abs(s_m - s) <= eps) for s in s_m])
-        mass_d = np.array([np.mean(np.abs(s_d - s) <= eps) for s in s_m]) if len(s_d) else np.zeros_like(s_m)
         pep = np.minimum(1.0, (1 - pi) * mass_d / np.maximum(mass_m, 1e-12))
         df.loc[idx_df.index, "pi"] = pi
         df.loc[idx_df.index, out_col] = q

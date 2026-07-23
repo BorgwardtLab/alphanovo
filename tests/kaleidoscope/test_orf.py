@@ -1,4 +1,4 @@
-from kaleidoscope.coordinate_map import build_personalized_chromosome
+from kaleidoscope.coordinate_map import CoordinateView, build_personalized_chromosome
 from kaleidoscope.orf import six_frame_orfs
 
 
@@ -28,3 +28,28 @@ def test_decoy_flag_propagates():
     seq, m = build_personalized_chromosome("1", ref, [])
     orfs = six_frame_orfs(seq, m, min_len=2, is_decoy=True)
     assert all(o.locus.is_decoy for o in orfs)
+
+
+def test_window_frames_are_reported_on_the_full_sequence_axis():
+    ref = "AATGGCTTGTAAA"
+    seq, coordinate_map = build_personalized_chromosome("1", ref, [])
+    start = 1
+    view = CoordinateView(coordinate_map, start=start, length=len(seq) - start)
+
+    orfs = six_frame_orfs(
+        seq[start:],
+        view,
+        min_len=1,
+        axis_start=start,
+        axis_length=len(seq),
+    )
+
+    assert all(
+        orf.locus.frame
+        == (
+            (start + orf.locus.local_frame) % 3
+            if orf.locus.strand == "+"
+            else (len(seq) - start - len(seq[start:]) + orf.locus.local_frame) % 3
+        )
+        for orf in orfs
+    )

@@ -17,7 +17,7 @@ from kaleidoscope.search import PeptideSearcher, normalize_il
 _AMINO_ACID_RUNS = re.compile(r"[ACDEFGHIKLMNPQRSTVWY]+")
 _REQUIRED_COLUMNS = {"sequence_alignment_aa", "productive", "locus"}
 _IG_LOCI = {"IGH", "IGK", "IGL"}
-_REALIZATION_COLUMNS = ["pattern", "resolved_seq", "category", "is_decoy"]
+_REALIZATION_COLUMNS = ["pattern", "resolved_seq", "category", "is_decoy", "locus_type", "allele_path"]
 _AIRR_COORDINATE_MAP = CoordinateMap("AIRR", [])
 
 
@@ -38,10 +38,10 @@ def _airr_records(path: str | Path) -> Iterator[str]:
 
 def map_airr_peptides(
     path: str | Path,
+    searcher: PeptideSearcher,
     scores: Mapping[str, float],
     seqmap: Mapping[str, str],
     sample: str,
-    min_seed: int | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Search an AIRR repertoire as an optional target-decoy protein track.
 
@@ -54,21 +54,20 @@ def map_airr_peptides(
     ----------
     path : str or pathlib.Path
         AIRR TSV containing productive immunoglobulin records.
+    searcher : PeptideSearcher
+        The matcher already built for the genomic search.
     scores : Mapping[str, float]
         De novo score keyed by search pattern.
     seqmap : Mapping[str, str]
         Normalized peptide sequence keyed by search pattern.
     sample : str
         Stable sample label written to provenance.
-    min_seed : int | None, optional
-        Anchor-bag seed floor, matching the genomic search configuration.
 
     Returns
     -------
     tuple[pandas.DataFrame, pandas.DataFrame]
         AIRR target provenance and target/decoy realization tables.
     """
-    searcher = PeptideSearcher(set(seqmap), min_seed=min_seed)
     provenance_by_match: dict[tuple[str, str], dict] = {}
     realization_keys: dict[tuple[str, str, bool], None] = {}
     for sequence in _airr_records(path):
@@ -96,10 +95,13 @@ def map_airr_peptides(
                             "length": match.match_len,
                             "score": scores[match.pattern],
                             "locus_type": "airr",
+                            "allele_path": "not_applicable",
                             "chrom": "AIRR",
                             "start": -1,
                             "end": -1,
+                            "segments": "[]",
                             "strand": "",
+                            "frame": -1,
                             "category": "IG",
                             "variant_ids": "",
                             "variant_supported": False,
@@ -113,6 +115,8 @@ def map_airr_peptides(
                 "resolved_seq": resolved,
                 "category": "IG",
                 "is_decoy": is_decoy,
+                "locus_type": "airr",
+                "allele_path": "not_applicable",
             }
             for pattern, resolved, is_decoy in realization_keys
         ],

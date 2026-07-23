@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import bisect
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from kaleidoscope.coordinate_map import CoordinateMap, RefPos
 from kaleidoscope.orf import Orf, OrfLocus, revcomp
@@ -48,26 +49,56 @@ class _TranscriptMap:
     nucleotide ``i``, in 5'->3' transcript order for both strands.
     """
 
-    def __init__(self, genome_positions: list[int], genome_map: CoordinateMap) -> None:
+    def __init__(
+        self,
+        genome_positions: list[int],
+        genome_map: CoordinateMap,
+        deletion_spans_by_position: dict[int, tuple[tuple[str, int, int], ...]],
+    ) -> None:
         self._gp = genome_positions
         self._gmap = genome_map
+        self._deletion_spans_by_position = deletion_spans_by_position
 
     def personalized_to_ref(self, tx_pos: int) -> RefPos:
-        return self._gmap.personalized_to_ref(self._gp[tx_pos])
+        genome_pos = self._gp[tx_pos]
+        ref_pos = self._gmap.personalized_to_ref(genome_pos)
+        return replace(
+            ref_pos,
+            deletion_spans=self._deletion_spans_by_position.get(genome_pos, ()),
+        )
+
+
+def _transcript_deletion_spans(
+    exons: list[Exon],
+    genome_positions: list[int],
+    genome_map: CoordinateMap,
+) -> dict[int, tuple[tuple[str, int, int], ...]]:
+    relevant = {
+        deletion_span for exon in exons for deletion_span in genome_map.deletion_spans_overlapping(exon.start, exon.end)
+    }
+    by_position: dict[int, list[tuple[str, int, int]]] = {}
+    for deletion_span in sorted(relevant, key=lambda span: (span[1], span[2], span[0])):
+        boundary = genome_map.ref_boundary_to_personalized(deletion_span[2])
+        index = bisect.bisect_left(genome_positions, boundary)
+        if index < len(genome_positions):
+            by_position.setdefault(genome_positions[index], []).append(deletion_span)
+    return {genome_pos: tuple(spans) for genome_pos, spans in by_position.items()}
 
 
 def build_transcript_orfs(
     exons_by_tx: dict[str, list[Exon]],
     personalized: dict[str, tuple[str, CoordinateMap]],
     min_len: int,
+    *,
+    include_decoys: bool = False,
 ) -> list[Orf]:
-    """Splice personalized exons per transcript, translate 3 frames on the transcript axis.
+    """Splice personalized exons and translate transcript targets and decoys.
 
     The transcript axis is always read 5'->3', so the locus carries ``strand="+"``
-    (the resolver indexes ``gpos`` directly, no genome-axis ``chrom_len-1-p`` flip) and
-    stores the true genomic strand separately for reporting. For ``-`` transcripts the
-    spliced bases are reverse-complemented, and ``gpos`` is reversed in lock-step so
-    ``tx_seq[i]`` stays aligned to ``gpos[i]``.
+    and stores the true genomic strand separately for reporting. Personalized
+    insertions whose event positions fall inside an exon are retained. If requested,
+    each spliced transcript is also reversed (without complementing) before
+    translation to provide a composition-preserving transcript-shaped decoy.
 
     Parameters
     ----------
@@ -77,6 +108,8 @@ def build_transcript_orfs(
         Per-chromosome ``(personalized_seq, genome_coord_map)``.
     min_len : int
         Minimum ORF length in amino acids.
+    include_decoys : bool, optional
+        Also translate reversed transcript sequences. The default is ``False``.
 
     Returns
     -------
@@ -90,38 +123,42 @@ def build_transcript_orfs(
         if chrom not in personalized:
             continue
         seq, gmap = personalized[chrom]
-        # collect exon bases + personalized-genome positions in ascending genome order.
-        # Exon coordinates are REFERENCE (GTF) positions; map each through ref_to_personalized
-        # so the personalized sequence is indexed by personalized positions (an upstream indel
-        # shifts them) and gpos holds personalized indices for _TranscriptMap. Reference bases
-        # deleted in this sample have no personalized index and are skipped.
+        # Exon coordinates are reference half-open intervals. Mapping both boundaries
+        # to the personalized axis preserves every inserted base inside the interval,
+        # including insertions at the start and excluding insertions at the end.
         bases: list[str] = []
         gpos: list[int] = []
-        for ex in exons:  # exons already sorted ascending by start in read_exons
-            for ref_p in range(ex.start, ex.end):
-                pp = gmap.ref_to_personalized(ref_p)
-                if pp is None:
-                    continue
-                bases.append(seq[pp])
-                gpos.append(pp)
+        for ex in exons:
+            p_start = gmap.ref_boundary_to_personalized(ex.start)
+            p_end = gmap.ref_boundary_to_personalized(ex.end)
+            bases.append(seq[p_start:p_end])
+            gpos.extend(range(p_start, p_end))
+        deletion_spans = _transcript_deletion_spans(exons, gpos, gmap)
+
         if strand == "+":
             tx_seq = "".join(bases)
         else:
             # revcomp reverses the sequence, so reverse gpos to keep tx_seq[i] <-> gpos[i]
             tx_seq = revcomp("".join(bases))
             gpos.reverse()
-        tmap = _TranscriptMap(gpos, gmap)
-        for frame in (0, 1, 2):
-            aa = translate_frame(tx_seq, frame)
-            locus = OrfLocus(
-                "transcript",
-                "+",
-                frame,
-                len(tx_seq),
-                tmap,
-                is_decoy=False,
-                genomic_strand=strand,
-            )
-            for aa_offset, orf in iter_orfs(aa, min_len):
-                orfs.append(Orf(orf, aa_offset, locus))
+
+        def add_orfs(sequence: str, positions: list[int], *, is_decoy: bool) -> None:
+            tmap = _TranscriptMap(positions, gmap, deletion_spans)
+            for frame in (0, 1, 2):
+                aa = translate_frame(sequence, frame)
+                locus = OrfLocus(
+                    "transcript",
+                    "+",
+                    frame,
+                    len(sequence),
+                    tmap,
+                    is_decoy=is_decoy,
+                    genomic_strand=strand,
+                )
+                for aa_offset, orf in iter_orfs(aa, min_len):
+                    orfs.append(Orf(orf, aa_offset, locus))
+
+        add_orfs(tx_seq, gpos, is_decoy=False)
+        if include_decoys:
+            add_orfs(tx_seq[::-1], gpos[::-1], is_decoy=True)
     return orfs

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
+
 import pandas as pd
 import plotly.colors as pcolors
 import plotly.graph_objects as go
 
 from kaleidoscope.annotate import GtfIndex, collapse_priority
-from kaleidoscope.coordinate_map import RefPos
+from kaleidoscope.coordinate_map import RefPos, overlapping_variant_ids
 from kaleidoscope.search import Hit, normalize_il
 from kaleidoscope.translate import translate_frame
 
@@ -41,9 +43,11 @@ PROVENANCE_COLUMNS = [
     "length",
     "score",
     "locus_type",
+    "allele_path",
     "chrom",
     "start",
     "end",
+    "segments",
     "strand",
     "frame",
     "category",
@@ -73,6 +77,47 @@ def _variant_supported(matched_aa: str, rp: list[RefPos], ref: dict[str, str], g
     return normalize_il(ref_aa) != normalize_il(matched_aa)
 
 
+def _coordinate_segments(ref_positions: list[RefPos]) -> list[dict[str, str | int]]:
+    """Collapse an ordered nucleotide path into exact half-open genomic segments."""
+    segments: list[dict[str, str | int]] = []
+    current: list[RefPos] = []
+    direction: int | None = None
+
+    def flush() -> None:
+        nonlocal current, direction
+        if not current:
+            return
+        first = current[0]
+        if first.is_inserted:
+            segments.append({"chrom": first.chrom, "start": first.pos, "end": first.pos})
+        else:
+            positions = [pos.pos for pos in current]
+            segments.append({"chrom": first.chrom, "start": min(positions), "end": max(positions) + 1})
+        current = []
+        direction = None
+
+    for ref_pos in ref_positions:
+        if not current:
+            current = [ref_pos]
+            continue
+        previous = current[-1]
+        same_kind = ref_pos.chrom == previous.chrom and ref_pos.is_inserted == previous.is_inserted
+        if ref_pos.is_inserted:
+            contiguous = ref_pos.pos == previous.pos
+        else:
+            step = ref_pos.pos - previous.pos
+            contiguous = abs(step) == 1 and (direction is None or step == direction)
+        if same_kind and contiguous:
+            if not ref_pos.is_inserted and direction is None:
+                direction = ref_pos.pos - previous.pos
+            current.append(ref_pos)
+        else:
+            flush()
+            current = [ref_pos]
+    flush()
+    return segments
+
+
 def build_provenance_table(  # noqa: PLR0913
     hits_by_pattern: dict[str, list[Hit]],
     scores: dict[str, float],
@@ -90,13 +135,14 @@ def build_provenance_table(  # noqa: PLR0913
         for h in target_hits:
             abs_start = h.orf.aa_offset + h.aa_start
             rp = h.orf.locus.resolve(abs_start, h.match_len)
-            first = rp[0]
+            first = next((ref_pos for ref_pos in rp if ref_pos.pos >= 0), rp[0])
             gstrand = h.orf.locus.genomic_strand or h.orf.locus.strand
             cat = gtf.categorize_locus(first, gstrand)
             matched_aa = h.orf.seq[h.aa_start : h.aa_start + h.match_len]
-            variant_ids = sorted({r.variant_id for r in rp if r.variant_id})
+            variant_ids = overlapping_variant_ids(rp)
+            segments = _coordinate_segments(rp)
             ref_chrom = first.chrom
-            valid = [r.pos for r in rp if not r.is_inserted and r.pos >= 0 and r.chrom == ref_chrom]
+            same_chrom_segments = [segment for segment in segments if segment["chrom"] == ref_chrom]
             rows.append(
                 {
                     "sample": sample,
@@ -108,9 +154,11 @@ def build_provenance_table(  # noqa: PLR0913
                     "length": len(h.resolved_seq),
                     "score": scores.get(pat, float("nan")),
                     "locus_type": h.orf.locus.track,
+                    "allele_path": "alternate" if variant_ids else "reference",
                     "chrom": first.chrom,
-                    "start": min(valid) if valid else -1,
-                    "end": max(valid) if valid else -1,
+                    "start": min(int(segment["start"]) for segment in same_chrom_segments),
+                    "end": max(int(segment["end"]) for segment in same_chrom_segments),
+                    "segments": json.dumps(segments, separators=(",", ":")),
                     "strand": gstrand,
                     "frame": h.orf.locus.frame,
                     "category": cat,
@@ -360,6 +408,36 @@ def _per_peptide(prov: pd.DataFrame) -> pd.DataFrame:
     )
 
 
+def _accepted_peptides(
+    psms: pd.DataFrame,
+    prov: pd.DataFrame,
+    q_cutoff: float,
+    min_score: float,
+) -> set[str]:
+    """Return peptides with one assigned-origin realization passing both gates."""
+    selected = _assigned_origin_rows(prov)
+    if selected.empty:
+        return set()
+    q_ok = selected["Q_realization"] <= q_cutoff
+    if "pattern" in selected and "Pattern" in psms:
+        score_keys = set(
+            psms.loc[psms["Score"] >= min_score, ["Sequence", "Pattern"]].itertuples(index=False, name=None)
+        )
+        score_ok = pd.Series(
+            (
+                (peptide, pattern) in score_keys
+                for peptide, pattern in selected[["peptide", "pattern"]].itertuples(index=False, name=None)
+            ),
+            index=selected.index,
+        )
+    elif "score" in selected:
+        score_ok = selected["score"] >= min_score
+    else:
+        score_peptides = set(psms.loc[psms["Score"] >= min_score, "Sequence"])
+        score_ok = selected["peptide"].isin(score_peptides)
+    return set(selected.loc[q_ok & score_ok, "peptide"])
+
+
 PEPTIDE_CANDIDATE_COLUMNS = [
     "peptide",
     "n_spectra",
@@ -439,15 +517,16 @@ def spectrum_funnel_edges(  # noqa: PLR0913
     ``Q_realization`` is computed upstream over *all* peptides (full null); this gate only restricts
     the displayed downstream flow and accepted set (Q <= cutoff AND ``Score`` >= ``min_score``).
     With ``min_score == 0`` the gate is omitted (behaviour unchanged).
-    ``prov`` is the per-locus provenance (duplicate ``peptide`` rows allowed); it is collapsed to
-    one row per de novo ``peptide`` here using the minimum Q-value and ``CDS -> IG -> dark`` origin
-    priority. Counts are spectra, so a peptide with several loci is counted once.
+    ``CDS -> IG -> dark`` origin priority is selected first. Acceptance then requires the Q-value and
+    score floor to pass on the same pattern realization. Counts are spectra, so a peptide with several
+    loci is counted once.
     """
     length_pass = len(psms)
     len_pass = f"length pass ({min_len}-{max_len} aa)"
     if len(prov) and "Q_realization" not in prov.columns:
         raise KeyError("provenance is missing the FDR column 'Q_realization'")
     per_pep = _per_peptide(prov)
+    accepted_peptides = _accepted_peptides(psms, prov, q_cutoff, min_score)
     seq = psms["Sequence"]
     mapped_raw = seq.isin(per_pep.index)
     q = seq.map(per_pep["Q"]) if len(per_pep) else pd.Series(float("nan"), index=seq.index)
@@ -460,7 +539,7 @@ def spectrum_funnel_edges(  # noqa: PLR0913
     score_ok = psms["Score"] >= min_score if min_score > 0 else pd.Series(data=True, index=seq.index)
     mapped = mapped_raw & score_ok
     q_ok = q <= q_cutoff
-    accepted = mapped & q_ok
+    accepted = mapped & q_ok & seq.isin(accepted_peptides)
     edges: list[tuple[str, str, int]] = [
         ("acquired", len_pass, length_pass),
         ("acquired", "length filtered", max(raw_n - length_pass, 0)),
@@ -475,7 +554,7 @@ def spectrum_funnel_edges(  # noqa: PLR0913
         (map_src, "mapped", int(mapped.sum())),
         (map_src, "unmapped", int((score_ok & ~mapped_raw).sum())),
         ("mapped", "accepted", int(accepted.sum())),
-        ("mapped", "FDR filtered", int((mapped & ~q_ok).sum())),
+        ("mapped", "FDR filtered", int((mapped & ~accepted).sum())),
     ]
     edges.extend(("accepted", str(label), int(count)) for label, count in origin[accepted].value_counts().items())
     # Non-IG origins fan out one more level into public (canonical genome) vs personal (differs from
@@ -518,7 +597,8 @@ def ig_peptide_counts(
     if len(prov) == 0:
         return pd.DataFrame(columns=["peptide", "n_spectra"])
     per_pep = _per_peptide(prov)
-    ig = set(per_pep.index[(per_pep["origin"] == "IG") & (per_pep["Q"] <= q_cutoff)])
+    accepted_peptides = _accepted_peptides(psms, prov, q_cutoff, min_score)
+    ig = set(per_pep.index[(per_pep["origin"] == "IG") & per_pep.index.isin(accepted_peptides)])
     accepted_spectra = psms[psms["Sequence"].isin(ig) & (psms["Score"] >= min_score)]
     counts = accepted_spectra["Sequence"].value_counts()
     return pd.DataFrame({"peptide": counts.index.tolist(), "n_spectra": counts.to_numpy().astype(int)})
@@ -535,23 +615,31 @@ CATEGORY_SPLIT_COLUMNS = [
 ]
 
 
-def category_public_personal(psms: pd.DataFrame, prov: pd.DataFrame, q_cutoff: float) -> pd.DataFrame:
+def category_public_personal(
+    psms: pd.DataFrame,
+    prov: pd.DataFrame,
+    q_cutoff: float,
+    *,
+    min_score: float = 0.0,
+) -> pd.DataFrame:
     """Accepted spectra & peptides per origin category, with the personal count under BOTH definitions.
 
     Reports, per category, the totals plus the *personal* count (spectra and peptides) under both the
     strict (every realization carries a VCF variant; no canonical mapping) and inclusive (any realization
     carries a variant) DNA-level definitions; public counts are ``n_spectra/peptides`` minus the personal
-    ones. AIRR-assigned IG peptides have no genomic variant evidence. Columns:
+    ones. AIRR-assigned IG peptides have no genomic variant evidence. Only spectra with
+    ``Score >= min_score`` count, and a peptide with no passing spectra is omitted. Columns:
     :data:`CATEGORY_SPLIT_COLUMNS`.
     """
     per_pep = _per_peptide(prov)
-    acc = per_pep[per_pep["Q"] <= q_cutoff]
+    accepted_peptides = _accepted_peptides(psms, prov, q_cutoff, min_score)
+    acc = per_pep.loc[per_pep.index.intersection(accepted_peptides, sort=False)]
+    counts = psms.loc[psms["Score"] >= min_score, "Sequence"].value_counts()
     if acc.empty:
         return pd.DataFrame(columns=CATEGORY_SPLIT_COLUMNS)
-    counts = psms["Sequence"].value_counts()
     acc = acc.assign(
         category=acc["origin"],
-        n_spectra=[int(counts.get(p, 0)) for p in acc.index],
+        n_spectra=[int(counts[p]) for p in acc.index],
     )
     acc = acc.assign(
         _ps_spec=acc["n_spectra"].where(acc["personal_strict"], 0),

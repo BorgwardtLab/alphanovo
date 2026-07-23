@@ -1,10 +1,15 @@
 import numpy as np
+import pandas as pd
 
+import kaleidoscope.parallel as parallel_module
 from kaleidoscope.annotate import GtfIndex
+from kaleidoscope.coordinate_map import build_personalized_chromosome
 from kaleidoscope.orf import revcomp
 from kaleidoscope.parallel import map_peptides
 from kaleidoscope.search import PeptideSearcher, normalize_il
+from kaleidoscope.transcriptome import Exon, build_transcript_orfs
 from kaleidoscope.translate import CODON_TABLE, translate_frame
+from kaleidoscope.variants import SmallVariant
 
 _INV = {v: k for k, v in CODON_TABLE.items()}
 
@@ -119,3 +124,269 @@ def test_decoy_realization_is_flagged(tmp_path):
     assert len(prov) == 0  # no target hit
     decoy_rows = realizations[realizations["resolved_seq"] == pep]
     assert len(decoy_rows) and bool(decoy_rows["is_decoy"].all())
+
+
+def _sorted_frame(frame):
+    return frame.sort_values(list(frame.columns)).reset_index(drop=True)
+
+
+def test_all_records_are_window_size_independent(tmp_path):
+    rng = np.random.default_rng(7)
+    seq = "".join(rng.choice(list("ACGT"), size=900))
+    target = sorted(_kmers(seq) - _kmers(seq[::-1]))[0]
+    decoy = sorted(_kmers(seq[::-1]) - _kmers(seq))[0]
+    gtf = _coding_gtf(tmp_path, len(seq))
+    searcher = PeptideSearcher({target, decoy})
+    common = (
+        {"1": seq},
+        {},
+        {},
+        gtf,
+        searcher,
+        {target: 0.9, decoy: 0.8},
+        _seqmap(target, decoy),
+        "d",
+    )
+
+    whole = map_peptides(*common, window_size=10_000, n_workers=1)
+    windowed = map_peptides(*common, window_size=97, n_workers=1)
+
+    pd.testing.assert_frame_equal(_sorted_frame(whole[0]), _sorted_frame(windowed[0]))
+    pd.testing.assert_frame_equal(_sorted_frame(whole[1]), _sorted_frame(windowed[1]))
+
+
+def test_reference_and_alternate_paths_are_both_reported(tmp_path):
+    reference = "ATGGCTTGTAAATAA"  # MACK*
+    gtf = _coding_gtf(tmp_path, len(reference))
+    ref_peptide = normalize_il("MACK")
+    alt_peptide = normalize_il("MTCK")
+    searcher = PeptideSearcher({ref_peptide, alt_peptide})
+
+    provenance, _ = map_peptides(
+        {"1": reference},
+        {"1": [SmallVariant(3, "G", "A", "v1")]},  # GCT (Ala) -> ACT (Thr)
+        {},
+        gtf,
+        searcher,
+        {ref_peptide: 0.9, alt_peptide: 0.8},
+        _seqmap(ref_peptide, alt_peptide),
+        "sample-a",
+        min_len=4,
+        n_workers=1,
+    )
+
+    ref_rows = provenance[provenance["peptide"] == ref_peptide]
+    alt_rows = provenance[provenance["peptide"] == alt_peptide]
+    assert set(ref_rows["allele_path"]) == {"reference"}
+    assert set(alt_rows["allele_path"]) == {"alternate"}
+    assert set(alt_rows["variant_ids"]) == {"v1"}
+
+
+def test_downstream_deletion_hit_stays_reference_and_deduplicated(tmp_path):
+    peptide = normalize_il("MACK")
+    reference = "A" + "".join(_INV[amino_acid] for amino_acid in peptide) + "TAA"
+    provenance, _ = map_peptides(
+        {"1": reference},
+        {"1": [SmallVariant(0, "A", "", "upstream-deletion")]},
+        {},
+        _coding_gtf(tmp_path, len(reference)),
+        PeptideSearcher({peptide}),
+        {peptide: 0.9},
+        _seqmap(peptide),
+        "sample-a",
+        min_len=4,
+        n_workers=1,
+    )
+
+    rows = provenance[provenance["peptide"] == peptide]
+    assert len(rows) == 1
+    assert rows.iloc[0]["allele_path"] == "reference"
+    assert rows.iloc[0]["variant_ids"] == ""
+    assert rows.iloc[0]["frame"] == 1
+
+
+def test_intronic_deletion_does_not_mark_splice_peptide_alternate(tmp_path):
+    peptide = normalize_il("MACK")
+    coding = "".join(_INV[amino_acid] for amino_acid in peptide) + "TAA"
+    reference = coding[:6] + "AAA" + coding[6:]
+    exons = {"tx": [Exon("1", 0, 6, "+"), Exon("1", 9, len(reference), "+")]}
+
+    provenance, _ = map_peptides(
+        {"1": reference},
+        {"1": [SmallVariant(6, "AAA", "", "intronic-deletion")]},
+        exons,
+        _coding_gtf(tmp_path, len(reference)),
+        PeptideSearcher({peptide}),
+        {peptide: 0.9},
+        _seqmap(peptide),
+        "sample-a",
+        min_len=4,
+        n_workers=1,
+    )
+
+    transcript_rows = provenance[(provenance["peptide"] == peptide) & (provenance["locus_type"] == "transcript")]
+    assert len(transcript_rows) == 1
+    assert transcript_rows.iloc[0]["allele_path"] == "reference"
+    assert transcript_rows.iloc[0]["variant_ids"] == ""
+
+
+def test_variant_spanning_window_boundary_is_searchable(tmp_path):
+    protein = "ACDEFGHIKLMNPQRSTVWY" * 2
+    reference = "".join(_INV[amino_acid] for amino_acid in protein)
+    deletion_start = 48
+    deletion_end = 54
+    variant = SmallVariant(
+        deletion_start,
+        reference[deletion_start:deletion_end],
+        "",
+        "boundary-deletion",
+    )
+    alternate, _ = build_personalized_chromosome("1", reference, [variant])
+    alternate_protein = translate_frame(alternate, 0)
+    peptide = normalize_il(alternate_protein[12:21])
+    assert peptide not in normalize_il(translate_frame(reference, 0))
+
+    provenance, _ = map_peptides(
+        {"1": reference},
+        {"1": [variant]},
+        {},
+        _coding_gtf(tmp_path, len(reference)),
+        PeptideSearcher({peptide}),
+        {peptide: 0.9},
+        _seqmap(peptide),
+        "sample-a",
+        window_size=50,
+        n_workers=1,
+    )
+
+    row = provenance[provenance["peptide"] == peptide].iloc[0]
+    assert row["allele_path"] == "alternate"
+    assert row["variant_ids"] == "boundary-deletion"
+
+
+def test_realized_length_controls_overlap_and_orf_floor(tmp_path):
+    long_realization = normalize_il("ADACDEFGH")
+    long_pattern = normalize_il("WACDEFGH")
+    short_realization = normalize_il("WACDEFGH")
+    short_pattern = normalize_il("ADACDEFGH")
+    prefix = "GGG" * 16  # 48 nt: a 9-aa realization crosses the 50-nt ownership boundary.
+    reference = (
+        prefix
+        + "".join(_INV[amino_acid] for amino_acid in long_realization)
+        + "TAA"
+        + "".join(_INV[amino_acid] for amino_acid in short_realization)
+        + "TAA"
+    )
+    searcher = PeptideSearcher({long_pattern, short_pattern})
+
+    provenance, _ = map_peptides(
+        {"1": reference},
+        {},
+        {},
+        _coding_gtf(tmp_path, len(reference)),
+        searcher,
+        {long_pattern: 0.9, short_pattern: 0.8},
+        _seqmap(long_pattern, short_pattern),
+        "sample-a",
+        min_len=9,
+        max_len=9,
+        window_size=50,
+        n_workers=1,
+    )
+
+    assert long_realization in set(provenance["resolved_seq"])
+    assert short_realization in set(provenance["resolved_seq"])
+
+
+def test_transcript_decoys_enter_realization_records(tmp_path):
+    rng = np.random.default_rng(11)
+    reference = "".join(rng.choice(list("ACGT"), size=300))
+    seq, coordinate_map = build_personalized_chromosome("1", reference, [])
+    exons = {"tx": [Exon("1", 0, 90, "+"), Exon("1", 180, 270, "+")]}
+    transcript_orfs = build_transcript_orfs(
+        exons,
+        {"1": (seq, coordinate_map)},
+        min_len=9,
+        include_decoys=True,
+    )
+    target_kmers = {
+        normalize_il(orf.seq[i : i + 9])
+        for orf in transcript_orfs
+        if not orf.locus.is_decoy
+        for i in range(len(orf.seq) - 8)
+    }
+    decoy_kmers = {
+        normalize_il(orf.seq[i : i + 9])
+        for orf in transcript_orfs
+        if orf.locus.is_decoy
+        for i in range(len(orf.seq) - 8)
+    }
+    peptide = sorted(decoy_kmers - target_kmers)[0]
+
+    _, realizations = map_peptides(
+        {"1": reference},
+        {},
+        exons,
+        _coding_gtf(tmp_path, len(reference)),
+        PeptideSearcher({peptide}),
+        {peptide: 0.8},
+        _seqmap(peptide),
+        "sample-a",
+        n_workers=1,
+    )
+
+    transcript_rows = realizations[
+        (realizations["resolved_seq"] == peptide) & (realizations["locus_type"] == "transcript")
+    ]
+    assert len(transcript_rows)
+    assert transcript_rows["is_decoy"].all()
+
+
+def test_duplicate_locus_keeps_highest_scoring_pattern(tmp_path):
+    peptide = normalize_il("ACDEFGHIK")
+    bag_pattern = "ACDEFGH[IK]"
+    reference = "".join(_INV[amino_acid] for amino_acid in peptide) + "TAA"
+
+    provenance, _ = map_peptides(
+        {"1": reference},
+        {},
+        {},
+        _coding_gtf(tmp_path, len(reference)),
+        PeptideSearcher({peptide, bag_pattern}),
+        {peptide: 0.4, bag_pattern: 0.95},
+        {peptide: peptide, bag_pattern: peptide},
+        "sample-a",
+        n_workers=1,
+    )
+
+    row = provenance[provenance["peptide"] == peptide].iloc[0]
+    assert row["pattern"] == bag_pattern
+    assert row["score"] == 0.95
+
+
+def test_transcript_orfs_are_built_in_bounded_batches(tmp_path, monkeypatch):
+    reference = "ATG" * 20
+    exons = {f"tx{i}": [Exon("1", 0, len(reference), "+")] for i in range(5)}
+    observed_batch_sizes = []
+    build_batch = parallel_module.build_transcript_orfs
+
+    def recording_build(transcript_exons, *args, **kwargs):
+        observed_batch_sizes.append(len(transcript_exons))
+        return build_batch(transcript_exons, *args, **kwargs)
+
+    monkeypatch.setattr(parallel_module, "_TRANSCRIPT_BATCH_SIZE", 2)
+    monkeypatch.setattr(parallel_module, "build_transcript_orfs", recording_build)
+    map_peptides(
+        {"1": reference},
+        {},
+        exons,
+        _coding_gtf(tmp_path, len(reference)),
+        PeptideSearcher({"MMMM"}),
+        {"MMMM": 0.9},
+        {"MMMM": "MMMM"},
+        "sample-a",
+        min_len=4,
+        n_workers=1,
+    )
+
+    assert observed_batch_sizes == [2, 2, 1]

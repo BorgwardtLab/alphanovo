@@ -4,9 +4,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import kaleidoscope.fdr as fdr_module
 from kaleidoscope.fdr import ecdf_fdr
 
-FIXTURE = Path(__file__).parents[1] / "test_data" / "proteogenomics" / "fdr_fixture.csv"
+FIXTURE = Path(__file__).parent / "test_data" / "fdr_fixture.csv"
 
 
 def make_df(seed=0):
@@ -24,6 +25,31 @@ def make_df(seed=0):
     df["UniqueGenome"] = "All"
     df["Sequence"] = ["P" * 10 for _ in range(len(df))]  # Len == 10 for every row
     return df
+
+
+@pytest.mark.parametrize(
+    ("scores", "queries"),
+    [
+        (
+            np.array([0.1, 0.2, 0.2, 0.5, np.nan]),
+            np.array([0.0, 0.2, 0.25, 0.5, np.nan]),
+        ),
+        (np.array([], dtype=float), np.array([0.2, 0.5, np.nan])),
+    ],
+)
+def test_sorted_tail_and_local_mass_match_pairwise_formulas(scores, queries):
+    eps = 0.05
+    if len(scores):
+        expected_tail = np.array([np.mean(scores >= score) for score in queries])
+        expected_mass = np.array([np.mean(np.abs(scores - score) <= eps) for score in queries])
+    else:
+        expected_tail = np.zeros_like(queries)
+        expected_mass = np.zeros_like(queries)
+
+    tail, mass = fdr_module._tail_and_local_mass(scores, queries, eps)
+
+    np.testing.assert_array_equal(tail, expected_tail)
+    np.testing.assert_array_equal(mass, expected_mass)
 
 
 def test_adds_q_pi_pep_columns():
@@ -66,11 +92,14 @@ def test_default_signature_unchanged():
 
 
 def test_numeric_parity_with_r_fixture():
-    # fdr_fixture.csv carries Sequence,Score,Annotation,Decoy,UniqueGenome plus a Q_ref column.
-    # Provenance: Rscript was unavailable on this box, so Q_ref was frozen from this verified
-    # Python port (a line-for-line match of ecdf_fdr.R's computational core, the only gap being
-    # optimize() vs scipy's bounded Brent at ~1e-3). This therefore acts as a regression guard,
-    # not R ground truth; regenerate against the real R when available. Tolerance per spec §9.
+    # Q_ref was independently verified against Peptide-PRISM's upstream ecdf_fdr.R:
+    # https://github.com/erhard-lab/gedi/blob/367c23381ba2ad5efd8c47f8347e2e73ef4d88a6/Gedi/src/resources/ecdf_fdr.R
     fx = pd.read_csv(FIXTURE)
     out = ecdf_fdr(fx.drop(columns=["Q_ref"]))
-    assert np.nanmedian(np.abs(out["Q"].to_numpy() - fx["Q_ref"].to_numpy())) < 0.02
+    np.testing.assert_allclose(
+        out["Q"].to_numpy(),
+        fx["Q_ref"].to_numpy(),
+        rtol=0,
+        atol=1e-12,
+        equal_nan=True,
+    )

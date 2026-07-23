@@ -1,10 +1,10 @@
 from pathlib import Path
 
-from kaleidoscope.coordinate_map import build_personalized_chromosome
-from kaleidoscope.transcriptome import build_transcript_orfs, read_exons
+from kaleidoscope.coordinate_map import build_personalized_chromosome, overlapping_variant_ids
+from kaleidoscope.transcriptome import Exon, build_transcript_orfs, read_exons
 from kaleidoscope.variants import SmallVariant
 
-GTF = str(Path(__file__).parents[1] / "test_data" / "proteogenomics" / "toy.gtf")
+GTF = str(Path(__file__).parent / "test_data" / "toy.gtf")
 
 
 def test_read_exons():
@@ -25,7 +25,6 @@ def test_spliced_orf_crosses_exon_junction_to_genome():
 
 
 def test_minus_strand_transcript_keeps_gpos_aligned():
-    from kaleidoscope.transcriptome import Exon
 
     # exonA = genome [0,3) "AAA", exonB = genome [6,9) "GGG", minus strand.
     # transcript (5'->3') = revcomp("AAA"+"GGG") = "CCCTTT"; its 5' end is the high-coord end.
@@ -46,3 +45,44 @@ def test_intronic_indel_does_not_corrupt_exon2_resolution():
     tx = next(o for o in orfs if o.locus.genomic_strand == "+" and o.seq.startswith("MAC"))
     rp = tx.locus.resolve(2, 1)  # residue 2 (TGT) is the first residue inside exon2 -> ref 12,13,14
     assert [r.pos for r in rp] == [12, 13, 14]
+
+
+def test_exonic_insertion_is_retained_in_transcript():
+    chrom = "ATGGCT" + "NNNNNN" + "TGTAAA"
+    seq, coordinate_map = build_personalized_chromosome("1", chrom, [SmallVariant(15, "", "GCT", "ins-exon")])
+
+    orfs = build_transcript_orfs(read_exons(GTF), {"1": (seq, coordinate_map)}, min_len=5)
+
+    target = next(orf for orf in orfs if not orf.locus.is_decoy and orf.seq.startswith("MACAK"))
+    inserted_codon = target.locus.resolve(3, 1)
+    assert [pos.pos for pos in inserted_codon] == [15, 15, 15]
+    assert all(pos.is_inserted for pos in inserted_codon)
+
+
+def test_delins_deleting_exonic_bases_marks_spanning_transcript_path():
+    chrom = "GCT" * 10 + "CCC" + "GCT" * 10 + "TAA"
+    exons = {"tx": [Exon("1", 0, 30, "+"), Exon("1", 33, len(chrom), "+")]}
+    variant = SmallVariant(30, chrom[30:34], "T", "delins")
+    sequence, coordinate_map = build_personalized_chromosome("1", chrom, [variant])
+
+    orfs = build_transcript_orfs(exons, {"1": (sequence, coordinate_map)}, min_len=4)
+    spanning_paths = []
+    for orf in orfs:
+        for aa_start in range(len(orf.seq) - 3):
+            path = orf.locus.resolve(orf.aa_offset + aa_start, 4)
+            reference_positions = [ref_pos.pos for ref_pos in path if not ref_pos.is_inserted]
+            if min(reference_positions) < 30 and max(reference_positions) >= 34:
+                spanning_paths.append(path)
+
+    assert spanning_paths
+    assert all(overlapping_variant_ids(path) == ["delins"] for path in spanning_paths)
+
+
+def test_transcript_orfs_include_reversed_sequence_decoys():
+    chrom = "ATGGCT" + "NNNNNN" + "TGTAAA"
+    seq, coordinate_map = build_personalized_chromosome("1", chrom, [])
+
+    orfs = build_transcript_orfs(read_exons(GTF), {"1": (seq, coordinate_map)}, min_len=2, include_decoys=True)
+
+    assert any(not orf.locus.is_decoy for orf in orfs)
+    assert any(orf.locus.is_decoy for orf in orfs)

@@ -1,15 +1,16 @@
 import re
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 from typer.testing import CliRunner
 
 import kaleidoscope.cli as cli_module
-from kaleidoscope.cli import _annotate_realizations, app, load_psms, run_pipeline
+from kaleidoscope.cli import _annotate_realizations, _run_realization_fdr, app, load_psms, run_pipeline
 from kaleidoscope.translate import CODON_TABLE
 
-DATA = Path(__file__).parents[1] / "test_data" / "proteogenomics"
+DATA = Path(__file__).parent / "test_data"
 
 
 def test_load_psms_dedup_and_filter():
@@ -19,6 +20,24 @@ def test_load_psms_dedup_and_filter():
     assert "MACKDEFGHLK" not in peps  # package normalize_il collapses L -> I
     # negative scores clamp to 0; dedup keeps the max (max(0.3, 0) == 0.3)
     assert peps["MACKDEFGHIK"] == pytest.approx(0.3)
+
+
+def test_load_psms_clamps_finite_scores_to_unit_interval(tmp_path):
+    predictions = tmp_path / "predictions.csv"
+    predictions.write_text("peptide_prediction_detokenized_unmodified,score\nACDEFGHIK,1.4\nLMNPQRSTV,-0.2\n")
+
+    psms = load_psms(str(predictions), min_len=9, max_len=40)
+
+    assert psms["Score"].tolist() == [1.0, 0.0]
+
+
+@pytest.mark.parametrize("score", ["nan", "inf", "-inf"])
+def test_load_psms_rejects_non_finite_scores(tmp_path, score):
+    predictions = tmp_path / "predictions.csv"
+    predictions.write_text(f"peptide_prediction_detokenized_unmodified,score\nACDEFGHIK,{score}\n")
+
+    with pytest.raises(ValueError, match="non-finite score"):
+        load_psms(str(predictions), min_len=9, max_len=40)
 
 
 def test_run_subcommand_is_invokable_by_name():
@@ -75,6 +94,47 @@ def test_run_pipeline_end_to_end(tmp_path):
     assert bool(peptide["mapped"]) and bool(peptide["accepted"])
 
 
+def test_run_pipeline_publishes_complete_generations_and_preserves_previous_on_failure(tmp_path, monkeypatch):
+    amino_acids = "MACKDEFGHIK"
+    codons = {amino_acid: triplet for triplet, amino_acid in CODON_TABLE.items()}
+    ref_fasta = tmp_path / "ref.fa"
+    ref_fasta.write_text(">1\n" + "".join(codons[aa] for aa in amino_acids) + "TAA\n")
+    vcf = tmp_path / "sample.vcf"
+    vcf.write_text("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
+    out = tmp_path / "out"
+    arguments = {
+        "predictions": str(DATA / "toy_predictions.csv"),
+        "ref_fasta": str(ref_fasta),
+        "gtf": str(DATA / "toy_features.gtf"),
+        "mutect2_vcf": str(vcf),
+        "out_dir": str(out),
+        "sample": "sample-a",
+        "min_len": 9,
+        "q_cutoff": 1.0,
+        "n_workers": 1,
+        "min_score": 0.9,
+    }
+
+    run_pipeline(**arguments)
+    (out / "obsolete-from-prior-generation.txt").write_text("stale")
+    run_pipeline(**arguments)
+    assert not (out / "obsolete-from-prior-generation.txt").exists()
+    assert pd.read_csv(out / "category_split.csv").empty
+    assert pd.read_csv(out / "ig_peptides.csv").empty
+    published = {path.name: path.read_bytes() for path in out.iterdir()}
+
+    def fail_to_parquet(*_args, **_kwargs):
+        raise RuntimeError("simulated final writer failure")
+
+    monkeypatch.setattr(pd.DataFrame, "to_parquet", fail_to_parquet)
+    with pytest.raises(RuntimeError, match="simulated final writer failure"):
+        run_pipeline(**arguments)
+
+    assert {path.name: path.read_bytes() for path in out.iterdir()} == published
+    assert not list(tmp_path.glob(".out.tmp-*"))
+    assert not list(tmp_path.glob(".out.backup-*"))
+
+
 def test_run_pipeline_realization_fdr_and_fanout(tmp_path):
 
     aa = "MACKPEPTIDEKR"  # the reference ORF; the bag pattern below resolves into PEPTIDE
@@ -109,6 +169,29 @@ def test_run_pipeline_realization_fdr_and_fanout(tmp_path):
     assert {"category", "n_spectra", "personal_strict_spectra", "personal_inclusive_spectra"} <= set(split.columns)
     # inclusive personal is always >= strict personal
     assert (split["personal_inclusive_spectra"] >= split["personal_strict_spectra"]).all()
+
+
+def test_realization_fdr_runs_with_a_valid_nontrivial_group():
+    sequences = [f"T{i:07d}" for i in range(100)] + [f"D{i:07d}" for i in range(100)]
+    psms = pd.DataFrame(
+        {
+            "resolved_seq": sequences,
+            "Score": np.r_[np.linspace(0.6, 1.0, 100), np.linspace(0.0, 0.4, 100)],
+        }
+    )
+    annotations = pd.DataFrame(
+        {
+            "resolved_seq": sequences,
+            "Annotation": "CDS",
+            "Decoy": ["T"] * 100 + ["D"] * 100,
+        }
+    )
+
+    q_values = _run_realization_fdr(psms, annotations)
+
+    assert len(q_values) == 200
+    assert (q_values < 1.0).all()
+    assert (q_values <= 0.01).any()
 
 
 def test_annotate_per_key_target_wins():
@@ -170,7 +253,7 @@ def _write_optional_airr_inputs(tmp_path):
     )
 
 
-def test_optional_airr_uses_shared_fdr_and_cds_ig_dark_priority(tmp_path, monkeypatch):
+def test_optional_airr_uses_shared_fdr_and_cds_ig_dark_priority(tmp_path, monkeypatch):  # noqa: PLR0915
     _write_optional_airr_inputs(tmp_path)
 
     seen = {}
@@ -182,6 +265,21 @@ def test_optional_airr_uses_shared_fdr_and_cds_ig_dark_priority(tmp_path, monkey
         return df.assign(**{out_col: 0.001})
 
     monkeypatch.setattr(cli_module, "ecdf_fdr", fake_ecdf_fdr)
+    genomic_searchers = []
+    airr_searchers = []
+    original_map_peptides = cli_module.map_peptides
+    original_map_airr_peptides = cli_module.map_airr_peptides
+
+    def recording_map_peptides(*args, **kwargs):
+        genomic_searchers.append(args[4])
+        return original_map_peptides(*args, **kwargs)
+
+    def recording_map_airr_peptides(path, searcher, *args, **kwargs):
+        airr_searchers.append(searcher)
+        return original_map_airr_peptides(path, searcher, *args, **kwargs)
+
+    monkeypatch.setattr(cli_module, "map_peptides", recording_map_peptides)
+    monkeypatch.setattr(cli_module, "map_airr_peptides", recording_map_airr_peptides)
     common_args = [
         "run",
         "--sample",
@@ -217,6 +315,8 @@ def test_optional_airr_uses_shared_fdr_and_cds_ig_dark_priority(tmp_path, monkey
     )
     assert result.exit_code == 0, result.exception
     assert seen == {"ig_target": True, "ig_decoy": True}
+    assert len(genomic_searchers) == len(airr_searchers) == 1
+    assert genomic_searchers[0] is airr_searchers[0]
 
     provenance = pd.read_parquet(out / "provenance.parquet")
     airr_peptides = set(provenance.loc[provenance["locus_type"] == "airr", "peptide"])
@@ -250,3 +350,48 @@ def test_optional_airr_uses_shared_fdr_and_cds_ig_dark_priority(tmp_path, monkey
     assert not bool(without_airr.loc["KAPKIIISK", "mapped"])
     without_airr_funnel = pd.read_csv(without_airr_out / "funnel.csv").set_index(["source", "target"]).index
     assert ("accepted", "IG") not in without_airr_funnel
+
+
+def test_run_pipeline_rejects_file_and_symlink_outputs_before_loading_inputs(tmp_path):
+    output_file = tmp_path / "result-file"
+    output_file.write_text("keep")
+    output_dir = tmp_path / "result-dir"
+    output_dir.mkdir()
+    output_link = tmp_path / "result-link"
+    output_link.symlink_to(output_dir, target_is_directory=True)
+
+    for output in (output_file, output_link):
+        with pytest.raises(ValueError, match="directory or absent"):
+            run_pipeline(
+                "missing-predictions.csv",
+                "missing-reference.fasta",
+                "missing.gtf",
+                "missing.vcf",
+                str(output),
+                sample="sample-a",
+            )
+
+    assert output_file.read_text() == "keep"
+    assert output_link.is_symlink()
+
+
+@pytest.mark.parametrize("missing", ["ig_peptides.csv", "category_split.csv"])
+def test_cohort_sankey_rejects_partial_sample_output(tmp_path, missing):
+    sample_dir = tmp_path / "sample-a"
+    sample_dir.mkdir()
+    pd.DataFrame({"source": ["acquired"], "target": ["accepted"], "count": [1]}).to_csv(
+        sample_dir / "funnel.csv", index=False
+    )
+    pd.DataFrame(columns=["peptide", "n_spectra"]).to_csv(sample_dir / "ig_peptides.csv", index=False)
+    pd.DataFrame(columns=["category", "n_spectra"]).to_csv(sample_dir / "category_split.csv", index=False)
+    (sample_dir / missing).unlink()
+
+    result = CliRunner().invoke(
+        app,
+        ["cohort-sankey", "--runs", str(tmp_path), "--out-html", str(tmp_path / "cohort.html")],
+    )
+
+    assert result.exit_code != 0
+    assert "sample-a" in result.output
+    assert missing in result.output
+    assert not (tmp_path / "cohort.html").exists()
