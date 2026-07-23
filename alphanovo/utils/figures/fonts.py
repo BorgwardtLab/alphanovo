@@ -6,6 +6,13 @@ Modern Roman (serif) for text and Computer Modern for math. This module
 registers Latin Modern with matplotlib from a local TeX installation and exposes
 rcParams that select a Computer-Modern serif with graceful fallback, so figure
 text matches the paper without requiring ``text.usetex``.
+
+The rcParams also request text-preserving vector export
+(``svg.fonttype='none'``, ``pdf.fonttype=42``), so exported labels stay editable
+text referencing the real font rather than outlined paths or Type-3 glyphs. This
+keeps axis labels, ticks, and titles editable when panels are opened in
+Illustrator, at the cost of requiring Latin Modern to be installed on whatever
+machine renders the SVG (matplotlib embeds the font in PDF regardless).
 """
 
 import shutil
@@ -24,6 +31,10 @@ MANUSCRIPT_RCPARAMS = {
     "font.family": "serif",
     "font.serif": ["Latin Modern Roman", "CMU Serif", "Computer Modern Roman", "DejaVu Serif"],
     "mathtext.fontset": "cm",
+    # Keep text as editable font references on vector export (for Illustrator),
+    # not outlined paths (svg) or Type-3 glyphs (pdf).
+    "pdf.fonttype": 42,
+    "svg.fonttype": "none",
 }
 
 
