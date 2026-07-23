@@ -24,7 +24,9 @@ kaleidoscope run \
 
 ## Small-variant input contract
 
-Kaleidoscope maps sequence-resolved small variants: SNVs, MNVs, insertions, deletions, and delins.
+Kaleidoscope maps sequence-resolved small variants: single-base substitutions (SNVs), adjacent
+multi-base substitutions of equal length (MNVs), inserted or deleted bases, and delins that replace
+bases with a different-length sequence.
 It does not ingest Manta or other structural-variant callsets. Symbolic SV alleles such as `<DEL>`,
 `<DUP>`, and `<INS>`, plus breakend records, are out of scope and must not be supplied through
 `--mutect2-vcf`.
@@ -33,8 +35,14 @@ Prepare the VCF upstream so that:
 
 - it is an uncompressed `.vcf` file; Kaleidoscope rejects `.vcf.gz` and gzip payloads;
 - every desired germline or somatic call has the literal `FILTER` value `PASS`;
-- multiallelic records have been decomposed into biallelic records and variants have been normalized;
+- each record has exactly one `ALT` allele; sample loci with two different ALT alleles, such as
+  genotype `1/2`, are not supported;
+- variants have been normalized;
 - contig names and `REF` alleles match the supplied reference FASTA.
+
+This does not require both chromosome copies to carry the variant. Kaleidoscope ignores VCF genotype
+and searches both the unchanged reference and one all-ALT pseudohaplotype, so heterozygous (`0/1`) and
+homozygous-alternate (`1/1`) calls are accepted but not distinguished.
 
 For a SLURM cohort, create a tab-separated manifest with `sample`, `predictions`, `mutect2_vcf`, and
 optional `ig_airr` columns. Use `-` for a missing VCF or AIRR, then submit one array task per data row:
