@@ -1,3 +1,4 @@
+import json
 import re
 from pathlib import Path
 
@@ -40,13 +41,37 @@ def test_load_psms_rejects_non_finite_scores(tmp_path, score):
         load_psms(str(predictions), min_len=9, max_len=40)
 
 
+def test_search_inputs_preserve_every_pattern_sequence_association():
+    psms = pd.DataFrame(
+        {
+            "Pattern": ["ACDEFG[NPT]YK", "ACDEFG[NPT]YK", "PEPTIDE"],
+            "Sequence": ["ACDEFGNPTYK", "ACDEFGPTNYK", "PEPTIDE"],
+            "Score": [0.4, 0.9, 0.7],
+        }
+    )
+
+    queries, query_scores = cli_module.search_inputs(psms)
+
+    assert queries == {
+        "ACDEFG[NPT]YK": ("ACDEFGNPTYK", "ACDEFGPTNYK"),
+        "PEPTIDE": ("PEPTIDE",),
+    }
+    assert query_scores == {
+        ("ACDEFG[NPT]YK", "ACDEFGNPTYK"): 0.4,
+        ("ACDEFG[NPT]YK", "ACDEFGPTNYK"): 0.9,
+        ("PEPTIDE", "PEPTIDE"): 0.7,
+    }
+
+
 def test_run_subcommand_is_invokable_by_name():
     # The sbatch entrypoint depends on the explicit `run` subcommand staying available.
     # COLUMNS pins Rich's help width so the option name is not truncated in narrow CI shells.
     result = CliRunner().invoke(app, ["run", "--help"], env={"COLUMNS": "200"})
     assert result.exit_code == 0
     help_text = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
-    assert "--sample" in help_text and "--predictions" in help_text
+    options = set(help_text.split())
+    assert {"--sample", "--predictions", "--mutect2-vcf", "--manta-vcf", "--bag-min-seed"} <= options
+    assert "--min-seed" not in options
 
 
 def test_run_pipeline_end_to_end(tmp_path):
@@ -77,7 +102,11 @@ def test_run_pipeline_end_to_end(tmp_path):
     assert table.loc[table["peptide"] == "MACKDEFGHIK", "category"].iloc[0] == "CDS"
     assert {"Q_realization", "accepted", "category"} <= set(table.columns)
     assert "bcr_unique" not in table.columns
-    assert (Path(out) / "mapping_summary.csv").exists()
+    summary = pd.read_csv(Path(out) / "mapping_summary.csv").set_index("metric")["count"]
+    assert summary["bag_min_seed"] == 6
+    manifest = json.loads((Path(out) / "run_manifest.json").read_text())
+    assert manifest["search"]["bag_min_seed"] == 6
+    assert manifest["search"]["resolved_sequence_search"] == "always"
     assert not any((Path(out) / name).exists() for name in ("funnel.csv", "ig_peptides.csv", "sankey.html"))
     candidates = pd.read_csv(Path(out) / "peptide_candidates.csv")
     assert {
@@ -146,7 +175,8 @@ def test_run_pipeline_realization_fdr_and_fanout(tmp_path):
     preds = tmp_path / "preds.csv"
     preds.write_text(
         "peptide_prediction_detokenized_unmodified,sequence_with_bags,score\n"
-        "MACKPETPIDEKR,MACKPE[IPT]DEKR,0.95\n"  # de novo guessed PETP order; genome resolves PEPT
+        "MACKPEPTIDEKR,MACKPE[IPT]DEKR,0.99\n"
+        "MACKPETPIDEKR,MACKPE[IPT]DEKR,0.95\n"
     )
     out = run_pipeline(
         predictions=str(preds),
@@ -160,9 +190,14 @@ def test_run_pipeline_realization_fdr_and_fanout(tmp_path):
         n_workers=1,
     )
     table = pd.read_parquet(Path(out) / "provenance.parquet")
-    assert {"Q_realization", "accepted"} <= set(table.columns)
-    assert (table["resolved_seq"] == "MACKPEPTIDEKR").any()  # genome-resolved order recovered
-    assert (table["pattern"] == "MACKPE[IPT]DEKR").any()
+    assert {"Q_realization", "accepted", "query_sequence", "match_mode"} <= set(table.columns)
+    rows = table[table["pattern"] == "MACKPE[IPT]DEKR"]
+    assert set(rows["peptide"]) == {"MACKPEPTIDEKR", "MACKPETPIDEKR"}
+    assert rows.set_index("peptide")["score"].to_dict() == {
+        "MACKPEPTIDEKR": 0.99,
+        "MACKPETPIDEKR": 0.95,
+    }
+    assert (rows["resolved_seq"] == "MACKPEPTIDEKR").all()
     assert ((table["Q_realization"] >= 0) & (table["Q_realization"] <= 1)).all()
     assert bool(table["accepted"].all())  # q_cutoff=1.0 accepts every realization
     assert set(table["decoy_class"]) <= {"T", "B"}  # provenance holds only target-hit peptides

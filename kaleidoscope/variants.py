@@ -1,7 +1,5 @@
 """Read PASS small variants (SNV/indel) from a Mutect2 VCF into anchor-trimmed records."""
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 from pathlib import Path
 

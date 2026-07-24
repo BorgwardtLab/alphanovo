@@ -1,7 +1,5 @@
 """Optional AIRR target-decoy track for peptide-origin assignment."""
 
-from __future__ import annotations
-
 import csv
 import re
 from collections.abc import Iterator, Mapping
@@ -10,14 +8,13 @@ from pathlib import Path
 import pandas as pd
 
 from kaleidoscope.coordinate_map import CoordinateMap
-from kaleidoscope.deliverables import PROVENANCE_COLUMNS
+from kaleidoscope.deliverables import PROVENANCE_COLUMNS, REALIZATION_COLUMNS, collapse_match_modes
 from kaleidoscope.orf import Orf, OrfLocus
 from kaleidoscope.search import PeptideSearcher, normalize_il
 
 _AMINO_ACID_RUNS = re.compile(r"[ACDEFGHIKLMNPQRSTVWY]+")
 _REQUIRED_COLUMNS = {"sequence_alignment_aa", "productive", "locus"}
 _IG_LOCI = {"IGH", "IGK", "IGL"}
-_REALIZATION_COLUMNS = ["pattern", "resolved_seq", "category", "is_decoy", "locus_type", "allele_path"]
 _AIRR_COORDINATE_MAP = CoordinateMap("AIRR", [])
 
 
@@ -39,8 +36,7 @@ def _airr_records(path: str | Path) -> Iterator[str]:
 def map_airr_peptides(
     path: str | Path,
     searcher: PeptideSearcher,
-    scores: Mapping[str, float],
-    seqmap: Mapping[str, str],
+    query_scores: Mapping[tuple[str, str], float],
     sample: str,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Search an AIRR repertoire as an optional target-decoy protein track.
@@ -56,10 +52,8 @@ def map_airr_peptides(
         AIRR TSV containing productive immunoglobulin records.
     searcher : PeptideSearcher
         The matcher already built for the genomic search.
-    scores : Mapping[str, float]
-        De novo score keyed by search pattern.
-    seqmap : Mapping[str, str]
-        Normalized peptide sequence keyed by search pattern.
+    query_scores : Mapping[tuple[str, str], float]
+        Maximum de novo score keyed by ``(pattern, query_sequence)``.
     sample : str
         Stable sample label written to provenance.
 
@@ -68,8 +62,8 @@ def map_airr_peptides(
     tuple[pandas.DataFrame, pandas.DataFrame]
         AIRR target provenance and target/decoy realization tables.
     """
-    provenance_by_match: dict[tuple[str, str], dict] = {}
-    realization_keys: dict[tuple[str, str, bool], None] = {}
+    provenance_rows: list[dict] = []
+    realization_rows: list[dict] = []
     for sequence in _airr_records(path):
         for is_decoy, searched_sequence in ((False, sequence), (True, sequence[::-1])):
             locus = OrfLocus(
@@ -82,18 +76,29 @@ def map_airr_peptides(
             )
             for match in searcher.search([Orf(searched_sequence, 0, locus)]):
                 resolved = normalize_il(match.resolved_seq)
-                realization_keys[(match.pattern, resolved, is_decoy)] = None
+                realization_rows.append(
+                    {
+                        "pattern": match.pattern,
+                        "query_sequence": match.query_sequence,
+                        "resolved_seq": resolved,
+                        "match_mode": match.match_mode,
+                        "category": "IG",
+                        "is_decoy": is_decoy,
+                        "locus_type": "airr",
+                        "allele_path": "not_applicable",
+                    }
+                )
                 if not is_decoy:
-                    provenance_by_match.setdefault(
-                        (match.pattern, resolved),
+                    provenance_rows.append(
                         {
                             "sample": sample,
-                            "peptide": seqmap[match.pattern],
+                            "peptide": match.query_sequence,
                             "pattern": match.pattern,
+                            "query_sequence": match.query_sequence,
                             "resolved_seq": resolved,
-                            "order_unverified": match.order_unverified,
+                            "match_mode": match.match_mode,
                             "length": match.match_len,
-                            "score": scores[match.pattern],
+                            "score": query_scores[(match.pattern, match.query_sequence)],
                             "locus_type": "airr",
                             "allele_path": "not_applicable",
                             "chrom": "AIRR",
@@ -105,21 +110,8 @@ def map_airr_peptides(
                             "category": "IG",
                             "variant_ids": "",
                             "variant_supported": False,
-                        },
+                        }
                     )
-    prov = pd.DataFrame(provenance_by_match.values(), columns=PROVENANCE_COLUMNS)
-    real = pd.DataFrame(
-        [
-            {
-                "pattern": pattern,
-                "resolved_seq": resolved,
-                "category": "IG",
-                "is_decoy": is_decoy,
-                "locus_type": "airr",
-                "allele_path": "not_applicable",
-            }
-            for pattern, resolved, is_decoy in realization_keys
-        ],
-        columns=_REALIZATION_COLUMNS,
-    )
-    return prov, real
+    provenance = collapse_match_modes(pd.DataFrame(provenance_rows, columns=PROVENANCE_COLUMNS))
+    realizations = collapse_match_modes(pd.DataFrame(realization_rows, columns=REALIZATION_COLUMNS))
+    return provenance, realizations

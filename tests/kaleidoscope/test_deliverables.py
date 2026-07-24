@@ -2,6 +2,7 @@ import json
 
 import pandas as pd
 
+import kaleidoscope.deliverables as deliverables_module
 from kaleidoscope.annotate import GtfIndex
 from kaleidoscope.coordinate_map import Block, CoordinateMap
 from kaleidoscope.deliverables import (
@@ -13,6 +14,18 @@ from kaleidoscope.deliverables import (
 )
 from kaleidoscope.orf import Orf, OrfLocus
 from kaleidoscope.search import Hit
+
+
+def _hit(pattern, orf, aa_start, match_len, resolved_seq):
+    return Hit(
+        pattern=pattern,
+        query_sequence=pattern.replace("[", "").replace("]", ""),
+        orf=orf,
+        aa_start=aa_start,
+        match_len=match_len,
+        resolved_seq=resolved_seq,
+        match_mode="resolved_sequence",
+    )
 
 
 def test_category_summary_counts():
@@ -36,13 +49,11 @@ def test_provenance_fans_out_one_row_per_locus(tmp_path):
     cm = CoordinateMap("1", [Block(0, 90, "1", 0, "match", None)])
     locus = OrfLocus("genome", "+", 0, 90, cm, is_decoy=False)
     hits = [
-        Hit("PEP[TI]DE", Orf("XPEPTIDEY", 0, locus), 1, 7, "PEPTIDE", False),
-        Hit("PEP[TI]DE", Orf("ZPEPTIDEW", 0, locus), 1, 7, "PEPTIDE", False),
+        _hit("PEP[TI]DE", Orf("XPEPTIDEY", 0, locus), 1, 7, "PEPTIDE"),
+        _hit("PEP[TI]DE", Orf("ZPEPTIDEW", 0, locus), 1, 7, "PEPTIDE"),
     ]
     # ref must cover the resolved coords: _variant_supported reads ref[chrom][pos]
-    t = build_provenance_table(
-        {"PEP[TI]DE": hits}, {"PEP[TI]DE": 0.7}, {"PEP[TI]DE": "PEPTIDE"}, gtf, {"1": "A" * 90}, sample="d"
-    )
+    t = build_provenance_table({"PEP[TI]DE": hits}, {("PEP[TI]DE", "PEPTIDE"): 0.7}, gtf, {"1": "A" * 90}, sample="d")
     assert len(t) == 2
     assert set(t["resolved_seq"]) == {"PEPTIDE"}
     assert (t["score"] == 0.7).all()
@@ -58,11 +69,10 @@ def test_genomic_provenance_does_not_infer_ig_from_gtf(tmp_path):
     gtf = GtfIndex.from_file(str(g))
     coordinate_map = CoordinateMap("1", [Block(0, 90, "1", 0, "match", None)])
     locus = OrfLocus("genome", "+", 0, 90, coordinate_map, is_decoy=False)
-    hit = Hit("PEP[TI]DE", Orf("XPEPTIDEY", 0, locus), 1, 7, "PEPTIDE", False)
+    hit = _hit("PEP[TI]DE", Orf("XPEPTIDEY", 0, locus), 1, 7, "PEPTIDE")
     table = build_provenance_table(
         {"PEP[TI]DE": [hit]},
-        {"PEP[TI]DE": 0.7},
-        {"PEP[TI]DE": "PEPTIDE"},
+        {("PEP[TI]DE", "PEPTIDE"): 0.7},
         gtf,
         {"1": "A" * 120},
         sample="sample-a",
@@ -72,10 +82,10 @@ def test_genomic_provenance_does_not_infer_ig_from_gtf(tmp_path):
 
 def test_provenance_table_empty_keeps_schema():
     cm = CoordinateMap("1", [Block(0, 30, "1", 0, "match", None)])
-    by_pat = {"MK": [Hit("MK", Orf("MK", 0, OrfLocus("genome", "+", 0, 30, cm, is_decoy=True)), 0, 2, "MK", False)]}
-    t = build_provenance_table(by_pat, {"MK": 0.5}, {"MK": "MK"}, GtfIndex(), {}, sample="d")
+    by_pat = {"MK": [_hit("MK", Orf("MK", 0, OrfLocus("genome", "+", 0, 30, cm, is_decoy=True)), 0, 2, "MK")]}
+    t = build_provenance_table(by_pat, {("MK", "MK"): 0.5}, GtfIndex(), {}, sample="d")
     assert len(t) == 0
-    assert {"sample", "peptide", "pattern", "resolved_seq", "order_unverified", "category", "variant_supported"} <= set(
+    assert {"sample", "peptide", "pattern", "resolved_seq", "match_mode", "category", "variant_supported"} <= set(
         t.columns
     )
 
@@ -307,10 +317,8 @@ def test_build_provenance_table_resolved_seq_il_canonical(tmp_path):
     cm = CoordinateMap("1", [Block(0, 90, "1", 0, "match", None)])
     locus = OrfLocus("genome", "+", 0, 90, cm, is_decoy=False)
     # resolved_seq contains "L" — provenance row must store the I/L-normalized form ("I")
-    hits = [Hit("PEPTLDE", Orf("XPEPTLDEY", 0, locus), 1, 7, "PEPTLDE", False)]
-    t = build_provenance_table(
-        {"PEPTLDE": hits}, {"PEPTLDE": 0.8}, {"PEPTLDE": "PEPTLDE"}, gtf, {"1": "A" * 90}, sample="d"
-    )
+    hits = [_hit("PEPTLDE", Orf("XPEPTLDEY", 0, locus), 1, 7, "PEPTLDE")]
+    t = build_provenance_table({"PEPTLDE": hits}, {("PEPTLDE", "PEPTLDE"): 0.8}, gtf, {"1": "A" * 90}, sample="d")
     assert len(t) == 1
     assert t.iloc[0]["resolved_seq"] == "PEPTIDE"
 
@@ -326,9 +334,9 @@ def test_provenance_emits_half_open_multipart_segments(tmp_path):
             Block(3, 3, "1", 10, "match", None),
         ],
     )
-    hit = Hit("MA", Orf("MA", 0, OrfLocus("transcript", "+", 0, 6, coordinate_map)), 0, 2, "MA", False)
+    hit = _hit("MA", Orf("MA", 0, OrfLocus("transcript", "+", 0, 6, coordinate_map)), 0, 2, "MA")
 
-    table = build_provenance_table({"MA": [hit]}, {"MA": 0.8}, {"MA": "MA"}, gtf, {"1": "A" * 20}, sample="sample-a")
+    table = build_provenance_table({"MA": [hit]}, {("MA", "MA"): 0.8}, gtf, {"1": "A" * 20}, sample="sample-a")
 
     assert table.loc[0, "start"] == 0
     assert table.loc[0, "end"] == 13
@@ -353,9 +361,9 @@ def test_insertion_start_uses_event_coordinate_for_annotation_and_segments(tmp_p
             Block(3, 3, "1", 6, "match", None),
         ],
     )
-    hit = Hit("MA", Orf("MA", 0, OrfLocus("genome", "+", 0, 6, coordinate_map)), 0, 2, "MA", False)
+    hit = _hit("MA", Orf("MA", 0, OrfLocus("genome", "+", 0, 6, coordinate_map)), 0, 2, "MA")
 
-    table = build_provenance_table({"MA": [hit]}, {"MA": 0.8}, {"MA": "MA"}, gtf, {"1": "A" * 20}, sample="sample-a")
+    table = build_provenance_table({"MA": [hit]}, {("MA", "MA"): 0.8}, gtf, {"1": "A" * 20}, sample="sample-a")
 
     assert table.loc[0, "category"] == "CDS"
     assert table.loc[0, "start"] == 6
@@ -365,3 +373,45 @@ def test_insertion_start_uses_event_coordinate_for_annotation_and_segments(tmp_p
         {"chrom": "1", "start": 6, "end": 9},
     ]
     assert table.loc[0, "allele_path"] == "alternate"
+
+
+def test_provenance_uses_hit_query_sequence_and_pair_score():
+    coordinate_map = CoordinateMap("1", [Block(0, 21, "1", 0, "match", None)])
+    locus = OrfLocus("genome", "+", 0, 21, coordinate_map)
+    hit = Hit(
+        pattern="PEP[TI]DE",
+        query_sequence="PEPITDE",
+        orf=Orf("PEPTIDE", 0, locus),
+        aa_start=0,
+        match_len=7,
+        resolved_seq="PEPTIDE",
+        match_mode="bag_resolved",
+    )
+
+    table = build_provenance_table(
+        {hit.pattern: [hit]},
+        {(hit.pattern, hit.query_sequence): 0.73},
+        GtfIndex(),
+        {"1": "A" * 21},
+        sample="sample-a",
+    )
+
+    assert table.loc[0, "peptide"] == "PEPITDE"
+    assert table.loc[0, "score"] == 0.73
+    assert table.loc[0, "match_mode"] == "bag_resolved"
+
+
+def test_collapse_match_modes_preserves_both_evidence_paths():
+    table = pd.DataFrame(
+        {
+            "pattern": ["P[N]K", "P[N]K", "OTHER"],
+            "query_sequence": ["PNK", "PNK", "OTHER"],
+            "resolved_seq": ["PNK", "PNK", "OTHER"],
+            "match_mode": ["resolved_sequence", "bag_resolved", "resolved_sequence"],
+        }
+    )
+
+    collapsed = deliverables_module.collapse_match_modes(table).set_index("pattern")
+
+    assert collapsed.loc["P[N]K", "match_mode"] == "both"
+    assert collapsed.loc["OTHER", "match_mode"] == "resolved_sequence"

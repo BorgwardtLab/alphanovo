@@ -1,8 +1,7 @@
 """Assemble per-peptide provenance and raw mapping summaries."""
 
-from __future__ import annotations
-
 import json
+from collections.abc import Mapping
 
 import pandas as pd
 
@@ -17,8 +16,9 @@ PROVENANCE_COLUMNS = [
     "sample",
     "peptide",
     "pattern",
+    "query_sequence",
     "resolved_seq",
-    "order_unverified",
+    "match_mode",
     "length",
     "score",
     "locus_type",
@@ -33,6 +33,52 @@ PROVENANCE_COLUMNS = [
     "variant_ids",
     "variant_supported",
 ]
+
+REALIZATION_COLUMNS = [
+    "pattern",
+    "query_sequence",
+    "resolved_seq",
+    "match_mode",
+    "category",
+    "is_decoy",
+    "locus_type",
+    "allele_path",
+]
+
+
+def _combine_match_modes(modes: pd.Series) -> str:
+    evidence: set[str] = set()
+    for mode in modes:
+        if mode == "both":
+            evidence.update(("resolved_sequence", "bag_resolved"))
+        elif mode in {"resolved_sequence", "bag_resolved"}:
+            evidence.add(mode)
+        else:
+            raise ValueError(f"unknown match mode: {mode}")
+    if evidence == {"resolved_sequence", "bag_resolved"}:
+        return "both"
+    return next(iter(evidence))
+
+
+def collapse_match_modes(table: pd.DataFrame) -> pd.DataFrame:
+    """Deduplicate rows while retaining resolved and bag search evidence.
+
+    Parameters
+    ----------
+    table : pandas.DataFrame
+        Table with a ``match_mode`` column. All other columns define row identity.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per non-mode identity in the input column order. Duplicate
+        resolved/bag paths are represented by ``match_mode=\"both\"``.
+    """
+    if table.empty:
+        return table.copy()
+    identity = [column for column in table.columns if column != "match_mode"]
+    collapsed = table.groupby(identity, dropna=False, sort=False)["match_mode"].agg(_combine_match_modes).reset_index()
+    return collapsed[table.columns]
 
 
 def _variant_supported(matched_aa: str, rp: list[RefPos], ref: dict[str, str], gstrand: str) -> bool:
@@ -97,10 +143,9 @@ def _coordinate_segments(ref_positions: list[RefPos]) -> list[dict[str, str | in
     return segments
 
 
-def build_provenance_table(  # noqa: PLR0913
+def build_provenance_table(
     hits_by_pattern: dict[str, list[Hit]],
-    scores: dict[str, float],
-    seqmap: dict[str, str],
+    query_scores: Mapping[tuple[str, str], float],
     gtf: GtfIndex,
     ref: dict[str, str],
     sample: str,
@@ -125,13 +170,14 @@ def build_provenance_table(  # noqa: PLR0913
             rows.append(
                 {
                     "sample": sample,
-                    "peptide": seqmap.get(pat, normalize_il(h.resolved_seq)),
+                    "peptide": h.query_sequence,
                     "pattern": pat,
+                    "query_sequence": h.query_sequence,
                     # I/L-canonical so this is a stable Q_realization join key consistent with parallel._reduce.
                     "resolved_seq": normalize_il(h.resolved_seq),
-                    "order_unverified": h.order_unverified,
+                    "match_mode": h.match_mode,
                     "length": len(h.resolved_seq),
-                    "score": scores.get(pat, float("nan")),
+                    "score": query_scores.get((pat, h.query_sequence), float("nan")),
                     "locus_type": h.orf.locus.track,
                     "allele_path": "alternate" if variant_ids else "reference",
                     "chrom": first.chrom,

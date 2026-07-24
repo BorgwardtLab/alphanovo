@@ -1,32 +1,33 @@
 # Kaleidoscope: personalized-genome proteogenomic mapping
 
 Maps AlphaNovo peptide predictions from any sample type—including HLA immunopeptidomics, plasma, and
-tissue proteomics—to exact per-sample genomic origins. It searches both reference and all-ALT
-pseudohaplotype paths in the genome and splice-aware transcriptome, with a target-decoy FDR ported
-from Peptide-PRISM (`ecdf_fdr.R`).
+tissue proteomics—to exact per-sample genomic origins. It searches unchanged reference sequence,
+local REF/ALT combinations, splice-aware transcripts, and sequence-resolved structural-variant
+junctions, with a target-decoy FDR ported from Peptide-PRISM (`ecdf_fdr.R`).
 
-Package: `kaleidoscope/`. CLI: `kaleidoscope run`.
+Package: `kaleidoscope/`. CLI: `kaleidoscope run`. Flow diagram: [`docs/kaleidoscope_pipeline.html`](../../docs/kaleidoscope_pipeline.html).
 
 ## Relationship to Peptide-PRISM
 
 Kaleidoscope is a reimplementation of the Peptide-PRISM workflow, not a wrapper or drop-in CLI
-replacement. It retains the scientific core, i.e. personalized-genome peptide search, mass-equivalent
-matching, and the CDS-anchored `ecdf_fdr.R` model, but makes the search and provenance explicit.
+replacement. It retains the scientific core—personalized-genome peptide search, mass-equivalent
+matching, local variant-DAG branching, and the CDS-anchored `ecdf_fdr.R` model—but makes every search
+path and its provenance explicit.
 
 | aspect | Peptide-PRISM workflow | Kaleidoscope |
 |---|---|---|
-| Execution | GEDI/Java Prism with a prebuilt Ensembl `.oml` genome index and `-var` overlay | Python package reading FASTA, GTF, and VCF inputs directly |
-| Search space | Reference genome plus ALT branches in GEDI's indexed six-frame search | Reference genome plus one deterministic all-ALT six-frame path and explicit spliced-transcript targets |
-| Variant scope | Legacy production runs included small-variant and Manta VCF inputs | Prepared, sequence-resolved small variants only; Manta and symbolic/breakend SVs are out of scope |
-| Genotype model | The variant DAG retains the reference path and branches through ALT alleles | Genotype is ignored; one reference path and one all-ALT pseudohaplotype are searched without haplotype enumeration |
+| Execution | GEDI/Java Prism with a prebuilt Ensembl `.oml` genome index and `-var` overlay | Python package reading FASTA, GTF, Mutect2 VCF, and optional Manta VCF inputs directly |
+| Search space | Reference genome plus local REF/ALT branches in GEDI's indexed six-frame search | Reference genome plus bounded local REF/ALT branches in six-frame genome and splice-aware transcript searches |
+| Variant scope | Legacy production runs included small-variant and Manta VCF inputs | Sequence-resolved SNVs, MNVs, indels, delins, DELs, tandem DUPs, INS records, and BND adjacencies |
+| Genotype model | Every record branches independently to REF and ALT | The same local REF/ALT branching; genotype and phase are intentionally ignored |
 | FDR | CDS-anchored ECDF mixture model from `ecdf_fdr.R` | Python port of the same model; optional AIRR targets and reversed AIRR decoys join the shared null |
 | AIRR | No integrated AIRR track in the tracked workflow | Optional productive IGH/IGK/IGL assignment searched with the genomic peptide patterns |
 | Outputs | GEDI/Prism search outputs consumed by downstream workflow scripts | Full pre-FDR provenance, acceptance flags, candidate/category tables, and raw before/after counts |
 | Plotting | Tracked workflow includes downstream figure generation | Mapping and counts only; downstream analysis owns plots |
 
-Both systems therefore continue searching the unchanged reference when variants are supplied. The
-difference is variant-path representation: PRISM branches through its variant DAG, whereas
-Kaleidoscope searches one reference path and one deterministic all-ALT path.
+Both systems preserve the unchanged reference and enumerate nearby REF/ALT combinations independently.
+Kaleidoscope bounds each branch to the nucleotide span capable of producing one queried peptide,
+then merges identical full peptide realizations with their exact variant and genomic provenance.
 
 ## Run
 
@@ -39,18 +40,34 @@ kaleidoscope run \
   --ref-fasta /path/to/reference.fasta \
   --gtf /path/to/annotation.gtf \
   --mutect2-vcf /path/to/variants.vcf \
+  --manta-vcf /path/to/structural-variants.vcf \
   --ig-airr /path/to/sample/airr.tsv \
+  --bag-min-seed 6 \
   --out-dir /path/to/results/sample
 ```
+
+### Bag-search tuning
+
+`--bag-min-seed` controls only the additional genome-order search for anchor-bag patterns. Every
+length-valid de novo `Sequence` is always searched exactly, together with its generated
+single-substitution mass-equivalent variants, even when its bag pattern has no anchor long enough
+for genome-order expansion. Values below 3 are rejected. Use 3 for the broadest supported bag search;
+the default 6 is the production setting.
+
+When one `Pattern` is associated with multiple de novo sequences, Kaleidoscope searches all of them
+and retains scores by `(Pattern, Sequence)`. `provenance.parquet` records both `query_sequence` and
+`match_mode`: `resolved_sequence` for the always-on sequence path, `bag_resolved` for genome-order
+bag verification, or `both` when both paths establish the same biological row.
+
+Each run records the effective threshold and matcher counts in `mapping_summary.csv` and writes the
+complete search contract to `run_manifest.json`.
 
 ## Small-variant input contract
 
 Kaleidoscope maps sequence-resolved small variants: single-base substitutions (SNVs), adjacent
 multi-base substitutions of equal length (MNVs), inserted or deleted bases, and delins that replace
-bases with a different-length sequence.
-It does not ingest Manta or other structural-variant callsets. Symbolic SV alleles such as `<DEL>`,
-`<DUP>`, and `<INS>`, plus breakend records, are out of scope and must not be supplied through
-`--mutect2-vcf`.
+bases with a different-length sequence. Supply these through `--mutect2-vcf`; symbolic alleles and
+breakends belong in the separate `--manta-vcf` input.
 
 Prepare the VCF upstream so that:
 
@@ -62,11 +79,30 @@ Prepare the VCF upstream so that:
 - contig names and `REF` alleles match the supplied reference FASTA.
 
 This does not require both chromosome copies to carry the variant. Kaleidoscope ignores VCF genotype
-and searches both the unchanged reference and one all-ALT pseudohaplotype, so heterozygous (`0/1`) and
+and phase: every nearby record branches independently to REF and ALT. Heterozygous (`0/1`) and
 homozygous-alternate (`1/1`) calls are accepted but not distinguished.
 
-For a SLURM cohort, create a tab-separated manifest with `sample`, `predictions`, `mutect2_vcf`, and
-optional `ig_airr` columns. Use `-` for a missing VCF or AIRR, then submit one array task per data row:
+## Structural-variant input contract
+
+Pass an optional uncompressed Manta VCF through `--manta-vcf`. Kaleidoscope searches:
+
+- literal REF/ALT replacement alleles;
+- symbolic `<DEL>` and tandem `<DUP>` events with `END`;
+- `<INS>` events with a complete `SVINSSEQ`;
+- Manta insertions with only `LEFT_SVINSSEQ` and/or `RIGHT_SVINSSEQ` as separate resolved boundary
+  paths, without inventing the unknown middle adjacency;
+- all four VCF breakend orientations; paired `MATEID` rows are collapsed to one adjacency because
+  six-frame translation already searches both strand orientations.
+
+Every retained record must have literal `FILTER=PASS`, exactly one ALT, a matching FASTA contig and
+REF allele, and a stable `ID` (a coordinate-derived ID is generated only when the VCF uses `.`).
+Unresolved `<INS>` records without any insertion sequence are logged and skipped. Nearby small
+variants still branch independently on each structural-ALT path. Structural hits use
+`locus_type=junction`, `allele_path=alternate`, and retain the structural and small-variant IDs.
+
+For a SLURM cohort, create a tab-separated manifest with `sample`, `predictions`, `mutect2_vcf`,
+`manta_vcf`, and optional `ig_airr` columns, in that order. Use `-` for any missing VCF or AIRR, then
+submit one array task per data row:
 
 ```bash
 mkdir -p logs
@@ -80,9 +116,10 @@ sbatch --array=1-N%4 \
 
 | file | contents |
 |---|---|
-| `provenance.parquet` | every target mapping before FDR filtering, one row per distinct realization; `Q_realization` records the calibrated value and `accepted` identifies the post-FDR/score subset. `allele_path` distinguishes local reference vs variant-overlapping matches, and `segments` stores exact 0-based half-open genomic intervals (including splice junctions and zero-width insertion events). Assignment-only AIRR rows use `locus_type=airr`, `allele_path=not_applicable`, `chrom=AIRR`, `segments=[]`, and sentinel coordinates |
+| `provenance.parquet` | every target mapping before FDR filtering, one row per distinct pattern × query sequence × realization × locus; `query_sequence` retains the source prediction and `match_mode` distinguishes `resolved_sequence`, `bag_resolved`, and `both`. `Q_realization` records the calibrated value and `accepted` identifies the post-FDR/score subset. `allele_path` distinguishes local reference vs variant-overlapping matches, and `segments` stores exact 0-based half-open genomic intervals (including splice junctions and zero-width insertion events). Assignment-only AIRR rows use `locus_type=airr`, `allele_path=not_applicable`, `chrom=AIRR`, `segments=[]`, and sentinel coordinates |
 | `peptide_candidates.csv` | every length-valid normalized peptide with `n_spectra`, `max_score`, `mapped`, `accepted`, `min_q_realization`, and assigned `origin` |
-| `mapping_summary.csv` | raw PSM, peptide, and realization counts before and after FDR control, with the applied `q_cutoff` and `min_score` |
+| `mapping_summary.csv` | raw PSM, peptide, and realization counts before and after FDR control; applied `q_cutoff`, `min_score`, and `bag_min_seed`; and bag-search eligibility/result counts |
+| `run_manifest.json` | versioned, machine-readable search semantics, effective `bag_min_seed`, and matcher summary counts |
 | `category_summary.csv` | accepted realizations per locus × category × `variant_supported` |
 | `category_split.csv` | accepted spectra and peptides per category, including strict and inclusive variant-supported counts |
 
@@ -104,23 +141,25 @@ subset remains interpretable without a figure.
 
 ## Allele paths and coordinates
 
-Kaleidoscope searches the unchanged reference and one sample all-ALT pseudohaplotype. This preserves
-reference-allele peptides and identifies ALT-supported peptides without claiming that unphased nearby
-variants occur on the same chromosome copy. `allele_path=alternate` means the matched codons overlap
-a called variant; unchanged regions on the all-ALT source deduplicate with the reference path.
+Kaleidoscope searches unchanged reference sequence plus every locally reachable REF/ALT combination.
+Variants branch only within the nucleotide span capable of producing one queried peptide; this
+retains mixed paths such as REF/ALT and ALT/REF without constructing exponential whole-genome
+haplotypes. `allele_path=alternate` means the matched codons overlap at least one called variant.
+Unchanged local branches deduplicate with the full reference path.
 
 `segments` is the authoritative locus representation: a compact JSON list of
 `{"chrom": ..., "start": ..., "end": ...}` intervals using 0-based, half-open coordinates. Spliced
-hits retain one segment per exon, and inserted sequence is represented by a zero-width interval at
-its reference event position. The scalar `chrom`, `start`, and `end` columns are a bounding summary
-for simple consumers and must not be interpreted as one contiguous interval when `segments` has
-multiple entries.
+hits retain one segment per exon; SV junctions retain one segment per rearranged side and may span
+chromosomes; inserted sequence is represented by a zero-width interval at its reference event
+position. The scalar `chrom`, `start`, and `end` columns are a bounding summary for simple consumers
+and must not be interpreted as one contiguous interval when `segments` has multiple entries.
 
 ## FDR / decoy model (PRISM-matched)
 
-Genomic decoys reverse (not reverse-complement) each complete reference or all-ALT chromosome path;
-windowed workers search consistent slices of that full decoy, so results do not depend on window
-size. Spliced transcript targets have separate reversed-transcript decoys. When `--ig-airr` is
+Genomic decoys reverse (not reverse-complement) each complete reference path and each bounded local
+small-variant or structural-junction path. Windowed workers search consistent slices of the full
+reference decoy, so results do not depend on window size. Spliced transcript targets have separate
+reversed-transcript decoys. When `--ig-airr` is
 supplied, productive IGH/IGK/IGL amino-acid records and their reversed sequences join the same
 competitive PSM-level FDR. FDR is `ecdf_fdr.R` grouped by `(UniqueGenome, length)` with the
 ≥100-target/≥100-decoy rule and nearest-length fallback. **`min_len` defaults to 8** for prediction

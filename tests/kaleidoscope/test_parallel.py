@@ -40,20 +40,24 @@ def _coding_gtf(tmp_path, n: int) -> GtfIndex:
     return GtfIndex.from_file(str(p))
 
 
-def _seqmap(*patterns):
-    return {p: normalize_il(p) for p in patterns}
+def _queries(*patterns):
+    return {pattern: (normalize_il(pattern),) for pattern in patterns}
+
+
+def _query_scores(scores):
+    return {(pattern, normalize_il(pattern)): score for pattern, score in scores.items()}
 
 
 def test_windowing_and_worker_count_are_equivalent(tmp_path):
     ref = {"1": _ref_with_peptide_at_codon_50()}
     gtf = _coding_gtf(tmp_path, len(ref["1"]))
     pep = normalize_il("MACKDEFGHLK")  # canonical I form, as the pipeline stores it
-    searcher = PeptideSearcher({pep})
-    scores = {pep: 0.9}
+    searcher = PeptideSearcher(_queries(pep))
+    scores = _query_scores({pep: 0.9})
 
     def prov(window_size, n_workers):
         table, _realizations = map_peptides(
-            ref, {}, {}, gtf, searcher, scores, _seqmap(pep), "d", window_size=window_size, n_workers=n_workers
+            ref, {}, {}, gtf, searcher, scores, "d", window_size=window_size, n_workers=n_workers
         )
         return table
 
@@ -85,7 +89,7 @@ def test_gtf_ig_gene_remains_genomic_cds_without_airr(tmp_path):
     ref = {"1": "GGG" * 5 + "".join(_INV[a] for a in "ACDEFGHIK") + "TAA"}
     gtf = _biotype_gtf(tmp_path, [(1, len(ref["1"]), "IG_C_gene")])
     prov, _realizations = map_peptides(
-        ref, {}, {}, gtf, PeptideSearcher({pep}), {pep: 0.9}, _seqmap(pep), "sample-a", n_workers=1
+        ref, {}, {}, gtf, PeptideSearcher(_queries(pep)), _query_scores({pep: 0.9}), "sample-a", n_workers=1
     )
     row = prov[prov["peptide"] == pep].iloc[0]
     assert row["category"] == "CDS"
@@ -97,7 +101,15 @@ def test_pattern_fans_out_to_two_loci(tmp_path):
     gtf = _coding_gtf(tmp_path, len(ref["1"]))
     pep = normalize_il("ACDEFGHIK")
     prov, realizations = map_peptides(
-        ref, {}, {}, gtf, PeptideSearcher({pep}), {pep: 0.9}, _seqmap(pep), "d", window_size=10_000, n_workers=1
+        ref,
+        {},
+        {},
+        gtf,
+        PeptideSearcher(_queries(pep)),
+        _query_scores({pep: 0.9}),
+        "d",
+        window_size=10_000,
+        n_workers=1,
     )
     assert (prov["peptide"] == pep).sum() == 2  # two loci -> two rows
     assert (realizations["resolved_seq"] == pep).any()
@@ -114,9 +126,8 @@ def test_decoy_realization_is_flagged(tmp_path):
         {},
         {},
         gtf,
-        PeptideSearcher({pep}),
-        {pep: 0.5},
-        _seqmap(pep),
+        PeptideSearcher(_queries(pep)),
+        _query_scores({pep: 0.5}),
         "d",
         window_size=10_000,
         n_workers=1,
@@ -136,15 +147,14 @@ def test_all_records_are_window_size_independent(tmp_path):
     target = sorted(_kmers(seq) - _kmers(seq[::-1]))[0]
     decoy = sorted(_kmers(seq[::-1]) - _kmers(seq))[0]
     gtf = _coding_gtf(tmp_path, len(seq))
-    searcher = PeptideSearcher({target, decoy})
+    searcher = PeptideSearcher(_queries(target, decoy))
     common = (
         {"1": seq},
         {},
         {},
         gtf,
         searcher,
-        {target: 0.9, decoy: 0.8},
-        _seqmap(target, decoy),
+        _query_scores({target: 0.9, decoy: 0.8}),
         "d",
     )
 
@@ -160,7 +170,7 @@ def test_reference_and_alternate_paths_are_both_reported(tmp_path):
     gtf = _coding_gtf(tmp_path, len(reference))
     ref_peptide = normalize_il("MACK")
     alt_peptide = normalize_il("MTCK")
-    searcher = PeptideSearcher({ref_peptide, alt_peptide})
+    searcher = PeptideSearcher(_queries(ref_peptide, alt_peptide))
 
     provenance, _ = map_peptides(
         {"1": reference},
@@ -168,8 +178,7 @@ def test_reference_and_alternate_paths_are_both_reported(tmp_path):
         {},
         gtf,
         searcher,
-        {ref_peptide: 0.9, alt_peptide: 0.8},
-        _seqmap(ref_peptide, alt_peptide),
+        _query_scores({ref_peptide: 0.9, alt_peptide: 0.8}),
         "sample-a",
         min_len=4,
         n_workers=1,
@@ -182,6 +191,81 @@ def test_reference_and_alternate_paths_are_both_reported(tmp_path):
     assert set(alt_rows["variant_ids"]) == {"v1"}
 
 
+def test_two_variants_search_all_four_local_paths(tmp_path):
+    reference = "ATGGCTTGTAAATAA"  # MACK*
+    variants = {
+        "1": [
+            SmallVariant(3, "G", "A", "v1"),  # GCT (Ala) -> ACT (Thr)
+            SmallVariant(6, "T", "G", "v2"),  # TGT (Cys) -> GGT (Gly)
+        ]
+    }
+    expected = {
+        normalize_il("MACK"): "",
+        normalize_il("MTCK"): "v1",
+        normalize_il("MAGK"): "v2",
+        normalize_il("MTGK"): "v1;v2",
+    }
+
+    def run(window_size, n_workers):
+        return map_peptides(
+            {"1": reference},
+            variants,
+            {},
+            _coding_gtf(tmp_path, len(reference)),
+            PeptideSearcher(_queries(*expected)),
+            _query_scores(dict.fromkeys(expected, 0.9)),
+            "sample-a",
+            min_len=4,
+            window_size=window_size,
+            n_workers=n_workers,
+        )
+
+    baseline_provenance, baseline_realizations = run(100, 1)
+    windowed_provenance, windowed_realizations = run(6, 2)
+
+    genome_rows = baseline_provenance[baseline_provenance["locus_type"] == "genome"]
+    observed = genome_rows.set_index("peptide")["variant_ids"].to_dict()
+    assert observed == expected
+    pd.testing.assert_frame_equal(windowed_provenance, baseline_provenance)
+    pd.testing.assert_frame_equal(windowed_realizations, baseline_realizations)
+
+
+def test_two_variants_search_all_four_spliced_transcript_paths(tmp_path):
+    coding = "ATGGCTTGTAAATAA"  # MACK*
+    reference = coding[:6] + "TAA" + coding[6:]
+    exons = {"tx": [Exon("1", 0, 6, "+"), Exon("1", 9, len(reference), "+")]}
+    variants = {
+        "1": [
+            SmallVariant(3, "G", "A", "v1"),
+            SmallVariant(9, "T", "G", "v2"),
+        ]
+    }
+    expected = {
+        normalize_il("MACK"): "",
+        normalize_il("MTCK"): "v1",
+        normalize_il("MAGK"): "v2",
+        normalize_il("MTGK"): "v1;v2",
+    }
+
+    provenance, _ = map_peptides(
+        {"1": reference},
+        variants,
+        exons,
+        _coding_gtf(tmp_path, len(reference)),
+        PeptideSearcher(_queries(*expected)),
+        _query_scores(dict.fromkeys(expected, 0.9)),
+        "sample-a",
+        min_len=4,
+        window_size=6,
+        n_workers=1,
+    )
+
+    transcript_rows = provenance[provenance["locus_type"] == "transcript"]
+    observed = transcript_rows.set_index("peptide")["variant_ids"].to_dict()
+    assert observed == expected
+    assert set(transcript_rows["segments"]) == {'[{"chrom":"1","start":0,"end":6},{"chrom":"1","start":9,"end":15}]'}
+
+
 def test_downstream_deletion_hit_stays_reference_and_deduplicated(tmp_path):
     peptide = normalize_il("MACK")
     reference = "A" + "".join(_INV[amino_acid] for amino_acid in peptide) + "TAA"
@@ -190,9 +274,8 @@ def test_downstream_deletion_hit_stays_reference_and_deduplicated(tmp_path):
         {"1": [SmallVariant(0, "A", "", "upstream-deletion")]},
         {},
         _coding_gtf(tmp_path, len(reference)),
-        PeptideSearcher({peptide}),
-        {peptide: 0.9},
-        _seqmap(peptide),
+        PeptideSearcher(_queries(peptide)),
+        _query_scores({peptide: 0.9}),
         "sample-a",
         min_len=4,
         n_workers=1,
@@ -216,9 +299,8 @@ def test_intronic_deletion_does_not_mark_splice_peptide_alternate(tmp_path):
         {"1": [SmallVariant(6, "AAA", "", "intronic-deletion")]},
         exons,
         _coding_gtf(tmp_path, len(reference)),
-        PeptideSearcher({peptide}),
-        {peptide: 0.9},
-        _seqmap(peptide),
+        PeptideSearcher(_queries(peptide)),
+        _query_scores({peptide: 0.9}),
         "sample-a",
         min_len=4,
         n_workers=1,
@@ -251,9 +333,8 @@ def test_variant_spanning_window_boundary_is_searchable(tmp_path):
         {"1": [variant]},
         {},
         _coding_gtf(tmp_path, len(reference)),
-        PeptideSearcher({peptide}),
-        {peptide: 0.9},
-        _seqmap(peptide),
+        PeptideSearcher(_queries(peptide)),
+        _query_scores({peptide: 0.9}),
         "sample-a",
         window_size=50,
         n_workers=1,
@@ -277,7 +358,7 @@ def test_realized_length_controls_overlap_and_orf_floor(tmp_path):
         + "".join(_INV[amino_acid] for amino_acid in short_realization)
         + "TAA"
     )
-    searcher = PeptideSearcher({long_pattern, short_pattern})
+    searcher = PeptideSearcher(_queries(long_pattern, short_pattern))
 
     provenance, _ = map_peptides(
         {"1": reference},
@@ -285,8 +366,7 @@ def test_realized_length_controls_overlap_and_orf_floor(tmp_path):
         {},
         _coding_gtf(tmp_path, len(reference)),
         searcher,
-        {long_pattern: 0.9, short_pattern: 0.8},
-        _seqmap(long_pattern, short_pattern),
+        _query_scores({long_pattern: 0.9, short_pattern: 0.8}),
         "sample-a",
         min_len=9,
         max_len=9,
@@ -328,9 +408,8 @@ def test_transcript_decoys_enter_realization_records(tmp_path):
         {},
         exons,
         _coding_gtf(tmp_path, len(reference)),
-        PeptideSearcher({peptide}),
-        {peptide: 0.8},
-        _seqmap(peptide),
+        PeptideSearcher(_queries(peptide)),
+        _query_scores({peptide: 0.8}),
         "sample-a",
         n_workers=1,
     )
@@ -342,26 +421,27 @@ def test_transcript_decoys_enter_realization_records(tmp_path):
     assert transcript_rows["is_decoy"].all()
 
 
-def test_duplicate_locus_keeps_highest_scoring_pattern(tmp_path):
+def test_duplicate_locus_retains_distinct_pattern_evidence(tmp_path):
     peptide = normalize_il("ACDEFGHIK")
     bag_pattern = "ACDEFGH[IK]"
     reference = "".join(_INV[amino_acid] for amino_acid in peptide) + "TAA"
+    queries = {peptide: (peptide,), bag_pattern: (peptide,)}
+    query_scores = {(peptide, peptide): 0.4, (bag_pattern, peptide): 0.95}
 
     provenance, _ = map_peptides(
         {"1": reference},
         {},
         {},
         _coding_gtf(tmp_path, len(reference)),
-        PeptideSearcher({peptide, bag_pattern}),
-        {peptide: 0.4, bag_pattern: 0.95},
-        {peptide: peptide, bag_pattern: peptide},
+        PeptideSearcher(queries),
+        query_scores,
         "sample-a",
         n_workers=1,
     )
 
-    row = provenance[provenance["peptide"] == peptide].iloc[0]
-    assert row["pattern"] == bag_pattern
-    assert row["score"] == 0.95
+    rows = provenance[provenance["peptide"] == peptide]
+    assert set(rows["pattern"]) == {peptide, bag_pattern}
+    assert rows.set_index("pattern")["score"].to_dict() == {peptide: 0.4, bag_pattern: 0.95}
 
 
 def test_transcript_orfs_are_built_in_bounded_batches(tmp_path, monkeypatch):
@@ -381,9 +461,8 @@ def test_transcript_orfs_are_built_in_bounded_batches(tmp_path, monkeypatch):
         {},
         exons,
         _coding_gtf(tmp_path, len(reference)),
-        PeptideSearcher({"MMMM"}),
-        {"MMMM": 0.9},
-        {"MMMM": "MMMM"},
+        PeptideSearcher(_queries("MMMM")),
+        _query_scores({"MMMM": 0.9}),
         "sample-a",
         min_len=4,
         n_workers=1,

@@ -1,14 +1,19 @@
 """Splice-aware ORFs from personalized transcripts, composed back to the genome."""
 
-from __future__ import annotations
-
 import bisect
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 
-from kaleidoscope.coordinate_map import CoordinateMap, RefPos
+from kaleidoscope.coordinate_map import CoordinateMap, RefPos, SupportsRefLookup
 from kaleidoscope.orf import Orf, OrfLocus, revcomp
 from kaleidoscope.translate import iter_orfs, translate_frame
+from kaleidoscope.variant_paths import (
+    PositionMap,
+    SequenceVariant,
+    enumerate_variant_paths,
+)
+from kaleidoscope.variants import SmallVariant
 
 _TX = re.compile(r'transcript_id "([^"]+)"')
 
@@ -85,6 +90,31 @@ def _transcript_deletion_spans(
     return {genome_pos: tuple(spans) for genome_pos, spans in by_position.items()}
 
 
+def _sequence_orfs(
+    sequence: str,
+    coordinate_map: SupportsRefLookup,
+    genomic_strand: str,
+    min_len: int,
+    *,
+    is_decoy: bool,
+) -> list[Orf]:
+    orfs: list[Orf] = []
+    for frame in (0, 1, 2):
+        aa = translate_frame(sequence, frame)
+        locus = OrfLocus(
+            "transcript",
+            "+",
+            frame,
+            len(sequence),
+            coordinate_map,
+            is_decoy=is_decoy,
+            genomic_strand=genomic_strand,
+        )
+        for aa_offset, orf in iter_orfs(aa, min_len):
+            orfs.append(Orf(orf, aa_offset, locus))
+    return orfs
+
+
 def build_transcript_orfs(
     exons_by_tx: dict[str, list[Exon]],
     personalized: dict[str, tuple[str, CoordinateMap]],
@@ -142,23 +172,139 @@ def build_transcript_orfs(
             tx_seq = revcomp("".join(bases))
             gpos.reverse()
 
-        def add_orfs(sequence: str, positions: list[int], *, is_decoy: bool) -> None:
-            tmap = _TranscriptMap(positions, gmap, deletion_spans)
-            for frame in (0, 1, 2):
-                aa = translate_frame(sequence, frame)
-                locus = OrfLocus(
-                    "transcript",
-                    "+",
-                    frame,
-                    len(sequence),
-                    tmap,
-                    is_decoy=is_decoy,
-                    genomic_strand=strand,
-                )
-                for aa_offset, orf in iter_orfs(aa, min_len):
-                    orfs.append(Orf(orf, aa_offset, locus))
-
-        add_orfs(tx_seq, gpos, is_decoy=False)
+        transcript_map = _TranscriptMap(gpos, gmap, deletion_spans)
+        orfs.extend(_sequence_orfs(tx_seq, transcript_map, strand, min_len, is_decoy=False))
         if include_decoys:
-            add_orfs(tx_seq[::-1], gpos[::-1], is_decoy=True)
+            decoy_map = _TranscriptMap(gpos[::-1], gmap, deletion_spans)
+            orfs.extend(_sequence_orfs(tx_seq[::-1], decoy_map, strand, min_len, is_decoy=True))
     return orfs
+
+
+def _reference_transcript(exons: list[Exon], reference: dict[str, str]) -> tuple[str, tuple[RefPos, ...], str]:
+    chrom = exons[0].chrom
+    strand = exons[0].strand
+    sequence = "".join(reference[chrom][exon.start : exon.end] for exon in exons)
+    positions = tuple(
+        RefPos(chrom, position, None, is_inserted=False) for exon in exons for position in range(exon.start, exon.end)
+    )
+    if strand == "-":
+        return revcomp(sequence), positions[::-1], strand
+    return sequence, positions, strand
+
+
+def _project_variant_to_transcript(
+    variant: SmallVariant,
+    exons: list[Exon],
+    transcript_length: int,
+) -> SequenceVariant | None:
+    offset = 0
+    plus_axis_pos: int | None = None
+    ref_end = variant.pos + len(variant.ref)
+    for exon in exons:
+        if variant.ref:
+            contained = exon.start <= variant.pos and ref_end <= exon.end
+        else:
+            contained = exon.start <= variant.pos < exon.end
+        if contained:
+            plus_axis_pos = offset + variant.pos - exon.start
+            break
+        offset += exon.end - exon.start
+    if plus_axis_pos is None:
+        return None
+
+    strand = exons[0].strand
+    if strand == "+":
+        axis_pos = plus_axis_pos
+        ref = variant.ref
+        alt = variant.alt
+    else:
+        axis_pos = transcript_length - plus_axis_pos - len(variant.ref)
+        ref = revcomp(variant.ref)
+        alt = revcomp(variant.alt)
+    return SequenceVariant(
+        pos=axis_pos,
+        ref=ref,
+        alt=alt,
+        vid=variant.vid,
+        chrom=exons[0].chrom,
+        ref_start=variant.pos,
+        ref_end=ref_end,
+        event_pos=variant.pos,
+    )
+
+
+def iter_variant_transcript_orfs(
+    exons_by_tx: dict[str, list[Exon]],
+    reference: dict[str, str],
+    variants_by_chrom: dict[str, list[SmallVariant]],
+    min_len: int,
+    flank: int,
+) -> Iterator[tuple[str, list[Orf]]]:
+    """Yield target and reversed-decoy transcript ORFs for every local variant branch.
+
+    Variants are projected into 5'-to-3' spliced-transcript coordinates. Each ALT event
+    independently branches from REF within a peptide-sized local path, including combinations
+    across exon junctions. Intronic variants and records whose REF span crosses an exon boundary
+    do not alter the spliced transcript track; they remain searchable on the genome track.
+
+    Parameters
+    ----------
+    exons_by_tx : dict[str, list[Exon]]
+        Exons keyed by transcript ID.
+    reference : dict[str, str]
+        Reference chromosome sequences.
+    variants_by_chrom : dict[str, list[SmallVariant]]
+        Sequence-resolved variants keyed by chromosome.
+    min_len : int
+        Minimum translated ORF length.
+    flank : int
+        Maximum nucleotide context needed on either side of an ALT event.
+
+    Yields
+    ------
+    tuple[str, list[Orf]]
+        Owning variant ID and all target/decoy ORFs for one local branch.
+    """
+    positions_by_chrom = {chrom: [variant.pos for variant in variants] for chrom, variants in variants_by_chrom.items()}
+    for exons in exons_by_tx.values():
+        if not exons:
+            continue
+        chrom = exons[0].chrom
+        chrom_variants = variants_by_chrom.get(chrom, [])
+        if chrom not in reference or not chrom_variants:
+            continue
+        tx_start = exons[0].start
+        tx_end = exons[-1].end
+        variant_positions = positions_by_chrom[chrom]
+        first = bisect.bisect_left(variant_positions, tx_start)
+        last = bisect.bisect_left(variant_positions, tx_end)
+        sequence, positions, strand = _reference_transcript(exons, reference)
+        projected = [
+            tx_variant
+            for variant in chrom_variants[first:last]
+            if (tx_variant := _project_variant_to_transcript(variant, exons, len(sequence))) is not None
+        ]
+        if not projected:
+            continue
+        for path in enumerate_variant_paths(
+            sequence,
+            projected,
+            flank,
+            positions.__getitem__,
+        ):
+            target_orfs = _sequence_orfs(
+                path.sequence,
+                path.coordinate_map,
+                strand,
+                min_len,
+                is_decoy=False,
+            )
+            decoy_map = PositionMap(path.coordinate_map.positions[::-1])
+            decoy_orfs = _sequence_orfs(
+                path.sequence[::-1],
+                decoy_map,
+                strand,
+                min_len,
+                is_decoy=True,
+            )
+            yield path.anchor_id, target_orfs + decoy_orfs

@@ -7,6 +7,7 @@ mass-equivalent variants of a peptide and can check them against a set of
 known sequences or a FASTA proteome.
 """
 
+from functools import lru_cache
 from itertools import product
 
 from alphabase.constants.aa import calc_AA_masses
@@ -60,6 +61,21 @@ def build_swap_table() -> list[tuple[str, str]]:
     return swaps
 
 
+@lru_cache(maxsize=8)
+def _index_swap_table(
+    swap_table: tuple[tuple[str, str], ...],
+) -> tuple[dict[str, frozenset[str]], tuple[int, ...]]:
+    replacements: dict[str, set[str]] = {}
+    fragment_lengths: set[int] = set()
+    for original, replacement in swap_table:
+        replacements.setdefault(original, set()).add(replacement)
+        fragment_lengths.add(len(original))
+    return (
+        {original: frozenset(values) for original, values in replacements.items()},
+        tuple(sorted(fragment_lengths)),
+    )
+
+
 def generate_variants(
     peptide: str,
     swap_table: list[tuple[str, str]],
@@ -78,12 +94,14 @@ def generate_variants(
     set[str]
         Variant sequences (excluding the original).
     """
+    replacements, fragment_lengths = _index_swap_table(tuple(swap_table))
+
     variants: set[str] = set()
-    for orig, repl in swap_table:
-        orig_len = len(orig)
-        for pos in range(len(peptide) - orig_len + 1):
-            if peptide[pos : pos + orig_len] == orig:
-                variant = peptide[:pos] + repl + peptide[pos + orig_len :]
+    for fragment_length in fragment_lengths:
+        for position in range(len(peptide) - fragment_length + 1):
+            original = peptide[position : position + fragment_length]
+            for replacement in replacements.get(original, ()):
+                variant = peptide[:position] + replacement + peptide[position + fragment_length :]
                 if variant != peptide:
                     variants.add(variant)
     return variants

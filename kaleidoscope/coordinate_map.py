@@ -1,7 +1,5 @@
 """Map positions on a personalized chromosome back to the reference."""
 
-from __future__ import annotations
-
 import bisect
 from dataclasses import dataclass
 from typing import Protocol

@@ -1,14 +1,21 @@
 """Genetic-code translation and stop-delimited ORF extraction."""
 
-from __future__ import annotations
-
 from collections.abc import Iterator
+
+import numpy as np
 
 _BASES = "TCAG"
 _AAS = "FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG"
 CODON_TABLE: dict[str, str] = {
     a + b + c: _AAS[i] for i, (a, b, c) in enumerate((x, y, z) for x in _BASES for y in _BASES for z in _BASES)
 }
+_BASE_CODES = np.full(256, 4, dtype=np.uint8)
+_BASE_CODES[np.frombuffer(_BASES.encode("ascii"), dtype=np.uint8)] = np.arange(4, dtype=np.uint8)
+_TRANSLATION_TABLE = np.full(125, ord("X"), dtype=np.uint8)
+for _index, _aa in enumerate(_AAS):
+    _first, _second, _third = _index // 16, (_index // 4) % 4, _index % 4
+    _TRANSLATION_TABLE[_first * 25 + _second * 5 + _third] = ord(_aa)
+_VECTORIZED_MIN_BASES = 150
 
 
 def translate_frame(seq: str, frame: int) -> str:
@@ -26,9 +33,21 @@ def translate_frame(seq: str, frame: int) -> str:
     str
         Amino-acid sequence with ``"*"`` for stops and ``"X"`` for unknown codons.
     """
-    s = seq[frame:]
-    n = len(s) - (len(s) % 3)
-    return "".join(CODON_TABLE.get(s[i : i + 3], "X") for i in range(0, n, 3))
+    usable_bases = (len(seq) - frame) // 3 * 3
+    if usable_bases <= 0:
+        return ""
+    if usable_bases < _VECTORIZED_MIN_BASES:
+        end = frame + usable_bases
+        return "".join(CODON_TABLE.get(seq[index : index + 3], "X") for index in range(frame, end, 3))
+    encoded = np.frombuffer(
+        seq.encode("ascii", errors="replace"),
+        dtype=np.uint8,
+        count=usable_bases,
+        offset=frame,
+    ).reshape(-1, 3)
+    base_codes = _BASE_CODES[encoded]
+    codon_indices = base_codes[:, 0] * 25 + base_codes[:, 1] * 5 + base_codes[:, 2]
+    return _TRANSLATION_TABLE[codon_indices].tobytes().decode("ascii")
 
 
 def iter_orfs(aa: str, min_len: int) -> Iterator[tuple[int, str]]:

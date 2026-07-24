@@ -1,7 +1,5 @@
 """ORFs that can resolve amino-acid ranges back to reference coordinates."""
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 
 from kaleidoscope.coordinate_map import RefPos, SupportsRefLookup
@@ -26,19 +24,19 @@ class OrfLocus:
     genomic_strand: str | None = None
     local_frame: int | None = None
 
-    def _personalized_pos(self, nt_index_in_frame: int) -> int:
-        """Map a translated-frame offset to this locus's coordinate-map axis."""
+    def axis_positions(self, aa_start: int, aa_len: int) -> list[int]:
+        """Return source-axis nucleotide positions for an amino-acid interval."""
         local_frame = self.frame if self.local_frame is None else self.local_frame
-        rc_pos = local_frame + nt_index_in_frame
+        positions = range(
+            local_frame + aa_start * 3,
+            local_frame + (aa_start + aa_len) * 3,
+        )
         if self.strand == "+":
-            return rc_pos
-        return self.chrom_len - 1 - rc_pos
+            return list(positions)
+        return [self.chrom_len - 1 - position for position in positions]
 
     def resolve(self, aa_start: int, aa_len: int) -> list[RefPos]:
-        return [
-            self.coord_map.personalized_to_ref(self._personalized_pos(k))
-            for k in range(aa_start * 3, (aa_start + aa_len) * 3)
-        ]
+        return [self.coord_map.personalized_to_ref(position) for position in self.axis_positions(aa_start, aa_len)]
 
 
 @dataclass(frozen=True)

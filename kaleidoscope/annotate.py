@@ -1,7 +1,5 @@
 """Assign a genomic category to a locus from a GTF and collapse to top priority."""
 
-from __future__ import annotations
-
 import bisect
 import re
 from collections.abc import Iterable
@@ -34,7 +32,7 @@ class GtfIndex:
     cds_by_tx: dict[str, list[_Feat]] = field(default_factory=dict)
 
     @classmethod
-    def from_file(cls, path: str) -> GtfIndex:
+    def from_file(cls, path: str) -> "GtfIndex":
         idx = cls()
         buckets = {"gene": idx.genes, "exon": idx.exons, "CDS": idx.cds}
         with open(path) as fh:

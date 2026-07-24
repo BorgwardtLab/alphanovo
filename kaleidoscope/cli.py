@@ -1,10 +1,10 @@
 """End-to-end per-sample proteogenomic mapping CLI."""
 
-from __future__ import annotations
-
+import json
 import shutil
 import tempfile
 import uuid
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +17,7 @@ from kaleidoscope.annotate import GtfIndex, collapse_priority
 from kaleidoscope.deliverables import (
     category_public_personal,
     category_summary,
+    collapse_match_modes,
     mapping_summary,
     peptide_candidates,
 )
@@ -24,6 +25,7 @@ from kaleidoscope.fdr import ecdf_fdr
 from kaleidoscope.ig import map_airr_peptides
 from kaleidoscope.parallel import default_workers, map_peptides
 from kaleidoscope.search import PeptideSearcher, normalize_il
+from kaleidoscope.sv_junctions import read_manta_svs
 from kaleidoscope.transcriptome import read_exons
 from kaleidoscope.variants import read_small_variants
 
@@ -92,13 +94,27 @@ def load_psms(path: str, min_len: int, max_len: int) -> pd.DataFrame:
     return df[["Sequence", "Pattern", "Score"]]
 
 
-def pattern_seqmap(psms: pd.DataFrame) -> dict[str, str]:
-    """Map each search `Pattern` to its de novo `Sequence` (max-score row wins on conflict)."""
-    ranked = psms.sort_values("Score", ascending=False).drop_duplicates("Pattern")
-    conflicts = psms.groupby("Pattern")["Sequence"].nunique()
-    for pat in conflicts.index[conflicts > 1]:
-        logger.warning("pattern {} maps to multiple sequences; using the max-score one", pat)
-    return dict(zip(ranked["Pattern"], ranked["Sequence"], strict=True))
+def search_inputs(
+    psms: pd.DataFrame,
+) -> tuple[dict[str, tuple[str, ...]], dict[tuple[str, str], float]]:
+    """Build lossless matcher inputs from PSM-level pattern/sequence associations.
+
+    Parameters
+    ----------
+    psms : pandas.DataFrame
+        Table containing ``Pattern``, ``Sequence``, and ``Score``.
+
+    Returns
+    -------
+    tuple[dict[str, tuple[str, ...]], dict[tuple[str, str], float]]
+        Deterministically ordered query sequences per pattern and the maximum score for each
+        pattern/query-sequence pair.
+    """
+    pair_scores = psms.groupby(["Pattern", "Sequence"], sort=True)["Score"].max()
+    queries: dict[str, tuple[str, ...]] = {}
+    for pattern, scores in pair_scores.groupby(level="Pattern", sort=True):
+        queries[pattern] = tuple(scores.index.get_level_values("Sequence"))
+    return queries, pair_scores.to_dict()
 
 
 def _annotate_realizations(realizations: pd.DataFrame) -> pd.DataFrame:
@@ -124,6 +140,34 @@ def _run_realization_fdr(psms: pd.DataFrame, annotations: pd.DataFrame) -> pd.Se
     return fdr_output.groupby("resolved_seq")["Q_realization"].min()
 
 
+def _search_output_contract(
+    summary: pd.DataFrame,
+    searcher: PeptideSearcher,
+    *,
+    sample: str,
+    bag_min_seed: int,
+) -> tuple[pd.DataFrame, dict]:
+    """Append search metrics and build the machine-readable run manifest."""
+    search_summary = asdict(searcher.summary)
+    settings = summary.loc[0, ["q_cutoff", "min_score"]].to_dict()
+    tuning_rows = [
+        {"metric": "bag_min_seed", "count": bag_min_seed, **settings},
+        *[{"metric": metric, "count": value, **settings} for metric, value in search_summary.items()],
+    ]
+    manifest = {
+        "schema_version": 1,
+        "sample": sample,
+        "search": {
+            "resolved_sequence_search": "always",
+            "isobaric_substitutions": "single substitution per realized sequence",
+            "bag_order_search": "threshold controlled",
+            "bag_min_seed": bag_min_seed,
+        },
+        "search_summary": search_summary,
+    }
+    return pd.concat([summary, pd.DataFrame(tuning_rows)], ignore_index=True), manifest
+
+
 def run_pipeline(  # noqa: PLR0913
     predictions: str,
     ref_fasta: str,
@@ -132,13 +176,14 @@ def run_pipeline(  # noqa: PLR0913
     out_dir: str,
     *,
     sample: str,
+    manta_vcf: str | None = None,
     ig_airr: str | None = None,
     min_len: int = 8,
     max_len: int = 40,
     q_cutoff: float = 0.01,
     window_size: int = 20_000_000,
     n_workers: int | None = None,
-    min_seed: int | None = None,
+    bag_min_seed: int = 6,
     min_score: float = 0.0,
 ) -> Path:
     """Run end-to-end proteogenomic mapping for one sample and write deliverables.
@@ -157,6 +202,9 @@ def run_pipeline(  # noqa: PLR0913
         Output directory for the deliverables.
     sample : str
         Stable sample label written to provenance and summary outputs.
+    manta_vcf : str | None
+        Optional uncompressed sample Manta VCF. PASS DEL, DUP, sequence-resolved INS, and paired
+        BND adjacencies are searched as structural-ALT junction paths.
     ig_airr : str | None
         Optional sample AIRR TSV. Productive IGH/IGK/IGL records and their reversed decoys join the
         realization FDR; origin priority is ``CDS -> IG -> dark``.
@@ -168,11 +216,10 @@ def run_pipeline(  # noqa: PLR0913
         Genomic window (bp) per parallel work unit (within-chromosome parallelism).
     n_workers : int | None
         Worker processes; ``None``/0 uses ``$SLURM_CPUS_PER_TASK`` or all local CPUs.
-    min_seed : int | None
-        Minimum seed-anchor length for genome-order resolution of bagged patterns. ``None``
-        keeps the matcher's built-in floor (4); set higher (e.g. 6) at genome scale so short
-        seeds do not explode ``verify_pattern`` cost. Shorter-anchor bagged patterns fall to
-        the literal-order + isobaric fallback (``order_unverified``); no spectrum is dropped.
+    bag_min_seed : int
+        Minimum exact anchor length for additional bag-order verification. The resolved de novo
+        sequence and its isobaric variants are always searched. ``3`` enables the broadest supported
+        bag-order search; larger values reduce only bag-order expansion.
     min_score : float
         De novo confidence floor applied to accepted mappings after full-null FDR calibration.
         ``0.0`` disables the score gate; the ``run`` CLI defaults to ``0.9``.
@@ -192,21 +239,21 @@ def run_pipeline(  # noqa: PLR0913
     gtf_idx = GtfIndex.from_file(gtf)
     exons = read_exons(gtf)
     small = read_small_variants(mutect2_vcf)
+    structural_variants = read_manta_svs(manta_vcf) if manta_vcf is not None else []
     psms = load_psms(predictions, min_len, max_len)
-    patterns = psms.groupby("Pattern")["Score"].max().to_dict()
-    seqmap = pattern_seqmap(psms)
-    searcher = PeptideSearcher(set(patterns), min_seed=min_seed)
+    queries, query_scores = search_inputs(psms)
+    searcher = PeptideSearcher(queries, bag_min_seed=bag_min_seed)
 
-    logger.info("searching {} patterns across the genome with {} workers", len(patterns), workers)
+    logger.info("searching {} patterns across the genome with {} workers", len(queries), workers)
     prov, realizations = map_peptides(
         ref,
         small,
         exons,
         gtf_idx,
         searcher,
-        patterns,
-        seqmap,
+        query_scores,
         sample=sample,
+        structural_variants=structural_variants,
         min_len=min_len,
         max_len=max_len,
         window_size=window_size,
@@ -214,18 +261,20 @@ def run_pipeline(  # noqa: PLR0913
     )
     if ig_airr is not None:
         logger.info("searching optional AIRR target-decoy track")
-        airr_prov, airr_realizations = map_airr_peptides(ig_airr, searcher, patterns, seqmap, sample)
-        prov = pd.concat([prov, airr_prov], ignore_index=True)
-        realizations = pd.concat([realizations, airr_realizations], ignore_index=True).drop_duplicates(
-            subset=["pattern", "resolved_seq", "category", "is_decoy"]
-        )
+        airr_prov, airr_realizations = map_airr_peptides(ig_airr, searcher, query_scores, sample)
+        prov = collapse_match_modes(pd.concat([prov, airr_prov], ignore_index=True))
+        realizations = collapse_match_modes(pd.concat([realizations, airr_realizations], ignore_index=True))
 
-    sequence = realizations["pattern"].map(seqmap)
+    sequence = realizations["query_sequence"]
 
     # Q_realization: PSM x realization rows keyed by resolved_seq; target-wins target/decoy label.
     real_ann = _annotate_realizations(realizations)
-    pat2real = realizations[["pattern", "resolved_seq"]].drop_duplicates().rename(columns={"pattern": "Pattern"})
-    real_psms = psms.merge(pat2real, on="Pattern", how="inner")
+    pat2real = (
+        realizations[["pattern", "query_sequence", "resolved_seq"]]
+        .drop_duplicates()
+        .rename(columns={"pattern": "Pattern", "query_sequence": "Sequence"})
+    )
+    real_psms = psms.merge(pat2real, on=["Pattern", "Sequence"], how="inner")
     qreal = _run_realization_fdr(real_psms, real_ann)
 
     # decoy class per de novo Sequence; agg on the is_decoy column always yields a Series (robust to
@@ -245,11 +294,18 @@ def run_pipeline(  # noqa: PLR0913
 
     raw_n = len(pd.read_csv(predictions, usecols=["score"]))
     summary = mapping_summary(psms, prov, raw_n, q_cutoff, min_score=min_score)
+    summary, run_manifest = _search_output_contract(
+        summary,
+        searcher,
+        sample=sample,
+        bag_min_seed=bag_min_seed,
+    )
     staged = Path(tempfile.mkdtemp(prefix=f".{out.name}.tmp-", dir=out.parent))
     try:
         prov.to_parquet(staged / "provenance.parquet")
         peptide_candidates(psms, prov).to_csv(staged / "peptide_candidates.csv", index=False)
         summary.to_csv(staged / "mapping_summary.csv", index=False)
+        (staged / "run_manifest.json").write_text(json.dumps(run_manifest, indent=2) + "\n")
         category_public_personal(psms, prov, q_cutoff, min_score=min_score).to_csv(
             staged / "category_split.csv", index=False
         )
@@ -271,13 +327,18 @@ def run_cmd(  # noqa: PLR0913
     gtf: str = typer.Option(...),
     mutect2_vcf: str = typer.Option(..., help="uncompressed sample Mutect2 .vcf"),
     ig_airr: str | None = typer.Option(None, help="optional sample AIRR TSV for IG assignment"),
+    manta_vcf: str | None = typer.Option(None, help="optional uncompressed sample Manta .vcf"),
     out_dir: str = typer.Option(...),
     min_len: int = typer.Option(8),
     max_len: int = typer.Option(40),
     q_cutoff: float = typer.Option(0.01),
     window_size: int = typer.Option(20_000_000),
     n_workers: int = typer.Option(0, help="0 = $SLURM_CPUS_PER_TASK or all local CPUs"),
-    min_seed: int = typer.Option(0, help="0 = matcher default (4); set 6 for genome-scale speed"),
+    bag_min_seed: int = typer.Option(
+        6,
+        min=3,
+        help="minimum exact anchor for extra bag-order search; resolved-sequence search is always retained",
+    ),
     min_score: float = typer.Option(
         0.9, help="accept predictions with Score >= this after full-null FDR calibration (0 disables)"
     ),
@@ -291,11 +352,12 @@ def run_cmd(  # noqa: PLR0913
         sample=sample,
         ig_airr=ig_airr,
         min_len=min_len,
+        manta_vcf=manta_vcf,
         max_len=max_len,
         q_cutoff=q_cutoff,
         window_size=window_size,
         n_workers=n_workers or None,
-        min_seed=min_seed or None,
+        bag_min_seed=bag_min_seed,
         min_score=min_score,
     )
 
