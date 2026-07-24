@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kaleidoscope pipeline flow</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --page: #2e3440;
+      --card: #3b4252;
+      --raised: #434c5e;
+      --border: #4c566a;
+      --text: #d8dee9;
+      --heading: #eceff4;
+      --frost: #88c0d0;
+      --blue: #81a1c1;
+      --violet: #b48ead;
+      --green: #a3be8c;
+      --yellow: #ebcb8b;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--page);
+      color: var(--text);
+      font: 15px/1.45 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    main {
+      width: min(1180px, calc(100% - 32px));
+      margin: 0 auto;
+      padding: 40px 0 56px;
+    }
+
+    header { margin-bottom: 30px; }
+
+    h1 {
+      margin: 0 0 6px;
+      color: var(--heading);
+      font-size: clamp(28px, 4vw, 44px);
+      letter-spacing: -0.025em;
+    }
+
+    header p {
+      max-width: 760px;
+      margin: 0;
+      color: #bfc7d5;
+      font-size: 16px;
+    }
+
+    .pipeline {
+      display: grid;
+      gap: 18px;
+    }
+
+    .stage {
+      position: relative;
+      padding: 20px;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      background: var(--card);
+      box-shadow: 0 10px 30px rgb(20 25 34 / 18%);
+    }
+
+    .stage:not(:last-child)::after {
+      position: absolute;
+      z-index: 2;
+      bottom: -23px;
+      left: 50%;
+      width: 34px;
+      height: 34px;
+      border: 1px solid var(--border);
+      border-radius: 50%;
+      background: var(--page);
+      color: var(--frost);
+      content: "↓";
+      font-size: 24px;
+      line-height: 31px;
+      text-align: center;
+      transform: translateX(-50%);
+    }
+
+    .stage-head {
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .number {
+      display: inline-grid;
+      flex: 0 0 30px;
+      height: 30px;
+      place-items: center;
+      border-radius: 9px;
+      background: var(--frost);
+      color: var(--page);
+      font-weight: 800;
+    }
+
+    h2 {
+      margin: 0;
+      color: var(--heading);
+      font-size: 20px;
+    }
+
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 10px;
+    }
+
+    .card {
+      min-height: 92px;
+      padding: 13px 14px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--raised);
+    }
+
+    .card strong {
+      display: block;
+      margin-bottom: 4px;
+      color: var(--heading);
+    }
+
+    .card span {
+      display: block;
+      color: #c7cfdd;
+      font-size: 13px;
+    }
+
+    .optional strong::after {
+      margin-left: 7px;
+      padding: 2px 6px;
+      border-radius: 999px;
+      background: var(--yellow);
+      color: var(--page);
+      content: "optional";
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: .04em;
+      text-transform: uppercase;
+      vertical-align: 1px;
+    }
+
+    .branch-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+    }
+
+    .branch {
+      position: relative;
+      min-height: 122px;
+      padding: 14px;
+      border-top: 3px solid var(--blue);
+      border-radius: 8px;
+      background: var(--raised);
+    }
+
+    .branch:nth-child(2) { border-color: var(--violet); }
+    .branch:nth-child(3) { border-color: var(--green); }
+    .branch:nth-child(4) { border-color: var(--yellow); }
+
+    .branch strong {
+      display: block;
+      margin-bottom: 6px;
+      color: var(--heading);
+    }
+
+    .branch code, footer code {
+      color: var(--frost);
+      font: 12px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+
+    .merge {
+      margin-top: 12px;
+      padding: 10px 14px;
+      border: 1px dashed var(--frost);
+      border-radius: 9px;
+      color: var(--heading);
+      text-align: center;
+    }
+
+    .split {
+      display: grid;
+      grid-template-columns: 1fr 48px 1fr;
+      align-items: stretch;
+      gap: 10px;
+    }
+
+    .split .arrow {
+      display: grid;
+      place-items: center;
+      color: var(--frost);
+      font-size: 30px;
+    }
+
+    .result {
+      border-left: 4px solid var(--green);
+    }
+
+    footer {
+      margin-top: 18px;
+      color: #aeb8c8;
+      font-size: 13px;
+      text-align: center;
+    }
+
+    @media (max-width: 800px) {
+      .branch-grid { grid-template-columns: 1fr 1fr; }
+      .split { grid-template-columns: 1fr; }
+      .split .arrow { transform: rotate(90deg); }
+    }
+
+    @media (max-width: 480px) {
+      main { width: min(100% - 20px, 1180px); padding-top: 24px; }
+      .branch-grid { grid-template-columns: 1fr; }
+      .stage { padding: 15px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Kaleidoscope pipeline</h1>
+      <p>From de novo peptide predictions and sample variants to calibrated, locus-resolved proteogenomic assignments.</p>
+    </header>
+
+    <section class="pipeline" aria-label="Kaleidoscope end-to-end flow">
+      <article class="stage">
+        <div class="stage-head"><span class="number">1</span><h2>Load sample inputs</h2></div>
+        <div class="cards">
+          <div class="card"><strong>AlphaNovo predictions</strong><span>Peptide sequence, anchor-bag pattern, and confidence score</span></div>
+          <div class="card"><strong>Reference FASTA + GTF</strong><span>Genome sequence, exons, CDS frames, and annotation categories</span></div>
+          <div class="card"><strong>Mutect2 VCF</strong><span>PASS SNVs, MNVs, insertions, deletions, and delins</span></div>
+          <div class="card optional"><strong>Manta VCF</strong><span>DEL, tandem DUP, resolved INS, and BND adjacencies</span></div>
+          <div class="card optional"><strong>AIRR TSV</strong><span>Productive IGH, IGK, and IGL amino-acid sequences</span></div>
+        </div>
+      </article>
+
+      <article class="stage">
+        <div class="stage-head"><span class="number">2</span><h2>Normalize and validate</h2></div>
+        <div class="cards">
+          <div class="card"><strong>Peptides</strong><span>Deduplicate spectra; canonicalize I/L; retain anchor-bag syntax and all mass-equivalent substitutions</span></div>
+          <div class="card"><strong>Variants</strong><span>Require uncompressed VCF, literal PASS, one ALT, known contigs, and matching REF alleles</span></div>
+          <div class="card"><strong>Coordinates</strong><span>Build exact per-base maps back to 0-based reference intervals and event positions</span></div>
+        </div>
+      </article>
+
+      <article class="stage">
+        <div class="stage-head"><span class="number">3</span><h2>Build searchable target and decoy paths</h2></div>
+        <div class="branch-grid">
+          <div class="branch"><strong>Reference genome</strong><code>six reading frames</code><br>Unchanged chromosomes plus reversed-sequence decoys</div>
+          <div class="branch"><strong>Local variant DAG</strong><code>REF/REF · REF/ALT<br>ALT/REF · ALT/ALT</code><br>Bounded genome and splice-aware transcript branches</div>
+          <div class="branch"><strong>SV junctions</strong><code>DEL · DUP · INS · BND</code><br>Resolved rearranged flanks with nearby small-variant branches</div>
+          <div class="branch"><strong>AIRR repertoire</strong><code>productive IG targets</code><br>Forward targets and reversed amino-acid decoys</div>
+        </div>
+        <div class="merge">All paths retain target/decoy identity, allele path, variant IDs, strand, frame, and genomic segments</div>
+      </article>
+
+      <article class="stage">
+        <div class="stage-head"><span class="number">4</span><h2>Search and resolve realizations</h2></div>
+        <div class="cards">
+          <div class="card"><strong>Aho–Corasick search</strong><span>Search exact, anchor-bag, and mass-equivalent peptide realizations in parallel</span></div>
+          <div class="card"><strong>Locus resolution</strong><span>Project every hit through its coordinate map; annotate CDS, IG, UTR, intronic, and dark origins</span></div>
+          <div class="card"><strong>Deterministic merge</strong><span>Deduplicate equivalent worker, window, and branch results without losing distinct loci</span></div>
+        </div>
+      </article>
+
+      <article class="stage">
+        <div class="stage-head"><span class="number">5</span><h2>Calibrate and accept</h2></div>
+        <div class="split">
+          <div class="card"><strong>Shared target–decoy null</strong><span>CDS-anchored ECDF mixture model grouped by peptide length; genome, transcript, junction, and optional AIRR decoys contribute.</span></div>
+          <div class="arrow" aria-hidden="true">→</div>
+          <div class="card result"><strong>Acceptance decision</strong><span>Compute realization Q-values, then apply the requested Q-value and de novo score cutoffs.</span></div>
+        </div>
+      </article>
+
+      <article class="stage">
+        <div class="stage-head"><span class="number">6</span><h2>Publish per-sample deliverables</h2></div>
+        <div class="cards">
+          <div class="card"><strong>provenance.parquet</strong><span>Every target realization, exact segments, variants, Q-value, and acceptance flag</span></div>
+          <div class="card"><strong>peptide_candidates.csv</strong><span>One row per normalized peptide with spectra, score, mapping, acceptance, and assigned origin</span></div>
+          <div class="card"><strong>mapping_summary.csv</strong><span>Raw PSM, peptide, and realization counts before and after control</span></div>
+          <div class="card"><strong>Category tables</strong><span>Accepted realizations, spectra, peptides, and strict/inclusive variant-supported counts</span></div>
+        </div>
+      </article>
+    </section>
+
+    <footer>Entrypoint: <code>kaleidoscope run</code> · Mapping and counts only; downstream analysis owns plotting.</footer>
+  </main>
+</body>
+</html>
