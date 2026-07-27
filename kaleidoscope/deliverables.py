@@ -200,7 +200,20 @@ def category_summary(table: pd.DataFrame) -> pd.DataFrame:
     return table.groupby(["category", "variant_supported"]).size().reset_index(name="count")
 
 
-def _assigned_origin_rows(prov: pd.DataFrame) -> pd.DataFrame:
+def assigned_origin_rows(prov: pd.DataFrame) -> pd.DataFrame:
+    """Select realization rows belonging to each peptide's priority origin.
+
+    Parameters
+    ----------
+    prov : pandas.DataFrame
+        Per-locus provenance rows with ``peptide`` and ``category`` columns.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Provenance rows whose category equals the peptide's selected origin, with
+        that origin stored in an ``origin`` column.
+    """
     if len(prov) == 0:
         return prov.assign(origin=pd.Series(dtype="object"))
     origins = prov.groupby("peptide")["category"].agg(collapse_priority).rename("origin")
@@ -208,21 +221,29 @@ def _assigned_origin_rows(prov: pd.DataFrame) -> pd.DataFrame:
     return with_origin[with_origin["category"] == with_origin["origin"]]
 
 
-def _per_peptide(prov: pd.DataFrame) -> pd.DataFrame:
-    """Collapse per-locus provenance to one row per de novo ``peptide``.
+def peptide_origin_summary(prov: pd.DataFrame) -> pd.DataFrame:
+    """Collapse per-locus provenance to one row per de novo peptide.
 
-    The priority origin is selected first. ``Q`` is the minimum over only that origin's realizations,
-    preventing a lower-priority hit from lending its Q-value to a higher-priority assignment. The two
-    genomic variant flags use the same selected-origin rows:
+    Origin priority is applied before the minimum realization Q-value and genomic
+    variant flags are calculated, preventing lower-priority hits from contributing
+    evidence to the selected assignment.
 
-    - ``personal_strict`` — True iff every selected genomic realization carries a variant.
-    - ``personal_inclusive`` — True iff at least one selected genomic realization carries a variant.
+    Parameters
+    ----------
+    prov : pandas.DataFrame
+        Per-locus provenance rows.
 
-    Shared by the mapping summary and category split so the two cannot disagree.
+    Returns
+    -------
+    pandas.DataFrame
+        Peptide-indexed origin summary with ``Q``, ``origin``,
+        ``personal_strict``, and ``personal_inclusive`` columns. Strict status
+        requires every selected genomic realization to carry a variant; inclusive
+        status requires at least one.
     """
     if len(prov) == 0:
         return pd.DataFrame(columns=["Q", "origin", "personal_strict", "personal_inclusive"])
-    selected = _assigned_origin_rows(prov)
+    selected = assigned_origin_rows(prov)
     has_variant = selected["variant_ids"].astype(str).ne("")
     is_genomic = selected["locus_type"].ne("airr")
     return (
@@ -251,7 +272,7 @@ def _accepted_peptides(
     min_score: float,
 ) -> set[str]:
     """Return peptides with one assigned-origin realization passing both gates."""
-    selected = _assigned_origin_rows(prov)
+    selected = assigned_origin_rows(prov)
     if selected.empty:
         return set()
     q_ok = selected["Q_realization"] <= q_cutoff
@@ -312,7 +333,7 @@ def peptide_candidates(psms: pd.DataFrame, prov: pd.DataFrame) -> pd.DataFrame:
     if candidates.empty:
         return pd.DataFrame(columns=PEPTIDE_CANDIDATE_COLUMNS)
 
-    selected = _assigned_origin_rows(prov)
+    selected = assigned_origin_rows(prov)
     status = selected.groupby("peptide").agg(
         min_q_realization=("Q_realization", "min"),
         accepted=("accepted", "any"),
@@ -342,7 +363,7 @@ def mapping_summary(
         raise KeyError(f"provenance is missing required columns: {', '.join(sorted(missing))}")
 
     score_psms = psms[psms["Score"] >= min_score]
-    selected = _assigned_origin_rows(prov)
+    selected = assigned_origin_rows(prov)
     mapped_peptides = set(prov["peptide"])
 
     if "Pattern" in score_psms.columns and "pattern" in prov.columns:
@@ -415,7 +436,7 @@ def category_public_personal(
     ``Score >= min_score`` count, and a peptide with no passing spectra is omitted. Columns:
     :data:`CATEGORY_SPLIT_COLUMNS`.
     """
-    per_pep = _per_peptide(prov)
+    per_pep = peptide_origin_summary(prov)
     accepted_peptides = _accepted_peptides(psms, prov, q_cutoff, min_score)
     acc = per_pep.loc[per_pep.index.intersection(accepted_peptides, sort=False)]
     counts = psms.loc[psms["Score"] >= min_score, "Sequence"].value_counts()
