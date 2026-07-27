@@ -33,6 +33,7 @@ from experiments.immunopeptidomics.shared.panel_style import (
     model_marker,
     panel_letter,
 )
+from experiments.immunopeptidomics.shared.search_recovery import draw_recovery, load_recovery
 
 IMMUNO = "/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics"
 BENCH = f"{IMMUNO}/pxd6939_hla1_bench"
@@ -127,7 +128,7 @@ def main(
     out_dir: Path = typer.Option(PANELS_DIR, "--out-dir", help="Directory for the rendered figure."),
     name: str = typer.Option("pxd6939_hla1_length_recall", "--name", help="Output basename."),
 ) -> None:
-    """Render the two-panel HLA-I peptide recall + precision figure."""
+    """Render the three-panel HLA-I peptide recall + precision + search-recovery figure."""
     apply_panel_style()
     want = [int(x) for x in lengths.split(",") if x.strip()]
     lab = _labels()
@@ -142,14 +143,15 @@ def main(
     if len(denoms) > 1:
         logger.warning(f"models do not share a denominator: {sorted(denoms)}")
 
-    fig, (ax_rec, ax_prec) = plt.subplots(1, 2, figsize=(DBL_W, DBL_W * 0.44))
+    fig, (ax_rec, ax_prec, ax_se) = plt.subplots(1, 3, figsize=(DBL_W, DBL_W * 0.34))
     _draw(ax_rec, frames, "recall", "Peptide exact recall")
     _draw(ax_prec, frames, "precision", "Peptide precision")
+    draw_recovery(ax_se, load_recovery(BENCH, list(MODEL_PRED_DIRS)))
     ax_rec.set_ylabel("exact / labelled spectra")
     ax_prec.set_ylabel("exact / predicted spectra")
-    panel_letter(ax_rec, "a")
-    panel_letter(ax_prec, "b")
-    ax_rec.legend(frameon=False, loc="lower left", ncol=2, fontsize=6.5)
+    for ax, letter in ((ax_rec, "a"), (ax_prec, "b"), (ax_se, "c")):
+        panel_letter(ax, letter)
+    ax_rec.legend(frameon=False, loc="lower left", ncol=2, fontsize=6)
     fig.tight_layout()
 
     out_dir.mkdir(parents=True, exist_ok=True)
