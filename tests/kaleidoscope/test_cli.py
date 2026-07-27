@@ -8,7 +8,14 @@ import pytest
 from typer.testing import CliRunner
 
 import kaleidoscope.cli as cli_module
-from kaleidoscope.cli import _annotate_realizations, _run_realization_fdr, app, load_psms, run_pipeline
+from kaleidoscope.cli import (
+    _annotate_realizations,
+    _run_realization_fdr,
+    app,
+    load_psms,
+    run_pipeline,
+    validate_output_path,
+)
 from kaleidoscope.translate import CODON_TABLE
 
 DATA = Path(__file__).parent / "test_data"
@@ -70,8 +77,8 @@ def test_run_subcommand_is_invokable_by_name():
     assert result.exit_code == 0
     help_text = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
     options = set(help_text.split())
-    assert {"--sample", "--predictions", "--mutect2-vcf", "--manta-vcf", "--bag-min-seed"} <= options
-    assert "--min-seed" not in options
+    assert {"--sample", "--predictions", "--mutect2-vcf", "--bag-min-seed"} <= options
+    assert {"--manta-vcf", "--min-seed"}.isdisjoint(options)
 
 
 def test_run_pipeline_end_to_end(tmp_path):
@@ -105,8 +112,13 @@ def test_run_pipeline_end_to_end(tmp_path):
     summary = pd.read_csv(Path(out) / "mapping_summary.csv").set_index("metric")["count"]
     assert summary["bag_min_seed"] == 6
     manifest = json.loads((Path(out) / "run_manifest.json").read_text())
+    assert manifest["schema_version"] == 2
+    assert set(manifest["inputs"]) == {"predictions", "ref_fasta", "gtf", "mutect2_vcf", "ig_airr"}
+    assert manifest["inputs"]["mutect2_vcf"]["path"] == str(mut.resolve())
+    assert manifest["inputs"]["ig_airr"] is None
     assert manifest["search"]["bag_min_seed"] == 6
     assert manifest["search"]["resolved_sequence_search"] == "always"
+    assert (manifest["search"]["min_len"], manifest["search"]["max_len"]) == (9, 40)
     assert not any((Path(out) / name).exists() for name in ("funnel.csv", "ig_peptides.csv", "sankey.html"))
     candidates = pd.read_csv(Path(out) / "peptide_candidates.csv")
     assert {
@@ -128,14 +140,12 @@ def test_run_pipeline_publishes_complete_generations_and_preserves_previous_on_f
     codons = {amino_acid: triplet for triplet, amino_acid in CODON_TABLE.items()}
     ref_fasta = tmp_path / "ref.fa"
     ref_fasta.write_text(">1\n" + "".join(codons[aa] for aa in amino_acids) + "TAA\n")
-    vcf = tmp_path / "sample.vcf"
-    vcf.write_text("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
     out = tmp_path / "out"
     arguments = {
         "predictions": str(DATA / "toy_predictions.csv"),
         "ref_fasta": str(ref_fasta),
         "gtf": str(DATA / "toy_features.gtf"),
-        "mutect2_vcf": str(vcf),
+        "mutect2_vcf": None,
         "out_dir": str(out),
         "sample": "sample-a",
         "min_len": 9,
@@ -150,6 +160,7 @@ def test_run_pipeline_publishes_complete_generations_and_preserves_previous_on_f
     assert not (out / "obsolete-from-prior-generation.txt").exists()
     assert pd.read_csv(out / "category_split.csv").empty
     summary = pd.read_csv(out / "mapping_summary.csv").set_index("metric")["count"]
+    assert json.loads((out / "run_manifest.json").read_text())["inputs"]["mutect2_vcf"] is None
     assert summary["accepted_psms_after_fdr"] == 0
     published = {path.name: path.read_bytes() for path in out.iterdir()}
 
@@ -409,3 +420,16 @@ def test_run_pipeline_rejects_file_and_symlink_outputs_before_loading_inputs(tmp
 
     assert output_file.read_text() == "keep"
     assert output_link.is_symlink()
+
+
+def test_validate_output_path_rejects_working_directory_and_unmarked_contents(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match="working directory"):
+        validate_output_path(Path("."), generation_marker="run_manifest.json")
+
+    unmarked = tmp_path / "unmarked"
+    unmarked.mkdir()
+    (unmarked / "keep.txt").write_text("keep")
+    with pytest.raises(ValueError, match="generation marker"):
+        validate_output_path(unmarked, generation_marker="run_manifest.json")
+    assert (unmarked / "keep.txt").read_text() == "keep"

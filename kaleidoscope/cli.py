@@ -25,7 +25,6 @@ from kaleidoscope.fdr import ecdf_fdr
 from kaleidoscope.ig import map_airr_peptides
 from kaleidoscope.parallel import default_workers, map_peptides
 from kaleidoscope.search import PeptideSearcher, normalize_il
-from kaleidoscope.sv_junctions import read_manta_svs
 from kaleidoscope.transcriptome import read_exons
 from kaleidoscope.variants import read_small_variants
 
@@ -37,15 +36,59 @@ def _main() -> None:
     """Kaleidoscope proteogenomic mapping pipeline."""
 
 
-def _validate_output_path(out: Path) -> None:
-    """Reject output paths whose replacement semantics are not directory-safe."""
+def validate_output_path(out: Path, *, generation_marker: str) -> None:
+    """Validate that an output path supports safe generation replacement.
+
+    Parameters
+    ----------
+    out : pathlib.Path
+        Output directory to validate.
+    generation_marker : str
+        File that identifies an existing directory as a replaceable output
+        generation.
+
+    Raises
+    ------
+    ValueError
+        If ``out`` is unsafe to replace, including a symlink, non-directory,
+        current working directory or its ancestor, or an unmarked existing
+        non-empty directory.
+    """
     if out.is_symlink() or (out.exists() and not out.is_dir()):
         raise ValueError(f"output path must be a directory or absent, not a file or symlink: {out}")
+    resolved_out = out.resolve()
+    working_dir = Path.cwd().resolve()
+    if resolved_out == working_dir or resolved_out in working_dir.parents:
+        raise ValueError(f"output path must not be the working directory or one of its ancestors: {out}")
+    marker = out / generation_marker
+    if out.exists() and any(out.iterdir()) and (not marker.is_file() or marker.is_symlink()):
+        raise ValueError(f"existing non-empty output directory lacks generation marker {generation_marker!r}: {out}")
 
 
-def _publish_generation(staged: Path, out: Path) -> None:
-    """Replace ``out`` with one complete staged generation, preserving the prior output on failure."""
-    _validate_output_path(out)
+def publish_generation(staged: Path, out: Path, *, generation_marker: str) -> None:
+    """Replace an output directory with one complete staged generation.
+
+    The prior output is restored when publishing the staged directory fails.
+
+    Parameters
+    ----------
+    staged : pathlib.Path
+        Complete sibling directory ready for publication.
+    out : pathlib.Path
+        Destination directory to replace.
+    generation_marker : str
+        File that must identify both the staged and any existing output
+        generation.
+
+    Raises
+    ------
+    ValueError
+        If the staged or destination directory is unsafe to publish.
+    """
+    staged_marker = staged / generation_marker
+    if staged.is_symlink() or not staged.is_dir() or not staged_marker.is_file() or staged_marker.is_symlink():
+        raise ValueError(f"staged output lacks generation marker {generation_marker!r}: {staged}")
+    validate_output_path(out, generation_marker=generation_marker)
     backup: Path | None = None
     if out.exists():
         backup = out.parent / f".{out.name}.backup-{uuid.uuid4().hex}"
@@ -58,6 +101,26 @@ def _publish_generation(staged: Path, out: Path) -> None:
         raise
     if backup is not None:
         shutil.rmtree(backup)
+
+
+def file_identity(path: str | Path | None) -> dict[str, str | int] | None:
+    """Return a stable local-file identity for a run input.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path or None
+        Input file. ``None`` records that the optional track was not searched.
+
+    Returns
+    -------
+    dict[str, str or int] or None
+        Resolved path, byte length, and nanosecond modification time, or ``None``.
+    """
+    if path is None:
+        return None
+    resolved = Path(path).resolve(strict=True)
+    stat = resolved.stat()
+    return {"path": str(resolved), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
 
 
 def load_psms(path: str, min_len: int, max_len: int) -> pd.DataFrame:
@@ -145,24 +208,21 @@ def _search_output_contract(
     searcher: PeptideSearcher,
     *,
     sample: str,
-    bag_min_seed: int,
+    search: dict[str, str | int],
+    inputs: dict[str, dict[str, str | int] | None],
 ) -> tuple[pd.DataFrame, dict]:
     """Append search metrics and build the machine-readable run manifest."""
     search_summary = asdict(searcher.summary)
     settings = summary.loc[0, ["q_cutoff", "min_score"]].to_dict()
     tuning_rows = [
-        {"metric": "bag_min_seed", "count": bag_min_seed, **settings},
+        {"metric": "bag_min_seed", "count": search["bag_min_seed"], **settings},
         *[{"metric": metric, "count": value, **settings} for metric, value in search_summary.items()],
     ]
     manifest = {
-        "schema_version": 1,
+        "schema_version": 2,
         "sample": sample,
-        "search": {
-            "resolved_sequence_search": "always",
-            "isobaric_substitutions": "single substitution per realized sequence",
-            "bag_order_search": "threshold controlled",
-            "bag_min_seed": bag_min_seed,
-        },
+        "inputs": inputs,
+        "search": search,
         "search_summary": search_summary,
     }
     return pd.concat([summary, pd.DataFrame(tuning_rows)], ignore_index=True), manifest
@@ -172,11 +232,10 @@ def run_pipeline(  # noqa: PLR0913
     predictions: str,
     ref_fasta: str,
     gtf: str,
-    mutect2_vcf: str,
+    mutect2_vcf: str | None,
     out_dir: str,
     *,
     sample: str,
-    manta_vcf: str | None = None,
     ig_airr: str | None = None,
     min_len: int = 8,
     max_len: int = 40,
@@ -196,15 +255,12 @@ def run_pipeline(  # noqa: PLR0913
         Reference genome FASTA (soft-masked lowercase is uppercased on load).
     gtf : str
         Annotation GTF.
-    mutect2_vcf : str
-        Mutect2 small-variant VCF (a header-only file selects reference-only mapping).
+    mutect2_vcf : str | None
+        Optional Mutect2 small-variant VCF. ``None`` selects reference-only mapping.
     out_dir : str
         Output directory for the deliverables.
     sample : str
         Stable sample label written to provenance and summary outputs.
-    manta_vcf : str | None
-        Optional uncompressed sample Manta VCF. PASS DEL, DUP, sequence-resolved INS, and paired
-        BND adjacencies are searched as structural-ALT junction paths.
     ig_airr : str | None
         Optional sample AIRR TSV. Productive IGH/IGK/IGL records and their reversed decoys join the
         realization FDR; origin priority is ``CDS -> IG -> dark``.
@@ -230,16 +286,22 @@ def run_pipeline(  # noqa: PLR0913
         The output directory.
     """
     out = Path(out_dir)
-    _validate_output_path(out)
+    validate_output_path(out, generation_marker="run_manifest.json")
     out.parent.mkdir(parents=True, exist_ok=True)
+    input_contract = {
+        "predictions": file_identity(predictions),
+        "ref_fasta": file_identity(ref_fasta),
+        "gtf": file_identity(gtf),
+        "mutect2_vcf": file_identity(mutect2_vcf),
+        "ig_airr": file_identity(ig_airr),
+    }
     workers = n_workers or default_workers()
     logger.info("loading reference + annotation")
     # Ensembl FASTA is soft-masked (lowercase) -> uppercase so repeat regions translate normally.
     ref = {c: s.upper() for c, s in parse_fasta(ref_fasta).items()}
     gtf_idx = GtfIndex.from_file(gtf)
     exons = read_exons(gtf)
-    small = read_small_variants(mutect2_vcf)
-    structural_variants = read_manta_svs(manta_vcf) if manta_vcf is not None else []
+    small = read_small_variants(mutect2_vcf) if mutect2_vcf is not None else {}
     psms = load_psms(predictions, min_len, max_len)
     queries, query_scores = search_inputs(psms)
     searcher = PeptideSearcher(queries, bag_min_seed=bag_min_seed)
@@ -253,7 +315,6 @@ def run_pipeline(  # noqa: PLR0913
         searcher,
         query_scores,
         sample=sample,
-        structural_variants=structural_variants,
         min_len=min_len,
         max_len=max_len,
         window_size=window_size,
@@ -298,7 +359,15 @@ def run_pipeline(  # noqa: PLR0913
         summary,
         searcher,
         sample=sample,
-        bag_min_seed=bag_min_seed,
+        search={
+            "resolved_sequence_search": "always",
+            "isobaric_substitutions": "single substitution per realized sequence",
+            "bag_order_search": "threshold controlled",
+            "bag_min_seed": bag_min_seed,
+            "min_len": min_len,
+            "max_len": max_len,
+        },
+        inputs=input_contract,
     )
     staged = Path(tempfile.mkdtemp(prefix=f".{out.name}.tmp-", dir=out.parent))
     try:
@@ -310,7 +379,7 @@ def run_pipeline(  # noqa: PLR0913
             staged / "category_split.csv", index=False
         )
         category_summary(prov[prov["accepted"]]).to_csv(staged / "category_summary.csv", index=False)
-        _publish_generation(staged, out)
+        publish_generation(staged, out, generation_marker="run_manifest.json")
     except BaseException:
         if staged.exists():
             shutil.rmtree(staged)
@@ -325,9 +394,8 @@ def run_cmd(  # noqa: PLR0913
     predictions: str = typer.Option(...),
     ref_fasta: str = typer.Option(...),
     gtf: str = typer.Option(...),
-    mutect2_vcf: str = typer.Option(..., help="uncompressed sample Mutect2 .vcf"),
+    mutect2_vcf: str | None = typer.Option(None, help="optional uncompressed sample Mutect2 .vcf"),
     ig_airr: str | None = typer.Option(None, help="optional sample AIRR TSV for IG assignment"),
-    manta_vcf: str | None = typer.Option(None, help="optional uncompressed sample Manta .vcf"),
     out_dir: str = typer.Option(...),
     min_len: int = typer.Option(8),
     max_len: int = typer.Option(40),
@@ -352,7 +420,6 @@ def run_cmd(  # noqa: PLR0913
         sample=sample,
         ig_airr=ig_airr,
         min_len=min_len,
-        manta_vcf=manta_vcf,
         max_len=max_len,
         q_cutoff=q_cutoff,
         window_size=window_size,

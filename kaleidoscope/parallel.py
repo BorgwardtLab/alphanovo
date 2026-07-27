@@ -16,7 +16,7 @@ workers run.
 import bisect
 import multiprocessing as mp
 import os
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from itertools import batched
 
 import pandas as pd
@@ -37,12 +37,6 @@ from kaleidoscope.deliverables import (
 )
 from kaleidoscope.orf import six_frame_orfs
 from kaleidoscope.search import Hit, PeptideSearcher, normalize_il
-from kaleidoscope.sv_junctions import (
-    JunctionPath,
-    StructuralVariant,
-    build_junction_paths,
-    enumerate_junction_variant_paths,
-)
 from kaleidoscope.transcriptome import (
     Exon,
     build_transcript_orfs,
@@ -62,7 +56,7 @@ _TRANSCRIPT_BATCH_SIZE = 256
 
 @dataclass(frozen=True)
 class _Unit:
-    kind: str  # "genome" | "transcript" | "variant_genome" | "variant_transcript" | "sv"
+    kind: str  # "genome" | "transcript" | "variant_genome" | "variant_transcript"
     chrom: str
     allele_path: str
     start: int = 0
@@ -250,73 +244,12 @@ def _variant_transcript_unit(unit: _Unit) -> tuple[list[dict], list[dict]]:
     return records, realizations
 
 
-def _junction_hits(hits: list[Hit], path: JunctionPath) -> list[Hit]:
-    retained: list[Hit] = []
-    for hit in hits:
-        aa_start = hit.orf.aa_offset + hit.aa_start
-        axis_positions = hit.orf.locus.axis_positions(aa_start, hit.match_len)
-        low = min(axis_positions)
-        high = max(axis_positions)
-        overlaps_inserted = any(position in path.inserted_indices for position in axis_positions)
-        crosses_breakpoint = any(low < boundary <= high for boundary in path.breakpoints)
-        if overlaps_inserted or crosses_breakpoint:
-            retained.append(hit)
-    return retained
-
-
-def _junction_orfs(path: JunctionPath, min_len: int, *, is_decoy: bool) -> list:
-    orfs = six_frame_orfs(
-        path.sequence,
-        path.coordinate_map,
-        min_len,
-        is_decoy=is_decoy,
-        mapping_reversed=is_decoy,
-    )
-    return [replace(orf, locus=replace(orf.locus, track="junction")) for orf in orfs]
-
-
-def _reverse_junction(path: JunctionPath) -> JunctionPath:
-    length = len(path.sequence)
-    return JunctionPath(
-        sequence=path.sequence[::-1],
-        coordinate_map=PositionMap(path.coordinate_map.positions[::-1]),
-        sv_id=path.sv_id,
-        svtype=path.svtype,
-        breakpoints=tuple(length - boundary for boundary in reversed(path.breakpoints)),
-        inserted_indices=frozenset(length - 1 - index for index in path.inserted_indices),
-    )
-
-
-def _sv_unit(_unit: _Unit) -> tuple[list[dict], list[dict]]:
-    searcher: PeptideSearcher = _STATE["searcher"]
-    min_len: int = _STATE["min_realized_len"]
-    records: list[dict] = []
-    realizations: list[dict] = []
-    base_paths = build_junction_paths(_STATE["structural_variants"], _STATE["ref"], _STATE["overlap"])
-    paths = [expanded for path in base_paths for expanded in enumerate_junction_variant_paths(path, _STATE["variants"])]
-    for path in paths:
-        target_hits = _junction_hits(searcher.search(_junction_orfs(path, min_len, is_decoy=False)), path)
-        decoy_path = _reverse_junction(path)
-        decoy_hits = _junction_hits(
-            searcher.search(_junction_orfs(decoy_path, min_len, is_decoy=True)),
-            decoy_path,
-        )
-        hits = target_hits + decoy_hits
-        if not hits:
-            continue
-        path_records, path_realizations = _reduce(hits)
-        records.extend(path_records)
-        realizations.extend(path_realizations)
-    return records, realizations
-
-
 def _run_unit(unit: _Unit) -> tuple[list[dict], list[dict]]:
     handlers = {
         "genome": _genome_unit,
         "transcript": _transcript_unit,
         "variant_genome": _variant_genome_unit,
         "variant_transcript": _variant_transcript_unit,
-        "sv": _sv_unit,
     }
     return handlers[unit.kind](unit)
 
@@ -357,7 +290,6 @@ def map_peptides(  # noqa: PLR0913  (search entry point: one parameter per data 
     query_scores: dict[tuple[str, str], float],
     sample: str,
     *,
-    structural_variants: list[StructuralVariant] | None = None,
     min_len: int = 8,
     max_len: int = 40,
     window_size: int = 20_000_000,
@@ -371,8 +303,6 @@ def map_peptides(  # noqa: PLR0913  (search entry point: one parameter per data 
         Reference genome, per-chromosome small variants, exons by transcript, GTF index,
         the Aho-Corasick searcher, maximum scores keyed by ``(pattern, query_sequence)``,
         and the sample label.
-    structural_variants : list[StructuralVariant] | None
-        Optional canonical Manta events searched as local structural-ALT junction paths.
     min_len, max_len : int
         Input peptide length bounds used before searcher construction.
     window_size : int
@@ -413,8 +343,6 @@ def map_peptides(  # noqa: PLR0913  (search entry point: one parameter per data 
         units.append(_Unit("transcript", chrom, "reference"))
         if ordered_variants.get(chrom):
             units.append(_Unit("variant_transcript", chrom, "alternate"))
-    if structural_variants:
-        units.append(_Unit("sv", "", "alternate"))
 
     _STATE.clear()
     _STATE.update(
@@ -424,7 +352,6 @@ def map_peptides(  # noqa: PLR0913  (search entry point: one parameter per data 
         variant_positions={
             chrom: [variant.pos for variant in chrom_variants] for chrom, chrom_variants in ordered_variants.items()
         },
-        structural_variants=structural_variants or [],
         exons=exons,
         gtf=gtf,
         searcher=searcher,
