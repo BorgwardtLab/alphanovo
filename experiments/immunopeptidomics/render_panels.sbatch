@@ -15,4 +15,5 @@ uv run python -m experiments.immunopeptidomics.hla_2.make_pxd6939_core_motifs
 uv run python -m experiments.immunopeptidomics.hla_2.make_pxd6939_length_recall
 uv run python -m experiments.immunopeptidomics.hla_2.make_pxd6939_predictor_robustness
 uv run python -m experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_robustness
+uv run python -m experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_length_recall
 uv run python -m experiments.immunopeptidomics.make_panel_contact_sheet
