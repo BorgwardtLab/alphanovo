@@ -1,8 +1,9 @@
 """Parallel peptide search that scales to hardware via a copy-on-write fork pool.
 
-Work is split into independent units — genomic windows (so a single large chromosome is
-parallelized *within* itself) and bounded transcript batches — and processed by a
-``multiprocessing`` fork pool. The reference genome, annotation, and the
+Work is split into independent units — fixed genomic windows, variant-count-bounded genomic
+batches, and bounded transcript batches — and processed by a ``multiprocessing`` fork pool.
+This lets a single large chromosome run across workers without leaving dense variant windows
+as end-of-run stragglers. The reference genome, annotation, and the
 Aho-Corasick automaton are loaded once in the parent and inherited read-only by every worker
 (copy-on-write), so memory stays ~constant in the worker count rather than multiplying.
 
@@ -57,6 +58,7 @@ from kaleidoscope.variants import SmallVariant
 # Read-only state shared with fork-pool workers (set in the parent before the pool is created).
 _STATE: dict = {}
 _TRANSCRIPT_BATCH_SIZE = 256
+_VARIANT_GENOME_BATCH_SIZE = 512
 _PROGRESS_LOG_INTERVAL_SECONDS = 60.0
 _MATCH_MODE_BITS = {"resolved_sequence": 1, "bag_resolved": 2, "both": 3}
 _MATCH_MODE_FROM_BITS = {1: "resolved_sequence", 2: "bag_resolved", 3: "both"}
@@ -422,6 +424,23 @@ def _merge(results: Iterable[_UnitResult]) -> tuple[pd.DataFrame, pd.DataFrame]:
     return prov, realizations
 
 
+def _variant_genome_ranges(
+    sequence_length: int,
+    variants: list[SmallVariant],
+) -> Iterator[tuple[int, int]]:
+    """Partition variant ownership without splitting records at one position."""
+    start = 0
+    index = 0
+    while index < len(variants):
+        next_index = min(index + _VARIANT_GENOME_BATCH_SIZE, len(variants))
+        while next_index < len(variants) and variants[next_index].pos == variants[next_index - 1].pos:
+            next_index += 1
+        end = variants[next_index].pos if next_index < len(variants) else sequence_length
+        yield start, end
+        start = end
+        index = next_index
+
+
 def _build_work_units(
     ref: dict[str, str],
     variants: dict[str, list[SmallVariant]],
@@ -454,11 +473,15 @@ def _build_work_units(
             units.append(_Unit("transcript", chrom, "reference", transcript_ids=transcript_ids))
 
     for chrom, sequence in ref.items():
-        for start in range(0, max(len(sequence), 1), window_size):
-            end = min(start + window_size, len(sequence))
-            if variants.get(chrom):
-                units.append(_Unit("variant_genome", chrom, "alternate", start, end))
-            units.append(_Unit("genome", chrom, "reference", start, end))
+        chrom_variants = variants.get(chrom, [])
+        units.extend(
+            _Unit("variant_genome", chrom, "alternate", start, end)
+            for start, end in _variant_genome_ranges(len(sequence), chrom_variants)
+        )
+        units.extend(
+            _Unit("genome", chrom, "reference", start, min(start + window_size, len(sequence)))
+            for start in range(0, max(len(sequence), 1), window_size)
+        )
     return paths, units
 
 

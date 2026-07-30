@@ -67,6 +67,16 @@ def test_progress_results_report_periodically_and_at_completion(monkeypatch):
     assert [args[:2] for _message, args in messages[1:]] == [(2, 3), (3, 3)]
 
 
+def test_variant_genome_units_are_count_bounded_without_splitting_one_position(monkeypatch):
+    monkeypatch.setattr(parallel_module, "_VARIANT_GENOME_BATCH_SIZE", 3)
+    variants = [SmallVariant(position, "A", "C", f"v{index}") for index, position in enumerate((1, 2, 3, 3, 4, 9, 10))]
+
+    _paths, units = parallel_module._build_work_units({"1": "A" * 12}, {"1": variants}, {}, window_size=5)
+
+    variant_units = [unit for unit in units if unit.kind == "variant_genome"]
+    assert [(unit.start, unit.end) for unit in variant_units] == [(0, 4), (4, 12)]
+
+
 def test_rejects_variant_contigs_absent_from_reference():
     searcher = PeptideSearcher(_queries("MACK"))
 
