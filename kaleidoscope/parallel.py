@@ -54,7 +54,6 @@ from kaleidoscope.variants import SmallVariant
 # Read-only state shared with fork-pool workers (set in the parent before the pool is created).
 _STATE: dict = {}
 _TRANSCRIPT_BATCH_SIZE = 256
-_POOL_RESULT_BATCHES_PER_WORKER = 2
 _MATCH_MODE_BITS = {"resolved_sequence": 1, "bag_resolved": 2, "both": 3}
 _MATCH_MODE_FROM_BITS = {1: "resolved_sequence", 2: "bag_resolved", 3: "both"}
 _MISSING_SCORE = object()
@@ -357,10 +356,9 @@ def _run_unit(unit: _Unit) -> _UnitResult:
 
 
 def _pool_results(pool: Pool, units: list[_Unit], worker_count: int) -> Iterator[_UnitResult]:
-    """Yield ordered results with at most two units queued per worker."""
-    result_batch_size = worker_count * _POOL_RESULT_BATCHES_PER_WORKER
-    for unit_batch in batched(units, result_batch_size, strict=False):
-        yield from pool.imap(_run_unit, unit_batch, chunksize=1)
+    """Yield results as units complete, without barriers between worker-sized batches."""
+    del worker_count
+    yield from pool.imap_unordered(_run_unit, units, chunksize=1)
 
 
 def _merge(results: Iterable[_UnitResult]) -> tuple[pd.DataFrame, pd.DataFrame]:
