@@ -6,6 +6,10 @@ This script contains utility functions for parallel processing.
 import ast
 import contextlib
 import datetime
+import hashlib
+import json
+import os
+import tempfile
 from collections.abc import Callable, Generator, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -246,6 +250,144 @@ def distribute_function(  # noqa: PLR0913 # Too many arguments
     return xt
 
 
+def prediction_completion_path(predictions_path: Path) -> Path:
+    """Return the completion-sidecar path for a prediction CSV.
+
+    Parameters
+    ----------
+    predictions_path : pathlib.Path
+        Prediction CSV path.
+
+    Returns
+    -------
+    pathlib.Path
+        Sibling JSON sidecar path.
+    """
+    return predictions_path.with_name(f"{predictions_path.name}.complete.json")
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _fsync_directory(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _temporary_sibling(path: Path) -> Path:
+    descriptor, temporary = tempfile.mkstemp(
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+    )
+    os.close(descriptor)
+    return Path(temporary)
+
+
+def _atomic_csv(table: pd.DataFrame, path: Path, *, index: bool) -> tuple[str, int]:
+    temporary = _temporary_sibling(path)
+    try:
+        table.to_csv(temporary, index=index)
+        with temporary.open("rb") as handle:
+            os.fsync(handle.fileno())
+        digest = _sha256_file(temporary)
+        size = temporary.stat().st_size
+        os.replace(temporary, path)
+        _fsync_directory(path.parent)
+        return digest, size
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _atomic_json(payload: dict[str, object], path: Path) -> None:
+    temporary = _temporary_sibling(path)
+    try:
+        with temporary.open("w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+        _fsync_directory(path.parent)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _prediction_completion(
+    predictions: pd.DataFrame,
+    *,
+    sha256: str,
+    size: int,
+    prediction_source: dict[str, object],
+) -> dict[str, object]:
+    if "spec_idx" not in predictions:
+        raise ValueError("prediction completion evidence requires a spec_idx column")
+    if predictions["spec_idx"].isna().any():
+        raise ValueError("prediction completion evidence requires non-missing spec_idx values")
+    if set(prediction_source) != {
+        "expected_spec_idx_count",
+        "inference_batches_complete",
+        "source_files",
+    }:
+        raise ValueError("prediction source evidence has an unsupported schema")
+    expected = prediction_source["expected_spec_idx_count"]
+    source_files = prediction_source["source_files"]
+    if (
+        not isinstance(expected, int)
+        or isinstance(expected, bool)
+        or expected < 1
+        or not isinstance(prediction_source["inference_batches_complete"], bool)
+        or not isinstance(source_files, list)
+        or not source_files
+    ):
+        raise ValueError("prediction source evidence is invalid")
+    if any(
+        not isinstance(identity, dict)
+        or set(identity) != {"path", "sha256", "size", "mtime_ns"}
+        or not isinstance(identity["path"], str)
+        or not Path(identity["path"]).is_absolute()
+        or not isinstance(identity["sha256"], str)
+        or len(identity["sha256"]) != 64
+        or any(character not in "0123456789abcdef" for character in identity["sha256"])
+        or not isinstance(identity["size"], int)
+        or isinstance(identity["size"], bool)
+        or identity["size"] < 0
+        or not isinstance(identity["mtime_ns"], int)
+        or isinstance(identity["mtime_ns"], bool)
+        for identity in source_files
+    ):
+        raise ValueError("prediction source file identities are invalid")
+    if "beam_rank" in predictions:
+        beam_rank = pd.to_numeric(predictions["beam_rank"], errors="raise")
+        rank_zero_count = int(beam_rank.eq(0).sum())
+    else:
+        rank_zero_count = len(predictions)
+    spec_idx_count = int(predictions["spec_idx"].nunique())
+    complete = (
+        prediction_source["inference_batches_complete"] and rank_zero_count == expected and spec_idx_count == expected
+    )
+    return {
+        "version": 2,
+        "sha256": sha256,
+        "size": size,
+        "row_count": len(predictions),
+        "rank_zero_count": rank_zero_count,
+        "spec_idx_count": spec_idx_count,
+        "expected_spec_idx_count": expected,
+        "inference_batches_complete": prediction_source["inference_batches_complete"],
+        "source_files": source_files,
+        "score_population_complete": complete,
+    }
+
+
 @dataclass
 class Results:
     """Results of a model evaluation."""
@@ -273,11 +415,41 @@ class Results:
                 flat_metrics[metric_name] = value
         return pd.DataFrame.from_dict(flat_metrics, orient="index", columns=["value"])
 
-    def save(self, path: Path) -> None:
+    def save(
+        self,
+        path: Path,
+        *,
+        prediction_source: dict[str, object] | None = None,
+    ) -> None:
+        """Atomically persist metrics, predictions, and completion evidence.
+
+        Parameters
+        ----------
+        path : pathlib.Path
+            Output directory.
+        prediction_source : dict[str, object] or None, optional
+            Immutable source-file identities, independently derived expected
+            spectrum count, and inference batch-completion evidence. ``None``
+            suppresses completion evidence for non-inference callers.
+        """
         path.mkdir(parents=True, exist_ok=True)
         if self.metrics_df is not None:
-            self.metrics_df.to_csv(path / f"{self.name}_metrics.csv")
-        self.predictions.to_csv(path / f"{self.name}_predictions.csv", index=False)
+            _atomic_csv(self.metrics_df, path / f"{self.name}_metrics.csv", index=True)
+        predictions_path = path / f"{self.name}_predictions.csv"
+        completion_path = prediction_completion_path(predictions_path)
+        if completion_path.exists():
+            completion_path.unlink()
+            _fsync_directory(path)
+        digest, size = _atomic_csv(self.predictions, predictions_path, index=False)
+        if prediction_source is None:
+            return
+        completion = _prediction_completion(
+            self.predictions,
+            sha256=digest,
+            size=size,
+            prediction_source=prediction_source,
+        )
+        _atomic_json(completion, completion_path)
 
     def log_results(self) -> None:
         logger.info(f"Results for {self.name}:")

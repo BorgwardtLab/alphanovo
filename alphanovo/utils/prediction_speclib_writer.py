@@ -16,35 +16,92 @@ The `export_predictions_as_speclib()` function converts flat to dense via `add_d
 to compute fragment coverage, then exports results back to flat format for storage.
 """
 
+import math
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import torch
-from alphabase.peptide.fragment import get_charged_frag_types
-from alphabase.spectral_library.annotate import add_dense_lib
+from alphabase.peptide.fragment import (
+    create_fragment_mz_dataframe,
+    flatten_fragments,
+    get_charged_frag_types,
+    init_fragment_by_precursor_dataframe,
+)
+from alphabase.peptide.precursor import update_precursor_mz
+from alphabase.spectral_library.annotate import add_dense_lib, annotate_spectrum
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
 from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.anchor_bag import compute_anchor_bag_for_library
+from alphanovo.utils.anchor_bag import (
+    MassEquivalentCandidateCoverage,
+    PartiallyResolvedSequence,
+    build_anchor_bag,
+    compute_anchor_bag_for_library,
+    resolve_mass_equivalent_candidates,
+)
 from alphanovo.utils.data import Results
+from alphanovo.utils.mass_equivalent import (
+    MassEquivalentVariant,
+    build_swap_table,
+    generate_variant_occurrences,
+)
+from alphanovo.utils.windows import (
+    ISOLATION_WINDOW_COLUMNS,
+    PrecursorMatchMode,
+    compute_isotope_adjusted_precursor_bounds,
+    validate_precursor_match_mode,
+)
 
 
 @dataclass(slots=True)
 class FragmentConfig:
-    """Configuration for fragment ion types in spectral library export.
+    """Mass-evidence configuration for spectral-library export.
 
-    Attributes:
-        base_fragment_types: Fragment ion types to include (e.g., ['b', 'y']).
-                            If None, defaults to alphabase standard types.
-        max_fragment_charge: Maximum charge state for fragment ions (default: 2).
+    Parameters
+    ----------
+    base_fragment_types : Sequence of str or None, optional
+        Fragment series included in theoretical annotation.
+    max_fragment_charge : int, optional
+        Maximum fragment charge state.
+    precursor_mass_tol : float, optional
+        Precursor tolerance in ppm when ``precursor_match_mode="ppm"``.
+    precursor_match_mode : {"ppm", "window"}, optional
+        Match theoretical candidate m/z against the reported precursor or
+        isolation window.
+    isotope_error_range : tuple of int, optional
+        Inclusive isotope-error range.
+    candidate_batch_size : int, optional
+        Maximum candidate precursor rows annotated together.
     """
 
     base_fragment_types: Sequence[str] | None = None
     max_fragment_charge: int = 2
+    precursor_mass_tol: float = 50.0
+    precursor_match_mode: PrecursorMatchMode = "ppm"
+    isotope_error_range: tuple[int, int] = (0, 1)
+    candidate_batch_size: int = 1024
+
+    def __post_init__(self) -> None:
+        self.precursor_match_mode = validate_precursor_match_mode(self.precursor_match_mode)
+        if self.max_fragment_charge < 1:
+            raise ValueError("max_fragment_charge must be at least 1")
+        if not math.isfinite(self.precursor_mass_tol) or self.precursor_mass_tol < 0:
+            raise ValueError("precursor_mass_tol must be finite and non-negative")
+        if (
+            len(self.isotope_error_range) != 2
+            or any(not isinstance(value, int) or isinstance(value, bool) for value in self.isotope_error_range)
+            or self.isotope_error_range[0] > self.isotope_error_range[1]
+        ):
+            raise ValueError("isotope_error_range must contain two integers in ascending order")
+        if not isinstance(self.candidate_batch_size, int) or isinstance(self.candidate_batch_size, bool):
+            raise TypeError("candidate_batch_size must be an integer")
+        if self.candidate_batch_size < 1:
+            raise ValueError("candidate_batch_size must be at least 1")
 
 
 def _ensure_tensor(tokens: Iterable[int] | torch.Tensor) -> torch.Tensor:
@@ -111,7 +168,9 @@ def _prepare_source_tables(speclib_flat: SpecLibFlat) -> tuple[pd.DataFrame, pd.
 
     precursor_columns = ["spec_idx", "flat_frag_start_idx", "flat_frag_stop_idx"]
     precursor_columns.extend(
-        col for col in ("precursor_mz", "charge", "rt", "rt_norm") if col in source_precursor.columns
+        col
+        for col in ("precursor_mz", "precursor_mz_observed", "charge", "rt", "rt_norm", *ISOLATION_WINDOW_COLUMNS)
+        if col in source_precursor.columns
     )
     precursor_columns = [col for col in precursor_columns if col in source_precursor.columns]
     missing_source = {"flat_frag_start_idx", "flat_frag_stop_idx"} - set(precursor_columns)
@@ -267,8 +326,22 @@ def _attach_source_metadata(predictions: pd.DataFrame, source_precursor: pd.Data
     joined["charge"] = joined.get("charge", joined["prec_charge"]).fillna(joined["prec_charge"])
     joined["charge"] = pd.to_numeric(joined["charge"], errors="raise").astype(int)
 
-    joined["precursor_mz"] = joined.get("precursor_mz", joined["prec_mz"]).fillna(joined["prec_mz"])
-    joined["precursor_mz"] = pd.to_numeric(joined["precursor_mz"], errors="raise")
+    precursor_mz = pd.Series(np.nan, index=joined.index, dtype=float)
+    mz_columns = (
+        "prec_mz",
+        "precursor_mz_observed",
+        "precursor_mz_observed_source",
+        "precursor_mz",
+        "precursor_mz_source",
+    )
+    available_mz_columns = [column for column in mz_columns if column in joined.columns]
+    if not available_mz_columns:
+        raise KeyError("No observed or theoretical precursor m/z column is available")
+    for column in available_mz_columns:
+        precursor_mz = precursor_mz.fillna(pd.to_numeric(joined[column], errors="raise"))
+    if precursor_mz.isna().any():
+        raise ValueError("Precursor m/z is missing for one or more predictions")
+    joined["precursor_mz"] = precursor_mz
     return joined
 
 
@@ -412,6 +485,279 @@ def _finalize_precursor_table(joined: pd.DataFrame) -> pd.DataFrame:
     return joined
 
 
+def _charged_fragment_types(fragment_config: FragmentConfig) -> list[str]:
+    base_fragment_types = fragment_config.base_fragment_types
+    return get_charged_frag_types(
+        list(base_fragment_types)
+        if base_fragment_types is not None
+        else ["a", "x", "b", "y", "c", "z", "b_NH3", "y_NH3", "b_H2O", "y_H2O", "c_lossH", "z_addH"],
+        fragment_config.max_fragment_charge,
+    )
+
+
+def _terminal_modified_residue_position(sequence: str, modification: str, site: int) -> int | None:
+    terminal = {0: "N-term", -1: "C-term"}.get(site)
+    if terminal is None:
+        return None
+    specificity = modification.rpartition("@")[2]
+    for scope in ("Any", "Protein"):
+        residue = specificity.removesuffix(f"^{scope}_{terminal}")
+        if residue == specificity or len(residue) != 1:
+            continue
+        position = 0 if site == 0 else len(sequence) - 1
+        if sequence[position] != residue:
+            raise ValueError(
+                f"modification {modification!r} requires terminal residue {residue!r}, found {sequence[position]!r}"
+            )
+        return position
+    return None
+
+
+def _modified_residue_positions(sequence: str, mods: str, mod_sites: str) -> set[int]:
+    """Return zero-based residue positions chemically constrained by modifications."""
+    if not mods and not mod_sites:
+        return set()
+    mod_tokens = mods.split(";") if mods else []
+    site_tokens = mod_sites.split(";") if mod_sites else []
+    if len(mod_tokens) != len(site_tokens):
+        raise ValueError("mods and mod_sites must contain the same number of entries")
+
+    positions: set[int] = set()
+    for modification, site_token in zip(mod_tokens, site_tokens, strict=True):
+        site = int(site_token)
+        if site > 0:
+            position = site - 1
+            if position >= len(sequence):
+                raise ValueError(f"modification site {site} exceeds sequence length {len(sequence)}")
+            positions.add(position)
+            continue
+        position = _terminal_modified_residue_position(sequence, modification, site)
+        if position is not None:
+            positions.add(position)
+    return positions
+
+
+def _adjust_variant_mod_sites(
+    mods: str,
+    mod_sites: str,
+    source_sequence: str,
+    variant: MassEquivalentVariant,
+) -> str | None:
+    protected_positions = _modified_residue_positions(source_sequence, mods, mod_sites)
+    if any(variant.start <= position < variant.stop for position in protected_positions):
+        return None
+    if not mod_sites:
+        return ""
+    adjusted: list[str] = []
+    shift = len(variant.replacement) - len(variant.original)
+    for token in mod_sites.split(";"):
+        site = int(token)
+        if site > variant.stop:
+            site += shift
+        adjusted.append(str(site))
+    return ";".join(adjusted)
+
+
+def _precursor_bounds(
+    precursor_df: pd.DataFrame,
+    fragment_config: FragmentConfig,
+) -> tuple[np.ndarray, np.ndarray]:
+    isolation_windows = None
+    if fragment_config.precursor_match_mode == "window":
+        missing = set(ISOLATION_WINDOW_COLUMNS) - set(precursor_df.columns)
+        if missing:
+            raise KeyError(f"Source precursors are missing isolation-window columns: {sorted(missing)}")
+        isolation_windows = torch.as_tensor(
+            precursor_df[ISOLATION_WINDOW_COLUMNS].to_numpy(dtype=np.float64),
+        )
+    precursors = torch.zeros((len(precursor_df), 3), dtype=torch.float64)
+    precursors[:, 1] = torch.as_tensor(precursor_df["charge"].to_numpy(dtype=np.float64))
+    precursors[:, 2] = torch.as_tensor(precursor_df["precursor_mz"].to_numpy(dtype=np.float64))
+    lower, upper = compute_isotope_adjusted_precursor_bounds(
+        precursors,
+        isolation_windows,
+        fragment_config.precursor_mass_tol,
+        fragment_config.isotope_error_range,
+        fragment_config.precursor_match_mode,
+        device=torch.device("cpu"),
+        dtype=torch.float64,
+    )
+    return lower.numpy(), upper.numpy()
+
+
+def _anchor_modified_residues(
+    anchor_bag: PartiallyResolvedSequence,
+    source_sequence: str,
+    mods: str,
+    mod_sites: str,
+    candidates: list[MassEquivalentCandidateCoverage],
+) -> PartiallyResolvedSequence:
+    if not mod_sites:
+        return anchor_bag
+    adjusted_sites = mod_sites
+    if anchor_bag.original_sequence != source_sequence:
+        selected = next(
+            candidate.variant for candidate in candidates if candidate.variant.sequence == anchor_bag.original_sequence
+        )
+        adjusted_sites = _adjust_variant_mod_sites(mods, mod_sites, source_sequence, selected)
+        assert adjusted_sites is not None
+    positions = sorted(_modified_residue_positions(anchor_bag.original_sequence, mods, adjusted_sites))
+    if not positions:
+        return anchor_bag
+    resolved_mask = anchor_bag.resolved_mask.copy()
+    resolved_mask[positions] = True
+    return PartiallyResolvedSequence(
+        elements=build_anchor_bag(anchor_bag.original_sequence, resolved_mask, anchor_bag.bond_coverage),
+        original_sequence=anchor_bag.original_sequence,
+        bond_coverage=anchor_bag.bond_coverage,
+        resolved_mask=resolved_mask,
+    )
+
+
+def _annotate_candidate_batch(  # noqa: PLR0913
+    records: list[tuple[int, MassEquivalentVariant, dict[str, object]]],
+    precursor_df: pd.DataFrame,
+    fragment_df: pd.DataFrame,
+    charged_fragment_types: list[str],
+    fragment_config: FragmentConfig,
+    precursor_lower: np.ndarray,
+    precursor_upper: np.ndarray,
+    candidates_by_source: dict[int, list[MassEquivalentCandidateCoverage]],
+) -> None:
+    if not records:
+        return
+    candidate_precursors = pd.DataFrame([row for _source, _variant, row in records])
+    update_precursor_mz(candidate_precursors)
+    compatible = np.fromiter(
+        (
+            np.any(
+                (precursor_lower[source_position] <= float(candidate["precursor_mz"]))
+                & (float(candidate["precursor_mz"]) <= precursor_upper[source_position])
+            )
+            for (source_position, _variant, _row), (_index, candidate) in zip(
+                records,
+                candidate_precursors.iterrows(),
+                strict=True,
+            )
+        ),
+        dtype=bool,
+        count=len(records),
+    )
+    if not compatible.any():
+        return
+    compatible_records = [record for record, keep in zip(records, compatible, strict=True) if keep]
+    candidate_precursors = candidate_precursors.loc[compatible].reset_index(drop=True)
+    fragment_mz_df = init_fragment_by_precursor_dataframe(candidate_precursors, charged_fragment_types)
+    fragment_mz_df = create_fragment_mz_dataframe(
+        candidate_precursors,
+        charged_fragment_types,
+        reference_fragment_df=fragment_mz_df,
+        inplace_in_reference=True,
+    )
+    candidate_precursors, theoretical_fragments = flatten_fragments(
+        candidate_precursors,
+        fragment_mz_df,
+        pd.DataFrame(),
+    )
+
+    observed_by_source: dict[int, pd.DataFrame] = {}
+    for annotation_id, candidate in candidate_precursors.iterrows():
+        source_position, variant, _row = compatible_records[annotation_id]
+        if source_position not in observed_by_source:
+            source = precursor_df.iloc[source_position]
+            observed = fragment_df.iloc[int(source["flat_frag_start_idx"]) : int(source["flat_frag_stop_idx"])]
+            observed_by_source[source_position] = observed[observed["intensity"] > 0]
+        observed = observed_by_source[source_position]
+        theoretical = theoretical_fragments.iloc[
+            int(candidate["flat_frag_start_idx"]) : int(candidate["flat_frag_stop_idx"])
+        ]
+        b_observed = np.zeros(int(candidate["nAA"]) - 1, dtype=bool)
+        y_observed = np.zeros(int(candidate["nAA"]) - 1, dtype=bool)
+        if len(observed):
+            annotated = annotate_spectrum(
+                observed["mz"].to_numpy(),
+                theoretical["mz"].to_numpy(),
+                theoretical["type"].to_numpy(),
+                theoretical["loss_type"].to_numpy(),
+                theoretical["charge"].to_numpy(),
+                theoretical["number"].to_numpy(),
+                theoretical["position"].to_numpy(),
+                mass_error_ppm=20.0,
+            )
+            types = annotated[0]
+            positions = annotated[4]
+            valid = positions < len(b_observed)
+            b_observed[positions[valid & (types == ord("b"))]] = True
+            y_observed[positions[valid & (types == ord("y"))]] = True
+        candidates_by_source[source_position].append(
+            MassEquivalentCandidateCoverage(
+                variant=variant,
+                bond_coverage=b_observed & y_observed,
+            )
+        )
+
+
+def _candidate_fragment_coverages(
+    precursor_df: pd.DataFrame,
+    fragment_df: pd.DataFrame,
+    charged_fragment_types: list[str],
+    fragment_config: FragmentConfig,
+) -> dict[int, list[MassEquivalentCandidateCoverage]]:
+    """Annotate positional mass-equivalent candidates against their source spectra."""
+    candidates_by_source: dict[int, list[MassEquivalentCandidateCoverage]] = {
+        position: [] for position in range(len(precursor_df))
+    }
+    precursor_lower, precursor_upper = _precursor_bounds(precursor_df, fragment_config)
+    swaps = build_swap_table()
+    batch: list[tuple[int, MassEquivalentVariant, dict[str, object]]] = []
+
+    for source_position, row in enumerate(precursor_df.itertuples(index=False)):
+        sequence = str(row.sequence)
+        mods = str(row.mods)
+        mod_sites = str(row.mod_sites)
+        for variant in generate_variant_occurrences(sequence, swaps):
+            adjusted_sites = _adjust_variant_mod_sites(mods, mod_sites, sequence, variant)
+            if adjusted_sites is None:
+                continue
+            batch.append(
+                (
+                    source_position,
+                    variant,
+                    {
+                        "sequence": variant.sequence,
+                        "mods": mods,
+                        "mod_sites": adjusted_sites,
+                        "charge": int(row.charge),
+                        "nAA": len(variant.sequence),
+                    },
+                )
+            )
+            if len(batch) == fragment_config.candidate_batch_size:
+                _annotate_candidate_batch(
+                    batch,
+                    precursor_df,
+                    fragment_df,
+                    charged_fragment_types,
+                    fragment_config,
+                    precursor_lower,
+                    precursor_upper,
+                    candidates_by_source,
+                )
+                batch.clear()
+
+    _annotate_candidate_batch(
+        batch,
+        precursor_df,
+        fragment_df,
+        charged_fragment_types,
+        fragment_config,
+        precursor_lower,
+        precursor_upper,
+        candidates_by_source,
+    )
+    return candidates_by_source
+
+
 def _build_enriched_library(
     precursor_df: pd.DataFrame,
     fragment_df: pd.DataFrame,
@@ -454,13 +800,7 @@ def _build_enriched_library(
     else:
         flatlib._protein_df = pd.DataFrame()
 
-    base_fragment_types = fragment_config.base_fragment_types
-    charged_frag_types = get_charged_frag_types(
-        list(base_fragment_types)
-        if base_fragment_types is not None
-        else ["a", "x", "b", "y", "c", "z", "b_NH3", "y_NH3", "b_H2O", "y_H2O", "c_lossH", "z_addH"],
-        fragment_config.max_fragment_charge,
-    )
+    charged_frag_types = _charged_fragment_types(fragment_config)
     enriched = add_dense_lib(flatlib, charged_frag_types)
 
     key_columns = [
@@ -492,8 +832,33 @@ def _build_enriched_library(
     if not hasattr(enriched, "_protein_df"):
         enriched._protein_df = getattr(flatlib, "_protein_df", pd.DataFrame())
 
-    anchor_bags = compute_anchor_bag_for_library(enriched)
-    enriched._precursor_df["sequence_with_bags"] = [ab.to_string() for ab in anchor_bags]
+    anchor_bags = compute_anchor_bag_for_library(enriched, require_complementary_b_y=True)
+    candidate_coverages = _candidate_fragment_coverages(
+        precursor_df,
+        fragment_df,
+        charged_frag_types,
+        fragment_config,
+    )
+    mass_aware_bags = []
+    for position, anchor_bag in enumerate(anchor_bags):
+        resolved = resolve_mass_equivalent_candidates(
+            anchor_bag.original_sequence,
+            anchor_bag.bond_coverage,
+            candidate_coverages[position],
+        )
+        mass_aware_bags.append(
+            _anchor_modified_residues(
+                resolved,
+                anchor_bag.original_sequence,
+                str(precursor_df.iloc[position]["mods"]),
+                str(precursor_df.iloc[position]["mod_sites"]),
+                candidate_coverages[position],
+            )
+        )
+    enriched._precursor_df["sequence_with_bags"] = [anchor_bag.to_string() for anchor_bag in mass_aware_bags]
+    enriched._precursor_df["fragment_resolved_sequence"] = [
+        anchor_bag.original_sequence for anchor_bag in mass_aware_bags
+    ]
 
     return enriched
 

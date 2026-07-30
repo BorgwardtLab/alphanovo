@@ -3,11 +3,16 @@ from pathlib import Path
 import pandas as pd
 import pytest
 import torch
+from alphabase.peptide.precursor import update_precursor_mz
 from alphabase.spectral_library.flat import SpecLibFlat
 
 from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.utils.data import Results
-from alphanovo.utils.prediction_speclib_writer import export_predictions_as_speclib
+from alphanovo.utils.prediction_speclib_writer import (
+    FragmentConfig,
+    _build_enriched_library,
+    export_predictions_as_speclib,
+)
 
 
 @pytest.fixture
@@ -146,6 +151,7 @@ def test_export_predictions_as_speclib(tmp_path, alphabet, encode_tokens):
     base_sequence = precursor["sequence"]
     mods = precursor.get("mods", "")
     mod_sites = precursor.get("mod_sites", "")
+    observed_precursor_mz = float(precursor["precursor_mz"]) + 0.001
 
     token_sequence = encode_tokens(base_sequence, mods, mod_sites)
     scores = [0.9] * max(1, len(token_sequence))
@@ -157,14 +163,14 @@ def test_export_predictions_as_speclib(tmp_path, alphabet, encode_tokens):
             "score": [0.95],
             "aa_scores": [scores],
             "prec_charge": [int(precursor["charge"])],
-            "prec_mz": [float(precursor["precursor_mz"])],
+            "prec_mz": [observed_precursor_mz],
             "predicted_mz": [float(precursor["precursor_mz"])],
         }
     )
     results = Results(metrics=None, predictions=predictions_df, name="test_export")
 
     output_path = tmp_path / "test_export.hdf"
-    export_predictions_as_speclib(
+    _, enriched = export_predictions_as_speclib(
         results=results,
         alphabet=alphabet,
         dataset=dataset,
@@ -180,7 +186,70 @@ def test_export_predictions_as_speclib(tmp_path, alphabet, encode_tokens):
     assert prec_df.iloc[0]["mods"] == (mods or "")
     assert prec_df.iloc[0]["mod_sites"] == (mod_sites or "")
     assert prec_df.iloc[0]["source_spec_idx"] == spec_idx
+    assert prec_df.iloc[0]["precursor_mz"] == pytest.approx(observed_precursor_mz)
     assert "sequence_coverage" in prec_df.columns
     assert "sequence_gini" in prec_df.columns
     assert exported.fragment_df.shape[0] > 0
+    assert enriched is not None
+    assert {"sequence_with_bags", "fragment_resolved_sequence"} <= set(enriched.precursor_df.columns)
     assert output_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("sequence", "mods", "mod_sites", "peaks", "expected_pattern", "expected_resolved_sequence"),
+    [
+        ("ANK", "", "", [72.044388, 261.155731, 186.087311, 147.112808], "A[N]K", "ANK"),
+        (
+            "ANK",
+            "",
+            "",
+            [72.044388, 261.155731, 186.087311, 147.112808, 129.065857, 204.134262],
+            "AGGK",
+            "AGGK",
+        ),
+        (
+            "QK",
+            "Gln->pyro-Glu@Q^Any_N-term",
+            "0",
+            [129.065857, 147.112808, 72.044388, 204.134262],
+            "Q[K]",
+            "QK",
+        ),
+    ],
+)
+def test_fragment_evidence_resolves_mass_equivalent_realizations(
+    sequence,
+    mods,
+    mod_sites,
+    peaks,
+    expected_pattern,
+    expected_resolved_sequence,
+):
+    precursor_df = pd.DataFrame(
+        {
+            "sequence": [sequence],
+            "mods": [mods],
+            "mod_sites": [mod_sites],
+            "charge": [2],
+            "spec_idx": [7],
+            "nAA": [len(sequence)],
+            "flat_frag_start_idx": [0],
+            "flat_frag_stop_idx": [len(peaks)],
+            "rt": [1.0],
+        }
+    )
+    update_precursor_mz(precursor_df)
+    fragment_df = pd.DataFrame({"mz": peaks, "intensity": [1.0] * len(peaks)})
+    source = SpecLibFlat()
+    source._protein_df = pd.DataFrame()
+
+    enriched = _build_enriched_library(
+        precursor_df,
+        fragment_df,
+        source,
+        FragmentConfig(base_fragment_types=["b", "y"], max_fragment_charge=1),
+    )
+
+    result = enriched.precursor_df.iloc[0]
+    assert result["sequence_with_bags"] == expected_pattern
+    assert result["fragment_resolved_sequence"] == expected_resolved_sequence
