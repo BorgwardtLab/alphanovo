@@ -1,7 +1,7 @@
 """Parallel peptide search that scales to hardware via a copy-on-write fork pool.
 
 Work is split into independent units — genomic windows (so a single large chromosome is
-parallelized *within* itself) and one transcript unit per contig — and processed by a
+parallelized *within* itself) and bounded transcript batches — and processed by a
 ``multiprocessing`` fork pool. The reference genome, annotation, and the
 Aho-Corasick automaton are loaded once in the parent and inherited read-only by every worker
 (copy-on-write), so memory stays ~constant in the worker count rather than multiplying.
@@ -72,6 +72,7 @@ class _Unit:
     allele_path: str
     start: int = 0
     end: int = 0
+    transcript_ids: tuple[str, ...] = ()
 
 
 class _RowAccumulator:
@@ -302,39 +303,30 @@ def _variant_genome_unit(unit: _Unit) -> _UnitResult:
 
 def _transcript_unit(unit: _Unit) -> _UnitResult:
     paths: dict[tuple[str, str], tuple[str, CoordinateMap]] = _STATE["paths"]
-    exons: dict[str, list[Exon]] = _STATE["exons"]
+    exons = {transcript_id: _STATE["exons"][transcript_id] for transcript_id in unit.transcript_ids}
     searcher: PeptideSearcher = _STATE["searcher"]
     min_len: int = _STATE["min_realized_len"]
     sequence, coordinate_map = paths[(unit.chrom, unit.allele_path)]
-    transcript_items = (
-        (transcript_id, transcript_exons)
-        for transcript_id, transcript_exons in exons.items()
-        if transcript_exons and transcript_exons[0].chrom == unit.chrom
-    )
     rows = _RowAccumulator()
-    for batch in batched(transcript_items, _TRANSCRIPT_BATCH_SIZE, strict=False):
-        orfs = build_transcript_orfs(
-            dict(batch),
-            {unit.chrom: (sequence, coordinate_map)},
-            min_len,
-            include_decoys=True,
-        )
-        _reduce(searcher.search(orfs), rows)
+    orfs = build_transcript_orfs(
+        exons,
+        {unit.chrom: (sequence, coordinate_map)},
+        min_len,
+        include_decoys=True,
+    )
+    _reduce(searcher.search(orfs), rows)
     return rows.drain()
 
 
 def _variant_transcript_unit(unit: _Unit) -> _UnitResult:
-    exons = {
-        transcript_id: transcript_exons
-        for transcript_id, transcript_exons in _STATE["exons"].items()
-        if transcript_exons and transcript_exons[0].chrom == unit.chrom
-    }
+    exons = {transcript_id: _STATE["exons"][transcript_id] for transcript_id in unit.transcript_ids}
     searcher: PeptideSearcher = _STATE["searcher"]
     rows = _RowAccumulator()
     for anchor_id, orfs in iter_variant_transcript_orfs(
         exons,
         _STATE["ref"],
         {unit.chrom: _STATE["variants"].get(unit.chrom, [])},
+        _STATE["variant_positions"],
         _STATE["min_realized_len"],
         _STATE["overlap"],
     ):
@@ -394,6 +386,46 @@ def _merge(results: Iterable[_UnitResult]) -> tuple[pd.DataFrame, pd.DataFrame]:
     return prov, realizations
 
 
+def _build_work_units(
+    ref: dict[str, str],
+    variants: dict[str, list[SmallVariant]],
+    exons: dict[str, list[Exon]],
+    window_size: int,
+) -> tuple[dict[tuple[str, str], tuple[str, CoordinateMap]], list[_Unit]]:
+    """Build shared reference paths and bounded search units, expensive tracks first."""
+    paths: dict[tuple[str, str], tuple[str, CoordinateMap]] = {}
+    for chrom, sequence in ref.items():
+        paths[(chrom, "reference")] = (
+            sequence,
+            CoordinateMap(
+                chrom,
+                [Block(0, len(sequence), chrom, 0, "match", None)] if sequence else [],
+                reference_length=len(sequence),
+            ),
+        )
+
+    transcript_ids_by_chrom: dict[str, list[str]] = {}
+    for transcript_id, transcript_exons in exons.items():
+        if transcript_exons and transcript_exons[0].chrom in ref:
+            transcript_ids_by_chrom.setdefault(transcript_exons[0].chrom, []).append(transcript_id)
+
+    units: list[_Unit] = []
+    for chrom in sorted(transcript_ids_by_chrom):
+        for transcript_batch in batched(sorted(transcript_ids_by_chrom[chrom]), _TRANSCRIPT_BATCH_SIZE, strict=False):
+            transcript_ids = tuple(transcript_batch)
+            if variants.get(chrom):
+                units.append(_Unit("variant_transcript", chrom, "alternate", transcript_ids=transcript_ids))
+            units.append(_Unit("transcript", chrom, "reference", transcript_ids=transcript_ids))
+
+    for chrom, sequence in ref.items():
+        for start in range(0, max(len(sequence), 1), window_size):
+            end = min(start + window_size, len(sequence))
+            if variants.get(chrom):
+                units.append(_Unit("variant_genome", chrom, "alternate", start, end))
+            units.append(_Unit("genome", chrom, "reference", start, end))
+    return paths, units
+
+
 def map_peptides(  # noqa: PLR0913  (search entry point: one parameter per data source)
     ref: dict[str, str],
     variants: dict[str, list[SmallVariant]],
@@ -441,26 +473,7 @@ def map_peptides(  # noqa: PLR0913  (search entry point: one parameter per data 
         chrom: sorted(chrom_variants, key=lambda variant: (variant.pos, variant.event_id))
         for chrom, chrom_variants in variants.items()
     }
-    paths: dict[tuple[str, str], tuple[str, CoordinateMap]] = {}
-    units: list[_Unit] = []
-    for chrom, sequence in ref.items():
-        reference_map = CoordinateMap(
-            chrom,
-            [Block(0, len(sequence), chrom, 0, "match", None)] if sequence else [],
-            reference_length=len(sequence),
-        )
-        paths[(chrom, "reference")] = (sequence, reference_map)
-        for start in range(0, max(len(sequence), 1), window_size):
-            end = min(start + window_size, len(sequence))
-            units.append(_Unit("genome", chrom, "reference", start, end))
-            if ordered_variants.get(chrom):
-                units.append(_Unit("variant_genome", chrom, "alternate", start, end))
-
-    transcript_chroms = {exs[0].chrom for exs in exons.values() if exs}
-    for chrom in sorted(transcript_chroms & ref.keys()):
-        units.append(_Unit("transcript", chrom, "reference"))
-        if ordered_variants.get(chrom):
-            units.append(_Unit("variant_transcript", chrom, "alternate"))
+    paths, units = _build_work_units(ref, ordered_variants, exons, window_size)
 
     _STATE.clear()
     _STATE.update(

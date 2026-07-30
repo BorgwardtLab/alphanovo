@@ -295,10 +295,11 @@ def _project_variant_to_transcript(
     )
 
 
-def iter_variant_transcript_orfs(
+def iter_variant_transcript_orfs(  # noqa: PLR0913 (pre-indexed positions avoid rebuilding them per batch)
     exons_by_tx: dict[str, list[Exon]],
     reference: dict[str, str],
     variants_by_chrom: dict[str, list[SmallVariant]],
+    variant_positions_by_chrom: dict[str, list[int]],
     min_len: int,
     flank: int,
 ) -> Iterator[tuple[str, list[Orf]]]:
@@ -317,6 +318,8 @@ def iter_variant_transcript_orfs(
         Reference chromosome sequences.
     variants_by_chrom : dict[str, list[SmallVariant]]
         Sequence-resolved variants keyed by chromosome.
+    variant_positions_by_chrom : dict[str, list[int]]
+        Sorted variant positions keyed by chromosome.
     min_len : int
         Minimum translated ORF length.
     flank : int
@@ -327,7 +330,6 @@ def iter_variant_transcript_orfs(
     tuple[str, list[Orf]]
         Owning variant ID and all target/decoy ORFs for one local branch.
     """
-    positions_by_chrom = {chrom: [variant.pos for variant in variants] for chrom, variants in variants_by_chrom.items()}
     for exons in exons_by_tx.values():
         if not exons:
             continue
@@ -337,7 +339,7 @@ def iter_variant_transcript_orfs(
             continue
         tx_start = exons[0].start
         tx_end = exons[-1].end
-        variant_positions = positions_by_chrom[chrom]
+        variant_positions = variant_positions_by_chrom[chrom]
         first = bisect.bisect_left(variant_positions, tx_start)
         last = bisect.bisect_left(variant_positions, tx_end)
         sequence, positions, strand = _reference_transcript(exons, reference)

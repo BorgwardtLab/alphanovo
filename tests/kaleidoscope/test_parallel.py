@@ -367,6 +367,43 @@ def test_transcript_frames_have_distinct_mapping_ids_for_one_physical_locus(tmp_
     assert len(set(identified["physical_locus_id"])) == 1
 
 
+def test_transcript_batches_are_worker_equivalent(tmp_path, monkeypatch):
+    monkeypatch.setattr(parallel_module, "_TRANSCRIPT_BATCH_SIZE", 2)
+    peptide = normalize_il("MACK")
+    sequence = "GGG" * 10 + "".join(_INV[amino_acid] for amino_acid in peptide) + "TAA"
+    exons = {f"tx-{index}": [Exon("1", index, len(sequence), "+")] for index in range(5)}
+    variants = {"1": [SmallVariant(30, "A", "C", "variant")]}
+    searcher = PeptideSearcher(_queries(peptide))
+    scores = _query_scores({peptide: 0.9})
+    gtf = _coding_gtf(tmp_path, len(sequence))
+
+    serial = map_peptides(
+        {"1": sequence},
+        variants,
+        exons,
+        gtf,
+        searcher,
+        scores,
+        "sample-a",
+        min_len=4,
+        n_workers=1,
+    )
+    forked = map_peptides(
+        {"1": sequence},
+        variants,
+        exons,
+        gtf,
+        searcher,
+        scores,
+        "sample-a",
+        min_len=4,
+        n_workers=2,
+    )
+
+    for serial_table, forked_table in zip(serial, forked, strict=True):
+        pd.testing.assert_frame_equal(serial_table, forked_table)
+
+
 def test_intronic_deletion_does_not_mark_splice_peptide_alternate(tmp_path):
     peptide = normalize_il("MACK")
     coding = "".join(_INV[amino_acid] for amino_acid in peptide) + "TAA"
