@@ -50,6 +50,23 @@ def _query_scores(scores):
     return {(pattern, normalize_il(pattern)): score for pattern, score in scores.items()}
 
 
+def test_progress_results_report_periodically_and_at_completion(monkeypatch):
+    times = iter([0.0, 30.0, 61.0, 62.0])
+    messages = []
+    units = [parallel_module._Unit("genome", "1", "reference", index, index + 1) for index in range(3)]
+    results = [([], []), ([], []), ([], [])]
+    monkeypatch.setattr(parallel_module, "monotonic", lambda: next(times))
+    monkeypatch.setattr(
+        parallel_module.logger,
+        "info",
+        lambda message, *args: messages.append((message, args)),
+    )
+
+    assert list(parallel_module._progress_results(iter(results), units, worker_count=2)) == results
+    assert messages[0][1][:2] == (3, 2)
+    assert [args[:2] for _message, args in messages[1:]] == [(2, 3), (3, 3)]
+
+
 def test_rejects_variant_contigs_absent_from_reference():
     searcher = PeptideSearcher(_queries("MACK"))
 

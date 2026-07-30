@@ -16,12 +16,15 @@ workers run.
 import bisect
 import multiprocessing as mp
 import os
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from itertools import batched
 from multiprocessing.pool import Pool
+from time import monotonic
 
 import pandas as pd
+from loguru import logger
 
 from kaleidoscope.annotate import GtfIndex
 from kaleidoscope.coordinate_map import (
@@ -54,6 +57,7 @@ from kaleidoscope.variants import SmallVariant
 # Read-only state shared with fork-pool workers (set in the parent before the pool is created).
 _STATE: dict = {}
 _TRANSCRIPT_BATCH_SIZE = 256
+_PROGRESS_LOG_INTERVAL_SECONDS = 60.0
 _MATCH_MODE_BITS = {"resolved_sequence": 1, "bag_resolved": 2, "both": 3}
 _MATCH_MODE_FROM_BITS = {1: "resolved_sequence", 2: "bag_resolved", 3: "both"}
 _MISSING_SCORE = object()
@@ -347,10 +351,42 @@ def _run_unit(unit: _Unit) -> _UnitResult:
     return handlers[unit.kind](unit)
 
 
+def _progress_results(
+    results: Iterable[_UnitResult],
+    units: list[_Unit],
+    worker_count: int,
+) -> Iterator[_UnitResult]:
+    """Yield results while reporting parent-side work-unit completion."""
+    total = len(units)
+    kind_counts = Counter(unit.kind for unit in units)
+    kind_summary = ", ".join(f"{kind}={kind_counts[kind]}" for kind in sorted(kind_counts))
+    logger.info(
+        "scheduled {} search work units across {} workers: {}",
+        total,
+        worker_count,
+        kind_summary or "none",
+    )
+
+    started = monotonic()
+    last_report = started
+    for completed, result in enumerate(results, start=1):
+        now = monotonic()
+        if completed == total or now - last_report >= _PROGRESS_LOG_INTERVAL_SECONDS:
+            logger.info(
+                "search progress: {}/{} work units ({:.1f}%) completed after {:.1f} min",
+                completed,
+                total,
+                100 * completed / total,
+                (now - started) / 60,
+            )
+            last_report = now
+        yield result
+
+
 def _pool_results(pool: Pool, units: list[_Unit], worker_count: int) -> Iterator[_UnitResult]:
     """Yield results as units complete, without barriers between worker-sized batches."""
-    del worker_count
-    yield from pool.imap_unordered(_run_unit, units, chunksize=1)
+    results = pool.imap_unordered(_run_unit, units, chunksize=1)
+    yield from _progress_results(results, units, worker_count)
 
 
 def _merge(results: Iterable[_UnitResult]) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -493,7 +529,7 @@ def map_peptides(  # noqa: PLR0913  (search entry point: one parameter per data 
     )
     worker_count = max(1, min(n_workers, len(units)))
     if worker_count == 1:
-        return _merge(map(_run_unit, units))
+        return _merge(_progress_results(map(_run_unit, units), units, worker_count))
     with mp.get_context("fork").Pool(worker_count) as pool:
         return _merge(_pool_results(pool, units, worker_count))
 
