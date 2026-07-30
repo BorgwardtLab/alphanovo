@@ -308,7 +308,6 @@ instance/
 
 # Sphinx documentation
 docs/_build/
-/docs/kaleidoscope_pipeline.html
 
 # PyBuilder
 .pybuilder/

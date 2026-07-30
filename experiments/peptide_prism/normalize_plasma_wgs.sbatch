@@ -1,9 +1,8 @@
 #!/bin/bash
-# Normalize the P1044 per-patient Mutect2 VCFs for Prism -var (paired plasma cohort).
-# Tumour-only MoCaSeq calls are all FILTER=PASS (germline included, which is the
-# personalization/de-anon signal). Contigs are already Ensembl-style ("1", scaffolds
-# "KI270706.1"), so no renaming -- just PASS, decompose multiallelics, left-align
-# against the Ensembl-110 ref, and drop REF-mismatch records (-c x).
+# Normalize the P1044 per-patient Mutect2 VCFs for legacy Prism -var (paired plasma cohort).
+# The tumor-only calls include germline variants. Restrict records to contigs in the
+# Ensembl-110 FASTA before left-alignment because Mutect2 also emits scaffolds absent
+# from that reference.
 # Submit: sbatch --array=0-17 normalize_plasma_wgs.sbatch
 #SBATCH --job-name=norm_wgs
 #SBATCH --partition=p.hpcl94c,p.hpcl93
@@ -22,9 +21,13 @@ mkdir -p "$(dirname "$OUT")"
 if ! type module >/dev/null 2>&1; then source /etc/profile.d/modules.sh 2>/dev/null || true; fi
 command -v bcftools >/dev/null 2>&1 || module load bcftools/1.23 2>/dev/null || true
 [ -s "$SRC" ] || { echo "missing $SRC" >&2; exit 1; }
-# bcftools norm can rarely emit a malformed record (e.g. an embedded-newline partial
-# line on chrX) that Prism's -var parser crashes on (ArrayIndexOutOfBounds at the ALT
-# field). Drop any body line with <8 columns so the VCF is always Prism-safe.
-bcftools view -f PASS "$SRC" | bcftools norm -m- -f "$REF" -c x -Ov \
-  | awk -F'\t' '/^#/ || NF >= 8' > "$OUT"
-echo "$s normalized: $(grep -vc '^#' "$OUT") records" || true
+TMP="$OUT.tmp.${SLURM_JOB_ID}_${SLURM_ARRAY_TASK_ID}"
+trap 'rm -f "$TMP"' EXIT
+bcftools view -f PASS "$SRC" \
+  | awk -F'\t' 'BEGIN { OFS=FS } NR==FNR { keep[$1]=1; next } /^#/ || ($1 in keep)' "$REF.fai" - \
+  | bcftools norm -m- -f "$REF" -c x -Ov \
+  | awk -F'\t' '/^#/ || NF >= 8' > "$TMP"
+[ -s "$TMP" ] || { echo "normalization produced no output for $s" >&2; exit 1; }
+mv "$TMP" "$OUT"
+trap - EXIT
+echo "$s normalized: $(grep -vc '^#' "$OUT") records"

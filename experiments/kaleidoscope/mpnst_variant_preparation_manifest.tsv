@@ -1,0 +1,4 @@
+variant_sample	somatic_vcf	germline_candidate_vcf	output_vcf	summary_json
+NF90-8	/fs/pool/pool-hartout/alphanovo/mpnst_wgs/NF90-8/results/Mutect2/NF90-8.Tumor.Mutect2.vcf	-	results/kaleidoscope_variant_preparations/NF90-8/variants.vcf	results/kaleidoscope_variant_preparations/NF90-8/preparation.json
+S462	/fs/pool/pool-hartout/alphanovo/mpnst_wgs/S462/results/Mutect2/S462.Tumor.Mutect2.vcf	-	results/kaleidoscope_variant_preparations/S462/variants.vcf	results/kaleidoscope_variant_preparations/S462/preparation.json
+ST88-14	/fs/pool/pool-hartout/alphanovo/mpnst_wgs/ST88-14/results/Mutect2/ST88-14.Tumor.Mutect2.vcf	-	results/kaleidoscope_variant_preparations/ST88-14/variants.vcf	results/kaleidoscope_variant_preparations/ST88-14/preparation.json

@@ -14,14 +14,6 @@ BIN=/fs/pool/pool-hartout/alphanovo/tools/bin
 GENOME="${PRISM_GENOME:-h.ens110}"
 XMX="${PRISM_XMX:-60G}"
 
-# Prepend a patched GEDI resources dir ahead of gedi.jar on the classpath. The bundled
-# nonparametric_fit.R crashes ("object 'pFitted' not found") whenever a peptide-length
-# stratum has targets but <10 decoys (its decoy/target model is never fit). The patched
-# copy guards the mixture model on a per-length haveModel flag, skipping such sparse
-# lengths instead of crashing the whole file. The launcher honours GEDI_CP_PREPEND.
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export GEDI_CP_PREPEND="${GEDI_CP_PREPEND:-$SCRIPT_DIR/prism_fdr_patch}"
-
 # gedi needs `java`, and Peptide-PRISM's FDR step shells out to `Rscript` (uniReg
 # mixture model + plots). Compute nodes have neither on PATH by default, so load the
 # modules. `module` is not a function in a plain `bash script`; source the init first.

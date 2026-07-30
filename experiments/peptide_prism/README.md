@@ -143,13 +143,15 @@ agrees with GRCh38/Ensembl-110); PRISM reported `Read 3,879,847 variants!`.
 donor `Ind_i` and WGS sample `s_i` are the same individual, so each donor is personalized with
 **their own** VCF. `s04` is absent (Ind4 → reference-only); `s19` has no plasma.
 
-**Decision — `PASS`, germline-inclusive.** Contigs are already Ensembl-style (incl. scaffolds
-like `KI270706.1`); decompose + left-align + `-c x`, then the `awk NF>=8` malformed-record guard.
+**Decision — `PASS`, germline-inclusive.** Contigs are Ensembl-style, including scaffolds absent
+from the Ensembl-110 FASTA. The legacy Prism normalizer filters those unsupported contigs before
+decomposition and left-alignment, then publishes the output atomically. Outputs from the earlier
+unfiltered normalization attempt are incomplete and must not be reused. Kaleidoscope reads the
+complete upstream Mutect2 VCFs directly and performs its own reference-bound normalization.
 
-**Reproduce** (SLURM array, one task per sample):
+**Reproduce legacy Prism inputs** (SLURM array, one task per sample):
 ```bash
 sbatch --array=0-17 normalize_plasma_wgs.sbatch
-# -> …/figure_data/peptide_prism/plasma_lab_wgs/sNN.normalized.vcf
 ```
 
 > Note (see `METHODS_DECISIONS.md` §"Plasma + WGS: PRISM is the wrong tool"): these paired
