@@ -7,11 +7,10 @@ from collections import Counter
 
 import pytest
 
+from alphanovo.utils import anchor_bag_matcher, mass_equivalent
 from alphanovo.utils.anchor_bag_matcher import (
-    BAG_TO_SINGLE,
     MIN_ANCHOR_LENGTH,
     MIN_SPACED_ANCHOR_LENGTH,
-    SINGLE_TO_BAG,
     _compute_element_lengths,
     _select_seed_anchors_spaced,
     anchor_bag_search,
@@ -656,16 +655,23 @@ class TestILNormalization:
 
 
 class TestMassEquivalenceExpansion:
-    """Test mass-equivalent pattern expansion (GG<->N, AG<->Q)."""
+    """Test mass-equivalent pattern expansion."""
 
-    # --- Unit tests for constants ---
+    def test_expansion_uses_normalized_dynamic_swap_table(self, monkeypatch):
+        """Configured directed swaps drive both expansion shapes after I/L normalization."""
+        with monkeypatch.context() as patch:
+            patch.setattr(mass_equivalent, "build_swap_table", lambda: [("A", "IL"), ("IL", "A"), ("BC", "DE")])
+            anchor_bag_matcher._mass_equivalence_mappings.cache_clear()
+            try:
+                expanded = expand_pattern_variants("PAK", parse_pattern("PAK"))
+                collapsed = expand_pattern_variants("P[IL]K", parse_pattern("P[IL]K"))
+            finally:
+                anchor_bag_matcher._mass_equivalence_mappings.cache_clear()
 
-    def test_mass_equivalence_constants(self):
-        """Verify mass equivalence lookup tables are correct."""
-        assert SINGLE_TO_BAG["N"] == Counter("GG")
-        assert SINGLE_TO_BAG["Q"] == Counter("AG")
-        assert BAG_TO_SINGLE[frozenset(Counter("GG").items())] == "N"
-        assert BAG_TO_SINGLE[frozenset(Counter("AG").items())] == "Q"
+        assert [variant.elements for variant in expanded if variant.expansion_type == "anchor_expanded"] == [
+            ("P", Counter("II"), "K")
+        ]
+        assert [variant.elements for variant in collapsed if variant.expansion_type == "bag_collapsed"] == [("PAK",)]
 
     # --- Unit tests for expand_pattern_variants ---
 

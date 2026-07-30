@@ -5,4 +5,4 @@
 1	7	rs_ins	C	CTT	.	PASS	.
 1	10	rs_del	GAA	G	.	PASS	.
 1	20	rs_fail	A	T	.	weak	.
-1	2	rs_multi	A	C,T	.	PASS	.
+1	2	rs_single	A	C	.	PASS	.

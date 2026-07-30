@@ -32,30 +32,54 @@ class GtfIndex:
     cds_by_tx: dict[str, list[_Feat]] = field(default_factory=dict)
 
     @classmethod
-    def from_file(cls, path: str) -> "GtfIndex":
+    def from_file(cls, path: str) -> "GtfIndex":  # noqa: C901, PLR0912
         idx = cls()
+        transcript_axes: dict[str, tuple[str, str]] = {}
         buckets = {"gene": idx.genes, "exon": idx.exons, "CDS": idx.cds}
         with open(path) as fh:
-            for line in fh:
+            for line_number, line in enumerate(fh, start=1):
                 if line.startswith("#"):
                     continue
-                f = line.rstrip("\n").split("\t")
-                if len(f) < 9 or f[2] not in buckets:
+                fields = line.rstrip("\n").split("\t")
+                if len(fields) < 3 or fields[2] not in buckets:
                     continue
-                bt = _BIOTYPE.search(f[8])
-                biotype = bt.group(1) if bt else ""
+                if len(fields) < 9:
+                    raise ValueError(f"GTF {fields[2]} at line {line_number} has fewer than nine fields")
+                if fields[6] not in {"+", "-"}:
+                    raise ValueError(f"GTF {fields[2]} at line {line_number} has invalid strand {fields[6]!r}")
+                try:
+                    start, end = int(fields[3]) - 1, int(fields[4])
+                except ValueError as error:
+                    raise ValueError(f"GTF {fields[2]} at line {line_number} has invalid coordinates") from error
+                if start < 0 or end <= start:
+                    raise ValueError(f"GTF {fields[2]} at line {line_number} has invalid coordinates")
+                biotype_match = _BIOTYPE.search(fields[8])
+                biotype = biotype_match.group(1) if biotype_match else ""
                 coding = biotype in _CODING
-                frame = int(f[7]) if f[2] == "CDS" and f[7] in {"0", "1", "2"} else 0
-                tid = _TXID.search(f[8])
-                feat = _Feat(int(f[3]) - 1, int(f[4]), f[6], coding, frame, tid.group(1) if tid else None)
-                buckets[f[2]].setdefault(f[0], []).append(feat)
-        for d in (idx.genes, idx.exons, idx.cds):
-            for chrom in d:
-                d[chrom].sort(key=lambda x: x.start)
-        for chrom_cds in idx.cds.values():
-            for c in chrom_cds:
-                if c.transcript_id:
-                    idx.cds_by_tx.setdefault(c.transcript_id, []).append(c)
+                transcript_match = _TXID.search(fields[8])
+                transcript_id = transcript_match.group(1) if transcript_match else None
+                if fields[2] in {"exon", "CDS"} and transcript_id is None:
+                    raise ValueError(f"GTF {fields[2]} at line {line_number} has no transcript_id")
+                if fields[2] == "CDS" and fields[7] not in {"0", "1", "2"}:
+                    raise ValueError(f"GTF CDS at line {line_number} has invalid phase {fields[7]!r}")
+                frame = int(fields[7]) if fields[2] == "CDS" else 0
+                if transcript_id is not None:
+                    axis = (fields[0], fields[6])
+                    previous_axis = transcript_axes.setdefault(transcript_id, axis)
+                    if previous_axis != axis:
+                        raise ValueError(
+                            f"transcript {transcript_id!r} spans multiple contigs or strands: "
+                            f"{previous_axis} and {axis}"
+                        )
+                feature = _Feat(start, end, fields[6], coding, frame, transcript_id)
+                buckets[fields[2]].setdefault(fields[0], []).append(feature)
+        for features_by_chromosome in (idx.genes, idx.exons, idx.cds):
+            for chromosome in features_by_chromosome:
+                features_by_chromosome[chromosome].sort(key=lambda feature: feature.start)
+        for chromosome_cds in idx.cds.values():
+            for feature in chromosome_cds:
+                assert feature.transcript_id is not None
+                idx.cds_by_tx.setdefault(feature.transcript_id, []).append(feature)
         return idx
 
     @staticmethod
@@ -138,6 +162,76 @@ class GtfIndex:
         # Insertions use their reference event position, so a peptide beginning in
         # inserted sequence retains the surrounding genomic annotation.
         return self.categorize(refpos.chrom, refpos.pos, strand, codon_start=refpos.pos)
+
+    def categorize_path(self, ref_positions: list[RefPos], strand: str) -> str:  # noqa: C901
+        """Categorize a complete translated peptide path conservatively.
+
+        A path is ``CDS`` only when every translated codon is covered in frame
+        by one coherent annotated transcript. Boundary-spanning and incoherent
+        paths fall back to the highest-priority non-CDS category present.
+
+        Parameters
+        ----------
+        ref_positions : list[RefPos]
+            Nucleotide positions in translated 5' to 3' order.
+        strand : str
+            Genomic translation strand.
+
+        Returns
+        -------
+        str
+            One category from :data:`CATEGORY_PRIORITY`.
+        """
+        if not ref_positions:
+            return "intergenic"
+
+        coherent_transcripts: set[str] | None = None
+        fully_coding = len(ref_positions) % 3 == 0
+        for codon_offset in range(0, len(ref_positions), 3):
+            codon = ref_positions[codon_offset : codon_offset + 3]
+            concrete = [position for position in codon if position.pos >= 0]
+            if len(codon) != 3 or not concrete:
+                fully_coding = False
+                break
+            codon_start = concrete[0]
+            codon_transcripts: set[str] | None = None
+            for position_index, position in enumerate(concrete):
+                features = self._overlaps(self.cds.get(position.chrom, []), position.pos, strand)
+                if position_index == 0:
+                    features = [
+                        feature for feature in features if self._in_cds_frame([feature], codon_start.pos, strand)
+                    ]
+                if not features:
+                    fully_coding = False
+                    break
+                feature_transcripts = {
+                    feature.transcript_id for feature in features if feature.transcript_id is not None
+                }
+                if feature_transcripts:
+                    codon_transcripts = (
+                        feature_transcripts if codon_transcripts is None else codon_transcripts & feature_transcripts
+                    )
+                    if not codon_transcripts:
+                        fully_coding = False
+                        break
+            if not fully_coding:
+                break
+            if codon_transcripts is not None:
+                coherent_transcripts = (
+                    codon_transcripts if coherent_transcripts is None else coherent_transcripts & codon_transcripts
+                )
+                if not coherent_transcripts:
+                    fully_coding = False
+                    break
+
+        if fully_coding:
+            return "CDS"
+        non_cds = {
+            self.categorize_locus(position, strand)
+            for position in ref_positions
+            if self.categorize_locus(position, strand) != "CDS"
+        }
+        return collapse_priority(non_cds) if non_cds else "off-frame-CDS"
 
 
 def collapse_priority(categories: Iterable[str]) -> str:

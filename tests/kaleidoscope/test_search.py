@@ -58,7 +58,7 @@ def test_no_bag_pattern_matches_like_today_and_sets_resolved_seq():
     orfs = _orfs_for("MACKDEFGHIK")
     s = PeptideSearcher(_queries("MACKDEFGHIK"))
     hits = [h for h in s.search(orfs) if h.resolved_seq == "MACKDEFGHIK"]
-    assert hits and hits[0].pattern == "MACKDEFGHIK" and hits[0].match_mode == "resolved_sequence"
+    assert hits and hits[0].pattern == "MACKDEFGHIK" and hits[0].match_mode == "both"
 
 
 def test_bag_pattern_resolves_to_genome_order():
@@ -73,27 +73,23 @@ def test_sub_floor_pattern_searches_resolved_sequence():
     orfs = _orfs_for("MACKADNCEK")
     searcher = PeptideSearcher(_queries("AD[N]CE"))
     hits = [hit for hit in searcher.search(orfs) if hit.pattern == "AD[N]CE"]
-    assert hits and {hit.match_mode for hit in hits} == {"resolved_sequence"}
+    assert hits and {hit.match_mode for hit in hits} == {"both"}
     assert "ADNCE" in hits[0].resolved_seq
 
 
-def test_no_bag_isobaric_uses_full_swap_table():
-    # AD <-> EG is a di-AA mass equivalence absent from the narrow N/Q set; the no-bag path must find it.
-    orfs = _orfs_for("MACKEGFHIK")  # genome has EG where the prediction said AD
-    s = PeptideSearcher(_queries("MACKADFHIK"))
-    assert any(h.pattern == "MACKADFHIK" and "EG" in h.resolved_seq for h in s.search(orfs))
+@pytest.mark.parametrize(
+    ("query", "mass_equivalent_reference"),
+    [
+        ("MACKADFHIK", "MACKEGFHIK"),
+        ("MNK", "MGGK"),
+    ],
+)
+def test_plain_queries_do_not_expand_mass_equivalent_sequences(query, mass_equivalent_reference):
+    searcher = PeptideSearcher(_queries(query))
 
-
-def test_no_bag_search_supports_every_mass_equivalent_fragment():
-    swaps = normalized_swaps()
-    patterns = {f"M{original}K" for original, _replacement in swaps}
-    references = {f"M{replacement}K" for _original, replacement in swaps}
-    orfs = [orf for reference in references for orf in _orfs_for(reference) if orf.seq == reference]
-
-    found = {(hit.pattern, hit.resolved_seq) for hit in PeptideSearcher(_queries(*patterns)).search(orfs)}
-    expected = {(f"M{original}K", f"M{replacement}K") for original, replacement in swaps}
-
-    assert expected <= found
+    assert not any(hit.pattern == query for hit in searcher.search(_orfs_for(mass_equivalent_reference)))
+    assert searcher.min_realized_len == len(query)
+    assert searcher.max_realized_len == len(query)
 
 
 def test_bag_variants_includes_identity_and_mass_equivalents():
@@ -103,7 +99,7 @@ def test_bag_variants_includes_identity_and_mass_equivalents():
     assert Counter("GGPT") in variants  # N -> GG expands the multiset by one residue
 
 
-def test_searchable_bag_patterns_apply_isobaric_swaps_to_anchors():
+def test_searchable_bag_patterns_do_not_apply_swaps_to_anchors():
     cases = [
         ("AD[N]MACKDEFHIK", "EGNMACKDEFHIK"),
         ("MACKAD[N]FHIK", "MACKEGNFHIK"),
@@ -112,7 +108,7 @@ def test_searchable_bag_patterns_apply_isobaric_swaps_to_anchors():
 
     for pattern, reference in cases:
         hits = PeptideSearcher(_queries(pattern)).search(_orfs_for(reference))
-        assert any(hit.pattern == pattern and hit.resolved_seq == reference for hit in hits)
+        assert not any(hit.pattern == pattern and hit.resolved_seq == reference for hit in hits)
 
 
 def test_bag_variants_support_every_mass_equivalent_fragment():
@@ -120,6 +116,16 @@ def test_bag_variants_support_every_mass_equivalent_fragment():
 
     for original, replacement in swaps:
         assert Counter(replacement) in bag_variants(Counter(original), swaps)
+
+
+def test_seeded_bag_search_rejects_cumulative_mass_error_across_bags():
+    pattern = "[DY]AAA[DY]"
+    source = "YDAAAYD"
+    reference = "MFAAAMF"
+
+    hits = PeptideSearcher({pattern: (source,)}, bag_min_seed=3).search(_orfs_for(reference))
+
+    assert not any(hit.pattern == pattern and hit.resolved_seq == reference for hit in hits)
 
 
 def test_verify_matches_bag_in_genome_order():
@@ -131,6 +137,17 @@ def test_verify_matches_bag_in_genome_order():
 def test_verify_rejects_wrong_composition():
     elements = parse_pattern("PE[IPT]DE")
     assert verify_pattern(elements, "PEXYZDE", 0, normalized_swaps()) is None
+
+
+def test_seeded_bag_search_allows_only_one_peptide_wide_mass_substitution():
+    pattern = "ACDEFG[GHIK][LMNP]"
+    source = "ACDEFGHIKLMNP"
+    reference_requiring_two_swaps = "ACDEFGGGHIKGGLMNP"
+    searcher = PeptideSearcher({pattern: (source,)})
+
+    hits = searcher.search(_orfs_for(reference_requiring_two_swaps))
+
+    assert not any(hit.pattern == pattern for hit in hits)
 
 
 def test_verify_variable_length_bag_under_swap():
@@ -152,17 +169,24 @@ def test_verify_matches_via_longer_swap_variant_when_identity_fails():
 
 
 @pytest.mark.parametrize(
-    ("elements", "seq", "position", "backward", "expected"),
+    ("elements", "seq", "position", "backward", "expected", "compiled_expected"),
     [
-        (parse_pattern("A[N]K"), "ANK", 0, False, 3),
-        (parse_pattern("A[N]K"), "AGGK", 0, False, 4),
-        (parse_pattern("AD[N]"), "WN", 0, False, 2),
-        (parse_pattern("M[N]"), "MNACDEF", 2, True, 0),
-        (parse_pattern("M[N]"), "MGGACDEF", 3, True, 0),
-        (parse_pattern("[N]AD"), "GGWACDEF", 3, True, 0),
+        (parse_pattern("A[N]K"), "ANK", 0, False, 3, (3, 0)),
+        (parse_pattern("A[N]K"), "AGGK", 0, False, 4, (4, 1)),
+        (parse_pattern("AD[N]"), "WN", 0, False, None, None),
+        (parse_pattern("M[N]"), "MNACDEF", 2, True, 0, (0, 0)),
+        (parse_pattern("M[N]"), "MGGACDEF", 3, True, 0, (0, 1)),
+        (parse_pattern("[N]AD"), "GGWACDEF", 3, True, None, None),
     ],
 )
-def test_compiled_verifiers_and_public_wrappers_preserve_first_success_dfs(elements, seq, position, backward, expected):
+def test_compiled_verifiers_and_public_wrappers_preserve_first_success_dfs(
+    elements,
+    seq,
+    position,
+    backward,
+    expected,
+    compiled_expected,
+):
     swaps = normalized_swaps()
     compiled = search_module._compile_elements(elements, swaps)
 
@@ -173,10 +197,10 @@ def test_compiled_verifiers_and_public_wrappers_preserve_first_success_dfs(eleme
         assert verify_pattern(elements, seq, position, swaps) == expected
         actual = search_module._verify_compiled_pattern(compiled, seq, position)
 
-    assert actual == expected
+    assert actual == compiled_expected
 
 
-def test_search_reuses_compiled_shared_bags_and_preserves_exact_hit_records(monkeypatch):
+def test_search_reuses_compiled_shared_bags_and_filters_non_equivalent_queries(monkeypatch):
     pattern_sequences = {
         "ACDEF[N]K": ("ACDEFNK", "ACDEFKN"),
         "M[N]ACDEF": ("MNACDEF", "MANACDEF"),
@@ -191,12 +215,36 @@ def test_search_reuses_compiled_shared_bags_and_preserves_exact_hit_records(monk
     monkeypatch.setattr(search_module, "bag_variants", reject_per_hit_reconstruction)
 
     assert searcher.search((forward_orf, backward_orf)) == [
-        Hit("ACDEF[N]K", "ACDEFKN", forward_orf, 0, 8, "ACDEFGGK", "bag_resolved"),
-        Hit("ACDEF[N]K", "ACDEFNK", forward_orf, 0, 8, "ACDEFGGK", "bag_resolved"),
-        Hit("ACDEF[N]K", "ACDEFNK", forward_orf, 0, 8, "ACDEFGGK", "resolved_sequence"),
-        Hit("M[N]ACDEF", "MNACDEF", backward_orf, 0, 8, "MGGACDEF", "resolved_sequence"),
-        Hit("M[N]ACDEF", "MANACDEF", backward_orf, 0, 8, "MGGACDEF", "bag_resolved"),
-        Hit("M[N]ACDEF", "MNACDEF", backward_orf, 0, 8, "MGGACDEF", "bag_resolved"),
+        Hit(
+            "ACDEF[N]K",
+            "ACDEFKN",
+            forward_orf,
+            0,
+            8,
+            "ACDEFGGK",
+            "bag_resolved",
+            frozenset({"bag_seeded"}),
+        ),
+        Hit(
+            "ACDEF[N]K",
+            "ACDEFNK",
+            forward_orf,
+            0,
+            8,
+            "ACDEFGGK",
+            "bag_resolved",
+            frozenset({"bag_seeded"}),
+        ),
+        Hit(
+            "M[N]ACDEF",
+            "MNACDEF",
+            backward_orf,
+            0,
+            8,
+            "MGGACDEF",
+            "bag_resolved",
+            frozenset({"bag_seeded"}),
+        ),
     ]
 
 
@@ -232,46 +280,39 @@ def test_search_variable_length_bag_before_seed_anchor():
     assert any(hit.match_mode == "bag_resolved" for hit in hits)
 
 
-def test_realized_length_bounds_cover_plain_variable_length_swaps():
-    for pattern, references in (("AD", ("W", "AD")), ("N", ("N", "GG"))):
-        searcher = PeptideSearcher(_queries(pattern))
-        hits = [
-            hit
-            for reference in references
-            for hit in searcher.search(_orfs_for(f"M{reference}K"))
-            if hit.pattern == pattern and hit.resolved_seq == reference
-        ]
+@pytest.mark.parametrize(("pattern", "alternate"), [("AD", "W"), ("N", "GG")])
+def test_plain_query_realized_length_bounds_exclude_mass_swaps(pattern, alternate):
+    searcher = PeptideSearcher(_queries(pattern))
+    own_hits = searcher.search(_orfs_for(f"M{pattern}K"))
+    alternate_hits = searcher.search(_orfs_for(f"M{alternate}K"))
 
-        assert searcher.min_realized_len == 1
-        assert searcher.max_realized_len == 2
-        assert {hit.match_len for hit in hits} == {1, 2}
-        assert all(searcher.min_realized_len <= hit.match_len <= searcher.max_realized_len for hit in hits)
-
-    for property_name in ("min_realized_len", "max_realized_len"):
-        with pytest.raises(AttributeError):
-            setattr(searcher, property_name, 0)
+    assert any(hit.pattern == pattern and hit.resolved_seq == pattern for hit in own_hits)
+    assert not any(hit.pattern == pattern for hit in alternate_hits)
+    assert searcher.min_realized_len == len(pattern)
+    assert searcher.max_realized_len == len(pattern)
 
 
-def test_sub_floor_realized_length_bounds_use_registered_exact_variants():
-    searcher = PeptideSearcher(_queries("N[N]C"))
-    references = ("NNC", "GGNC")
+def test_sub_floor_realized_length_bounds_include_explicit_fragment_sequence():
+    pattern = "A[GG]K"
+    searcher = PeptideSearcher(
+        {pattern: ("ANK",)},
+        fragment_sequences={(pattern, "ANK"): ("AGGK",)},
+    )
     hits = [
-        hit
-        for reference in references
-        for hit in searcher.search(_orfs_for(reference))
-        if hit.pattern == "N[N]C" and hit.resolved_seq == reference
+        hit for reference in ("ANK", "AGGK") for hit in searcher.search(_orfs_for(reference)) if hit.pattern == pattern
     ]
 
     assert searcher.min_realized_len == 3
     assert searcher.max_realized_len == 4
-    assert {hit.match_len for hit in hits} == {3, 4}
-    assert all(hit.match_mode == "resolved_sequence" for hit in hits)
-    assert all(searcher.min_realized_len <= hit.match_len <= searcher.max_realized_len for hit in hits)
+    assert {(hit.resolved_seq, hit.match_mode) for hit in hits} == {
+        ("ANK", "resolved_sequence"),
+        ("AGGK", "bag_resolved"),
+    }
 
 
-def test_seeded_bag_realized_length_bounds_sum_per_element_choices():
+def test_seeded_bag_realized_length_bounds_expand_only_bag_elements():
     searcher = PeptideSearcher(_queries("N[AD]CCCC"), bag_min_seed=3)
-    references = ("NWCCCC", "GGWCCCC", "GGADCCCC")
+    references = ("NWCCCC", "NADCCCC", "GGWCCCC", "GGADCCCC")
     hits = [
         hit
         for reference in references
@@ -280,10 +321,9 @@ def test_seeded_bag_realized_length_bounds_sum_per_element_choices():
     ]
 
     assert searcher.min_realized_len == 6
-    assert searcher.max_realized_len == 8
-    assert {hit.match_len for hit in hits} == {6, 7, 8}
-    assert any(hit.resolved_seq == "GGWCCCC" for hit in hits)
-    assert "bag_resolved" in {hit.match_mode for hit in hits}
+    assert searcher.max_realized_len == 7
+    assert {hit.resolved_seq for hit in hits} == {"NWCCCC", "NADCCCC"}
+    assert {hit.match_len for hit in hits} == {6, 7}
     assert all(searcher.min_realized_len <= hit.match_len <= searcher.max_realized_len for hit in hits)
 
 
@@ -296,17 +336,17 @@ def test_bag_min_seed_changes_only_bag_resolved_hits():
     narrow_hits = PeptideSearcher(queries, bag_min_seed=6).search(orfs)
 
     broad_exact = {
-        (hit.query_sequence, hit.resolved_seq) for hit in broad_hits if hit.match_mode == "resolved_sequence"
+        (hit.query_sequence, hit.resolved_seq) for hit in broad_hits if hit.match_mode in ("resolved_sequence", "both")
     }
     narrow_exact = {
-        (hit.query_sequence, hit.resolved_seq) for hit in narrow_hits if hit.match_mode == "resolved_sequence"
+        (hit.query_sequence, hit.resolved_seq) for hit in narrow_hits if hit.match_mode in ("resolved_sequence", "both")
     }
     assert broad_exact == narrow_exact == {("ACDEFNPTYK", "ACDEFNPTYK")}
 
-    broad_bag = {hit.resolved_seq for hit in broad_hits if hit.match_mode == "bag_resolved"}
-    narrow_bag = {hit.resolved_seq for hit in narrow_hits if hit.match_mode == "bag_resolved"}
+    broad_bag = {hit.resolved_seq for hit in broad_hits if hit.match_mode in ("bag_resolved", "both")}
+    narrow_bag = {hit.resolved_seq for hit in narrow_hits if hit.match_mode in ("bag_resolved", "both")}
     assert {"ACDEFNPTYK", "ACDEFPTNYK"} <= broad_bag
-    assert narrow_bag == set()
+    assert narrow_bag == {"ACDEFNPTYK"}
 
 
 def test_structurally_subfloor_bag_searches_source_not_bracket_literal():
@@ -317,7 +357,7 @@ def test_structurally_subfloor_bag_searches_source_not_bracket_literal():
     hits = PeptideSearcher(queries, bag_min_seed=6).search(orfs)
 
     assert {(hit.query_sequence, hit.resolved_seq, hit.match_mode) for hit in hits if hit.pattern == pattern} == {
-        ("ADPTNCE", "ADPTNCE", "resolved_sequence")
+        ("ADPTNCE", "ADPTNCE", "both")
     }
 
 
@@ -328,9 +368,9 @@ def test_all_sequences_for_one_pattern_receive_exact_search():
 
     hits = PeptideSearcher({pattern: sequences}, bag_min_seed=8).search(orfs)
 
-    assert {(hit.query_sequence, hit.resolved_seq) for hit in hits if hit.match_mode == "resolved_sequence"} == {
-        (sequence, sequence) for sequence in sequences
-    }
+    assert {
+        (hit.query_sequence, hit.resolved_seq) for hit in hits if hit.match_mode in ("resolved_sequence", "both")
+    } == {(sequence, sequence) for sequence in sequences}
 
 
 @pytest.mark.parametrize("bag_min_seed", [-1, 0, 1, 2])
@@ -356,3 +396,83 @@ def test_search_summary_reports_bag_eligibility_classes():
     assert searcher.summary.bag_skipped_by_threshold_patterns == 1
     assert searcher.summary.structurally_subfloor_patterns == 1
     assert searcher.summary.bag_resolved_sequence_keys == 3
+
+
+@pytest.mark.parametrize(
+    ("source_fragment", "alternate_fragment", "protected_residue"),
+    [
+        ("AC", "SS", "C"),
+        ("GM", "ST", "M"),
+        ("SS", "AC", "S"),
+    ],
+)
+def test_bag_seeded_swaps_preserve_modified_residue_counts(
+    source_fragment: str,
+    alternate_fragment: str,
+    protected_residue: str,
+) -> None:
+    pattern = f"[{source_fragment}]AAAAAA"
+    source = f"{source_fragment}AAAAAA"
+    alternate = f"{alternate_fragment}AAAAAA"
+    unprotected = PeptideSearcher({pattern: (source,)})
+    protected = PeptideSearcher(
+        {pattern: (source,)},
+        protected_residues={(pattern, source): frozenset({protected_residue})},
+    )
+
+    assert any(
+        hit.query_sequence == source and hit.resolved_seq == alternate and "bag_seeded" in hit.search_routes
+        for hit in unprotected.search(_orfs_for(alternate))
+    )
+    assert not any(
+        hit.query_sequence == source and hit.resolved_seq == alternate and "bag_seeded" in hit.search_routes
+        for hit in protected.search(_orfs_for(alternate))
+    )
+
+
+def test_modified_residue_protection_allows_count_preserving_bag_reordering() -> None:
+    pattern = "[AC]AAAAAA"
+    source = "ACAAAAAA"
+    reordered = "CAAAAAAA"
+    searcher = PeptideSearcher(
+        {pattern: (source,)},
+        protected_residues={(pattern, source): frozenset({"C"})},
+    )
+
+    assert any(
+        hit.query_sequence == source and hit.resolved_seq == reordered and "bag_seeded" in hit.search_routes
+        for hit in searcher.search(_orfs_for(reordered))
+    )
+
+
+def test_modified_residue_protection_allows_swaps_on_other_residues() -> None:
+    pattern = "M[AC]AAAAAA"
+    source = "MACAAAAAA"
+    alternate = "MSSAAAAAA"
+    searcher = PeptideSearcher(
+        {pattern: (source,)},
+        protected_residues={(pattern, source): frozenset({"M"})},
+    )
+
+    assert any(
+        hit.query_sequence == source and hit.resolved_seq == alternate and "bag_seeded" in hit.search_routes
+        for hit in searcher.search(_orfs_for(alternate))
+    )
+
+
+def test_modified_residue_protection_is_query_specific() -> None:
+    pattern = "[AC]AAAAAA"
+    protected_source = "ACAAAAAA"
+    unprotected_source = "SSAAAAAA"
+    searcher = PeptideSearcher(
+        {pattern: (protected_source, unprotected_source)},
+        protected_residues={
+            (pattern, protected_source): frozenset({"C"}),
+            (pattern, unprotected_source): frozenset(),
+        },
+    )
+
+    hits = searcher.search(_orfs_for(unprotected_source))
+
+    assert not any(hit.query_sequence == protected_source and "bag_seeded" in hit.search_routes for hit in hits)
+    assert any(hit.query_sequence == unprotected_source and "bag_seeded" in hit.search_routes for hit in hits)

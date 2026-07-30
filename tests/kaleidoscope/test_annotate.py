@@ -1,6 +1,9 @@
 from pathlib import Path
 
+import pytest
+
 from kaleidoscope.annotate import GtfIndex, collapse_priority
+from kaleidoscope.coordinate_map import RefPos
 
 GTF = str(Path(__file__).parent / "test_data" / "toy_features.gtf")
 
@@ -9,10 +12,10 @@ def write_gtf(tmp_path):
     p = tmp_path / "f.gtf"
     p.write_text(
         '1\ts\tgene\t1\t100\t.\t+\t.\tgene_biotype "protein_coding";\n'
-        '1\ts\texon\t1\t30\t.\t+\t.\tgene_biotype "protein_coding";\n'
-        '1\ts\tCDS\t10\t20\t.\t+\t0\tgene_biotype "protein_coding";\n'
+        '1\ts\texon\t1\t30\t.\t+\t.\ttranscript_id "tx1"; gene_biotype "protein_coding";\n'
+        '1\ts\tCDS\t10\t20\t.\t+\t0\ttranscript_id "tx1"; gene_biotype "protein_coding";\n'
         '1\ts\tgene\t200\t300\t.\t+\t.\tgene_biotype "lincRNA";\n'
-        '1\ts\texon\t200\t300\t.\t+\t.\tgene_biotype "lincRNA";\n'
+        '1\ts\texon\t200\t300\t.\t+\t.\ttranscript_id "tx2"; gene_biotype "lincRNA";\n'
     )
     return str(p)
 
@@ -58,11 +61,11 @@ def test_utr_is_per_gene_not_chromosome_wide(tmp_path):
     p = tmp_path / "g.gtf"
     p.write_text(
         '1\ts\tgene\t1\t100\t.\t+\t.\tgene_biotype "protein_coding";\n'
-        '1\ts\texon\t1\t100\t.\t+\t.\tgene_biotype "protein_coding";\n'
-        '1\ts\tCDS\t10\t20\t.\t+\t0\tgene_biotype "protein_coding";\n'
+        '1\ts\texon\t1\t100\t.\t+\t.\ttranscript_id "tx1"; gene_biotype "protein_coding";\n'
+        '1\ts\tCDS\t10\t20\t.\t+\t0\ttranscript_id "tx1"; gene_biotype "protein_coding";\n'
         '1\ts\tgene\t200\t300\t.\t+\t.\tgene_biotype "protein_coding";\n'
-        '1\ts\texon\t200\t300\t.\t+\t.\tgene_biotype "protein_coding";\n'
-        '1\ts\tCDS\t250\t260\t.\t+\t0\tgene_biotype "protein_coding";\n'
+        '1\ts\texon\t200\t300\t.\t+\t.\ttranscript_id "tx2"; gene_biotype "protein_coding";\n'
+        '1\ts\tCDS\t250\t260\t.\t+\t0\ttranscript_id "tx2"; gene_biotype "protein_coding";\n'
     )
     idx = GtfIndex.from_file(str(p))
     # pos 210 is gene B's 5'UTR; a chromosome-wide min(CDS.start) would wrongly call it 3'UTR
@@ -115,7 +118,43 @@ def test_utr_in_envelope_alt_exon_uses_own_transcript(tmp_path):
     assert idx.categorize("1", 1549, "+") == "5'UTR"
 
 
+def test_gtf_index_rejects_transcript_ids_reused_across_strands(tmp_path):
+    path = tmp_path / "mixed.gtf"
+    path.write_text(
+        '1\ts\texon\t1\t30\t.\t+\t.\ttranscript_id "tx"; gene_biotype "protein_coding";\n'
+        '1\ts\tCDS\t1\t30\t.\t-\t0\ttranscript_id "tx"; gene_biotype "protein_coding";\n'
+    )
+
+    with pytest.raises(ValueError, match="multiple contigs or strands"):
+        GtfIndex.from_file(str(path))
+
+
+def test_path_is_cds_only_when_every_translated_codon_is_cds(tmp_path):
+    idx = GtfIndex.from_file(write_gtf(tmp_path))
+    coding = [RefPos("1", position, None, False) for position in range(12, 18)]
+    mixed = coding[:3] + [RefPos("1", position, None, False) for position in range(3, 6)]
+
+    assert idx.categorize_path(coding, "+") == "CDS"
+    assert idx.categorize_path(mixed, "+") == "5'UTR"
+
+
 def test_collapse_priority():
     assert collapse_priority(["intronic", "IG", "CDS"]) == "CDS"
     assert collapse_priority(["intronic", "IG"]) == "IG"
     assert collapse_priority(["intergenic", "antisense"]) == "intergenic"
+
+
+@pytest.mark.parametrize(
+    ("feature", "phase", "attributes", "error"),
+    [
+        ("CDS", ".", 'transcript_id "tx";', "invalid phase"),
+        ("CDS", "0", 'gene_biotype "protein_coding";', "no transcript_id"),
+        ("exon", ".", 'gene_biotype "protein_coding";', "no transcript_id"),
+    ],
+)
+def test_gtf_index_rejects_incomplete_transcript_features(tmp_path, feature, phase, attributes, error):
+    gtf = tmp_path / "invalid.gtf"
+    gtf.write_text(f"1\ttest\t{feature}\t1\t3\t.\t+\t{phase}\t{attributes}\n")
+
+    with pytest.raises(ValueError, match=error):
+        GtfIndex.from_file(str(gtf))

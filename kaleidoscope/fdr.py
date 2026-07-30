@@ -1,168 +1,388 @@
-"""CDS-anchored ECDF mixture-model FDR.
-
-Faithful Python port of ``ecdf_fdr.R`` (GEDI tree). Grouping is
-``(UniqueGenome, Len)`` with no separate ``track`` axis; the table is expected
-at PSM level (one row per spectrum match).
-"""
+"""Fail-closed ECDF mixture-model FDR for spectrum-level competitions."""
 
 from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
 from scipy.optimize import minimize_scalar
+from scipy.stats import mannwhitneyu
+
+MIN_CALIBRATION_TARGETS = 100
+MIN_CALIBRATION_DECOYS = 100
+CALIBRATION_ALPHA = 0.01
 
 
 def _ecdf(values: np.ndarray, grid: np.ndarray) -> np.ndarray:
-    """Empirical CDF of ``values`` evaluated on ``grid`` (R's ``ecdf(v)(grid)``)."""
-    if len(values) == 0:
-        return np.zeros_like(grid)
-    v = np.sort(values)
-    return np.searchsorted(v, grid, side="right") / len(v)
+    """Evaluate the empirical CDF of ``values`` on ``grid``."""
+    sorted_values = np.sort(values)
+    return np.searchsorted(sorted_values, grid, side="right") / len(sorted_values)
+
+
+def _dkw_radius(sample_size: int, alpha: float = CALIBRATION_ALPHA / 4) -> float:
+    """Return a two-sided Dvoretzky-Kiefer-Wolfowitz ECDF radius."""
+    return float(np.sqrt(np.log(2.0 / alpha) / (2.0 * sample_size)))
 
 
 def _tail_and_local_mass(values: np.ndarray, queries: np.ndarray, eps: float) -> tuple[np.ndarray, np.ndarray]:
     """Return inclusive upper-tail and ``±eps`` masses at each query score."""
-    if len(values) == 0:
-        zeros = np.zeros_like(queries, dtype=float)
-        return zeros, zeros.copy()
-
-    sorted_values = np.sort(values[~np.isnan(values)])
-    denominator = len(values)
-    tail = np.zeros_like(queries, dtype=float)
-    not_nan = ~np.isnan(queries)
-    tail[not_nan] = (len(sorted_values) - np.searchsorted(sorted_values, queries[not_nan], side="left")) / denominator
-
-    mass = np.zeros_like(queries, dtype=float)
-    finite = np.isfinite(queries)
-    lower = np.searchsorted(sorted_values, queries[finite] - eps, side="left")
-    upper = np.searchsorted(sorted_values, queries[finite] + eps, side="right")
-    mass[finite] = (upper - lower) / denominator
-    return tail, mass
+    sorted_values = np.sort(values)
+    tail = (len(sorted_values) - np.searchsorted(sorted_values, queries, side="left")) / len(sorted_values)
+    lower = np.searchsorted(sorted_values, queries - eps, side="left")
+    upper = np.searchsorted(sorted_values, queries + eps, side="right")
+    return tail, (upper - lower) / len(sorted_values)
 
 
-def _subtracted_target_ecdf(s_t: np.ndarray, s_d_cds: np.ndarray, grid: np.ndarray) -> np.ndarray:
-    """R ``get_F_T_adj``: CDS-decoy-subtracted target ECDF, cummax then clamp then normalize."""
-    if len(s_d_cds) == 0 or len(s_t) <= len(s_d_cds):
-        return _ecdf(s_t, grid)
-    n_t, n_d = len(s_t), len(s_d_cds)
-    raw = (n_t * _ecdf(s_t, grid) - n_d * _ecdf(s_d_cds, grid)) / (n_t - n_d)
-    # R order: F_mono <- pmin(1, pmax(0, cummax(F_raw))); then divide by last value.
-    mono = np.minimum(1.0, np.maximum(0.0, np.maximum.accumulate(raw)))
-    mono = mono / max(mono[-1], 1e-12)
-    return np.minimum(1.0, mono)
+def _subtracted_target_ecdf(
+    anchor_targets: np.ndarray,
+    anchor_decoys: np.ndarray,
+    grid: np.ndarray,
+) -> np.ndarray:
+    """Build the anchor-decoy-subtracted target ECDF used by Peptide-PRISM."""
+    if len(anchor_decoys) == 0 or len(anchor_targets) <= len(anchor_decoys):
+        raise ValueError("anchor target ECDF is not identifiable from the available anchor decoys")
+    n_targets, n_decoys = len(anchor_targets), len(anchor_decoys)
+    raw = (n_targets * _ecdf(anchor_targets, grid) - n_decoys * _ecdf(anchor_decoys, grid)) / (n_targets - n_decoys)
+    monotone = np.minimum(1.0, np.maximum(0.0, np.maximum.accumulate(raw)))
+    monotone = monotone / max(monotone[-1], np.finfo(float).eps)
+    return np.minimum(1.0, monotone)
+
+
+def _subtracted_target_error(
+    anchor_targets: np.ndarray,
+    anchor_decoys: np.ndarray,
+    alpha: float,
+) -> float:
+    target_error = _dkw_radius(len(anchor_targets), alpha)
+    decoy_error = _dkw_radius(len(anchor_decoys), alpha)
+    numerator = len(anchor_targets) * target_error + len(anchor_decoys) * decoy_error
+    return min(1.0, numerator / (len(anchor_targets) - len(anchor_decoys)))
+
+
+def _probability_target_exceeds_decoy(targets: np.ndarray, decoys: np.ndarray) -> float:
+    """Return the empirical target-vs-decoy AUC, with ties worth one half."""
+    ordered_decoys = np.sort(decoys)
+    lower = np.searchsorted(ordered_decoys, targets, side="left")
+    upper = np.searchsorted(ordered_decoys, targets, side="right")
+    return float(np.mean((lower + 0.5 * (upper - lower)) / len(ordered_decoys)))
 
 
 @dataclass(frozen=True)
-class _GroupStat:
-    genome: str
-    length: int
-    n_total: int
-    n_t: int
-    n_d: int
+class _GroupCalibration:
+    n_targets: int
+    n_decoys: int
+    target_decoy_auc: float
+    target_decoy_pvalue: float
+    reason: str
 
     @property
     def valid(self) -> bool:
-        return self.n_t >= 100 and self.n_d >= 100
+        return self.reason == "ok"
 
 
-def ecdf_fdr(
-    df: pd.DataFrame, *, grid: int = 100, eps: float = 0.05, seq_col: str = "Sequence", out_col: str = "Q"
+@dataclass(frozen=True)
+class _ReferenceDistribution:
+    decoys: np.ndarray
+    score_grid: np.ndarray
+    target_ecdf: np.ndarray
+    diagnostic_grid: np.ndarray
+    target_diagnostic_ecdf: np.ndarray
+    decoy_diagnostic_ecdf: np.ndarray
+    decoy_ecdf: np.ndarray
+    target_error: float
+    decoy_error: float
+    component_separation: float
+
+
+@dataclass(frozen=True)
+class _AnnotationCalibration:
+    pi: float
+    pi_lower: float
+    pep: np.ndarray | None
+    q_values: np.ndarray | None
+    gof_distance: float
+    gof_bound: float
+    reason: str
+
+    @property
+    def valid(self) -> bool:
+        return self.reason == "ok"
+
+
+def _assess_group(targets: np.ndarray, decoys: np.ndarray) -> _GroupCalibration:
+    if len(targets) < MIN_CALIBRATION_TARGETS:
+        return _GroupCalibration(
+            len(targets),
+            len(decoys),
+            np.nan,
+            np.nan,
+            "fewer_than_100_anchor_targets",
+        )
+    if len(decoys) < MIN_CALIBRATION_DECOYS:
+        return _GroupCalibration(len(targets), len(decoys), np.nan, np.nan, "fewer_than_100_decoys")
+    auc = _probability_target_exceeds_decoy(targets, decoys)
+    if auc <= 0.5:
+        return _GroupCalibration(
+            len(targets),
+            len(decoys),
+            auc,
+            np.nan,
+            "anchor_targets_not_better_than_decoys",
+        )
+    pvalue = float(mannwhitneyu(targets, decoys, alternative="greater", method="asymptotic").pvalue)
+    if pvalue > CALIBRATION_ALPHA:
+        return _GroupCalibration(
+            len(targets),
+            len(decoys),
+            auc,
+            pvalue,
+            "anchor_target_decoy_separation_not_significant",
+        )
+    return _GroupCalibration(len(targets), len(decoys), auc, pvalue, "ok")
+
+
+def _prepare_result(df: pd.DataFrame, seq_col: str, out_col: str) -> pd.DataFrame:
+    required = {seq_col, "Score", "Annotation", "Decoy"}
+    missing = required - set(df.columns)
+    if missing:
+        raise ValueError(f"FDR input is missing required columns: {sorted(missing)}")
+    result = df.copy().reset_index(drop=True)
+    scores = pd.to_numeric(result["Score"], errors="raise").to_numpy(dtype=float)
+    if not np.isfinite(scores).all():
+        raise ValueError("FDR scores must all be finite")
+    if result[seq_col].isna().any() or not result[seq_col].map(lambda value: isinstance(value, str)).all():
+        raise ValueError("FDR sequences must be non-null strings")
+    if (
+        result["Annotation"].isna().any()
+        or not result["Annotation"].map(lambda value: isinstance(value, str) and bool(value)).all()
+    ):
+        raise ValueError("FDR annotations must be non-empty strings")
+    invalid_labels = set(result["Decoy"]) - {"T", "D"}
+    if invalid_labels:
+        raise ValueError(f"FDR target/decoy labels must be T or D: {sorted(invalid_labels, key=str)}")
+    result["Score"] = scores
+    if "UniqueGenome" not in result.columns:
+        result["UniqueGenome"] = "All"
+    elif result["UniqueGenome"].isna().any():
+        raise ValueError("FDR grouping labels must not be missing")
+    result["_length"] = result[seq_col].str.len()
+    result["_group"] = result["UniqueGenome"].astype(str) + "_" + result["_length"].astype(str)
+    result["pi"] = np.nan
+    result["pi_lower"] = np.nan
+    result["PEP"] = np.nan
+    result[out_col] = np.nan
+    result["calibration_valid"] = False
+    result["calibration_reason"] = "not_evaluated"
+    result["calibration_n_targets"] = 0
+    result["calibration_n_decoys"] = 0
+    result["calibration_n_anchor_decoys"] = 0
+    result["calibration_target_decoy_auc"] = np.nan
+    result["calibration_target_decoy_pvalue"] = np.nan
+    result["calibration_component_separation"] = np.nan
+    result["calibration_gof_distance"] = np.nan
+    result["calibration_gof_bound"] = np.nan
+    return result
+
+
+def _fit_annotation(
+    observed_scores: np.ndarray,
+    reference: _ReferenceDistribution,
+    eps: float,
+    dkw_alpha: float,
+) -> _AnnotationCalibration:
+    observed_ecdf = _ecdf(observed_scores, reference.score_grid)
+    fit = minimize_scalar(
+        lambda p: float(np.sum((observed_ecdf - (p * reference.target_ecdf + (1 - p) * reference.decoy_ecdf)) ** 2)),
+        bounds=(0, 1),
+        method="bounded",
+    )
+    if not fit.success or not np.isfinite(fit.x):
+        return _AnnotationCalibration(
+            np.nan,
+            np.nan,
+            None,
+            None,
+            np.nan,
+            np.nan,
+            "mixture_fit_failed",
+        )
+
+    pi = float(fit.x)
+    diagnostic_observed_ecdf = _ecdf(observed_scores, reference.diagnostic_grid)
+    diagnostic_fitted_ecdf = pi * reference.target_diagnostic_ecdf + (1 - pi) * reference.decoy_diagnostic_ecdf
+    gof_distance = float(np.max(np.abs(diagnostic_observed_ecdf - diagnostic_fitted_ecdf)))
+    reference_error = pi * reference.target_error + (1 - pi) * reference.decoy_error
+    gof_bound = min(1.0, _dkw_radius(len(observed_scores), dkw_alpha) + reference_error)
+    if gof_distance > gof_bound:
+        return _AnnotationCalibration(
+            pi,
+            np.nan,
+            None,
+            None,
+            gof_distance,
+            gof_bound,
+            "annotation_mixture_misfit",
+        )
+
+    pi_uncertainty = (
+        gof_distance + _dkw_radius(len(observed_scores), dkw_alpha) + max(reference.target_error, reference.decoy_error)
+    ) / reference.component_separation
+    pi_lower = max(0.0, pi - pi_uncertainty)
+    tail_observed, mass_observed = _tail_and_local_mass(observed_scores, observed_scores, eps)
+    tail_decoy, mass_decoy = _tail_and_local_mass(reference.decoys, observed_scores, eps)
+    observed_count = len(observed_scores)
+    tail_counts = observed_count * tail_observed
+    local_counts = observed_count * mass_observed
+    decoy_count = len(reference.decoys)
+    null_scale = (1 - pi_lower) * observed_count / decoy_count
+    fdr = np.minimum(1.0, null_scale * (decoy_count * tail_decoy + 1.0) / tail_counts)
+    pep = np.minimum(1.0, null_scale * (decoy_count * mass_decoy + 1.0) / local_counts)
+    order = np.argsort(observed_scores, kind="stable")
+    q_values = np.empty_like(fdr)
+    q_values[order] = np.minimum.accumulate(fdr[order])
+    return _AnnotationCalibration(pi, pi_lower, pep, q_values, gof_distance, gof_bound, "ok")
+
+
+def _calibrate_group(  # noqa: PLR0913
+    result: pd.DataFrame,
+    group: pd.DataFrame,
+    *,
+    grid_size: int,
+    eps: float,
+    out_col: str,
+    anchor_annotation: str,
+) -> None:
+    anchor_targets = group.loc[
+        (group["Annotation"] == anchor_annotation) & (group["Decoy"] == "T"),
+        "Score",
+    ].to_numpy()
+    decoys = group.loc[group["Decoy"] == "D", "Score"].to_numpy()
+    anchor_decoys = group.loc[
+        (group["Annotation"] == anchor_annotation) & (group["Decoy"] == "D"),
+        "Score",
+    ].to_numpy()
+    assessment = _assess_group(anchor_targets, decoys)
+    result.loc[group.index, "calibration_reason"] = assessment.reason
+    result.loc[group.index, "calibration_n_targets"] = assessment.n_targets
+    result.loc[group.index, "calibration_n_decoys"] = assessment.n_decoys
+    result.loc[group.index, "calibration_n_anchor_decoys"] = len(anchor_decoys)
+    result.loc[group.index, "calibration_target_decoy_auc"] = assessment.target_decoy_auc
+    result.loc[group.index, "calibration_target_decoy_pvalue"] = assessment.target_decoy_pvalue
+    if not assessment.valid:
+        return
+    if len(anchor_decoys) == 0:
+        result.loc[group.index, "calibration_reason"] = "no_anchor_decoys"
+        return
+    if len(anchor_targets) <= len(anchor_decoys):
+        result.loc[group.index, "calibration_reason"] = "anchor_target_component_not_identifiable"
+        return
+
+    annotation_groups = list(group.groupby("Annotation", sort=False))
+    dkw_alpha = CALIBRATION_ALPHA / (len(annotation_groups) + 3)
+    score_min = float(group["Score"].min())
+    score_max = float(group["Score"].max())
+    score_grid = np.linspace(score_min, score_max, grid_size)
+    diagnostic_grid = np.sort(group["Score"].unique())
+    target_ecdf = _subtracted_target_ecdf(anchor_targets, anchor_decoys, score_grid)
+    decoy_ecdf = _ecdf(decoys, score_grid)
+    target_diagnostic_ecdf = _subtracted_target_ecdf(anchor_targets, anchor_decoys, diagnostic_grid)
+    decoy_diagnostic_ecdf = _ecdf(decoys, diagnostic_grid)
+    target_error = _subtracted_target_error(anchor_targets, anchor_decoys, dkw_alpha)
+    decoy_error = _dkw_radius(len(decoys), dkw_alpha)
+    component_separation = float(np.max(np.abs(target_diagnostic_ecdf - decoy_diagnostic_ecdf)))
+    result.loc[group.index, "calibration_component_separation"] = component_separation
+    if component_separation <= target_error + decoy_error:
+        result.loc[group.index, "calibration_reason"] = "reference_components_not_separated"
+        return
+    reference = _ReferenceDistribution(
+        decoys=decoys,
+        score_grid=score_grid,
+        target_ecdf=target_ecdf,
+        decoy_ecdf=decoy_ecdf,
+        diagnostic_grid=diagnostic_grid,
+        target_diagnostic_ecdf=target_diagnostic_ecdf,
+        decoy_diagnostic_ecdf=decoy_diagnostic_ecdf,
+        target_error=target_error,
+        decoy_error=decoy_error,
+        component_separation=component_separation,
+    )
+
+    for _annotation, annotated in annotation_groups:
+        fitted = _fit_annotation(annotated["Score"].to_numpy(), reference, eps, dkw_alpha)
+        result.loc[annotated.index, "pi"] = fitted.pi
+        result.loc[annotated.index, "pi_lower"] = fitted.pi_lower
+        result.loc[annotated.index, "calibration_gof_distance"] = fitted.gof_distance
+        result.loc[annotated.index, "calibration_gof_bound"] = fitted.gof_bound
+        result.loc[annotated.index, "calibration_reason"] = fitted.reason
+        if not fitted.valid:
+            continue
+        result.loc[annotated.index, "PEP"] = fitted.pep
+        result.loc[annotated.index, out_col] = fitted.q_values
+        result.loc[annotated.index, "calibration_valid"] = True
+
+
+def ecdf_fdr(  # noqa: PLR0913
+    df: pd.DataFrame,
+    *,
+    grid: int = 100,
+    eps: float = 0.05,
+    seq_col: str = "Sequence",
+    out_col: str = "Q",
+    anchor_annotation: str = "CDS",
 ) -> pd.DataFrame:
-    # kept long to stay line-aligned with the faithful ecdf_fdr.R port.
-    """Compute CDS-anchored ECDF mixture-model FDR columns ``pi``, ``PEP``, and output column.
+    """Compute uncertainty-gated, fail-closed ECDF mixture-model Q-values.
+
+    Calibration is independent for every ``(UniqueGenome, peptide length)``
+    group. A group needs at least 100 anchor targets, 100 pooled decoys, at
+    least one anchor-annotation decoy, a positive target-minus-anchor-decoy
+    count, significant target/decoy separation, and empirically distinguishable
+    reference components. Each annotation mixture is checked on every observed
+    score against family-wise Bonferroni-DKW uncertainty bands. Invalid groups
+    or annotations retain ``NaN`` Q-values and carry a machine-readable
+    ``calibration_reason``.
+
+    One decoy count is added to the empirical decoy tail and local counts before
+    projecting the decoy distribution to the annotation's estimated null scale.
+    The false-component fraction uses a conservative lower confidence bound for
+    the fitted target fraction, so finite samples cannot produce literal zero
+    confidence estimates.
 
     Parameters
     ----------
-    df : pd.DataFrame
-        PSM-level table with ``Sequence``, Score, Annotation, Decoy and optional
-        ``UniqueGenome`` (defaults to ``"All"``).
+    df : pandas.DataFrame
+        Spectrum-level target/decoy competition rows with sequence, ``Score``,
+        ``Annotation``, and ``Decoy`` columns.
     grid : int, optional
-        Number of ECDF grid points on [0, 1], by default 100.
+        Number of points used for the Peptide-PRISM least-squares mixture fit.
+        Identifiability and goodness-of-fit checks use every observed score.
     eps : float, optional
-        Half-width for the local PEP mass window, by default 0.05.
+        Half-width of the local PEP score window.
     seq_col : str, optional
-        Name of the sequence column, by default "Sequence".
+        Sequence column used to define peptide length.
     out_col : str, optional
-        Name of the output FDR column, by default "Q".
+        Q-value output column.
+    anchor_annotation : str, optional
+        Biological annotation used as the target reference component.
 
     Returns
     -------
-    pd.DataFrame
-        ``df`` with added ``pi``, ``PEP``, and the column named by ``out_col``.
-
-    Raises
-    ------
-    ValueError
-        If no group has >= 100 targets and >= 100 decoys (R's ``stop()``).
+    pandas.DataFrame
+        Input rows plus mixture, Q-value, and calibration diagnostics.
     """
-    df = df.copy().reset_index(drop=True)
-    if "UniqueGenome" not in df.columns:
-        df["UniqueGenome"] = "All"
-    df["Len"] = df[seq_col].str.len()
-    df["Group"] = df["UniqueGenome"].astype(str) + "_" + df["Len"].astype(str)
-    g = np.linspace(0, 1, grid)
+    if grid < 2:
+        raise ValueError("grid must be at least 2")
+    if not np.isfinite(eps) or eps <= 0:
+        raise ValueError("eps must be finite and positive")
+    if not anchor_annotation:
+        raise ValueError("anchor_annotation must not be empty")
 
-    is_t = (df["Annotation"] == "CDS") & (df["Decoy"] != "D")
-    is_d_cds = (df["Annotation"] == "CDS") & (df["Decoy"] == "D")
-    is_d = df["Decoy"] == "D"
-
-    stats: dict[str, _GroupStat] = {}
-    for grp, sub in df.groupby("Group"):
-        stats[str(grp)] = _GroupStat(
-            genome=str(sub["UniqueGenome"].iloc[0]),
-            length=int(sub["Len"].iloc[0]),
-            n_total=len(sub),
-            n_t=int(is_t[sub.index].sum()),
-            n_d=int(is_d[sub.index].sum()),
+    result = _prepare_result(df, seq_col, out_col)
+    for _group, group in result.groupby("_group", sort=False):
+        _calibrate_group(
+            result,
+            group,
+            grid_size=grid,
+            eps=eps,
+            out_col=out_col,
+            anchor_annotation=anchor_annotation,
         )
-    valid = [s for s in stats.values() if s.valid]
-    if not valid:
-        raise ValueError("No valid groups (>= 100 targets and >= 100 decoys).")
-
-    def fallback(grp: str) -> str:
-        st = stats[grp]
-        if st.valid:
-            return grp
-        cands = [v for v in valid if v.genome == st.genome] or valid
-        min_dist = min(abs(v.length - st.length) for v in cands)
-        nearest = [v for v in cands if abs(v.length - st.length) == min_dist]
-        best = max(nearest, key=lambda v: v.n_total)
-        return f"{best.genome}_{best.length}"
-
-    fallback_map = {grp: fallback(grp) for grp in stats}
-
-    s_t_by = {grp: df.loc[sub.index[is_t[sub.index]], "Score"].to_numpy() for grp, sub in df.groupby("Group")}
-    s_dcds_by = {grp: df.loc[sub.index[is_d_cds[sub.index]], "Score"].to_numpy() for grp, sub in df.groupby("Group")}
-    s_d_by = {grp: df.loc[sub.index[is_d[sub.index]], "Score"].to_numpy() for grp, sub in df.groupby("Group")}
-
-    df["pi"] = np.nan
-    df["PEP"] = np.nan
-    df[out_col] = np.nan
-
-    for (grp, _ann), idx_df in df.groupby(["Group", "Annotation"]):
-        mapped = fallback_map[grp]
-        f_t = _subtracted_target_ecdf(s_t_by[mapped], s_dcds_by[mapped], g)
-        f_d = _ecdf(s_d_by[mapped], g)
-        s_d = s_d_by[mapped]
-        s_m = idx_df["Score"].to_numpy()
-        if len(s_m) == 0:
-            continue
-        f_m = _ecdf(s_m, g)
-        res = minimize_scalar(
-            lambda p: float(np.sum((f_m - (p * f_t + (1 - p) * f_d)) ** 2)),
-            bounds=(0, 1),
-            method="bounded",
-        )
-        pi = float(res.x)
-        tail_m, mass_m = _tail_and_local_mass(s_m, s_m, eps)
-        tail_d, mass_d = _tail_and_local_mass(s_d, s_m, eps)
-        fdr = np.minimum(1.0, (1 - pi) * tail_d / np.maximum(tail_m, 1e-12))
-        order = np.argsort(s_m, kind="stable")
-        q = np.empty_like(fdr)
-        q[order] = np.minimum.accumulate(fdr[order])
-        pep = np.minimum(1.0, (1 - pi) * mass_d / np.maximum(mass_m, 1e-12))
-        df.loc[idx_df.index, "pi"] = pi
-        df.loc[idx_df.index, out_col] = q
-        df.loc[idx_df.index, "PEP"] = pep
-
-    return df.drop(columns=["Len", "Group"])
+    return result.drop(columns=["_length", "_group"])

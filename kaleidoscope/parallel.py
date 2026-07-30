@@ -16,8 +16,10 @@ workers run.
 import bisect
 import multiprocessing as mp
 import os
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from itertools import batched
+from multiprocessing.pool import Pool
 
 import pandas as pd
 
@@ -33,7 +35,6 @@ from kaleidoscope.deliverables import (
     PROVENANCE_COLUMNS,
     REALIZATION_COLUMNS,
     build_provenance_table,
-    collapse_match_modes,
 )
 from kaleidoscope.orf import six_frame_orfs
 from kaleidoscope.search import Hit, PeptideSearcher, normalize_il
@@ -42,6 +43,7 @@ from kaleidoscope.transcriptome import (
     build_transcript_orfs,
     iter_variant_transcript_orfs,
 )
+from kaleidoscope.translate import is_mitochondrial_contig
 from kaleidoscope.variant_paths import (
     PositionMap,
     enumerate_variant_paths,
@@ -52,6 +54,16 @@ from kaleidoscope.variants import SmallVariant
 # Read-only state shared with fork-pool workers (set in the parent before the pool is created).
 _STATE: dict = {}
 _TRANSCRIPT_BATCH_SIZE = 256
+_POOL_RESULT_BATCHES_PER_WORKER = 2
+_MATCH_MODE_BITS = {"resolved_sequence": 1, "bag_resolved": 2, "both": 3}
+_MATCH_MODE_FROM_BITS = {1: "resolved_sequence", 2: "bag_resolved", 3: "both"}
+_MISSING_SCORE = object()
+_CompactRow = tuple[object, ...]
+_UnitResult = tuple[list[_CompactRow], list[_CompactRow]]
+_PROVENANCE_MODE_INDEX = PROVENANCE_COLUMNS.index("match_mode")
+_REALIZATION_MODE_INDEX = REALIZATION_COLUMNS.index("match_mode")
+_PROVENANCE_SCORE_INDEX = PROVENANCE_COLUMNS.index("max_source_score")
+_PROVENANCE_SCORE_IDENTITY_INDEX = _PROVENANCE_SCORE_INDEX - (_PROVENANCE_MODE_INDEX < _PROVENANCE_SCORE_INDEX)
 
 
 @dataclass(frozen=True)
@@ -63,42 +75,124 @@ class _Unit:
     end: int = 0
 
 
-def _reduce(hits: list[Hit]) -> tuple[list[dict], list[dict]]:
-    """Reduce a unit's hits to (per-locus target provenance records, realization records)."""
+class _RowAccumulator:
+    """Deduplicate compact rows while retaining all match-mode evidence."""
+
+    __slots__ = ("_provenance", "_realizations")
+
+    def __init__(self) -> None:
+        self._provenance: dict[_CompactRow, int] = {}
+        self._realizations: dict[_CompactRow, int] = {}
+
+    @staticmethod
+    def _add(
+        rows: dict[_CompactRow, int],
+        row: _CompactRow,
+        mode_index: int,
+        missing_identity_index: int | None = None,
+    ) -> None:
+        mode = row[mode_index]
+        if not isinstance(mode, str) or mode not in _MATCH_MODE_BITS:
+            raise ValueError(f"unknown match mode: {mode}")
+        identity = row[:mode_index] + row[mode_index + 1 :]
+        if missing_identity_index is not None and pd.isna(identity[missing_identity_index]):
+            identity = (*identity[:missing_identity_index], _MISSING_SCORE, *identity[missing_identity_index + 1 :])
+        previous = rows.get(identity)
+        rows[identity] = _MATCH_MODE_BITS[mode] if previous is None else previous | _MATCH_MODE_BITS[mode]
+
+    @staticmethod
+    def _drain(
+        rows: dict[_CompactRow, int],
+        mode_index: int,
+        missing_identity_index: int | None = None,
+    ) -> list[_CompactRow]:
+        compact_rows: list[_CompactRow] = []
+        while rows:
+            identity, mode_bits = rows.popitem()
+            if missing_identity_index is not None and identity[missing_identity_index] is _MISSING_SCORE:
+                identity = (*identity[:missing_identity_index], float("nan"), *identity[missing_identity_index + 1 :])
+            compact_rows.append((*identity[:mode_index], _MATCH_MODE_FROM_BITS[mode_bits], *identity[mode_index:]))
+        compact_rows.reverse()
+        return compact_rows
+
+    def add_provenance(self, row: _CompactRow) -> None:
+        self._add(
+            self._provenance,
+            row,
+            _PROVENANCE_MODE_INDEX,
+            _PROVENANCE_SCORE_IDENTITY_INDEX,
+        )
+
+    def add_realization(self, row: _CompactRow) -> None:
+        self._add(self._realizations, row, _REALIZATION_MODE_INDEX)
+
+    def extend(
+        self,
+        provenance_rows: Iterable[_CompactRow],
+        realization_rows: Iterable[_CompactRow],
+    ) -> None:
+        for row in provenance_rows:
+            self.add_provenance(row)
+        for row in realization_rows:
+            self.add_realization(row)
+
+    def drain_provenance(self) -> list[_CompactRow]:
+        return self._drain(
+            self._provenance,
+            _PROVENANCE_MODE_INDEX,
+            _PROVENANCE_SCORE_IDENTITY_INDEX,
+        )
+
+    def drain_realizations(self) -> list[_CompactRow]:
+        return self._drain(self._realizations, _REALIZATION_MODE_INDEX)
+
+    def drain(self) -> _UnitResult:
+        return self.drain_provenance(), self.drain_realizations()
+
+
+def _reduce(hits: list[Hit], rows: _RowAccumulator) -> None:
+    """Reduce hits into compact, deduplicated provenance and realization rows."""
     gtf: GtfIndex = _STATE["gtf"]
     by_pat: dict[str, list[Hit]] = {}
     for h in hits:
         by_pat.setdefault(h.pattern, []).append(h)
-    records = build_provenance_table(by_pat, _STATE["query_scores"], gtf, _STATE["ref"], _STATE["sample"]).to_dict(
-        "records"
+    provenance = build_provenance_table(
+        by_pat,
+        _STATE["query_scores"],
+        gtf,
+        _STATE["ref"],
+        _STATE["sample"],
     )
-    realizations: list[dict] = []
+    for record in provenance.itertuples(index=False, name=None):
+        rows.add_provenance(record)
+    del provenance, by_pat
     for h in hits:
         abs_start = h.orf.aa_offset + h.aa_start
         ref_positions = h.orf.locus.resolve(abs_start, h.match_len)
-        first = next((ref_pos for ref_pos in ref_positions if ref_pos.pos >= 0), ref_positions[0])
         gstrand = h.orf.locus.genomic_strand or h.orf.locus.strand
-        realizations.append(
-            {
-                "pattern": h.pattern,
-                "query_sequence": h.query_sequence,
-                "resolved_seq": normalize_il(h.resolved_seq),
-                "match_mode": h.match_mode,
-                "category": gtf.categorize_locus(first, gstrand),
-                "is_decoy": h.orf.locus.is_decoy,
-                "locus_type": h.orf.locus.track,
-                "allele_path": "alternate" if overlapping_variant_ids(ref_positions) else "reference",
-            }
+        rows.add_realization(
+            (
+                h.pattern,
+                h.query_sequence,
+                normalize_il(h.resolved_seq),
+                h.match_mode,
+                "fragment_exact" in h.search_routes,
+                "bag_seeded" in h.search_routes,
+                gtf.categorize_path(ref_positions, gstrand),
+                h.orf.locus.is_decoy,
+                h.orf.locus.track,
+                "alternate" if overlapping_variant_ids(ref_positions) else "reference",
+            )
         )
-    return records, realizations
 
 
-def _genome_unit(unit: _Unit) -> tuple[list[dict], list[dict]]:
+def _genome_unit(unit: _Unit) -> _UnitResult:
     paths: dict[tuple[str, str], tuple[str, CoordinateMap]] = _STATE["paths"]
     searcher: PeptideSearcher = _STATE["searcher"]
     min_len: int = _STATE["min_realized_len"]
     overlap: int = _STATE["overlap"]
     sequence, coordinate_map = paths[(unit.chrom, unit.allele_path)]
+    rows = _RowAccumulator()
     start, owned_end = unit.start, unit.end
     search_end = min(owned_end + overlap, len(sequence))
 
@@ -110,6 +204,7 @@ def _genome_unit(unit: _Unit) -> tuple[list[dict], list[dict]]:
         min_len,
         axis_start=start,
         axis_length=len(sequence),
+        mitochondrial=is_mitochondrial_contig(unit.chrom),
     )
 
     decoy_source_start = len(sequence) - search_end
@@ -128,8 +223,10 @@ def _genome_unit(unit: _Unit) -> tuple[list[dict], list[dict]]:
         axis_start=start,
         axis_length=len(sequence),
         mapping_reversed=True,
+        mitochondrial=is_mitochondrial_contig(unit.chrom),
     )
-    return _reduce(searcher.search(target_orfs) + searcher.search(decoy_orfs))
+    _reduce(searcher.search(target_orfs) + searcher.search(decoy_orfs), rows)
+    return rows.drain()
 
 
 def _anchor_hits(hits: list[Hit], anchor_id: str) -> list[Hit]:
@@ -142,7 +239,7 @@ def _anchor_hits(hits: list[Hit], anchor_id: str) -> list[Hit]:
     return retained
 
 
-def _variant_genome_unit(unit: _Unit) -> tuple[list[dict], list[dict]]:
+def _variant_genome_unit(unit: _Unit) -> _UnitResult:
     sequence: str = _STATE["ref"][unit.chrom]
     variants: list[SmallVariant] = _STATE["variants"].get(unit.chrom, [])
     variant_positions: list[int] = _STATE["variant_positions"].get(unit.chrom, [])
@@ -150,7 +247,11 @@ def _variant_genome_unit(unit: _Unit) -> tuple[list[dict], list[dict]]:
     min_len: int = _STATE["min_realized_len"]
     overlap: int = _STATE["overlap"]
     first = bisect.bisect_left(variant_positions, unit.start)
-    last_owned = bisect.bisect_left(variant_positions, unit.end)
+    last_owned = (
+        bisect.bisect_right(variant_positions, unit.end)
+        if unit.end == len(sequence)
+        else bisect.bisect_left(variant_positions, unit.end)
+    )
     reach = min(len(sequence), unit.end + overlap)
     for variant in variants[first:last_owned]:
         reach = max(reach, min(len(sequence), variant.pos + len(variant.ref) + overlap))
@@ -161,8 +262,7 @@ def _variant_genome_unit(unit: _Unit) -> tuple[list[dict], list[dict]]:
         last += 1
     candidates = genome_sequence_variants(unit.chrom, variants[first:last])
 
-    records: list[dict] = []
-    realizations: list[dict] = []
+    rows = _RowAccumulator()
 
     def position_at(position: int) -> RefPos:
         return RefPos(unit.chrom, position, None, is_inserted=False)
@@ -175,25 +275,33 @@ def _variant_genome_unit(unit: _Unit) -> tuple[list[dict], list[dict]]:
         owned_start=unit.start,
         owned_end=unit.end,
     ):
-        target_orfs = six_frame_orfs(path.sequence, path.coordinate_map, min_len)
+        target_orfs = six_frame_orfs(
+            path.sequence,
+            path.coordinate_map,
+            min_len,
+            axis_start=path.axis_start,
+            axis_length=path.axis_length,
+            mitochondrial=is_mitochondrial_contig(unit.chrom),
+        )
         decoy_map = PositionMap(path.coordinate_map.positions[::-1])
         decoy_orfs = six_frame_orfs(
             path.sequence[::-1],
             decoy_map,
             min_len,
+            axis_start=max(0, path.axis_length - path.axis_start - len(path.sequence)),
+            axis_length=path.axis_length,
             is_decoy=True,
             mapping_reversed=True,
+            mitochondrial=is_mitochondrial_contig(unit.chrom),
         )
         hits = _anchor_hits(searcher.search(target_orfs) + searcher.search(decoy_orfs), path.anchor_id)
         if not hits:
             continue
-        path_records, path_realizations = _reduce(hits)
-        records.extend(path_records)
-        realizations.extend(path_realizations)
-    return records, realizations
+        _reduce(hits, rows)
+    return rows.drain()
 
 
-def _transcript_unit(unit: _Unit) -> tuple[list[dict], list[dict]]:
+def _transcript_unit(unit: _Unit) -> _UnitResult:
     paths: dict[tuple[str, str], tuple[str, CoordinateMap]] = _STATE["paths"]
     exons: dict[str, list[Exon]] = _STATE["exons"]
     searcher: PeptideSearcher = _STATE["searcher"]
@@ -204,8 +312,7 @@ def _transcript_unit(unit: _Unit) -> tuple[list[dict], list[dict]]:
         for transcript_id, transcript_exons in exons.items()
         if transcript_exons and transcript_exons[0].chrom == unit.chrom
     )
-    records: list[dict] = []
-    realizations: list[dict] = []
+    rows = _RowAccumulator()
     for batch in batched(transcript_items, _TRANSCRIPT_BATCH_SIZE, strict=False):
         orfs = build_transcript_orfs(
             dict(batch),
@@ -213,21 +320,18 @@ def _transcript_unit(unit: _Unit) -> tuple[list[dict], list[dict]]:
             min_len,
             include_decoys=True,
         )
-        batch_records, batch_realizations = _reduce(searcher.search(orfs))
-        records.extend(batch_records)
-        realizations.extend(batch_realizations)
-    return records, realizations
+        _reduce(searcher.search(orfs), rows)
+    return rows.drain()
 
 
-def _variant_transcript_unit(unit: _Unit) -> tuple[list[dict], list[dict]]:
+def _variant_transcript_unit(unit: _Unit) -> _UnitResult:
     exons = {
         transcript_id: transcript_exons
         for transcript_id, transcript_exons in _STATE["exons"].items()
         if transcript_exons and transcript_exons[0].chrom == unit.chrom
     }
     searcher: PeptideSearcher = _STATE["searcher"]
-    records: list[dict] = []
-    realizations: list[dict] = []
+    rows = _RowAccumulator()
     for anchor_id, orfs in iter_variant_transcript_orfs(
         exons,
         _STATE["ref"],
@@ -238,13 +342,11 @@ def _variant_transcript_unit(unit: _Unit) -> tuple[list[dict], list[dict]]:
         hits = _anchor_hits(searcher.search(orfs), anchor_id)
         if not hits:
             continue
-        path_records, path_realizations = _reduce(hits)
-        records.extend(path_records)
-        realizations.extend(path_realizations)
-    return records, realizations
+        _reduce(hits, rows)
+    return rows.drain()
 
 
-def _run_unit(unit: _Unit) -> tuple[list[dict], list[dict]]:
+def _run_unit(unit: _Unit) -> _UnitResult:
     handlers = {
         "genome": _genome_unit,
         "transcript": _transcript_unit,
@@ -254,14 +356,24 @@ def _run_unit(unit: _Unit) -> tuple[list[dict], list[dict]]:
     return handlers[unit.kind](unit)
 
 
-def _merge(results: list[tuple[list[dict], list[dict]]]) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Combine per-unit reductions into deduplicated provenance and realization tables."""
-    prov_rows: list[dict] = []
-    real_rows: list[dict] = []
-    for records, realizations in results:
-        prov_rows.extend(records)
-        real_rows.extend(realizations)
-    prov = collapse_match_modes(pd.DataFrame(prov_rows, columns=PROVENANCE_COLUMNS))
+def _pool_results(pool: Pool, units: list[_Unit], worker_count: int) -> Iterator[_UnitResult]:
+    """Yield ordered results with at most two units queued per worker."""
+    result_batch_size = worker_count * _POOL_RESULT_BATCHES_PER_WORKER
+    for unit_batch in batched(units, result_batch_size, strict=False):
+        yield from pool.imap(_run_unit, unit_batch, chunksize=1)
+
+
+def _merge(results: Iterable[_UnitResult]) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Incrementally merge unit reductions into exact global row identities."""
+    rows = _RowAccumulator()
+    for provenance_rows, realization_rows in results:
+        rows.extend(provenance_rows, realization_rows)
+        provenance_rows.clear()
+        realization_rows.clear()
+
+    prov_rows = rows.drain_provenance()
+    prov = pd.DataFrame(prov_rows, columns=PROVENANCE_COLUMNS)
+    del prov_rows
     provenance_grain = [
         "peptide",
         "pattern",
@@ -274,7 +386,10 @@ def _merge(results: list[tuple[list[dict], list[dict]]]) -> tuple[pd.DataFrame, 
     ]
     if len(prov):
         prov = prov.sort_values(provenance_grain, kind="stable").reset_index(drop=True)
-    realizations = collapse_match_modes(pd.DataFrame(real_rows, columns=REALIZATION_COLUMNS))
+
+    real_rows = rows.drain_realizations()
+    realizations = pd.DataFrame(real_rows, columns=REALIZATION_COLUMNS)
+    del real_rows
     if len(realizations):
         realization_grain = [column for column in REALIZATION_COLUMNS if column != "match_mode"]
         realizations = realizations.sort_values(realization_grain, kind="stable").reset_index(drop=True)
@@ -319,8 +434,13 @@ def map_peptides(  # noqa: PLR0913  (search entry point: one parameter per data 
          pattern, query sequence, resolved sequence, category, track, and allele path).
     """
     n_workers = n_workers or 1
+    unknown_variant_contigs = set(variants) - set(ref)
+    if unknown_variant_contigs:
+        raise ValueError(
+            f"small-variant contigs are absent from the reference FASTA: {sorted(unknown_variant_contigs)}"
+        )
     ordered_variants = {
-        chrom: sorted(chrom_variants, key=lambda variant: (variant.pos, variant.vid))
+        chrom: sorted(chrom_variants, key=lambda variant: (variant.pos, variant.event_id))
         for chrom, chrom_variants in variants.items()
     }
     paths: dict[tuple[str, str], tuple[str, CoordinateMap]] = {}
@@ -362,11 +482,9 @@ def map_peptides(  # noqa: PLR0913  (search entry point: one parameter per data 
     )
     worker_count = max(1, min(n_workers, len(units)))
     if worker_count == 1:
-        results = [_run_unit(unit) for unit in units]
-    else:
-        with mp.get_context("fork").Pool(worker_count) as pool:
-            results = pool.map(_run_unit, units)
-    return _merge(results)
+        return _merge(map(_run_unit, units))
+    with mp.get_context("fork").Pool(worker_count) as pool:
+        return _merge(_pool_results(pool, units, worker_count))
 
 
 def default_workers() -> int:

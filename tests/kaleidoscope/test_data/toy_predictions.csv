@@ -1,4 +1,4 @@
-peptide_prediction_detokenized_unmodified,score,sequence_with_bags
-MACKDEFGHIK,0.3,MACKDEFGHIK
-MACKDEFGHIK,-0.5,MACKDEFGHIK
-SHORT,-0.1,SHORT
+spec_idx,beam_rank,peptide_prediction_detokenized_unmodified,score,sequence_with_bags,score_population_complete
+0,0,MACKDEFGHIK,0.3,MACKDEFGHIK,true
+1,0,MACKDEFGHIK,-0.5,MACKDEFGHIK,true
+2,0,SHORT,-0.1,SHORT,true

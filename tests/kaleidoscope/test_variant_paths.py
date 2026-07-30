@@ -42,3 +42,31 @@ def test_overlapping_variants_are_alternative_not_stacked():
         ("deletion", "AA"),
         ("snv", "AAGA"),
     ]
+
+
+def test_terminal_insertion_is_owned_by_the_final_window():
+    paths = list(
+        enumerate_variant_paths(
+            "ATG",
+            genome_sequence_variants("1", [SmallVariant(3, "", "AAA", "terminal")]),
+            flank=3,
+            position_at=lambda position: RefPos("1", position, None, is_inserted=False),
+            owned_start=0,
+            owned_end=3,
+        )
+    )
+
+    assert [(path.sequence, path.axis_length) for path in paths] == [("ATGAAA", 6)]
+
+
+def test_frameshifting_path_reports_personalized_axis_length():
+    paths = list(
+        enumerate_variant_paths(
+            "ATG",
+            genome_sequence_variants("1", [SmallVariant(1, "", "A", "insertion")]),
+            flank=3,
+            position_at=lambda position: RefPos("1", position, None, is_inserted=False),
+        )
+    )
+
+    assert paths[0].axis_length == 4

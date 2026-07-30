@@ -201,13 +201,13 @@ def build_personalized_chromosome(  # noqa: C901, PLR0915  (one cohesive left-to
         ref_end = variant.pos + len(variant.ref)
         if variant.pos < 0 or ref_end > len(ref_seq):
             raise ValueError(
-                f"variant {variant.vid} REF span {chrom}:{variant.pos + 1}-{ref_end} "
+                f"variant {variant.event_id} REF span {chrom}:{variant.pos + 1}-{ref_end} "
                 f"is outside a reference sequence of length {len(ref_seq)}"
             )
         observed = ref_seq[variant.pos : ref_end]
         if observed.upper() != variant.ref.upper():
             raise ValueError(
-                f"variant {variant.vid} REF mismatch at {chrom}:{variant.pos + 1}: "
+                f"variant {variant.event_id} REF mismatch at {chrom}:{variant.pos + 1}: "
                 f"VCF has {variant.ref!r}, FASTA has {observed!r}"
             )
 
@@ -244,26 +244,26 @@ def build_personalized_chromosome(  # noqa: C901, PLR0915  (one cohesive left-to
     # insertion span does not overlap an adjacent SNV's span, so it must be applied (not skipped
     # by the `v.pos < r` overlap rule). Among non-insertions, longer REF (deletions) first keeps
     # genuine REF-span overlaps deterministic.
-    for v in sorted(variants, key=lambda x: (x.pos, 0 if x.ref == "" else 1, -len(x.ref), x.vid)):
+    for v in sorted(variants, key=lambda x: (x.pos, 0 if x.ref == "" else 1, -len(x.ref), x.event_id)):
         if v.pos < r:
             continue  # REF span overlaps an already-applied variant
         emit_match(v.pos - r, r)
         r = v.pos
         if v.ref == "" and v.alt:  # insertion before reference base r
-            blocks.append(Block(p, len(v.alt), chrom, v.pos, "ins", v.vid, tuple(pending_deletions)))
+            blocks.append(Block(p, len(v.alt), chrom, v.pos, "ins", v.event_id, tuple(pending_deletions)))
             seq_parts.append(v.alt)
             p += len(v.alt)
         elif v.alt == "" and v.ref:  # deletion; defer its id to the first surviving downstream base
-            pending_deletions.append((v.vid, v.pos, v.pos + len(v.ref)))
+            pending_deletions.append((v.event_id, v.pos, v.pos + len(v.ref)))
             r += len(v.ref)
         elif len(v.ref) == len(v.alt):  # SNV or equal-length MNV
-            blocks.append(Block(p, len(v.alt), chrom, v.pos, "match", v.vid, take_pending()))
+            blocks.append(Block(p, len(v.alt), chrom, v.pos, "match", v.event_id, take_pending()))
             seq_parts.append(v.alt)
             p += len(v.alt)
             r += len(v.ref)
         else:  # delins: decompose into del(ref) + ins(alt)
-            pending_deletions.append((v.vid, v.pos, v.pos + len(v.ref)))
-            blocks.append(Block(p, len(v.alt), chrom, v.pos, "ins", v.vid, tuple(pending_deletions)))
+            pending_deletions.append((v.event_id, v.pos, v.pos + len(v.ref)))
+            blocks.append(Block(p, len(v.alt), chrom, v.pos, "ins", v.event_id, tuple(pending_deletions)))
             seq_parts.append(v.alt)
             p += len(v.alt)
             r += len(v.ref)

@@ -9,6 +9,13 @@ _AAS = "FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG"
 CODON_TABLE: dict[str, str] = {
     a + b + c: _AAS[i] for i, (a, b, c) in enumerate((x, y, z) for x in _BASES for y in _BASES for z in _BASES)
 }
+MITOCHONDRIAL_CODON_TABLE = {
+    **CODON_TABLE,
+    "ATA": "M",
+    "TGA": "W",
+    "AGA": "*",
+    "AGG": "*",
+}
 _BASE_CODES = np.full(256, 4, dtype=np.uint8)
 _BASE_CODES[np.frombuffer(_BASES.encode("ascii"), dtype=np.uint8)] = np.arange(4, dtype=np.uint8)
 _TRANSLATION_TABLE = np.full(125, ord("X"), dtype=np.uint8)
@@ -18,8 +25,15 @@ for _index, _aa in enumerate(_AAS):
 _VECTORIZED_MIN_BASES = 150
 
 
-def translate_frame(seq: str, frame: int) -> str:
-    """Translate ``seq[frame:]`` codon by codon; non-ACGT codon -> ``"X"``, trailing 1-2 nt dropped.
+def is_mitochondrial_contig(chrom: str) -> bool:
+    """Return whether a human reference contig uses the vertebrate mitochondrial code."""
+    normalized = chrom.strip().upper()
+    normalized = normalized.removeprefix("CHR")
+    return normalized in {"M", "MT"}
+
+
+def translate_frame(seq: str, frame: int, *, mitochondrial: bool = False) -> str:
+    """Translate one frame; ambiguous codons become ``"X"`` and trailing bases are dropped.
 
     Parameters
     ----------
@@ -27,6 +41,8 @@ def translate_frame(seq: str, frame: int) -> str:
         Nucleotide sequence.
     frame : int
         Reading-frame offset (0, 1, or 2).
+    mitochondrial : bool, optional
+        Use the vertebrate mitochondrial genetic code. The default is ``False``.
 
     Returns
     -------
@@ -36,6 +52,9 @@ def translate_frame(seq: str, frame: int) -> str:
     usable_bases = (len(seq) - frame) // 3 * 3
     if usable_bases <= 0:
         return ""
+    if mitochondrial:
+        end = frame + usable_bases
+        return "".join(MITOCHONDRIAL_CODON_TABLE.get(seq[index : index + 3], "X") for index in range(frame, end, 3))
     if usable_bases < _VECTORIZED_MIN_BASES:
         end = frame + usable_bases
         return "".join(CODON_TABLE.get(seq[index : index + 3], "X") for index in range(frame, end, 3))
@@ -51,22 +70,25 @@ def translate_frame(seq: str, frame: int) -> str:
 
 
 def iter_orfs(aa: str, min_len: int) -> Iterator[tuple[int, str]]:
-    """Yield ``(aa_offset, orf)`` for maximal stop-free runs of length >= ``min_len``.
+    """Yield ``(aa_offset, orf)`` for maximal unambiguous runs.
+
+    Stop codons and unknown codons both terminate an ORF, so peptide queries
+    cannot match through ambiguous reference bases.
 
     Parameters
     ----------
     aa : str
-        Amino-acid sequence (may contain ``"*"`` stop characters).
+        Amino-acid sequence containing ``"*"`` stops or ``"X"`` unknowns.
     min_len : int
         Minimum length of a reported ORF.
 
     Yields
     ------
     tuple[int, str]
-        The amino-acid offset of each stop-free run and the run itself.
+        The amino-acid offset of each unambiguous run and the run itself.
     """
     offset = 0
-    for chunk in aa.split("*"):
+    for chunk in aa.replace("X", "*").split("*"):
         if len(chunk) >= min_len:
             yield offset, chunk
         offset += len(chunk) + 1

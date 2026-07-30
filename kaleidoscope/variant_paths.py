@@ -22,7 +22,7 @@ class SequenceVariant:
     pos: int
     ref: str
     alt: str
-    vid: str
+    event_id: str
     chrom: str
     ref_start: int
     ref_end: int
@@ -48,6 +48,8 @@ class VariantPath:
     sequence: str
     coordinate_map: PositionMap
     anchor_id: str
+    axis_start: int
+    axis_length: int
 
 
 def genome_sequence_variants(chrom: str, variants: list[SmallVariant]) -> list[SequenceVariant]:
@@ -57,7 +59,7 @@ def genome_sequence_variants(chrom: str, variants: list[SmallVariant]) -> list[S
             pos=variant.pos,
             ref=variant.ref,
             alt=variant.alt,
-            vid=variant.vid,
+            event_id=variant.event_id,
             chrom=chrom,
             ref_start=variant.pos,
             ref_end=variant.pos + len(variant.ref),
@@ -68,7 +70,7 @@ def genome_sequence_variants(chrom: str, variants: list[SmallVariant]) -> list[S
 
 
 def _variant_sort_key(variant: SequenceVariant) -> tuple[int, int, int, str]:
-    return (variant.pos, 0 if variant.ref == "" else 1, -len(variant.ref), variant.vid)
+    return (variant.pos, 0 if variant.ref == "" else 1, -len(variant.ref), variant.event_id)
 
 
 def _with_variant_id(position: RefPos, variant_id: str) -> RefPos:
@@ -122,12 +124,12 @@ def enumerate_variant_paths(  # noqa: C901, PLR0913, PLR0915  (bounded sequence-
         end = variant.pos + len(variant.ref)
         if variant.pos < 0 or end > len(reference):
             raise ValueError(
-                f"variant {variant.vid} span {variant.pos}:{end} is outside a sequence of length {len(reference)}"
+                f"variant {variant.event_id} span {variant.pos}:{end} is outside a sequence of length {len(reference)}"
             )
         observed = reference[variant.pos : end]
         if observed.upper() != variant.ref.upper():
             raise ValueError(
-                f"variant {variant.vid} REF mismatch on sequence axis at {variant.pos}: "
+                f"variant {variant.event_id} REF mismatch on sequence axis at {variant.pos}: "
                 f"expected {variant.ref!r}, observed {observed!r}"
             )
 
@@ -159,7 +161,8 @@ def enumerate_variant_paths(  # noqa: C901, PLR0913, PLR0915  (bounded sequence-
         if len(current.ref) == len(current.alt):
             chars.extend(current.alt)
             mapped = [
-                _with_variant_id(position_at(current.pos + offset), current.vid) for offset in range(len(current.alt))
+                _with_variant_id(position_at(current.pos + offset), current.event_id)
+                for offset in range(len(current.alt))
             ]
             if mapped and pending:
                 mapped[0] = replace(mapped[0], deletion_spans=mapped[0].deletion_spans + pending)
@@ -168,14 +171,14 @@ def enumerate_variant_paths(  # noqa: C901, PLR0913, PLR0915  (bounded sequence-
         else:
             deletion_span: tuple[tuple[str, int, int], ...] = ()
             if current.ref:
-                deletion_span = ((current.vid, current.ref_start, current.ref_end),)
+                deletion_span = ((current.event_id, current.ref_start, current.ref_end),)
                 pending += deletion_span
             if current.alt:
                 chars.extend(current.alt)
                 inserted = RefPos(
                     current.chrom,
                     current.event_pos,
-                    current.vid,
+                    current.event_id,
                     is_inserted=True,
                     deletion_spans=pending,
                 )
@@ -187,6 +190,7 @@ def enumerate_variant_paths(  # noqa: C901, PLR0913, PLR0915  (bounded sequence-
         next_index: int,
         cursor: int,
         remaining: int,
+        axis_delta: int,
         chars: list[str],
         positions: list[RefPos],
         pending: tuple[tuple[str, int, int], ...],
@@ -194,12 +198,24 @@ def enumerate_variant_paths(  # noqa: C901, PLR0913, PLR0915  (bounded sequence-
         while next_index < len(ordered) and ordered[next_index].pos < cursor:
             next_index += 1
         if remaining <= 0 or cursor >= len(reference):
-            yield VariantPath("".join(chars), PositionMap(tuple(positions)), ordered[anchor_index].vid)
+            yield VariantPath(
+                "".join(chars),
+                PositionMap(tuple(positions)),
+                ordered[anchor_index].event_id,
+                start,
+                len(reference) + axis_delta,
+            )
             return
         if next_index >= len(ordered):
             finish = min(len(reference), cursor + remaining)
             append_reference(chars, positions, cursor, finish, pending)
-            yield VariantPath("".join(chars), PositionMap(tuple(positions)), ordered[anchor_index].vid)
+            yield VariantPath(
+                "".join(chars),
+                PositionMap(tuple(positions)),
+                ordered[anchor_index].event_id,
+                start,
+                len(reference) + axis_delta,
+            )
             return
 
         downstream = ordered[next_index]
@@ -207,7 +223,13 @@ def enumerate_variant_paths(  # noqa: C901, PLR0913, PLR0915  (bounded sequence-
         if gap >= remaining:
             finish = cursor + remaining
             append_reference(chars, positions, cursor, finish, pending)
-            yield VariantPath("".join(chars), PositionMap(tuple(positions)), ordered[anchor_index].vid)
+            yield VariantPath(
+                "".join(chars),
+                PositionMap(tuple(positions)),
+                ordered[anchor_index].event_id,
+                start,
+                len(reference) + axis_delta,
+            )
             return
 
         base_chars = chars.copy()
@@ -220,6 +242,7 @@ def enumerate_variant_paths(  # noqa: C901, PLR0913, PLR0915  (bounded sequence-
             next_index + 1,
             downstream.pos,
             branch_remaining,
+            axis_delta,
             base_chars.copy(),
             base_positions.copy(),
             branch_pending,
@@ -233,13 +256,15 @@ def enumerate_variant_paths(  # noqa: C901, PLR0913, PLR0915  (bounded sequence-
             next_index + 1,
             alt_cursor,
             branch_remaining - len(downstream.alt),
+            axis_delta + len(downstream.alt) - len(downstream.ref),
             alt_chars,
             alt_positions,
             alt_pending,
         )
 
     for anchor_index, anchor in enumerate(ordered):
-        if not (owned_start <= anchor.pos < axis_end):
+        owns_terminal_insertion = anchor.pos == len(reference) == axis_end and not anchor.ref
+        if not (owned_start <= anchor.pos < axis_end or owns_terminal_insertion):
             continue
         start = max(0, anchor.pos - flank)
         chars: list[str] = []
@@ -251,6 +276,7 @@ def enumerate_variant_paths(  # noqa: C901, PLR0913, PLR0915  (bounded sequence-
             anchor_index + 1,
             cursor,
             flank,
+            len(anchor.alt) - len(anchor.ref),
             chars,
             positions,
             pending,

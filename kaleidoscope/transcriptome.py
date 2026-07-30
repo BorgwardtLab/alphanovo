@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 
 from kaleidoscope.coordinate_map import CoordinateMap, RefPos, SupportsRefLookup
 from kaleidoscope.orf import Orf, OrfLocus, revcomp
-from kaleidoscope.translate import iter_orfs, translate_frame
+from kaleidoscope.translate import is_mitochondrial_contig, iter_orfs, translate_frame
 from kaleidoscope.variant_paths import (
     PositionMap,
     SequenceVariant,
@@ -26,24 +26,65 @@ class Exon:
     strand: str
 
 
-def read_exons(path: str) -> dict[str, list[Exon]]:
-    """Read exon features from a GTF, keyed by transcript_id and sorted by genomic start."""
+def read_exons(path: str) -> dict[str, list[Exon]]:  # noqa: C901
+    """Read and validate exon features keyed by transcript ID."""
     out: dict[str, list[Exon]] = {}
+    transcript_axes: dict[str, tuple[str, str]] = {}
+    seen: dict[str, set[Exon]] = {}
     with open(path) as fh:
-        for line in fh:
+        for line_number, line in enumerate(fh, start=1):
             if line.startswith("#"):
                 continue
-            f = line.rstrip("\n").split("\t")
-            if len(f) < 9 or f[2] != "exon":
+            fields = line.rstrip("\n").split("\t")
+            if len(fields) < 9 or fields[2] != "exon":
                 continue
-            m = _TX.search(f[8])
-            if not m:
-                continue
-            tx_id = m.group(1)
-            out.setdefault(tx_id, []).append(Exon(f[0], int(f[3]) - 1, int(f[4]), f[6]))
-    for tx_exons in out.values():
-        tx_exons.sort(key=lambda e: e.start)
+            match = _TX.search(fields[8])
+            if not match:
+                raise ValueError(f"GTF exon at line {line_number} has no transcript_id")
+            transcript_id = match.group(1)
+            chrom, strand = fields[0], fields[6]
+            if strand not in {"+", "-"}:
+                raise ValueError(f"GTF exon at line {line_number} has invalid strand {strand!r}")
+            try:
+                start, end = int(fields[3]) - 1, int(fields[4])
+            except ValueError as error:
+                raise ValueError(f"GTF exon at line {line_number} has invalid coordinates") from error
+            if start < 0 or end <= start:
+                raise ValueError(f"GTF exon at line {line_number} has invalid coordinates")
+            axis = (chrom, strand)
+            previous_axis = transcript_axes.setdefault(transcript_id, axis)
+            if previous_axis != axis:
+                raise ValueError(
+                    f"transcript {transcript_id!r} spans multiple contigs or strands: {previous_axis} and {axis}"
+                )
+            exon = Exon(chrom, start, end, strand)
+            if exon not in seen.setdefault(transcript_id, set()):
+                seen[transcript_id].add(exon)
+                out.setdefault(transcript_id, []).append(exon)
+    for transcript_exons in out.values():
+        transcript_exons.sort(key=lambda exon: exon.start)
     return out
+
+
+def validate_exons_against_reference(
+    exons_by_transcript: dict[str, list[Exon]],
+    reference: dict[str, str],
+) -> None:
+    """Validate that the GTF contributes bounded transcripts to the reference."""
+    overlapping = False
+    for transcript_id, exons in exons_by_transcript.items():
+        for exon in exons:
+            sequence = reference.get(exon.chrom)
+            if sequence is None:
+                continue
+            overlapping = True
+            if exon.end > len(sequence):
+                raise ValueError(
+                    f"transcript {transcript_id!r} exon {exon.chrom}:{exon.start}-{exon.end} "
+                    f"exceeds reference contig length {len(sequence)}"
+                )
+    if not overlapping:
+        raise ValueError("annotation GTF has no exon contigs present in the reference FASTA")
 
 
 class _TranscriptMap:
@@ -90,25 +131,28 @@ def _transcript_deletion_spans(
     return {genome_pos: tuple(spans) for genome_pos, spans in by_position.items()}
 
 
-def _sequence_orfs(
+def _sequence_orfs(  # noqa: PLR0913
     sequence: str,
     coordinate_map: SupportsRefLookup,
     genomic_strand: str,
     min_len: int,
     *,
     is_decoy: bool,
+    axis_start: int = 0,
+    mitochondrial: bool = False,
 ) -> list[Orf]:
     orfs: list[Orf] = []
     for frame in (0, 1, 2):
-        aa = translate_frame(sequence, frame)
+        aa = translate_frame(sequence, frame, mitochondrial=mitochondrial)
         locus = OrfLocus(
             "transcript",
             "+",
-            frame,
+            (axis_start + frame) % 3,
             len(sequence),
             coordinate_map,
             is_decoy=is_decoy,
             genomic_strand=genomic_strand,
+            local_frame=frame,
         )
         for aa_offset, orf in iter_orfs(aa, min_len):
             orfs.append(Orf(orf, aa_offset, locus))
@@ -173,10 +217,28 @@ def build_transcript_orfs(
             gpos.reverse()
 
         transcript_map = _TranscriptMap(gpos, gmap, deletion_spans)
-        orfs.extend(_sequence_orfs(tx_seq, transcript_map, strand, min_len, is_decoy=False))
+        orfs.extend(
+            _sequence_orfs(
+                tx_seq,
+                transcript_map,
+                strand,
+                min_len,
+                is_decoy=False,
+                mitochondrial=is_mitochondrial_contig(chrom),
+            )
+        )
         if include_decoys:
             decoy_map = _TranscriptMap(gpos[::-1], gmap, deletion_spans)
-            orfs.extend(_sequence_orfs(tx_seq[::-1], decoy_map, strand, min_len, is_decoy=True))
+            orfs.extend(
+                _sequence_orfs(
+                    tx_seq[::-1],
+                    decoy_map,
+                    strand,
+                    min_len,
+                    is_decoy=True,
+                    mitochondrial=is_mitochondrial_contig(chrom),
+                )
+            )
     return orfs
 
 
@@ -225,7 +287,7 @@ def _project_variant_to_transcript(
         pos=axis_pos,
         ref=ref,
         alt=alt,
-        vid=variant.vid,
+        event_id=variant.event_id,
         chrom=exons[0].chrom,
         ref_start=variant.pos,
         ref_end=ref_end,
@@ -297,7 +359,9 @@ def iter_variant_transcript_orfs(
                 path.coordinate_map,
                 strand,
                 min_len,
+                axis_start=path.axis_start,
                 is_decoy=False,
+                mitochondrial=is_mitochondrial_contig(chrom),
             )
             decoy_map = PositionMap(path.coordinate_map.positions[::-1])
             decoy_orfs = _sequence_orfs(
@@ -305,6 +369,8 @@ def iter_variant_transcript_orfs(
                 decoy_map,
                 strand,
                 min_len,
+                axis_start=max(0, path.axis_length - path.axis_start - len(path.sequence)),
                 is_decoy=True,
+                mitochondrial=is_mitochondrial_contig(chrom),
             )
             yield path.anchor_id, target_orfs + decoy_orfs

@@ -30,6 +30,15 @@ def test_decoy_flag_propagates():
     assert all(o.locus.is_decoy for o in orfs)
 
 
+def test_mitochondrial_orfs_use_the_vertebrate_code():
+    ref = "ATATGATAA"
+    seq, coordinate_map = build_personalized_chromosome("MT", ref, [])
+
+    orfs = six_frame_orfs(seq, coordinate_map, min_len=2, mitochondrial=True)
+
+    assert any(orf.locus.strand == "+" and orf.seq == "MW" for orf in orfs)
+
+
 def test_window_frames_are_reported_on_the_full_sequence_axis():
     ref = "AATGGCTTGTAAA"
     seq, coordinate_map = build_personalized_chromosome("1", ref, [])

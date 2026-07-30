@@ -1,9 +1,11 @@
 import numpy as np
 import pandas as pd
+import pytest
 
 import kaleidoscope.parallel as parallel_module
 from kaleidoscope.annotate import GtfIndex
 from kaleidoscope.coordinate_map import build_personalized_chromosome
+from kaleidoscope.deliverables import add_mapping_ids
 from kaleidoscope.orf import revcomp
 from kaleidoscope.parallel import map_peptides
 from kaleidoscope.search import PeptideSearcher, normalize_il
@@ -34,8 +36,8 @@ def _coding_gtf(tmp_path, n: int) -> GtfIndex:
     p = tmp_path / "g.gtf"
     p.write_text(
         f'1\ts\tgene\t1\t{n}\t.\t+\t.\tgene_biotype "protein_coding";\n'
-        f'1\ts\texon\t1\t{n}\t.\t+\t.\tgene_biotype "protein_coding";\n'
-        f'1\ts\tCDS\t1\t{n}\t.\t+\t0\tgene_biotype "protein_coding";\n'
+        f'1\ts\texon\t1\t{n}\t.\t+\t.\ttranscript_id "tx"; gene_biotype "protein_coding";\n'
+        f'1\ts\tCDS\t1\t{n}\t.\t+\t0\ttranscript_id "tx"; gene_biotype "protein_coding";\n'
     )
     return GtfIndex.from_file(str(p))
 
@@ -46,6 +48,22 @@ def _queries(*patterns):
 
 def _query_scores(scores):
     return {(pattern, normalize_il(pattern)): score for pattern, score in scores.items()}
+
+
+def test_rejects_variant_contigs_absent_from_reference():
+    searcher = PeptideSearcher(_queries("MACK"))
+
+    with pytest.raises(ValueError, match="absent from the reference"):
+        map_peptides(
+            {"1": "ATGGCTTGTTAA"},
+            {"chr1": [SmallVariant(3, "G", "A", "variant")]},
+            {},
+            GtfIndex(),
+            searcher,
+            _query_scores({"MACK": 0.9}),
+            "sample",
+            n_workers=1,
+        )
 
 
 def test_windowing_and_worker_count_are_equivalent(tmp_path):
@@ -76,9 +94,10 @@ def test_windowing_and_worker_count_are_equivalent(tmp_path):
 
 def _biotype_gtf(tmp_path, spans) -> GtfIndex:
     lines = []
-    for s, e, bt in spans:  # spans: (start1, end, biotype)
+    for index, (s, e, bt) in enumerate(spans):  # spans: (start1, end, biotype)
+        transcript_id = f"tx{index}"
         lines.append(f'1\ts\tgene\t{s}\t{e}\t.\t+\t.\tgene_biotype "{bt}";')
-        lines.append(f'1\ts\tCDS\t{s}\t{e}\t.\t+\t0\tgene_biotype "{bt}";')
+        lines.append(f'1\ts\tCDS\t{s}\t{e}\t.\t+\t0\ttranscript_id "{transcript_id}"; gene_biotype "{bt}";')
     p = tmp_path / "b.gtf"
     p.write_text("\n".join(lines) + "\n")
     return GtfIndex.from_file(str(p))
@@ -288,6 +307,66 @@ def test_downstream_deletion_hit_stays_reference_and_deduplicated(tmp_path):
     assert rows.iloc[0]["frame"] == 1
 
 
+def test_unrelated_query_length_does_not_change_frame_or_mapping_id(tmp_path):
+    peptide = normalize_il("MACK")
+    longer_absent = normalize_il("WWWWWWWWWWWW")
+    reference = "A" + "GGG" * 18 + "".join(_INV[amino_acid] for amino_acid in peptide) + "TAA"
+
+    def mapped_row(*, include_longer: bool) -> pd.Series:
+        patterns = _queries(peptide, longer_absent) if include_longer else _queries(peptide)
+        scores = {peptide: 0.9}
+        if include_longer:
+            scores[longer_absent] = 0.8
+        provenance, _ = map_peptides(
+            {"1": reference},
+            {},
+            {},
+            _coding_gtf(tmp_path, len(reference)),
+            PeptideSearcher(patterns),
+            _query_scores(scores),
+            "sample-a",
+            min_len=4,
+            window_size=50,
+            n_workers=1,
+        )
+        row = provenance.loc[provenance["peptide"].eq(peptide) & provenance["locus_type"].eq("genome")]
+        assert len(row) == 1
+        return add_mapping_ids(row).iloc[0]
+
+    baseline = mapped_row(include_longer=False)
+    with_longer_query = mapped_row(include_longer=True)
+
+    assert baseline["frame"] == with_longer_query["frame"] == 1
+    assert baseline["mapping_id"] == with_longer_query["mapping_id"]
+
+
+def test_transcript_frames_have_distinct_mapping_ids_for_one_physical_locus(tmp_path):
+    peptide = normalize_il("MACK")
+    sequence = "GGG" * 10 + "".join(_INV[amino_acid] for amino_acid in peptide) + "TAA"
+    exons = {
+        "frame-zero": [Exon("1", 0, len(sequence), "+")],
+        "frame-two": [Exon("1", 1, len(sequence), "+")],
+    }
+    provenance, _ = map_peptides(
+        {"1": sequence},
+        {},
+        exons,
+        _coding_gtf(tmp_path, len(sequence)),
+        PeptideSearcher(_queries(peptide)),
+        _query_scores({peptide: 0.9}),
+        "sample-a",
+        min_len=4,
+        n_workers=1,
+    )
+    transcript_rows = provenance.loc[provenance["peptide"].eq(peptide) & provenance["locus_type"].eq("transcript")]
+
+    identified = add_mapping_ids(transcript_rows)
+
+    assert set(identified["frame"]) == {0, 2}
+    assert len(set(identified["mapping_id"])) == 2
+    assert len(set(identified["physical_locus_id"])) == 1
+
+
 def test_intronic_deletion_does_not_mark_splice_peptide_alternate(tmp_path):
     peptide = normalize_il("MACK")
     coding = "".join(_INV[amino_acid] for amino_acid in peptide) + "TAA"
@@ -441,7 +520,7 @@ def test_duplicate_locus_retains_distinct_pattern_evidence(tmp_path):
 
     rows = provenance[provenance["peptide"] == peptide]
     assert set(rows["pattern"]) == {peptide, bag_pattern}
-    assert rows.set_index("pattern")["score"].to_dict() == {peptide: 0.4, bag_pattern: 0.95}
+    assert rows.set_index("pattern")["max_source_score"].to_dict() == {peptide: 0.4, bag_pattern: 0.95}
 
 
 def test_transcript_orfs_are_built_in_bounded_batches(tmp_path, monkeypatch):

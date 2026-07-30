@@ -20,27 +20,20 @@ Example
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from functools import cache
 from typing import Literal
 
 import ahocorasick
 
-from alphanovo.utils.peptides import normalize_peptide_sequence
-
-MASS_EQUIVALENCES: list[tuple[str, str]] = [
-    ("N", "GG"),  # Asparagine <-> Gly-Gly (114.04 Da)
-    ("Q", "AG"),  # Glutamine <-> Ala-Gly (128.06 Da)
-]
-
-SINGLE_TO_BAG: dict[str, Counter] = {aa: Counter(bag) for aa, bag in MASS_EQUIVALENCES}
-BAG_TO_SINGLE: dict[frozenset[tuple[str, int]], str] = {
-    frozenset(Counter(bag).items()): aa for aa, bag in MASS_EQUIVALENCES
-}
+from alphanovo.utils import mass_equivalent
+from alphanovo.utils.mass_equivalent import normalize_il
 
 MIN_ANCHOR_LENGTH = 4
 MIN_SPACED_ANCHOR_LENGTH = 3
 
 
 type ExpansionType = Literal["original", "bag_collapsed", "anchor_expanded"]
+type BagKey = tuple[tuple[str, int], ...]
 
 
 @dataclass(frozen=True)
@@ -58,13 +51,40 @@ class PatternVariant:
     expansion_type: ExpansionType
 
 
-def normalize_il(s: str) -> str:
-    """Normalize peptide by trimming, uppercasing, and collapsing I/L.
+def _bag_key(fragment: str | Counter) -> BagKey:
+    """Return a normalized, hashable multiset key for an amino-acid bag."""
+    if isinstance(fragment, str):
+        return tuple(sorted(Counter(normalize_il(fragment)).items()))
 
-    I/L are indistinguishable by mass spectrometry, so this enables
-    I/L-agnostic matching of peptide sequences.
-    """
-    return normalize_peptide_sequence(s, il_canonical="I")
+    normalized = Counter()
+    for amino_acid, count in fragment.items():
+        normalized.update({normalize_il(amino_acid): count})
+    return tuple(sorted(normalized.items()))
+
+
+@cache
+def _mass_equivalence_mappings() -> tuple[dict[str, tuple[BagKey, ...]], dict[BagKey, tuple[str, ...]]]:
+    """Build the directed single/bag mappings used by pattern expansion."""
+
+    single_to_bags: defaultdict[str, list[BagKey]] = defaultdict(list)
+    bag_to_singles: defaultdict[BagKey, list[str]] = defaultdict(list)
+
+    for raw_source, raw_replacement in mass_equivalent.build_swap_table():
+        source = normalize_il(raw_source)
+        replacement = normalize_il(raw_replacement)
+        if len(source) == 1 and len(replacement) == 2:
+            bag = _bag_key(replacement)
+            if bag not in single_to_bags[source]:
+                single_to_bags[source].append(bag)
+        elif len(source) == 2 and len(replacement) == 1:
+            bag = _bag_key(source)
+            if replacement not in bag_to_singles[bag]:
+                bag_to_singles[bag].append(replacement)
+
+    return (
+        {single: tuple(bags) for single, bags in single_to_bags.items()},
+        {bag: tuple(singles) for bag, singles in bag_to_singles.items()},
+    )
 
 
 def _flush_anchor(
@@ -195,11 +215,10 @@ def expand_pattern_variants(
     original_pattern: str,
     elements: list,
 ) -> list[PatternVariant]:
-    """Expand a parsed pattern into all mass-equivalent variants.
+    """Expand a parsed pattern into all configured mass-equivalent variants.
 
-    Generates variants by:
-    1. Collapsing bags that match mass equivalences: [GG] -> N, [AG] -> Q
-    2. Expanding anchor positions that match: N -> [GG], Q -> [AG]
+    Generates variants by collapsing two-residue bags to single residues and
+    expanding single-residue anchor positions to two-residue bags.
 
     Args:
         original_pattern: Original pattern string
@@ -207,18 +226,9 @@ def expand_pattern_variants(
 
     Returns:
         List of PatternVariant objects, always including the original.
-
-    Examples:
-        >>> elems = parse_pattern("PE[GG]TIDE")
-        >>> variants = expand_pattern_variants("PE[GG]TIDE", elems)
-        >>> len(variants)  # Original + collapsed
-        2
-        >>> elems = parse_pattern("PENTIDE")
-        >>> variants = expand_pattern_variants("PENTIDE", elems)
-        >>> len(variants)  # Original + expanded
-        2
     """
     variants: list[PatternVariant] = []
+    single_to_bags, bag_to_singles = _mass_equivalence_mappings()
 
     # Always include original
     variants.append(
@@ -232,53 +242,41 @@ def expand_pattern_variants(
     # Generate single-substitution variants
     for elem_idx, elem in enumerate(elements):
         if isinstance(elem, Counter):
-            # Bag collapse: [GG] -> N, [AG] -> Q
-            bag_key = frozenset(elem.items())
-            if bag_key not in BAG_TO_SINGLE:
-                continue
-            single_aa = BAG_TO_SINGLE[bag_key]
-
-            # Build new elements with bag replaced by single AA
-            new_elements = [*elements[:elem_idx], single_aa, *elements[elem_idx + 1 :]]
-            # Merge adjacent anchors
-            new_elements = _merge_adjacent_anchors(new_elements)
-
-            variants.append(
-                PatternVariant(
-                    original_pattern=original_pattern,
-                    elements=tuple(new_elements),
-                    expansion_type="bag_collapsed",
-                )
-            )
-        else:
-            # Anchor expansion: N -> [GG], Q -> [AG]
-            anchor = elem
-            for pos, char in enumerate(anchor):
-                if char not in SINGLE_TO_BAG:
-                    continue
-                bag = SINGLE_TO_BAG[char]
-
-                # Split anchor (already normalized from parse_pattern)
-                before = anchor[:pos] if pos > 0 else None
-                after = anchor[pos + 1 :] if pos + 1 < len(anchor) else None
-
-                # Build new elements fragment
-                new_elem_fragment: list = []
-                if before:
-                    new_elem_fragment.append(before)
-                new_elem_fragment.append(bag)
-                if after:
-                    new_elem_fragment.append(after)
-
-                new_elements = elements[:elem_idx] + new_elem_fragment + elements[elem_idx + 1 :]
+            bag_key = _bag_key(elem)
+            for single_aa in bag_to_singles.get(bag_key, ()):
+                new_elements = [*elements[:elem_idx], single_aa, *elements[elem_idx + 1 :]]
+                new_elements = _merge_adjacent_anchors(new_elements)
 
                 variants.append(
                     PatternVariant(
                         original_pattern=original_pattern,
                         elements=tuple(new_elements),
-                        expansion_type="anchor_expanded",
+                        expansion_type="bag_collapsed",
                     )
                 )
+        else:
+            anchor = elem
+            for pos, char in enumerate(anchor):
+                for bag_key in single_to_bags.get(char, ()):
+                    before = anchor[:pos] if pos > 0 else None
+                    after = anchor[pos + 1 :] if pos + 1 < len(anchor) else None
+
+                    new_elem_fragment: list = []
+                    if before:
+                        new_elem_fragment.append(before)
+                    new_elem_fragment.append(Counter(dict(bag_key)))
+                    if after:
+                        new_elem_fragment.append(after)
+
+                    new_elements = elements[:elem_idx] + new_elem_fragment + elements[elem_idx + 1 :]
+
+                    variants.append(
+                        PatternVariant(
+                            original_pattern=original_pattern,
+                            elements=tuple(new_elements),
+                            expansion_type="anchor_expanded",
+                        )
+                    )
 
     return variants
 

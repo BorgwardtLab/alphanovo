@@ -25,6 +25,8 @@ from dataclasses import dataclass
 import numpy as np
 from alphabase.spectral_library.flat import SpecLibFlat
 
+from alphanovo.utils.mass_equivalent import MassEquivalentVariant
+
 
 @dataclass
 class PartiallyResolvedSequence:
@@ -85,6 +87,23 @@ class PartiallyResolvedSequence:
         return f"PartiallyResolvedSequence({self.to_string()}, resolution={self.resolution_ratio:.1%})"
 
 
+@dataclass(frozen=True, slots=True)
+class MassEquivalentCandidateCoverage:
+    """Fragment coverage for one positional mass-equivalent candidate.
+
+    Parameters
+    ----------
+    variant : MassEquivalentVariant
+        Candidate sequence and the source interval it replaces.
+    bond_coverage : numpy.ndarray or None
+        Candidate-specific observed-cleavage mask. ``None`` means that the
+        candidate could not be annotated and therefore remains unresolved.
+    """
+
+    variant: MassEquivalentVariant
+    bond_coverage: np.ndarray | None
+
+
 def bond_coverage_from_dense(
     fragment_matrix: np.ndarray,
     frag_start_idx: int,
@@ -110,6 +129,44 @@ def bond_coverage_from_dense(
     frag_slice = fragment_matrix[frag_start_idx:frag_stop_idx]
     # A cleavage site is observed if ANY fragment type has intensity > threshold
     return np.asarray((frag_slice > intensity_threshold).any(axis=1))
+
+
+def complementary_b_y_coverage_from_dense(
+    fragment_matrix: np.ndarray,
+    fragment_types: list[str],
+    frag_start_idx: int,
+    frag_stop_idx: int,
+    intensity_threshold: float = 0.0,
+) -> np.ndarray:
+    """Extract cleavage coverage requiring complementary b- and y-ion evidence.
+
+    Parameters
+    ----------
+    fragment_matrix : numpy.ndarray
+        Dense fragment intensities with one column per charged fragment type.
+    fragment_types : list of str
+        Column names corresponding to ``fragment_matrix``.
+    frag_start_idx, frag_stop_idx : int
+        Half-open row range for one precursor.
+    intensity_threshold : float, optional
+        Minimum intensity considered observed.
+
+    Returns
+    -------
+    numpy.ndarray
+        Boolean cleavage mask. A site is covered only when at least one b-type
+        and one y-type ion exceed the threshold.
+    """
+    if fragment_matrix.shape[1] != len(fragment_types):
+        raise ValueError("fragment_types must match the dense fragment matrix columns")
+    b_columns = [index for index, name in enumerate(fragment_types) if name == "b" or name.startswith("b_")]
+    y_columns = [index for index, name in enumerate(fragment_types) if name == "y" or name.startswith("y_")]
+    if not b_columns or not y_columns:
+        raise ValueError("Complementary cleavage coverage requires both b- and y-type fragment columns")
+    fragment_slice = fragment_matrix[frag_start_idx:frag_stop_idx]
+    b_observed = (fragment_slice[:, b_columns] > intensity_threshold).any(axis=1)
+    y_observed = (fragment_slice[:, y_columns] > intensity_threshold).any(axis=1)
+    return np.asarray(b_observed & y_observed)
 
 
 def resolved_mask_from_bonds(bond_coverage: np.ndarray) -> np.ndarray:
@@ -192,6 +249,124 @@ def build_anchor_bag(
     return elements
 
 
+def _validate_mass_equivalent_candidate(
+    sequence: str,
+    candidate: MassEquivalentCandidateCoverage,
+) -> None:
+    variant = candidate.variant
+    if not 0 <= variant.start < variant.stop <= len(sequence):
+        raise ValueError(f"Candidate interval [{variant.start}, {variant.stop}) is outside {sequence!r}")
+    if sequence[variant.start : variant.stop] != variant.original:
+        raise ValueError(
+            f"Candidate source {variant.original!r} does not match "
+            f"{sequence[variant.start : variant.stop]!r} at [{variant.start}, {variant.stop})"
+        )
+    expected_sequence = sequence[: variant.start] + variant.replacement + sequence[variant.stop :]
+    if variant.sequence != expected_sequence:
+        raise ValueError(f"Candidate sequence {variant.sequence!r} does not match its positional substitution")
+    if candidate.bond_coverage is None:
+        return
+    expected_bonds = max(len(variant.sequence) - 1, 0)
+    if len(candidate.bond_coverage) != expected_bonds:
+        raise ValueError(
+            f"Candidate {variant.sequence!r} requires {expected_bonds} bonds, got {len(candidate.bond_coverage)}"
+        )
+
+
+def resolve_mass_equivalent_candidates(
+    sequence: str,
+    original_bond_coverage: np.ndarray,
+    candidates: list[MassEquivalentCandidateCoverage],
+) -> PartiallyResolvedSequence:
+    """Resolve one peptide realization from candidate-specific fragment ladders.
+
+    Every configured single-substitution realization competes as a complete
+    peptide. Its evidence score is the number of cleavage sites supported by
+    the existing anchor-bag ion rule. A unique highest-scoring realization is
+    retained; tied realizations remain represented as bags over the source
+    intervals where they differ. A candidate that could not be annotated also
+    keeps its source interval unresolved rather than failing open.
+
+    Parameters
+    ----------
+    sequence : str
+        Original predicted peptide sequence.
+    original_bond_coverage : numpy.ndarray
+        Observed-cleavage mask for ``sequence``.
+    candidates : list[MassEquivalentCandidateCoverage]
+        Positional single-substitution candidates and their full-peptide
+        cleavage masks.
+
+    Returns
+    -------
+    PartiallyResolvedSequence
+        Candidate-aware anchor-bag representation. Its ``original_sequence`` is
+        the uniquely fragment-resolved realization, or ``sequence`` when the
+        evidence does not select exactly one realization.
+    """
+    expected_bonds = max(len(sequence) - 1, 0)
+    if len(original_bond_coverage) != expected_bonds:
+        raise ValueError(
+            f"Sequence length {len(sequence)} requires {expected_bonds} bonds, got {len(original_bond_coverage)}"
+        )
+    if not sequence:
+        return PartiallyResolvedSequence(
+            elements=[],
+            original_sequence="",
+            bond_coverage=np.array([], dtype=bool),
+            resolved_mask=np.array([], dtype=bool),
+        )
+
+    validated: dict[str, MassEquivalentCandidateCoverage] = {}
+    unavailable: list[MassEquivalentCandidateCoverage] = []
+    for candidate in candidates:
+        _validate_mass_equivalent_candidate(sequence, candidate)
+        if candidate.bond_coverage is None:
+            unavailable.append(candidate)
+            continue
+        validated[candidate.variant.sequence] = candidate
+
+    scored: list[tuple[int, MassEquivalentCandidateCoverage | None]] = [
+        (int(np.count_nonzero(original_bond_coverage)), None)
+    ]
+    scored.extend(
+        (int(np.count_nonzero(candidate.bond_coverage)), candidate)
+        for candidate in validated.values()
+        if candidate.bond_coverage is not None
+    )
+    best_score = max(score for score, _candidate in scored)
+    winners = [candidate for score, candidate in scored if score == best_score]
+    selected = winners[0] if len(winners) == 1 and not unavailable else None
+
+    if selected is None:
+        resolved_sequence = sequence
+        bonds = original_bond_coverage.astype(bool, copy=True)
+        ambiguous = [
+            (candidate.variant.start, candidate.variant.stop) for candidate in winners if candidate is not None
+        ]
+        ambiguous.extend((candidate.variant.start, candidate.variant.stop) for candidate in unavailable)
+    else:
+        resolved_sequence = selected.variant.sequence
+        assert selected.bond_coverage is not None
+        bonds = selected.bond_coverage.astype(bool, copy=True)
+        ambiguous = []
+
+    forced_unresolved = np.zeros(len(resolved_sequence), dtype=bool)
+    for start, stop in ambiguous:
+        forced_unresolved[start:stop] = True
+        bonds[start : stop - 1] = False
+
+    resolved_mask = resolved_mask_from_bonds(bonds)
+    resolved_mask[forced_unresolved] = False
+    elements = build_anchor_bag(resolved_sequence, resolved_mask, bonds)
+    return PartiallyResolvedSequence(
+        elements=elements,
+        original_sequence=resolved_sequence,
+        bond_coverage=bonds,
+        resolved_mask=resolved_mask,
+    )
+
+
 def compute_anchor_bag(
     sequence: str,
     fragment_matrix: np.ndarray,
@@ -245,33 +420,75 @@ def compute_anchor_bag_for_library(
     speclib: SpecLibFlat,
     *,
     intensity_threshold: float = 0.0,
+    require_complementary_b_y: bool = False,
 ) -> list[PartiallyResolvedSequence]:
-    """Compute anchor-bag for all precursors in a spectral library.
+    """Compute anchor bags for every precursor in a spectral library.
 
-    Args:
-        speclib: SpecLibFlat with dense fragment annotations (after add_dense_lib)
-        intensity_threshold: Minimum intensity threshold
+    Parameters
+    ----------
+    speclib : SpecLibFlat
+        Spectral library with dense fragment annotations.
+    intensity_threshold : float, optional
+        Minimum fragment intensity considered observed.
+    require_complementary_b_y : bool, optional
+        Require both b- and y-type evidence at each covered cleavage.
 
-    Returns:
-        List of PartiallyResolvedSequence, one per precursor
+    Returns
+    -------
+    list of PartiallyResolvedSequence
+        One fragment-coverage representation per precursor.
     """
     if not hasattr(speclib, "_fragment_intensity_df") or speclib._fragment_intensity_df is None:
         raise ValueError("Dense matrices not available. Run add_dense_lib first.")
 
     precursor_df = speclib.precursor_df
-    fragment_matrix = speclib._fragment_intensity_df.to_numpy()
-
+    fragment_intensities = speclib._fragment_intensity_df
+    fragment_matrix = fragment_intensities.to_numpy()
+    fragment_types = list(fragment_intensities.columns)
     sequences = precursor_df["sequence"].tolist()
     frag_starts = precursor_df["frag_start_idx"].to_numpy(dtype=int)
     frag_stops = precursor_df["frag_stop_idx"].to_numpy(dtype=int)
 
-    return [
-        compute_anchor_bag(
-            sequence=seq.decode() if isinstance(seq, bytes) else seq,
-            fragment_matrix=fragment_matrix,
-            frag_start_idx=frag_starts[i],
-            frag_stop_idx=frag_stops[i],
-            intensity_threshold=intensity_threshold,
+    if not require_complementary_b_y:
+        return [
+            compute_anchor_bag(
+                sequence=sequence.decode() if isinstance(sequence, bytes) else sequence,
+                fragment_matrix=fragment_matrix,
+                frag_start_idx=frag_starts[index],
+                frag_stop_idx=frag_stops[index],
+                intensity_threshold=intensity_threshold,
+            )
+            for index, sequence in enumerate(sequences)
+        ]
+
+    anchor_bags: list[PartiallyResolvedSequence] = []
+    for index, value in enumerate(sequences):
+        sequence = value.decode() if isinstance(value, bytes) else value
+        if len(sequence) <= 1:
+            anchor_bags.append(
+                compute_anchor_bag(
+                    sequence,
+                    fragment_matrix,
+                    frag_starts[index],
+                    frag_stops[index],
+                    intensity_threshold,
+                )
+            )
+            continue
+        bonds = complementary_b_y_coverage_from_dense(
+            fragment_matrix,
+            fragment_types,
+            frag_starts[index],
+            frag_stops[index],
+            intensity_threshold,
         )
-        for i, seq in enumerate(sequences)
-    ]
+        resolved_mask = resolved_mask_from_bonds(bonds)
+        anchor_bags.append(
+            PartiallyResolvedSequence(
+                elements=build_anchor_bag(sequence, resolved_mask, bonds),
+                original_sequence=sequence,
+                bond_coverage=bonds,
+                resolved_mask=resolved_mask,
+            )
+        )
+    return anchor_bags

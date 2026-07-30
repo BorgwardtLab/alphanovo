@@ -1,7 +1,14 @@
 from pathlib import Path
 
+import pytest
+
 from kaleidoscope.coordinate_map import build_personalized_chromosome, overlapping_variant_ids
-from kaleidoscope.transcriptome import Exon, build_transcript_orfs, read_exons
+from kaleidoscope.transcriptome import (
+    Exon,
+    build_transcript_orfs,
+    read_exons,
+    validate_exons_against_reference,
+)
 from kaleidoscope.variants import SmallVariant
 
 GTF = str(Path(__file__).parent / "test_data" / "toy.gtf")
@@ -11,6 +18,31 @@ def test_read_exons():
     ex = read_exons(GTF)
     assert len(ex["tx1"]) == 2
     assert (ex["tx1"][0].start, ex["tx1"][0].end) == (0, 6)
+
+
+def test_read_exons_rejects_transcript_ids_reused_across_contigs(tmp_path):
+    gtf = tmp_path / "mixed.gtf"
+    gtf.write_text(
+        '1\ttest\texon\t1\t3\t.\t+\t.\ttranscript_id "tx";\n2\ttest\texon\t1\t3\t.\t+\t.\ttranscript_id "tx";\n'
+    )
+
+    with pytest.raises(ValueError, match="multiple contigs or strands"):
+        read_exons(str(gtf))
+
+
+def test_read_exons_rejects_missing_transcript_id(tmp_path):
+    gtf = tmp_path / "missing.gtf"
+    gtf.write_text('1\ttest\texon\t1\t3\t.\t+\t.\tgene_biotype "protein_coding";\n')
+
+    with pytest.raises(ValueError, match="no transcript_id"):
+        read_exons(str(gtf))
+
+
+def test_exon_reference_validation_rejects_zero_overlap_and_out_of_bounds():
+    with pytest.raises(ValueError, match="no exon contigs"):
+        validate_exons_against_reference({"tx": [Exon("2", 0, 3, "+")]}, {"1": "AAA"})
+    with pytest.raises(ValueError, match="exceeds reference contig length"):
+        validate_exons_against_reference({"tx": [Exon("1", 0, 4, "+")]}, {"1": "AAA"})
 
 
 def test_spliced_orf_crosses_exon_junction_to_genome():

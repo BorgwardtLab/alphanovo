@@ -7,12 +7,12 @@ mass-equivalent variants of a peptide and can check them against a set of
 known sequences or a FASTA proteome.
 """
 
+from dataclasses import dataclass
 from functools import lru_cache
 from itertools import product
 
 from alphabase.constants.aa import calc_AA_masses
-
-from alphanovo.utils.anchor_bag_matcher import normalize_il
+from alphanovo.utils.peptides import normalize_peptide_sequence
 
 STANDARD_AMINO_ACIDS = "GAVLIPFWMSTCYHDENQKR"
 AA_MASS: dict[str, float] = {
@@ -20,6 +20,23 @@ AA_MASS: dict[str, float] = {
 }
 MASS_TOL = 0.02
 CAM_MODIFICATION = "Carbamidomethyl@C"
+TERMINAL_MODIFICATION_LOCATIONS = frozenset({"Any_N-term", "Any_C-term", "Protein_N-term", "Protein_C-term"})
+
+
+def normalize_il(sequence: str) -> str:
+    """Canonicalize leucine and isoleucine in a peptide sequence.
+
+    Parameters
+    ----------
+    sequence : str
+        Peptide sequence.
+
+    Returns
+    -------
+    str
+        Trimmed uppercase sequence with leucine represented as isoleucine.
+    """
+    return normalize_peptide_sequence(sequence, il_canonical="I")
 
 
 def build_swap_table() -> list[tuple[str, str]]:
@@ -76,6 +93,78 @@ def _index_swap_table(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class MassEquivalentVariant:
+    """One positional mass-equivalent substitution.
+
+    Parameters
+    ----------
+    sequence : str
+        Full peptide sequence after applying the substitution.
+    start, stop : int
+        Zero-based half-open source interval replaced in the original peptide.
+    original, replacement : str
+        Source and replacement residue fragments.
+    """
+
+    sequence: str
+    start: int
+    stop: int
+    original: str
+    replacement: str
+
+
+def generate_variant_occurrences(
+    peptide: str,
+    swap_table: list[tuple[str, str]],
+) -> tuple[MassEquivalentVariant, ...]:
+    """Generate every positional single-substitution mass-equivalent variant.
+
+    Unlike :func:`generate_variants`, this function retains the source interval
+    needed for candidate-specific fragment-ion evaluation.
+
+    Parameters
+    ----------
+    peptide : str
+        Peptide sequence.
+    swap_table : list[tuple[str, str]]
+        Swap table from :func:`build_swap_table`.
+
+    Returns
+    -------
+    tuple[MassEquivalentVariant, ...]
+        Deterministically ordered positional variants.
+    """
+    replacements, fragment_lengths = _index_swap_table(tuple(swap_table))
+    variants: set[MassEquivalentVariant] = set()
+    for fragment_length in fragment_lengths:
+        for position in range(len(peptide) - fragment_length + 1):
+            original = peptide[position : position + fragment_length]
+            for replacement in replacements.get(original, ()):
+                sequence = peptide[:position] + replacement + peptide[position + fragment_length :]
+                if sequence != peptide:
+                    variants.add(
+                        MassEquivalentVariant(
+                            sequence=sequence,
+                            start=position,
+                            stop=position + fragment_length,
+                            original=original,
+                            replacement=replacement,
+                        )
+                    )
+    return tuple(
+        sorted(
+            variants,
+            key=lambda variant: (
+                variant.start,
+                variant.stop,
+                variant.replacement,
+                variant.sequence,
+            ),
+        )
+    )
+
+
 def generate_variants(
     peptide: str,
     swap_table: list[tuple[str, str]],
@@ -94,30 +183,107 @@ def generate_variants(
     set[str]
         Variant sequences (excluding the original).
     """
-    replacements, fragment_lengths = _index_swap_table(tuple(swap_table))
-
-    variants: set[str] = set()
-    for fragment_length in fragment_lengths:
-        for position in range(len(peptide) - fragment_length + 1):
-            original = peptide[position : position + fragment_length]
-            for replacement in replacements.get(original, ()):
-                variant = peptide[:position] + replacement + peptide[position + fragment_length :]
-                if variant != peptide:
-                    variants.add(variant)
-    return variants
+    return {variant.sequence for variant in generate_variant_occurrences(peptide, swap_table)}
 
 
-def _modified_token_residue(token: str) -> str:
-    """Return the modified residue encoded by an alphabase-style token."""
-    if "@" not in token:
+def _modified_token_location(token: str) -> tuple[str, bool]:
+    """Return a token's residue and whether the token replaces that residue."""
+    separator_count = token.count("@")
+    if separator_count == 0:
         raise ValueError(f"Modified peptide token is missing '@': [{token}]")
-    location = token.rsplit("@", maxsplit=1)[1]
-    residue = location.split("^", maxsplit=1)[0].strip()
-    if residue in AA_MASS:
-        return residue
-    if residue in {"Any_N-term", "Any_C-term", "Protein_N-term", "Protein_C-term"}:
-        return ""
-    raise ValueError(f"Modified peptide token does not identify a residue: [{token}]")
+    if separator_count > 1:
+        raise ValueError(f"Modified peptide token contains multiple '@' separators: [{token}]")
+    modification, location = token.rsplit("@", maxsplit=1)
+    if not modification.strip():
+        raise ValueError(f"Modified peptide token has no modification name: [{token}]")
+    location = location.strip()
+    if not location:
+        raise ValueError(f"Modified peptide token has no location: [{token}]")
+
+    if "^" in location:
+        residue, terminal_location = location.split("^", maxsplit=1)
+        residue = residue.strip().upper()
+        terminal_location = terminal_location.strip()
+        if "^" in terminal_location or terminal_location not in TERMINAL_MODIFICATION_LOCATIONS:
+            raise ValueError(f"Modified peptide token has an unsupported location: [{token}]")
+        if residue not in AA_MASS:
+            raise ValueError(f"Modified peptide token does not identify a residue: [{token}]")
+        return residue, False
+
+    if location in TERMINAL_MODIFICATION_LOCATIONS:
+        return "", False
+    residue = location.upper()
+    if residue not in AA_MASS:
+        raise ValueError(f"Modified peptide token does not identify a residue: [{token}]")
+    return residue, True
+
+
+def _modified_peptide_components(modified: str) -> tuple[tuple[str, str | None, bool], ...]:
+    """Parse plain residues and alphabase-style modification tokens."""
+    if not isinstance(modified, str):
+        raise TypeError("modified peptide must be a string")
+    peptide = modified.strip()
+    components: list[tuple[str, str | None, bool]] = []
+    index = 0
+    while index < len(peptide):
+        char = peptide[index]
+        if char == "]":
+            raise ValueError(f"Modified peptide has an unexpected closing bracket: {modified}")
+        if char != "[":
+            residue = char.upper()
+            if residue not in AA_MASS:
+                raise ValueError(f"Modified peptide contains unsupported residue {char!r}: {modified}")
+            components.append((residue, None, True))
+            index += 1
+            continue
+
+        end = peptide.find("]", index + 1)
+        if end == -1:
+            raise ValueError(f"Modified peptide token is missing closing bracket: {modified}")
+        token = peptide[index + 1 : end]
+        if "[" in token:
+            raise ValueError(f"Modified peptide token contains a nested opening bracket: [{token}]")
+        residue, replaces_residue = _modified_token_location(token)
+        components.append((residue, token, replaces_residue))
+        index = end + 1
+
+    if not any(token is None or replaces_residue for _residue, token, replaces_residue in components):
+        raise ValueError(f"Modified peptide does not contain an amino-acid sequence: {modified}")
+    return tuple(components)
+
+
+def parse_modified_peptide(modified: str) -> tuple[str, frozenset[str]]:
+    """Reconstruct a peptide and residue types carrying residue-specific modifications.
+
+    Alphabase residue-specific tokens replace their underlying residue in a
+    detokenized sequence and protect that residue type. Terminal modification
+    tokens are independent tokens rather than backbone residues, so they
+    contribute neither a residue nor a protected residue type.
+
+    Parameters
+    ----------
+    modified : str
+        Detokenized peptide containing plain residues and bracketed
+        alphabase-style modification tokens.
+
+    Returns
+    -------
+    tuple[str, frozenset[str]]
+        Reconstructed unmodified sequence and modified residue types.
+
+    Raises
+    ------
+    TypeError
+        If ``modified`` is not a string.
+    ValueError
+        If a residue or modification token is malformed or unsupported.
+    """
+    components = _modified_peptide_components(modified)
+    sequence = "".join(residue for residue, token, replaces_residue in components if token is None or replaces_residue)
+    protected_residues = frozenset(
+        residue for residue, token, replaces_residue in components if token is not None and replaces_residue and residue
+    )
+    return sequence, protected_residues
 
 
 def generate_modified_mass_equivalent_variants(modified: str) -> set[str]:
@@ -126,7 +292,7 @@ def generate_modified_mass_equivalent_variants(modified: str) -> set[str]:
     Carbamidomethylated cysteine is expanded independently into ``CG`` and
     ``GC`` at each modified site. Other residue-specific modification tokens are
     restored to their underlying amino acid, so ``[Oxidation@M]`` contributes
-    ``M`` instead of being stripped.
+    ``M`` instead of being stripped. Terminal modification tokens are omitted.
 
     Parameters
     ----------
@@ -141,29 +307,19 @@ def generate_modified_mass_equivalent_variants(modified: str) -> set[str]:
 
     Raises
     ------
+    TypeError
+        If ``modified`` is not a string.
     ValueError
-        If a bracketed modification token is malformed or does not encode a
-        residue/terminal location.
+        If a residue or bracketed modification token is malformed or unsupported.
     """
     alternatives: list[tuple[str, ...]] = []
-    index = 0
-    while index < len(modified):
-        char = modified[index]
-        if char != "[":
-            alternatives.append((char,))
-            index += 1
-            continue
-
-        end = modified.find("]", index + 1)
-        if end == -1:
-            raise ValueError(f"Modified peptide token is missing closing bracket: {modified}")
-        token = modified[index + 1 : end]
-        if token == CAM_MODIFICATION:
+    for residue, token, replaces_residue in _modified_peptide_components(modified):
+        if token == CAM_MODIFICATION and replaces_residue:
             alternatives.append(("CG", "GC"))
+        elif token is None or replaces_residue:
+            alternatives.append((residue,))
         else:
-            alternatives.append((_modified_token_residue(token),))
-        index = end + 1
-
+            alternatives.append(("",))
     return {"".join(parts) for parts in product(*alternatives)}
 
 

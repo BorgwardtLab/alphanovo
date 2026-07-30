@@ -1,105 +1,247 @@
-from pathlib import Path
-
 import numpy as np
 import pandas as pd
 import pytest
 
-import kaleidoscope.fdr as fdr_module
 from kaleidoscope.fdr import ecdf_fdr
 
-FIXTURE = Path(__file__).parent / "test_data" / "fdr_fixture.csv"
 
-
-def make_df(seed=0):
+def make_df(seed: int = 0) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
-    rows = []
-    # CDS targets: high scores; CDS decoys: low scores; a cryptic mixed stratum.
-    # All same length (UniqueGenome="All", Len=10) so the single group is valid (>=100/>=100).
-    for _ in range(300):
-        rows.append(("CDS", "T", float(rng.beta(8, 2))))
-    for _ in range(300):
-        rows.append(("CDS", "D", float(rng.beta(2, 8))))
-    for _ in range(200):
-        rows.append(("intronic", "T", float(rng.beta(3, 3))))
-    df = pd.DataFrame(rows, columns=["Annotation", "Decoy", "Score"])
-    df["UniqueGenome"] = "All"
-    df["Sequence"] = ["P" * 10 for _ in range(len(df))]  # Len == 10 for every row
-    return df
+    anchor_targets = rng.normal(0.8, 0.08, 300)
+    decoys = rng.normal(-0.2, 0.08, 200)
+    noncoding = np.concatenate([rng.normal(0.8, 0.08, 100), rng.normal(-0.2, 0.08, 100)])
+    rows = [
+        *[("CDS", "T", float(score)) for score in anchor_targets],
+        *[("CDS", "D", float(score)) for score in decoys],
+        *[("intronic", "T", float(score)) for score in noncoding],
+    ]
+    table = pd.DataFrame(rows, columns=["Annotation", "Decoy", "Score"])
+    table["UniqueGenome"] = "All"
+    table["Sequence"] = "P" * 10
+    return table
 
 
-@pytest.mark.parametrize(
-    ("scores", "queries"),
-    [
-        (
-            np.array([0.1, 0.2, 0.2, 0.5, np.nan]),
-            np.array([0.0, 0.2, 0.25, 0.5, np.nan]),
-        ),
-        (np.array([], dtype=float), np.array([0.2, 0.5, np.nan])),
-    ],
-)
-def test_sorted_tail_and_local_mass_match_pairwise_formulas(scores, queries):
-    eps = 0.05
-    if len(scores):
-        expected_tail = np.array([np.mean(scores >= score) for score in queries])
-        expected_mass = np.array([np.mean(np.abs(scores - score) <= eps) for score in queries])
-    else:
-        expected_tail = np.zeros_like(queries)
-        expected_mass = np.zeros_like(queries)
+def test_valid_group_adds_positive_q_and_diagnostics():
+    result = ecdf_fdr(make_df())
 
-    tail, mass = fdr_module._tail_and_local_mass(scores, queries, eps)
-
-    np.testing.assert_array_equal(tail, expected_tail)
-    np.testing.assert_array_equal(mass, expected_mass)
+    assert {
+        "pi",
+        "PEP",
+        "Q",
+        "calibration_valid",
+        "calibration_reason",
+        "calibration_n_targets",
+        "calibration_n_decoys",
+        "calibration_target_decoy_auc",
+    } <= set(result.columns)
+    assert result["calibration_valid"].all()
+    assert set(result["calibration_reason"]) == {"ok"}
+    assert (result["Q"] > 0).all()
+    assert (result["Q"] <= 1).all()
+    assert result["Score"].min() < 0
 
 
-def test_adds_q_pi_pep_columns():
-    out = ecdf_fdr(make_df())
-    assert {"pi", "PEP", "Q"} <= set(out.columns)
+def test_q_is_nonincreasing_as_score_increases():
+    result = ecdf_fdr(make_df())
+    ordered = result.loc[result["Annotation"].eq("intronic")].sort_values("Score")
+
+    assert np.all(np.diff(ordered["Q"].to_numpy()) <= 1e-12)
 
 
-def test_q_monotone_nonincreasing_with_score():
-    out = ecdf_fdr(make_df())
-    sub = out[out["Annotation"] == "intronic"].sort_values("Score")
-    q = sub["Q"].to_numpy()
-    assert np.all(np.diff(q[::-1]) >= -1e-9)
+def test_sparse_group_fails_closed_without_neighbor_borrowing():
+    valid = make_df()
+    sparse = valid.head(40).assign(Sequence="P" * 9)
+
+    result = ecdf_fdr(pd.concat([valid, sparse], ignore_index=True))
+    sparse_result = result.loc[result["Sequence"].str.len().eq(9)]
+
+    assert not sparse_result["calibration_valid"].any()
+    assert sparse_result["Q"].isna().all()
+    assert set(sparse_result["calibration_reason"]) == {"fewer_than_100_anchor_targets"}
+    assert result.loc[result["Sequence"].str.len().eq(10), "calibration_valid"].all()
 
 
-def test_pi_between_zero_and_one():
-    out = ecdf_fdr(make_df())
-    assert ((out["pi"] >= 0) & (out["pi"] <= 1)).all()
-
-
-def test_raises_when_no_valid_group():
-    # <100 targets/decoys anywhere -> R's stop(); we raise rather than emit silent NaN.
-    df = make_df().head(50)
-    with pytest.raises(ValueError, match="valid"):
-        ecdf_fdr(df)
-
-
-def test_seq_col_and_out_col_are_configurable():
-    df = make_df().rename(columns={"Sequence": "resolved_seq"})
-    out = ecdf_fdr(df, seq_col="resolved_seq", out_col="Q_realization")
-    assert "Q_realization" in out.columns and "Q" not in out.columns
-    # length stratum now comes from resolved_seq (all length 10 here) -> still a valid group
-    assert out["Q_realization"].notna().any()
-
-
-def test_default_signature_unchanged():
-    # regression: defaults must equal the pre-change behavior (group by Sequence, output "Q")
-    out = ecdf_fdr(make_df())
-    assert {"pi", "PEP", "Q"} <= set(out.columns)
-    assert "Q_realization" not in out.columns
-
-
-def test_numeric_parity_with_r_fixture():
-    # Q_ref was independently verified against Peptide-PRISM's upstream ecdf_fdr.R:
-    # https://github.com/erhard-lab/gedi/blob/367c23381ba2ad5efd8c47f8347e2e73ef4d88a6/Gedi/src/resources/ecdf_fdr.R
-    fx = pd.read_csv(FIXTURE)
-    out = ecdf_fdr(fx.drop(columns=["Q_ref"]))
-    np.testing.assert_allclose(
-        out["Q"].to_numpy(),
-        fx["Q_ref"].to_numpy(),
-        rtol=0,
-        atol=1e-12,
-        equal_nan=True,
+def test_equal_target_decoy_scores_fail_closed():
+    table = pd.DataFrame(
+        {
+            "Sequence": ["PEPTIDEAA"] * 200,
+            "Annotation": ["CDS"] * 200,
+            "Decoy": ["T"] * 100 + ["D"] * 100,
+            "Score": [0.9] * 200,
+        }
     )
+
+    result = ecdf_fdr(table)
+
+    assert not result["calibration_valid"].any()
+    assert result["Q"].isna().all()
+    assert set(result["calibration_reason"]) == {"anchor_targets_not_better_than_decoys"}
+
+
+def test_target_scores_not_better_than_decoys_fail_closed():
+    table = pd.DataFrame(
+        {
+            "Sequence": ["PEPTIDEAA"] * 200,
+            "Annotation": ["CDS"] * 200,
+            "Decoy": ["T"] * 100 + ["D"] * 100,
+            "Score": np.r_[np.linspace(-1.0, -0.5, 100), np.linspace(0.5, 1.0, 100)],
+        }
+    )
+
+    result = ecdf_fdr(table)
+
+    assert result["Q"].isna().all()
+    assert set(result["calibration_reason"]) == {"anchor_targets_not_better_than_decoys"}
+
+
+def test_weak_target_decoy_separation_fails_significance_gate():
+    table = pd.DataFrame(
+        {
+            "Sequence": ["PEPTIDEAA"] * 200,
+            "Annotation": ["CDS"] * 200,
+            "Decoy": ["T"] * 100 + ["D"] * 100,
+            "Score": [0.0] * 49 + [1.0] * 51 + [0.0] * 51 + [1.0] * 49,
+        }
+    )
+
+    result = ecdf_fdr(table)
+
+    assert result["calibration_target_decoy_auc"].iloc[0] > 0.5
+    assert result["calibration_target_decoy_pvalue"].iloc[0] > 0.01
+    assert result["Q"].isna().all()
+    assert set(result["calibration_reason"]) == {"anchor_target_decoy_separation_not_significant"}
+
+
+def test_misspecified_annotation_mixture_fails_goodness_of_fit():
+    table = make_df()
+    rng = np.random.default_rng(10)
+    table.loc[table["Annotation"].eq("intronic"), "Score"] = rng.normal(0.3, 0.05, 200)
+
+    result = ecdf_fdr(table)
+    coding = result.loc[result["Annotation"].eq("CDS")]
+    intronic = result.loc[result["Annotation"].eq("intronic")]
+
+    assert coding["calibration_valid"].all()
+    assert not intronic["calibration_valid"].any()
+    assert intronic["Q"].isna().all()
+    assert set(intronic["calibration_reason"]) == {"annotation_mixture_misfit"}
+    assert intronic["calibration_gof_distance"].iloc[0] > intronic["calibration_gof_bound"].iloc[0]
+
+
+def test_missing_anchor_decoys_fail_closed() -> None:
+    rng = np.random.default_rng(12)
+    table = pd.DataFrame(
+        [
+            *[("CDS", "T", float(score)) for score in rng.normal(1.0, 0.1, 300)],
+            *[("intronic", "D", float(score)) for score in rng.normal(0.0, 0.1, 100)],
+        ],
+        columns=["Annotation", "Decoy", "Score"],
+    )
+    table["Sequence"] = "PEPTIDEAA"
+
+    result = ecdf_fdr(table)
+
+    assert not result["calibration_valid"].any()
+    assert result["Q"].isna().all()
+    assert set(result["calibration_reason"]) == {"no_anchor_decoys"}
+
+
+def test_anchor_component_with_no_positive_count_is_not_identifiable() -> None:
+    table = pd.DataFrame(
+        {
+            "Sequence": ["PEPTIDEAA"] * 200,
+            "Annotation": ["CDS"] * 200,
+            "Decoy": ["T"] * 100 + ["D"] * 100,
+            "Score": np.r_[np.linspace(0.8, 1.0, 100), np.linspace(0.0, 0.2, 100)],
+        }
+    )
+
+    result = ecdf_fdr(table)
+
+    assert not result["calibration_valid"].any()
+    assert result["Q"].isna().all()
+    assert set(result["calibration_reason"]) == {"anchor_target_component_not_identifiable"}
+
+
+def test_mixture_simulation_controls_empirical_psm_fdr_conservatively() -> None:
+    observed_fdp = []
+    for seed in range(8):
+        rng = np.random.default_rng(seed)
+        components = [
+            ("CDS", "T", rng.normal(2.5, 1.0, 1000), False),
+            ("CDS", "T", rng.normal(0.0, 1.0, 500), True),
+            ("CDS", "D", rng.normal(0.0, 1.0, 1000), True),
+            ("intronic", "T", rng.normal(2.5, 1.0, 500), False),
+            ("intronic", "T", rng.normal(0.0, 1.0, 1500), True),
+        ]
+        rows = [
+            (annotation, label, float(score), is_false)
+            for annotation, label, scores, is_false in components
+            for score in scores
+        ]
+        table = pd.DataFrame(rows, columns=["Annotation", "Decoy", "Score", "is_false"])
+        table["Sequence"] = "PEPTIDEAA"
+
+        result = ecdf_fdr(table)
+        selected = result.loc[result["Decoy"].eq("T") & result["Q"].le(0.1)]
+
+        assert result["calibration_valid"].all()
+        assert len(selected) > 1000
+        observed_fdp.append(float(selected["is_false"].mean()))
+
+    assert max(observed_fdp) <= 0.1
+
+
+def test_sequence_and_output_columns_are_configurable():
+    table = make_df().rename(columns={"Sequence": "resolved_seq"})
+
+    result = ecdf_fdr(table, seq_col="resolved_seq", out_col="Q_psm")
+
+    assert "Q_psm" in result and "Q" not in result
+    assert result["Q_psm"].notna().all()
+
+
+@pytest.mark.parametrize("score", [np.nan, np.inf, -np.inf])
+def test_nonfinite_scores_are_rejected(score):
+    table = make_df()
+    table.loc[0, "Score"] = score
+
+    with pytest.raises(ValueError, match="finite"):
+        ecdf_fdr(table)
+
+
+def test_decoy_pseudocount_is_scaled_before_annotation_fdr():
+    rng = np.random.default_rng(0)
+    rows = [
+        *[("CDS", "T", score) for score in rng.normal(1, 1, 300)],
+        *[("CDS", "T", score) for score in rng.normal(0, 1, 200)],
+        *[("CDS", "D", score) for score in rng.normal(0, 1, 200)],
+        *[("intronic", "T", score) for score in rng.normal(1, 1, 200)],
+        *[("intronic", "T", score) for score in rng.normal(0, 1, 800)],
+    ]
+    table = pd.DataFrame(rows, columns=["Annotation", "Decoy", "Score"])
+    table["Sequence"] = "P" * 10
+
+    intronic = ecdf_fdr(table).loc[lambda frame: frame["Annotation"].eq("intronic")]
+
+    assert intronic["calibration_valid"].all()
+    assert intronic["pi_lower"].eq(0).all()
+    assert not intronic["Q"].le(0.1).any()
+
+
+def test_mixture_lower_bound_covers_dkw_consistent_categorical_mixture():
+    rows = [
+        *[("CDS", "T", 2.0)] * 200,
+        *[("CDS", "D", 0.0)] * 50,
+        *[("CDS", "D", 1.9)] * 50,
+        *[("intronic", "T", 0.0)] * 2320,
+        *[("intronic", "T", 1.9)] * 2500,
+        *[("intronic", "T", 2.0)] * 5180,
+    ]
+    table = pd.DataFrame(rows, columns=["Annotation", "Decoy", "Score"])
+    table["Sequence"] = "P" * 10
+
+    intronic = ecdf_fdr(table).loc[lambda frame: frame["Annotation"].eq("intronic")]
+
+    assert intronic["calibration_valid"].all()
+    assert intronic["pi_lower"].le(0.5).all()
