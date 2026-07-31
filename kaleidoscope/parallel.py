@@ -57,7 +57,7 @@ from kaleidoscope.variants import SmallVariant
 
 # Read-only state shared with fork-pool workers (set in the parent before the pool is created).
 _STATE: dict = {}
-_TRANSCRIPT_BATCH_SIZE = 256
+_TRANSCRIPT_BATCH_SIZE = 16
 _VARIANT_GENOME_BATCH_SIZE = 512
 _PROGRESS_LOG_INTERVAL_SECONDS = 60.0
 _MATCH_MODE_BITS = {"resolved_sequence": 1, "bag_resolved": 2, "both": 3}
