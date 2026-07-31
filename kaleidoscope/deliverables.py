@@ -9,7 +9,7 @@ import pandas as pd
 from kaleidoscope.annotate import CATEGORY_PRIORITY, GtfIndex, collapse_priority
 from kaleidoscope.coordinate_map import RefPos, overlapping_variant_ids
 from kaleidoscope.search import Hit, normalize_il
-from kaleidoscope.translate import translate_frame
+from kaleidoscope.translate import is_mitochondrial_contig, translate_frame
 
 _COMP = str.maketrans("ACGTN", "TGCAN")
 
@@ -155,7 +155,7 @@ def _variant_supported(matched_aa: str, rp: list[RefPos], ref: dict[str, str], g
     nt = "".join(bases)
     if gstrand == "-":
         nt = nt.translate(_COMP)
-    ref_aa = translate_frame(nt, 0)
+    ref_aa = translate_frame(nt, 0, mitochondrial=is_mitochondrial_contig(rp[0].chrom))
     return normalize_il(ref_aa) != normalize_il(matched_aa)
 
 

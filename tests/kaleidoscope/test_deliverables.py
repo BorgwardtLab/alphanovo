@@ -317,6 +317,23 @@ def test_build_provenance_table_resolved_seq_is_il_canonical(tmp_path):
     assert table.iloc[0]["resolved_seq"] == "PEPTIDE"
 
 
+def test_reference_mitochondrial_provenance_is_not_variant_supported():
+    coordinate_map = CoordinateMap("MT", [Block(0, 6, "MT", 0, "match", None)])
+    locus = OrfLocus("genome", "+", 0, 6, coordinate_map, is_decoy=False)
+    hit = _hit("MW", Orf("MW", 0, locus), 0, 2, "MW")
+
+    table = build_provenance_table(
+        {"MW": [hit]},
+        {("MW", "MW"): 0.8},
+        GtfIndex(),
+        {"MT": "ATATGA"},
+        sample="sample-a",
+    )
+
+    assert table.loc[0, "allele_path"] == "reference"
+    assert not table.loc[0, "variant_supported"]
+
+
 def test_provenance_emits_half_open_multipart_segments(tmp_path):
     gtf_path = tmp_path / "g.gtf"
     gtf_path.write_text('1\ts\tgene\t1\t20\t.\t+\t.\tgene_biotype "protein_coding";\n')
