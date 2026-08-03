@@ -79,7 +79,7 @@ def _scatter_tile(model_rates: pd.DataFrame, means: pd.DataFrame) -> None:
     ax.legend(frameon=False, loc="lower right")
 
     fig.tight_layout()
-    save_tile(fig, "pxd6939_robustnessII_scatter")
+    save_tile(fig, "pxd6939_hla2_robustness_scatter")
 
 
 def _slope_tile(means: pd.DataFrame) -> None:
@@ -100,7 +100,7 @@ def _slope_tile(means: pd.DataFrame) -> None:
     ax.spines["bottom"].set_visible(False)
 
     fig.tight_layout()
-    save_tile(fig, "pxd6939_robustnessII_slope")
+    save_tile(fig, "pxd6939_hla2_robustness_slope")
 
 
 def main() -> None:

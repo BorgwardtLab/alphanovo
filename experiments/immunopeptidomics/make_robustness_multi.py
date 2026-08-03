@@ -28,7 +28,7 @@ MODELS = ["alphanovo", "instanovoplus", "casanovo", "modanovo", "primenovo", "rn
 CLASS_I = {
     "table": f"{IMMUNO}/pxd6939_hla1_bench/classI_all.parquet",
     "key": "sample",
-    "prefix": "robustnessI_multi",
+    "prefix": "pxd6939_hla1_multi",
     "title": "PXD006939 HLA-I",
     "predictors": [
         ("NetMHCpan-EL", "np_rank", 2.0, "le"),
@@ -43,7 +43,7 @@ CLASS_I = {
 CLASS_II = {
     "table": f"{IMMUNO}/pxd6939_bench/nmii_cores_all.parquet",
     "key": "allele",
-    "prefix": "robustnessII_multi",
+    "prefix": "pxd6939_hla2_multi",
     "title": "PXD006939 HLA-II",
     "predictors": [
         ("NetMHCIIpan-EL", "rank_el", 5.0, "le"),

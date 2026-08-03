@@ -93,7 +93,7 @@ def main() -> None:
     fig.suptitle("PXD006939 HLA-II per-DRB1 binder-strength distributions (GT vs de novo)")
     fig.tight_layout(rect=(0, 0, 1, 0.99))
 
-    png_path = save_tile(fig, "pxd6939_rank_ridgeline")
+    png_path = save_tile(fig, "pxd6939_hla2_rank_ridgeline")
     print(f"wrote {png_path}")
 
 

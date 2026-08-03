@@ -77,7 +77,7 @@ def _plot_scatter(model_rates: pd.DataFrame) -> None:
     ax.set_title(f"Pearson={r_all:.2f}  Spearman(ρ)={rho:.2f} — fully robust", fontweight="bold")  # noqa: RUF001
     ax.legend(loc="lower right")
 
-    save_tile(fig, "pxd6939_robustnessI_scatter")
+    save_tile(fig, "pxd6939_hla1_robustness_scatter")
 
 
 def _plot_slope(model_rates: pd.DataFrame) -> None:
@@ -98,7 +98,7 @@ def _plot_slope(model_rates: pd.DataFrame) -> None:
     ax.set_title("Model ranking preserved across predictors", fontweight="bold")
     ax.spines["bottom"].set_visible(False)
 
-    save_tile(fig, "pxd6939_robustnessI_slope")
+    save_tile(fig, "pxd6939_hla1_robustness_slope")
 
 
 def main() -> None:
