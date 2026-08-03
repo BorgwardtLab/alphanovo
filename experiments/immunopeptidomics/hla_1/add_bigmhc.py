@@ -16,13 +16,15 @@ import pandas as pd
 import typer
 from loguru import logger
 
+from experiments.immunopeptidomics.shared.predictor_envs import BIGMHC_SRC, predictor_python
+
 app = typer.Typer(add_completion=False, help=__doc__)
 
 IMMUNO = "/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics"
 BENCH = f"{IMMUNO}/pxd6939_hla1_bench"
 GT_PARQUET = f"{BENCH}/pxd6939_hla1_gt.parquet"
-BIGMHC_PY = f"{IMMUNO}/bigmhc_env/bin/python"
-BIGMHC_SRC = f"{IMMUNO}/bigmhc/src"
+# Interpreter and source tree both come from shared/predictor_envs: the env is one of the pixi
+# environments in envs/mhc_predictors/pixi.toml, the checkout is licence-free but has no package index.
 
 
 def _score_one(rows: list[tuple[str, str]], device: str) -> pd.DataFrame:
@@ -31,8 +33,8 @@ def _score_one(rows: list[tuple[str, str]], device: str) -> pd.DataFrame:
         inp = f"{td}/in.csv"
         pd.DataFrame(rows, columns=["mhc", "pep"]).to_csv(inp, index=False)
         subprocess.run(  # noqa: S603
-            [BIGMHC_PY, "predict.py", f"-i={inp}", "-m=el", "-a=0", "-p=1", "-c=1", f"-d={device}"],
-            cwd=BIGMHC_SRC,
+            [*predictor_python("bigmhc"), "predict.py", f"-i={inp}", "-m=el", "-a=0", "-p=1", "-c=1", f"-d={device}"],
+            cwd=str(BIGMHC_SRC),
             capture_output=True,
             text=True,
             check=False,

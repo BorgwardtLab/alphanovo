@@ -6,8 +6,8 @@ allele-agnostic, so every unique peptide gets one presentation probability, join
 The DIA-NN focused-library workflow uses this same model to filter its search space
 (``scripts/dia_search/generate_speclib.py``: ``HLA1_Binding_Classifier.predict_from_proteins``).
 
-Runs in the isolated peptdeep env (no repo deps):
-    $IMMUNO/peptdeep_env/bin/python \\
+Runs in the peptdeep pixi environment (no repo deps):
+    pixi run --manifest-path experiments/immunopeptidomics/envs/mhc_predictors/pixi.toml -e peptdeep python \\
         experiments/immunopeptidomics/hla_1/add_peptdeep_hla.py [in.parquet] [out.parquet] [device]
 """
 

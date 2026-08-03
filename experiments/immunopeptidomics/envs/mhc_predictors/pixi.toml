@@ -1,0 +1,78 @@
+[workspace]
+name = "mhc-predictors"
+description = "Every Python MHC binding predictor used by the immunopeptidomics benchmarks, one manifest."
+channels = ["conda-forge"]
+platforms = ["linux-64"]
+
+# One environment per predictor because they genuinely cannot share a solve: MHCnuggets pins TensorFlow 2.15,
+# which pins Python 3.10, while MHCflurry and BigMHC are on numpy 2.x/pandas 3.x and peptdeep is on numpy
+# 1.26/pandas 2.x. Versions below are the ones the ad-hoc venvs under $IMMUNO were actually running when this
+# manifest replaced them, so binder calls do not move.
+#
+#   pixi install --manifest-path experiments/immunopeptidomics/envs/mhc_predictors/pixi.toml --all
+#   pixi run --manifest-path .../pixi.toml -e mhcflurry python -c "import mhcflurry"
+#
+# NOT here, and deliberately: NetMHCpan-4.2, NetMHCIIpan-4.3, MixMHCpred and MixMHC2pred are licence-gated
+# downloads that cannot be redistributed through a package index. They stay as installed trees, with their
+# paths centralised in `shared/predictor_envs.py`. BigMHC is a source checkout (no package on any index), so
+# its environment carries only the interpreter and torch it needs to run `bigmhc/src/predict.py`.
+
+[dependencies]
+
+[feature.mhcflurry.dependencies]
+python = "3.11.*"
+
+[feature.mhcflurry.pypi-dependencies]
+mhcflurry = "==2.2.1"
+numpy = "==2.4.6"
+pandas = "==3.0.3"
+scikit-learn = "==1.9.0"
+torch = "==2.12.1"
+# pandas needs an engine to read the benchmark parquet tables; nothing else pulls it in this solve.
+pyarrow = "*"
+
+[feature.mhcflurry.tasks]
+# MHCflurry ships no weights; they are fetched once into MHCFLURRY_DOWNLOADS_DIR (or the user data dir).
+fetch-weights = "mhcflurry-downloads fetch models_class1_presentation"
+
+[feature.mhcnuggets.dependencies]
+python = "3.10.*"
+
+[feature.mhcnuggets.pypi-dependencies]
+mhcnuggets = "==2.4.1"
+tensorflow = "==2.15.1"
+keras = "==2.15.0"
+numpy = "==1.26.4"
+pandas = "==2.3.3"
+protobuf = "==4.25.9"
+h5py = "==3.14.0"
+scikit-learn = "==1.7.2"
+
+[feature.peptdeep.dependencies]
+python = "3.11.*"
+
+[feature.peptdeep.pypi-dependencies]
+peptdeep = "==1.5.0"
+alphabase = "==1.9.0"
+numpy = "==1.26.4"
+pandas = "==2.3.3"
+torch = "==2.13.0"
+# alphabase reaches for a suffix-array index at import time but only declares it in an extra, so a plain
+# `peptdeep` solve omits it and `HLA1_Binding_Classifier` dies on import.
+pydivsufsort = "==0.0.20"
+
+[feature.bigmhc.dependencies]
+python = "3.11.*"
+
+[feature.bigmhc.pypi-dependencies]
+numpy = "==2.4.6"
+pandas = "==3.0.3"
+torch = "==2.13.0"
+pyarrow = "*"
+psutil = "*"  # bigmhc/src/predict.py sizes its batches from available memory
+
+[environments]
+mhcflurry = { features = ["mhcflurry"], no-default-feature = true }
+mhcnuggets = { features = ["mhcnuggets"], no-default-feature = true }
+peptdeep = { features = ["peptdeep"], no-default-feature = true }
+bigmhc = { features = ["bigmhc"], no-default-feature = true }

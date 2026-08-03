@@ -16,13 +16,15 @@ import pandas as pd
 import typer
 from loguru import logger
 
+from experiments.immunopeptidomics.shared.predictor_envs import MIXMHCPRED, MIXMHCPRED_ALLELES
+
 app = typer.Typer(add_completion=False, help=__doc__)
 
 IMMUNO = "/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics"
 BENCH = f"{IMMUNO}/pxd6939_hla1_bench"
 GT_PARQUET = f"{BENCH}/pxd6939_hla1_gt.parquet"
-MIX_BIN = f"{IMMUNO}/MixMHCpred/MixMHCpred"
-SUPPORTED = {line.split("\t")[0] for line in Path(f"{IMMUNO}/MixMHCpred/lib/alleles_list.txt").read_text().splitlines()}
+MIX_BIN = str(MIXMHCPRED)
+SUPPORTED = {line.split("\t")[0] for line in MIXMHCPRED_ALLELES.read_text().splitlines()}
 
 
 def _mix_allele(allele: str) -> str:

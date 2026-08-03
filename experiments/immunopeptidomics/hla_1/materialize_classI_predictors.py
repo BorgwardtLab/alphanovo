@@ -69,8 +69,8 @@ def _score_chunk(peptides: list[str], nm_alleles: list[str]) -> pd.DataFrame:
     return pd.DataFrame({"peptide": d["Peptide"].astype(str), "np_rank": best.to_numpy()})
 
 
-def _best_rank_parallel(peptides: list[str], alleles: list[str], jobs: int, chunk_size: int) -> dict[str, float]:
-    """NetMHCpan best %Rank_EL per peptide over A/B/C, chunks scored concurrently across cores."""
+def best_rank_parallel(peptides: list[str], alleles: list[str], jobs: int, chunk_size: int) -> dict[str, float]:
+    """NetMHCpan best %Rank_EL per peptide over the given alleles, chunks scored concurrently across cores."""
     nm_alleles = ["HLA-" + a.replace("*", "") for a in alleles]
     chunks = [peptides[i : i + chunk_size] for i in range(0, len(peptides), chunk_size)]
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as ex:
@@ -118,7 +118,7 @@ def build(
 
     all_peps = sorted({p for peps in sets.values() for p in peps})
     logger.info(f"{sample}: {len(all_peps):,} unique peptides x {len(alleles)} alleles ({jobs} workers)")
-    best = _best_rank_parallel(all_peps, alleles, jobs, chunk_size)
+    best = best_rank_parallel(all_peps, alleles, jobs, chunk_size)
 
     frames = []
     for set_name, peps in sets.items():

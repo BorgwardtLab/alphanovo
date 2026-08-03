@@ -1,7 +1,7 @@
 """Add MHCnuggets class-II ic50 per DRB1 allele (independent predictor for class-II robustness).
 
-Runs in the isolated MHCnuggets env, one allele per call:
-    $IMMUNO/mhcnuggets_env/bin/python \\
+Runs in the MHCnuggets pixi environment, one allele per call:
+    pixi run --manifest-path experiments/immunopeptidomics/envs/mhc_predictors/pixi.toml -e mhcnuggets python \\
         experiments/immunopeptidomics/hla_2/add_mhcnuggets_ii.py <allele> <out_dir> [base]
 """
 

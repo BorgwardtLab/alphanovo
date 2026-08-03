@@ -15,5 +15,6 @@ IM=/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics
 
 uv run python -m experiments.immunopeptidomics.hla_1.materialize_classI_predictors merge \
     --in-dir "$IM/pxd6939_hla1_bench/classI_pred"
-"$IM/mhcflurry_env/bin/python" experiments/immunopeptidomics/hla_1/add_mhcflurry_ranks.py
+"${PIXI:-$HOME/.pixi/bin/pixi}" run --manifest-path experiments/immunopeptidomics/envs/mhc_predictors/pixi.toml \
+    -e mhcflurry python experiments/immunopeptidomics/hla_1/add_mhcflurry_ranks.py
 uv run python -m experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_robustness

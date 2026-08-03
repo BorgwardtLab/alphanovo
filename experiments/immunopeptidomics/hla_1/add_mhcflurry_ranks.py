@@ -5,8 +5,8 @@ from NetMHCpan (different training data + neural architecture), so agreement on 
 is evidence the ranking is not a NetMHCpan artifact. For each sample it scores the peptides against the
 sample's own A/B/C genotype and keeps the best (lowest) presentation percentile.
 
-Runs in the isolated MHCflurry env (no repo deps):
-    $IMMUNO/mhcflurry_env/bin/python \\
+Runs in the MHCflurry pixi environment (no repo deps):
+    pixi run --manifest-path experiments/immunopeptidomics/envs/mhc_predictors/pixi.toml -e mhcflurry python \\
         experiments/immunopeptidomics/hla_1/add_mhcflurry_ranks.py [in.parquet] [gt.parquet] [out.parquet]
 """
 

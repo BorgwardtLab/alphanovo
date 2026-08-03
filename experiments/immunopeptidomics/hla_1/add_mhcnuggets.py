@@ -4,7 +4,7 @@ MHCnuggets (Karchin lab) is an LSTM binding predictor, independent of NetMHCpan/
 Scores each peptide against the sample's A/B/C genotype and keeps the min (strongest) predicted ic50.
 Runs in the isolated MHCnuggets env (no repo deps), one sample per call:
 
-    $IMMUNO/mhcnuggets_env/bin/python \\
+    pixi run --manifest-path experiments/immunopeptidomics/envs/mhc_predictors/pixi.toml -e mhcnuggets python \\
         experiments/immunopeptidomics/hla_1/add_mhcnuggets.py <sample> <out_dir> [base] [gt_parquet]
 """
 
