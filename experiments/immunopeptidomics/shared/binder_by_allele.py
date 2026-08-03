@@ -18,8 +18,10 @@ import tempfile
 import numpy as np
 import pandas as pd
 
-NMI = "/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/netmhcpan4.2/netMHCpan-4.2/netMHCpan"
-NMII = f"{os.environ.get('NETMHCIIPAN_HOME', '/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/netMHCIIpan-4.3')}/netMHCIIpan"
+from experiments.immunopeptidomics.shared.predictor_envs import NETMHCIIPAN, NETMHCPAN
+
+NMI = str(NETMHCPAN)
+NMII = str(NETMHCIIPAN)
 CLASS_I_RANK, CLASS_II_RANK = 2.0, 5.0  # NetMHCpan weak-binder (I) and NetMHCIIpan (II) %Rank_EL cutoffs
 
 
