@@ -6,7 +6,6 @@ eval_model.py (``eval_<model>_per_allele_curve.csv``); run ``reeval_captan_curve
 produce them. Pure plotting; runs on the login node. No logos here, so colour encodes model identity.
 """
 
-import math
 import os
 import sys
 
@@ -18,6 +17,7 @@ import pandas as pd
 from matplotlib.lines import Line2D
 
 from alphanovo.utils.figures.config import EDGE_COLORS, apply_style
+from experiments.immunopeptidomics.shared.panel_style import best_grid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "shared"))
@@ -35,23 +35,6 @@ MODEL_LINES = [
     ("modanovo", "Modanovo", "#CCBB44"),
     ("primenovo", "π-PrimeNovo", EDGE_COLORS["PiPrimeNovo"]),
 ]
-
-
-def best_grid(n: int) -> tuple[int, int]:
-    """(nrow, ncol): fewest empty cells among near-square layouts (columns near sqrt(n)), landscape-preferred.
-
-    Searching all column counts would pick the degenerate 1xn strip for primes (zero empties); restricting
-    the column count to a band around sqrt(n) keeps the grid compact while still minimising empty cells.
-    """
-    root = math.isqrt(n)
-    best = None
-    for ncol in range(max(2, root - 1), root + 4):
-        nrow = math.ceil(n / ncol)
-        key = (ncol * nrow - n, abs(ncol - nrow), -ncol)  # fewest empties, then most square, then wider
-        if best is None or key < best[0]:
-            best = (key, nrow, ncol)
-    assert best is not None
-    return best[1], best[2]
 
 
 def load_curves() -> dict[str, pd.DataFrame]:

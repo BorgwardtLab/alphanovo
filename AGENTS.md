@@ -180,6 +180,14 @@ All metrics inherit from `torchmetrics.Metric` and must work correctly in distri
 - When adding scripts that produce artifacts, make output paths configurable and default to ignored directories.
 - Test fixtures derived from real data must remain tiny, portable files committed under `tests/test_data/`; aggressively subsample them so tests run quickly and never depend on large local or cluster-only paths.
 
+## Figures
+
+- Any background histogram (the pale count bars behind a metric panel, `shared/panel_style.count_backdrop`) must
+  label every bar with its sample size. There is no opt-out: an unlabelled bar forces the reader to guess
+  whether a swing sits on 300 spectra or 300,000. Panels that share a bin population repeat the labels rather
+  than dropping them.
+- State the denominator wherever a rate is plotted, in the axis label, the panel title, or a bar label.
+
 ## Logging
 
 Use `loguru` for logging. Logs should go to standard output and to a file when adding or changing logging setup.
