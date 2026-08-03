@@ -31,10 +31,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import typer
-from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import create_figure, stylize
 from loguru import logger
 
+from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.figures.figure import create_figure, stylize
 from experiments.immunopeptidomics.shared import denovo_spectra as ds
 from experiments.immunopeptidomics.shared.logo import draw_mirror_logo
 from experiments.immunopeptidomics.shared.motifs import cores_to_heights

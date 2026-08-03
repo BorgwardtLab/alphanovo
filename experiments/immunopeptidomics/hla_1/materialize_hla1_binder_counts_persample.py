@@ -4,7 +4,8 @@ Like ``materialize_hla1_binder_counts`` but keyed by SAMPLE: for each sample (we
 sample's A/B/C genotype, count how many of a model's de novo peptides FROM THAT SAMPLE bind that allele
 (NetMHCpan %Rank_EL <= 2). This lets a per-sample figure show one well's own alleles.
 
-    uv run python -m experiments.immunopeptidomics.hla_1.materialize_hla1_binder_counts_persample build --sample '3830-NJF' ...
+    uv run python -m experiments.immunopeptidomics.hla_1.materialize_hla1_binder_counts_persample \
+        build --sample '3830-NJF' ...
     uv run python -m experiments.immunopeptidomics.hla_1.materialize_hla1_binder_counts_persample merge --in-dir ...
 """
 

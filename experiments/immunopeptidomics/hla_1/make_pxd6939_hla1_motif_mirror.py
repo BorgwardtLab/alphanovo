@@ -27,10 +27,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import typer
-from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import create_figure, stylize
 from loguru import logger
 
+from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.figures.figure import create_figure, stylize
 from experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_allele_length_recall import allele_mask, facet_rows
 from experiments.immunopeptidomics.hla_1.materialize_hla1_gt_allele_binders import sample_alleles
 from experiments.immunopeptidomics.hla_1.pxd6939_hla1_paths import (
