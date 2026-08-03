@@ -15,9 +15,9 @@ from pathlib import Path
 import matplotlib as mpl
 
 mpl.use("Agg")
+import anndata as ad
 import matplotlib.pyplot as plt
 import numpy as np
-import scanpy as sc
 import yaml
 from loguru import logger
 from plot_ifngamma_twoway import origin_sets
@@ -42,7 +42,7 @@ METRICS = [("peptides", "% of\npeptides"), ("spectra", "% of\nspectra"), ("inten
 
 def main() -> None:
     apply_style()
-    adata = sc.read_h5ad(H5AD)
+    adata = ad.read_h5ad(H5AD)
     dense = adata.X.toarray() if hasattr(adata.X, "toarray") else np.asarray(adata.X)
     det = ~np.isnan(dense)
     lin = np.where(det, np.power(2.0, dense), 0.0)

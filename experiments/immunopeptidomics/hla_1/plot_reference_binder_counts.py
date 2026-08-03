@@ -7,8 +7,9 @@ import sys
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
+import anndata as ad
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -24,9 +25,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "shared"))
 from logo import FONT_LABEL, FONT_TICK, style_axes
 from motifs import AMINO_ACIDS
 from reference_binder_counts_data import FIGURE_DATA_DIR
-
-if TYPE_CHECKING:
-    import anndata as ad
 
 app = typer.Typer()
 
@@ -305,9 +303,7 @@ def build_ifngamma_jaccard_data(  # noqa: C901, PLR0913
     data_dir: Path,
 ) -> JaccardPlotData:
     """Compute IFN-gamma technical-replicate vs case-control Jaccard data and write CSVs."""
-    import scanpy as sc  # noqa: PLC0415
-
-    adata = sc.read_h5ad(h5ad_path, backed="r")
+    adata = ad.read_h5ad(h5ad_path, backed="r")
     obs = adata.obs.reset_index(names="sample_id")
     baseline = obs[obs["condition"] == "baseline"].copy()
     treated = obs[obs["condition"] == "treated"].copy()
@@ -474,7 +470,7 @@ def sample_vector(values: object) -> np.ndarray:
     return np.asarray(values).ravel()
 
 
-def terminal_hydrophobic_shift(adata: "ad.AnnData", terminus: Literal["N", "C"]) -> pd.Series:
+def terminal_hydrophobic_shift(adata: ad.AnnData, terminus: Literal["N", "C"]) -> pd.Series:
     """Compute treated-minus-baseline hydrophobic terminal frequency shifts."""
     sequences = adata.var["sequence"].to_numpy()
     rows = []
@@ -507,7 +503,7 @@ def terminal_hydrophobic_shift(adata: "ad.AnnData", terminus: Literal["N", "C"])
     return pd.Series(shifts, name="aa_class_shift")
 
 
-def proteome_hla_class_i_upregulation(adata: "ad.AnnData", proteome_report: Path, proteome_metadata: Path) -> pd.Series:
+def proteome_hla_class_i_upregulation(adata: ad.AnnData, proteome_report: Path, proteome_metadata: Path) -> pd.Series:
     """Return proteome HLA-A/B/C log2 fold-change per immunopeptidome pair."""
     proteome = pd.read_csv(proteome_report, sep="\t")
     metadata = pd.read_csv(proteome_metadata)
@@ -540,7 +536,7 @@ def proteome_hla_class_i_upregulation(adata: "ad.AnnData", proteome_report: Path
     return pd.Series(values, name="hla_upregulation")
 
 
-def norm_factor_upregulation(adata: "ad.AnnData") -> pd.Series:
+def norm_factor_upregulation(adata: ad.AnnData) -> pd.Series:
     """Return treated-minus-baseline AnnData norm-factor shifts per pair."""
     values: dict[int, float] = {}
     for pair_id in sorted(adata.obs["pair_id"].dropna().unique()):
@@ -554,7 +550,7 @@ def norm_factor_upregulation(adata: "ad.AnnData") -> pd.Series:
     return pd.Series(values, name="hla_upregulation")
 
 
-def subset_adata(adata: "ad.AnnData", row_name: str) -> "ad.AnnData":
+def subset_adata(adata: ad.AnnData, row_name: str) -> ad.AnnData:
     """Return the peptide subset for one plot row."""
     alphanovo_mask = adata.var["protein"].str.contains("alphanovo", case=False, na=False)
     if row_name == "all":
@@ -579,9 +575,7 @@ def build_ifngamma_panel_data(  # noqa: PLR0913
     data_dir: Path,
 ) -> IFNgammaPanelData:
     """Build long-form IFN-gamma panel data and write the combined TSV."""
-    import scanpy as sc  # noqa: PLC0415
-
-    adata = sc.read_h5ad(h5ad_path)
+    adata = ad.read_h5ad(h5ad_path)
     peptide_annotations = pd.read_csv(peptide_report, sep="\t", usecols=["sequence", "Proteins"])
     adata.var["protein"] = adata.var.index.map(
         dict(zip(peptide_annotations["sequence"], peptide_annotations["Proteins"], strict=False))

@@ -9,8 +9,8 @@ import os
 import sys
 from pathlib import Path
 
+import anndata as ad
 import pandas as pd
-import scanpy as sc
 import yaml
 from loguru import logger
 
@@ -27,7 +27,7 @@ OUT = FIGURE_DATA_DIR / "data" / "ifngamma_hydrophobic_oldmodel_2025-12.tsv"
 
 
 def main() -> None:
-    adata = sc.read_h5ad(H5AD)
+    adata = ad.read_h5ad(H5AD)
     ann = pd.read_csv(OLD_REPORT, sep="\t", usecols=["sequence", "Proteins"])
     adata.var["protein"] = adata.var.index.map(dict(zip(ann["sequence"], ann["Proteins"], strict=False)))
 

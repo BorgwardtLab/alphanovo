@@ -16,10 +16,10 @@ from pathlib import Path
 import matplotlib as mpl
 
 mpl.use("Agg")
+import anndata as ad
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import scanpy as sc
 import yaml
 from loguru import logger
 from matplotlib.patches import Patch
@@ -141,7 +141,7 @@ def render_twoway(
 
 
 def main() -> None:
-    adata = sc.read_h5ad(H5AD)
+    adata = ad.read_h5ad(H5AD)
     dense = adata.X.toarray() if hasattr(adata.X, "toarray") else np.asarray(adata.X)
     sets = origin_sets(PEPTIDE_REPORT)
     subset_masks = {name: np.asarray(adata.var_names.isin(seqs)) for name, seqs in sets.items()}

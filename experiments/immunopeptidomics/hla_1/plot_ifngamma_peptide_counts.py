@@ -13,10 +13,10 @@ from pathlib import Path
 import matplotlib as mpl
 
 mpl.use("Agg")
+import anndata as ad
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import scanpy as sc
 import yaml
 from loguru import logger
 from scipy.stats import mannwhitneyu
@@ -110,7 +110,7 @@ def render(groups: dict[str, np.ndarray], ylabel: str, title: str, out_stem: str
 
 def main() -> None:
     apply_style()
-    adata = sc.read_h5ad(H5AD)
+    adata = ad.read_h5ad(H5AD)
     dense = adata.X.toarray() if hasattr(adata.X, "toarray") else np.asarray(adata.X)
     detected = ~np.isnan(dense)  # samples x peptides
 

@@ -12,6 +12,7 @@ peptide classes.
 import json
 from pathlib import Path
 
+import anndata as ad
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -97,9 +98,7 @@ def _cache_is_valid(meta_path: Path, cache_paths: list[Path], signature: dict[st
 
 def compute_cv(report_parquet: Path, peptide_report: Path, h5ad: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Return (per-precursor CV table, per-class 3/3-detection table) for 3-replicate columns."""
-    import scanpy as sc  # noqa: PLC0415
-
-    obs = sc.read_h5ad(h5ad, backed="r").obs
+    obs = ad.read_h5ad(h5ad, backed="r").obs
     # obs cell_line/condition are pandas Categorical; cast to str so downstream concat/groupby work
     meta = obs[["cell_line", "condition"]].astype(str)
     meta.index = meta.index.astype(str)

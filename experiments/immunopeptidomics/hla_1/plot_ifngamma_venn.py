@@ -14,9 +14,9 @@ from pathlib import Path
 import matplotlib as mpl
 
 mpl.use("Agg")
+import anndata as ad
 import matplotlib.pyplot as plt
 import numpy as np
-import scanpy as sc
 import yaml
 from loguru import logger
 from matplotlib_venn import venn2
@@ -74,7 +74,7 @@ def counts(detected_row: np.ndarray, masks: dict[str, np.ndarray]) -> tuple[int,
 
 def main() -> None:
     apply_style()
-    adata = sc.read_h5ad(H5AD)
+    adata = ad.read_h5ad(H5AD)
     dense = adata.X.toarray() if hasattr(adata.X, "toarray") else np.asarray(adata.X)
     detected = ~np.isnan(dense)
     masks = {name: np.asarray(adata.var_names.isin(seqs)) for name, seqs in origin_sets(PEPTIDE_REPORT).items()}

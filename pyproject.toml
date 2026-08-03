@@ -68,17 +68,19 @@ dev = [
     "xdoctest>=1.1.0",
 ]
 # Only required when building the HLA composite figure
-# (experiments/immunopeptidomics/hla_1/plot_reference_binder_counts.py); scanpy is used to load
-# the IFN-gamma AnnData.
+# (experiments/immunopeptidomics/hla_1/plot_reference_binder_counts.py). The IFN-gamma panels only ever
+# read the `.h5ad` container, and `scanpy.read_h5ad` is a re-export of `anndata.read_h5ad`, so anndata
+# alone is enough -- scanpy would pull numba, scikit-learn, statsmodels and igraph in for one function.
 hla = [
-    "scanpy>=1.12.1",
+    "anndata",
     "scipy",
     "seaborn",
 ]
 
 
 # Use only alphapepttools' lightweight figure/color modules in this project.
-# The overridden metadata keeps analysis-only dependencies such as anndata and scanpy out of the environment.
+# The overridden metadata keeps its single-cell analysis stack (scanpy, mudata, bpca ...) out of the
+# environment. anndata is installed deliberately, but via the `hla` extra above and not through this.
 [[tool.uv.dependency-metadata]]
 name = "alphapepttools"
 version = "0.2.1.dev0"

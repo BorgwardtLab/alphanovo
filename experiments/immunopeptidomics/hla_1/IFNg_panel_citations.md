@@ -128,7 +128,7 @@ from Cellosaurus.
 | Tool | Role | Used by IFN-γ panels? | Citation | PMID | DOI |
 |---|---|---|---|---|---|
 | **DIA-NN** | DIA search engine producing the immunopeptidome + proteome quant matrices | **Yes** | Demichev 2020, *Nat Methods* | 31768060 | 10.1038/s41592-019-0638-x |
-| **scanpy / AnnData** | `.h5ad` container the panels read | **Yes** | Wolf 2018, *Genome Biol* | 29409532 | 10.1186/s13059-017-1382-0 |
+| **AnnData** | `.h5ad` container the panels read | **Yes** | Wolf 2018, *Genome Biol* | 29409532 | 10.1186/s13059-017-1382-0 |
 | **IFN-γ / MHC-I biology** | Rationale: IFN-γ up-regulates MHC-I + immunoproteasome, reshaping the immunopeptidome | **Yes** (conceptual) | Zhou 2009, *Int Rev Immunol* | 19811323 | 10.1080/08830180902978120 |
 | **NetMHCpan 4.2** | MHC-I %rank binder calls (adjacent binder panels) | No | Reynisson 2020 (NetMHCpan-4.1)¹ | 32406916 | 10.1093/nar/gkaa379 |
 | **MHCMotifViewer PSSMs** | DTU reference motif `.mat` logos (adjacent panels) | No | Rapin 2008, *Immunogenetics* | 18766337 | 10.1007/s00251-008-0330-2 |
