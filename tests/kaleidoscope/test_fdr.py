@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from kaleidoscope.fdr import ecdf_fdr
+from kaleidoscope.fdr import ecdf_fdr, empirical_replicate_fdr
 
 
 def make_df(seed: int = 0) -> pd.DataFrame:
@@ -245,3 +245,182 @@ def test_mixture_lower_bound_covers_dkw_consistent_categorical_mixture():
 
     assert intronic["calibration_valid"].all()
     assert intronic["pi_lower"].le(0.5).all()
+
+
+def _empirical_targets(count: int = 100, length: int = 9) -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "Sequence": ["P" * length] * count,
+            "Score": [1.0] * count,
+            "Annotation": ["IG"] * count,
+            "Decoy": ["T"] * count,
+        }
+    )
+
+
+def _empirical_null(count: int = 100, length: int = 9) -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "Sequence": ["P" * length] * count,
+            "Score": [0.0] * count,
+            "null_replicate": np.arange(count) % 200,
+            "spec_idx": np.arange(count),
+        }
+    )
+
+
+def test_empirical_replicate_fdr_scales_null_counts_and_adds_finite_correction():
+    result = empirical_replicate_fdr(
+        _empirical_targets(),
+        _empirical_null(),
+        replicate_count=200,
+    )
+
+    assert result["calibration_valid"].all()
+    assert result["calibration_reason"].eq("ok").all()
+    assert result["Q"].eq(1 / (200 * 100)).all()
+    assert result["pi"].eq(0.995).all()
+
+
+def test_empirical_replicate_fdr_calibrates_sparse_length_null():
+    result = empirical_replicate_fdr(
+        _empirical_targets(),
+        _empirical_null(count=99),
+        replicate_count=200,
+    )
+
+    assert result["calibration_valid"].all()
+    assert result["Q"].eq(1 / (200 * 100)).all()
+    assert result["calibration_n_decoys"].eq(99).all()
+    assert set(result["calibration_reason"]) == {"ok"}
+
+
+def test_empirical_replicate_fdr_uses_inclusive_upper_score_tails():
+    targets = _empirical_targets(count=3)
+    targets["Score"] = [0.9, 0.8, 0.1]
+    null = _empirical_null(count=32)
+    null["Score"] = [*([0.85] * 2), *([0.1] * 30)]
+
+    result = empirical_replicate_fdr(targets, null, replicate_count=100)
+
+    assert result["Q"].to_list() == pytest.approx([0.01, 0.015, 0.11])
+    assert result["Q"].is_monotonic_increasing
+
+
+def test_empirical_replicate_fdr_keeps_target_null_diagnostics_non_gating():
+    targets = _empirical_targets(count=3)
+    targets["Score"] = [1.0, 2.0, 3.0]
+    null = _empirical_null(count=1)
+    null["Score"] = [2.5]
+
+    result = empirical_replicate_fdr(targets, null, replicate_count=1_000)
+
+    assert result["calibration_target_decoy_auc"].eq(1 / 3).all()
+    assert result["calibration_target_decoy_pvalue"].gt(0.01).all()
+    assert result["calibration_valid"].all()
+    assert result["Q"].to_list() == pytest.approx([2 / 3_000] * 3)
+
+
+def test_empirical_replicate_fdr_calibrates_lengths_independently():
+    targets = pd.concat(
+        [_empirical_targets(length=9), _empirical_targets(length=10)],
+        ignore_index=True,
+    )
+    null = _empirical_null(length=9)
+
+    result = empirical_replicate_fdr(targets, null, replicate_count=200)
+
+    assert result["calibration_valid"].all()
+    by_length = result.groupby(result["Sequence"].str.len())["calibration_n_decoys"].first().to_dict()
+    assert by_length == {9: 100, 10: 0}
+    assert result.loc[result["Sequence"].str.len().eq(10), "Q"].eq(1 / (200 * 100)).all()
+
+
+def test_empirical_replicate_fdr_uses_zero_null_matches_as_evidence():
+    targets = _empirical_targets(count=1, length=16)
+    null = _empirical_null().iloc[0:0]
+
+    result = empirical_replicate_fdr(targets, null, replicate_count=1_000)
+
+    assert result["calibration_valid"].all()
+    assert result["Q"].eq(0.001).all()
+    assert result["PEP"].eq(0.001).all()
+    assert result["pi"].eq(1.0).all()
+    assert result["pi_lower"].eq(0.999).all()
+
+
+def test_empirical_replicate_fdr_rejects_duplicate_spectrum_within_replicate():
+    null = _empirical_null()
+    null.loc[1, ["null_replicate", "spec_idx"]] = null.loc[
+        0,
+        ["null_replicate", "spec_idx"],
+    ]
+
+    with pytest.raises(ValueError, match="duplicate spectrum"):
+        empirical_replicate_fdr(
+            _empirical_targets(),
+            null,
+            replicate_count=200,
+        )
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("null_replicate", 0.5),
+        ("null_replicate", 0.0),
+        ("null_replicate", "0"),
+        ("null_replicate", pd.NA),
+        ("spec_idx", 1.5),
+        ("spec_idx", pd.NA),
+        ("spec_idx", True),
+        ("spec_idx", np.iinfo(np.int64).max + 1),
+    ],
+)
+def test_empirical_replicate_fdr_rejects_invalid_null_identifiers(column, value):
+    null = _empirical_null()
+    null[column] = null[column].astype("object")
+    null.loc[0, column] = value
+
+    with pytest.raises(ValueError, match=f"{column} values must be non-negative integers"):
+        empirical_replicate_fdr(_empirical_targets(), null, replicate_count=1_000)
+
+
+@pytest.mark.parametrize("column", ["null_replicate", "spec_idx"])
+def test_empirical_replicate_fdr_rejects_uint64_identifier_overflow(column):
+    null = _empirical_null()
+    values = np.arange(len(null), dtype=np.uint64)
+    values[0] = np.uint64(2**63)
+    null[column] = values
+
+    with pytest.raises(ValueError, match=f"{column} values must be non-negative integers"):
+        empirical_replicate_fdr(_empirical_targets(), null, replicate_count=1_000)
+
+
+def test_empirical_replicate_fdr_rejects_duplicate_exact_integer_identifiers():
+    null = _empirical_null()
+    null.loc[0, ["null_replicate", "spec_idx"]] = [0, 42]
+    null.loc[1, ["null_replicate", "spec_idx"]] = [np.int64(0), np.int64(42)]
+
+    with pytest.raises(ValueError, match="duplicate spectrum"):
+        empirical_replicate_fdr(_empirical_targets(), null, replicate_count=1_000)
+
+
+def test_empirical_replicate_fdr_enforces_replicate_upper_bound():
+    null = _empirical_null()
+    null["null_replicate"] = 999
+    result = empirical_replicate_fdr(_empirical_targets(), null, replicate_count=1_000)
+    assert result["calibration_valid"].all()
+
+    null.loc[0, "null_replicate"] = 1_000
+    with pytest.raises(ValueError, match="outside replicate_count"):
+        empirical_replicate_fdr(_empirical_targets(), null, replicate_count=1_000)
+
+
+def test_empirical_replicate_fdr_accepts_int64_maximum_spec_idx():
+    null = _empirical_null()
+    null.loc[0, "spec_idx"] = np.iinfo(np.int64).max
+
+    result = empirical_replicate_fdr(_empirical_targets(), null, replicate_count=1_000)
+
+    assert result["calibration_valid"].all()

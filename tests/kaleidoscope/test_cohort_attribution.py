@@ -17,13 +17,24 @@ from experiments.kaleidoscope.cohort_attribution import (
     summarize_origin_status,
 )
 from kaleidoscope.cli import content_file_identity, prediction_file_identity
-from kaleidoscope.competition import PSM_RESULT_DTYPES, cast_psm_result_schema, statistical_control_contract
+from kaleidoscope.competition import (
+    AIRR_NULL_REPLICATES,
+    AIRR_NULL_SCORE_DTYPES,
+    AIRR_NULL_SEED,
+    CALIBRATION_RESULT_COLUMNS,
+    PSM_RESULT_DTYPES,
+    airr_null_summary_metrics,
+    calibrate_competition_table,
+    cast_psm_result_schema,
+    statistical_control_contract,
+)
 from kaleidoscope.deliverables import (
     PROVENANCE_COLUMNS,
     annotate_psm_locations,
     cast_provenance_schema,
     cast_psm_mapping_schema,
 )
+from kaleidoscope.fdr import MIN_CALIBRATION_TARGETS
 
 
 def _write_predictions(path: Path, *, peptide: str = "PEPTIDEAA") -> None:
@@ -369,6 +380,84 @@ def _complete_mapping_outputs(
     return complete, mappings, provenance
 
 
+def _fixture_airr_null(
+    sample: str,
+    results: pd.DataFrame,
+    *,
+    airr_assayed: bool,
+) -> tuple[pd.DataFrame, dict[str, object]]:
+    columns = ["sample", "null_replicate", "spec_idx", "Sequence", "Score"]
+    dtypes = {
+        "sample": "string",
+        "null_replicate": "int64",
+        "spec_idx": "int64",
+        "Sequence": "string",
+        "Score": "float64",
+    }
+    if not airr_assayed:
+        empty = pd.DataFrame({column: pd.Series(dtype=dtypes[column]) for column in columns})
+        return empty, {"genomic": {}, "airr": None, "airr_input_selection": None, "airr_null": None}
+
+    airr_targets = results.loc[results["competition_state"].eq("target") & results["calibration_pool"].eq("airr")]
+    cds_compatible = pd.Series(
+        ("CDS" in json.loads(value) for value in results["compatible_origins"]),
+        index=results.index,
+        dtype="bool",
+    )
+    eligible = results.loc[~results["has_decoy"] & ~cds_compatible & results["Sequence"].str.len().ge(9)]
+    target_counts = {
+        int(length): int(count) for length, count in airr_targets["Sequence"].str.len().value_counts().items()
+    }
+    tested_lengths = sorted(target_counts)
+    rows: list[dict[str, object]] = []
+    for length in tested_lengths:
+        representative = airr_targets.loc[airr_targets["Sequence"].str.len().eq(length)].iloc[-1]
+        rows.append(
+            {
+                "sample": sample,
+                "null_replicate": 0,
+                "spec_idx": int(representative["spec_idx"]),
+                "Sequence": str(representative["Sequence"]),
+                "Score": float(representative["Score"]),
+            }
+        )
+    null_scores = pd.DataFrame(rows, columns=columns).astype(dtypes)
+    observed_matches = {
+        int(length): int(count) for length, count in null_scores["Sequence"].str.len().value_counts().items()
+    }
+    reported_lengths = sorted(set(tested_lengths) | set(observed_matches))
+    null_summary = {
+        "version": 2,
+        "seed": AIRR_NULL_SEED,
+        "replicates": AIRR_NULL_REPLICATES,
+        "source_records": 1,
+        "distinct_source_sequences": 1,
+        "permutable_source_sequences": 1,
+        "eligible_spectra": len(eligible),
+        "replicates_searched": AIRR_NULL_REPLICATES if tested_lengths else 0,
+        "target_counts_by_length": {str(length): count for length, count in target_counts.items()},
+        "tested_lengths": tested_lengths,
+        "null_matches_by_length": {str(length): observed_matches.get(length, 0) for length in reported_lengths},
+    }
+    return null_scores, {
+        "genomic": {},
+        "airr": {},
+        "airr_input_selection": {
+            "version": 2,
+            "input_rows": 1,
+            "excluded_nonproductive": 0,
+            "excluded_non_ig_locus": 0,
+            "excluded_empty_or_stop_sequence": 0,
+            "excluded_missing_junction": 0,
+            "excluded_inconsistent_junction": 0,
+            "excluded_missing_vj_calls": 0,
+            "excluded_missing_record_id": 0,
+            "retained_records": 1,
+        },
+        "airr_null": null_summary,
+    }
+
+
 def _write_run_contract(
     sample_root: Path,
     sample: str,
@@ -382,17 +471,41 @@ def _write_run_contract(
     inputs.setdefault("variant_preparation", None)
     partial = _empty_psm_results() if psm_results is None else psm_results
     results, mappings, provenance = _complete_mapping_outputs(partial)
-    pd.DataFrame(
-        [
-            ("accepted_psms_after_fdr", int(results["accepted"].sum()), q_cutoff),
-            ("length_valid_psms", len(results), q_cutoff),
-            ("bag_min_seed", 3, q_cutoff),
-        ],
-        columns=["metric", "count", "q_cutoff"],
-    ).to_csv(sample_root / "mapping_summary.csv", index=False)
+    airr_null_scores, search_summary = _fixture_airr_null(
+        sample,
+        results,
+        airr_assayed=inputs["ig_airr"] is not None,
+    )
+    null_summary = search_summary["airr_null"]
+    airr_index = results.index[results["competition_state"].eq("target") & results["calibration_pool"].eq("airr")]
+    if len(airr_index) and isinstance(null_summary, dict):
+        calibrated = calibrate_competition_table(
+            results.loc[airr_index],
+            q_cutoff,
+            score_population_complete=True,
+            airr_null_scores=airr_null_scores,
+            airr_null_replicates=int(null_summary["replicates_searched"]),
+        )
+        for column in ("fdr_score", *CALIBRATION_RESULT_COLUMNS, "accepted"):
+            results.loc[airr_index, column] = calibrated[column].to_numpy()
+        results = cast_psm_result_schema(results)
+    summary_rows = [
+        ("accepted_psms_after_fdr", int(results["accepted"].sum()), q_cutoff),
+        ("length_valid_psms", len(results), q_cutoff),
+        ("bag_min_seed", 3, q_cutoff),
+    ]
+    if isinstance(null_summary, dict):
+        summary_rows.extend(
+            (metric, count, q_cutoff) for metric, count in airr_null_summary_metrics(null_summary).items()
+        )
+    pd.DataFrame(summary_rows, columns=["metric", "count", "q_cutoff"]).to_csv(
+        sample_root / "mapping_summary.csv",
+        index=False,
+    )
     results.to_parquet(sample_root / "psm_results.parquet", index=False)
     mappings.to_parquet(sample_root / "psm_mappings.parquet", index=False)
     provenance.to_parquet(sample_root / "provenance.parquet", index=False)
+    airr_null_scores.to_parquet(sample_root / "airr_null_scores.parquet", index=False)
     accepted_peptides = results.loc[results["accepted"], "Sequence"].drop_duplicates()
     pd.DataFrame({"peptide": accepted_peptides, "accepted": True}).to_csv(
         sample_root / "peptide_candidates.csv",
@@ -401,6 +514,7 @@ def _write_run_contract(
     pd.DataFrame().to_csv(sample_root / "category_split.csv", index=False)
     pd.DataFrame().to_csv(sample_root / "category_summary.csv", index=False)
     output_names = (
+        "airr_null_scores.parquet",
         "psm_results.parquet",
         "psm_mappings.parquet",
         "provenance.parquet",
@@ -419,7 +533,7 @@ def _write_run_contract(
     (sample_root / "run_manifest.json").write_text(
         json.dumps(
             {
-                "version": 1,
+                "version": 2,
                 "sample": sample,
                 "inputs": inputs,
                 "search": {
@@ -433,7 +547,7 @@ def _write_run_contract(
                     "ig_min_len": 9,
                     "max_len": 40,
                 },
-                "search_summary": {},
+                "search_summary": search_summary,
                 "statistical_control": statistical_control_contract(
                     q_cutoff,
                     score_population_complete=True,
@@ -473,13 +587,26 @@ def _write_single_target_cohort(
     tmp_path: Path,
     *,
     small_variants_assayed: bool = True,
+    airr_assayed: bool = False,
 ) -> tuple[Path, Path, tuple[str, ...], Path]:
     samples = ("A",)
     results_root = tmp_path / "results"
     ref_fasta, gtf, variants, predictions = _cohort_inputs(tmp_path, samples)
     manifest = tmp_path / "manifest.tsv"
     variant_manifest_input = variants if small_variants_assayed else "-"
-    manifest.write_text(f"sample\tpredictions\tmutect2_vcf\nA\t{predictions['A']}\t{variant_manifest_input}\n")
+    airr: Path | None = None
+    if airr_assayed:
+        airr = tmp_path / "airr.tsv"
+        airr.write_text(
+            "sequence_id\tproductive\tsequence_alignment_aa\tlocus\tv_call\tj_call\tcdr3_aa\n"
+            "record-1\tT\tTTACDEFGHIKVV\tIGH\tIGHV1*01\tIGHJ1*01\tDEFGH\n"
+        )
+        manifest.write_text(
+            "sample\tdonor\tpredictions\tmutect2_vcf\tig_airr\n"
+            f"A\tdonor-a\t{predictions['A']}\t{variant_manifest_input}\t{airr}\n"
+        )
+    else:
+        manifest.write_text(f"sample\tpredictions\tmutect2_vcf\nA\t{predictions['A']}\t{variant_manifest_input}\n")
     psm_results = pd.DataFrame(
         {
             "sample": ["A"],
@@ -503,10 +630,86 @@ def _write_single_target_cohort(
             "ref_fasta": content_file_identity(ref_fasta),
             "gtf": content_file_identity(gtf),
             "mutect2_vcf": content_file_identity(variants) if small_variants_assayed else None,
-            "ig_airr": None,
+            "ig_airr": content_file_identity(airr) if airr is not None else None,
         },
         psm_results=psm_results,
     )
+    return results_root, manifest, samples, sample_root
+
+
+def _write_airr_target_cohort(
+    tmp_path: Path,
+    *,
+    blocked_kind: str | None = None,
+) -> tuple[Path, Path, tuple[str, ...], Path]:
+    samples = ("A",)
+    results_root = tmp_path / "results"
+    ref_fasta, gtf, variants, predictions = _cohort_inputs(tmp_path, samples)
+    airr = tmp_path / "airr.tsv"
+    airr.write_text(
+        "sequence_id\tproductive\tsequence_alignment_aa\tlocus\tv_call\tj_call\tcdr3_aa\n"
+        "record-1\tT\tTTACDEFGHIKVV\tIGH\tIGHV1*01\tIGHJ1*01\tDEFGH\n"
+    )
+    manifest = tmp_path / "manifest.tsv"
+    manifest.write_text(
+        f"sample\tdonor\tpredictions\tmutect2_vcf\tig_airr\nA\tdonor-a\t{predictions['A']}\t{variants}\t{airr}\n"
+    )
+    psm_results = pd.DataFrame(
+        {
+            "sample": ["A"] * MIN_CALIBRATION_TARGETS,
+            "spec_idx": range(1, MIN_CALIBRATION_TARGETS + 1),
+            "Sequence": ["ACDEFGHIK"] * MIN_CALIBRATION_TARGETS,
+            "competition_state": ["target"] * MIN_CALIBRATION_TARGETS,
+            "Score": [*([0.9] * (MIN_CALIBRATION_TARGETS - 1)), 0.1],
+            "Q": [0.005, *([0.5] * (MIN_CALIBRATION_TARGETS - 1))],
+            "calibration_valid": [True] * MIN_CALIBRATION_TARGETS,
+            "accepted": [True, *([False] * (MIN_CALIBRATION_TARGETS - 1))],
+            "primary_origin": ["IG"] * MIN_CALIBRATION_TARGETS,
+            "variant_compatible": [False] * MIN_CALIBRATION_TARGETS,
+            "variant_dependent": [False] * MIN_CALIBRATION_TARGETS,
+        }
+    )
+    if blocked_kind is not None:
+        if blocked_kind not in {"decoy", "CDS"}:
+            raise ValueError(f"unsupported blocked fixture kind: {blocked_kind}")
+        blocked = pd.DataFrame(
+            {
+                "sample": ["A"],
+                "spec_idx": [MIN_CALIBRATION_TARGETS + 1],
+                "Sequence": ["ACDEFGHIK"],
+                "competition_state": ["decoy" if blocked_kind == "decoy" else "target"],
+                "Score": [0.9],
+                "Q": [0.5],
+                "calibration_valid": [True],
+                "accepted": [False],
+                "primary_origin": [pd.NA if blocked_kind == "decoy" else "CDS"],
+                "variant_compatible": [False],
+                "variant_dependent": [False],
+            }
+        )
+        psm_results = pd.concat([psm_results, blocked], ignore_index=True)
+    sample_root = results_root / "A"
+    _write_run_contract(
+        sample_root,
+        "A",
+        {
+            "predictions": prediction_file_identity(predictions["A"]),
+            "ref_fasta": content_file_identity(ref_fasta),
+            "gtf": content_file_identity(gtf),
+            "mutect2_vcf": content_file_identity(variants),
+            "ig_airr": content_file_identity(airr),
+        },
+        psm_results=psm_results,
+    )
+    if blocked_kind == "decoy":
+        published = pd.read_parquet(sample_root / "psm_results.parquet")
+        blocked = published["spec_idx"].eq(MIN_CALIBRATION_TARGETS + 1)
+        published.loc[blocked, "calibration_pool"] = "airr"
+        published.loc[blocked, "Annotation"] = "IG"
+        published.loc[blocked, "Decoy"] = "D"
+        published.loc[blocked, "primary_origin"] = pd.NA
+        published.to_parquet(sample_root / "psm_results.parquet", index=False)
+        _refresh_output_identity(sample_root, "psm_results.parquet")
     return results_root, manifest, samples, sample_root
 
 
@@ -704,16 +907,17 @@ def test_ig_status_uses_all_bound_repertoires_including_reference_only_donors(tm
         if sample != "B":
             psm_results = pd.DataFrame(
                 {
-                    "sample": [sample],
-                    "spec_idx": [1],
-                    "Sequence": ["ACDEFGHIK"],
-                    "competition_state": ["target"],
-                    "Q": [0.005],
-                    "calibration_valid": [True],
-                    "accepted": [True],
-                    "primary_origin": ["IG"],
-                    "variant_compatible": [False],
-                    "variant_dependent": [False],
+                    "sample": [sample] * MIN_CALIBRATION_TARGETS,
+                    "spec_idx": range(1, MIN_CALIBRATION_TARGETS + 1),
+                    "Sequence": ["ACDEFGHIK"] * MIN_CALIBRATION_TARGETS,
+                    "competition_state": ["target"] * MIN_CALIBRATION_TARGETS,
+                    "Score": [*([0.9] * (MIN_CALIBRATION_TARGETS - 1)), 0.1],
+                    "Q": [0.005, *([0.5] * (MIN_CALIBRATION_TARGETS - 1))],
+                    "calibration_valid": [True] * MIN_CALIBRATION_TARGETS,
+                    "accepted": [True, *([False] * (MIN_CALIBRATION_TARGETS - 1))],
+                    "primary_origin": ["IG"] * MIN_CALIBRATION_TARGETS,
+                    "variant_compatible": [False] * MIN_CALIBRATION_TARGETS,
+                    "variant_dependent": [False] * MIN_CALIBRATION_TARGETS,
                 }
             )
         _write_run_contract(
@@ -844,6 +1048,251 @@ def test_rejects_published_artifact_that_no_longer_matches_run_manifest(tmp_path
         load_accepted_origin_records(results_root, manifest, samples)
 
 
+def test_rejects_airr_null_scores_without_airr_assay(tmp_path: Path):
+    samples = ("A",)
+    results_root = tmp_path / "results"
+    ref_fasta, gtf, variants, predictions = _cohort_inputs(tmp_path, samples)
+    manifest = tmp_path / "manifest.tsv"
+    manifest.write_text(f"sample\tpredictions\tmutect2_vcf\nA\t{predictions['A']}\t{variants}\n")
+    sample_root = results_root / "A"
+    _write_run_contract(
+        sample_root,
+        "A",
+        {
+            "predictions": prediction_file_identity(predictions["A"]),
+            "ref_fasta": content_file_identity(ref_fasta),
+            "gtf": content_file_identity(gtf),
+            "mutect2_vcf": content_file_identity(variants),
+            "ig_airr": None,
+        },
+    )
+    pd.DataFrame(
+        {
+            "sample": ["A"],
+            "null_replicate": [0],
+            "spec_idx": [1],
+            "Sequence": ["PEPTIDEAA"],
+            "Score": [0.1],
+        }
+    ).astype(AIRR_NULL_SCORE_DTYPES).to_parquet(sample_root / "airr_null_scores.parquet", index=False)
+    _refresh_output_identity(sample_root, "airr_null_scores.parquet")
+
+    with pytest.raises(ValueError, match="without an AIRR assay"):
+        load_accepted_origin_records(results_root, manifest, samples)
+
+
+def test_rejects_airr_summary_without_fixed_replicate_count(tmp_path: Path):
+    results_root, manifest, samples, sample_root = _write_airr_target_cohort(tmp_path)
+    manifest_path = sample_root / "run_manifest.json"
+    run_manifest = json.loads(manifest_path.read_text())
+    run_manifest["search_summary"]["airr_null"]["replicates_searched"] = AIRR_NULL_REPLICATES - 1
+    manifest_path.write_text(json.dumps(run_manifest))
+
+    with pytest.raises(ValueError, match="fixed replicate count"):
+        load_accepted_origin_records(results_root, manifest, samples)
+
+
+def test_rejects_calibrated_airr_targets_without_null_rows(tmp_path: Path):
+    results_root, manifest, samples, sample_root = _write_airr_target_cohort(tmp_path)
+    null_scores = pd.read_parquet(sample_root / "airr_null_scores.parquet")
+    null_scores.iloc[0:0].to_parquet(sample_root / "airr_null_scores.parquet", index=False)
+    _refresh_output_identity(sample_root, "airr_null_scores.parquet")
+
+    with pytest.raises(ValueError, match="artifact disagrees with its run summary"):
+        load_accepted_origin_records(results_root, manifest, samples)
+
+
+def test_rejects_airr_null_score_that_differs_from_raw_psm_score(tmp_path: Path):
+    results_root, manifest, samples, sample_root = _write_airr_target_cohort(tmp_path)
+    null_scores = pd.read_parquet(sample_root / "airr_null_scores.parquet")
+    null_scores.loc[0, "Score"] -= 0.1
+    null_scores.to_parquet(sample_root / "airr_null_scores.parquet", index=False)
+    _refresh_output_identity(sample_root, "airr_null_scores.parquet")
+
+    with pytest.raises(ValueError, match="disagree with raw PSM scores"):
+        load_accepted_origin_records(results_root, manifest, samples)
+
+
+def test_rejects_airr_pep_that_disagrees_with_fixed_null_scores(tmp_path: Path) -> None:
+    results_root, manifest, samples, sample_root = _write_airr_target_cohort(tmp_path)
+    psm_results = pd.read_parquet(sample_root / "psm_results.parquet")
+    psm_results.loc[0, "PEP"] += 0.1
+    psm_results.to_parquet(sample_root / "psm_results.parquet", index=False)
+    _refresh_output_identity(sample_root, "psm_results.parquet")
+
+    with pytest.raises(ValueError, match="calibration field PEP"):
+        load_accepted_origin_records(results_root, manifest, samples)
+
+
+def test_rejects_self_consistent_airr_acceptance_with_stale_q_value(tmp_path: Path) -> None:
+    results_root, manifest, samples, sample_root = _write_airr_target_cohort(tmp_path)
+    psm_results = pd.read_parquet(sample_root / "psm_results.parquet")
+    psm_results.loc[0, "Q"] = 0.5
+    psm_results.loc[0, "accepted"] = False
+    psm_results.to_parquet(sample_root / "psm_results.parquet", index=False)
+    _refresh_output_identity(sample_root, "psm_results.parquet")
+
+    summary_path = sample_root / "mapping_summary.csv"
+    summary = pd.read_csv(summary_path)
+    accepted = summary["metric"].eq("accepted_psms_after_fdr")
+    summary.loc[accepted, "count"] = int(psm_results["accepted"].sum())
+    summary.to_csv(summary_path, index=False)
+    _refresh_output_identity(sample_root, "mapping_summary.csv")
+
+    with pytest.raises(ValueError, match="calibration field Q"):
+        load_accepted_origin_records(results_root, manifest, samples)
+
+
+@pytest.mark.parametrize(
+    ("column", "dtype"),
+    [
+        ("sample", "int64"),
+        ("null_replicate", "int32"),
+        ("spec_idx", "int32"),
+        ("Sequence", "object"),
+        ("Score", "int64"),
+    ],
+)
+def test_rejects_airr_null_scores_with_wrong_dtype(
+    tmp_path: Path,
+    column: str,
+    dtype: str,
+) -> None:
+    results_root, manifest, samples, sample_root = _write_airr_target_cohort(tmp_path)
+    null_scores = pd.read_parquet(sample_root / "airr_null_scores.parquet")
+    if column == "sample":
+        null_scores[column] = pd.Series(range(len(null_scores)), dtype=dtype)
+    else:
+        null_scores[column] = null_scores[column].astype(dtype)
+    null_scores.to_parquet(sample_root / "airr_null_scores.parquet", index=False)
+    _refresh_output_identity(sample_root, "airr_null_scores.parquet")
+
+    with pytest.raises(ValueError, match="invalid schema"):
+        load_accepted_origin_records(results_root, manifest, samples)
+
+
+def test_rejects_wrong_empty_airr_null_score_schema(tmp_path: Path) -> None:
+    results_root, manifest, samples, sample_root = _write_single_target_cohort(tmp_path)
+    null_scores = pd.read_parquet(sample_root / "airr_null_scores.parquet")
+    null_scores["Score"] = pd.Series(dtype="int64")
+    null_scores.to_parquet(sample_root / "airr_null_scores.parquet", index=False)
+    _refresh_output_identity(sample_root, "airr_null_scores.parquet")
+
+    with pytest.raises(ValueError, match="invalid schema"):
+        load_accepted_origin_records(results_root, manifest, samples)
+
+
+@pytest.mark.parametrize("blocked_kind", ["decoy", "CDS"])
+def test_rejects_airr_null_scores_for_blocked_spectra(
+    tmp_path: Path,
+    blocked_kind: str,
+) -> None:
+    results_root, manifest, samples, sample_root = _write_airr_target_cohort(
+        tmp_path,
+        blocked_kind=blocked_kind,
+    )
+    null_scores = pd.read_parquet(sample_root / "airr_null_scores.parquet")
+    null_scores.loc[0, "spec_idx"] = MIN_CALIBRATION_TARGETS + 1
+    null_scores.to_parquet(sample_root / "airr_null_scores.parquet", index=False)
+    _refresh_output_identity(sample_root, "airr_null_scores.parquet")
+
+    with pytest.raises(ValueError, match="ineligible spectrum"):
+        load_accepted_origin_records(results_root, manifest, samples)
+
+
+def test_rejects_airr_null_eligible_count_that_disagrees_with_psms(tmp_path: Path) -> None:
+    results_root, manifest, samples, sample_root = _write_airr_target_cohort(tmp_path)
+    manifest_path = sample_root / "run_manifest.json"
+    run_manifest = json.loads(manifest_path.read_text())
+    run_manifest["search_summary"]["airr_null"]["eligible_spectra"] += 1
+    manifest_path.write_text(json.dumps(run_manifest))
+    summary_path = sample_root / "mapping_summary.csv"
+    summary = pd.read_csv(summary_path)
+    eligible = summary["metric"].eq("airr_null_eligible_spectra")
+    summary.loc[eligible, "count"] += 1
+    summary.to_csv(summary_path, index=False)
+    _refresh_output_identity(sample_root, "mapping_summary.csv")
+
+    with pytest.raises(ValueError, match="eligible spectrum count"):
+        load_accepted_origin_records(results_root, manifest, samples)
+
+
+def test_rejects_airr_null_source_count_that_disagrees_with_retained_records(tmp_path: Path) -> None:
+    results_root, manifest, samples, sample_root = _write_airr_target_cohort(tmp_path)
+    manifest_path = sample_root / "run_manifest.json"
+    run_manifest = json.loads(manifest_path.read_text())
+    run_manifest["search_summary"]["airr_null"]["source_records"] += 1
+    manifest_path.write_text(json.dumps(run_manifest))
+    summary_path = sample_root / "mapping_summary.csv"
+    summary = pd.read_csv(summary_path)
+    source_records = summary["metric"].eq("airr_null_source_records")
+    summary.loc[source_records, "count"] += 1
+    summary.to_csv(summary_path, index=False)
+    _refresh_output_identity(sample_root, "mapping_summary.csv")
+
+    with pytest.raises(ValueError, match="source count disagrees"):
+        load_accepted_origin_records(results_root, manifest, samples)
+
+
+def test_rejects_tested_airr_lengths_with_empty_null_source(tmp_path: Path) -> None:
+    results_root, manifest, samples, sample_root = _write_airr_target_cohort(tmp_path)
+    manifest_path = sample_root / "run_manifest.json"
+    run_manifest = json.loads(manifest_path.read_text())
+    null_summary = run_manifest["search_summary"]["airr_null"]
+    for field in ("source_records", "distinct_source_sequences", "permutable_source_sequences"):
+        null_summary[field] = 0
+    input_selection = run_manifest["search_summary"]["airr_input_selection"]
+    input_selection["input_rows"] = 0
+    input_selection["retained_records"] = 0
+    manifest_path.write_text(json.dumps(run_manifest))
+    summary_path = sample_root / "mapping_summary.csv"
+    summary = pd.read_csv(summary_path)
+    source_metrics = summary["metric"].isin(
+        (
+            "airr_null_source_records",
+            "airr_null_distinct_source_sequences",
+            "airr_null_permutable_source_sequences",
+        )
+    )
+    summary.loc[source_metrics, "count"] = 0
+    summary.to_csv(summary_path, index=False)
+    _refresh_output_identity(sample_root, "mapping_summary.csv")
+
+    with pytest.raises(ValueError, match="nonempty canonical"):
+        load_accepted_origin_records(results_root, manifest, samples)
+
+
+@pytest.mark.parametrize("failure", ["missing", "mismatched"])
+def test_rejects_airr_mapping_summary_without_bound_null_metrics(
+    tmp_path: Path,
+    failure: str,
+) -> None:
+    results_root, manifest, samples, sample_root = _write_airr_target_cohort(tmp_path)
+    summary_path = sample_root / "mapping_summary.csv"
+    summary = pd.read_csv(summary_path)
+    if failure == "missing":
+        summary = summary.loc[~summary["metric"].str.startswith("airr_null_")]
+    else:
+        summary.loc[summary["metric"].eq("airr_null_total_matches"), "count"] += 1
+    summary.to_csv(summary_path, index=False)
+    _refresh_output_identity(sample_root, "mapping_summary.csv")
+
+    with pytest.raises(ValueError, match="AIRR null metric"):
+        load_accepted_origin_records(results_root, manifest, samples)
+
+
+def test_rejects_airr_null_metrics_without_airr_assay(tmp_path: Path) -> None:
+    results_root, manifest, samples, sample_root = _write_single_target_cohort(tmp_path)
+    summary_path = sample_root / "mapping_summary.csv"
+    summary = pd.read_csv(summary_path)
+    summary.loc[len(summary)] = ("airr_null_source_records", 0, 0.01)
+    summary.to_csv(summary_path, index=False)
+    _refresh_output_identity(sample_root, "mapping_summary.csv")
+
+    with pytest.raises(ValueError, match="unexpected AIRR null metrics"):
+        load_accepted_origin_records(results_root, manifest, samples)
+
+
 @pytest.mark.parametrize(
     ("column", "value"),
     [
@@ -910,8 +1359,24 @@ def test_rejects_target_with_mismatched_calibration_pool(tmp_path: Path) -> None
         load_accepted_origin_records(results_root, manifest, samples)
 
 
-def test_rejects_target_with_evidence_spanning_calibration_pools(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("column", "value"), [("locus_type", "airr"), ("category", "IG")])
+def test_rejects_airr_provenance_without_airr_assay(
+    tmp_path: Path,
+    column: str,
+    value: str,
+) -> None:
     results_root, manifest, samples, sample_root = _write_single_target_cohort(tmp_path)
+    provenance = pd.read_parquet(sample_root / "provenance.parquet")
+    provenance.loc[0, column] = value
+    provenance.to_parquet(sample_root / "provenance.parquet", index=False)
+    _refresh_output_identity(sample_root, "provenance.parquet")
+
+    with pytest.raises(ValueError, match="without an AIRR assay contains AIRR provenance"):
+        load_accepted_origin_records(results_root, manifest, samples)
+
+
+def test_accepts_target_with_evidence_spanning_calibration_pools(tmp_path: Path) -> None:
+    results_root, manifest, samples, sample_root = _write_single_target_cohort(tmp_path, airr_assayed=True)
     mappings = pd.read_parquet(sample_root / "psm_mappings.parquet")
     provenance = pd.read_parquet(sample_root / "provenance.parquet")
 
@@ -924,18 +1389,27 @@ def test_rejects_target_with_evidence_spanning_calibration_pools(tmp_path: Path)
     cross_pool_provenance["mapping_id"] = "mapping-cross-pool"
     cross_pool_provenance["physical_locus_id"] = "locus-cross-pool"
     cross_pool_provenance["locus_type"] = "airr"
+    cross_pool_provenance["category"] = "IG"
+    cross_pool_provenance["allele_path"] = "not_applicable"
+    cross_pool_provenance["source_record_id"] = "record-cross-pool"
+    cross_pool_provenance["source_locus"] = json.dumps({"junction_start": 2, "junction_end": 7})
+    cross_pool_provenance["chrom"] = "AIRR"
     provenance = pd.concat([provenance, cross_pool_provenance], ignore_index=True)
 
     psm_results = pd.read_parquet(sample_root / "psm_results.parquet")
     psm_results = annotate_psm_locations(psm_results, mappings, provenance)
+    psm_results.loc[0, "compatible_origins"] = json.dumps(["CDS", "IG"])
     psm_results.to_parquet(sample_root / "psm_results.parquet", index=False)
     mappings.to_parquet(sample_root / "psm_mappings.parquet", index=False)
     provenance.to_parquet(sample_root / "provenance.parquet", index=False)
     for filename in ("psm_results.parquet", "psm_mappings.parquet", "provenance.parquet"):
         _refresh_output_identity(sample_root, filename)
 
-    with pytest.raises(ValueError, match="target competition pool disagrees with mapping evidence"):
-        load_accepted_origin_records(results_root, manifest, samples)
+    records, _contract = load_accepted_origin_records(results_root, manifest, samples)
+
+    assert len(records["A"]) == 1
+    assert records["A"].loc[0, "origin"] == "CDS"
+    assert pd.read_parquet(sample_root / "psm_results.parquet").loc[0, "n_target_mappings"] == 2
 
 
 def test_rejects_mapping_links_that_disagree_with_provenance(tmp_path: Path) -> None:

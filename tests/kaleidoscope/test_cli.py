@@ -21,6 +21,7 @@ from kaleidoscope.cli import (
     search_inputs,
     validate_output_path,
 )
+from kaleidoscope.competition import AIRR_NULL_SCORE_DTYPES
 from kaleidoscope.translate import CODON_TABLE
 
 DATA = Path(__file__).parent / "test_data"
@@ -363,8 +364,9 @@ def test_run_pipeline_writes_spectrum_and_mapping_outputs(tmp_path):
         "statistical_control",
         "outputs",
     }
-    assert manifest["version"] == 1
+    assert manifest["version"] == 2
     assert set(manifest["outputs"]) == {
+        "airr_null_scores.parquet",
         "psm_results.parquet",
         "psm_mappings.parquet",
         "provenance.parquet",
@@ -380,14 +382,123 @@ def test_run_pipeline_writes_spectrum_and_mapping_outputs(tmp_path):
             "size": artifact.stat().st_size,
         }
     control = manifest["statistical_control"]
-    assert control["version"] == 6
+    assert control["version"] == 9
     assert control["reported_score"] == "raw AlphaNovo score"
     assert control["calibration_score"] == "raw AlphaNovo score"
     assert control["target_decoy_collision"] == "no-call"
     assert control["calibration_pools"] == ["genomic", "airr"]
     assert control["pooling"] == "separate"
     assert control["post_calibration_score_gate"] is False
+    assert control["airr_null_policy"] == {
+        "seed": 12345,
+        "replicates": 1000,
+        "minimum_targets_per_length": 1,
+        "minimum_null_matches_per_length": 0,
+    }
     assert pd.read_csv(out / "category_split.csv").empty
+
+
+def test_recalibrate_command_republishes_without_rewriting_search_artifacts(tmp_path):
+    out = run_pipeline(
+        predictions=str(DATA / "toy_predictions.csv"),
+        ref_fasta=str(_reference_for(tmp_path, "MACKDEFGHIK")),
+        gtf=str(DATA / "toy_features.gtf"),
+        mutect2_vcf=None,
+        out_dir=str(tmp_path / "out"),
+        sample="sample-a",
+        min_len=9,
+        q_cutoff=1.0,
+        n_workers=1,
+    )
+    source = out.resolve()
+    preserved_names = ("psm_mappings.parquet", "provenance.parquet", "airr_null_scores.parquet")
+    preserved_inodes = {filename: (source / filename).stat().st_ino for filename in preserved_names}
+    manifest_path = source / "run_manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    preserved_identities = {filename: manifest["outputs"][filename] for filename in preserved_names}
+    manifest["statistical_control"] = cli_module._legacy_statistical_control_contract(
+        1.0,
+        score_population_complete=True,
+    )
+    manifest_path.write_text(json.dumps(manifest))
+
+    result = CliRunner().invoke(app, ["recalibrate", "--out-dir", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert out.resolve() != source
+    assert not source.exists()
+    recalibrated_manifest = json.loads((out / "run_manifest.json").read_text())
+    assert recalibrated_manifest["statistical_control"]["version"] == 9
+    assert all((out / filename).stat().st_ino != preserved_inodes[filename] for filename in preserved_names)
+    assert {
+        filename: recalibrated_manifest["outputs"][filename] for filename in preserved_names
+    } == preserved_identities
+    assert (
+        pd.read_csv(out / "mapping_summary.csv")
+        .set_index("metric")
+        .loc[
+            "accepted_psms_after_fdr",
+            "count",
+        ]
+        == 0
+    )
+    current_source = out.resolve()
+    result = CliRunner().invoke(app, ["recalibrate", "--out-dir", str(out)])
+    assert result.exit_code == 0, result.output
+    assert out.resolve() != current_source
+    assert not current_source.exists()
+    assert json.loads((out / "run_manifest.json").read_text())["statistical_control"]["version"] == 9
+
+
+@pytest.mark.parametrize("invalid_contract", ["q_cutoff", "missing_field", "search_semantics"])
+def test_recalibrate_rejects_incompatible_source_contracts(tmp_path, invalid_contract):
+    out = run_pipeline(
+        predictions=str(DATA / "toy_predictions.csv"),
+        ref_fasta=str(_reference_for(tmp_path, "MACKDEFGHIK")),
+        gtf=str(DATA / "toy_features.gtf"),
+        mutect2_vcf=None,
+        out_dir=str(tmp_path / "out"),
+        sample="sample-a",
+        min_len=9,
+        q_cutoff=1.0,
+        n_workers=1,
+    )
+    source = out.resolve()
+    manifest_path = source / "run_manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    if invalid_contract == "q_cutoff":
+        manifest["statistical_control"]["q_cutoff"] = 0.5
+    elif invalid_contract == "missing_field":
+        manifest["statistical_control"].pop("acceptance_rule")
+    else:
+        manifest["search"]["mass_equivalent_substitution_budget"] = 2
+    manifest_path.write_text(json.dumps(manifest))
+
+    result = CliRunner().invoke(app, ["recalibrate", "--out-dir", str(out)])
+
+    assert result.exit_code != 0
+    assert out.resolve() == source
+
+
+def test_recalibrate_accepts_irrelevant_non_airr_minimum_above_maximum(tmp_path):
+    out = run_pipeline(
+        predictions=str(DATA / "toy_predictions.csv"),
+        ref_fasta=str(_reference_for(tmp_path, "MACKDEFGHIK")),
+        gtf=str(DATA / "toy_features.gtf"),
+        mutect2_vcf=None,
+        out_dir=str(tmp_path / "out"),
+        sample="sample-a",
+        min_len=9,
+        max_len=40,
+        ig_min_len=50,
+        q_cutoff=1.0,
+        n_workers=1,
+    )
+
+    result = CliRunner().invoke(app, ["recalibrate", "--out-dir", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads((out / "run_manifest.json").read_text())["search"]["ig_min_len"] == 50
 
 
 def test_empty_generations_keep_stable_parquet_schemas(tmp_path):
@@ -428,6 +539,7 @@ def test_empty_generations_keep_stable_parquet_schemas(tmp_path):
     assert pd.read_parquet(outputs["unmapped"] / "psm_mappings.parquet").empty
     assert pd.read_parquet(outputs["length_empty"] / "psm_results.parquet").empty
     for filename in (
+        "airr_null_scores.parquet",
         "psm_results.parquet",
         "psm_mappings.parquet",
         "provenance.parquet",
@@ -540,15 +652,259 @@ def test_optional_airr_is_a_separate_competition_pool(tmp_path):
     psm_results = pd.read_parquet(out / "psm_results.parquet").set_index("Sequence")
     assert psm_results.loc["KAPKIIISK", "calibration_pool"] == "airr"
     assert psm_results.loc["KAPKIIISK", "competition_state"] == "target"
-    assert psm_results.loc["SYPYSDFHQ", "calibration_pool"] == "airr"
-    assert psm_results.loc["SYPYSDFHQ", "competition_state"] == "decoy"
-    assert psm_results.loc["DIQMTQSPS", "competition_state"] == "cross_pool_target"
-    assert psm_results.loc["AGHFDSYPYS", "competition_state"] == "cross_pool_target"
+    assert psm_results.loc["SYPYSDFHQ", "competition_state"] == "unmapped"
+    assert psm_results.loc["DIQMTQSPS", "competition_state"] == "target"
+    assert psm_results.loc["DIQMTQSPS", "calibration_pool"] == "genomic"
+    assert psm_results.loc["DIQMTQSPS", "primary_origin"] == "CDS"
+    assert psm_results.loc["AGHFDSYPYS", "competition_state"] == "target"
+    assert psm_results.loc["AGHFDSYPYS", "calibration_pool"] == "airr"
+    assert psm_results.loc["AGHFDSYPYS", "primary_origin"] == "IG"
     assert psm_results.loc["GGACDDCAN", "competition_state"] == "unmapped"
     manifest = json.loads((out / "run_manifest.json").read_text())
     assert manifest["search"]["ig_min_len"] == 9
     assert manifest["search_summary"]["airr_input_selection"]["version"] == 2
-    assert not psm_results["accepted"].any()
+    null_summary = manifest["search_summary"]["airr_null"]
+    airr_targets = psm_results.loc[
+        psm_results["competition_state"].eq("target") & psm_results["calibration_pool"].eq("airr")
+    ]
+    target_lengths = sorted(airr_targets.index.str.len().unique())
+    assert null_summary["replicates_searched"] == 1000
+    assert null_summary["tested_lengths"] == target_lengths
+    assert null_summary["null_matches_by_length"] == {str(length): 0 for length in target_lengths}
+    assert pd.read_parquet(out / "airr_null_scores.parquet").empty
+    assert airr_targets["calibration_valid"].all()
+    assert airr_targets["accepted"].all()
+    assert airr_targets["Q"].eq(0.001).all()
+
+
+def _empty_compatible_realizations() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "spec_idx": pd.Series(dtype="int64"),
+            "is_decoy": pd.Series(dtype="bool"),
+            "category": pd.Series(dtype="string"),
+        }
+    )
+
+
+def test_airr_null_generation_always_searches_fixed_replicate_count(monkeypatch):
+    competitions = pd.DataFrame(
+        {
+            "competition_state": ["target"] * 100,
+            "calibration_pool": ["airr"] * 100,
+            "Sequence": ["PEPTIDEAA"] * 100,
+        }
+    )
+    monkeypatch.setattr(cli_module, "AIRR_NULL_REPLICATES", 6)
+
+    def fake_null_realizations(*_args, replicate, **_kwargs):
+        return pd.DataFrame({"replicate": [replicate]})
+
+    def fake_compatible(_psms, realizations):
+        replicate = int(realizations.loc[0, "replicate"])
+        return pd.DataFrame(
+            {
+                "spec_idx": [2 * replicate, 2 * replicate + 1],
+                "Sequence": ["PEPTIDEAA", "PEPTIDEAA"],
+                "Score": [0.1, 0.2],
+            }
+        )
+
+    monkeypatch.setattr(cli_module, "airr_null_realizations", fake_null_realizations)
+    monkeypatch.setattr(cli_module, "compatible_realizations", fake_compatible)
+
+    scores, summary = cli_module._build_airr_null_scores(
+        [],
+        object(),
+        pd.DataFrame({"spec_idx": range(100), "Sequence": ["PEPTIDEAA"] * 100}),
+        competitions,
+        _empty_compatible_realizations(),
+        "sample-a",
+        min_len=9,
+    )
+
+    assert summary["version"] == 2
+    assert summary["replicates_searched"] == 6
+    assert summary["tested_lengths"] == [9]
+    assert summary["null_matches_by_length"] == {"9": 12}
+    assert len(scores) == 12
+    assert scores["null_replicate"].max() == 5
+    assert {column: str(dtype) for column, dtype in scores.dtypes.items()} == AIRR_NULL_SCORE_DTYPES
+
+
+def test_airr_null_generation_records_zero_matches_after_fixed_replicates(monkeypatch):
+    competitions = pd.DataFrame(
+        {
+            "competition_state": ["target"] * 100,
+            "calibration_pool": ["airr"] * 100,
+            "Sequence": ["PEPTIDEAA"] * 100,
+        }
+    )
+    monkeypatch.setattr(cli_module, "AIRR_NULL_REPLICATES", 6)
+    monkeypatch.setattr(
+        cli_module,
+        "airr_null_realizations",
+        lambda *_args, **_kwargs: pd.DataFrame({"replicate": [0]}),
+    )
+    monkeypatch.setattr(
+        cli_module,
+        "compatible_realizations",
+        lambda *_args, **_kwargs: pd.DataFrame(columns=["spec_idx", "Sequence", "Score"]),
+    )
+
+    scores, summary = cli_module._build_airr_null_scores(
+        [],
+        object(),
+        pd.DataFrame({"spec_idx": range(100), "Sequence": ["PEPTIDEAA"] * 100}),
+        competitions,
+        _empty_compatible_realizations(),
+        "sample-a",
+        min_len=9,
+    )
+
+    assert scores.empty
+    assert {column: str(dtype) for column, dtype in scores.dtypes.items()} == AIRR_NULL_SCORE_DTYPES
+    assert summary["replicates_searched"] == 6
+    assert summary["tested_lengths"] == [9]
+    assert summary["null_matches_by_length"] == {"9": 0}
+
+
+def test_sparse_null_summary_promotes_zero_match_lengths_from_legacy_search():
+    psm_results = pd.DataFrame(
+        {
+            "spec_idx": range(101),
+            "competition_state": ["target"] * 101,
+            "calibration_pool": ["airr"] * 101,
+            "has_decoy": [False] * 101,
+            "Sequence": [*(["PEPTIDEAA"] * 100), "P" * 16],
+            "Score": [0.5] * 101,
+        }
+    )
+    null_scores = pd.DataFrame(
+        {
+            "sample": ["sample-a"],
+            "null_replicate": [0],
+            "spec_idx": [0],
+            "Sequence": ["PEPTIDEAA"],
+            "Score": [0.5],
+        }
+    ).astype(AIRR_NULL_SCORE_DTYPES)
+    legacy_summary = {
+        "version": 1,
+        "seed": 12345,
+        "replicates": 1000,
+        "minimum_matches_per_length": 100,
+        "source_records": 10,
+        "distinct_source_sequences": 10,
+        "permutable_source_sequences": 10,
+        "eligible_spectra": 101,
+        "replicates_searched": 1000,
+        "target_counts_by_length": {"9": 100, "16": 1},
+        "tested_lengths": [9],
+        "null_matches_by_length": {"9": 1},
+        "supported_lengths": [],
+        "unsupported_lengths": [9],
+    }
+
+    psm_mappings = pd.DataFrame({"spec_idx": range(101), "mapping_id": range(101)})
+    provenance = pd.DataFrame({"mapping_id": range(101), "category": ["IG"] * 101})
+
+    summary = cli_module._sparse_airr_null_summary(
+        "sample-a",
+        psm_results,
+        psm_mappings,
+        provenance,
+        null_scores,
+        legacy_summary,
+        airr_assayed=True,
+        ig_min_len=9,
+        expected_source_records=10,
+    )
+
+    assert summary is not None
+    assert summary["version"] == 2
+    assert summary["tested_lengths"] == [9, 16]
+    assert summary["null_matches_by_length"] == {"9": 1, "16": 0}
+    assert "minimum_matches_per_length" not in summary
+    omitted_tested_length = {
+        **legacy_summary,
+        "tested_lengths": [],
+        "null_matches_by_length": {},
+        "unsupported_lengths": [],
+    }
+    with pytest.raises(ValueError, match="legacy AIRR null tested-length summary"):
+        cli_module._sparse_airr_null_summary(
+            "sample-a",
+            psm_results,
+            psm_mappings,
+            provenance,
+            null_scores.iloc[:0],
+            omitted_tested_length,
+            airr_assayed=True,
+            ig_min_len=9,
+            expected_source_records=10,
+        )
+
+    misclassified_support = {
+        **legacy_summary,
+        "supported_lengths": [9],
+        "unsupported_lengths": [],
+    }
+    with pytest.raises(ValueError, match="legacy AIRR null tested-length summary"):
+        cli_module._sparse_airr_null_summary(
+            "sample-a",
+            psm_results,
+            psm_mappings,
+            provenance,
+            null_scores,
+            misclassified_support,
+            airr_assayed=True,
+            ig_min_len=9,
+            expected_source_records=10,
+        )
+
+    with pytest.raises(ValueError, match="source counts are inconsistent"):
+        cli_module._sparse_airr_null_summary(
+            "sample-a",
+            psm_results,
+            psm_mappings,
+            provenance,
+            null_scores,
+            legacy_summary,
+            airr_assayed=True,
+            ig_min_len=9,
+            expected_source_records=11,
+        )
+
+    unbound_null_scores = null_scores.copy()
+    unbound_null_scores.loc[0, "spec_idx"] = 999
+    with pytest.raises(ValueError, match="ineligible spectrum identifiers"):
+        cli_module._sparse_airr_null_summary(
+            "sample-a",
+            psm_results,
+            psm_mappings,
+            provenance,
+            unbound_null_scores,
+            legacy_summary,
+            airr_assayed=True,
+            ig_min_len=9,
+            expected_source_records=10,
+        )
+
+    ineligible_psms = psm_results.copy()
+    ineligible_psms.loc[0, "has_decoy"] = True
+    with pytest.raises(ValueError, match="eligible spectrum count"):
+        cli_module._sparse_airr_null_summary(
+            "sample-a",
+            ineligible_psms,
+            psm_mappings,
+            provenance,
+            null_scores,
+            legacy_summary,
+            airr_assayed=True,
+            ig_min_len=9,
+            expected_source_records=10,
+        )
 
 
 def test_run_pipeline_publishes_complete_generations_and_restores_after_failure(tmp_path, monkeypatch):
@@ -687,6 +1043,124 @@ def test_generation_reader_lease_keeps_one_complete_snapshot_during_publish(tmp_
 
     assert (out / "payload.txt").read_text() == "latest"
     assert not old_generation.exists()
+
+
+def test_generation_cleanup_treats_output_glob_characters_literally(tmp_path):
+    victim = tmp_path / f".victim.generation-{'a' * 32}"
+    victim.mkdir()
+    (victim / "run_manifest.json").write_text("victim")
+    (victim / "payload.txt").write_text("keep")
+    staged = tmp_path / ".literal-star.staged"
+    staged.mkdir()
+    (staged / "run_manifest.json").write_text("published")
+
+    cli_module.publish_generation(
+        staged,
+        tmp_path / "*",
+        generation_marker="run_manifest.json",
+    )
+
+    assert victim.is_dir()
+    assert (victim / "payload.txt").read_text() == "keep"
+
+
+def test_recalibration_reader_reaps_source_after_competing_publish(tmp_path):
+    out = tmp_path / "out"
+    old_staged = tmp_path / ".out.old"
+    old_staged.mkdir()
+    (old_staged / "run_manifest.json").write_text("old")
+    cli_module.publish_generation(old_staged, out, generation_marker="run_manifest.json")
+    old_generation = out.resolve()
+    new_staged = tmp_path / ".out.new"
+    new_staged.mkdir()
+    (new_staged / "run_manifest.json").write_text("new")
+
+    def publish_then_fail():
+        with cli_module._recalibration_reader(out):
+            cli_module.publish_generation(new_staged, out, generation_marker="run_manifest.json")
+            raise RuntimeError("migration failed")
+
+    with pytest.raises(RuntimeError, match="migration failed"):
+        publish_then_fail()
+
+    assert not old_generation.exists()
+    assert (out / "run_manifest.json").read_text() == "new"
+
+
+def test_verified_copy_rejects_source_changes_during_copy(tmp_path, monkeypatch):
+    source = tmp_path / "source.parquet"
+    source.write_text("original")
+    destination = tmp_path / "destination.parquet"
+    expected = cli_module._artifact_identity(source)
+    real_copy = cli_module.shutil.copy2
+
+    def changing_copy(source_path, destination_path, *, follow_symlinks):
+        source.write_text("changed")
+        return real_copy(source_path, destination_path, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(cli_module.shutil, "copy2", changing_copy)
+    with pytest.raises(ValueError, match="changed while it was copied"):
+        cli_module._copy_verified_file(source, destination, expected)
+
+    assert not destination.exists()
+
+
+def test_generation_publication_fsyncs_parent_after_rename_and_pointer_swap(tmp_path, monkeypatch):
+    staged = tmp_path / ".out.staged"
+    staged.mkdir()
+    (staged / "run_manifest.json").write_text("manifest")
+    fsynced = []
+    real_fsync_directory = cli_module._fsync_directory
+
+    def recording_fsync(path):
+        fsynced.append(path)
+        real_fsync_directory(path)
+
+    monkeypatch.setattr(cli_module, "_fsync_directory", recording_fsync)
+    cli_module.publish_generation(staged, tmp_path / "out", generation_marker="run_manifest.json")
+
+    assert fsynced.count(tmp_path) >= 2
+
+
+def test_publication_reaps_abandoned_stage_but_retains_live_writer(tmp_path):
+    abandoned = tmp_path / f".out.tmp-{'a' * 32}"
+    abandoned.mkdir()
+    (abandoned / cli_module._STAGING_LOCK).write_bytes(b"")
+    (abandoned / "partial.parquet").write_bytes(b"partial")
+    handoff = tmp_path / f".out.tmp-{'b' * 32}"
+    handoff.mkdir()
+    (handoff / cli_module._GENERATION_LOCK).write_bytes(b"")
+    unleased = tmp_path / f".out.tmp-{'c' * 32}"
+    unleased.mkdir()
+    live = tmp_path / f".out.tmp-{'d' * 32}"
+    live.mkdir()
+    live_lock_path = live / cli_module._STAGING_LOCK
+    live_lock_path.write_bytes(b"")
+    staged = tmp_path / ".out.staged"
+    staged.mkdir()
+    (staged / "run_manifest.json").write_text("manifest")
+
+    with live_lock_path.open("rb") as live_lock:
+        cli_module.fcntl.flock(live_lock, cli_module.fcntl.LOCK_EX)
+        cli_module.publish_generation(staged, tmp_path / "out", generation_marker="run_manifest.json")
+
+        assert not abandoned.exists()
+        assert not handoff.exists()
+        assert not unleased.exists()
+        assert live.is_dir()
+
+
+def test_generation_stage_holds_lease_until_publication_finishes(tmp_path):
+    out = tmp_path / "out"
+    with cli_module.generation_stage(out) as staged:
+        owner_lock = staged / cli_module._STAGING_LOCK
+        with owner_lock.open("rb") as competing, pytest.raises(BlockingIOError):
+            cli_module.fcntl.flock(
+                competing,
+                cli_module.fcntl.LOCK_EX | cli_module.fcntl.LOCK_NB,
+            )
+
+    assert not staged.exists()
 
 
 def test_concurrent_generation_publishers_are_serialized(tmp_path, monkeypatch):

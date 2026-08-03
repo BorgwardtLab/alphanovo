@@ -2,6 +2,7 @@ import json
 
 import numpy as np
 import pandas as pd
+import pytest
 
 import kaleidoscope.competition as competition_module
 from kaleidoscope.competition import (
@@ -134,31 +135,56 @@ def test_target_decoy_collision_is_an_explicit_no_call():
     assert pd.isna(result["Q"])
 
 
-def test_genomic_and_airr_pools_calibrate_independently():
+def test_genomic_and_airr_pools_calibrate_with_separate_null_models():
     rng = np.random.default_rng(4)
     rows = []
     spec_idx = 0
-    for pool in ("genomic", "airr"):
-        for state, label, scores in (
-            ("target", "T", rng.uniform(0.8, 1.0, 300)),
-            ("decoy", "D", rng.uniform(-0.5, 0.0, 100)),
-        ):
-            for score in scores:
-                rows.append(
-                    {
-                        "spec_idx": spec_idx,
-                        "Sequence": "PEPTIDEAA",
-                        "Score": float(score),
-                        "competition_state": state,
-                        "calibration_pool": pool,
-                        "Annotation": "CDS" if pool == "genomic" else "IG",
-                        "Decoy": label,
-                    }
-                )
-                spec_idx += 1
+    for state, label, scores in (
+        ("target", "T", rng.uniform(0.8, 1.0, 300)),
+        ("decoy", "D", rng.uniform(-0.5, 0.0, 100)),
+    ):
+        for score in scores:
+            rows.append(
+                {
+                    "spec_idx": spec_idx,
+                    "Sequence": "PEPTIDEAA",
+                    "Score": float(score),
+                    "competition_state": state,
+                    "calibration_pool": "genomic",
+                    "Annotation": "CDS",
+                    "Decoy": label,
+                }
+            )
+            spec_idx += 1
+    for score in rng.uniform(0.8, 1.0, 300):
+        rows.append(
+            {
+                "spec_idx": spec_idx,
+                "Sequence": "PEPTIDEAA",
+                "Score": float(score),
+                "competition_state": "target",
+                "calibration_pool": "airr",
+                "Annotation": "IG",
+                "Decoy": "T",
+            }
+        )
+        spec_idx += 1
     competitions = pd.DataFrame(rows)
+    airr_null_scores = pd.DataFrame(
+        {
+            "Sequence": ["PEPTIDEAA"] * 100,
+            "Score": rng.uniform(-0.5, 0.0, 100),
+            "null_replicate": np.arange(100),
+            "spec_idx": np.arange(100),
+        }
+    )
 
-    result = calibrate_competition_table(competitions, q_cutoff=0.02)
+    result = calibrate_competition_table(
+        competitions,
+        q_cutoff=0.02,
+        airr_null_scores=airr_null_scores,
+        airr_null_replicates=competition_module.AIRR_NULL_REPLICATES,
+    )
 
     assert result["calibration_valid"].all()
     assert (result["Q"] > 0).all()
@@ -167,8 +193,43 @@ def test_genomic_and_airr_pools_calibrate_independently():
         "genomic": 300,
     }
 
+    with pytest.raises(ValueError, match="fixed policy count"):
+        calibrate_competition_table(
+            competitions,
+            q_cutoff=0.02,
+            airr_null_scores=airr_null_scores,
+            airr_null_replicates=999,
+        )
+    with pytest.raises(ValueError, match="scores require"):
+        calibrate_competition_table(
+            competitions,
+            q_cutoff=0.02,
+            airr_null_scores=airr_null_scores,
+            airr_null_replicates=0,
+        )
 
-def test_target_membership_in_both_pools_fails_closed():
+
+def test_airr_pool_fails_closed_without_empirical_null():
+    competitions = pd.DataFrame(
+        {
+            "spec_idx": np.arange(100),
+            "Sequence": ["PEPTIDEAA"] * 100,
+            "Score": np.linspace(0.8, 1.0, 100),
+            "competition_state": ["target"] * 100,
+            "calibration_pool": ["airr"] * 100,
+            "Annotation": ["IG"] * 100,
+            "Decoy": ["T"] * 100,
+        }
+    )
+
+    result = calibrate_competition_table(competitions, q_cutoff=0.02)
+
+    assert not result["calibration_valid"].any()
+    assert result["Q"].isna().all()
+    assert set(result["calibration_reason"]) == {"airr_null_unavailable"}
+
+
+def test_standard_cds_routes_mixed_target_to_genomic_pool():
     realizations = pd.concat(
         [
             _realizations().iloc[[0]],
@@ -177,8 +238,26 @@ def test_target_membership_in_both_pools_fails_closed():
         ignore_index=True,
     )
     competitions, _ = build_competition_table(_psms().iloc[[0]], realizations)
-    result = calibrate_competition_table(competitions, q_cutoff=1.0).iloc[0]
+    result = competitions.iloc[0]
 
-    assert result["competition_state"] == "cross_pool_target"
-    assert not bool(result["accepted"])
-    assert pd.isna(result["Q"])
+    assert result["competition_state"] == "target"
+    assert result["calibration_pool"] == "genomic"
+    assert result["Annotation"] == result["primary_origin"] == "CDS"
+    assert json.loads(result["compatible_origins"]) == ["CDS", "IG"]
+
+
+def test_airr_routes_mixed_dark_target_to_airr_pool():
+    realizations = pd.concat(
+        [
+            _realizations().iloc[[0]].assign(category="intergenic"),
+            _realizations().iloc[[0]].assign(category="IG", locus_type="airr", allele_path="not_applicable"),
+        ],
+        ignore_index=True,
+    )
+    competitions, _ = build_competition_table(_psms().iloc[[0]], realizations)
+    result = competitions.iloc[0]
+
+    assert result["competition_state"] == "target"
+    assert result["calibration_pool"] == "airr"
+    assert result["Annotation"] == result["primary_origin"] == "IG"
+    assert json.loads(result["compatible_origins"]) == ["IG", "intergenic"]

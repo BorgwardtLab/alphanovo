@@ -3,8 +3,6 @@
 import hashlib
 import json
 import math
-import shutil
-import tempfile
 from collections.abc import Mapping
 from contextlib import ExitStack
 from pathlib import Path
@@ -20,12 +18,23 @@ from kaleidoscope.cli import (
     content_file_identity,
     file_identity,
     generation_reader,
+    generation_stage,
     prediction_file_identity,
     publish_generation,
     validate_output_path,
     variant_preparation_identity,
 )
-from kaleidoscope.competition import COMPETITION_STATES, PSM_RESULT_DTYPES, statistical_control_contract
+from kaleidoscope.competition import (
+    AIRR_NULL_REPLICATES,
+    AIRR_NULL_SCORE_DTYPES,
+    AIRR_NULL_SEED,
+    CALIBRATION_RESULT_COLUMNS,
+    COMPETITION_STATES,
+    PSM_RESULT_DTYPES,
+    airr_null_summary_metrics,
+    calibrate_competition_table,
+    statistical_control_contract,
+)
 from kaleidoscope.deliverables import (
     PROVENANCE_COLUMNS,
     PSM_MAPPING_COLUMNS,
@@ -48,6 +57,7 @@ _LOCATION_FIELDS = (
     "variant_dependent",
 )
 _RUN_OUTPUT_FILES = (
+    "airr_null_scores.parquet",
     "psm_results.parquet",
     "psm_mappings.parquet",
     "provenance.parquet",
@@ -258,18 +268,19 @@ def _is_prediction_identity(value: object) -> bool:
     }
     if not _is_file_identity(core) or not isinstance(integrity, dict) or set(integrity) != required_integrity:
         return False
-    integer_fields = ("size", "row_count", "rank_zero_count", "spec_idx_count")
+    counts: dict[str, int] = {}
+    for field in ("size", "row_count", "rank_zero_count", "spec_idx_count"):
+        count = integrity[field]
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            return False
+        counts[field] = count
     return (
         isinstance(integrity["sha256"], str)
         and len(integrity["sha256"]) == 64
         and all(character in "0123456789abcdef" for character in integrity["sha256"])
-        and all(
-            isinstance(integrity[field], int) and not isinstance(integrity[field], bool) and integrity[field] >= 0
-            for field in integer_fields
-        )
-        and integrity["size"] == value["size"]
-        and integrity["rank_zero_count"] <= integrity["row_count"]
-        and integrity["spec_idx_count"] == integrity["rank_zero_count"]
+        and counts["size"] == value["size"]
+        and counts["rank_zero_count"] <= counts["row_count"]
+        and counts["spec_idx_count"] == counts["rank_zero_count"]
         and integrity["expected_spec_idx_count"] == integrity["spec_idx_count"]
         and integrity["inference_batches_complete"] is True
         and isinstance(integrity["source_files"], list)
@@ -376,6 +387,174 @@ def _validate_search_contract(sample: str, value: object) -> dict[str, object]:
     return contract
 
 
+def _length_count_map(sample: str, value: object, *, field: str) -> dict[int, int]:
+    if not isinstance(value, dict):
+        raise TypeError(f"{sample}: AIRR null {field} must be an object")
+    counts: dict[int, int] = {}
+    for raw_length, count in value.items():
+        if (
+            not isinstance(raw_length, str)
+            or not raw_length.isdecimal()
+            or str(int(raw_length)) != raw_length
+            or not isinstance(count, int)
+            or isinstance(count, bool)
+            or count < 0
+        ):
+            raise ValueError(f"{sample}: AIRR null {field} contains an invalid length count")
+        counts[int(raw_length)] = count
+    return counts
+
+
+def _length_list(sample: str, value: object, *, field: str) -> list[int]:
+    if (
+        not isinstance(value, list)
+        or any(not isinstance(length, int) or isinstance(length, bool) or length < 1 for length in value)
+        or value != sorted(set(value))
+    ):
+        raise ValueError(f"{sample}: AIRR null {field} must be sorted unique positive integers")
+    return cast("list[int]", value)
+
+
+def _validate_airr_null_summary(  # noqa: C901
+    sample: str,
+    value: object,
+    *,
+    airr_assayed: bool,
+) -> dict[str, object] | None:
+    if not airr_assayed:
+        if value is not None:
+            raise ValueError(f"{sample}: run without an AIRR assay contains an AIRR null summary")
+        return None
+    required = {
+        "version",
+        "seed",
+        "replicates",
+        "source_records",
+        "distinct_source_sequences",
+        "permutable_source_sequences",
+        "eligible_spectra",
+        "replicates_searched",
+        "target_counts_by_length",
+        "tested_lengths",
+        "null_matches_by_length",
+    }
+    if not isinstance(value, dict) or set(value) != required:
+        raise ValueError(f"{sample}: run manifest has an invalid AIRR null summary schema")
+    summary = cast("dict[str, object]", value)
+    if summary["version"] != 2 or summary["seed"] != AIRR_NULL_SEED or summary["replicates"] != AIRR_NULL_REPLICATES:
+        raise ValueError(f"{sample}: run manifest has an unsupported AIRR null policy")
+    count_fields = (
+        "source_records",
+        "distinct_source_sequences",
+        "permutable_source_sequences",
+        "eligible_spectra",
+        "replicates_searched",
+    )
+    for field in count_fields:
+        count = summary[field]
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            raise ValueError(f"{sample}: AIRR null summary counts must be non-negative integers")
+    source_records = int(summary["source_records"])
+    distinct_sources = int(summary["distinct_source_sequences"])
+    permutable_sources = int(summary["permutable_source_sequences"])
+    if not source_records >= distinct_sources >= permutable_sources:
+        raise ValueError(f"{sample}: AIRR null source counts are inconsistent")
+
+    target_counts = _length_count_map(sample, summary["target_counts_by_length"], field="target counts")
+    null_matches = _length_count_map(sample, summary["null_matches_by_length"], field="match counts")
+    tested_lengths = _length_list(sample, summary["tested_lengths"], field="tested lengths")
+    expected_tested = sorted(target_counts)
+    if (
+        any(count < 1 for count in target_counts.values())
+        or tested_lengths != expected_tested
+        or not set(tested_lengths).issubset(null_matches)
+        or any(count == 0 and length not in tested_lengths for length, count in null_matches.items())
+    ):
+        raise ValueError(f"{sample}: AIRR null tested-length summary is inconsistent")
+    expected_replicates = AIRR_NULL_REPLICATES if expected_tested else 0
+    if summary["replicates_searched"] != expected_replicates:
+        raise ValueError(f"{sample}: AIRR null summary does not record the fixed replicate count")
+    if not expected_tested and null_matches:
+        raise ValueError(f"{sample}: AIRR null matches exist although no peptide length was tested")
+    if expected_tested and (permutable_sources == 0 or distinct_sources != permutable_sources):
+        raise ValueError(f"{sample}: AIRR null lacks a nonempty canonical equal-cardinality source")
+    return summary
+
+
+def _validate_airr_input_selection(sample: str, value: object) -> dict[str, int]:
+    required = {
+        "version",
+        "input_rows",
+        "excluded_nonproductive",
+        "excluded_non_ig_locus",
+        "excluded_empty_or_stop_sequence",
+        "excluded_missing_junction",
+        "excluded_inconsistent_junction",
+        "excluded_missing_vj_calls",
+        "excluded_missing_record_id",
+        "retained_records",
+    }
+    if not isinstance(value, dict) or set(value) != required or value.get("version") != 2:
+        raise ValueError(f"{sample}: run manifest has an invalid AIRR input-selection summary")
+    summary = cast("dict[str, int]", value)
+    count_fields = required - {"version"}
+    if any(
+        not isinstance(summary[field], int) or isinstance(summary[field], bool) or summary[field] < 0
+        for field in count_fields
+    ):
+        raise ValueError(f"{sample}: AIRR input-selection counts must be non-negative integers")
+    if summary["input_rows"] != summary["retained_records"] + sum(
+        summary[field] for field in count_fields - {"input_rows", "retained_records"}
+    ):
+        raise ValueError(f"{sample}: AIRR input-selection counts are inconsistent")
+    return summary
+
+
+def _validate_search_summary(
+    sample: str,
+    value: object,
+    *,
+    airr_assayed: bool,
+) -> dict[str, object] | None:
+    required = {"genomic", "airr", "airr_input_selection", "airr_null"}
+    if not isinstance(value, dict) or set(value) != required or not isinstance(value["genomic"], dict):
+        raise ValueError(f"{sample}: run manifest has an invalid search summary schema")
+    input_selection: dict[str, int] | None = None
+    if airr_assayed:
+        if not isinstance(value["airr"], dict):
+            raise ValueError(f"{sample}: AIRR-assayed run is missing its AIRR search summary")
+        input_selection = _validate_airr_input_selection(sample, value["airr_input_selection"])
+    elif value["airr"] is not None or value["airr_input_selection"] is not None or value["airr_null"] is not None:
+        raise ValueError(f"{sample}: run without an AIRR assay contains AIRR search metadata")
+    null_summary = _validate_airr_null_summary(
+        sample,
+        value["airr_null"],
+        airr_assayed=airr_assayed,
+    )
+    if (
+        airr_assayed
+        and input_selection is not None
+        and null_summary is not None
+        and null_summary["source_records"] != input_selection["retained_records"]
+    ):
+        raise ValueError(f"{sample}: AIRR null source count disagrees with retained AIRR records")
+    return null_summary
+
+
+def _validate_airr_null_metrics(
+    sample: str,
+    summary: pd.DataFrame,
+    null_summary: dict[str, object] | None,
+) -> None:
+    expected = {} if null_summary is None else airr_null_summary_metrics(null_summary)
+    observed = {metric for metric in summary.index if isinstance(metric, str) and metric.startswith("airr_null_")}
+    if observed != set(expected):
+        raise ValueError(f"{sample}: mapping summary has missing or unexpected AIRR null metrics")
+    for metric, count in expected.items():
+        if _metric_count(summary, sample, metric) != count:
+            raise ValueError(f"{sample}: mapping summary AIRR null metric {metric} disagrees with the run manifest")
+
+
 def _validate_statistical_control(
     sample: str,
     value: object,
@@ -426,18 +605,24 @@ def _load_run_search_contract(
     sample_root: Path,
     summary: pd.DataFrame,
     expected_inputs: Mapping[str, object],
-) -> tuple[dict[str, object], dict[str, object], dict[str, object]]:
+) -> tuple[dict[str, object], dict[str, object], dict[str, object], dict[str, object] | None]:
     run_manifest = json.loads((sample_root / "run_manifest.json").read_text(encoding="utf-8"))
     if not isinstance(run_manifest, dict):
         raise TypeError(f"{sample}: run manifest must contain a JSON object")
     required = {"version", "sample", "inputs", "search", "search_summary", "statistical_control", "outputs"}
-    if set(run_manifest) != required or run_manifest["version"] != 1:
+    if set(run_manifest) != required or run_manifest["version"] != 2:
         raise ValueError(f"{sample}: run manifest has an unsupported schema")
     if run_manifest.get("sample") != sample:
         raise ValueError(f"{sample}: run manifest sample does not match the cohort manifest")
     _validate_output_contract(sample, sample_root, run_manifest["outputs"])
     search = _validate_search_contract(sample, run_manifest.get("search"))
     inputs = _validate_input_contract(sample, run_manifest.get("inputs"))
+    airr_null_summary = _validate_search_summary(
+        sample,
+        run_manifest.get("search_summary"),
+        airr_assayed=inputs["ig_airr"] is not None,
+    )
+    _validate_airr_null_metrics(sample, summary, airr_null_summary)
     statistical_control = _validate_statistical_control(
         sample,
         run_manifest.get("statistical_control"),
@@ -449,7 +634,7 @@ def _load_run_search_contract(
     bag_min_seed = _metric_count(summary, sample, "bag_min_seed")
     if search["bag_min_seed"] != bag_min_seed:
         raise ValueError(f"{sample}: run manifest and mapping summary disagree on bag_min_seed")
-    return search, inputs, statistical_control
+    return search, inputs, statistical_control, airr_null_summary
 
 
 def _load_source_contract(
@@ -461,7 +646,7 @@ def _load_source_contract(
     first_sample = samples[0]
     first_root = sample_roots[first_sample]
     first_summary, q_cutoff = _load_mapping_summary(first_sample, first_root)
-    search, first_inputs, statistical_control = _load_run_search_contract(
+    search, first_inputs, statistical_control, first_airr_null_summary = _load_run_search_contract(
         first_sample,
         first_root,
         first_summary,
@@ -472,10 +657,11 @@ def _load_source_contract(
         raise ValueError(f"{first_sample}: attribution length bounds {length_bounds} do not match the completed run")
     summaries = {first_sample: first_summary}
     sample_inputs = {first_sample: first_inputs}
+    airr_null_summaries = {first_sample: first_airr_null_summary}
     for sample in samples[1:]:
         sample_root = sample_roots[sample]
         summary, sample_q_cutoff = _load_mapping_summary(sample, sample_root)
-        sample_search, inputs, sample_statistical_control = _load_run_search_contract(
+        sample_search, inputs, sample_statistical_control, sample_airr_null_summary = _load_run_search_contract(
             sample,
             sample_root,
             summary,
@@ -491,6 +677,7 @@ def _load_source_contract(
             raise ValueError(f"{sample}: reference FASTA or GTF differs from the cohort")
         summaries[sample] = summary
         sample_inputs[sample] = inputs
+        airr_null_summaries[sample] = sample_airr_null_summary
 
     airr_assayed = {inputs["ig_airr"] is not None for inputs in sample_inputs.values()}
     if len(airr_assayed) != 1:
@@ -508,6 +695,7 @@ def _load_source_contract(
             for sample, inputs in sample_inputs.items()
         },
         "airr_assayed": airr_assayed.pop(),
+        "airr_null_summaries": airr_null_summaries,
         "small_variants_assayed": small_variants_assayed,
     }
 
@@ -619,6 +807,111 @@ def _validate_psm_table(  # noqa: C901, PLR0912, PLR0915
         raise ValueError(f"{sample}: PSM result acceptance does not match the run contract")
 
 
+def _validate_airr_null_scores(  # noqa: C901, PLR0912, PLR0913, PLR0915
+    sample: str,
+    sample_root: Path,
+    psm_results: pd.DataFrame,
+    evidence: pd.DataFrame,
+    *,
+    airr_assayed: bool,
+    min_len: int,
+    q_cutoff: float,
+    null_summary: dict[str, object] | None,
+) -> None:
+    table = pd.read_parquet(sample_root / "airr_null_scores.parquet")
+    observed_dtypes = {column: str(dtype) for column, dtype in table.dtypes.items()}
+    if list(table.columns) != list(AIRR_NULL_SCORE_DTYPES) or observed_dtypes != AIRR_NULL_SCORE_DTYPES:
+        raise ValueError(f"{sample}: AIRR null scores have an invalid schema")
+    for column in ("null_replicate", "spec_idx"):
+        if table[column].isna().any() or table[column].lt(0).any():
+            raise ValueError(f"{sample}: AIRR null score {column} must be a non-negative integer")
+    if (
+        table["Sequence"].isna().any()
+        or not all(isinstance(value, str) and bool(value) for value in table["Sequence"])
+        or table["Score"].isna().any()
+    ):
+        raise ValueError(f"{sample}: AIRR null scores contain invalid sequence or score values")
+    if not np.isfinite(table["Score"].to_numpy(dtype=float)).all():
+        raise ValueError(f"{sample}: AIRR null scores contain non-finite scores")
+    if table["null_replicate"].ge(AIRR_NULL_REPLICATES).any():
+        raise ValueError(f"{sample}: AIRR null replicate identifier exceeds the fixed null policy")
+    if table.duplicated(["null_replicate", "spec_idx"]).any():
+        raise ValueError(f"{sample}: AIRR null scores contain duplicate replicate-spectrum matches")
+    if not airr_assayed:
+        if not table.empty:
+            raise ValueError(f"{sample}: AIRR null scores are non-empty without an AIRR assay")
+        return
+    if null_summary is None:
+        raise ValueError(f"{sample}: AIRR-assayed run is missing its AIRR null summary")
+    if not table.empty and set(table["sample"]) != {sample}:
+        raise ValueError(f"{sample}: AIRR null score sample does not match the cohort manifest")
+
+    cds_spec_idx = set(evidence.loc[evidence["category"].eq("CDS"), "spec_idx"])
+    eligible_psms = psm_results.loc[
+        ~psm_results["has_decoy"]
+        & ~psm_results["spec_idx"].isin(cds_spec_idx)
+        & psm_results["Sequence"].str.len().ge(min_len)
+    ]
+    if len(eligible_psms) != int(null_summary["eligible_spectra"]):
+        raise ValueError(f"{sample}: AIRR null eligible spectrum count disagrees with the run summary")
+    eligible_sequences = eligible_psms.set_index("spec_idx")["Sequence"]
+    if not set(table["spec_idx"]).issubset(eligible_sequences.index):
+        raise ValueError(f"{sample}: AIRR null scores reference ineligible spectrum identifiers")
+    if not table.empty and not table["spec_idx"].map(eligible_sequences).eq(table["Sequence"]).all():
+        raise ValueError(f"{sample}: AIRR null score sequences disagree with PSM results")
+    if not table.empty and not np.array_equal(
+        table["spec_idx"].map(eligible_psms.set_index("spec_idx")["Score"]).to_numpy(dtype=float),
+        table["Score"].to_numpy(dtype=float),
+    ):
+        raise ValueError(f"{sample}: AIRR null scores disagree with raw PSM scores")
+    observed_null_counts = {
+        int(length): int(count) for length, count in table["Sequence"].str.len().value_counts().items()
+    }
+    expected_null_counts = {
+        length: count
+        for length, count in _length_count_map(
+            sample,
+            null_summary["null_matches_by_length"],
+            field="match counts",
+        ).items()
+        if count > 0
+    }
+    if observed_null_counts != expected_null_counts:
+        raise ValueError(f"{sample}: AIRR null artifact disagrees with its run summary")
+
+    airr_targets = psm_results.loc[
+        psm_results["competition_state"].eq("target") & psm_results["calibration_pool"].eq("airr")
+    ]
+    observed_target_counts = {
+        int(length): int(count) for length, count in airr_targets["Sequence"].str.len().value_counts().items()
+    }
+    expected_target_counts = _length_count_map(
+        sample,
+        null_summary["target_counts_by_length"],
+        field="target counts",
+    )
+    if observed_target_counts != expected_target_counts:
+        raise ValueError(f"{sample}: AIRR target counts disagree with the fixed-null summary")
+    if not set(airr_targets["spec_idx"]).issubset(eligible_sequences.index):
+        raise ValueError(f"{sample}: AIRR targets were not included in the fixed-null search population")
+    published_airr = airr_targets.reset_index(drop=True)
+    if not published_airr.empty:
+        recomputed_airr = calibrate_competition_table(
+            published_airr,
+            q_cutoff,
+            score_population_complete=True,
+            airr_null_scores=table,
+            airr_null_replicates=cast("int", null_summary["replicates_searched"]),
+        )
+        for column in ("fdr_score", *CALIBRATION_RESULT_COLUMNS, "accepted"):
+            if not _series_equal(published_airr[column], recomputed_airr[column]):
+                raise ValueError(f"{sample}: AIRR calibration field {column} disagrees with fixed-null recomputation")
+    tested_lengths = set(_length_list(sample, null_summary["tested_lengths"], field="tested lengths"))
+    calibrated_lengths = set(airr_targets.loc[airr_targets["calibration_valid"], "Sequence"].str.len().astype(int))
+    if calibrated_lengths != tested_lengths:
+        raise ValueError(f"{sample}: AIRR targets were not calibrated for every tested peptide length")
+
+
 def _ordered_origins(values: pd.Series) -> str:
     rank = {category: position for position, category in enumerate(CATEGORY_PRIORITY)}
     return json.dumps(sorted(set(values), key=lambda category: (rank.get(category, len(rank)), category)))
@@ -722,21 +1015,29 @@ def _validate_location_fields(
         if not _series_equal(psm_results[column], expected[column]):
             raise ValueError(f"{sample}: PSM result {column} disagrees with mapping evidence")
 
-    target_pools_by_spectrum: dict[int, set[str]] = {}
-    for spec_idx, locus_type in zip(evidence["spec_idx"], evidence["locus_type"], strict=True):
-        spectrum_pools = target_pools_by_spectrum.get(spec_idx)
-        if spectrum_pools is None:
-            spectrum_pools = set()
-            target_pools_by_spectrum[spec_idx] = spectrum_pools
-        spectrum_pools.add("airr" if locus_type == "airr" else "genomic")
-
+    pool_evidence = (
+        evidence.assign(
+            _has_cds=evidence["category"].eq("CDS"),
+            _has_airr=evidence["locus_type"].eq("airr"),
+        )
+        .groupby("spec_idx", sort=False)[["_has_cds", "_has_airr"]]
+        .any()
+    )
     target_rows = psm_results.loc[psm_results["competition_state"].eq("target")]
-    for row in target_rows.itertuples(index=False):
-        pools = target_pools_by_spectrum.get(row.spec_idx)
-        if pools is None or len(pools) != 1 or row.calibration_pool not in pools or row.Decoy != "T":
-            raise ValueError(f"{sample}: target competition pool disagrees with mapping evidence")
-        if row.Annotation != row.primary_origin:
-            raise ValueError(f"{sample}: target calibration annotation disagrees with mapping evidence")
+    has_cds = target_rows["spec_idx"].map(pool_evidence["_has_cds"])
+    has_airr = target_rows["spec_idx"].map(pool_evidence["_has_airr"])
+    if has_cds.isna().any() or has_airr.isna().any():
+        raise ValueError(f"{sample}: target competition pool disagrees with mapping evidence")
+    expected_pool = pd.Series(
+        np.where(has_cds.to_numpy(dtype=bool) | ~has_airr.to_numpy(dtype=bool), "genomic", "airr"),
+        index=target_rows.index,
+    )
+    if (
+        not target_rows["calibration_pool"].eq(expected_pool).all()
+        or not target_rows["Decoy"].eq("T").all()
+        or not target_rows["Annotation"].eq(target_rows["primary_origin"]).all()
+    ):
+        raise ValueError(f"{sample}: target competition pool disagrees with mapping evidence")
 
 
 def _airr_junction_supported(row: object) -> bool:
@@ -754,19 +1055,34 @@ def _airr_junction_supported(row: object) -> bool:
     return int(row.source_start) < locus["junction_end"] and int(row.source_end) > locus["junction_start"]
 
 
-def _load_sample_origin_records(
+def _load_sample_origin_records(  # noqa: PLR0913
     sample: str,
     sample_root: Path,
     summary: pd.DataFrame,
     q_cutoff: float,
     *,
     small_variants_assayed: bool,
+    airr_assayed: bool,
+    airr_null_min_len: int,
+    airr_null_summary: dict[str, object] | None,
 ) -> pd.DataFrame:
     psm_results = pd.read_parquet(sample_root / "psm_results.parquet")
     _validate_psm_table(sample, psm_results, summary, q_cutoff)
     psm_mappings, provenance, evidence = _mapping_evidence(sample, sample_root, psm_results)
+    _validate_airr_null_scores(
+        sample,
+        sample_root,
+        psm_results,
+        evidence,
+        airr_assayed=airr_assayed,
+        min_len=airr_null_min_len,
+        q_cutoff=q_cutoff,
+        null_summary=airr_null_summary,
+    )
     if not small_variants_assayed and provenance["variant_supported"].any():
         raise ValueError(f"{sample}: reference-only run contains variant-supported provenance")
+    if not airr_assayed and (provenance["locus_type"].eq("airr").any() or provenance["category"].eq("IG").any()):
+        raise ValueError(f"{sample}: run without an AIRR assay contains AIRR provenance")
     _validate_location_fields(sample, psm_results, psm_mappings, provenance, evidence)
 
     accepted = psm_results.loc[psm_results["accepted"]].copy()
@@ -970,6 +1286,13 @@ def load_accepted_origin_records(
         )
         q_cutoff = float(source_contract["q_cutoff"])
         small_variants_assayed = cast("dict[str, bool]", source_contract["small_variants_assayed"])
+        airr_assayed = bool(source_contract["airr_assayed"])
+        airr_null_summaries = cast(
+            "dict[str, dict[str, object] | None]",
+            source_contract["airr_null_summaries"],
+        )
+        search_contract = cast("dict[str, object]", source_contract["search"])
+        airr_null_min_len = max(min_len, cast("int", search_contract["ig_min_len"]))
         records_by_sample = {
             sample: _load_sample_origin_records(
                 sample,
@@ -977,6 +1300,9 @@ def load_accepted_origin_records(
                 summaries[sample],
                 q_cutoff,
                 small_variants_assayed=small_variants_assayed[sample],
+                airr_assayed=airr_assayed,
+                airr_null_min_len=airr_null_min_len,
+                airr_null_summary=airr_null_summaries[sample],
             )
             for sample in samples
         }
@@ -1208,9 +1534,7 @@ def main(  # noqa: PLR0913
         },
     }
     validate_output_path(out_dir, generation_marker="attribution_manifest.json")
-    out_dir.parent.mkdir(parents=True, exist_ok=True)
-    staged = Path(tempfile.mkdtemp(prefix=f".{out_dir.name}.tmp-", dir=out_dir.parent))
-    try:
+    with generation_stage(out_dir) as staged:
         counts.to_csv(staged / "sample_origin_status.csv", index=False)
         ig_prevalence.to_csv(staged / "ig_peptide_prevalence.csv", index=False)
         metadata["outputs"] = {}
@@ -1225,10 +1549,6 @@ def main(  # noqa: PLR0913
             encoding="utf-8",
         )
         publish_generation(staged, out_dir, generation_marker="attribution_manifest.json")
-    except BaseException:
-        if staged.exists():
-            shutil.rmtree(staged)
-        raise
     logger.info(
         "wrote {} accepted spectra across {} samples to {}", metadata["accepted_spectra"], len(samples), out_dir
     )

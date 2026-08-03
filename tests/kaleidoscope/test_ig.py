@@ -1,11 +1,20 @@
 import os
+from collections import Counter
 from pathlib import Path
 
 import pytest
 
 import kaleidoscope.ig as ig_module
 from kaleidoscope.deliverables import add_mapping_ids
-from kaleidoscope.ig import airr_peptide_presence, map_airr_peptides, read_airr_with_selection
+from kaleidoscope.ig import (
+    AirrRecord,
+    airr_null_realizations,
+    airr_null_sequences,
+    airr_peptide_presence,
+    build_airr_null_plan,
+    map_airr_peptides,
+    read_airr_with_selection,
+)
 from kaleidoscope.search import PeptideSearcher
 
 DATA = Path(__file__).parent / "test_data"
@@ -48,7 +57,7 @@ def test_airr_track_uses_productive_ig_records_only():
     assert set(realizations["category"]) == {"IG"}
 
 
-def test_airr_track_adds_reversed_sequence_decoys(tmp_path):
+def test_airr_target_track_does_not_inject_reverse_sequence_decoys(tmp_path):
     airr = tmp_path / "sample.tsv"
     airr.write_text(
         "sequence_id\tproductive\tsequence_alignment_aa\tlocus\tv_call\tj_call\tcdr3_aa\n"
@@ -64,11 +73,11 @@ def test_airr_track_adds_reversed_sequence_decoys(tmp_path):
     )
 
     assert set(provenance["pattern"]) == {"ACDEFGHIK"}
-    labels = set(realizations.loc[realizations["is_decoy"], "pattern"])
-    assert labels == {"KIHGFEDCA"}
+    assert set(realizations["pattern"]) == {"ACDEFGHIK"}
+    assert not realizations["is_decoy"].any()
 
 
-def test_airr_track_filters_short_target_and_reverse_decoy_realizations(tmp_path):
+def test_airr_track_filters_short_target_realizations(tmp_path):
     airr = tmp_path / "short-realization.tsv"
     airr.write_text(
         "sequence_id\tproductive\tsequence_alignment_aa\tlocus\tv_call\tj_call\tcdr3_aa\n"
@@ -96,9 +105,80 @@ def test_airr_track_filters_short_target_and_reverse_decoy_realizations(tmp_path
 
     assert len(provenance) == 1
     assert set(retained["resolved_seq"]) == {"NACDDCAN"}
-    assert set(retained["is_decoy"]) == {False, True}
+    assert set(retained["is_decoy"]) == {False}
     assert excluded_provenance.empty
     assert excluded_realizations.empty
+
+
+def test_airr_null_repertoires_are_reproducible_and_composition_preserving():
+    record = AirrRecord(
+        record_id="record-1",
+        sequence="ACDEFGHKMNPQRSTVWY",
+        chain="IGH",
+        source_locus="{}",
+    )
+    plan = build_airr_null_plan([record])
+
+    first = airr_null_sequences(plan, replicate=7, seed=123)
+    repeated = airr_null_sequences(plan, replicate=7, seed=123)
+    next_replicate = airr_null_sequences(plan, replicate=8, seed=123)
+
+    assert first == repeated
+    assert first != next_replicate
+    assert first[0] != record.sequence
+    assert Counter(first[0]) == Counter(record.sequence)
+
+
+def test_airr_null_plan_rejects_non_disjoint_il_only_composition():
+    record = AirrRecord(
+        record_id="record-1",
+        sequence="ILIL",
+        chain="IGH",
+        source_locus="{}",
+    )
+
+    with pytest.raises(ValueError, match="equal-size target-disjoint null"):
+        build_airr_null_plan([record])
+
+
+def test_airr_null_plan_deduplicates_sources_in_matcher_space():
+    records = [
+        AirrRecord(record_id="record-1", sequence="AIL", chain="IGH", source_locus="{}"),
+        AirrRecord(record_id="record-2", sequence="ALL", chain="IGH", source_locus="{}"),
+    ]
+    plan = build_airr_null_plan(records)
+
+    sequences = airr_null_sequences(plan, replicate=0, seed=123)
+
+    assert plan.source_sequences == ("AII",)
+    assert len(sequences) == 1
+    assert set(sequences).isdisjoint(plan.source_sequences)
+    assert Counter(sequences[0]) == Counter(plan.source_sequences[0])
+
+
+def test_airr_null_realizations_use_standard_decoy_schema():
+    record = AirrRecord(
+        record_id="record-1",
+        sequence="ACDEFGHKMNPQRSTVWY",
+        chain="IGH",
+        source_locus="{}",
+    )
+    plan = build_airr_null_plan([record])
+    permuted = airr_null_sequences(plan, replicate=3, seed=456)[0]
+    searcher = PeptideSearcher({permuted: (permuted,)})
+
+    realizations = airr_null_realizations(
+        plan,
+        searcher,
+        replicate=3,
+        seed=456,
+        min_len=9,
+    )
+
+    assert len(realizations) == 1
+    assert realizations.loc[0, "is_decoy"]
+    assert realizations.loc[0, "locus_type"] == "airr"
+    assert realizations.loc[0, "allele_path"] == "not_applicable"
 
 
 def test_airr_track_resolves_anchor_bag_patterns(tmp_path):

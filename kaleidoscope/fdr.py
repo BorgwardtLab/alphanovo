@@ -1,4 +1,4 @@
-"""Fail-closed ECDF mixture-model FDR for spectrum-level competitions."""
+"""Empirical FDR estimators for spectrum-level competitions."""
 
 from dataclasses import dataclass
 
@@ -385,4 +385,152 @@ def ecdf_fdr(  # noqa: PLR0913
             out_col=out_col,
             anchor_annotation=anchor_annotation,
         )
+    return result.drop(columns=["_length", "_group"])
+
+
+def empirical_replicate_fdr(  # noqa: C901, PLR0913, PLR0915
+    df: pd.DataFrame,
+    null_scores: pd.DataFrame,
+    replicate_count: int,
+    *,
+    seq_col: str = "Sequence",
+    out_col: str = "Q",
+    eps: float = 0.05,
+) -> pd.DataFrame:
+    """Compute length-stratified expected FDR from repeated null searches.
+
+    Each null replicate represents one independent search of the same spectra
+    against a target-disjoint null repertoire with the same cardinality and
+    composition constraints as the target search space. At every observed
+    target-score threshold, the projected number of false discoveries is
+    ``(null hits + 1) / replicate_count``. The finite-null ``+1`` correction
+    keeps estimates positive and lets sparse or zero-hit length groups be
+    evaluated without an arbitrary minimum null-hit count.
+
+    Parameters
+    ----------
+    df : pandas.DataFrame
+        Target rows to calibrate.
+    null_scores : pandas.DataFrame
+        Pooled spectrum matches from repeated null searches. It must contain
+        ``null_replicate``, ``spec_idx``, ``Score``, and the sequence column.
+        An empty table is valid evidence of zero matches when
+        ``replicate_count`` is positive.
+    replicate_count : int
+        Number of complete, independent null searches represented by
+        ``null_scores``.
+    seq_col : str, default="Sequence"
+        Peptide sequence column used for length grouping.
+    out_col : str, default="Q"
+        Output Q-value column.
+    eps : float, default=0.05
+        Score half-width used for the local empirical PEP estimate.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Input rows with empirical calibration diagnostics, PEP, and Q-values.
+
+    Raises
+    ------
+    ValueError
+        If the null table is malformed or does not represent the declared
+        replicate count.
+    """
+    if isinstance(replicate_count, bool) or not isinstance(replicate_count, int) or replicate_count < 1:
+        raise ValueError("replicate_count must be a positive integer")
+    if not np.isfinite(eps) or eps <= 0:
+        raise ValueError("eps must be finite and positive")
+    required_null = {seq_col, "Score", "null_replicate", "spec_idx"}
+    missing_null = required_null - set(null_scores.columns)
+    if missing_null:
+        raise ValueError(f"empirical null scores are missing columns: {sorted(missing_null)}")
+
+    null = null_scores.copy().reset_index(drop=True)
+    null["Score"] = pd.to_numeric(null["Score"], errors="raise").to_numpy(dtype=float)
+    if not np.isfinite(null["Score"].to_numpy(dtype=float)).all():
+        raise ValueError("empirical null scores must all be finite")
+    if null[seq_col].isna().any() or not all(isinstance(value, str) for value in null[seq_col]):
+        raise ValueError("empirical null sequences must be non-null strings")
+    int64_max = np.iinfo(np.int64).max
+    for column in ("null_replicate", "spec_idx"):
+        valid_identifiers = null[column].map(
+            lambda value: (
+                isinstance(value, (int, np.integer))
+                and not isinstance(value, (bool, np.bool_))
+                and 0 <= value <= int64_max
+            )
+        )
+        if not valid_identifiers.all():
+            raise ValueError(f"empirical null {column} values must be non-negative integers")
+        null[column] = null[column].astype("int64")
+        if null[column].lt(0).any():
+            raise ValueError(f"empirical null {column} values must be non-negative integers")
+    if null["null_replicate"].ge(replicate_count).any():
+        raise ValueError("empirical null replicate identifiers fall outside replicate_count")
+    if null.duplicated(["null_replicate", "spec_idx"]).any():
+        raise ValueError("empirical null contains a duplicate spectrum within a replicate")
+
+    result = _prepare_result(df, seq_col, out_col)
+    target_mask = result["Decoy"].eq("T")
+    result.loc[~target_mask, "calibration_reason"] = "empirical_null_requires_targets"
+    null["_length"] = null[seq_col].str.len()
+    null_by_length = {int(length): group["Score"].to_numpy() for length, group in null.groupby("_length")}
+
+    for length, target_group in result.loc[target_mask].groupby("_length", sort=False):
+        target_scores = target_group["Score"].to_numpy()
+        group_null = null_by_length.get(int(length), np.empty(0, dtype=float))
+        result.loc[target_group.index, "calibration_n_targets"] = len(target_scores)
+        result.loc[target_group.index, "calibration_n_decoys"] = len(group_null)
+
+        if len(group_null):
+            auc = _probability_target_exceeds_decoy(target_scores, group_null)
+            pvalue = float(
+                mannwhitneyu(
+                    target_scores,
+                    group_null,
+                    alternative="greater",
+                    method="asymptotic",
+                ).pvalue
+            )
+            diagnostic_grid = np.unique(np.concatenate((target_scores, group_null)))
+            component_separation = float(
+                np.max(np.abs(_ecdf(target_scores, diagnostic_grid) - _ecdf(group_null, diagnostic_grid)))
+            )
+            result.loc[target_group.index, "calibration_target_decoy_auc"] = auc
+            result.loc[target_group.index, "calibration_target_decoy_pvalue"] = pvalue
+            result.loc[target_group.index, "calibration_component_separation"] = component_separation
+
+        sorted_null = np.sort(group_null)
+        sorted_targets = np.sort(target_scores)
+        null_tail_counts = len(sorted_null) - np.searchsorted(sorted_null, target_scores, side="left")
+        target_tail_counts = len(sorted_targets) - np.searchsorted(sorted_targets, target_scores, side="left")
+        null_local_counts = np.searchsorted(sorted_null, target_scores + eps, side="right") - np.searchsorted(
+            sorted_null,
+            target_scores - eps,
+            side="left",
+        )
+        target_local_counts = np.searchsorted(
+            sorted_targets,
+            target_scores + eps,
+            side="right",
+        ) - np.searchsorted(sorted_targets, target_scores - eps, side="left")
+
+        expected_false_tail = (null_tail_counts + 1.0) / replicate_count
+        expected_false_local = (null_local_counts + 1.0) / replicate_count
+        fdr = np.minimum(1.0, expected_false_tail / target_tail_counts)
+        pep = np.minimum(1.0, expected_false_local / target_local_counts)
+        order = np.argsort(target_scores, kind="stable")
+        q_values = np.empty_like(fdr)
+        q_values[order] = np.minimum.accumulate(fdr[order])
+
+        observed_false_fraction = len(group_null) / (replicate_count * len(target_scores))
+        finite_null_false_fraction = (len(group_null) + 1.0) / (replicate_count * len(target_scores))
+        result.loc[target_group.index, "pi"] = max(0.0, 1.0 - observed_false_fraction)
+        result.loc[target_group.index, "pi_lower"] = max(0.0, 1.0 - finite_null_false_fraction)
+        result.loc[target_group.index, "PEP"] = pep
+        result.loc[target_group.index, out_col] = q_values
+        result.loc[target_group.index, "calibration_valid"] = True
+        result.loc[target_group.index, "calibration_reason"] = "ok"
+
     return result.drop(columns=["_length", "_group"])

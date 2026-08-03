@@ -1,4 +1,4 @@
-"""Optional AIRR target-decoy track for peptide-origin assignment."""
+"""Optional AIRR target track and composition-preserving empirical nulls."""
 
 import csv
 import hashlib
@@ -6,12 +6,15 @@ import io
 import json
 import os
 import re
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from math import factorial
 from pathlib import Path
 from typing import BinaryIO, TextIO
 
 import ahocorasick
+import numpy as np
 import pandas as pd
 
 from kaleidoscope.deliverables import (
@@ -377,8 +380,7 @@ def airr_peptide_presence_snapshot(
     return _airr_peptide_presence(records, peptides), identity
 
 
-def _airr_orf(record: AirrRecord, *, is_decoy: bool) -> Orf:
-    sequence = record.sequence[::-1] if is_decoy else record.sequence
+def _airr_orf(sequence: str, *, is_decoy: bool) -> Orf:
     locus = OrfLocus(
         track="airr",
         strand="+",
@@ -388,6 +390,207 @@ def _airr_orf(record: AirrRecord, *, is_decoy: bool) -> Orf:
         is_decoy=is_decoy,
     )
     return Orf(sequence, 0, locus)
+
+
+@dataclass(frozen=True)
+class _AirrNullComposition:
+    residue_counts: tuple[tuple[str, int], ...]
+    source_sequences: frozenset[str]
+    permutation_count: int
+    candidates: tuple[str, ...] | None
+
+
+@dataclass(frozen=True)
+class AirrNullPlan:
+    """Validated equal-size AIRR null search plan.
+
+    Attributes
+    ----------
+    source_sequences : tuple[str, ...]
+        Distinct AIRR sources after I/L canonicalization.
+    compositions : tuple[_AirrNullComposition, ...]
+        Stable composition groups with enough target-disjoint permutations to
+        preserve source cardinality in every replicate.
+    """
+
+    source_sequences: tuple[str, ...]
+    compositions: tuple[_AirrNullComposition, ...]
+
+
+def _unique_permutation_count(residue_counts: tuple[tuple[str, int], ...]) -> int:
+    count = factorial(sum(copies for _residue, copies in residue_counts))
+    for _residue, copies in residue_counts:
+        count //= factorial(copies)
+    return count
+
+
+def build_airr_null_plan(records: list[AirrRecord]) -> AirrNullPlan:
+    """Build a canonical, equal-cardinality AIRR null plan.
+
+    Parameters
+    ----------
+    records : list[AirrRecord]
+        Selected productive immunoglobulin rearrangements.
+
+    Returns
+    -------
+    AirrNullPlan
+        Composition groups that can each yield a distinct, target-disjoint
+        decoy for every canonical source sequence.
+
+    Raises
+    ------
+    ValueError
+        If a composition class cannot supply an equal-size target-disjoint
+        decoy set.
+    """
+    source_sequences = tuple(sorted({normalize_il(record.sequence) for record in records}))
+    grouped: dict[tuple[tuple[str, int], ...], list[str]] = {}
+    for sequence in source_sequences:
+        residue_counts = tuple(sorted(Counter(sequence).items()))
+        grouped.setdefault(residue_counts, []).append(sequence)
+
+    compositions = []
+    for residue_counts, sources in sorted(grouped.items()):
+        permutation_count = _unique_permutation_count(residue_counts)
+        source_set = frozenset(sources)
+        candidates = (
+            tuple(sequence for sequence in _distinct_permutations(residue_counts) if sequence not in source_set)
+            if permutation_count <= 20_000
+            else None
+        )
+        if permutation_count - len(sources) < len(sources):
+            raise ValueError(
+                f"AIRR composition class cannot provide an equal-size target-disjoint null: {residue_counts!r}"
+            )
+        compositions.append(
+            _AirrNullComposition(
+                residue_counts=residue_counts,
+                source_sequences=source_set,
+                permutation_count=permutation_count,
+                candidates=candidates,
+            )
+        )
+    return AirrNullPlan(source_sequences=source_sequences, compositions=tuple(compositions))
+
+
+def _distinct_permutations(residue_counts: tuple[tuple[str, int], ...]) -> Iterator[str]:
+    values = [residue for residue, copies in residue_counts for _ in range(copies)]
+    while True:
+        yield "".join(values)
+        pivot = len(values) - 2
+        while pivot >= 0 and values[pivot] >= values[pivot + 1]:
+            pivot -= 1
+        if pivot < 0:
+            return
+        successor = len(values) - 1
+        while values[successor] <= values[pivot]:
+            successor -= 1
+        values[pivot], values[successor] = values[successor], values[pivot]
+        values[pivot + 1 :] = reversed(values[pivot + 1 :])
+
+
+def _sample_null_composition(
+    composition: _AirrNullComposition,
+    rng: np.random.Generator,
+) -> list[str]:
+    count = len(composition.source_sequences)
+    if composition.candidates is not None:
+        indices = rng.choice(len(composition.candidates), size=count, replace=False)
+        return [composition.candidates[int(index)] for index in indices]
+
+    residues = np.asarray(
+        [residue for residue, copies in composition.residue_counts for _ in range(copies)],
+        dtype="U1",
+    )
+    selected: list[str] = []
+    selected_set: set[str] = set()
+    for _attempt in range(max(1_000, 100 * count)):
+        sequence = "".join(rng.permutation(residues))
+        if sequence in composition.source_sequences or sequence in selected_set:
+            continue
+        selected.append(sequence)
+        selected_set.add(sequence)
+        if len(selected) == count:
+            return selected
+    raise RuntimeError("failed to sample a complete target-disjoint AIRR null composition")
+
+
+def airr_null_sequences(
+    plan: AirrNullPlan,
+    *,
+    replicate: int,
+    seed: int,
+) -> list[str]:
+    """Generate one deterministic equal-size AIRR null repertoire.
+
+    Parameters
+    ----------
+    plan : AirrNullPlan
+        Validated canonical source and composition groups.
+    replicate : int
+        Zero-based independent null replicate identifier.
+    seed : int
+        Base random seed shared by the run contract.
+
+    Returns
+    -------
+    list[str]
+        One unique, target-disjoint composition-preserving decoy per canonical
+        source sequence.
+    """
+    if isinstance(replicate, bool) or not isinstance(replicate, int) or replicate < 0:
+        raise ValueError("AIRR null replicate must be a non-negative integer")
+    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
+        raise ValueError("AIRR null seed must be a non-negative integer")
+    rng = np.random.default_rng(np.random.SeedSequence([seed, replicate]))
+    sequences = [
+        sequence for composition in plan.compositions for sequence in _sample_null_composition(composition, rng)
+    ]
+    if len(sequences) != len(plan.source_sequences) or len(set(sequences)) != len(sequences):
+        raise RuntimeError("AIRR null repertoire does not preserve canonical source cardinality")
+    return sequences
+
+
+def airr_null_realizations(
+    plan: AirrNullPlan,
+    searcher: PeptideSearcher,
+    *,
+    replicate: int,
+    seed: int,
+    min_len: int,
+) -> pd.DataFrame:
+    """Search one shuffled AIRR null repertoire for candidate realizations.
+
+    Parameters
+    ----------
+    plan : AirrNullPlan
+        Validated canonical source and composition groups.
+    searcher : PeptideSearcher
+        Configured peptide searcher.
+    replicate : int
+        Zero-based null replicate identifier.
+    seed : int
+        Base random seed shared by the run contract.
+    min_len : int
+        Minimum realized peptide length.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Deduplicated AIRR null realizations using the standard realization
+        schema.
+    """
+    if isinstance(min_len, bool) or not isinstance(min_len, int) or min_len < 1:
+        raise ValueError("AIRR realized-sequence min_len must be a positive integer")
+    sequences = airr_null_sequences(plan, replicate=replicate, seed=seed)
+    hits = [
+        hit
+        for hit in searcher.search(_airr_orf(sequence, is_decoy=True) for sequence in sequences)
+        if len(hit.resolved_seq) >= min_len
+    ]
+    rows = [_realization_row(hit, is_decoy=True) for hit in hits]
+    return cast_realization_schema(collapse_match_modes(pd.DataFrame(rows, columns=REALIZATION_COLUMNS)))
 
 
 def _realization_row(hit: Hit, *, is_decoy: bool) -> dict[str, object]:
@@ -443,7 +646,7 @@ def _provenance_row(
     }
 
 
-def _map_airr_records(
+def map_airr_records(
     records: list[AirrRecord],
     searcher: PeptideSearcher,
     query_scores: Mapping[tuple[str, str], float],
@@ -451,24 +654,41 @@ def _map_airr_records(
     *,
     min_len: int,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Search selected AIRR records and retain target provenance.
+
+    Parameters
+    ----------
+    records : list[AirrRecord]
+        Selected productive immunoglobulin rearrangements.
+    searcher : PeptideSearcher
+        Configured peptide searcher.
+    query_scores : Mapping[tuple[str, str], float]
+        Maximum de novo score keyed by ``(pattern, query_sequence)``.
+    sample : str
+        Sample label written to provenance.
+    min_len : int
+        Minimum realized target sequence length.
+
+    Returns
+    -------
+    tuple[pandas.DataFrame, pandas.DataFrame]
+        AIRR target provenance and target realization tables.
+    """
     if isinstance(min_len, bool) or not isinstance(min_len, int) or min_len < 1:
         raise ValueError("AIRR realized-sequence min_len must be a positive integer")
     if not records:
         raise ValueError("AIRR assay contains no productive IGH/IGK/IGL rearrangements passing selection")
     provenance_rows: list[dict[str, object]] = []
     realization_rows: list[dict[str, object]] = []
-    hits_by_sequence: dict[str, tuple[list[Hit], list[Hit]]] = {}
+    hits_by_sequence: dict[str, list[Hit]] = {}
     for record in records:
         if record.sequence not in hits_by_sequence:
-            target_hits = [
-                hit for hit in searcher.search([_airr_orf(record, is_decoy=False)]) if len(hit.resolved_seq) >= min_len
+            hits_by_sequence[record.sequence] = [
+                hit
+                for hit in searcher.search([_airr_orf(record.sequence, is_decoy=False)])
+                if len(hit.resolved_seq) >= min_len
             ]
-            decoy_hits = [
-                hit for hit in searcher.search([_airr_orf(record, is_decoy=True)]) if len(hit.resolved_seq) >= min_len
-            ]
-            hits_by_sequence[record.sequence] = (target_hits, decoy_hits)
-        target_hits, decoy_hits = hits_by_sequence[record.sequence]
-        for hit in target_hits:
+        for hit in hits_by_sequence[record.sequence]:
             provenance_rows.append(
                 _provenance_row(
                     hit,
@@ -478,7 +698,6 @@ def _map_airr_records(
                 )
             )
             realization_rows.append(_realization_row(hit, is_decoy=False))
-        realization_rows.extend(_realization_row(hit, is_decoy=True) for hit in decoy_hits)
 
     provenance = cast_provenance_schema(collapse_match_modes(pd.DataFrame(provenance_rows, columns=PROVENANCE_COLUMNS)))
     realizations = cast_realization_schema(
@@ -495,7 +714,7 @@ def map_airr_peptides(
     *,
     min_len: int,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Search an AIRR repertoire as an optional target-decoy protein track.
+    """Search an AIRR repertoire as an optional target protein track.
 
     Every compatible rearrangement and every peptide occurrence is retained in
     provenance. Realization rows are deduplicated because they represent the
@@ -512,16 +731,15 @@ def map_airr_peptides(
     sample : str
         Sample label written to provenance.
     min_len : int
-        Minimum realized sequence length retained for both target and
-        reverse-decoy hits.
+        Minimum realized target sequence length.
 
     Returns
     -------
     tuple[pandas.DataFrame, pandas.DataFrame]
-        AIRR target provenance and target/decoy realization tables.
+        AIRR target provenance and target realization tables.
     """
     records = read_airr(path)
-    return _map_airr_records(records, searcher, query_scores, sample, min_len=min_len)
+    return map_airr_records(records, searcher, query_scores, sample, min_len=min_len)
 
 
 def map_airr_peptides_with_selection(
@@ -545,17 +763,16 @@ def map_airr_peptides_with_selection(
     sample : str
         Sample label written to provenance.
     min_len : int
-        Minimum realized sequence length retained for both target and
-        reverse-decoy hits.
+        Minimum realized target sequence length.
 
     Returns
     -------
     tuple[pandas.DataFrame, pandas.DataFrame, dict[str, int]]
-        AIRR target provenance, target/decoy realizations, and mutually
-        exclusive source-row selection counts.
+        AIRR target provenance, target realizations, and mutually exclusive
+        source-row selection counts.
     """
     records, _identity, selection = read_airr_with_selection(path)
-    provenance, realizations = _map_airr_records(
+    provenance, realizations = map_airr_records(
         records,
         searcher,
         query_scores,

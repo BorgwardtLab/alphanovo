@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+from collections.abc import Mapping
+from typing import cast
 
 import numpy as np
 import pandas as pd
@@ -12,7 +14,63 @@ from kaleidoscope.fdr import (
     MIN_CALIBRATION_DECOYS,
     MIN_CALIBRATION_TARGETS,
     ecdf_fdr,
+    empirical_replicate_fdr,
 )
+
+AIRR_NULL_SEED = 12_345
+AIRR_NULL_REPLICATES = 1_000
+
+AIRR_NULL_SCORE_DTYPES = {
+    "sample": "string",
+    "null_replicate": "int64",
+    "spec_idx": "int64",
+    "Sequence": "string",
+    "Score": "float64",
+}
+
+
+def airr_null_summary_metrics(summary: Mapping[str, object]) -> dict[str, int]:
+    """Project an AIRR null summary into mapping-summary metrics.
+
+    Parameters
+    ----------
+    summary : collections.abc.Mapping[str, object]
+        Validated fixed-replicate AIRR null summary.
+
+    Returns
+    -------
+    dict[str, int]
+        Scalar and per-length diagnostics keyed by their published metric names.
+    """
+    null_matches = summary["null_matches_by_length"]
+    target_counts = summary["target_counts_by_length"]
+    tested_lengths = summary["tested_lengths"]
+    if (
+        not isinstance(null_matches, dict)
+        or not isinstance(target_counts, dict)
+        or not isinstance(
+            tested_lengths,
+            list,
+        )
+    ):
+        raise TypeError("AIRR null summary collections have invalid types")
+    null_matches = cast("dict[object, int]", null_matches)
+    target_counts = cast("dict[object, int]", target_counts)
+    tested_lengths = cast("list[int]", tested_lengths)
+    zero_match_lengths = sum(null_matches.get(str(length), 0) == 0 for length in tested_lengths)
+    return {
+        "airr_null_source_records": cast("int", summary["source_records"]),
+        "airr_null_distinct_source_sequences": cast("int", summary["distinct_source_sequences"]),
+        "airr_null_permutable_source_sequences": cast("int", summary["permutable_source_sequences"]),
+        "airr_null_eligible_spectra": cast("int", summary["eligible_spectra"]),
+        "airr_null_replicates_searched": cast("int", summary["replicates_searched"]),
+        "airr_null_total_matches": sum(null_matches.values()),
+        "airr_null_tested_lengths": len(tested_lengths),
+        "airr_null_zero_match_lengths": zero_match_lengths,
+        **{f"airr_null_length_{length}_targets": count for length, count in target_counts.items()},
+        **{f"airr_null_length_{length}_matches": count for length, count in null_matches.items()},
+    }
+
 
 COMPETITION_STATES = frozenset(
     {
@@ -20,7 +78,6 @@ COMPETITION_STATES = frozenset(
         "target",
         "decoy",
         "target_decoy_collision",
-        "cross_pool_target",
         "cross_pool_decoy",
     }
 )
@@ -106,6 +163,23 @@ PSM_RESULT_DTYPES = {
         "bool",
     ),
 }
+
+CALIBRATION_RESULT_COLUMNS = (
+    "pi",
+    "pi_lower",
+    "PEP",
+    "Q",
+    "calibration_valid",
+    "calibration_reason",
+    "calibration_n_targets",
+    "calibration_n_decoys",
+    "calibration_n_anchor_decoys",
+    "calibration_target_decoy_auc",
+    "calibration_target_decoy_pvalue",
+    "calibration_component_separation",
+    "calibration_gof_distance",
+    "calibration_gof_bound",
+)
 
 
 def cast_psm_result_schema(table: pd.DataFrame) -> pd.DataFrame:
@@ -226,8 +300,6 @@ def _competition_row(psm: pd.Series, group: pd.DataFrame) -> dict[str, object]:
         state = "unmapped"
     elif not targets.empty and not decoys.empty:
         state = "target_decoy_collision"
-    elif not targets.empty and len(target_pools) > 1:
-        state = "cross_pool_target"
     elif not decoys.empty and len(decoy_pools) > 1:
         state = "cross_pool_decoy"
     elif not targets.empty:
@@ -239,9 +311,10 @@ def _competition_row(psm: pd.Series, group: pd.DataFrame) -> dict[str, object]:
     label: object = pd.NA
     annotation: object = pd.NA
     if state == "target":
-        pool = next(iter(target_pools))
+        categories = set(targets["category"])
+        pool = "genomic" if "CDS" in categories or "airr" not in target_pools else "airr"
         label = "T"
-        annotation = collapse_priority(targets["category"])
+        annotation = collapse_priority(categories)
     elif state == "decoy":
         pool = next(iter(decoy_pools))
         label = "D"
@@ -332,25 +405,36 @@ def statistical_control_contract(
     if not isinstance(score_population_complete, bool):
         raise TypeError("score_population_complete must be boolean")
     return {
-        "version": 6,
+        "version": 9,
         "unit": "one rank-zero, supported-residue, length-valid AlphaNovo prediction per spec_idx",
         "candidate": "one composite unresolved realization set",
         "reported_score": "raw AlphaNovo score",
         "calibration_score": "raw AlphaNovo score",
         "target_decoy_collision": "no-call",
-        "cross_pool_membership": "no-call",
+        "mixed_target_pool_routing": "CDS target to genomic; otherwise AIRR target to airr; retain every origin",
+        "cross_pool_decoy": "no-call",
         "calibration_pools": ["genomic", "airr"],
         "pooling": "separate",
-        "calibration_grouping": "pool and peptide length; annotation-specific mixture fit",
-        "anchor_target": "CDS target for genomic; IG target for AIRR",
-        "minimum_anchor_targets": MIN_CALIBRATION_TARGETS,
-        "minimum_decoys": MIN_CALIBRATION_DECOYS,
-        "minimum_target_decoy_auc_exclusive": 0.5,
-        "anchor_target_decoy_alpha": CALIBRATION_ALPHA,
-        "anchor_reference": "requires at least one anchor decoy and positive target-minus-decoy count",
-        "uncertainty_method": "family-wise Bonferroni-DKW bands evaluated at every observed score",
-        "mixture_target_fraction": "lower confidence bound",
-        "finite_decoy_correction": "one decoy count before null-scale projection",
+        "calibration_grouping": "pool and peptide length",
+        "genomic_calibration": "CDS-anchored ECDF mixture against genomic decoys",
+        "airr_calibration": "finite-null-corrected empirical expected FDR against independent composition-preserving AIRR null repertoires",
+        "airr_null_policy": {
+            "seed": AIRR_NULL_SEED,
+            "replicates": AIRR_NULL_REPLICATES,
+            "minimum_targets_per_length": 1,
+            "minimum_null_matches_per_length": 0,
+        },
+        "genomic_minimum_targets": MIN_CALIBRATION_TARGETS,
+        "genomic_minimum_decoys": MIN_CALIBRATION_DECOYS,
+        "genomic_minimum_target_decoy_auc_exclusive": 0.5,
+        "genomic_target_decoy_alpha": CALIBRATION_ALPHA,
+        "genomic_anchor_reference": "requires at least one CDS decoy and positive target-minus-decoy count",
+        "genomic_uncertainty_method": "family-wise Bonferroni-DKW bands evaluated at every observed score",
+        "genomic_mixture_target_fraction": "lower confidence bound",
+        "airr_expected_false_discoveries": "(null tail matches + 1) / complete null replicates",
+        "airr_q_value": "cumulative minimum of expected false discoveries / target discoveries",
+        "airr_target_null_diagnostics": "descriptive only; not acceptance gates",
+        "airr_uncertainty_method": "finite-null +1 estimate without a confidence upper bound",
         "invalid_calibration": "Q=NA and rejected",
         "incomplete_score_population": "Q=NA and rejected",
         "acceptance_rule": "target and calibration_valid and Q <= q_cutoff",
@@ -360,13 +444,15 @@ def statistical_control_contract(
     }
 
 
-def calibrate_competition_table(
+def calibrate_competition_table(  # noqa: C901
     competitions: pd.DataFrame,
     q_cutoff: float,
     *,
     score_population_complete: bool = True,
+    airr_null_scores: pd.DataFrame | None = None,
+    airr_null_replicates: int = 0,
 ) -> pd.DataFrame:
-    """Calibrate eligible competitions independently by genomic/AIRR pool.
+    """Calibrate genomic competitions and AIRR targets against separate nulls.
 
     Parameters
     ----------
@@ -377,6 +463,10 @@ def calibrate_competition_table(
     score_population_complete : bool, optional
         Whether the input contains the complete eligible score population.
         Incomplete populations are returned fail-closed without Q-values.
+    airr_null_scores : pandas.DataFrame or None, optional
+        Spectrum matches from repeated equal-size shuffled AIRR repertoires.
+    airr_null_replicates : int, optional
+        Total AIRR null repertoires searched, including zero-match replicates.
 
     Returns
     -------
@@ -388,6 +478,14 @@ def calibrate_competition_table(
         raise ValueError("q_cutoff must be finite and between 0 and 1")
     if not isinstance(score_population_complete, bool):
         raise TypeError("score_population_complete must be boolean")
+    if (
+        isinstance(airr_null_replicates, bool)
+        or not isinstance(airr_null_replicates, int)
+        or airr_null_replicates not in {0, AIRR_NULL_REPLICATES}
+    ):
+        raise ValueError(f"airr_null_replicates must be zero or the fixed policy count of {AIRR_NULL_REPLICATES}")
+    if airr_null_replicates == 0 and airr_null_scores is not None and not airr_null_scores.empty:
+        raise ValueError("AIRR null scores require the fixed null replicate count")
     result = competitions.copy().reset_index(drop=True)
     result["fdr_score"] = result["Score"].astype(float)
     result["pi"] = np.nan
@@ -409,38 +507,51 @@ def calibrate_competition_table(
         result["accepted"] = False
         return result
 
+    diagnostic_columns = list(CALIBRATION_RESULT_COLUMNS)
     eligible = result["competition_state"].isin(("target", "decoy"))
-    for pool in ("genomic", "airr"):
-        pool_index = result.index[eligible & result["calibration_pool"].eq(pool)]
-        if len(pool_index) == 0:
-            continue
-        fdr_input = result.loc[pool_index].assign(
-            Score=result.loc[pool_index, "fdr_score"],
-            _competition_index=pool_index,
+    genomic_index = result.index[eligible & result["calibration_pool"].eq("genomic")]
+    if len(genomic_index):
+        genomic_input = result.loc[genomic_index].assign(
+            Score=result.loc[genomic_index, "fdr_score"],
+            _competition_index=genomic_index,
         )
-        calibrated = ecdf_fdr(
-            fdr_input,
+        genomic = ecdf_fdr(
+            genomic_input,
             seq_col="Sequence",
             out_col="Q",
-            anchor_annotation="CDS" if pool == "genomic" else "IG",
+            anchor_annotation="CDS",
         ).set_index("_competition_index")
-        columns = [
-            "pi",
-            "pi_lower",
-            "PEP",
-            "Q",
-            "calibration_valid",
-            "calibration_reason",
-            "calibration_n_targets",
-            "calibration_n_decoys",
-            "calibration_n_anchor_decoys",
-            "calibration_target_decoy_auc",
-            "calibration_target_decoy_pvalue",
-            "calibration_component_separation",
-            "calibration_gof_distance",
-            "calibration_gof_bound",
-        ]
-        result.loc[pool_index, columns] = calibrated.loc[pool_index, columns].to_numpy()
+        result.loc[genomic_index, diagnostic_columns] = genomic.loc[
+            genomic_index,
+            diagnostic_columns,
+        ].to_numpy()
+
+    airr_index = result.index[result["competition_state"].eq("target") & result["calibration_pool"].eq("airr")]
+    if len(airr_index):
+        if airr_null_scores is None:
+            result.loc[airr_index, "calibration_reason"] = "airr_null_unavailable"
+        elif airr_null_replicates == 0:
+            for length_index in (
+                result.loc[airr_index].groupby(result.loc[airr_index, "Sequence"].str.len()).groups.values()
+            ):
+                result.loc[length_index, "calibration_n_targets"] = len(length_index)
+                result.loc[length_index, "calibration_reason"] = "airr_null_unavailable"
+        else:
+            airr_input = result.loc[airr_index].assign(
+                Score=result.loc[airr_index, "fdr_score"],
+                _competition_index=airr_index,
+            )
+            airr = empirical_replicate_fdr(
+                airr_input,
+                airr_null_scores,
+                airr_null_replicates,
+                seq_col="Sequence",
+                out_col="Q",
+            ).set_index("_competition_index")
+            result.loc[airr_index, diagnostic_columns] = airr.loc[
+                airr_index,
+                diagnostic_columns,
+            ].to_numpy()
 
     result["calibration_valid"] = result["calibration_valid"].astype(bool)
     if (result.loc[result["calibration_valid"], "Q"] <= 0).any():
