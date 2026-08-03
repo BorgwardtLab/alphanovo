@@ -1,25 +1,29 @@
 import matplotlib.pyplot as plt
 import pandas as pd
-import seaborn as sns
 from pyprojroot import here
+
+from alphanovo.utils.figures.baselines import BASELINE_COLORS
+from alphanovo.utils.figures.colors import BasePalettes
+from alphanovo.utils.figures.figure import create_figure
 
 
 def main() -> None:
     set_sizes_df = pd.read_csv(here() / "data" / "metaproteomics" / "sample_fdr" / "set_sizes_df.csv")
 
-    colors = sns.color_palette("pastel")
+    qualitative = BasePalettes.get("qualitative")
     colors = {
-        "sage": colors[0],
-        "alphanovo": colors[1],
-        "instanovo": colors[2],
-        "sage_alphanovo": colors[1],
-        "sage_instanovo": colors[2],
-        "alphanovo_instanovo": colors[4],
-        "all_three": colors[3],
+        "sage": qualitative[2],
+        "alphanovo": BASELINE_COLORS["AlphaNovo"],
+        "instanovo": BASELINE_COLORS["InstaNovo"],
+        "sage_alphanovo": BASELINE_COLORS["AlphaNovo"],
+        "sage_instanovo": BASELINE_COLORS["InstaNovo"],
+        "alphanovo_instanovo": qualitative[5],
+        "all_three": qualitative[6],
     }
 
     # Create a figure with 3 subplots
-    _fig, axes = plt.subplots(1, 3, figsize=(18, 6))
+    _fig, axm = create_figure(nrows=1, ncols=3, figsize=(18, 6))
+    axes = [axm[0], axm[1], axm[2]]
 
     # Plot 1: Individual methods only
     axes[0].plot(

@@ -1,24 +1,19 @@
-import sys
-from pathlib import Path
-
-sys.path.append(str(Path(__file__).resolve().parent.parent))
-
-import matplotlib.pyplot as plt
-
-from figures.five_species import EDGE_COLORS, FACE_COLORS
+from alphanovo.utils.figures.baselines import BASELINE_COLORS
+from alphanovo.utils.figures.figure import create_figure
 
 # extracted from tqdm of each tool
 times_sec = {
     "AlphaNovo": 4 * 60 + 51,  # 04:51
     "InstaNovo": 6 * 60 + 27,  # 06:27
     "CasaNovo": 4 * 60 + 26,  # 04:26
-    "PiPrimenovo": 3 * 60 + 7,  # 03:07
+    "PiPrimeNovo": 3 * 60 + 7,  # 03:07
 }
 
 total_spectra = 65557
 throughput = {name: total_spectra / t for name, t in times_sec.items()}
 
-fig, ax = plt.subplots(figsize=(8, 6))
+fig, axm = create_figure(figsize=(8, 6))
+ax = axm.next()
 x_pos = range(len(throughput))
 bar_width = 0.6
 
@@ -27,8 +22,8 @@ for i, (name, sps) in enumerate(throughput.items()):
         i,
         sps,
         width=bar_width,
-        color=FACE_COLORS[name],
-        edgecolor=EDGE_COLORS[name],
+        color=BASELINE_COLORS[name],
+        edgecolor=BASELINE_COLORS[name],
         linewidth=1.3,
         label=name,
     )

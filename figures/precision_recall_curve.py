@@ -38,13 +38,11 @@ import torch
 from alphabase.spectral_library.flat import SpecLibFlat
 from pyprojroot import here
 
-from alphanovo.constants import TOKENS
 from alphanovo.tokenizers.tokenizers import Alphabet
-from alphanovo.utils.figures.visual_config import EDGE_COLORS, PLOT_RCPARAMS, apply_style
+from alphanovo.utils.figures.baselines import BASELINE_COLORS
+from alphanovo.utils.figures.figure import create_figure
 
-apply_style()
-
-alphabet = Alphabet(TOKENS)
+alphabet = Alphabet()
 
 
 def decode_to_list(prediction: str) -> list[str]:
@@ -162,9 +160,8 @@ def plot_precision_recall_curves(
 ) -> None:
     """Generate and save precision-recall curves plot."""
 
-    plt.rcParams.update(PLOT_RCPARAMS)
-
-    _fig, ax = plt.subplots(figsize=plot_config["figsize"])
+    _fig, axm = create_figure(figsize=plot_config["figsize"])
+    ax = axm.next()
 
     for name, cfg in models_config.items():
         scores = merged_df[cfg["score_col"]].to_numpy()
@@ -206,22 +203,22 @@ def main(species: str = "Phaeodactylum_tricornutum", n_peaks: str = "475") -> No
         "AlphaNovo": {
             "score_col": "score",
             "correct_col": "is_pred_correct",
-            "edge_color": EDGE_COLORS["AlphaNovo"],
+            "edge_color": BASELINE_COLORS["AlphaNovo"],
         },
         "InstaNovo": {
             "score_col": "instanovo_score",
             "correct_col": "is_instanovo_pred_correct",
-            "edge_color": EDGE_COLORS["InstaNovo"],
+            "edge_color": BASELINE_COLORS["InstaNovo"],
         },
         "PiPrimeNovo": {
             "score_col": "piprimenovo_score",
             "correct_col": "is_piprimenovo_pred_correct",
-            "edge_color": EDGE_COLORS["PiPrimeNovo"],
+            "edge_color": BASELINE_COLORS["PiPrimeNovo"],
         },
         "Casanovo": {
             "score_col": "casanovo_score",
             "correct_col": "is_casanovo_pred_correct",
-            "edge_color": EDGE_COLORS["CasaNovo"],
+            "edge_color": BASELINE_COLORS["CasaNovo"],
         },
     }
 

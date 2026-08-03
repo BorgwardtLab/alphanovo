@@ -31,22 +31,22 @@ from matplotlib.container import BarContainer
 from matplotlib.figure import Figure
 from pyprojroot import here
 
-from alphanovo.utils.figures.visual_config import EDGE_COLORS, FACE_COLORS, FONT_SIZES, apply_style
-
-apply_style()
-
+from alphanovo.utils.figures.baselines import BASELINE_COLORS
+from alphanovo.utils.figures.colors import BaseColors
+from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.figures.figure import create_figure, label_axes
 
 N_PEAKS_VALUES = ["475"]
 
-N_PEAKS_EDGE_COLORS = [EDGE_COLORS["AlphaNovo"]]
-INSTANOVO_EDGE_COLOR = EDGE_COLORS["InstaNovo"]
-CASANOVO_EDGE_COLOR = EDGE_COLORS["CasaNovo"]
-PIRIPRIMENOVO_EDGE_COLOR = EDGE_COLORS["PiPrimeNovo"]
+N_PEAKS_EDGE_COLORS = [BASELINE_COLORS["AlphaNovo"]]
+INSTANOVO_EDGE_COLOR = BASELINE_COLORS["InstaNovo"]
+CASANOVO_EDGE_COLOR = BASELINE_COLORS["CasaNovo"]
+PIRIPRIMENOVO_EDGE_COLOR = BASELINE_COLORS["PiPrimeNovo"]
 
-N_PEAKS_COLORS = [FACE_COLORS["AlphaNovo"]]
-INSTANOVO_COLOR = FACE_COLORS["InstaNovo"]
-CASANOVO_COLOR = FACE_COLORS["CasaNovo"]
-PIRIPRIMENOVO_COLOR = FACE_COLORS["PiPrimeNovo"]
+N_PEAKS_COLORS = [BaseColors.get(BASELINE_COLORS["AlphaNovo"], lighten=0.3)]
+INSTANOVO_COLOR = BaseColors.get(BASELINE_COLORS["InstaNovo"], lighten=0.3)
+CASANOVO_COLOR = BaseColors.get(BASELINE_COLORS["CasaNovo"], lighten=0.3)
+PIRIPRIMENOVO_COLOR = BaseColors.get(BASELINE_COLORS["PiPrimeNovo"], lighten=0.3)
 
 SPECIES_DISPLAY = {
     "Chromera_Velia": "C. velia",
@@ -282,7 +282,7 @@ def add_bar_group(  # noqa: PLR0913
                     f"{val:.2f}",
                     ha="center",
                     va="bottom",
-                    fontsize=FONT_SIZES["bar_annotation"],
+                    fontsize=plot_settings.font_sizes["medium"],
                     rotation=0,
                 )
     return bars
@@ -327,15 +327,16 @@ def create_three_part_plot(
     bar_width = spacing * 0.9
     width_ratios = [len(v) for v in CATEGORY_MAP.values()]
 
-    fig, axes = plt.subplots(
+    fig, axm = create_figure(
         1,
         3,
-        sharey=True,
         figsize=(20, 8),
-        gridspec_kw={"wspace": 0.05, "width_ratios": width_ratios},
+        width_ratios=width_ratios,
+        subplots_kwargs={"sharey": True},
+        gridspec_kwargs={"wspace": 0.05},
     )
 
-    axes_array = axes if isinstance(axes, np.ndarray) else np.array([axes])
+    axes_array = [axm[i] for i in range(3)]
 
     for ax, (cat_name, species_list) in zip(axes_array, CATEGORY_MAP.items(), strict=False):
         n_species = len(species_list)
@@ -373,22 +374,22 @@ def create_three_part_plot(
                 show_labels=True,
             )
 
-        ax.set_title(cat_name, fontsize=FONT_SIZES["axes_title"], pad=10)
+        ax.set_title(cat_name, fontsize=plot_settings.axes["title_size"], pad=10)
         ax.set_xticks(x)
         ax.set_xticklabels(
             [SPECIES_DISPLAY.get(s, s) for s in species_list],
             rotation=0,
             ha="center",
-            fontsize=FONT_SIZES["species_label"],
+            fontsize=plot_settings.font_sizes["large"],
         )
-        ax.tick_params(axis="y", labelsize=FONT_SIZES["species_label"])
+        ax.tick_params(axis="y", labelsize=plot_settings.font_sizes["large"])
         ax.set_xlim(-0.5, n_species - 0.5)
         ax.set_ylim(0.01, 0.99)
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
 
-    axes_array[0].set_ylabel(ylabel, fontsize=FONT_SIZES["axes_label"])
-    axes_array[0].tick_params(axis="y", labelsize=FONT_SIZES["species_label"])
+    label_axes(axes_array[0], ylabel=ylabel)
+    axes_array[0].tick_params(axis="y", labelsize=plot_settings.font_sizes["large"])
     handles, labels = axes_array[0].get_legend_handles_labels()
     if handles:
         fig.legend(
@@ -396,7 +397,7 @@ def create_three_part_plot(
             labels,
             loc="upper right",
             frameon=True,
-            fontsize=FONT_SIZES["legend"],
+            fontsize=plot_settings.legend["font_size"],
         )
     fig.tight_layout(rect=(0, 0.03, 1, 0.93))
     return fig
