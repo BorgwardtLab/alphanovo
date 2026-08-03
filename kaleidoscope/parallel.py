@@ -402,16 +402,7 @@ def _merge(results: Iterable[_UnitResult]) -> tuple[pd.DataFrame, pd.DataFrame]:
     prov_rows = rows.drain_provenance()
     prov = pd.DataFrame(prov_rows, columns=PROVENANCE_COLUMNS)
     del prov_rows
-    provenance_grain = [
-        "peptide",
-        "pattern",
-        "resolved_seq",
-        "segments",
-        "strand",
-        "locus_type",
-        "allele_path",
-        "variant_ids",
-    ]
+    provenance_grain = [column for column in PROVENANCE_COLUMNS if column != "match_mode"]
     if len(prov):
         prov = prov.sort_values(provenance_grain, kind="stable").reset_index(drop=True)
 

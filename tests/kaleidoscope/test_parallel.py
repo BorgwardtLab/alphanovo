@@ -415,6 +415,13 @@ def test_transcript_batches_are_worker_equivalent(tmp_path, monkeypatch):
         min_len=4,
         n_workers=1,
     )
+
+    def reverse_unit_results(pool, units, worker_count):
+        del worker_count
+        return iter(reversed(pool.map(parallel_module._run_unit, units)))
+
+    monkeypatch.setattr(parallel_module, "_pool_results", reverse_unit_results)
+
     forked = map_peptides(
         {"1": sequence},
         variants,
