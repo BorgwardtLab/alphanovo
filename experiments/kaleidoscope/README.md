@@ -31,6 +31,144 @@ Both systems preserve the unchanged reference and enumerate nearby REF/ALT combi
 Kaleidoscope bounds each branch to the nucleotide span capable of producing one queried peptide,
 then merges identical full peptide realizations with their exact variant and genomic provenance.
 
+## Co-author audit orientation
+
+This README is the audit handoff for the current Kaleidoscope implementation. The primary
+statistical object is a **spectrum-level target/decoy competition**, not a genomic locus, peptide,
+or search realization. The AIRR branch uses the sparse expected-FDR estimator defined formally
+below. The genomic branch uses a separate uncertainty-gated ECDF mixture estimator. Neither pool
+borrows evidence from the other.
+
+For an efficient audit, read in this order:
+
+1. the terminology and pipeline summary in this section;
+2. [FDR / decoy model](#fdr--decoy-model), especially the formal AIRR equations and assumptions;
+3. [Per-sample outputs](#per-sample-outputs) for the persisted evidence;
+4. the implementation and test files in the map below;
+5. the read-only recomputation recipe under the FDR section.
+
+### Authoritative locations on the current Hyde system
+
+Define the repository root once:
+
+```bash
+export REPO=/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat/custom_prism
+cd "$REPO"
+```
+
+The paths below describe the current 18-donor plasma run. `$REPO` paths are local working artifacts
+and are intentionally not versioned unless they are source, configuration, or small fixtures.
+`run_manifest.json` is authoritative if a public symlink is republished or an upstream path moves.
+
+| object | current location |
+|---|---|
+| Repository worktree | `$REPO` |
+| Python package | `$REPO/kaleidoscope/` |
+| CLI registration | `$REPO/pyproject.toml` (`kaleidoscope = kaleidoscope.cli:main`) |
+| Pipeline documentation | `$REPO/experiments/kaleidoscope/README.md` |
+| Interactive flow diagram | `$REPO/docs/kaleidoscope_pipeline.html` |
+| Plasma run manifest | `$REPO/experiments/kaleidoscope/plasma_wgs_airr_manifest.tsv` |
+| Reference FASTA | `/fs/gpfs41/lv11/fileset01/pool/pool-hartout/alphanovo/tools/genome/homo_sapiens.110.fasta` |
+| Ensembl GTF | `/fs/gpfs41/lv11/fileset01/pool/pool-hartout/alphanovo/tools/genome/homo_sapiens.110.gtf` |
+| Certified prediction roots | `$REPO/results/kaleidoscope_certified_predictions/plasma/Ind1` through `Ind18` |
+| Raw spectrum HDF root | `/fs/gpfs41/lv12/fileset02/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort/02_raw_data/DDA/hdf/` |
+| Prepared variant roots | `$REPO/results/kaleidoscope_variant_preparations/s01` through `s18`; `s04` is intentionally absent |
+| Upstream tumor-only Mutect2 root | `/fs/gpfs41/lv12/fileset02/pool/pool-mann-projects/MaxZ/WGS/WGS_cohort/` |
+| AIRR repertoire root, physical path | `/fs/gpfs41/lv12/fileset02/pool/pool-mann-projects/Johannes/Plasma_BCR/P1045_BCR_TCR/igblast/` |
+| AIRR repertoire root, manifest alias | `/fs/pool/pool-mann-projects/Johannes/Plasma_BCR/P1045_BCR_TCR/igblast/` |
+| Public per-donor results | `$REPO/results/kaleidoscope/Ind1` through `Ind18` |
+| Public cohort attribution | `$REPO/results/kaleidoscope_paired_attribution` |
+| Focused tests | `$REPO/tests/kaleidoscope/` |
+| Local scheduler logs | `$REPO/logs/` |
+
+Each public result is a symlink to an immutable sibling generation. Resolve the exact generation
+used in an audit rather than copying a UUID from this document:
+
+```bash
+readlink -f "$REPO/results/kaleidoscope/Ind1"
+readlink -f "$REPO/results/kaleidoscope_paired_attribution"
+```
+
+For example, the current Ind1 `run_manifest.json` binds a 48,115-spectrum certified prediction
+table, the FASTA and GTF above, prepared `s01` variants, and
+`.../igblast/sample_S01/airr.tsv` by path, byte size, modification time, and SHA-256. The tracked
+plasma manifest records all 18 sample-specific paths; Ind4 is reference-only for small variants but
+still has an AIRR assay.
+
+### Implementation map
+
+| concern | implementation | primary tests |
+|---|---|---|
+| CLI, input certification, fixed-null execution, manifests, atomic publication, and no-search recalibration | `kaleidoscope/cli.py` | `tests/kaleidoscope/test_cli.py` |
+| One-row-per-spectrum candidate competition and pool routing | `kaleidoscope/competition.py` | `tests/kaleidoscope/test_competition.py` |
+| Genomic ECDF mixture and AIRR repeated-null estimators | `kaleidoscope/fdr.py` | `tests/kaleidoscope/test_fdr.py` |
+| AIRR row selection, target search, and composition-preserving null repertoires | `kaleidoscope/ig.py` | `tests/kaleidoscope/test_ig.py` |
+| Genomic/transcript search and deterministic worker merge | `kaleidoscope/search.py`, `kaleidoscope/parallel.py` | `tests/kaleidoscope/test_search.py`, `tests/kaleidoscope/test_parallel.py` |
+| Local REF/ALT path enumeration | `kaleidoscope/variant_paths.py`, `kaleidoscope/variants.py` | `tests/kaleidoscope/test_variant_paths.py`, `tests/kaleidoscope/test_variants.py` |
+| Coordinate and locus provenance | `kaleidoscope/coordinate_map.py`, `kaleidoscope/annotate.py`, `kaleidoscope/deliverables.py` | `tests/kaleidoscope/test_coordinate_map.py`, `tests/kaleidoscope/test_annotate.py`, `tests/kaleidoscope/test_deliverables.py` |
+| I/L normalization and general 1↔2 and 2↔2 residue-mass equivalences | `alphanovo/utils/mass_equivalent.py`, `alphanovo/utils/anchor_bag_matcher.py` | `tests/unit/test_mass_equivalent.py`, `tests/test_anchor_bag_matcher.py` |
+| Cross-donor repertoire attribution and independent statistical recomputation | `experiments/kaleidoscope/cohort_attribution.py` | `tests/kaleidoscope/test_cohort_attribution.py` |
+| Cohort launch and input manifests | `experiments/kaleidoscope/run.sbatch`, `experiments/kaleidoscope/*.tsv` | manifest and CLI contract tests above |
+
+Stable function names are better audit anchors than line numbers:
+
+- `build_competition_table` and `calibrate_competition_table` in `competition.py`;
+- `ecdf_fdr` and `empirical_replicate_fdr` in `fdr.py`;
+- `build_airr_null_plan` and `airr_null_sequences` in `ig.py`;
+- `_build_airr_null_scores`, `run_pipeline`, and `recalibrate_generation` in `cli.py`;
+- `_validate_airr_null_scores` and `load_accepted_origin_records` in
+  `cohort_attribution.py`.
+
+### Terminology and statistical objects
+
+| term | exact meaning here |
+|---|---|
+| **Spectrum** | One acquired tandem mass spectrum. `spec_idx` is its stable integer identifier within one prediction export. |
+| **PSM** | Peptide-spectrum match. Kaleidoscope uses one rank-zero AlphaNovo prediction per eligible `spec_idx`; it does not turn every locus or realization into another PSM. |
+| **Rank zero** | The top retained AlphaNovo beam for a spectrum. The complete rank-zero population is certified before calibration. |
+| **Raw score** | AlphaNovo's finite `score`, copied to `Score` and `fdr_score` without clipping or a post-Q score threshold. It is a ranking score, not assumed to be a calibrated probability. |
+| **`Sequence`** | The rank-zero de novo peptide after trimming, uppercasing, and I/L canonicalization. |
+| **`FragmentSequence`** | The spectrum-selected exact realization inferred from complementary fragment evidence; it defaults to `Sequence` when absent. |
+| **`Pattern`** | The authoritative sequence-with-bags representation. Brackets denote residues whose multiset is supported but whose order or mass-equivalent realization is unresolved. |
+| **Bag** | One bracketed unresolved element in `Pattern`, for example `[IPT]`. A bag is not an independent statistical observation. |
+| **I/L canonicalization** | Leucine is represented as isoleucine because ordinary MS/MS does not distinguish their equal residue masses. |
+| **Mass-equivalent substitution** | A 1↔2 or 2↔2 residue-fragment replacement differing by less than 0.02 Da, generated from standard amino-acid masses. The run permits at most one such substitution across a full peptide and only inside authoritative bags. |
+| **Realization** | One exact peptide string supported by a source-sequence, selected-fragment, or bag-order search path. Multiple realizations may belong to one spectrum's composite candidate set. |
+| **Target** | A compatible realization found in a forward genomic, transcript, variant, or AIRR search space. |
+| **Decoy** | A compatible realization found in a null search space: reversed genomic/transcript sequence for the genomic pool, or a shuffled target-disjoint repertoire for the AIRR pool. |
+| **Candidate set** | Every compatible target and decoy realization for one spectrum. Its stable hash is `candidate_set_id`. |
+| **Competition state** | Exactly one of `unmapped`, `target`, `decoy`, `target_decoy_collision`, or `cross_pool_decoy` for each `spec_idx`. Both collision states are no-calls. |
+| **Calibration pool** | `genomic` or `airr`. A CDS-compatible target routes to genomic calibration; otherwise an AIRR-compatible target routes to AIRR calibration. |
+| **Annotation** | Preferred biological category used by the genomic mixture, such as `CDS`, `intronic`, or `IG`; all compatible categories remain in provenance. |
+| **AIRR** | Adaptive Immune Receptor Repertoire tabular format. This pipeline retains productive IGH/IGK/IGL amino-acid rearrangements with consistent junction and V/J annotations. |
+| **Canonical AIRR source** | One distinct full AIRR amino-acid sequence after I/L canonicalization. Duplicate matcher-identical source records do not increase null cardinality. |
+| **Null replicate** | One deterministic pseudorandom, equal-cardinality, target-disjoint AIRR repertoire generated from seed 12,345 and a zero-based replicate number. |
+| **Tested length** | A peptide length containing at least one AIRR target spectrum. Each tested length is calibrated independently. |
+| **Null match** | One eligible spectrum whose candidate pattern matches at least one sequence in one AIRR null replicate. At most one null-score row is retained per `(null_replicate, spec_idx)`. |
+| **Q-value** | The minimum estimated FDR among score thresholds at which this spectrum would be accepted. Q applies to the spectrum-level competition, not each locus. |
+| **PEP** | A local ±0.05-score-window expected false fraction. It is a diagnostic field and is not the acceptance criterion. |
+| **`calibration_valid`** | Whether all evidence and estimator-specific validity checks succeeded. Invalid rows retain `Q=NA`. |
+| **Accepted** | Exactly `competition_state == "target"`, `calibration_valid`, and `Q <= q_cutoff`; the current plasma contract uses `q_cutoff=0.01`. |
+| **Provenance row** | One Q-free target mapping at a distinct pattern × query sequence × realization × locus grain. It inherits no claim of locus-level FDR. |
+| **`mapping_id`** | Stable identity of one provenance representation. |
+| **`physical_locus_id`** | Stable identity of the underlying biological coordinate path, allowing multiple evidence representations to share one locus. |
+| **Managed generation** | An immutable output directory exposed through an atomically replaced public symlink. Reader and publisher locks prevent mixed-generation reads and premature deletion. |
+
+### Pipeline in one pass
+
+1. Verify that the prediction CSV is a complete, immutable rank-zero score population.
+2. Normalize supported sequences, build exact source/fragment queries and authoritative bag patterns.
+3. Search reference six-frame sequence, local REF/ALT paths, splice-aware transcripts, and optional
+   productive AIRR records; retain every compatible target locus and realization.
+4. Search genomic/transcript decoys and, when AIRR targets exist, 1,000 AIRR null repertoires.
+5. Collapse all compatible evidence to one competition row per `spec_idx`.
+6. Route that row to exactly one calibration pool.
+7. Compute pool- and length-specific diagnostics, PEP, Q, validity, and acceptance.
+8. Keep statistical results in `psm_results.parquet`; link accepted spectra to complete Q-free
+   provenance rather than broadcasting Q to loci.
+9. Publish all artifacts and their identities as one immutable generation.
+10. Recompute and validate each donor's AIRR statistics before cohort repertoire attribution.
+
 ## Run
 
 Run one sample:
@@ -336,6 +474,286 @@ Both estimators produce strictly positive Q-values. Non-identifiable genomic fit
 incomplete fixed AIRR nulls, and collisions produce `Q=NA`, `calibration_valid=false`, and no
 accepted calls; malformed or non-finite inputs fail the run. Acceptance is `Q <= q_cutoff`; there is
 no second post-calibration score gate.
+
+### Formal statistical definitions
+
+#### Genomic pool
+
+The genomic estimator is implemented by `ecdf_fdr` in `kaleidoscope/fdr.py`. It operates
+independently at each peptide length. CDS target scores, CDS decoy scores, and all genomic decoy
+scores define target and null reference ECDFs. A length group is invalid unless it has at least 100
+CDS targets, 100 pooled decoys, at least one CDS decoy, more CDS targets than CDS decoys, and
+statistically distinguishable target and decoy reference components.
+
+For each biological annotation, the observed ECDF is fit by least squares to
+
+$$
+F_{\mathrm{observed}}(x)
+\approx
+\pi F_{\mathrm{target}}(x) + (1-\pi)F_{\mathrm{decoy}}(x).
+$$
+
+Here, $\pi$ is the fitted target-component fraction, not a peptide probability. Family-wise
+Bonferroni-Dvoretzky-Kiefer-Wolfowitz bounds are evaluated on every observed score. The estimator
+uses the resulting conservative lower bound $\pi_{\mathrm{lower}}$ to scale the empirical decoy
+tail, adds one finite-decoy count, and computes monotone Q-values. A non-identifiable reference,
+mixture misfit, or failed uncertainty check leaves the entire affected annotation group invalid.
+
+#### AIRR sparse repeated-null pool
+
+The AIRR estimator is implemented by `empirical_replicate_fdr` in `kaleidoscope/fdr.py`. Define:
+
+- $R=1000$: the fixed number of complete null-repertoire searches;
+- $\ell$: one peptide length;
+- $S_\ell=\{s_1,\ldots,s_{n_\ell}\}$: raw AlphaNovo scores of AIRR target spectra of length $\ell$;
+- $Z_\ell$: all stored null-match scores of length $\ell$, pooled across the $R$ replicates;
+- $t$: an observed target-score threshold, with larger scores treated as better;
+- $D_\ell(t)=\sum_{s\in S_\ell}\mathbf{1}[s\geq t]$: target discoveries at threshold $t$;
+- $K_\ell(t)=\sum_{z\in Z_\ell}\mathbf{1}[z\geq t]$: pooled null matches at threshold $t$.
+
+The estimated number of false target discoveries is
+
+$$
+\widehat V_\ell(t)=\frac{K_\ell(t)+1}{R}.
+$$
+
+The `+1` is applied once to the pooled tail count at each threshold, not once per replicate. The
+estimated tail FDR is
+
+$$
+\widehat{\operatorname{FDR}}_\ell(t)
+=
+\min\left(1,\frac{\widehat V_\ell(t)}{D_\ell(t)}\right).
+$$
+
+For a target spectrum with score $s_i$, the code reports
+
+$$
+q_i
+=
+\min_{\substack{t\in S_\ell\\t\leq s_i}}
+\widehat{\operatorname{FDR}}_\ell(t).
+$$
+
+The implementation uses inclusive `>=` tails, so tied scores enter the same numerator and
+denominator. The cumulative minimum is evaluated in ascending score order. This is why Q cannot
+increase when moving to a higher-scoring target.
+
+The field named `PEP` is a local analogue, not a fitted posterior probability. With
+$\epsilon=0.05$, let $D^\epsilon_\ell(s_i)$ and $K^\epsilon_\ell(s_i)$ count target and null scores
+inside the inclusive window $[s_i-\epsilon,s_i+\epsilon]$. Then
+
+$$
+\widehat{\operatorname{PEP}}_i
+=
+\min\left(
+1,
+\frac{K^\epsilon_\ell(s_i)+1}
+{R\,D^\epsilon_\ell(s_i)}
+\right).
+$$
+
+`PEP`, target/null AUC, Mann-Whitney p-value, component separation, `pi`, and `pi_lower` are
+diagnostics in the AIRR branch. Acceptance uses Q only. Within each peptide-length group, `pi` is
+`1 - total_null_matches / (R * n_targets)` and `pi_lower` uses one additional null match; despite
+the field name, that AIRR `pi_lower` is not a confidence-bound construction.
+
+If $K_\ell(t)=0$, the estimated false-discovery count is $1/1000$, not zero. Consequently:
+
+- one target discovery at that threshold has Q at most 0.001;
+- 100 target discoveries at that threshold have Q at most 0.00001.
+
+The old policy required at least 100 observed null matches per length. That gate treated rare
+long-peptide null matches as missing evidence and generated `Q=NA`. The current policy instead
+requires complete search evidence: all 1,000 replicates, including their zero-match outcomes. A
+length with zero stored rows is valid only because the run manifest certifies that every replicate
+completed.
+
+### AIRR null construction and eligible population
+
+The null is generated from full selected AIRR source sequences, not by shuffling each queried
+peptide:
+
+1. retain productive IGH/IGK/IGL records with supported amino acids, a unique record ID, consistent
+   junction annotation, and matching V/J locus calls;
+2. canonicalize I/L and deduplicate full source sequences;
+3. group sources by exact canonical residue multiset, which also fixes full-sequence length;
+4. for replicate $r$, initialize NumPy's generator with `SeedSequence([12345, r])`;
+5. sample the same number of unique permutations as source sequences in every composition group;
+6. reject every permutation present in the canonical target source set;
+7. fail the run if a composition group cannot supply an equal-cardinality, target-disjoint set.
+
+The null search population is fixed before calibration. It contains length-eligible spectrum
+predictions that have neither a compatible decoy realization nor a CDS target realization.
+`airr_null_scores.parquet` retains no more than one matched row per `(null_replicate, spec_idx)`.
+The row carries that spectrum's fixed raw score. Replicates and spectra that do not match are absent
+from the table but remain represented by the certified replicate and eligible-spectrum counts in
+`run_manifest.json`.
+
+### Assumptions and questions for mathematical audit
+
+The implementation enforces its data contract, but the scientific adequacy of the estimator still
+depends on assumptions. These are the main questions for a co-author audit:
+
+1. **Null relevance.** Is a target-disjoint permutation of each full AIRR sequence, conditional on
+   its length and residue multiset, an exchangeable model for accidental peptide matches? It does
+   not preserve V/J motifs, local k-mer structure, junction biology, or repertoire-generation
+   probabilities.
+2. **Replicate interpretation.** Replicates use distinct deterministic RNG streams, but they
+   sample from the same finite permutation spaces and may reuse a null sequence in different
+   replicates. Is treating the pooled match count divided by $R$ as an expected false-discovery
+   count appropriate?
+3. **Finite-null correction.** The estimator uses $(K+1)/R$, not a binomial, Poisson, bootstrap, or
+   conformal upper confidence bound and not the permutation-p-value form $(K+1)/(R+1)$. The result is
+   intentionally an expected-FDR estimate, not a 95% guarantee. Is that estimand sufficient for the
+   intended claim?
+4. **Spectrum opportunity.** The null numerator comes from all fixed eligible spectra, whereas the
+   target denominator contains AIRR target spectra. Does that search-opportunity definition match
+   the desired false-assignment mechanism?
+5. **Score validity.** Raw AlphaNovo score is assumed to rank true and accidental AIRR matches
+   comparably within a peptide length. It is not independently calibrated as a probability.
+6. **Length stratification.** Every target-containing length is calibrated independently, with no
+   borrowing across lengths. Controlling every stratum at the same threshold gives a weighted
+   expected-FDR interpretation only if the per-stratum estimates are valid.
+7. **Selection and multiplicity.** Search realizations and loci are collapsed before calibration,
+   so each spectrum contributes once. Confirm that target/decoy collision no-calls and CDS-first
+   routing remove all paths by which a favorable realization could be selected after seeing its
+   score.
+8. **Zero-match evidence.** With 1,000 replicates, zero observed matches can still yield very small
+   Q-values when many targets are present. Is the `+1` correction sufficiently conservative for the
+   long-peptide strata and the intended publication language?
+9. **External calibration.** The current result should be checked with held-out or entrapment data
+   before interpreting nominal Q as empirical FDP. Internal null self-consistency alone cannot
+   demonstrate real-world calibration.
+10. **Scope of a call.** Q controls the spectrum-level competition under the chosen estimator. It
+    does not identify one correct peptide sequence among unresolved isobars, one correct genomic
+    locus, or one causal variant.
+
+Additional biological non-claims matter when interpreting the cohort:
+
+- an accepted IG spectrum is not proof that the peptide is antibody-derived rather than merely
+  sequence-compatible with the assayed repertoire;
+- `IG repertoire-unique` means observed in exactly one of the 18 assayed repertoire files, not
+  universally donor-private;
+- the tumor-only Mutect2 input is an unphased allele opportunity set, not a phased personal genome;
+- Ind4 has no small-variant assay, so absence of variant evidence cannot be interpreted as reference
+  compatibility.
+
+### Current sparse-null result snapshot
+
+These values were recomputed from the current local generation manifests and Parquet tables. They
+are an audit snapshot, not committed test fixtures.
+
+- 18 of 18 donors record statistical-control contract version 9.
+- Every donor records all 1,000 fixed null replicates.
+- 20,670 of 20,670 AIRR target spectra are accepted under the recorded 0.01 Q cutoff.
+- The observed Q range is $2.5641\times10^{-6}$ to $1.0\times10^{-3}$.
+- Every donor has zero-match peptide lengths: between 9 and 17 such lengths per donor.
+
+| sample | AIRR targets | accepted | maximum Q | zero-match lengths |
+|---|---:|---:|---:|---:|
+| Ind1 | 1,200 | 1,200 | 0.001000 | 14 |
+| Ind2 | 1,048 | 1,048 | 0.001000 | 10 |
+| Ind3 | 1,437 | 1,437 | 0.000333 | 10 |
+| Ind4 | 1,198 | 1,198 | 0.001000 | 13 |
+| Ind5 | 887 | 887 | 0.001000 | 13 |
+| Ind6 | 1,248 | 1,248 | 0.000367 | 9 |
+| Ind7 | 1,137 | 1,137 | 0.001000 | 10 |
+| Ind8 | 783 | 783 | 0.000333 | 10 |
+| Ind9 | 936 | 936 | 0.001000 | 12 |
+| Ind10 | 1,447 | 1,447 | 0.001000 | 17 |
+| Ind11 | 1,459 | 1,459 | 0.001000 | 12 |
+| Ind12 | 1,052 | 1,052 | 0.001000 | 13 |
+| Ind13 | 965 | 965 | 0.000500 | 10 |
+| Ind14 | 1,036 | 1,036 | 0.001000 | 12 |
+| Ind15 | 1,063 | 1,063 | 0.000500 | 12 |
+| Ind16 | 1,405 | 1,405 | 0.001000 | 12 |
+| Ind17 | 1,042 | 1,042 | 0.001000 | 14 |
+| Ind18 | 1,327 | 1,327 | 0.001000 | 13 |
+
+The rebuilt cohort attribution contains 20,670 accepted spectra: 20,102 labeled
+`IG repertoire-shared` and 568 labeled `IG repertoire-unique`. It contains 4,544 distinct accepted
+AIRR peptide sequences: 4,064 occur in more than one assayed donor repertoire, 480 occur in exactly
+one, and 734 occur in all 18. Spectrum counts and distinct-peptide counts are different denominators.
+
+The fact that every AIRR target is accepted is a result of this estimator and dataset, not an
+independent validation of those calls. It is therefore a central audit outcome rather than a reason
+to skip entrapment or held-out calibration.
+
+### Read-only reproduction
+
+Resolve and record the exact immutable generation first:
+
+```bash
+cd "$REPO"
+git rev-parse HEAD
+readlink -f results/kaleidoscope/Ind1
+```
+
+The following recomputes Ind1 AIRR Q and PEP columns directly from the persisted raw target scores
+and null-match table without publishing a new generation:
+
+```bash
+uv run python - <<'PY'
+import os
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from kaleidoscope.competition import AIRR_NULL_REPLICATES
+from kaleidoscope.fdr import empirical_replicate_fdr
+
+repo = Path(os.environ["REPO"])
+root = repo / "results/kaleidoscope/Ind1"
+psms = pd.read_parquet(root / "psm_results.parquet")
+null_scores = pd.read_parquet(root / "airr_null_scores.parquet")
+targets = psms.loc[
+    psms["competition_state"].eq("target")
+    & psms["calibration_pool"].eq("airr")
+].copy()
+
+recomputed = empirical_replicate_fdr(
+    targets,
+    null_scores,
+    AIRR_NULL_REPLICATES,
+)
+assert recomputed["spec_idx"].tolist() == targets["spec_idx"].tolist()
+np.testing.assert_allclose(recomputed["Q"], targets["Q"], rtol=0, atol=1e-15)
+np.testing.assert_allclose(recomputed["PEP"], targets["PEP"], rtol=0, atol=1e-15)
+print(
+    {
+        "targets": len(targets),
+        "accepted": int(targets["accepted"].sum()),
+        "q_min": float(recomputed["Q"].min()),
+        "q_max": float(recomputed["Q"].max()),
+    }
+)
+PY
+```
+
+Expected Ind1 output is 1,200 targets, 1,200 accepted, and maximum Q 0.001. To audit artifact
+lineage, inspect `results/kaleidoscope/Ind1/run_manifest.json`: `inputs` binds every source identity,
+`search` records matcher semantics and length bounds, `search_summary.airr_null` records source,
+eligibility, replicate, target, and match counts, `statistical_control` states the estimator, and
+`outputs` binds every published artifact by SHA-256 and byte size.
+
+Run the focused executable specifications with:
+
+```bash
+uv run pytest -q \
+  tests/kaleidoscope/test_fdr.py \
+  tests/kaleidoscope/test_competition.py \
+  tests/kaleidoscope/test_ig.py \
+  tests/kaleidoscope/test_cli.py \
+  tests/kaleidoscope/test_cohort_attribution.py
+uv run ruff check kaleidoscope tests/kaleidoscope experiments/kaleidoscope
+uv run ty check
+```
+
+`kaleidoscope recalibrate` is intentionally absent from this read-only recipe: invoking it on a
+public donor path verifies the source generation and then atomically publishes a new generation.
+Use it only when replacing the canonical output is intended.
 
 **`min_len` defaults to 8** for prediction filtering; translation and window overlap cover the
 shortest and longest realizations allowed by the authoritative patterns. I/L is canonicalized
