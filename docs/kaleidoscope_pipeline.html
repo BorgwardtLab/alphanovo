@@ -253,13 +253,13 @@
       </article>
 
       <article class="stage">
-        <div class="stage-head"><span class="number">3</span><h2>Build searchable target and decoy paths</h2></div>
+        <div class="stage-head"><span class="number">3</span><h2>Build searchable target and null paths</h2></div>
         <div class="branch-grid">
           <div class="branch"><strong>Reference genome</strong><code>six reading frames</code><br>Unchanged chromosomes plus reversed-sequence decoys</div>
           <div class="branch"><strong>Local variant DAG</strong><code>REF/REF · REF/ALT<br>ALT/REF · ALT/ALT</code><br>Bounded genome and splice-aware transcript branches</div>
-          <div class="branch"><strong>AIRR repertoire</strong><code>productive IG targets</code><br>Forward targets and reversed amino-acid decoys</div>
+          <div class="branch"><strong>AIRR repertoire</strong><code>productive IG targets</code><br>I/L-canonicalized targets plus equal-size, target-disjoint, composition-preserving shuffled repertoires</div>
         </div>
-        <div class="merge">All paths retain target/decoy identity, allele path, variant IDs, strand, frame, and genomic segments</div>
+        <div class="merge">Genomic paths retain target/decoy identity and exact coordinates; AIRR nulls retain replicate and spectrum identity</div>
       </article>
 
       <article class="stage">
@@ -274,9 +274,9 @@
       <article class="stage">
         <div class="stage-head"><span class="number">5</span><h2>Compete, calibrate, and accept spectra</h2></div>
         <div class="split">
-          <div class="card"><strong>One composite candidate set</strong><span>Each supported-residue, length-valid rank-zero spectrum contributes one unchanged raw AlphaNovo score and one target, decoy, collision, or unmapped observation; compatible realizations and loci never become extra FDR observations.</span></div>
+          <div class="card"><strong>One composite candidate set</strong><span>Each supported-residue, length-valid rank-zero spectrum contributes one unchanged raw AlphaNovo score and one target, decoy, collision, or unmapped observation. CDS-compatible targets route to genomic calibration; otherwise AIRR-compatible targets route to AIRR while every origin remains reportable.</span></div>
           <div class="arrow" aria-hidden="true">→</div>
-          <div class="card result"><strong>Separate fail-closed calibration</strong><span>Calibrate genomic and AIRR pools independently with finite-decoy correction. Invalid groups and target/decoy collisions receive no Q-value and cannot pass; otherwise accept at the requested PSM Q-value.</span></div>
+          <div class="card result"><strong>Separate pool-specific calibration</strong><span>Calibrate genomic targets with the fail-closed CDS-anchored mixture null. For every AIRR target length, estimate expected false discoveries from exactly 1,000 shuffled repertoires with a finite-null +1 correction; zero observed matches are valid evidence, never certainty. Collisions receive no Q-value.</span></div>
         </div>
       </article>
 
@@ -286,14 +286,15 @@
           <div class="card"><strong>psm_results.parquet</strong><span>One statistical row per supported-residue, length-valid rank-zero spectrum: unchanged raw score, candidate set, competition state, calibration validity, PSM Q-value, acceptance, origin, and multiplicities</span></div>
           <div class="card"><strong>psm_mappings.parquet</strong><span>Links each spectrum candidate set to every compatible target mapping without copying locus-level Q-values</span></div>
           <div class="card"><strong>provenance.parquet</strong><span>Complete Q-free target mappings with stable mapping and physical-locus IDs, exact segments, variants, and search evidence</span></div>
-          <div class="card"><strong>Summary tables</strong><span>Peptide, category, spectrum-state, mapping, locus, and spectrum-to-mapping counts before and after control</span></div>
+          <div class="card"><strong>airr_null_scores.parquet</strong><span>Audit every null replicate × spectrum match used by AIRR calibration, including raw score and peptide length</span></div>
+          <div class="card"><strong>Summary tables</strong><span>Peptide, category, spectrum-state, mapping, locus, and spectrum-to-mapping counts before and after control, plus bound AIRR null source, eligibility, per-length, tested-length, and zero-match diagnostics</span></div>
           <div class="card"><strong>Atomic output generation</strong><span>Hash and size every artifact, write the manifest last, then expose all deliverables through one generation symlink; leased readers verify and retain one complete snapshot</span></div>
         </div>
       </article>
       <article class="stage">
         <div class="stage-head"><span class="number">7</span><h2>Attribute an audited cohort</h2></div>
         <div class="cards">
-          <div class="card"><strong>Bind completed generations</strong><span>Verify output digests and manifest input identities; require one shared reference, annotation, search, and statistical-control contract</span></div>
+          <div class="card"><strong>Bind completed generations</strong><span>Verify output digests and manifest input identities; recompute bound AIRR fixed-null statistics; require one shared reference, annotation, search, and statistical-control contract</span></div>
           <div class="card"><strong>Report genomic evidence</strong><span>Distinguish reference-compatible, mixed reference/variant, and variant-dependent selected-origin realizations without claiming cross-donor genomic privacy</span></div>
           <div class="card"><strong>Measure AIRR prevalence</strong><span>Search every accepted IG peptide across every explicitly identified donor repertoire; report repertoire-unique/shared status, MS-detected donors, and junction support</span></div>
           <div class="card"><strong>Cohort deliverables</strong><span>Hash and publish sample_origin_status.csv, ig_peptide_prevalence.csv, and their contract-bound attribution_manifest.json as one atomic generation</span></div>
@@ -302,7 +303,7 @@
 
     </section>
 
-    <footer>Entrypoint: <code>kaleidoscope run</code> · Per-sample mapping and audited cohort attribution; downstream analysis owns plotting.</footer>
+    <footer>Entrypoints: <code>kaleidoscope run</code> · <code>kaleidoscope recalibrate</code> · Per-sample mapping and audited cohort attribution; downstream analysis owns plotting.</footer>
   </main>
 </body>
 </html>

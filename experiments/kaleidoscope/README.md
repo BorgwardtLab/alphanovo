@@ -2,8 +2,8 @@
 
 Maps AlphaNovo peptide predictions from any sample type—including HLA immunopeptidomics, plasma, and
 tissue proteomics—to exact per-sample genomic origins. It searches unchanged reference sequence,
-local REF/ALT combinations, and splice-aware transcripts, then performs one target-decoy
-competition per spectrum with a conservative ECDF estimator adapted from Peptide-PRISM.
+local REF/ALT combinations, and splice-aware transcripts, then performs one
+spectrum-level candidate competition with pool-specific empirical FDR estimators.
 
 Package: `kaleidoscope/`. CLI: `kaleidoscope run`.
 
@@ -14,7 +14,7 @@ Flow diagram: [`docs/kaleidoscope_pipeline.html`](../../docs/kaleidoscope_pipeli
 Kaleidoscope is a reimplementation of the Peptide-PRISM workflow, not a wrapper or drop-in CLI
 replacement. It retains the scientific core—personalized-genome peptide search, mass-equivalent
 matching, local variant-DAG branching, and a CDS-anchored ECDF mixture model—while making candidate
-competition, finite-decoy safeguards, every search path, and its provenance explicit.
+competition, finite-null correction, every search path, and its provenance explicit.
 
 | aspect | Peptide-PRISM workflow | Kaleidoscope |
 |---|---|---|
@@ -22,8 +22,8 @@ competition, finite-decoy safeguards, every search path, and its provenance expl
 | Search space | Reference genome plus local REF/ALT branches in GEDI's indexed six-frame search | Reference genome plus bounded local REF/ALT branches in six-frame genome and splice-aware transcript searches |
 | Variant scope | Small-variant VCF overlay | Sequence-resolved SNVs, MNVs, indels, and delins |
 | Genotype model | Every record branches independently to REF and ALT | The same local REF/ALT branching; genotype and phase are intentionally ignored |
-| FDR | CDS-anchored ECDF mixture model from `ecdf_fdr.R` | One rank-zero observation per spectrum; conservative finite-decoy ECDF calibration with separate genomic and AIRR pools and fail-closed invalid groups |
-| AIRR | No integrated AIRR track in the tracked workflow | Optional productive IGH/IGK/IGL assignment searched with the genomic peptide patterns and calibrated against reversed AIRR decoys |
+| FDR | CDS-anchored ECDF mixture model from `ecdf_fdr.R` | One rank-zero observation per spectrum; conservative CDS-anchored genomic mixture calibration plus separate finite-null-corrected expected-FDR calibration against repeated AIRR null repertoires |
+| AIRR | No integrated AIRR track in the tracked workflow | Optional productive IGH/IGK/IGL assignment searched with the genomic peptide patterns and calibrated against composition-preserving shuffled repertoires |
 | Outputs | GEDI/Prism search outputs consumed by downstream workflow scripts | Spectrum-level competition results, full Q-free target provenance, spectrum-to-mapping links, candidate/category tables, and raw before/after counts |
 | Plotting | Tracked workflow includes downstream figure generation | Mapping and counts only; downstream analysis owns plots |
 
@@ -173,16 +173,32 @@ The tracked plasma and MPNST run manifests are paired with corresponding
 `*_prediction_certification_manifest.tsv` and `*_variant_preparation_manifest.tsv` files. Run both
 preflight stages before mapping; a missing or mismatched marker fails closed.
 
+## Recalibrate completed searches
+
+Completed generations that already contain all 1,000 fixed AIRR-null replicates can adopt the current
+sparse-null estimator without rerunning reference, variant, transcript, or AIRR searches:
+
+```bash
+uv run kaleidoscope recalibrate --out-dir results/kaleidoscope/Ind1
+```
+
+The command verifies every bound artifact, recalculates genomic and AIRR statistical fields from the
+stored raw PSM and null scores, rebuilds acceptance-dependent summaries, and atomically publishes a
+new generation. It fails rather than infer missing evidence when an older generation did not run the
+complete fixed null.
+
+
 ## Per-sample outputs
 
 | file | contents |
 |---|---|
+| `airr_null_scores.parquet` | every spectrum match from every searched AIRR null replicate, keyed by replicate and spectrum; an empty table is valid evidence of zero accidental matches when a complete fixed null was searched |
 | `psm_results.parquet` | authoritative one-row-per-rank-zero-spectrum statistical result: raw source score, composite candidate-set identity, target/decoy/collision state, calibration pool and validity, PSM Q-value, acceptance, preferred reporting origin, compatible origin set, and mapping multiplicities |
 | `psm_mappings.parquet` | links each spectrum candidate set to every compatible target `mapping_id`; these rows carry no Q-value because a mapping is not an independent FDR observation |
 | `provenance.parquet` | complete Q-free target mapping table, one row per distinct pattern × query sequence × realization × locus. Stable `mapping_id` and `physical_locus_id` distinguish evidence representations from biological coordinates; `segments` stores exact 0-based half-open intervals, including splice junctions and zero-width insertion events |
 | `peptide_candidates.csv` | descriptive peptide-level handoff: spectrum count, maximum raw score, mapped/accepted flags, preferred and compatible origins, precursor/fragment origin evidence, and ambiguity flags. Statistical confidence remains exclusively spectrum-level and is not copied here |
-| `mapping_summary.csv` | input, rank-zero, mapped, collision, calibration-valid, and accepted PSM counts; target-mapping and spectrum-link counts; applied `q_cutoff`; and bag-search diagnostics |
-| `run_manifest.json` | cryptographic input identities, peptide-length bounds, exact source/bracket search semantics, raw-score and spectrum-level FDR contract, effective `bag_min_seed`, matcher summary counts, and SHA-256/size identities for every published artifact |
+| `mapping_summary.csv` | input, rank-zero, mapped, collision, calibration-valid, and accepted PSM counts; target-mapping and spectrum-link counts; applied `q_cutoff`; bag-search diagnostics; and AIRR null source, eligibility, fixed-replicate, per-length target/match, tested-length, and zero-match diagnostics |
+| `run_manifest.json` | cryptographic input identities, peptide-length bounds, exact source/bracket search semantics, genomic and AIRR null policies, effective `bag_min_seed`, matcher/null summary counts, and SHA-256/size identities for every published artifact |
 | `category_summary.csv` | accepted spectrum-to-mapping rows per category × `variant_supported` |
 | `category_split.csv` | accepted spectra and peptides per preferred category, including `variant_compatible` (at least one selected-origin realization needs a called variant) and `variant_dependent` (every selected-origin realization needs one) counts |
 
@@ -216,6 +232,9 @@ search semantics must be rerun before cohort attribution.
 
 Attribution validates every manifest input against its completed run and requires identical
 reference, annotation, peptide-length, bag-search, Q-threshold, and statistical-control contracts.
+For AIRR targets, attribution also recomputes every calibration diagnostic, PEP, Q-value, and
+acceptance decision from the bound raw PSM scores and `airr_null_scores.parquet`; stale or otherwise
+non-reproducible statistical fields fail closed.
 Small-variant assay availability is sample-specific, so variant-enabled and reference-only runs may
 be analyzed together. AIRR attribution still requires complete AIRR coverage and an explicit
 `donor` manifest column; technical samples from one donor may share a donor ID.
@@ -282,7 +301,11 @@ bounding summary for simple consumers and must not be interpreted as one contigu
 Genomic decoys reverse (not reverse-complement) each complete reference path and each bounded local
 small-variant path. Windowed workers search consistent slices of the full reference decoy, so
 results do not depend on window size. Spliced transcript targets have separate reversed-transcript
-decoys. Productive AIRR sequences use reversed amino-acid decoys.
+decoys. AIRR calibration does not use one deterministic reverse. It first canonicalizes I/L and
+deduplicates matcher-identical source sequences, then each null replicate emits one unique,
+target-disjoint permutation per canonical source while preserving sequence length and canonical
+residue composition. When a peptide length is testable, the run fails loudly if any composition
+class cannot supply an equal-cardinality target-disjoint null set.
 
 Only the retained rank-zero AlphaNovo prediction for a spectrum enters calibration. Its finite source
 score is used unchanged, including negative values. All compatible mass/bag realizations form one
@@ -290,13 +313,29 @@ candidate set: the spectrum contributes one target, decoy, collision, or unmappe
 one observation per realization or locus. Target/decoy collisions are retained diagnostically and
 rejected.
 
-Genomic and AIRR observations are calibrated separately because their decoy generators are not
-exchangeable. Within each pool, the ECDF mixture estimator calibrates each peptide length
-independently and requires at least 100 targets and 100 decoys; it does not borrow a neighboring
-length distribution. The empirical tail includes a `+1` finite-decoy correction. Flat or
-non-identifiable fits, non-finite scores, sparse length groups, and all-null target distributions produce
-`Q=NA`, `calibration_valid=false`, and no accepted calls. Acceptance is `Q <= q_cutoff`; there is no
-second post-calibration score gate.
+Pool routing follows biological precedence while preserving every compatible origin in provenance:
+a CDS-compatible target uses genomic calibration; otherwise an AIRR-compatible target uses AIRR
+calibration, including AIRR + dark-genome candidates. CDS + AIRR therefore uses the genomic null.
+Any target with a compatible decoy is a no-call.
+
+The genomic pool uses the CDS-anchored ECDF mixture estimator independently at each peptide length.
+It requires at least 100 targets and 100 genomic decoys and never borrows a neighboring length.
+The AIRR pool compares target score tails with spectrum matches from exactly 1,000 independent
+shuffled repertoires whenever the sample has at least one AIRR target. Every target-containing
+peptide length is calibrated independently, including lengths with only one target or zero observed
+null matches. Replicates with zero matches remain in the denominator.
+
+At each target-score threshold, AIRR expected false discoveries are
+`(pooled null tail matches + 1) / 1,000`; division by the number of target discoveries and a
+cumulative minimum over thresholds yields the Q-value. The finite-null correction means a zero-match
+length supplies strong but never perfect evidence: one discovery with zero null matches has
+`Q=0.001`, while 100 discoveries have `Q=0.00001`. Target/null AUC and rank-test values remain
+diagnostics rather than acceptance gates.
+
+Both estimators produce strictly positive Q-values. Non-identifiable genomic fits, missing or
+incomplete fixed AIRR nulls, and collisions produce `Q=NA`, `calibration_valid=false`, and no
+accepted calls; malformed or non-finite inputs fail the run. Acceptance is `Q <= q_cutoff`; there is
+no second post-calibration score gate.
 
 **`min_len` defaults to 8** for prediction filtering; translation and window overlap cover the
 shortest and longest realizations allowed by the authoritative patterns. I/L is canonicalized
@@ -321,14 +360,17 @@ kaleidoscope run \
 ```
 
 Kaleidoscope searches selected productive IGH/IGK/IGL `sequence_alignment_aa` records with the same
-source-exact and bracket-authoritative matcher used for genomic sequences. Reversed AIRR sequences
-supply decoys to a separate spectrum-level AIRR calibration pool; they are never pooled with genomic
-decoys. `--ig-min-len` defaults to 9, selects source predictions at that threshold, and filters
-target and reverse-decoy hits symmetrically by realized sequence length after search, including
-length-changing bag realizations. No control individuals or target-specific-clone model is used.
-Within an accepted target candidate, CDS and IG
-are equally preferred over dark annotations for reporting. Without `--ig-airr`, the AIRR track is
-absent and assignment reduces to `CDS → dark category`.
+source-exact and bracket-authoritative matcher used for genomic sequences. AIRR targets enter a
+separate spectrum-level calibration pool backed by the repeated composition-preserving null
+described above; AIRR null matches are never pooled with genomic decoys. `--ig-min-len` defaults to
+9, selects source predictions at that threshold, and filters target and shuffled-null hits by
+realized sequence length after search, including length-changing bag realizations. No control
+individuals or target-specific-clone model is used.
+
+For mixed-origin candidates, CDS takes precedence over AIRR, and AIRR takes precedence over dark
+genomic annotations. Every compatible origin remains in provenance and mapping links even when it
+does not determine the calibration pool. Without `--ig-airr`, the AIRR track is absent and
+assignment reduces to `CDS → dark category`.
 
 The AIRR TSV contract requires `productive`, `sequence_alignment_aa`, `locus`, `v_call`, `j_call`,
 one of `sequence_id`/`rearrangement_id`, and one of `junction_aa`/`cdr3_aa`. Version 2 selection gives
