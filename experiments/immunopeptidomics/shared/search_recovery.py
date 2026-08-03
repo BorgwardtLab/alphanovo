@@ -1,14 +1,9 @@
-"""De-novo-vs-search recovery panel, shared by the HLA-I and HLA-II length figures.
+"""De-novo-vs-search panel, shared by the HLA-I and HLA-II length figures.
 
 MSFragger built the PXD006939 ground truth, so the search engine cannot be scored against its own output.
 What *is* measurable is the de novo side: ``denovo_search_recovery``, the fraction of search-engine peptides
 a de novo model also reports. Read from the committed ``eval_{model}_overall.csv`` tables rather than
 recomputed, so the panel always agrees with the headline eval.
-
-Deliberately excludes ``novel_peptides`` (peptides de novo reports that the search did not). That count
-spans ~20x across models on the same data and tracks how much a model emits rather than how well it
-sequences, so plotting it unfiltered rewards promiscuity. Validate novel peptides against a binding
-predictor before making any claim from them.
 """
 
 import os

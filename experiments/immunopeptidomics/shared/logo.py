@@ -11,7 +11,8 @@ from matplotlib.font_manager import FontProperties
 from matplotlib.patches import PathPatch
 from matplotlib.text import TextPath
 from matplotlib.transforms import Affine2D
-from motifs import AMINO_ACIDS
+
+from experiments.immunopeptidomics.shared.motifs import AMINO_ACIDS, cores_to_heights, ic_weighted_similarity
 
 AA_COLORS = {
     aa: color
@@ -153,3 +154,114 @@ def plot_logo(
         ax.set_yticklabels([])
     style_axes(ax)
     ax.tick_params(axis="both", labelsize=tick_fs)
+
+
+def draw_mirror_logo(  # noqa: PLR0913
+    ax: plt.Axes,
+    up: list[str],
+    down: list[str],
+    *,
+    open_groove: bool = False,
+    ylim: float = Y_MAX_BITS,
+    label_fs: float = FONT_LABEL,
+    tick_fs: float = FONT_TICK,
+) -> dict[str, float]:
+    """Two 9-mer logos back to back about y=0: ``up`` above, ``down`` mirrored below.
+
+    The mirror is the whole point: one motif per side on a shared register and a shared bits scale, so a
+    reader compares glyph against glyph at each position instead of eyeballing two separate panels. Both
+    sides are drawn with positive glyph heights, so the lower logo reads normally rather than upside down.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Target axes.
+    up, down : list[str]
+        Sequences for the upper and lower logo. Non-9mers are dropped by :func:`motifs.cores_to_heights`.
+    open_groove : bool, optional
+        Mark the register as a core excised from a longer ligand rather than the whole peptide: class-II
+        ligands are ragged 9-25mers whose flanks hang out of an open-ended groove, so a bare 1-9 axis would
+        imply a closed class-I-style pocket that ends at P1 and P9.
+    ylim : float, optional
+        Bits ceiling, applied symmetrically.
+    label_fs, tick_fs : float, optional
+        Font sizes for the axis label and ticks.
+
+    Returns
+    -------
+    dict[str, float]
+        ``n_up``, ``n_down`` (sequences actually stacked) and ``similarity`` (IC-weighted Spearman of the
+        lower motif against the upper one).
+
+    Example
+    -------
+    >>> import matplotlib
+    >>> matplotlib.use("Agg")
+    >>> import matplotlib.pyplot as plt
+    >>> from experiments.immunopeptidomics.shared.logo import draw_mirror_logo
+    >>> fig, ax = plt.subplots()
+    >>> stats = draw_mirror_logo(ax, ["APRTEINGY"] * 4, ["APRTEINGY"] * 3)
+    >>> int(stats["n_up"]), int(stats["n_down"]), round(stats["similarity"], 3)
+    (4, 3, 1.0)
+    >>> plt.close(fig)
+    """
+    up_heights, up_freq = cores_to_heights(up)
+    down_heights, down_freq = cores_to_heights(down)
+    draw_logo_stack(ax, up_heights, baseline=0.0, direction=1)
+    draw_logo_stack(ax, down_heights, baseline=0.0, direction=-1)
+    ax.axhline(0.0, color="#444444", linewidth=0.8)
+
+    ax.set_ylim(-ylim, ylim)
+    half = ylim / 2
+    ax.set_yticks([-ylim, -half, 0, half, ylim])
+    # Mirrored magnitudes: both sides measure bits away from the shared baseline, so a signed tick would
+    # read as "negative information".
+    ax.set_yticklabels([f"{v:g}" for v in (ylim, half, 0, half, ylim)], fontsize=tick_fs)
+    ax.set_xticks(range(1, 10))
+    ax.set_xticklabels([str(p) for p in range(1, 10)], fontsize=tick_fs)
+    if open_groove:
+        _mark_open_groove(ax, ylim, label_fs)
+    else:
+        ax.set_xlim(0.5, 9.5)
+    style_axes(ax)
+    sim, _ = ic_weighted_similarity(down_freq, up_freq)
+    return {"n_up": float(_stacked(up)), "n_down": float(_stacked(down)), "similarity": sim}
+
+
+def _stacked(sequences: list[str]) -> int:
+    """How many sequences survive the 9-mer filter and therefore contribute glyphs."""
+    valid = set(AMINO_ACIDS)
+    return sum(1 for s in sequences if len(s) == 9 and set(s) <= valid)
+
+
+def _mark_open_groove(ax: plt.Axes, ylim: float, label_fs: float) -> None:
+    """Flag both flanks as continuing outside the drawn register (class-II open-ended groove).
+
+    Three cues rather than one, because a single thin arrow reads as part of the baseline: a shaded band
+    outside each terminal core position, an outward arrow in it, and an ellipsis at glyph height.
+    """
+    # Widened so the flank marks live outside the core rather than on top of P1/P9.
+    ax.set_xlim(0.0, 10.0)
+    for lo, hi in ((0.0, 0.5), (9.5, 10.0)):
+        ax.axvspan(lo, hi, color="#f2f2f2", linewidth=0, zorder=0)
+    for x_text, x_tip, x_mid in ((0.46, 0.04, 0.25), (9.54, 9.96, 9.75)):
+        ax.annotate(
+            "",
+            xy=(x_tip, 0.0),
+            xytext=(x_text, 0.0),
+            arrowprops={"arrowstyle": "-|>", "color": "#9a9a9a", "linewidth": 0.9, "shrinkA": 0, "shrinkB": 0},
+        )
+        # ASCII dots, not U+22EF: the manuscript's Latin Modern Roman has no midline-ellipsis glyph.
+        for y in (ylim * 0.5, -ylim * 0.5):
+            ax.text(x_mid, y, "...", ha="center", va="center", fontsize=label_fs + 1, color="#9a9a9a")
+    ax.text(
+        5.0,
+        -ylim * 0.99,
+        # Terse on purpose: this lands inside a text-width composite panel, where a full sentence collides
+        # with the y label. The bands, arrows and dots carry the meaning; the words only name it.
+        "open groove",
+        ha="center",
+        va="bottom",
+        fontsize=label_fs - 1.5,
+        color="#9a9a9a",
+    )

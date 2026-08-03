@@ -1,11 +1,18 @@
 """HLA motif matrix construction and reference PSSM loading."""
 
 import re
+import zipfile
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 from scipy.spatial.distance import jensenshannon
 from scipy.stats import spearmanr
+
+# MHC Motif Atlas class-II bundle (Gfeller lab, 59 alleles): per allele a TSV of eluted ligands with their
+# NetMHCIIpan binding core, which is what a class-II logo is drawn on -- the full peptides are ragged 9-25mers
+# sharing a 9-mer core register.
+CLASSII_ATLAS_ZIP = Path("/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/data/mhc_classII_59alleles.zip")
 
 AMINO_ACIDS = tuple("ACDEFGHIKLMNPQRSTVWY")
 AA_TO_IDX = {aa: i for i, aa in enumerate(AMINO_ACIDS)}
@@ -209,6 +216,42 @@ def merge_il(matrix: np.ndarray) -> np.ndarray:
     merged[:, _I_IDX] += merged[:, _L_IDX]
     merged[:, _L_IDX] = 0.0
     return merged
+
+
+def label_il_as_leucine(info: pd.DataFrame) -> pd.DataFrame:
+    """Move the folded I/L mass onto the L glyph for display.
+
+    :func:`merge_il` folds leucine into isoleucine, so a logo drawn from a folded matrix shows ``I`` for a
+    stack that actually means "I or L, indistinguishable". Leucine is the commoner residue at class-I anchors
+    and reads far more clearly than ``I`` at small glyph sizes, so plots relabel the pair as ``L``. Purely
+    cosmetic: the stack height is unchanged, and it is a no-op on an unfolded matrix (class-II atlas cores keep
+    real I and L counts, which must not be touched).
+
+    Parameters
+    ----------
+    info : pd.DataFrame
+        Logo heights with :data:`AMINO_ACIDS` columns.
+
+    Returns
+    -------
+    pd.DataFrame
+        A copy with the ``I`` column's height moved to ``L`` where ``L`` is empty.
+
+    Example
+    -------
+    >>> import pandas as pd
+    >>> from experiments.immunopeptidomics.shared.motifs import AMINO_ACIDS, label_il_as_leucine
+    >>> info = pd.DataFrame({aa: [0.0] for aa in AMINO_ACIDS})
+    >>> info.loc[0, "I"] = 1.4
+    >>> shown = label_il_as_leucine(info)
+    >>> float(shown.loc[0, "L"]), float(shown.loc[0, "I"])
+    (1.4, 0.0)
+    """
+    shown = info.copy()
+    folded = shown["L"].to_numpy() == 0.0
+    shown.loc[folded, "L"] = shown.loc[folded, "I"]
+    shown.loc[folded, "I"] = 0.0
+    return shown
 
 
 def peptides_to_index_array(peptides: list[str]) -> np.ndarray:
@@ -483,3 +526,58 @@ def background_null_sanity(
         "null_mean_r": float(null_spearmans.mean()),
         "null_sd_r": float(null_spearmans.std(ddof=1)),
     }
+
+
+def to_atlas_allele(allele: str) -> str:
+    """``DRB1*11:01`` -> ``DRB1_11_01``, the MHC Motif Atlas member-name form."""
+    major, minor = allele.split("*")[1].split(":")
+    return f"DRB1_{major}_{minor}"
+
+
+def atlas_cores_by_member(atlas_name: str, zip_path: Path = CLASSII_ATLAS_ZIP) -> list[str]:
+    """Binding cores for an allele named in the atlas' own member form (``DRB1_11_01``).
+
+    Split out from :func:`atlas_reference_cores` because the bundle's DQ and DP entries are alpha/beta pairs
+    (``DQA1_01_01__DQB1_05_01``) with no ``DQB1*05:01``-style single-gene spelling to convert from.
+    """
+    with zipfile.ZipFile(zip_path) as zf, zf.open(f"classII_logos/{atlas_name}_peptides.tsv") as f:
+        return pd.read_csv(f, sep="\t")["core"].astype(str).tolist()
+
+
+def atlas_reference_cores(allele: str, zip_path: Path = CLASSII_ATLAS_ZIP) -> list[str]:
+    """Eluted-ligand binding cores for one class-II allele, from the MHC Motif Atlas bundle.
+
+    Parameters
+    ----------
+    allele : str
+        Allele in ``DRB1*11:01`` form.
+    zip_path : Path
+        The atlas class-II zip.
+
+    Returns
+    -------
+    list[str]
+        9-mer cores, one per curated ligand.
+    """
+    return atlas_cores_by_member(to_atlas_allele(allele), zip_path)
+
+
+def cores_to_heights(cores: list[str]) -> tuple[pd.DataFrame, np.ndarray]:
+    """9-mer cores -> (logo heights in bits, position frequency matrix).
+
+    Returns
+    -------
+    tuple[pd.DataFrame, np.ndarray]
+        Heights shaped (9, 20) with ``AMINO_ACIDS`` columns, ready for ``logo.plot_logo``, and the raw (9, 20)
+        frequency matrix for motif comparisons.
+    """
+    valid = set(AMINO_ACIDS)
+    cores = [c for c in cores if len(c) == 9 and set(c) <= valid]
+    counts = np.zeros((9, len(AMINO_ACIDS)))
+    for core in cores:
+        for pos, aa in enumerate(core):
+            counts[pos, AA_TO_IDX[aa]] += 1
+    freq = counts / counts.sum(axis=1, keepdims=True)
+    safe = np.where(freq > 0, freq, 1.0)
+    ic = np.log2(len(AMINO_ACIDS)) + np.sum(freq * np.log2(safe), axis=1)
+    return pd.DataFrame(freq * ic[:, None], columns=list(AMINO_ACIDS)), freq
