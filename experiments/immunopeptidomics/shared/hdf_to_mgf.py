@@ -18,7 +18,8 @@ def labeled_scans(gt_parquet: str, rawbase: str) -> set[int]:
     return set(gt.loc[gt["rawbase"] == rawbase, "scan"].astype(int))
 
 
-def export(hdf: str, out_mgf: str, keep: set[int] | None = None) -> int:
+def export(hdf: str, out_mgf: str, keep: set[int] | None = None, exclude: set[int] | None = None) -> int:
+    """Write an MGF of the HDF's spectra; ``keep`` whitelists spec_idx, ``exclude`` blacklists it."""
     s = SpecLibFlat()
     s.load_hdf(str(hdf))
     p = s.precursor_df
@@ -30,6 +31,8 @@ def export(hdf: str, out_mgf: str, keep: set[int] | None = None) -> int:
     with open(out_mgf, "w") as o:
         for r in p.itertuples():
             if keep is not None and int(r.spec_idx) not in keep:
+                continue
+            if exclude is not None and int(r.spec_idx) in exclude:
                 continue
             a, b = int(r.flat_frag_start_idx), int(r.flat_frag_stop_idx)
             o.write("BEGIN IONS\n")
