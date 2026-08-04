@@ -13,6 +13,8 @@ multirun/
 casanovo/
 tests/test_data/alphanovo_checkpoint.ckpt
 worktrees/
+experiments/kaleidoscope/mpnst_manifest.tsv
+experiments/kaleidoscope/plasma_wgs_airr_manifest.tsv
 
 ### Hydra ###
 .hydra/

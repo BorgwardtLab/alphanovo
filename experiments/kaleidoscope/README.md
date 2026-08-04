@@ -7,7 +7,6 @@ spectrum-level candidate competition with pool-specific empirical FDR estimators
 
 Package: `kaleidoscope/`. CLI: `kaleidoscope run`.
 
-Flow diagram: [`docs/kaleidoscope_pipeline.html`](../../docs/kaleidoscope_pipeline.html).
 
 ## Relationship to Peptide-PRISM
 
@@ -54,11 +53,12 @@ Define the repository root once:
 ```bash
 export REPO=/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat/custom_prism
 cd "$REPO"
+export KALEIDOSCOPE_MANIFEST_ROOT=/fs/pool/pool-mann-borgwardt/alphanovo/kaleidoscope/manifests
 ```
 
-The tracked TSVs bind each sample directly to its source prediction CSV, spectrum HDF, optional raw
-variant sources, and optional AIRR repertoire. Completed Parquet metadata is authoritative for the
-exact inputs and contracts used by a run.
+The shared TSV manifests bind each sample directly to its source prediction CSV, spectrum HDF,
+optional raw variant sources, and optional AIRR repertoire. Completed Parquet metadata is authoritative
+for the exact inputs and contracts used by a run.
 
 | object | current location |
 |---|---|
@@ -66,13 +66,12 @@ exact inputs and contracts used by a run.
 | Python package | `$REPO/kaleidoscope/` |
 | CLI registration | `$REPO/pyproject.toml` (`kaleidoscope = kaleidoscope.cli:main`) |
 | Pipeline documentation | `$REPO/experiments/kaleidoscope/README.md` |
-| Interactive flow diagram | `$REPO/docs/kaleidoscope_pipeline.html` |
-| Input manifests | `$REPO/experiments/kaleidoscope/plasma_wgs_airr_manifest.tsv`; `$REPO/experiments/kaleidoscope/mpnst_manifest.tsv` |
+| Input manifests | `$KALEIDOSCOPE_MANIFEST_ROOT/plasma_wgs_airr_manifest.tsv`; `$KALEIDOSCOPE_MANIFEST_ROOT/mpnst_manifest.tsv` |
 | Reference FASTA | `/fs/pool/pool-hartout/alphanovo/tools/genome/homo_sapiens.110.fasta` |
 | Ensembl GTF | `/fs/pool/pool-hartout/alphanovo/tools/genome/homo_sapiens.110.gtf` |
 | Plasma prediction and spectrum sources | Direct paths in `plasma_wgs_airr_manifest.tsv` |
 | MPNST prediction and spectrum sources | Direct paths in `mpnst_manifest.tsv` |
-| Shared plasma Mutect2 root | `/fs/pool/pool-hartout/alphanovo/plasma_wgs/`; `s04_candidate/` is excluded from the tracked input manifest |
+| Shared plasma Mutect2 root | `/fs/pool/pool-hartout/alphanovo/plasma_wgs/`; `s04_candidate/` is excluded from the shared input manifest |
 | Shared MPNST Mutect2 root | `/fs/pool/pool-hartout/alphanovo/mpnst_wgs/` |
 | AIRR repertoire root, physical path | `/fs/gpfs41/lv12/fileset02/pool/pool-mann-projects/Johannes/Plasma_BCR/P1045_BCR_TCR/igblast/` |
 | AIRR repertoire root, manifest alias | `/fs/pool/pool-mann-projects/Johannes/Plasma_BCR/P1045_BCR_TCR/igblast/` |
@@ -307,13 +306,13 @@ locus-level provenance:
 # Plasma: includes reference-only Ind4.
 uv run python experiments/kaleidoscope/cohort_attribution.py \
   --results-root /path/to/current_kaleidoscope_results \
-  --manifest experiments/kaleidoscope/plasma_wgs_airr_manifest.tsv \
+  --manifest "$KALEIDOSCOPE_MANIFEST_ROOT/plasma_wgs_airr_manifest.tsv" \
   --out-dir results/kaleidoscope_cohort_attribution/plasma
 
 # MPNST: includes reference-only D1 and D2.
 uv run python experiments/kaleidoscope/cohort_attribution.py \
   --results-root /path/to/current_kaleidoscope_results \
-  --manifest experiments/kaleidoscope/mpnst_manifest.tsv \
+  --manifest "$KALEIDOSCOPE_MANIFEST_ROOT/mpnst_manifest.tsv" \
   --out-dir results/kaleidoscope_cohort_attribution/mpnst
 ```
 
