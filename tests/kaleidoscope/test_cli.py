@@ -822,13 +822,14 @@ def test_run_pipeline_publishes_one_immutable_result_and_resumes_failed_work(tmp
     assert not out.exists()
     assert (tmp_path / ".out.kaleidoscope-work").is_dir()
 
+    arguments["n_workers"] = 2
     published = run_pipeline(**arguments)
     assert published == out
     assert out.is_dir() and not out.is_symlink()
     assert not (tmp_path / ".out.kaleidoscope-work").exists()
-    assert {path.name for path in out.iterdir()} == set(
-        read_parquet_contract(out / "psm_results.parquet", metadata_key=RUN_CONTRACT_KEY)["artifacts"]
-    )
+    contract = read_parquet_contract(out / "psm_results.parquet", metadata_key=RUN_CONTRACT_KEY)
+    assert {path.name for path in out.iterdir()} == set(contract["artifacts"])
+    assert contract["execution"]["workers"] == 2
     assert run_pipeline(**arguments) == out
 
 

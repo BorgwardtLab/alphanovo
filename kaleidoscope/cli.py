@@ -755,7 +755,6 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
                 "min_len": min_len,
                 "q_cutoff": q_cutoff,
                 "window_size": window_size,
-                "workers": workers,
             },
         }
         workspace = workspace_lease.enter_context(result_workspace(out, search_request, filenames=RUN_RESULT_FILES))
