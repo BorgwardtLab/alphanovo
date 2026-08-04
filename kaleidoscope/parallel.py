@@ -15,13 +15,17 @@ workers run.
 """
 
 import bisect
+import hashlib
+import importlib.util
+import json
 import multiprocessing as mp
 import os
 from collections import Counter
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
-from itertools import batched
+from dataclasses import asdict, dataclass
+from itertools import batched, chain
 from multiprocessing.pool import Pool
+from pathlib import Path
 from time import monotonic
 
 import pandas as pd
@@ -41,6 +45,7 @@ from kaleidoscope.deliverables import (
     build_provenance_table,
 )
 from kaleidoscope.orf import six_frame_orfs
+from kaleidoscope.result_io import write_atomic_json
 from kaleidoscope.search import Hit, PeptideSearcher, normalize_il
 from kaleidoscope.transcriptome import (
     Exon,
@@ -60,11 +65,28 @@ _STATE: dict = {}
 _TRANSCRIPT_BATCH_SIZE = 16
 _VARIANT_GENOME_BATCH_SIZE = 512
 _PROGRESS_LOG_INTERVAL_SECONDS = 60.0
+_CHECKPOINT_VERSION = 2
+_CHECKPOINT_BATCH_SIZE = 256
+_SEARCH_IMPLEMENTATION_MODULES = (
+    "alphanovo.utils.anchor_bag_matcher",
+    "alphanovo.utils.mass_equivalent",
+    "kaleidoscope.annotate",
+    "kaleidoscope.coordinate_map",
+    "kaleidoscope.deliverables",
+    "kaleidoscope.orf",
+    "kaleidoscope.parallel",
+    "kaleidoscope.search",
+    "kaleidoscope.transcriptome",
+    "kaleidoscope.translate",
+    "kaleidoscope.variant_paths",
+    "kaleidoscope.variants",
+)
 _MATCH_MODE_BITS = {"resolved_sequence": 1, "bag_resolved": 2, "both": 3}
 _MATCH_MODE_FROM_BITS = {1: "resolved_sequence", 2: "bag_resolved", 3: "both"}
 _MISSING_SCORE = object()
 _CompactRow = tuple[object, ...]
 _UnitResult = tuple[list[_CompactRow], list[_CompactRow]]
+_IndexedResult = tuple[int, _UnitResult]
 _PROVENANCE_MODE_INDEX = PROVENANCE_COLUMNS.index("match_mode")
 _REALIZATION_MODE_INDEX = REALIZATION_COLUMNS.index("match_mode")
 _PROVENANCE_SCORE_INDEX = PROVENANCE_COLUMNS.index("max_source_score")
@@ -353,12 +375,19 @@ def _run_unit(unit: _Unit) -> _UnitResult:
     return handlers[unit.kind](unit)
 
 
+def _run_indexed_unit(indexed: tuple[int, _Unit]) -> _IndexedResult:
+    index, unit = indexed
+    return index, _run_unit(unit)
+
+
 def _progress_results(
-    results: Iterable[_UnitResult],
+    results: Iterable[_IndexedResult],
     units: list[_Unit],
     worker_count: int,
-) -> Iterator[_UnitResult]:
-    """Yield results while reporting parent-side work-unit completion."""
+    *,
+    initial_completed: int = 0,
+) -> Iterator[_IndexedResult]:
+    """Yield indexed results while reporting parent-side work-unit completion."""
     total = len(units)
     kind_counts = Counter(unit.kind for unit in units)
     kind_summary = ", ".join(f"{kind}={kind_counts[kind]}" for kind in sorted(kind_counts))
@@ -368,10 +397,13 @@ def _progress_results(
         worker_count,
         kind_summary or "none",
     )
+    if initial_completed:
+        logger.info("resuming with {}/{} search work units checkpointed", initial_completed, total)
 
     started = monotonic()
     last_report = started
-    for completed, result in enumerate(results, start=1):
+    for newly_completed, result in enumerate(results, start=1):
+        completed = initial_completed + newly_completed
         now = monotonic()
         if completed == total or now - last_report >= _PROGRESS_LOG_INTERVAL_SECONDS:
             logger.info(
@@ -385,10 +417,163 @@ def _progress_results(
         yield result
 
 
-def _pool_results(pool: Pool, units: list[_Unit], worker_count: int) -> Iterator[_UnitResult]:
-    """Yield results as units complete, without barriers between worker-sized batches."""
-    results = pool.imap_unordered(_run_unit, units, chunksize=1)
-    yield from _progress_results(results, units, worker_count)
+def _pool_results(
+    pool: Pool,
+    indexed_units: list[tuple[int, _Unit]],
+    units: list[_Unit],
+    worker_count: int,
+    *,
+    initial_completed: int = 0,
+) -> Iterator[_IndexedResult]:
+    """Yield indexed results as units complete, without worker-batch barriers."""
+    results = pool.imap_unordered(_run_indexed_unit, indexed_units, chunksize=1)
+    yield from _progress_results(
+        results,
+        units,
+        worker_count,
+        initial_completed=initial_completed,
+    )
+
+
+def search_implementation_identity() -> dict[str, object]:
+    """Return a deterministic identity for checkpoint-producing search code.
+
+    Returns
+    -------
+    dict[str, object]
+        Versioned module inventory and SHA-256 digest of the loaded source
+        implementation.
+    """
+    digest = hashlib.sha256()
+    for module_name in _SEARCH_IMPLEMENTATION_MODULES:
+        spec = importlib.util.find_spec(module_name)
+        if spec is None or spec.origin is None:
+            raise RuntimeError(f"cannot locate search implementation module: {module_name}")
+        source = Path(spec.origin).read_bytes()
+        digest.update(module_name.encode())
+        digest.update(b"\0")
+        digest.update(source)
+        digest.update(b"\0")
+    return {
+        "version": 1,
+        "sha256": digest.hexdigest(),
+        "modules": list(_SEARCH_IMPLEMENTATION_MODULES),
+    }
+
+
+def _checkpoint_plan(units: list[_Unit], checkpoint_key: str) -> dict[str, object]:
+    payload = {
+        "version": _CHECKPOINT_VERSION,
+        "checkpoint_key": checkpoint_key,
+        "units": [asdict(unit) for unit in units],
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    normalized = json.loads(encoded)
+    return {**normalized, "sha256": hashlib.sha256(encoded).hexdigest()}
+
+
+def _load_checkpoints(
+    checkpoint_dir: Path,
+    units: list[_Unit],
+    checkpoint_key: str,
+) -> tuple[dict[int, _UnitResult], str, int]:
+    checkpoint_dir.mkdir(parents=True, exist_ok=True)
+    plan = _checkpoint_plan(units, checkpoint_key)
+    plan_path = checkpoint_dir / "plan.json"
+    if plan_path.exists():
+        try:
+            observed = json.loads(plan_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as error:
+            raise ValueError(f"search checkpoint plan is invalid: {plan_path}") from error
+        if observed != plan:
+            raise ValueError(f"search checkpoint plan does not match this run: {checkpoint_dir}")
+    else:
+        write_atomic_json(plan_path, plan)
+
+    completed: dict[int, _UnitResult] = {}
+    shard_numbers: list[int] = []
+    for shard in sorted(checkpoint_dir.glob("shard-*.json")):
+        try:
+            shard_number = int(shard.stem.removeprefix("shard-"))
+        except ValueError as error:
+            raise ValueError(f"search checkpoint has an invalid shard name: {shard}") from error
+        try:
+            payload = json.loads(shard.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise ValueError(f"search checkpoint shard is unreadable: {shard}") from error
+        if (
+            not isinstance(payload, dict)
+            or set(payload) != {"plan_sha256", "results"}
+            or payload["plan_sha256"] != plan["sha256"]
+            or not isinstance(payload["results"], list)
+        ):
+            raise ValueError(f"search checkpoint shard has an invalid contract: {shard}")
+        for item in payload["results"]:
+            if (
+                not isinstance(item, list)
+                or len(item) != 2
+                or not isinstance(item[0], int)
+                or item[0] < 0
+                or item[0] >= len(units)
+                or not isinstance(item[1], list)
+                or len(item[1]) != 2
+                or not all(isinstance(rows, list) for rows in item[1])
+                or not all(isinstance(row, list) for rows in item[1] for row in rows)
+                or item[0] in completed
+            ):
+                raise ValueError(f"search checkpoint shard has an invalid or duplicate result: {shard}")
+            completed[item[0]] = (
+                [tuple(row) for row in item[1][0]],
+                [tuple(row) for row in item[1][1]],
+            )
+        shard_numbers.append(shard_number)
+    return completed, str(plan["sha256"]), max(shard_numbers, default=-1) + 1
+
+
+def _write_checkpoint_shard(
+    checkpoint_dir: Path,
+    shard_number: int,
+    plan_sha256: str,
+    results: list[_IndexedResult],
+) -> None:
+    destination = checkpoint_dir / f"shard-{shard_number:08d}.json"
+    temporary = checkpoint_dir / f".{destination.name}.tmp"
+    temporary.unlink(missing_ok=True)
+    payload = {
+        "plan_sha256": plan_sha256,
+        "results": results,
+    }
+    with temporary.open("x", encoding="utf-8") as handle:
+        json.dump(payload, handle, separators=(",", ":"))
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, destination)
+    descriptor = os.open(checkpoint_dir, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _checkpoint_results(
+    results: Iterable[_IndexedResult],
+    checkpoint_dir: Path,
+    plan_sha256: str,
+    first_shard: int,
+) -> Iterator[_UnitResult]:
+    buffered: list[_IndexedResult] = []
+    shard_number = first_shard
+    for result in results:
+        buffered.append(result)
+        if len(buffered) < _CHECKPOINT_BATCH_SIZE:
+            continue
+        _write_checkpoint_shard(checkpoint_dir, shard_number, plan_sha256, buffered)
+        yield from (unit_result for _index, unit_result in buffered)
+        buffered = []
+        shard_number += 1
+    if buffered:
+        _write_checkpoint_shard(checkpoint_dir, shard_number, plan_sha256, buffered)
+        yield from (unit_result for _index, unit_result in buffered)
 
 
 def _merge(results: Iterable[_UnitResult]) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -489,6 +674,8 @@ def map_peptides(  # noqa: PLR0913  (search entry point: one parameter per data 
     max_len: int = 40,
     window_size: int = 20_000_000,
     n_workers: int | None = None,
+    checkpoint_dir: Path | None = None,
+    checkpoint_key: str | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Search all peptides against every track in parallel and merge to per-locus results.
 
@@ -504,7 +691,11 @@ def map_peptides(  # noqa: PLR0913  (search entry point: one parameter per data 
         Genomic window size (bp) per work unit; smaller windows give finer within-chromosome
         parallelism at the cost of more overlap recomputation.
     n_workers : int | None
-        Worker processes, capped at the number of work units; ``None`` or 1 runs serially in-process.
+        Worker processes, capped at the number of pending work units; ``None`` or 1 runs serially in-process.
+    checkpoint_dir : pathlib.Path or None
+        Hidden scratch directory for durable work-unit shards.
+    checkpoint_key : str or None
+        Exact run fingerprint required when checkpointing is enabled.
 
     Returns
     -------
@@ -541,11 +732,51 @@ def map_peptides(  # noqa: PLR0913  (search entry point: one parameter per data 
         min_realized_len=searcher.min_realized_len,
         overlap=searcher.max_realized_len * 3 + 2,
     )
-    worker_count = max(1, min(n_workers, len(units)))
+    if (checkpoint_dir is None) != (checkpoint_key is None):
+        raise ValueError("checkpoint_dir and checkpoint_key must be supplied together")
+    completed: dict[int, _UnitResult] = {}
+    plan_sha256 = ""
+    first_shard = 0
+    if checkpoint_dir is not None and checkpoint_key is not None:
+        completed, plan_sha256, first_shard = _load_checkpoints(checkpoint_dir, units, checkpoint_key)
+    pending = [(index, unit) for index, unit in enumerate(units) if index not in completed]
+    worker_count = max(1, min(n_workers, len(pending))) if pending else 1
     if worker_count == 1:
-        return _merge(_progress_results(map(_run_unit, units), units, worker_count))
-    with mp.get_context("fork").Pool(worker_count) as pool:
-        return _merge(_pool_results(pool, units, worker_count))
+        new_results = _progress_results(
+            map(_run_indexed_unit, pending),
+            units,
+            worker_count,
+            initial_completed=len(completed),
+        )
+    else:
+        pool = mp.get_context("fork").Pool(worker_count)
+        new_results = _pool_results(
+            pool,
+            pending,
+            units,
+            worker_count,
+            initial_completed=len(completed),
+        )
+    try:
+        if checkpoint_dir is not None:
+            checkpointed = _checkpoint_results(new_results, checkpoint_dir, plan_sha256, first_shard)
+            merged_results: Iterable[_UnitResult] = chain(
+                (completed[index] for index in sorted(completed)),
+                checkpointed,
+            )
+        else:
+            merged_results = (result for _index, result in new_results)
+        merged = _merge(merged_results)
+    except BaseException:
+        if worker_count > 1:
+            pool.terminate()
+            pool.join()
+        raise
+    else:
+        if worker_count > 1:
+            pool.close()
+            pool.join()
+        return merged
 
 
 def default_workers() -> int:

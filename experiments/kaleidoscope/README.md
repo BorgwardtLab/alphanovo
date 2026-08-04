@@ -56,9 +56,9 @@ export REPO=/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/
 cd "$REPO"
 ```
 
-The paths below describe the current 18-donor plasma run. `$REPO` paths are local working artifacts
-and are intentionally not versioned unless they are source, configuration, or small fixtures.
-`run_manifest.json` is authoritative if a public symlink is republished or an upstream path moves.
+The tracked TSVs bind each sample directly to its source prediction CSV, spectrum HDF, optional raw
+variant sources, and optional AIRR repertoire. Completed Parquet metadata is authoritative for the
+exact inputs and contracts used by a run.
 
 | object | current location |
 |---|---|
@@ -67,39 +67,36 @@ and are intentionally not versioned unless they are source, configuration, or sm
 | CLI registration | `$REPO/pyproject.toml` (`kaleidoscope = kaleidoscope.cli:main`) |
 | Pipeline documentation | `$REPO/experiments/kaleidoscope/README.md` |
 | Interactive flow diagram | `$REPO/docs/kaleidoscope_pipeline.html` |
-| Plasma run manifest | `$REPO/experiments/kaleidoscope/plasma_wgs_airr_manifest.tsv` |
-| Reference FASTA | `/fs/gpfs41/lv11/fileset01/pool/pool-hartout/alphanovo/tools/genome/homo_sapiens.110.fasta` |
-| Ensembl GTF | `/fs/gpfs41/lv11/fileset01/pool/pool-hartout/alphanovo/tools/genome/homo_sapiens.110.gtf` |
-| Certified prediction roots | `$REPO/results/kaleidoscope_certified_predictions/plasma/Ind1` through `Ind18` |
-| Raw spectrum HDF root | `/fs/gpfs41/lv12/fileset02/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort/02_raw_data/DDA/hdf/` |
-| Prepared variant roots | `$REPO/results/kaleidoscope_variant_preparations/s01` through `s18`; `s04` is intentionally absent |
-| Upstream tumor-only Mutect2 root | `/fs/gpfs41/lv12/fileset02/pool/pool-mann-projects/MaxZ/WGS/WGS_cohort/` |
+| Input manifests | `$REPO/experiments/kaleidoscope/plasma_wgs_airr_manifest.tsv`; `$REPO/experiments/kaleidoscope/mpnst_manifest.tsv` |
+| Reference FASTA | `/fs/pool/pool-hartout/alphanovo/tools/genome/homo_sapiens.110.fasta` |
+| Ensembl GTF | `/fs/pool/pool-hartout/alphanovo/tools/genome/homo_sapiens.110.gtf` |
+| Plasma prediction and spectrum sources | Direct paths in `plasma_wgs_airr_manifest.tsv` |
+| MPNST prediction and spectrum sources | Direct paths in `mpnst_manifest.tsv` |
+| Shared plasma Mutect2 root | `/fs/pool/pool-hartout/alphanovo/plasma_wgs/`; `s04_candidate/` is excluded from the tracked input manifest |
+| Shared MPNST Mutect2 root | `/fs/pool/pool-hartout/alphanovo/mpnst_wgs/` |
 | AIRR repertoire root, physical path | `/fs/gpfs41/lv12/fileset02/pool/pool-mann-projects/Johannes/Plasma_BCR/P1045_BCR_TCR/igblast/` |
 | AIRR repertoire root, manifest alias | `/fs/pool/pool-mann-projects/Johannes/Plasma_BCR/P1045_BCR_TCR/igblast/` |
-| Public per-donor results | `$REPO/results/kaleidoscope/Ind1` through `Ind18` |
-| Public cohort attribution | `$REPO/results/kaleidoscope_paired_attribution` |
+| Current plasma per-sample results | `$REPO/results/kaleidoscope/Ind1` through `Ind18` |
+| Current plasma cohort attribution | `$REPO/results/kaleidoscope_cohort_attribution/plasma` |
+| Current MPNST per-sample results | `$REPO/results/kaleidoscope/C7` through `D2` |
+| Current MPNST cohort attribution | `$REPO/results/kaleidoscope_cohort_attribution/mpnst` |
 | Focused tests | `$REPO/tests/kaleidoscope/` |
 | Local scheduler logs | `$REPO/logs/` |
 
-Each public result is a symlink to an immutable sibling generation. Resolve the exact generation
-used in an audit rather than copying a UUID from this document:
+Each completed result is one direct, read-only directory. Every per-sample Parquet file embeds the
+same `kaleidoscope.run_contract` metadata object; `cohort_origin_records.parquet` embeds
+`kaleidoscope.attribution_contract`. These contracts bind source paths, size, modification time,
+SHA-256, effective parameters, statistical semantics, and the exact final artifact inventory.
 
-```bash
-readlink -f "$REPO/results/kaleidoscope/Ind1"
-readlink -f "$REPO/results/kaleidoscope_paired_attribution"
-```
-
-For example, the current Ind1 `run_manifest.json` binds a 48,115-spectrum certified prediction
-table, the FASTA and GTF above, prepared `s01` variants, and
-`.../igblast/sample_S01/airr.tsv` by path, byte size, modification time, and SHA-256. The tracked
-plasma manifest records all 18 sample-specific paths; Ind4 is reference-only for small variants but
-still has an AIRR assay.
+For example, the Ind1 contract binds its raw prediction CSV and spectrum HDF, the FASTA and GTF,
+the raw `s01` somatic VCF, and `.../igblast/sample_S01/airr.tsv`. The plasma manifest records all
+18 sample-specific paths; Ind4 is reference-only for small variants but still has an AIRR assay.
 
 ### Implementation map
 
 | concern | implementation | primary tests |
 |---|---|---|
-| CLI, input certification, fixed-null execution, manifests, atomic publication, and no-search recalibration | `kaleidoscope/cli.py` | `tests/kaleidoscope/test_cli.py` |
+| CLI, in-run input validation and variant preparation, checkpointing, contract metadata, and direct publication | `kaleidoscope/cli.py`, `kaleidoscope/prediction_validation.py`, `kaleidoscope/variant_preparation.py`, `kaleidoscope/result_io.py` | `tests/kaleidoscope/test_cli.py`, `tests/kaleidoscope/test_variant_preparation.py` |
 | One-row-per-spectrum candidate competition and pool routing | `kaleidoscope/competition.py` | `tests/kaleidoscope/test_competition.py` |
 | Genomic ECDF mixture and AIRR repeated-null estimators | `kaleidoscope/fdr.py` | `tests/kaleidoscope/test_fdr.py` |
 | AIRR row selection, target search, and composition-preserving null repertoires | `kaleidoscope/ig.py` | `tests/kaleidoscope/test_ig.py` |
@@ -115,7 +112,7 @@ Stable function names are better audit anchors than line numbers:
 - `build_competition_table` and `calibrate_competition_table` in `competition.py`;
 - `ecdf_fdr` and `empirical_replicate_fdr` in `fdr.py`;
 - `build_airr_null_plan` and `airr_null_sequences` in `ig.py`;
-- `_build_airr_null_scores`, `run_pipeline`, and `recalibrate_generation` in `cli.py`;
+- `_build_airr_null_scores` and `run_pipeline` in `cli.py`;
 - `_validate_airr_null_scores` and `load_accepted_origin_records` in
   `cohort_attribution.py`.
 
@@ -125,7 +122,7 @@ Stable function names are better audit anchors than line numbers:
 |---|---|
 | **Spectrum** | One acquired tandem mass spectrum. `spec_idx` is its stable integer identifier within one prediction export. |
 | **PSM** | Peptide-spectrum match. Kaleidoscope uses one rank-zero AlphaNovo prediction per eligible `spec_idx`; it does not turn every locus or realization into another PSM. |
-| **Rank zero** | The top retained AlphaNovo beam for a spectrum. The complete rank-zero population is certified before calibration. |
+| **Rank zero** | The top retained AlphaNovo beam for a spectrum. The complete rank-zero population is validated against the bound source spectrum HDF before calibration. |
 | **Raw score** | AlphaNovo's finite `score`, copied to `Score` and `fdr_score` without clipping or a post-Q score threshold. It is a ranking score, not assumed to be a calibrated probability. |
 | **`Sequence`** | The rank-zero de novo peptide after trimming, uppercasing, and I/L canonicalization. |
 | **`FragmentSequence`** | The spectrum-selected exact realization inferred from complementary fragment evidence; it defaults to `Sequence` when absent. |
@@ -152,11 +149,11 @@ Stable function names are better audit anchors than line numbers:
 | **Provenance row** | One Q-free target mapping at a distinct pattern × query sequence × realization × locus grain. It inherits no claim of locus-level FDR. |
 | **`mapping_id`** | Stable identity of one provenance representation. |
 | **`physical_locus_id`** | Stable identity of the underlying biological coordinate path, allowing multiple evidence representations to share one locus. |
-| **Managed generation** | An immutable output directory exposed through an atomically replaced public symlink. Reader and publisher locks prevent mixed-generation reads and premature deletion. |
+| **Result contract** | Audit metadata embedded identically in every authoritative Parquet file, binding inputs, parameters, statistical semantics, and the final artifact inventory without a JSON sidecar. |
 
 ### Pipeline in one pass
 
-1. Verify that the prediction CSV is a complete, immutable rank-zero score population.
+1. Snapshot the prediction CSV and spectrum HDF, then verify a complete immutable rank-zero score population.
 2. Normalize supported sequences, build exact source/fragment queries and authoritative bag patterns.
 3. Search reference six-frame sequence, local REF/ALT paths, splice-aware transcripts, and optional
    productive AIRR records; retain every compatible target locus and realization.
@@ -166,7 +163,7 @@ Stable function names are better audit anchors than line numbers:
 7. Compute pool- and length-specific diagnostics, PEP, Q, validity, and acceptance.
 8. Keep statistical results in `psm_results.parquet`; link accepted spectra to complete Q-free
    provenance rather than broadcasting Q to loci.
-9. Publish all artifacts and their identities as one immutable generation.
+9. Publish one direct, immutable result directory after embedding the run contract in every Parquet file.
 10. Recompute and validate each donor's AIRR statistics before cohort repertoire attribution.
 
 ## Run
@@ -177,20 +174,20 @@ Run one sample:
 kaleidoscope run \
   --sample sample-a \
   --predictions /path/to/predictions.csv \
+  --spectrum-hdf /path/to/spectra.hdf \
   --ref-fasta /path/to/reference.fasta \
   --gtf /path/to/annotation.gtf \
-  --mutect2-vcf /path/to/variants.vcf \
-  --variant-preparation /path/to/preparation.json \
+  --somatic-vcf /path/to/sample-a.somatic.vcf \
+  --germline-candidate-vcf /path/to/sample-a.tumor-only.vcf \
   --variant-sample sample-a \
   --ig-airr /path/to/sample/airr.tsv \
   --bag-min-seed 6 \
   --out-dir /path/to/results/sample
 ```
 
-The predictions CSV must contain the complete rank-zero score population for every spectrum that
-could pass the configured length filter. Inference writes a sibling
-`<predictions>.complete.json` sidecar that binds the CSV digest and row/spectrum counts; Kaleidoscope
-refuses to calibrate a partial, debug-limited, interrupted, or subsequently modified export.
+The run reads every source from a stable snapshot. The prediction CSV must cover the complete
+rank-zero spectrum population in the paired HDF; missing spectra, duplicate identifiers, searchable
+prediction-only rows, non-finite scores, or a changed source fail before calibration.
 
 
 ### Fragment-derived bags and search tuning
@@ -225,80 +222,48 @@ the spectrum that supplied that realization; seeded bag hits remain compatible w
 carrying the same authoritative pattern.
 
 Each run records the effective threshold and matcher counts in `mapping_summary.csv`.
-`run_manifest.json` binds the input file identities, peptide-length bounds, and full search contract.
+The identical embedded run contract binds input identities, peptide-length bounds, matcher semantics,
+and all effective search and statistical-control parameters.
 
-## Legacy prediction certification
+## Prediction population validation
 
-The tracked plasma and MPNST run manifests point to completion-certified copies under
-`results/kaleidoscope_certified_predictions/`, never directly to legacy prediction exports. Create
-those copies first from the included three-column manifests (`source_csv`, `spectrum_hdf`,
-`out_dir`):
+The tracked plasma and MPNST manifests point directly to the original prediction CSV and paired
+spectrum HDF. Validation occurs inside `kaleidoscope run`; it does not copy predictions or publish a
+certification file.
 
-```bash
-mkdir -p logs
-sbatch --array=1-18%4 \
-  --export=ALL,MANIFEST=experiments/kaleidoscope/plasma_prediction_certification_manifest.tsv \
-  experiments/kaleidoscope/certify_predictions.sbatch
-sbatch --array=1-8%4 \
-  --export=ALL,MANIFEST=experiments/kaleidoscope/mpnst_prediction_certification_manifest.tsv \
-  experiments/kaleidoscope/certify_predictions.sbatch
-```
-
-Certification requires one finite rank-zero prediction for every unique spectrum identifier in the
-paired HDF. Prediction-only rows are accepted only when their sequence remains unsupported after the
-runtime normalization used for search (trim, uppercase, and `L` to `I`) and the same supported-residue
-check; lowercase or whitespace-padded supported peptides therefore fail certification as searchable.
-Accepted unsupported rows remain in the completeness-bound score export, are excluded from every
-search, and are reported as `unsupported_sequence_psms`.
-
-The source `_predictions.csv` and `.hdf` names must normalize to the same acquisition stem.
-Source/output aliases and output directories containing either source fail before any write.
-Certification reads and hashes each source from one stable snapshot, stages the CSV, completion
-sidecar, and versioned audit together in a fresh sibling directory, then atomically publishes one
-managed directory generation. Audit paths always name the stable public output, never staging.
-
+Source `_predictions.csv` or `_predictions_enriched.csv` names and the paired `.hdf` name must
+normalize to the same acquisition stem. The run requires one finite rank-zero prediction for every
+unique HDF spectrum identifier. Prediction-only rows are permitted only when their normalized
+sequence is unsupported by the search alphabet; those rows remain part of the completeness evidence,
+are excluded from search, and are counted as `unsupported_sequence_psms`.
 
 ## Small-variant input contract
 
 Kaleidoscope maps sequence-resolved SNVs, MNVs, insertions, deletions, and delins. A variant-enabled
-run requires both the published `variants.vcf` and its `preparation.json` marker; raw or normalized
-VCFs without that completion marker are rejected. Omitting all three variant manifest fields selects
+run accepts a curated somatic VCF directly, plus an optional tumor-only
+`--germline-candidate-vcf`, and requires `--variant-sample`. Omitting all three selects
 reference-only mapping.
 
-Prepare variants with a five-column TSV:
+Inside the run's hidden scratch directory, variant preparation validates source sample identity,
+terminal file completeness, reference alleles, literal `PASS` status for somatic calls,
+normalization, literal ALT alleles, and source-content stability. Records on contigs absent from the
+selected reference are counted and excluded; a REF mismatch on a represented contig fails the run.
+Optional germline-like calls are retained only under the recorded depth, allele-balance, strand,
+mapping-quality, read-position, and tandem-repeat contract; they are labeled
+`germline_candidate`, not confirmed germline.
 
-```text
-variant_sample	somatic_vcf	germline_candidate_vcf	output_vcf	summary_json
-s01	/path/to/s01.somatic.vcf	-	results/kaleidoscope_variant_preparations/s01/variants.vcf	results/kaleidoscope_variant_preparations/s01/preparation.json
-```
-
-Then submit one task per data row:
-
-```bash
-mkdir -p logs
-sbatch --array=1-N%4 \
-  --export=ALL,MANIFEST=/path/to/variant_preparation.tsv,REF_FASTA=/path/to/reference.fasta \
-  experiments/kaleidoscope/prepare_combined_vcfs.sbatch
-```
-
-Preparation validates sample identity, terminal file completeness, reference alleles, literal `PASS`
-status, normalization, literal ALT alleles, and source-content stability. Records on contigs absent
-from the selected reference are counted and excluded; a REF mismatch on a represented contig fails
-the generation. Optional tumor-only germline-like calls are retained only under the versioned depth,
-allele-balance, strand, mapping-quality, read-position, and tandem-repeat contract; they are labeled
-`germline_candidate`, not confirmed germline. The output VCF and audit JSON are published as one
-generation, and the marker binds every source and output by SHA-256 and size. Genotypes and phase are
-not used during mapping: every nearby record branches independently to REF and ALT. The tracked
-plasma preparation manifest uses the complete upstream Mutect2 files, not the incomplete legacy
-Prism-normalization artifacts.
+The normalized temporary VCF is consumed only by the same run and disappears after successful
+publication. Its digest, filtering counts, source identities, and filtering contract remain embedded
+in the final Parquet metadata. Genotypes and phase are not used during mapping: every nearby record
+branches independently to REF and ALT. The tracked plasma manifest uses the complete upstream
+Mutect2 files, not incomplete legacy Prism-normalization artifacts.
 
 ## Cohort execution
 
-The run manifest has seven tab-separated columns in this exact order: `sample`, `predictions`,
-`mutect2_vcf`, `ig_airr`, `donor`, `variant_preparation`, and `variant_sample`. Variant-enabled rows
-must point `mutect2_vcf` at the prepared public VCF, identify its public marker, and supply the exact
-variant-source sample identity. Use `-` for all three variant fields on a reference-only row and for
-an omitted AIRR track.
+The input manifest has eight tab-separated columns in this exact order: `sample`, `predictions`,
+`spectrum_hdf`, `somatic_vcf`, `germline_candidate_vcf`, `ig_airr`, `donor`, and
+`variant_sample`. Variant-enabled rows supply a raw somatic VCF and the exact source-sample identity.
+Use `-` for omitted germline-candidate, somatic, AIRR, or variant-sample inputs.
 
 ```bash
 mkdir -p logs
@@ -307,44 +272,31 @@ sbatch --array=1-N%4 \
   experiments/kaleidoscope/run.sbatch
 ```
 
-The tracked plasma and MPNST run manifests are paired with corresponding
-`*_prediction_certification_manifest.tsv` and `*_variant_preparation_manifest.tsv` files. Run both
-preflight stages before mapping; a missing or mismatched marker fails closed.
-
-## Recalibrate completed searches
-
-Completed generations that already contain all 1,000 fixed AIRR-null replicates can adopt the current
-sparse-null estimator without rerunning reference, variant, transcript, or AIRR searches:
-
-```bash
-uv run kaleidoscope recalibrate --out-dir results/kaleidoscope/Ind1
-```
-
-The command verifies every bound artifact, recalculates genomic and AIRR statistical fields from the
-stored raw PSM and null scores, rebuilds acceptance-dependent summaries, and atomically publishes a
-new generation. It fails rather than infer missing evidence when an older generation did not run the
-complete fixed null.
-
+The SLURM array parallelizes samples. Each task also parallelizes genomic search units across
+`$SLURM_CPUS_PER_TASK`. Prediction validation and variant preparation happen within that task; there
+are no preflight manifests, certification outputs, prepared-VCF outputs, or JSON completion markers.
 
 ## Per-sample outputs
 
 | file | contents |
 |---|---|
 | `airr_null_scores.parquet` | every spectrum match from every searched AIRR null replicate, keyed by replicate and spectrum; an empty table is valid evidence of zero accidental matches when a complete fixed null was searched |
-| `psm_results.parquet` | authoritative one-row-per-rank-zero-spectrum statistical result: raw source score, composite candidate-set identity, target/decoy/collision state, calibration pool and validity, PSM Q-value, acceptance, preferred reporting origin, compatible origin set, and mapping multiplicities |
+| `psm_results.parquet` | authoritative one-row-per-supported, length-valid rank-zero spectrum statistical result: raw source score, composite candidate-set identity, target/decoy/collision state, calibration pool and validity, PSM Q-value, acceptance, preferred reporting origin, compatible origin set, and mapping multiplicities |
 | `psm_mappings.parquet` | links each spectrum candidate set to every compatible target `mapping_id`; these rows carry no Q-value because a mapping is not an independent FDR observation |
 | `provenance.parquet` | complete Q-free target mapping table, one row per distinct pattern × query sequence × realization × locus. Stable `mapping_id` and `physical_locus_id` distinguish evidence representations from biological coordinates; `segments` stores exact 0-based half-open intervals, including splice junctions and zero-width insertion events |
 | `peptide_candidates.csv` | descriptive peptide-level handoff: spectrum count, maximum raw score, mapped/accepted flags, preferred and compatible origins, precursor/fragment origin evidence, and ambiguity flags. Statistical confidence remains exclusively spectrum-level and is not copied here |
 | `mapping_summary.csv` | input, rank-zero, mapped, collision, calibration-valid, and accepted PSM counts; target-mapping and spectrum-link counts; applied `q_cutoff`; bag-search diagnostics; and AIRR null source, eligibility, fixed-replicate, per-length target/match, tested-length, and zero-match diagnostics |
-| `run_manifest.json` | cryptographic input identities, peptide-length bounds, exact source/bracket search semantics, genomic and AIRR null policies, effective `bag_min_seed`, matcher/null summary counts, and SHA-256/size identities for every published artifact |
 | `category_summary.csv` | accepted spectrum-to-mapping rows per category × `variant_supported` |
-| `category_split.csv` | accepted spectra and peptides per preferred category, including `variant_compatible` (at least one selected-origin realization needs a called variant) and `variant_dependent` (every selected-origin realization needs one) counts |
+| `category_split.csv` | accepted spectra and peptides per preferred category, including `variant_compatible` and `variant_dependent` counts |
 
+All four Parquet files carry one identical run contract. That contract includes SHA-256/size
+identities for the four CSV files, so the directory is audit-complete without a sidecar manifest.
+Publication atomically renames a fully staged directory to `--out-dir`, then makes every file and
+the directory read-only. An existing completed directory is immutable and rejected.
 
-Each run is written to an immutable generation directory and exposed through one atomically replaced
-`--out-dir` symlink only after every file and `run_manifest.json` are complete. Supported cohort
-readers hold a shared lease on one generation, so concurrent publication cannot mix or delete files
-beneath an active read.
+Hidden `.<name>.kaleidoscope-work` scratch is request-bound and resumable after failure. It includes
+search checkpoints and temporary prepared variants while a run is incomplete, and is deleted only
+after successful publication.
 
 ## Cohort origin attribution
 
@@ -356,17 +308,18 @@ locus-level provenance:
 uv run python experiments/kaleidoscope/cohort_attribution.py \
   --results-root /path/to/current_kaleidoscope_results \
   --manifest experiments/kaleidoscope/plasma_wgs_airr_manifest.tsv \
-  --out-dir results/kaleidoscope_paired_attribution
+  --out-dir results/kaleidoscope_cohort_attribution/plasma
 
 # MPNST: includes reference-only D1 and D2.
 uv run python experiments/kaleidoscope/cohort_attribution.py \
   --results-root /path/to/current_kaleidoscope_results \
   --manifest experiments/kaleidoscope/mpnst_manifest.tsv \
-  --out-dir results/kaleidoscope_mpnst_attribution
+  --out-dir results/kaleidoscope_cohort_attribution/mpnst
 ```
 
 The results root must come from the current CLI contract. Runs lacking bound source inputs or current
 search semantics must be rerun before cohort attribution.
+
 
 Attribution validates every manifest input against its completed run and requires identical
 reference, annotation, peptide-length, bag-search, Q-threshold, and statistical-control contracts.
@@ -394,12 +347,12 @@ one distinct donor repertoire is `IG repertoire-unique`; occurrence in at least 
 `IG repertoire-shared`.
 `ig_peptide_prevalence.csv` reports assayed-donor prevalence, distinct MS-detected donors, and
 whether an accepted source mapping spans the annotated AIRR junction.
-`attribution_manifest.json` records bound inputs, per-sample small-variant assay availability,
-contracts, included samples, definitions, totals, and SHA-256/size identities for both cohort
-tables. The tracked plasma and MPNST input manifests are `plasma_wgs_airr_manifest.tsv` and
-`mpnst_manifest.tsv`, respectively. Plasma Ind4 and MPNST D1/D2 are reference-only for small
-variants and remain included; Ind4's bound AIRR repertoire contributes to the plasma prevalence
-denominator and scan.
+`cohort_origin_records.parquet` retains the accepted source records used to construct both cohort
+summaries and embeds the attribution contract. That contract binds the input TSV, every source run
+contract, per-sample small-variant assay availability, included samples, definitions, totals, and
+SHA-256/size identities for `sample_origin_status.csv` and `ig_peptide_prevalence.csv`. Plasma Ind4
+and MPNST D1/D2 are reference-only for small variants and remain included; Ind4's bound AIRR
+repertoire contributes to the plasma prevalence denominator and scan.
 
 ## Raw counts before and after FDR
 
@@ -417,7 +370,7 @@ only output carrying PSM Q-values and acceptance.
 - distinct target mappings, physical loci, and spectrum-to-mapping links.
 
 Counts are per sample. The `q_cutoff` is recorded with the statistical-control rows, while
-`run_manifest.json` records the full score, competition, calibration-pool, and acceptance contract.
+the embedded run contract records the full score, competition, calibration-pool, and acceptance contract.
 
 ## Allele paths and coordinates
 
@@ -566,7 +519,7 @@ If $K_\ell(t)=0$, the estimated false-discovery count is $1/1000$, not zero. Con
 The old policy required at least 100 observed null matches per length. That gate treated rare
 long-peptide null matches as missing evidence and generated `Q=NA`. The current policy instead
 requires complete search evidence: all 1,000 replicates, including their zero-match outcomes. A
-length with zero stored rows is valid only because the run manifest certifies that every replicate
+length with zero stored rows is valid only because the embedded run contract records that every replicate
 completed.
 
 ### AIRR null construction and eligible population
@@ -587,8 +540,8 @@ The null search population is fixed before calibration. It contains length-eligi
 predictions that have neither a compatible decoy realization nor a CDS target realization.
 `airr_null_scores.parquet` retains no more than one matched row per `(null_replicate, spec_idx)`.
 The row carries that spectrum's fixed raw score. Replicates and spectra that do not match are absent
-from the table but remain represented by the certified replicate and eligible-spectrum counts in
-`run_manifest.json`.
+from the table but remain represented by the replicate and eligible-spectrum counts in the embedded
+run contract.
 
 ### Assumptions and questions for mathematical audit
 
@@ -641,10 +594,10 @@ Additional biological non-claims matter when interpreting the cohort:
 
 ### Current sparse-null result snapshot
 
-These values were recomputed from the current local generation manifests and Parquet tables. They
+These values were recomputed from the current local result contracts and Parquet tables. They
 are an audit snapshot, not committed test fixtures.
 
-- 18 of 18 donors record statistical-control contract version 9.
+- All 18 donors use the same current statistical-control settings.
 - Every donor records all 1,000 fixed null replicates.
 - 20,670 of 20,670 AIRR target spectra are accepted under the recorded 0.01 Q cutoff.
 - The observed Q range is $2.5641\times10^{-6}$ to $1.0\times10^{-3}$.
@@ -680,18 +633,19 @@ The fact that every AIRR target is accepted is a result of this estimator and da
 independent validation of those calls. It is therefore a central audit outcome rather than a reason
 to skip entrapment or held-out calibration.
 
-### Read-only reproduction
 
-Resolve and record the exact immutable generation first:
+### Plasma AIRR read-only reproduction
+
+Record the exact code revision and result-directory identity first:
 
 ```bash
 cd "$REPO"
 git rev-parse HEAD
-readlink -f results/kaleidoscope/Ind1
+stat results/kaleidoscope/Ind1
 ```
 
 The following recomputes Ind1 AIRR Q and PEP columns directly from the persisted raw target scores
-and null-match table without publishing a new generation:
+and null-match table without modifying the completed result directory:
 
 ```bash
 uv run python - <<'PY'
@@ -732,11 +686,11 @@ print(
 PY
 ```
 
-Expected Ind1 output is 1,200 targets, 1,200 accepted, and maximum Q 0.001. To audit artifact
-lineage, inspect `results/kaleidoscope/Ind1/run_manifest.json`: `inputs` binds every source identity,
-`search` records matcher semantics and length bounds, `search_summary.airr_null` records source,
-eligibility, replicate, target, and match counts, `statistical_control` states the estimator, and
-`outputs` binds every published artifact by SHA-256 and byte size.
+Expected Ind1 output is 1,200 targets, 1,200 accepted, and maximum Q 0.001. To audit lineage, read
+`kaleidoscope.run_contract` from any Parquet file with
+`kaleidoscope.result_io.read_parquet_contract`. `inputs` binds every source identity, `search`
+records matcher semantics and length bounds, `search_summary.airr_null` records source,
+eligibility, replicate, target, and match counts, and `statistical_control` states the estimator.
 
 Run the focused executable specifications with:
 
@@ -751,9 +705,6 @@ uv run ruff check kaleidoscope tests/kaleidoscope experiments/kaleidoscope
 uv run ty check
 ```
 
-`kaleidoscope recalibrate` is intentionally absent from this read-only recipe: invoking it on a
-public donor path verifies the source generation and then atomically publishes a new generation.
-Use it only when replacing the canonical output is intended.
 
 **`min_len` defaults to 8** for prediction filtering; translation and window overlap cover the
 shortest and longest realizations allowed by the authoritative patterns. I/L is canonicalized
@@ -767,10 +718,10 @@ Pass a sample AIRR repertoire directly to the normal run:
 kaleidoscope run \
   --sample sample-a \
   --predictions /path/to/predictions.csv \
+  --spectrum-hdf /path/to/spectra.hdf \
   --ref-fasta /path/to/reference.fasta \
   --gtf /path/to/annotation.gtf \
-  --mutect2-vcf /path/to/variants.vcf \
-  --variant-preparation /path/to/preparation.json \
+  --somatic-vcf /path/to/sample-a.somatic.vcf \
   --variant-sample sample-a \
   --ig-airr /path/to/sample/airr.tsv \
   --ig-min-len 9 \
@@ -791,11 +742,11 @@ does not determine the calibration pool. Without `--ig-airr`, the AIRR track is 
 assignment reduces to `CDS → dark category`.
 
 The AIRR TSV contract requires `productive`, `sequence_alignment_aa`, `locus`, `v_call`, `j_call`,
-one of `sequence_id`/`rearrangement_id`, and one of `junction_aa`/`cdr3_aa`. Version 2 selection gives
+one of `sequence_id`/`rearrangement_id`, and one of `junction_aa`/`cdr3_aa`. Selection gives
 each excluded row exactly one counter. Unproductive, non-IG, empty/stop-containing,
 annotation-incomplete, or junction-inconsistent rows are excluded first; an otherwise eligible row
 whose available ID values are all blank increments `excluded_missing_record_id`. Counts and the
-retained-record total are written to `mapping_summary.csv` and `run_manifest.json`. Retained records
+retained-record total are written to `mapping_summary.csv` and the embedded run contract. Retained records
 must have non-empty V/J calls, a junction annotation that occurs exactly once in the aligned
 amino-acid sequence, and a unique non-empty record ID.
 

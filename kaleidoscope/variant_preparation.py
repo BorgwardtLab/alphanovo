@@ -1,30 +1,29 @@
-"""Build one normalized PASS VCF from curated somatic and raw germline-candidate inputs."""
+"""Prepare reference-validated small variants inside one Kaleidoscope run."""
 
-import fcntl
 import hashlib
-import json
 import math
 import os
-import shutil
-import uuid
 from collections import Counter
 from pathlib import Path
 
-import typer
-from loguru import logger
-
-from alphanovo.utils.fasta_mapping import parse_fasta
 from kaleidoscope.variants import (
     GERMLINE_CANDIDATE_CONTRACT,
     VARIANT_PREPARATION_COUNT_FIELDS,
     normalize_allele,
 )
 
-app = typer.Typer(add_completion=False)
 _SOMATIC = 1
 _GERMLINE = 2
 _SOURCE_LABEL = {_SOMATIC: "somatic", _GERMLINE: "germline_candidate", 3: "both"}
 _LITERAL_BASES = frozenset("ACGT")
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _reference_chromosome(value: str, reference: dict[str, str]) -> str | None:
@@ -43,20 +42,22 @@ def _reference_chromosome(value: str, reference: dict[str, str]) -> str | None:
     return next(iter(matches), None)
 
 
-def _require_complete_vcf(path: Path) -> None:
+def _validate_source(  # noqa: C901
+    path: Path,
+    sample: str,
+    *,
+    source_name: str,
+    require_header_sample: bool,
+) -> dict[str, object]:
     with path.open("rb") as handle:
-        handle.seek(0, 2)
+        handle.seek(0, os.SEEK_END)
         if handle.tell() == 0:
-            raise ValueError(f"variant source is empty: {path}")
-        handle.seek(-1, 2)
+            raise ValueError(f"variant source is empty: {source_name}")
+        handle.seek(-1, os.SEEK_END)
         if handle.read(1) != b"\n":
-            raise ValueError(f"variant source is truncated or lacks a terminal newline: {path}")
-
-
-def _validate_source_sample(path: Path, sample: str, *, require_header_sample: bool) -> dict[str, object]:
-    _require_complete_vcf(path)
-    if not path.name.startswith(f"{sample}."):
-        raise ValueError(f"variant source filename must identify sample {sample!r}: {path.name}")
+            raise ValueError(f"variant source is truncated or lacks a terminal newline: {source_name}")
+    if not source_name.startswith(f"{sample}."):
+        raise ValueError(f"variant source filename must identify sample {sample!r}: {source_name}")
     tumor_samples: list[str] = []
     column_samples: list[str] = []
     with path.open(encoding="utf-8") as handle:
@@ -77,7 +78,7 @@ def _validate_source_sample(path: Path, sample: str, *, require_header_sample: b
     ):
         raise ValueError(f"VCF sample column does not identify sample {sample!r}")
     return {
-        "filename": path.name,
+        "filename": source_name,
         "tumor_sample_headers": tumor_samples,
         "sample_columns": column_samples,
     }
@@ -182,8 +183,7 @@ def _add_source(  # noqa: C901
                 continue
             sequence = reference[chrom]
             ref = fields[3].upper()
-            alternatives = fields[4].upper().split(",")
-            for alt in alternatives:
+            for alt in fields[4].upper().split(","):
                 if not ref or not alt or set(ref) - _LITERAL_BASES or set(alt) - _LITERAL_BASES:
                     counts[f"{label}_non_literal_allele"] += 1
                     continue
@@ -242,236 +242,90 @@ def _write_vcf(
             source = _SOURCE_LABEL[variants[(chrom, pos, ref, alt)]]
             vcf_pos, vcf_ref, vcf_alt = _vcf_allele(chrom, pos, ref, alt, reference)
             handle.write(f"{chrom}\t{vcf_pos}\t.\t{vcf_ref}\t{vcf_alt}\t.\tPASS\tSRC={source}\n")
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _content_identity(path: Path) -> dict[str, object]:
-    resolved = path.resolve(strict=True)
-    stat = resolved.stat()
-    return {
-        "path": str(resolved),
-        "sha256": _sha256(resolved),
-        "size": stat.st_size,
-        "mtime_ns": stat.st_mtime_ns,
-    }
-
-
-def _fsync_file(path: Path) -> None:
-    with path.open("rb") as handle:
+        handle.flush()
         os.fsync(handle.fileno())
 
 
-def _fsync_directory(path: Path) -> None:
-    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
+def prepare_variants(  # noqa: PLR0913
+    sample: str,
+    somatic_vcf: Path,
+    germline_candidate_vcf: Path | None,
+    reference: dict[str, str],
+    output_vcf: Path,
+    *,
+    somatic_name: str,
+    germline_candidate_name: str | None,
+    input_identities: dict[str, object],
+) -> dict[str, object]:
+    """Prepare one normalized small-variant input inside run scratch.
 
+    Parameters
+    ----------
+    sample : str
+        Variant-source sample identifier encoded by the VCF filename and headers.
+    somatic_vcf : pathlib.Path
+        Snapshot-bound curated somatic VCF; only PASS literal alleles are retained.
+    germline_candidate_vcf : pathlib.Path or None
+        Optional snapshot-bound tumor-only VCF filtered by the germline-candidate contract.
+    reference : dict[str, str]
+        Snapshot-bound uppercase reference sequences.
+    output_vcf : pathlib.Path
+        Hidden scratch VCF consumed by the mapping run.
+    somatic_name, germline_candidate_name : str or None
+        Original source filenames used for sample-identity validation.
+    input_identities : dict[str, object]
+        Content identities already bound by the caller's open snapshots.
 
-def _point_current(root: Path, generation: Path) -> None:
-    pointer = root / f".current-{uuid.uuid4().hex}"
-    pointer.symlink_to(generation.name, target_is_directory=True)
-    os.replace(pointer, root / "current")
-    _fsync_directory(root)
-
-
-def _replace_public_link(path: Path, target: Path) -> None:
-    temporary = path.parent / f".{path.name}.{uuid.uuid4().hex}.link"
-    temporary.symlink_to(target)
-    try:
-        os.replace(temporary, path)
-        _fsync_directory(path.parent)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def _is_public_link(path: Path, target: Path) -> bool:
-    return path.is_symlink() and Path(os.readlink(path)) == target
-
-
-def _publish_preparation(
-    generation: Path,
-    out_vcf: Path,
-    summary_json: Path,
-    root: Path,
-) -> None:
-    vcf_target = root / "current" / "variants.vcf"
-    summary_target = root / "current" / "preparation.json"
-    lock_path = root / "publish.lock"
-    with lock_path.open("a+b") as publisher:
-        fcntl.flock(publisher, fcntl.LOCK_EX)
-        try:
-            vcf_managed = _is_public_link(out_vcf, vcf_target)
-            summary_managed = _is_public_link(summary_json, summary_target)
-            if vcf_managed != summary_managed:
-                try:
-                    current_generation = (root / "current").resolve(strict=True)
-                except OSError as error:
-                    raise ValueError("partially managed preparation outputs have no complete generation") from error
-                if not all(
-                    (current_generation / filename).is_file() for filename in ("variants.vcf", "preparation.json")
-                ):
-                    raise ValueError("partially managed preparation outputs have no complete generation")
-                if not vcf_managed:
-                    _replace_public_link(out_vcf, vcf_target)
-                if not summary_managed:
-                    _replace_public_link(summary_json, summary_target)
-                vcf_managed = True
-                summary_managed = True
-            if not vcf_managed and out_vcf.exists() and summary_json.exists():
-                imported = root / f"generation-imported-{uuid.uuid4().hex}"
-                imported.mkdir()
-                shutil.copy2(out_vcf, imported / "variants.vcf")
-                shutil.copy2(summary_json, imported / "preparation.json")
-                _fsync_file(imported / "variants.vcf")
-                _fsync_file(imported / "preparation.json")
-                _fsync_directory(imported)
-                _point_current(root, imported)
-                _replace_public_link(out_vcf, vcf_target)
-                _replace_public_link(summary_json, summary_target)
-                vcf_managed = True
-            if not vcf_managed:
-                _point_current(root, generation)
-                _replace_public_link(out_vcf, vcf_target)
-                _replace_public_link(summary_json, summary_target)
-                return
-            _point_current(root, generation)
-        finally:
-            fcntl.flock(publisher, fcntl.LOCK_UN)
-
-
-@app.command()
-def main(  # noqa: C901, PLR0913, PLR0915
-    sample: str = typer.Option(..., help="Stable cell-line identifier."),
-    somatic_vcf: Path = typer.Option(..., exists=True, dir_okay=False, help="Curated somatic PASS VCF."),
-    out_vcf: Path = typer.Option(..., dir_okay=False, help="Output uncompressed combined VCF."),
-    ref_fasta: Path = typer.Option(..., exists=True, dir_okay=False, help="Reference FASTA."),
-    germline_vcf: Path | None = typer.Option(
-        None,
-        exists=True,
-        dir_okay=False,
-        help="Optional raw tumor-only VCF used to select high-confidence germline-like candidates.",
-    ),
-    summary_json: Path | None = typer.Option(None, dir_okay=False, help="Preparation audit JSON."),
-) -> None:
-    """Build one reference-validated biallelic PASS VCF.
-
-    The optional ``germline_vcf`` files in the source bundle are unfiltered tumor-only Mutect2
-    candidates without a matched normal or population resource. They cannot establish true
-    germline status. This command conservatively retains balanced, well-supported candidates and
-    labels them ``germline_candidate`` so downstream reporting does not overstate their origin.
+    Returns
+    -------
+    dict[str, object]
+        Source identities, filtering contract, counts, and prepared-content identity.
     """
-    if summary_json is None:
-        summary_json = out_vcf.with_suffix(".preparation.json")
-    out_vcf = out_vcf.absolute()
-    summary_json = summary_json.absolute()
-    destinations = {out_vcf.resolve(), summary_json.resolve()}
-    if len(destinations) != 2:
-        raise ValueError("out_vcf and summary_json must be distinct paths")
-    inputs = {somatic_vcf.resolve(), ref_fasta.resolve()}
-    if germline_vcf is not None:
-        inputs.add(germline_vcf.resolve())
-    if destinations & inputs:
-        raise ValueError("preparation outputs must not alias an input file")
-    source_sample_identity = {
-        "somatic": _validate_source_sample(somatic_vcf, sample, require_header_sample=False),
+    if (germline_candidate_vcf is None) != (germline_candidate_name is None):
+        raise ValueError("germline candidate path and source name must be supplied together")
+    source_samples = {
+        "somatic": _validate_source(
+            somatic_vcf,
+            sample,
+            source_name=somatic_name,
+            require_header_sample=False,
+        ),
         "germline_candidate": (
-            _validate_source_sample(germline_vcf, sample, require_header_sample=True)
-            if germline_vcf is not None
+            _validate_source(
+                germline_candidate_vcf,
+                sample,
+                source_name=germline_candidate_name,
+                require_header_sample=True,
+            )
+            if germline_candidate_vcf is not None and germline_candidate_name is not None
             else None
         ),
     }
-    input_identities = {
-        "somatic_vcf": _content_identity(somatic_vcf),
-        "germline_candidate_vcf": _content_identity(germline_vcf) if germline_vcf is not None else None,
-        "reference_fasta": _content_identity(ref_fasta),
-    }
-    out_vcf.parent.mkdir(parents=True, exist_ok=True)
-    summary_json.parent.mkdir(parents=True, exist_ok=True)
-    reference = parse_fasta(ref_fasta)
     variants: dict[tuple[str, int, str, str], int] = {}
     counts: Counter[str] = Counter()
     _add_source(somatic_vcf, _SOMATIC, reference, variants, counts)
-    if germline_vcf is not None:
-        _add_source(germline_vcf, _GERMLINE, reference, variants, counts)
-    observed_input_identities = {
-        "somatic_vcf": _content_identity(somatic_vcf),
-        "germline_candidate_vcf": _content_identity(germline_vcf) if germline_vcf is not None else None,
-        "reference_fasta": _content_identity(ref_fasta),
-    }
-    if observed_input_identities != input_identities:
-        raise ValueError("preparation input changed while it was being processed")
-    observed_source_sample_identity = {
-        "somatic": _validate_source_sample(somatic_vcf, sample, require_header_sample=False),
-        "germline_candidate": (
-            _validate_source_sample(germline_vcf, sample, require_header_sample=True)
-            if germline_vcf is not None
-            else None
-        ),
-    }
-    if observed_source_sample_identity != source_sample_identity:
-        raise ValueError("variant source sample identity changed while it was being processed")
+    if germline_candidate_vcf is not None:
+        _add_source(germline_candidate_vcf, _GERMLINE, reference, variants, counts)
     counts["combined_unique_alleles"] = len(variants)
     counts["combined_somatic_alleles"] = sum(source & _SOMATIC != 0 for source in variants.values())
-    if counts["somatic_input_records"] == 0:
-        raise ValueError("curated somatic VCF contains no variant records")
-    if counts["somatic_retained_alleles"] == 0:
-        raise ValueError(
-            "curated somatic VCF retained no usable alleles: "
-            + json.dumps(dict(sorted(counts.items())), sort_keys=True)
-        )
     counts["combined_germline_candidate_alleles"] = sum(source & _GERMLINE != 0 for source in variants.values())
     counts["combined_both_sources"] = sum(source == (_SOMATIC | _GERMLINE) for source in variants.values())
     for key in VARIANT_PREPARATION_COUNT_FIELDS:
         counts[key] += 0
-
-    root = out_vcf.parent / f".{out_vcf.name}.preparations"
-    root.mkdir(exist_ok=True)
-    generation = root / f"generation-{uuid.uuid4().hex}"
-    generation.mkdir()
-    staged_vcf = generation / "variants.vcf"
-    staged_summary = generation / "preparation.json"
-    summary = {
-        "version": 3,
+    if counts["somatic_input_records"] == 0:
+        raise ValueError("curated somatic VCF contains no variant records")
+    if counts["somatic_retained_alleles"] == 0:
+        raise ValueError("curated somatic VCF retained no usable alleles")
+    output_vcf.parent.mkdir(parents=True, exist_ok=True)
+    _write_vcf(output_vcf, reference, variants)
+    return {
         "sample": sample,
         "inputs": input_identities,
-        "source_sample_identity": source_sample_identity,
-        "public_output_vcf": str(out_vcf),
-        "output_vcf": str(staged_vcf),
+        "source_sample_identity": source_samples,
         "germline_candidate_contract": dict(GERMLINE_CANDIDATE_CONTRACT),
         "counts": dict(sorted(counts.items())),
+        "prepared_vcf": {
+            "sha256": _sha256(output_vcf),
+            "size": output_vcf.stat().st_size,
+        },
     }
-    published = False
-    try:
-        _write_vcf(staged_vcf, reference, variants)
-        _fsync_file(staged_vcf)
-        summary["output_vcf_identity"] = {
-            "sha256": _sha256(staged_vcf),
-            "size": staged_vcf.stat().st_size,
-        }
-        staged_summary.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
-        _fsync_file(staged_summary)
-        _fsync_directory(generation)
-        _publish_preparation(generation, out_vcf, summary_json, root)
-        published = True
-    finally:
-        current = root / "current"
-        if (
-            not published
-            and generation.exists()
-            and (not current.is_symlink() or current.resolve(strict=False) != generation)
-        ):
-            shutil.rmtree(generation)
-    logger.info("{}: wrote {} unique alleles to {}", sample, len(variants), out_vcf)
-
-
-if __name__ == "__main__":
-    app()

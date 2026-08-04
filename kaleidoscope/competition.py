@@ -385,7 +385,7 @@ def statistical_control_contract(
     *,
     score_population_complete: bool,
 ) -> dict[str, object]:
-    """Build the versioned spectrum-level statistical control contract.
+    """Build the spectrum-level statistical control contract.
 
     Parameters
     ----------
@@ -405,7 +405,6 @@ def statistical_control_contract(
     if not isinstance(score_population_complete, bool):
         raise TypeError("score_population_complete must be boolean")
     return {
-        "version": 9,
         "unit": "one rank-zero, supported-residue, length-valid AlphaNovo prediction per spec_idx",
         "candidate": "one composite unresolved realization set",
         "reported_score": "raw AlphaNovo score",

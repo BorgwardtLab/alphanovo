@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -416,9 +418,9 @@ def test_transcript_batches_are_worker_equivalent(tmp_path, monkeypatch):
         n_workers=1,
     )
 
-    def reverse_unit_results(pool, units, worker_count):
-        del worker_count
-        return iter(reversed(pool.map(parallel_module._run_unit, units)))
+    def reverse_unit_results(pool, indexed_units, units, worker_count, *, initial_completed=0):
+        del units, worker_count, initial_completed
+        return iter(reversed(pool.map(parallel_module._run_indexed_unit, indexed_units)))
 
     monkeypatch.setattr(parallel_module, "_pool_results", reverse_unit_results)
 
@@ -619,3 +621,174 @@ def test_transcript_orfs_are_built_in_bounded_batches(tmp_path, monkeypatch):
     )
 
     assert observed_batch_sizes == [2, 2, 1]
+
+
+def _checkpoint_search(tmp_path, *, checkpoint_dir=None, checkpoint_key=None):
+    reference = {"1": "ATG" * 80}
+    gtf_path = tmp_path / "empty.gtf"
+    gtf_path.touch(exist_ok=True)
+    return map_peptides(
+        reference,
+        {},
+        {},
+        GtfIndex.from_file(str(gtf_path)),
+        PeptideSearcher(_queries("MMMM")),
+        _query_scores({"MMMM": 0.9}),
+        "sample-a",
+        min_len=4,
+        window_size=30,
+        n_workers=1,
+        checkpoint_dir=checkpoint_dir,
+        checkpoint_key=checkpoint_key,
+    )
+
+
+def test_checkpoint_resume_skips_durable_completed_units(tmp_path, monkeypatch):
+    checkpoint_dir = tmp_path / "checkpoints"
+    run_unit = parallel_module._run_indexed_unit
+    first_attempt = []
+
+    def interrupt_second_unit(indexed_unit):
+        index, _unit = indexed_unit
+        first_attempt.append(index)
+        if index == 1:
+            raise RuntimeError("simulated interruption")
+        return run_unit(indexed_unit)
+
+    monkeypatch.setattr(parallel_module, "_CHECKPOINT_BATCH_SIZE", 1)
+    monkeypatch.setattr(parallel_module, "_run_indexed_unit", interrupt_second_unit)
+    with pytest.raises(RuntimeError, match="simulated interruption"):
+        _checkpoint_search(
+            tmp_path,
+            checkpoint_dir=checkpoint_dir,
+            checkpoint_key="request-a",
+        )
+    assert first_attempt[:2] == [0, 1]
+    assert list(checkpoint_dir.glob("shard-*.json"))
+
+    resumed_units = []
+
+    def record_resumed_unit(indexed_unit):
+        resumed_units.append(indexed_unit[0])
+        return run_unit(indexed_unit)
+
+    monkeypatch.setattr(parallel_module, "_run_indexed_unit", record_resumed_unit)
+    resumed = _checkpoint_search(
+        tmp_path,
+        checkpoint_dir=checkpoint_dir,
+        checkpoint_key="request-a",
+    )
+    assert 0 not in resumed_units
+    baseline = _checkpoint_search(tmp_path)
+
+    for resumed_table, baseline_table in zip(resumed, baseline, strict=True):
+        pd.testing.assert_frame_equal(resumed_table, baseline_table)
+
+
+def test_checkpoint_rejects_a_different_request(tmp_path, monkeypatch):
+    monkeypatch.setattr(parallel_module, "_CHECKPOINT_BATCH_SIZE", 1)
+    checkpoint_dir = tmp_path / "checkpoints"
+    _checkpoint_search(
+        tmp_path,
+        checkpoint_dir=checkpoint_dir,
+        checkpoint_key="request-a",
+    )
+
+    with pytest.raises(ValueError, match="plan does not match this run"):
+        _checkpoint_search(
+            tmp_path,
+            checkpoint_dir=checkpoint_dir,
+            checkpoint_key="request-b",
+        )
+
+
+def test_checkpoint_rejects_malformed_plan(tmp_path):
+    checkpoint_dir = tmp_path / "checkpoints"
+    _checkpoint_search(tmp_path, checkpoint_dir=checkpoint_dir, checkpoint_key="request-a")
+    (checkpoint_dir / "plan.json").write_text("{")
+
+    with pytest.raises(ValueError, match="checkpoint plan is invalid"):
+        _checkpoint_search(tmp_path, checkpoint_dir=checkpoint_dir, checkpoint_key="request-a")
+
+
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    [
+        ("wrong-plan", "invalid contract"),
+        ("out-of-range-unit", "invalid or duplicate result"),
+    ],
+)
+def test_checkpoint_rejects_invalid_shards(tmp_path, mutation, message):
+    checkpoint_dir = tmp_path / "checkpoints"
+    _checkpoint_search(tmp_path, checkpoint_dir=checkpoint_dir, checkpoint_key="request-a")
+    shard = next(checkpoint_dir.glob("shard-*.json"))
+    payload = json.loads(shard.read_text())
+    if mutation == "wrong-plan":
+        payload["plan_sha256"] = "0" * 64
+    else:
+        payload["results"][0][0] = 10_000
+    shard.write_text(json.dumps(payload))
+
+    with pytest.raises(ValueError, match=message):
+        _checkpoint_search(tmp_path, checkpoint_dir=checkpoint_dir, checkpoint_key="request-a")
+
+
+def test_worker_pool_terminates_immediately_on_result_failure(tmp_path, monkeypatch):
+    class FakePool:
+        def __init__(self):
+            self.closed = False
+            self.terminated = False
+            self.joined = False
+
+        def close(self):
+            self.closed = True
+
+        def terminate(self):
+            self.terminated = True
+
+        def join(self):
+            self.joined = True
+
+    pool = FakePool()
+
+    class FakeContext:
+        @staticmethod
+        def Pool(_workers):
+            return pool
+
+    def fail_results(*_args, **_kwargs):
+        if False:
+            yield None
+        raise OSError("checkpoint disk full")
+
+    monkeypatch.setattr(parallel_module.mp, "get_context", lambda _method: FakeContext())
+    monkeypatch.setattr(parallel_module, "_pool_results", fail_results)
+    reference = {"1": "ATG" * 80}
+    gtf_path = tmp_path / "empty.gtf"
+    gtf_path.touch()
+
+    with pytest.raises(OSError, match="checkpoint disk full"):
+        map_peptides(
+            reference,
+            {},
+            {},
+            GtfIndex.from_file(str(gtf_path)),
+            PeptideSearcher(_queries("MMMM")),
+            _query_scores({"MMMM": 0.9}),
+            "sample-a",
+            min_len=4,
+            window_size=30,
+            n_workers=2,
+        )
+
+    assert pool.terminated and pool.joined
+    assert not pool.closed
+
+
+def test_search_implementation_identity_binds_checkpoint_modules():
+    identity = parallel_module.search_implementation_identity()
+
+    assert identity["version"] == 1
+    assert len(identity["sha256"]) == 64
+    assert "kaleidoscope.parallel" in identity["modules"]
+    assert "alphanovo.utils.mass_equivalent" in identity["modules"]

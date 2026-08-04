@@ -5,9 +5,10 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from alphanovo.utils.data import prediction_completion_path
+import experiments.kaleidoscope.cohort_attribution as cohort_module
 from experiments.kaleidoscope.cohort_attribution import (
     _annotate_airr_presence,
+    _expected_input_contract,
     _load_manifest,
     _load_mapping_summary,
     _load_run_search_contract,
@@ -16,7 +17,15 @@ from experiments.kaleidoscope.cohort_attribution import (
     load_accepted_origin_records,
     summarize_origin_status,
 )
-from kaleidoscope.cli import content_file_identity, prediction_file_identity
+from experiments.kaleidoscope.cohort_attribution import (
+    main as build_cohort_attribution,
+)
+from kaleidoscope.cli import (
+    RUN_CSV_FILES,
+    RUN_PARQUET_FILES,
+    RUN_RESULT_FILES,
+    content_file_identity,
+)
 from kaleidoscope.competition import (
     AIRR_NULL_REPLICATES,
     AIRR_NULL_SCORE_DTYPES,
@@ -35,6 +44,52 @@ from kaleidoscope.deliverables import (
     cast_psm_mapping_schema,
 )
 from kaleidoscope.fdr import MIN_CALIBRATION_TARGETS
+from kaleidoscope.parallel import search_implementation_identity
+from kaleidoscope.result_io import (
+    ATTRIBUTION_CONTRACT_KEY,
+    RUN_CONTRACT_KEY,
+    contract_digest,
+    read_parquet_contract,
+    write_parquet,
+)
+
+
+def _spectrum_hdf(predictions: Path) -> Path:
+    return predictions.with_suffix(".hdf")
+
+
+_MANIFEST_HEADER = (
+    "sample\tpredictions\tspectrum_hdf\tsomatic_vcf\tgermline_candidate_vcf\tig_airr\tdonor\tvariant_sample\n"
+)
+
+
+def _manifest_row(
+    sample: str,
+    predictions: str | Path,
+    spectrum_hdf: str | Path,
+    *,
+    somatic_vcf: str | Path = "-",
+    germline_candidate_vcf: str | Path = "-",
+    ig_airr: str | Path = "-",
+    donor: str | None = None,
+    variant_sample: str | None = None,
+) -> str:
+    somatic = str(somatic_vcf)
+    source_sample = variant_sample if variant_sample is not None else (sample if somatic != "-" else "-")
+    return (
+        f"{sample}\t{predictions}\t{spectrum_hdf}\t{somatic}\t{germline_candidate_vcf}\t"
+        f"{ig_airr}\t{donor or sample}\t{source_sample}\n"
+    )
+
+
+def _prediction_identity(path: Path) -> dict[str, object]:
+    identity = content_file_identity(path)
+    assert identity is not None
+    identity["integrity"] = {
+        "completion_verified": True,
+        "method": "source_spectrum_hdf",
+    }
+    return identity
 
 
 def _write_predictions(path: Path, *, peptide: str = "PEPTIDEAA") -> None:
@@ -43,29 +98,7 @@ def _write_predictions(path: Path, *, peptide: str = "PEPTIDEAA") -> None:
         "score_population_complete\n"
         f"0,0,{peptide},0.9,true\n"
     )
-    source = path.with_suffix(".source")
-    source.write_bytes(b"source spectra")
-    source_stat = source.stat()
-    payload = {
-        "version": 2,
-        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-        "size": path.stat().st_size,
-        "row_count": 1,
-        "rank_zero_count": 1,
-        "spec_idx_count": 1,
-        "expected_spec_idx_count": 1,
-        "inference_batches_complete": True,
-        "source_files": [
-            {
-                "path": str(source.resolve()),
-                "sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
-                "size": source_stat.st_size,
-                "mtime_ns": source_stat.st_mtime_ns,
-            }
-        ],
-        "score_population_complete": True,
-    }
-    prediction_completion_path(path).write_text(json.dumps(payload) + "\n")
+    _spectrum_hdf(path).write_bytes(b"source spectrum HDF")
 
 
 def test_classifies_genomic_evidence_and_ig_repertoire_prevalence() -> None:
@@ -215,16 +248,29 @@ def test_airr_cohort_rejects_one_repertoire_assigned_to_multiple_donors(tmp_path
 
 def test_rejects_removed_manta_manifest_column(tmp_path: Path) -> None:
     manifest = tmp_path / "manifest.tsv"
-    manifest.write_text("sample\tpredictions\tmutect2_vcf\tmanta_vcf\nA\tpredictions.csv\tvariants.vcf\tmanta.vcf\n")
+    manifest.write_text(
+        "sample\tpredictions\tspectrum_hdf\tmutect2_vcf\tmanta_vcf\n"
+        "A\tpredictions.csv\tspectra.hdf\tvariants.vcf\tmanta.vcf\n"
+    )
 
-    with pytest.raises(ValueError, match="removed structural-variant columns"):
+    with pytest.raises(ValueError, match="removed preflight columns"):
+        _load_manifest(manifest, tmp_path / "results", ("A",))
+
+
+def test_requires_complete_eight_column_manifest(tmp_path: Path) -> None:
+    manifest = tmp_path / "manifest.tsv"
+    manifest.write_text("sample\tpredictions\tspectrum_hdf\tsomatic_vcf\nA\tpredictions.csv\tspectra.hdf\t-\n")
+
+    with pytest.raises(ValueError, match="missing required columns"):
         _load_manifest(manifest, tmp_path / "results", ("A",))
 
 
 def test_preserves_literal_sample_ids_and_paths(tmp_path: Path) -> None:
     manifest_path = tmp_path / "manifest.tsv"
     manifest_path.write_text(
-        "sample\tpredictions\tmutect2_vcf\n001\t001_predictions.csv\t-\nNA\tNA_predictions.csv\t-\n"
+        _MANIFEST_HEADER
+        + _manifest_row("001", "001_predictions.csv", "001.hdf")
+        + _manifest_row("NA", "NA_predictions.csv", "NA.hdf")
     )
 
     manifest, sample_roots = _load_manifest(manifest_path, tmp_path / "results", ("001", "NA"))
@@ -427,7 +473,6 @@ def _fixture_airr_null(
     }
     reported_lengths = sorted(set(tested_lengths) | set(observed_matches))
     null_summary = {
-        "version": 2,
         "seed": AIRR_NULL_SEED,
         "replicates": AIRR_NULL_REPLICATES,
         "source_records": 1,
@@ -443,7 +488,6 @@ def _fixture_airr_null(
         "genomic": {},
         "airr": {},
         "airr_input_selection": {
-            "version": 2,
             "input_rows": 1,
             "excluded_nonproductive": 0,
             "excluded_non_ig_locus": 0,
@@ -467,8 +511,35 @@ def _write_run_contract(
     psm_results: pd.DataFrame | None = None,
 ) -> None:
     sample_root.mkdir(parents=True)
-    inputs = {**inputs}
-    inputs.setdefault("variant_preparation", None)
+    prediction_identity = inputs["predictions"]
+    assert isinstance(prediction_identity, dict)
+    prediction_path = Path(str(prediction_identity["path"]))
+    spectrum_hdf_identity = inputs.get("spectrum_hdf")
+    if spectrum_hdf_identity is None:
+        spectrum_hdf_identity = content_file_identity(_spectrum_hdf(prediction_path))
+    inputs = {
+        "predictions": prediction_identity,
+        "spectrum_hdf": spectrum_hdf_identity,
+        "ref_fasta": inputs["ref_fasta"],
+        "gtf": inputs["gtf"],
+        "somatic_vcf": inputs.get("somatic_vcf"),
+        "germline_candidate_vcf": inputs.get("germline_candidate_vcf"),
+        "variant_preparation": inputs.get("variant_preparation"),
+        "ig_airr": inputs.get("ig_airr"),
+    }
+    if inputs["somatic_vcf"] is not None and inputs["variant_preparation"] is None:
+        inputs["variant_preparation"] = {
+            "sample": sample,
+            "inputs": {
+                "somatic_vcf": inputs["somatic_vcf"],
+                "germline_candidate_vcf": inputs["germline_candidate_vcf"],
+                "reference_fasta": inputs["ref_fasta"],
+            },
+            "source_sample_identity": {},
+            "germline_candidate_contract": {},
+            "counts": {},
+            "prepared_vcf": {"sha256": "0" * 64, "size": 0},
+        }
     partial = _empty_psm_results() if psm_results is None else psm_results
     results, mappings, provenance = _complete_mapping_outputs(partial)
     airr_null_scores, search_summary = _fixture_airr_null(
@@ -502,10 +573,6 @@ def _write_run_contract(
         sample_root / "mapping_summary.csv",
         index=False,
     )
-    results.to_parquet(sample_root / "psm_results.parquet", index=False)
-    mappings.to_parquet(sample_root / "psm_mappings.parquet", index=False)
-    provenance.to_parquet(sample_root / "provenance.parquet", index=False)
-    airr_null_scores.to_parquet(sample_root / "airr_null_scores.parquet", index=False)
     accepted_peptides = results.loc[results["accepted"], "Sequence"].drop_duplicates()
     pd.DataFrame({"peptide": accepted_peptides, "accepted": True}).to_csv(
         sample_root / "peptide_candidates.csv",
@@ -513,74 +580,124 @@ def _write_run_contract(
     )
     pd.DataFrame().to_csv(sample_root / "category_split.csv", index=False)
     pd.DataFrame().to_csv(sample_root / "category_summary.csv", index=False)
-    output_names = (
-        "airr_null_scores.parquet",
-        "psm_results.parquet",
-        "psm_mappings.parquet",
-        "provenance.parquet",
-        "mapping_summary.csv",
-        "peptide_candidates.csv",
-        "category_split.csv",
-        "category_summary.csv",
-    )
-    outputs = {
-        filename: {
-            "sha256": hashlib.sha256((sample_root / filename).read_bytes()).hexdigest(),
-            "size": (sample_root / filename).stat().st_size,
-        }
-        for filename in output_names
+    search = {
+        "source_sequence_search": "exact after I/L canonicalization",
+        "fragment_sequence_search": "exact spectrum-selected realization before bag seed gating",
+        "mass_equivalent_search": "at most one substitution across the full peptide",
+        "mass_equivalent_substitution_budget": 1,
+        "bag_order_search": "threshold controlled",
+        "bag_min_seed": 3,
+        "min_len": 8,
+        "ig_min_len": 9,
+        "max_len": 40,
     }
-    (sample_root / "run_manifest.json").write_text(
-        json.dumps(
-            {
-                "version": 2,
-                "sample": sample,
-                "inputs": inputs,
-                "search": {
-                    "source_sequence_search": "exact after I/L canonicalization",
-                    "fragment_sequence_search": "exact spectrum-selected realization before bag seed gating",
-                    "mass_equivalent_search": "at most one substitution across the full peptide",
-                    "mass_equivalent_substitution_budget": 1,
-                    "bag_order_search": "threshold controlled",
-                    "bag_min_seed": 3,
-                    "min_len": 8,
-                    "ig_min_len": 9,
-                    "max_len": 40,
-                },
-                "search_summary": search_summary,
-                "statistical_control": statistical_control_contract(
-                    q_cutoff,
-                    score_population_complete=True,
-                ),
-                "outputs": outputs,
+    execution = {"window_size": 20_000_000, "workers": 1}
+    implementation = search_implementation_identity()
+    request = {
+        "sample": sample,
+        "inputs": {name: value for name, value in inputs.items() if name != "variant_preparation"},
+        "search_implementation": implementation,
+        "parameters": {
+            "bag_min_seed": 3,
+            "ig_min_len": 9,
+            "max_len": 40,
+            "min_len": 8,
+            "q_cutoff": q_cutoff,
+            **execution,
+        },
+    }
+    contract = {
+        "sample": sample,
+        "request_digest": contract_digest(request),
+        "search_implementation": implementation,
+        "inputs": inputs,
+        "search": search,
+        "search_summary": search_summary,
+        "statistical_control": statistical_control_contract(
+            q_cutoff,
+            score_population_complete=True,
+        ),
+        "artifacts": sorted(RUN_RESULT_FILES),
+        "execution": execution,
+        "csv_artifacts": {
+            filename: {
+                "sha256": hashlib.sha256((sample_root / filename).read_bytes()).hexdigest(),
+                "size": (sample_root / filename).stat().st_size,
             }
+            for filename in RUN_CSV_FILES
+        },
+    }
+    for filename, table in {
+        "psm_results.parquet": results,
+        "psm_mappings.parquet": mappings,
+        "provenance.parquet": provenance,
+        "airr_null_scores.parquet": airr_null_scores,
+    }.items():
+        write_parquet(
+            table,
+            sample_root / filename,
+            metadata_key=RUN_CONTRACT_KEY,
+            contract=contract,
         )
+
+
+def _rewrite_run_contract(
+    sample_root: Path,
+    update,
+) -> None:
+    contract = read_parquet_contract(
+        sample_root / "psm_results.parquet",
+        metadata_key=RUN_CONTRACT_KEY,
     )
+    update(contract)
+    tables = {filename: pd.read_parquet(sample_root / filename) for filename in RUN_PARQUET_FILES}
+    for filename, table in tables.items():
+        write_parquet(
+            table,
+            sample_root / filename,
+            metadata_key=RUN_CONTRACT_KEY,
+            contract=contract,
+        )
 
 
 def _refresh_output_identity(sample_root: Path, filename: str) -> None:
-    manifest_path = sample_root / "run_manifest.json"
-    manifest = json.loads(manifest_path.read_text())
-    artifact = sample_root / filename
-    manifest["outputs"][filename] = {
-        "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest(),
-        "size": artifact.stat().st_size,
-    }
-    manifest_path.write_text(json.dumps(manifest))
+    if filename in RUN_CSV_FILES:
+        artifact = sample_root / filename
+
+        def update(contract):
+            contract["csv_artifacts"][filename] = {
+                "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest(),
+                "size": artifact.stat().st_size,
+            }
+
+        _rewrite_run_contract(sample_root, update)
+        return
+    contract_source = next(name for name in RUN_PARQUET_FILES if name != filename)
+    contract = read_parquet_contract(
+        sample_root / contract_source,
+        metadata_key=RUN_CONTRACT_KEY,
+    )
+    table = pd.read_parquet(sample_root / filename)
+    write_parquet(
+        table,
+        sample_root / filename,
+        metadata_key=RUN_CONTRACT_KEY,
+        contract=contract,
+    )
 
 
 def _cohort_inputs(tmp_path: Path, samples: tuple[str, ...]):
     ref_fasta = tmp_path / "ref.fa"
     gtf = tmp_path / "features.gtf"
-    mutect2_vcf = tmp_path / "variants.vcf"
+    somatic_vcf = tmp_path / "variants.vcf"
     ref_fasta.write_text(">chr1\nATG\n")
     gtf.write_text("")
-    mutect2_vcf.write_text("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
+    somatic_vcf.write_text("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
     predictions = {}
     for sample in samples:
         predictions[sample] = tmp_path / f"{sample}.csv"
         _write_predictions(predictions[sample])
-    return ref_fasta, gtf, mutect2_vcf, predictions
+    return ref_fasta, gtf, somatic_vcf, predictions
 
 
 def _write_single_target_cohort(
@@ -602,11 +719,26 @@ def _write_single_target_cohort(
             "record-1\tT\tTTACDEFGHIKVV\tIGH\tIGHV1*01\tIGHJ1*01\tDEFGH\n"
         )
         manifest.write_text(
-            "sample\tdonor\tpredictions\tmutect2_vcf\tig_airr\n"
-            f"A\tdonor-a\t{predictions['A']}\t{variant_manifest_input}\t{airr}\n"
+            _MANIFEST_HEADER
+            + _manifest_row(
+                "A",
+                predictions["A"],
+                _spectrum_hdf(predictions["A"]),
+                somatic_vcf=variant_manifest_input,
+                ig_airr=airr,
+                donor="donor-a",
+            )
         )
     else:
-        manifest.write_text(f"sample\tpredictions\tmutect2_vcf\nA\t{predictions['A']}\t{variant_manifest_input}\n")
+        manifest.write_text(
+            _MANIFEST_HEADER
+            + _manifest_row(
+                "A",
+                predictions["A"],
+                _spectrum_hdf(predictions["A"]),
+                somatic_vcf=variant_manifest_input,
+            )
+        )
     psm_results = pd.DataFrame(
         {
             "sample": ["A"],
@@ -626,10 +758,10 @@ def _write_single_target_cohort(
         sample_root,
         "A",
         {
-            "predictions": prediction_file_identity(predictions["A"]),
+            "predictions": _prediction_identity(predictions["A"]),
             "ref_fasta": content_file_identity(ref_fasta),
             "gtf": content_file_identity(gtf),
-            "mutect2_vcf": content_file_identity(variants) if small_variants_assayed else None,
+            "somatic_vcf": content_file_identity(variants) if small_variants_assayed else None,
             "ig_airr": content_file_identity(airr) if airr is not None else None,
         },
         psm_results=psm_results,
@@ -652,7 +784,15 @@ def _write_airr_target_cohort(
     )
     manifest = tmp_path / "manifest.tsv"
     manifest.write_text(
-        f"sample\tdonor\tpredictions\tmutect2_vcf\tig_airr\nA\tdonor-a\t{predictions['A']}\t{variants}\t{airr}\n"
+        _MANIFEST_HEADER
+        + _manifest_row(
+            "A",
+            predictions["A"],
+            _spectrum_hdf(predictions["A"]),
+            somatic_vcf=variants,
+            ig_airr=airr,
+            donor="donor-a",
+        )
     )
     psm_results = pd.DataFrame(
         {
@@ -693,10 +833,10 @@ def _write_airr_target_cohort(
         sample_root,
         "A",
         {
-            "predictions": prediction_file_identity(predictions["A"]),
+            "predictions": _prediction_identity(predictions["A"]),
             "ref_fasta": content_file_identity(ref_fasta),
             "gtf": content_file_identity(gtf),
-            "mutect2_vcf": content_file_identity(variants),
+            "somatic_vcf": content_file_identity(variants),
             "ig_airr": content_file_identity(airr),
         },
         psm_results=psm_results,
@@ -719,18 +859,26 @@ def test_rejects_q_thresholds_that_differ_between_completed_runs(tmp_path: Path)
     ref_fasta, gtf, variants, predictions = _cohort_inputs(tmp_path, samples)
     manifest = tmp_path / "manifest.tsv"
     manifest.write_text(
-        "sample\tpredictions\tmutect2_vcf\n"
-        + "".join(f"{sample}\t{predictions[sample]}\t{variants}\n" for sample in samples)
+        _MANIFEST_HEADER
+        + "".join(
+            _manifest_row(
+                sample,
+                predictions[sample],
+                _spectrum_hdf(predictions[sample]),
+                somatic_vcf=variants,
+            )
+            for sample in samples
+        )
     )
     for sample, cutoff in zip(samples, (0.01, 0.02), strict=True):
         _write_run_contract(
             results_root / sample,
             sample,
             {
-                "predictions": prediction_file_identity(predictions[sample]),
+                "predictions": _prediction_identity(predictions[sample]),
                 "ref_fasta": content_file_identity(ref_fasta),
                 "gtf": content_file_identity(gtf),
-                "mutect2_vcf": content_file_identity(variants),
+                "somatic_vcf": content_file_identity(variants),
                 "ig_airr": None,
             },
             q_cutoff=cutoff,
@@ -746,25 +894,34 @@ def test_rejects_statistical_control_that_differs_between_completed_runs(tmp_pat
     ref_fasta, gtf, variants, predictions = _cohort_inputs(tmp_path, samples)
     manifest = tmp_path / "manifest.tsv"
     manifest.write_text(
-        "sample\tpredictions\tmutect2_vcf\n"
-        + "".join(f"{sample}\t{predictions[sample]}\t{variants}\n" for sample in samples)
+        _MANIFEST_HEADER
+        + "".join(
+            _manifest_row(
+                sample,
+                predictions[sample],
+                _spectrum_hdf(predictions[sample]),
+                somatic_vcf=variants,
+            )
+            for sample in samples
+        )
     )
     for sample in samples:
         _write_run_contract(
             results_root / sample,
             sample,
             {
-                "predictions": prediction_file_identity(predictions[sample]),
+                "predictions": _prediction_identity(predictions[sample]),
                 "ref_fasta": content_file_identity(ref_fasta),
                 "gtf": content_file_identity(gtf),
-                "mutect2_vcf": content_file_identity(variants),
+                "somatic_vcf": content_file_identity(variants),
                 "ig_airr": None,
             },
         )
-    manifest_b_path = results_root / "B" / "run_manifest.json"
-    manifest_b = json.loads(manifest_b_path.read_text())
-    manifest_b["statistical_control"]["pooling"] = "shared"
-    manifest_b_path.write_text(json.dumps(manifest_b))
+
+    def change_pooling(contract: dict[str, object]) -> None:
+        contract["statistical_control"]["pooling"] = "shared"
+
+    _rewrite_run_contract(results_root / "B", change_pooling)
 
     with pytest.raises(ValueError, match="unsupported statistical control"):
         load_accepted_origin_records(results_root, manifest, samples)
@@ -775,7 +932,15 @@ def test_loads_authoritative_accepted_psm_results(tmp_path: Path) -> None:
     results_root = tmp_path / "results"
     ref_fasta, gtf, variants, predictions = _cohort_inputs(tmp_path, samples)
     manifest = tmp_path / "manifest.tsv"
-    manifest.write_text(f"sample\tpredictions\tmutect2_vcf\nA\t{predictions['A']}\t{variants}\n")
+    manifest.write_text(
+        _MANIFEST_HEADER
+        + _manifest_row(
+            "A",
+            predictions["A"],
+            _spectrum_hdf(predictions["A"]),
+            somatic_vcf=variants,
+        )
+    )
     psm_results = pd.DataFrame(
         {
             "sample": ["A", "A"],
@@ -794,10 +959,10 @@ def test_loads_authoritative_accepted_psm_results(tmp_path: Path) -> None:
         results_root / "A",
         "A",
         {
-            "predictions": prediction_file_identity(predictions["A"]),
+            "predictions": _prediction_identity(predictions["A"]),
             "ref_fasta": content_file_identity(ref_fasta),
             "gtf": content_file_identity(gtf),
-            "mutect2_vcf": content_file_identity(variants),
+            "somatic_vcf": content_file_identity(variants),
             "ig_airr": None,
         },
         psm_results=psm_results,
@@ -807,6 +972,8 @@ def test_loads_authoritative_accepted_psm_results(tmp_path: Path) -> None:
 
     assert records["A"].to_dict("records") == [
         {
+            "sample": "A",
+            "spec_idx": 1,
             "peptide": "PRIVATE",
             "origin": "CDS",
             "variant_compatible": True,
@@ -829,7 +996,7 @@ def test_reference_only_run_marks_genomic_status_unavailable(tmp_path: Path) -> 
     results_root = tmp_path / "results"
     ref_fasta, gtf, _variants, predictions = _cohort_inputs(tmp_path, samples)
     manifest = tmp_path / "manifest.tsv"
-    manifest.write_text(f"sample\tpredictions\tmutect2_vcf\nA\t{predictions['A']}\t-\n")
+    manifest.write_text(_MANIFEST_HEADER + _manifest_row("A", predictions["A"], _spectrum_hdf(predictions["A"])))
     psm_results = pd.DataFrame(
         {
             "sample": ["A"],
@@ -848,10 +1015,10 @@ def test_reference_only_run_marks_genomic_status_unavailable(tmp_path: Path) -> 
         results_root / "A",
         "A",
         {
-            "predictions": prediction_file_identity(predictions["A"]),
+            "predictions": _prediction_identity(predictions["A"]),
             "ref_fasta": content_file_identity(ref_fasta),
             "gtf": content_file_identity(gtf),
-            "mutect2_vcf": None,
+            "somatic_vcf": None,
             "ig_airr": None,
         },
         psm_results=psm_results,
@@ -895,10 +1062,16 @@ def test_ig_status_uses_all_bound_repertoires_including_reference_only_donors(tm
     }
     manifest = tmp_path / "manifest.tsv"
     manifest.write_text(
-        "sample\tdonor\tpredictions\tmutect2_vcf\tig_airr\n"
+        _MANIFEST_HEADER
         + "".join(
-            f"{sample}\t{('donor-a' if sample != 'B' else 'donor-b')}\t"
-            f"{predictions[sample]}\t{variants if sample != 'B' else '-'}\t{airr_by_sample[sample]}\n"
+            _manifest_row(
+                sample,
+                predictions[sample],
+                _spectrum_hdf(predictions[sample]),
+                somatic_vcf=variants if sample != "B" else "-",
+                ig_airr=airr_by_sample[sample],
+                donor="donor-a" if sample != "B" else "donor-b",
+            )
             for sample in samples
         )
     )
@@ -924,10 +1097,10 @@ def test_ig_status_uses_all_bound_repertoires_including_reference_only_donors(tm
             results_root / sample,
             sample,
             {
-                "predictions": prediction_file_identity(predictions[sample]),
+                "predictions": _prediction_identity(predictions[sample]),
                 "ref_fasta": content_file_identity(ref_fasta),
                 "gtf": content_file_identity(gtf),
-                "mutect2_vcf": content_file_identity(variants) if sample != "B" else None,
+                "somatic_vcf": content_file_identity(variants) if sample != "B" else None,
                 "ig_airr": content_file_identity(airr_by_sample[sample]),
             },
             psm_results=psm_results,
@@ -988,7 +1161,15 @@ def test_rejects_malformed_or_inconsistent_psm_acceptance(
     results_root = tmp_path / "results"
     ref_fasta, gtf, variants, predictions = _cohort_inputs(tmp_path, samples)
     manifest = tmp_path / "manifest.tsv"
-    manifest.write_text(f"sample\tpredictions\tmutect2_vcf\nA\t{predictions['A']}\t{variants}\n")
+    manifest.write_text(
+        _MANIFEST_HEADER
+        + _manifest_row(
+            "A",
+            predictions["A"],
+            _spectrum_hdf(predictions["A"]),
+            somatic_vcf=variants,
+        )
+    )
     psm_results = pd.DataFrame(
         {
             "sample": ["A"],
@@ -1010,10 +1191,10 @@ def test_rejects_malformed_or_inconsistent_psm_acceptance(
         results_root / "A",
         "A",
         {
-            "predictions": prediction_file_identity(predictions["A"]),
+            "predictions": _prediction_identity(predictions["A"]),
             "ref_fasta": content_file_identity(ref_fasta),
             "gtf": content_file_identity(gtf),
-            "mutect2_vcf": content_file_identity(variants),
+            "somatic_vcf": content_file_identity(variants),
             "ig_airr": None,
         },
         psm_results=psm_results,
@@ -1028,23 +1209,31 @@ def test_rejects_published_artifact_that_no_longer_matches_run_manifest(tmp_path
     results_root = tmp_path / "results"
     ref_fasta, gtf, variants, predictions = _cohort_inputs(tmp_path, samples)
     manifest = tmp_path / "manifest.tsv"
-    manifest.write_text(f"sample\tpredictions\tmutect2_vcf\nA\t{predictions['A']}\t{variants}\n")
+    manifest.write_text(
+        _MANIFEST_HEADER
+        + _manifest_row(
+            "A",
+            predictions["A"],
+            _spectrum_hdf(predictions["A"]),
+            somatic_vcf=variants,
+        )
+    )
     sample_root = results_root / "A"
     _write_run_contract(
         sample_root,
         "A",
         {
-            "predictions": prediction_file_identity(predictions["A"]),
+            "predictions": _prediction_identity(predictions["A"]),
             "ref_fasta": content_file_identity(ref_fasta),
             "gtf": content_file_identity(gtf),
-            "mutect2_vcf": content_file_identity(variants),
+            "somatic_vcf": content_file_identity(variants),
             "ig_airr": None,
         },
     )
     artifact = sample_root / "psm_results.parquet"
     artifact.write_bytes(artifact.read_bytes() + b"corruption")
 
-    with pytest.raises(ValueError, match=r"does not match its manifest: psm_results\.parquet"):
+    with pytest.raises(ValueError, match=r"Parquet result is unreadable: .*psm_results\.parquet"):
         load_accepted_origin_records(results_root, manifest, samples)
 
 
@@ -1053,16 +1242,24 @@ def test_rejects_airr_null_scores_without_airr_assay(tmp_path: Path):
     results_root = tmp_path / "results"
     ref_fasta, gtf, variants, predictions = _cohort_inputs(tmp_path, samples)
     manifest = tmp_path / "manifest.tsv"
-    manifest.write_text(f"sample\tpredictions\tmutect2_vcf\nA\t{predictions['A']}\t{variants}\n")
+    manifest.write_text(
+        _MANIFEST_HEADER
+        + _manifest_row(
+            "A",
+            predictions["A"],
+            _spectrum_hdf(predictions["A"]),
+            somatic_vcf=variants,
+        )
+    )
     sample_root = results_root / "A"
     _write_run_contract(
         sample_root,
         "A",
         {
-            "predictions": prediction_file_identity(predictions["A"]),
+            "predictions": _prediction_identity(predictions["A"]),
             "ref_fasta": content_file_identity(ref_fasta),
             "gtf": content_file_identity(gtf),
-            "mutect2_vcf": content_file_identity(variants),
+            "somatic_vcf": content_file_identity(variants),
             "ig_airr": None,
         },
     )
@@ -1083,10 +1280,11 @@ def test_rejects_airr_null_scores_without_airr_assay(tmp_path: Path):
 
 def test_rejects_airr_summary_without_fixed_replicate_count(tmp_path: Path):
     results_root, manifest, samples, sample_root = _write_airr_target_cohort(tmp_path)
-    manifest_path = sample_root / "run_manifest.json"
-    run_manifest = json.loads(manifest_path.read_text())
-    run_manifest["search_summary"]["airr_null"]["replicates_searched"] = AIRR_NULL_REPLICATES - 1
-    manifest_path.write_text(json.dumps(run_manifest))
+
+    def change_replicates(contract: dict[str, object]) -> None:
+        contract["search_summary"]["airr_null"]["replicates_searched"] = AIRR_NULL_REPLICATES - 1
+
+    _rewrite_run_contract(sample_root, change_replicates)
 
     with pytest.raises(ValueError, match="fixed replicate count"):
         load_accepted_origin_records(results_root, manifest, samples)
@@ -1202,10 +1400,11 @@ def test_rejects_airr_null_scores_for_blocked_spectra(
 
 def test_rejects_airr_null_eligible_count_that_disagrees_with_psms(tmp_path: Path) -> None:
     results_root, manifest, samples, sample_root = _write_airr_target_cohort(tmp_path)
-    manifest_path = sample_root / "run_manifest.json"
-    run_manifest = json.loads(manifest_path.read_text())
-    run_manifest["search_summary"]["airr_null"]["eligible_spectra"] += 1
-    manifest_path.write_text(json.dumps(run_manifest))
+
+    def change_eligible_count(contract: dict[str, object]) -> None:
+        contract["search_summary"]["airr_null"]["eligible_spectra"] += 1
+
+    _rewrite_run_contract(sample_root, change_eligible_count)
     summary_path = sample_root / "mapping_summary.csv"
     summary = pd.read_csv(summary_path)
     eligible = summary["metric"].eq("airr_null_eligible_spectra")
@@ -1219,10 +1418,11 @@ def test_rejects_airr_null_eligible_count_that_disagrees_with_psms(tmp_path: Pat
 
 def test_rejects_airr_null_source_count_that_disagrees_with_retained_records(tmp_path: Path) -> None:
     results_root, manifest, samples, sample_root = _write_airr_target_cohort(tmp_path)
-    manifest_path = sample_root / "run_manifest.json"
-    run_manifest = json.loads(manifest_path.read_text())
-    run_manifest["search_summary"]["airr_null"]["source_records"] += 1
-    manifest_path.write_text(json.dumps(run_manifest))
+
+    def change_source_count(contract: dict[str, object]) -> None:
+        contract["search_summary"]["airr_null"]["source_records"] += 1
+
+    _rewrite_run_contract(sample_root, change_source_count)
     summary_path = sample_root / "mapping_summary.csv"
     summary = pd.read_csv(summary_path)
     source_records = summary["metric"].eq("airr_null_source_records")
@@ -1236,15 +1436,16 @@ def test_rejects_airr_null_source_count_that_disagrees_with_retained_records(tmp
 
 def test_rejects_tested_airr_lengths_with_empty_null_source(tmp_path: Path) -> None:
     results_root, manifest, samples, sample_root = _write_airr_target_cohort(tmp_path)
-    manifest_path = sample_root / "run_manifest.json"
-    run_manifest = json.loads(manifest_path.read_text())
-    null_summary = run_manifest["search_summary"]["airr_null"]
-    for field in ("source_records", "distinct_source_sequences", "permutable_source_sequences"):
-        null_summary[field] = 0
-    input_selection = run_manifest["search_summary"]["airr_input_selection"]
-    input_selection["input_rows"] = 0
-    input_selection["retained_records"] = 0
-    manifest_path.write_text(json.dumps(run_manifest))
+
+    def empty_null_source(contract: dict[str, object]) -> None:
+        null_summary = contract["search_summary"]["airr_null"]
+        for field in ("source_records", "distinct_source_sequences", "permutable_source_sequences"):
+            null_summary[field] = 0
+        input_selection = contract["search_summary"]["airr_input_selection"]
+        input_selection["input_rows"] = 0
+        input_selection["retained_records"] = 0
+
+    _rewrite_run_contract(sample_root, empty_null_source)
     summary_path = sample_root / "mapping_summary.csv"
     summary = pd.read_csv(summary_path)
     source_metrics = summary["metric"].isin(
@@ -1311,7 +1512,15 @@ def test_rejects_psm_origin_fields_that_disagree_with_mapping_evidence(
     results_root = tmp_path / "results"
     ref_fasta, gtf, variants, predictions = _cohort_inputs(tmp_path, samples)
     manifest = tmp_path / "manifest.tsv"
-    manifest.write_text(f"sample\tpredictions\tmutect2_vcf\nA\t{predictions['A']}\t{variants}\n")
+    manifest.write_text(
+        _MANIFEST_HEADER
+        + _manifest_row(
+            "A",
+            predictions["A"],
+            _spectrum_hdf(predictions["A"]),
+            somatic_vcf=variants,
+        )
+    )
     psm_results = pd.DataFrame(
         {
             "sample": ["A"],
@@ -1331,10 +1540,10 @@ def test_rejects_psm_origin_fields_that_disagree_with_mapping_evidence(
         sample_root,
         "A",
         {
-            "predictions": prediction_file_identity(predictions["A"]),
+            "predictions": _prediction_identity(predictions["A"]),
             "ref_fasta": content_file_identity(ref_fasta),
             "gtf": content_file_identity(gtf),
-            "mutect2_vcf": content_file_identity(variants),
+            "somatic_vcf": content_file_identity(variants),
             "ig_airr": None,
         },
         psm_results=psm_results,
@@ -1379,6 +1588,10 @@ def test_accepts_target_with_evidence_spanning_calibration_pools(tmp_path: Path)
     results_root, manifest, samples, sample_root = _write_single_target_cohort(tmp_path, airr_assayed=True)
     mappings = pd.read_parquet(sample_root / "psm_mappings.parquet")
     provenance = pd.read_parquet(sample_root / "provenance.parquet")
+    contract = read_parquet_contract(
+        sample_root / "psm_results.parquet",
+        metadata_key=RUN_CONTRACT_KEY,
+    )
 
     cross_pool_mapping = mappings.iloc[[0]].copy()
     cross_pool_mapping["mapping_id"] = "mapping-cross-pool"
@@ -1399,11 +1612,17 @@ def test_accepts_target_with_evidence_spanning_calibration_pools(tmp_path: Path)
     psm_results = pd.read_parquet(sample_root / "psm_results.parquet")
     psm_results = annotate_psm_locations(psm_results, mappings, provenance)
     psm_results.loc[0, "compatible_origins"] = json.dumps(["CDS", "IG"])
-    psm_results.to_parquet(sample_root / "psm_results.parquet", index=False)
-    mappings.to_parquet(sample_root / "psm_mappings.parquet", index=False)
-    provenance.to_parquet(sample_root / "provenance.parquet", index=False)
-    for filename in ("psm_results.parquet", "psm_mappings.parquet", "provenance.parquet"):
-        _refresh_output_identity(sample_root, filename)
+    for filename, table in {
+        "psm_results.parquet": psm_results,
+        "psm_mappings.parquet": mappings,
+        "provenance.parquet": provenance,
+    }.items():
+        write_parquet(
+            table,
+            sample_root / filename,
+            metadata_key=RUN_CONTRACT_KEY,
+            contract=contract,
+        )
 
     records, _contract = load_accepted_origin_records(results_root, manifest, samples)
 
@@ -1417,7 +1636,15 @@ def test_rejects_mapping_links_that_disagree_with_provenance(tmp_path: Path) -> 
     results_root = tmp_path / "results"
     ref_fasta, gtf, variants, predictions = _cohort_inputs(tmp_path, samples)
     manifest = tmp_path / "manifest.tsv"
-    manifest.write_text(f"sample\tpredictions\tmutect2_vcf\nA\t{predictions['A']}\t{variants}\n")
+    manifest.write_text(
+        _MANIFEST_HEADER
+        + _manifest_row(
+            "A",
+            predictions["A"],
+            _spectrum_hdf(predictions["A"]),
+            somatic_vcf=variants,
+        )
+    )
     psm_results = pd.DataFrame(
         {
             "sample": ["A"],
@@ -1437,10 +1664,10 @@ def test_rejects_mapping_links_that_disagree_with_provenance(tmp_path: Path) -> 
         sample_root,
         "A",
         {
-            "predictions": prediction_file_identity(predictions["A"]),
+            "predictions": _prediction_identity(predictions["A"]),
             "ref_fasta": content_file_identity(ref_fasta),
             "gtf": content_file_identity(gtf),
-            "mutect2_vcf": content_file_identity(variants),
+            "somatic_vcf": content_file_identity(variants),
             "ig_airr": None,
         },
         psm_results=psm_results,
@@ -1459,15 +1686,23 @@ def test_loads_complete_empty_sample_outputs(tmp_path: Path) -> None:
     results_root = tmp_path / "results"
     ref_fasta, gtf, variants, predictions = _cohort_inputs(tmp_path, samples)
     manifest = tmp_path / "manifest.tsv"
-    manifest.write_text(f"sample\tpredictions\tmutect2_vcf\nA\t{predictions['A']}\t{variants}\n")
+    manifest.write_text(
+        _MANIFEST_HEADER
+        + _manifest_row(
+            "A",
+            predictions["A"],
+            _spectrum_hdf(predictions["A"]),
+            somatic_vcf=variants,
+        )
+    )
     _write_run_contract(
         results_root / "A",
         "A",
         {
-            "predictions": prediction_file_identity(predictions["A"]),
+            "predictions": _prediction_identity(predictions["A"]),
             "ref_fasta": content_file_identity(ref_fasta),
             "gtf": content_file_identity(gtf),
-            "mutect2_vcf": content_file_identity(variants),
+            "somatic_vcf": content_file_identity(variants),
             "ig_airr": None,
         },
     )
@@ -1486,17 +1721,18 @@ def test_rejects_manifest_input_identity_not_used_by_completed_run(tmp_path: Pat
     shared.write_text("shared")
     sample_root = tmp_path / "results" / "A"
     inputs = {
-        "predictions": prediction_file_identity(completed_predictions),
+        "predictions": _prediction_identity(completed_predictions),
         "ref_fasta": content_file_identity(shared),
         "gtf": content_file_identity(shared),
-        "mutect2_vcf": content_file_identity(shared),
+        "somatic_vcf": content_file_identity(shared),
         "ig_airr": None,
     }
     _write_run_contract(sample_root, "A", inputs)
     summary = pd.read_csv(sample_root / "mapping_summary.csv").set_index("metric")
     expected_inputs = {
-        "predictions": prediction_file_identity(requested_predictions),
-        "mutect2_vcf": content_file_identity(shared),
+        "predictions": _prediction_identity(requested_predictions),
+        "spectrum_hdf": content_file_identity(_spectrum_hdf(requested_predictions)),
+        "somatic_vcf": content_file_identity(shared),
         "ig_airr": None,
     }
 
@@ -1515,10 +1751,10 @@ def test_rejects_mixed_airr_coverage_before_privacy_classification(tmp_path: Pat
     _write_predictions(prediction_b)
     manifest = pd.DataFrame(
         [
-            ("A", str(prediction_a), str(shared), str(airr)),
-            ("B", str(prediction_b), str(shared), "-"),
+            ("A", str(prediction_a), str(_spectrum_hdf(prediction_a)), str(shared), "-", str(airr), "A", "A"),
+            ("B", str(prediction_b), str(_spectrum_hdf(prediction_b)), str(shared), "-", "-", "B", "B"),
         ],
-        columns=["sample", "predictions", "mutect2_vcf", "ig_airr"],
+        columns=_MANIFEST_HEADER.rstrip().split("\t"),
     ).set_index("sample")
     sample_roots = {sample: tmp_path / "results" / sample for sample in ("A", "B")}
     for sample, prediction, sample_airr in (
@@ -1529,10 +1765,10 @@ def test_rejects_mixed_airr_coverage_before_privacy_classification(tmp_path: Pat
             sample_roots[sample],
             sample,
             {
-                "predictions": prediction_file_identity(prediction),
+                "predictions": _prediction_identity(prediction),
                 "ref_fasta": content_file_identity(shared),
                 "gtf": content_file_identity(shared),
-                "mutect2_vcf": content_file_identity(shared),
+                "somatic_vcf": content_file_identity(shared),
                 "ig_airr": sample_airr,
             },
         )
@@ -1548,10 +1784,10 @@ def test_rejects_missing_required_input_identity(tmp_path: Path) -> None:
     _write_predictions(predictions)
     sample_root = tmp_path / "results" / "A"
     inputs = {
-        "predictions": prediction_file_identity(predictions),
+        "predictions": _prediction_identity(predictions),
         "ref_fasta": None,
         "gtf": content_file_identity(shared),
-        "mutect2_vcf": content_file_identity(shared),
+        "somatic_vcf": content_file_identity(shared),
         "ig_airr": None,
     }
     _write_run_contract(sample_root, "A", inputs)
@@ -1575,3 +1811,117 @@ def test_rejects_fractional_required_mapping_count(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="non-negative integer count"):
         _load_mapping_summary("A", sample_root)
+
+
+def test_cohort_main_publishes_traceable_direct_artifacts(tmp_path: Path) -> None:
+    results_root, manifest, _samples, _sample_root = _write_single_target_cohort(tmp_path)
+    out = tmp_path / "cohort"
+
+    build_cohort_attribution(
+        results_root=results_root,
+        manifest=manifest,
+        out_dir=out,
+        exclude_sample=None,
+        min_len=8,
+        max_len=40,
+    )
+
+    assert out.is_dir() and not out.is_symlink()
+    assert {path.name for path in out.iterdir()} == {
+        "cohort_origin_records.parquet",
+        "ig_peptide_prevalence.csv",
+        "sample_origin_status.csv",
+    }
+    records = pd.read_parquet(out / "cohort_origin_records.parquet")
+    assert records[["sample", "spec_idx"]].to_dict("records") == [{"sample": "A", "spec_idx": 1}]
+    assert not records.duplicated(["sample", "spec_idx"]).any()
+    contract = read_parquet_contract(
+        out / "cohort_origin_records.parquet",
+        metadata_key=ATTRIBUTION_CONTRACT_KEY,
+    )
+    assert contract["request_digest"] == contract_digest(
+        {
+            name: contract[name]
+            for name in ("results_root", "manifest", "samples", "excluded_samples", "min_len", "max_len")
+        }
+    )
+    assert contract["accepted_spectra"] == 1
+    assert contract["artifacts"] == [
+        "cohort_origin_records.parquet",
+        "ig_peptide_prevalence.csv",
+        "sample_origin_status.csv",
+    ]
+    for filename in ("ig_peptide_prevalence.csv", "sample_origin_status.csv"):
+        artifact = out / filename
+        assert contract["csv_artifacts"][filename] == {
+            "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest(),
+            "size": artifact.stat().st_size,
+        }
+    before_rerun = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in out.iterdir()}
+    build_cohort_attribution(
+        results_root=results_root,
+        manifest=manifest,
+        out_dir=out,
+        exclude_sample=None,
+        min_len=8,
+        max_len=40,
+    )
+    after_rerun = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in out.iterdir()}
+    assert after_rerun == before_rerun
+    assert not (tmp_path / ".cohort.kaleidoscope-work").exists()
+
+
+def test_cohort_manifest_mutation_blocks_publication(tmp_path: Path, monkeypatch) -> None:
+    results_root, manifest, _samples, _sample_root = _write_single_target_cohort(tmp_path)
+    out = tmp_path / "cohort"
+    load_records = cohort_module.load_accepted_origin_records
+
+    def mutate_manifest_after_loading(*args, **kwargs):
+        loaded = load_records(*args, **kwargs)
+        manifest.write_text(manifest.read_text().replace("A\t", "B\t", 1))
+        return loaded
+
+    monkeypatch.setattr(cohort_module, "load_accepted_origin_records", mutate_manifest_after_loading)
+    with pytest.raises(ValueError, match="run input changed while it was being processed"):
+        build_cohort_attribution(
+            results_root=results_root,
+            manifest=manifest,
+            out_dir=out,
+            exclude_sample=None,
+            min_len=8,
+            max_len=40,
+        )
+
+    assert not out.exists()
+    assert (tmp_path / ".cohort.kaleidoscope-work").is_dir()
+
+
+def test_expected_cohort_inputs_stat_large_sources_without_rehashing(tmp_path: Path, monkeypatch) -> None:
+    predictions = tmp_path / "sample.csv"
+    spectrum_hdf = tmp_path / "sample.hdf"
+    predictions.write_text("predictions")
+    spectrum_hdf.write_bytes(b"spectra")
+    manifest = pd.DataFrame(
+        {
+            "sample": ["A"],
+            "predictions": [str(predictions)],
+            "spectrum_hdf": [str(spectrum_hdf)],
+            "somatic_vcf": ["-"],
+            "germline_candidate_vcf": ["-"],
+            "ig_airr": ["-"],
+            "donor": ["A"],
+            "variant_sample": ["-"],
+        }
+    ).set_index("sample")
+    open_path = Path.open
+
+    def reject_content_reads(path, *args, **kwargs):
+        if path in {predictions, spectrum_hdf}:
+            raise AssertionError(f"unexpected content read: {path}")
+        return open_path(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", reject_content_reads)
+    inputs = _expected_input_contract(manifest, "A")
+
+    assert set(inputs["predictions"]) == {"path", "size", "mtime_ns"}
+    assert set(inputs["spectrum_hdf"]) == {"path", "size", "mtime_ns"}

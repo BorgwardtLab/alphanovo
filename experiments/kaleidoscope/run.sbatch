@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=kaleidoscope
-#SBATCH --partition=p.hpcl94c
-#SBATCH --cpus-per-task=32
+#SBATCH --partition=p.hpcl94c,p.hpcl93,p.hpcl8
+#SBATCH --cpus-per-task=24
 #SBATCH --mem=96G
 #SBATCH --time=24:00:00
 #SBATCH --output=logs/kaleidoscope_%A_%a.out
@@ -13,7 +13,7 @@
 
 set -euo pipefail
 : "${SLURM_ARRAY_TASK_ID:?submit with --array=1-N}"
-: "${MANIFEST:?set MANIFEST to sample, predictions, mutect2_vcf, ig_airr, optional donor, variant_preparation, and variant_sample TSV columns}"
+: "${MANIFEST:?set MANIFEST to the eight-column Kaleidoscope input TSV}"
 : "${REF_FASTA:?set REF_FASTA to the reference genome FASTA}"
 : "${GTF:?set GTF to the annotation GTF}"
 
@@ -24,35 +24,25 @@ if [[ -z "$row" ]]; then
   echo "No manifest row for array task ${SLURM_ARRAY_TASK_ID}" >&2
   exit 1
 fi
-IFS=$'\t' read -r SAMPLE PRED MUT AIRR DONOR VARIANT_PREPARATION VARIANT_SAMPLE <<< "$row"
-if [[ -z "$SAMPLE" || -z "$PRED" ]]; then
-  echo "Manifest row ${SLURM_ARRAY_TASK_ID} must provide sample and predictions" >&2
-  exit 1
-fi
-if [[ -n "$VARIANT_PREPARATION" && "$VARIANT_PREPARATION" != "-" && ! -s "$VARIANT_PREPARATION" ]]; then
-  echo "Variant preparation marker is missing or empty: ${VARIANT_PREPARATION}" >&2
-  exit 1
-fi
-if [[ -n "$MUT" && "$MUT" != "-" && ( -z "$VARIANT_PREPARATION" || "$VARIANT_PREPARATION" == "-" ) ]]; then
-  echo "Small-variant input requires a preparation marker" >&2
-  exit 1
-fi
-if [[ ( -z "$MUT" || "$MUT" == "-" ) && -n "$VARIANT_PREPARATION" && "$VARIANT_PREPARATION" != "-" ]]; then
-  echo "Variant preparation marker requires a small-variant input" >&2
+IFS=$'\t' read -r SAMPLE PRED HDF SOMATIC GERMLINE AIRR DONOR VARIANT_SAMPLE <<< "$row"
+if [[ -z "$SAMPLE" || -z "$PRED" || -z "$HDF" ]]; then
+  echo "Manifest row ${SLURM_ARRAY_TASK_ID} must provide sample, predictions, and spectrum_hdf" >&2
   exit 1
 fi
 
-MUT_ARGS=()
-if [[ -n "$MUT" && "$MUT" != "-" ]]; then
-  MUT_ARGS=(--mutect2-vcf "$MUT")
-fi
-PREPARATION_ARGS=()
-if [[ -n "$VARIANT_PREPARATION" && "$VARIANT_PREPARATION" != "-" ]]; then
+VARIANT_ARGS=()
+if [[ -n "$SOMATIC" && "$SOMATIC" != "-" ]]; then
   if [[ -z "$VARIANT_SAMPLE" || "$VARIANT_SAMPLE" == "-" ]]; then
-    echo "Prepared variants require an explicit variant-source sample identity" >&2
+    echo "Somatic variants require a variant-source sample identity" >&2
     exit 1
   fi
-  PREPARATION_ARGS=(--variant-preparation "$VARIANT_PREPARATION" --variant-sample "$VARIANT_SAMPLE")
+  VARIANT_ARGS=(--somatic-vcf "$SOMATIC" --variant-sample "$VARIANT_SAMPLE")
+  if [[ -n "$GERMLINE" && "$GERMLINE" != "-" ]]; then
+    VARIANT_ARGS+=(--germline-candidate-vcf "$GERMLINE")
+  fi
+elif [[ -n "$GERMLINE" && "$GERMLINE" != "-" ]]; then
+  echo "Germline candidates require a somatic VCF" >&2
+  exit 1
 fi
 AIRR_ARGS=()
 if [[ -n "$AIRR" && "$AIRR" != "-" ]]; then
@@ -62,10 +52,10 @@ fi
 uv run kaleidoscope run \
   --sample "$SAMPLE" \
   --predictions "$PRED" \
+  --spectrum-hdf "$HDF" \
   --ref-fasta "$REF_FASTA" \
   --gtf "$GTF" \
-  "${MUT_ARGS[@]}" \
-  "${PREPARATION_ARGS[@]}" \
+  "${VARIANT_ARGS[@]}" \
   "${AIRR_ARGS[@]}" \
   --out-dir "$OUT_ROOT/$SAMPLE" \
   --q-cutoff "${Q_CUTOFF:-0.01}" \

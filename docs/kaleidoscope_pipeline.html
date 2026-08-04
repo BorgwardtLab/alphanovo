@@ -229,16 +229,16 @@
   <main>
     <header>
       <h1>Kaleidoscope pipeline</h1>
-      <p>From de novo peptide predictions and sample variants to calibrated, locus-resolved proteogenomic assignments.</p>
+      <p>From direct de novo prediction, spectrum, genome, variant, and repertoire inputs to calibrated, locus-resolved proteogenomic assignments.</p>
     </header>
 
     <section class="pipeline" aria-label="Kaleidoscope end-to-end flow">
       <article class="stage">
         <div class="stage-head"><span class="number">1</span><h2>Load sample inputs</h2></div>
         <div class="cards">
-          <div class="card"><strong>Certified AlphaNovo predictions</strong><span>One finite rank-zero score per source-HDF spectrum; native completion evidence or an immutable legacy certification binds source identities, expected count, and output digest, while unsupported-residue rows are counted and excluded from search</span></div>
+          <div class="card"><strong>AlphaNovo predictions + spectrum HDF</strong><span>Read both original sources from stable snapshots; verify one finite rank-zero score for every source-HDF spectrum inside the run, while counting and excluding unsupported-residue rows</span></div>
           <div class="card"><strong>Reference FASTA + GTF</strong><span>SHA-256-bound genome sequence, exons, CDS frames, and annotation categories</span></div>
-          <div class="card optional"><strong>Prepared small variants</strong><span>Complete, terminal-newline-validated PASS sources produce normalized biallelic variants plus an atomic audit marker binding sample identity, source files, excluded reference-absent contigs, filtering contract, and output digest</span></div>
+          <div class="card optional"><strong>Raw small-variant sources</strong><span>A curated somatic VCF and optional tumor-only germline-candidate VCF are bound directly to the run with an explicit variant-source sample identity</span></div>
           <div class="card optional"><strong>AIRR TSV</strong><span>Productive, fully annotated IGH, IGK, and IGL amino-acid records selected from one hashed file snapshot with exclusion counts retained in run diagnostics</span></div>
         </div>
       </article>
@@ -248,7 +248,7 @@
         <div class="cards">
           <div class="card"><strong>Source + isobaric patterns</strong><span>Search each I/L-canonicalized source exactly; only authoritative brackets expand all configured exact mass-equivalent residue combinations and orderings</span></div>
           <div class="card"><strong>Fragment evidence</strong><span>Filter candidates by charge/isotope-aware precursor m/z, then require complementary b/y matches at 20 ppm; emit one realization or an unresolved bag</span></div>
-          <div class="card"><strong>Variants + coordinates</strong><span>Validate literal PASS alleles and build exact maps back to 0-based reference intervals and event positions</span></div>
+          <div class="card"><strong>Variants + coordinates</strong><span>Prepare normalized biallelic PASS alleles in hidden run scratch, validate reference bases and source identity, and retain filtering counts and exact coordinate maps in final metadata</span></div>
         </div>
       </article>
 
@@ -288,22 +288,22 @@
           <div class="card"><strong>provenance.parquet</strong><span>Complete Q-free target mappings with stable mapping and physical-locus IDs, exact segments, variants, and search evidence</span></div>
           <div class="card"><strong>airr_null_scores.parquet</strong><span>Audit every null replicate × spectrum match used by AIRR calibration, including raw score and peptide length</span></div>
           <div class="card"><strong>Summary tables</strong><span>Peptide, category, spectrum-state, mapping, locus, and spectrum-to-mapping counts before and after control, plus bound AIRR null source, eligibility, per-length, tested-length, and zero-match diagnostics</span></div>
-          <div class="card"><strong>Atomic output generation</strong><span>Hash and size every artifact, write the manifest last, then expose all deliverables through one generation symlink; leased readers verify and retain one complete snapshot</span></div>
+          <div class="card"><strong>Direct immutable result</strong><span>Embed one identical audit contract in every Parquet file, bind each CSV by digest and size, atomically rename the completed directory into place, and delete successful scratch; failed request-bound scratch remains resumable</span></div>
         </div>
       </article>
       <article class="stage">
         <div class="stage-head"><span class="number">7</span><h2>Attribute an audited cohort</h2></div>
         <div class="cards">
-          <div class="card"><strong>Bind completed generations</strong><span>Verify output digests and manifest input identities; recompute bound AIRR fixed-null statistics; require one shared reference, annotation, search, and statistical-control contract</span></div>
+          <div class="card"><strong>Bind completed results</strong><span>Verify identical embedded Parquet contracts and bound CSV identities; recompute AIRR fixed-null statistics; require one shared reference, annotation, search, and statistical-control contract</span></div>
           <div class="card"><strong>Report genomic evidence</strong><span>Distinguish reference-compatible, mixed reference/variant, and variant-dependent selected-origin realizations without claiming cross-donor genomic privacy</span></div>
           <div class="card"><strong>Measure AIRR prevalence</strong><span>Search every accepted IG peptide across every explicitly identified donor repertoire; report repertoire-unique/shared status, MS-detected donors, and junction support</span></div>
-          <div class="card"><strong>Cohort deliverables</strong><span>Hash and publish sample_origin_status.csv, ig_peptide_prevalence.csv, and their contract-bound attribution_manifest.json as one atomic generation</span></div>
+          <div class="card"><strong>Cohort deliverables</strong><span>Publish cohort_origin_records.parquet plus sample_origin_status.csv and ig_peptide_prevalence.csv as one direct immutable directory; the Parquet metadata binds the cohort contract and both CSV identities</span></div>
         </div>
       </article>
 
     </section>
 
-    <footer>Entrypoints: <code>kaleidoscope run</code> · <code>kaleidoscope recalibrate</code> · Per-sample mapping and audited cohort attribution; downstream analysis owns plotting.</footer>
+    <footer>Entrypoint: <code>kaleidoscope run</code> · Per-sample mapping and audited cohort attribution; downstream analysis owns plotting.</footer>
   </main>
 </body>
 </html>

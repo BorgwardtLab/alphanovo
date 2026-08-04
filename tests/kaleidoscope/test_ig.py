@@ -299,7 +299,6 @@ def test_airr_selection_counts_productive_rows_missing_required_annotations(tmp_
 
     assert [record.record_id for record in records] == ["retained", "fallback-cdr3"]
     assert selection == {
-        "version": 2,
         "input_rows": 4,
         "excluded_nonproductive": 0,
         "excluded_non_ig_locus": 0,
@@ -323,7 +322,7 @@ def test_airr_selection_excludes_productive_eligible_rows_without_record_ids(tmp
     records, _identity, selection = read_airr_with_selection(airr)
 
     assert [record.record_id for record in records] == ["fallback-id"]
-    assert selection["version"] == 2
+    assert "version" not in selection
     assert selection["input_rows"] == 2
     assert selection["excluded_missing_record_id"] == 1
     assert selection["retained_records"] == 1

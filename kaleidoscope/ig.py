@@ -157,7 +157,6 @@ def _read_airr_rows(handle: TextIO) -> tuple[list[AirrRecord], dict[str, int]]: 
     records: list[AirrRecord] = []
     seen_ids: set[str] = set()
     selection = {
-        "version": 2,
         "input_rows": 0,
         "excluded_nonproductive": 0,
         "excluded_non_ig_locus": 0,

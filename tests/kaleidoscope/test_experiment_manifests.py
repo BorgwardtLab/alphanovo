@@ -4,69 +4,60 @@ import pandas as pd
 import pytest
 
 EXPERIMENT_ROOT = Path(__file__).parents[2] / "experiments" / "kaleidoscope"
+MANIFEST_COLUMNS = [
+    "sample",
+    "predictions",
+    "spectrum_hdf",
+    "somatic_vcf",
+    "germline_candidate_vcf",
+    "ig_airr",
+    "donor",
+    "variant_sample",
+]
+
+
+def _manifest(cohort: str) -> pd.DataFrame:
+    name = "plasma_wgs_airr_manifest.tsv" if cohort == "plasma" else "mpnst_manifest.tsv"
+    return pd.read_csv(
+        EXPERIMENT_ROOT / name,
+        sep="\t",
+        dtype=str,
+        keep_default_na=False,
+    )
 
 
 @pytest.mark.parametrize("cohort", ["plasma", "mpnst"])
-def test_run_manifests_use_every_certified_prediction_output(cohort):
-    certification = pd.read_csv(
-        EXPERIMENT_ROOT / f"{cohort}_prediction_certification_manifest.tsv",
-        sep="\t",
-        dtype=str,
-    )
-    run_name = "plasma_wgs_airr_manifest.tsv" if cohort == "plasma" else "mpnst_manifest.tsv"
-    run_manifest = pd.read_csv(EXPERIMENT_ROOT / run_name, sep="\t", dtype=str).set_index("sample")
+def test_run_manifests_bind_direct_prediction_and_spectrum_inputs(cohort):
+    manifest = _manifest(cohort)
 
-    expected_outputs = {}
-    for row in certification.itertuples(index=False):
-        source = Path(row.source_csv)
+    assert manifest.columns.tolist() == MANIFEST_COLUMNS
+    assert manifest["sample"].is_unique
+    for row in manifest.itertuples(index=False):
+        source = Path(row.predictions)
         spectrum_hdf = Path(row.spectrum_hdf)
-        sample = Path(row.out_dir).name
-        assert sample in source.stem.split("_")
-        assert spectrum_hdf.name == source.name.removesuffix("_predictions.csv") + ".hdf"
-        expected_outputs[sample] = str(Path(row.out_dir) / source.name)
-
-    assert run_manifest["predictions"].to_dict() == expected_outputs
+        acquisition = source.name.removesuffix("_predictions_enriched.csv").removesuffix("_predictions.csv")
+        assert row.sample in acquisition.split("_")
+        assert spectrum_hdf.name == f"{acquisition}.hdf"
+        assert "kaleidoscope_certified_predictions" not in row.predictions
 
 
 @pytest.mark.parametrize("cohort", ["plasma", "mpnst"])
-def test_run_manifests_use_every_prepared_variant_generation(cohort):
-    preparation = pd.read_csv(
-        EXPERIMENT_ROOT / f"{cohort}_variant_preparation_manifest.tsv",
-        sep="\t",
-        dtype=str,
-        keep_default_na=False,
-    ).set_index("variant_sample")
-    run_name = "plasma_wgs_airr_manifest.tsv" if cohort == "plasma" else "mpnst_manifest.tsv"
-    run_manifest = pd.read_csv(
-        EXPERIMENT_ROOT / run_name,
-        sep="\t",
-        dtype=str,
-        keep_default_na=False,
-    )
-    prepared_runs = run_manifest.loc[run_manifest["variant_sample"].ne("-")]
+def test_run_manifests_bind_direct_variant_inputs(cohort):
+    manifest = _manifest(cohort)
+    variant_runs = manifest.loc[manifest["variant_sample"].ne("-")]
+    reference_only = manifest.loc[manifest["variant_sample"].eq("-")]
 
-    assert set(prepared_runs["variant_sample"]) == set(preparation.index)
-    for row in prepared_runs.itertuples(index=False):
-        expected = preparation.loc[row.variant_sample]
-        assert row.mutect2_vcf == expected["output_vcf"]
-        assert row.variant_preparation == expected["summary_json"]
+    assert variant_runs["somatic_vcf"].ne("-").all()
+    assert variant_runs["germline_candidate_vcf"].eq("-").all()
+    assert reference_only["somatic_vcf"].eq("-").all()
+    assert reference_only["germline_candidate_vcf"].eq("-").all()
+    for row in variant_runs.itertuples(index=False):
+        assert Path(row.somatic_vcf).name == f"{row.variant_sample}.Tumor.Mutect2.vcf"
+        assert "kaleidoscope_variant_preparations" not in row.somatic_vcf
 
 
 def test_plasma_manifest_keeps_sample_variant_and_airr_identities_aligned():
-    manifest = pd.read_csv(
-        EXPERIMENT_ROOT / "plasma_wgs_airr_manifest.tsv",
-        sep="\t",
-        dtype=str,
-        keep_default_na=False,
-    )
-    preparation = pd.read_csv(
-        EXPERIMENT_ROOT / "plasma_variant_preparation_manifest.tsv",
-        sep="\t",
-        dtype=str,
-    ).set_index("variant_sample")
-    for variant_sample, source in preparation["somatic_vcf"].items():
-        assert Path(source).name == f"{variant_sample}.Tumor.Mutect2.vcf"
-        assert "plasma_lab_wgs" not in source
+    manifest = _manifest("plasma")
 
     for row in manifest.itertuples(index=False):
         sample_number = int(row.sample.removeprefix("Ind"))
@@ -74,18 +65,13 @@ def test_plasma_manifest_keeps_sample_variant_and_airr_identities_aligned():
         assert row.donor == row.sample
         assert Path(row.ig_airr).parent.name == f"sample_S{sample_number:02d}"
         if row.sample == "Ind4":
-            assert (row.mutect2_vcf, row.variant_preparation, row.variant_sample) == ("-", "-", "-")
+            assert (row.somatic_vcf, row.germline_candidate_vcf, row.variant_sample) == ("-", "-", "-")
         else:
             assert row.variant_sample == variant_sample
 
 
 def test_mpnst_manifest_keeps_prediction_and_variant_sources_aligned():
-    manifest = pd.read_csv(
-        EXPERIMENT_ROOT / "mpnst_manifest.tsv",
-        sep="\t",
-        dtype=str,
-        keep_default_na=False,
-    ).set_index("sample")
+    manifest = _manifest("mpnst").set_index("sample")
     expected_variants = {
         "C7": "NF90-8",
         "C8": "NF90-8",

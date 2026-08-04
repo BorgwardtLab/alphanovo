@@ -1,8 +1,8 @@
 """Build cohort-level origin and repertoire attribution from Kaleidoscope outputs."""
 
-import hashlib
 import json
 import math
+import shutil
 from collections.abc import Mapping
 from contextlib import ExitStack
 from pathlib import Path
@@ -15,14 +15,12 @@ from loguru import logger
 
 from kaleidoscope.annotate import CATEGORY_PRIORITY, collapse_priority
 from kaleidoscope.cli import (
+    RUN_CSV_FILES,
+    RUN_PARQUET_FILES,
+    RUN_RESULT_FILES,
     content_file_identity,
+    content_file_snapshot,
     file_identity,
-    generation_reader,
-    generation_stage,
-    prediction_file_identity,
-    publish_generation,
-    validate_output_path,
-    variant_preparation_identity,
 )
 from kaleidoscope.competition import (
     AIRR_NULL_REPLICATES,
@@ -41,6 +39,15 @@ from kaleidoscope.deliverables import (
     annotate_psm_locations,
 )
 from kaleidoscope.ig import airr_peptide_presence_snapshot
+from kaleidoscope.result_io import (
+    ATTRIBUTION_CONTRACT_KEY,
+    RUN_CONTRACT_KEY,
+    contract_digest,
+    publish_result_directory,
+    result_workspace,
+    validate_parquet_contracts,
+    write_parquet,
+)
 
 _REQUIRED_PSM_RESULT_COLUMNS = frozenset(PSM_RESULT_DTYPES)
 _LOCATION_FIELDS = (
@@ -56,17 +63,22 @@ _LOCATION_FIELDS = (
     "variant_compatible",
     "variant_dependent",
 )
-_RUN_OUTPUT_FILES = (
-    "airr_null_scores.parquet",
-    "psm_results.parquet",
-    "psm_mappings.parquet",
-    "provenance.parquet",
-    "mapping_summary.csv",
-    "peptide_candidates.csv",
-    "category_split.csv",
-    "category_summary.csv",
+_RUN_OUTPUT_FILES = tuple(sorted(RUN_RESULT_FILES))
+_ATTRIBUTION_PARQUET_FILES = ("cohort_origin_records.parquet",)
+_ATTRIBUTION_CSV_FILES = ("sample_origin_status.csv", "ig_peptide_prevalence.csv")
+_ATTRIBUTION_RESULT_FILES = frozenset((*_ATTRIBUTION_PARQUET_FILES, *_ATTRIBUTION_CSV_FILES))
+_MANIFEST_COLUMNS = frozenset(
+    {
+        "sample",
+        "predictions",
+        "spectrum_hdf",
+        "somatic_vcf",
+        "germline_candidate_vcf",
+        "ig_airr",
+        "donor",
+        "variant_sample",
+    }
 )
-_SOURCE_OUTPUT_FILES = ("run_manifest.json", *_RUN_OUTPUT_FILES)
 
 
 def _is_safe_sample_id(sample: object) -> bool:
@@ -106,26 +118,61 @@ def _resolve_sample_roots(
     return sample_roots
 
 
+def _validate_manifest_schema(manifest: pd.DataFrame) -> None:
+    removed_columns = {"manta_vcf", "mutect2_vcf", "variant_preparation"}.intersection(manifest.columns)
+    if removed_columns:
+        raise ValueError(f"Manifest contains removed preflight columns: {sorted(removed_columns)}")
+    missing_columns = _MANIFEST_COLUMNS.difference(manifest.columns)
+    if missing_columns:
+        raise ValueError(f"Manifest is missing required columns: {sorted(missing_columns)}")
+    unexpected_columns = set(manifest.columns).difference(_MANIFEST_COLUMNS)
+    if unexpected_columns:
+        raise ValueError(f"Manifest contains unexpected columns: {sorted(unexpected_columns)}")
+
+
+def _validate_manifest_rows(manifest: pd.DataFrame) -> None:
+    invalid_samples = [repr(sample) for sample in manifest["sample"] if not _is_safe_sample_id(sample)]
+    if invalid_samples:
+        raise ValueError(f"Manifest contains unsafe sample IDs: {invalid_samples}")
+    duplicate_samples = sorted(manifest.loc[manifest["sample"].duplicated(), "sample"].unique())
+    if duplicate_samples:
+        raise ValueError(f"Manifest contains duplicate samples: {duplicate_samples}")
+    for row in manifest.itertuples(index=False):
+        required_values = {
+            "predictions": row.predictions,
+            "spectrum_hdf": row.spectrum_hdf,
+            "donor": row.donor,
+        }
+        missing_values = [
+            column
+            for column, value in required_values.items()
+            if not isinstance(value, str) or value.strip() in {"", "-", "."}
+        ]
+        if missing_values:
+            raise ValueError(f"{row.sample}: manifest is missing required values: {missing_values}")
+        somatic_vcf = _optional_manifest_input(row.somatic_vcf)
+        germline_candidate_vcf = _optional_manifest_input(row.germline_candidate_vcf)
+        variant_sample = _optional_manifest_input(row.variant_sample)
+        if germline_candidate_vcf is not None and somatic_vcf is None:
+            raise ValueError(f"{row.sample}: germline candidates require a somatic VCF")
+        if somatic_vcf is not None and variant_sample is None:
+            raise ValueError(f"{row.sample}: somatic variants require variant_sample")
+        if somatic_vcf is None and variant_sample is not None:
+            raise ValueError(f"{row.sample}: variant_sample requires a somatic VCF")
+
+
 def _load_manifest(
-    manifest_path: Path,
+    manifest_source: Path | pd.DataFrame,
     results_root: Path,
     samples: tuple[str, ...],
 ) -> tuple[pd.DataFrame, dict[str, Path]]:
     if not samples:
         raise ValueError("At least one sample is required")
-    manifest_table = _read_manifest_table(manifest_path)
-    missing_columns = {"sample", "predictions", "mutect2_vcf"}.difference(manifest_table.columns)
-    if missing_columns:
-        raise ValueError(f"Manifest is missing required columns: {sorted(missing_columns)}")
-    removed_columns = {"manta_vcf"}.intersection(manifest_table.columns)
-    if removed_columns:
-        raise ValueError(f"Manifest contains removed structural-variant columns: {sorted(removed_columns)}")
-    invalid_samples = [repr(sample) for sample in manifest_table["sample"] if not _is_safe_sample_id(sample)]
-    if invalid_samples:
-        raise ValueError(f"Manifest contains unsafe sample IDs: {invalid_samples}")
-    duplicate_samples = sorted(manifest_table.loc[manifest_table["sample"].duplicated(), "sample"].unique())
-    if duplicate_samples:
-        raise ValueError(f"Manifest contains duplicate samples: {duplicate_samples}")
+    manifest_table = (
+        manifest_source.copy() if isinstance(manifest_source, pd.DataFrame) else _read_manifest_table(manifest_source)
+    )
+    _validate_manifest_schema(manifest_table)
+    _validate_manifest_rows(manifest_table)
     manifest = manifest_table.set_index("sample")
     missing_samples = sorted(set(samples).difference(manifest.index))
     if missing_samples:
@@ -142,31 +189,26 @@ def _optional_manifest_input(value: object) -> str | None:
 def _expected_input_contract(
     manifest: pd.DataFrame,
     sample: str,
-) -> dict[str, dict[str, object] | None]:
-    variant_vcf = _optional_manifest_input(manifest.loc[sample, "mutect2_vcf"])
-    preparation_marker = (
-        _optional_manifest_input(manifest.loc[sample, "variant_preparation"])
-        if "variant_preparation" in manifest
-        else None
-    )
-    variant_sample = (
-        _optional_manifest_input(manifest.loc[sample, "variant_sample"])
-        if preparation_marker is not None and "variant_sample" in manifest
-        else None
-    )
+) -> dict[str, object]:
+    def identity(column: str) -> dict[str, object] | None:
+        return file_identity(_optional_manifest_input(manifest.loc[sample, column]))
+
+    prediction_path = _optional_manifest_input(manifest.loc[sample, "predictions"])
+    spectrum_hdf_path = _optional_manifest_input(manifest.loc[sample, "spectrum_hdf"])
+    if prediction_path is None or spectrum_hdf_path is None:
+        raise ValueError(f"{sample}: predictions and spectrum_hdf paths are required")
+    predictions = file_identity(prediction_path)
+    spectrum_hdf = file_identity(spectrum_hdf_path)
+    assert predictions is not None
+    assert spectrum_hdf is not None
+    somatic_vcf = identity("somatic_vcf")
     return {
-        "predictions": prediction_file_identity(str(manifest.loc[sample, "predictions"])),
-        "mutect2_vcf": content_file_identity(variant_vcf),
-        "variant_preparation": variant_preparation_identity(
-            preparation_marker,
-            variant_vcf,
-            None,
-            variant_sample,
-            verify_digest=False,
-        ),
-        "ig_airr": content_file_identity(
-            _optional_manifest_input(manifest.loc[sample, "ig_airr"]) if "ig_airr" in manifest else None
-        ),
+        "predictions": predictions,
+        "spectrum_hdf": spectrum_hdf,
+        "somatic_vcf": somatic_vcf,
+        "germline_candidate_vcf": identity("germline_candidate_vcf"),
+        "ig_airr": identity("ig_airr"),
+        "variant_sample": _optional_manifest_input(manifest.loc[sample, "variant_sample"]),
     }
 
 
@@ -200,7 +242,7 @@ def _is_file_identity(value: object) -> bool:
 
 
 def _is_content_file_identity(value: object) -> bool:
-    if not isinstance(value, dict) or set(value) != {"path", "size", "mtime_ns", "sha256"}:
+    if not isinstance(value, dict) or not {"path", "size", "mtime_ns", "sha256"} <= set(value):
         return False
     core = {name: value[name] for name in ("path", "size", "mtime_ns")}
     digest = value["sha256"]
@@ -212,110 +254,89 @@ def _is_content_file_identity(value: object) -> bool:
     )
 
 
-def _content_identity(path: Path) -> dict[str, object]:
-    identity = file_identity(path)
-    assert identity is not None
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    identity["sha256"] = digest.hexdigest()
-    return identity
-
-
-def _validate_output_contract(sample: str, sample_root: Path, value: object) -> None:
-    if not isinstance(value, dict) or set(value) != set(_RUN_OUTPUT_FILES):
-        raise ValueError(f"{sample}: run manifest has an invalid output artifact inventory")
-    for filename in _RUN_OUTPUT_FILES:
-        identity = value[filename]
-        if (
-            not isinstance(identity, dict)
-            or set(identity) != {"sha256", "size"}
-            or not isinstance(identity["sha256"], str)
-            or len(identity["sha256"]) != 64
-            or any(character not in "0123456789abcdef" for character in identity["sha256"])
-            or not isinstance(identity["size"], int)
-            or isinstance(identity["size"], bool)
-            or identity["size"] < 0
-        ):
-            raise ValueError(f"{sample}: run manifest has an invalid identity for {filename}")
-        observed = _content_identity(sample_root / filename)
-        if identity != {"sha256": observed["sha256"], "size": observed["size"]}:
-            raise ValueError(f"{sample}: published output artifact does not match its manifest: {filename}")
-
-
-def _is_prediction_identity(value: object) -> bool:
-    if not isinstance(value, dict) or set(value) != {
-        "path",
-        "size",
-        "mtime_ns",
-        "integrity",
-    }:
+def _is_search_implementation_identity(value: object) -> bool:
+    if not isinstance(value, dict) or set(value) != {"version", "sha256", "modules"}:
         return False
-    core = {name: value[name] for name in ("path", "size", "mtime_ns")}
-    integrity = value["integrity"]
-    required_integrity = {
-        "sha256",
-        "size",
-        "row_count",
-        "rank_zero_count",
-        "spec_idx_count",
-        "completion_path",
-        "completion_verified",
-        "expected_spec_idx_count",
-        "inference_batches_complete",
-        "source_files",
-    }
-    if not _is_file_identity(core) or not isinstance(integrity, dict) or set(integrity) != required_integrity:
-        return False
-    counts: dict[str, int] = {}
-    for field in ("size", "row_count", "rank_zero_count", "spec_idx_count"):
-        count = integrity[field]
-        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
-            return False
-        counts[field] = count
+    digest = value["sha256"]
+    modules = value["modules"]
     return (
-        isinstance(integrity["sha256"], str)
-        and len(integrity["sha256"]) == 64
-        and all(character in "0123456789abcdef" for character in integrity["sha256"])
-        and counts["size"] == value["size"]
-        and counts["rank_zero_count"] <= counts["row_count"]
-        and counts["spec_idx_count"] == counts["rank_zero_count"]
-        and integrity["expected_spec_idx_count"] == integrity["spec_idx_count"]
-        and integrity["inference_batches_complete"] is True
-        and isinstance(integrity["source_files"], list)
-        and bool(integrity["source_files"])
-        and all(_is_content_file_identity(identity) for identity in integrity["source_files"])
-        and isinstance(integrity["completion_path"], str)
-        and Path(integrity["completion_path"]).is_absolute()
-        and integrity["completion_verified"] is True
+        value["version"] == 1
+        and isinstance(digest, str)
+        and len(digest) == 64
+        and all(character in "0123456789abcdef" for character in digest)
+        and isinstance(modules, list)
+        and bool(modules)
+        and all(isinstance(module, str) and module for module in modules)
+        and len(set(modules)) == len(modules)
     )
 
 
-def _is_variant_preparation_identity(value: object) -> bool:
-    if not isinstance(value, dict) or set(value) != {"path", "size", "mtime_ns", "validation"}:
-        return False
-    core = {name: value[name] for name in ("path", "size", "mtime_ns")}
-    validation = value["validation"]
-    if (
-        not _is_file_identity(core)
-        or not isinstance(validation, dict)
-        or not isinstance(validation.get("output_vcf"), str)
-        or not isinstance(validation.get("public_output_vcf"), str)
-        or not isinstance(validation.get("sample"), str)
-    ):
-        return False
-    try:
-        current = variant_preparation_identity(
-            value["path"],
-            validation["public_output_vcf"],
-            None,
-            validation["sample"],
-            verify_digest=False,
+def _content_identity(path: Path) -> dict[str, object]:
+    identity = content_file_identity(path)
+    assert identity is not None
+    return identity
+
+
+def _validate_output_contract(sample: str, sample_root: Path, contract: Mapping[str, object]) -> None:
+    if sample_root.is_symlink() or not sample_root.is_dir():
+        raise ValueError(f"{sample}: source result must be a final direct directory")
+    observed_files = {path.name for path in sample_root.iterdir()}
+    if observed_files != set(_RUN_OUTPUT_FILES):
+        raise ValueError(
+            f"{sample}: source result has unexpected artifacts: "
+            f"expected={sorted(_RUN_OUTPUT_FILES)}, observed={sorted(observed_files)}"
         )
-    except (OSError, TypeError, ValueError):
+    if contract.get("artifacts") != sorted(RUN_RESULT_FILES):
+        raise ValueError(f"{sample}: embedded result contract has an invalid artifact inventory")
+    csv_artifacts = contract.get("csv_artifacts")
+    if not isinstance(csv_artifacts, dict) or set(csv_artifacts) != set(RUN_CSV_FILES):
+        raise ValueError(f"{sample}: embedded result contract has invalid CSV identities")
+    for filename in RUN_CSV_FILES:
+        identity = csv_artifacts[filename]
+        observed = _content_identity(sample_root / filename)
+        if (
+            not isinstance(identity, dict)
+            or set(identity) != {"sha256", "size"}
+            or identity != {"sha256": observed["sha256"], "size": observed["size"]}
+        ):
+            raise ValueError(f"{sample}: CSV artifact does not match embedded metadata: {filename}")
+
+
+def _is_prediction_identity(value: object) -> bool:
+    if not _is_content_file_identity(value):
         return False
-    return current == value
+    assert isinstance(value, dict)
+    integrity = value.get("integrity")
+    return isinstance(integrity, dict) and integrity.get("completion_verified") is True
+
+
+def _is_variant_preparation_identity(value: object) -> bool:
+    if not isinstance(value, dict):
+        return False
+    required = {
+        "sample",
+        "inputs",
+        "source_sample_identity",
+        "germline_candidate_contract",
+        "counts",
+        "prepared_vcf",
+    }
+    prepared = value.get("prepared_vcf")
+    return (
+        set(value) == required
+        and isinstance(value["sample"], str)
+        and isinstance(value["inputs"], dict)
+        and isinstance(value["source_sample_identity"], dict)
+        and isinstance(value["germline_candidate_contract"], dict)
+        and isinstance(value["counts"], dict)
+        and isinstance(prepared, dict)
+        and set(prepared) == {"sha256", "size"}
+        and isinstance(prepared["sha256"], str)
+        and len(prepared["sha256"]) == 64
+        and isinstance(prepared["size"], int)
+        and not isinstance(prepared["size"], bool)
+        and prepared["size"] >= 0
+    )
 
 
 def _load_mapping_summary(sample: str, sample_root: Path) -> tuple[pd.DataFrame, float]:
@@ -426,7 +447,6 @@ def _validate_airr_null_summary(  # noqa: C901
             raise ValueError(f"{sample}: run without an AIRR assay contains an AIRR null summary")
         return None
     required = {
-        "version",
         "seed",
         "replicates",
         "source_records",
@@ -441,8 +461,8 @@ def _validate_airr_null_summary(  # noqa: C901
     if not isinstance(value, dict) or set(value) != required:
         raise ValueError(f"{sample}: run manifest has an invalid AIRR null summary schema")
     summary = cast("dict[str, object]", value)
-    if summary["version"] != 2 or summary["seed"] != AIRR_NULL_SEED or summary["replicates"] != AIRR_NULL_REPLICATES:
-        raise ValueError(f"{sample}: run manifest has an unsupported AIRR null policy")
+    if summary["seed"] != AIRR_NULL_SEED or summary["replicates"] != AIRR_NULL_REPLICATES:
+        raise ValueError(f"{sample}: embedded result has an unsupported AIRR null policy")
     count_fields = (
         "source_records",
         "distinct_source_sequences",
@@ -483,7 +503,6 @@ def _validate_airr_null_summary(  # noqa: C901
 
 def _validate_airr_input_selection(sample: str, value: object) -> dict[str, int]:
     required = {
-        "version",
         "input_rows",
         "excluded_nonproductive",
         "excluded_non_ig_locus",
@@ -494,10 +513,10 @@ def _validate_airr_input_selection(sample: str, value: object) -> dict[str, int]
         "excluded_missing_record_id",
         "retained_records",
     }
-    if not isinstance(value, dict) or set(value) != required or value.get("version") != 2:
-        raise ValueError(f"{sample}: run manifest has an invalid AIRR input-selection summary")
+    if not isinstance(value, dict) or set(value) != required:
+        raise ValueError(f"{sample}: embedded result has an invalid AIRR input-selection summary")
     summary = cast("dict[str, int]", value)
-    count_fields = required - {"version"}
+    count_fields = required
     if any(
         not isinstance(summary[field], int) or isinstance(summary[field], bool) or summary[field] < 0
         for field in count_fields
@@ -579,62 +598,143 @@ def _validate_statistical_control(
 
 def _validate_input_contract(sample: str, value: object) -> dict[str, object]:
     if not isinstance(value, dict):
-        raise TypeError(f"{sample}: run manifest input contract must be an object")
+        raise TypeError(f"{sample}: embedded run input contract must be an object")
     contract = cast("dict[str, object]", value)
-    required_inputs = {"predictions", "ref_fasta", "gtf", "mutect2_vcf", "variant_preparation", "ig_airr"}
+    required_inputs = {
+        "predictions",
+        "spectrum_hdf",
+        "ref_fasta",
+        "gtf",
+        "somatic_vcf",
+        "germline_candidate_vcf",
+        "variant_preparation",
+        "ig_airr",
+    }
     if set(contract) != required_inputs:
-        raise ValueError(f"{sample}: run manifest input contract has unexpected or missing fields")
+        raise ValueError(f"{sample}: embedded run input contract has unexpected or missing fields")
     if not _is_prediction_identity(contract["predictions"]) or any(
-        not _is_content_file_identity(contract[name]) for name in ("ref_fasta", "gtf")
+        not _is_content_file_identity(contract[name]) for name in ("spectrum_hdf", "ref_fasta", "gtf")
     ):
-        raise ValueError(f"{sample}: run manifest has invalid required input identities")
-    if any(
-        contract[name] is not None and not _is_content_file_identity(contract[name])
-        for name in ("mutect2_vcf", "ig_airr")
-    ):
-        raise ValueError(f"{sample}: run manifest has invalid optional input identities")
-    if contract["variant_preparation"] is not None and not _is_variant_preparation_identity(
-        contract["variant_preparation"]
-    ):
-        raise ValueError(f"{sample}: run manifest has an invalid variant preparation identity")
+        raise ValueError(f"{sample}: embedded run metadata has invalid required input identities")
+    optional_inputs = ("somatic_vcf", "germline_candidate_vcf", "ig_airr")
+    if any(contract[name] is not None and not _is_content_file_identity(contract[name]) for name in optional_inputs):
+        raise ValueError(f"{sample}: embedded run metadata has invalid optional input identities")
+    preparation = contract["variant_preparation"]
+    if (preparation is None) != (contract["somatic_vcf"] is None):
+        raise ValueError(f"{sample}: variant preparation and somatic assay availability disagree")
+    if preparation is not None:
+        if not _is_variant_preparation_identity(preparation):
+            raise ValueError(f"{sample}: embedded variant preparation metadata is invalid")
+        assert isinstance(preparation, dict)
+        preparation_inputs = preparation["inputs"]
+        assert isinstance(preparation_inputs, dict)
+        expected = {
+            "somatic_vcf": contract["somatic_vcf"],
+            "germline_candidate_vcf": contract["germline_candidate_vcf"],
+            "reference_fasta": contract["ref_fasta"],
+        }
+        if preparation_inputs != expected:
+            raise ValueError(f"{sample}: variant preparation inputs disagree with run inputs")
     return contract
 
 
-def _load_run_search_contract(
+def _load_run_search_contract(  # noqa: C901
     sample: str,
     sample_root: Path,
     summary: pd.DataFrame,
     expected_inputs: Mapping[str, object],
-) -> tuple[dict[str, object], dict[str, object], dict[str, object], dict[str, object] | None]:
-    run_manifest = json.loads((sample_root / "run_manifest.json").read_text(encoding="utf-8"))
-    if not isinstance(run_manifest, dict):
-        raise TypeError(f"{sample}: run manifest must contain a JSON object")
-    required = {"version", "sample", "inputs", "search", "search_summary", "statistical_control", "outputs"}
-    if set(run_manifest) != required or run_manifest["version"] != 2:
-        raise ValueError(f"{sample}: run manifest has an unsupported schema")
-    if run_manifest.get("sample") != sample:
-        raise ValueError(f"{sample}: run manifest sample does not match the cohort manifest")
-    _validate_output_contract(sample, sample_root, run_manifest["outputs"])
-    search = _validate_search_contract(sample, run_manifest.get("search"))
-    inputs = _validate_input_contract(sample, run_manifest.get("inputs"))
+) -> tuple[
+    dict[str, object],
+    dict[str, object],
+    dict[str, object],
+    dict[str, object] | None,
+    dict[str, object],
+]:
+    result_contract = validate_parquet_contracts(
+        sample_root,
+        RUN_PARQUET_FILES,
+        metadata_key=RUN_CONTRACT_KEY,
+    )
+    required = {
+        "sample",
+        "request_digest",
+        "search_implementation",
+        "inputs",
+        "search",
+        "search_summary",
+        "execution",
+        "statistical_control",
+        "artifacts",
+        "csv_artifacts",
+    }
+    if set(result_contract) != required:
+        raise ValueError(f"{sample}: embedded run metadata has unexpected or missing fields")
+    if result_contract["sample"] != sample:
+        raise ValueError(f"{sample}: embedded sample identity does not match the cohort manifest")
+    _validate_output_contract(sample, sample_root, result_contract)
+    search = _validate_search_contract(sample, result_contract["search"])
+    inputs = _validate_input_contract(sample, result_contract["inputs"])
     airr_null_summary = _validate_search_summary(
         sample,
-        run_manifest.get("search_summary"),
+        result_contract["search_summary"],
         airr_assayed=inputs["ig_airr"] is not None,
     )
     _validate_airr_null_metrics(sample, summary, airr_null_summary)
+    q_cutoff = float(summary["q_cutoff"].iloc[0])
     statistical_control = _validate_statistical_control(
         sample,
-        run_manifest.get("statistical_control"),
-        float(summary["q_cutoff"].iloc[0]),
+        result_contract["statistical_control"],
+        q_cutoff,
     )
-    for name, expected in expected_inputs.items():
-        if inputs[name] != expected:
+    implementation = result_contract["search_implementation"]
+    if not _is_search_implementation_identity(implementation):
+        raise ValueError(f"{sample}: embedded search implementation identity is invalid")
+    assert isinstance(implementation, dict)
+    execution = result_contract["execution"]
+    if (
+        not isinstance(execution, dict)
+        or set(execution) != {"window_size", "workers"}
+        or not all(
+            isinstance(execution[name], int) and not isinstance(execution[name], bool) and execution[name] >= 1
+            for name in execution
+        )
+    ):
+        raise ValueError(f"{sample}: embedded execution contract is invalid")
+    request = {
+        "sample": sample,
+        "inputs": {name: value for name, value in inputs.items() if name != "variant_preparation"},
+        "search_implementation": implementation,
+        "parameters": {
+            "bag_min_seed": search["bag_min_seed"],
+            "ig_min_len": search["ig_min_len"],
+            "max_len": search["max_len"],
+            "min_len": search["min_len"],
+            "q_cutoff": q_cutoff,
+            "window_size": execution["window_size"],
+            "workers": execution["workers"],
+        },
+    }
+    if result_contract["request_digest"] != contract_digest(request):
+        raise ValueError(f"{sample}: embedded run request digest is invalid")
+    for name in ("predictions", "spectrum_hdf", "somatic_vcf", "germline_candidate_vcf", "ig_airr"):
+        expected = expected_inputs[name]
+        observed = inputs[name]
+        if expected is None:
+            matches = observed is None
+        elif isinstance(observed, dict) and isinstance(expected, dict):
+            matches = all(observed.get(field) == expected[field] for field in expected)
+        else:
+            matches = False
+        if not matches:
             raise ValueError(f"{sample}: cohort manifest {name} does not match the completed run")
+    preparation = inputs["variant_preparation"]
+    observed_variant_sample = preparation["sample"] if isinstance(preparation, dict) else None
+    if observed_variant_sample != expected_inputs["variant_sample"]:
+        raise ValueError(f"{sample}: cohort manifest variant_sample does not match the completed run")
     bag_min_seed = _metric_count(summary, sample, "bag_min_seed")
     if search["bag_min_seed"] != bag_min_seed:
-        raise ValueError(f"{sample}: run manifest and mapping summary disagree on bag_min_seed")
-    return search, inputs, statistical_control, airr_null_summary
+        raise ValueError(f"{sample}: embedded metadata and mapping summary disagree on bag_min_seed")
+    return search, inputs, statistical_control, airr_null_summary, implementation
 
 
 def _load_source_contract(
@@ -646,7 +746,7 @@ def _load_source_contract(
     first_sample = samples[0]
     first_root = sample_roots[first_sample]
     first_summary, q_cutoff = _load_mapping_summary(first_sample, first_root)
-    search, first_inputs, statistical_control, first_airr_null_summary = _load_run_search_contract(
+    search, first_inputs, statistical_control, first_airr_null_summary, implementation = _load_run_search_contract(
         first_sample,
         first_root,
         first_summary,
@@ -661,7 +761,13 @@ def _load_source_contract(
     for sample in samples[1:]:
         sample_root = sample_roots[sample]
         summary, sample_q_cutoff = _load_mapping_summary(sample, sample_root)
-        sample_search, inputs, sample_statistical_control, sample_airr_null_summary = _load_run_search_contract(
+        (
+            sample_search,
+            inputs,
+            sample_statistical_control,
+            sample_airr_null_summary,
+            sample_implementation,
+        ) = _load_run_search_contract(
             sample,
             sample_root,
             summary,
@@ -673,6 +779,8 @@ def _load_source_contract(
             raise ValueError(f"{sample}: run search contract differs from the cohort")
         if sample_statistical_control != statistical_control:
             raise ValueError(f"{sample}: run statistical control differs from the cohort")
+        if sample_implementation != implementation:
+            raise ValueError(f"{sample}: search implementation differs from the cohort")
         if any(inputs[name] != first_inputs[name] for name in ("ref_fasta", "gtf")):
             raise ValueError(f"{sample}: reference FASTA or GTF differs from the cohort")
         summaries[sample] = summary
@@ -684,14 +792,25 @@ def _load_source_contract(
         raise ValueError(
             "Repertoire attribution requires every included sample to have the same AIRR assay availability"
         )
-    small_variants_assayed = {sample: inputs["mutect2_vcf"] is not None for sample, inputs in sample_inputs.items()}
+    small_variants_assayed = {sample: inputs["somatic_vcf"] is not None for sample, inputs in sample_inputs.items()}
     return summaries, {
         "q_cutoff": q_cutoff,
         "search": search,
+        "search_implementation": implementation,
         "statistical_control": statistical_control,
         "reference_inputs": {name: first_inputs[name] for name in ("ref_fasta", "gtf")},
         "sample_inputs": {
-            sample: {name: inputs[name] for name in ("predictions", "mutect2_vcf", "variant_preparation", "ig_airr")}
+            sample: {
+                name: inputs[name]
+                for name in (
+                    "predictions",
+                    "spectrum_hdf",
+                    "somatic_vcf",
+                    "germline_candidate_vcf",
+                    "variant_preparation",
+                    "ig_airr",
+                )
+            }
             for sample, inputs in sample_inputs.items()
         },
         "airr_assayed": airr_assayed.pop(),
@@ -1117,6 +1236,8 @@ def _load_sample_origin_records(  # noqa: PLR0913
         raise ValueError(f"{sample}: accepted IG PSM has no compatible AIRR realization")
     return accepted[
         [
+            "sample",
+            "spec_idx",
             "peptide",
             "origin",
             "variant_compatible",
@@ -1248,7 +1369,7 @@ def _annotate_airr_presence(  # noqa: C901, PLR0912, PLR0915
 
 def load_accepted_origin_records(
     results_root: Path,
-    manifest_path: Path,
+    manifest_path: Path | pd.DataFrame,
     samples: tuple[str, ...],
     *,
     min_len: int = 8,
@@ -1260,8 +1381,8 @@ def load_accepted_origin_records(
     ----------
     results_root : pathlib.Path
         Directory containing one completed Kaleidoscope output per sample.
-    manifest_path : pathlib.Path
-        Cohort input manifest.
+    manifest_path : pathlib.Path or pandas.DataFrame
+        Cohort input manifest path or one already snapshot-bound parsed table.
     samples : tuple[str, ...]
         Samples to include.
     min_len, max_len : int
@@ -1272,58 +1393,57 @@ def load_accepted_origin_records(
     tuple[dict[str, pandas.DataFrame], dict[str, object]]
         Accepted spectrum records and their validated common run contract.
     """
-    manifest, public_roots = _load_manifest(manifest_path, results_root, samples)
-    with ExitStack() as leases:
-        sample_roots = {
-            sample: leases.enter_context(generation_reader(public_roots[sample], generation_marker="run_manifest.json"))
-            for sample in samples
-        }
-        summaries, source_contract = _load_source_contract(
-            manifest,
-            sample_roots,
-            samples,
-            (min_len, max_len),
+    manifest, sample_roots = _load_manifest(manifest_path, results_root, samples)
+    summaries, source_contract = _load_source_contract(
+        manifest,
+        sample_roots,
+        samples,
+        (min_len, max_len),
+    )
+    q_cutoff = float(source_contract["q_cutoff"])
+    small_variants_assayed = cast("dict[str, bool]", source_contract["small_variants_assayed"])
+    airr_assayed = bool(source_contract["airr_assayed"])
+    airr_null_summaries = cast(
+        "dict[str, dict[str, object] | None]",
+        source_contract["airr_null_summaries"],
+    )
+    search_contract = cast("dict[str, object]", source_contract["search"])
+    airr_null_min_len = max(min_len, cast("int", search_contract["ig_min_len"]))
+    records_by_sample = {
+        sample: _load_sample_origin_records(
+            sample,
+            sample_roots[sample],
+            summaries[sample],
+            q_cutoff,
+            small_variants_assayed=small_variants_assayed[sample],
+            airr_assayed=airr_assayed,
+            airr_null_min_len=airr_null_min_len,
+            airr_null_summary=airr_null_summaries[sample],
         )
-        q_cutoff = float(source_contract["q_cutoff"])
-        small_variants_assayed = cast("dict[str, bool]", source_contract["small_variants_assayed"])
-        airr_assayed = bool(source_contract["airr_assayed"])
-        airr_null_summaries = cast(
-            "dict[str, dict[str, object] | None]",
-            source_contract["airr_null_summaries"],
-        )
-        search_contract = cast("dict[str, object]", source_contract["search"])
-        airr_null_min_len = max(min_len, cast("int", search_contract["ig_min_len"]))
-        records_by_sample = {
-            sample: _load_sample_origin_records(
-                sample,
-                sample_roots[sample],
-                summaries[sample],
-                q_cutoff,
-                small_variants_assayed=small_variants_assayed[sample],
-                airr_assayed=airr_assayed,
-                airr_null_min_len=airr_null_min_len,
-                airr_null_summary=airr_null_summaries[sample],
-            )
-            for sample in samples
+        for sample in samples
+    }
+    records_by_sample, donor_by_sample, airr_scan_inputs = _annotate_airr_presence(
+        records_by_sample,
+        manifest,
+        samples,
+        source_contract,
+    )
+    source_contract["donor_by_sample"] = donor_by_sample
+    source_contract["airr_scan_inputs"] = airr_scan_inputs
+    source_contract["source_results"] = {
+        sample: {
+            "result_path": str(sample_roots[sample].resolve()),
+            "contract_sha256": contract_digest(
+                validate_parquet_contracts(
+                    sample_roots[sample],
+                    RUN_PARQUET_FILES,
+                    metadata_key=RUN_CONTRACT_KEY,
+                )
+            ),
         }
-        records_by_sample, donor_by_sample, airr_scan_inputs = _annotate_airr_presence(
-            records_by_sample,
-            manifest,
-            samples,
-            source_contract,
-        )
-        source_contract["donor_by_sample"] = donor_by_sample
-        source_contract["airr_scan_inputs"] = airr_scan_inputs
-        source_contract["source_generations"] = {
-            sample: {
-                "generation_path": str(sample_roots[sample]),
-                "files": {
-                    filename: _content_identity(sample_roots[sample] / filename) for filename in _SOURCE_OUTPUT_FILES
-                },
-            }
-            for sample in samples
-        }
-        return records_by_sample, source_contract
+        for sample in samples
+    }
+    return records_by_sample, source_contract
 
 
 def _small_variant_assay_availability(sample: str, records: pd.DataFrame) -> pd.Series:
@@ -1480,77 +1600,104 @@ def main(  # noqa: PLR0913
     max_len: int = typer.Option(40),
 ) -> None:
     """Generate auditable cohort-level origin and repertoire-attribution tables."""
-    manifest_table = _read_manifest_table(manifest)
-    excluded = set(exclude_sample or [])
-    unknown_exclusions = sorted(excluded.difference(manifest_table["sample"]))
-    if unknown_exclusions:
-        raise typer.BadParameter(f"Excluded samples absent from manifest: {unknown_exclusions}")
-    samples = tuple(sample for sample in manifest_table["sample"] if sample not in excluded)
+    manifest_snapshots = ExitStack()
+    workspace_lease = ExitStack()
+    try:
+        manifest_source, manifest_identity = manifest_snapshots.enter_context(content_file_snapshot(manifest))
+        assert manifest_source is not None
+        assert manifest_identity is not None
+        manifest_table = _read_manifest_table(Path(manifest_source))
+        excluded = set(exclude_sample or [])
+        unknown_exclusions = sorted(excluded.difference(manifest_table["sample"]))
+        if unknown_exclusions:
+            raise typer.BadParameter(f"Excluded samples absent from manifest: {unknown_exclusions}")
+        samples = tuple(sample for sample in manifest_table["sample"] if sample not in excluded)
+        request = {
+            "results_root": str(results_root.resolve()),
+            "manifest": manifest_identity,
+            "samples": list(samples),
+            "excluded_samples": sorted(excluded),
+            "min_len": min_len,
+            "max_len": max_len,
+        }
 
-    records, source_contract = load_accepted_origin_records(
-        results_root,
-        manifest,
-        samples,
-        min_len=min_len,
-        max_len=max_len,
-    )
-    classified, ig_prevalence = classify_origin_status(records)
-    counts = summarize_origin_status(classified)
-
-    metadata = {
-        "version": 2,
-        "results_root": str(results_root.resolve()),
-        "manifest": str(manifest.resolve()),
-        "samples": list(samples),
-        "excluded_samples": sorted(excluded),
-        "min_len": min_len,
-        "max_len": max_len,
-        "q_cutoff": source_contract["q_cutoff"],
-        "source_run_contract": source_contract,
-        "accepted_spectra": int(counts["n_spectra"].sum()),
-        "definitions": {
-            "genomic_variant_status_unavailable": (
-                "the sample's completed source run has no bound small-variant assay"
-            ),
-            "genomic_reference_compatible": (
-                "the sample has a bound small-variant assay and no selected-origin genomic realization "
-                "requires a variant"
-            ),
-            "genomic_mixed_reference_variant": (
-                "the sample has a bound small-variant assay and selected-origin genomic realizations include "
-                "both reference-compatible and variant-supported paths"
-            ),
-            "genomic_variant_dependent_unphased": (
-                "the sample has a bound small-variant assay and every selected-origin genomic realization is "
-                "variant-supported; phase is not modeled"
-            ),
-            "ig_repertoire_shared": (
-                "compatible peptide realization occurs in at least two distinct bound donor AIRR repertoires"
-            ),
-            "ig_repertoire_unique": (
-                "compatible peptide realization occurs in exactly one distinct bound donor AIRR repertoire"
-            ),
-            "n_ms_detected": "distinct donor IDs with an accepted IG-origin PSM for the peptide",
-        },
-    }
-    validate_output_path(out_dir, generation_marker="attribution_manifest.json")
-    with generation_stage(out_dir) as staged:
+        workspace = workspace_lease.enter_context(
+            result_workspace(out_dir, request, filenames=_ATTRIBUTION_RESULT_FILES)
+        )
+        records, source_contract = load_accepted_origin_records(
+            results_root,
+            manifest_table,
+            samples,
+            min_len=min_len,
+            max_len=max_len,
+        )
+        classified, ig_prevalence = classify_origin_status(records)
+        counts = summarize_origin_status(classified)
+        origin_records = pd.concat([classified[sample] for sample in samples], ignore_index=True)
+        if origin_records.duplicated(["sample", "spec_idx"]).any():
+            raise ValueError("cohort origin records contain duplicate sample/spec_idx identities")
+        contract = {
+            **request,
+            "request_digest": contract_digest(request),
+            "q_cutoff": source_contract["q_cutoff"],
+            "source_run_contract": source_contract,
+            "accepted_spectra": int(counts["n_spectra"].sum()),
+            "definitions": {
+                "genomic_variant_status_unavailable": (
+                    "the sample's completed source run has no bound small-variant assay"
+                ),
+                "genomic_reference_compatible": (
+                    "the sample has a bound small-variant assay and no selected-origin genomic realization "
+                    "requires a variant"
+                ),
+                "genomic_mixed_reference_variant": (
+                    "the sample has a bound small-variant assay and selected-origin genomic realizations include "
+                    "both reference-compatible and variant-supported paths"
+                ),
+                "genomic_variant_dependent_unphased": (
+                    "the sample has a bound small-variant assay and every selected-origin genomic realization is "
+                    "variant-supported; phase is not modeled"
+                ),
+                "ig_repertoire_shared": (
+                    "compatible peptide realization occurs in at least two distinct bound donor AIRR repertoires"
+                ),
+                "ig_repertoire_unique": (
+                    "compatible peptide realization occurs in exactly one distinct bound donor AIRR repertoire"
+                ),
+                "n_ms_detected": "distinct donor IDs with an accepted IG-origin PSM for the peptide",
+            },
+            "artifacts": sorted(_ATTRIBUTION_RESULT_FILES),
+        }
+        staged = workspace / "final"
+        if staged.exists():
+            shutil.rmtree(staged)
+        staged.mkdir()
         counts.to_csv(staged / "sample_origin_status.csv", index=False)
         ig_prevalence.to_csv(staged / "ig_peptide_prevalence.csv", index=False)
-        metadata["outputs"] = {}
-        for filename in ("sample_origin_status.csv", "ig_peptide_prevalence.csv"):
-            identity = _content_identity(staged / filename)
-            metadata["outputs"][filename] = {
-                "sha256": identity["sha256"],
-                "size": identity["size"],
+        contract["csv_artifacts"] = {
+            filename: {
+                key: value for key, value in _content_identity(staged / filename).items() if key in {"sha256", "size"}
             }
-        (staged / "attribution_manifest.json").write_text(
-            json.dumps(metadata, indent=2) + "\n",
-            encoding="utf-8",
+            for filename in _ATTRIBUTION_CSV_FILES
+        }
+        write_parquet(
+            origin_records,
+            staged / "cohort_origin_records.parquet",
+            metadata_key=ATTRIBUTION_CONTRACT_KEY,
+            contract=contract,
         )
-        publish_generation(staged, out_dir, generation_marker="attribution_manifest.json")
+        manifest_snapshots.close()
+        publish_result_directory(staged, out_dir, filenames=_ATTRIBUTION_RESULT_FILES)
+    finally:
+        try:
+            manifest_snapshots.close()
+        finally:
+            workspace_lease.close()
     logger.info(
-        "wrote {} accepted spectra across {} samples to {}", metadata["accepted_spectra"], len(samples), out_dir
+        "wrote {} accepted spectra across {} samples to {}",
+        contract["accepted_spectra"],
+        len(samples),
+        out_dir,
     )
 
 
