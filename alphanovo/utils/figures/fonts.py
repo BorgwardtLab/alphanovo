@@ -25,6 +25,8 @@ import subprocess
 
 from matplotlib import font_manager
 
+from alphanovo.utils.figures.defaults import plot_settings
+
 _HEROS_FILES = (
     "texgyreheros-regular.otf",
     "texgyreheros-bold.otf",
@@ -44,6 +46,16 @@ MANUSCRIPT_RCPARAMS = {
     "mathtext.it": "sans:italic",
     "mathtext.bf": "sans:bold",
     "mathtext.default": "regular",
+    # Pin every text size. Matplotlib's defaults are 10 pt with the relative
+    # keywords resolving against it, so an axis label left unstyled renders at
+    # 10 pt and breaks Nature's 7 pt ceiling.
+    "font.size": plot_settings.font_sizes["large"],
+    "axes.labelsize": plot_settings.axes["label_size"],
+    "axes.titlesize": plot_settings.axes["title_size"],
+    "xtick.labelsize": plot_settings.axes["tick_size"],
+    "ytick.labelsize": plot_settings.axes["tick_size"],
+    "legend.fontsize": plot_settings.legend["font_size"],
+    "legend.title_fontsize": plot_settings.legend["title_size"],
     # Keep text as editable font references on vector export (for Illustrator),
     # not outlined paths (svg) or Type-3 glyphs (pdf).
     "pdf.fonttype": 42,
