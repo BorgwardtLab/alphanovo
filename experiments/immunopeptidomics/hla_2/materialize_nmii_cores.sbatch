@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=nmiicores
-#SBATCH --partition=p.hpcl94c
+#SBATCH --partition=p.hpcl93
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=12G
 #SBATCH --time=01:00:00
@@ -24,3 +24,10 @@ uv run python -m experiments.immunopeptidomics.hla_2.materialize_nmii_cores buil
     --out-dir "$OUT_DIR" \
     --jobs "${SLURM_CPUS_PER_TASK}" \
     --chunk-size 2500
+
+# The last array task merges the per-allele parquets into the table the figures read. Without it the
+# figures keep loading a stale aggregate and fail only on alleles added since it was written.
+if [ "$SLURM_ARRAY_TASK_ID" -eq "$SLURM_ARRAY_TASK_MAX" ]; then
+  uv run python -m experiments.immunopeptidomics.hla_2.materialize_nmii_cores merge \
+    --in-dir "$OUT_DIR" --out /fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/pxd6939_bench/nmii_cores.parquet
+fi

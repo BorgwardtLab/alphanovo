@@ -1,10 +1,10 @@
 #!/bin/bash
 #SBATCH --job-name=refmotif
-#SBATCH --partition=p.hpcl94c
+#SBATCH --partition=p.hpcl93
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=8G
 #SBATCH --time=00:30:00
-#SBATCH --array=1-35%8
+#SBATCH --array=1-36%8
 #SBATCH --output=logs/refmotif_%A_%a.out
 
 # Regenerate class-I reference motifs (MHC Motif Viewer method) for the PXD006939
