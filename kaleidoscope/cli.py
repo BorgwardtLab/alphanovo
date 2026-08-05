@@ -32,6 +32,7 @@ from kaleidoscope.competition import (
     compatible_realizations,
     statistical_control_contract,
 )
+from kaleidoscope.complexity import MAX_TOP_RESIDUE_FRACTION, is_low_complexity
 from kaleidoscope.deliverables import (
     add_mapping_ids,
     annotate_psm_locations,
@@ -381,7 +382,18 @@ def _best_score_at_rank(raw: pd.DataFrame, rank: int) -> pd.DataFrame:
     return resolved.reset_index(drop=True)
 
 
-def _format_psm_sequences(rank_zero: pd.DataFrame, min_len: int, max_len: int) -> pd.DataFrame:
+def _screen_sequences(rank_zero: pd.DataFrame, min_len: int, max_len: int) -> tuple[pd.DataFrame, int, int]:
+    """Normalize peptide sequences and drop those the search cannot use.
+
+    Three screens apply: the residue alphabet, the length bounds, and sequence complexity.
+    Screened rows are excluded from search but remain in the completeness evidence, since
+    certification has already run against the full population.
+
+    Returns
+    -------
+    tuple[pandas.DataFrame, int, int]
+        The searchable rows, the unsupported-residue count, and the low-complexity count.
+    """
     rank_zero = rank_zero.rename(columns={"peptide_prediction_detokenized_unmodified": "Sequence"})
     if rank_zero["Sequence"].isna().any() or not rank_zero["Sequence"].map(lambda value: isinstance(value, str)).all():
         raise ValueError("rank-zero peptide sequences must be non-null strings")
@@ -392,6 +404,20 @@ def _format_psm_sequences(rank_zero: pd.DataFrame, min_len: int, max_len: int) -
         logger.warning("excluded {} rank-zero predictions with unsupported peptide residues", unsupported_n)
     eligible_lengths = rank_zero["Sequence"].str.len().between(min_len, max_len)
     rank_zero = rank_zero.loc[~invalid_sequences & eligible_lengths].copy()
+    repetitive = is_low_complexity(rank_zero["Sequence"].to_numpy())
+    low_complexity_n = int(repetitive.sum())
+    if low_complexity_n:
+        logger.warning(
+            "excluded {} rank-zero predictions whose commonest residue covers at least {:.0%} of the peptide",
+            low_complexity_n,
+            MAX_TOP_RESIDUE_FRACTION,
+        )
+    assert low_complexity_n <= len(rank_zero), "the screen cannot exclude more rows than it saw"
+    return rank_zero.loc[~repetitive].copy(), unsupported_n, low_complexity_n
+
+
+def _format_psm_sequences(rank_zero: pd.DataFrame, min_len: int, max_len: int) -> pd.DataFrame:
+    rank_zero, unsupported_n, low_complexity_n = _screen_sequences(rank_zero, min_len, max_len)
     if "peptide_prediction_detokenized" in rank_zero:
         modified = rank_zero["peptide_prediction_detokenized"]
         if modified.isna().any() or not modified.map(lambda value: isinstance(value, str)).all():
@@ -444,6 +470,7 @@ def _format_psm_sequences(rank_zero: pd.DataFrame, min_len: int, max_len: int) -
         ["spec_idx", "Sequence", "FragmentSequence", "Pattern", "ProtectedResidues", "Score", "modification_mass"]
     ].reset_index(drop=True)
     result.attrs["unsupported_sequence_psms"] = unsupported_n
+    result.attrs["low_complexity_psms"] = low_complexity_n
     return result
 
 
@@ -905,6 +932,7 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
     raw_n = int(psms.attrs["raw_prediction_rows"])
     rank0_n = int(psms.attrs["rank0_psms"])
     unsupported_n = int(psms.attrs["unsupported_sequence_psms"])
+    low_complexity_n = int(psms.attrs["low_complexity_psms"])
     score_population_complete = bool(psms.attrs["score_population_complete"])
     prediction_identity = psms.attrs["prediction_identity"]
     prediction_identity["integrity"] = psms.attrs["prediction_integrity"]
@@ -1102,6 +1130,7 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
             q_cutoff=q_cutoff,
         )
         summary.loc[len(summary)] = ("unsupported_sequence_psms", unsupported_n, q_cutoff)
+        summary.loc[len(summary)] = ("low_complexity_psms", low_complexity_n, q_cutoff)
         summary = pd.concat(
             [
                 summary,
