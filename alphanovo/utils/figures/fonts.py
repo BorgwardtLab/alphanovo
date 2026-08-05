@@ -35,8 +35,15 @@ _HEROS_FILES = (
 MANUSCRIPT_RCPARAMS = {
     "font.family": "sans-serif",
     "font.sans-serif": ["Helvetica", "Arial", "TeX Gyre Heros", "Nimbus Sans", "DejaVu Sans"],
-    # Keep math in the same sans-serif voice as the lettering around it.
-    "mathtext.fontset": "stixsans",
+    # Route mathtext through the same sans faces. The stock ``stixsans`` set
+    # still resolves upright and italic runs to STIX's serif companion, which
+    # would put an italic species name in a different typeface from the axis
+    # it sits on, and Nature asks for one font across every figure.
+    "mathtext.fontset": "custom",
+    "mathtext.rm": "sans",
+    "mathtext.it": "sans:italic",
+    "mathtext.bf": "sans:bold",
+    "mathtext.default": "regular",
     # Keep text as editable font references on vector export (for Illustrator),
     # not outlined paths (svg) or Type-3 glyphs (pdf).
     "pdf.fonttype": 42,
