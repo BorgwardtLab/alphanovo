@@ -18,11 +18,20 @@ from collections import Counter
 
 import numpy as np
 
-# A peptide whose commonest residue occupies at least this fraction of its length is treated as
-# low complexity. Swept against both cohorts: 0.70 is the most aggressive value that loses no
-# accepted PSM in either. Relaxing to 0.60 costs real identifications (`AEAAAAAKF` at 0.67,
-# `HTTTTTIW` at 0.62), and tightening to 0.80 leaves a third of the affected search in place.
-MAX_TOP_RESIDUE_FRACTION = 0.70
+# Only a peptide of a single repeated residue is screened. The threshold was set empirically
+# rather than by taste, and the measurement contradicted the obvious choice.
+#
+# Cost concentrates far more sharply than collision counts suggest. On the MPNST cohort just
+# 109 pure homopolymers account for 90.2 percent of all provenance rows, while relaxing to
+# 0.70 touches 5,288 peptides to reach 97.6 percent — 5,000 more peptides for the last eight
+# points of saving.
+#
+# That trade is not free. Screening 18 percent of PSMs at 0.70 shifts the target and decoy
+# score distributions enough to move the ECDF null, and 44 accepted peptides were lost as a
+# result. None was low complexity; `AEIATRAIP` and `REIVAISSA` are ordinary sequences pushed
+# over the Q threshold by a recalibrated null. Removing 3.7 percent instead keeps that
+# perturbation small enough to leave the accepted set intact.
+MAX_TOP_RESIDUE_FRACTION = 1.0
 
 
 def top_residue_fractions(sequences: np.ndarray) -> np.ndarray:

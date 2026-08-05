@@ -37,6 +37,14 @@ def test_real_peptides_survive_the_screen() -> None:
     assert not is_low_complexity(survivors).any()
 
 
+def test_the_default_screens_only_pure_homopolymers() -> None:
+    """Screening near-homopolymers too shifts the ECDF null and costs 44 real identifications."""
+    assert MAX_TOP_RESIDUE_FRACTION == 1.0
+    near = np.array(["GGGGGGGPEK", "GGGGGGGGGPEK", "AAAAAAAAK"])
+    assert not is_low_complexity(near).any()
+    assert is_low_complexity(np.array(["GGGGGGGGGG", "AAAAAAAAA"])).all()
+
+
 @pytest.mark.parametrize("sequence", ACCEPTED_NEAR_THRESHOLD)
 def test_accepted_peptides_just_under_the_threshold_survive(sequence: str) -> None:
     """These were accepted on real data; the threshold is calibrated to keep them."""
