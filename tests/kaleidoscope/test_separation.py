@@ -10,9 +10,9 @@ import pandas as pd
 import pytest
 
 from kaleidoscope.separation import (
-    MIN_SEPARATION_DECOYS,
-    MIN_SEPARATION_TARGETS,
     SEPARATION_COLUMNS,
+    SEPARATION_DECOYS_MIN,
+    SEPARATION_TARGETS_MIN,
     assess_separation,
     attach_match_mode,
     feature_separation,
@@ -90,8 +90,8 @@ def test_all_ties_score_exactly_chance() -> None:
 @pytest.mark.parametrize(
     ("n_targets", "n_decoys", "expected"),
     [
-        (MIN_SEPARATION_TARGETS - 1, POPULOUS, "fewer_than_100_targets"),
-        (POPULOUS, MIN_SEPARATION_DECOYS - 1, "fewer_than_100_decoys"),
+        (SEPARATION_TARGETS_MIN - 1, POPULOUS, "fewer_than_100_targets"),
+        (POPULOUS, SEPARATION_DECOYS_MIN - 1, "fewer_than_100_decoys"),
     ],
 )
 def test_underpopulated_group_returns_a_reason_not_a_number(n_targets: int, n_decoys: int, expected: str) -> None:

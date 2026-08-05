@@ -32,7 +32,7 @@ from kaleidoscope.competition import (
     compatible_realizations,
     statistical_control_contract,
 )
-from kaleidoscope.complexity import MAX_TOP_RESIDUE_FRACTION, is_low_complexity
+from kaleidoscope.complexity import TOP_RESIDUE_FRACTION_MAX, is_low_complexity
 from kaleidoscope.deliverables import (
     add_mapping_ids,
     annotate_psm_locations,
@@ -410,7 +410,7 @@ def _screen_sequences(rank_zero: pd.DataFrame, min_len: int, max_len: int) -> tu
         logger.warning(
             "excluded {} rank-zero predictions whose commonest residue covers at least {:.0%} of the peptide",
             low_complexity_n,
-            MAX_TOP_RESIDUE_FRACTION,
+            TOP_RESIDUE_FRACTION_MAX,
         )
     assert low_complexity_n <= len(rank_zero), "the screen cannot exclude more rows than it saw"
     return rank_zero.loc[~repetitive].copy(), unsupported_n, low_complexity_n

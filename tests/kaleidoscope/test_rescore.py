@@ -12,8 +12,8 @@ import pytest
 
 from kaleidoscope.competition import statistical_control_contract
 from kaleidoscope.rescore import (
-    MIN_RESCORE_DECOYS,
-    MIN_RESCORE_TARGETS,
+    RESCORE_DECOYS_MIN,
+    RESCORE_TARGETS_MIN,
     combined_score,
     usable_features,
 )
@@ -89,7 +89,7 @@ def test_no_call_states_never_train_the_model() -> None:
 
 @pytest.mark.parametrize(
     ("n_targets", "n_decoys"),
-    [(MIN_RESCORE_TARGETS - 1, 900), (900, MIN_RESCORE_DECOYS - 1)],
+    [(RESCORE_TARGETS_MIN - 1, 900), (900, RESCORE_DECOYS_MIN - 1)],
 )
 def test_a_thin_population_falls_back_to_the_raw_score(n_targets: int, n_decoys: int) -> None:
     psms = _competition(n_targets, n_decoys)

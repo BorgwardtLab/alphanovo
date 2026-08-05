@@ -1,17 +1,18 @@
-"""Target/decoy separation diagnostics for candidate PSM features.
+"""Measure how well a feature separates competed targets from decoys.
 
-Calibration consumes one score. Before another feature is allowed near it, this module
-measures how well that feature separates competed targets from competed decoys, using the
-same statistics the calibration itself trusts: the tie-aware AUC from
-``probability_target_exceeds_decoy`` and a Mann-Whitney test.
+Calibration reads one score. Before another feature goes near it, this weighs the feature on
+the statistics calibration already trusts: the tie-aware AUC from
+``probability_target_exceeds_decoy``, and a Mann-Whitney test.
 
-Two deliberate differences from ``fdr._assess_group``, which measures the calibration score:
+It differs from ``fdr._assess_group`` in one way, and the difference matters. That function
+knows its score runs high for targets, so it rejects an AUC at or below one half. A candidate
+feature carries no such prior. Absolute precursor mass error runs *low* for a correct call, so
+an AUC of 0.2 is as strong a signal as 0.8 and only its sign differs. Direction is therefore
+measured rather than assumed: the raw AUC, the direction, and a direction-free strength are
+all reported, and the test is two-sided.
 
-1. Direction is not assumed. ``_assess_group`` rejects an AUC at or below one half because a
-   calibration score is known to run high for targets. A candidate feature has no such prior:
-   absolute precursor mass error runs *low* for targets, so an AUC of 0.2 is as strong a signal
-   as 0.8. This module reports the raw AUC, the direction, and the direction-free strength.
-2. The Mann-Whitney test is two-sided, for the same reason.
+Reading it the other way round would have thrown away the best feature available. On MPNST,
+mass error scores 0.065 by raw AUC and 0.935 by strength.
 """
 
 from dataclasses import dataclass
@@ -22,8 +23,8 @@ from scipy.stats import mannwhitneyu
 
 from kaleidoscope.fdr import probability_target_exceeds_decoy
 
-MIN_SEPARATION_TARGETS = 100
-MIN_SEPARATION_DECOYS = 100
+SEPARATION_TARGETS_MIN = 100
+SEPARATION_DECOYS_MIN = 100
 SEPARATION_ALPHA = 0.01
 
 # Only these two competition states carry an unambiguous label. `target_decoy_collision` and
@@ -89,9 +90,9 @@ def assess_separation(targets: np.ndarray, decoys: np.ndarray) -> tuple[float, f
     """
     assert targets.ndim == 1, "targets must be a one-dimensional feature vector"
     assert decoys.ndim == 1, "decoys must be a one-dimensional feature vector"
-    if len(targets) < MIN_SEPARATION_TARGETS:
+    if len(targets) < SEPARATION_TARGETS_MIN:
         return np.nan, np.nan, "unknown", np.nan, "fewer_than_100_targets"
-    if len(decoys) < MIN_SEPARATION_DECOYS:
+    if len(decoys) < SEPARATION_DECOYS_MIN:
         return np.nan, np.nan, "unknown", np.nan, "fewer_than_100_decoys"
     auc = probability_target_exceeds_decoy(targets, decoys)
     assert 0.0 <= auc <= 1.0, "an AUC must be a probability"
@@ -189,8 +190,8 @@ def feature_separation(
 ) -> pd.DataFrame:
     """Measure every feature's target/decoy separation per pool and peptide length.
 
-    Grouping matches the calibration contract's ``"calibration_grouping": "pool and peptide
-    length"`` so a separation number is comparable with the calibration diagnostic beside it.
+    Groups match how calibration itself groups, by pool and peptide length, so a separation
+    number sits beside the calibration diagnostic for the same group and means the same thing.
 
     Parameters
     ----------

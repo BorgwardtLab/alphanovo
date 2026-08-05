@@ -16,6 +16,8 @@ where correct identifications actually sit.
 
 import numpy as np
 
+from kaleidoscope.precursor import PPM_SCALE
+
 # Fragment matching tolerance. Orbitrap MS2 is well inside this; the value is the same order as
 # the 20 ppm fragment rule the anchor-bag matcher already applies, so the two agree about what
 # counts as the same peak.
@@ -23,9 +25,7 @@ FRAGMENT_TOLERANCE_PPM = 20.0
 
 # Retention-time calibration needs enough confident anchors to fit a monotone relation. Below
 # this the feature is withheld rather than fitted to noise.
-MIN_RT_CALIBRATION_ANCHORS = 100
-
-PPM_SCALE = 1e6
+RT_CALIBRATION_ANCHORS_MIN = 100
 
 
 def match_fragment_intensities(
@@ -155,7 +155,7 @@ def calibrate_retention_time(
     assert len(predicted_index) == len(observed_time), "every PSM needs both times"
     assert len(predicted_index) == len(anchors), "the anchor mask must cover every PSM"
     usable = anchors & np.isfinite(predicted_index) & np.isfinite(observed_time)
-    if int(usable.sum()) < MIN_RT_CALIBRATION_ANCHORS:
+    if int(usable.sum()) < RT_CALIBRATION_ANCHORS_MIN:
         return np.full(len(predicted_index), np.nan)
     slope, intercept = np.polyfit(predicted_index[usable], observed_time[usable], deg=1)
     assert np.isfinite(slope), "a calibration slope must be finite"

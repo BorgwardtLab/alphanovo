@@ -1,37 +1,29 @@
-"""Sequence-complexity screening for de novo calls.
+"""Screen repetitive de novo calls out of the search.
 
-A de novo model that cannot resolve a spectrum tends to fill it with the lightest residue it
-has. Glycine at 57.02 Da is that residue, and long glycine runs are the result. On the MPNST
-cohort these dominate the search: 18 percent of distinct peptides generate 98 percent of all
-provenance rows, and ``GGGGGGGGG`` alone resolves to over five million loci.
+A de novo model that cannot resolve a spectrum fills it with the lightest residue it has.
+Glycine at 57.02 Da is that residue, so long glycine runs are the failure mode.
 
-They also cannot be scored. A homopolymer reads the same forwards and backwards, so it matches
-the reversed decoy track exactly as well as the target track and the competition is obliged to
-call it ambiguous. Reversed-sequence decoys are structurally unable to separate them, which is
-a property of the decoy construction rather than something a better score could fix.
+Such a peptide cannot be scored. Reversed, a homopolymer is itself, so it matches the decoy
+track as well as the target track and the competition must call it ambiguous. That is a
+property of reversed-sequence decoys, not something a better score would fix.
 
-Screening them costs almost nothing in identifications: at the threshold set here, zero
-accepted PSMs are lost across either the plasma or the MPNST cohort.
+It is also ruinously expensive. On the MPNST cohort 109 homopolymers resolve to 90% of every
+provenance row, ``GGGGGGGGG`` alone to 5.3 million loci, and searching them halves throughput
+for two accepted peptides in eleven thousand.
 """
 
 from collections import Counter
 
 import numpy as np
 
-# Only a peptide of a single repeated residue is screened. The threshold was set empirically
-# rather than by taste, and the measurement contradicted the obvious choice.
+# Screen a peptide only when a single residue repeats end to end.
 #
-# Cost concentrates far more sharply than collision counts suggest. On the MPNST cohort just
-# 109 pure homopolymers account for 90.2 percent of all provenance rows, while relaxing to
-# 0.70 touches 5,288 peptides to reach 97.6 percent — 5,000 more peptides for the last eight
-# points of saving.
-#
-# That trade is not free. Screening 18 percent of PSMs at 0.70 shifts the target and decoy
-# score distributions enough to move the ECDF null, and 44 accepted peptides were lost as a
-# result. None was low complexity; `AEIATRAIP` and `REIVAISSA` are ordinary sequences pushed
-# over the Q threshold by a recalibrated null. Removing 3.7 percent instead keeps that
-# perturbation small enough to leave the accepted set intact.
-MAX_TOP_RESIDUE_FRACTION = 1.0
+# Relaxing this to 0.70 removes a further 7% of provenance rows but also removes 18% of all
+# PSMs, and that shifts the target and decoy score distributions enough to move the ECDF null.
+# Forty-four accepted peptides were lost that way, none of them repetitive: `AEIATRAIP` and
+# `REIVAISSA` are ordinary sequences pushed over the Q threshold by a recalibrated null.
+# Screening 3.7% instead leaves the accepted set untouched.
+TOP_RESIDUE_FRACTION_MAX = 1.0
 
 
 def top_residue_fractions(sequences: np.ndarray) -> np.ndarray:
@@ -65,7 +57,7 @@ def top_residue_fractions(sequences: np.ndarray) -> np.ndarray:
 
 def is_low_complexity(
     sequences: np.ndarray,
-    max_top_residue_fraction: float = MAX_TOP_RESIDUE_FRACTION,
+    max_top_residue_fraction: float = TOP_RESIDUE_FRACTION_MAX,
 ) -> np.ndarray:
     """Return which peptides are too repetitive to search usefully.
 

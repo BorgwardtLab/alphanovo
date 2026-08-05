@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from kaleidoscope.complexity import (
-    MAX_TOP_RESIDUE_FRACTION,
+    TOP_RESIDUE_FRACTION_MAX,
     is_low_complexity,
     top_residue_fractions,
 )
@@ -39,7 +39,7 @@ def test_real_peptides_survive_the_screen() -> None:
 
 def test_the_default_screens_only_pure_homopolymers() -> None:
     """Screening near-homopolymers too shifts the ECDF null and costs 44 real identifications."""
-    assert MAX_TOP_RESIDUE_FRACTION == 1.0
+    assert TOP_RESIDUE_FRACTION_MAX == 1.0
     near = np.array(["GGGGGGGPEK", "GGGGGGGGGPEK", "AAAAAAAAK"])
     assert not is_low_complexity(near).any()
     assert is_low_complexity(np.array(["GGGGGGGGGG", "AAAAAAAAA"])).all()
@@ -49,7 +49,7 @@ def test_the_default_screens_only_pure_homopolymers() -> None:
 def test_accepted_peptides_just_under_the_threshold_survive(sequence: str) -> None:
     """These were accepted on real data; the threshold is calibrated to keep them."""
     fraction = float(top_residue_fractions(np.array([sequence]))[0])
-    assert fraction < MAX_TOP_RESIDUE_FRACTION
+    assert fraction < TOP_RESIDUE_FRACTION_MAX
     assert not is_low_complexity(np.array([sequence]))[0]
 
 

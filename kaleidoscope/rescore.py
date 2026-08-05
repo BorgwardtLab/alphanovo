@@ -1,23 +1,22 @@
 """Combine PSM features into one calibration score.
 
-The ECDF mixture estimator consumes a single score. This learns that score from the available
-features against the competition's own target and decoy labels, in the same arrangement pXg
-uses: a discriminative model produces a score, and target-decoy competition then consumes it.
-The estimator is unchanged.
+The ECDF mixture estimator reads a single score. This learns one from the available features
+against the competition's own target and decoy labels, then hands it back: a discriminative
+model scores, target-decoy competition consumes. The estimator itself is untouched.
 
-Three properties are load-bearing:
+Three properties carry the weight.
 
-1. Only unambiguous labels train the model. ``competition._competition_state`` emits five
-   states, two of which are deliberate no-calls; training on those would teach the model to
-   score ambiguity as evidence.
-2. Scores are cross-fitted. A spectrum's score comes from a fold that did not see it, so a
-   model cannot memorise the population it is later asked to rank.
-3. The model fails closed. Below a named training population it returns the raw score and says
-   so, matching the calibration's own posture of rejecting rather than guessing.
+Only unambiguous labels train the model. Of the five competition states, two are deliberate
+no-calls, and training on those would teach the model to score ambiguity as evidence.
 
-The model is a regularised logistic regression rather than an imported gradient booster: with
-a handful of linear features the extra dependency buys nothing, and a closed-form gradient
-keeps the numerics inspectable.
+Scores are cross-fitted. A spectrum is scored by a fold that never saw it, so the model cannot
+memorise the population it is asked to rank.
+
+The model fails closed. Given too few labelled rows it returns the raw score and records that
+it declined, rather than fitting a line through noise.
+
+Logistic regression on scipy, not an imported booster. With a handful of linear features a
+dependency buys nothing, and a closed-form gradient stays inspectable.
 """
 
 from dataclasses import dataclass, field
@@ -30,12 +29,12 @@ from kaleidoscope.separation import LABELLED_STATES
 
 # The one-dimensional ECDF tolerates a hundred targets. A multi-feature model fitted on that
 # many rows would track noise, so the floor here is deliberately higher.
-MIN_RESCORE_TARGETS = 500
-MIN_RESCORE_DECOYS = 500
+RESCORE_TARGETS_MIN = 500
+RESCORE_DECOYS_MIN = 500
 
 RESCORE_FOLDS = 3
 RESCORE_L2 = 1.0
-RESCORE_MAX_ITERATIONS = 200
+RESCORE_ITERATIONS_MAX = 200
 
 
 @dataclass(frozen=True)
@@ -110,7 +109,7 @@ def _fit_logistic(design: np.ndarray, labels: np.ndarray) -> np.ndarray:
         return loss + penalty, gradient
 
     start = np.zeros(augmented.shape[1])
-    result = minimize(objective, start, jac=True, method="L-BFGS-B", options={"maxiter": RESCORE_MAX_ITERATIONS})
+    result = minimize(objective, start, jac=True, method="L-BFGS-B", options={"maxiter": RESCORE_ITERATIONS_MAX})
     assert len(result.x) == augmented.shape[1], "the fit must return one weight per column"
     return result.x
 
@@ -155,7 +154,7 @@ def combined_score(
     is_target = psms["competition_state"].eq("target").to_numpy()
     n_targets = int((labelled_mask & is_target).sum())
     n_decoys = int((labelled_mask & ~is_target).sum())
-    if n_targets < MIN_RESCORE_TARGETS or n_decoys < MIN_RESCORE_DECOYS:
+    if n_targets < RESCORE_TARGETS_MIN or n_decoys < RESCORE_DECOYS_MIN:
         return raw, RescoreOutcome(
             applied=False,
             reason="insufficient_labelled_population",

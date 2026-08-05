@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from kaleidoscope.spectral import (
-    MIN_RT_CALIBRATION_ANCHORS,
+    RT_CALIBRATION_ANCHORS_MIN,
     calibrate_retention_time,
     match_fragment_intensities,
     retention_time_delta,
@@ -110,7 +110,7 @@ def test_calibration_uses_only_the_anchors() -> None:
 
 
 def test_too_few_anchors_withholds_the_feature() -> None:
-    count = MIN_RT_CALIBRATION_ANCHORS - 1
+    count = RT_CALIBRATION_ANCHORS_MIN - 1
     index = np.arange(float(count))
     anchors = np.ones(count, dtype=bool)
     assert np.isnan(calibrate_retention_time(index, 2.0 * index, anchors)).all()
@@ -119,7 +119,7 @@ def test_too_few_anchors_withholds_the_feature() -> None:
 def test_non_finite_rows_do_not_count_towards_the_anchor_floor() -> None:
     index = np.arange(200.0)
     observed = 2.0 * index
-    observed[MIN_RT_CALIBRATION_ANCHORS - 1 :] = np.nan
+    observed[RT_CALIBRATION_ANCHORS_MIN - 1 :] = np.nan
     assert np.isnan(calibrate_retention_time(index, observed, np.ones(200, dtype=bool))).all()
 
 
