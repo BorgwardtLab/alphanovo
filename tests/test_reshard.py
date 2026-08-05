@@ -1,160 +1,158 @@
-"""Tests for resharding Arrow IPC shards with optional shuffling."""
+"""Tests for globally shuffled, equal-size Arrow resharding."""
 
-import subprocess
-import sys
+import itertools
+import json
 from pathlib import Path
 from typing import Any
 
 import pyarrow as pa
 import pytest
 from pyarrow import ipc
+from typer.testing import CliRunner
 
-SCRIPT_PATH = Path(__file__).resolve().parents[1] / "scripts" / "preprocessing" / "reshard.py"
+from scripts.preprocessing import reshard
+
+SCHEMA = pa.schema(
+    [
+        pa.field("id", pa.int64()),
+        pa.field("value", pa.float64()),
+        pa.field("labels", pa.list_(pa.int16())),
+    ]
+)
+ROWS = [{"id": index, "value": float(index), "labels": [index, index + 1]} for index in range(200)]
 
 
-def _rows_to_columns(rows: list[dict[str, Any]]) -> dict[str, list[Any]]:
-    return {key: [row[key] for row in rows] for key in rows[0]}
-
-
-def _write_arrow_shard(path: Path, rows: list[dict[str, Any]], schema: pa.Schema) -> None:
-    table = pa.Table.from_pydict(_rows_to_columns(rows), schema=schema)
-    with path.open("wb") as handle, ipc.new_stream(handle, table.schema) as writer:
+def _write_shard(path: Path, rows: list[dict[str, Any]], schema: pa.Schema = SCHEMA) -> None:
+    table = pa.Table.from_pylist(rows, schema=schema)
+    with path.open("wb") as handle, ipc.new_stream(handle, schema) as writer:
         writer.write_table(table)
 
 
-def _read_split_rows(root: Path, split_name: str) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    for path in sorted((root / split_name).glob("*.arrow")):
-        reader = pa.ipc.open_stream(str(path))
-        rows.extend(reader.read_all().to_pylist())
-    return rows
+def _read_tables(root: Path) -> list[pa.Table]:
+    return [ipc.open_stream(str(path)).read_all() for path in sorted((root / "train").glob("*.arrow"))]
 
 
 @pytest.fixture
-def reshard_schema() -> pa.Schema:
-    return pa.schema(
-        [
-            pa.field("id", pa.int64()),
-            pa.field("value", pa.float64()),
-        ]
-    )
-
-
-@pytest.fixture
-def reshard_rows() -> list[dict[str, Any]]:
-    return [{"id": i, "value": float(i)} for i in range(20)]
-
-
-@pytest.fixture
-def reshard_input(
-    tmp_path: Path,
-    reshard_rows: list[dict[str, Any]],
-    reshard_schema: pa.Schema,
-) -> Path:
-    """Build a minimal input dataset with a single train shard."""
-    root = tmp_path / "reshard_input"
-    train_dir = root / "train"
-    train_dir.mkdir(parents=True, exist_ok=True)
-    _write_arrow_shard(
-        train_dir / "data-00000-of-00001.arrow",
-        reshard_rows,
-        reshard_schema,
-    )
+def reshard_input(tmp_path: Path) -> Path:
+    root = tmp_path / "input"
+    train = root / "train"
+    train.mkdir(parents=True)
+    for index, (start, stop) in enumerate(itertools.pairwise([0, 30, 90, 140, 200])):
+        _write_shard(train / f"data-{index:05d}-of-00004.arrow", ROWS[start:stop])
     return root
 
 
-def _run_reshard(
+def _run(
     source: Path,
     output: Path,
-    num_shards: int,
+    num_shards: int = 8,
     *,
-    shuffle: bool = False,
+    workers: int = 2,
+    buckets: int = 8,
     seed: int = 42,
-) -> subprocess.CompletedProcess[str]:
-    command = [
-        sys.executable,
-        str(SCRIPT_PATH),
-        "--input",
-        str(source),
-        "--output",
-        str(output),
-        "--num-shards",
-        str(num_shards),
-        "--workers",
-        "1",
-    ]
-    if shuffle:
-        command.append("--shuffle")
-        command.extend(["--seed", str(seed)])
-    return subprocess.run(command, check=True, capture_output=True, text=True)  # noqa: S603
-
-
-def test_reshard_no_shuffle(
-    tmp_path: Path,
-    reshard_input: Path,
-    reshard_rows: list[dict[str, Any]],
+    scratch_dir: Path | None = None,
 ) -> None:
-    """Row order is preserved when shuffle is not used."""
-    output = tmp_path / "reshard_output"
-    _run_reshard(reshard_input, output, num_shards=4)
+    reshard.main(
+        source,
+        output,
+        num_shards,
+        workers,
+        buckets,
+        seed,
+        scratch_dir,
+        keep_scratch=False,
+        split_name="train",
+        output_split_name=None,
+    )
 
-    rows = _read_split_rows(output, "train")
-    assert len(rows) == len(reshard_rows)
-    assert [r["id"] for r in rows] == [r["id"] for r in reshard_rows]
 
-
-def test_reshard_shuffle_changes_order(
-    tmp_path: Path,
-    reshard_input: Path,
-    reshard_rows: list[dict[str, Any]],
+@pytest.mark.parametrize(
+    ("workers", "num_shards", "sizes"),
+    [(1, 8, [25] * 8), (2, 8, [25] * 8), (2, 7, [29, 29, 29, 29, 28, 28, 28])],
+)
+def test_reshard_preserves_rows_schema_and_sizes(
+    tmp_path: Path, reshard_input: Path, workers: int, num_shards: int, sizes: list[int]
 ) -> None:
-    """Shuffled order differs from original order."""
-    output = tmp_path / "reshard_output"
-    _run_reshard(reshard_input, output, num_shards=4, shuffle=True, seed=42)
+    """Single- and multi-process paths conserve typed rows and exact shard sizes."""
+    output = tmp_path / f"out-{workers}-{num_shards}"
+    _run(reshard_input, output, num_shards, workers=workers)
+    tables = _read_tables(output)
 
-    rows = _read_split_rows(output, "train")
-    assert len(rows) == len(reshard_rows)
-    assert sorted(r["id"] for r in rows) == sorted(r["id"] for r in reshard_rows)
-    assert [r["id"] for r in rows] != [r["id"] for r in reshard_rows]
+    assert [table.num_rows for table in tables] == sizes
+    assert all(table.schema == SCHEMA for table in tables)
+    assert sorted(pa.concat_tables(tables).to_pylist(), key=lambda row: row["id"]) == ROWS
+    assert json.loads((output / "dataset_dict.json").read_text())["splits"]["train"]["num_examples"] == 200
 
 
-def test_reshard_shuffle_deterministic(
-    tmp_path: Path,
-    reshard_input: Path,
+def test_reshard_is_global_and_deterministic(tmp_path: Path, reshard_input: Path) -> None:
+    outputs = [tmp_path / "first", tmp_path / "second"]
+    for output in outputs:
+        _run(reshard_input, output, seed=123)
+    orders = [[row["id"] for table in _read_tables(output) for row in table.to_pylist()] for output in outputs]
+
+    assert orders[0] == orders[1]
+    assert orders[0] != sorted(orders[0])
+    assert max(orders[0][:25]) > 150
+
+
+def test_reshard_preserves_scratch_root(tmp_path: Path, reshard_input: Path) -> None:
+    scratch_root = tmp_path / "scratch"
+    scratch_root.mkdir()
+    marker = scratch_root / "unrelated.txt"
+    marker.write_text("keep")
+
+    _run(reshard_input, tmp_path / "out", scratch_dir=scratch_root)
+
+    assert list(scratch_root.iterdir()) == [marker]
+
+
+def test_reshard_detects_scatter_row_loss(tmp_path: Path, reshard_input: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    original = reshard._scatter_worker
+
+    def miscount(args):
+        rows, counts = original(args)
+        counts[0] -= 1
+        return rows, counts
+
+    monkeypatch.setattr(reshard, "_scatter_worker", miscount)
+    with pytest.raises(RuntimeError, match="Scatter row conservation failed"):
+        _run(reshard_input, tmp_path / "out", workers=1)
+
+
+def test_symlink_splits_validates_sources_and_refuses_real_targets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Same seed produces the same shuffled result."""
-    output1 = tmp_path / "reshard_output_1"
-    output2 = tmp_path / "reshard_output_2"
+    source, output = tmp_path / "input", tmp_path / "output"
+    for split in ("validation", "test"):
+        (source / split).mkdir(parents=True)
+    output.mkdir()
+    validated = []
+    monkeypatch.setattr(reshard, "validate_arrow_split_isolation_windows", lambda path: validated.append(path.name))
 
-    _run_reshard(reshard_input, output1, num_shards=4, shuffle=True, seed=123)
-    _run_reshard(reshard_input, output2, num_shards=4, shuffle=True, seed=123)
+    reshard._symlink_splits(source, output)
 
-    rows1 = _read_split_rows(output1, "train")
-    rows2 = _read_split_rows(output2, "train")
-
-    assert [r["id"] for r in rows1] == [r["id"] for r in rows2]
+    assert validated == ["validation", "test"]
+    assert all((output / split).is_symlink() for split in validated)
+    (output / "validation").unlink()
+    (output / "validation").mkdir()
+    with pytest.raises(FileExistsError, match="Refusing to replace real directory"):
+        reshard._symlink_splits(source, output)
 
 
 def test_reshard_warns_on_incomplete_isolation_windows(tmp_path: Path) -> None:
-    """Resharding warns and still writes output when isolation windows are incomplete."""
     schema = pa.schema(
         [
-            pa.field("id", pa.int64()),
-            pa.field("value", pa.float64()),
             pa.field("isolation_window_target_mz", pa.float64()),
             pa.field("isolation_window_lower_offset", pa.float64()),
             pa.field("isolation_window_upper_offset", pa.float64()),
         ]
     )
-    source = tmp_path / "reshard_bad_iso"
-    train_dir = source / "train"
-    train_dir.mkdir(parents=True)
-    _write_arrow_shard(
-        train_dir / "data-00000-of-00001.arrow",
+    source = tmp_path / "input"
+    (source / "train").mkdir(parents=True)
+    _write_shard(
+        source / "train" / "data-00000-of-00001.arrow",
         [
             {
-                "id": 0,
-                "value": 1.0,
                 "isolation_window_target_mz": 500.1,
                 "isolation_window_lower_offset": float("nan"),
                 "isolation_window_upper_offset": 0.6,
@@ -162,9 +160,17 @@ def test_reshard_warns_on_incomplete_isolation_windows(tmp_path: Path) -> None:
         ],
         schema,
     )
-    output = tmp_path / "reshard_bad_output"
+    output = tmp_path / "output"
 
-    result = _run_reshard(source, output, num_shards=1)
+    _run(source, output, 1, workers=1, buckets=1)
 
-    assert "missing or invalid isolation window" in result.stdout + result.stderr
-    assert list(output.rglob("*.arrow"))
+    assert "missing or invalid isolation window" in (output / "reshard.log").read_text()
+
+
+def test_cli_rejects_zero_cardinality(tmp_path: Path) -> None:
+    result = CliRunner().invoke(
+        reshard.app,
+        ["--input", str(tmp_path / "input"), "--output", str(tmp_path / "output"), "--buckets", "0"],
+    )
+
+    assert result.exit_code == 2

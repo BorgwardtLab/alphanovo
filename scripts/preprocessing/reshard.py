@@ -1,251 +1,292 @@
 """Reshard Arrow IPC stream shards into equal-row-count shards.
 
-Reads all input shards into a single concatenated ``pyarrow.Table``, then
-slices the table into *num_shards* chunks with at most one row of difference
-between the largest and smallest shard.  Output shards are written
-sequentially in a single loop.
+A global shuffle cannot be done by permuting one concatenated table once a split no longer
+fits in memory, so it is done as a two-pass scatter instead:
 
-Validation and test splits are symlinked into the output directory as-is.
+Pass 1 — Scatter
+    Stream every input shard and write each row to one of ``--buckets`` randomly chosen
+    bucket files. Randomising at row level is what makes the final order globally shuffled
+    rather than merely locally mixed.
+
+Pass 2 — Emit
+    Read one bucket at a time, permute it in memory, and cut exact-size output shards,
+    carrying the remainder into the next bucket. Peak memory is one bucket plus one shard.
+
+Rows are conserved end to end and the check is explicit. Validation and test splits are
+symlinked, and the input schema is preserved exactly.
 
 Usage
 -----
-python scripts/preprocessing/reshard.py \
-    --input  /dais/fs/scratch/phih/alphanovo/metaptcm/v0.8/hf_split_v07_capped20 \
-    --output /dais/fs/scratch/phih/alphanovo/metaptcm/v0.8/hf_split_v07_capped20_uniform \
-    --num-shards 2048 \
-    --workers 32
+uv run python scripts/preprocessing/reshard.py \
+    --input  /dais/fs/scratch/mleb/alphanovo/metaptcm/v0.8.3/capped20 \
+    --output /dais/fs/scratch/mleb/alphanovo/metaptcm/v0.8.3/capped20_uniform \
+    --num-shards 2048 --workers 32
 """
 
-import argparse
 import json
+import multiprocessing
+import shutil
+import tempfile
 from pathlib import Path
+from typing import Annotated
 
 import numpy as np
 import pyarrow as pa
-import pyarrow.ipc
+import typer
+from loguru import logger
+from pyarrow import ipc
 
+from alphanovo.utils.arrow_splits import (
+    balance_paths_by_size,
+    balanced_shard_sizes,
+    write_dataset_metadata,
+)
+from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.windows import (
     validate_arrow_split_isolation_windows,
     validate_arrow_table_isolation_windows,
 )
 
-
-def _promote_list_columns(table: pa.Table) -> tuple[pa.Table, pa.Schema]:
-    """Cast ``list<T>`` columns to ``large_list<T>`` to avoid 32-bit offset overflow.
-
-    Returns the promoted table and the *original* schema so output shards
-    can be cast back.
-    """
-    original_schema = table.schema
-    new_fields: list[pa.Field] = []
-    needs_cast = False
-    for field in original_schema:
-        if pa.types.is_list(field.type):
-            new_fields.append(field.with_type(pa.large_list(field.type.value_type)))
-            needs_cast = True
-        else:
-            new_fields.append(field)
-    if not needs_cast:
-        return table, original_schema
-    new_schema = pa.schema(new_fields)
-    return table.cast(new_schema), original_schema
+app = typer.Typer(add_completion=False)
 
 
-def _demote_list_columns(table: pa.Table, target_schema: pa.Schema) -> pa.Table:
-    """Cast ``large_list<T>`` columns back to ``list<T>``."""
-    if table.schema.equals(target_schema):
-        return table
-    return table.cast(target_schema)
-
-
-def read_all_shards(shard_dir: Path, *, promote_lists: bool = False) -> pa.Table:
-    """Read all Arrow IPC stream shards and concatenate into one table.
-
-    Parameters
-    ----------
-    shard_dir : Path
-        Directory containing Arrow IPC stream shards.
-    promote_lists : bool
-        If True, cast ``list<T>`` columns to ``large_list<T>`` per-shard
-        *before* concatenation, avoiding 32-bit offset overflow on large
-        datasets.
-    """
-    shards = sorted(shard_dir.glob("data-*-of-*.arrow"))
+def _list_shards(directory: Path) -> list[Path]:
+    shards = sorted(directory.glob("data-*.arrow"))
     if not shards:
-        raise FileNotFoundError(f"No Arrow shards found in {shard_dir}")
-    tables = []
-    for i, s in enumerate(shards):
-        reader = pa.ipc.open_stream(s)
-        t = reader.read_all()
-        validate_arrow_table_isolation_windows(t, where=str(s))
-        if promote_lists:
-            t, _ = _promote_list_columns(t)
-        tables.append(t)
-        if (i + 1) % 256 == 0 or (i + 1) == len(shards):
-            print(f"  read {i + 1}/{len(shards)} shards", flush=True)
-    return pa.concat_tables(tables)
+        raise FileNotFoundError(f"No Arrow shards found in {directory}")
+    return shards
 
 
-def write_shard(args: tuple[pa.Table, str]) -> int:
-    """Write a single Arrow IPC stream shard.  Returns the number of rows."""
-    table_slice, out_path = args
-    with pa.ipc.new_stream(out_path, table_slice.schema) as writer:
-        writer.write_table(table_slice)
-    return len(table_slice)
+def _read_table(path: Path) -> pa.Table:
+    with path.open("rb") as handle:
+        return ipc.open_stream(handle).read_all()
+
+
+def _write_table(path: Path, table: pa.Table) -> None:
+    with path.open("wb") as handle:
+        writer = ipc.new_stream(handle, table.schema)
+        writer.write_table(table)
+        writer.close()
+
+
+def _scatter_worker(args: tuple[int, list[Path], Path, int, int]) -> tuple[int, list[int]]:
+    """Scatter one worker's input shards and return input and bucket row counts."""
+    worker_id, paths, scratch_dir, buckets, seed = args
+    rng = np.random.default_rng(seed + worker_id)
+    writers: dict[int, ipc.RecordBatchStreamWriter] = {}
+    handles: dict[int, object] = {}
+    counts = [0] * buckets
+    input_rows = 0
+
+    for path in paths:
+        table = _read_table(path)
+        validate_arrow_table_isolation_windows(table, where=str(path))
+        input_rows += table.num_rows
+        if table.num_rows == 0:
+            continue
+        assignment = rng.integers(0, buckets, size=table.num_rows)
+        for bucket in np.unique(assignment):
+            subset = table.filter(pa.array(assignment == bucket))
+            key = int(bucket)
+            if key not in writers:
+                handle = (scratch_dir / f"bucket-{key:04d}-w{worker_id:04d}.arrow").open("wb")
+                handles[key] = handle
+                writers[key] = ipc.new_stream(handle, subset.schema)
+            writers[key].write_table(subset)
+            counts[key] += subset.num_rows
+
+    for key, writer in writers.items():
+        writer.close()
+        handles[key].close()
+    return input_rows, counts
 
 
 def _symlink_splits(input_dir: Path, output_dir: Path) -> None:
-    """Symlink validation and test splits from input to output."""
+    """Symlink validation and test splits from the input dataset."""
     for split in ("validation", "test"):
-        src = input_dir / split
-        dst = output_dir / split
-        if src.exists() and not dst.exists():
-            validate_arrow_split_isolation_windows(src)
-            dst.symlink_to(src.resolve())
-            print(f"Symlinked {split} -> {src.resolve()}")
+        source = input_dir / split
+        if not source.exists():
+            logger.warning("Input has no {} split; skipping symlink", split)
+            continue
+        validate_arrow_split_isolation_windows(source)
+        target = output_dir / split
+        if target.is_symlink():
+            target.unlink()
+        elif target.exists():
+            raise FileExistsError(f"Refusing to replace real directory {target} with a symlink")
+        target.symlink_to(source.resolve())
+        logger.info("Symlinked {}/ -> {}", split, source.resolve())
 
 
-def _write_reshard_metadata(input_dir: Path, output_dir: Path, num_train: int) -> None:
-    """Write dataset_info.json and dataset_dict.json for the resharded dataset."""
-    dataset_info = {
-        "description": "",
-        "citation": "",
-        "homepage": "",
-        "license": "",
-        "splits": {
-            "train": {
-                "name": "train",
-                "num_bytes": 0,
-                "num_examples": num_train,
-                "dataset_name": None,
-            },
-        },
-    }
-
-    orig_info_path = input_dir / "dataset_info.json"
-    if orig_info_path.exists():
-        with open(orig_info_path) as f:
-            orig_info = json.load(f)
+def _split_counts(input_dir: Path, train_rows: int) -> dict[str, int]:
+    """Return output split counts, carrying validation/test through from the input."""
+    counts = {"train": train_rows}
+    meta_path = input_dir / "dataset_dict.json"
+    if meta_path.exists():
+        source = json.loads(meta_path.read_text()).get("splits", {})
         for split in ("validation", "test"):
-            if split in orig_info.get("splits", {}):
-                dataset_info["splits"][split] = orig_info["splits"][split]
-
-    with open(output_dir / "dataset_info.json", "w") as f:
-        json.dump(dataset_info, f, indent=2)
-    print(f"Wrote {output_dir / 'dataset_info.json'}")
-
-    dataset_dict = {
-        "splits": {split: {"num_examples": meta["num_examples"]} for split, meta in dataset_info["splits"].items()}
-    }
-    with open(output_dir / "dataset_dict.json", "w") as f:
-        json.dump(dataset_dict, f, indent=2)
-    print(f"Wrote {output_dir / 'dataset_dict.json'}")
+            if split in source:
+                counts[split] = int(source[split]["num_examples"])
+    return counts
 
 
-def reshard(  # noqa: PLR0913
-    input_dir: Path,
-    output_dir: Path,
-    num_shards: int,
-    workers: int,
+def _emit_shards(
     *,
-    shuffle: bool = False,
-    seed: int = 42,
+    scratch: Path,
+    train_out: Path,
+    buckets: int,
+    sizes: list[int],
+    rng: np.random.Generator,
+) -> tuple[int, int]:
+    """Permute each bucket and cut exact-size shards, carrying remainders forward.
+
+    Parameters
+    ----------
+    scratch : Path
+        Directory holding the pass-1 bucket files.
+    train_out : Path
+        Destination for output shards.
+    buckets : int
+        Number of scatter buckets.
+    sizes : list[int]
+        Target row count per output shard.
+    rng : np.random.Generator
+        Source of the in-bucket permutation.
+
+    Returns
+    -------
+    tuple[int, int]
+        Rows written and shards written.
+    """
+    num_shards = len(sizes)
+    carry: pa.Table | None = None
+    shard_idx = 0
+    written = 0
+    for bucket in range(buckets):
+        tables = [carry] if carry is not None and carry.num_rows else []
+        tables.extend(_read_table(p) for p in sorted(scratch.glob(f"bucket-{bucket:04d}-w*.arrow")))
+        if not tables:
+            continue
+        combined = pa.concat_tables(tables)
+        combined = combined.take(pa.array(rng.permutation(combined.num_rows)))
+
+        offset = 0
+        while shard_idx < num_shards and combined.num_rows - offset >= sizes[shard_idx]:
+            size = sizes[shard_idx]
+            _write_table(train_out / f"data-{shard_idx:05d}-of-{num_shards:05d}.arrow", combined.slice(offset, size))
+            offset += size
+            written += size
+            shard_idx += 1
+        carry = combined.slice(offset)
+        if (bucket + 1) % 8 == 0 or bucket + 1 == buckets:
+            logger.info("  bucket {}/{}: {} shards written", bucket + 1, buckets, shard_idx)
+
+    if carry is not None and carry.num_rows:
+        if shard_idx >= num_shards:
+            raise RuntimeError(f"{carry.num_rows} rows left over after writing all {num_shards} shards.")
+        _write_table(train_out / f"data-{shard_idx:05d}-of-{num_shards:05d}.arrow", carry)
+        written += carry.num_rows
+        shard_idx += 1
+    return written, shard_idx
+
+
+def _update_split_count(output_dir: Path, split_name: str, rows: int) -> None:
+    """Record one split's row count without disturbing the others already registered."""
+    for name in ("dataset_dict.json", "dataset_info.json"):
+        path = output_dir / name
+        payload = json.loads(path.read_text()) if path.exists() else {"splits": {}}
+        splits = payload.setdefault("splits", {})
+        entry = {"num_examples": int(rows)}
+        if name == "dataset_info.json":
+            entry = {"name": split_name, "num_examples": int(rows), "num_bytes": 0}
+        splits[split_name] = entry
+        path.write_text(json.dumps(payload, indent=2))
+    logger.info("Recorded {} = {:,} rows in split metadata", split_name, rows)
+
+
+@app.command()
+def main(  # noqa: PLR0913
+    input_dir: Annotated[Path, typer.Option("--input", help="Input dataset root with a train/ split.")],
+    output_dir: Annotated[Path, typer.Option("--output", help="Output dataset root.")],
+    num_shards: Annotated[int, typer.Option(min=1, help="Number of output train shards.")] = 2048,
+    workers: Annotated[int, typer.Option(min=1, help="Parallel scatter workers.")] = 32,
+    buckets: Annotated[int, typer.Option(min=1, help="Scatter buckets; one is held in memory during pass 2.")] = 64,
+    seed: Annotated[int, typer.Option(help="Shuffle seed.")] = 42,
+    scratch_dir: Annotated[Path | None, typer.Option(help="Bucket file location; defaults under --output.")] = None,
+    keep_scratch: Annotated[bool, typer.Option(help="Keep bucket files for debugging.")] = False,  # noqa: FBT002
+    split_name: Annotated[str, typer.Option(help="Split to reshard.")] = "train",
+    output_split_name: Annotated[str | None, typer.Option(help="Output split name; defaults to --split-name.")] = None,
 ) -> None:
-    """Reshard train split and symlink other splits."""
-    train_in = input_dir / "train"
-    train_out = output_dir / "train"
+    """Globally shuffle a split and rewrite it as equal-row-count shards."""
+    out_split = output_split_name or split_name
+    if input_dir == output_dir and out_split == split_name:
+        raise ValueError("Resharding a split onto itself would read and write the same files.")
+    train_in = input_dir / split_name
+    train_out = output_dir / out_split
     train_out.mkdir(parents=True, exist_ok=True)
+    for stale in train_out.glob("*.arrow"):
+        stale.unlink()
 
-    print(f"Reading shards from {train_in} ...", flush=True)
-    table = read_all_shards(train_in, promote_lists=shuffle)
-    n = len(table)
-    print(f"Total rows: {n:,}", flush=True)
+    configure_logging(output_dir / "reshard.log")
+    scratch_root = scratch_dir or output_dir
+    scratch_root.mkdir(parents=True, exist_ok=True)
+    scratch = Path(tempfile.mkdtemp(prefix="_reshard_scratch-", dir=scratch_root))
+    logger.info("Scratch workspace: {}", scratch)
 
-    if shuffle:
-        print(f"Shuffling rows with seed={seed} ...", flush=True)
-        rng = np.random.default_rng(seed)
-        indices = rng.permutation(n)
-        table = table.take(pa.array(indices))
+    shard_paths = _list_shards(train_in)
+    logger.info("Input {} shards from {}", len(shard_paths), train_in)
+    logger.info("num_shards={} buckets={} workers={} seed={}", num_shards, buckets, workers, seed)
 
-    rows_per = n // num_shards
-    remainder = n % num_shards
-    print(
-        f"Slicing into {num_shards} shards: "
-        f"{remainder} shards of {rows_per + 1} rows, "
-        f"{num_shards - remainder} shards of {rows_per} rows",
-        flush=True,
+    chunks = balance_paths_by_size(shard_paths, workers)
+    tasks = [(i, chunk, scratch, buckets, seed) for i, chunk in enumerate(chunks)]
+    logger.info("Pass 1: scattering rows into {} buckets", buckets)
+    if len(tasks) > 1:
+        with multiprocessing.Pool(len(tasks)) as pool:
+            per_worker = pool.map(_scatter_worker, tasks)
+    else:
+        per_worker = [_scatter_worker(tasks[0])]
+
+    input_rows = sum(rows for rows, _ in per_worker)
+    bucket_counts = np.sum(np.array([counts for _, counts in per_worker]), axis=0)
+    scattered_rows = int(bucket_counts.sum())
+    if input_rows != scattered_rows:
+        raise RuntimeError(f"Scatter row conservation failed: scattered {scattered_rows} of {input_rows} input rows.")
+    total_rows = input_rows
+    logger.info(
+        "Scattered {:,} rows; bucket sizes min={:,} max={:,}",
+        total_rows,
+        int(bucket_counts.min()),
+        int(bucket_counts.max()),
     )
 
-    print(f"Writing {num_shards} shards sequentially ...", flush=True)
-    total_written = 0
-    offset = 0
-    for i in range(num_shards):
-        length = rows_per + (1 if i < remainder else 0)
-        shard_table = table.slice(offset, length)
-        out_path = train_out / f"data-{i:05d}-of-{num_shards:05d}.arrow"
-        with pa.ipc.new_stream(str(out_path), shard_table.schema) as writer:
-            writer.write_table(shard_table)
-        total_written += len(shard_table)
-        offset += length
-        if (i + 1) % 256 == 0 or (i + 1) == num_shards:
-            print(f"  wrote {i + 1}/{num_shards} shards", flush=True)
+    sizes = balanced_shard_sizes(total_rows, num_shards)
+    logger.info("Pass 2: emitting {} shards of ~{:,} rows", num_shards, sizes[0])
+    written, shard_idx = _emit_shards(
+        scratch=scratch,
+        train_out=train_out,
+        buckets=buckets,
+        sizes=sizes,
+        rng=np.random.default_rng(seed),
+    )
 
-    assert offset == n, f"offset {offset} != total rows {n}"
-    assert total_written == n, f"Written rows {total_written} != total rows {n}"
-    print(f"Wrote {total_written:,} rows across {num_shards} shards", flush=True)
+    if written != total_rows:
+        raise RuntimeError(f"Row conservation failed: wrote {written} of {total_rows} rows.")
+    if shard_idx != num_shards:
+        raise RuntimeError(f"Wrote {shard_idx} shards but {num_shards} were requested.")
 
-    _symlink_splits(input_dir, output_dir)
-    _write_reshard_metadata(input_dir, output_dir, n)
-    print("Done.")
+    if not keep_scratch:
+        shutil.rmtree(scratch)
+    else:
+        logger.info("Kept scratch workspace: {}", scratch)
 
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Reshard Arrow IPC stream shards into equal-row-count shards.")
-    parser.add_argument(
-        "--input",
-        type=Path,
-        required=True,
-        help="Root directory of the input HF dataset (contains train/, validation/, test/).",
-    )
-    parser.add_argument(
-        "--output",
-        type=Path,
-        required=True,
-        help="Root directory for the output resharded dataset.",
-    )
-    parser.add_argument(
-        "--num-shards",
-        type=int,
-        default=2048,
-        help="Number of output shards (default: 2048).",
-    )
-    parser.add_argument(
-        "--workers",
-        type=int,
-        default=32,
-        help="Number of parallel workers for writing shards (default: 32).",
-    )
-    parser.add_argument(
-        "--shuffle",
-        action="store_true",
-        help="Randomly permute rows before resharding.",
-    )
-    parser.add_argument(
-        "--seed",
-        type=int,
-        default=42,
-        help="Random seed for shuffling (default: 42).",
-    )
-    args = parser.parse_args()
-    reshard(
-        args.input,
-        args.output,
-        args.num_shards,
-        args.workers,
-        shuffle=args.shuffle,
-        seed=args.seed,
-    )
+    if out_split == "train":
+        _symlink_splits(input_dir, output_dir)
+        write_dataset_metadata(output_dir, _split_counts(input_dir, total_rows))
+    else:
+        _update_split_count(output_dir, out_split, total_rows)
+    logger.info("Wrote {:,} rows across {} shards", written, shard_idx)
+    logger.info("Done")
 
 
 if __name__ == "__main__":
-    main()
+    app()

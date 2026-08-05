@@ -21,6 +21,7 @@ from pyarrow import ipc
 from alphanovo.utils.arrow_splits import (
     Filters,
     SplitWriter,
+    balance_paths_by_size,
     finalize_dataset,
     load_validation_keys,
     prepare_output,
@@ -248,17 +249,6 @@ def _run_worker(task: _Task) -> dict:
     return result
 
 
-def _balance_by_size(paths: list[Path], workers: int) -> list[list[Path]]:
-    weighted = sorted(((path.stat().st_size, path) for path in paths), reverse=True)
-    buckets: list[tuple[int, list[Path]]] = [(0, []) for _ in range(min(workers, len(paths)))]
-    for size, path in weighted:
-        index = min(range(len(buckets)), key=lambda i: buckets[i][0])
-        load, bucket = buckets[index]
-        bucket.append(path)
-        buckets[index] = load + size, bucket
-    return [sorted(bucket) for _, bucket in buckets]
-
-
 @app.command()
 def main(  # noqa: PLR0913
     input_root: Annotated[Path, typer.Option(help="Speclib root containing precursor/ and fragment/.")],
@@ -299,7 +289,7 @@ def main(  # noqa: PLR0913
             holdout_pool,
             holdout_rate,
         )
-        for worker_id, paths in enumerate(_balance_by_size(precursor_paths, workers))
+        for worker_id, paths in enumerate(balance_paths_by_size(precursor_paths, workers))
     ]
     if len(tasks) > 1:
         with multiprocessing.Pool(len(tasks)) as pool:

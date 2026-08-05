@@ -115,6 +115,29 @@ class SplitWriter:
             self._rows_open = 0
 
 
+def balanced_shard_sizes(total_rows: int, num_shards: int) -> list[int]:
+    """Distribute rows across non-empty shards with sizes differing by at most one."""
+    if num_shards < 1:
+        raise ValueError("num_shards must be at least 1")
+    if total_rows < num_shards:
+        raise ValueError(f"Cannot write {num_shards} non-empty shards from {total_rows} rows")
+    base, remainder = divmod(total_rows, num_shards)
+    return [base + int(index < remainder) for index in range(num_shards)]
+
+
+def balance_paths_by_size(paths: list[Path], workers: int) -> list[list[Path]]:
+    """Distribute paths across workers using greedy file-size balancing."""
+    if workers < 1:
+        raise ValueError("workers must be at least 1")
+    assignments: list[tuple[int, list[Path]]] = [(0, []) for _ in range(min(workers, len(paths)))]
+    for path in sorted(paths, key=lambda item: item.stat().st_size, reverse=True):
+        index = min(range(len(assignments)), key=lambda item: assignments[item][0])
+        size, assigned = assignments[index]
+        assigned.append(path)
+        assignments[index] = size + path.stat().st_size, assigned
+    return [sorted(assigned) for _, assigned in assignments]
+
+
 def prepare_output(root: Path, splits: tuple[str, ...], *, overwrite: bool) -> None:
     """Create split directories and remove old Arrow shards when allowed."""
     for split in splits:
@@ -125,6 +148,15 @@ def prepare_output(root: Path, splits: tuple[str, ...], *, overwrite: bool) -> N
         for path in existing:
             path.unlink()
         directory.mkdir(parents=True, exist_ok=True)
+
+
+def write_dataset_metadata(root: Path, counts: dict[str, int]) -> None:
+    """Write Hugging Face dataset split metadata."""
+    split_metadata = {name: {"num_examples": int(count)} for name, count in counts.items()}
+    (root / "dataset_dict.json").write_text(json.dumps({"splits": split_metadata}))
+    DatasetInfo(
+        splits={name: {"name": name, "num_examples": int(count), "num_bytes": 0} for name, count in counts.items()}
+    ).write_to_directory(str(root))
 
 
 def finalize_dataset(root: Path, schema: pa.Schema, paths: dict[str, list[Path]], counts: dict[str, int]) -> None:
@@ -138,8 +170,4 @@ def finalize_dataset(root: Path, schema: pa.Schema, paths: dict[str, list[Path]]
             path = root / split / "data-00000-of-00001.arrow"
             with path.open("wb") as handle, ipc.new_stream(handle, schema) as writer:
                 writer.write_table(pa.Table.from_batches([], schema=schema))
-    split_metadata = {name: {"num_examples": int(count)} for name, count in counts.items()}
-    (root / "dataset_dict.json").write_text(json.dumps({"splits": split_metadata}))
-    DatasetInfo(
-        splits={name: {"name": name, "num_examples": int(count), "num_bytes": 0} for name, count in counts.items()}
-    ).write_to_directory(str(root))
+    write_dataset_metadata(root, counts)
