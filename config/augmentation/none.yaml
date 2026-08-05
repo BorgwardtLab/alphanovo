@@ -1,6 +1,11 @@
 enabled: false
+peak_mask_mode: uniform
 peak_mask_prob: 0.0
 peak_mask_min_peaks: 5
+peak_mask_intensity_bin_edges: null
+peak_mask_intensity_keep_probs: null
+peak_mask_noise_keep_probs: null
+peak_mask_target_keep_rate: null
 intensity_noise_sigma: 0.0
 mz_jitter_sigma_ppm: 0.0
 precursor_mz_noise_sigma_ppm: 0.0

@@ -275,6 +275,45 @@ class TestDataModuleInitialization:
 
         assert datamodule.test_paths == "validation"
 
+    def test_annotation_mask_loads_only_fragment_types_for_training(self, controller):
+        controller.config.data.dataset_type = "streaming"
+        with omegaconf.open_dict(controller.config.data):
+            controller.config.data.hf_streaming = {"shuffle_buffer_size": 100}
+        controller.config.augmentation.enabled = True
+        controller.config.augmentation.peak_mask_mode = "annotation_aware"
+        controller.config.augmentation.peak_mask_prob = None
+        controller.config.augmentation.peak_mask_intensity_bin_edges = [0.1]
+        controller.config.augmentation.peak_mask_intensity_keep_probs = [0.5, 0.9]
+        controller.config.augmentation.peak_mask_noise_keep_probs = [0.2, 0.7]
+        controller.config.augmentation.peak_mask_target_keep_rate = 0.8
+
+        controller.initialize_data_module(train_paths="train", valid_paths="validation")
+
+        assert controller.datamodule.train_peak_field_columns == ("fragment_types",)
+
+    def test_fragment_loss_loads_all_training_fragment_fields(self, controller):
+        controller.config.data.dataset_type = "streaming"
+        with omegaconf.open_dict(controller.config.data):
+            controller.config.data.hf_streaming = {"shuffle_buffer_size": 100}
+        controller.config.training.multi_objective.enabled = True
+        controller.config.training.multi_objective.fragment_annotation.enabled = True
+
+        controller.initialize_data_module(train_paths="train", valid_paths="validation")
+
+        assert controller.datamodule.train_peak_field_columns == (
+            "fragment_types",
+            "fragment_charges",
+            "fragment_numbers",
+        )
+
+    def test_validation_alone_does_not_require_fragment_fields(self, controller):
+        controller.config.training.multi_objective.enabled = True
+        controller.config.training.multi_objective.fragment_annotation.enabled = True
+
+        controller.initialize_data_module(valid_paths=["validation.hdf"])
+
+        assert controller.datamodule.train_peak_field_columns == ()
+
     def test_initialize_data_module_train(self, controller):
         """Test data module initialization for training."""
         controller.initialize_trainer()

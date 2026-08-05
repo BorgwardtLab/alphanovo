@@ -329,26 +329,29 @@ class TrainingMixin:
             min_intensity=float(self.config.preprocessing.min_intensity),
             remove_precursor_tol=float(self.config.preprocessing.remove_precursor_tol),
         )
-        augmentation_config = AugmentationConfig(
-            enabled=self.config.augmentation.enabled,
-            peak_mask_prob=float(self.config.augmentation.peak_mask_prob),
-            peak_mask_min_peaks=int(self.config.augmentation.peak_mask_min_peaks),
-            intensity_noise_sigma=float(self.config.augmentation.intensity_noise_sigma),
-            mz_jitter_sigma_ppm=float(self.config.augmentation.mz_jitter_sigma_ppm),
-            precursor_mz_noise_sigma_ppm=float(self.config.augmentation.precursor_mz_noise_sigma_ppm),
-        )
+        augmentation_config = AugmentationConfig.from_mapping(self.config.augmentation)
 
         mo_cfg = self.config.training.multi_objective
         frag_enabled = mo_cfg.enabled and mo_cfg.fragment_annotation.enabled
-        requires_fragment_labels = train_paths is not None or valid_paths is not None
+        annotation_mask_enabled = (
+            augmentation_config.enabled and augmentation_config.peak_mask_mode == "annotation_aware"
+        )
+        requires_fragment_labels = train_paths is not None and (frag_enabled or annotation_mask_enabled)
 
-        if frag_enabled and requires_fragment_labels and self.config.data.dataset_type != "streaming":
+        if requires_fragment_labels and self.config.data.dataset_type != "streaming":
             raise ValueError(
-                "fragment_annotation requires dataset_type='streaming'. "
+                "Fragment annotation labels required by the training configuration need dataset_type='streaming'. "
                 "InMemoryDataset does not support peak field columns."
             )
 
-        train_peak_field_columns = ("fragment_types", "fragment_charges", "fragment_numbers") if frag_enabled else ()
+        if train_paths is None:
+            train_peak_field_columns = ()
+        elif frag_enabled:
+            train_peak_field_columns = ("fragment_types", "fragment_charges", "fragment_numbers")
+        elif annotation_mask_enabled:
+            train_peak_field_columns = ("fragment_types",)
+        else:
+            train_peak_field_columns = ()
 
         self.datamodule = DeNovoDataModule(
             train_paths=train_paths,

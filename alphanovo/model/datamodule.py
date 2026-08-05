@@ -154,8 +154,8 @@ class DeNovoDataModule(pl.LightningDataModule):
             raise ValueError("Streaming datasets require exactly one split directory path.")
         return normalized[0]
 
-    # TODO: Refactor setup into smaller helpers so C901, PLR0912, and PLR0915 suppressions can be removed.
-    def setup(self, stage: str | None = None) -> None:  # noqa: C901, PLR0912, PLR0915
+    # TODO: Refactor setup into smaller helpers so C901 and PLR0912 suppressions can be removed.
+    def setup(self, stage: str | None = None) -> None:  # noqa: C901, PLR0912
         """
         Set up the PyTorch Datasets.
 
@@ -211,8 +211,6 @@ class DeNovoDataModule(pl.LightningDataModule):
             valid_kwargs: dict[str, Any] = {"load_isolation_windows": self.precursor_match_mode == "window"}
             if self.dataset_type == "streaming":
                 valid_kwargs["shuffle"] = self.shuffle_val
-                if self.train_peak_field_columns:
-                    valid_kwargs["peak_field_columns"] = self.train_peak_field_columns
             self.valid_dataset = make_dataset_fn(self.valid_paths, **valid_kwargs)
             if self.dataset_type == "streaming":
                 logger.info(f"Validation dataset (global examples): {self.valid_dataset.global_num_examples}")
@@ -226,8 +224,6 @@ class DeNovoDataModule(pl.LightningDataModule):
             test_kwargs: dict[str, Any] = {"load_isolation_windows": self.precursor_match_mode == "window"}
             if self.dataset_type == "streaming":
                 test_kwargs["shuffle"] = self.shuffle_val
-                if self.train_peak_field_columns:
-                    test_kwargs["peak_field_columns"] = self.train_peak_field_columns
             self.test_dataset = make_dataset_fn(self.test_paths, **test_kwargs)
             if self.dataset_type == "streaming":
                 logger.info(f"Test/Predict dataset (global examples): {self.test_dataset.global_num_examples}")
