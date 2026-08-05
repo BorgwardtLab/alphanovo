@@ -14,6 +14,7 @@ from kaleidoscope.separation import (
     MIN_SEPARATION_TARGETS,
     SEPARATION_COLUMNS,
     assess_separation,
+    attach_match_mode,
     feature_separation,
 )
 
@@ -181,3 +182,53 @@ def test_duplicate_feature_names_fail_loudly(separated_psms: pd.DataFrame) -> No
 def test_assess_separation_rejects_multidimensional_input() -> None:
     with pytest.raises(AssertionError, match="one-dimensional"):
         assess_separation(np.zeros((4, 2)), np.zeros(4))
+
+
+def test_extra_strata_split_a_group(separated_psms: pd.DataFrame) -> None:
+    """Near-isobaric swaps inject apparent ppm error, so routes must be readable apart."""
+    routed = separated_psms.assign(
+        match_mode=["resolved_sequence"] * POPULOUS + ["bag_resolved"] * POPULOUS,
+    )
+    report = feature_separation(routed, ("feat",), extra_strata=("match_mode",))
+    assert set(report["match_mode"]) == {"resolved_sequence", "bag_resolved"}
+    # Every target sits in one route and every decoy in the other, so neither can be scored:
+    # the split is real, not cosmetic.
+    assert set(report["reason"]) == {"fewer_than_100_targets", "fewer_than_100_decoys"}
+
+
+def test_extra_strata_appear_in_the_published_columns(separated_psms: pd.DataFrame) -> None:
+    routed = separated_psms.assign(match_mode="both")
+    report = feature_separation(routed, ("feat",), extra_strata=("match_mode",))
+    assert list(report.columns) == [*SEPARATION_COLUMNS, "match_mode"]
+    assert report.loc[0, "reason"] == "ok"
+
+
+def test_absent_extra_stratum_fails_loudly(separated_psms: pd.DataFrame) -> None:
+    with pytest.raises(AssertionError, match="extra strata must be present"):
+        feature_separation(separated_psms, ("feat",), extra_strata=("match_mode",))
+
+
+def test_match_mode_labels_each_spectrum_by_its_realization_route() -> None:
+    psm_results = pd.DataFrame({"spec_idx": [1, 2, 3]})
+    psm_mappings = pd.DataFrame({"spec_idx": [1, 2, 2], "mapping_id": ["m1", "m2", "m3"]})
+    provenance = pd.DataFrame(
+        {
+            "mapping_id": ["m1", "m2", "m3"],
+            "match_mode": ["resolved_sequence", "bag_resolved", "resolved_sequence"],
+        }
+    )
+    labelled = attach_match_mode(psm_results, psm_mappings, provenance).set_index("spec_idx")
+    assert labelled.loc[1, "match_mode"] == "resolved_sequence"
+    # Spectrum 2's two mappings disagree, so it is not assigned either route.
+    assert labelled.loc[2, "match_mode"] == "mixed"
+    # Spectrum 3 has no mapping at all.
+    assert labelled.loc[3, "match_mode"] == "none"
+
+
+def test_match_mode_labelling_preserves_the_spectrum_population() -> None:
+    psm_results = pd.DataFrame({"spec_idx": [1, 2, 3]})
+    empty_links = pd.DataFrame({"spec_idx": [], "mapping_id": []})
+    provenance = pd.DataFrame({"mapping_id": [], "match_mode": []})
+    labelled = attach_match_mode(psm_results, empty_links, provenance)
+    assert len(labelled) == 3
+    assert set(labelled["match_mode"]) == {"none"}

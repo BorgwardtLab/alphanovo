@@ -141,7 +141,52 @@ def _group_separation(group: pd.DataFrame, feature: str, pool: str, length: int)
     )
 
 
-def feature_separation(psms: pd.DataFrame, features: tuple[str, ...]) -> pd.DataFrame:
+def attach_match_mode(
+    psm_results: pd.DataFrame,
+    psm_mappings: pd.DataFrame,
+    provenance: pd.DataFrame,
+) -> pd.DataFrame:
+    """Label each spectrum with how its target evidence was realized.
+
+    Near-isobaric swaps in the mass-equivalent table reach 0.0186 Da, which is 18.6 ppm on a
+    1000 Da peptide. A correct assignment realized through such a swap therefore carries real
+    apparent precursor error, so precursor mass error must be read per realization route
+    rather than pooled, or a route effect reads as a weak feature.
+
+    A spectrum whose mappings disagree is labelled ``mixed`` rather than assigned one route.
+
+    Parameters
+    ----------
+    psm_results : pandas.DataFrame
+        Competed PSM results keyed by ``spec_idx``.
+    psm_mappings : pandas.DataFrame
+        Spectrum-to-mapping links.
+    provenance : pandas.DataFrame
+        Target mapping provenance carrying ``match_mode``.
+
+    Returns
+    -------
+    pandas.DataFrame
+        ``psm_results`` with a ``match_mode`` column; unmapped spectra carry ``none``.
+    """
+    assert "spec_idx" in psm_results.columns, "match modes attach to spectra"
+    assert "match_mode" in provenance.columns, "provenance must carry the realization route"
+    linked = psm_mappings.merge(provenance[["mapping_id", "match_mode"]], on="mapping_id", how="left")
+    per_spectrum = linked.groupby("spec_idx")["match_mode"].agg(
+        lambda modes: next(iter(unique)) if len(unique := set(modes.dropna())) == 1 else "mixed"
+    )
+    result = psm_results.copy()
+    result["match_mode"] = result["spec_idx"].map(per_spectrum).fillna("none")
+    assert len(result) == len(psm_results), "labelling cannot change the spectrum population"
+    return result
+
+
+def feature_separation(
+    psms: pd.DataFrame,
+    features: tuple[str, ...],
+    *,
+    extra_strata: tuple[str, ...] = (),
+) -> pd.DataFrame:
     """Measure every feature's target/decoy separation per pool and peptide length.
 
     Grouping matches the calibration contract's ``"calibration_grouping": "pool and peptide
@@ -154,11 +199,14 @@ def feature_separation(psms: pd.DataFrame, features: tuple[str, ...]) -> pd.Data
         and one column per named feature.
     features : tuple[str, ...]
         Feature column names to assess.
+    extra_strata : tuple[str, ...], optional
+        Further grouping columns, for example ``("match_mode",)``. The default is no extra
+        stratification.
 
     Returns
     -------
     pandas.DataFrame
-        One row per feature, pool, and length, ordered for stable comparison.
+        One row per feature, pool, length, and extra stratum, ordered for stable comparison.
 
     Example
     -------
@@ -179,11 +227,17 @@ def feature_separation(psms: pd.DataFrame, features: tuple[str, ...]) -> pd.Data
     """
     assert features, "at least one feature must be assessed"
     assert len(set(features)) == len(features), "feature names must be distinct"
-    rows: list[FeatureSeparation] = []
+    assert all(column in psms.columns for column in extra_strata), "extra strata must be present"
+    rows: list[dict[str, object]] = []
     for feature in features:
         frame = _labelled_frame(psms, feature)
-        for (pool, length), group in frame.groupby(["calibration_pool", "_length"], sort=True, observed=True):
-            rows.append(_group_separation(group, feature, str(pool), int(length)))
-    report = pd.DataFrame([vars(row) for row in rows], columns=list(SEPARATION_COLUMNS))
-    assert list(report.columns) == list(SEPARATION_COLUMNS), "the published column order is stable"
-    return report.sort_values(["feature", "calibration_pool", "length"], ignore_index=True)
+        keys = ["calibration_pool", "_length", *extra_strata]
+        for key, group in frame.groupby(keys, sort=True, observed=True):
+            pool, length, *extra = key
+            record = vars(_group_separation(group, feature, str(pool), int(length)))
+            record.update(dict(zip(extra_strata, extra, strict=True)))
+            rows.append(record)
+    columns = [*SEPARATION_COLUMNS, *extra_strata]
+    report = pd.DataFrame(rows, columns=columns)
+    assert list(report.columns) == columns, "the published column order is stable"
+    return report.sort_values(["feature", "calibration_pool", "length", *extra_strata], ignore_index=True)
