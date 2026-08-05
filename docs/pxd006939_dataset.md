@@ -2,7 +2,7 @@
 
 The primary immunopeptidomics benchmark. This is the dataset InstaNovo used; unlike InstaNovo (which
 treated it as one combined "HLA peptides" set), we split it by **HLA class** and benchmark each class
-separately, per allele, against a re-run search ground truth.
+separately, per allele, against a parameter-matched reproduction of the paper's own search.
 
 ## 1. Source
 
@@ -12,106 +12,182 @@ separately, per allele, against a re-run search ground truth.
 | Publication | Chong & Bassani-Sternberg 2018, *Mol. Cell. Proteomics* ([S153594762032260X](https://www.sciencedirect.com/science/article/pii/S153594762032260X)) |
 | Assay | IFN-γ–treated HLA ligandome, **sequential immunoaffinity** (HLA-I pull-down, then HLA-II on the flow-through) |
 | Instrument | Thermo Q-Exactive HF (Orbitrap) |
-| Samples | 11 cell lines / tissues, each with paired HLA-I and HLA-II fractions |
-| Class | **dual-class (I + II)** — every sample has both an `HLApI` and an `HLApII` raw set |
+| Samples | 12 cell lines / tissues; 11 of them with paired HLA-I and HLA-II fractions |
+| Class | **dual-class (I + II)** — 11 samples have both an `HLApI` and an `HLApII` raw set; `UWB1289` (ovarian carcinoma, ± IFN-γ) is class-I only, and absent HLA-II typing is expected there rather than a gap |
 
-The 11 samples: `3830-NJF`, `3849-BR`, `3865-DM`, `3912-BAM`, `CD165`, `CM647`, `JY`, `PD42`, `RA957`,
-`TIL1`, `TIL3`.
+The 12 samples: `3830-NJF`, `3849-BR`, `3865-DM`, `3912-BAM`, `CD165`, `CM647`, `JY`, `PD42`, `RA957`,
+`TIL1`, `TIL3`, `UWB1289`. All but `UWB1289` contribute to both classes.
 
 ## 2. How it was searched
 
-The deposited search was not trusted, so the spectra were **re-searched in-house** (FragPipe 23.1,
-MSFragger, HLA workflow). We consume the resulting per-run pepXML; the class label (`HLApI`/`HLApII`)
-comes from the raw filename (the two immunoaffinity fractions).
+The depositor's own search is not used as the ground truth. Its MaxQuant 1.5.5.1 output covers only 90 of
+the 97 runs we hold (six of the seven missing are `CD165`, including the three HLA-I replicates the paper
+says carry 15 heavy synthetic spike-in peptides) and reports 2.3x fewer PSMs / 1.8x fewer peptides than the
+same spectra searched with a current engine.
 
-**MSFragger / FragPipe configuration** (`$IMMUNO/PXD006939/msfragger_search/fragger.params`,
-`fragpipe.workflow`):
+The ground truth is instead a **deliberate reproduction of the publication's own search configuration**,
+owned by another group and consumed strictly read-only:
+
+| | |
+|---|---|
+| Source | `/fs/pool/pool-mann-projects/Lebedev/immunopeptidomics/benchmarking` — **read-only**, an input and never an output (`build_gt.py` guards every output path against it) |
+| Contents | 97 metaPTCM speclib HDFs (54 class I + 43 class II) plus `samples.csv`; 1,435,658 precursor rows, lossless against the source `psm.tsv` |
+| Configured from | the authors' deposited `parameters.txt`, **not** the paper text |
+
+This supersedes the earlier in-house per-class MSFragger reruns, which needed two separate builders and
+covered 34 class-I + 39 class-II runs. One search configuration now produces both classes, and every run we
+hold predictions for is labelled.
+
+**Search configuration** (the reproduction's own `README.md` is the authority):
 
 | Setting | Value |
 |---|---|
-| Engine | FragPipe 23.1 · MSFragger · MSBooster v1.2.31 · Percolator |
-| Database | Human UP000005640 (reviewed, 2023-01-31) + contaminants + `rev_` decoys |
-| Enzyme | **nonspecific** (`num_enzyme_termini = 0`) — immunopeptidome, no protease |
-| In-silico digest | length **7–25**, mass 200–5000 Da |
-| Precursor tolerance | ±20 ppm search window; 15 ppm true tolerance; `calibrate_mass = 2` |
-| Fragment tolerance | 20 ppm; `deisotope = 1`; `isotope_error = 0/1` |
-| Fixed mod | Carbamidomethyl C (+57.02146) |
-| Variable mods (≤3/pep) | Oxidation M (+15.9949), N-term acetyl (+42.0106), pyro-Glu from Q (−17.0265), pyro-Glu from E (−18.0106), cysteinylation C (+119.0041), N-term Met clip |
-| Rescoring / FDR | MSBooster (DL RT+spectra) → Percolator (`--post-processing-tdc`) → **1% PSM FDR**, target-only |
+| Engine | MSFragger 4.3 + MSBooster + Percolator (FragPipe 23.1) |
+| Database | 42,735 entries = 42,505 SwissProt human + isoforms (2024_01) + 230 contaminants |
+| Decoys | Philosopher v5.1.2 reverse, exact 1:1, 85,470 total |
+| FDR | **1% peptide / ion / PSM, no protein FDR** |
+| Fixed mods | **none** |
+| Variable mods | oxidation M (max 2), protein N-term acetyl (+42.0106), **carbamidomethyl C — variable** |
+| Enzyme | unspecific, `num_enzyme_termini = 0` — immunopeptidome, no protease |
+| Length / mass | **8-25 aa**, max peptide mass 4600 Da |
+| Tolerance | **6 ppm precursor**, 20 ppm fragment |
+| Annotation | metaPTCM `--ppm 20`, spectra read from `.raw` |
 
-**Ground-truth extraction (this repo).** `experiments/immunopeptidomics/hla_2/build_pxd6939_gt.py`
-(class II) and `experiments/immunopeptidomics/hla_1/build_pxd6939_hla1_gt.py` (class I) read the 1%-FDR
-pepXML, drop decoys, join on `scan_num` (HDF `spec_idx = scan_num − 1`), tag each PSM with the sample's
-genotype, and apply a class length filter:
+Variable rather than fixed carbamidomethyl is deliberate, not an oversight: the IP lysis buffer held only
+0.2 mM IAA for protease inhibition, so cysteines are largely unmodified. The reproduction measures 1.2%
+carbamidomethylated PSMs (17,737 of 1,458,522) against the paper's 1.2% HLA-I / 1.9% HLA-II.
 
-- **HLA-I GT:** peptides **8–11 aa** (canonical class-I ligands; the nonspecific search also returns
-  longer non-ligands that are excluded).
-- **HLA-II GT:** peptides **≥9 aa** (open groove, ragged 9–25mers).
+**Modifications the reproduction does not model.** Phospho, both pyro-Glu forms, deamidation and
+**cysteinylation** are all **off**, because the paper never modelled them. Cysteinylation is a real
+difference from the superseded class-I ground truth, which *did* model it (along with both pyro-Glu forms),
+and it is part of why the two searches do not agree perfectly on shared runs.
+
+**How it compares to the deposit.** On the 90 runs present in both, the reproduction reports 1,337,695 PSMs
+/ 226,128 peptides against the deposit's 572,332 / 123,450. It recovers **93.9%** of the deposited peptides
+and adds **110,225** — a superset, not a different answer. Collapsing the isobaric I/L pair lifts recovery
+to **94.1%**, and only 305 of the 7,547 "theirs-only" peptides are I/L twins. Since FDR, database,
+modifications and tolerances were all matched, the residual difference is the engine, and it holds despite
+two MaxQuant features we have no equivalent for: match between runs, and second peptides (`MULTI-SECPEP`,
+~0.9% of their PSMs).
+
+**Ground-truth extraction (this repo).** A single builder now serves both classes:
+`experiments/immunopeptidomics/shared/PXD006939/build_gt.py` (Typer; commands `build` and `verify-offset`).
+
+```bash
+uv run python -m experiments.immunopeptidomics.shared.PXD006939.build_gt build
+```
+
+**The reproduction's PSM table is passed through verbatim.** All **1,435,658 rows are kept**, and the output
+was verified row-for-row identical to the source HDFs. Nothing is re-searched, re-scored, re-FDR'd,
+deduplicated or length-filtered by us. The only values the builder adds are the `scan` offset below, the
+per-sample genotype columns copied out of `samples.csv`, and `nAA`.
+
+**There is no class length filter on the ground truth.** Both classes span **8-25 aa**, exactly as searched.
+Restricting to the canonical class-I ligand window (8-11 aa) is an *analysis* choice belonging to whichever
+figure makes it — `MIN_LEN` / `MAX_LEN` in the per-class path modules carry that window — and is no longer a
+property of the ground truth. The old class-II `>= 9 aa` floor is likewise gone.
+
+**Spectrum index convention.** The reproduction's `spec_idx` is one **less** than the `scan` our predictions
+are keyed on, so the builder writes **`scan = spec_idx + 1`**. That offset is measured, not assumed: joined
+against the previous ground truth over the runs shared with it, in both classes, `+1` reaches **98.6-99.3%**
+per-run peptide agreement while offsets `0` and `-1` reach **1.7-5.6%**. The residual ~1% at `+1` is genuine
+engine and modification-set disagreement between the two searches (the unmodelled mods above), not
+misalignment. Re-run the check with:
+
+```bash
+uv run python -m experiments.immunopeptidomics.shared.PXD006939.build_gt verify-offset \
+    --previous $IMMUNO/pxd6939_hla1_bench/pxd6939_hla1_gt_msfragger_rerun.parquet --hla-class I
+```
+
+The class label (`HLApI` / `HLApII`) comes from `samples.csv` (`hla_class`, sourced from Nature Suppl. Table
+S8) rather than from string-matching the raw filename, and the class-I typing is cross-checked against Chong
+2018 supplemental Table S1 — **45/45 agree, 0 differ**. Table S1 quirks are preserved verbatim in the source
+(`RA957` printed as `B*39.01`, `CD165`'s second DQB1 as `DQB1:03:01`); the builder repairs them on read so
+the emitted allele names are ones NetMHCpan accepts, without editing the provenance.
 
 ## 3. Dataset statistics (ground truth)
 
 | | HLA-I | HLA-II | Combined |
 |---|---|---|---|
-| Raw files (mapped, on cluster) | 51 | 39 | 90 |
-| Runs contributing GT PSMs | 34 | 39 | — |
-| Samples | 11 | 11 | 11 (paired) |
-| **Total raw MS2 spectra** | **2,583,260** | **1,136,950** | **3,720,210** |
-| **GT PSMs** (1% FDR) | **711,177** | **432,179** | **1,143,356** |
-| **PSM identification rate** | **27.5%** | **38.0%** | 30.7% |
-| **Unique GT peptides** | **141,506** | **78,460** | ~219,966 |
-| Peptide length (median / range) | 9 / 8–11 | 16 / 9–25 | — |
+| GT runs | 54 | 43 | 97 |
+| Samples | 12 | 11 | 12 (11 paired) |
+| **GT PSMs** (1% FDR, verbatim) | **957,626** | **478,032** | **1,435,658** |
+| **Unique GT peptides** | **154,611** | **84,287** | — |
+| Peptide length (median / range) | 9 / 8-25 | 15 / 8-25 | — |
+| share within 8-11 aa | 94.5% | 3.4% | — |
+| share within 12-25 aa | 5.5% | 96.6% | — |
 
-Total raw MS2 counted from the built HDF spectral libraries (all MS2 scans exported from the raws, before
-search); GT PSMs are the 1%-FDR identified subset. The lower class-I ID rate is expected — the class-I
-fraction has ~2.3× more acquired MS2 but the immunoaffinity yield and short-peptide identifiability differ.
+The combined PSM count is exact — the two classes are disjoint run sets and together are the reproduction's
+full 1,435,658 rows. Combined unique peptides are not summed, because the two classes share sequences.
 
-**Length distribution (GT PSMs)**
+The class-I total is **not** comparable to the superseded rerun's 711,177 PSMs / 141,506 peptides: that
+number had the 8-11 window baked into the ground truth, and this one does not. Restricted to 8-11 aa for the
+figures that want it, class I is **905,040 PSMs / 143,970 unique peptides** over the same 54 runs.
 
-- HLA-I: 8→62,710 · 9→485,560 · 10→109,436 · 11→53,471 (dominant 9-mer, textbook class-I).
-- HLA-II: 9→7,036 · 10→2,778 · 11→4,522 · 12→13,183 · 13–15→183,530 · 16–20→194,178 · 21–25→26,952
-  (nested 13–25mers around a 9-mer core).
+Raw MS2 totals and per-class identification rates are deliberately absent here. The previous values were
+counted over the in-house 51/39-raw HDF set, which is not the reproduction's 54/43-run set, and no MS2 census
+exists for the new run set — so there is no honest denominator to quote. §8 keeps its own measured
+population, scoped to the runs it was actually measured on.
 
-The class split is not redundant: class I is short, anchored 8–11mers; class II is long, ragged, no
+**Length distribution (GT PSMs)** — 8-25 aa in *both* classes now, since nothing is length-filtered:
+
+- HLA-I: 8→64,760 · 9→618,090 · 10→149,710 · 11→72,480 · 12→18,557 · 13→9,283 · 14→5,913 · 15→5,797 ·
+  16→4,715 · 17→3,534 · 18→2,002 · 19→1,100 · 20→748 · 21→388 · 22→234 · 23→177 · 24→91 · 25→47.
+  9-mers are 64.5% of class-I PSMs (textbook class I); the 52,586 PSMs above 11 aa are precisely what the
+  old length filter discarded.
+- HLA-II: 8→1,068 · 9→7,421 · 10→2,998 · 11→5,000 · 12→15,006 · 13→39,754 · 14→73,966 · 15→93,835 ·
+  16→84,838 · 17→60,431 · 18→35,378 · 19→20,850 · 20→13,202 · 21→8,947 · 22→5,805 · 23→4,256 · 24→3,345 ·
+  25→1,932 — nested 12-25mers around a 9-mer core, 96.6% at 12 aa or longer, matching the paper's "mainly
+  12-19 mer, average 15".
+
+The class split is not redundant: class I is short, anchored 8-11mers; class II is long, ragged, no
 terminal cleavage motif. The HLA-I fraction is the cleaner class-I set than the in-house A375 data
 (A375's 3 ms gradient carries genuine tryptic contamination; here the only "tryptic-looking" C-termini
 are the benign K/R F-pocket anchors of a few A3-supertype / B alleles).
 
 ## 4. Per-sample breakdown
 
-### HLA-I (GT PSMs · unique peptides · HLA-A/B/C genotype)
+### HLA-I (GT runs · GT PSMs · unique peptides · HLA-A/B/C genotype)
 
-| Sample | PSMs | Unique | HLA-A / B / C |
-|---|---|---|---|
-| 3830-NJF | 46,356 | 16,304 | A\*02:01; A\*03:01; B\*07:02; C\*07:02 |
-| 3849-BR | 45,742 | 19,406 | A\*01:01; A\*31:01; B\*38:01; B\*44:02; C\*05:01; C\*12:03 |
-| 3865-DM | 19,615 | 13,985 | A\*01:01; A\*03:01; B\*35:01; B\*57:01; C\*04:01; C\*06:02 |
-| 3912-BAM | 20,324 | 15,574 | A\*01:01; A\*29:06; B\*08:01; B\*15:01; C\*03:04; C\*07:01 |
-| CD165 | 122,295 | 25,629 | A\*02:05; A\*24:02; B\*15:01; B\*50:01; C\*03:03; C\*06:02 |
-| CM647 | 68,755 | 21,883 | A\*01:01; A\*24:02; B\*13:02; B\*39:06; C\*06:02; C\*12:03 |
-| JY | 54,446 | 16,492 | A\*02:01; B\*07:02; C\*07:02 |
-| PD42 | 59,827 | 19,657 | A\*02:06; A\*24:02; B\*07:02; B\*55:01; C\*01:02; C\*07:02 |
-| RA957 | 144,321 | 23,956 | A\*02:20; A\*68:01; B\*35:03; B\*39:01; C\*04:01; C\*07:02 |
-| TIL1 | 63,041 | 18,890 | A\*02:01; B\*18:01; B\*38:01; C\*05:01 |
-| TIL3 | 66,455 | 21,647 | A\*01:01; A\*23:01; B\*07:02; B\*15:01; C\*12:03; C\*14:02 |
+| Sample | Runs | PSMs | Unique | HLA-A / B / C |
+|---|---|---|---|---|
+| 3830-NJF | 3 | 43,524 | 16,139 | A\*02:01; A\*03:01; B\*07:02; C\*07:02 |
+| 3849-BR | 2 | 46,934 | 20,289 | A\*01:01; A\*31:01; B\*38:01; B\*44:02; C\*05:01; C\*12:03 |
+| 3865-DM | 1 | 20,194 | 14,672 | A\*01:01; A\*03:01; B\*35:01; B\*57:01; C\*04:01; C\*06:02 |
+| 3912-BAM | 1 | 20,457 | 16,015 | A\*01:01; A\*29:06; B\*08:01; B\*15:01; C\*03:04; C\*07:01 |
+| CD165 | 15 | 186,400 | 26,853 | A\*02:05; A\*24:02; B\*15:01; B\*50:01; C\*03:03; C\*06:02 |
+| CM647 | 3 | 71,637 | 23,106 | A\*01:01; A\*24:02; B\*13:02; B\*39:06; C\*06:02; C\*12:03 |
+| JY | 6 | 97,590 | 19,932 | A\*02:01; B\*07:02; C\*07:02 |
+| PD42 | 3 | 59,533 | 19,948 | A\*02:06; A\*24:02; B\*07:02; B\*55:01; C\*01:02; C\*07:02 |
+| RA957 | 6 | 153,061 | 25,674 | A\*02:20; A\*68:01; B\*35:03; B\*39:01; C\*04:01; C\*07:02 |
+| TIL1 | 3 | 60,517 | 18,502 | A\*02:01; B\*18:01; B\*38:01; C\*05:01 |
+| TIL3 | 3 | 67,843 | 22,319 | A\*01:01; A\*23:01; B\*07:02; B\*15:01; C\*12:03; C\*14:02 |
+| UWB1289 | 8 | 129,936 | 21,817 | A\*03:01; A\*68:01; B\*07:02; C\*03:32; C\*07:02 |
 
-### HLA-II (GT PSMs · unique peptides · DRB1 genotype)
+`CD165` (15 runs, the 10M/30M/50M/70M loading series) and `UWB1289` (8 runs, ctrl and IFN-γ) dominate the
+class-I PSM count on run depth, not on ligandome complexity — their unique-peptide counts are ordinary.
+
+### HLA-II (GT runs · GT PSMs · unique peptides · DRB1 genotype)
 
 DRB1 is used for binder validation (dominant in B-cell ligandomes; the deposit has no DQA1, so DQ pairing
 is incomplete). DQB1 is listed in §5 for completeness.
 
-| Sample | PSMs | Unique | DRB1 |
-|---|---|---|---|
-| 3830-NJF | 39,829 | 11,239 | DRB1\*04:04; DRB1\*11:01 |
-| 3849-BR | 11,728 | 7,273 | DRB1\*11:04 |
-| 3865-DM | 11,142 | 6,890 | DRB1\*01:01; DRB1\*07:01 |
-| 3912-BAM | 10,069 | 6,601 | DRB1\*03:01; DRB1\*04:01 |
-| CD165 | 129,912 | 16,612 | DRB1\*11:01 |
-| CM647 | 38,853 | 11,743 | DRB1\*07:01; DRB1\*16:01 |
-| JY | 36,884 | 10,481 | DRB1\*04:04; DRB1\*13:01 |
-| PD42 | 42,354 | 11,658 | DRB1\*01:02; DRB1\*15:01 |
-| RA957 | 43,096 | 12,223 | DRB1\*04:01; DRB1\*08:01 |
-| TIL1 | 34,311 | 9,393 | DRB1\*01:01; DRB1\*04:08 |
-| TIL3 | 34,001 | 9,453 | DRB1\*12:01; DRB1\*15:01 |
+| Sample | Runs | PSMs | Unique | DRB1 |
+|---|---|---|---|---|
+| 3830-NJF | 3 | 34,648 | 11,006 | DRB1\*04:04; DRB1\*11:01 |
+| 3849-BR | 2 | 22,220 | 9,170 | DRB1\*11:04 |
+| 3865-DM | 1 | 10,757 | 6,914 | DRB1\*01:01; DRB1\*07:01 |
+| 3912-BAM | 1 | 10,051 | 6,825 | DRB1\*03:01; DRB1\*04:01 |
+| CD165 | 15 | 131,396 | 16,678 | DRB1\*11:01 |
+| CM647 | 3 | 40,071 | 12,365 | DRB1\*07:01; DRB1\*16:01 |
+| JY | 6 | 71,520 | 14,471 | DRB1\*04:04; DRB1\*13:01 |
+| PD42 | 3 | 43,236 | 12,435 | DRB1\*01:02; DRB1\*15:01 |
+| RA957 | 3 | 46,655 | 13,304 | DRB1\*04:01; DRB1\*08:01 |
+| TIL1 | 3 | 33,242 | 9,505 | DRB1\*01:01; DRB1\*04:08 |
+| TIL3 | 3 | 34,236 | 9,857 | DRB1\*12:01; DRB1\*15:01 |
+
+`UWB1289` has no HLA-II row: it is an ovarian carcinoma line, not a B-cell line, and the deposit carries no
+class-II typing or HLA-II fraction for it.
 
 Samples are mono- or bi-allelic per locus (2× A/B/C for class I; 1–2 DRB1 for class II), so class-I binder
 scoring uses **best %Rank over the sample's A/B/C alleles**, and class-II is **DR best-rank**.
@@ -120,18 +196,27 @@ scoring uses **best %Rank over the sample's A/B/C alleles**, and class-II is **D
 
 ### HLA class I
 
-- **HLA-A** (11 unique): A\*01:01 (5), A\*02:01 (5), A\*02:05 (1), A\*02:06 (1), A\*02:20 (1), A\*03:01 (2), A\*23:01 (1), A\*24:02 (3), A\*29:06 (1), A\*31:01 (1), A\*68:01 (1)
-- **HLA-B** (14 unique): B\*07:02 (6), B\*08:01 (1), B\*13:02 (1), B\*15:01 (3), B\*18:01 (1), B\*35:01 (1), B\*35:03 (1), B\*38:01 (2), B\*39:01 (1), B\*39:06 (1), B\*44:02 (1), B\*50:01 (1), B\*55:01 (1), B\*57:01 (1)
-- **HLA-C** (10 unique): C\*01:02 (1), C\*03:03 (1), C\*03:04 (1), C\*04:01 (2), C\*05:01 (3), C\*06:02 (3), C\*07:01 (1), C\*07:02 (6), C\*12:03 (3), C\*14:02 (1)
+- **HLA-A** (11 unique): A\*01:01 (5), A\*02:01 (3), A\*02:05 (1), A\*02:06 (1), A\*02:20 (1), A\*03:01 (3), A\*23:01 (1), A\*24:02 (3), A\*29:06 (1), A\*31:01 (1), A\*68:01 (2)
+- **HLA-B** (14 unique): B\*07:02 (5), B\*08:01 (1), B\*13:02 (1), B\*15:01 (3), B\*18:01 (1), B\*35:01 (1), B\*35:03 (1), B\*38:01 (2), B\*39:01 (1), B\*39:06 (1), B\*44:02 (1), B\*50:01 (1), B\*55:01 (1), B\*57:01 (1)
+- **HLA-C** (11 unique): C\*01:02 (1), C\*03:03 (1), C\*03:04 (1), C\*03:32 (1), C\*04:01 (2), C\*05:01 (2), C\*06:02 (3), C\*07:01 (1), C\*07:02 (5), C\*12:03 (3), C\*14:02 (1)
 
-**35 unique class-I alleles** (11 A + 14 B + 10 C).
+**36 unique class-I alleles** (11 A + 14 B + 11 C) over **12 samples**. `C*03:32` is the new one, carried by
+`UWB1289`; the per-allele class-I array in `hla_1/alleles_pxd6939_hla1.txt` therefore runs 1-36.
 
 ### HLA class II
 
-- **DRB1** (14 unique): DRB1\*01:01 (2), DRB1\*01:02 (1), DRB1\*03:01 (1), DRB1\*04:01 (2), DRB1\*04:04 (2), DRB1\*04:08 (1), DRB1\*07:01 (2), DRB1\*08:01 (1), DRB1\*11:01 (3), DRB1\*11:04 (2), DRB1\*12:01 (1), DRB1\*13:01 (1), DRB1\*15:01 (2), DRB1\*16:01 (1)
-- **DQB1** (10 unique, reference only): DQB1\*02:01 (1), DQB1\*02:02 (1), DQB1\*03:01 (8), DQB1\*03:02 (2), DQB1\*03:03 (1), DQB1\*04:02 (1), DQB1\*05 (1), DQB1\*05:01 (2), DQB1\*05:02 (2), DQB1\*06 (1)
+- **DRB1** (14 unique): DRB1\*01:01 (2), DRB1\*01:02 (1), DRB1\*03:01 (1), DRB1\*04:01 (2), DRB1\*04:04 (2), DRB1\*04:08 (1), DRB1\*07:01 (2), DRB1\*08:01 (1), DRB1\*11:01 (2), DRB1\*11:04 (1), DRB1\*12:01 (1), DRB1\*13:01 (1), DRB1\*15:01 (2), DRB1\*16:01 (1)
+- **DQB1** (10 unique, reference only, read from `samples.csv`): DQB1\*02:01 (1), DQB1\*02:02 (1), DQB1\*03:01 (6), DQB1\*03:02 (2), DQB1\*03:03 (1), DQB1\*04:02 (1), DQB1\*05 (1), DQB1\*05:01 (2), DQB1\*05:02 (2), DQB1\*06 (1)
+
+The DRB1 allele count is unchanged at 14 — `UWB1289` adds class-I alleles only. `JY` contributes no DQB1: its
+DQ columns in Table S1 hold DQA1 and DPB1 entries, and `PD42`'s are 2-digit only (`DQB1*05`, `DQB1*06`).
 
 ## 6. Per-allele NetMHC binder rate
+
+> **Stale basis.** The tables in this section were computed on the superseded in-house rerun ground truth.
+> Regeneration against the new GT is running; class I now carries **36** alleles (`C*03:32`, `UWB1289`), not
+> 35, and both the sample counts and the peptide / PSM denominators will move. Numbers are left exactly as
+> measured until those jobs land.
 
 Because samples are multi-allelic (3–6 class-I alleles; 1–2 DRB1), a GT peptide cannot be attributed to a
 single allele from metadata. Instead, for each allele we report the fraction of GT peptides observed in
@@ -219,6 +304,10 @@ co-expressed allele (and the DQ pair, not scored here).
 
 ## 7. Length-resolved figures
 
+> **Stale basis.** The `298,140`-pair membership table and the `all35` figure naming below were measured on
+> the superseded ground truth over 35 class-I alleles. Class I now carries **36** (`C*03:32`, `UWB1289`) and
+> the new GT spans 8-25 aa unfiltered, so both are being regenerated; numbers are left as measured.
+
 Both panel figures put a pale bar behind the metric lines showing the labelled-spectrum population of each
 length bin, so a swing on a bin holding a few hundred spectra cannot be mistaken for one that matters (in
 class I the 9mers are ~75% of the data).
@@ -243,6 +332,10 @@ to 6 well-powered alleles (2 per locus); pass `--alleles` for more.
 **Beyond-search panel.** The last panel of the class-I figure is documented in its own section below.
 
 ## 8. Beyond the search engine
+
+> **Stale basis.** Every funnel number in this section was measured on the superseded 31-raw in-house rerun
+> ground truth, not on the current reproduction GT. They are retained as measured; the offered population
+> and the yields will both move when the section is re-run.
 
 A de novo model only adds something on spectra the search engine failed to identify. A peptide missing from
 the ground truth but predicted on an *identified* spectrum is a sequencing error, which is why the eval
@@ -421,19 +514,22 @@ join, an infinite cutoff and a silent zero yield — for every model whose two p
 directories, which is all of them except AlphaNovo. `_score_thresholds` now raises rather than returning
 infinity, because the failure mode was a plausible-looking "the competition adds nothing" panel.
 
-One caveat stands on the whole section, beyond the three above: the GT keeps only 8-11mers, so a spectrum the
-search identified as a longer peptide is absent from the GT and is counted here as unidentified. The yield is an
-upper bound to that extent.
+One caveat stood on this whole section as it was measured: the rerun GT kept only 8-11mers, so a spectrum the
+search had identified as a *longer* peptide was absent from that GT and is counted here as unidentified,
+which makes the yield an upper bound to that extent. The current ground truth removes the cause — it spans
+8-25 aa unfiltered — but the numbers above predate it, so the bound still applies to them.
 
 ## 9. Paths & provenance
 
 | What | Path |
 |---|---|
-| Raw + search | `$IMMUNO/PXD006939/` (search: `PXD006939/msfragger_search/`) |
+| Raw / mzML / all-MS2 HDF | `$IMMUNO/PXD006939/` |
+| **GT source** (read-only, another group's) | `/fs/pool/pool-mann-projects/Lebedev/immunopeptidomics/benchmarking/` — 97 metaPTCM speclib HDFs + `samples.csv` |
 | File→class→allele map | `experiments/immunopeptidomics/shared/PXD006939/{file_mappings_exist,hla_file_to_allele_mapping}.json` |
 | HLA-II bench | `$IMMUNO/pxd6939_bench/` (GT `pxd6939_gt.parquet`) |
 | HLA-I bench | `$IMMUNO/pxd6939_hla1_bench/` (GT `pxd6939_hla1_gt.parquet`) |
-| GT builders | `hla_2/build_pxd6939_gt.py` (II), `hla_1/build_pxd6939_hla1_gt.py` (I) |
+| GT builder (both classes) | `shared/PXD006939/build_gt.py` (`build`, `verify-offset`) |
+| Superseded GT (reference only) | `$IMMUNO/pxd6939_hla1_bench/pxd6939_hla1_gt_msfragger_rerun.parquet` (34 runs, 711,177 PSMs), `$IMMUNO/pxd6939_bench/pxd6939_gt_msfragger_rerun.parquet` (39 runs, 432,179 PSMs) — the in-house MSFragger rerun out of `$IMMUNO/PXD006939/msfragger_search/`, preserved for offset verification and diffing; nothing in the pipeline reads them |
 | Per-allele GT binders | `$IMMUNO/pxd6939_hla1_bench/gt_allele_binders.parquet` (`hla_1/materialize_hla1_gt_allele_binders.py`) |
 | Novel-peptide tables | `$IMMUNO/pxd6939_hla1_bench/{novel_unidentified,novel_predictors,novel_all}.parquet` (`hla_1/materialize_hla1_novel_binders.py`) |
 | Unidentified-spectra MGFs / predictions | `$IMMUNO/pxd6939_hla1_bench/{mgf_unidentified,unid,predictions_*_unid}/` (`hla_1/infer_external.sh`, `SET=unidentified`) |

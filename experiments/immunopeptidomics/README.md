@@ -68,7 +68,7 @@ the depositors' search output.
 |---------|--------------------|----------------------|------------------|-----------------|----------------------|-----------------------|--------------------|--------------------|
 | **CAPTAn** (MSV000089225) | 216 G / 33 G | 247 raw → 200 mzML | 43 panel / 37 scored (13 DP + 21 DQ + 3 DR) | **No** — depositor export | 1,145,192 | Spectrum Mill v7.1, non-specific, ±10 ppm, len 12–25, TD FDR <1% | 815,638 | 226,695 |
 | **Abelin / MAPTAC** (MSV000083991) | 219 G / 49 G | 293 raw/mzML | 43 | **No** — depositor export | 725,193 | Spectrum Mill, no-enzyme, min len 7, PSM FDR <1% per charge | 689,396 | 94,162 |
-| **PXD006939-II** (PXD006939) | 378 G / 6.9 G | 78 HLApII (+93 HLApI) | 11 samples | **Yes** — reran in-house | 432,179 | MSFragger / FragPipe HLA workflow (non-specific) + MSBooster + Percolator, 1% FDR | 432,179 | 78,460 |
+| **PXD006939-II** (PXD006939) | 378 G / 6.9 G | 43 HLApII (+54 HLApI) | 11 samples | **Yes** — Chong-2018 reproduction | 478,032 | MSFragger 4.3 / FragPipe 23.1, unspecific, 6 ppm, 1% peptide+ion+PSM FDR, author-matched mods | 478,032 | 84,287 |
 | **HLA Ligand Atlas** (PXD019643) | 445 G / 120 G | 1,471 mzML | 13 donors (DRB1) | **No** — depositor peptide lists | ~223,247 peptides¹ | OpenMS → Comet 2016.01 + Percolator 3.4, no-enzyme, len 8–25, 1% peptide FDR | n/a (recovery)² | 253,007³ |
 | **timsTOF A375** (MSV000091456) | 392 G / 41 G | 40 `.d` (138 files) | A375 (DR4/DR7 + DQ) | **N/A** — not searched | 0 | none — binder-validation only | — | — |
 
@@ -76,8 +76,8 @@ the depositors' search output.
 novo is scored as peptide-list recovery. ³ Sum of per-donor Atlas peptide counts (cross-donor overlap not
 deduplicated).
 
-Total confident search PSMs across the three PSM-level sets: **2,302,564** (CAPTAn 1,145,192 + Abelin 725,193
-+ PXD006939-II 432,179).
+Total confident search PSMs across the three PSM-level sets: **2,348,417** (CAPTAn 1,145,192 + Abelin 725,193
++ PXD006939-II 478,032). The dual-class PXD006939 reproduction adds a further 957,626 class-I PSMs.
 
 **Search space & HLA predictors.** All searches use a **non-specific (no-enzyme) digest of the full human
 proteome** — **no HLA binding predictor filters the search space**. Verified for our PXD006939 rerun
@@ -86,6 +86,73 @@ MSBooster (DIA-NN spectral/RT) + Percolator, not HLA binding); the depositor sea
 OpenMS/Comet) are likewise non-specific with no predictor filtering. HLA binding predictors
 (**NetMHCIIpan-4.3 + MixMHC2pred-2.0**; NetMHCpan-4.2 for class I) are applied only at the downstream
 binder-validation step, never to constrain the search.
+
+## Train/test leakage and the deleaked variant
+
+A large share of every benchmark's ground-truth peptides occurs in the models' training corpora, so the
+headline recall is measured partly on sequences the models were taught. `shared/deleak.py` writes the
+complement per dataset — the ground truth restricted to peptides absent from **every** training-sequence
+list on disk (metaptcm v0.7/v0.8/v0.8.1 + massiveKB, I/L-merged), which is the only subset on which
+"de novo" means inferred rather than recalled. massiveKB is in the union because it is what the external
+models trained on, so those sequences are leakage for them too; the union is a superset of what any single
+checkpoint saw, so the deleaked numbers understate our own results rather than flattering them.
+
+Leakage is far worse per **spectrum** than per peptide, because the leaked peptides are the abundant ones:
+
+| Dataset | Unique GT peptides | Peptides leaked | GT spectra | Spectra leaked |
+|---------|-------------------:|----------------:|-----------:|---------------:|
+| **PXD006939-I** | 154,611 | 107,889 (**69.8%**) | 957,626 | 820,731 (**85.7%**) |
+| **PXD006939-II** | 84,287 | 19,694 (23.4%) | 478,032 | 162,416 (34.0%) |
+| **CAPTAn** | 226,695 | 33,105 (14.6%) | 1,145,192 | 254,158 (22.2%) |
+| **Abelin** | 94,162 | 12,625 (13.4%) | 721,419 | 142,550 (19.8%) |
+
+Class I is the extreme case: MetaPTCM's HLA content is class-I only (bassani_2019, sarkizova_2019,
+ProteomeTools), so the class-I ligandome is heavily represented in training while the class-II sets are not.
+"Absent from MetaPTCM" is not "unleaked", though — massiveKB still carries 13-23% of the class-II peptides.
+
+**Exact-string deleaking under-removes.** HLA ligands are N/C-terminal length variants of the same
+source-protein hotspots, so removing exact matches leaves near-duplicates. Fraction of *deleaked* peptides
+still in a nesting relation with a training peptide (7-mer-seeded substring test; the parenthesised value is
+a within-peptide-shuffled null, so the signal is not a chance artifact of peptide length):
+
+| Dataset | Inside a training peptide | Contains a training peptide |
+|---------|--------------------------:|----------------------------:|
+| PXD006939-I | 56.3% (null 0.4%) | 19.1% (null 1.1%) |
+| PXD006939-II | 41.3% (null 0.0%) | 76.7% (null 3.0%) |
+| CAPTAn | 35.9% (null 0.0%) | 79.5% (null 4.6%) |
+| Abelin | 37.8% (null 0.0%) | 79.5% (null 3.9%) |
+
+For class II the "contains a training peptide" direction is the weaker signal — a 13-25mer swallowing some
+shorter training sequence says less than a short ligand sitting inside a longer trained one — so read the
+left column as the directional leak that matters.
+
+Read the deleaked numbers as an upper bound on de novo capability, not a clean held-out result.
+
+### Regenerating
+
+```bash
+# Ground truth for both PXD006939 classes, from the read-only Chong-2018 reproduction
+uv run python -m experiments.immunopeptidomics.shared.PXD006939.build_gt build
+
+# Leakage report only, no writes
+uv run python -m experiments.immunopeptidomics.shared.deleak report
+
+# Write <gt>_deleaked.parquet for every benchmark (one pass over the 20M training sequences)
+uv run python -m experiments.immunopeptidomics.shared.deleak materialize
+
+# Recompute every model's recall on BOTH ground-truth variants
+# -> <eval_dir>/eval_<model>_*.csv and <eval_dir>/deleaked/eval_<model>_*.csv
+sbatch experiments/immunopeptidomics/shared/eval_matrix.sbatch
+
+# Render every figure on both ground truths
+sbatch experiments/immunopeptidomics/render_panels.sbatch
+```
+
+Every ground-truth-dependent figure script takes `--deleaked`, which switches the ground truth, the
+eval-table directory and the output basename (`..._deleaked`) together from a single
+`deleak.variant(dataset, deleaked=...)` call. Figures driven by de novo peptide sets or binding-predictor
+scores rather than a ground-truth denominator (binder counts, NetMHCIIpan core tables, predictor
+robustness) do not move and are rendered once.
 
 ## Benchmark outputs
 

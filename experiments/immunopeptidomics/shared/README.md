@@ -10,7 +10,8 @@ PXD006939 search-truth setup. Dataset sources and paths are in the [parent READM
 |------|---------|
 | `ssv_reader.py` | Parse Spectrum Mill PSM-export `.ssv` files → ground-truth peptide table (`rawbase, scan, charge, peptide_mod, peptide_unmod, nAA, score, reverseScore, allele`). Used for CAPTAn / Abelin. |
 | `eval.py` | Join AlphaNovo predictions to Spectrum Mill GT and compute HLA-II metrics (AA/peptide recall, precision-coverage, de-novo-vs-search overlap). |
-| `eval_model.py` | Model-agnostic eval (AlphaNovo / Casanovo / InstaNovo / InstaNovo+) on labeled HLA-II spectra. |
+| `eval_model.py` | Model-agnostic eval (AlphaNovo / Casanovo / InstaNovo / InstaNovo+) on labeled HLA-II spectra; persists `_per_allele_curve.csv`. |
+| `deleak.py` | Benchmark registry (ground truth, prediction dirs, eval dirs) + train/test-deleaked ground truth. `report`/`materialize` measure and remove peptides present in any training-sequence list; `variant()` is what every figure calls to switch between the full and deleaked ground truth; `plan` drives `eval_matrix.sbatch`. |
 | `external_to_predictions.py` | Normalise Casanovo mzTab / InstaNovo CSV / RNovA CSV → AlphaNovo predictions-CSV schema. |
 | `hdf_to_mgf.py` | Export a SpecLib HDF → MGF for external de novo tools. |
 | `convert_slice.py` | Convert a SLURM-array slice of HDF SpecLibs to labeled-only MGF in one process. |
@@ -18,11 +19,12 @@ PXD006939 search-truth setup. Dataset sources and paths are in the [parent READM
 | `motifs.py` | HLA motif-matrix construction and reference PSSM loading. |
 | `logo.py` | Pure-matplotlib sequence-logo primitives (no logomaker/LaTeX) shared across figure panels. |
 | `modanovo_wrapper.py` | Run ModaNovo's CLI with a runtime fix for its `split` bug. |
+| `PXD006939/build_gt.py` | Build both PXD006939 class-I and class-II ground truths from the read-only Chong-2018 reproduction speclib HDFs at `/fs/pool/pool-mann-projects/Lebedev/immunopeptidomics/benchmarking`, passing all 1,435,658 PSM rows through verbatim and adding only `scan = spec_idx + 1`, per-sample genotype columns from `samples.csv`, and `nAA`. |
 
 ## PXD006939
 
 The dual-class benchmark dataset (Chong/Bassani-Sternberg 2018) — InstaNovo's immunopeptidomics set, with
-the MSFragger/FragPipe HLA search re-run because the deposited results were not trusted. See
+ground truth from the parameter-matched Chong-2018 reproduction. See
 [`PXD006939/README.md`](PXD006939/README.md). Key files in that folder:
 
 | File | Purpose |
