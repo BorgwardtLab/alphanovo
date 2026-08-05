@@ -24,6 +24,8 @@ from typing import Literal
 
 import ahocorasick
 
+from alphanovo.utils.peptides import normalize_peptide_sequence
+
 MASS_EQUIVALENCES: list[tuple[str, str]] = [
     ("N", "GG"),  # Asparagine <-> Gly-Gly (114.04 Da)
     ("Q", "AG"),  # Glutamine <-> Ala-Gly (128.06 Da)
@@ -62,7 +64,7 @@ def normalize_il(s: str) -> str:
     I/L are indistinguishable by mass spectrometry, so this enables
     I/L-agnostic matching of peptide sequences.
     """
-    return s.strip().upper().replace("L", "I")
+    return normalize_peptide_sequence(s, il_canonical="I")
 
 
 def _flush_anchor(

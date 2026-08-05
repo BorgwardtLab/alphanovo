@@ -40,7 +40,7 @@ def test_default_config_uses_winning_multi_objective_setup(hydra_config):
     assert cfg.training.max_epochs == 15
     assert cfg.training.max_steps == 58020
     assert cfg.training.accumulate_grad_batches == 2
-    assert cfg.training.checkpoint.save_top_k == 10
+    assert cfg.training.checkpoint.save_top_k == 5
     assert cfg.training.multi_objective.enabled is True
     assert cfg.training.multi_objective.contrastive.enabled is False
     assert cfg.training.multi_objective.fragment_annotation.enabled is True

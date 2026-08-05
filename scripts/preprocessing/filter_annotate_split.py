@@ -26,6 +26,7 @@ from alphanovo.utils.arrow_splits import (
 )
 from alphanovo.utils.fragment_reader import FragmentReader, ShardIndexEntry, build_fragment_index
 from alphanovo.utils.logging import configure_logging
+from alphanovo.utils.peptides import normalize_peptide_sequence
 
 app = typer.Typer(add_completion=False)
 
@@ -81,7 +82,7 @@ def gather_precursors(precursor: pa.Table, fragments: FragmentReader, schema: pa
 def _holdout_mask(sequences: list[str], pool: frozenset[str], rate: int) -> np.ndarray:
     if not pool:
         return np.zeros(len(sequences), dtype=bool)
-    keys = [sequence.strip().upper().replace("I", "L") for sequence in sequences]
+    keys = [normalize_peptide_sequence(sequence) for sequence in sequences]
     selected = {
         key
         for key in set(keys) & pool
@@ -97,7 +98,7 @@ def _load_holdout_pool(path: Path | None, rate: int) -> frozenset[str]:
         return frozenset()
     if not 0 < rate <= 100:
         raise ValueError("--holdout-rate must be in (0, 100] when a pool is given.")
-    pool = frozenset(line.strip().upper().replace("I", "L") for line in path.read_text().splitlines() if line.strip())
+    pool = frozenset(normalize_peptide_sequence(line) for line in path.read_text().splitlines() if line.strip())
     if not pool:
         raise ValueError(f"Holdout pool at {path} is empty.")
     return pool

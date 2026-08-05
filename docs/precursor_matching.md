@@ -45,7 +45,7 @@ Everything upstream is deliberately lenient and never aborts on a window problem
   carries a non-finite or negative-offset value. The spectrum is still written; mzML
   logs per-spectrum warnings, while MGF emits the per-file summary described below.
 - The HDF/Arrow preprocessing steps (`convert_hdf_arrow`, `preprocess_training_data`,
-  `merge_speclibs`, `filter_validation_data`, `reshard`, `cap_psm_per_group`,
+  `merge_speclibs`, `filter_validation_hdf`, `reshard`, `cap_psm_per_group`,
   `split_materialized_hf_dataset`) coerce the columns to `float64`, warn about missing
   or invalid rows, and pass them through unchanged. A partial column schema (some but
   not all three columns) is warned about and treated as absent.

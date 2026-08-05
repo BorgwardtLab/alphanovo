@@ -31,7 +31,7 @@ resume_from_checkpoint: null
 override_checkpoint_lr: false
 reload_dataloaders_every_n_epochs: 1
 checkpoint:
-  save_top_k: 10
+  save_top_k: 5
   model_save_folder_path: ${logs.path}/checkpoints/
   every_n_train_steps: null
   save_on_train_epoch_end: true

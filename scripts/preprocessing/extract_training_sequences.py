@@ -9,16 +9,16 @@ from pyprojroot import here
 from tqdm.rich import tqdm
 
 
-def extract_training_sequences(training_dir: str, cache_file: Path | None = None) -> set:
+def extract_training_sequences(training_dir: str, output: Path | None = None) -> set:
     """
-    Extract unique peptide sequences from training data, with optional caching.
+    Extract unique peptide sequences from training data, with an optional text output.
 
     Parameters
     ----------
     training_dir : str
         Directory containing training HDF files
-    cache_file : Path | None
-        Path to cache file for saving/loading sequences
+    output : Path | None
+        Optional newline-separated output path
 
     Returns
     -------
@@ -33,11 +33,10 @@ def extract_training_sequences(training_dir: str, cache_file: Path | None = None
             sequences = np.vectorize(lambda x: x.decode("utf-8"))(f["library"]["precursor_df"]["sequence"][:])
             unique_sequences.update(sequences)
 
-    if cache_file:
-        logging.info(f"Saving sequences to cache: {cache_file}")
-        cache_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(cache_file, "w") as f:
-            f.write("\n".join(unique_sequences))
+    if output:
+        logging.info(f"Writing sequences to: {output}")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text("\n".join(sorted(unique_sequences)) + "\n")
 
     return unique_sequences
 
@@ -53,10 +52,10 @@ def main(cfg: DictConfig) -> None:
     logging.info(OmegaConf.to_yaml(cfg))
 
     training_dir = cfg.training_dir
-    cache_file = cfg.cache_file
+    output = cfg.output
 
-    cache_path = Path(cache_file) if cache_file else None
-    training_sequences = extract_training_sequences(training_dir, cache_path)
+    output_path = Path(output) if output else None
+    training_sequences = extract_training_sequences(training_dir, output_path)
     logging.info(f"Found {len(training_sequences):,} unique sequences in training data")
 
 
